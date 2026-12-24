@@ -59,6 +59,7 @@
 #include "scene/resources/3d/importer_mesh.h"
 #include "scene/resources/multimesh.h"
 #include "scene/resources/surface_tool.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 namespace {
@@ -200,6 +201,10 @@ struct LibraryJob {
 	Dictionary meta;
 	Ref<Resource> asset; // fracture: the pieces as a PhysXBlastAsset, with their hulls
 	float volume = 0.0f;
+	// A library's shape (library_shape_job): the mesh it draws and its cap samples.
+	int detail_class = -1; // of a ground detail bin, else -1
+	Ref<ArrayMesh> drawn;
+	LocalVector<Vector3> cap_points, cap_normals;
 };
 
 void library_job(void *p_userdata, uint32_t p_index) {
@@ -274,6 +279,38 @@ void library_job(void *p_userdata, uint32_t p_index) {
 				WorldCache::store("rock_shape", name, data.ptr(), data.size());
 			}
 		}
+	}
+}
+
+// A library's shape: built or loaded, then its drawn mesh and cap samples, so the main thread only takes them in (it
+// read the mesh back from the graphics card for the samples before).
+void library_shape_job(void *p_userdata, uint32_t p_index) {
+	library_job(p_userdata, p_index);
+	LibraryJob &job = static_cast<LibraryJob *>(p_userdata)[p_index];
+	if (job.mesh.is_null()) {
+		return;
+	}
+	job.drawn = job.detail_class >= 0 ? _detail_mesh(job.mesh, job.detail_class) : job.mesh->get_mesh();
+	// Cap samples: the mesh's vertices thinned to one per 0.06-unit voxel (normals averaged).
+	const Array arrays = job.mesh->get_surface_arrays(0);
+	const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+	const PackedVector3Array norms = arrays[Mesh::ARRAY_NORMAL];
+	HashMap<Vector3i, uint32_t> voxel;
+	const float cell = 0.06f;
+	for (int i = 0; i < verts.size(); i++) {
+		const Vector3i key = Vector3i((verts[i] / cell).floor());
+		const Vector3 nrm = i < norms.size() ? norms[i] : Vector3();
+		uint32_t *at = voxel.getptr(key);
+		if (at) {
+			job.cap_normals[*at] += nrm;
+		} else {
+			voxel.insert(key, job.cap_points.size());
+			job.cap_points.push_back(verts[i]);
+			job.cap_normals.push_back(nrm);
+		}
+	}
+	for (Vector3 &n : job.cap_normals) {
+		n = n.length_squared() > 1e-12f ? n.normalized() : Vector3(0, 1, 0);
 	}
 }
 
@@ -767,12 +804,13 @@ RockField3D::LibraryBuild *RockField3D::_start_libraries(const LocalVector<uint3
 				// Ground detail classes (pebbles, gravel, fine gravel): each its own shapes, so a finer class is not
 				// the coarser one shrunk, and no shape repeats across the scales.
 				j.seed += 131 * key_bin(k);
+				j.detail_class = key_bin(k) - RF_DETAIL_BIN;
 			}
 			jobs.push_back(j);
 		}
 	}
 	b->first.push_back(jobs.size());
-	b->group = WorkerThreadPool::get_singleton()->add_native_group_task(&library_job, jobs.ptr(), int(jobs.size()), -1, true, "RockField3D libraries");
+	b->group = WorkerThreadPool::get_singleton()->add_native_group_task(&library_shape_job, jobs.ptr(), int(jobs.size()), -1, true, "RockField3D libraries");
 	return b;
 }
 
@@ -788,39 +826,14 @@ void RockField3D::_finish_libraries(LibraryBuild *p_build) {
 			if (j.mesh.is_null()) {
 				continue;
 			}
-			Ref<ArrayMesh> mesh = key_bin(missing[m]) >= RF_DETAIL_BIN ? _detail_mesh(j.mesh, key_bin(missing[m]) - RF_DETAIL_BIN) : j.mesh->get_mesh();
-			lib.meshes.push_back(mesh);
+			lib.meshes.push_back(j.drawn);
 			lib.axes.push_back(j.meta.get("rock_axes", Vector3(1, 0.5, 1)));
 			lib.bottom.push_back(j.meta.get("rock_bottom", -0.5));
 			lib.hulls.push_back(j.meta.get("rock_hull", PackedVector3Array()));
 			lib.potholes.push_back(j.meta.get("rock_potholes", PackedFloat32Array()));
 			lib.caves.push_back(j.meta.get("rock_cave", Transform3D(Basis().scaled(Vector3()), Vector3())));
-			// Cap samples: the mesh's vertices thinned to one per 0.06-unit voxel (normals averaged).
-			LocalVector<Vector3> cp, cn;
-			{
-				const Array arrays = mesh->surface_get_arrays(0);
-				const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
-				const PackedVector3Array norms = arrays[Mesh::ARRAY_NORMAL];
-				HashMap<Vector3i, uint32_t> voxel;
-				const float cell = 0.06f;
-				for (int i = 0; i < verts.size(); i++) {
-					const Vector3i key = Vector3i((verts[i] / cell).floor());
-					const Vector3 nrm = i < norms.size() ? norms[i] : Vector3();
-					uint32_t *at = voxel.getptr(key);
-					if (at) {
-						cn[*at] += nrm;
-					} else {
-						voxel.insert(key, cp.size());
-						cp.push_back(verts[i]);
-						cn.push_back(nrm);
-					}
-				}
-				for (Vector3 &n : cn) {
-					n = n.length_squared() > 1e-12f ? n.normalized() : Vector3(0, 1, 0);
-				}
-			}
-			lib.cap_points.push_back(std::move(cp));
-			lib.cap_normals.push_back(std::move(cn));
+			lib.cap_points.push_back(std::move(j.cap_points));
+			lib.cap_normals.push_back(std::move(j.cap_normals));
 		}
 		lib.close.resize(lib.meshes.size() * RF_MARK_BINS);
 		lib.close_state.resize(lib.meshes.size() * RF_MARK_BINS);
@@ -830,7 +843,7 @@ void RockField3D::_finish_libraries(LibraryBuild *p_build) {
 			lib.close_used[v] = 0;
 		}
 		MutexLock lock(library_lock);
-		libraries.insert(missing[m], lib);
+		libraries.insert(missing[m], std::move(lib));
 	}
 	last_library_msec += double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	memdelete(p_build);
@@ -6209,6 +6222,15 @@ void RockField3D::_detail_reap(bool p_wait) {
 		memdelete(job);
 		coarse_orphans.remove_at_unordered(i);
 	}
+	for (int i = int(obstacle_orphans.size()) - 1; i >= 0; i--) {
+		ObstacleRequest *job = obstacle_orphans[i];
+		if (!p_wait && !WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
+			continue;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		memdelete(job);
+		obstacle_orphans.remove_at_unordered(i);
+	}
 }
 
 // Adds the coarse cells placed on workers that are still wanted (within p_budget_msec unless p_wait). A cell that asked
@@ -6276,6 +6298,7 @@ void RockField3D::set_cell_threads(bool p_enabled) {
 	}
 	if (!p_enabled) {
 		_coarse_finish(true, 0.0);
+		_obstacle_requests_cancel();
 	}
 	cell_threads = p_enabled;
 }
@@ -9661,6 +9684,7 @@ void RockField3D::rebuild() {
 void RockField3D::clear() {
 	_detail_cancel();
 	_coarse_cancel();
+	_obstacle_requests_cancel();
 	_far_cancel();
 	_collect_libraries(true);
 	for (KeyValue<uint64_t, Fracture> &kv : fractures) {
@@ -10034,7 +10058,8 @@ bool RockField3D::_obstacle_cache_base(const TerrainGenerator3D *p_gen, String &
 	_block_climate(bc);
 	const float clim[] = { float(bc.on), bc.maat, bc.warm, bc.lapse, bc.lapse_warm, bc.reference };
 	key.bytes(clim, sizeof(clim));
-	p_gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+	const CharString ground = p_gen->get_result_key().utf8();
+	key.bytes(ground.get_data(), ground.length());
 	if (const LocalVector<WorldReliefProvider *> *rel = WorldContracts::relief_providers_list()) {
 		key.value(uint64_t(rel->size()));
 		for (const WorldReliefProvider *rp : *rel) {
@@ -10056,9 +10081,8 @@ static Vector3i rf_obstacle_zone(const Vector3i &p_cell, real_t p_cell_size) {
 	return Vector3i(p_cell.x, fdiv(p_cell.y), fdiv(p_cell.z));
 }
 
-PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_size) {
-	// The cells not cached yet: placed on the worker threads in batches (a whole-world query places thousands).
-	LocalVector<Vector3i> missing;
+// The cells over p_rect whose stones are not held yet.
+void RockField3D::_obstacle_missing(const Rect2 &p_rect, LocalVector<Vector3i> &r_missing) const {
 	for (int l = 0; l < LAYER_MAX; l++) {
 		if (!layer_enabled[l] || (l == LAYER_CLIFF && !ledge_slabs) || _is_detail(l)) {
 			continue;
@@ -10070,76 +10094,329 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 			for (int x = x0; x <= x1; x++) {
 				const Vector3i key(l, x, z);
 				if (!obstacle_cache.has(key)) {
-					missing.push_back(key);
+					r_missing.push_back(key);
 				}
 			}
 		}
 	}
+}
+
+// Any thread. The world cache (world_cache.h): each 512 m zone's cells of r_cells, loaded into r_got when the same
+// cells were placed from the same inputs before (the same bytes); the rest stay in r_cells, to be placed, and their
+// zones in r_zones, to be stored (_obstacle_store).
+void RockField3D::_obstacle_load(const String &p_base, LocalVector<Vector3i> &r_cells, LocalVector<ObstacleZone> &r_zones, HashMap<Vector3i, ObstacleCell> &r_got) const {
+	HashMap<Vector3i, LocalVector<Vector3i>> zones; // zone: its missing cells, in order
+	for (const Vector3i &k : r_cells) {
+		zones[rf_obstacle_zone(k, _cell_size(Layer(k.x)))].push_back(k);
+	}
+	r_cells.clear();
+	for (KeyValue<Vector3i, LocalVector<Vector3i>> &z : zones) {
+		WorldCacheKey key("rocks");
+		const CharString b = p_base.utf8();
+		key.bytes(b.get_data(), b.length());
+		key.value(z.key);
+		key.array(z.value.ptr(), z.value.size());
+		const String name = key.finish();
+		Vector<uint8_t> data;
+		bool ok = WorldCache::load_any("rocks", name, data);
+		LocalVector<ObstacleCell> got;
+		if (ok) {
+		// Per cell: count, then the obstacles, sizes and heights.
+		const uint8_t *r = data.ptr();
+		const uint8_t *end = r + data.size();
+		for (uint32_t c = 0; c < z.value.size() && ok; c++) {
+			uint32_t n = 0;
+			if (end - r < int64_t(sizeof(n))) {
+				ok = false;
+				break;
+			}
+			memcpy(&n, r, sizeof(n));
+			r += sizeof(n);
+			const size_t need = size_t(n) * (sizeof(Vector4) + 2 * sizeof(float));
+			if (size_t(end - r) < need) {
+				ok = false;
+				break;
+			}
+			ObstacleCell cell;
+			cell.obstacles.resize(n);
+			cell.sizes.resize(n);
+			cell.heights.resize(n);
+			memcpy(cell.obstacles.ptr(), r, sizeof(Vector4) * n);
+			r += sizeof(Vector4) * n;
+			memcpy(cell.sizes.ptr(), r, sizeof(float) * n);
+			r += sizeof(float) * n;
+			memcpy(cell.heights.ptr(), r, sizeof(float) * n);
+			r += sizeof(float) * n;
+			got.push_back(std::move(cell));
+		}
+		ok = ok && r == end;
+		}
+		if (ok) {
+			for (uint32_t c = 0; c < z.value.size(); c++) {
+				r_got.insert(z.value[c], std::move(got[c]));
+			}
+		} else {
+			for (const Vector3i &k : z.value) {
+				r_cells.push_back(k);
+			}
+			r_zones.push_back({ name, std::move(z.value) });
+		}
+	}
+}
+
+// Main thread: the zones placed anew, all of whose cells are held now.
+void RockField3D::_obstacle_store(const LocalVector<ObstacleZone> &p_zones) const {
+	for (const ObstacleZone &zone : p_zones) {
+		Vector<uint8_t> data;
+		for (const Vector3i &k : zone.cells) {
+			const ObstacleCell &cell = obstacle_cache[k];
+			const uint32_t n = cell.obstacles.size();
+			const int64_t at = data.size();
+			data.resize(at + sizeof(n) + size_t(n) * (sizeof(Vector4) + 2 * sizeof(float)));
+			uint8_t *w = data.ptrw() + at;
+			memcpy(w, &n, sizeof(n));
+			w += sizeof(n);
+			memcpy(w, cell.obstacles.ptr(), sizeof(Vector4) * n);
+			w += sizeof(Vector4) * n;
+			memcpy(w, cell.sizes.ptr(), sizeof(float) * n);
+			w += sizeof(float) * n;
+			memcpy(w, cell.heights.ptr(), sizeof(float) * n);
+		}
+		WorldCache::store("rocks", zone.name, data.ptr(), data.size());
+	}
+}
+
+// Any thread: a placed cell's stones as get_obstacles() gives them.
+void RockField3D::_obstacle_cell(const LocalVector<Stone> &p_stones, ObstacleCell &r_cell) const {
+	auto library = [&](uint32_t p_key) {
+		MutexLock lock(library_lock);
+		return libraries.getptr(p_key);
+	};
+	for (const Stone &st : p_stones) {
+		if (key_family(st.library) == RockGenerator::FAMILY_LEDGE) {
+			// A ledge slab: its plan (long along the lip) as a row of circles a depth apart, each as wide as
+			// the slab is deep, at the bench's height; its top lies flush with the bench (height 0).
+			const Library *lib = library(st.library);
+			if (!lib || st.variant >= lib->axes.size()) {
+				continue;
+			}
+			const Vector3 ax = lib->axes[st.variant];
+			const Vector3 xa = st.basis.get_column(0).normalized(), ya = st.basis.get_column(1).normalized();
+			const real_t half_len = ax.x * st.scale, half_depth = ax.z * st.scale;
+			const Vector3 top_c = st.position + ya * (ax.y * st.scale);
+			const int n_c = MAX(1, int(Math::ceil(half_len / half_depth)));
+			for (int k = 0; k < n_c; k++) {
+				const real_t t = n_c == 1 ? 0.0 : (real_t(k) / real_t(n_c - 1) * 2.0 - 1.0) * (half_len - half_depth);
+				const Vector3 c = top_c + xa * t;
+				r_cell.obstacles.push_back(Vector4(c.x, c.y, c.z, half_depth));
+				r_cell.sizes.push_back(2.0f * half_depth);
+				r_cell.heights.push_back(0.0f);
+			}
+			continue;
+		}
+		if (st.footprint > 0.0f) {
+			r_cell.obstacles.push_back(Vector4(st.position.x, st.ground, st.position.z, st.footprint));
+			r_cell.sizes.push_back(2.0f * st.scale);
+			// Its top: the hull's support straight up when the shape is built (as get_stones), else
+			// about 0.7 b (the c axis) over the origin, where the mesh's base sits.
+			real_t top = st.position.y + 1.4f * st.scale;
+			const Library *lib = library(st.library);
+			if (lib && st.variant < lib->hulls.size() && !lib->hulls[st.variant].is_empty()) {
+				const PackedVector3Array &hull = lib->hulls[st.variant];
+				real_t best = -1e20;
+				for (int h = 0; h < hull.size(); h++) {
+					best = MAX(best, st.basis.rows[1].dot(hull[h]));
+				}
+				top = st.position.y + best;
+			}
+			r_cell.heights.push_back(MAX(float(top - st.ground), 0.0f));
+		}
+	}
+}
+
+// Worker: a request's cells, from the world cache or placed. Those that ask for a shape library not built yet stay in
+// job->cells; the main thread starts the libraries and sends the job off again (_obstacle_requests_finish).
+void RockField3D::_obstacle_request_job(void *p_job) {
+	ObstacleRequest *job = static_cast<ObstacleRequest *>(p_job);
+	int queued = 0;
+	if (!job->state.compare_exchange_strong(queued, 1)) {
+		return; // dropped while queued (_obstacle_requests_cancel): it reads nothing
+	}
+	const RockField3D *field = job->field;
+	if (!job->base.is_empty() && !job->looked) {
+		field->_obstacle_load(job->base, job->cells, job->zones, job->got);
+	}
+	job->looked = true;
+	LocalVector<Vector3i> again;
+	for (uint32_t i = 0; i < job->cells.size() && !job->cancel.is_set(); i++) {
+		CoarseJob cell;
+		cell.field = job->field;
+		cell.gen = job->gen;
+		cell.key = job->cells[i];
+		_obstacle_place_job(&cell, 0);
+		if (!cell.missing.is_empty()) {
+			for (uint32_t k : cell.missing) {
+				if (job->missing.find(k) < 0) {
+					job->missing.push_back(k);
+				}
+			}
+			again.push_back(cell.key);
+			continue;
+		}
+		for (const Transform3D &h : cell.holes) {
+			job->holes.push_back(h);
+		}
+		ObstacleCell out;
+		field->_obstacle_cell(cell.stones, out);
+		job->got.insert(cell.key, std::move(out));
+	}
+	job->cells = std::move(again);
+	perf_feature_add(PERF_OBSTACLE_CELLS_WORKER, job->got.size() - job->counted);
+	job->counted = job->got.size();
+}
+
+// Main thread: takes in the requests that are done. One whose cells asked for shape libraries starts them on workers
+// and goes off again once they are in.
+void RockField3D::_obstacle_requests_finish() {
+	_detail_reap(false);
+	if (obstacle_requests.is_empty()) {
+		return;
+	}
+	_collect_libraries(false);
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	for (uint32_t i = 0; i < obstacle_requests.size();) {
+		ObstacleRequest *job = obstacle_requests[i];
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID) {
+			if (!pool->is_task_completed(job->task)) {
+				i++;
+				continue;
+			}
+			pool->wait_for_task_completion(job->task);
+			job->task = WorkerThreadPool::INVALID_TASK_ID;
+			LocalVector<uint32_t> start;
+			for (uint32_t k : job->missing) {
+				if (!libraries.has(k) && !library_builds.has(k)) {
+					start.push_back(k);
+				}
+			}
+			if (!start.is_empty()) {
+				LibraryBuild *b = _start_libraries(start);
+				for (uint32_t k : start) {
+					library_builds.insert(k, b);
+				}
+			}
+		}
+		if (!job->missing.is_empty()) {
+			bool built = true;
+			for (uint32_t k : job->missing) {
+				built = built && libraries.has(k);
+			}
+			if (built) {
+				job->missing.clear();
+				job->state.store(0);
+				job->task = pool->add_native_task(&RockField3D::_obstacle_request_job, job, false, "RockField3D obstacle cells");
+			}
+			i++;
+			continue;
+		}
+		_apply_holes(job->holes);
+		for (KeyValue<Vector3i, ObstacleCell> &kv : job->got) {
+			obstacle_waiting.erase(kv.key);
+			if (!obstacle_cache.has(kv.key)) { // (a get_obstacles() meanwhile placed it too)
+				obstacle_cache.insert(kv.key, std::move(kv.value));
+			}
+		}
+		// The drawn relief can change without stopping the job: kept for other runs only when the inputs are still those
+		// it was named after.
+		String base;
+		if (!job->zones.is_empty() && _obstacle_cache_base(job->gen, base) && base == job->base) {
+			_obstacle_store(job->zones);
+		}
+		memdelete(job);
+		obstacle_requests.remove_at(i);
+	}
+}
+
+// Before anything the jobs read changes. One still queued is not waited for: it returns at once when its turn comes.
+void RockField3D::_obstacle_requests_cancel() {
+	for (ObstacleRequest *job : obstacle_requests) {
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID) {
+			int queued = 0;
+			if (job->state.compare_exchange_strong(queued, 2)) {
+				obstacle_orphans.push_back(job);
+				continue;
+			}
+			job->cancel.set();
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		}
+		memdelete(job);
+	}
+	obstacle_requests.clear();
+	obstacle_waiting.clear();
+}
+
+bool RockField3D::request_obstacles(const Rect2 &p_rect) {
+	_obstacle_requests_finish();
+	LocalVector<Vector3i> missing;
+	_obstacle_missing(p_rect, missing);
+	if (missing.is_empty()) {
+		return true;
+	}
+	TerrainGenerator3D *gen = _get_generator();
+	if (!gen || !cell_threads || (cave_mouths && layer_enabled[LAYER_LANDFORM])) {
+		return true; // get_obstacles() places them (as the drawn cells: a cave mouth opens the terrain as it is placed)
+	}
+	if (obstacle_requests.size() >= OBSTACLE_REQUESTS) {
+		return false;
+	}
+	ObstacleRequest *job = nullptr;
+	for (const Vector3i &k : missing) {
+		if (obstacle_waiting.has(k)) {
+			continue;
+		}
+		if (!job) {
+			job = memnew(ObstacleRequest);
+		}
+		obstacle_waiting.insert(k);
+		job->cells.push_back(k);
+	}
+	if (!job) {
+		return false; // all of them on their way
+	}
+	_prepare_rivers(); // read by the workers
+	job->field = this;
+	job->gen = gen;
+	if (WorldCache::is_enabled() && !_obstacle_cache_base(gen, job->base)) {
+		job->base = String();
+	}
+	job->task = WorkerThreadPool::get_singleton()->add_native_task(&RockField3D::_obstacle_request_job, job, false, "RockField3D obstacle cells");
+	obstacle_requests.push_back(job);
+	return false;
+}
+
+PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_size) {
+	// BERLENGA_SLOW_TICK_MS=N (the tree's slow step trace): a call longer than N ms prints its parts.
+	static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
+	const uint64_t t_start = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
+	uint64_t t_key = t_start, t_load = t_start, t_place = t_start;
+	// The cells not held yet: placed on the worker threads in batches (a whole-world query places thousands).
+	LocalVector<Vector3i> missing;
+	_obstacle_missing(p_rect, missing);
+	const uint32_t asked = missing.size();
+	perf_feature_add(PERF_OBSTACLE_CELLS_MAIN, asked);
 	const uint32_t BATCH = 512;
 	TerrainGenerator3D *gen = _get_generator();
-	// The world cache (world_cache.h): each 512 m zone's missing cells, loaded when the same cells were placed from
-	// the same inputs before (the same bytes), else placed below and stored.
 	String cache_base;
-	HashMap<Vector3i, LocalVector<Vector3i>> zones; // zone: its missing cells, in order
-	HashMap<Vector3i, String> zone_names;
-	if (!missing.is_empty() && WorldCache::is_enabled() && _obstacle_cache_base(gen, cache_base)) {
-		for (const Vector3i &k : missing) {
-			zones[rf_obstacle_zone(k, _cell_size(Layer(k.x)))].push_back(k);
-		}
-		LocalVector<Vector3i> rest;
-		for (const KeyValue<Vector3i, LocalVector<Vector3i>> &z : zones) {
-			WorldCacheKey key("rocks");
-			const CharString b = cache_base.utf8();
-			key.bytes(b.get_data(), b.length());
-			key.value(z.key);
-			key.array(z.value.ptr(), z.value.size());
-			const String name = key.finish();
-			Vector<uint8_t> data;
-			bool ok = WorldCache::load_any("rocks", name, data);
-			LocalVector<ObstacleCell> got;
-			if (ok) {
-				// Per cell: count, then the obstacles, sizes and heights.
-				const uint8_t *r = data.ptr();
-				const uint8_t *end = r + data.size();
-				for (uint32_t c = 0; c < z.value.size() && ok; c++) {
-					uint32_t n = 0;
-					if (end - r < int64_t(sizeof(n))) {
-						ok = false;
-						break;
-					}
-					memcpy(&n, r, sizeof(n));
-					r += sizeof(n);
-					const size_t need = size_t(n) * (sizeof(Vector4) + 2 * sizeof(float));
-					if (size_t(end - r) < need) {
-						ok = false;
-						break;
-					}
-					ObstacleCell cell;
-					cell.obstacles.resize(n);
-					cell.sizes.resize(n);
-					cell.heights.resize(n);
-					memcpy(cell.obstacles.ptr(), r, sizeof(Vector4) * n);
-					r += sizeof(Vector4) * n;
-					memcpy(cell.sizes.ptr(), r, sizeof(float) * n);
-					r += sizeof(float) * n;
-					memcpy(cell.heights.ptr(), r, sizeof(float) * n);
-					r += sizeof(float) * n;
-					got.push_back(std::move(cell));
-				}
-				ok = ok && r == end;
-			}
-			if (ok) {
-				for (uint32_t c = 0; c < z.value.size(); c++) {
-					obstacle_cache.insert(z.value[c], std::move(got[c]));
-				}
-			} else {
-				zone_names.insert(z.key, name);
-				for (const Vector3i &k : z.value) {
-					rest.push_back(k);
-				}
-			}
-		}
-		missing = std::move(rest);
+	const bool keyed = !missing.is_empty() && WorldCache::is_enabled() && _obstacle_cache_base(gen, cache_base);
+	if (slow_ms > 0.0f) {
+		t_key = OS::get_singleton()->get_ticks_usec();
+	}
+	LocalVector<ObstacleZone> zones;
+	if (keyed) {
+		_obstacle_load(cache_base, missing, zones, obstacle_cache);
+	}
+	if (slow_ms > 0.0f) {
+		t_load = OS::get_singleton()->get_ticks_usec();
 	}
 	if (!missing.is_empty()) {
 		_prepare_rivers(); // read by the workers: built here, on the main thread, before any of them start
@@ -10173,66 +10450,13 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 		for (uint32_t i = 0; i < n; i++) {
 			_apply_holes(placed[i].holes);
 			ObstacleCell cell;
-			for (const Stone &st : placed[i].stones) {
-				if (key_family(st.library) == RockGenerator::FAMILY_LEDGE) {
-					// A ledge slab: its plan (long along the lip) as a row of circles a depth apart, each as wide as
-					// the slab is deep, at the bench's height; its top lies flush with the bench (height 0).
-					const Library *lib = libraries.getptr(st.library);
-					if (!lib || st.variant >= lib->axes.size()) {
-						continue;
-					}
-					const Vector3 ax = lib->axes[st.variant];
-					const Vector3 xa = st.basis.get_column(0).normalized(), ya = st.basis.get_column(1).normalized();
-					const real_t half_len = ax.x * st.scale, half_depth = ax.z * st.scale;
-					const Vector3 top_c = st.position + ya * (ax.y * st.scale);
-					const int n_c = MAX(1, int(Math::ceil(half_len / half_depth)));
-					for (int k = 0; k < n_c; k++) {
-						const real_t t = n_c == 1 ? 0.0 : (real_t(k) / real_t(n_c - 1) * 2.0 - 1.0) * (half_len - half_depth);
-						const Vector3 c = top_c + xa * t;
-						cell.obstacles.push_back(Vector4(c.x, c.y, c.z, half_depth));
-						cell.sizes.push_back(2.0f * half_depth);
-						cell.heights.push_back(0.0f);
-					}
-					continue;
-				}
-				if (st.footprint > 0.0f) {
-					cell.obstacles.push_back(Vector4(st.position.x, st.ground, st.position.z, st.footprint));
-					cell.sizes.push_back(2.0f * st.scale);
-					// Its top: the hull's support straight up when the shape is built (as get_stones), else
-					// about 0.7 b (the c axis) over the origin, where the mesh's base sits.
-					real_t top = st.position.y + 1.4f * st.scale;
-					const Library *lib = libraries.getptr(st.library);
-					if (lib && st.variant < lib->hulls.size() && !lib->hulls[st.variant].is_empty()) {
-						const PackedVector3Array &hull = lib->hulls[st.variant];
-						real_t best = -1e20;
-						for (int h = 0; h < hull.size(); h++) {
-							best = MAX(best, st.basis.rows[1].dot(hull[h]));
-						}
-						top = st.position.y + best;
-					}
-					cell.heights.push_back(MAX(float(top - st.ground), 0.0f));
-				}
-			}
+			_obstacle_cell(placed[i].stones, cell);
 			obstacle_cache.insert(missing[b0 + i], std::move(cell));
 		}
 	}
-	for (const KeyValue<Vector3i, String> &zn : zone_names) {
-		Vector<uint8_t> data;
-		for (const Vector3i &k : zones[zn.key]) {
-			const ObstacleCell &cell = obstacle_cache[k];
-			const uint32_t n = cell.obstacles.size();
-			const int64_t at = data.size();
-			data.resize(at + sizeof(n) + size_t(n) * (sizeof(Vector4) + 2 * sizeof(float)));
-			uint8_t *w = data.ptrw() + at;
-			memcpy(w, &n, sizeof(n));
-			w += sizeof(n);
-			memcpy(w, cell.obstacles.ptr(), sizeof(Vector4) * n);
-			w += sizeof(Vector4) * n;
-			memcpy(w, cell.sizes.ptr(), sizeof(float) * n);
-			w += sizeof(float) * n;
-			memcpy(w, cell.heights.ptr(), sizeof(float) * n);
-		}
-		WorldCache::store("rocks", zn.value, data.ptr(), data.size());
+	_obstacle_store(zones);
+	if (slow_ms > 0.0f) {
+		t_place = OS::get_singleton()->get_ticks_usec();
 	}
 	PackedVector4Array out;
 	for (int l = 0; l < LAYER_MAX; l++) {
@@ -10252,6 +10476,12 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 					}
 				}
 			}
+		}
+	}
+	if (slow_ms > 0.0f) {
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		if (double(now - t_start) / 1000.0 > slow_ms) {
+			print_line(vformat("ROCKS SLOW OBSTACLES: %.1f ms: key %.1f, read %.1f, placed %.1f, gathered %.1f; %d cells asked, %d of them placed", double(now - t_start) / 1000.0, double(t_key - t_start) / 1000.0, double(t_load - t_key) / 1000.0, double(t_place - t_load) / 1000.0, double(now - t_place) / 1000.0, asked, missing.size()));
 		}
 	}
 	return out;
@@ -11096,33 +11326,17 @@ void RockField3D::_update_contact(bool p_force) {
 	if (!p_force && !contact_dirty && origin == contact_origin) {
 		return;
 	}
+	const Rect2 reach = Rect2(origin, Vector2(CONTACT_SIZE, CONTACT_SIZE)).grow(4.0);
+	if (!p_force && !request_obstacles(reach)) {
+		return; // its stones are being placed on workers
+	}
 	contact_dirty = false;
 	contact_origin = origin;
 	ContactJob *job = memnew(ContactJob);
 	job->start = OS::get_singleton()->get_ticks_usec();
 	job->origin = origin;
-	const TerrainGenerator3D *gen = _get_generator();
-	const PackedVector4Array obs = get_obstacles(Rect2(origin, Vector2(CONTACT_SIZE, CONTACT_SIZE)).grow(4.0), 0.1);
-	job->obstacles.resize(obs.size());
-	job->uphill.resize(obs.size());
-	job->damp_share.resize(obs.size());
-	for (int i = 0; i < obs.size(); i++) {
-		const Vector4 o = obs[i];
-		// Uphill from the ground's gradient round the foot.
-		Vector2 up;
-		real_t slope = 0.0;
-		if (gen) {
-			const real_t e = MAX(real_t(0.5), real_t(o.w));
-			up = Vector2(rf_height(gen, Vector3(o.x + e, 0, o.z)) - rf_height(gen, Vector3(o.x - e, 0, o.z)), rf_height(gen, Vector3(o.x, 0, o.z + e)) - rf_height(gen, Vector3(o.x, 0, o.z - e))) / (2.0 * e);
-			slope = up.length();
-			up = slope > 1e-4 ? up / slope : Vector2();
-		}
-		job->obstacles[i] = Vector4(o.x, o.z, o.w, slope);
-		// Scree drains: stones on talus keep no damp ring (it read as a dirty smudge on dry grey talus), only a
-		// faint one; the banked fines stay.
-		job->damp_share[i] = gen ? 1.0f - 0.85f * float(Math::smoothstep(real_t(0.25), real_t(0.5), real_t(gen->get_talus(Vector3(o.x, 0, o.z))))) : 1.0f;
-		job->uphill[i] = up;
-	}
+	job->gen = _get_generator();
+	job->stones = get_obstacles(reach, 0.1);
 	contact_job = job;
 	// High priority: a job of about 0.1 s that the ground waits on.
 	contact_task = WorkerThreadPool::get_singleton()->add_native_task(&RockField3D::_contact_job, job, true, "RockField3D contact map");
@@ -11140,10 +11354,23 @@ void RockField3D::_contact_job(void *p_job) {
 	job->data.resize(R * R * 2);
 	uint8_t *w = job->data.ptrw();
 	memset(w, 0, job->data.size());
-	for (uint32_t i = 0; i < job->obstacles.size(); i++) {
-		const Vector4 o = job->obstacles[i];
+	const TerrainGenerator3D *gen = job->gen;
+	for (int i = 0; i < job->stones.size(); i++) {
+		const Vector4 st = job->stones[i];
+		// Uphill from the ground's gradient round the foot.
+		Vector2 up;
+		real_t slope = 0.0;
+		if (gen) {
+			const real_t e = MAX(real_t(0.5), real_t(st.w));
+			up = Vector2(rf_height(gen, Vector3(st.x + e, 0, st.z)) - rf_height(gen, Vector3(st.x - e, 0, st.z)), rf_height(gen, Vector3(st.x, 0, st.z + e)) - rf_height(gen, Vector3(st.x, 0, st.z - e))) / (2.0 * e);
+			slope = up.length();
+			up = slope > 1e-4 ? up / slope : Vector2();
+		}
+		const Vector4 o = Vector4(st.x, st.z, st.w, slope);
+		// Scree drains: stones on talus keep no damp ring (it read as a dirty smudge on dry grey talus), only a
+		// faint one; the banked fines stay.
+		const float damp_share = gen ? 1.0f - 0.85f * float(Math::smoothstep(real_t(0.25), real_t(0.5), real_t(gen->get_talus(Vector3(st.x, 0, st.z))))) : 1.0f;
 		const real_t r = o.z;
-		const Vector2 up = job->uphill[i];
 		// The damp ring: about the radius wide (at least 25 cm, so small stones still show one), falling off smoothly.
 		const real_t ring = MAX(real_t(0.25), real_t(1.0) * r);
 		const real_t bank = ring * 2.5; // the banked fines reach further out uphill
@@ -11166,8 +11393,8 @@ void RockField3D::_contact_job(void *p_job) {
 				const real_t sf = CLAMP(1.0 - out / span, 0.0, 1.0);
 				const real_t fines = sf * sf * (3.0 - 2.0 * sf) * Math::lerp(real_t(0.45), real_t(1.0), u * uphill_w);
 				uint8_t *px = w + (z * R + x) * 2;
-				px[0] = MAX(px[0], uint8_t(CLAMP(damp * size_w * job->damp_share[i] * 255.0, 0.0, 255.0)));
-				px[1] = MAX(px[1], uint8_t(CLAMP(fines * size_w * (0.5f + 0.5f * job->damp_share[i]) * 255.0, 0.0, 255.0)));
+				px[0] = MAX(px[0], uint8_t(CLAMP(damp * size_w * damp_share * 255.0, 0.0, 255.0)));
+				px[1] = MAX(px[1], uint8_t(CLAMP(fines * size_w * (0.5f + 0.5f * damp_share) * 255.0, 0.0, 255.0)));
 			}
 		}
 	}
@@ -12341,7 +12568,8 @@ void RockField3D::_kit_base_update() {
 	const WorldGround *wg = WorldContracts::ground();
 	if (gen && WorldCache::is_enabled() && cliff_kit && !(wg && wg->get_script_instance())) {
 		WorldCacheKey key("rocks_kit_base");
-		gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+		const CharString ground = gen->get_result_key().utf8();
+		key.bytes(ground.get_data(), ground.length());
 		bool ok = true;
 		if (const LocalVector<WorldReliefProvider *> *rel = WorldContracts::relief_providers_list()) {
 			key.value(uint64_t(rel->size()));
@@ -12369,6 +12597,24 @@ void RockField3D::_on_kit_generator_changing() {
 	// tiles and cells they leave go missing and are placed again on the new ground as the field streams.
 	_detail_cancel();
 	_coarse_cancel();
+	_obstacle_requests_cancel();
+	// The cover, frost and contact maps' jobs as well; the maps are made again on the new ground, the old ones shown
+	// meanwhile.
+	if (cover_job) {
+		if (cover_job->task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(cover_job->task);
+		}
+		memdelete(cover_job);
+		cover_job = nullptr;
+	}
+	{
+		MutexLock lock(cover_data_mutex);
+		cover_valid[0] = cover_valid[1] = false;
+	}
+	_finish_frost_map(true);
+	frost_map_origin = Vector2(1e30, 1e30);
+	_finish_contact(true);
+	contact_dirty = true;
 	// The far tier's placement jobs read the ground too (heights, rivers): waited for and dropped (their blocks were
 	// placed on the old ground), the blocks already down kept; the next look places the missing ones again.
 	for (KeyValue<Vector3i, FarJob *> &kv : far_jobs) {
@@ -13356,6 +13602,7 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("build_area", "rect"), &RockField3D::build_area);
 	ClassDB::bind_method(D_METHOD("finish_streaming", "max_msec"), &RockField3D::finish_streaming, DEFVAL(600000.0));
 	ClassDB::bind_method(D_METHOD("clear"), &RockField3D::clear);
+	ClassDB::bind_method(D_METHOD("request_obstacles", "rect"), &RockField3D::request_obstacles);
 	ClassDB::bind_method(D_METHOD("get_obstacles", "rect", "min_size"), &RockField3D::get_obstacles, DEFVAL(0.25));
 	ClassDB::bind_method(D_METHOD("get_wind_obstacles", "rect"), &RockField3D::get_wind_obstacles);
 	ClassDB::bind_method(D_METHOD("set_wind_obstacles", "enabled"), &RockField3D::set_wind_obstacles);

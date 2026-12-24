@@ -642,6 +642,14 @@ since stones sample the ground everywhere. Proof: the obstacles' hash (1,167,958
 log match cold and warm; 129 s to 0.5 s. The warm run builds fewer shape libraries during setup (only those the
 drawn cells ask for), which only saves time and memory.
 
+The ground's part of that key (24 Dec 2026): `get_obstacles` made the key anew at every call that found a square it did
+not hold yet, on foot from the plants each time new ground comes into reach, and went through the whole result twice for
+it (its own key, and Landscape3D's relief state). The result only changes in `generate()`, `apply_touch_ups()`, the hole
+calls and `clear_result()`, so `TerrainGenerator3D::get_result_key()` goes through it once after each of those and
+keeps the name. The rock cells, the cliff kit and the landscape's height pages use it. Their pieces are stored under new
+names, so the first launch after this change makes them again. Test: `docs/bench/rocks/ground_key_test.gd`, with
+`BERLENGA_RESULT_KEY_CHECK=1`, which works every asked-for name out anew and reports one that is out of date.
+
 Snow climate (31 s): not cached. Its bake reads the fire, frozen ground, obstacle lee and salt contracts at every
 step, so a sound key would need every one of those systems' state.
 

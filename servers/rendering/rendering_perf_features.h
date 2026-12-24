@@ -148,6 +148,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_MOVES_AHEAD, // Of those, with every new height sampled in the frames before.
 	PERF_GROUND_HEIGHTS_AHEAD, // Heights it read for the place a walk comes to next.
 	PERF_GROUND_HEIGHTS_ON_WORKERS, // Of those, on a worker.
+	PERF_OBSTACLE_CELLS_WORKER, // RockField3D's cells of stones the plants keep out of, placed or read on workers.
+	PERF_OBSTACLE_CELLS_MAIN, // The same in get_obstacles(), the frame waiting for them.
 	PERF_RELIEF_MOVES, // Times Landscape3D's relief map stepped.
 	PERF_RELIEF_MOVES_SPREAD, // Of those, drawn over the frames before.
 	PERF_CONTACT_MAPS, // Contact maps the waters built.
@@ -410,6 +412,8 @@ inline Dictionary perf_features_get() {
 		"ground_moves_ahead",
 		"ground_heights_ahead",
 		"ground_heights_on_workers",
+		"obstacle_cells_worker",
+		"obstacle_cells_main",
 		"relief_moves",
 		"relief_moves_spread",
 		"contact_maps",

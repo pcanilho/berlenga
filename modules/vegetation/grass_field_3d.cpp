@@ -5005,6 +5005,7 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 	// The first fill all at once (a scene's first frame), then within a budget a frame.
 	const bool first = ring_tiles.is_empty();
 	const bool at_once = first || max_tiles_per_frame <= 0 || still_shot || Engine::get_singleton()->is_editor_hint();
+	uint32_t rocks_waiting = 0;
 	for (const Want &w : want) {
 		if (!first && (OS::get_singleton()->get_ticks_usec() - t0) > uint64_t(RING_BUDGET_MSEC * 1000.0f)) {
 			break;
@@ -5021,7 +5022,14 @@ void GrassField3D::_update_rings(const Vector2 &p_center, TerrainDataMap3D *p_ma
 				continue;
 			}
 			const float ring_size = RING_TILE * float(1 << w.key.z);
-			_rocks_for(Rect2(w.key.x * ring_size, w.key.y * ring_size, ring_size, ring_size));
+			const Rect2 tile_rect(w.key.x * ring_size, w.key.y * ring_size, ring_size, ring_size);
+			if (!at_once && !_rocks_ready(tile_rect)) {
+				if (++rocks_waiting >= FILL_JOBS) {
+					break;
+				}
+				continue; // Its stones are being placed on workers: the tile waits, not the frame.
+			}
+			_rocks_for(tile_rect);
 			// Built for a quarter of the tile nearer than now, so walking does not rebuild it every step.
 			const float near_d = MAX(w.d - 0.25f * ring_size, 0.0f);
 			job = _begin_ring(w.key, near_d, p_map);
@@ -8531,6 +8539,7 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 	fill_clock++;
 	int built = 0;
 	uint64_t rocks_usec = 0;
+	uint32_t rocks_waiting = 0;
 	uint64_t build_usec = 0;
 	for (const Want &w : want) {
 		if (max_tiles_per_frame > 0 && built >= max_tiles_per_frame) {
@@ -8556,7 +8565,14 @@ void GrassField3D::_update_tiles(const Vector3 &p_center) {
 			continue;
 		}
 		const uint64_t tr0 = OS::get_singleton()->get_ticks_usec();
-		_rocks_for(Rect2(w.tile.x * tile_size, w.tile.y * tile_size, tile_size, tile_size));
+		const Rect2 tile_rect(w.tile.x * tile_size, w.tile.y * tile_size, tile_size, tile_size);
+		if (!at_once && !_rocks_ready(tile_rect)) {
+			if (++rocks_waiting >= FILL_JOBS) {
+				break;
+			}
+			continue; // As the far ring's.
+		}
+		_rocks_for(tile_rect);
 		rocks_usec += OS::get_singleton()->get_ticks_usec() - tr0;
 		const uint64_t tb0 = OS::get_singleton()->get_ticks_usec();
 		// Crops, and tiles a keep-out area thins, are built on the CPU.
@@ -10317,6 +10333,13 @@ void GrassField3D::set_rock_obstacle_min(float p_size) {
 
 void GrassField3D::set_rock_footprint_max(float p_radius) {
 	rock_footprint_max = MAX(p_radius, 0.0f);
+}
+
+bool GrassField3D::_rocks_ready(const Rect2 &p_rect) {
+	if (rock_field.is_empty() || !is_inside_tree()) {
+		return true;
+	}
+	return rock_cache.ready(get_node_or_null(rock_field), p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f));
 }
 
 void GrassField3D::_rocks_for(const Rect2 &p_rect) {
