@@ -285,6 +285,7 @@ public:
 
 		bool unshaded = false;
 		bool uses_vertex = false;
+		bool uses_position = false;
 		bool uses_sss = false;
 		bool uses_transmittance = false;
 		bool uses_screen_texture = false;
@@ -382,6 +383,7 @@ public:
 	RID debug_shadow_splits_material_shader;
 	RID debug_shadow_splits_material;
 	RID default_shader_rd;
+	RID default_multiview_shader_rd; // Made on first use: get_default_shader_rd(true).
 	RID default_shader_sdfgi_rd; // The default material's SDF variant, once the SDF group is enabled.
 
 	RID default_vec4_xform_buffer;
@@ -415,6 +417,8 @@ public:
 	void enable_sdf_shader_group();
 	void enable_depth_shader_group();
 	bool is_multiview_shader_group_enabled() const;
+	// The shader a render pass set is made for: under multiview its screen textures are arrays.
+	RID get_default_shader_rd(bool p_is_multiview = false);
 };
 
 } // namespace RendererSceneRenderImplementation

@@ -39,22 +39,27 @@ bool RenderForwardMobile::_mm_cull_enabled() const {
 void RenderForwardMobile::_mm_cull_init() {
 	MultiMeshCull &c = mm_cull;
 	RD *rd = RD::get_singleton();
+	Vector<uint8_t> zero;
+	zero.resize_initialized(80);
+	c.no_list_buffer = rd->storage_buffer_create(64, zero.slice(0, 64));
+	// Phones with Vulkan 1.0 drivers (Adreno 5xx, Mali-T8xx) allow 4 storage buffers a stage: there every record is
+	// drawn, as with the setting off.
+	const uint64_t storage_buffers = rd->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE);
+	if (storage_buffers < MM_CULL_STORAGE_BUFFERS) {
+		print_verbose(vformat("MultiMesh culling is off: it needs %d storage buffers per shader stage, this GPU allows %d.", MM_CULL_STORAGE_BUFFERS, storage_buffers));
+		return;
+	}
 	Vector<String> modes;
 	modes.push_back("\n#define MODE_CULL\n");
 	modes.push_back("\n#define MODE_FILL\n");
 	modes.push_back("\n#define MODE_ORDER\n"); // Blended MultiMeshes' lists back in record order.
-	c.shader.initialize(modes);
+	c.shader.initialize(modes, "\n#define MM_CULL_BASIC\n"); // Set 0 holds only the buffers bound below.
 	c.shader_version = c.shader.version_create();
 	c.pipeline_cull = rd->compute_pipeline_create(c.shader.version_get_shader(c.shader_version, 0));
 	c.pipeline_fill = rd->compute_pipeline_create(c.shader.version_get_shader(c.shader_version, 1));
 	c.pipeline_order = rd->compute_pipeline_create(c.shader.version_get_shader(c.shader_version, 2));
 	c.first_instance = rd->has_feature(RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE);
 
-	Vector<uint8_t> zero;
-	zero.resize_initialized(80);
-	for (RID &b : c.dummy_buffers) {
-		b = rd->storage_buffer_create(64, zero.slice(0, 64));
-	}
 	// Set 2 (_mm_cull_dispatch()): no depth pyramid (Job.flags never asks for it), the UBO's enabled 0.
 	c.occlusion_buffer = rd->uniform_buffer_create(80, zero);
 }
@@ -62,13 +67,8 @@ void RenderForwardMobile::_mm_cull_init() {
 void RenderForwardMobile::_mm_cull_free() {
 	MultiMeshCull &c = mm_cull;
 	RD *rd = RD::get_singleton();
-	const RID owned[] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.occlusion_buffer };
+	const RID owned[] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.occlusion_buffer, c.no_list_buffer };
 	for (const RID &r : owned) {
-		if (r.is_valid()) {
-			rd->free_rid(r);
-		}
-	}
-	for (const RID &r : c.dummy_buffers) {
 		if (r.is_valid()) {
 			rd->free_rid(r);
 		}
@@ -146,11 +146,11 @@ void RenderForwardMobile::_mm_cull_begin() {
 	if (remade || c.frame_set.is_null() || !rd->uniform_set_is_valid(c.frame_set)) {
 		Vector<RD::Uniform> uniforms;
 		const RID own[5] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer };
-		for (int i = 0; i < 16; i++) {
+		for (int i = 0; i < 5; i++) {
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 			u.binding = i;
-			u.append_id(i < 5 ? own[i] : c.dummy_buffers[i - 5]);
+			u.append_id(own[i]);
 			uniforms.push_back(u);
 		}
 		c.frame_set = rd->uniform_set_create(uniforms, c.shader.version_get_shader(c.shader_version, 0), 0);
@@ -189,6 +189,15 @@ void RenderForwardMobile::_mm_cull_set_view(const Projection &p_projection, cons
 	// instance's LOD. A cascade's texel floor too (shadow_lod_floor, set only with cached shadows,
 	// docs/ideas/mobile-shadow-caching.md), as _fill_render_list() takes it.
 	c.view_eye = p_scene_data ? p_scene_data->main_cam_transform.origin : p_transform.origin;
+	// A cached shadow layer, as in Forward+ (_mm_cull_view()): the ranges go by the held eye the casters' page
+	// signatures count (RendererSceneCull::_shadow_record_signature()), not by the camera of the frame that drew it. A
+	// lamp's kept layer does the same (_lamp_record_signature()); its moving casters, drawn again each frame, go by the
+	// camera.
+	const bool orthogonal = p_projection.is_orthogonal();
+	c.view_camera_free = p_shadow && p_scene_data && (orthogonal ? p_scene_data->lod_distance_multiplier == 0.0f : !c.lamp_moving_casters);
+	if (c.view_camera_free) {
+		c.view_eye = c.shadow_record_eye; // A cascade's LODs go by the floor alone, wherever it is.
+	}
 	c.view_lod_threshold = 0.0f;
 	if (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_lod") && p_scene_data && !p_scene_data->cam_orthogonal && p_scene_data->screen_mesh_lod_threshold > 0.0f) {
 		c.view_lod_multiplier = p_scene_data->lod_distance_multiplier;
@@ -313,9 +322,17 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		MultiMeshCullJobRD job = {};
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
 		// The mesh's box (custom AABB when set), grown by a third of its longest side for wind and other vertex motion,
-		// or by the material's declared vertex_motion_bound when larger.
+		// or by what the instance declares its material moves a vertex when larger (its vertex_motion_bound, or the room
+		// its node leaves past the MultiMesh's box).
 		AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), inst->motion_bound);
+		float reach = 0.0f;
+		for (const GeometryInstanceSurfaceDataCache *s = inst->surface_caches; s; s = s->next) {
+			if (s->shader && (s->shader->uses_vertex || s->shader->writes_modelview_or_projection)) {
+				reach = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
+				break;
+			}
+		}
+		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), MAX(inst->motion_bound, reach));
 		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
 		job.aabb_position[0] = aabb.position.x;
 		job.aabb_position[1] = aabb.position.y;
@@ -342,7 +359,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.range[1] = inst->fade_near_end;
 		job.range[2] = inst->fade_far_begin;
 		job.range[3] = inst->fade_far_end;
-		job.cull_flags = layout.cull_flags;
+		job.cull_flags = c.view_camera_free ? 0xFFFFFFFF : layout.cull_flags;
 		job.state_time = c.frame_time;
 		job.lod_bands = bands;
 		job.lod_first = p_lod_index;
@@ -476,5 +493,5 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 }
 
 RID RenderForwardMobile::_mm_cull_list_buffer() const {
-	return mm_cull.list_buffer.is_valid() ? mm_cull.list_buffer : mm_cull.dummy_buffers[0];
+	return mm_cull.list_buffer.is_valid() ? mm_cull.list_buffer : mm_cull.no_list_buffer;
 }

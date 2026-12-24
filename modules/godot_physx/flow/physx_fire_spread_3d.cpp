@@ -24,6 +24,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/object/class_db.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/hashfuncs.h"
 #include "core/templates/sort_array.h"
 #include "scene/3d/decal.h"
@@ -31,9 +32,12 @@
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
 
-#include "modules/modules_enabled.gen.h" // For weather.
+#include "modules/modules_enabled.gen.h" // For vegetation and weather.
 #ifdef MODULE_WEATHER_ENABLED
 #include "modules/weather/weather_lightning_3d.h"
+#endif
+#ifdef MODULE_VEGETATION_ENABLED
+#include "modules/vegetation/vegetation_motion_bound.h"
 #endif
 #include "modules/world/world_contracts.h"
 
@@ -1856,6 +1860,13 @@ void PhysXFireSpread3D::_update_maps() {
 	}
 	const FuelModel &m = _model(fuel_type);
 	const float h = cell_size;
+#ifdef MODULE_VEGETATION_ENABLED
+	// Where the state moved by a step of the sixteen that shape the plants (stubble, burnt leaves, bare twigs), in blocks
+	// of cells: the plants there redraw their kept shadows, which know the wind's sway only.
+	constexpr int SHAPE_BLOCK = 16;
+	const auto shape_step = [](float p_value) { return int(p_value * 15.99f); };
+	HashSet<Vector2i> shape_blocks;
+#endif
 	for (int z = band_z0; z <= band_z1; z++) {
 		for (int x = band_x0; x <= band_x1; x++) {
 			const uint32_t i = z * nx + x;
@@ -1946,7 +1957,15 @@ void PhysXFireSpread3D::_update_maps() {
 			if (!crown_char.is_empty()) {
 				wood_g = MAX(wood_g, crown_glow[i]);
 			}
-			state_image->set_pixel(x, z, Color(MAX(cover * MAX(burnt, 0.3f), crown_char.is_empty() ? 0.0f : crown_char[i]), wood_g, Math::sqrt(MIN(peak_flame[i] / 32.0f, 1.0f)), Math::sqrt(MIN(peak_scorch[i] / 48.0f, 1.0f))));
+			const Color state(MAX(cover * MAX(burnt, 0.3f), crown_char.is_empty() ? 0.0f : crown_char[i]), wood_g, Math::sqrt(MIN(peak_flame[i] / 32.0f, 1.0f)), Math::sqrt(MIN(peak_scorch[i] / 48.0f, 1.0f)));
+#ifdef MODULE_VEGETATION_ENABLED
+			// The glow (g) is light, not shape.
+			const Color was = state_image->get_pixel(x, z);
+			if (shape_step(was.r) != shape_step(state.r) || shape_step(was.b) != shape_step(state.b) || shape_step(was.a) != shape_step(state.a)) {
+				shape_blocks.insert(Vector2i(x / SHAPE_BLOCK, z / SHAPE_BLOCK));
+			}
+#endif
+			state_image->set_pixel(x, z, state);
 		}
 	}
 	char_texture->update(char_image);
@@ -1960,6 +1979,22 @@ void PhysXFireSpread3D::_update_maps() {
 	rs->global_shader_parameter_set("fire_age_map", age_texture);
 	rs->global_shader_parameter_set("fire_char_rect", Color(o.x, o.z, size.x, size.y));
 	WorldContracts::publish_fire_shading(); // The leaves take their fire code (burnt leaves discard).
+#ifdef MODULE_VEGETATION_ENABLED
+	if (is_inside_tree()) {
+		LocalVector<Rect2> burnt;
+		for (const Vector2i &block : shape_blocks) {
+			const Vector2i from = block * SHAPE_BLOCK;
+			const Vector2i to(MIN(from.x + SHAPE_BLOCK, nx) - 1, MIN(from.y + SHAPE_BLOCK, nz) - 1);
+			Rect2 rect;
+			for (int c = 0; c < 4; c++) {
+				const Vector3 at = _cell_world(c & 1 ? to.x : from.x, c & 2 ? to.y : from.y);
+				rect = c == 0 ? Rect2(Vector2(at.x, at.z), Size2()) : rect.expand(Vector2(at.x, at.z));
+			}
+			burnt.push_back(rect.grow(cell_size));
+		}
+		VegetationMotionBound::shape_changed_in(get_tree(), burnt);
+	}
+#endif
 }
 
 void PhysXFireSpread3D::_build_flow() {

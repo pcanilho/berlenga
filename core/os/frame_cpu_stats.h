@@ -54,6 +54,7 @@ public:
 		DRAW_END_FRAME_WAIT, // of which: the frame pacing fence wait (GPU still on an older frame)
 		DRAW_NOTIFIERS, // visibility notifiers
 		DRAW_POST_STEPS, // frame drawn callbacks, profile readback
+		RENDER_QUEUE, // the render thread's queued server calls, _draw left out (Separate thread model)
 		// Frame setup (RendererSceneCull::update and canvas update).
 		SETUP_INDEXERS, // BVH incremental optimisation
 		SETUP_SCENE_RENDER, // dirty skies, fog settings
@@ -66,6 +67,12 @@ public:
 		SETUP_PARTS_REFRESH, // MultiMesh mesh parts refresh
 		SETUP_PARTICLE_COLLIDERS,
 		SETUP_CANVAS,
+		// Shadow maps on the render thread, after the scene cull listed their casters (part of DRAW_VIEWPORTS).
+		SHADOW_LIST, // each view's surfaces listed, with their levels of detail
+		SHADOW_SORT,
+		SHADOW_INSTANCES, // instance data written, equal neighbours joined into instanced draws
+		SHADOW_SETS, // cull jobs sent, instance buffers flushed, a uniform set per pass
+		SHADOW_RECORD, // draws recorded into the RenderingDevice's lists
 		PART_MAX,
 	};
 
@@ -85,6 +92,9 @@ public:
 		MULTIMESH_AABB_REBUILDS,
 		MULTIMESH_AABB_INSTANCES, // instances read by those rebuilds
 		SKELETONS_UPDATED,
+		SHADOW_PASSES, // render passes of shadow maps
+		SHADOW_ELEMENTS, // surfaces listed in them, one per view each is in
+		SHADOW_DRAWS, // draws they were joined into
 		COUNT_MAX,
 	};
 
@@ -99,6 +109,9 @@ public:
 	static _FORCE_INLINE_ bool enabled() { return interval > 0; }
 
 	static void add(Part p_part, uint64_t p_usec);
+	// The render thread ran its queue for p_usec, _draw() included: RENDER_QUEUE gets what was not in draw_usec.
+	static void queue_run(uint64_t p_usec);
+	static inline std::atomic<uint64_t> draw_usec{ 0 }; // _draw() since the last queue_run()
 	static void count(Count p_count, uint64_t p_n = 1);
 	// One processed dirty instance: its base type, CPU time and owner (the node that made it, 0 if none).
 	static void dirty_instance(int p_base_type, uint64_t p_usec, ObjectID p_owner);

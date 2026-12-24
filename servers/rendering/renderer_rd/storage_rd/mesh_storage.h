@@ -291,6 +291,14 @@ private:
 			LocalVector<MeshletRange> meshlet_lods;
 			struct MeshletJob *meshlet_job = nullptr;
 
+			// What the background builds need, from mesh_add_surface() until the render thread starts them.
+			struct BuildRequest {
+				RenderingServerTypes::SurfaceData data;
+				BitField<RD::BufferCreationBits> storage_flags = 0;
+				BitField<RD::BufferCreationBits> other_flags = 0;
+			};
+			BuildRequest *build_request = nullptr;
+
 			uint32_t render_index = 0;
 			uint64_t render_pass = 0;
 
@@ -348,7 +356,7 @@ private:
 
 	mutable RID_Owner<Mesh, true> mesh_owner;
 
-	uint64_t rt_invalidation_version = 0;
+	SafeNumeric<uint64_t> rt_invalidation_version; // Meshes are created on loading threads too.
 
 	/* MESH BUFFER RESIDENCY (docs/ideas/geometry-streaming-pool.md "Step 5c") */
 
@@ -397,7 +405,7 @@ private:
 	void _meshlets_free_all();
 	static void _meshlets_build_job(void *p_job);
 
-	uint32_t _next_rt_invalidation_counter() { return uint32_t(++rt_invalidation_version); }
+	uint32_t _next_rt_invalidation_counter() { return uint32_t(rt_invalidation_version.increment()); }
 
 	/* Mesh Instance API */
 
@@ -502,7 +510,8 @@ private:
 		// frame, bound beside the records (set 2, binding 1). Header vec4, then this frame's half, then the previous.
 		RID state_buffer;
 		uint32_t state_per = 0; // vec4s per record
-		uint64_t state_frame = UINT64_MAX; // Frame the state was last written in.
+		uint64_t state_frame = UINT64_MAX; // Frame the state was last claimed in (one job a frame).
+		uint64_t state_written_frame = UINT64_MAX; // Frame a dispatch that writes the state was last recorded in: a claimed job may still be skipped.
 		RID state_compute_set; // The records and the state, for the compute pass (uniform set of its set 1).
 		RID cull_compute_set; // The records alone, for the culling pass (docs/ideas/gpu-driven-plants.md, step 2).
 
@@ -671,6 +680,7 @@ public:
 
 	/// Return stride
 	virtual void mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) override;
+	virtual void mesh_start_builds(RID p_mesh) override;
 
 	virtual int mesh_get_blend_shape_count(RID p_mesh) const override;
 
@@ -746,6 +756,8 @@ public:
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) override;
 	// Its parts' thinning step (assembly word bits 30-31): 0 none, 1-3 keep 3/4, 1/2, 3/8 of the part instances per level.
 	uint32_t mesh_get_parts_thin_step(RID p_mesh) const;
+	// The part MultiMeshes drawn under the mesh (mesh_set_parts_bounds()).
+	const LocalVector<RID> &mesh_get_parts(RID p_mesh) const;
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error) override;
 	// The MultiMesh of the mesh's parts' far planes, and in r_error their error (mesh_set_parts_ray_planes()); RID() for none.
 	RID mesh_get_parts_ray_planes(RID p_mesh, float &r_error) const;
@@ -955,6 +967,16 @@ public:
 		const float drop = MAX(lod.drop_distance * p_drop_scale * p_distance_multiplier, lod.drop_error * p_model_scale / p_mesh_lod_threshold);
 		return drop > p_floor ? MIN(start, drop) : start;
 	}
+	// Whether any level may start at a drop distance (mesh_surface_get_lod_start()), a distance from the camera.
+	_FORCE_INLINE_ bool mesh_surface_has_lod_drops(void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		for (uint32_t i = 0; i < s->lod_count; i++) {
+			if (s->lods[i].drop_distance > 0.0f) {
+				return true;
+			}
+		}
+		return false;
+	}
 	// How many of the surface's levels are shadow-only (negative edge lengths; finer than every camera level, so the
 	// first in the list): LOD l is then the (l - that)th camera level past the full mesh, or full detail for shadows.
 	_FORCE_INLINE_ uint32_t mesh_surface_get_shadow_only_lod_count(void *p_surface) const {
@@ -1160,7 +1182,7 @@ public:
 	}
 
 	// Advances whenever any mesh surface's rt_invalidation_counter is assigned.
-	uint64_t mesh_get_rt_invalidation_version() const { return rt_invalidation_version; }
+	uint64_t mesh_get_rt_invalidation_version() const { return rt_invalidation_version.get(); }
 
 	_FORCE_INLINE_ void mesh_surface_get_vertex_arrays_and_format(void *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
@@ -1361,16 +1383,18 @@ public:
 		uint32_t surface = 0;
 		RenderingServerTypes::SurfaceData data;
 		uint32_t pending = 0;
+		bool pages_only = true; // false: plain culling clusters, for a surface whose hierarchy was turned off.
 	};
 	HashMap<uint64_t, FoliageReadback> foliage_readbacks;
-	void _foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
+	void _foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface, bool p_pages_only = true);
 	static void _foliage_readback_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
 	static void _cluster_build_task(void *p_build);
 	static void _cluster_build_run(ClusterBuild *p_build);
 	void _cluster_builds_submit();
 	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
 	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
-	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only);
+	void _surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
+	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only, bool p_plain = false);
 	// Whether the renderer has a cluster path and collects builds with process_cluster_builds() (Forward+ turns it on at
 	// start). Off, no surface queues a cluster build: Mobile would keep each build's copy of the arrays for the life of
 	// the mesh and never use it.
@@ -1483,6 +1507,7 @@ public:
 	virtual AABB _multimesh_get_custom_aabb(RID p_multimesh) const override;
 
 	virtual AABB _multimesh_get_aabb(RID p_multimesh) override;
+	float instance_get_declared_reach(RID p_base, bool p_multimesh, const AABB &p_box, const Transform3D &p_transform);
 
 	virtual MultiMeshInterpolator *_multimesh_get_interpolator(RID p_multimesh) const override;
 
@@ -1643,6 +1668,9 @@ public:
 	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull = false);
 	// True once per frame: the caller writes the state for p_frame.
 	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
+	// The state of every record is written this frame, before anything draws them.
+	void multimesh_set_instance_state_written(RID p_multimesh, uint64_t p_frame);
+	bool multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const;
 	bool multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout);
 	RID multimesh_get_instance_state_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
 

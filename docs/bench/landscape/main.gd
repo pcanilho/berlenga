@@ -50,6 +50,8 @@ extends Node3D
 #   --far-blend [--far-start=M]   TerrainMaterial3D's far blend over a test plant cover map
 #   --lake-pick=high  the lake views and checks use the highest lake (default the biggest)
 #   --cam=x,y,z --look=x,y,z  a fixed camera (a negative y: that height above the ground)
+#   --stand  the camera is a walking player's view: stop with an error when nobody could stand there
+#   --pt-debug=N  one of the path tracer's debug views (Environment.PathtracingDebugMode)
 #   --ev100=auto|N  meter the still like a camera (incident meter, ISO 2720 C=250: EV100 = log2(E/2.5) for the
 #                   ground lux E); daylight at 100 klux (EV100 15.3) is the bench's unmetered exposure
 #   --ev-comp=EV    exposure compensation on top of the meter (a storm is shot about -0.8 EV under it)
@@ -222,6 +224,7 @@ var boulder_obstacles := PackedVector4Array() # (x, ground y, z, radius at the s
 var boulder_spot := Vector3.ZERO
 var _shots: Array = [] # --shots=FILE: each line's per-shot arguments (the first is merged into args at start)
 var _shot_base := {} # args before the first shot's were merged in
+var _mat_prop0 := {} # the TerrainMaterial3D properties --mat-prop has set, as the bench built them
 var _weather_prop0 := {} # the WeatherMap3D properties any shot's --weather-props sets, as the bench built them
 var _sky_param0 := {} # the same for --sky-params
 var _sky_switched := false # a shot switched the sky's shader (see _sky_shader_wait())
@@ -936,6 +939,9 @@ func _ready() -> void:
 			c6.global_position = Vector3(cq.x, ce.y + 1.7, cq.z)
 			c6.look_at(ce + Vector3(0, 3, 0))
 			_log("cave cam %s" % str(c6.global_position.round()))
+	# --mat-prop=name:value[;name:value]: TerrainMaterial3D properties set from the start (true/false or numbers),
+	# for a before frame as its own run (e.g. climate_bare_soil:false), or on a --shots line for that shot alone.
+	_apply_mat_props()
 	if rocks != null:
 		var rc := get_viewport().get_camera_3d().global_position
 		var ra := float(args.get("rocks-area", "1200"))
@@ -953,15 +959,6 @@ func _ready() -> void:
 					var v: Variant = (pr[1] == "true") if pr[1] in ["true", "false"] else float(pr[1])
 					rocks.set(pr[0], v)
 					_log("rocks: %s = %s" % [pr[0], str(rocks.get(pr[0]))])
-		if args.has("mat-prop") and landscape != null and landscape.material != null:
-			# --mat-prop=name:value[;name:value]: TerrainMaterial3D properties set from the start (true/false or numbers),
-			# for a before frame as its own run (e.g. climate_bare_soil:false).
-			for kv in String(args["mat-prop"]).split(";"):
-				var mp := kv.split(":")
-				if mp.size() == 2 and mp[0] in landscape.material:
-					var mv: Variant = (mp[1] == "true") if mp[1] in ["true", "false"] else float(mp[1])
-					landscape.material.set(mp[0], mv)
-					_log("ground material: %s = %s" % [mp[0], str(landscape.material.get(mp[0]))])
 		if args.has("rock-density"):
 			# --rock-density=F: every layer's density times F (memory tests).
 			for li in 9:
@@ -3954,6 +3951,7 @@ func _build_weather() -> void:
 	env.pathtracing_sky_shader_enabled = args.get("pt-sky", "1") != "0"
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.pathtracing_enabled = not args.has("raster")
+	env.pathtracing_debug_mode = int(args.get("pt-debug", "0")) as Environment.PathtracingDebugMode
 	if args.has("dof-far") or args.has("dof-near") or args.has("grade") or args.has("vignette") or args.has("lens") or args.has("ev100") or args.has("ev-comp"):
 		_apply_film_look.call_deferred(env)
 	if args.has("raster") and args.get("aa", "1") != "0":
@@ -6353,6 +6351,24 @@ func _aim_from_args() -> void:
 			hf = Vector3(sin(hd), 0.0, -cos(hd))
 		var pr := deg_to_rad(float(args["pitch"]))
 		cam.look_at(cam.global_position + hf * cos(pr) + Vector3.UP * sin(pr))
+	_check_stand()
+
+
+# Where the camera stands, whichever view placed it. --stand: the shot stands for a walking player's view, so it must be
+# one (CharacterBody3D walks up to 45 degrees), or the run stops.
+func _check_stand() -> void:
+	var stands := false
+	if gen != null:
+		var p := cam.position
+		var rise := Vector2(gen.get_height(p + Vector3(2, 0, 0)) - gen.get_height(p - Vector3(2, 0, 0)),
+				gen.get_height(p + Vector3(0, 0, 2)) - gen.get_height(p - Vector3(0, 0, 2))) / 4.0
+		var eye := p.y - gen.get_height(p)
+		var slope := rad_to_deg(atan(rise.length()))
+		_log("eye %.2f m over the ground, slope %.0f degrees" % [eye, slope])
+		stands = eye >= 1.0 and eye <= 2.5 and slope <= 45.0
+	if args.has("stand") and not stands:
+		_log("ERROR: --stand, but %s" % ("nobody can stand here" if gen != null else "there is no generator to measure the ground"))
+		get_tree().quit(1)
 
 
 # Herbs, flowers and waterside plants from PlantGenerator, streamed round the camera on the world's data map
@@ -11344,8 +11360,8 @@ func _sky_shader_wait() -> void:
 # Each later shot moves the camera, re-sets the light and sky, waits for every stream round the new camera
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
-		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set",
-		"realtime", "sr-preset", "rr-preset", "time-frames"]
+		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
+		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
@@ -11425,6 +11441,25 @@ func _apply_shot_sets(p_shot: Dictionary) -> void:
 		_log("shot setting %s = %s" % [sv[0], str(ProjectSettings.get_setting(sv[0]))])
 
 
+# The ground material's --mat-prop properties; those an earlier shot set and this one does not go back.
+func _apply_mat_props() -> void:
+	if landscape == null or landscape.material == null:
+		return
+	var wanted := _mat_prop0.duplicate()
+	for kv in String(args.get("mat-prop", "")).split(";", false):
+		var mp := kv.split(":")
+		if mp.size() == 2 and mp[0] in landscape.material:
+			if not _mat_prop0.has(mp[0]):
+				_mat_prop0[mp[0]] = landscape.material.get(mp[0])
+			wanted[mp[0]] = (mp[1] == "true") if mp[1] in ["true", "false"] else float(mp[1])
+		else:
+			push_error("--mat-prop: no TerrainMaterial3D property in '%s'" % kv)
+	for pn in wanted:
+		if landscape.material.get(pn) != wanted[pn]:
+			landscape.material.set(pn, wanted[pn])
+		_log("ground material: %s = %s" % [pn, str(landscape.material.get(pn))])
+
+
 func _more_shots() -> void:
 	for si in range(1, _shots.size()):
 		var t0 := Time.get_ticks_msec()
@@ -11433,6 +11468,7 @@ func _more_shots() -> void:
 		print("LANDSCAPE_SHOT %d of %d out=%s" % [si + 1, _shots.size(), args.get("out", "")])
 		_log("shot %d of %d: %s" % [si + 1, _shots.size(), str(_shots[si])])
 		_apply_shot_sets(_shots[si])
+		_apply_mat_props()
 		_shot_dlss(_shots[si])
 		await _shot_setup()
 		_log("shot %d set up in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
@@ -11471,6 +11507,7 @@ func _shot_setup() -> void:
 	var raster := args.has("raster")
 	var aa: bool = raster and args.get("aa", "1") != "0"
 	env.pathtracing_enabled = not raster
+	env.pathtracing_debug_mode = int(args.get("pt-debug", "0")) as Environment.PathtracingDebugMode
 	# Under --realtime every shot traces 1 spp, as the launch's first shot does (DLSS RR accumulates over frames).
 	env.pathtracing_samples_per_pixel = 1 if args.has("realtime") else int(args.get("spp", "16"))
 	get_viewport().use_taa = aa or args.has("taa")
@@ -11615,9 +11652,21 @@ static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
 	return (hi - lo) * 0.5 < p_tol * m and absf(a[a.size() / 2] - b[b.size() / 2]) < 2.0 * p_tol * m
 
 
+# The ground page cache: of the pixels that asked for a page, the share that found it held (the rest run the whole
+# layer blend), and the pages asked for, wanted (with the prefetch), held and the cache's size.
+func _log_page_cache() -> void:
+	var vt: TerrainVirtualTexture = landscape.get_virtual_texture() if landscape else null
+	if vt == null or not vt.is_ready():
+		_log("PAGE_CACHE off")
+		return
+	var share := vt.get_feedback_held_share()
+	_log("PAGE_CACHE hit=%s asked=%d wanted=%d held=%d size=%d baked_last_frame=%d" % ["%.1f%%" % (share * 100.0) if share >= 0.0 else "no requests", vt.get_feedback_count(), vt.get_wanted_count(), vt.get_resident_count(), vt.get_capacity(), vt.get_baked_last_frame()])
+
+
 # --realtime: wall time of live frames (wind, water and weather keep running, as in a game).
 func _time_realtime() -> void:
 	var fg_start := _frame_gen_totals()
+	var features_start := RenderingServer.get_perf_feature_counters()
 	var ms := PackedFloat64Array()
 	# Where the wall time goes (REALTIME_CPU): the main thread's process and physics steps (scripts and nodes), the
 	# render thread's CPU time for this viewport and the frame setup (culling, lists, command recording), and the
@@ -11697,9 +11746,11 @@ func _time_realtime() -> void:
 	mean /= maxf(1.0, ms.size())
 	var size := get_viewport().get_visible_rect().size
 	var vp := get_viewport()
+	_log_page_cache()
 	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
+	_log(_perf_features_report(features_start, ms.size()))
 
 
 # --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).
@@ -11749,6 +11800,16 @@ static func _frame_gen_totals() -> Vector2i:
 	var st: Dictionary = Engine.get_singleton("Streamline").get_frame_generation_state()
 	return Vector2i(int(st.get("presented_total", 0)), int(st.get("rendered_total", 0)))
 
+# PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
+# PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
+const PERF_TOTALS := ["rt_slot_resets", "async_groups", "async_beside", "async_early"]
+static func _perf_features_report(start: Dictionary, frames: int) -> String:
+	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
+	var now := RenderingServer.get_perf_feature_counters()
+	for k in now:
+		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k in PERF_TOTALS else now[k]])
+	return " ".join(parts)
+
 static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i = Vector2i()) -> String:
 	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)
 	var multiplier := 1
@@ -11761,8 +11822,8 @@ static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i =
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		var st: Dictionary = sl.get_frame_generation_state()
-		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s" % [
-				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?")]
+		driver = " driver_profile=%s driver_blocks=%s smooth_motion=%s smooth_motion_loaded=%s in_front=%s" % [
+				st.get("driver_profile", "?"), st.get("driver_blocks", "?"), st.get("smooth_motion", "?"), st.get("smooth_motion_loaded", "?"), st.get("window_in_front", "?")]
 		if st.get("active", false):
 			multiplier = int(st.get("multiplier", 2))
 			status = int(st.get("status", -1))

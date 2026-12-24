@@ -156,6 +156,7 @@ func run(args: Dictionary) -> void:
 		return
 	if args.has("test"):
 		await _test()
+		print("STORM_RESULT ", "FAIL" if fails > 0 else "PASS")
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	_world(args.has("pt"), int(args.get("spp", "16")))
@@ -282,6 +283,85 @@ func _test() -> void:
 		if e.uprooted:
 			_check(e.pit.has("radius") and e.pit.radius > 0.4, "a thrown tree leaves a pit (radius %.2f m)" % e.pit.get("radius", 0.0))
 			break
+	# Past the wind's range a tree goes back to its rest pose, which is whole: a broken one keeps its broken pose.
+	# Firm roots and weak wood: crowns break, the trees stand.
+	for c in get_children():
+		if c is MultiMeshInstance3D or c == wind:
+			c.free()
+	_setup({"speed": "34", "presets": "4,1,2"})
+	wind.storm_anchorage = 100.0
+	wind.storm_strength = 0.6
+	for f in 300:
+		await get_tree().physics_frame
+	wind.fallback_wind = Vector2(5, 0)
+	for f in 60:
+		await get_tree().physics_frame
+	_check(wind.get_storm_throw_count() == 0, "firm roots: none thrown")
+	wind.touch_enabled = false
+	var gone := _gone_bones()
+	var full_range := wind.wind_range
+	wind.wind_range = 0.0
+	for f in 5:
+		await get_tree().physics_frame
+	_check(gone > 0 and _gone_bones() == gone, "%d bones broken off, %d still gone past the wind's range" % [gone, _gone_bones()])
+	wind.wind_range = full_range
+	wind.touch_enabled = true
+	for group in ["world_contact", wind.touch_group]: # The debris still settling against them would.
+		for n in get_tree().get_nodes_in_group(group):
+			n.remove_from_group(group)
+	# Seen from far away a tree is not solved every frame, broken or not.
+	var cam := Camera3D.new()
+	cam.far = 2000.0
+	add_child(cam)
+	cam.look_at_from_position(Vector3(0, 10, 700), Vector3.ZERO)
+	cam.make_current()
+	wind.lod_enabled = true
+	for f in 60:
+		await get_tree().physics_frame
+	var solved := 0
+	for f in 64:
+		await get_tree().physics_frame
+		solved += wind.get_solved_instances()
+	_check(solved > 0 and solved <= 64, "%d broken trees solved %d times in 64 frames from 700 m" % [3, solved])
+	# An avalanche reaches trees past the wind's range: what it breaks off or throws leaves their picture at once.
+	for c in get_children():
+		if c is MultiMeshInstance3D or c == wind:
+			c.free()
+	_setup({"speed": "0", "presets": "4,1,2"})
+	wind.wind_range = 0.0
+	wind.touch_enabled = false # A piece resting against its own tree would have it posed.
+	var snow: WorldSnow = load("res://avalanche_stub.gd").new()
+	Engine.get_singleton("WorldContracts").set_snow(snow)
+	for f in 5:
+		await get_tree().physics_frame
+	_check(_gone_bones() == 0, "past the wind's range, before the avalanche: whole trees")
+	snow.pressure = 4500.0
+	for f in 90:
+		await get_tree().physics_frame
+	var crowns := wind.get_avalanche_break_count()
+	gone = _gone_bones()
+	_check(crowns > 0 and gone > 0, "past the wind's range: %d crowns snapped, %d bones gone" % [crowns, gone])
+	snow.pressure = 100000.0
+	for f in 90:
+		await get_tree().physics_frame
+	var bones := 0
+	for c in get_children():
+		if c is MultiMeshInstance3D:
+			bones += RenderingServer.multimesh_get_buffer(c.multimesh.get_rid()).size() / 20
+	gone = _gone_bones()
+	_check(wind.get_avalanche_throw_count() == 3 and gone == bones, "past the wind's range: %d stems thrown, %d of %d bones gone" % [wind.get_avalanche_throw_count(), gone, bones])
+	_release_stubs()
+
+# The bones whose records are collapsed, over all trees.
+func _gone_bones() -> int:
+	var gone := 0
+	for c in get_children():
+		if c is MultiMeshInstance3D:
+			var records := RenderingServer.multimesh_get_buffer(c.multimesh.get_rid())
+			for i in range(0, records.size(), 20):
+				var b := Basis(Vector3(records[i], records[i + 4], records[i + 8]), Vector3(records[i + 1], records[i + 5], records[i + 9]), Vector3(records[i + 2], records[i + 6], records[i + 10]))
+				gone += 1 if absf(b.determinant()) < 1e-6 else 0
+	return gone
 
 # Avalanche impact (TreeWind3D, trees.md 5ak): a calm day, so the wind breaks nothing; a WorldSnow stub
 # sets the peak pressure on every tree and a WorldGround stub tilts the ground toward +Z.

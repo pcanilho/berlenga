@@ -45,6 +45,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -2173,6 +2174,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 		// value, so that IBL_exposure_normalization (current over baked) does not apply it a second time. Without
 		// this, ambient and reflected sky light took the pre-exposure squared (white at night under x4e4).
 		const float bg_energy = RendererSceneRenderRD::get_singleton()->environment_get_bg_energy_multiplier(p_env);
+		sky->radiance_scale = 1.0f / p_luminance_multiplier;
 		sky->baked_exposure = p_luminance_multiplier * (bg_energy > 0.0f ? p_brightness_multiplier / bg_energy : 1.0f);
 		sky->reflection.dirty = false;
 
@@ -2240,6 +2242,9 @@ void SkyRD::_compute_sky(SkyShaderData *p_shader_data, SkyMaterialData *p_materi
 	}
 	RID pipeline = p_shader_data->compute_pipelines[p_version];
 	const bool specialized = p_material->specialized && _specialized_compute_enabled() && (p_shader_data->specialized_ready_mask.load(std::memory_order_acquire) & (1u << p_version));
+	if (p_version == SKY_COMPUTE_VERSION_HALF_RES || p_version == SKY_COMPUTE_VERSION_QUARTER_RES) {
+		perf_feature_set(PERF_SKY_SPECIALIZED, specialized);
+	}
 	if (specialized) {
 		pipeline = p_shader_data->specialized_pipelines[p_version]; // The same bindings, less code.
 	}
@@ -2757,6 +2762,10 @@ void SkyRD::update_res_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, RID p
 	// the sky's textures start again when a sky switches between them.
 	_sync_compute_group(shader_data);
 	const SkyResMode res_mode = _res_mode(shader_data);
+	perf_feature_set(PERF_SKY_COMPUTE, res_mode == SKY_RES_COMPUTE_ASYNC ? 1 : (res_mode == SKY_RES_COMPUTE ? 2 : 0));
+	if (res_mode == SKY_RES_RASTER) {
+		perf_feature_set(PERF_SKY_SPECIALIZED, 0);
+	}
 	{
 		const StringName target = reproject ? RB_REPROJECT_NEW : (shader_data->uses_half_res ? RB_HALF_TEXTURE : RB_QUARTER_TEXTURE);
 		if (p_render_buffers->has_texture(RB_SCOPE_SKY, target) && bool(p_render_buffers->get_texture_format(RB_SCOPE_SKY, target).usage_bits & RD::TEXTURE_USAGE_STORAGE_BIT) != (res_mode != SKY_RES_RASTER)) {
@@ -3009,6 +3018,13 @@ RID SkyRD::sky_get_material(RID p_sky) const {
 	ERR_FAIL_NULL_V(sky, RID());
 
 	return sky->material;
+}
+
+float SkyRD::sky_get_radiance_scale(RID p_sky) const {
+	Sky *sky = get_sky(p_sky);
+	ERR_FAIL_NULL_V(sky, 1.0);
+
+	return sky->radiance_scale;
 }
 
 float SkyRD::sky_get_baked_exposure(RID p_sky) const {

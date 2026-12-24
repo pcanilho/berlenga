@@ -15,6 +15,24 @@
 				The pages baked in the last update.
 			</description>
 		</method>
+		<method name="get_capacity" qualifiers="const">
+			<return type="int" />
+			<description>
+				The pages the atlas has room for (cache_pages squared).
+			</description>
+		</method>
+		<method name="get_feedback_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The different pages the drawn pixels asked for lately. 0 without page feedback.
+			</description>
+		</method>
+		<method name="get_feedback_held_share" qualifiers="const">
+			<return type="float" />
+			<description>
+				The share (0 to 1) of the asking pixels whose page is held. Negative while nothing asks.
+			</description>
+		</method>
 		<method name="get_level_count" qualifiers="const">
 			<return type="int" />
 			<description>
@@ -30,7 +48,7 @@
 		<method name="get_wanted_count" qualifiers="const">
 			<return type="int" />
 			<description>
-				The pages the view wanted in the last update. Past the atlas's size (cache_pages squared) the rest are read from coarser levels.
+				The pages the view wanted in the last update. Past [method get_capacity] the least useful are left out: pixels that need one run the layer blend instead.
 			</description>
 		</method>
 		<method name="invalidate">
@@ -46,10 +64,23 @@
 				Bakes every page again within the bake budget, after the missing ones, coarse levels first. The old pages are read until then. For changes everywhere that may show a few frames late (the material's layers, scans, season).
 			</description>
 		</method>
+		<method name="is_feedback" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Whether the pages the drawn pixels ask for come first (see [method set_feedback]).
+			</description>
+		</method>
 		<method name="is_ready" qualifiers="const">
 			<return type="bool" />
 			<description>
 				Whether every page of the coarsest level is baked (the material reads pages only then).
+			</description>
+		</method>
+		<method name="set_feedback">
+			<return type="void" />
+			<param index="0" name="feedback" type="bool" />
+			<description>
+				If [code]true[/code], the pages the drawn pixels ask for come first, those chosen by distance after them. [Landscape3D] sets it each frame from the project setting [code]rendering/terrain/virtual_texture/feedback[/code].
 			</description>
 		</method>
 	</methods>
