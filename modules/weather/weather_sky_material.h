@@ -56,14 +56,16 @@ private:
 	bool cloud_reprojection = true;
 	bool cloud_merged_march = true;
 	AtmosphereModel atmosphere_model = ATMOSPHERE_SCATTERING;
-	RID cloud_shadow_map; // the last one given, so a moving corner does not rebind the texture
-	RID cloud_light_grid; // likewise
-	RID cloud_light_grid_prev; // the bake fading out
-	RID cloud_skip_grid;
-	RID cloud_cover_map_a; // the cover map's two bakes (WeatherMap3D)
-	RID cloud_cover_map_b;
-	RID cloud_wave_field; // likewise
-	RID cloud_lake_field; // likewise
+	// The textures last given: held, since the material reads them until the next ones come, up to a push (WeatherMap3D,
+	// update_rate) after their maker let go of them. Kept too so that a moving corner does not rebind them.
+	Ref<Texture2D> cloud_shadow_map;
+	Ref<Texture3D> cloud_light_grid;
+	Ref<Texture3D> cloud_light_grid_prev; // the bake fading out
+	Ref<Texture3D> cloud_skip_grid;
+	Ref<Texture2D> cloud_cover_map_a; // the cover map's two bakes (WeatherMap3D)
+	Ref<Texture2D> cloud_cover_map_b;
+	Ref<Texture2D> cloud_wave_field;
+	Ref<Texture2D> cloud_lake_field;
 	int sent_storm_count = 0; // the storms the material was last given in full, slot by slot
 	int sent_storm_id[WeatherClouds::MAX_STORMS] = {};
 	void _send_cloud_motion(const WeatherClouds::State &p_state);
