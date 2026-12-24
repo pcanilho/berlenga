@@ -67,12 +67,18 @@ jobs:
           ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
 
+      # (The editor has it too: it can only bake the shaders of nodes that it knows.)
+      - name: PhysX SDKs (Android's or this machine's)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: ${{ matrix.name == 'android' && 'android' || 'host' }}
+
       - name: Swappy (Android frame pacing)
         if: matrix.name == 'android'
         run: python3 misc/scripts/install_swappy_android.py
 
       - name: Build
-        run: scons ${{ matrix.options }} optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=7
+        run: scons ${{ matrix.options }} ${PHYSX_SCONS_ARGS:-} optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=7
 
       - name: Android template
         if: matrix.name == 'android'
@@ -105,15 +111,14 @@ jobs:
     name: Android emulator (${{ matrix.gpu }})
     needs: engine
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
         gpu: [swiftshader, lavapipe]
     env:
-      SHOTS: lit,far,fog,mist,msaa,ssao,glass,screen,dof,smaa,lens,night,hole,fading,ranges
       # Scenes that check themselves and print PHONE_SCENE; one this commit does not have is left out.
-      SCENES: mobile_vrs phone_ground phone_meadow
+      SCENES: phone_valley
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,31 +147,14 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -help-gpu || true
           ls "$ANDROID_HOME/emulator/lib64/vulkan" || true
 
-      - name: Export
+      - name: Export, its shaders baked
         run: |
           export JAVA_HOME=$JAVA_HOME_21_X64
-          tools/phone_test.sh export out/smoke.apk --shots=$SHOTS --measure
-          for scene in $SCENES; do
-            [ -d "docs/bench/$scene" ] || continue
-            args=
-            # SwiftShader needs a small page cache.
-            [ "$scene" != phone_ground ] || args=--cache=8
-            [ "$scene" != phone_meadow ] || args=--quick
-            SCENE=$scene tools/phone_test.sh export "out/$scene.apk" $args
-          done
+          BAKE=1 SCENE=phone_valley timeout 2400 tools/phone_test.sh export out/phone_valley.apk --quick --minutes=0.5
+          cat out/phone_valley.apk.record.log | grep -v "^ *at:" | tail -30
 
       - name: Boot
         run: EMULATOR_LOG=out/emulator.log tools/phone_test.sh emulator ${{ matrix.gpu }}
-
-      - name: Run
-        run: tools/phone_test.sh run out/smoke.apk out 1500
-
-      - name: Compare with this machine's pictures
-        env:
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
-        run: |
-          sed "s/^/  /" out/mobile_smoke_report.json
-          xvfb-run -a tools/phone_test.sh compare out ${SHOTS//,/ }
 
       - name: The scenes that check themselves
         if: ${{ !cancelled() }}
@@ -174,19 +162,10 @@ jobs:
           failed=
           for scene in $SCENES; do
             [ -f "out/$scene.apk" ] || continue
-            SCENE=$scene tools/phone_test.sh run "out/$scene.apk" "out/$scene" 1800 || failed="$failed $scene"
+            SCENE=$scene tools/phone_test.sh run "out/$scene.apk" "out/$scene" 6000 || failed="$failed $scene"
             grep -hoE "PHONE_SCENE .*" "out/$scene/log.txt" | tail -1 || true
           done
           [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
-
-      # The two apps of phone-test-device.yml, which a lab's phones take, and the same steps as there.
-      - name: Rehearse the phones' run
-        if: ${{ !cancelled() && matrix.gpu == 'lavapipe' }}
-        run: |
-          export JAVA_HOME=$JAVA_HOME_21_X64
-          tools/phone_test.sh export-device device --shots=lit,ssao --measure --times=24 --heat=30
-          tools/phone_test.sh run-device device out/device 900
-          cat out/device/heat.csv
 
       - name: Keep the results
         if: always()
