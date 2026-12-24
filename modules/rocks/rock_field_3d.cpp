@@ -198,6 +198,10 @@ struct LibraryJob {
 	Dictionary meta;
 	Ref<Resource> asset; // fracture: the pieces as a PhysXBlastAsset, with their hulls
 	float volume = 0.0f;
+	// A library's shape (library_shape_job): the mesh it draws and its cap samples.
+	int detail_class = -1; // of a ground detail bin, else -1
+	Ref<ArrayMesh> drawn;
+	LocalVector<Vector3> cap_points, cap_normals;
 };
 
 void library_job(void *p_userdata, uint32_t p_index) {
@@ -272,6 +276,38 @@ void library_job(void *p_userdata, uint32_t p_index) {
 				WorldCache::store("rock_shape", name, data.ptr(), data.size());
 			}
 		}
+	}
+}
+
+// A library's shape: built or loaded, then its drawn mesh and cap samples, so the main thread only takes them in (it
+// read the mesh back from the graphics card for the samples before).
+void library_shape_job(void *p_userdata, uint32_t p_index) {
+	library_job(p_userdata, p_index);
+	LibraryJob &job = static_cast<LibraryJob *>(p_userdata)[p_index];
+	if (job.mesh.is_null()) {
+		return;
+	}
+	job.drawn = job.detail_class >= 0 ? _detail_mesh(job.mesh, job.detail_class) : job.mesh->get_mesh();
+	// Cap samples: the mesh's vertices thinned to one per 0.06-unit voxel (normals averaged).
+	const Array arrays = job.mesh->get_surface_arrays(0);
+	const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+	const PackedVector3Array norms = arrays[Mesh::ARRAY_NORMAL];
+	HashMap<Vector3i, uint32_t> voxel;
+	const float cell = 0.06f;
+	for (int i = 0; i < verts.size(); i++) {
+		const Vector3i key = Vector3i((verts[i] / cell).floor());
+		const Vector3 nrm = i < norms.size() ? norms[i] : Vector3();
+		uint32_t *at = voxel.getptr(key);
+		if (at) {
+			job.cap_normals[*at] += nrm;
+		} else {
+			voxel.insert(key, job.cap_points.size());
+			job.cap_points.push_back(verts[i]);
+			job.cap_normals.push_back(nrm);
+		}
+	}
+	for (Vector3 &n : job.cap_normals) {
+		n = n.length_squared() > 1e-12f ? n.normalized() : Vector3(0, 1, 0);
 	}
 }
 
@@ -731,12 +767,13 @@ RockField3D::LibraryBuild *RockField3D::_start_libraries(const LocalVector<uint3
 				// Ground detail classes (pebbles, gravel, fine gravel): each its own shapes, so a finer class is not
 				// the coarser one shrunk, and no shape repeats across the scales.
 				j.seed += 131 * key_bin(k);
+				j.detail_class = key_bin(k) - RF_DETAIL_BIN;
 			}
 			jobs.push_back(j);
 		}
 	}
 	b->first.push_back(jobs.size());
-	b->group = WorkerThreadPool::get_singleton()->add_native_group_task(&library_job, jobs.ptr(), int(jobs.size()), -1, true, "RockField3D libraries");
+	b->group = WorkerThreadPool::get_singleton()->add_native_group_task(&library_shape_job, jobs.ptr(), int(jobs.size()), -1, true, "RockField3D libraries");
 	return b;
 }
 
@@ -752,39 +789,14 @@ void RockField3D::_finish_libraries(LibraryBuild *p_build) {
 			if (j.mesh.is_null()) {
 				continue;
 			}
-			Ref<ArrayMesh> mesh = key_bin(missing[m]) >= RF_DETAIL_BIN ? _detail_mesh(j.mesh, key_bin(missing[m]) - RF_DETAIL_BIN) : j.mesh->get_mesh();
-			lib.meshes.push_back(mesh);
+			lib.meshes.push_back(j.drawn);
 			lib.axes.push_back(j.meta.get("rock_axes", Vector3(1, 0.5, 1)));
 			lib.bottom.push_back(j.meta.get("rock_bottom", -0.5));
 			lib.hulls.push_back(j.meta.get("rock_hull", PackedVector3Array()));
 			lib.potholes.push_back(j.meta.get("rock_potholes", PackedFloat32Array()));
 			lib.caves.push_back(j.meta.get("rock_cave", Transform3D(Basis().scaled(Vector3()), Vector3())));
-			// Cap samples: the mesh's vertices thinned to one per 0.06-unit voxel (normals averaged).
-			LocalVector<Vector3> cp, cn;
-			{
-				const Array arrays = mesh->surface_get_arrays(0);
-				const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
-				const PackedVector3Array norms = arrays[Mesh::ARRAY_NORMAL];
-				HashMap<Vector3i, uint32_t> voxel;
-				const float cell = 0.06f;
-				for (int i = 0; i < verts.size(); i++) {
-					const Vector3i key = Vector3i((verts[i] / cell).floor());
-					const Vector3 nrm = i < norms.size() ? norms[i] : Vector3();
-					uint32_t *at = voxel.getptr(key);
-					if (at) {
-						cn[*at] += nrm;
-					} else {
-						voxel.insert(key, cp.size());
-						cp.push_back(verts[i]);
-						cn.push_back(nrm);
-					}
-				}
-				for (Vector3 &n : cn) {
-					n = n.length_squared() > 1e-12f ? n.normalized() : Vector3(0, 1, 0);
-				}
-			}
-			lib.cap_points.push_back(std::move(cp));
-			lib.cap_normals.push_back(std::move(cn));
+			lib.cap_points.push_back(std::move(j.cap_points));
+			lib.cap_normals.push_back(std::move(j.cap_normals));
 		}
 		lib.close.resize(lib.meshes.size() * RF_MARK_BINS);
 		lib.close_state.resize(lib.meshes.size() * RF_MARK_BINS);
@@ -794,7 +806,7 @@ void RockField3D::_finish_libraries(LibraryBuild *p_build) {
 			lib.close_used[v] = 0;
 		}
 		MutexLock lock(library_lock);
-		libraries.insert(missing[m], lib);
+		libraries.insert(missing[m], std::move(lib));
 	}
 	last_library_msec += double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	memdelete(p_build);

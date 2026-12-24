@@ -1853,6 +1853,8 @@ Here:
 - `request_obstacles(rect)` answers whether the stones are there. If not, it sends the missing cells to a worker, four
   requests at a time. The worker reads the world cache or places them. Cells that ask for a missing shape library go
   again once it is built, on workers too.
+- A library's drawn meshes and cap samples are made in the same worker task. The main thread read each mesh back from the
+  graphics card for the samples before: 60 to 85 ms a library in the test, now under 30.
 - `VegetationField3D` and `GrassField3D` start a tile only when that answers yes. A tile appears a few frames later at
   the edge of the reach. Fills that must be whole at once (the first one, a still, the editor) go the old way.
 - The damp rings round the stones (the contact map) and the weather's wind shelter ask the same way when the camera
