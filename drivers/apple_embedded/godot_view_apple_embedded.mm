@@ -235,7 +235,8 @@ static const float earth_gravity = 9.80665;
 #ifdef IOS_ENABLED
 - (void)updateSteadyFrameRates {
 	LocalVector<float> rates; // Empty: off.
-	if (self.useCADisplayLink && GLOBAL_GET_CACHED(bool, "display/window/frame_pacing/ios/steady_frame_rate") && !OS::get_singleton()->is_in_low_processor_usage_mode()) {
+	// (V-Sync off: frames as fast as they come, which is also how a benchmark sees what one takes.)
+	if (self.useCADisplayLink && GLOBAL_GET_CACHED(bool, "display/window/frame_pacing/ios/steady_frame_rate") && !OS::get_singleton()->is_in_low_processor_usage_mode() && DisplayServer::get_singleton()->window_get_vsync_mode(DisplayServerEnums::MAIN_WINDOW_ID) != DisplayServerEnums::VSYNC_DISABLED) {
 		float fastest = MIN(self.preferredFrameRate, float(UIScreen.mainScreen.maximumFramesPerSecond));
 		if ([NSProcessInfo processInfo].lowPowerModeEnabled) {
 			fastest = MIN(fastest, 60.0f);
