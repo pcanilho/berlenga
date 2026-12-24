@@ -81,7 +81,7 @@ void RenderingQuality::_register_engine_rows() {
 	row(GROUP_TEXTURES, "rendering/terrain/virtual_texture/cache_pages", 16, 22, keep, 36);
 
 	// Geometry: the viewports' mesh LOD threshold scaled (raster and, with rendering/pathtracing/mesh_lod, the
-	// path tracer, which picks the same level). Ultra draws every mesh whole at every distance.
+	// path tracer, which picks the same level); above 1 also the ground's lod_error. Ultra draws every mesh whole at every distance.
 	row(GROUP_GEOMETRY, "rendering/mesh_lod/lod_change/quality_scale", 4.0, 2.0, keep, 0.0);
 	row(GROUP_GEOMETRY, "rendering/pathtracing/cull_min_size", 0.1, 0.05, keep, keep);
 
