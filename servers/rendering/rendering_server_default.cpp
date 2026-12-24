@@ -264,15 +264,17 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 		uint64_t ticks_elapsed = OS::get_singleton()->get_ticks_usec() - print_frame_profile_ticks_from;
 		print_frame_profile_frame_count++;
 		if (ticks_elapsed > 1000000) {
-			print_line("GPU PROFILE (total " + rtos(total_time) + "ms): ");
+			// One write for the whole table: a write a line took 18 ms of the frame it measures (Windows PC, log to a file).
+			String table = "GPU PROFILE (total " + rtos(total_time) + "ms): ";
 
 			float print_threshold = 0.01;
 			for (const KeyValue<String, float> &E : print_gpu_profile_task_time) {
 				double time = E.value / double(print_frame_profile_frame_count);
 				if (time > print_threshold) {
-					print_line("\t-" + E.key + ": " + rtos(time) + "ms");
+					table += "\n\t-" + E.key + ": " + rtos(time) + "ms";
 				}
 			}
+			print_line(table);
 			print_gpu_profile_task_time.clear();
 			print_frame_profile_ticks_from = OS::get_singleton()->get_ticks_usec();
 			print_frame_profile_frame_count = 0;
@@ -283,6 +285,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 	RSG::utilities->update_memory_info();
 	if (post_steps_begin) {
 		FrameCpuStats::add(FrameCpuStats::DRAW_POST_STEPS, OS::get_singleton()->get_ticks_usec() - post_steps_begin);
+		FrameCpuStats::pass("(between draws: queued calls, waiting for them)");
 	}
 	if (unlikely(draw_begin != 0)) {
 		FrameCpuStats::draw_usec.fetch_add(OS::get_singleton()->get_ticks_usec() - draw_begin, std::memory_order_relaxed);
@@ -417,12 +420,33 @@ uint64_t RenderingServerDefault::get_rendering_info(RSE::RenderingInfo p_info) {
 
 BitField<RSE::RenderingNotReadyReason> RenderingServerDefault::get_rendering_not_ready_reasons() {
 	if (Thread::get_caller_id() != server_thread) {
+		// Asked every frame while something loads (BootSplash, projects), when a wait for the render thread is a whole
+		// frame. "Not ready" may be the last answer, asked again meanwhile; "ready" is only ever a new one, so a change
+		// made just before is never missed.
+		const uint32_t last = not_ready_answer.load();
+		if (last != 0) {
+			if (!not_ready_asked.exchange(true)) {
+				command_queue.push(this, &RenderingServerDefault::_answer_not_ready);
+			}
+			return BitField<RSE::RenderingNotReadyReason>(last);
+		}
 		BitField<RSE::RenderingNotReadyReason> ret;
 		command_queue.push_and_ret(RSG::scene, &RenderingMethod::get_not_ready_reasons, &ret);
+#ifdef DEBUG_ENABLED
+		if (unlikely(ServerSyncStats::enabled() && Thread::is_main_thread())) {
+			ServerSyncStats::note(__FUNCTION__);
+		}
+#endif
+		not_ready_answer.store(uint32_t(ret));
 		return ret;
 	}
 	command_queue.flush_if_pending();
 	return RSG::scene->get_not_ready_reasons();
+}
+
+void RenderingServerDefault::_answer_not_ready() {
+	not_ready_asked.store(false);
+	not_ready_answer.store(uint32_t(RSG::scene->get_not_ready_reasons()));
 }
 
 RenderingDeviceEnums::DeviceType RenderingServerDefault::get_video_adapter_type() const {

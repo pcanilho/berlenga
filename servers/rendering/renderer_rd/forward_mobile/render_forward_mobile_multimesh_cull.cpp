@@ -128,7 +128,9 @@ void RenderForwardMobile::_mm_cull_begin() {
 			rd->free_rid(c.counter_buffer);
 		}
 		c.job_buffer = rd->storage_buffer_create(c.job_capacity * sizeof(MultiMeshCullJobRD));
+		rd->set_resource_name(c.job_buffer, "MM cull jobs");
 		c.counter_buffer = rd->storage_buffer_create(c.job_capacity * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		rd->set_resource_name(c.counter_buffer, "MM cull counters");
 		remade = true;
 	}
 	if (_mm_grow(c.list_needed, 1 << 16, c.list_capacity)) {
@@ -136,6 +138,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 			rd->free_rid(c.list_buffer);
 		}
 		c.list_buffer = rd->storage_buffer_create(c.list_capacity * sizeof(uint32_t));
+		rd->set_resource_name(c.list_buffer, "MM cull record lists");
 		remade = true;
 	}
 	if (_mm_grow(c.command_needed, 256, c.command_capacity)) {
@@ -145,7 +148,9 @@ void RenderForwardMobile::_mm_cull_begin() {
 			rd->free_rid(c.command_counter_buffer);
 		}
 		c.command_buffer = rd->storage_buffer_create(c.command_capacity * 5 * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		rd->set_resource_name(c.command_buffer, "MM cull commands");
 		c.command_counter_buffer = rd->storage_buffer_create(c.command_capacity * sizeof(uint32_t));
+		rd->set_resource_name(c.command_counter_buffer, "MM cull command counters");
 		remade = true;
 	}
 	if (remade || c.frame_set.is_null() || !rd->uniform_set_is_valid(c.frame_set)) {
@@ -331,26 +336,15 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		}
 		MultiMeshCullJobRD job = {};
 		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, job.node);
-		// The mesh's box (custom AABB when set), grown by a third of its longest side for wind and other vertex motion,
-		// or by what the instance declares its material moves a vertex when larger (its vertex_motion_bound, or the room
-		// its node leaves past the MultiMesh's box).
-		AABB aabb = mesh_storage->mesh_get_aabb(layout.mesh, RID());
-		float reach = 0.0f;
+		// The room its node leaves past the MultiMesh's box, where a material moves its vertices.
+		float room = 0.0f;
 		for (const GeometryInstanceSurfaceDataCache *s = inst->surface_caches; s; s = s->next) {
 			if (s->shader && (s->shader->uses_vertex || s->shader->writes_modelview_or_projection)) {
-				reach = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
+				room = mesh_storage->instance_get_declared_reach(inst->data->base, true, inst->data->aabb, inst->transform);
 				break;
 			}
 		}
-		const float margin = MAX(0.33f * float(aabb.get_longest_axis_size()), MAX(inst->motion_bound, reach));
-		aabb.grow_by(layout.motion_margin); // A baked pose's reach, in the record's space: scaled with it.
-		job.aabb_position[0] = aabb.position.x;
-		job.aabb_position[1] = aabb.position.y;
-		job.aabb_position[2] = aabb.position.z;
-		job.aabb_position[3] = margin;
-		job.aabb_size[0] = aabb.size.x;
-		job.aabb_size[1] = aabb.size.y;
-		job.aabb_size[2] = aabb.size.z;
+		multimesh_cull_job_boxes(job, layout.mesh, nullptr, MAX(inst->motion_bound, room), room, layout.motion_margin, false);
 		for (uint32_t i = 0; i < c.view_plane_count; i++) {
 			job.planes[i][0] = c.view_planes[i].normal.x;
 			job.planes[i][1] = c.view_planes[i].normal.y;

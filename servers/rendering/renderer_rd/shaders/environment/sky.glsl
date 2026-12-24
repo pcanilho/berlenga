@@ -104,6 +104,10 @@ layout(set = 0, binding = 2, std140) uniform SkySceneData {
 
 	vec4 far_panorama_origin; // where the far panorama was drawn from; w 1 if there is one
 	vec4 far_panorama_band; // its lowest and highest elevation (radians), height and width (texels)
+
+	vec2 hidden_mask_scale; // the screen's size over the hidden mask's block
+	uint reprojection_block_height;
+	float pad_hidden_mask;
 }
 sky_scene_data;
 
@@ -142,6 +146,10 @@ layout(set = 2, binding = 2) uniform texture2D quarter_res;
 // AT_PANORAMA_PASS round the horizon, premultiplied colour and transmittance, and the distance (REPROJECTION_DEPTH).
 layout(set = 2, binding = 3) uniform texture2D far_panorama_color;
 layout(set = 2, binding = 4) uniform texture2D far_panorama_depth;
+
+// The blocks of last frame's screen with no sky near them (sky_hidden_mask.glsl), for the reprojected half resolution
+// pass; black in the others.
+layout(set = 2, binding = 5) uniform texture2D hidden_mask;
 
 layout(set = 3, binding = 0) uniform texture3D volumetric_fog_texture;
 
@@ -391,6 +399,36 @@ void main() {
 				vec4 pp = sky_scene_data.reproject_prev_projection;
 				vec2 prev_ndc = vec2(pv.x / -pv.z * pp.y - pp.x, pv.y / -pv.z * pp.w - pp.z);
 				if (all(lessThanEqual(abs(prev_ndc), vec2(1.0)))) {
+					discard;
+				}
+			}
+		}
+	}
+#endif
+#if defined(USE_HALF_RES_PASS) || defined(USE_QUARTER_RES_PASS)
+	// rendering/environment/sky/skip_hidden: where last frame's opaque surfaces hid the sky, with none of it near, and
+	// the history there has had all its samples, it is kept (cleared here as above). After 256 frames all of
+	// it is drawn for 64 (sky.cpp), so the history is never missing where something moves aside, only older, and then bounded
+	// by the first samples drawn there. The quarter resolution pass leaves out the same, but is drawn whole more often. Whole 2 x 2 quads, so what is drawn has its derivatives.
+#ifdef USE_QUARTER_RES_PASS
+	const uint skip_hidden = 128u;
+#else
+	const uint skip_hidden = 64u;
+#endif
+	if ((sky_scene_data.reproject_tile & skip_hidden) != 0u) {
+		vec2 to_ndc = fwidth(uv_interp);
+		vec2 center = uv_interp + (vec2((ivec2(gl_FragCoord.xy) >> 1) * 2 + 1) - gl_FragCoord.xy) * to_ndc;
+		vec3 qv = vec3((center.x + params.projection.x) / params.projection.y, (center.y + params.projection.z) / params.projection.w, -1.0);
+		vec3 pv = mat3(sky_scene_data.reproject_to_prev[0].xyz, sky_scene_data.reproject_to_prev[1].xyz, sky_scene_data.reproject_to_prev[2].xyz) * qv;
+		if (pv.z < -1e-5) {
+			vec4 pp = sky_scene_data.reproject_prev_projection;
+			vec2 prev_ndc = vec2(pv.x / -pv.z * pp.y - pp.x, pv.y / -pv.z * pp.w - pp.z);
+			// Clear of the edge by two of the mask's blocks: the resolve must have seen all four pixels.
+			if (all(lessThanEqual(abs(prev_ndc), 1.0 - 4.0 / sky_scene_data.hidden_mask_scale))) {
+				ivec2 last = textureSize(sampler2D(hidden_mask, SAMPLER_NEAREST_CLAMP), 0) - 1;
+				ivec2 block = clamp(ivec2((prev_ndc * 0.5 + 0.5) * sky_scene_data.hidden_mask_scale), ivec2(0), last);
+				vec2 mask = texelFetch(sampler2D(hidden_mask, SAMPLER_NEAREST_CLAMP), block, 0).rg;
+				if (mask.r == 0.0 && mask.g * 255.0 > 192.5) {
 					discard;
 				}
 			}

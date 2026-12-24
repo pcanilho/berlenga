@@ -9,6 +9,11 @@ with the Mobile renderer (`--rendering-method mobile`; in an export, `rendering/
 the phone's native resolution. Bench arguments go in the export's `command_line/extra_args`, after `--`. Read GPU time
 from Android GPU Inspector or an Xcode capture; `--gpu-profile` names the same passes in the log.
 
+Memory traffic is counted without a phone: `RD_PASS_CENSUS=8` with `--gpu-markers` prints, for each pass, the bytes of
+the attachments it loads and stores (what a tile based GPU moves to and from main memory), its draws and its compute
+threads. Texture and geometry reads come on top. Shipped mobile games stay near 100 MB read and 1,000 draws a frame (Arm,
+Moving Mobile Graphics 2026).
+
 ## Without a phone
 
 `tools/phone_test.sh` runs a scene of `docs/bench` where it costs nothing, and brings back stills, a report and the log:
@@ -16,17 +21,12 @@ from Android GPU Inspector or an Xcode capture; `--gpu-profile` names the same p
 | Where | Proves | Doesn't |
 |---|---|---|
 | Android emulator (`phone-test-android.yml`: SwiftShader and lavapipe) | the app installs, starts, draws the desktop's pictures, fits in memory | time, heat, Adreno's and Mali's drivers |
-| A Mac's graphics chip through Metal (`phone-test-ios.yml`) | the Mobile renderer's shaders and resources on Metal | an iPhone's tile memory and time |
-| iPhone simulator (same workflow) | the iOS app installs, starts and draws; with the Compatibility renderer, since the simulator's engine has no Metal | the Mobile renderer |
+| A Mac's graphics chip through the engine's own Metal driver (`phone-test-mac.yml`) | the Mobile renderer's shaders and resources on Metal | an iPhone's tile memory and time |
+| iPhone simulator (`phone-test-ios.yml`) | the iOS app installs, starts and draws; with the Compatibility renderer, since the simulator's engine has no Metal | the Mobile renderer |
 
 The same script runs a phone on a cable: `export`, then `run`, with no other device attached. `--measure` gives the times
 of each feature between two plain shots, `--heat=1800` the half hour. No `--verbose`: it names the Vulkan objects, and the
 Android 16 emulator's driver crashes on that (github.com/google/gfxstream/issues/199).
-
-Memory traffic is counted without a phone: `RD_PASS_CENSUS=8` with `--gpu-markers` prints, for each pass, the bytes of
-the attachments it loads and stores (what a tile based GPU moves to and from main memory), its draws and its compute
-threads. Texture and geometry reads come on top. Shipped mobile games stay near 100 MB read and 1,000 draws a frame (Arm,
-Moving Mobile Graphics 2026).
 
 ## Cost: on against off, same scene
 
@@ -71,7 +71,8 @@ hunting up and down.
 | Do kept shadows stay in tile memory? | `docs/bench/shadow_cache` in the capture | the cascade's pass opens with DONT_CARE, not LOAD; cascades side by side in the atlas are one render pass |
 | Do detail levels past the first draw? | `docs/bench/vegetation --far-trees --raster` with `BERLENGA_MM_CULL_STATS=1` | more than one band above 0 (Adreno 5xx has no `drawIndirectFirstInstance` and keeps one) |
 | Do clusters cost less than the triangles they save? | `docs/bench/mobile_parity --subject=plants`, then with `rendering/gpu_driven/cluster_culling_mobile` off | a lower GPU time with it on, "Cluster Compaction" well under the difference, the same picture |
-| Storage buffers per stage | any scene with `--verbose` on an Android 7 or 8 phone with a Vulkan 1.0 driver (Adreno 5xx, Mali-T8xx) | "MultiMesh culling is off", and every plant drawn |
+| What does wind worked out once per plant save? | `docs/bench/mobile_parity --subject=plants` and `--subject=field`, with and without `--no-state`, in the GPU capture | less vertex (non-fragment) time in the colour and shadow passes than the Instance State pass adds, the same picture |
+| Storage buffers per stage | any scene with `--verbose` on an Android 7 or 8 phone with a Vulkan 1.0 driver (Adreno 5xx, Mali-T8xx) | "MultiMesh culling is off" and "Instance state is off", and every plant drawn, in the wind |
 
 ## VR
 

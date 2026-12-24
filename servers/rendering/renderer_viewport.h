@@ -66,6 +66,7 @@ public:
 		// DLSS sizes the render for the upscaler that runs: Ray Reconstruction for a path traced view, Super
 		// Resolution for a raster one (their accepted sizes differ under a driver override).
 		bool dlss_path_traced = false;
+		bool dynres_configured = false; // rendering/scaling_3d/dynamic_resolution when the 3D buffers were configured.
 		bool frame_generation = false;
 		uint32_t jitter_phase_count = 0;
 		RSE::ViewportUpdateMode update_mode = RSE::VIEWPORT_UPDATE_WHEN_VISIBLE;
@@ -118,6 +119,7 @@ public:
 			uint32_t over_budget_frames = 0;
 			uint32_t skip = 0; // samples still to drop after a change
 			float last_ms = 0.0f;
+			float pair_ms = 0.0f; // the mean of the last two frames'
 			float scale = 1.0f; // of the internal size, per axis
 			bool active = false;
 		} dynres;
@@ -346,6 +348,15 @@ public:
 	// it is given. Work whose only output is a drawn 3D frame of that world can wait while this is false: nothing
 	// shows it.
 	bool has_3d_viewport(RID p_scenario = RID()) const;
+
+	// The active viewports that draw a 3D world, for work that depends on what this frame's views show.
+	struct View3D {
+		RID camera;
+		RID scenario;
+		Size2i size;
+		bool use_xr = false; // The headset places the cameras.
+	};
+	void get_3d_views(LocalVector<View3D> &r_views) const;
 
 	bool free(RID p_rid);
 

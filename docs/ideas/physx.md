@@ -371,19 +371,46 @@ bends the ray up onto the wall above the waterline; a synthetic stream over
 a pool shows the pool through the stream end to end.
 
 Round 3 (23 Dec 2026): hidden water. On a 4090 the valley's raster frame spent 3.9 ms on the peel passes and 0.44 ms
-on the whole transparent pass, with one thin river in view. The colour passes test against the scene's depth, so they
-cost no more than the transparent pass does. That leaves the two depth-only passes (by elimination, the parts were not
-timed apart then): they started from a cleared depth,
-so every sea, lake and river behind the terrain ran its shader (the sea's cut-out reads up to 64 texels a pixel before
-its discard), furthest first. Both now start from the opaque depth and hidden water fails the depth test. A texel holds
-a peeled surface only where it is nearer than the opaque depth. This also fixes a fault: water hidden under the ground
+on the whole transparent pass, with one thin river in view. The colour passes test against the scene's depth; the
+two depth-only passes started from a cleared depth, so every sea, lake and river behind the terrain ran its shader (the
+sea's cut-out reads up to 64 texels a pixel before its discard), furthest first. Counted in that view
+(`RD_PIPELINE_STATS`, lavapipe, 640x360): the front depth pass shaded 160,799 pixels, 70% of the screen, and the front
+layer after it 250. Vertices are not the cost: 65,124 a pass, against 1.4 million in the transparent pass.
+Both now start from the opaque depth and hidden water fails the depth test. A texel holds a peeled surface
+only where it is nearer than the opaque depth. This also fixes a fault: water hidden under the ground
 counted as the second layer, so visible water above it refracted its own image. The step's parts are timed apart in the
-GPU profile; `BERLENGA_PEEL_HIDDEN=1` draws the hidden water again, for timing only. Bench `docs/bench/refraction_peel
+GPU profile. Bench `docs/bench/refraction_peel
 -- --hidden=6 --clip --rock` (cloud, lavapipe, 640x360): front depth 87 to 10 ms, second depth 87 to 8 ms, frame 308 to
 156 ms; the visible water now matches the same scene without the hidden surfaces. 4090 numbers pending.
 Other engines: Unreal's Single Layer Water and HDRP's water refract one layer only (Unity's HDRP 17.4 manual: water does
 not render correctly behind another refractive object), so neither has this pass to compare. No newer source on
 two-layer water in a shipped game was found.
+
+Round 4 (23 Dec 2026): the copy that hid the water. The next 4090 run (raster valley, 1920x1080) gave the two depth-only
+passes 0.36 ms each, against 0.14 ms for the colour pass that draws the same surfaces: what is left is the full-screen
+draw that writes the opaque depth into each one's target. Now the targets start empty and the shader compares its pixel
+with the depth copy before the material runs. `BERLENGA_PEEL_COPY=1` makes the copy again, for timing only.
+
+Round 5 (24 Dec 2026): shaded once. On a 4090 (raster valley from the lake's floor, 1920x1080, the lake over most of the
+picture) the front layer's colour took 1.59 ms and the transparent pass, which draws the same surface again, 1.86 ms.
+Unreal's Single Layer Water shades water once and composites it over the scene; the same now happens here:
+- The front layer draws into a cleared target of the scene colour's format and is then blended over the scene. Its alpha
+  is written as -(alpha + 0.75): one draw leaves -1.75 to -0.75 there, two or more always under -2, so a texel that two
+  sheets at the same depth wrote is known, and neither reuses it.
+- While it is shaded, each lookup of the screen or its depth also tests whether the transparent pass would read the
+  peeled copy there. If any does, the pixel is marked (negative colour). So the second layer's depth is now drawn first.
+- The transparent pass takes the stored shading for every pixel at the front depth that is not marked, and shades the
+  rest as before. Only whole 2x2 quads are reused, so the derivatives of the pixels that are shaded stay right. In the
+  front layer's draw, a pixel behind the front sheet leaves only after its material where its quad has pixels on that
+  sheet, for the same reason: leaving first drew thin lines along wave crests.
+- With MSAA, a scene colour other than RGBA16F, two views, a screen-reading surface that does not use Mix blending or
+  writes its depth, or two of them on one mesh surface (a next pass), all of it is shaded twice as before.
+  `BERLENGA_PEEL_SHADE_TWICE=1` does that always, to time and compare in one build.
+
+Checked on lavapipe, both ways in one build: `docs/bench/refraction_peel -- --rock` differs by 1 of 255 at most, two
+sheets of glass 5 mm apart or in one plane not at all, and `docs/bench/water_surface -- --raster --view=river` no more
+than two runs of the old way differ (about 350 pixels of 230,400 by more than 4). With reused pixels painted red, nearly
+all of the beach, sea and river is reused. 4090 times pending.
 
 ### MPM fluid: spray, foam and bubbles
 

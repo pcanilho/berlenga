@@ -30,8 +30,8 @@ layout(set = 0, binding = 0, std140) uniform Params {
 	vec4 light_up_refdepth; // xyz light-space "up" basis vector (unit), w reference_depth (world units along the refracted ray)
 	vec4 ripple_domain;     // xy ripple layer's domain size, z 1 if per-cell depth is set, w shallow_fade_depth
 	vec4 ocean_domain;      // xy ocean layer's domain size, zw unused
-	vec4 viewport_wh;       // xy render target size in pixels, z the foam's shade, w unused
-	vec4 light_origin;      // xyz center of the projected map, w unused
+	vec4 viewport_wh;       // xy render target size in pixels, z the foam's shade, w patches a side of the grid
+	vec4 light_origin;      // xyz center of the projected map, w quads a side of the grid
 };
 
 layout(set = 0, binding = 1) uniform sampler2D ripple_height_tex;
@@ -68,7 +68,14 @@ float ocean_fade(vec2 xz) {
 	return smoothstep(0.0, min(max(ripple_domain.w, 1e-3), 0.3), depth_at(xz));
 }
 
-layout(location = 0) in vec2 in_xz;
+// The grid is one small patch of indices, drawn once an instance for each patch of the grid (viewport_wh.w patches a side
+// of CAUSTICS_PATCH_QUADS quads) and once more for the water mask. Its points come from the vertex and instance numbers,
+// so no vertex buffer holds them. Quads past the grid's last row have no area.
+const int CAUSTICS_PATCH_QUADS = 32; // WaterSolverGPU::CAUSTICS_PATCH_QUADS
+const float CAUSTICS_TILE_MARGIN = 1.25; // WaterSolverGPU::CAUSTICS_TILE_MARGIN
+
+// The triangle that clears the map ahead of an indirect draw, which may turn out empty (RendererRD::VisibleDraws).
+layout(constant_id = 0) const bool CLEAR = false;
 
 layout(location = 0) out vec2 v_flat_xz;
 // 0 = refracted caustics, 1 = the flat water mask (see main()).
@@ -105,7 +112,31 @@ float sample_h(vec2 world_xz) {
 }
 
 void main() {
-	vec2 xz = in_xz;
+	if (CLEAR) {
+		v_flat_xz = vec2(0.0);
+		v_mode = 2;
+		gl_Position = vec4(gl_VertexIndex == 1 ? 3.0 : -1.0, gl_VertexIndex == 2 ? 3.0 : -1.0, 0.0, 1.0);
+		return;
+	}
+	const int patches = int(viewport_wh.w);
+	const ivec2 corner = ivec2(gl_VertexIndex % (CAUSTICS_PATCH_QUADS + 1), gl_VertexIndex / (CAUSTICS_PATCH_QUADS + 1));
+	if (gl_InstanceIndex == patches * patches) {
+		// Last instance: the flat water surface projected straight along
+		// the sun, unrefracted, writing the water mask into G. Every point on
+		// one light-space line shares where that sun ray crosses the water's
+		// height, so a receiver reads G at its own UV to know whether its
+		// sunlight came through water -- the outside of a pool's wall lines up
+		// with lit photons inside the pool, but its light never touched water.
+		// Flat, so one patch over the whole grid covers it.
+		v_flat_xz = (vec2(corner) / float(CAUSTICS_PATCH_QUADS) - 0.5) * ocean_domain.xy * CAUSTICS_TILE_MARGIN;
+		v_mode = 1;
+		vec3 flat_offset = vec3(v_flat_xz.x, 0.0, v_flat_xz.y);
+		gl_Position = vec4(vec2(dot(flat_offset, light_right_ext.xyz), dot(flat_offset, light_up_refdepth.xyz)) / max(light_right_ext.w, 1e-3), 0.0, 1.0);
+		return;
+	}
+	const int last = int(light_origin.w);
+	const ivec2 point = min(ivec2(gl_InstanceIndex % patches, gl_InstanceIndex / patches) * CAUSTICS_PATCH_QUADS + corner, ivec2(last));
+	vec2 xz = (vec2(point) / float(last) - 0.5) * ocean_domain.xy * CAUSTICS_TILE_MARGIN;
 	float h = sample_h(xz);
 
 	vec2 height_texel_size = ocean_domain.xy / max(ocean_domain.zw - vec2(1.0), vec2(1.0));
@@ -135,19 +166,7 @@ void main() {
 	float lv = dot(ref_point - origin, light_up) / half_extent;
 
 	v_flat_xz = xz;
-	v_mode = gl_InstanceIndex;
-	if (gl_InstanceIndex == 1) {
-		// Second instance: the flat water surface projected straight along
-		// the sun, unrefracted, writing the water mask into G. Every point on
-		// one light-space line shares where that sun ray crosses the water's
-		// height, so a receiver reads G at its own UV to know whether its
-		// sunlight came through water -- the outside of a pool's wall lines up
-		// with lit photons inside the pool, but its light never touched water.
-		vec3 flat_pos = origin + vec3(xz.x, 0.0, xz.y);
-		lu = dot(flat_pos - origin, light_right) / half_extent;
-		lv = dot(flat_pos - origin, light_up) / half_extent;
-	}
-
+	v_mode = 0;
 	gl_Position = vec4(lu, lv, 0.0, 1.0);
 }
 
@@ -262,6 +281,10 @@ float wet_at(vec2 xz) {
 }
 
 void main() {
+	if (v_mode == 2) {
+		out_color = vec4(0.0, 0.0, 0.0, 1.0);
+		return;
+	}
 	if (v_mode == 1) {
 		out_color = vec4(0.0, wet_at(v_flat_xz), 0.0, 0.0);
 		return;

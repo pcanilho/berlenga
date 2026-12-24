@@ -403,6 +403,7 @@ void RendererCanvasRenderRD::_precompile_note_key(const PipelineKey &p_key) {
 	precompile.templates.push_back(key);
 	for (CanvasShaderData *shader_data : precompile.shaders) {
 		if (shader_data->version.is_valid()) {
+			shader.canvas_shader.version_is_group_compiled(shader_data->version, 0); // See _precompile_shader().
 			shader_data->pipeline_hash_map.compile_pipeline(key, hash, RSE::PIPELINE_SOURCE_CANVAS, false);
 		}
 	}
@@ -413,6 +414,9 @@ void RendererCanvasRenderRD::_precompile_shader(CanvasShaderData *p_shader) {
 		return;
 	}
 	MutexLock lock(shader.mutex);
+	// Starts the new code's shaders here, without waiting for them. Left to the first background pipeline, that frees the old
+	// code's shaders on its worker thread, which RenderingDevice refuses, so each edit leaked them.
+	shader.canvas_shader.version_is_group_compiled(p_shader->version, 0);
 	for (const PipelineKey &key : precompile.templates) {
 		p_shader->pipeline_hash_map.compile_pipeline(key, key.hash(), RSE::PIPELINE_SOURCE_CANVAS, false);
 	}
@@ -749,6 +753,22 @@ void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p
 				}
 				if (md->shader_data->uses_time) {
 					time_used = true;
+				}
+				if (md->shader_data->uses_vertex_id) {
+					// Before any draw list: these meshes' vertices keep the numbers they were given.
+					for (const Item::Command *c = ci->commands; c; c = c->next) {
+						if (c->type == Item::Command::TYPE_MESH) {
+							mesh_storage->mesh_keep_whole(static_cast<const Item::CommandMesh *>(c)->mesh);
+						} else if (c->type == Item::Command::TYPE_MULTIMESH) {
+							mesh_storage->mesh_keep_whole(mesh_storage->multimesh_get_mesh(static_cast<const Item::CommandMultiMesh *>(c)->multimesh));
+						} else if (c->type == Item::Command::TYPE_PARTICLES) {
+							RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+							const RID particles = static_cast<const Item::CommandParticles *>(c)->particles;
+							for (int pass = 0; pass < particles_storage->particles_get_draw_passes(particles); pass++) {
+								mesh_storage->mesh_keep_whole(particles_storage->particles_get_draw_pass_mesh(particles, pass));
+							}
+						}
+					}
 				}
 			}
 		}
@@ -1501,6 +1521,10 @@ void RendererCanvasRenderRD::CanvasShaderData::_create_pipeline(PipelineKey p_pi
 void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	//compile
 
+	// First, and without shader.mutex: a pipeline of the old code may still be compiling in the background, from the version
+	// and the modes set below, and it takes that lock.
+	pipeline_hash_map.clear_pipelines();
+
 	code = p_code;
 	ubo_size = 0;
 	uniforms.clear();
@@ -1508,6 +1532,7 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	uses_screen_texture_mipmaps = false;
 	uses_sdf = false;
 	uses_time = false;
+	uses_vertex_id = false;
 	_clear_vertex_input_mask_cache();
 
 	if (code.is_empty()) {
@@ -1533,13 +1558,17 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["texture_sdf"] = &uses_sdf;
 	actions.usage_flag_pointers["texture_sdf_normal"] = &uses_sdf;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
+	actions.usage_flag_pointers["VERTEX_ID"] = &uses_vertex_id;
 
 	actions.uniforms = &uniforms;
 
 	RendererCanvasRenderRD *canvas_singleton = static_cast<RendererCanvasRenderRD *>(RendererCanvasRender::singleton);
-	MutexLock lock(canvas_singleton->shader.mutex);
+	Error err = OK;
+	{
+		MutexLock lock(canvas_singleton->shader.mutex);
+		err = canvas_singleton->shader.compiler.compile(RSE::SHADER_CANVAS_ITEM, code, &actions, path, gen_code);
+	}
 
-	Error err = canvas_singleton->shader.compiler.compile(RSE::SHADER_CANVAS_ITEM, code, &actions, path, gen_code);
 	if (err != OK) {
 		if (version.is_valid()) {
 			canvas_singleton->shader.canvas_shader.version_free(version);
@@ -1551,10 +1580,9 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	uses_screen_texture_mipmaps = gen_code.uses_screen_texture_mipmaps;
 	uses_screen_texture = gen_code.uses_screen_texture;
 
-	pipeline_hash_map.clear_pipelines();
-
-	if (version.is_null()) {
-		version = canvas_singleton->shader.canvas_shader.version_create(false);
+	RID new_version = version;
+	if (new_version.is_null()) {
+		new_version = canvas_singleton->shader.canvas_shader.version_create(false);
 	}
 
 #if 0
@@ -1574,12 +1602,18 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	print_line("\n**vertex_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX]);
 	print_line("\n**fragment_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 #endif
-	canvas_singleton->shader.canvas_shader.version_set_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines);
-	canvas_singleton->_precompile_shader(this);
+	// Without shader.mutex: this can wait for shaders whose compiles need that lock.
+	canvas_singleton->shader.canvas_shader.version_set_code(new_version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines);
 
 	ubo_size = gen_code.uniform_total_size;
 	ubo_offsets = gen_code.uniform_offsets;
 	texture_uniforms = gen_code.texture_uniforms;
+
+	// A loading thread can be here while the render thread precompiles for every shader with a version
+	// (_precompile_note_key()), so the version shows only once it has its code.
+	MutexLock lock(canvas_singleton->shader.mutex);
+	version = new_version;
+	canvas_singleton->_precompile_shader(this);
 }
 
 bool RendererCanvasRenderRD::CanvasShaderData::is_animated() const {

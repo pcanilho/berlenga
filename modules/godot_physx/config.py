@@ -27,11 +27,22 @@ def can_build(env, platform):
             _notified = True
         return False
 
-    # Phones: the CPU SDK is built for arm64 devices only (build_physx.py --platform
-    # android|ios). PhysX 5 has no 32-bit build, and no SDK is built for the iOS
-    # simulator or x86_64 Android emulators, so those templates leave the module out.
+    # Phones: PhysX 5 has no 32-bit build, so arm32 and x86_32 templates leave the module
+    # out, and so does a build for a CPU, or for the iOS simulator, that this SDK holds no
+    # libraries for (build_physx.py --platform android|ios|ios-simulator).
     if platform in ("android", "ios"):
-        if env["arch"] != "arm64" or env.get("ios_simulator", False):
+        if env["arch"] not in ("arm64", "x86_64"):
+            return False
+        sdk = _physx_sdk_path()
+        wanted = "ios-simulator" if env.get("simulator", False) else platform
+        marker = os.path.join(sdk, "godot_platform.txt")
+        built_for = open(marker).read().strip() if os.path.isfile(marker) else ""
+        cpu = "aarch64" if env["arch"] == "arm64" else env["arch"]
+        if built_for != wanted or not os.path.isdir(os.path.join(sdk, "bin", "linux." + cpu)):
+            print(
+                "godot_physx: the PhysX SDK at %s is %s, not for %s %s: module left out."
+                % (sdk, "for " + built_for if built_for else "not a phone build", wanted, env["arch"])
+            )
             return False
 
     env.module_add_dependencies("godot_physx", ["world"])

@@ -29,7 +29,9 @@
 #include "core/io/image.h"
 #include "core/object/object_id.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/mutex.h"
 #include "core/os/spin_lock.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/pair.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
@@ -163,6 +165,13 @@ private:
 	int season_cache_day = 0;
 	float season_cache_anomaly = 0.0f;
 	WeatherSeason::State season_cache;
+	// _season_state_at()'s answers: x the height in whole metres, y the day of the year.
+	mutable Mutex season_heights_mutex;
+	mutable HashMap<Vector2i, WeatherSeason::State> season_heights;
+	mutable WeatherSeason::Climate season_heights_climate;
+	mutable float season_heights_anomaly = 0.0f;
+	WeatherSeason::State _season_state_at(float p_height, int p_day) const;
+	const WeatherSeason::State &_season_now(); // today's at ground_height, worked out once a day
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();
@@ -342,6 +351,7 @@ private:
 		Vector2 shadow_corner;
 		float air_temperature = 15.0f;
 		float air_humidity = 0.45f;
+		float dew_point = 0.0f; // C, get_air_dew_point()
 		WeatherClouds::CoverNoiseFrame cover_noise; // the cover noise's constants for this pass
 	};
 	CellPass cell_pass;
@@ -349,7 +359,8 @@ private:
 	Gust gusts[GUST_COUNT];
 	float gust_sigma_scale = 1.0f; // turbulence intensity of the base wind, for shaders
 	double weather_time = 0.0;
-	double update_accum = 0.0;
+	double update_accum = 0.0; // weather seconds since the last cell update
+	double update_clock = -0.11; // real seconds since it; starts off the beat of the ground's half-second steps
 	Vector2 cloud_drift; // m, how far the cloud noise has drifted
 
 	Ref<Image> wind_image;
@@ -543,6 +554,10 @@ private:
 	float near_ground_timer = 1.0f;
 	Color near_ground_albedo;
 	bool near_ground_valid = false;
+	int near_ground_point = -1; // the next point of the reading under way, -1: none
+	float near_ground_waited = 0.0f; // s between this reading's start and the last one's
+	Vector3 near_ground_centre;
+	Color near_ground_sum; // rgb: the colours by weight, a: the weights
 
 	// Wind near the ground: canopy and obstacle shelter on a fine square, and gust patches.
 	WeatherShelter shelter;
@@ -989,6 +1004,7 @@ private:
 	float _ground_mist_effective_amount() const;
 	void _apply_ground_mist(bool p_active, const Vector3 &p_at, float p_reach, float p_dt);
 	float _cold_pool_at(const Vector3 &p_position) const;
+	void _air_at(const Vector3 &p_position, float p_dew_point, float &r_temperature, float &r_humidity) const;
 	Vector<float> cell_fog; // g/m3 of cloud water at the canopy
 	Vector<float> cell_fog_drip; // mm/h, the fog's share of the drainage
 	// The height each cell's canopy is read at for the fog (ground + 0.7 of the canopy, at least 1 m) and that lift:
@@ -1339,6 +1355,8 @@ public:
 	void set_shelter_resolution(int p_resolution);
 	int get_shelter_resolution() const { return shelter.resolution; }
 	void set_canopy_map(const Ref<Texture2D> &p_map);
+	// The same with the texture's image at hand: reading it back from the GPU waits for every frame in flight.
+	void set_canopy_map_image(const Ref<Texture2D> &p_map, const Ref<Image> &p_image);
 	Ref<Texture2D> get_canopy_map() const { return canopy_map; }
 	void set_canopy_map_rect(Rect2 p_rect);
 	Rect2 get_canopy_map_rect() const { return shelter.canopy_rect; }

@@ -42,9 +42,9 @@
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
+#define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
 #define RB_TEX_SSS_DIFFUSE SNAME("sss_diffuse")
 #define RB_TEX_SSS_DIFFUSE_MSAA SNAME("sss_diffuse_msaa")
-#define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
 
 class ClusterBuilderRD;
 class ClusterBuilderSharedDataRD;
@@ -232,6 +232,7 @@ private:
 	uint32_t fog_positional_light_count = 0; // This frame's omni + spot + area lights, for the fog's light loop.
 	void _sdfgi_prepare(RenderDataRD *p_render_data);
 	bool _volumetric_fog_wanted(const RenderDataRD *p_render_data) const;
+	void _update_vrs_before_opaque(const RenderDataRD *p_render_data, bool p_depth_prepass, const Size2i &p_written_size);
 	const char *_dynamic_render_size_hold_reason(const RenderDataRD *p_render_data, bool p_depth_override);
 	void _volumetric_fog_prepare(RenderDataRD *p_render_data);
 	void _volumetric_fog_update(RenderDataRD *p_render_data);
@@ -372,6 +373,7 @@ private:
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
 		bool used_sss = false; // an opaque surface with split lighting is in view
+		Rect2 sss_bounds; // where on the screen, 0 to 1, over all views
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -538,18 +540,18 @@ protected:
 	bool _ssao_wanted(const RenderDataRD *p_render_data) const;
 	void _process_ssao(RenderDataRD *p_render_data);
 
+	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
+	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
+	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
+	bool _process_screen_space_shadows(RenderDataRD *p_render_data);
+
 	struct {
 		RSE::SubSurfaceScatteringQuality quality = RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED;
 		float scale = 0.05;
 		float depth_scale = 0.01;
 	} sss_settings;
 	void _ensure_ss_effects();
-	void _process_sss(RenderDataRD *p_render_data);
-
-	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
-	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
-	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
-	bool _process_screen_space_shadows(RenderDataRD *p_render_data);
+	void _process_sss(RenderDataRD *p_render_data, const Rect2i &p_rect);
 
 	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override;
 	virtual void environment_set_ssil_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
@@ -684,6 +686,8 @@ protected:
 		uint64_t prev_transform_change_frame = UINT_MAX;
 		bool prev_transform_dirty = true;
 		Transform3D prev_transform;
+		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/mobile-instance-state.md); null: none.
+		RID instance_state_material;
 
 		// lightmap
 		uint32_t gi_offset_cache = 0; // !BAS! Should rename this to lightmap_offset_cache, in forward clustered this was shared between gi and lightmap
@@ -742,7 +746,7 @@ protected:
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) override;
 	virtual void _render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) override;
-	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) override;
+	virtual bool _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) override;
 
 	/* Forward ID */
 
@@ -830,6 +834,7 @@ public:
 				uint32_t use_shadow_cubemaps : 1;
 				uint32_t use_shadow_dual_paraboloid : 1;
 				uint32_t use_vrs : 1;
+				uint32_t use_vrs_depth_resolve : 1; // MSAA under Adaptive rates, which keep the depth
 				uint32_t use_subpass_post_pass : 1;
 				uint32_t use_separate_post_pass : 1;
 				uint32_t use_hdr_render_target : 1;

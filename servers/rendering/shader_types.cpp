@@ -64,6 +64,7 @@ void ShaderTypes::add_raster_ray_renames(HashMap<StringName, String> &r_renames)
 	r_renames["RAY_DIFFUSE_BOUNCES"] = "0";
 	r_renames["RAY_FOOTPRINT"] = "0.0";
 	r_renames["RAY_PATH_FOOTPRINT"] = "0.0";
+	r_renames["RAY_CHEAP_HIT"] = "false";
 }
 
 ShaderTypes *ShaderTypes::singleton = nullptr;
@@ -106,6 +107,10 @@ ShaderTypes::ShaderTypes() {
 	// True in the path tracer's hit shaders, false in every raster pass: a compile-time constant, so a material can
 	// leave raster-only or ray-only code out of the other's shader.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RAY_TRACING"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True in a second build of the shader that the path tracer's camera hits run first (rendering/pathtracing/
+	// cheap_camera_hits), a compile-time constant there: leave the costly path out, and where the hit needs it write
+	// NEEDS_FULL_HIT = true. That hit is then shaded again, by the whole shader. Always false in raster.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["RAY_CHEAP_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
 	// True in passes that keep only depth (shadow maps, a depth pre-pass without normals): a material can skip its colour work.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_DEPTH_ONLY_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
 	// False when the camera cut-out cannot reach this draw (a constant for the pipeline: its discard compiles out).
@@ -352,6 +357,8 @@ ShaderTypes::ShaderTypes() {
 	// diffuse bounce to the segment's length (a path's area spread, Muller et al. 2021). Detail finer than this
 	// averages out in the light the path carries back, so a material may draw its mean there. 0 in raster.
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_PATH_FOOTPRINT"] = constt(ShaderLanguage::TYPE_FLOAT);
+	// Where a RAY_CHEAP_HIT build needs the whole shader (see there).
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["NEEDS_FULL_HIT"] = ShaderLanguage::TYPE_BOOL;
 
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["MODEL_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["VIEW_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);
@@ -495,6 +502,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_far_rigid") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_rest_variants") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_opacity_albedo") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_thin_caster") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_blas"), { "auto", "refit", "rebuild" } });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("read") });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("write") });
@@ -707,6 +715,7 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["AT_CUBEMAP_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_FRAME"] = constt(ShaderLanguage::TYPE_UINT);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_BLOCK"] = constt(ShaderLanguage::TYPE_UINT);
+	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_BLOCK_HEIGHT"] = constt(ShaderLanguage::TYPE_UINT);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_PERIOD"] = constt(ShaderLanguage::TYPE_UINT);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_SEGMENT"] = constt(ShaderLanguage::TYPE_UINT);
 	shader_modes[RSE::SHADER_SKY].functions["global"].built_ins["REPROJECTION_SEGMENTS"] = constt(ShaderLanguage::TYPE_UINT);

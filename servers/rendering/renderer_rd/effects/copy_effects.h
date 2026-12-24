@@ -180,6 +180,7 @@ private:
 		COPY_TO_FB_SET_COLOR,
 		COPY_TO_FB_COPY_DEPTH, // R32F -> gl_FragDepth (depth-only framebuffer)
 		COPY_TO_FB_TIMING_HEATMAP,
+		COPY_TO_FB_LAYER_OVER, // a kept refraction front layer, blended over the target
 
 		// These variants are disabled unless XR shaders are enabled.
 		// They should be listed last.
@@ -390,6 +391,8 @@ public:
 	// p_scaled: to another size, the depth between the source's texels taken on the surface they show; p_jitter_uv: the
 	// source's jitter, taken out then.
 	void copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_framebuffer, const Rect2i &p_rect, const Rect2 &p_src_section = Rect2(), bool p_scaled = false, const Vector2 &p_jitter_uv = Vector2());
+	// Blends a kept refraction front layer (scene_forward_clustered.glsl, main()) over the target, texel by texel.
+	void blend_layer_over(RID p_layer, RID p_dest_framebuffer, const Rect2i &p_region = Rect2i());
 	// A depth texture written as it is over the whole viewport of an open draw list (depth test always, depth write),
 	// so what is drawn next in that list lands on it: a cached shadow put back inside the render pass that draws over it
 	// (docs/ideas/mobile-shadow-caching.md). The texture's texel (x, y) goes to the viewport's (x, y).
@@ -422,8 +425,9 @@ public:
 	void octmap_roughness(RID p_source_rd_texture, RID p_dest_texture, uint32_t p_sample_count, float p_roughness, uint32_t p_source_size, uint32_t p_dest_size, float p_border_size);
 	void octmap_roughness_raster(RID p_source_rd_texture, RID p_dest_framebuffer, uint32_t p_sample_count, float p_roughness, uint32_t p_source_size, uint32_t p_dest_size, float p_border_size);
 
-	// Adds a texture's color to what the draw list holds. p_size: the whole target, p_region: dynamic resolution's part of it.
-	void add_to_drawlist(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_source, uint32_t p_view_count, const Size2i &p_size, const Rect2i &p_region = Rect2i());
+	// Adds a texture's color, within p_rect, to what the draw list holds. p_size: the whole target. The viewport and the
+	// scissor are left at p_draw_region, the part of the target that the list draws (empty: all).
+	void add_to_drawlist(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_source, uint32_t p_view_count, const Size2i &p_size, const Rect2i &p_rect, const Rect2i &p_draw_region = Rect2i());
 	void merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_base, RID p_reflection, uint32_t p_view_count, const Rect2i &p_region = Rect2i());
 };
 

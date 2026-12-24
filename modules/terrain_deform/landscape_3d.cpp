@@ -469,6 +469,7 @@ void Landscape3D::_measure_task(uint32_t p_index, void *p_userdata) {
 // A chunk whose heights (its lowest point, its holes) may have changed: the occluder works out its cells again.
 void Landscape3D::_occ_mark(int p_chunk) {
 	occluder_dirty = true;
+	vt_heights_dirty = true;
 	if (occ_chunk_marked.size() != chunks.size()) {
 		occ_chunk_marked.resize_initialized(chunks.size());
 	}
@@ -2130,7 +2131,7 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 	if (bl_segs.is_empty()) {
 		return;
 	}
-	LocalVector<float> best;
+	LocalVector<float> best, best_off;
 	for (const TerrainBreaklineMesh::Segment &s : bl_segs) {
 		const Vector2 lo = (Vector2(MIN(s.a.x, s.b.x), MIN(s.a.y, s.b.y)) - origin) / spacing - Vector2(1, 1);
 		const Vector2 hi = (Vector2(MAX(s.a.x, s.b.x), MAX(s.a.y, s.b.y)) - origin) / spacing + Vector2(1, 1);
@@ -2141,6 +2142,7 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 		}
 		if (best.is_empty()) {
 			best.resize(size_t(p_w) * p_h);
+			best_off.resize(size_t(p_w) * p_h);
 			for (float &b : best) {
 				b = 1e30f;
 			}
@@ -2151,11 +2153,17 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 				float t;
 				const float d = TerrainBreaklineMesh::distance(s, p, t);
 				float &b = best[size_t(j) * p_w + i];
-				if (d >= float(spacing) || d >= b) {
+				float &bo = best_off[size_t(j) * p_w + i];
+				const float side = s.side(p);
+				const float off = Math::abs(side) / MAX(float(s.a.distance_to(s.b)), 1e-6f);
+				// Beside a bend both segments are equally near: the one the point stands more squarely off has the
+				// right side (TerrainBreaklineMesh::nearest).
+				if (d >= float(spacing) || d > b + 1e-4f || (d >= b - 1e-4f && off <= bo)) {
 					continue;
 				}
 				b = d;
-				r_h[size_t(j) * p_stride + i] = s.side(p) >= 0.0f ? s.top(t) : s.bottom(t);
+				bo = off;
+				r_h[size_t(j) * p_stride + i] = side >= 0.0f ? s.top(t) : s.bottom(t);
 			}
 		}
 	}
@@ -2264,8 +2272,7 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 		const real_t area = (pb - pa).cross(pc - pa);
 		for (Piece &pc_ : pieces) {
 			snap(pc_, ls.ptr(), cand.ptr(), int(cand.size()));
-			bool top = false;
-			side_of(pc_, ls.ptr(), top);
+			const Vector2 mid = centre(pc_);
 			pv.clear();
 			for (const Vertex &v : pc_) {
 				if (v.seg < 0) {
@@ -2273,12 +2280,13 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 					continue;
 				}
 				const Segment &g = ls[v.seg];
-				float hh;
-				float ht = g.top(v.t), hb = g.bottom(v.t);
-				if (taper(v.p, hh)) {
-					ht = hb = hh;
-				}
-				hh = top ? ht : hb;
+				float edge_h = 0.0f;
+				const bool closed_here = taper(v.p, edge_h);
+				// The piece's side of this vertex's own line (another line may bound the piece too).
+				float nd, nt;
+				const int ns = nearest(ls.ptr(), int(ls.size()), mid, g.line, nd, nt);
+				const bool top = ns >= 0 && ls[ns].side(mid) > 0.0f;
+				const float hh = closed_here ? edge_h : (top ? g.top(v.t) : g.bottom(v.t));
 				pv.push_back(int(r_verts.size()));
 				r_verts.push_back(Vector3(v.p.x, hh, v.p.y));
 				if (p_norms) {
@@ -2287,16 +2295,42 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 					const real_t wc = 1.0 - wa - wb;
 					r_norms.push_back((p_norms[va] * wa + p_norms[vb] * wb + p_norms[vc] * wc).normalized());
 				}
-				wall_points.push_back({ v.seg, v.t, v.p, ht, hb });
+				// A wall point on every segment through here: at a bend both walls start from it.
+				for (int id : cand) {
+					float st;
+					if (id == v.seg) {
+						st = v.t;
+					} else if (distance(ls[id], v.p, st) > spacing * 1e-3) {
+						continue;
+					}
+					wall_points.push_back({ id, st, v.p, closed_here ? edge_h : ls[id].top(st), closed_here ? edge_h : ls[id].bottom(st) });
+				}
 			}
-			for (uint32_t k = 1; k + 1 < pv.size(); k++) {
-				const Vector2 a2(r_verts[pv[0]].x, r_verts[pv[0]].z), b2(r_verts[pv[k]].x, r_verts[pv[k]].z), c2(r_verts[pv[k + 1]].x, r_verts[pv[k + 1]].z);
-				if (Math::abs((b2 - a2).cross(c2 - a2)) < 1e-9) {
+			// Fanned from the vertex that leaves the fewest triangles without area: a vertex on a straight side must be
+			// a corner of one, or the piece beside it, which has it, stands off this one there.
+			const uint32_t np = pv.size();
+			auto flat = [&](uint32_t p_from, uint32_t p_k) {
+				const Vector3 &a = r_verts[pv[p_from]], &b = r_verts[pv[(p_from + p_k) % np]], &c = r_verts[pv[(p_from + p_k + 1) % np]];
+				return Math::abs(Vector2(b.x - a.x, b.z - a.z).cross(Vector2(c.x - a.x, c.z - a.z))) < 1e-9;
+			};
+			uint32_t from = 0, fewest = UINT32_MAX;
+			for (uint32_t f = 0; f < np && fewest > 0; f++) {
+				uint32_t n_flat = 0;
+				for (uint32_t k = 1; k + 1 < np; k++) {
+					n_flat += flat(f, k) ? 1 : 0;
+				}
+				if (n_flat < fewest) {
+					fewest = n_flat;
+					from = f;
+				}
+			}
+			for (uint32_t k = 1; k + 1 < np; k++) {
+				if (flat(from, k)) {
 					continue;
 				}
-				r_idx.push_back(pv[0]);
-				r_idx.push_back(pv[k]);
-				r_idx.push_back(pv[k + 1]);
+				r_idx.push_back(pv[from]);
+				r_idx.push_back(pv[(from + k) % np]);
+				r_idx.push_back(pv[(from + k + 1) % np]);
 			}
 		}
 	}
@@ -3484,6 +3518,17 @@ void Landscape3D::_touch(int p_chunk) {
 	}
 }
 
+// lod_error at the quality level's geometry scale, the one every mesh's LOD threshold takes
+// (rendering/mesh_lod/lod_change/quality_scale: RenderingQuality's geometry level). Only upwards: Ultra's 0 means
+// "every mesh whole", which for ground to the horizon would be the full grid; lod_error is its finest. True when it
+// changed.
+bool Landscape3D::_read_lod_quality() {
+	const real_t e = lod_error * MAX(real_t(GLOBAL_GET_CACHED(double, "rendering/mesh_lod/lod_change/quality_scale")), real_t(1.0));
+	const bool changed = e != lod_error_now;
+	lod_error_now = e;
+	return changed;
+}
+
 // Picks a level and edge mask per drawn chunk (target_lod, target_mask), the quadtree tiles drawn (target_tiles),
 // and marks in need which unread chunks the view needs read in full. Returns true when every target mesh is built.
 //
@@ -3531,7 +3576,8 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		pick_slack = 0.0; // the sources move on their own
 	}
 	pick_eye = eye;
-	const real_t inv_err = lod_error > 0.0 ? real_t(1.0) / lod_error : real_t(0.0);
+	_read_lod_quality();
+	const real_t inv_err = lod_error_now > 0.0 ? real_t(1.0) / lod_error_now : real_t(0.0);
 	const real_t size = chunk_quads * spacing;
 	const int n = int(chunks.size());
 	const int coarsest = levels - 1;
@@ -3603,7 +3649,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 			if (!ortho && !hole) {
 				_slack(dist, t.cmax * k * inv_err / 0.7);
 			}
-			if (!hole && t.cmax * scale <= lod_error * 0.7) {
+			if (!hole && t.cmax * scale <= lod_error_now * 0.7) {
 				continue; // every chunk at its coarsest: the defaults
 			}
 			if (d == 1) {
@@ -3658,10 +3704,10 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		}
 		for (int l = 1; l < levels; l++) {
 			const real_t px = c.error[l] * scale;
-			if (px <= lod_error) {
+			if (px <= lod_error_now) {
 				loose = l;
 			}
-			if (px <= lod_error * 0.7) {
+			if (px <= lod_error_now * 0.7) {
 				strict = l;
 			}
 		}
@@ -3702,7 +3748,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 	// level 0 (which could not sit next to it otherwise); 3 where the 4 m grid would be off by FIRST_VIEW_SLACK
 	// times lod_error. The estimates are upper bounds, so reading never asks for more.
 	for (int i : active) {
-		need[i] = chunks[i].fine ? 0 : (raw_l[i] < COARSE ? (chunks[i].error[COARSE] * last_scale[i] > lod_error * FIRST_VIEW_SLACK ? 3 : 2) : 1);
+		need[i] = chunks[i].fine ? 0 : (raw_l[i] < COARSE ? (chunks[i].error[COARSE] * last_scale[i] > lod_error_now * FIRST_VIEW_SLACK ? 3 : 2) : 1);
 		if (!chunks[i].fine && chunk_holes.has(i)) {
 			need[i] = 3;
 		}
@@ -3767,7 +3813,7 @@ bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_pr
 		// pick, 3 Dec), and the displaced lips left in the mesh still drew a fine horizontal hatch through its shadows
 		// and occlusion. Sides next to a chunk without it keep their edges (bits 5 to 8), like sides next to a
 		// coarser one.
-		auto rel = [&](int p_i) { return !(breakline_levels > 0 && chunk_bl.has(p_i)) && MAX(cliff_relief, bank_relief) * last_scale[p_i] >= lod_error * 0.5 && last_scale[p_i] * RELIEF_FADE_M >= 1.0; };
+		auto rel = [&](int p_i) { return !(breakline_levels > 0 && chunk_bl.has(p_i)) && MAX(cliff_relief, bank_relief) * last_scale[p_i] >= lod_error_now * 0.5 && last_scale[p_i] * RELIEF_FADE_M >= 1.0; };
 		if (l < breakline_levels && chunk_bl.has(i)) {
 			// Breaklines at the near levels (no cliff relief on these chunks: the lines are the hard edges). A side
 			// whose neighbour is drawn without lines closes the walls on it.
@@ -4024,7 +4070,7 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 			const Vector3 hi(lo.x + tsize, t.max_h, lo.z + tsize);
 			const real_t dist = (p_eye.clamp(lo, hi) - p_eye).length();
 			const real_t scale = p_ortho ? p_k : p_k / MAX(dist, real_t(0.001));
-			const real_t thr = shown_tiles.has(id) ? lod_error : lod_error * 0.7;
+			const real_t thr = shown_tiles.has(id) ? lod_error_now : lod_error_now * 0.7;
 			if (!p_ortho && thr > 0.0) {
 				_slack(dist, (t.geo + t.cerr) * p_k / thr);
 			}
@@ -5315,7 +5361,7 @@ void Landscape3D::_drop_pages() {
 			continue;
 		}
 		// Not where its 4 m estimate would have the view read it straight back.
-		if (i < last_scale.size() && c.coarse_error[COARSE] * last_scale[i] > lod_error * 0.7) {
+		if (i < last_scale.size() && c.coarse_error[COARSE] * last_scale[i] > lod_error_now * 0.7) {
 			continue;
 		}
 		list.push_back({ c.page_used, int(i) });
@@ -5606,6 +5652,8 @@ void Landscape3D::clear() {
 		gw = gh = 0;
 		_bump_height_gen();
 	}
+	_clear_relief_map(); // The next ground may have the same key: nothing of these is carried over to it.
+	_clear_cliff_map();
 	need.clear();
 	target_lod.clear();
 	target_mask.clear();
@@ -5961,6 +6009,7 @@ bool Landscape3D::rebuild() {
 		}
 	}
 	chunks.resize(cw * ch);
+	vt_heights_dirty = true;
 	_build_breaklines();
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src);
 	const bool streaming = stream_heights && gen && levels > COARSE + 1;
@@ -6279,8 +6328,7 @@ void Landscape3D::_vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo,
 }
 
 void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
-	ProjectSettings *ps = ProjectSettings::get_singleton();
-	const bool want = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/enabled") && RenderingDevice::get_singleton() && material.is_valid() && material->get_class_name() == StringName("TerrainMaterial3D") && !chunks.is_empty() && is_visible_in_tree() && get_world_3d().is_valid() && p_camera && p_camera->get_viewport();
+	const bool want = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/enabled") && RenderingDevice::get_singleton() && material.is_valid() && material->get_class_name() == SNAME("TerrainMaterial3D") && !chunks.is_empty() && is_visible_in_tree() && get_world_3d().is_valid() && p_camera && p_camera->get_viewport();
 	if (!want || (vt_owner && vt_owner != this)) {
 		if (vt_owner == this) {
 			_clear_virtual_texture();
@@ -6300,33 +6348,34 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 		}
 		if (vt_material.is_valid()) {
 			vt_material->call("set_vt_driven", false);
+			vt_material->call(SNAME("set_page_draw"), 0);
 		}
 		vt_material = material;
 		vt_material->connect(CoreStringName(changed), changed);
 		vt_material->call("set_vt_driven", true); // bounces may read pages only (TerrainMaterial3D TM_VT_ANY)
 		if (GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader")) {
-			vt_material->call("get_page_material"); // its shader is built now, not when the first tile takes it
+			vt_material->call(SNAME("get_page_material")); // its shader is built now, not when the first tile takes it
 		}
 		virtual_texture->invalidate_all();
 	}
-	virtual_texture->set_atlas_pages(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/cache_pages")));
-	virtual_texture->set_bake_budget(int(ps->get_setting_with_override("rendering/terrain/virtual_texture/bake_budget")));
-	virtual_texture->set_compress(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/compression")));
-	const bool side_pages = bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/side_pages"));
+	virtual_texture->set_atlas_pages(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/cache_pages"));
+	virtual_texture->set_bake_budget(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/bake_budget"));
+	virtual_texture->set_compress(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/compression"));
+	const bool side_pages = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/side_pages");
 	virtual_texture->set_side_pages(side_pages);
-	virtual_texture->set_paused(!bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/reads")));
-	virtual_texture->set_feedback(bool(ps->get_setting_with_override("rendering/terrain/virtual_texture/feedback")));
+	virtual_texture->set_paused(!GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads"));
+	virtual_texture->set_feedback(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/feedback"));
 	// A path traced view traces the ledges' shadows and reads no horizon: a moving sun then bakes no page again.
 	const Ref<World3D> w3d = p_camera->get_world_3d();
 	const Ref<Environment> env = p_camera->get_environment().is_valid() ? p_camera->get_environment() : (w3d.is_valid() ? (w3d->get_environment().is_valid() ? w3d->get_environment() : w3d->get_fallback_environment()) : Ref<Environment>());
 	const bool path_traced = p_camera->get_viewport()->is_using_pathtracing() && env.is_valid() && env->is_pathtracing_enabled();
-	virtual_texture->set_ledge_shadow(!path_traced && bool(material->get("cliff_self_shadow")));
-	virtual_texture->set_relief(bool(material->get("relief_displacement")) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tessellated_displacement"));
+	virtual_texture->set_ledge_shadow(!path_traced && bool(material->get(SNAME("cliff_self_shadow"))));
+	virtual_texture->set_relief(bool(material->get(SNAME("relief_displacement"))) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/tessellated_displacement"));
 	// Without side pages a page from above stretches down a cliff: faces past 50 degrees keep the blend per pixel.
-	const float max_slope = float(ps->get_setting_with_override("rendering/terrain/virtual_texture/max_slope"));
+	const float max_slope = GLOBAL_GET_CACHED(float, "rendering/terrain/virtual_texture/max_slope");
 	virtual_texture->set_max_slope(side_pages ? max_slope : MIN(max_slope, 50.0f));
 	// The scans' anisotropic filtering (the project's level, 2^n), within what the pages' borders allow.
-	virtual_texture->set_anisotropy(float(1 << CLAMP(int(ps->get_setting_with_override("rendering/textures/default_filters/anisotropic_filtering_level")), 0, 4)));
+	virtual_texture->set_anisotropy(float(1 << CLAMP(GLOBAL_GET_CACHED(int, "rendering/textures/default_filters/anisotropic_filtering_level"), 0, 4)));
 	const Transform3D gx = get_global_transform();
 	vt_grid_origin = Vector3(gx.origin.x + origin.x, gx.origin.y, gx.origin.z + origin.y);
 	// The world's plan from the chunk grid (fixed between rebuilds; the meshes' bounds move as LODs and tiles build,
@@ -6334,10 +6383,13 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	const AABB bounds = gx.xform(get_aabb());
 	const real_t grid_cs = chunk_quads * spacing;
 	const AABB world(Vector3(gx.origin.x + origin.x, bounds.position.y, gx.origin.z + origin.y), Vector3(cw * grid_cs, bounds.size.y, ch * grid_cs));
-	// The chunks' height ranges (every 30 frames: they change only as heights stream in or are edited), widened by
-	// the relief the mesh carries (cliff and bank relief, terracettes).
-	if (vt_heights_frame == 0 || frame - vt_heights_frame >= 30) {
+	// The chunks' height ranges, read again once heights streamed in or were edited (every 30 frames at most: it walks
+	// every chunk), widened by the relief the mesh carries (cliff and bank relief, terracettes).
+	const Vector2 vt_lift(gx.origin.y, MAX(cliff_relief, bank_relief));
+	if (vt_heights_frame == 0 || ((vt_heights_dirty || vt_lift != vt_heights_lift) && frame - vt_heights_frame >= 30)) {
 		vt_heights_frame = frame;
+		vt_heights_dirty = false;
+		vt_heights_lift = vt_lift;
 		TerrainVirtualTexture::HeightGrid hg;
 		hg.width = cw;
 		hg.height = ch;
@@ -6457,11 +6509,12 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 		}
 	}
 	const bool flat = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_flat_test");
-	const RID page = allowed ? RID(material->call("get_page_material", flat)) : RID();
+	const RID page = allowed ? RID(material->call(SNAME("get_page_material"), flat)) : RID();
 	const bool force = flat || GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_pages_only_test");
 	const bool changed = page != page_drawn;
 	page_drawn = page;
-	const RID pick_mat = page.is_valid() && !mobile && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call("get_page_pick_material")) : RID();
+	const RID pick_mat = page.is_valid() && !mobile && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call(SNAME("get_page_pick_material"))) : RID();
+	material->call(SNAME("set_page_draw"), page.is_null() ? 0 : (flat ? 3 : (force ? 2 : (pick_mat.is_valid() ? 1 : 0)))); // TerrainMaterial3D::PageDraw
 	page_shader_draws = 0;
 	page_split_draws = 0;
 	auto pick = [&](RID p_instance, PageShade &r_s) {
@@ -6501,6 +6554,7 @@ void Landscape3D::_clear_virtual_texture() {
 			vt_material->disconnect(CoreStringName(changed), changed);
 		}
 		vt_material->call("set_vt_driven", false);
+		vt_material->call(SNAME("set_page_draw"), 0);
 		vt_material.unref();
 	}
 	if (vt_owner == this) {
@@ -6538,6 +6592,46 @@ AABB Landscape3D::get_aabb() const {
 		hi = MAX(hi, c.max_h);
 	}
 	return AABB(Vector3(origin.x, lo, origin.y), Vector3((gw - 1) * spacing, hi - lo, (gh - 1) * spacing));
+}
+
+// The triangles of the chunks and tiles whose boxes the camera's frustum meets: what its colour pass is sent.
+int Landscape3D::_triangles_in_view() const {
+	const Camera3D *cam = is_inside_tree() ? _camera() : nullptr;
+	if (!cam && !have_camera) {
+		return 0;
+	}
+	const Transform3D inv = is_inside_tree() ? get_global_transform().affine_inverse() : Transform3D();
+	const Transform3D eye = inv * (cam ? cam->get_global_transform() : last_camera);
+	const Vector<Plane> planes = (cam ? cam->get_camera_projection() : last_projection).get_projection_planes(eye);
+	const real_t size = chunk_quads * spacing;
+	auto seen = [&](int p_x, int p_z, real_t p_size, float p_min, float p_max) {
+		const Vector3 lo(origin.x + p_x * p_size, p_min, origin.y + p_z * p_size);
+		const Vector3 hi(lo.x + p_size, p_max, lo.z + p_size);
+		for (const Plane &pl : planes) {
+			// The box's corner furthest inside the plane.
+			const Vector3 corner(pl.normal.x > 0.0 ? lo.x : hi.x, pl.normal.y > 0.0 ? lo.y : hi.y, pl.normal.z > 0.0 ? lo.z : hi.z);
+			if (pl.is_point_over(corner)) {
+				return false;
+			}
+		}
+		return true;
+	};
+	int n = 0;
+	for (uint32_t i = 0; i < chunks.size(); i++) {
+		const Chunk &c = chunks[i];
+		if (c.mesh_key != UINT64_MAX && seen(i % cw, i / cw, size, c.min_h, c.max_h)) {
+			n += meshes[c.mesh_key].triangles;
+		}
+	}
+	for (const KeyValue<uint32_t, TileDraw> &kv : tile_draws) {
+		const int depth = int((kv.key >> 24) & 15), ti = int(kv.key & 0xFFFFFF);
+		const Tile &t = tiles[depth][ti];
+		const MeshEntry *e = meshes.getptr(kv.value.mesh_key);
+		if (e && seen(ti % tile_w[depth], ti / tile_w[depth], size * real_t(1 << depth), t.min_h, t.max_h)) {
+			n += e->triangles;
+		}
+	}
+	return n;
 }
 
 Dictionary Landscape3D::get_stats() const {
@@ -6595,6 +6689,8 @@ Dictionary Landscape3D::get_stats() const {
 	d["instances"] = chunk_instances + int(tile_draws.size());
 	d["chunks"] = int(chunks.size());
 	d["triangles"] = tris;
+	d["triangles_in_view"] = _triangles_in_view();
+	d["lod_error_now"] = lod_error_now;
 	d["chunks_per_level"] = per_level;
 	d["meshes"] = int(meshes.size());
 	d["mesh_builds"] = int64_t(mesh_builds);
@@ -7034,6 +7130,46 @@ static void ls_map_span(const Rect2 &p_area, const Vector2 &p_org, real_t p_size
 	r_z1 = CLAMP(int(Math::ceil((p_area.get_end().y - p_org.y) / texel)) + 1, 0, p_res);
 }
 
+// What to draw of an p_res square map whose origin moved by p_move texels: the rows and columns it came onto, and the
+// texels p_dirty (landscape space, may be empty) touches; the whole map when nothing of it can be kept.
+static LocalVector<Rect2i> ls_map_redraw(bool p_keep, const Vector2i &p_move, const Rect2 &p_dirty, const Vector2 &p_org, real_t p_size, int p_res) {
+	LocalVector<Rect2i> out;
+	const Vector2i m = p_move.abs();
+	if (!p_keep || m.x >= p_res || m.y >= p_res) {
+		out.push_back(Rect2i(0, 0, p_res, p_res));
+		return out;
+	}
+	if (m.y > 0) {
+		out.push_back(Rect2i(0, p_move.y > 0 ? p_res - m.y : 0, p_res, m.y));
+	}
+	if (m.x > 0) {
+		out.push_back(Rect2i(p_move.x > 0 ? p_res - m.x : 0, p_move.y > 0 ? 0 : m.y, m.x, p_res - m.y));
+	}
+	if (p_dirty.has_area()) {
+		int x0, x1, z0, z1;
+		ls_map_span(p_dirty, p_org, p_size, p_res, x0, x1, z0, z1);
+		if (x1 > x0 && z1 > z0) {
+			out.push_back(Rect2i(x0, z0, x1 - x0, z1 - z0));
+		}
+	}
+	return out;
+}
+
+// Moves the texels an p_res square map keeps when its origin moves by p_move texels; the others hold old values.
+static void ls_map_shift(uint8_t *p_data, int p_texel_bytes, int p_res, const Vector2i &p_move) {
+	const Vector2i m = p_move.abs();
+	if (p_move == Vector2i() || m.x >= p_res || m.y >= p_res) {
+		return;
+	}
+	const size_t pitch = size_t(p_res) * p_texel_bytes;
+	const size_t bytes = size_t(p_res - m.x) * p_texel_bytes;
+	for (int i = 0; i < p_res - m.y; i++) {
+		// From the side the rows move to, so none is overwritten before it has moved.
+		const int z = p_move.y >= 0 ? i : p_res - 1 - i;
+		memmove(p_data + z * pitch + MAX(-p_move.x, 0) * p_texel_bytes, p_data + (z + p_move.y) * pitch + MAX(p_move.x, 0) * p_texel_bytes, bytes);
+	}
+}
+
 void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 	if (!_has_heights() || (cliff_relief <= 0.0 && bank_relief <= 0.0 && !has_edits.load())) {
 		_clear_relief_map();
@@ -7046,34 +7182,38 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 	// Rebuilt when the camera moves a step, the relief settings change or any chunk's heights change (their gen).
 	const uint64_t gens = _relief_gens();
 	auto key_for = [&](uint64_t p_gens) {
-		return hash_murmur3_one_64(uint64_t(gw) * 73856093u ^ uint64_t(gh), hash_murmur3_one_double(cliff_relief, hash_murmur3_one_double(bank_relief, hash_murmur3_one_64(p_gens))));
+		uint64_t place = hash_murmur3_one_double(spacing, hash_murmur3_one_double(origin.x, hash_murmur3_one_double(origin.y)));
+		place = hash_murmur3_one_64(uint64_t(gw) * 73856093u ^ uint64_t(gh), place);
+		return hash_murmur3_one_64(place, hash_murmur3_one_double(cliff_relief, hash_murmur3_one_double(bank_relief, hash_murmur3_one_64(p_gens))));
 	};
 	const uint64_t key = key_for(gens);
 	if (org == relief_origin && key == relief_key) {
 		return;
 	}
 	const int R = RELIEF_RES;
-	// Only a touch-up's area when nothing else changed since the maps were drawn: the relief reads the ground a few
-	// texels round each one, the cliff map's feet walk up to 64 m down the fall line.
-	const bool partial = org == relief_origin && relief_key == key_for(relief_gens) && relief_dirty.has_area() && gens == relief_dirty_gens && relief_data.size() == R * R * 4 && relief_texture.is_valid();
-	const Rect2 dirty = partial ? relief_dirty : Rect2();
+	// Only what the camera's step brings in, and a touch-up's area, when nothing else changed since the maps were drawn:
+	// a texel depends on its own place alone (the geometry clipmaps' update, Losasso and Hoppe 2004). The relief reads
+	// the ground a few texels round each one, the cliff map's feet walk up to 64 m down the fall line.
+	const bool touched = gens != relief_gens;
+	const bool keep = relief_key == key_for(relief_gens) && relief_data.size() == R * R * 4 && (!touched || (relief_dirty.has_area() && gens == relief_dirty_gens));
+	const Rect2 dirty = keep && touched ? relief_dirty : Rect2();
+	const Vector2i move = keep ? Vector2i(((org - relief_origin) * (real_t(R) / RELIEF_SIZE)).round()) : Vector2i();
 	relief_dirty = Rect2();
 	relief_origin = org;
 	relief_key = key;
 	relief_gens = gens;
-	_update_cliff_map(org + Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5, partial ? dirty.grow(64.0 + 2.0 * spacing) : Rect2());
+	_update_cliff_map(org + Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5, keep, dirty.has_area() ? dirty.grow(64.0 + 2.0 * spacing) : Rect2());
 	const real_t texel = RELIEF_SIZE / real_t(R);
-	int x0, x1, z0, z1;
-	ls_map_span(partial ? dirty.grow(4.0 * spacing) : Rect2(), org, RELIEF_SIZE, R, x0, x1, z0, z1);
 	if (relief_data.size() != R * R * 4) {
 		relief_data.resize(R * R * 4);
 		memset(relief_data.ptrw(), 0, relief_data.size());
 	}
-	if (x1 > x0 && z1 > z0) {
+	ls_map_shift(relief_data.ptrw(), 4, R, move);
+	for (const Rect2i &area : ls_map_redraw(keep, move, dirty.has_area() ? dirty.grow(4.0 * spacing) : Rect2(), org, RELIEF_SIZE, R)) {
 		uint16_t *w = reinterpret_cast<uint16_t *>(relief_data.ptrw());
-		TerrainClimate::parallel_for(z1 - z0, [&](int k) {
-			const int z = z0 + k;
-			for (int x = x0; x < x1; x++) {
+		TerrainClimate::parallel_for(area.size.y, [&](int k) {
+			const int z = area.position.y + k;
+			for (int x = area.position.x; x < area.get_end().x; x++) {
 				// Without the terracettes' steps: a 3 m step pattern sampled at texel centres aliases, and placers on the
 				// GPU add the steps at their own roots (wc_terracette_step).
 				const Vector3 lp(org.x + (x + 0.5) * texel, 0.0, org.y + (z + 0.5) * texel);
@@ -7096,10 +7236,7 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 		}
 	}
 	if (!any) {
-		_clear_relief_map();
-		relief_origin = org;
-		relief_key = key;
-		relief_gens = gens;
+		_unpublish_relief_map(); // the texels stay, for the next step
 		return;
 	}
 	Ref<Image> img = Image::create_from_data(R, R, false, Image::FORMAT_RGH, relief_data);
@@ -7117,7 +7254,7 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 // The cliff relief's share (Landscape3D::_relief_weights' x, as the meshes weight it) at CLIFF_MAP_SIZE / CLIFF_MAP_RES
 // texels: only the heightfield's normal per texel, no relief offsets, so a square four times the relief map's width
 // costs about a quarter of it.
-void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirty) {
+void Landscape3D::_update_cliff_map(const Vector2 &p_center, bool p_keep, const Rect2 &p_dirty) {
 	if (cliff_relief <= 0.0) {
 		_clear_cliff_map();
 		return;
@@ -7125,14 +7262,15 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirt
 	const int R = CLIFF_MAP_RES;
 	const real_t texel = CLIFF_MAP_SIZE / real_t(R);
 	const Vector2 org = p_center - Vector2(CLIFF_MAP_SIZE, CLIFF_MAP_SIZE) * 0.5;
-	const bool partial = p_dirty.has_area() && org == cliff_org && cliff_data.size() == R * R && cliff_foot.size() == R * R;
-	if (!partial) {
+	const bool keep = p_keep && cliff_data.size() == R * R && cliff_foot.size() == R * R;
+	const Vector2i move = keep ? Vector2i(((org - cliff_org) / texel).round()) : Vector2i();
+	if (!keep) {
 		cliff_data.resize(R * R);
 		cliff_foot.resize(R * R);
 	}
 	cliff_org = org;
-	int x0, x1, z0, z1;
-	ls_map_span(partial ? p_dirty : Rect2(), org, CLIFF_MAP_SIZE, R, x0, x1, z0, z1);
+	ls_map_shift(cliff_data.ptrw(), 1, R, move);
+	ls_map_shift(reinterpret_cast<uint8_t *>(cliff_foot.ptrw()), sizeof(float), R, move);
 	uint8_t *w = cliff_data.ptrw();
 	// The foot under each wall texel: down the heightfield's fall line from it until the ground eases under 40 degrees
 	// (the talus or the floor), up to 64 m out; off the walls the ground's own height.
@@ -7144,10 +7282,10 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirt
 	};
 	const real_t gentle = Math::cos(Math::deg_to_rad(real_t(40.0)));
 	const real_t walk = 0.75; // grid cells a step
-	if (x1 > x0 && z1 > z0) {
-		TerrainClimate::parallel_for(z1 - z0, [&](int k) {
-			const int z = z0 + k;
-			for (int x = x0; x < x1; x++) {
+	for (const Rect2i &area : ls_map_redraw(keep, move, p_dirty, org, CLIFF_MAP_SIZE, R)) {
+		TerrainClimate::parallel_for(area.size.y, [&](int k) {
+			const int z = area.position.y + k;
+			for (int x = area.position.x; x < area.get_end().x; x++) {
 				const real_t fx = (org.x + (x + 0.5) * texel - origin.x) / spacing, fz = (org.y + (z + 0.5) * texel - origin.y) / spacing;
 				float share = 0.0f;
 				float fh = 0.0f;
@@ -7178,7 +7316,7 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirt
 		any = w[i] > 0;
 	}
 	if (!any) {
-		_clear_cliff_map();
+		_unpublish_cliff_map(); // the texels stay, for the next step
 		return;
 	}
 	Ref<Image> img = Image::create_from_data(R, R, false, Image::FORMAT_R8, cliff_data);
@@ -7204,21 +7342,39 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirt
 	cliff_map_published = true;
 }
 
-void Landscape3D::_clear_cliff_map() {
+void Landscape3D::_unpublish_cliff_map() {
 	if (cliff_map_published) {
 		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_cliff_rect", Vector4());
 		cliff_map_published = false;
 	}
+}
+
+void Landscape3D::_clear_cliff_map() {
+	_unpublish_cliff_map();
 	cliff_org = Vector2(1e30, 1e30);
 	cliff_data.clear();
 	cliff_foot.clear();
 }
 
-void Landscape3D::_clear_relief_map() {
+void Landscape3D::_unpublish_relief_map() {
 	if (relief_published) {
 		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_relief_rect", Vector4());
 		relief_published = false;
 	}
+}
+
+Array Landscape3D::_get_relief_maps() const {
+	Array maps;
+	maps.push_back(relief_origin);
+	maps.push_back(relief_data);
+	maps.push_back(cliff_org);
+	maps.push_back(cliff_data);
+	maps.push_back(cliff_foot);
+	return maps;
+}
+
+void Landscape3D::_clear_relief_map() {
+	_unpublish_relief_map();
 	relief_origin = Vector2(1e30, 1e30);
 	relief_key = 0;
 	relief_data.clear();
@@ -7356,6 +7512,9 @@ void Landscape3D::_notification(int p_what) {
 				const Transform3D xf = cam->get_global_transform();
 				const Projection pr = cam->get_camera_projection();
 				const real_t vp_h = cam->get_viewport()->get_visible_rect().size.y;
+				if (_read_lod_quality()) {
+					lods_dirty = true;
+				}
 				bool moved = xf != last_camera;
 				if (moved && !lods_dirty && have_camera && pr == last_projection && vp_h == last_viewport_height) {
 					// No decision can have changed until the eye has moved pick_slack (rotation never changes one).
@@ -7509,6 +7668,7 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_chunk_edge_mask", "chunk"), &Landscape3D::get_chunk_edge_mask);
 	ClassDB::bind_method(D_METHOD("get_chunk_lod_error", "chunk", "level"), &Landscape3D::get_chunk_lod_error);
 	ClassDB::bind_method(D_METHOD("get_chunk_triangles", "chunk"), &Landscape3D::get_chunk_triangles);
+	ClassDB::bind_method(D_METHOD("_get_relief_maps"), &Landscape3D::_get_relief_maps); // for tests
 	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &Landscape3D::get_height);
 	ClassDB::bind_method(D_METHOD("edit_heights", "rect", "heights", "mode", "weight", "marks", "clear", "clear_above"), &Landscape3D::edit_heights, DEFVAL(EDIT_ADD), DEFVAL(1.0), DEFVAL(Ref<Image>()), DEFVAL(3), DEFVAL(0.05));
 	ClassDB::bind_method(D_METHOD("add_crater", "global_position", "radius", "depth", "clear"), &Landscape3D::add_crater, DEFVAL(-1.0), DEFVAL(3));

@@ -1357,8 +1357,8 @@ uint32_t RasterizerSceneGLES3::_add_crowd_bands(GeometryInstanceSurface *p_surf,
 	crowd.visible.resize(first);
 	for (uint32_t i = 0; i < count; i++) {
 		CrowdInstance &visible = crowd.visible[next[crowd.in_view_lod[i]]++];
-		visible.index = crowd.in_view[i];
-		memcpy(visible.color_custom, animation->instance_colors.ptr() + visible.index * 4, sizeof(visible.color_custom));
+		visible.index = animation->instance_slots[crowd.in_view[i]]; // Where its bones are.
+		memcpy(visible.color_custom, animation->instance_colors.ptr() + crowd.in_view[i] * 4, sizeof(visible.color_custom));
 	}
 	return primitives;
 }
@@ -4239,10 +4239,10 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 void RasterizerSceneGLES3::render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, bool p_bake_pass) {
 }
 
-void RasterizerSceneGLES3::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
+bool RasterizerSceneGLES3::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
 	GLES3::ParticlesStorage *particles_storage = GLES3::ParticlesStorage::get_singleton();
 
-	ERR_FAIL_COND(!particles_storage->particles_collision_is_heightfield(p_collider));
+	ERR_FAIL_COND_V(!particles_storage->particles_collision_is_heightfield(p_collider), true);
 	Vector3 extents = particles_storage->particles_collision_get_extents(p_collider) * p_transform.basis.get_scale();
 	Projection cm;
 	cm.set_orthogonal(-extents.x, extents.x, -extents.z, extents.z, 0, extents.y * 2.0);
@@ -4306,6 +4306,7 @@ void RasterizerSceneGLES3::render_particle_collider_heightfield(RID p_collider, 
 
 	glColorMask(1, 1, 1, 1);
 	glBindFramebuffer(GL_FRAMEBUFFER, GLES3::TextureStorage::system_fbo);
+	return true;
 }
 
 void RasterizerSceneGLES3::_render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, GLuint p_framebuffer, const Rect2i &p_region) {

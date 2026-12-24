@@ -121,10 +121,11 @@ func _ready() -> void:
 	_attributes.dof_blur_near_transition = 1.0
 	_attributes.dof_blur_far_distance = 7.0
 	_attributes.dof_blur_far_transition = 2.0
-	var effect: CompositorEffect = load("res://part_effect.gd").new()
-	effect.supports_dynamic_resolution = not _args.has("undeclared")
-	_compositor = Compositor.new()
-	_compositor.compositor_effects = [effect]
+	if "effect" in _shots: # (an engine from before dynamic resolution's effects can't load the script)
+		var effect: CompositorEffect = load("res://part_effect.gd").new()
+		effect.set("supports_dynamic_resolution", not _args.has("undeclared"))
+		_compositor = Compositor.new()
+		_compositor.compositor_effects = [effect]
 	for quadrant in 4: # One size, so a lamp keeps its map (and its kept layer) when the camera moves.
 		get_viewport().set_positional_shadow_atlas_quadrant_subdiv(quadrant, Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_4)
 
@@ -520,10 +521,10 @@ func _next_shot() -> void:
 	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s in ["fxaa", "night"] else (Viewport.SCREEN_SPACE_AA_SMAA if s == "smaa" else Viewport.SCREEN_SPACE_AA_DISABLED)
 	_attributes.dof_blur_near_enabled = s == "dof"
 	_attributes.dof_blur_far_enabled = s == "dof"
-	_cam.attributes = _attributes if s == "dof" else (_eye if s in ["lens", "night"] else null)
-	_cam.compositor = _compositor if s == "effect" else null
 	_eye.natural_vignetting = s == "lens"
 	_eye.luminance_per_energy = 0.1 if s == "night" else 0.0
+	_cam.attributes = _attributes if s == "dof" else (_eye if s in ["lens", "night"] else null)
+	_cam.compositor = _compositor if s == "effect" else null
 	_env.ssao_enabled = s in ["ssao", "glass", "cutout", "wire", "heat"]
 	_env.background_mode = Environment.BG_CANVAS if s == "canvas" else Environment.BG_SKY
 	_env.background_canvas_max_layer = -1

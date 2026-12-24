@@ -49,7 +49,8 @@ struct Job {
 	uint first_group; // Its first workgroup in the pass's dispatch, which runs every job.
 	uvec2 mm_address; // Its MultiMeshRecords.
 	uint ptlas_partition; // Partitioned records: its partition (acceleration_structure_tlas_place_gpu_records()).
-	uint pad[3];
+	uint tiny_mask_word; // Mask of a tiny copy (rendering/pathtracing/tiny_far_cull) in the top 8 bits, 0: none is.
+	uint pad[2];
 };
 
 layout(set = 0, binding = 1, std430) restrict readonly buffer Jobs {
@@ -70,6 +71,7 @@ struct View {
 	vec4 planes[4]; // Cull band side planes, trace space: normal, distance (outward positive).
 	vec4 cull_eye; // xyz: cull band camera; w: the band's slack (RT_CULL_BAND_MOVE).
 	vec4 lod_camera; // xyz: camera for levels; w: 1 to pick by distance (0: orthogonal, distance 1).
+	vec4 tiny_eye; // xyz: tiny_far_cull's camera; w: radius over distance below which a copy is tiny, 0: none is.
 };
 
 layout(set = 0, binding = 4, std430) restrict readonly buffer Views {
@@ -92,7 +94,8 @@ layout(push_constant, std430) uniform Params {
 	uint record_words; // 16, or 26 for partitioned write records.
 	uint row_offset; // Persistent instance rows before this frame's: added to every custom index.
 	uint group_base; // Of this dispatch, when the jobs' workgroups take several.
-	uint pad[3];
+	uint pose_word; // Where the per-record poses start in RecordTable: these copies have none.
+	uint pad[2];
 }
 params;
 
@@ -126,6 +129,7 @@ void main() {
 	mat4 world = node * record;
 	uint variant = 0u;
 	bool culled = false;
+	bool tiny = false;
 	uint level = 0u;
 	if (rest_variant) {
 		// A live copy (rest_records_compact.glsl): a variant of the tile's, an invertible transform.
@@ -148,6 +152,9 @@ void main() {
 			}
 			culled = outside > max(10.0 * radius, radius + view.cull_eye.w) && radius < job.cull_tan * distance(centre, view.cull_eye.xyz);
 		}
+
+		// Shadow and bounce rays skip a copy smaller than this (RenderRaytracing::_apply_tiny_far_cull()).
+		tiny = job.tiny_mask_word != 0u && radius > 0.0 && radius < view.tiny_eye.w * distance(centre, view.tiny_eye.xyz);
 
 		// mesh_surface_get_lod(): the coarsest level before the first one whose edge looks too long.
 		if (job.level_count > 1u) {
@@ -180,7 +187,7 @@ void main() {
 	}
 	entry = (entry + params.row_offset) & 0x00FFFFFFu;
 	uint sbt_flags = job.sbt_flags_word[mirrored ? 1 : 0];
-	uint mask_word = culled ? 0u : job.mask_word;
+	uint mask_word = culled ? 0u : (tiny ? job.tiny_mask_word : job.mask_word);
 	if (params.record_words == 26u) {
 		for (uint b = 12u; b < 18u; b++) {
 			records.words[w + b] = 0u; // explicitAABB: unused (no explicit-box flag).
@@ -201,4 +208,5 @@ void main() {
 	}
 	// A rested row: its tile's slot (the hit finds the copy from the slot's first record and live list).
 	record_table.mm_records[r] = rest_variant ? job.entries[2] : copy;
+	record_table.mm_records[params.pose_word + r] = 0u;
 }

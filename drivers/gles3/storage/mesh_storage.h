@@ -233,6 +233,8 @@ struct MultiMesh {
 
 		Vector<float> instances; // As set: a new bake places its clips in them again.
 		uint32_t instance_count = 0;
+		LocalVector<float> instance_data; // What instance_buffer holds, for a pass over some of them.
+		GLuint pose_buffer = 0; // Those, packed.
 		GLuint instance_buffer = 0; // Of the feedback pass: placement (12 floats), both clips (8), playback (4).
 		uint32_t instance_buffer_count = 0;
 		// Per instance, for the draw's list of visible ones.
@@ -240,6 +242,18 @@ struct MultiMesh {
 		LocalVector<float> instance_scales; // The placement's largest; 0 draws nothing.
 		LocalVector<uint32_t> instance_colors; // Color and custom data as half floats, 4 each.
 		AABB aabb;
+
+		MultiMeshPoseSchedule schedule;
+		AABB schedule_mesh_aabb; // Mesh box the schedule was measured against.
+		bool schedule_measured = false;
+		LocalVector<uint32_t> poses; // This frame's, from the schedule.
+		uint32_t posed_count = 0; // Figures written in the last frame.
+		uint32_t figure_count = 0; // Drawn, when last written.
+		// The bones texture is a ring of twice as many poses as there are instances: a frame's are written next to each
+		// other after the last frame's (a texture copy or two, whichever instances they are of).
+		LocalVector<uint32_t> instance_slots; // Where each instance's pose is.
+		LocalVector<uint32_t> slot_instances; // Whose pose each place holds.
+		uint32_t next_slot = 0;
 
 		GLuint vertex_array = 0; // Of the feedback pass.
 		GLuint bones_texture[2] = { 0, 0 }; // The second only with motion vectors: the last frame's.
@@ -315,7 +329,6 @@ private:
 
 	MultiMesh *multimesh_dirty_list = nullptr;
 
-	HashSet<RID> animated_multimeshes;
 	uint64_t animated_multimeshes_frame = UINT64_MAX;
 
 	void _multimesh_free_animation(MultiMesh *multimesh);
@@ -596,6 +609,7 @@ public:
 	virtual void _multimesh_set_custom_aabb(RID p_multimesh, const AABB &p_aabb) override;
 	virtual AABB _multimesh_get_custom_aabb(RID p_multimesh) const override;
 	virtual AABB _multimesh_get_aabb(RID p_multimesh) override;
+	virtual bool multimesh_is_aabb_dirty(RID p_multimesh) const override;
 
 	virtual Transform3D _multimesh_instance_get_transform(RID p_multimesh, int p_index) const override;
 	virtual Transform2D _multimesh_instance_get_transform_2d(RID p_multimesh, int p_index) const override;
@@ -629,6 +643,8 @@ public:
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) override;
 	virtual double multimesh_get_animation_time(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
+	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const override;
+	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) override;
 	void _update_animated_multimeshes();
 
 	_FORCE_INLINE_ bool multimesh_is_animated(RID p_multimesh) const {
@@ -725,6 +741,7 @@ public:
 	virtual void skeleton_set_base_transform_2d(RID p_skeleton, const Transform2D &p_base_transform) override;
 	virtual int skeleton_get_bone_count(RID p_skeleton) const override;
 	virtual void skeleton_bone_set_transform(RID p_skeleton, int p_bone, const Transform3D &p_transform) override;
+	virtual void skeleton_set_bone_transforms(RID p_skeleton, const Vector<float> &p_transforms) override;
 	virtual Transform3D skeleton_bone_get_transform(RID p_skeleton, int p_bone) const override;
 	virtual void skeleton_bone_set_transform_2d(RID p_skeleton, int p_bone, const Transform2D &p_transform) override;
 	virtual Transform2D skeleton_bone_get_transform_2d(RID p_skeleton, int p_bone) const override;

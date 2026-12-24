@@ -245,7 +245,7 @@ What the newest sources do about non-cacheable casters:
   copy their layers in first, then draw what moves in one render pass over their atlas region.
 - The cascades' scene data sit in a ShadowViews storage buffer (set 1 binding 49, std140: four clip rectangles,
   then one SceneData per cascade). Instance flags bits 0-1 carry the cascade; bit 16 says a culled MultiMesh
-  record takes it from CullListViews (binding 48, the plants' cull layout). Spec constant bit 16 of packed_1.
+  record takes it from its entry in the cull's list (bits 22-23). Spec constant bit 16 of packed_1.
 - Depth bias, normal bias and pancaking come from each cascade's own scene data, LOD from each cascade's list, so
   nothing per cascade is lost.
 - Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw; MultiMesh
@@ -256,7 +256,7 @@ What the newest sources do about non-cacheable casters:
   on the 4090.
 - Multi-view MultiMesh jobs (on the plants' cull layout, PR 441): a culled MultiMesh in several cascades of a
   merged pass is one cull job whose JobViews are the cascades (one a MultiMesh is not in rejects every record), one
-  indirect draw per LOD band for all of them; each record's cascade is read from CullListViews. Each view keeps the
+  indirect draw per LOD band for all of them; each record's cascade is in its list entry. Each view keeps the
   bands its own job would have (JobView pads clamp the band), so LODs are unchanged. Cluster draws are skipped for
   such jobs (their lists interleave views). A/B env BERLENGA_SHADOW_VIEW_JOBS=0.
 - Grass bench (meadow, cached, 150 frames, lavapipe): jobs on and off are byte-identical to each other; against
@@ -380,3 +380,67 @@ old shadow standing until the sun moved, and count now:
 Not seen: a texture rewritten in place under a still material (`bump_motion_version` is for that).
 Test: `tools/raster_switches.py --only sun_cache -- --changes --shots=116,124,132,140,148,156,164,172,180,188`,
 and `--cutout --shots=100,130`, which fails when a kept shadow is drawn again while only the cut-out moves.
+
+## Swaying casters kept, movers drawn every frame (24 Dec 2026)
+
+In the bamboo meadow nearly every caster sways by more than a texel, so the still layers hold little and each cascade
+drawn is drawn almost whole. Counted by mesh (grass bench, `--bamboo-shot --weather --wind=7,0 --day=200 --raster`,
+lavapipe, million triangles after the GPU cull): 15.8, 11.8, 7.2 and 2.0 in the four cascades. Shrubs and bamboo lead;
+grass blades and tufts are about 5%, so leaving grass out of the maps, as Fortnite does, would save little here.
+
+What others do:
+
+- **Indiana Jones and the Great Circle** ([REAC 2025](https://www.enginearchitecture.org/downloads/REAC_2025_Indy.pdf),
+  slides 43 and 44): "Closest cascade redraws dynamics every frame, and further cascades alternates to render every
+  third frame"; far away, dynamic vegetation is drawn as static.
+- **Unreal 5.7** (Nanite Foliage and Virtual Shadow Maps documentation): turn the wind off by distance, so that pages
+  stay cached.
+- **Fortnite Chapter 4** ([tech blog](https://www.unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4)):
+  no grass in the maps, wind in the shadow pass stopped by distance.
+
+Stopping the wind far away parts a plant from its shadow for good, and drawing everything less often makes the shadows of people and
+cars step. So a kept cascade tells the two apart:
+
+- **What goes places** (moved within the last 8 frames, skinned, particles, a crowd whose animation plays) is drawn on
+  every frame, over a copy of the cascade without it. The copy is made after the cascade is drawn, and only while
+  something moves in it: the meadow has none.
+- **What sways where it stands** waits for the cascade's turn. The second cascade is drawn on even frames, the third and
+  fourth on every second odd one. A tip at 1 m/s moves 3.3 cm in two frames at 60 fps, against a texel of 2.9 cm in the
+  second cascade, and 6.7 cm in four, against 7.4 and 14.7 cm. Below 57 fps four frames are too long: the far two are
+  then drawn on every odd frame.
+- Something that starts to move after a cascade was drawn is still in it where it stood. That cascade is drawn again on the
+  next frame.
+
+Two faults of kept cascades came up and are fixed for all renderers: another view drawing into the shared atlas between two
+frames did not redraw them (GrassField3D's far colour bake does so on each of its frames after a scene loads), and a layer made ahead for a turning sun was spread over frames in which its cascade was not
+drawn, so it came too late. A layer that leads the sun no longer starts the next one at once.
+
+Settings: `kept_cascades_draw_movers`, `swaying_casters_kept_from` (1), `far_cascades_kept_frames` (4). Forward+ only: the
+Mobile renderer keeps its far cascades as before.
+
+Counted in the same meadow at 60 fps, 1280x720 (million triangles, a line for each of four frames in a row):
+
+| | 1st | 2nd | 3rd | 4th cascade | frame |
+|---|---|---|---|---|---|
+| all drawn | 15.2 | 11.8 | 6.9 | 2.1 | 36.0 |
+| kept, frame 1 | 15.2 | 13.0 | | | 28.2 |
+| kept, frame 2 | 15.2 | | 8.3 | | 23.5 |
+| kept, frame 3 | 15.2 | 13.0 | | | 28.2 |
+| kept, frame 4 | 15.2 | | | 2.3 | 17.5 |
+
+On average 24.4. Keeping only the third and fourth for a second frame, as before, comes to 31.5. A kept cascade draws a tenth
+more when its turn comes, since its receivers are padded for the camera's next frames.
+
+Pictures against the same frames with every cascade drawn: 44 to 49 dB. What differs is single leaves of far bamboo, whose
+shadows are up to three frames old: in that part of the picture 0.1 to 0.6 of 255 on average, where the leaves' own
+motion changes 10 to 11 from one frame to the next, and the change from frame to frame is the same with and without. In
+`docs/bench/shadow_cache` (`--fixed-fps 60`, `--set=far_cascades_every_other_frame:false` for the reference) the worst
+128-pixel tile is at 52 to 58 dB at walking pace (`--speed=0.02 --sun-turn=0.0002`), and at 38 dB on the one frame on which
+its boxes start (`--mover-from`), whose old shadows stand beside the new. At the bench's own 9 m/s a masked cascade is kept
+for one frame only; there it is at 41.7 to 46.6 dB.
+
+What keeps a cascade valid is the light's last draw into the atlas: it must have been the atlas's last draw, for the same
+viewport, and the cascade's rectangle must follow from the same size, number of shadowed lights, place among them and number
+of splits. Counting draws against frames is not enough: a view that skips the frame on which another draws has as many draws
+as frames. `--other-view=0 --mover-to=0` draws that case: the far shadows were gone for two frames (16.5 dB in the
+worst tile), and are at 51 dB and up now.

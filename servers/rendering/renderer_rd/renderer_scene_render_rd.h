@@ -82,6 +82,7 @@ protected:
 	RendererRD::GSR *gsr = nullptr;
 	RendererRD::VRS *vrs = nullptr;
 	RendererRD::SmokeShadow *smoke_shadow = nullptr; // docs/ideas/smoke-shadows-six-way.md
+	RID render_scenario; // set_render_scenario()
 	const SmokeShadowCaster *smoke_shadow_casters = nullptr; // set_smoke_shadow_casters(), for the next render_scene()
 	uint32_t smoke_shadow_caster_count = 0;
 	RendererRD::Resolve *resolve_effects = nullptr;
@@ -101,7 +102,9 @@ protected:
 
 	virtual RendererRD::ForwardIDStorage *create_forward_id_storage() { return memnew(RendererRD::ForwardIDStorage); }
 
-	void _update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers);
+	// p_adaptive_full_rate: an Adaptive viewport shades this frame at 1x1 (path traced frames: only overlays rasterize).
+	void _update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_adaptive_full_rate = false);
+	void _vrs_adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, bool p_internal, bool p_temporal_upscale);
 
 	virtual void setup_render_buffer_data(Ref<RenderSceneBuffersRD> p_render_buffers) = 0;
 
@@ -114,7 +117,8 @@ protected:
 	virtual void _render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) = 0;
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) = 0;
 	virtual void _render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) = 0;
-	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) = 0;
+	// False when something in it had no buffers to be drawn from yet (rendering/streaming/release_mesh_buffers).
+	virtual bool _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) = 0;
 
 	void _debug_sdfgi_probes(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_framebuffer, uint32_t p_view_count, const Projection *p_camera_with_transforms);
 
@@ -279,6 +283,7 @@ public:
 
 	virtual void base_uniforms_changed() = 0;
 
+	virtual void set_render_scenario(RID p_scenario) override { render_scenario = p_scenario; }
 	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) override {
 		smoke_shadow_casters = p_casters;
 		smoke_shadow_caster_count = p_count;
@@ -287,7 +292,7 @@ public:
 
 	virtual void render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, bool p_bake_pass = false) override;
 
-	virtual void render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) override;
+	virtual bool render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) override;
 	virtual bool render_particle_collider_heightfield_cached(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_still, bool p_draw_still, const PagedArray<RenderGeometryInstance *> &p_moving, bool p_had_moving) override;
 
 	virtual void set_scene_pass(uint64_t p_pass) override {

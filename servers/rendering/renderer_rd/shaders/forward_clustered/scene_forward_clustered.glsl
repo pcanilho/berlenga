@@ -134,6 +134,7 @@ float vs_clip_distance[8];
 vec4 vs_frag_coord;
 bool vs_front_facing;
 #define FS_FRAG_COORD vs_frag_coord
+#define FS_FRAGMENT_SIZE uvec2(1u) // always full rate
 #define FS_FRONT_FACING vs_front_facing
 #include "scene_forward_clustered_vertex_decls_inc.glsl"
 #else
@@ -146,6 +147,7 @@ vec4 fs_frag_coord;
 #else
 #define FS_FRAG_COORD gl_FragCoord
 #endif
+#define FS_FRAGMENT_SIZE uvec2(max(round(abs(vec2(dFdx(gl_FragCoord.x), dFdy(gl_FragCoord.y)))), vec2(1.0))) // in pixels
 #define FS_FRONT_FACING gl_FrontFacing
 #endif
 
@@ -455,13 +457,10 @@ bool peel_gap(vec4 layer, vec4 opaque, float nearest) {
 	return any(lessThan(mix(opaque, vec4(nearest), greaterThan(layer, vec4(0.0))), vec4(nearest)));
 }
 // The depth (reverse Z) of the layer color_buffer_peel shows at uv when this surface may refract it, else 0.
-float peel_layer_depth(vec2 uv) {
+float peel_find_layer_depth(vec2 uv) {
 #if defined(MODE_RENDER_SDF) || defined(USE_MULTIVIEW)
 	return 0.0;
 #else
-	if (!bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_ACTIVE)) {
-		return 0.0;
-	}
 	// The 2x2 texels a filtered colour lookup at uv blends: all must agree, judged by the nearest of them, so the
 	// edge of a layer never lets in a pixel of this surface's own image.
 	// uv is the view's; the peel depths are read in the buffers' UVs (dynamic resolution, multiview_uv()).
@@ -524,6 +523,20 @@ float peel_layer_depth(vec2 uv) {
 	}
 	return 0.0;
 #endif
+}
+// The front layer's own draw (PEEL_FRONT_COLOR with PEEL_ACTIVE) reads the opaque copy only, and notes here whether any of
+// its lookups would have seen the peeled one: where none does, the transparent pass reuses what it shaded.
+bool peel_layer_seen = false;
+float peel_layer_depth(vec2 uv) {
+	if (peel_layer_seen || !bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_ACTIVE)) {
+		return 0.0;
+	}
+	float depth = peel_find_layer_depth(uv);
+	if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) {
+		peel_layer_seen = depth > 0.0;
+		return 0.0;
+	}
+	return depth;
 }
 bool peel_screen_ok(vec2 uv) {
 	return peel_layer_depth(uv) > 0.0;
@@ -934,6 +947,7 @@ void fragment_shader(in SceneData scene_data) {
 	vec4 bake_output3 = vec4(0.0);
 	float bake_output4 = 0.0; // to the fifth attachment (R32F), where depth goes outside the bake pass
 	uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
+	bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only.
 	float transmission = 0.0; // Written by TRANSMISSION; path tracing only.
 	float ior = 0.0; // Written by IOR; path tracing only.
 	vec3 absorption = vec3(0.0); // Written by ABSORPTION; path tracing only.
@@ -1090,10 +1104,13 @@ void fragment_shader(in SceneData scene_data) {
 	// Page feedback (id Tech 5; Call of Duty's terrain, Advances 2023): one pixel of each 8 x 8 cell, a different one
 	// each frame, stores the page it wanted; the CPU reads the buffer back a few frames later. Unsynchronised like
 	// Call of Duty's: overlapping fragments of that pixel may leave either request.
+	// A coarse fragment (variable rate shading) stores for the pixel if it covers it: its coordinate is its centre's.
+	uvec2 fb_size = FS_FRAGMENT_SIZE;
 	if (page_feedback != uvec2(0u) && !SHADER_IN_BAKE_PASS && !gl_HelperInvocation) {
 		uvec2 fb_px = uvec2(FS_FRAG_COORD.xy);
 		uint fb_pick = (scene_data.frame_number * 37u) & 63u;
-		if (((fb_px.x & 7u) | ((fb_px.y & 7u) << 3u)) == fb_pick) {
+		uvec2 fb_target = (fb_px & ~7u) + uvec2(fb_pick & 7u, fb_pick >> 3u);
+		if (all(equal(fb_target / fb_size, fb_px / fb_size))) {
 			uvec2 fb_cell = fb_px >> 3u;
 			uint fb_w = (uint(scene_data.viewport_size.x) + 7u) >> 3u;
 			uint fb_i = fb_cell.y * fb_w + fb_cell.x;
@@ -1503,11 +1520,32 @@ void fragment_shader(in SceneData scene_data) {
 	vec3 pt_ambient = vec3(0.0);
 	vec3 pt_light_color = vec3(0.0);
 	vec3 pt_light_dir = vec3(0.0, 1.0, 0.0);
+	float pt_light_spread = 0.0;
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && !defined(MODE_RENDER_SDF)
 	pt_lit = implementation_data.pt_light_cache_enabled;
 	if (pt_lit) {
-		float pt_s = log(max(-vertex.z, implementation_data.pt_light_cache_near) / implementation_data.pt_light_cache_near) * implementation_data.pt_light_cache_inv_log;
-		vec3 pt_uvw = vec3(screen_uv, clamp(pt_s, 0.0, 1.0));
+		vec3 pt_at = vertex;
+		vec2 pt_uv = screen_uv;
+		if (!bool(instances.data[instance_index].flags & INSTANCE_FLAGS_PARTICLES)) {
+			// A surface divides the light on its two sides, but a cell it cuts through holds a mix of both, another in each
+			// cell: a window of a lit room showed the grid. So the light is read off the surface, on the viewer's side, as
+			// probe volumes bias their lookup (Majercik et al., "Dynamic Diffuse Global Illumination with Ray-Traced
+			// Irradiance Fields", 2019): as far as the cells the filter reads reach along the normal.
+			mat4 pt_projection = projection_matrix;
+			vec3 pt_cells = vec3(textureSize(sampler3D(pt_light_cache_irradiance, SAMPLER_LINEAR_CLAMP), 0));
+			bool pt_ortho = pt_projection[2][3] == 0.0;
+			vec3 pt_cell = vec3((pt_ortho ? 1.0 : -vertex.z) * 2.0 / (abs(vec2(pt_projection[0][0], pt_projection[1][1])) * pt_cells.xy),
+					-vertex.z * (exp(1.0 / (implementation_data.pt_light_cache_inv_log * pt_cells.z)) - 1.0));
+			vec3 pt_normal = dot(geo_normal, view) < 0.0 ? -geo_normal : geo_normal;
+			pt_at += pt_normal * (1.5 * dot(abs(pt_normal), pt_cell));
+			vec4 pt_clip = pt_projection * vec4(pt_at, 1.0);
+			vec4 pt_clip_from = pt_projection * vec4(vertex, 1.0);
+			if (pt_clip.w > 0.0) {
+				pt_uv += (pt_clip.xy / pt_clip.w - pt_clip_from.xy / pt_clip_from.w) * 0.5;
+			}
+		}
+		float pt_s = log(max(-pt_at.z, implementation_data.pt_light_cache_near) / implementation_data.pt_light_cache_near) * implementation_data.pt_light_cache_inv_log;
+		vec3 pt_uvw = vec3(pt_uv, clamp(pt_s, 0.0, 1.0));
 		vec3 pt_e = textureLod(sampler3D(pt_light_cache_irradiance, SAMPLER_LINEAR_CLAMP), pt_uvw, 0.0).rgb;
 		vec3 pt_d = textureLod(sampler3D(pt_light_cache_direction, SAMPLER_LINEAR_CLAMP), pt_uvw, 0.0).xyz;
 		float pt_lum = max(dot(pt_e, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
@@ -1516,6 +1554,12 @@ void fragment_shader(in SceneData scene_data) {
 		mat3 pt_view = transpose(mat3(scene_data.view_matrix[0].xyz, scene_data.view_matrix[1].xyz, scene_data.view_matrix[2].xyz));
 		pt_light_dir = pt_len > 1e-6 ? normalize(pt_view * (pt_d / pt_len)) : vec3(0.0, 1.0, 0.0);
 		pt_light_color = pt_e * pt_k;
+		// The cell's light is a mean over directions, not one lamp: a von Mises-Fisher lobe with that mean's length
+		// (Banerjee et al. 2005), which a smooth surface mirrors as a glow as wide as the lobe. As a point light, its
+		// highlight would be a spark in one cell and not in the next. In the half vector's domain, the GGX lobe's
+		// squared width grows by 1 / (2 kappa) (Wang et al., "All-Frequency Rendering of Dynamic, Spatially-Varying
+		// Reflectance", 2009); Frostbite widens its lightmaps' highlight by the same length (O'Donnell, GDC 2018).
+		pt_light_spread = 0.5 * (1.0 - pt_k * pt_k) / max(pt_k * (3.0 - pt_k * pt_k), 1e-4);
 		pt_ambient = pt_e * (1.0 - pt_k) * (1.0 / (4.0 * M_PI));
 	}
 #endif
@@ -2621,8 +2665,10 @@ void fragment_shader(in SceneData scene_data) {
 		float hg = (1.0 - g * g) / (4.0 * M_PI * pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5));
 		diffuse_light += pt_light_color * (0.7 * hg + 0.3 / (4.0 * M_PI));
 	} else if (pt_lit && dot(pt_light_color, vec3(1.0)) > 0.0) {
+		float pt_alpha = roughness * roughness;
+		float pt_roughness = sqrt(sqrt(min(pt_alpha * pt_alpha + pt_light_spread, 1.0)));
 		light_compute(normal, pt_light_dir, normalize(view), 0.0, pt_light_color,
-				true, 1.0, f0, roughness, metallic, 1.0, albedo, alpha, screen_uv, energy_compensation,
+				true, 1.0, f0, pt_roughness, metallic, 1.0, albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
@@ -3127,6 +3173,9 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_VISIBILITY_RESOLVE
 #include "visibility_resolve_inc.glsl"
 #else
+#if defined(SCREEN_TEXTURE_USED) && !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_SDF) && !defined(MODE_SEPARATE_SPECULAR) && !defined(MODE_OIT) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW) && !defined(DEPTH_USED)
+#define PEEL_REUSES_SHADING
+#endif
 void main() {
 #ifdef SHADOW_VIEWS_USED
 	fs_frag_coord = gl_FragCoord;
@@ -3149,6 +3198,7 @@ void main() {
 	}
 #endif
 
+	bool peel_dropped = false;
 #ifndef MODE_RENDER_SDF
 	// Two-layer refraction (depth peeling, Everitt 2001): the front-depth and second-layer passes draw only
 	// screen-reading surfaces (water, glass), and the second layer only the nearest of them behind the front one,
@@ -3157,6 +3207,12 @@ void main() {
 #ifndef SCREEN_TEXTURE_USED
 		discard;
 #else
+#ifdef MODE_RENDER_DEPTH
+		// These passes' depth buffers start empty: what the opaque scene hides goes before the material runs.
+		if (FS_FRAG_COORD.z <= scene_depth_fetch()) {
+			discard;
+		}
+#endif
 		if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_BEHIND)) {
 			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
 			if (FS_FRAG_COORD.z >= front * (1.0 - 1.0e-3)) {
@@ -3164,12 +3220,34 @@ void main() {
 			}
 		} else if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) {
 			float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
-			if (FS_FRAG_COORD.z < front * (1.0 - 1.0e-3)) {
-				discard; // behind the front layer
+			// Behind the front layer. Where the quad has pixels on it, they need this one's derivatives, as they get them
+			// in the transparent pass, which reuses their shading: it goes after the material then (peel_dropped).
+			// A kept layer (PEEL_ACTIVE) holds the one sheet that pass may reuse, not those close behind it as well.
+			peel_dropped = FS_FRAG_COORD.z < front * (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_ACTIVE) ? 1.0 - 1.0e-5 : 1.0 - 1.0e-3);
+			float stays = peel_dropped || gl_HelperInvocation ? 0.0 : 1.0;
+			stays = max(stays, abs(dFdxFine(stays)));
+			if (peel_dropped && max(stays, abs(dFdyFine(stays))) == 0.0) {
+				discard;
 			}
 		}
 #endif
 	}
+#ifdef PEEL_REUSES_SHADING
+	if ((scene_data_block.data.flags & (SCENE_DATA_FLAGS_PEEL_ACTIVE | SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) == SCENE_DATA_FLAGS_PEEL_ACTIVE) {
+		// The front layer was shaded in full a moment ago, with the same inputs (peel_layer_seen): not again. Whole quads
+		// only, or the neighbours that go on would take derivatives from a pixel that has left.
+		float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
+		vec4 shaded = texelFetch(sampler2D(peel_front_shade, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0);
+		// One draw's value (see the end of main()), its colour not marked.
+		bool reuse = shaded.a < 0.0 && shaded.a > -1.9 && all(lessThanEqual(shaded.rgb, vec3(0.0))) && abs(FS_FRAG_COORD.z - front) <= front * 1.0e-5;
+		float row = reuse || gl_HelperInvocation ? 0.0 : 1.0;
+		row = max(row, abs(dFdxFine(row)));
+		if (max(row, abs(dFdyFine(row))) == 0.0) {
+			frag_color = vec4(shaded.rgb / shaded.a, max(-shaded.a - 0.75, 0.0));
+			return;
+		}
+	}
+#endif
 #endif
 #ifdef SHADOW_VIEWS_USED
 	if (sc_shadow_views()) {
@@ -3179,5 +3257,22 @@ void main() {
 	{
 		fragment_shader(scene_data_block.data);
 	}
+	if (peel_dropped) {
+		discard;
+	}
+#ifdef PEEL_REUSES_SHADING
+	const uint peel_kept = SCENE_DATA_FLAGS_PEEL_ACTIVE | SCENE_DATA_FLAGS_PEEL_FRONT_COLOR;
+	if ((scene_data_block.data.flags & peel_kept) == peel_kept) {
+		// The front layer as the transparent pass reads it back. The alpha is written as -(alpha + 0.75), which the blend
+		// over the cleared target keeps: 1 minus the target's alpha is the product of (alpha + 1.75) over the draws, so one
+		// draw leaves -1.75 to -0.75 and more leave under -2, and a texel that sheets at one depth share is known. A
+		// negative colour marks shading that is not to be reused.
+		float alpha = clamp(frag_color.a, 0.0, 1.0);
+		if (peel_layer_seen || alpha != frag_color.a || any(lessThan(frag_color.rgb, vec3(0.0)))) {
+			frag_color.rgb = -max(frag_color.rgb, vec3(1.0e-4));
+		}
+		frag_color.a = -(alpha + 0.75);
+	}
+#endif
 }
 #endif // !MODE_VISIBILITY_RESOLVE

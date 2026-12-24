@@ -376,3 +376,105 @@ Left: the FIRST bake runs its levels at high priority on every worker for about 
 then takes 35-115 ms a tick. Leaving one worker free (oneTBB task_arena reserved slots) changed nothing on 4 cloud
 cores (cell steps 35-115 vs 27-98 ms), so it was not kept: there the main thread competes for the cores themselves.
 PR 483 (the waiter runs its group's items) and PR 484's SLOW GROUP WAIT trace cover the rest.
+
+## Physics steps outdoors (24 December 2026)
+
+On the 4090 the valley's slope view spends 14 to 41 ms a frame in physics, against 1 ms at the usual high view. The
+profile there counts two "Ground deform" passes a step and 6 a frame: once a frame is slow, three steps run in it (the
+bench's catch-up cap), each 8 to 11 ms, and those make the next frame slow too (Fiedler, "Fix Your Timestep!": the
+spiral of death). Headless shows none of it, because headless keeps the ground field on the CPU. What a step did with
+nobody touching the ground:
+
+- unpacked both ground fields (2 x 512 x 512 texels, 8 half floats each) from every read back, 15 a second;
+- compared the field under the wind ripples with the last one on every step, because every step counted as a write;
+- built the 320 x 897 RGBA32F ripple map and uploaded all 4.6 MB of it after every ripple step, up to three times a
+  frame, of which only the last was drawn;
+- ran the ripple automaton on the main thread, about 5 ms a step on a cloud core, several steps a second in a wind over
+  about 10 m/s;
+- four falling-leaf, pollen, seed and turf nodes searched the whole scene tree for the vegetation fields.
+
+What newer engines do, and what was taken:
+
+- Unreal's async physics runs the solver off the game thread at a fixed step; the game thread never waits, takes the
+  last finished result and interpolates by time stamp (Epic forums, "Is async physics tick really async" and "Async
+  physics slows down at low game thread FPS"). The catch-up is capped, and past the cap time slows.
+- Intel, "Decoupling non-critical workloads": work whose result may be a period or two old belongs in a task the main
+  thread never waits for, with the last finished result kept for reading.
+- Box3D (June 2026) splits large islands by graph colouring over the host's threads. Its gain is in the solver.
+- Ghost of Yotei keeps its ground simulation on the GPU and reads back only what the CPU needs.
+
+The PhysX solver step is 0.2 to 2 ms on the PC, so moving it beside rendering would buy little for a tick of latency on
+every contact. The time is in nodes that run in the step. So each heavy part goes beside rendering on its own, where a
+tick of latency cannot be seen, and the solver stays in the step.
+
+Built:
+1. Dirty tiles (GroundDeformGPUHost::take_field): a read back is compared with the last one per 64 x 64 tile, and only
+   the tiles that differ are unpacked, half floats without branches (Giesen, "half_to_float_fast5"). Anything else that
+   writes the field makes the next read back unpack in full. A print that goes to the GPU as a stamp is not such a
+   write; a scripted press(), which also writes the CPU copy, is.
+2. The field's write count moves only when a tile changed, so the ripples' scan rests.
+3. The ripple map is uploaded once a drawn frame, and only its heights and its last row are written again unless the
+   sand, the template or the window changed.
+4. ground/ripples/step_mode is Worker by default (round 10's double-buffered steps): they run beside rendering and land
+   on a later tick, and the main thread never waits for them.
+5. Vegetation fields join a group the four nodes read.
+6. LeafFall3D gives each leaf a place in its MultiMesh for its life. Packed in order, every leaf after one that died was
+   drawn for a frame with its neighbour's last transform (9 of 9 in the vegetation bench's check, now 0).
+7. The soil refresh every two seconds (_update_cells(), 15 ms at a time in the valley on a cloud core, up to 28) and the
+   water read at every metre twice a second (_water_update(), 6 ms, up to 16) go over their rows a share a step, half a second
+   a sweep, as the far lattice's phases already did (time slicing; Intel's "Decoupling non-critical workloads" for data
+   a period old). The GPU takes the cells when the sweep is done. A cell is refreshed up to half a second later than
+   before, a water point is read up to half a second before it is used.
+
+Walking (the same day). A walk of 400 m down the valley at 4 m/s, on a cloud machine with the GPU's work skipped, showed
+what a camera standing still never does: one step of about 95 ms for every 4 m tile the patch moved onto. A move worked
+out the soil of all 17 thousand cells, the ground heights of the new rows (the landscape's relief read twice a point) and
+the whole 4 m window of wind ripples, 102 thousand cells. A clipmap's levels take only the strips they come onto (Losasso and
+Hoppe, "Geometry Clipmaps", 2004), and terrain engines read what the viewer moves towards ahead of time. So:
+1. The soil of the kept cells moves with the lattice and only the new cells are worked out (_shift_cells).
+2. The next tile is foretold from the followed point's velocity (_look_ahead). Its heights are taken a few a step, done
+   by half the way to the tile's edge, and its ripple window is filled on a worker. What is not ready is worked out at
+   the move, as before; a jump foretells nothing. An edit of the ground drops what was read ahead.
+Frames over 150 ms in which the ground was a third or more: 58 of 940 before, 1 after. The strip was ready on 49 of 50
+moves. docs/bench/ground/walk_cells_test.gd compares soil, heights and ripples with those worked out whole.
+
+The sweeps of item 7 in the valley's slope view, headless on a cloud core, physics steps over 8 ms in all: the ground was
+over 5 ms in 216 of 14,600 steps before and 53 of 18,300 after, over 10 ms in 90 and 5, the longest 28.1 and 17.2 ms.
+
+Checked with both unpackings run on the same read backs in one process (lavapipe, sloped sand; still ground, wind, a
+gale, rolling bodies, scripted presses): every array, live tile, owed second and depth bit-identical, and the ripple map
+the same bytes as one built whole. Cloud CPU, ms a read back: still ground 2.4 to 0.6, rolling bodies 3.0 to 0.7,
+scripted presses 2.9 to 2.4. One map upload is about 1 ms, where building and uploading it took 2.2 for each step. The
+4090 numbers come with the next slope run.
+
+### Drifting seeds (24 December 2026)
+
+On the valley's slope the 4090's physics step doubled within a minute of the view standing still and fell back when it
+moved. SeedDown3D behaves that way: its seeds build up to 1,500 over lie_time (90 s) and go when the camera leaves
+them. In the valley, 1,500 seeds took 25 ms a step on a cloud core, most of it in WorldWater.height_at, which asks
+every river and lake in turn for each seed.
+
+Built, the double loop LeafFall3D already uses, and the batched water read of the shore plants (WorldWater.heights_at):
+1. Each seed's wind, ground and wetness are read first, on the worker threads. They depend on its place alone.
+2. The seeds then move on the main thread in their order, so the random draws are the same ones.
+3. The water under the seeds aloft is asked for in one batch, and they land.
+4. The seeds are written to the renderer once a drawn frame, and only the kinds that have any.
+
+Checked with the old and the new step run on the same seeds in the valley, 2.6 million seed steps: place, speed, gust,
+rest, turn and the random state are bit-identical. Cloud CPU, ms a step: 1,280 aloft 25.2 to 2.6, 255 aloft 6.6 to 1.0,
+800 lying 0.84 to 0.41. Whether the seeds are all of the slope's growth on the 4090 waits for its next slope launch,
+which names the time of each node.
+
+## Snow and the cliff kit's recess (24 December 2026)
+
+With rocks on, SnowCover3D asked the rock field for the recess behind the cliff pillars at a sixteenth of its cells
+(4,096 points) on every update, twice a second, in July too. Each point looks up nine squares of the kit and tests
+their boxes: 3 to 10 ms on a cloud core, on the main thread. The answer depends on the point and the kit alone, and
+WorldGround already says when the kit changes (recess_changed, which the drawn landscape listens to).
+
+So each cell keeps the height its recess was read at, and is read again when that height differs (edited ground, water
+over the bed), when recess_changed covers it, or when it enters the square. A producer still waiting for its ground
+(contract_recess_ready), one whose ground was freed, and a scripted one are swept as before
+(WorldGround.is_recess_settled). docs/bench/snow/recess_test.gd changes the rocks and their terrain under the snow.
+
+Checked in the valley against a full read of each swept row: 1,920 rows, no cell different, 0.01 ms an update.

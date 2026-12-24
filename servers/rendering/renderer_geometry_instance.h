@@ -157,8 +157,15 @@ public:
 	// Renewed by every change the path tracer's TLAS reads from this instance; never repeats across instances or
 	// over time, so persistent RT instance slots skip instances whose generation is unchanged.
 	uint64_t rt_generation = 0;
+	// Its value at the last of those changes that wasn't only a new transform: an instance that just moved keeps its slot
+	// and has it moved in place.
+	uint64_t rt_state_generation = 0;
 	static SafeNumeric<uint64_t> rt_generation_counter;
-	void bump_rt_generation() { rt_generation = rt_generation_counter.increment(); }
+	void bump_rt_generation() {
+		rt_generation = rt_generation_counter.increment();
+		rt_state_generation = rt_generation;
+	}
+	void bump_rt_transform_generation() { rt_generation = rt_generation_counter.increment(); }
 
 	struct Data {
 		//data used less often goes into regular heap

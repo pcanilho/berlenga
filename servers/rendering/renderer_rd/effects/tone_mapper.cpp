@@ -66,7 +66,11 @@ ToneMapper::ToneMapper(bool p_use_mobile_version) {
 
 		for (int i = 0; i < TONEMAP_MODE_MAX; i++) {
 			if (tonemap_mobile.shader.is_variant_enabled(i)) {
-				tonemap_mobile.pipelines[i].setup(tonemap_mobile.shader.version_get_shader(tonemap_mobile.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0);
+				// The subpass modes run in the colour pass's framebuffer, with its shading rate image: a coarse tonemap
+				// would smear the edges that coarse shading keeps.
+				RD::PipelineRasterizationState raster_state;
+				raster_state.full_rate_shading = true;
+				tonemap_mobile.pipelines[i].setup(tonemap_mobile.shader.version_get_shader(tonemap_mobile.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0);
 			} else {
 				tonemap_mobile.pipelines[i].clear();
 			}

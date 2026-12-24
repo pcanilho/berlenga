@@ -107,12 +107,18 @@ class CommandQueueMT {
 
 	/***** BASE *******/
 
-	static const uint32_t DEFAULT_COMMAND_MEM_SIZE_KB = 64;
+	static const uint32_t DEFAULT_COMMAND_MEM_SIZE_KB = 192;
+	// Lazy commands (push_lazy()) wake the pump once this much is waiting: some 1,200 moved instances.
+	static const uint32_t LAZY_WAKE_SIZE = 128 * 1024;
 
 	inline static thread_local bool flushing = false;
 
 	BinaryMutex mutex;
-	LocalVector<uint8_t> command_mem;
+	LocalVector<uint8_t> command_mem; // What is pushed. Guarded by the mutex.
+	// What a flush is running: it takes everything pushed so far at once and runs it without the mutex, so a frame's
+	// thousands of small commands cost it and the pushing threads one lock instead of two each.
+	LocalVector<uint8_t> running_mem;
+	bool running = false; // A thread is in a flush. Guarded by the mutex.
 	ConditionVariable sync_cond_var;
 	uint32_t sync_head = 0;
 	uint32_t sync_tail = 0;
@@ -123,7 +129,6 @@ class CommandQueueMT {
 	// thread run one command per wake-up, and cost the pushing thread a futex syscall each (a skeleton's per-bone
 	// updates were hundreds a frame). Guarded by the mutex.
 	bool pump_notified = false;
-	uint64_t flush_read_ptr = 0;
 	bool frame_cpu_stats = false;
 	std::atomic<bool> pending{ false };
 
@@ -141,9 +146,15 @@ class CommandQueueMT {
 		pending.store(true);
 	}
 
-	template <typename T, bool NeedsSync, typename... Args>
+	template <typename T, bool NeedsSync, bool Lazy = false, typename... Args>
 	_FORCE_INLINE_ void _push_internal(MutexLock<BinaryMutex> &p_lock, Args &&...args) {
 		create_command<T>(std::forward<Args>(args)...);
+
+		if constexpr (Lazy) {
+			if (command_mem.size() < LAZY_WAKE_SIZE) {
+				return;
+			}
+		}
 
 		if (pump_task_id != WorkerThreadPool::INVALID_TASK_ID && !pump_notified) {
 			pump_notified = true;
@@ -182,46 +193,42 @@ class CommandQueueMT {
 
 		MutexLock lock(mutex);
 
-		if (unlikely(flush_read_ptr)) {
+		if (unlikely(running)) {
 			// Another thread is flushing.
 			_sync_internal(lock);
 			flushing = false;
 			return;
 		}
+		running = true;
 
 		const uint64_t begin_usec = unlikely(frame_cpu_stats && FrameCpuStats::enabled()) ? OS::get_singleton()->get_ticks_usec() : 0;
-		alignas(uint64_t) char cmd_local_mem[MAX_COMMAND_SIZE];
-
-		while (flush_read_ptr < command_mem.size()) {
-			uint64_t size = *(uint64_t *)&command_mem[flush_read_ptr];
-			flush_read_ptr += sizeof(uint64_t);
-
-			// Protect against race condition between this thread
-			// during the call to the command and other threads potentially
-			// invalidating the pointer due to reallocs by relocating the object.
-			CommandBase *cmd_original = reinterpret_cast<CommandBase *>(&command_mem[flush_read_ptr]);
-			CommandBase *cmd_local = reinterpret_cast<CommandBase *>(cmd_local_mem);
-			memcpy(cmd_local_mem, (char *)cmd_original, size);
-
+		while (!command_mem.is_empty()) {
+			SWAP(command_mem, running_mem);
 			lock.temp_unlock();
-			cmd_local->call();
-			lock.temp_relock();
 
-			if (unlikely(cmd_local->sync)) {
-				sync_head++;
-				lock.temp_unlock(); // Give an opportunity to awaiters right away.
-				sync_cond_var.notify_all();
-				lock.temp_relock();
+			// Nothing is added to running_mem, so the commands run where they are.
+			uint64_t read_ptr = 0;
+			while (read_ptr < running_mem.size()) {
+				const uint64_t size = *(uint64_t *)&running_mem[read_ptr];
+				read_ptr += sizeof(uint64_t);
+				CommandBase *cmd = reinterpret_cast<CommandBase *>(&running_mem[read_ptr]);
+				cmd->call();
+				if (unlikely(cmd->sync)) {
+					lock.temp_relock();
+					sync_head++;
+					lock.temp_unlock(); // Give an opportunity to awaiters right away.
+					sync_cond_var.notify_all();
+				}
+				cmd->~CommandBase();
+				read_ptr += size;
 			}
+			running_mem.clear();
 
-			cmd_local->~CommandBase();
-
-			flush_read_ptr += size;
+			lock.temp_relock();
 		}
 
-		command_mem.clear();
+		running = false;
 		pending.store(false);
-		flush_read_ptr = 0;
 		pump_notified = false; // Empty again: the next command wakes the pump.
 
 		_prevent_sync_wraparound();
@@ -253,6 +260,16 @@ public:
 		using CommandType = Command<T, M, false, Args...>;
 		static_assert(sizeof(CommandType) <= MAX_COMMAND_SIZE);
 		_push_internal<CommandType, false>(lock, p_instance, p_method, std::forward<Args>(p_args)...);
+	}
+
+	// For small commands that come by the thousand a frame and whose effect nobody waits for (an instance's transform).
+	// The pump isn't woken for each: they run, in order, with the next ordinary command or sync, or once there are many.
+	template <typename T, typename M, typename... Args>
+	void push_lazy(T *p_instance, M p_method, Args &&...p_args) {
+		MutexLock lock(mutex);
+		using CommandType = Command<T, M, false, Args...>;
+		static_assert(sizeof(CommandType) <= MAX_COMMAND_SIZE);
+		_push_internal<CommandType, false, true>(lock, p_instance, p_method, std::forward<Args>(p_args)...);
 	}
 
 	template <typename T, typename M, typename... Args>

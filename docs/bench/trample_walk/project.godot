@@ -1,0 +1,7 @@
+config_version=5
+[application]
+config/name="Trample walk bench"
+run/main_scene="res://main.tscn"
+[rendering]
+renderer/rendering_method="forward_plus"
+pathtracing/async_shader_compilation=false

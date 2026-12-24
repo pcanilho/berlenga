@@ -198,6 +198,27 @@ private:
 	StagingBuffers upload_staging_buffers;
 	StagingBuffers download_staging_buffers;
 
+public:
+	// Where in the engine's code a buffer or texture was created. Each create call fills it in through a default argument
+	// evaluated at the caller (what std::source_location does, which C++17 lacks), so the RD_MEMORY_REPORT log can place
+	// a resource that nobody named with set_resource_name.
+	struct CreationSite {
+		const char *file = nullptr;
+		int line = 0;
+
+		static constexpr CreationSite current(const char *p_file = __builtin_FILE(), int p_line = __builtin_LINE()) {
+			CreationSite site;
+			site.file = p_file;
+			site.line = p_line;
+			return site;
+		}
+		// Resources made from a script or an extension, where the caller's place in the code isn't known.
+		static constexpr CreationSite script() {
+			return CreationSite();
+		}
+	};
+
+private:
 	struct Buffer {
 		RDD::BufferID driver_id;
 		uint32_t size = 0;
@@ -206,6 +227,7 @@ private:
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
 		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
+		CreationSite creation_site; // Stands in for the name in that log until there is one.
 	};
 
 	Buffer *_get_buffer_from_owner(RID p_buffer);
@@ -296,12 +318,14 @@ public:
 	Error buffer_update_ranges(RID p_buffer, VectorView<BufferUpdateRange> p_ranges);
 	Error buffer_clear(RID p_buffer, uint32_t p_offset, uint32_t p_size);
 	Vector<uint8_t> buffer_get_data(RID p_buffer, uint32_t p_offset = 0, uint32_t p_size = 0); // This causes stall, only use to retrieve large buffers for saving.
+	void buffers_get_data(const LocalVector<RID> &p_buffers, LocalVector<Vector<uint8_t>> &r_data); // Several whole buffers for one stall. One that can't be read comes back empty.
 	Error buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset = 0, uint32_t p_size = 0);
 	uint64_t buffer_get_device_address(RID p_buffer);
+	String buffer_describe_device_address(uint64_t p_address) const; // For error reports; empty where not tracked.
 	uint8_t *buffer_persistent_map_advance(RID p_buffer);
 	void buffer_flush(RID p_buffer);
 
-#ifdef DEV_ENABLED
+#ifdef DEBUG_ENABLED
 	struct BufferAddressRange {
 		RID buffer;
 		uint64_t address = 0;
@@ -415,6 +439,7 @@ public:
 		bool bound = false; // Bound to framebuffer.
 		RID owner;
 		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
+		CreationSite creation_site; // Stands in for the name in that log until there is one.
 
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		HashMap<Rect2i, RDG::ResourceTracker *> *slice_trackers = nullptr;
@@ -504,7 +529,7 @@ public:
 		}
 	};
 
-	RID texture_create(const TextureFormat &p_format, const TextureView &p_view, const Vector<Vector<uint8_t>> &p_data = Vector<Vector<uint8_t>>());
+	RID texture_create(const TextureFormat &p_format, const TextureView &p_view, const Vector<Vector<uint8_t>> &p_data = Vector<Vector<uint8_t>>(), CreationSite p_site = CreationSite::current());
 	RID texture_create_shared(const TextureView &p_view, RID p_with_texture);
 	RID texture_create_from_extension(TextureType p_type, DataFormat p_format, TextureSamples p_samples, BitField<RenderingDevice::TextureUsageBits> p_usage, uint64_t p_image, uint64_t p_width, uint64_t p_height, uint64_t p_depth, uint64_t p_layers, uint64_t p_mipmaps = 1);
 	RID texture_create_shared_from_slice(const TextureView &p_view, RID p_with_texture, uint32_t p_layer, uint32_t p_mipmap, uint32_t p_mipmaps = 1, TextureSliceType p_slice_type = TEXTURE_SLICE_2D, uint32_t p_layers = 0);
@@ -543,6 +568,7 @@ private:
 	VRSMethod vrs_method = VRS_METHOD_NONE;
 	DataFormat vrs_format = DATA_FORMAT_MAX;
 	Size2i vrs_texel_size;
+	Size2i vrs_max_fragment_size = Size2i(1, 1); // Berlenga: the coarsest fragment the rate attachment can ask for.
 
 	static RDG::ResourceUsage _vrs_usage_from_method(VRSMethod p_method);
 	static RDD::PipelineStageBits _vrs_stages_from_method(VRSMethod p_method);
@@ -553,6 +579,7 @@ public:
 	VRSMethod vrs_get_method() const;
 	DataFormat vrs_get_format() const;
 	Size2i vrs_get_texel_size() const;
+	Size2i vrs_get_max_fragment_size() const { return vrs_max_fragment_size; }
 
 	/*********************/
 	/**** FRAMEBUFFER ****/
@@ -916,18 +943,18 @@ public:
 		STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT = (1 << 0),
 	};
 
-	RID vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data = {}, BitField<BufferCreationBits> p_creation_bits = 0);
+	RID vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data = {}, BitField<BufferCreationBits> p_creation_bits = 0, CreationSite p_site = CreationSite::current());
 	RID _vertex_buffer_create(uint32_t p_size_bytes, const Vector<uint8_t> &p_data, BitField<BufferCreationBits> p_creation_bits = 0) {
-		return vertex_buffer_create(p_size_bytes, p_data, p_creation_bits);
+		return vertex_buffer_create(p_size_bytes, p_data, p_creation_bits, CreationSite::script());
 	}
 
 	// This ID is warranted to be unique for the same formats, does not need to be freed
 	VertexFormatID vertex_format_create(const Vector<VertexAttribute> &p_vertex_descriptions);
 	RID vertex_array_create(uint32_t p_vertex_count, VertexFormatID p_vertex_format, const Vector<RID> &p_src_buffers, const Vector<uint64_t> &p_offsets = Vector<uint64_t>());
 
-	RID index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, Span<uint8_t> p_data = {}, bool p_use_restart_indices = false, BitField<BufferCreationBits> p_creation_bits = 0);
+	RID index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, Span<uint8_t> p_data = {}, bool p_use_restart_indices = false, BitField<BufferCreationBits> p_creation_bits = 0, CreationSite p_site = CreationSite::current());
 	RID _index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, const Vector<uint8_t> &p_data, bool p_use_restart_indices = false, BitField<BufferCreationBits> p_creation_bits = 0) {
-		return index_buffer_create(p_index_count, p_format, p_data, p_use_restart_indices, p_creation_bits);
+		return index_buffer_create(p_index_count, p_format, p_data, p_use_restart_indices, p_creation_bits, CreationSite::script());
 	}
 
 	RID index_array_create(RID p_index_buffer, uint32_t p_index_offset, uint32_t p_index_count);
@@ -1100,19 +1127,19 @@ public:
 	/**** BUFFERS ****/
 	/*****************/
 
-	RID uniform_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data = {}, BitField<BufferCreationBits> p_creation_bits = 0);
+	RID uniform_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data = {}, BitField<BufferCreationBits> p_creation_bits = 0, CreationSite p_site = CreationSite::current());
 	RID _uniform_buffer_create(uint32_t p_size_bytes, const Vector<uint8_t> &p_data, BitField<BufferCreationBits> p_creation_bits = 0) {
-		return uniform_buffer_create(p_size_bytes, p_data, p_creation_bits);
+		return uniform_buffer_create(p_size_bytes, p_data, p_creation_bits, CreationSite::script());
 	}
 
-	RID storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data = {}, BitField<StorageBufferUsage> p_usage = 0, BitField<BufferCreationBits> p_creation_bits = 0);
+	RID storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data = {}, BitField<StorageBufferUsage> p_usage = 0, BitField<BufferCreationBits> p_creation_bits = 0, CreationSite p_site = CreationSite::current());
 	RID _storage_buffer_create(uint32_t p_size_bytes, const Vector<uint8_t> &p_data, BitField<StorageBufferUsage> p_usage = 0, BitField<BufferCreationBits> p_creation_bits = 0) {
-		return storage_buffer_create(p_size_bytes, p_data, p_usage, p_creation_bits);
+		return storage_buffer_create(p_size_bytes, p_data, p_usage, p_creation_bits, CreationSite::script());
 	}
 
-	RID texture_buffer_create(uint32_t p_size_elements, DataFormat p_format, Span<uint8_t> p_data = {});
+	RID texture_buffer_create(uint32_t p_size_elements, DataFormat p_format, Span<uint8_t> p_data = {}, CreationSite p_site = CreationSite::current());
 	RID _texture_buffer_create(uint32_t p_size_elements, DataFormat p_format, const Vector<uint8_t> &p_data) {
-		return texture_buffer_create(p_size_elements, p_format, p_data);
+		return texture_buffer_create(p_size_elements, p_format, p_data, CreationSite::script());
 	}
 
 	struct Uniform {
@@ -1290,10 +1317,6 @@ private:
 	RID_Owner<RenderPipeline, true> render_pipeline_owner;
 
 	bool pipeline_cache_enabled = false;
-	size_t pipeline_cache_size = 0;
-	size_t pipeline_cache_max_size = 0; // Bytes; from rendering/rendering_device/pipeline_cache/max_size_mb.
-	bool pipeline_cache_full = false; // Set once the cache outgrows pipeline_cache_max_size; saving stops.
-	String pipeline_cache_file_path;
 	WorkerThreadPool::TaskID pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
 	uint64_t pipeline_cache_check_usec = 0;
 	// Guards the fields above, never held across a driver call. The driver's cache reads wait while another thread
@@ -1301,9 +1324,7 @@ private:
 	// and under no lock the render thread takes.
 	Mutex pipeline_cache_mutex;
 
-	Vector<uint8_t> _load_pipeline_cache();
 	static void _save_pipeline_cache(void *p_data);
-	void _update_pipeline_cache_now(bool p_closing);
 
 	struct ComputePipeline {
 		RID shader;
@@ -1541,9 +1562,13 @@ private:
 
 	struct AccelerationStructureBatch {
 		LocalVector<RDG::RecordedAccelerationStructureBuild> builds;
+		LocalVector<uint32_t> piece_starts; // Builds that begin a queue submission of their own, after the first.
 		bool barrier_pending = false;
 		bool copies_recorded = false; // Keyed TLAS records were copied (behind a barrier) for this batch.
 	};
+
+	static constexpr uint32_t ACCELERATION_STRUCTURE_BATCH_PIECES_MAX = 8;
+	void _acceleration_structure_batch_divide();
 
 	AccelerationStructureScratch acceleration_structure_scratch;
 	AccelerationStructureBatch acceleration_structure_batch;

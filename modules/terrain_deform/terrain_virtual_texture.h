@@ -250,6 +250,10 @@ private:
 	HashMap<uint64_t, MissedEntry> missed;
 	void _missed_add(uint64_t p_key, uint64_t p_pixels, uint64_t p_frames);
 	bool _missed_pays(uint64_t p_key) const;
+	// What a pixel left to the full shader costs, in texels of a bake: 257 ns (1.6 ms for 0.3% of 1920 x 1080 less, 4090,
+	// 24 Dec 2026) against 17.6 ns. Such pixels are scattered, so far more run than show, with the largest shader loaded for them.
+	static constexpr uint64_t BLEND_PIXEL_TEXELS = 15;
+	static uint64_t _next_coarser_key(uint64_t p_key, int p_base);
 	bool feedback = true;
 	bool relief = false; // the material displaces by the pages' relief: the coarser pages it reads are wanted too
 	// The ledges' horizons toward the sun in the pages (TerrainMaterial3D cliff_self_shadow): the pages with steep
@@ -270,7 +274,9 @@ private:
 	uint64_t feedback_data_frame = 0; // the frame the last readback with requests arrived
 	int feedback_cells = 0; // requests in the last readback
 	int feedback_cells_held = 0; // of those, the ones whose page was resident
+	int feedback_cells_next = 0; // and the ones that read the next coarser page instead
 	HashMap<uint64_t, FeedbackEntry> feedback_keys;
+	int ground_needs[2][8] = {}; // Reports by renderer (raster, path traced) and need since the last statistics line.
 	LocalVector<uint64_t> ground_reports; // the last readback's reports on the shader the ground needs
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
@@ -380,11 +386,14 @@ public:
 	// Of the pixels that asked for a page in the last readback, the share whose page was held (0..1); -1 while no
 	// view asks.
 	// The ground reports that came back this frame (TerrainMaterial3D tm_vt_report): a 16 m cell of the world's plan and
-	// what the blend per pixel is needed for there: 0 nothing, 1 a page not held yet, 2 what no page holds.
+	// what the blend per pixel is needed for there: 0 nothing, 1 a page not held yet, 2 what no page holds, 3 a face its
+	// page does not show, 4 ground not baked there.
 	static constexpr real_t REPORT_CELL = 16.0;
 	const LocalVector<uint64_t> &get_ground_reports() const { return ground_reports; }
+	static bool next_coarser(); // rendering/terrain/virtual_texture/next_coarser
 	static Vector2i report_cell(uint64_t p_report) { return _key_page(p_report); }
-	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 15); }
+	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 7); }
+	static bool report_path_traced(uint64_t p_report) { return (p_report >> 59) & 1; }
 	float get_feedback_held_share() const { return feedback_active && feedback_cells > 0 ? float(feedback_cells_held) / float(feedback_cells) : -1.0f; }
 
 	int baked_last_frame = 0;

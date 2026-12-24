@@ -4351,7 +4351,7 @@ void RenderingDeviceDriverD3D12::command_bind_push_constants(CommandBufferID p_c
 
 // ----- CACHE -----
 
-bool RenderingDeviceDriverD3D12::pipeline_cache_create(const Vector<uint8_t> &p_data) {
+bool RenderingDeviceDriverD3D12::pipeline_cache_create(const String &p_directory, uint64_t p_max_size) {
 	return false;
 }
 
@@ -4359,12 +4359,8 @@ void RenderingDeviceDriverD3D12::pipeline_cache_free() {
 	ERR_FAIL_MSG("Not implemented.");
 }
 
-size_t RenderingDeviceDriverD3D12::pipeline_cache_query_size() {
-	ERR_FAIL_V_MSG(0, "Not implemented.");
-}
-
-Vector<uint8_t> RenderingDeviceDriverD3D12::pipeline_cache_serialize() {
-	ERR_FAIL_V_MSG(Vector<uint8_t>(), "Not implemented.");
+void RenderingDeviceDriverD3D12::pipeline_cache_save(uint64_t p_min_growth, bool p_closing) {
+	ERR_FAIL_MSG("Not implemented.");
 }
 
 /*******************/
@@ -4490,6 +4486,7 @@ void RenderingDeviceDriverD3D12::command_begin_render_pass(CommandBufferID p_cmd
 			D3D12_SHADING_RATE_COMBINER_OVERRIDE,
 		};
 		cmd_buf_info->cmd_list_5->RSSetShadingRate(D3D12_SHADING_RATE_1X1, COMBINERS);
+		cmd_buf_info->render_pass_state.full_rate_shading = false;
 	}
 
 	cmd_buf_info->render_pass_state.current_subpass = UINT32_MAX;
@@ -4968,6 +4965,18 @@ void RenderingDeviceDriverD3D12::command_bind_render_pipeline(CommandBufferID p_
 		cmd_buf_info->dyn_params.depth_bounds_max = render_info.dyn_params.depth_bounds_max;
 	}
 
+	const FramebufferInfo *fb_info = cmd_buf_info->render_pass_state.fb_info;
+	if (fb_info && fb_info->vrs_attachment && fsr_capabilities.attachment_supported && cmd_buf_info->render_pass_state.full_rate_shading != render_info.full_rate_shading) {
+		// Berlenga: the rate is command list state here, not the pipeline's (Vulkan's combiners). Passing the image by
+		// leaves the base rate, 1x1.
+		const D3D12_SHADING_RATE_COMBINER combiners[D3D12_RS_SET_SHADING_RATE_COMBINER_COUNT] = {
+			D3D12_SHADING_RATE_COMBINER_PASSTHROUGH,
+			render_info.full_rate_shading ? D3D12_SHADING_RATE_COMBINER_PASSTHROUGH : D3D12_SHADING_RATE_COMBINER_OVERRIDE,
+		};
+		cmd_buf_info->cmd_list_5->RSSetShadingRate(D3D12_SHADING_RATE_1X1, combiners);
+		cmd_buf_info->render_pass_state.full_rate_shading = render_info.full_rate_shading;
+	}
+
 	cmd_buf_info->pending_dyn_params = false;
 	cmd_buf_info->render_pass_state.vf_info = render_info.vf_info;
 }
@@ -5302,6 +5311,8 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 		(&pipeline_desc.InputLayout)->NumElements = vf_info->input_elem_descs.size();
 		render_info.vf_info = vf_info;
 	}
+
+	render_info.full_rate_shading = p_rasterization_state.full_rate_shading;
 
 	// Input assembly & tessellation.
 
@@ -6041,6 +6052,7 @@ uint64_t RenderingDeviceDriverD3D12::api_trait_get(ApiTrait p_trait) {
 bool RenderingDeviceDriverD3D12::has_feature(Features p_feature) {
 	switch (p_feature) {
 		case SUPPORTS_HALF_FLOAT:
+		case SUPPORTS_SHADER_16_BIT_TYPES:
 			return shader_capabilities.native_16bit_ops;
 		case SUPPORTS_FRAGMENT_SHADER_WITH_ONLY_SIDE_EFFECTS:
 			return true;

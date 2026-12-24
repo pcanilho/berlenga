@@ -7,7 +7,8 @@
 		Simulates gas with NVIDIA Flow: a sparse, unbounded grid (it grows wherever the gas goes) with pressure projection, vorticity confinement and combustion. It's fed by the [PhysXFlowEmitter3D] nodes whose [member PhysXFlowEmitter3D.flow] points at it (or, with none set, by every emitter when this is the scene's only [PhysXFlow3D]); physics bodies within [member collision_range] of those emitters are solids the gas flows around, and moving bodies push it.
 		Flow runs on Godot's own [RenderingDevice] (Vulkan or Direct3D 12), and [PhysXFlowRenderEffect] draws it into the frame with Flow's own ray marcher, self-shadowed by the scene's first visible [DirectionalLight3D] -- straight from the GPU, at the simulation's full resolution. Nothing is read back to the CPU unless [member cpu_readback] is on.
 		The render effect is installed by itself, without touching anything you save: with no [Compositor] in the world one is created on the [World3D] while flows exist, and a [Compositor] of your own (on a [WorldEnvironment] or [Camera3D]) gets the effect added at the rendering-server level only -- its effects array is never modified. All of it is undone when the world's last flow leaves.
-		[b]Requirements:[/b] an engine built with [code]flow_sdk=[/code], [code]nvflow.dll[/code] and [code]nvflowext.dll[/code] next to the executable (they are loaded at run time -- without them this node shows a warning and stays inert), and the Forward+ or Mobile renderer (not Compatibility, not headless). Flow's shaders are compiled the first time each is used (a fraction of a second on a first run) and kept in Godot's shader cache folder.
+		[b]Requirements:[/b] an engine built with [code]flow_sdk=[/code], [code]nvflow.dll[/code] and [code]nvflowext.dll[/code] next to the executable (they are loaded at run time -- without them the smoke is drawn as puffs, below), and the Forward+ or Mobile renderer (not Compatibility, not headless). Flow's shaders are compiled the first time each is used (a fraction of a second on a first run) and kept in Godot's shader cache folder.
+		[b]Without Flow:[/b] where it can't run, the same emitters and settings feed puffs of smoke moved on the CPU, lit from every side and drawn as cards. They rise, lean, sink and burn as the gas does, without its curls. The project setting [code]physics/physx_3d/flow/simulation[/code] picks: Auto (Flow, or puffs where it can't run), Flow (nothing where it can't run) or Puffs. [code]physics/physx_3d/flow/max_puffs[/code] caps each node's puffs (256; 128 on phones).
 		[b]Units:[/b] meters and m/s, like the rest of the scene; Flow's own tuned defaults are converted at the boundary.
 	</description>
 	<tutorials>
@@ -31,7 +32,7 @@
 		<method name="get_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				Diagnostics: [code]running[/code], [code]error[/code], [code]start_ms[/code] (grid creation), [code]step_ms[/code], [code]render_calls[/code], [code]render_outputs[/code], [code]readback_bytes[/code], [code]bounds[/code] (the gas, with [member cpu_readback]), [code]active_blocks[/code] (sparse blocks in use, of [member max_blocks]), [code]gpu_bytes[/code] (the memory the grid's buffers and textures take), [code]released[/code] (no grid: see [member idle_release]), [code]steps[/code] (steps taken so far), [code]unseen[/code] (no view reached: see [member unseen_interval]), [code]idle[/code] (no enabled emitter and no block: the grid neither steps nor draws until an emitter comes back), [code]scatter_lights[/code] / [code]scatter_passes[/code] / [code]scatter_no_source[/code] (see [member light_scattering]: lights picked last step, scattering passes run, frames Flow had no volume to hand over), and Flow's pipeline / pass / resource counts.
+				Diagnostics: [code]running[/code], [code]error[/code], [code]start_ms[/code] (grid creation), [code]step_ms[/code], [code]render_calls[/code], [code]render_outputs[/code], [code]readback_bytes[/code], [code]bounds[/code] (the gas, with [member cpu_readback]), [code]active_blocks[/code] (sparse blocks in use, of [member max_blocks]), [code]gpu_bytes[/code] (the memory the grid's buffers and textures take), [code]traffic_bytes[/code] (what Flow's passes read and wrote since the grid was made, at the least: one texel of each texture a thread), [code]released[/code] (no grid: see [member idle_release]), [code]steps[/code] (steps taken so far), [code]unseen[/code] (no view reached: see [member unseen_interval]), [code]idle[/code] (no enabled emitter and no block: the grid neither steps nor draws until an emitter comes back), [code]scatter_lights[/code] / [code]scatter_passes[/code] / [code]scatter_no_source[/code] (see [member light_scattering]: lights picked last step, scattering passes run, frames Flow had no volume to hand over), and Flow's pipeline / pass / resource counts. Where puffs stand in for Flow: [code]stand_in[/code], [code]puffs[/code], [code]puff_bounds[/code], [code]puff_smoke[/code] (units of smoke times cubic meters) and [code]puff_step_ms[/code].
 			</description>
 		</method>
 		<method name="get_washout_rate" qualifiers="const">
@@ -94,7 +95,7 @@
 			The drag coefficient for [member push_bodies]: about [code]1.0[/code] for boxy debris, [code]0.5[/code] for a ball, up to [code]2.0[/code] for flat sheets.
 		</member>
 		<member name="buoyancy" type="float" setter="set_buoyancy" getter="get_buoyancy" default="2.0">
-			Upward acceleration per unit of temperature: hot gas rises, cool gas hangs. "Up" is opposite the project's default gravity.
+			Upward acceleration per unit of temperature, in multiples of gravity: hot gas rises, cool gas hangs, with [member combustion] or without. Air [code]dT[/code] kelvin warmer than its surroundings rises by about [code]dT / 300[/code]. "Up" is opposite the project's default gravity.
 		</member>
 		<member name="cast_shadows" type="bool" setter="set_cast_shadows" getter="is_cast_shadows" default="true">
 			When enabled, the gas shadows the scene in raster from the first shadow-casting [DirectionalLight3D]: a volumetric shadow map over the grid, seen from the light, holds the gas's optical depth from the light's side through 32 depth slices, and opaque surfaces in and behind the gas are darkened by the gas between them and the light. It is built once a frame and read by the next frame's opaque pass, on the Forward+ and Mobile renderers. It multiplies with the particle smoke shadow ([member ProjectSettings.rendering/lights_and_shadows/smoke_shadows/mode]). The path tracer shadows through the gas on its own, so this only affects raster.
@@ -112,7 +113,7 @@
 			How far from this flow's emitters (in meters) bodies are looked for. With [member cpu_readback] on, the area the gas has spread to is searched as well.
 		</member>
 		<member name="combustion" type="bool" setter="set_combustion" getter="is_combustion" default="true">
-			Fuel burns when hotter than [member ignition_temperature], releasing heat and smoke.
+			Fuel burns when hotter than [member ignition_temperature], releasing heat and smoke. Off, nothing burns; the gas still rises with its heat ([member buoyancy]) and cools ([member cooling_rate]).
 		</member>
 		<member name="cooling_rate" type="float" setter="set_cooling_rate" getter="get_cooling_rate" default="1.5">
 			How fast the gas cools (exponential, per second).
@@ -177,6 +178,7 @@
 		</member>
 		<member name="max_blocks" type="int" setter="set_max_blocks" getter="get_max_blocks" default="1024">
 			The most sparse blocks the gas may take up -- a GPU memory budget, since Flow reserves memory for all of them when the grid starts (about 0.45 MB a block: the default 1024 is roughly 0.5 GB). A small plume uses a few hundred; [method get_stats] reports [code]active_blocks[/code]. Gas that would need more is cut off, with a warning. Changing it restarts the simulation.
+			The project setting [code]physics/physx_3d/flow/max_blocks_limit[/code] caps it for every grid (0: no cap; 64 on phones), and [code]physics/physx_3d/flow/max_steps_per_second[/code] caps how often a grid steps (0: every frame; 30 on phones).
 		</member>
 		<member name="max_step" type="float" setter="set_max_step" getter="get_max_step" default="0.033333335">
 			The longest simulation step, in seconds. At 60 frames a second and above the gas steps at a fixed sixtieth of a second. A slower frame is covered by as few equal steps as this allows, so the gas keeps time with the game without costing several steps on a frame that is already slow: one step a frame down to 30 frames a second at the default. [code]0.0166667[/code] takes a step for every sixtieth of a second instead.
@@ -217,6 +219,9 @@
 		</member>
 		<member name="shadow_steps" type="int" setter="set_shadow_steps" getter="get_shadow_steps" default="48">
 			How far the self-shadowing reaches toward the light, in steps of three quarters of a cell (48 is about 1.8 m at the default [member cell_size]). Too few for the gas's width leaves it lit almost evenly. [code]0[/code] turns self-shadowing off.
+		</member>
+		<member name="slow_interval" type="float" setter="set_slow_interval" getter="get_slow_interval" default="0.0">
+			Above [code]0[/code], cold gas is simulated once per half [member cell_size] that its fastest wind, source or solid crosses, at most this many seconds apart. The frames in between draw the last step's gas. Meant for gas that its emitters hold in place, such as ground mist: [VegetationMist3D] sets it to [code]0.1[/code]. A puff that flies on the wind would move in jerks. While an emitter brings heat, fuel or divergence, or the gas is read back, it steps every frame; gas still hot after its source has stopped is stepped as cold gas.
 		</member>
 		<member name="smoke_buoyancy" type="float" setter="set_smoke_buoyancy" getter="get_smoke_buoyancy" default="0.0">
 			The lift per unit of smoke, whatever its temperature (Flow's buoyancy per smoke). Below [code]0[/code] the smoke is heavier than air and sinks, slides down slopes and pools in hollows, like dust, sand or cold fog; above [code]0[/code] it rises on its own. [member buoyancy] still adds the lift from heat.

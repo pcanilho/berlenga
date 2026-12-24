@@ -66,6 +66,7 @@ class VegetationMist3D : public Node3D {
 	float level = 0.0f;
 	float level_timer = 0.0f;
 	int active_cells = 0;
+	float clearing = 0.0f; // Seconds left of clearing after the last mist, with the emitters coupled at a trace.
 
 	Node3D *_target() const;
 	float _ground_height(const Vector3 &p_at) const;
@@ -73,7 +74,10 @@ class VegetationMist3D : public Node3D {
 	// The fluid's block budget for the patch round p_centre: the flat layer's, times the block layers the ground's
 	// relief under each block adds (a slope stacks the layer over several block rows).
 	int _blocks_for(const Vector3 &p_centre);
+	float _mean_wind(const Vector3 &p_centre) const;
 	Vector2i blocks_key = Vector2i(INT32_MAX, INT32_MAX); // The patch the budget was sized for.
+	float pool_wind = 0.0f; // The mean wind it was sized for, m/s.
+	Vector2i last_key = Vector2i(INT32_MAX / 2, INT32_MAX / 2); // The patch of the last step.
 	void _build();
 	void _apply_flow_settings();
 	void _resize_pool();

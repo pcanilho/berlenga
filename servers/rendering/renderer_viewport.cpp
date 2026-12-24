@@ -239,7 +239,8 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			// Dynamic resolution on the Mobile renderer (docs/ideas/mobile-thermal-scaling.md) shrinks the render size
 			// under a spatial upscaler that reads a part of its input (FSR 1, GSR 1): kept at scale 1, and skipped by the
 			// post-process pass while the render size is the output size.
-			const bool mobile_dynres = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") && upscaler_available &&
+			p_viewport->dynres_configured = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution");
+			const bool mobile_dynres = p_viewport->dynres_configured && upscaler_available &&
 					(scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR) &&
 					OS::get_singleton()->get_current_rendering_method() == "mobile";
 			if (!mobile_dynres && (!upscaler_available || (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_SPATIAL)) && scaling_3d_scale >= (1.0 - EPSILON) && scaling_3d_scale <= (1.0 + EPSILON)) {
@@ -564,8 +565,12 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_h
 			d.gpu_ms[d.next] = ms;
 			d.next = (d.next + 1) % Viewport::DynamicResolution::HISTORY;
 			d.samples = MIN(d.samples + 1, Viewport::DynamicResolution::HISTORY);
-			d.over_budget_frames = ms > budget_ms * PANIC_MARGIN ? d.over_budget_frames + 1 : 0;
+			// Two frames together: work done every second frame (the clouds' rays, the far shadow cascades) must not hide a
+			// view that is over its budget.
+			const float pair_ms = d.samples > 1 ? 0.5f * (ms + d.last_ms) : ms;
+			d.over_budget_frames = pair_ms > budget_ms * PANIC_MARGIN ? d.over_budget_frames + 1 : 0;
 			panic = d.over_budget_frames >= PANIC_FRAMES;
+			d.pair_ms = pair_ms;
 			d.last_ms = ms;
 		}
 	}
@@ -588,7 +593,7 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_h
 			mean += d.gpu_ms[i];
 		}
 		mean /= float(d.samples);
-		const float ms = panic ? d.last_ms : mean;
+		const float ms = panic ? d.pair_ms : mean;
 		const float wanted_scale = CLAMP(d.scale * Math::sqrt(budget_ms / MAX(ms, 0.001f)), min_scale, max_scale);
 		if (Math::abs(wanted_scale - d.scale) > CHANGE_THRESHOLD * d.scale || (wanted_scale == max_scale && d.scale < max_scale) || (wanted_scale == min_scale && d.scale > min_scale)) {
 			if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || OS::get_singleton()->is_stdout_verbose()) {
@@ -661,6 +666,12 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 			p_viewport->dlss_path_traced = path_traced;
 			_configure_3d_render_buffers(p_viewport);
 		}
+	}
+	if ((p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR) &&
+			p_viewport->dynres_configured != GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) {
+		// Switched while the game runs (a settings menu, a hot phone's quality step): at 3D scale 1 the buffers keep the
+		// spatial upscaler only for dynamic resolution.
+		_configure_3d_render_buffers(p_viewport);
 	}
 	bool headset_shows_part = false;
 #ifndef XR_DISABLED
@@ -1139,6 +1150,14 @@ bool RendererViewport::has_3d_viewport(RID p_scenario) const {
 		}
 	}
 	return false;
+}
+
+void RendererViewport::get_3d_views(LocalVector<View3D> &r_views) const {
+	for (const Viewport *vp : active_viewports) {
+		if (vp->update_mode != RSE::VIEWPORT_UPDATE_DISABLED && vp->render_target.is_valid() && !vp->disable_3d && vp->scenario.is_valid() && RSG::scene->is_camera(vp->camera)) {
+			r_views.push_back({ vp->camera, vp->scenario, vp->size, vp->use_xr });
+		}
+	}
 }
 
 void RendererViewport::draw_viewports(bool p_swap_buffers) {

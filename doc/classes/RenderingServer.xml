@@ -2783,6 +2783,26 @@
 				Sets a mesh's custom aabb.
 			</description>
 		</method>
+		<method name="mesh_set_motion_bounds">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="near_aabb" type="AABB" />
+			<param index="2" name="near_distance" type="float" />
+			<param index="3" name="displacement" type="float" />
+			<param index="4" name="lift" type="Vector2" default="Vector2(0, 0)" />
+			<description>
+				Declares how far the shader of a mesh moves its vertices, for culling the records of a [MultiMesh] on the GPU. The mesh's custom AABB (see [method mesh_set_custom_aabb]) must then hold every pose at any distance, and no margin is added to it. [param near_aabb] holds the poses of a copy nearer to the main camera than [param near_distance], for shaders that grow a mesh far away; a [param near_distance] of [code]0[/code] always uses the custom AABB. [param displacement] is the longest way a single vertex moves, in the mesh's units, by which the bounds of its clusters grow; a negative one declares nothing. Default: [code]-1.0[/code]. [param lift] is how far the shader moves a whole copy up (x) and down (y) along the world's Y axis, in world units whatever the copy's scale, such as a plant on ground that heaves or sinks. The mesh of a part (see [method mesh_set_parts]) needs no custom AABB and uses [param displacement] alone: declaring it lets each part be culled on its own.
+			</description>
+		</method>
+		<method name="mesh_set_part_lean">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="max_angle" type="float" />
+			<param index="2" name="card_length" type="float" />
+			<description>
+				Declares that a part's mesh (see [method mesh_set_parts]) leans as a whole with the plant that owns it, by what the owner's shader writes in [code]instance_state()[/code], so that each part of a [MultiMesh]'s plants can be culled on its own (Forward+; see [member ProjectSettings.rendering/gpu_driven/part_culling]). Call [method mesh_set_motion_bounds] too, or this does nothing. A part turns about its owner's origin, at most by [param max_angle] radians, scaled by the red channel of its own custom data. The state must hold: in [code]STATE_0[/code] the wind's direction (x, z), the angle of the bend along it (y) and the scale of the whole plant (w); in [code]STATE_1[/code] how far the plant is sunk (z), and in x, y and w anything but [code]0[/code] when something else shapes the plant, whose parts are then drawn with it; in [code]STATE_2[/code] the same for x, and the sway's angle along (z) and across (w) the wind. [param card_length] is the mesh's longest leaf card, which turns about its own base and grows with distance as [PlantGenerator]'s do. A [param max_angle] of [code]0[/code] declares nothing. Default: [code]0.0[/code].
+			</description>
+		</method>
 		<method name="mesh_set_parts">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />
@@ -3045,6 +3065,14 @@
 			<param index="0" name="multimesh" type="RID" />
 			<description>
 				Calculates and returns the axis-aligned bounding box that encloses all instances within the multimesh.
+			</description>
+		</method>
+		<method name="multimesh_get_animation_posed_count" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="multimesh" type="RID" />
+			<description>
+				Returns how many of the MultiMesh's animated instances had their bones written in the last frame drawn. The others were too far away, too slow or out of sight to need it (see [member ProjectSettings.rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels]).
+				[b]Note:[/b] This waits for the rendering thread: use it to measure, not every frame of a game.
 			</description>
 		</method>
 		<method name="multimesh_get_animation_time" qualifiers="const">
@@ -3606,6 +3634,14 @@
 			<param index="0" name="particles" type="RID" />
 			<description>
 				Reset the particles on the next update. Equivalent to [method GPUParticles3D.restart].
+			</description>
+		</method>
+		<method name="particles_set_active_amount">
+			<return type="void" />
+			<param index="0" name="particles" type="RID" />
+			<param index="1" name="amount" type="int" />
+			<description>
+				Sets how many of the particles are simulated, drawn and traced ([code]0[/code] for all). Equivalent to [member GPUParticles3D.active_amount].
 			</description>
 		</method>
 		<method name="particles_set_amount">
@@ -4282,7 +4318,7 @@
 			<param index="1" name="drift" type="Vector3" />
 			<param index="2" name="height" type="float" />
 			<description>
-				Tells a sky shader's half resolution reprojection ([code]half_res_reprojection[/code]) where what it draws lies: a layer at [param height] (m, world) that has drifted by [param drift] in all (m, world; the reprojection takes its change from frame to frame), such as a cloud deck carried by the wind. The reprojection then finds each pixel's last frame through that layer's parallax and drift instead of treating the sky as infinitely far, so the pixels between samples keep up with the clouds (this matters with [code]rendering/environment/sky/reprojection_block[/code] 8x8, where a pixel is sampled every 64 frames). [param height] 0 turns it off.
+				Tells a sky shader's half resolution reprojection ([code]half_res_reprojection[/code]) where what it draws lies: a layer at [param height] (m, world) that has drifted by [param drift] in all (m, world; the reprojection takes its change from frame to frame), such as a cloud deck carried by the wind. The reprojection then moves each pixel the sky shader gave a distance ([code]REPROJECTION_DEPTH[/code]) by that drift, as seen at its distance, so the pixels between samples keep up with the clouds (this matters most with [code]rendering/environment/sky/reprojection_block[/code] 8x8, where a pixel is sampled every 64 frames). With [param height] 0 the drift is ignored. Set it in the same frame as the shader's own drift.
 			</description>
 		</method>
 		<method name="spot_light_create">
@@ -5475,7 +5511,7 @@
 			Flag used to mark that the array contains 2D vertices.
 		</constant>
 		<constant name="ARRAY_FLAG_USE_DYNAMIC_UPDATE" value="67108864" enum="ArrayFormat" is_bitfield="true">
-			Flag used to mark that the mesh data will use [code]GL_DYNAMIC_DRAW[/code] on GLES. Unused on Vulkan.
+			Flag used to mark that the vertices will be moved with [method mesh_surface_update_vertex_region]. Forward+ and Mobile then keep the last positions of an uncompressed 3D surface for motion vectors (TAA, upscaling, path tracing), at the cost of a copy of the vertices per instance. On Compatibility the mesh data uses [code]GL_DYNAMIC_DRAW[/code].
 		</constant>
 		<constant name="ARRAY_FLAG_USE_8_BONE_WEIGHTS" value="134217728" enum="ArrayFormat" is_bitfield="true">
 			Flag used to mark that the array uses 8 bone weights instead of 4.
@@ -6242,7 +6278,10 @@
 		<constant name="VIEWPORT_VRS_XR" value="2" enum="ViewportVRSMode">
 			Variable rate shading texture is supplied by the primary [XRInterface]. Note that this may override the update mode.
 		</constant>
-		<constant name="VIEWPORT_VRS_MAX" value="3" enum="ViewportVRSMode">
+		<constant name="VIEWPORT_VRS_ADAPTIVE" value="3" enum="ViewportVRSMode">
+			Content-adaptive shading rates computed every frame from the previous frame's image (see [constant Viewport.VRS_ADAPTIVE]).
+		</constant>
+		<constant name="VIEWPORT_VRS_MAX" value="4" enum="ViewportVRSMode">
 			Represents the size of the [enum ViewportVRSMode] enum.
 		</constant>
 		<constant name="VIEWPORT_VRS_UPDATE_DISABLED" value="0" enum="ViewportVRSUpdateMode">
