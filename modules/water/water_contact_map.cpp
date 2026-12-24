@@ -148,7 +148,7 @@ void WaterContactMap::_start_build(const Waves &p_waves, bool p_lee_only) {
 	dropped = false;
 	build_steps = BUILD_STEPS;
 	phase = PHASE_BUILD;
-	task = WorkerThreadPool::get_singleton()->add_template_task(this, &WaterContactMap::_build, (void *)nullptr, false, SNAME("WaterContactMap"));
+	task = WorkerThreadPool::get_singleton()->add_template_task(this, &WaterContactMap::_build, (void *)nullptr, true, SNAME("WaterContactMap"));
 }
 
 void WaterContactMap::_join() {

@@ -88,7 +88,7 @@ private:
 		PHASE_BUILD,
 	};
 	static constexpr int STRIDE = 4; // fine cells per coarse cell
-	static constexpr int BUILD_STEPS = 8; // the build takes about one; more leave room for a busy machine
+	static constexpr int BUILD_STEPS = 24; // the build takes about one; the rest is room for busy workers
 	static constexpr float NONE = -1e9f; // nothing within reach under the ray
 
 	Phase phase = PHASE_IDLE;
