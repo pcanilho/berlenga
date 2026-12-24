@@ -77,8 +77,8 @@ private:
 		int32_t render_size[2];
 		int32_t tile_size[2];
 		float source_scale[2];
-		uint32_t decode_srgb;
-		uint32_t pad;
+		uint32_t flags;
+		float environment_luminance;
 	};
 
 	struct AdaptiveKeepPushConstant {
@@ -92,9 +92,9 @@ private:
 		int32_t tile_size[2];
 		int32_t render_size[2];
 		float sensitivity;
-		float environment_luminance;
+		float pad;
 		uint32_t flags;
-		uint32_t pad;
+		uint32_t frame;
 		int32_t analysed_size[2];
 	};
 
@@ -105,6 +105,12 @@ private:
 		ADAPTIVE_FLAG_STATS = 8,
 		ADAPTIVE_FLAG_FAR = 16,
 		ADAPTIVE_FLAG_MOVED = 32,
+		ADAPTIVE_FLAG_ACCUMULATED = 64,
+	};
+
+	enum {
+		ADAPTIVE_ANALYSE_FLAG_DECODE_SRGB = 1,
+		ADAPTIVE_ANALYSE_FLAG_CARRIED = 2,
 	};
 
 	struct AdaptiveShader {

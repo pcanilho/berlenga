@@ -134,11 +134,16 @@ void VRS::adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RI
 	push_constant.tile_size[1] = texel.y;
 	push_constant.source_scale[0] = float(p_source_size.x) / float(MAX(1, render_size.x));
 	push_constant.source_scale[1] = float(p_source_size.y) / float(MAX(1, render_size.y));
-	push_constant.decode_srgb = p_decode_srgb ? 1 : 0;
+	push_constant.flags = p_decode_srgb ? ADAPTIVE_ANALYSE_FLAG_DECODE_SRGB : 0;
+	if (p_render_buffers->get_vrs_adaptive_rated_frame() == RD::get_singleton()->get_frames_drawn()) {
+		push_constant.flags |= ADAPTIVE_ANALYSE_FLAG_CARRIED;
+	}
+	push_constant.environment_luminance = GLOBAL_GET_CACHED(float, "rendering/vrs/adaptive_environment_luminance");
 
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_texture }));
 	RD::Uniform u_tiles(RD::UNIFORM_TYPE_IMAGE, 1, tile_stats);
+	RD::Uniform u_carried(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ default_sampler, p_render_buffers->get_texture(RB_SCOPE_VRS, RB_VRS_ADAPTIVE_CARRIED) }));
 
 	RID shader = adaptive_shader.shader.version_get_shader(adaptive_shader.shader_version, ADAPTIVE_ANALYSE);
 	ERR_FAIL_COND(shader.is_null());
@@ -146,7 +151,7 @@ void VRS::adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RI
 	RD::get_singleton()->draw_command_begin_label("VRS Adaptive Analyse");
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, adaptive_shader.pipelines[ADAPTIVE_ANALYSE]);
-	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_source, u_tiles), 0);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_source, u_tiles, u_carried), 0);
 	RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(AdaptiveAnalysePushConstant));
 	RD::get_singleton()->compute_list_dispatch(compute_list, tiles.x, tiles.y, 1);
 	RD::get_singleton()->compute_list_end();
@@ -209,7 +214,6 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 
 	// Read every frame, so a shot can switch adaptive shading off (sensitivity 0) without a restart.
 	const float sensitivity = GLOBAL_GET_CACHED(float, "rendering/vrs/adaptive_sensitivity");
-	const float environment_luminance = GLOBAL_GET_CACHED(float, "rendering/vrs/adaptive_environment_luminance");
 
 	AdaptiveRatePushConstant push_constant = {};
 	MaterialStorage::store_camera(p_reprojection, push_constant.reprojection);
@@ -220,7 +224,7 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	push_constant.render_size[0] = render_size.x;
 	push_constant.render_size[1] = render_size.y;
 	push_constant.sensitivity = sensitivity;
-	push_constant.environment_luminance = environment_luminance;
+	push_constant.frame = uint32_t(frame);
 	const Size2i analysed_size = p_render_buffers->get_vrs_adaptive_analysed_size();
 	push_constant.analysed_size[0] = analysed_size.x;
 	push_constant.analysed_size[1] = analysed_size.y;
@@ -247,6 +251,9 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	if (!upscaled && !(flags & ADAPTIVE_FLAG_FAR) && RD::get_singleton()->vrs_get_max_fragment_size().x >= 4 && RD::get_singleton()->vrs_get_max_fragment_size().y >= 4) {
 		flags |= ADAPTIVE_FLAG_QUARTER;
 	}
+	if (p_render_buffers->get_use_taa() || RSE::scaling_3d_mode_type(p_render_buffers->get_scaling_3d_mode()) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
+		flags |= ADAPTIVE_FLAG_ACCUMULATED;
+	}
 	if (adaptive_stats) {
 		flags |= ADAPTIVE_FLAG_STATS;
 	}
@@ -269,6 +276,7 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 		adaptive_moved_tiles = tile_count;
 	}
 	RD::Uniform u_moved(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, adaptive_moved_buffer);
+	RD::Uniform u_carried(RD::UNIFORM_TYPE_IMAGE, 5, p_render_buffers->get_texture(RB_SCOPE_VRS, RB_VRS_ADAPTIVE_CARRIED));
 
 	RID shader = adaptive_shader.shader.version_get_shader(adaptive_shader.shader_version, ADAPTIVE_RATE);
 	ERR_FAIL_COND(shader.is_null());
@@ -315,11 +323,13 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	RD::get_singleton()->draw_command_begin_label("VRS Adaptive Rate");
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, adaptive_shader.pipelines[ADAPTIVE_RATE]);
-	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_tiles, u_depth, u_rate, u_stats, u_moved), 0);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_tiles, u_depth, u_rate, u_stats, u_moved, u_carried), 0);
 	RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(AdaptiveRatePushConstant));
 	RD::get_singleton()->compute_list_dispatch(compute_list, (tiles.x + 7) / 8, (tiles.y + 7) / 8, 1);
 	RD::get_singleton()->compute_list_end();
 	RD::get_singleton()->draw_command_end_label();
+
+	p_render_buffers->set_vrs_adaptive_rated_frame(frame);
 }
 
 void VRS::copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multiview, const Rect2i &p_region, float p_texel_factor_scale) {
