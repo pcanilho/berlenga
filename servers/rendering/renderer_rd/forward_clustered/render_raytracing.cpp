@@ -744,7 +744,39 @@ static bool _rt_deformed_prefers_fast_build(bool p_rebuilds_only) {
 			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/dynamic_blas_fast_trace");
 }
 
-static RID _create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bool p_prefer_fast_build, bool p_allow_update, const String &p_name, LocalVector<RID> &r_dirty_blas_list) {
+// Triangles of a surface at one of its mesh LOD levels.
+static uint64_t _rt_surface_triangles(const void *p_mesh_surface, uint32_t p_lod = 0) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	void *mesh_surface = const_cast<void *>(p_mesh_surface);
+	const uint32_t indices = mesh_storage->mesh_surface_get_index_count(mesh_surface, p_lod);
+	return (indices > 0 ? indices : mesh_storage->mesh_surface_get_vertex_count(mesh_surface)) / 3;
+}
+
+// Counts a BLAS just made in the frame's memory for new geometry, or that there was no memory left for it.
+void RenderRaytracing::_count_new_blas(RID p_blas, Span<RD::AccelerationStructureGeometry> p_geometries) {
+	if (!p_blas.is_valid()) {
+		// Refused for its geometry, or because no memory was left, which every other one this frame would meet too.
+		const uint64_t device_budget = RD::get_singleton()->get_video_memory_budget();
+		if (device_budget > 0 && RD::get_singleton()->get_video_memory_usage() > device_budget - device_budget / 8) {
+			build_budget.set_exhausted();
+		}
+		return;
+	}
+	uint64_t triangles = 0;
+	for (const RD::AccelerationStructureGeometry &geometry : p_geometries) {
+		if (geometry.type == RD::AccelerationStructureGeometry::TYPE_TRIANGLES) {
+			const RD::AccelerationStructureGeometry::Triangles &t = geometry.geometry.triangles;
+			triangles += (t.index_buffer.is_valid() ? t.index_count : t.vertex_count) / 3;
+		}
+	}
+	build_budget.add_created(RD::get_singleton()->acceleration_structure_get_memory_size(p_blas), triangles);
+}
+
+RID RenderRaytracing::_create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bool p_prefer_fast_build, bool p_allow_update, const String &p_name, LocalVector<RID> &r_dirty_blas_list) {
+	if (build_budget.is_exhausted()) {
+		build_budget.add_waiting();
+		return RID();
+	}
 	BitField<RD::AccelerationStructureFlagBits> as_flags = p_prefer_fast_build
 			? RD::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT
 			: RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT;
@@ -752,6 +784,7 @@ static RID _create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bo
 		as_flags.set_flag(RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
 	}
 	RID blas = RD::get_singleton()->blas_create(p_geometries, as_flags);
+	_count_new_blas(blas, p_geometries);
 	if (!blas.is_valid()) {
 		return RID();
 	}
@@ -2344,8 +2377,8 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 	// RT_MM_RESIDENT_IDLE_FRAMES: test override of the idle age (lavapipe draws a frame in tens of seconds).
 	static const int idle_env = OS::get_singleton()->get_environment("RT_MM_RESIDENT_IDLE_FRAMES").to_int();
-	static const uint32_t RESIDENT_MIN_IDLE = idle_env > 0 ? uint32_t(idle_env) : 30u;
-	static const uint32_t RESIDENT_MEASURE_FRAMES = MIN(16u, RESIDENT_MIN_IDLE);
+	const uint32_t RESIDENT_MIN_IDLE = _idle_frames_kept(idle_env > 0 ? uint32_t(idle_env) : 30u);
+	const uint32_t RESIDENT_MEASURE_FRAMES = MIN(16u, RESIDENT_MIN_IDLE);
 	if (p_frame % RESIDENT_MEASURE_FRAMES != 0) {
 		return;
 	}
@@ -2380,7 +2413,8 @@ void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 	if (budget_mb < 0) {
 		return; // -1: TTL only.
 	}
-	const uint64_t budget = uint64_t(budget_mb) * 1024 * 1024;
+	// New geometry waits for memory that idle entries hold: they go whatever the pool's budget.
+	const uint64_t budget = build_memory_short ? 0 : uint64_t(budget_mb) * 1024 * 1024;
 	if (total <= budget || idle.is_empty()) {
 		return;
 	}
@@ -2394,6 +2428,45 @@ void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 		merged_mm_budget_evicted++;
 	}
 	merged_mm_resident_bytes = total;
+}
+
+// rendering/pathtracing/blas_build_memory_budget_mb (docs/ideas/pt-build-memory-budget.md).
+void RenderRaytracing::_begin_build_budget(uint32_t p_frame) {
+	if (build_budget_frame == p_frame) {
+		return;
+	}
+	// RT_BUILD_BUDGET_LOG=1: each frame that made or held back new geometry.
+	static const bool log = OS::get_singleton()->get_environment("RT_BUILD_BUDGET_LOG").to_int() != 0;
+	if (log && (build_budget.get_created() > 0 || build_budget.get_waiting() > 0)) {
+		constexpr double mb = 1.0 / (1024.0 * 1024.0);
+		print_line(vformat("RT_BUILD_BUDGET frame=%d made_mb=%.1f limit_mb=%.1f waiting=%d waiting_mb=%.1f reach=%.0f bytes_per_triangle=%.0f memory_short=%s", build_budget_frame, build_budget.get_created() * mb, build_budget.get_limit() * mb,
+				build_budget.get_waiting(), build_budget.get_waiting_bytes() * mb, MIN(build_budget.get_reach(), 1e6f), build_budget.get_bytes_per_triangle(), build_memory_short || build_budget.is_exhausted() ? "yes" : "no"));
+	}
+	build_budget_frame = p_frame;
+
+	int64_t limit_mb = GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/blas_build_memory_budget_mb");
+	static const String limit_env = OS::get_singleton()->get_environment("RT_BUILD_BUDGET_MB"); // A/B override.
+	if (!limit_env.is_empty()) {
+		limit_mb = limit_env.to_int();
+	}
+	uint64_t limit = 0;
+	const uint64_t device_budget = limit_mb >= 0 ? RD::get_singleton()->get_video_memory_budget() : 0;
+	if (limit_mb > 0) {
+		limit = uint64_t(limit_mb) * 1024 * 1024;
+	} else if (limit_mb == 0) {
+		// Automatic: 1/64 of the video memory budget (375 MB on a 24 GB card), so the few frames made before the first
+		// is compacted stay under a tenth of it.
+		limit = CLAMP(device_budget / 64, uint64_t(64) * 1024 * 1024, uint64_t(512) * 1024 * 1024);
+	}
+	uint64_t available = UINT64_MAX;
+	if (limit > 0 && device_budget > 0) {
+		const uint64_t usage = RD::get_singleton()->get_video_memory_usage();
+		available = device_budget > usage ? device_budget - usage : 0;
+		// A new BLAS keeps its full size for the few frames until it is compacted: what is left is shared among them.
+		limit = MIN(limit, MAX(available / 4, uint64_t(16) * 1024 * 1024));
+	}
+	build_budget.begin_frame(p_frame, limit);
+	build_memory_short = build_budget.last_frame_exhausted() || (build_budget.last_frame_waited() && available < device_budget / 8);
 }
 
 void RenderRaytracing::prepare_frame() {
@@ -2411,6 +2484,7 @@ void RenderRaytracing::prepare_frame() {
 	motion_transforms.clear();
 
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
+	_begin_build_budget(current_frame);
 
 	_rt_sweep_pool(deformed_sweep, deformed_pool, [&](RID p_handle, RTDeformedCacheEntry &p_entry) {
 		if (_rt_deformed_entry_expired(p_entry, current_frame)) {
@@ -2526,6 +2600,12 @@ RTSurfaceData *RenderRaytracing::process_surface_cached(
 
 	cache_misses++;
 
+	// Made anew in place of one that went out of date: no more memory than before. Anything else waits its turn.
+	const bool replaces = entry->ptr && entry->ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas);
+	if (!replaces && !_admit_surface(p_surf, 0)) {
+		return _built_surface_level(p_cache_key, p_mesh_rid_version, p_surface_invalidation_counter, 0);
+	}
+
 	// Allocate or reuse entry
 	if (!entry->ptr) {
 		entry->ptr = memnew(RTSurfaceData);
@@ -2549,6 +2629,36 @@ RTSurfaceData *RenderRaytracing::process_surface_cached(
 	return surf_data;
 }
 
+bool RenderRaytracing::_admit_surface(const void *p_surf, uint32_t p_lod) {
+	const void *mesh_surface = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface;
+	return build_budget.admit(build_distance, _rt_surface_triangles(mesh_surface, p_lod));
+}
+
+// The built level of a static surface nearest to p_lod, traced while that one waits for build_budget; null when none is.
+RTSurfaceData *RenderRaytracing::_built_surface_level(uint32_t p_cache_key, uint32_t p_mesh_rid_version, uint32_t p_surface_invalidation_counter, uint32_t p_lod) {
+	static constexpr int32_t MAX_LEVELS = 16;
+	const auto built = [&](RTCacheEntry *p_entry) -> RTSurfaceData * {
+		if (!p_entry || !p_entry->ptr || !p_entry->ptr->blas.is_valid() || p_entry->cached_rid_version != p_mesh_rid_version || p_entry->cached_counter != p_surface_invalidation_counter ||
+				!RD::get_singleton()->acceleration_structure_is_valid(p_entry->ptr->blas)) {
+			return nullptr;
+		}
+		p_entry->last_used_frame = RSG::rasterizer->get_frame_number();
+		return p_entry->ptr;
+	};
+	for (int32_t away = 1; away < MAX_LEVELS; away++) {
+		for (const int32_t level : { int32_t(p_lod) + away, int32_t(p_lod) - away }) {
+			if (level < 0) {
+				continue;
+			}
+			RTSurfaceData *surf_data = built(level == 0 ? _find_surface_cache_entry(p_cache_key) : surface_lod_cache.getptr((uint64_t(p_cache_key) << 8) | uint32_t(level)));
+			if (surf_data) {
+				return surf_data;
+			}
+		}
+	}
+	return nullptr;
+}
+
 // A coarser level of a static surface (Godot's mesh LODs), cached per (surface, level) and shared by
 // every instance that traces that level.
 RTSurfaceData *RenderRaytracing::process_surface_lod(
@@ -2568,6 +2678,11 @@ RTSurfaceData *RenderRaytracing::process_surface_lod(
 			RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas)) { // As above.
 		entry->last_used_frame = current_frame;
 		return entry->ptr;
+	}
+	const bool replaces = entry->ptr && entry->ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas); // As above.
+	if (!replaces && !_admit_surface(p_surf, p_lod)) {
+		entry->last_used_frame = current_frame;
+		return _built_surface_level(p_cache_key, p_mesh_rid_version, p_surface_invalidation_counter, p_lod);
 	}
 	if (!entry->ptr) {
 		entry->ptr = memnew(RTSurfaceData);
@@ -3005,6 +3120,22 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		entry->cache.last_used_frame = current_frame;
 		return entry->cache.ptr;
 	}
+	const bool replaces = entry->cache.ptr && entry->cache.ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->cache.ptr->blas);
+	// The hierarchy's own count for level 0, halved a level: close enough to rank what waits.
+	if (!replaces && !build_budget.admit(build_distance, _rt_surface_triangles(mesh_surface) >> MIN(p_level, 31u))) {
+		// The nearest built level of the hierarchy stands in, else the mesh's own levels (the caller asks for those).
+		for (uint32_t away = 1; away <= levels->level_count; away++) {
+			for (const int64_t level : { int64_t(p_level) + away, int64_t(p_level) - away }) {
+				RTDagLevelEntry *other = level > 0 && level <= int64_t(levels->level_count) ? dag_level_cache.getptr((uint64_t(p_cache_key) << 8) | uint64_t(level)) : nullptr;
+				if (other && other->cache.ptr && other->cache.ptr->blas.is_valid() && other->cache.cached_rid_version == p_mesh_rid_version && other->cache.cached_counter == p_surface_invalidation_counter &&
+						RD::get_singleton()->acceleration_structure_is_valid(other->cache.ptr->blas)) {
+					other->cache.last_used_frame = current_frame;
+					return other->cache.ptr;
+				}
+			}
+		}
+		return nullptr;
+	}
 	// Keeps the verdict that this level can't be a cluster BLAS (_free_dag_level() clears it): without it the next
 	// instance at this level would try the cluster path again, fail, and free the plain BLAS this one just queued.
 	_free_dag_level_plain(*entry);
@@ -3118,7 +3249,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 // a mesh that left the view, a freed mesh), a few chunks a frame. A surface traced again is rebuilt from the same
 // mesh, so it traces the same. Persistent slots keep tracing a BLAS without touching its entry, so those stay.
 void RenderRaytracing::_evict_surfaces(uint32_t p_frame) {
-	static const uint32_t SURFACE_TTL = 120; // Frames a surface stays after its last use.
+	const uint32_t SURFACE_TTL = _idle_frames_kept(120); // Frames a surface stays after its last use.
 	static const uint32_t CHUNKS_PER_FRAME = 64;
 	// A captured surface traced its bare mesh until the capture landed: free that BLAS as soon as no instance traced
 	// it in the last frame, instead of after the TTL.
@@ -3169,7 +3300,7 @@ void RenderRaytracing::_evict_surfaces(uint32_t p_frame) {
 
 // Frees the LOD levels no instance traced for a while.
 void RenderRaytracing::_evict_surface_lods(uint32_t p_frame) {
-	static const uint32_t LOD_TTL = 120; // Frames a level stays after its last use.
+	const uint32_t LOD_TTL = _idle_frames_kept(120); // Frames a level stays after its last use.
 	LocalVector<uint64_t> expired;
 	for (KeyValue<uint64_t, RTCacheEntry> &kv : surface_lod_cache) {
 		// Persistent slots (expanded MultiMesh records at their own level) trace a level without touching its entry.
@@ -10688,8 +10819,14 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 		r_waits = true;
 		return nullptr;
 	}
+	// Its parts trace without it, so everything that waits to be seen at all goes first.
+	if (captured ? build_budget.is_exhausted() : !build_budget.admit(Math::INF, triangles)) {
+		r_waits = true;
+		return nullptr;
+	}
 	RD *rd = RD::get_singleton();
 	const RID blas = rd->blas_create(geometries, captured ? entries[0]->blas_flags : BitField<RD::AccelerationStructureFlagBits>(RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT));
+	_count_new_blas(blas, geometries);
 	ERR_FAIL_COND_V(!blas.is_valid(), nullptr);
 	rd->set_resource_name(blas, "RT plant BLAS");
 	r_dirty_blas_list.push_back(blas);
@@ -11618,6 +11755,15 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	if (p_action == RT_SCHEDULER_HOLD && (structure_changed || !entry.blas_built_once)) {
 		return false; // Held before its first build: nothing to trace yet.
 	}
+	if (structure_changed || !entry.blas_built_once) {
+		// New geometry waits its turn, before its first buffer is made. What changes in place, moves or was captured has
+		// its own budget (RTDynamicScheduler), and only waits once there is no memory left.
+		const bool replaces = entry.blas_built_once && entry.blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry.blas);
+		const bool dynamic = p_inputs.captured || p_source.particles || billboarded;
+		if (dynamic ? (!entry.blas.is_valid() && build_budget.is_exhausted()) : (!replaces && !build_budget.admit(build_distance, uint64_t(instance_count) * prim_count, uint64_t(instance_count) * vertex_count * 20))) {
+			return false;
+		}
+	}
 	touch.commit();
 
 	entry.indexed = indexed;
@@ -11683,6 +11829,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		entry.merged_vtx_buffer = rd->vertex_buffer_create(merged_vtx_bytes, {}, gpu_buf_flags);
 		ERR_FAIL_COND_V(!entry.merged_vtx_buffer.is_valid(), false);
 		rd->set_resource_name(entry.merged_vtx_buffer, "RT MM merged vtx [" + itos(cache_key) + "]");
+		build_budget.add_created(merged_vtx_bytes);
 	}
 
 	// --- Shared replicated index buffer (every merge of this surface and LOD) ---
@@ -11902,6 +12049,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 				(transient ? RD::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT : RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT) |
 				RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT;
 		entry.blas = rd->blas_create({ &as_geom, 1 }, as_flags);
+		_count_new_blas(entry.blas, { &as_geom, 1 });
 		ERR_FAIL_COND_V(!entry.blas.is_valid(), false);
 		entry.blas_geometry = as_geom;
 		entry.blas_flags = as_flags;
@@ -11997,22 +12145,42 @@ bool RenderRaytracing::_build_merged_mm_blas(
 // ---------------------------------------------------------------------------
 
 RTMeshGroupEntry *RenderRaytracing::_process_mesh_group(const RTMeshGroupKey &p_key, Span<const RTPlanSurface> p_members, LocalVector<RID> &r_dirty_blas_list, RTOmmEntry *const *p_omm) {
+	const auto up_to_date = [&](const RTMeshGroupEntry *p_entry, RTOmmEntry *const *p_member_omm) {
+		bool holds = p_entry && p_entry->blas.is_valid() && p_entry->surface_counters.size() == p_members.size();
+		for (uint32_t i = 0; holds && i < p_members.size(); i++) {
+			holds = p_entry->surface_counters[i] == p_members[i].surface_counter && p_entry->omm_serials[i] == (p_member_omm && p_member_omm[i] ? p_member_omm[i]->serial : 0);
+		}
+		return holds;
+	};
 	RTMeshGroupEntry *entry = mesh_groups.getptr(p_key);
+	if (up_to_date(entry, p_omm)) {
+		entry->last_used = ++mesh_group_use_counter;
+		cache_hits++;
+		return entry;
+	}
+	cache_misses++;
+	if (!entry || !entry->blas.is_valid() || !RD::get_singleton()->acceleration_structure_is_valid(entry->blas)) {
+		uint64_t triangles = 0;
+		for (const RTPlanSurface &member : p_members) {
+			triangles += _rt_surface_triangles(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(member.surf)->surface);
+		}
+		if (!build_budget.admit(build_distance, triangles)) {
+			// Its variant without micromaps stands in: the same picture, with more any-hit work.
+			RTMeshGroupKey plain_key = p_key;
+			plain_key.omm_key = 0;
+			RTMeshGroupEntry *plain = p_key.omm_key ? mesh_groups.getptr(plain_key) : nullptr;
+			if (up_to_date(plain, nullptr) && RD::get_singleton()->acceleration_structure_is_valid(plain->blas)) {
+				plain->last_used = ++mesh_group_use_counter;
+				return plain;
+			}
+			return nullptr;
+		}
+	}
 	if (!entry) {
 		_trim_mesh_group_variants(p_key.mesh_id);
 		entry = &mesh_groups.insert(p_key, RTMeshGroupEntry())->value;
 	}
 	entry->last_used = ++mesh_group_use_counter;
-
-	bool up_to_date = entry->blas.is_valid() && entry->surface_counters.size() == p_members.size();
-	for (uint32_t i = 0; up_to_date && i < p_members.size(); i++) {
-		up_to_date = entry->surface_counters[i] == p_members[i].surface_counter && entry->omm_serials[i] == (p_omm && p_omm[i] ? p_omm[i]->serial : 0);
-	}
-	if (up_to_date) {
-		cache_hits++;
-		return entry;
-	}
-	cache_misses++;
 
 	_free_blas_resources(blas_transform_pool, entry->blas, entry->transforms.ptr(), entry->transforms.size());
 
@@ -12561,6 +12729,8 @@ private:
 
 	// Applying a plan: every side effect, in TLAS order.
 	void _apply_mesh_instance(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record);
+	void _set_build_distance(const AABB &p_bounds);
+	void _expect_after_cut(const RTPlanArena &p_arena);
 	void _apply_surface_group(const Instance &p_inst, const RTPlanGroup &p_group, Span<const RTPlanSurface> p_members, int32_t p_motion_index);
 	RTSurfaceData *_process_plan_surface(const Instance &p_inst, const RTPlanSurface &p_surface, uint32_t p_lod = 0);
 	RTDeformedGeometrySource _deformed_source(const Instance &p_inst, const RTPlanSurface &p_surface, uint32_t p_lod = 0);
@@ -12880,6 +13050,7 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 	}
 	gather_phase(2);
 	const bool timed = rt_row_stats();
+	_expect_after_cut(r_arena);
 
 	for (uint32_t i = 0; i < count; i++) {
 		const Instance *inst = static_cast<const Instance *>(instances[i]);
@@ -12902,7 +13073,9 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 					const RTPersistentInstances::Mark mark = _persistent_mark();
 					record_lod_margin = Math::INF;
 					rt.dag_level_pending = false;
+					const uint32_t waiting = rt.build_budget.get_waiting();
 					_apply_mesh_instance(*inst, r_arena, record);
+					rt.dag_level_pending = rt.dag_level_pending || rt.build_budget.get_waiting() != waiting;
 					_persistent_commit(*inst, r_arena, record, mark);
 				} else {
 					_apply_mesh_instance(*inst, r_arena, record);
@@ -12916,6 +13089,34 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 				break;
 		}
 	}
+}
+
+// The first frame after a camera cut (and the first of all): counts the instances in reach by distance, so that the
+// limit on new geometry starts with the nearest (RTBuildMemoryBudget::expect()). Built ones count too, which only makes
+// that one frame's reach shorter.
+void RTTlasBuilder::_expect_after_cut(const RTPlanArena &p_arena) {
+	static constexpr real_t CUT_DISTANCE = 10.0; // Metres in one frame.
+	const Vector3 eye = render_data->scene_data->cam_transform.origin;
+	const bool cut = !state->build_eye_valid || eye.distance_squared_to(state->build_eye) > CUT_DISTANCE * CUT_DISTANCE;
+	state->build_eye = eye;
+	state->build_eye_valid = true;
+	if (!cut || rt.build_budget.get_limit() == 0 || rt.build_budget.last_frame_waited() || rt.build_budget.get_waiting() > 0 || rt.build_budget.get_created() > 0) {
+		return;
+	}
+	const PagedArray<RenderGeometryInstance *> &instances = *render_data->rt_instances;
+	for (uint32_t i = 0; i < p_arena.instances.size(); i++) {
+		if (instance_kinds[i] != INSTANCE_MESH && instance_kinds[i] != INSTANCE_MERGED) {
+			continue;
+		}
+		const Instance *inst = static_cast<const Instance *>(instances[i]);
+		uint64_t triangles = 0;
+		for (const SurfaceCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			triangles += _rt_surface_triangles(surf->surface);
+		}
+		_set_build_distance(inst->transformed_aabb);
+		rt.build_budget.expect(rt.build_distance, triangles);
+	}
+	rt.build_budget.expected();
 }
 
 void RTTlasBuilder::_gather_mm_instance(const Instance &p_inst, const InstanceMasks &p_masks) {
@@ -13627,6 +13828,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 				continue;
 			}
 			const bool keeps_parts = _keeps_parts(pending);
+			const uint32_t waiting = rt.build_budget.get_waiting();
 			if (surfaces.persistable && jobs[i].entry && (keeps_parts || _keeps_merged(pending))) {
 				const DirtyMark mark = _dirty_mark();
 				RTSurfaceData baked;
@@ -13645,7 +13847,13 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 					continue;
 				}
 			}
-			const bool merged = _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
+			const bool merged = rt.build_budget.get_waiting() == waiting && _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
+			if (rt.build_budget.get_waiting() != waiting) {
+				// Its merge waits for memory: left out until then, not entered copy by copy.
+				surfaces.persistable = false;
+				surfaces.refusal = surfaces.refusal ? surfaces.refusal : uint8_t(MM_EXPANSION_INCOMPLETE);
+				continue;
+			}
 			if (merged && pending.bake.captured) {
 				diced.push_back({ i, instance_data });
 			}
@@ -13697,6 +13905,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 		uint32_t cage_mask = 0;
 		bool cage_unheld = false;
 		bool complete = true;
+		const uint32_t waiting = rt.build_budget.get_waiting();
 		merged_infos.clear();
 		part_infos.clear();
 		copy_places.clear();
@@ -13713,6 +13922,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 			const PendingMMSurface &fallback = pending_mm_surfaces[fallbacks[f].pending_index];
 			const uint32_t gpu_before = gpu_expands;
 			const uint32_t cage_jobs_before = rt.cage_jobs.size();
+			_set_build_distance(fallback.aabb);
 			complete = _add_expanded_mm_surface(fallback, fallbacks[f].instance_data) && complete;
 			if (keep && rt.cage_jobs.size() != cage_jobs_before) {
 				// An animated cage: the slot holds while its corners are captured (RenderRaytracing::slot_rests_hold()).
@@ -13732,6 +13942,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 			rt_mm_copies[kind] += fallback.source.count;
 		}
 		storing_slot = false;
+		complete = complete && rt.build_budget.get_waiting() == waiting; // Another level stands in for one that waits.
 		// Copies written on the GPU keep their jobs in the slot (stage C), queued again each frame as stored; not while
 		// a job stands in for a level not built yet. Tet cage jobs too (C4), their corners and levels patched at queue.
 		uint8_t refusal = surfaces.refusal;
@@ -13800,6 +14011,7 @@ void RTTlasBuilder::finish() {
 			}
 		}
 	}
+	pending_surface_count += rt.build_budget.get_waiting();
 	if (pending_surface_count > 0) {
 		rt._flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
 	}
@@ -14770,12 +14982,20 @@ void RTTlasBuilder::_apply_mesh_instance(const Instance &p_inst, const RTPlanAre
 	if (p_record.surface_count == 0) {
 		return;
 	}
+	_set_build_distance(p_inst.transformed_aabb);
 	const int32_t motion_index = _moved(p_inst) ? _push_motion_transform(_prev_transform(p_inst)) : -1;
 	const RTPlanSurface *surfaces = p_arena.surfaces.ptr() + p_record.range_begin;
 	for (uint32_t g = 0; g < p_record.group_count; g++) {
 		const RTPlanGroup &group = p_arena.groups[p_record.range_begin + g];
 		_apply_surface_group(p_inst, group, Span<const RTPlanSurface>(surfaces + group.surface_begin, group.surface_count), motion_index);
 	}
+}
+
+// How far the geometry handled next is, for what of it is new (RTBuildMemoryBudget): to the nearest point of its box.
+void RTTlasBuilder::_set_build_distance(const AABB &p_bounds) {
+	const Vector3 eye = render_data->scene_data->cam_transform.origin;
+	const Vector3 end = p_bounds.position + p_bounds.size;
+	rt.build_distance = float(Vector3().max(p_bounds.position - eye).max(eye - end).length());
 }
 
 // Adds one TLAS instance on the group's shared multi-geometry BLAS, or one per member.
@@ -14836,7 +15056,10 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 			}
 			group_key.omm_key = RenderRaytracing::_omm_group_key(omm, p_members.size());
 		}
+		const uint32_t waiting = rt.build_budget.get_waiting();
 		group = rt._process_mesh_group(group_key, p_members, dirty_blas_list, any_omm ? omm : nullptr);
+		// The group's BLAS waits: its members trace on their own where they are built, and none is built for this.
+		rt.build_budget.set_built_only(!group && rt.build_budget.get_waiting() != waiting);
 	}
 	if (group) {
 		// Any-hit runs only on members without the opaque geometry flag.
@@ -14872,6 +15095,7 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 			_push_tlas_entry(surf_data->geometry, surf_data->sources, facing_flags, mat_data, member.material_flags, p_inst.layer_mask, uniforms_ofs, instance_alpha, motion_index, member.material_slot);
 		}
 	}
+	rt.build_budget.set_built_only(false);
 
 	if (collect_render_info) {
 		uint32_t prim_count = 0;
@@ -15212,6 +15436,7 @@ bool RTTlasBuilder::_bake_merged(const PendingMMSurface &p_pending, const Merged
 		rebuilt_particles.dead_position = rt_particles_dead_position(true, RD::get_singleton()->get_driver_workarounds().avoid_inactive_primitives, p_pending.source.dead_position);
 		merge_source = &rebuilt_particles;
 	}
+	_set_build_distance(p_pending.aabb);
 	return p_job.entry && rt._build_merged_mm_blas(*merge_source, p_pending.mesh_surface, p_pending.surface_counter, *p_job.entry, p_job.cache_key, state, p_pending.bake, p_job.action, p_compute_list, dirty_blas_list, dirty_blas_update_list, &r_surf_data);
 }
 
@@ -16765,6 +16990,11 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 	const uint32_t count = entries.size();
 	const uint32_t persistent_end = p_persistent ? MIN(p_persistent->tlas_end, count) : 0;
 	p_state->tiny_culled = 0;
+	// Every slot written afresh, in another order (RTPersistentInstances::reset()): an entry is another instance's now, and
+	// would take over that one's lane.
+	if (p_persistent && p_persistent->changed_all) {
+		lane.own_masks.clear();
+	}
 	// Entries hold their own masks here (RTTinyLane). Per-frame ones follow the slots and are new each frame.
 	if (lane.own_masks.size() > persistent_end) {
 		lane.own_masks.resize(persistent_end);

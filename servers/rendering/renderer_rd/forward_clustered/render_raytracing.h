@@ -39,6 +39,7 @@
 #include "core/templates/rid_owner.h"
 #include "core/templates/vector.h"
 #include "servers/rendering/renderer_rd/bindless_block.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_build_budget.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
@@ -1862,6 +1863,8 @@ struct RTViewportState {
 	float first_sun_radius = 0.0f; // radians
 	uint8_t first_sun_mask = 0;
 	bool rt_origin_valid = false;
+	Vector3 build_eye; // The camera of the last TLAS build (RTTlasBuilder::_expect_after_cut()).
+	bool build_eye_valid = false;
 
 	// Off-screen cull band of MultiMeshes with multimesh_set_rt_offscreen_cull(): the camera frustum's side planes
 	// widened by RT_CULL_BAND_GUARD degrees a side. Redone only when the camera turns or moves past the limits below,
@@ -3038,6 +3041,17 @@ private:
 	uint64_t mesh_change_epoch = 0;
 	void _note_mesh_change(uint64_t p_mesh_id);
 	bool dag_level_pending = false; // Set by process_surface_dag_level() while the level asked for is not built yet.
+	// The memory new geometry may take a frame, and how far from the camera what is handled now is.
+	RTBuildMemoryBudget build_budget;
+	uint32_t build_budget_frame = UINT32_MAX;
+	float build_distance = 0.0f;
+	bool build_memory_short = false; // New geometry waits and video memory is nearly out: idle geometry is freed early.
+	void _begin_build_budget(uint32_t p_frame);
+	uint32_t _idle_frames_kept(uint32_t p_frames) const { return build_memory_short ? MIN(p_frames, 8u) : p_frames; }
+	void _count_new_blas(RID p_blas, Span<RD::AccelerationStructureGeometry> p_geometries);
+	RID _create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bool p_prefer_fast_build, bool p_allow_update, const String &p_name, LocalVector<RID> &r_dirty_blas_list);
+	bool _admit_surface(const void *p_surf, uint32_t p_lod);
+	RTSurfaceData *_built_surface_level(uint32_t p_cache_key, uint32_t p_mesh_rid_version, uint32_t p_surface_invalidation_counter, uint32_t p_lod);
 	uint64_t omm_budget_bytes = 0; // rendering/pathtracing/opacity_micromap_budget_mb; 0 = none.
 	uint64_t omm_live_bytes = 0; // Micromaps built and not yet released.
 	RID omm_sampler;
