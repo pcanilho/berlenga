@@ -300,7 +300,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 			const int l1 = int(v >> 60);
 			if (l1 == 15) {
 				// Which shader the ground there needs (tm_vt_report). Neighbouring screen cells mostly say the same.
-				ground_needs[report_path_traced(v)][MIN(report_need(v), 4)]++;
+				ground_needs[report_path_traced(v)][report_need(v)]++;
 				if (ground_reports.is_empty() || ground_reports[ground_reports.size() - 1] != v) {
 					ground_reports.push_back(v);
 				}
@@ -764,11 +764,16 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		print_line(t + vformat(" out of view %d, hash dropped %d, side resident %d baked %d, feedback %s asked %d (cells %d), bakes last 60 frames %d (%d stale)", out_view, side_hash_dropped, side_res, side_baked, feedback_active ? "on" : "off", asked, feedback_cells, int(baked_total - stats_baked_mark), int(stale_total - stats_stale_mark)));
 		for (int pt = 0; pt < 2; pt++) {
 			int *n = ground_needs[pt];
-			const int all = n[0] + n[1] + n[2] + n[3] + n[4];
-			if (all > 0) {
-				print_line(vformat("VT ground reports (%s): %d, served %.1f%%, page missing %.1f%%, not held by pages %.1f%%, another face's page %.1f%%, not baked there %.1f%%", pt ? "path traced" : "raster", all, 100.0 * n[0] / all, 100.0 * n[1] / all, 100.0 * n[2] / all, 100.0 * n[3] / all, 100.0 * n[4] / all));
+			int all = 0;
+			for (int i = 0; i < 8; i++) {
+				all += n[i];
 			}
-			n[0] = n[1] = n[2] = n[3] = n[4] = 0;
+			if (all > 0) {
+				print_line(vformat("VT ground reports (%s): %d, served %.1f%%, page missing %.1f%%, not held by pages %.1f%%", pt ? "path traced" : "raster", all, 100.0 * n[0] / all, 100.0 * n[1] / all, 100.0 * (n[2] + n[5] + n[6] + n[7]) / all) + vformat(" (stones %.1f%%, the patch %.1f%%, prints on it %.1f%%, too steep %.1f%%), another face's page %.1f%%, not baked there %.1f%%", 100.0 * n[2] / all, 100.0 * n[5] / all, 100.0 * n[6] / all, 100.0 * n[7] / all, 100.0 * n[3] / all, 100.0 * n[4] / all));
+			}
+			for (int i = 0; i < 8; i++) {
+				n[i] = 0;
+			}
 		}
 		if (feedback_active) {
 			// The share of the asking pixels whose page is held, and how many pages, most asked for first, cover a share.
