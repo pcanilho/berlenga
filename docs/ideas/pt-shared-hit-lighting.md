@@ -98,7 +98,8 @@ On against off, same random numbers. "Lit" is the share of lit hits that took th
 The pixels that differ come from rounding (16 bit normals and half floats) that sends a later ray another way.
 
 In the real bamboo meadow (docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200, no other setting changed) 14 of
-14 material groups hand their surface over.
+14 material groups hand their surface over, and all 240,578 counted hits were lit by the one shader, none asking for its own.
+Before the hand-over held anisotropy it was 88.2 %.
 
 The shader check compiles 3,901 stages with the setting on, for NV and for EXT, without a failure.
 
