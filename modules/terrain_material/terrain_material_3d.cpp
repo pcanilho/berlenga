@@ -568,25 +568,25 @@ bool tm_snow_here(vec3 p) {
 	if (ground_deform_enabled) {
 		c += BaseMaterial3D::get_ground_deform_shader_code();
 		// Whether anything pressed, dug, laid, wetted or cracked the ground here, or its sand carries real ripples: what no
-		// page holds. The field is read at the point and one texel to each side, as the patch's normal is. Untouched, the
-		// patch draws the ground the pages were baked from.
+		// page holds. The bed's own roughness (ground_deform.glsl runoff_rough(), up to 3 mm) is no mark: it changes no
+		// colour (ground_deform_mud_d() starts at 8 mm), and its slope goes on top of the page's normal.
 		c += R"(
 bool tm_patch_touched(vec2 p_xz) {
 	if (ground_deform_rect.z <= 0.0) {
 		return false;
 	}
-	float e = max(mix(ground_deform_rect.w, ground_deform_near_rect.w, ground_deform_near_weight(p_xz)), 1e-3);
-	vec4 lo = vec4(1e3), hi = vec4(-1e3);
-	[[dont_unroll]] for (int i = 0; i < 5; i++) {
-		vec4 d = ground_deform_sample(p_xz + (i == 0 ? vec2(0.0) : (i < 3 ? vec2(float(i * 2 - 3) * e, 0.0) : vec2(0.0, float(i * 2 - 7) * e))));
-		lo = min(lo, d);
-		hi = max(hi, d);
-	}
-	if (any(greaterThan(max(hi - vec4(0.0, 0.0, 1.0, 1.0), vec4(0.0, 0.0, 1.0, 1.0) - lo), vec4(5e-4, 5e-4, 0.01, 0.01)))) {
+	vec4 d = ground_deform_sample(p_xz);
+	if (abs(d.r) > 0.006 || d.g > 1e-5 || abs(d.b - 1.0) > 0.01 || abs(d.a - 1.0) > 0.01) {
 		return true;
 	}
 	vec4 cs = ground_crack_state(p_xz);
 	return (cs.x > 0.0 && cs.y > 0.0) || ground_deposit_state(p_xz).x > 0.0 || ground_sand_share(p_xz) > 0.0;
+}
+// The field's slope alone (its depression's gradient, dx and dz), over one texel as the patch's own normal has it.
+vec2 tm_patch_slope(vec2 p_xz) {
+	float e = max(mix(ground_deform_rect.w, ground_deform_near_rect.w, ground_deform_near_weight(p_xz)), 1e-3);
+	return vec2(ground_deform_sample(p_xz + vec2(e, 0.0)).r - ground_deform_sample(p_xz - vec2(e, 0.0)).r,
+			ground_deform_sample(p_xz + vec2(0.0, e)).r - ground_deform_sample(p_xz - vec2(0.0, e)).r) / (2.0 * e);
 }
 )";
 	}
@@ -3236,7 +3236,9 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 	if (ground_deform_enabled) {
 		// Prints in the ground (GroundSurface3D): the terrain sinks under the printed patch, and the patch, drawn
 		// with a copy of this material, takes the printed surface.
-		c += "\tground_deform_vertex(MODEL_MATRIX, VERTEX, NORMAL, TANGENT, BINORMAL);\n";
+		// Not in the virtual texture's pages: they hold the ground where it lies, or every page baked near a character
+		// would hold ground sunk by the skirt, whose depth matches nothing there.
+		c += "\tif (!IN_BAKE_PASS) {\n\t\tground_deform_vertex(MODEL_MATRIX, VERTEX, NORMAL, TANGENT, BINORMAL);\n\t}\n";
 		// Read, so the path tracer counts the parameter among what its capture depends on (GroundSurface3D bumps it
 		// when the field's texture is rewritten in place, which alone recaptures nothing).
 		c += "\tVERTEX.y += 0.0 * ground_deform_serial;\n";
@@ -3261,7 +3263,7 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 		// And the landscape under the patch steps back into the face as well as down: its relief is linear between
 		// vertices a metre or so apart while the patch follows it closely, so it stood out of the patch on the ledges
 		// and shaded the patch from the sun (dark faces near the camera).
-		c += R"(	if (!IN_RAY_TRACING && !ground_deform_patch && CUSTOM0.w + CUSTOM1.w > 0.0 && ground_deform_rect.z > 0.0) {
+		c += R"(	if (!IN_RAY_TRACING && !IN_BAKE_PASS && !ground_deform_patch && CUSTOM0.w + CUSTOM1.w > 0.0 && ground_deform_rect.z > 0.0) {
 		float cl_lw = ground_deform_lowered((MODEL_MATRIX * vec4(VERTEX, 1.0)).xz);
 		vec2 cl_mh = CUSTOM1.xz;
 		if (cl_lw > 0.0 && dot(cl_mh, cl_mh) > 1e-8) {
@@ -3464,7 +3466,7 @@ TM_SC_DECL	// The virtual texture (docs/ideas/terrain-virtual-texture.md): the b
 				if (tm_vt_side >= 0 && vt_read_side < 0 && (vt3.a != 0.0 || TM_VT_COARSER || (TM_VT_ANY && !TM_VT_PAGE))) {
 					sn = tm_macro_n;
 				}
-				porosity = vt1.z;
+TM_PATCH_SLOPE				porosity = vt1.z;
 				tm_rock_b = vt2.r;
 				tm_stone_b = vt2.r + vt2.g;
 				tm_sand_b = vt2.b;
@@ -5012,6 +5014,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	c = c.replace("TM_VT_GATE", !ground_deform_enabled ? "" : (patch_pages ? "&& !(ground_deform_patch && tm_patch_touched(wp.xz))" : "&& !ground_deform_patch"));
 	// Why the pages do not hold it, for the statistics alone (tm_vt_report).
 	c = c.replace("TM_VT_NEED", ground_deform_enabled ? (patch_pages ? "(tm_pn.y <= terrain_vt_params2.y ? 7 : (ground_deform_patch && tm_patch_touched(wp.xz) ? 6 : 2))" : "(tm_pn.y <= terrain_vt_params2.y ? 7 : (ground_deform_patch ? (tm_patch_touched(wp.xz) ? 6 : 5) : 2))") : "(tm_pn.y <= terrain_vt_params2.y ? 7 : 2)");
+	c = c.replace("TM_PATCH_SLOPE", ground_deform_enabled && patch_pages ? "\t\t\t\tif (ground_deform_patch && RAY_IS_PRIMARY && ground_deform_rect.z > 0.0) {\n\t\t\t\t\tvec2 vt_ps = tm_patch_slope(wp.xz);\n\t\t\t\t\tsn = normalize(sn + max(sn.y, 0.0) * vec3(vt_ps.x, 0.0, vt_ps.y));\n\t\t\t\t}\n" : "");
 	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled ? "if (vt2.g > 1e-3 && (TM_VT_PAGE || !TM_VT_ANY)) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\tvt_whole = vt_whole && vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
 	c = c.replace("TM_VT_ANY", vt_any);
 	c = c.replace("TM_VT_PAGE", p_page_shader ? "!IN_RAY_TRACING" : "false");
