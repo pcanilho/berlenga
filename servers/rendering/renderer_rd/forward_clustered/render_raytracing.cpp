@@ -7618,6 +7618,7 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 	int64_t caged = 0;
 	int64_t posed_again = 0;
 	int64_t still = 0;
+	int64_t off_view = 0;
 	int64_t waiting = 0;
 	int64_t thin = 0;
 	for (uint32_t i = 0; i < uint32_t(instances.size()); i++) {
@@ -7659,7 +7660,7 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 			if (is_rest_surface(surf, true) || (is_part && inst->rt_motion_rest_frame == capture_budget.frame && _rests_far(surf))) {
 				const CageCapture *cage = cage_captures.getptr(surf);
 				const bool follows = is_part ? p_state->plant_poses.by_assembly.has(inst->assembly_group) : cage != nullptr;
-				(follows ? caged : still) += copies;
+				(follows ? caged : (_rest_view_sees(inst->transformed_aabb) ? still : off_view)) += copies;
 				continue;
 			}
 			const RecordSplit *split = merged && ((is_part && _rests_far(surf)) || (!is_part && trails)) ? record_split(inst->data->base) : nullptr;
@@ -7691,6 +7692,7 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 	perf_feature_set(PERF_RT_MOVING_CAGED, caged);
 	perf_feature_set(PERF_RT_MOVING_POSED_AGAIN, posed_again);
 	perf_feature_set(PERF_RT_MOVING_STILL, still);
+	perf_feature_set(PERF_RT_MOVING_OFF_VIEW, off_view);
 	perf_feature_set(PERF_RT_MOVING_WAITING, waiting);
 	perf_feature_set(PERF_RT_THIN_CASTER_COPIES, thin);
 	perf_feature_set(PERF_RT_THIN_SHARE_PERCENT, SceneShaderRaytracing::thin_casters_opaque() ? int64_t(Math::round(100.0 * double(GLOBAL_GET_CACHED(float, "rendering/pathtracing/thin_shadow_ray_share")))) : 100);
