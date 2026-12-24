@@ -92,6 +92,7 @@ class ClusterCompactRD {
 	struct Source {
 		RID pack; // ClusterPack
 		bool shadow = false;
+		bool guessed = false; // nobody declared how far its material moves a vertex
 	};
 	LocalVector<JobRD> jobs;
 	LocalVector<Source> sources;
@@ -118,8 +119,8 @@ public:
 	bool is_shadow_view() const { return view_shadow; }
 
 	// p_surface: the MeshStorage surface the view draws, at p_lod_index where it is drawn whole. p_margin: how far its
-	// material may move a vertex, in metres. Returns the job + 1, or 0: drawn as ever.
-	uint32_t add(void *p_surface, uint32_t p_lod_index, const Transform3D &p_transform, float p_margin, bool p_back_faces_culled, bool p_lod, float p_lod_bias);
+	// material may move a vertex, in metres (guessed: for want of a declaration). Returns the job + 1, or 0: drawn as ever.
+	uint32_t add(void *p_surface, uint32_t p_lod_index, const Transform3D &p_transform, float p_margin, bool p_margin_guessed, bool p_back_faces_culled, bool p_lod, float p_lod_bias);
 	void dispatch();
 	// Binds the gathered indices and draws them, then the mesh whole, at most one of which has an instance.
 	void draw(RD::DrawListID p_list, uint32_t p_job, RID p_whole_index_array);

@@ -93,6 +93,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_STATE_RECORDS_WHOLE, // Of them, those that keep all four vec4s: a grass blade's whole pose and colour.
 	PERF_STATE_RECORDS_LEFT, // Those whose vertices worked it out: a buffer or a material not ready, parts of two shaders.
 	PERF_CLUSTER_JOBS,
+	PERF_CLUSTER_JOBS_GUESSED, // Of those, with a margin of a third of their mesh: vertex() moves it and no one declared how far (mesh_set_motion_bounds()).
 	PERF_CLUSTER_JOBS_TESTED, // Cluster jobs over all the frame's runs, so one tested before and after the prepass counts twice.
 	PERF_CLUSTER_JOBS_BATCHED, // Of those, in a run's one dispatch (cluster_culling_batched); the others take one each.
 	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, over the frame's batched runs.
@@ -378,6 +379,7 @@ inline Dictionary perf_features_get() {
 		"state_records_whole",
 		"state_records_left",
 		"cluster_jobs",
+		"cluster_jobs_guessed",
 		"cluster_jobs_tested",
 		"cluster_jobs_batched",
 		"cluster_pairs",

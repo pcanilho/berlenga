@@ -48,6 +48,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_captures_unposed` of `rt_captures` | 0 | above 0: captured plants work their wind out at every vertex. In a traced frame `state_records` is only what the captures read |
 | `state_records_whole` | the grass blades in view: each keeps its pose and its colour's inputs | 0 with a grass field in view: every vertex works them out |
 | `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on. `cluster_jobs` grows with the picture: the valley has 12 at 320x180 and 294 to 713 at 1920x1080 | 0 |
+| `cluster_jobs_guessed` of `cluster_jobs` | near 0 | high: clusters off screen are drawn, because a material moves its vertices and nobody declared how far (`RenderingServer.mesh_set_motion_bounds()`) |
 | `shadow_views_masked` against `shadow_views` | equal | below |
 | `compute_shadow_ktris` against `compute_shadow_all_ktris` | most of them in a scene of plants | far below: `--verbose` prints why (`COMPUTE_RASTER_REACH`) |
 | `compute_camera_ktris` against `compute_camera_all_ktris` | the same, with `prepass_compute_raster` on | 0 with it on |

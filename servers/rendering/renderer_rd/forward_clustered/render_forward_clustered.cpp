@@ -989,9 +989,15 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						float cull_margin = shader->mesh_cull_safe ? 0.0f : -1.0f;
 						if (page_draw && !shader->mesh_cull_safe && shader->mesh_bound_cull_safe) {
 							const RID base = surf->owner->data->base;
-							cull_margin = _mesh_declared_reach((surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) ? mesh_storage->multimesh_get_mesh(base) : base);
+							const bool multimesh = surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH;
+							// An override's own motion is only known if the instance declares it (as _mm_cluster_job()).
+							if (_part_poses_declared(surf->owner)) {
+								cull_margin = _mesh_declared_reach(multimesh ? mesh_storage->multimesh_get_mesh(base) : base);
+							} else if (!multimesh && surf->owner->motion_bound >= 0.0f && mesh_storage->mesh_get_motion_bounds(base)) {
+								cull_margin = MAX(_mesh_declared_reach(base), surf->owner->motion_bound);
+							}
 							// The node declares more room than its mesh does: how much of it is a copy's own is not known here.
-							if (mesh_storage->instance_get_declared_reach(base, surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH, surf->owner->data->aabb, surf->owner->transform) > 0.0f) {
+							if (mesh_storage->instance_get_declared_reach(base, multimesh, surf->owner->data->aabb, surf->owner->transform) > 0.0f) {
 								cull_margin = -1.0f;
 							}
 						}
@@ -4411,6 +4417,11 @@ void RenderForwardClustered::_mm_cull_perf_features() {
 	const MultiMeshCull &c = mm_cull;
 	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws, c.empty_draws);
 	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);
+	uint32_t guessed = 0;
+	for (uint32_t i = 0; i < c.cluster_jobs_dispatched; i++) {
+		guessed += c.cluster_jobs[i].flags & 256 ? 1 : 0;
+	}
+	perf_feature_set(PERF_CLUSTER_JOBS_GUESSED, guessed);
 	perf_feature_set(PERF_CLUSTER_JOBS_TESTED, c.cluster_jobs_tested);
 	perf_feature_set(PERF_CLUSTER_JOBS_BATCHED, c.cluster_jobs_batched);
 	perf_feature_set(PERF_CLUSTER_PAIRS, c.cluster_pairs);
@@ -5749,21 +5760,27 @@ bool RenderForwardClustered::_mm_cluster_job(const GeometryInstanceSurfaceDataCa
 		RendererRD::MeshStorage::MultiMeshCullLayout layout;
 		moved_mesh = mesh_storage->multimesh_get_cull_layout(inst->data->base, layout) ? layout.mesh : RID();
 	}
+	bool guessed = false;
 	const RendererRD::MeshStorage::MotionBounds *declared = moved_mesh.is_valid() ? mesh_storage->mesh_get_motion_bounds(moved_mesh) : nullptr;
-	if (moves && declared && _part_poses_declared(inst)) {
+	// An override replaces the shaders the mesh declares for, unless the instance declares its motion too (Landscape3D's ground: its one material is an
+	// override, and a third of a block 256 m wide as the margin kept every cluster behind a ridge).
+	if (moves && declared && (_part_poses_declared(inst) || (!multimesh && inst->motion_bound >= 0.0f))) {
 		// Its own shaders draw it, so what moves it is known (job.displacement below): only the room its node asks for, and how far a whole copy
 		// may sit above or below its place, as the records' boxes (multimesh_cull_job_boxes()).
 		job.eye[3] = mesh_storage->instance_get_declared_reach(inst->data->base, multimesh, inst->data->aabb, inst->transform) + MAX(declared->lift.x, declared->lift.y);
+		job.eye[3] = MAX(job.eye[3], multimesh ? 0.0f : MAX(0.0f, inst->motion_bound));
 	} else if (moves) {
 		job.eye[3] = moved_mesh.is_valid() ? 0.33f * float(mesh_storage->mesh_get_aabb(moved_mesh, RID()).get_longest_axis_size()) : 0.0f;
 		job.eye[3] = MAX(job.eye[3], _instance_motion_margin(inst));
+		guessed = true;
 	}
 	// A custom AABB is the box its owner declares for every pose the shader gives the mesh (plants:
 	// PlantGenerator::get_displacement_bound()): no vertex moves farther than it reaches past the rest box, so each
 	// cluster's sphere grows by that, in the mesh's units (Unreal's Max World Position Offset Displacement grows Nanite's
 	// cluster bounds the same way). Without it a cluster whose leaves a press laid outside its rest sphere was culled
 	// while they still showed.
-	job.displacement = MAX(0.0f, _mesh_declared_reach(moved_mesh));
+	// Under a material that moves nothing (an override without vertex()) the clusters stay in their own spheres.
+	job.displacement = moves || inst->mesh_instance.is_valid() ? MAX(0.0f, _mesh_declared_reach(moved_mesh)) : 0.0f;
 	job.instance_job = multimesh ? p_instance_job : 0xFFFFFFFF;
 	job.record_count = multimesh ? c.jobs[p_instance_job].count : 1;
 	// A bias over 1 asks for finer detail; 0 draws the original triangles, where the shader makes the shape.
@@ -5780,7 +5797,7 @@ bool RenderForwardClustered::_mm_cluster_job(const GeometryInstanceSurfaceDataCa
 	// Backface cones only for the camera (a shadow's caster faces the light, not the camera) and back-face culled
 	// materials; the job then also checks each record's transform (unmirrored, near uniform scale).
 	const bool back = p_surface->shader && p_surface->shader->cull_mode == RSE::CULL_MODE_BACK;
-	job.flags = (!moves && back && !c.view_shadow && !inst->mirror ? 1 : 0) | (c.view_occlusion ? 2 : 0) | (c.view_recull && !c.view_occlusion ? 4 : 0);
+	job.flags = (!moves && back && !c.view_shadow && !inst->mirror ? 1 : 0) | (c.view_occlusion ? 2 : 0) | (c.view_recull && !c.view_occlusion ? 4 : 0) | (guessed ? 256 : 0);
 	return true;
 }
 

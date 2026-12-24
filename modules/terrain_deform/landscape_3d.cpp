@@ -942,6 +942,7 @@ void Landscape3D::_apply_target() {
 			MeshEntry entry;
 			entry.mesh = RS::get_singleton()->mesh_create();
 			RS::get_singleton()->mesh_set_cluster_lod(entry.mesh, true); // As _add_mesh_entry().
+			_declare_motion(entry.mesh, job);
 			RS::get_singleton()->mesh_add_surface(entry.mesh, job.surface);
 			entry.triangles = job.triangles;
 			meshes.insert(key, entry);
@@ -1936,6 +1937,12 @@ void Landscape3D::_build_cliff_surface(MeshJob &r_job) const {
 			}
 		}
 	}
+	real_t off = 0.0;
+	for (uint32_t i = 0; i < base.size(); i++) {
+		off = MAX(off, (vp[i] + corner).distance_squared_to(base[i]));
+	}
+	// With distance the relief eases back to the undisplaced point, and under the patch it steps back into the face.
+	r_job.reach += float(Math::sqrt(off)) + 1.5f * float(cliff_relief + bank_relief);
 	PackedInt32Array ia;
 	ia.resize(tris.size());
 	memcpy(ia.ptrw(), tris.ptr(), tris.size() * sizeof(int));
@@ -2520,11 +2527,19 @@ bool Landscape3D::_breakline_height(real_t p_fx, real_t p_fz, real_t &r_h) const
 	return false;
 }
 
+// How far the material moves the mesh's vertices, so the GPU culls its clusters by their own bounds (Unreal's Max World Position Offset
+// Displacement grows Nanite's clusters the same way). Unknown, each cluster grew by a third of the mesh: 85 m for a tile 256 m wide.
+void Landscape3D::_declare_motion(RID p_mesh, const MeshJob &p_job) {
+	RS::get_singleton()->mesh_set_custom_aabb(p_mesh, p_job.surface.aabb.grow(p_job.reach));
+	RS::get_singleton()->mesh_set_motion_bounds(p_mesh, AABB(), 0.0f, p_job.reach, Vector2());
+}
+
 void Landscape3D::_add_mesh_entry(MeshEntry &r_entry, MeshJob &r_job) {
 	RS *rs = RS::get_singleton();
 	r_entry.mesh = rs->mesh_create();
 	// The heights are in the mesh: its material only eases the relief in and out, so the cluster LOD's errors hold.
 	rs->mesh_set_cluster_lod(r_entry.mesh, true);
+	_declare_motion(r_entry.mesh, r_job);
 	rs->mesh_add_surface(r_entry.mesh, r_job.surface);
 	if (!r_job.walls.is_empty()) {
 		r_entry.wall = rs->mesh_create();
