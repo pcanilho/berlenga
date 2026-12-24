@@ -266,6 +266,8 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 
 		if (frame_profile.size()) {
 			total_time = frame_profile[frame_profile.size() - 1].gpu_msec;
+			// The parity the sky and the shadow cascades take their turns by. With a separate render thread the two can drift
+			// apart within a second.
 			const int parity = frame_profile_frame & 1;
 			print_gpu_profile_parity_time[parity] += total_time;
 			print_gpu_profile_parity_count[parity]++;
