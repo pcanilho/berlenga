@@ -441,6 +441,7 @@ void MeshStorage::meshlets_process() {
 				}
 			}
 		}
+		s->meshlets_off = s->meshlet_address == 0; // Nothing to build: not asked for again.
 		memdelete(job);
 		s->meshlet_job = nullptr;
 		meshlet_pending.remove_at_unordered(i);
