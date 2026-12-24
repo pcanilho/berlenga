@@ -25,6 +25,8 @@
 #include "vegetation_holes.h"
 #include "vegetation_obstacles.h"
 #include "vegetation_paths.h"
+#include "modules/world/streaming_source_3d.h"
+#include "modules/world/world_exclusion_3d.h"
 
 #include "core/object/worker_thread_pool.h"
 #include "core/os/rw_lock.h"
@@ -34,9 +36,6 @@
 #include "scene/3d/node_3d.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
-
-#include "modules/world/streaming_source_3d.h"
-#include "modules/world/world_exclusion_3d.h"
 
 class MultiMesh;
 class MultiMeshInstance3D;
@@ -71,6 +70,7 @@ public:
 	Vector2 get_contact_trample_at(const Vector3 &p_position) const { return contact_trample.get_at(p_position); }
 
 private:
+
 	struct Pattern {
 		LocalVector<Vector2> points; // In [0, tile_size).
 		LocalVector<float> ranks; // In [0, 1), a random permutation.

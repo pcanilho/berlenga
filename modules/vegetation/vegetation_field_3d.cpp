@@ -19,6 +19,7 @@
 #include "vegetation_field_3d.h"
 
 #include "fairy_rings.h"
+
 #include "grass_field_3d.h"
 #include "plant_generator.h"
 #include "vegetation_detail.h"
@@ -32,8 +33,6 @@
 #include "tree_wind_3d.h"
 #define VEGETATION_HAS_TREE_WIND
 #endif
-
-#include "plant_survey.h"
 
 #include "core/config/engine.h"
 #include "core/io/config_file.h"
@@ -61,6 +60,7 @@
 #include "modules/weather/weather_map_3d.h"
 #include "modules/weather/weather_sky_material.h"
 #include "modules/world/world_contracts.h"
+#include "plant_survey.h"
 
 namespace {
 
@@ -3901,8 +3901,7 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						}
 						clone_variant = int(hash_murmur3_one_32(best_h, 0x766172u) % uint32_t(variants));
 					}
-					int variant = known_pt ? p_setup.known[ki].variant : fire_variant >= 0 ? fire_variant
-																						   : (bank_variant >= 0 ? bank_variant : (clone_variant >= 0 ? clone_variant : MIN(int(r * variants), variants - 1)));
+					int variant = known_pt ? p_setup.known[ki].variant : fire_variant >= 0 ? fire_variant : (bank_variant >= 0 ? bank_variant : (clone_variant >= 0 ? clone_variant : MIN(int(r * variants), variants - 1)));
 					if (hay_stalk) {
 						variant += ps.base_variants;
 					}
@@ -9955,7 +9954,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 		}
 	}
-	if (removal_dirty.has_area() && stream_jobs.is_empty()) {
+		if (removal_dirty.has_area() && stream_jobs.is_empty()) {
 		stream_setup.removals = plant_removals;
 		const Rect2 near = removal_dirty.grow(stream_setup.max_footprint + 0.5f);
 		for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
@@ -10222,7 +10221,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		// every tile comes out the same. The nearest first, and no block wider than it is far away: what the camera stands on
 		// comes a tile at a time, as a block shows nothing until its last tile is done.
 		int widest = 1;
-		while (widest<STREAM_BLOCK_MAX &&int(missing.size())> max_jobs * widest * widest) {
+		while (widest < STREAM_BLOCK_MAX && int(missing.size()) > max_jobs * widest * widest) {
 			widest *= 2;
 		}
 		HashSet<Vector2i> open;
