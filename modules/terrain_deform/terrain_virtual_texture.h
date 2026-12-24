@@ -354,7 +354,8 @@ private:
 	LocalVector<RequestCount> requests; // counted, for the next update
 	void _walk_pages(const WalkView &p_view);
 	// The asks by feedback (asked, feedback_*, missed, the ground counts) are the task's too, for the next update(): that
-	// changes no page's place meanwhile, so they come out as if gathered there.
+	// changes no page's place meanwhile, so they come out as if gathered there. Only an edit after the task is not in them:
+	// the pages it spoiled lend their asks to the coarser ones an update later.
 	bool asks_ready = false; // the task gathers, or gathered, them
 	uint64_t asks_frame = 0; // the frame they are for
 	uint64_t asks_turns = 1; // the feedback's turns then
