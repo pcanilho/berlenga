@@ -1083,6 +1083,60 @@ prints `GROUND_PIXELS` after its timed frames with the share on the full materia
 WRONG if not. `view.gd --raster --patch --pages-check` fails if a pixel takes the full material with the setting on, or if none does
 with it off.
 
+## Fewer bakes while walking (24 Dec)
+
+On an RTX 4090 (batch 6, raster, 1440p from 1080p) walking up the valley at 4 m/s costs 39 ms more a frame than standing at its start
+in the slow stretches: the opaque pass 23, for the pixels without a page (`always_pages`, above), and the bakes 10.9 against 0.1,
+960 in 60 frames, the whole budget. That is 0.68 ms a page. Still only 33 to 60% of the asking pixels found their own page, at 4,300 to 4,800 pages asked for.
+
+Why so many: the ring of ground a level serves reaches from d to 2d, so at speed v it is renewed every d / v seconds, half a
+second for the nearest. A bake there serves its pixels for 20 frames, one ten metres off for hundreds. Asks were ranked by pixels alone,
+which puts the nearest first.
+
+**What others do.** Call of Duty's terrain bakes 4 pages a frame on phones and 20 on fast PCs, biases against its finest pages by the
+camera's speed, and never asks for more than a third of its cache (Etienne, *Large Scale Terrain Rendering*, SIGGRAPH Advances 2023).
+Unreal throttles its page updates a frame (`r.VT.MaxUploadsPerFrame`) and, for a pool too small, lowers the detail of every page
+(residency mip bias; its 5.x manual, "Virtual Texture Memory Pools"). Nothing newer found on pages under a moving camera (GDC and SIGGRAPH 2024 to 2026).
+
+**The replay.** The valley's walk (213 m, 3,200 frames at 60 a second, 1440p) was recorded: the camera and the heights round it. One pixel in 64 is
+cast each second frame and asks as the shader does; the page choice of `update()` runs on that. Standing it asks with 16,651 cells, the
+4090's log has 16,657. "Slow" is ground under 512 pixels a second on the screen, 75% of the cells.
+
+| Rule | Bakes a frame, mean and 95% | Cells on their own page | Slow cells |
+| --- | --- | --- | --- |
+| 16 a frame, by pixels (was) | 5.9, 16 | 90% | 94% |
+| 3 a frame, by pixels | 2.8, 3 | 71% | 83% |
+| 16 a frame, every ask half a level coarser | 4.7, 15 | 48% | |
+| A bake must first be paid for in missed pixels, no limit | 5.2, 16 | 89% | |
+| Ground over 1024 pixels a second asks for coarser pages, 3 a frame | 2.7, 3 | 75% | 88% |
+| **3 a frame, by pixels over (1 + pixels moved a frame)** | 2.8, 3 | 79% | 94% |
+| The same, 2 a frame | 1.9, 2 | 73% | 90% |
+
+A bias on every page blurs what stands still as much as what rushes past, so it lost. Biasing by speed in the shader gained nothing over ranking by it,
+and ranking changes no pixel once the pages are in.
+
+**Built** (`rendering/terrain/virtual_texture/steady_bake_budget`, 3; 0 turns it off):
+
+- A frame bakes at most 3 pages, 2 ms on the 4090. The asks are ranked by pixels over 1 + the pixels a frame their ground moves on the screen for the
+  camera's motion (its turning left out: that changes no page's level).
+- The full `bake_budget` (16) is back for 30 frames once more than a quarter of the asking cells find neither their page nor the next coarser one: after a
+  cut or a fast turn, and at the start. From nothing, 80% of the cells have their page after 30 frames, as many as before to within a few frames.
+- Pages nobody asked for, the prefetch round the view, take one a frame, and only where no asked-for page is waiting.
+- Stale pages (a tile drawn finer, the sun half a degree on) come after every missing one, which a walk never runs out of: the last of the three bakes goes
+  to one of them while any waits. Edited ground asked for (a crater, a road) has the full budget until it is baked, since its pixels have no page of their own.
+- Only with `always_pages`. Where a pixel without a page runs the blend, it costs more than its bake.
+
+**Counted in the engine**, the same walk in the valley with the cells cast on the processor (120 m at 4 m/s, 1,800 frames):
+
+| `steady_bake_budget` | Pages baked a frame, mean and most | Cells on their own page | On the next coarser one | Most pages asked for | Frames with the full budget |
+| --- | --- | --- | --- | --- | --- |
+| 0, whole walk | 5.3, 16 | 93.9% | 5.7% | 2,309 | all |
+| 3, whole walk | 2.4, 3 | 89.6% | 8.7% | 2,334 | 0 of 1,800 |
+| 0, worst 120 frames | 10.7, 16 | 81.3% | 18.2% | 2,309 | all |
+| 3, worst 120 frames | 3.0, 3 | 49.3% | 37.2% | 2,334 | 0 |
+
+`get_perf_feature_counters` counts the bakes (`ground_pages_baked_total`) and the frames with the full budget (`ground_page_bursts_total`).
+
 ## Mobile renderer (22 Dec)
 
 Found by the Mobile outdoor work: Landscape3D baked and kept the whole cache on Mobile (160 pages in a 257 x 257 test

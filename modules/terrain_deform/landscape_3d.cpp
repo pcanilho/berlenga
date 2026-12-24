@@ -6382,7 +6382,9 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	}
 	virtual_texture->walk_finish(); // it reads what is set here
 	virtual_texture->set_atlas_pages(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/cache_pages"));
-	virtual_texture->set_bake_budget(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/bake_budget"));
+	// Fewer bakes while the view is served only where a page not held costs no more than a coarser one's look: with the
+	// blend as the way out, every pixel left to it costs more than its bake.
+	virtual_texture->set_bake_budget(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/bake_budget"), GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/always_pages") ? GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/steady_bake_budget") : 0);
 	virtual_texture->set_compress(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/compression"));
 	const bool side_pages = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/side_pages");
 	virtual_texture->set_side_pages(side_pages);

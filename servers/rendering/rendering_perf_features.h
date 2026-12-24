@@ -213,6 +213,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_FEATURES_LEFT_OUT, // Effects compiled out of the path tracer: the scene has none.
 	PERF_GROUND_PAGES_HELD_PERCENT, // Of the ground pixels that asked for a page, those whose own page is held.
 	PERF_GROUND_PAGES_COARSER_PERCENT, // Those the page one level coarser serves meanwhile.
+	PERF_GROUND_PAGES_BAKED, // Ground pages baked, over the run,
+	PERF_GROUND_PAGE_BURSTS, // and the frames that could bake bake_budget of them and not steady_bake_budget.
 	PERF_SHADER_VARIANTS_COMPILED, // Since the start: shader variants compiled from source, neither baked nor cached.
 	PERF_RT_BUDGET_INSTANCES, // Instances in the ray list, for the captures' memory budget,
 	PERF_RT_BUDGET_WEIGHED, // and those it had to look into: the rest have nothing to capture, or rest anyway.
@@ -491,6 +493,8 @@ inline Dictionary perf_features_get() {
 		"rt_features_left_out",
 		"ground_pages_held_percent",
 		"ground_pages_coarser_percent",
+		"ground_pages_baked_total",
+		"ground_page_bursts_total",
 		"shader_variants_compiled",
 		"rt_budget_instances",
 		"rt_budget_weighed",

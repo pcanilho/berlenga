@@ -84,6 +84,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `ground_draws_page`, `ground_draws_split` of `ground_draws` | together nearly all, and no split with `always_pages` | both 0: the full ground shader draws everything |
 | `ground_served_percent` | above 90 | low: ground pixels find no baked page |
 | `ground_pages_percent` | 99 or 100 with `always_pages`, raster | lower: ground pixels run the full material |
+| `ground_pages_baked_total`, `ground_page_bursts_total` | walking: at most 3 bakes a frame, hardly any burst frames | bursts in most frames: the view asks for more than the cache holds, or `steady_bake_budget` is 0 |
 | `cloud_bakes_drawn` of `cloud_bakes` | equal | below: the sun is very low, or the clouds are drawn again at every sample |
 | `cloud_bake_us` | the workers' time on the clouds' shadow maps and light grid over the timed frames; falls with the frame rate, as rounds go by the clock | |
 | `screen_readers_drawn` of `screen_readers` | those in view | `screen_readers` 0 with water in the frustum: the hidden ones are drawn too |
