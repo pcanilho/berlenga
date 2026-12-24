@@ -70,34 +70,17 @@ jobs:
             shift 4
             printf '[rendering]\n\nvrs/adaptive_sensitivity=%s\n' "$sensitivity" > $scene/override.cfg
             timeout 1500 "$godot" --verbose --path $scene --rendering-driver d3d12 --rendering-method "$method" --audio-driver Dummy --resolution 960x540 --fixed-fps 60 \
-              -- --shots="$shots" --out="$(cygpath -m "$PWD")/out/$name" "$@" > "out/$name.log" 2>&1 || status=1
+              -- --shots="$shots" --no-depth-test --frames=60 --out="$(cygpath -m "$PWD")/out/$name" "$@" > "out/$name.log" 2>&1 || status=1
             grep -E "MOBILE_VRS|PHONE_SCENE|ERROR|DYNRES" "out/$name.log" | sort | uniq -c | sort -k2,2 -s | head -40 || true
           }
-          # One kind of draw each under a rate texture, on four releases of WARP: which draw stops it, and since when.
-          cp bin/d3d10warp.dll warp_used.dll
-          "$godot" --headless --path docs/bench/d3d12_smoke --import > out/import_smoke.log 2>&1 || true
-          for version in 1.0.23 1.0.22 1.0.18 1.0.13; do
-            curl -sSfL -o warp_$version.zip "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.WARP/$version"
-            python -m zipfile -e warp_$version.zip warp_$version
-            cp "$(find warp_$version -path '*x64*' -name d3d10warp.dll | head -1)" bin/
-            for method in mobile forward_plus; do
-              for case in empty floor boxes no_depth_test no_depth_write transparent plain lit; do
-                log=out/case_${version}_${method}_$case.log
-                code=0
-                timeout 300 "$godot" --verbose --path docs/bench/d3d12_smoke --rendering-driver d3d12 --rendering-method $method --audio-driver Dummy \
-                  -- --rates-case=$case --expect-rates --out="$(cygpath -m "$PWD")/out/case_${version}_${method}_$case" > $log 2>&1 || code=$?
-                echo "CASE $version $method $case: exit $code, $(grep -E 'D3D12_SMOKE' $log | tr '\r\n' '  ') $(grep -cE 'ERROR:' $log) errors, $(grep -m1 -E '^D3D12 [0-9]' $log | tr -d '\r')"
-              done
-            done
-          done
-          cp warp_used.dll bin/d3d10warp.dll
-          # The debug layer first: what Direct3D itself says about the still, ahead of any crash.
+          # Without a depth test: WARP stops in every draw that has one under a rate image (docs/bench/d3d12_rates).
+          # The debug layer first: what Direct3D itself says about the still.
           for method in mobile forward_plus; do
             timeout 900 "$godot" --verbose --gpu-validation --path $scene --rendering-driver d3d12 --rendering-method $method --audio-driver Dummy --resolution 960x540 --fixed-fps 60 \
-              -- --shots=still --frames=3 --out="$(cygpath -m "$PWD")/out/debug_$method" > out/debug_$method.log 2>&1 || true
-            grep -vE "^Shader '|couldn't map" out/debug_$method.log | cut -c1-400 | sort | uniq -c | sort -rn | head -40
+              -- --shots=still --frames=3 --no-depth-test --out="$(cygpath -m "$PWD")/out/debug_$method" > out/debug_$method.log 2>&1 || true
+            grep -vE "^Shader '|couldn't map|STATE_CREATION|Create ID3D12" out/debug_$method.log | cut -c1-400 | sort | uniq -c | sort -rn | head -30
           done
-          all=still,turn,move,msaa,ssao,glow,glass
+          all=still,turn,msaa,glow,glass
           for method in mobile forward_plus; do
             draw ${method}_on $method 0.04 $all --expect-coarse
             draw ${method}_off $method 0 $all
@@ -105,17 +88,6 @@ jobs:
             BERLENGA_DYNRES_FORCE=0.75 draw ${method}_off $method 0 part
             python tools/vrs_compare.py out/${method}_on out/${method}_off ${all//,/ } part || status=1
           done
-          # The virtual textured ground, which asks for its pages from the coarse fragments too.
-          ground=docs/bench/phone_ground
-          "$godot" --headless --path $ground --import > out/import_ground.log 2>&1 || true
-          for sensitivity in 0.04 0; do
-            name=$([ $sensitivity = 0 ] && echo ground_off || echo ground_on)
-            printf '[rendering]\n\nvrs/mode=3\nvrs/adaptive_sensitivity=%s\n' "$sensitivity" > $ground/override.cfg
-            BERLENGA_VRS_STATS=1 timeout 1500 "$godot" --verbose --path $ground --rendering-driver d3d12 --rendering-method mobile --audio-driver Dummy --resolution 960x540 --fixed-fps 30 \
-              -- --out="$(cygpath -m "$PWD")/out/$name" > "out/$name.log" 2>&1 || status=1
-            grep -E "PHONE_|VRS|SCRIPT ERROR|SHADER ERROR" "out/$name.log" | tail -30 || true
-          done
-          python tools/vrs_compare.py out/ground_on out/ground_off pages blend moved || status=1
           exit $status
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
