@@ -148,6 +148,8 @@ void RenderingQuality::_register_phone_rows() {
 	// Shadows: Unreal's lowest shadow scalability caps a cascade at 512 texels (BaseScalability ShadowQuality@0,
 	// r.Shadow.MaxCSMResolution); the directional atlas holds the cascades two by two, so 1024.
 	row(GROUP_SHADOWS, "rendering/lights_and_shadows/directional_shadow/size", 1024, keep, keep, keep);
+	// Screen-space sun shadows: at High where a depth prepass is drawn anyway, at Ultra always (mobile/screen_space_shadows).
+	row(GROUP_SHADOWS, "rendering/lights_and_shadows/mobile/screen_space_shadows", 0, 0, keep, 2);
 
 	// Volumetrics: the Mobile froxel grid (rendering/environment/volumetric_fog/mobile/*, 48x32 by default) as the
 	// desktop ladder's Low, and the desktop default at Ultra.

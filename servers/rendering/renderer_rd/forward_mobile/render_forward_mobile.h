@@ -32,7 +32,9 @@
 
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
+#include "servers/rendering/renderer_rd/effects/screen_space_shadows.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
+#include "servers/rendering/renderer_rd/forward_mobile/cluster_compact_rd.h"
 #include "servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.h"
 #include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
@@ -42,6 +44,7 @@
 #define RB_SCOPE_MOBILE SNAME("mobile")
 #define RB_TEX_SSS_DIFFUSE SNAME("sss_diffuse")
 #define RB_TEX_SSS_DIFFUSE_MSAA SNAME("sss_diffuse_msaa")
+#define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
 
 class ClusterBuilderRD;
 class ClusterBuilderSharedDataRD;
@@ -403,6 +406,7 @@ private:
 		uint32_t shadow_uniform_count = 0;
 
 		LocalVector<ShadowPass> shadow_passes;
+		LocalVector<const ShadowPass *> shadow_pass_order; // _render_shadow_end()'s, kept for its memory
 
 		void grow_instance_buffer(RenderListType p_render_list, uint32_t p_req_element_count, bool p_append);
 	} scene_state;
@@ -494,6 +498,7 @@ private:
 			};
 			uint32_t value;
 		};
+		uint32_t cluster_job; // 1 + the ClusterCompactRD job drawing it, 0: none.
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);
@@ -540,6 +545,11 @@ protected:
 	} sss_settings;
 	void _ensure_ss_effects();
 	void _process_sss(RenderDataRD *p_render_data);
+
+	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
+	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
+	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
+	bool _process_screen_space_shadows(RenderDataRD *p_render_data);
 
 	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override;
 	virtual void environment_set_ssil_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
@@ -871,6 +881,7 @@ public:
 		LocalVector<RID> job_multimesh;
 		LocalVector<uint32_t> commands;
 		LocalVector<uint32_t> command_counters;
+		LocalVector<uint8_t> command_shadow; // 1: a shadow view's (BERLENGA_MM_CULL_STATS)
 		HashMap<uint64_t, uint32_t> job_of;
 		uint32_t list_used = 0;
 		uint32_t jobs_dispatched = 0;
@@ -880,6 +891,7 @@ public:
 		bool view_valid = false;
 		bool view_shadow = false;
 		bool view_shadow_lod = false; // the view's LOD picks take shadow-only levels (RenderSceneDataRD::shadow_pass)
+		float view_shadow_texel = 0.0f; // a cascade's texel in world metres, for the thinning (0: none)
 		uint32_t view_id = 0;
 		Plane view_planes[6];
 		uint32_t view_plane_count = 0;
@@ -904,9 +916,16 @@ public:
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardMobile *p_instance) const;
 	// The element's first command + 1 (0: drawn directly), its list offset and its bands.
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_skip);
+	static float _lod_drop_scale(const GeometryInstanceForwardMobile *p_instance);
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band);
 	void _mm_cull_dispatch(bool p_shadows);
 	RID _mm_cull_list_buffer() const;
+
+	// Heavy meshes drawn by the clusters a view needs (docs/ideas/mobile-cluster-culling.md).
+	ClusterCompactRD *cluster_compact = nullptr;
+	bool _clusters_enabled() const;
+	void _clusters_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD &p_scene_data);
+	uint32_t _cluster_element(const GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index);
 
 	GlobalPipelineData global_pipeline_data_compiled = {};
 	GlobalPipelineData global_pipeline_data_required = {};

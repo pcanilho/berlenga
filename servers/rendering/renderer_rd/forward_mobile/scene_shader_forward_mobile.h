@@ -57,7 +57,8 @@ public:
 
 		SHADER_VERSION_DEPTH_PASS_WITH_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
 
-		// The camera's depth prepass, drawn only when screen-space ambient occlusion is on (Environment.ssao_enabled).
+		// The camera's depth prepass, drawn only for screen-space ambient occlusion (Environment.ssao_enabled) and
+		// screen-space sun shadows (rendering/lights_and_shadows/mobile/screen_space_shadows).
 		SHADER_VERSION_DEPTH_PASS,
 		SHADER_VERSION_DEPTH_PASS_MULTIVIEW,
 
@@ -160,7 +161,8 @@ public:
 				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
 				uint32_t sss_specular_only : 1; // Skin's reflections, without the light its blur spreads (_process_sss()).
 				uint32_t sss_diffuse_only : 1; // Skin's light to blur, its strength in the alpha.
-				uint32_t padding_3 : 17;
+				uint32_t use_screen_space_shadows : 1; // Contact shadows of the first directional light (mobile/screen_space_shadows).
+				uint32_t padding_3 : 16;
 			};
 		};
 	};
