@@ -8,8 +8,9 @@ struct RTCaptureDraw {
 	uint tbn_offset; // In uints.
 	uint vertex_count;
 	uint flags;
-	vec4 dead_position; // xyz in capture space.
-	uint rest_position_offset; // In uints; written with RT_CAPTURE_FLAG_REST or RT_CAPTURE_FLAG_KEEP.
+	vec3 dead_position; // In capture space.
+	uint kept_offset; // In uints; written with RT_CAPTURE_FLAG_KEEP.
+	uint rest_position_offset; // In uints; written with RT_CAPTURE_FLAG_REST.
 	uint rest_tbn_offset; // In uints.
 	// A capture of some owner records only (plant-assemblies.md step 7c): 1 + its list's first word in
 	// rt_capture_record_lists; 0: the draw's record slots are the owner records.
@@ -41,7 +42,7 @@ struct RTCaptureDraw {
 // IN_RT_CAGE is true in this draw: its points are the corners of a tetrahedral cage (docs/ideas/tetrahedral-cages.md),
 // off the mesh, each with the vertex() inputs of the mesh vertex nearest to it.
 #define RT_CAPTURE_FLAG_IN_CAGE (1u << 5)
-// RT_KEEP_0 to 2 of each copy, 12 words at rest_position_offset + copy * 12, written by its vertex 0.
+// RT_KEEP_0 to 2 of each copy, 12 words at kept_offset + copy * 12, written by its vertex 0.
 #define RT_CAPTURE_FLAG_KEEP (1u << 6)
 
 // Indexed by draw_call.instance_index so the push constant layout stays untouched.
@@ -132,7 +133,7 @@ void rt_capture_store_kept(uvec4 p_keep_0, uvec4 p_keep_1, uvec4 p_keep_2) {
 		return;
 	}
 	// The drawn copy, as rt_capture_store() places its points.
-	uint base = draw.rest_position_offset + uint(RAW_INSTANCE_INDEX) * 12u;
+	uint base = draw.kept_offset + uint(RAW_INSTANCE_INDEX) * 12u;
 	for (uint i = 0u; i < 4u; i++) {
 		rt_capture_output.data[base + i] = p_keep_0[i];
 		rt_capture_output.data[base + 4u + i] = p_keep_1[i];
@@ -154,7 +155,7 @@ void rt_capture_store_block(RTCaptureDraw p_draw, uint p_idx, uint p_position_of
 	vec4 v = vec4(p_vertex, 1.0);
 	vec3 local = vec3(dot(p_draw.view_to_local[0], v), dot(p_draw.view_to_local[1], v), dot(p_draw.view_to_local[2], v));
 	if (p_culled || rt_capture_is_non_finite(local)) {
-		local = p_draw.dead_position.xyz;
+		local = p_draw.dead_position;
 	}
 	uint pos = p_position_offset + p_idx * 3u;
 	rt_capture_output.data[pos + 0u] = floatBitsToUint(local.x);

@@ -40,6 +40,7 @@
 #include "core/string/string_builder.h"
 #include "core/templates/hash_set.h"
 #include "core/version.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
 
@@ -608,6 +609,7 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 		// (GLSL to SPIR-V), the source and SPIR-V sizes, and the time to make the driver's binary from it.
 		static const bool compile_log = OS::get_singleton()->has_environment("SHADER_COMPILE_LOG");
 		const uint64_t log_t0 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
+		perf_feature_add(PERF_SHADER_VARIANTS_COMPILED, 1);
 		Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
 		Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers, raster_set_layouts);
 		const uint64_t log_t1 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
@@ -962,6 +964,11 @@ bool ShaderRD::_load_from_cache(Version *p_version, int p_group) {
 	if (f.is_null()) {
 		const String &sha1 = _version_get_sha1(p_version);
 		print_verbose(vformat("Shader cache miss for %s", name.path_join(group_sha256[p_group]).path_join(sha1)));
+		// Not when a project runs from its sources, where the folder can be left from an export.
+		if (shader_cache_res_dir_valid && FileAccess::exists("res://project.binary")) {
+			// The first says that the export is incomplete. SHADER_COMPILE_LOG=1 lists every one.
+			WARN_PRINT_ONCE(vformat("This export has baked shaders, but not all that it uses (first one: %s). The device compiles them, which makes the first launch slower. Run the project with --record-shaders again, then export: shaders that the engine writes change with it, and a list from before misses them.", name));
+		}
 		return false;
 	}
 

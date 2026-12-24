@@ -257,6 +257,8 @@ private:
 	bool dirty = false;
 	ObjectID generator_id; // use_generator()'s: the ground colour contract reads its geology
 	bool ground_color_registered = false;
+	uint32_t ground_color_hash = 0; // of the values contract_ground_albedo_at() reads
+	void _ground_color_check(bool p_maps);
 
 	void _queue_update();
 	void _layer_changed();

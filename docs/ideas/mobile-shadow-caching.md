@@ -61,7 +61,7 @@ into the atlas as dual paraboloids by a pass of its own anyway.
 - The cached layer's casters take their mesh LOD from the cascade's texels only (lod multiplier 0, and the
   cascade's texel floor, `shadow_texel_lod`), so pages drawn frames apart match. Mobile's LOD pick now takes that
   floor (0, so unchanged, unless the cache is on).
-- Not ported: single-pass cascades and the GPU receiver masks (Forward+'s MultiMesh cull, not on Mobile).
+- Not ported: single-pass cascades. The receiver masks came later: docs/ideas/mobile-shadow-receivers.md.
 
 ## Off is unchanged
 

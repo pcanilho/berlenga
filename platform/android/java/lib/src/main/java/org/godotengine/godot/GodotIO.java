@@ -197,20 +197,61 @@ public class GodotIO {
 		return selectedScaledDensity;
 	}
 
-	public double getScreenRefreshRate(double fallback) {
+	private Display getDisplay() {
 		Activity activity = godot.getActivity();
-
-		Display display = null;
 		if (activity != null) {
-			display = activity.getWindowManager().getDefaultDisplay();
+			return activity.getWindowManager().getDefaultDisplay();
 		} else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-			display = godot.getContext().getDisplay();
+			return godot.getContext().getDisplay();
 		}
+		return null;
+	}
 
-		if (display != null) {
-			return display.getRefreshRate();
+	public double getScreenRefreshRate(double fallback) {
+		Display display = getDisplay();
+		return display != null ? display.getRefreshRate() : fallback;
+	}
+
+	/**
+	 * The fastest rate the screen has at its current resolution. The current rate can be lower: phones slow the
+	 * screen down when nothing asks for more, and Android 15 starts games at 60 Hz.
+	 */
+	public double getScreenMaxRefreshRate(double fallback) {
+		Display display = getDisplay();
+		if (display == null) {
+			return fallback;
 		}
-		return fallback;
+		Display.Mode current = display.getMode();
+		float fastest = display.getRefreshRate();
+		for (Display.Mode mode : display.getSupportedModes()) {
+			if (mode.getPhysicalWidth() == current.getPhysicalWidth() && mode.getPhysicalHeight() == current.getPhysicalHeight()) {
+				fastest = Math.max(fastest, mode.getRefreshRate());
+			}
+		}
+		return fastest;
+	}
+
+	/**
+	 * Asks Android to run the screen at a rate that fits this many frames a second (0: no wish).
+	 */
+	public void setPreferredFrameRate(double frameRate) {
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+			return;
+		}
+		GodotRenderView renderView = godot.getRenderView();
+		if (renderView == null) {
+			return;
+		}
+		Surface surface = renderView.getView().getHolder().getSurface();
+		if (surface == null || !surface.isValid()) {
+			return;
+		}
+		try {
+			surface.setFrameRate((float)frameRate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+		} catch (IllegalStateException e) {
+			// The surface went away in between; the next one is asked again.
+			Log.w(TAG, "Couldn't ask for a frame rate", e);
+		}
 	}
 
 	public int[] getDisplaySafeArea() {

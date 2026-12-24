@@ -1,0 +1,25 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://ship/cannonball.gd" id="1_jq83m"]
+[ext_resource type="Material" path="res://materials/iron.tres" id="2_rkao5"]
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_60p4j"]
+radius = 0.18
+
+[sub_resource type="SphereMesh" id="SphereMesh_2e1pv"]
+material = ExtResource("2_rkao5")
+radius = 0.18
+height = 0.36
+radial_segments = 20
+rings = 10
+
+[node name="Cannonball" type="RigidBody3D" unique_id=1401672904 groups=["splashes"]]
+mass = 25.0
+continuous_cd = true
+script = ExtResource("1_jq83m")
+
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=1671388788]
+shape = SubResource("SphereShape3D_60p4j")
+
+[node name="Mesh" type="MeshInstance3D" parent="." unique_id=1312563131]
+mesh = SubResource("SphereMesh_2e1pv")

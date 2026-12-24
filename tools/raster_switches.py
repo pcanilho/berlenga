@@ -33,6 +33,7 @@ SWITCHES = {
     "software_raster": [(GPU + "software_raster", "true")],
     "resolve_and_software": [("forward_clustered/visibility_resolve", "true"), (GPU + "software_raster", "true")],
     "clusters": [(GPU + "cluster_culling", "false")],
+    "cluster_batch": [(GPU + "cluster_culling_batched", "false")],
     "multimesh_culling": [(GPU + "multimesh_culling", "false")],
     "occlusion": [(GPU + "occlusion_culling", "false")],
     "color_occlusion": [(GPU + "color_pass_occlusion", "false")],

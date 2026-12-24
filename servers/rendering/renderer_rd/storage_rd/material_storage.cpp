@@ -3053,6 +3053,11 @@ String MaterialStorage::material_get_shader_code_rt(RID p_material) const {
 	return String();
 }
 
+String MaterialStorage::material_get_shader_path_hint(RID p_material) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	return material && material->shader ? material->shader->path_hint : String();
+}
+
 uint64_t MaterialStorage::material_get_shader_code_rt_hash(RID p_material) const {
 	const Material *material = material_owner.get_or_null(p_material);
 	return material && material->shader ? material->shader->code_rt_hash : 0;

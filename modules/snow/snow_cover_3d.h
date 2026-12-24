@@ -412,6 +412,8 @@ private:
 	// The textures' images, built off the main thread.
 	Ref<Image> upload_snow;
 	Ref<Image> upload_catch;
+	bool upload_lies = false; // Snow on the ground or in the crowns of that map; drawn_lies once it is published.
+	bool drawn_lies = false;
 	void _publish_cells();
 	// Lake ice broken under bodies too heavy for it (docs/ideas/world-links.md, bodies → lake ice): world x, z and
 	// radius, cut from the published ice at once and from the cells at the next update's start.
