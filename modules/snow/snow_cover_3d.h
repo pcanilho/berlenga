@@ -159,6 +159,7 @@ class SnowCover3D : public Node3D, public WorldSnowProvider {
 	Vector<float> cell_sx; // degrees, Winstral's maximum upwind slope
 	Vector<float> cell_canopy; // canopy closure over the cell, 0..1 (WeatherMap3D's canopy)
 	Vector<float> cell_recess; // share of the cell's drawn face set back behind the cliff kit's pillars, 0..1 (WorldGround.recess_at)
+	Vector<float> cell_recess_y; // the height cell_recess was read at; NAN: to be read (again)
 	Vector<float> cell_canopy_load; // mm of snow water held in the canopy
 	Ref<Image> catch_image;
 	Ref<ImageTexture> catch_texture;
@@ -437,6 +438,7 @@ private:
 	// Run-time ground edits (WorldGround.ground_edited; docs/ideas/landscape-runtime-edits.md, "Snow and water over
 	// edits"): the cells over the edit read their ground again; where it moved the pack went with the soil.
 	void _on_ground_edited(const Rect2 &p_area);
+	void _on_recess_changed(const AABB &p_box);
 	void _clear_cell_pack(int p_i);
 	// m: ground an edit dug lower by this has lost its pack; spoil this deep hides it (light reaches 1 to 4 mm into
 	// soil, Tester and Morris 1987).

@@ -12575,6 +12575,12 @@ Vector2 RockField3D::_recess_query(const Vector3 &p_position, Vector3 *r_out) co
 	return best;
 }
 
+// Without a generator there is no kit, and a new one resets it (recess_changed).
+bool RockField3D::contract_recess_ready() const {
+	const TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(kit_generator));
+	return !gen || gen->has_result();
+}
+
 void RockField3D::contract_recess_points(const Vector3 *p_points, int p_count, Vector2 *r_recess) const {
 	for (int i = 0; i < p_count; i++) {
 		r_recess[i] = contract_recess_at(p_points[i]);
