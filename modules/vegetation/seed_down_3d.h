@@ -83,6 +83,7 @@ private:
 	LocalVector<uint32_t> flying; // the seeds aloft this step, and where each asks for water
 	LocalVector<Vector3> flying_at;
 	LocalVector<float> flying_water;
+	int steps_due = 0; // physics steps the seeds have not been moved over yet
 	bool upload_due = false; // drawn once a frame, however many steps it takes
 	int drawn[KIND_MAX] = {}; // seeds in each kind's buffer
 	int next_slot = 0;
@@ -104,7 +105,7 @@ private:
 	void _release(const Vector3 &p_camera, float p_delta, const WorldWeather *p_weather);
 	void _step_seed(Seed &p_seed, float p_delta, const WorldWeather *p_weather, const StepAhead &p_ahead);
 	void _step_ahead(uint32_t p_chunk, const WorldWeather *p_weather);
-	void _step_seeds(float p_delta, const WorldWeather *p_weather);
+	void _step_seeds(float p_delta, int p_steps, const WorldWeather *p_weather);
 	void _ensure_draws();
 	void _upload();
 	Ref<Mesh> _make_mesh(int p_kind) const;

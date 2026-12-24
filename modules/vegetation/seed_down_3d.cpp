@@ -210,8 +210,8 @@ void SeedDown3D::_step_ahead(uint32_t p_chunk, const WorldWeather *p_weather) {
 	}
 }
 
-// One step of every seed: the world read ahead, each seed moved in turn, then the ones aloft landed.
-void SeedDown3D::_step_seeds(float p_delta, const WorldWeather *p_weather) {
+// p_steps steps of every seed: the world read ahead once, each seed moved in turn, then the ones aloft landed.
+void SeedDown3D::_step_seeds(float p_delta, int p_steps, const WorldWeather *p_weather) {
 	flying.clear();
 	uint32_t alive = 0;
 	for (const Seed &s : seeds) {
@@ -238,7 +238,9 @@ void SeedDown3D::_step_seeds(float p_delta, const WorldWeather *p_weather) {
 			continue;
 		}
 		const bool aloft = s.lying < 0.0f;
-		_step_seed(s, p_delta, p_weather, step_ahead[i]);
+		for (int k = 0; k < p_steps && s.alive && (s.lying < 0.0f) == aloft; k++) {
+			_step_seed(s, p_delta, p_weather, step_ahead[i]);
+		}
 		if (aloft) {
 			flying.push_back(i);
 		}
@@ -326,7 +328,7 @@ void SeedDown3D::advance(float p_seconds, bool p_release) {
 		if (p_release) {
 			_release(cam, dt, wm);
 		}
-		_step_seeds(dt, wm);
+		_step_seeds(dt, 1, wm);
 	}
 }
 
@@ -546,7 +548,16 @@ void SeedDown3D::_notification(int p_what) {
 				upload_due = true;
 				return;
 			}
-			const float dt = float(get_physics_process_delta_time());
+			// Once a frame, after its last physics step: the seeds move in steps as long as before, in the wind they
+			// had at the first.
+			const float step = float(get_physics_process_delta_time());
+			steps_due++;
+			if (!Engine::get_singleton()->is_last_physics_step()) {
+				break;
+			}
+			const int steps = steps_due;
+			steps_due = 0;
+			const float dt = step * steps;
 			const Vector3 cam = _camera_position();
 			source_timer -= dt;
 			if (source_timer <= 0.0f) {
@@ -555,7 +566,7 @@ void SeedDown3D::_notification(int p_what) {
 			}
 			const WorldWeather *wm = WorldContracts::weather();
 			_release(cam, dt, wm);
-			_step_seeds(dt, wm);
+			_step_seeds(step, steps, wm);
 			const float r2 = (range * 1.5f) * (range * 1.5f);
 			for (Seed &s : seeds) {
 				if (s.alive && s.p.distance_squared_to(cam) > r2) {
