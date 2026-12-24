@@ -375,6 +375,9 @@ private:
 	static constexpr int CRACK_FLOATS = 3;
 	bool desiccation_cracks = true;
 	LocalVector<float> crack_state;
+	// The lattice's points whose cracks the wet map shows open, and that lattice's origin; empty with none.
+	LocalVector<uint8_t> crack_shown;
+	Vector2i crack_shown_origin;
 	void _crack_update(double p_delta);
 	float _crack_layer(int p_i) const; // the drying layer's thickness, m
 	Vector4 _crack_at_cell(int p_i, float *r_damp = nullptr) const; // opening 0..1, plate size m, regularity 0..1, crust 0..1

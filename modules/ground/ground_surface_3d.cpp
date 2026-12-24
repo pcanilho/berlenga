@@ -4592,7 +4592,7 @@ int GroundSurface3D::_patch_mesh_triangles(int *r_indices) const {
 				continue;
 			}
 			if (is_fine(x, z)) {
-				x += m.tile_quads - 1 - (x - m.lo) % m.tile_quads;
+				x = MIN(x + m.tile_quads - 1 - (x - m.lo) % m.tile_quads, m.hi - 1); // the last tile may be cut short
 				continue; // both below
 			}
 			if (z < m.lo - 1 || z > m.hi || x < m.lo - 1 || x > m.hi) { // clear of the fine grid
@@ -4771,7 +4771,7 @@ void GroundSurface3D::_find_even_blocks() {
 }
 
 // Which square metres of the patch's middle need its fine triangles: those a print, a rut or water has marked, those with
-// wind ripples, and those steep enough for the landscape's ledges. A triangle there is a few pixels at a player's eye
+// wind ripples or open drying cracks, and those steep enough for the landscape's ledges. A triangle there is a few pixels at a player's eye
 // height, and a graphics card shades at least four pixels for each: on bare ground the coarse grid draws the same
 // surface with a sixteenth of them. Setting ground/patch/fine_triangles_where_marked (on, read every frame).
 void GroundSurface3D::_update_fine_tiles() {
@@ -4879,6 +4879,22 @@ void GroundSurface3D::_update_fine_tiles() {
 		for (int i = 0; i < ripple_blocks_n * ripple_blocks_n; i++) {
 			if (ripple_blocks[i]) {
 				mark(Rect2((Vector2(ripples.origin) + Vector2(i % ripple_blocks_n, i / ripple_blocks_n) * RIPPLE_BLOCK) * ripples.cell, Vector2(side, side)).grow(ripples.cell));
+			}
+		}
+	}
+	if (!crack_shown.is_empty() && int(crack_shown.size()) == ground_n * ground_n) {
+		// Open drying cracks: slots, rims and curls the vertices carry as finely as the field's texels lie (material.cpp
+		// ground_deform_top()), the shading only what is finer. Their state blends into the lattice's next cells.
+		for (int z = 0; z < ground_n; z++) {
+			const uint8_t *row = &crack_shown[z * ground_n];
+			for (int x = 0; x < ground_n; x++) {
+				const int from = x;
+				while (x < ground_n && row[x]) {
+					x++;
+				}
+				if (x > from) {
+					mark(Rect2(Vector2(crack_shown_origin.x + from, crack_shown_origin.y + z) * ground_spacing, Vector2(x - 1 - from, 0) * ground_spacing).grow(ground_spacing));
+				}
 			}
 		}
 	}
@@ -6158,6 +6174,7 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 	const int n = ground_n;
 	const bool wet = water_coupling && (int)pore.size() == n * n;
 	const bool on = p_on && active == this && ground_valid && n >= 2 && (int)cells.size() == n * n && (wet || sand_glints);
+	crack_shown.clear();
 	if (!on && wet_texture.is_null()) {
 		return;
 	}
@@ -6323,12 +6340,15 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 		}
 		if (cracks) {
 			float *cd = d + (1 + (far ? 1 : 0)) * n * n * 4;
+			crack_shown.resize(n * n);
+			crack_shown_origin = ground_origin;
 			for (int i = 0; i < n * n; i++) {
 				float damp = 0.0f;
 				const Vector4 c = _crack_at_cell(i, &damp);
 				cd[i * 4 + 0] = c.x;
 				cd[i * 4 + 1] = c.y;
 				cd[i * 4 + 2] = c.z;
+				crack_shown[i] = c.x > 0.0f && c.y > 0.0f;
 				cd[i * 4 + 3] = c.w - damp; // the crust, or (negative) the drying layer still dark with water
 			}
 			r[11] = 4.5f;

@@ -176,5 +176,71 @@ func _initialize() -> void:
 	check(ground.get_patch_triangle_count() > full, "ripples, setting off: %d triangles" % ground.get_patch_triangle_count())
 	ProjectSettings.set_setting(SETTING, true)
 
+	# A fine part 8.5 m wide is not a whole number of tiles: the last ones are cut short.
+	ground.ripple_extent = 8.5
+	for i in 4:
+		await physics_frame
+	await frames(4)
+	var cut: int = ground.get_fine_tile_count()
+	check(cut > 0 and cut < 81, "8.5 m wide: %d of 81 tiles fine" % cut)
+	check_closed("8.5 m wide")
+	ground.press(at + Vector3(4.1, 0, 0.3), 0.13, at.y - 0.06)
+	await physics_frame
+	await frames(2)
+	check_closed("8.5 m wide, a print in a short tile")
+	ground.ripple_extent = 8.0
+
+	# A puddle on clay soil that has dried and cracked: the cracks are in the vertices, so its tiles are fine.
+	ground.ground_type = GroundSurface3D.GROUND_SOIL
+	ground.wind_ripples = false
+	ground.light_budget = true # a quarter of the texels
+	ground.runoff_channels = false # its steps are most of this test on a software GPU
+	ground.standing_water = true
+	ground.desiccation_cracks = true
+	var sky := WeatherMap3D.new()
+	sky.cloud_cover = 0.0
+	sky.rain_rate = 0.0
+	sky.humidity = 0.3
+	sky.temperature = 25.0
+	world.add_child(sky)
+	sky.snap_to_settings()
+	walker.position = Vector3(80.0, 0, 24.0) # no print there, and the light budget's patch, which moves 8 m at a time, centres on it
+	walker.position.y = land.get_height(walker.position)
+	for i in 12:
+		await physics_frame
+	await frames(8)
+	var pool := walker.position + Vector3(1.0, 0, 1.0)
+	var before: int = ground.get_fine_tile_count()
+	ground.add_puddle(pool, 0.8, 0.04)
+	for i in 30:
+		await physics_frame
+	ground.runoff_time_scale = 1e5 # days of drying in seconds
+	var stood := false # the water is read back from the graphics card some frames late
+	for i in 400:
+		await physics_frame
+		stood = stood or ground.get_standing_water_at(pool) > 0.01
+		if stood and ground.get_standing_water_at(pool) <= 0.0:
+			break
+	check(stood and ground.get_standing_water_at(pool) <= 0.0, "the puddle dried up")
+	ground.standing_water = false # only the clay it left dries on
+	ground.runoff_time_scale = 5e5
+	for i in 600:
+		await physics_frame
+		if ground.get_crack_at(pool).x > 0.9:
+			break
+	ground.runoff_time_scale = 0.0
+	check(ground.get_crack_at(pool).x > 0.0, "the dried puddle cracked: opening %.2f" % ground.get_crack_at(pool).x)
+	await create_timer(1.5).timeout # a tile stays fine for a second
+	await frames(4)
+	var cracked: int = ground.get_fine_tile_count()
+	check_closed("dried puddle")
+	ground.desiccation_cracks = false
+	for i in 30:
+		await physics_frame
+	await create_timer(1.5).timeout
+	await frames(4)
+	print("fine tiles: %d before the puddle, %d with its cracks, %d with cracks off" % [before, cracked, ground.get_fine_tile_count()])
+	check(cracked > ground.get_fine_tile_count(), "the cracks keep their tiles fine")
+
 	print("PATCH_TILES_RESULT %s" % ("PASS" if fails == 0 else "FAIL (%d)" % fails))
 	quit(0 if fails == 0 else 1)

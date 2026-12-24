@@ -226,6 +226,8 @@ the near field's own tiles, and a tile is fine only with one of these on it:
   tiles hold anything is some frames old); in the near field's last metre, where it fades into the main one, the main
   field's tiles too if that field is finer than the grid; water past 1 mm counts as well;
 - wind ripples that show, by blocks of 16 cells;
+- open drying cracks (`desiccation_cracks`): the vertices carry their slots, rims and curls as finely as the field's texels
+  lie, and the shading only what is finer, so on coarser triangles they would be missing from both;
 - ground steep enough for the landscape's ledges (a normal's y under 0.80; ledges start at 0.766), when cliff or bank
   relief is on, as far round as the relief is filtered.
 
