@@ -5341,6 +5341,10 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 		const Vector2 half = active_domain_size * 0.5f;
 		breaker_instance->set_custom_aabb(AABB(Vector3(-half.x, -20.0f, -half.y), Vector3(half.x * 2.0f, 40.0f, half.y * 2.0f)));
 	}
+	if (!p_visible && breaker_rings_tex.is_valid()) {
+		breaker_instance->set_visible(false); // Nothing breaks: no records to send, no material to keep in step.
+		return;
+	}
 	// The records, padded to the mesh's slots with empty ones (the slots past this tick's rings drop out).
 	const int rows = (breaker_gpu_capacity + 255) / 256;
 	Vector<uint8_t> bytes;
@@ -5913,7 +5917,8 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 		_impact_spray_off();
 		return;
 	}
-	if (impact_spray_node != nullptr && impact_spray_node->is_emitting() && (impact_spray_tick++ & 3) != 0) {
+	// Every fourth frame, spray or not: a calm lake would otherwise search its whole shore for a crest every frame.
+	if ((impact_spray_tick++ & 3) != 0) {
 		return;
 	}
 	constexpr int CANDIDATES = 384;
@@ -6114,7 +6119,7 @@ void PhysXWaterSurface3D::_update_crest_spray() {
 	// The emitters are refreshed every fourth tick (the crests move a few metres in that time; the points stay
 	// valid between), from 384 candidates: about 0.1 ms a tick on the cloud CPU, against 1.8 ms for 1024 every
 	// tick.
-	if (crest_spray_node != nullptr && crest_spray_node->is_emitting() && (crest_spray_tick++ & 3) != 0) {
+	if ((crest_spray_tick++ & 3) != 0) {
 		return;
 	}
 	constexpr int CANDIDATES = 384;

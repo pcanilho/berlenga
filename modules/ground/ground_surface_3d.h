@@ -832,7 +832,8 @@ private:
 	static int _disc_texels(const GroundDeformField &p_field, const Vector3 &p_position, float p_radius);
 	LocalVector<float> water_table; // m from the surface down to the water table a sea or lake left (runoff_channels)
 	double water_accum = 0.0;
-	double puddle_accum = 0.0;
+	// The half-second jobs start apart, so that they never all fall on one physics step.
+	double puddle_accum = -0.07;
 	float water_usec = 0.0f;
 	void _water_update(double p_delta);
 	void _water_source_nodes(LocalVector<Node *> &r_nodes) const;
@@ -864,7 +865,7 @@ private:
 	Ref<ImageTexture> wet_texture;
 	bool wet_published = false;
 	bool sand_glints = true;
-	double wet_publish_accum = 0.0;
+	double wet_publish_accum = -0.18; // see puddle_accum
 	void _wet_publish(bool p_on);
 	// Vegetation sheltering the sand (dune grass, docs/ideas/sand.md): plants take a share of the wind's stress
 	// (Raupach 1993 drag partition), the saltation flux falls among them and the sand it carried lands there.
@@ -885,7 +886,7 @@ private:
 	LocalVector<int> wind_order; // the cells in downwind order
 	Vector2 wind_order_dir;
 	Vector2 sand_flux_dir;
-	double wind_accum = 0.0;
+	double wind_accum = -0.31; // see puddle_accum
 	float wind_usec = 0.0f;
 	void _wind_update(double p_delta);
 	// Runoff channels (docs/ideas/sand.md): water seeping out of soaked sand and rain the ground cannot take run
@@ -898,7 +899,7 @@ private:
 	LocalVector<float> runoff_speed; // m/s
 	LocalVector<float> runoff_pending; // m owed to the ground, + cut, - laid down, written in 1 mm steps
 	LocalVector<float> runoff_cut; // m cut (+) or laid down (-) since the cell came in
-	double runoff_accum = 0.0;
+	double runoff_accum = -0.42; // see puddle_accum
 	float runoff_usec = 0.0f;
 	void _runoff_update(double p_delta);
 	// Swash marks (docs/ideas/sand.md): each swash leaves a thin ridge of fine sand at its uprush limit. Tracked on

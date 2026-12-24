@@ -5357,6 +5357,21 @@ void GroundSurface3D::_water_sample(float p_share) {
 		water_row = 0;
 		return;
 	}
+	// The levels at these rows' points, read together (a river's on workers): the slower read with its flow and load is
+	// then only for the points under water. A point with no level at or over it has none without this ground's own either.
+	const int row_from = water_row;
+	LocalVector<float> g_top;
+	if (contract_water) {
+		LocalVector<Vector3> at;
+		at.resize((rows - row_from) * gn);
+		g_top.resize(at.size());
+		for (uint32_t k = 0; k < at.size(); k++) {
+			const int lx = MIN(int(k % gn) * step, n - 1);
+			const int lz = MIN((row_from + int(k / gn)) * step, n - 1);
+			at[k] = Vector3((ground_origin.x + lx) * ground_spacing, ground[lz * n + lx], (ground_origin.y + lz) * ground_spacing);
+		}
+		ww->heights_at(at.ptr(), at.size(), g_top.ptr(), false); // On the main thread: no wait behind long jobs of the pool.
+	}
 	for (; water_row < rows; water_row++) {
 		const int gz = water_row;
 		for (int gx = 0; gx < gn; gx++) {
@@ -5370,7 +5385,7 @@ void GroundSurface3D::_water_sample(float p_share) {
 			if (contract_water) {
 				Vector3 flow;
 				Vector2 sed;
-				const float h = ww->height_except(p, this, &flow, &sed);
+				const float h = g_top[(gz - row_from) * gn + gx] >= p.y ? ww->height_except(p, this, &flow, &sed) : -Math::INF;
 				const float d = Math::is_finite(h) ? h - gh : 0.0f;
 				if (d > 0.0f) {
 					const float v = Vector2(flow.x, flow.z).length();
