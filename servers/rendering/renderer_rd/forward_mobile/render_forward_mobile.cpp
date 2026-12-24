@@ -2418,7 +2418,7 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 }
 
 bool RenderForwardMobile::_cached_shadows_enabled() {
-	return GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/mobile/cached_shadows");
+	return GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/mobile/cached_shadows") && RD::get_singleton()->has_feature(RD::SUPPORTS_PARTIAL_DEPTH_COPIES);
 }
 
 bool RenderForwardMobile::_cached_shadow_restore_in_pass() {

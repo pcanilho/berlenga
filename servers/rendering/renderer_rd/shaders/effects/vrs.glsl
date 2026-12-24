@@ -17,7 +17,7 @@ layout(location = 0) out vec2 uv_interp;
 
 layout(push_constant, std430) uniform Params {
 	float max_texel_factor;
-	float res1;
+	float texel_factor_scale;
 	float res2;
 	float res3;
 }
@@ -54,7 +54,7 @@ layout(location = 0) out uint frag_color;
 
 layout(push_constant, std430) uniform Params {
 	float max_texel_factor;
-	float res1;
+	float texel_factor_scale;
 	float res2;
 	float res3;
 }
@@ -67,7 +67,7 @@ void main() {
 	vec2 uv = uv_interp;
 #endif
 
-	// Input is standardized. R for X, G for Y, 0.0 (0) = 1, 0.33 (85) = 2, 0.66 (170) = 3, 1.0 (255) = 8
+	// Input is standardized. R for X, G for Y, 0.0 (0) = 1, 0.33 (85) = 2, 0.66 (170) = 4, 1.0 (255) = 8
 	vec4 color = textureLod(source_color, uv, 0.0);
 
 #ifdef SPLIT_RG
@@ -75,8 +75,8 @@ void main() {
 	frag_color = max(vec2(1.0f) - color.rg, vec2(1.0f / 255.0f));
 #else
 	// Output image shading rate image for VRS according to VK_KHR_fragment_shading_rate.
-	color.r = clamp(floor(color.r * params.max_texel_factor + 0.1), 0.0, params.max_texel_factor);
-	color.g = clamp(floor(color.g * params.max_texel_factor + 0.1), 0.0, params.max_texel_factor);
+	color.r = clamp(floor(color.r * params.texel_factor_scale + 0.1), 0.0, params.max_texel_factor);
+	color.g = clamp(floor(color.g * params.texel_factor_scale + 0.1), 0.0, params.max_texel_factor);
 
 	// Note 1x4, 4x1, 1x8, 8x1, 2x8 and 8x2 are not supported:
 	if (color.r < (color.g - 1.0)) {
