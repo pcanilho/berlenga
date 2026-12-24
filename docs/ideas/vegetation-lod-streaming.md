@@ -511,9 +511,11 @@ saves over the one before, times the ground its records lie on, and the least wo
 record whose level is left out draws the next finer one, so no error grows. The same choice serves Forward+, Mobile and the
 sun's cascades in one job, which before fell back to a job a cascade past eight levels.
 
-Four patches of 4,000 plants with the camera inside (Yorkshire fog, false oat, bramble, leaf litter; 1920x1080): 1.00 M
-triangles before, 0.74 M with the first change, 0.66 M with both. 1.2% of the pixels differ by more than 16 of 255, the mean
-colour by 0.02 of 255. The sun's cascades barely change, 14.9 M to 14.3 M. No GPU time measured yet.
+Four patches of 4,000 plants with the camera inside (Yorkshire fog, false oat, bramble, leaf litter; 1920x1080, cluster
+culling off so that every plant is counted): 11.9 M triangles before, 11.3 M after, the same on Mobile. More than half are
+bramble leaves, which had their levels already; the plants drawn whole, without clusters, go from 1.00 M to 0.66 M. 1.2% of
+the pixels differ by more than 16 of 255, the mean colour by 0.02 of 255. The sun's cascades barely change, 14.9 M to 14.3 M.
+No GPU time measured yet.
 
 ## References
 
