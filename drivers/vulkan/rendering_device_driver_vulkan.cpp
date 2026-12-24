@@ -4194,9 +4194,9 @@ RDD::CommandQueueID RenderingDeviceDriverVulkan::command_queue_create(CommandQue
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 	if (swappy_frame_pacer_enable) {
-		VkQueue selected_queue;
-		vkGetDeviceQueue(vk_device, family_index, picked_queue_index, &selected_queue);
-		SwappyVk_setQueueFamilyIndex(vk_device, selected_queue, family_index);
+		// The very handle the frames are presented with, not one asked for again: the Android emulator's driver gives a new
+		// one each time, and Swappy presents nothing on a queue it doesn't know.
+		SwappyVk_setQueueFamilyIndex(vk_device, queue_family[picked_queue_index].queue, family_index);
 	}
 #endif
 
@@ -4329,9 +4329,16 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		swapchains.clear();
 		image_indices.clear();
 
+#if defined(SWAPPY_FRAME_PACING_ENABLED)
+		bool swappy_paced = true; // Swappy knows only the swap chains it paces.
+#endif
+
 		for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
 			SwapChain *swap_chain = (SwapChain *)(p_swap_chains[i].id);
 			swapchains.push_back(swap_chain->vk_swapchain);
+#if defined(SWAPPY_FRAME_PACING_ENABLED)
+			swappy_paced = swappy_paced && swap_chain->swappy_paced;
+#endif
 			DEV_ASSERT(swap_chain->image_index < swap_chain->images.size());
 			image_indices.push_back(swap_chain->image_index);
 		}
@@ -4354,8 +4361,9 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 #endif
 
 		device_queue.submit_mutex.lock();
+		const uint64_t wait_start = OS::get_singleton()->get_ticks_usec();
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-		if (swappy_frame_pacer_enable) {
+		if (swappy_paced) {
 			err = SwappyVk_queuePresent(device_queue.queue, &present_info);
 		} else {
 			err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
@@ -4363,6 +4371,7 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 #else
 		err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
 #endif
+		OS::get_singleton()->add_frame_wait(OS::get_singleton()->get_ticks_usec() - wait_start); // Swappy waits for the frame's turn, a driver may too.
 
 		device_queue.submit_mutex.unlock();
 
@@ -4709,11 +4718,12 @@ void RenderingDeviceDriverVulkan::_swap_chain_release(SwapChain *swap_chain) {
 
 	if (swap_chain->vk_swapchain != VK_NULL_HANDLE) {
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-		if (swappy_frame_pacer_enable) {
+		if (swap_chain->swappy_paced) {
 			// Swappy has a bug where the ANativeWindow will be leaked if we call
 			// SwappyVk_destroySwapchain, so we must release it by hand.
 			SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, nullptr);
 			SwappyVk_destroySwapchain(vk_device, swap_chain->vk_swapchain);
+			swap_chain->swappy_paced = false;
 		}
 #endif
 		device_functions.DestroySwapchainKHR(vk_device, swap_chain->vk_swapchain, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SWAPCHAIN_KHR));
@@ -4932,33 +4942,18 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	swap_chain->extent = Size2i(extent.width, extent.height);
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-	if (swappy_frame_pacer_enable) {
+	// V-Sync off: frames as fast as they come, which is also how a benchmark sees what one takes. Swappy stays out of it:
+	// one that only holds nothing back still asks the screen for a rate, the one it started with.
+	swap_chain->swappy_paced = swappy_frame_pacer_enable && present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR;
+	bool swappy_asks_frame_rate = false;
+	if (swap_chain->swappy_paced) {
 		SwappyVk_initAndGetRefreshCycleDuration(get_jni_env(), static_cast<OS_Android *>(OS::get_singleton())->get_godot_java()->get_activity(), physical_device,
 				vk_device, swap_chain->vk_swapchain, &swap_chain->refresh_duration);
 		SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, static_cast<OS_Android *>(OS::get_singleton())->get_native_window());
-		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, swap_chain->refresh_duration);
-
-		enum SwappyModes {
-			PIPELINE_FORCED_ON,
-			AUTO_FPS_PIPELINE_FORCED_ON,
-			AUTO_FPS_AUTO_PIPELINE,
-		};
-
-		switch (swappy_mode) {
-			case PIPELINE_FORCED_ON:
-				SwappyVk_setAutoSwapInterval(true);
-				SwappyVk_setAutoPipelineMode(true);
-				break;
-			case AUTO_FPS_PIPELINE_FORCED_ON:
-				SwappyVk_setAutoSwapInterval(true);
-				SwappyVk_setAutoPipelineMode(false);
-				break;
-			case AUTO_FPS_AUTO_PIPELINE:
-				SwappyVk_setAutoSwapInterval(false);
-				SwappyVk_setAutoPipelineMode(false);
-				break;
-		}
+		_swappy_update_rate(swap_chain);
+		SwappyVk_isEnabled(swap_chain->vk_swapchain, &swappy_asks_frame_rate);
 	}
+	static_cast<OS_Android *>(OS::get_singleton())->set_frame_pacer_asks_frame_rate(swappy_asks_frame_rate);
 #endif
 
 	uint32_t image_count = 0;
@@ -5109,7 +5104,9 @@ RDD::FramebufferID RenderingDeviceDriverVulkan::swap_chain_acquire_framebuffer(C
 	swap_chain->command_queues_acquired.push_back(command_queue);
 	swap_chain->command_queues_acquired_semaphores.push_back(semaphore_index);
 
+	const uint64_t wait_start = OS::get_singleton()->get_ticks_usec();
 	err = device_functions.AcquireNextImageKHR(vk_device, swap_chain->vk_swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, &swap_chain->image_index);
+	OS::get_singleton()->add_frame_wait(OS::get_singleton()->get_ticks_usec() - wait_start);
 	if (err == VK_ERROR_OUT_OF_DATE_KHR) {
 		// Out of date leaves the semaphore in a signaled state that will never finish, so it's necessary to recreate it.
 		bool semaphore_recreated = _recreate_image_semaphore(command_queue, semaphore_index, true);
@@ -5248,18 +5245,45 @@ bool RenderingDeviceDriverVulkan::swap_chain_get_hdr_output_supported(SwapChainI
 	return false;
 }
 
+#ifdef SWAPPY_FRAME_PACING_ENABLED
+void RenderingDeviceDriverVulkan::_swappy_update_rate(const SwapChain *p_swap_chain) {
+	enum SwappyModes {
+		PIPELINE_FORCED_ON,
+		AUTO_FPS_PIPELINE_FORCED_ON,
+		AUTO_FPS_AUTO_PIPELINE,
+	};
+
+	// Not from the refresh rate the screen has now: Swappy asks the screen for the rate this gives, so a phone that
+	// starts at 60 Hz would never leave it.
+	const float frame_rate = static_cast<OS_Android *>(OS::get_singleton())->get_preferred_frame_rate();
+	SwappyVk_setSwapIntervalNS(vk_device, p_swap_chain->vk_swapchain, frame_rate > 0.0f ? uint64_t(1000000000.0 / frame_rate) : p_swap_chain->refresh_duration);
+
+	// Swappy counts the time between two frames as work. Where frames are drawn only when something changes (the editor,
+	// low processor mode: no rate preferred), it would take the pauses for a slow project and lower the rate.
+	switch (frame_rate > 0.0f ? swappy_mode : uint8_t(PIPELINE_FORCED_ON)) {
+		case PIPELINE_FORCED_ON:
+			SwappyVk_setAutoSwapInterval(false);
+			SwappyVk_setAutoPipelineMode(false);
+			break;
+		case AUTO_FPS_PIPELINE_FORCED_ON:
+			SwappyVk_setAutoSwapInterval(true);
+			SwappyVk_setAutoPipelineMode(false);
+			break;
+		case AUTO_FPS_AUTO_PIPELINE:
+			SwappyVk_setAutoSwapInterval(true);
+			SwappyVk_setAutoPipelineMode(true);
+			break;
+	}
+}
+#endif
+
 void RenderingDeviceDriverVulkan::swap_chain_set_max_fps(SwapChainID p_swap_chain, int p_max_fps) {
 	DEV_ASSERT(p_swap_chain.id != 0);
 
 #ifdef SWAPPY_FRAME_PACING_ENABLED
-	if (!swappy_frame_pacer_enable) {
-		return;
-	}
-
-	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
-	if (swap_chain->vk_swapchain != VK_NULL_HANDLE) {
-		const uint64_t max_time = p_max_fps > 0 ? uint64_t((1000.0 * 1000.0 * 1000.0) / p_max_fps) : 0;
-		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, MAX(swap_chain->refresh_duration, max_time));
+	const SwapChain *swap_chain = (const SwapChain *)(p_swap_chain.id);
+	if (swap_chain->swappy_paced) {
+		_swappy_update_rate(swap_chain);
 	}
 #endif
 }

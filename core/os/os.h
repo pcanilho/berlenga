@@ -298,6 +298,11 @@ public:
 	virtual void add_frame_delay(bool p_can_draw, bool p_wake_for_events);
 	virtual uint64_t get_frame_delay(bool p_can_draw) const;
 
+	// For a platform that tells its system how long the project's frames take (Android's performance hints).
+	virtual bool wants_frame_gpu_time() const { return false; }
+	virtual void add_frame_gpu_time(uint64_t p_nsec) {}
+	virtual void add_frame_wait(uint64_t p_usec) {} // Spent waiting for the GPU or the screen, so not work.
+
 	virtual uint64_t get_ticks_usec() const = 0;
 	uint64_t get_ticks_msec() const;
 

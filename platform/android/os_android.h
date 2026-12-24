@@ -31,6 +31,7 @@
 #pragma once
 
 #include "audio_driver_opensl.h"
+#include "performance_hints_android.h"
 
 #include "core/input/haptics.h"
 #include "core/os/main_loop.h"
@@ -57,6 +58,16 @@ private:
 #if defined(VULKAN_ENABLED)
 	ANativeWindow *native_window = nullptr;
 #endif
+
+	// The rate asked of the screen: again for a new surface and when what it follows changes.
+	bool frame_rate_asked = false;
+	int frame_rate_asked_max_fps = 0;
+	bool frame_rate_asked_low_processor = false;
+	bool frame_pacer_asks_frame_rate = false;
+	void _update_preferred_frame_rate();
+
+	PerformanceHintsAndroid performance_hints;
+	bool performance_hints_wanted = false;
 
 	mutable String data_dir_cache;
 	mutable String cache_dir_cache;
@@ -176,6 +187,22 @@ public:
 
 	void set_native_window(ANativeWindow *p_native_window);
 	ANativeWindow *get_native_window() const;
+
+	// The frames a second worth drawing: the screen's fastest rate, under Engine.max_fps. 0 where the system should
+	// choose (the editor, low processor mode).
+	float get_preferred_frame_rate() const;
+	// Swappy asks the system for the rate itself, and lowers it when the game can't hold it.
+	void set_frame_pacer_asks_frame_rate(bool p_asks) {
+		if (frame_pacer_asks_frame_rate != p_asks) {
+			frame_pacer_asks_frame_rate = p_asks;
+			frame_rate_asked = false;
+		}
+	}
+
+	virtual void add_frame_delay(bool p_can_draw, bool p_wake_for_events) override;
+	virtual bool wants_frame_gpu_time() const override { return performance_hints_wanted; }
+	virtual void add_frame_gpu_time(uint64_t p_nsec) override { performance_hints.add_gpu_time(p_nsec); }
+	virtual void add_frame_wait(uint64_t p_usec) override { performance_hints.add_wait(p_usec); }
 
 	virtual Error shell_open(const String &p_uri) override;
 
