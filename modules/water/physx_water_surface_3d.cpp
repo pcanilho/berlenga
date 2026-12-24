@@ -3858,7 +3858,7 @@ float PhysXWaterSurface3D::contract_water_height_at(const Vector3 &p_position) c
 	if (_rest_depth_at(p_position.x - grid_center.x, p_position.z - grid_center.y) + (h - rest_y) <= 0.0f) {
 		return -Math::INF; // the world asks every body of water about every place: only an answer is a read
 	}
-	read_outside.set();
+	_note_read();
 	return h;
 }
 
@@ -4786,6 +4786,9 @@ void PhysXWaterSurface3D::_breakers_kick() {
 	j.to_local = get_global_transform().affine_inverse();
 	// Read once here: the node's transform is not read from other threads.
 	j.origin_y = get_global_position().y;
+	const Viewport *vp = get_viewport();
+	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
+	j.eye = cam != nullptr ? cam->get_global_position() : get_global_position();
 	j.winding = _front_winding();
 	j.enabled = shore_waves && shore_wave_curl > 0.0f && is_inside_tree() && !Engine::get_singleton()->is_editor_hint();
 	_breakers_read_settings();
@@ -4847,6 +4850,8 @@ void PhysXWaterSurface3D::_breakers_compute() {
 	j.points = 0;
 	j.vertices = 0;
 	j.triangles = 0;
+	j.nearest = INFINITY;
+	j.box = AABB();
 	const int n = grid_resolution;
 	bool ready = j.enabled && cell_depth.size() == n * n && shore_iribarren.size() == n * n;
 	for (int t = 0; ready && t < SHORE_TRAINS; t++) {
@@ -4914,6 +4919,10 @@ void PhysXWaterSurface3D::_breakers_compute() {
 	const bool gpu = j.gpu;
 	const float winding = j.winding;
 	const float origin_y = j.origin_y;
+	// Where the rings stand (their crests) and the highest of their waves: what is drawn stays within a few heights.
+	AABB crests;
+	bool crests_any = false;
+	float highest = 0.0f;
 
 	// This wave's height, stage and surf similarity at grid-relative p for train t (the material's
 	// shore_per_wave()): each wave breaks at its own place.
@@ -4972,6 +4981,14 @@ void PhysXWaterSurface3D::_breakers_compute() {
 		const float crest_y = _sample_height_at(Vector3(wx, 0.0f, wz), ObjectID(), origin_y);
 		const Vector3 crest(wx, Math::is_finite(crest_y) ? crest_y : origin_y + _level(), wz);
 		const Vector3 crest_local = to_local.xform(crest);
+		if (crests_any) {
+			crests.expand_to(crest);
+		} else {
+			crests = AABB(crest, Vector3());
+			crests_any = true;
+		}
+		highest = MAX(highest, height);
+		j.nearest = MIN(j.nearest, (float)j.eye.distance_to(crest));
 		const Vector3 up_local = to_local.basis.xform(up).normalized();
 		// Tangents along the crest: the path tracer's hit rebuilds the vertex frame from normal and tangent.
 		const Vector3 along_local = to_local.basis.xform(up.cross(dir)).normalized();
@@ -5459,6 +5476,9 @@ void PhysXWaterSurface3D::_breakers_compute() {
 		j.has_mesh = RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&j.surface, RSE::PRIMITIVE_TRIANGLES, arrays) == OK;
 	}
 	j.points = crest_points;
+	// The jet lands at most two heights ahead of its crest and its splash-up under two and a half more (add_ring(), the
+	// lip shader); the 2 m are for a root moved onto the surface as drawn (breakers_gpu_root).
+	j.box = to_local.xform(crests.grow(5.0f * highest + 2.0f));
 	j.vertices = crest_points > 0 ? (gpu ? vert_count : verts.size()) : 0;
 	j.triangles = crest_points > 0 ? (gpu ? index_count / 3 : indices.size() / 3) : 0;
 	j.spray_rate = spray_rate;
@@ -5499,7 +5519,10 @@ void PhysXWaterSurface3D::_breakers_apply() {
 			breaker_mesh->add_surface(sd.format, Mesh::PrimitiveType(sd.primitive), sd.vertex_data, sd.attribute_data, sd.skin_data, sd.vertex_count, sd.index_data, sd.index_count, sd.aabb, sd.blend_shape_data, sd.bone_aabbs, sd.lods, sd.uv_scale);
 			const bool ready = _breaker_ready();
 			if (ready) {
-				breaker_instance->set_material_override(_breaker_material());
+				const Ref<Material> mat = _breaker_material();
+				if (breaker_instance->get_material_override() != mat) {
+					breaker_instance->set_material_override(mat);
+				}
 			}
 			breaker_instance->set_visible(ready);
 		} else {
@@ -5507,6 +5530,8 @@ void PhysXWaterSurface3D::_breakers_apply() {
 		}
 	}
 	breaker_stat_points = j.points;
+	breaker_nearest = j.nearest;
+	breaker_nearest_from = j.eye;
 	breaker_stat_vertices = j.vertices;
 	breaker_stat_triangles = j.triangles;
 	breaker_stat_spray_rate = j.spray_rate;
@@ -5581,9 +5606,6 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 		breaker_gpu_capacity = cap;
 		breaker_gpu_mesh_samples = samples;
 		breaker_gpu_mesh_splash = breaker_gpu_splash;
-		// The rings land anywhere on the simulated square, up to a few metres above or below the water.
-		const Vector2 half = active_domain_size * 0.5f;
-		breaker_instance->set_custom_aabb(AABB(Vector3(-half.x, -20.0f, -half.y), Vector3(half.x * 2.0f, 40.0f, half.y * 2.0f)));
 	}
 	if (!_breaker_ready() || (!p_visible && breaker_rings_tex.is_valid())) {
 		breaker_instance->set_visible(false); // Nothing breaks: no records to send, no material to keep in step.
@@ -5614,7 +5636,13 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 		sm->set_shader_parameter("lip_root_on_surface", breaker_gpu_root);
 		sm->set_shader_parameter("lip_splash", breaker_gpu_splash);
 	}
-	breaker_instance->set_material_override(mat);
+	if (breaker_instance->get_material_override() != mat) {
+		breaker_instance->set_material_override(mat); // Setting it again updates the instance all the same.
+	}
+	if (p_visible) {
+		// Round this tick's rings, not the whole simulated square: lips off the view or behind a hill are not drawn.
+		breaker_instance->set_custom_aabb(j.box);
+	}
 	breaker_instance->set_visible(p_visible);
 }
 
@@ -6224,9 +6252,13 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 			continue;
 		}
 		const float eta = surface - level;
-		const float rise = _own_vertical_speed(at);
-		// A crest arriving: the water up by a good part of the crest height and still rising.
-		const float arrival = Math::smoothstep(0.15f, 0.6f, eta / (0.5f * hs)) * Math::smoothstep(0.0f, 0.4f, rise);
+		// A crest arriving: the water up by a good part of the crest height and still rising (its speed costs as much to
+		// find as its height, so only where the water is up).
+		const float up = Math::smoothstep(0.15f, 0.6f, eta / (0.5f * hs));
+		if (up <= 0.0f) {
+			continue;
+		}
+		const float arrival = up * Math::smoothstep(0.0f, 0.4f, _own_vertical_speed(at));
 		if (arrival <= 0.0f) {
 			continue;
 		}
@@ -6597,6 +6629,7 @@ void fragment() {
 Dictionary PhysXWaterSurface3D::get_breaker_stats() const {
 	Dictionary d;
 	d["crest_points"] = breaker_stat_points;
+	d["nearest"] = breaker_stat_points > 0 ? breaker_nearest : INFINITY; // m from the camera
 	d["vertices"] = breaker_stat_vertices;
 	d["triangles"] = breaker_stat_triangles;
 	d["spray_rate"] = breaker_stat_spray_rate;
@@ -7874,7 +7907,7 @@ Vector2 PhysXWaterSurface3D::_ocean_flow_sample2(const float *p_a, const float *
 
 Vector3 PhysXWaterSurface3D::sample_flow(Vector3 p_world_pos) const {
 	if (live_flow && is_wet(p_world_pos)) {
-		read_outside.set();
+		_note_read();
 	}
 	return _own_flow(p_world_pos);
 }
@@ -9731,6 +9764,12 @@ void PhysXWaterSurface3D::_update(double p_delta) {
 	}
 }
 
+void PhysXWaterSurface3D::_note_read() const {
+	if (!WorldWaterGlance::is_active()) {
+		read_outside.set();
+	}
+}
+
 void PhysXWaterSurface3D::_frame_update() {
 	if (water_time_dirty) {
 		water_time_dirty = false;
@@ -9758,6 +9797,8 @@ void PhysXWaterSurface3D::_frame_update() {
 			p_do(detail_cascade->solver);
 		}
 	};
+	perf_feature_add(PERF_WATER_STEPS, 1);
+	perf_feature_add(PERF_WATER_STEPS_RESTED, awake_reason == nullptr);
 	if (awake_reason == nullptr) {
 		const bool refresh = ++rest_frame >= WaterSolver::REST_REFRESH_STEPS;
 		each_solver([&](WaterSolver &r_solver) { r_solver.flush_rest(refresh, scenario, box); });
@@ -9793,10 +9834,9 @@ bool PhysXWaterSurface3D::_lips_near_camera() const {
 	const float height = MAX((float)vp->get_visible_rect().size.y, 1.0f);
 	const float lag = float(WaterSolver::REST_REFRESH_STEPS + 3) * MIN((float)get_process_delta_time(), 0.1f);
 	const float reach = cam->get_projection() == Camera3D::PROJECTION_ORTHOGONAL ? INFINITY : lag * height / (2.0f * Math::tan(Math::deg_to_rad((float)cam->get_fov()) * 0.5f));
-	const AABB placed = breaker_instance->get_custom_aabb(); // the lips shaped on the GPU
-	const AABB lips = breaker_instance->get_global_transform().xform(placed.has_volume() ? placed : breaker_instance->get_aabb());
-	const Vector3 eye = cam->get_global_position();
-	return eye.distance_to(eye.clamp(lips.position, lips.get_end())) < reach;
+	// Measured to the rings themselves when they were built, up to a rest's steps ago: since then the camera has come
+	// nearer by no more than it has moved.
+	return breaker_nearest - (float)cam->get_global_position().distance_to(breaker_nearest_from) < reach;
 }
 
 // What keeps the water from resting, or null.
@@ -10206,7 +10246,7 @@ float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_
 
 float PhysXWaterSurface3D::sample_vertical_speed(Vector3 p_world_pos) const {
 	if (is_wet(p_world_pos)) {
-		read_outside.set();
+		_note_read();
 	}
 	return _own_vertical_speed(p_world_pos);
 }
@@ -10274,7 +10314,7 @@ float PhysXWaterSurface3D::_sample_height_excluding_wake_bind(Vector3 p_world_po
 float PhysXWaterSurface3D::sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const {
 	const float h = _sample_height_at(p_world_pos, p_wake, _origin_y());
 	if (Math::is_finite(h)) {
-		read_outside.set();
+		_note_read();
 	}
 	return h;
 }
