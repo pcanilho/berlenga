@@ -206,6 +206,13 @@ public:
 		return false;
 	}
 
+	// Whether any pipeline of this map is still compiling.
+	bool has_compilations_pending() {
+		_add_new_pipelines_to_map();
+		MutexLock local_lock(local_mutex);
+		return !compilation_tasks.is_empty();
+	}
+
 	// Retrieve a pipeline. It'll return an empty pipeline if it's not available yet, but it'll be guaranteed to succeed if 'wait for compilation' is true and stall as necessary. Source is just an optional number to aid debugging.
 	RID get_pipeline(const Key &p_key, uint32_t p_key_hash, bool p_wait_for_compilation, RSE::PipelineSource p_source) {
 		RBMap<uint32_t, RID>::Element *e = hash_map.find(p_key_hash);

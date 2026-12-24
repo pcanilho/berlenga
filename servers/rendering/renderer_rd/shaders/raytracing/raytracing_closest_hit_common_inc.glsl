@@ -31,23 +31,7 @@ struct HitData {
 	uint geometry_idx;
 };
 
-// A vertex's object-space position (as gl_ObjectToWorldEXT takes it): compressed surfaces
-// store unorm16 fractions of their AABB (the BLAS geometry transform decodes them), others floats.
-vec3 fetch_object_position(in GeometryData geom, uint idx) {
-	if ((geom.position_stride & RT_POSITIONS_QUANTIZED) != 0u) {
-		return rt_quantized_position(geom.vertex_address, geom.position_stride, idx); // A quantized page (rt_resolve_streamed).
-	}
-	Uint32Buffer vb = Uint32Buffer(geom.vertex_address);
-	uint stride_words = max(geom.position_stride >> 2, 1u);
-	// Compressed positions are unorm16 x4 (stride 8); a streamed page's hit reads its float3 stream (stride 12, rt_resolve_streamed).
-	if ((geom.flags & FLAG_COMPRESSED) != 0u && geom.position_stride == 8u) {
-		uint w0 = vb.v[idx * stride_words];
-		uint w1 = vb.v[idx * stride_words + 1u];
-		vec3 f = vec3(float(w0 & 0xFFFFu), float(w0 >> 16), float(w1 & 0xFFFFu)) / 65535.0;
-		return f * vec3(geom.aabb_size_x, geom.aabb_size_y, geom.aabb_size_z) + vec3(geom.aabb_pos_x, geom.aabb_pos_y, geom.aabb_pos_z);
-	}
-	return vec3(uintBitsToFloat(vb.v[idx * stride_words]), uintBitsToFloat(vb.v[idx * stride_words + 1u]), uintBitsToFloat(vb.v[idx * stride_words + 2u]));
-}
+#include "raytracing_emissive_inc.glsl"
 
 // Ray cones (Akenine-Moller et al., "Texture Level of Detail Strategies for Real-Time Ray Tracing",
 // Ray Tracing Gems 2019, ch. 20; "Improved Shader and Texture Level of Detail Using Ray Cones", JCGT 2021).
@@ -302,9 +286,10 @@ rt_coverage;
 
 // Page feedback for virtual textures (PageFeedbackRD), the buffer the raster colour pass writes: one request per 8 x 8
 // pixel cell, up to 3840 x 2160. Only materials that write PAGE_FEEDBACK store to it (raytracing_custom_fragment_inc.glsl);
-// declared here so the default hit group, whose layout every pipeline takes, holds the binding.
+// declared here so the default hit group, whose layout every pipeline takes, holds the binding. Coherent: a mirror's hit
+// reads what the camera's hit of the same path wrote.
 #define RT_PAGE_FEEDBACK_CELLS (480u * 270u)
-layout(set = 0, binding = 63, std430) buffer restrict writeonly RTPageFeedback {
+layout(set = 0, binding = 63, std430) coherent buffer restrict RTPageFeedback {
 	uvec2 data[RT_PAGE_FEEDBACK_CELLS];
 }
 rt_page_feedback;
@@ -473,7 +458,7 @@ mat4 decode_prev_object_to_world(int motion_idx) {
 // their previous vertex buffer, everything else is static in object space.
 vec3 rt_prev_triangle_object_pos(GeometryData geom, uint p_primitive_id, vec2 p_bary, vec3 p_obj_pos) {
 	uint64_t prev_addr = packUint2x32(uvec2(geom.prev_vertex_address_lo, geom.prev_vertex_address_hi));
-	if ((geom.flags & FLAG_DEFORMED) == 0u || prev_addr == 0ul) {
+	if ((geom.flags & (FLAG_DEFORMED | FLAG_DICED)) != FLAG_DEFORMED || prev_addr == 0ul) {
 		return p_obj_pos;
 	}
 	uint i0, i1, i2;
@@ -1054,104 +1039,6 @@ vec3 ambient_approx(vec3 N, vec3 V, MaterialResult m, MaterialProperties materia
 	return diffuse + specular;
 }
 
-// ============================================================================
-// EMISSIVE SURFACES AS LIGHTS (RenderRaytracing::append_emissive_lights)
-// ============================================================================
-// The emissive section of the light grid buffer: [9] its start E (0: none); at E the entry
-// count N and the geometry map size G, then N entries of 16 uints, then G uints (entry + 1).
-#define RT_EMISSIVE_ENTRY_UINTS 16u
-#define RT_EMISSIVE_HEADER 4u
-
-uint rt_emissive_count() {
-	uint b = rt_light_grid[9];
-	return b == 0u ? 0u : rt_light_grid[b];
-}
-
-// The entry sampling geometry p_geometry_idx, plus 1; 0 when it is not sampled as a light.
-uint rt_emissive_entry_of(uint p_geometry_idx) {
-	uint b = rt_light_grid[9];
-	if (b == 0u) {
-		return 0u;
-	}
-	uint n = rt_light_grid[b];
-	if (p_geometry_idx >= rt_light_grid[b + 1u]) {
-		return 0u;
-	}
-	return rt_light_grid[b + RT_EMISSIVE_HEADER + n * RT_EMISSIVE_ENTRY_UINTS + p_geometry_idx];
-}
-
-uint rt_emissive_entry_base(uint p_entry) {
-	return rt_light_grid[9] + RT_EMISSIVE_HEADER + p_entry * RT_EMISSIVE_ENTRY_UINTS;
-}
-
-vec3 rt_emissive_to_world(uint p_base, vec3 p_obj) {
-	vec4 p = vec4(p_obj, 1.0);
-	return vec3(
-			dot(uintBitsToFloat(uvec4(rt_light_grid[p_base + 0u], rt_light_grid[p_base + 1u], rt_light_grid[p_base + 2u], rt_light_grid[p_base + 3u])), p),
-			dot(uintBitsToFloat(uvec4(rt_light_grid[p_base + 4u], rt_light_grid[p_base + 5u], rt_light_grid[p_base + 6u], rt_light_grid[p_base + 7u])), p),
-			dot(uintBitsToFloat(uvec4(rt_light_grid[p_base + 8u], rt_light_grid[p_base + 9u], rt_light_grid[p_base + 10u], rt_light_grid[p_base + 11u])), p));
-}
-
-// A cached LOD level's triangle table (RTClusters::StaticLevel::light_table): a 16-byte header {cluster count,
-// triangle count}, then per level cluster {first triangle, the level's triangles before it}.
-layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer RTEmissiveLevelTriangles {
-	uvec2 rows[];
-};
-
-// The p_n-th triangle of the geometry's light sampling set, as an index buffer triangle: a cached LOD level samples its
-// own triangles (the ones its BLAS holds, so a light sample lands on the surface rays hit), others the first
-// primitive_count triangles.
-uint rt_emissive_level_triangle(GeometryData p_geom, uint p_n) {
-	if (p_geom.emissive_triangles_address == 0ul) {
-		return p_n;
-	}
-	RTEmissiveLevelTriangles table = RTEmissiveLevelTriangles(p_geom.emissive_triangles_address);
-	uint count = table.rows[0].x;
-	if (count == 0u) {
-		return 0u;
-	}
-	uint lo = 0u;
-	uint hi = count;
-	while (lo + 1u < hi) {
-		uint mid = (lo + hi) >> 1u;
-		if (table.rows[2u + mid].y <= p_n) {
-			lo = mid;
-		} else {
-			hi = mid;
-		}
-	}
-	uvec2 row = table.rows[2u + lo];
-	return row.x + (p_n - min(row.y, p_n));
-}
-
-// A triangle's world-space corners.
-void rt_emissive_triangle(uint p_base, GeometryData p_geom, uint p_prim, out vec3 r_p0, out vec3 r_p1, out vec3 r_p2, out uint r_i0, out uint r_i1, out uint r_i2) {
-	get_triangle_indices_ex(p_geom, p_prim, r_i0, r_i1, r_i2);
-	r_p0 = rt_emissive_to_world(p_base, fetch_object_position(p_geom, r_i0));
-	r_p1 = rt_emissive_to_world(p_base, fetch_object_position(p_geom, r_i1));
-	r_p2 = rt_emissive_to_world(p_base, fetch_object_position(p_geom, r_i2));
-}
-
-// Solid-angle density with which lights_emissive_sample() picks the point p_light on triangle
-// (p0, p1, p2) of entry p_entry (index, not + 1), seen from p_from.
-float rt_emissive_pdf(uint p_entry, uint p_triangles, vec3 p0, vec3 p1, vec3 p2, vec3 p_from, vec3 p_light) {
-	vec3 c = cross(p1 - p0, p2 - p0);
-	float twice_area = length(c);
-	if (!(twice_area > 0.0)) {
-		return 0.0;
-	}
-	vec3 n = c / twice_area;
-	vec3 d = p_light - p_from;
-	float d2 = dot(d, d);
-	float cos_l = abs(dot(n, d)) * inversesqrt(max(d2, 1e-12));
-	if (!(cos_l > 1e-6)) {
-		return 0.0;
-	}
-	float prob = uintBitsToFloat(rt_light_grid[rt_emissive_entry_base(p_entry) + 15u]);
-	float pdf_area = prob / (float(p_triangles) * 0.5 * twice_area);
-	return pdf_area * d2 / cos_l;
-}
-
 // Solid-angle density with which sample_surface_continuation() draws L off the base, mirroring
 // its lobe choice: the specular lobe by GGX VNDF reflection, the diffuse one cosine-weighted.
 // Probability of a bounce ray passing through the surface (back lighting): the transmitted
@@ -1282,45 +1169,54 @@ float rt_mis_power(float p_this, float p_other) {
 	return (a + b) > 0.0 ? a / (a + b) : 1.0;
 }
 
-// One next event estimation sample of the emissive surfaces at a shaded point: an entry by
-// its probability, a triangle uniformly, a point on it uniformly, weighed against the bounce
+// One next event estimation sample of the emissive surfaces at a shaded point: a triangle by the
+// light it sends, a point on it uniformly, weighed against the bounce
 // ray by multiple importance sampling (power heuristic). Returns the contribution, shadowed.
 vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties material, uint p_shadow_mask, inout uint rng_state) {
 	uint b = rt_light_grid[9];
 	uint n = b == 0u ? 0u : rt_light_grid[b];
-	if (n == 0u) {
+	if (n == 0u || !(rt_emissive_total() > 0.0)) {
 		return vec3(0.0);
 	}
-	// The entry: binary search of the CDF.
-	float u = rand(rng_state);
-	uint lo = 0u;
-	uint hi = n - 1u;
-	while (lo < hi) {
-		uint mid = (lo + hi) >> 1u;
-		if (u < uintBitsToFloat(rt_light_grid[rt_emissive_entry_base(mid) + 14u])) {
-			hi = mid;
-		} else {
-			lo = mid + 1u;
-		}
+#ifdef RT_EMISSIVE_POOL
+	// One of the points drawn for the whole frame before the trace (emissive_pool.glsl), each as likely as the draw below.
+	uint r = rt_light_grid[10] + min(uint(rand(rng_state) * float(RT_EMISSIVE_POOL_RECORDS)), RT_EMISSIVE_POOL_RECORDS - 1u) * RT_EMISSIVE_POOL_UINTS;
+	float pdf_area = uintBitsToFloat(rt_light_grid[r + 3u]);
+	if (!(pdf_area > 0.0)) {
+		return vec3(0.0); // The point emits nothing.
 	}
-	uint entry = lo;
-	uint base = rt_emissive_entry_base(entry);
-	uint geometry_idx = rt_light_grid[base + 12u];
-	GeometryData geom = geometries[geometry_idx];
-	uint triangles = geom.primitive_count;
-	if (triangles == 0u) {
+	vec3 to_light = vec3(uintBitsToFloat(rt_light_grid[r]), uintBitsToFloat(rt_light_grid[r + 1u]), uintBitsToFloat(rt_light_grid[r + 2u])) - p_origin;
+	float dist = length(to_light);
+	if (!(dist > 1e-4)) {
 		return vec3(0.0);
 	}
-	uint prim = rt_emissive_level_triangle(geom, min(uint(rand(rng_state) * float(triangles)), triangles - 1u));
-	// A level built from streamed pages: the triangle's corners and attributes come from its page.
-	rt_resolve_streamed(geom, prim);
-	vec3 p0, p1, p2;
-	uint i0, i1, i2;
-	rt_emissive_triangle(base, geom, prim, p0, p1, p2, i0, i1, i2);
+	vec3 L = to_light / dist;
+	if (dot(N, L) <= 0.0 && !godotShadesBackfacingLight(material)) {
+		return vec3(0.0);
+	}
+	uint color = rt_light_grid[r + 4u];
+	if (!rt_emissive_faces(color >> 30u, oct_to_vec3(unpackSnorm2x16(rt_light_grid[r + 7u])), L)) {
+		return vec3(0.0);
+	}
+	float pdf_l = rt_emissive_solid_angle_pdf(pdf_area, oct_to_vec3(unpackSnorm2x16(rt_light_grid[r + 6u])), to_light);
+	if (!(pdf_l > 0.0) || isinf(pdf_l)) {
+		return vec3(0.0);
+	}
+	vec3 Le = vec3(color & 1023u, (color >> 10u) & 1023u, (color >> 20u) & 1023u) * (uintBitsToFloat(rt_light_grid[r + 5u]) / 1023.0) * scene_data_block.data.emissive_exposure_normalization;
+#else
+	RTEmissivePick pick;
+	if (!rt_emissive_pick(rand(rng_state), pick)) {
+		return vec3(0.0);
+	}
+	uint base = pick.base;
+	GeometryData geom = pick.geom;
+	uint i0 = pick.i0;
+	uint i1 = pick.i1;
+	uint i2 = pick.i2;
 	vec2 r = rand2(rng_state);
 	float sr = sqrt(r.x);
 	vec3 bary = vec3(1.0 - sr, sr * (1.0 - r.y), sr * r.y);
-	vec3 p_light = p0 * bary.x + p1 * bary.y + p2 * bary.z;
+	vec3 p_light = pick.p0 * bary.x + pick.p1 * bary.y + pick.p2 * bary.z;
 	vec3 to_light = p_light - p_origin;
 	float dist = length(to_light);
 	if (!(dist > 1e-4)) {
@@ -1330,9 +1226,8 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	if (dot(N, L) <= 0.0 && !godotShadesBackfacingLight(material)) {
 		return vec3(0.0);
 	}
-	vec3 c = cross(p1 - p0, p2 - p0);
 	// The surface's normal there, as a hit would shade it (mat3(gl_ObjectToWorldEXT), columns normalized).
-	vec3 n_light = normalize(c);
+	vec3 n_light = pick.normal;
 	if (geom.normal_byte_offset != OFFSET_NONE) {
 		vec3 n_obj = fetch_tbn(geom, i0, i1, i2, bary).normal;
 		vec3 n_world = vec3(
@@ -1345,20 +1240,16 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	}
 	// Bounce rays cull back faces: only the side they can hit emits towards p_origin. The
 	// front side is the one the vertex normals face (the back one for cull-front materials).
-	uint facing = rt_light_grid[base + 13u];
-	if ((facing & 1u) == 0u) {
-		bool towards = dot(n_light, -L) > 0.0;
-		if (towards == ((facing & 2u) != 0u)) {
-			return vec3(0.0);
-		}
+	if (!rt_emissive_faces(rt_light_grid[base + 13u], n_light, L)) {
+		return vec3(0.0);
 	}
-	float pdf_l = rt_emissive_pdf(entry, triangles, p0, p1, p2, p_origin, p_light);
+	float pdf_l = rt_emissive_solid_angle_pdf(pick.pdf_area, pick.normal, to_light);
 	if (!(pdf_l > 0.0) || isinf(pdf_l)) {
 		return vec3(0.0);
 	}
 
 	// The emitted radiance at the point, as a bounce ray hitting it would read it.
-	MaterialData mat = rt_entry_material(geometry_idx);
+	MaterialData mat = rt_entry_material(pick.geometry_idx);
 	vec2 uv = fetch_uv(geom, i0, i1, i2, bary);
 	vec2 uv2 = vec2(0.0);
 	if ((mat.flags & RT_MAT_FLAG_EMISSION_UV2) != 0u) {
@@ -1372,6 +1263,7 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	if (all(lessThanEqual(Le, vec3(0.0)))) {
 		return vec3(0.0);
 	}
+#endif // RT_EMISSIVE_POOL
 
 	vec3 brdf_diffuse, brdf_specular;
 	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
@@ -1468,12 +1360,11 @@ float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3
 		return 1.0;
 	}
 	GeometryData geom = geometries[p_geometry_idx];
-	uint triangles = max(geom.primitive_count, 1u);
 	rt_resolve_streamed(geom, p_prim);
 	vec3 p0, p1, p2;
 	uint i0, i1, i2;
 	rt_emissive_triangle(rt_emissive_entry_base(e - 1u), geom, p_prim, p0, p1, p2, i0, i1, i2);
-	float pdf_l = rt_emissive_pdf(e - 1u, triangles, p0, p1, p2, p_from, p_hit);
+	float pdf_l = rt_emissive_pdf(e - 1u, p0, p1, p2, p_from, p_hit);
 	return rt_mis_power(p_bsdf_pdf, pdf_l);
 }
 
@@ -1487,6 +1378,8 @@ float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3
 // r_flat: rt_shadow_flat for rt_shadow_origin(): the triangle's flat normal on the shaded side times its size, and how
 // hollow the surface is over it; 0 where it is not, or where the vertex normals lean over 25 degrees from the triangle
 // (bent on purpose, as on foliage cards).
+// A dice mesh's triangles are small flat pieces of a base triangle: the bend over each is close to none, but the surface
+// is as faceted as its base mesh, so both lifts are the base triangle's, at the hit's place on it.
 vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
 	r_flat = vec4(0.0);
 #ifdef ENABLE_INTERSECTION_SHADERS
@@ -1504,8 +1397,15 @@ vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
 	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul) {
 		return h.hit_pos;
 	}
+	const bool diced = (geom.flags & FLAG_DICED) != 0u;
 	uint i0, i1, i2;
-	get_triangle_indices(geom, i0, i1, i2);
+	if (diced) {
+		i0 = Uint32Buffer(packUint2x32(uvec2(geom.prev_vertex_address_lo, geom.prev_vertex_address_hi))).v[uint(RT_HIT_PRIMITIVE_ID)] * 3u;
+		i1 = i0 + 1u;
+		i2 = i0 + 2u;
+	} else {
+		get_triangle_indices(geom, i0, i1, i2);
+	}
 	vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
 	mat4x3 o2w = gl_ObjectToWorldEXT;
 	mat3 nm = mat3(normalize(o2w[0]), normalize(o2w[1]), normalize(o2w[2]));
@@ -1525,17 +1425,39 @@ vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
 	vec3 n0 = normalize(nm * t0.normal);
 	vec3 n1 = normalize(nm * t1.normal);
 	vec3 n2 = normalize(nm * t2.normal);
+	vec3 p = h.hit_pos;
+	if (diced) {
+		vec3 base_cross = cross(p1 - p0, p2 - p0);
+		float base_cross2 = dot(base_cross, base_cross);
+		if (!(base_cross2 > 0.0)) {
+			return p;
+		}
+		bary.y = clamp(dot(cross(p - p0, p2 - p0), base_cross) / base_cross2, 0.0, 1.0);
+		bary.z = clamp(dot(cross(p1 - p0, p - p0), base_cross) / base_cross2, 0.0, 1.0 - bary.y);
+		bary.x = 1.0 - bary.y - bary.z;
+	}
 	// Back faces of side-checked materials shade with the flipped normal: lift towards that side.
 	float side = dot(bary.x * n0 + bary.y * n1 + bary.z * n2, h.geometry_normal) < 0.0 ? -1.0 : 1.0;
 	n0 *= side;
 	n1 *= side;
 	n2 *= side;
-	vec3 p = h.hit_pos;
-	vec3 lift = bary.x * min(0.0, dot(p - p0, n0)) * n0 + bary.y * min(0.0, dot(p - p1, n1)) * n1 + bary.z * min(0.0, dot(p - p2, n2)) * n2;
+	// The hit's height over each corner's tangent plane.
+	vec3 rise = vec3(dot(p - p0, n0), dot(p - p1, n1), dot(p - p2, n2));
 	// Keep it local: a lift past a fraction of the triangle's size means a broken normal, not curvature.
 	float size = max(max(distance(p0, p1), distance(p1, p2)), distance(p2, p0));
 	vec3 e01 = normalize(p1 - p0), e12 = normalize(p2 - p1), e20 = normalize(p0 - p2);
 	float hollow = max(max(max(dot(e01, n0), -dot(e20, n0)), max(dot(e12, n1), -dot(e01, n1))), max(dot(e20, n2), -dot(e12, n2)));
+	if (diced) {
+		// The corners stand displaced by the relief, each by its own height, which their normals leave out: read
+		// against them, flat ground would count as bent and its relief's own shadows would be lifted away. The bend
+		// between two corners' normals along their edge does not have that tilt; along an arc each end rises over the
+		// other's tangent plane by half of it.
+		vec3 bend = 0.5 * vec3(dot(p1 - p0, n0 - n1), dot(p2 - p1, n1 - n2), dot(p0 - p2, n2 - n0));
+		rise = vec3(bary.y * bend.x + bary.z * bend.z, bary.z * bend.y + bary.x * bend.x, bary.x * bend.z + bary.y * bend.y);
+		hollow = 0.5 * max(max(dot(e01, n0 - n1), dot(e12, n1 - n2)), dot(e20, n2 - n0));
+	}
+	rise = min(vec3(0.0), rise);
+	vec3 lift = bary.x * rise.x * n0 + bary.y * rise.y * n1 + bary.z * rise.z * n2;
 	// Under half a degree the mesh is flat here (normals stored in 16 bits).
 	if (hollow > 0.01) {
 		vec3 flat_normal = cross(e01, e12);

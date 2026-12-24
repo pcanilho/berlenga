@@ -229,6 +229,10 @@ void Utilities::capture_timestamp(const String &p_name) {
 	RD::get_singleton()->capture_timestamp(p_name);
 }
 
+void Utilities::capture_shared_timestamp(const String &p_name) {
+	RD::get_singleton()->capture_shared_timestamp(p_name);
+}
+
 uint32_t Utilities::get_captured_timestamps_count() const {
 	return RD::get_singleton()->get_captured_timestamps_count();
 }

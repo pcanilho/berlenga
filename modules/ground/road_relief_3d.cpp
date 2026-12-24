@@ -552,6 +552,49 @@ bool RoadRelief3D::is_inlet_at(const Vector3 &p_world) const {
 	return inlet_mask[int(Math::round(v)) * grid_nx + int(Math::round(u))] != 0;
 }
 
+RoadRelief3D::SurfaceSampler RoadRelief3D::get_surface_sampler() const {
+	SurfaceSampler s;
+	if (is_inside_tree() && grid_nx >= 2 && grid_nz >= 2) {
+		s.road = this;
+		s.xf = get_global_transform();
+		s.inv = s.xf.affine_inverse();
+	}
+	return s;
+}
+
+bool RoadRelief3D::SurfaceSampler::sample(const Vector3 &p_world, float &r_height, float &r_pond, bool &r_inlet) const {
+	r_pond = 0.0f;
+	r_inlet = false;
+	if (!road) {
+		return false;
+	}
+	const Vector3 at = inv.xform(p_world);
+	if (at.x < 0.0f || at.x > road->length || Math::abs(float(at.z)) > 0.5f * road->width) {
+		return false;
+	}
+	Vector3 l = at;
+	for (int i = 0; i < 2; i++) { // As get_surface_height_at().
+		r_height = float(xf.xform(Vector3(l.x, road->_grid_height(float(l.x), float(l.z)), l.z)).y);
+		l = inv.xform(Vector3(p_world.x, r_height, p_world.z));
+	}
+	const int nx = road->grid_nx;
+	const int nz = road->grid_nz;
+	const float u = CLAMP(float(at.x) / road->grid_dx, 0.0f, float(nx - 1));
+	const float v = CLAMP((float(at.z) + 0.5f * road->width) / road->grid_dz, 0.0f, float(nz - 1));
+	if (road->pond.size() == uint32_t(nx * nz)) {
+		const int i = MIN(int(u), nx - 2);
+		const int j = MIN(int(v), nz - 2);
+		const float fx = u - i;
+		const float *r0 = &road->pond[j * nx + i];
+		const float *r1 = r0 + nx;
+		r_pond = Math::lerp(Math::lerp(r0[0], r0[1], fx), Math::lerp(r1[0], r1[1], fx), v - j);
+	}
+	if (road->inlet_mask.size() == uint32_t(nx * nz)) {
+		r_inlet = road->inlet_mask[int(Math::round(v)) * nx + int(Math::round(u))] != 0;
+	}
+	return true;
+}
+
 bool RoadRelief3D::contains(const Vector3 &p_world) const {
 	const Vector3 l = get_global_transform().affine_inverse().xform(p_world);
 	return l.x >= 0.0f && l.x <= length && Math::abs(float(l.z)) <= 0.5f * width;

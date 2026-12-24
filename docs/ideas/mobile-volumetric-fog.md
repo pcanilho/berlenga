@@ -48,9 +48,18 @@ look when it switches renderer.
 5. Off by default: `rendering/environment/volumetric_fog/mobile/enabled` (startup). Off keeps Mobile byte-identical
    and compiles no fog shaders. On a device without the compute features the fog needs, it stays off with a warning.
 
+With the fog off, `WeatherMap3D` hands its map-wide haze (rain, snow, aerosol) to the environment's exponential fog and
+the sky whole, from the camera on (`FogVolume::is_drawn_by_renderer()`): distance fades as on Forward+, but there are no
+shafts, no rain curtains, no local or valley fog, and the haze takes the sky's colour instead of being lit by the sun.
+`docs/bench/mobile_parity --subject=haze` checks the amount.
+
 Left for later: VoxelGI injection into the fog (Mobile has no `RenderBuffersGI`; the fog gets no VoxelGI), the
 temporal filter's history on tilers (kept as in Forward+, measure first), and the analytic Local-Fog-Volume style
 fallback for devices without compute.
+
+`FogVolume.pixel_distance` stays a Forward+ feature: its near march composites in compute over an RGBA16F colour buffer
+with storage, which Mobile's tile pass does not have. Mobile (and Forward+ with MSAA) therefore asks for the whole
+volume in the froxels (`VolumetricFogSettings::pixel_volumes` off), so the near part is softer but never missing.
 
 ## Checks
 

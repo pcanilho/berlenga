@@ -269,6 +269,16 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 		ubo.fog_sky_affect = render_scene_render->environment_get_fog_sky_affect(p_env);
 		ubo.fog_height_falloff = render_scene_render->environment_get_fog_height_falloff(p_env);
 		ubo.fog_height_start = render_scene_render->environment_get_fog_height_start(p_env);
+
+		if (!(ubo.flags & SCENE_DATA_FLAGS_USE_FOG)) {
+			// No fog at all for a shader that has fog compiled in: a path tracer variant built with fog stands in
+			// for the one without it until that is built (render_forward_clustered_pt.cpp).
+			ubo.fog_density = 0.0f;
+			ubo.fog_height_density = 0.0f;
+			ubo.fog_aerial_perspective = 0.0f;
+			ubo.fog_sun_scatter = 0.0f;
+			ubo.fog_sky_affect = 0.0f;
+		}
 	} else {
 		if (!(p_reflection_probe_instance.is_valid() && RendererRD::LightStorage::get_singleton()->reflection_probe_is_interior(p_reflection_probe_instance))) {
 			ubo.flags |= SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT;
@@ -340,7 +350,9 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	}
 
 	uniform_buffer = p_uniform_buffer;
-	RD::get_singleton()->buffer_update(uniform_buffer, 0, sizeof(UBODATA), &ubo);
+	if (uniform_buffer.is_valid()) { // Not for a shadow view that only wants scene_data_out.
+		RD::get_singleton()->buffer_update(uniform_buffer, 0, sizeof(UBODATA), &ubo);
+	}
 	if (scene_data_out) {
 		memcpy(scene_data_out, &ubo, sizeof(UBO));
 	}

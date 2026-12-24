@@ -23,6 +23,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/particles_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererRD;
 
@@ -184,7 +185,7 @@ void SmokeShadow::render(const Transform3D &p_camera, const PagedArray<RID> &p_l
 		clear.push_back(Color(0, 0, 0, 0));
 	}
 	// Timestamps around the pass: docs/bench/smoke_shadows prints the pass time (SMOKE_SHADOW_PASS).
-	RD::get_singleton()->capture_timestamp("Smoke Shadow Begin");
+	RENDER_TIMESTAMP_MEASURED("Smoke Shadow Begin");
 	RD::get_singleton()->draw_command_begin_label("Smoke shadow");
 	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_CLEAR_COLOR_ALL, clear);
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, pipelines[variant].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(framebuffer)));
@@ -261,7 +262,7 @@ void SmokeShadow::render(const Transform3D &p_camera, const PagedArray<RID> &p_l
 	}
 	RD::get_singleton()->draw_list_end();
 	RD::get_singleton()->draw_command_end_label();
-	RD::get_singleton()->capture_timestamp("Smoke Shadow End");
+	RENDER_TIMESTAMP_MEASURED("Smoke Shadow End");
 
 	light_storage->directional_smoke_shadow_set(light, textures[0], textures[1], world_to_map, wanted, float(depth_range));
 }
