@@ -3089,7 +3089,6 @@ bool SnowCover3D::_finish_background(bool p_wait) {
 		_emit_cornice_failures();
 		world->_apply_upload();
 		world->_publish_cells();
-		_publish_world_globals();
 	}
 	_apply_upload();
 	_publish_cells();
@@ -3280,6 +3279,9 @@ void SnowCover3D::_apply_upload() {
 		snow_texture->update(snow_image);
 	}
 	_publish_globals();
+	if (owner && owner->world == this) {
+		owner->_publish_world_globals(); // whoever wrote the world tier's map: the flag that snow lies on it goes with it
+	}
 }
 
 void SnowCover3D::_set_global(const StringName &p_name, const Variant &p_value, int p_type) {
@@ -3347,7 +3349,6 @@ void SnowCover3D::advance_world(float p_seconds) {
 		_emit_cornice_failures();
 	}
 	world->_upload();
-	_publish_world_globals();
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -4517,7 +4518,6 @@ void SnowCover3D::_make_world() {
 		}
 	}
 	world->_upload();
-	_publish_world_globals();
 }
 
 void SnowCover3D::_free_world() {
@@ -5844,7 +5844,6 @@ void SnowCover3D::_notification(int p_what) {
 						world_accum = 0.0;
 						_emit_cornice_failures();
 						world->_upload();
-						_publish_world_globals();
 					}
 				}
 				update_accum = 0.0;

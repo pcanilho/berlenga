@@ -1693,7 +1693,7 @@ void WeatherMap3D::_upload_row(uint32_t p_row, UploadPass *p_pass) {
 		fp[i * 4 + 2] = Math::make_half_float(rimed ? cell_rime_x[i] : 0.0f);
 		fp[i * 4 + 3] = Math::make_half_float(rimed ? cell_rime_z[i] : 0.0f);
 		any_wet = any_wet || s[i * 4 + 1] != 0;
-		any_frost = any_frost || (fp[i * 4 + 0] | fp[i * 4 + 2] | fp[i * 4 + 3]) != 0;
+		any_frost = any_frost || ((fp[i * 4 + 0] | fp[i * 4 + 2] | fp[i * 4 + 3]) & 0x7fff) != 0; // rime melts to -0 as well
 	}
 	if (any_wet) {
 		p_pass->wet.store(true, std::memory_order_relaxed);
