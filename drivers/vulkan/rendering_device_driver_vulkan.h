@@ -339,7 +339,7 @@ public:
 
 	struct BufferInfo {
 		VkBuffer vk_buffer = VK_NULL_HANDLE;
-		uint64_t offset = 0; // Where the buffer starts in vk_buffer: not 0 only for a range of a shared buffer.
+		uint64_t offset = 0; // Where the buffer starts in vk_buffer: not 0 only for a range of a shared buffer or of another one.
 		struct {
 			VmaAllocation handle = nullptr;
 			uint64_t size = UINT64_MAX;
@@ -352,6 +352,7 @@ public:
 		uint32_t frame_idx = UINT32_MAX;
 		SharedBuffer *shared = nullptr; // The shared buffer this one is a range of (allocation.handle is null then).
 		VmaVirtualAllocation shared_range = VK_NULL_HANDLE;
+		bool part = false; // buffer_create_range(): vk_buffer belongs to another buffer, which outlives this one.
 
 		bool is_dynamic() const { return frame_idx != UINT32_MAX; }
 	};
@@ -429,6 +430,7 @@ public:
 	LocalVector<uint32_t> texture_sharing_queue_family_indices; // Two or more: images are created CONCURRENT.
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) override final;
 	virtual void buffer_free(BufferID p_buffer) override final;
+	virtual BufferID buffer_create_range(BufferID p_buffer, uint64_t p_offset, uint64_t p_size) override final;
 	virtual uint64_t buffer_get_allocation_size(BufferID p_buffer) override final;
 	virtual String buffer_describe_device_address(uint64_t p_address) const override final;
 	virtual uint8_t *buffer_map(BufferID p_buffer) override final;

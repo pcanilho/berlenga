@@ -36,6 +36,7 @@ SWITCHES = {
     "clusters": [(GPU + "cluster_culling", "false")],
     "cluster_batch": [(GPU + "cluster_culling_batched", "false")],
     "multimesh_culling": [(GPU + "multimesh_culling", "false")],
+    "joined_draws": [(GPU + "multimesh_joined_draws", "false")],
     "occlusion": [(GPU + "occlusion_culling", "false")],
     "color_occlusion": [(GPU + "color_pass_occlusion", "false")],
     "prepass_occlusion": [(GPU + "prepass_occlusion", "false")],

@@ -226,6 +226,7 @@ private:
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
+		bool is_range = false; // A part of another buffer, whose memory it uses (index_buffer_create_range()).
 		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 		CreationSite creation_site; // Stands in for the name in that log until there is one.
 	};
@@ -973,6 +974,10 @@ public:
 	RID vertex_array_create(uint32_t p_vertex_count, VertexFormatID p_vertex_format, const Vector<RID> &p_src_buffers, const Vector<uint64_t> &p_offsets = Vector<uint64_t>());
 
 	RID index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, Span<uint8_t> p_data = {}, bool p_use_restart_indices = false, BitField<BufferCreationBits> p_creation_bits = 0, CreationSite p_site = CreationSite::current());
+	// A part of an immutable index buffer as an index buffer of its own, in the same memory: draws can take the whole and
+	// everything else the part. p_first_index is at a multiple of BUFFER_RANGE_ALIGNMENT bytes. Freed before p_index_buffer,
+	// or with it. Updating a part does not hold back draws from the whole. Only with SUPPORTS_BUFFER_RANGES.
+	RID index_buffer_create_range(RID p_index_buffer, uint32_t p_first_index, uint32_t p_index_count, CreationSite p_site = CreationSite::current());
 	RID _index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, const Vector<uint8_t> &p_data, bool p_use_restart_indices = false, BitField<BufferCreationBits> p_creation_bits = 0) {
 		return index_buffer_create(p_index_count, p_format, p_data, p_use_restart_indices, p_creation_bits, CreationSite::script());
 	}

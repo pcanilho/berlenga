@@ -241,6 +241,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SHADOW_TURNS_TOTAL, // Of shadow_views_total, those of cascades drawn only every few frames.
 	PERF_SHADOW_TURNS_MASKED_TOTAL, // Of those, drawn without the casters nothing seen receives, until the next turn.
 	PERF_SHADOW_KEPT_MOVERS_TOTAL, // Kept sun cascades that drew only what moves over them, over the run.
+	PERF_CULL_LEVEL_DRAWS, // Indirect draws of culled MultiMeshes that draw several levels of detail in a pass, one a level,
+	PERF_CULL_LEVEL_DRAWS_JOINED, // and those of them sent in one call with their MultiMesh's others.
 	PERF_FEATURE_MAX,
 };
 
@@ -523,6 +525,8 @@ inline Dictionary perf_features_get() {
 		"shadow_turns_total",
 		"shadow_turns_masked_total",
 		"shadow_kept_movers_total",
+		"cull_level_draws",
+		"cull_level_draws_joined",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

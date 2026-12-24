@@ -2967,7 +2967,7 @@ void RenderingDevice::buffer_get_device_address_ranges(LocalVector<BufferAddress
 	const auto append = [&](auto &p_owner) {
 		for (const RID &rid : p_owner.get_owned_list()) {
 			const Buffer *buffer = p_owner.get_or_null(rid);
-			if (buffer && buffer->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
+			if (buffer && !buffer->is_range && buffer->usage.has_flag(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
 				r_ranges.push_back({ rid, driver->buffer_get_device_address(buffer->driver_id), buffer->size });
 			}
 		}
@@ -5677,6 +5677,30 @@ RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferForm
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
 #endif
+	return id;
+}
+
+RID RenderingDevice::index_buffer_create_range(RID p_index_buffer, uint32_t p_first_index, uint32_t p_index_count, CreationSite p_site) {
+	_THREAD_SAFE_METHOD_
+
+	const IndexBuffer *whole = index_buffer_owner.get_or_null(p_index_buffer);
+	ERR_FAIL_NULL_V(whole, RID());
+	ERR_FAIL_COND_V_MSG(whole->is_range || whole->draw_tracker != nullptr, RID(), "Only an index buffer made with its data, and not a part of one itself, can have parts.");
+	ERR_FAIL_COND_V(p_index_count == 0 || uint64_t(p_first_index) + p_index_count > whole->index_count, RID());
+	const uint32_t index_size = whole->format == INDEX_BUFFER_FORMAT_UINT16 ? 2 : 4;
+	ERR_FAIL_COND_V((uint64_t(p_first_index) * index_size) % BUFFER_RANGE_ALIGNMENT != 0, RID());
+
+	IndexBuffer range = *whole; // The upload it waits for (transfer_worker_operation) included.
+	range.is_range = true;
+	range.index_count = p_index_count;
+	range.size = p_index_count * index_size;
+	range.driver_id = driver->buffer_create_range(whole->driver_id, uint64_t(p_first_index) * index_size, range.size);
+	ERR_FAIL_COND_V(!range.driver_id, RID());
+	range.debug_name = String();
+	range.creation_site = p_site;
+
+	RID id = index_buffer_owner.make_rid(range);
+	_add_dependency(id, p_index_buffer);
 	return id;
 }
 
@@ -10194,7 +10218,9 @@ void RenderingDevice::_free_pending_resources(int p_frame) {
 	while (frames[p_frame].buffers_to_dispose_of.front()) {
 		Buffer &buffer = frames[p_frame].buffers_to_dispose_of.front()->get();
 		driver->buffer_free(buffer.driver_id);
-		buffer_memory.sub(buffer.size);
+		if (!buffer.is_range) {
+			buffer_memory.sub(buffer.size);
+		}
 
 		frames[p_frame].buffers_to_dispose_of.pop_front();
 	}
@@ -10362,7 +10388,7 @@ void RenderingDevice::_log_memory_report() {
 	}
 	for (const RID &rid : index_buffer_owner.get_owned_list()) {
 		const IndexBuffer *buffer = index_buffer_owner.get_or_null(rid);
-		if (buffer == nullptr || !buffer->driver_id) {
+		if (buffer == nullptr || !buffer->driver_id || buffer->is_range) {
 			continue;
 		}
 		Entry entry;
@@ -11618,7 +11644,9 @@ void RenderingDevice::_free_rids(T &p_owner, const char *p_type) {
 				print_line(String(" - ") + resource_names[rid]);
 			}
 #endif
-			free_rid(rid);
+			if (p_owner.owns(rid)) { // Not gone with one before it, as a part of an index buffer goes with the whole.
+				free_rid(rid);
+			}
 		}
 	}
 }
