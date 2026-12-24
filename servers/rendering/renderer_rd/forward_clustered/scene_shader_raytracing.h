@@ -348,6 +348,9 @@ public:
 	static constexpr int RT_PARAM_PRECIP_NOSE_BASE = 86;
 	// WeatherMap3D's 10 m wind (weather_wind_map) over the wetness rect, for the rain a face catches. 0 = none.
 	static constexpr int RT_PARAM_WIND_MAP = 89;
+	// rendering/pathtracing/opacity_micromap_2state_shadow_footprint: the pixel footprint (m) from which light shadow
+	// rays read the opacity micromaps in their two-state form (rt_shadow_omm_flags(); 0 = off).
+	static constexpr int RT_PARAM_OMM_SHADOW_FOOTPRINT = 90;
 	// The camera cut-out round the player (camera_cutout, camera_cutout_floor): target (world), radius (m, 0 none), floor.
 	static constexpr int RT_PARAM_CUTOUT_X = 92;
 	static constexpr int RT_PARAM_CUTOUT_Y = 93;
@@ -719,6 +722,7 @@ public:
 		bool uses_scene_depth = false; // Reads SCENE_DEPTH; gates the rt_scene_depth imageLoad
 		bool uses_instance_custom = false; // Gates the MultiMesh custom-data buffer read.
 		bool uses_custom_attribs = false; // Reads CUSTOM0-3: gates their vertex fetch (GeometryData::custom_layout).
+		bool albedo_opacity = false; // render_mode rt_opacity_albedo, and nothing else cuts the surface or lets light through its solid parts.
 		bool rest_variants = false; // render_mode rt_vertex_rest_variants: gates the read of a rested copy's hit.
 		bool is_procedural = false; // Uses intersection shader instead of triangle geometry
 		String render_mode_defines; // The render modes the hit shading reads (hair_strands, hair_cards, sss_mode_skin).

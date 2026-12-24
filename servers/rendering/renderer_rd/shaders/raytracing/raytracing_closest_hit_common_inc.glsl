@@ -414,6 +414,10 @@ HitData compute_hit_data() {
 #endif
 	{
 		rt_texture_cone(geom, h.geometry_normal, uv0, uv1, uv2);
+#if defined(RT_OMM_2STATE_INDIRECT) || defined(RT_OMM_2STATE_EMULATE)
+		// The cone keeps the eye's spread over bounces, right for a mirror; a diffuse bounce's sample stands for far more.
+		rt_omm_shadow_footprint = get_total_bounces(payload.packed_bounces_flags) > 0u && rt_ray_is_diffuse(payload.packed_bounces_flags) ? 1e9 : rt_cone_width;
+#endif
 #ifdef RT_TEXTURE_STREAMING
 		if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u) {
 			rt_streaming_report(h.geometry_idx);

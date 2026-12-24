@@ -9459,17 +9459,16 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 			mat.flags |= RT_MAT_FLAG_NO_RAY_QUERY_ALPHA;
 		}
 		// render_mode rt_opacity_albedo: shadow rays (inline, raytracing_shadow_inline_inc.glsl) test hit group 0's
-		// albedo alpha against the shader's threshold instead of running its any-hit as a callable. Only for a cut-out
-		// that nothing else changes: no other discard (the camera cut-out never runs in the tracer), no medium (its
-		// cut surface filters light), no swept spheres, no intersection shader.
+		// albedo alpha against the shader's threshold instead of running its any-hit as a callable, and its own any-hit
+		// does the same (RT_ALBEDO_OPACITY). Only for a cut-out that nothing else changes: no other discard (the camera
+		// cut-out never runs in the tracer), no medium (its cut surface filters light), no swept spheres, no
+		// intersection shader (CustomShaderEntry::albedo_opacity).
 		mat.shadow_opacity.threshold = 0;
 		mat.shadow_opacity.albedo = 0;
 		{
-			const SceneShaderForwardClustered::ShaderData *sd = static_cast<const SceneShaderForwardClustered::ShaderData *>(material_storage->material_get_shader_data(p_material_rid));
 			// As the 8 Dec opaque-traversal branch had it (lavapipe parity at the noise floor): a cut-out surface is cut or
 			// opaque for shadows, its BACKLIGHT and TRANSMISSION only reach the shadow where it is not cut.
-			if (cse && sd && sd->rt_opacity_albedo && cse->uses_alpha_clip && !cse->bounds_medium && !cse->is_procedural && !sd->hair_strands &&
-					(!sd->uses_discard || sd->discard_only_camera_cutout)) {
+			if (cse && cse->albedo_opacity) {
 				mat.shadow_opacity.threshold = rt_half(mat_data->alpha_scissor_threshold);
 				mat.shadow_opacity.albedo = 1;
 			}
@@ -17341,6 +17340,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		}
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DLSS_RR_CURVED_MIRRORS] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/curved_mirror_motion") ? 1.0f : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SHADOW_ROULETTE] = CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/shadow_transmittance_roulette"), 0.0f, 1.0f);
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_OMM_SHADOW_FOOTPRINT] = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/opacity_micromap_2state_shadow_footprint"), 0.0f);
 		// Thin casters flagged opaque at start-up stay so: a share of 0 would then black out the light through them.
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_THIN_SHADOW_SHARE] = SceneShaderRaytracing::thin_casters_opaque() ? CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/thin_shadow_ray_share"), 0.05f, 1.0f) : 0.0f;
 

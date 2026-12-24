@@ -4146,7 +4146,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/displacement_off_view_scale", PROPERTY_HINT_RANGE, "1,64,0.01,or_greater"), 5.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/displacement_triangle_budget", PROPERTY_HINT_RANGE, "0,67108864,1,or_greater"), 4194304);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/displacement_multimesh_copies", PROPERTY_HINT_RANGE, "0,1024,1,or_greater"), 64);
+	GLOBAL_DEF_RST("rendering/pathtracing/albedo_opacity_any_hit", true);
 	GLOBAL_DEF("rendering/pathtracing/opacity_micromap_2state_sky_visibility", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_2state_shadow_footprint", PROPERTY_HINT_RANGE, "0,0.1,0.0001,or_greater,suffix:m"), 0.0);
 	GLOBAL_DEF("rendering/pathtracing/cluster_merged_multimesh", false);
 	GLOBAL_DEF("rendering/pathtracing/cluster_lod_static", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/cull_max_distance", PROPERTY_HINT_RANGE, "0,100000,1,or_greater,suffix:m"), 0.0);
