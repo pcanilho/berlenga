@@ -46,6 +46,7 @@
 #include "servers/rendering/rendering_method.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/rendering_server_types.h"
+#include "servers/rendering/storage/shadow_turns.h"
 #include "servers/rendering/storage/utilities.h"
 
 class RenderingLightCuller;
@@ -1330,6 +1331,16 @@ public:
 	LocalVector<InstanceCullResult> scene_cull_result_threads;
 
 	RendererSceneRender::RenderShadowData render_shadow_data[MAX_UPDATE_SHADOWS];
+	// Whose turn it is among the first sun's kept cascades, by what each costs on the GPU. Of one viewport: two that draw into the atlas
+	// in turn keep nothing.
+	struct MeasuredTurns {
+		ShadowTurns turns;
+		RID viewport;
+		RID light;
+		uint64_t frame = 0; // The last drawn by them.
+		bool on = false;
+	} measured_turns;
+	bool _shadow_turns_measured() const;
 	uint64_t directional_atlas_draws = 0; // How many views have drawn into the directional lights' atlas, which they share.
 	// How long a caster stays among a shadow's moving casters after it last changed.
 	static constexpr uint64_t SHADOW_MOVING_FRAMES = 90;
@@ -1969,6 +1980,8 @@ public:
 	void set_scene_render(RendererSceneRender *p_scene_render);
 
 	virtual void update_visibility_notifiers();
+	virtual bool viewport_wants_gpu_time(RID p_viewport) const override;
+	virtual void viewport_set_gpu_time(RID p_viewport, uint64_t p_frame, float p_msec) override;
 
 	/* INTERPOLATION */
 

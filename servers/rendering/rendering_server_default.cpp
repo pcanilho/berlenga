@@ -194,7 +194,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 
 			String name = RSG::utilities->get_captured_timestamp_name(i);
 
-			if (name.begins_with("vp_")) {
+			if (name.begins_with("vp_") || name.begins_with(">vp_") || name.begins_with("<vp_")) {
 				RSG::viewport->handle_timestamp(name, time_cpu, time_gpu);
 			}
 

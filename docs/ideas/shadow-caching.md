@@ -444,3 +444,35 @@ viewport, and the cascade's rectangle must follow from the same size, number of 
 of splits. Counting draws against frames is not enough: a view that skips the frame on which another draws has as many draws
 as frames. `--other-view=0 --mover-to=0` draws that case: the far shadows were gone for two frames (16.5 dB in the
 worst tile), and are at 51 dB and up now.
+
+## Turns by measured cost (24 Dec 2026)
+
+RTX 4090, main batch 4, the bamboo meadow in raster with the wind blowing, 1920x1080 to 2560x1440, `--fixed-fps 30`: every second
+frame took 3.2 ms longer (16.8 and 20 ms, mean 18.3). With the shadows' compute raster off the two differed by 1.6 ms only: the
+second cascade had been put on the even frames to fill them, since the clouds draw two frames' rays on every odd one
+(`rendering/environment/sky/alternate_frames`), and in compute it became too cheap for that. At 30 frames a second the last two
+cascades are drawn on every odd frame as well, beside the clouds, as four frames are then too long to keep them. So a fixed
+order suits one set of costs at one rate, and each speed-up of either side undoes it.
+
+What others do: Unreal scales virtual shadow maps, Lumen and others by budgets of their own, from the GPU's times
+(`DynamicRenderScaling::FBudget`, RenderCore); it changes how much is drawn, not when. The Great Circle's order is fixed (above).
+Nothing published was found that chooses the turns by cost.
+
+`rendering/lights_and_shadows/directional_shadow/far_cascades_measured_turns` (on; `ShadowTurns`, servers/rendering/storage/shadow_turns.h):
+
+- Two timestamps around the viewport give the GPU time of each frame, as dynamic resolution takes it: none inside the frame, where
+  each would hold passes apart that run together, and none per cascade, since cascades are drawn together.
+- Frames repeat every four. While the four medians of 32 frames differ by less than 2% or 0.2 ms, or by no more than chance, nothing
+  happens.
+- Else each kept cascade takes another turn for 24 frames. It is drawn as often as before, so a trial costs nothing on average. Least
+  squares over those frames, by which cascades each drew, give a cost for each of the four frames and for each cascade, beside a
+  steady drift for a camera that walks. Frames far from the fit are left out.
+- Of the 32 ways to give turns, the one with the shortest longest frame is taken, if it gains 2%.
+- It looks again when the medians leave what was predicted, at most every 600 frames, and less often while trials change nothing.
+- A camera that turns has every cascade drawn in every frame: nothing can be told apart then, and nothing changes.
+
+Not timed on the 4090 yet. The mean stays the same; what can move is the kept cascades' share, so the clouds' frames may stay the
+longest: the nearest cascade is drawn in every frame.
+
+Off on a CPU device, whose launches are compared with each other; `BERLENGA_SHADOW_TURNS=1` turns it on there, `0` off anywhere.
+`--verbose` prints the costs after each trial. Tests: `tests/servers/rendering/test_shadow_turns.cpp`.
