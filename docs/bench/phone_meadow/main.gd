@@ -3,21 +3,27 @@ extends "res://phone_scene.gd"
 # and on again in one launch, over the same camera path. Compare a block only with its neighbours: phones change their
 # clocks. All plants are the engine's own.
 #   occlusion  rendering/gpu_driven/occlusion_culling_mobile, from between the plants: a bank hides a quarter of them
-#   thin       the same from above them, where little is hidden
-#              Both with occlusion_culling_mobile_min_hidden at 0, so that it never rests: the times and *_hidden_ktris
+#   leaves     rendering/gpu_driven/part_culling: the bamboos' twigs tested one by one, or drawn with their culm: most are above the picture
+#   thin       occlusion again from above the plants, where little is hidden
+#              These with occlusion_culling_mobile_min_hidden at 0, so that it never rests: the times and *_hidden_ktris
 #              say where the second pass starts to pay, which is what that setting's default should be.
 #   movers     rendering/lights_and_shadows/directional_shadow/kept_cascades_draw_movers
-# --quick is for software drivers, --look saves one still and ends.
+# First it stands still and compares the pictures with each of the first two switches off and on: they must be the same.
+# --quick is for software drivers (fewer plants, nearer shadows, each switch once each way), --look saves one still and ends.
 
 const OCCLUSION := "rendering/gpu_driven/occlusion_culling_mobile"
 const OCCLUSION_MIN := "rendering/gpu_driven/occlusion_culling_mobile_min_hidden"
+const LEAVES := "rendering/gpu_driven/part_culling"
 const MOVERS := "rendering/lights_and_shadows/directional_shadow/kept_cascades_draw_movers"
 const SIZE := 96.0
 const SETTLE := 4.0
 const LAP := 8.0 # Seconds of the camera's path: a block is whole laps.
 const LAPS := 2
+const QUICK_FRAMES := 6
+const STILL_FRAMES := 24 # Counts are read back some frames later, and the second one decides who takes part.
 # Preset, metres between two plants of the kind.
 const PLANTS := [
+	[PlantGenerator.PRESET_BAMBOO, 4.0],
 	[PlantGenerator.PRESET_BRACKEN, 1.4],
 	[PlantGenerator.PRESET_MUGWORT, 1.2],
 	[PlantGenerator.PRESET_KNAPWEED, 1.0],
@@ -25,9 +31,8 @@ const PLANTS := [
 	[PlantGenerator.PRESET_COCKSFOOT, 0.6],
 ]
 
-var _laps := LAPS
-var _lap := LAP
-var _settle := SETTLE
+var _quick := false
+var _rounds := 2 # How often a switch goes off and on.
 var _eye := 0.9
 var _walkers: Array[MeshInstance3D] = []
 
@@ -50,9 +55,11 @@ func _ready() -> void:
 	sun.rotation_degrees = Vector3(-40, 150, 0)
 	# Tall screens draw many pixels: about 720 lines, as a game on such a phone would.
 	get_viewport().scaling_3d_scale = clampf(720.0 / minf(get_window().size.x, get_window().size.y), 0.25, 1.0)
-	if "--quick" in OS.get_cmdline_user_args(): # A software driver: only that it runs.
+	_quick = "--quick" in OS.get_cmdline_user_args() # A software driver: only that it runs.
+	if _quick:
 		get_viewport().scaling_3d_scale *= 0.25
-		_laps = 1
+		sun.directional_shadow_max_distance = 30.0
+		_rounds = 1
 	_ground()
 	_plants()
 	for i in 12:
@@ -67,13 +74,18 @@ func _ready() -> void:
 		await shot("look")
 		finish()
 		return
-	await _block("warm_up", _settle)
+	await _block("warm_up", SETTLE)
 	ProjectSettings.set_setting(OCCLUSION_MIN, 0.0)
+	await _same_pictures()
 	await _pairs("occlusion", OCCLUSION)
-	check(report.occlusion_on2_split_frames > 0, "between the plants the second pass runs")
-	check(report.occlusion_on2_hidden_ktris > 0, "and leaves plants out")
-	check(report.occlusion_off2_split_frames == 0, "off, it doesn't run")
+	check(report["occlusion_on%d_split_frames" % _rounds] > 0, "between the plants the second pass runs")
+	check(report["occlusion_on%d_hidden_ktris" % _rounds] > 0, "and leaves plants out")
+	check(report["occlusion_off%d_split_frames" % _rounds] == 0, "off, it doesn't run")
 	await shot("between")
+
+	await _pairs("leaves", LEAVES)
+	check(report["leaves_on%d_parts_tested" % _rounds] > 0, "twigs are tested one by one")
+	check(report["leaves_off%d_parts_tested" % _rounds] == 0, "off, they aren't")
 
 	_eye = 6.0
 	await _pairs("thin", OCCLUSION)
@@ -89,17 +101,42 @@ func _process(_delta: float) -> void:
 	_move()
 
 
+func _same_pictures() -> void:
+	set_process(false)
+	var stills: Array[Image] = []
+	for step: Array in [["whole", false, false], ["plants", true, false], ["leaves", true, true]]:
+		ProjectSettings.set_setting(OCCLUSION, step[1])
+		ProjectSettings.set_setting(LEAVES, step[2])
+		await _wait(0.0, STILL_FRAMES)
+		stills.append(await shot(step[0]))
+		var counters := RenderingServer.get_perf_feature_counters()
+		check((counters.mobile_occlusion > 0) == step[1] and (counters.parts_tested > 0) == step[2], "the still \"%s\" is drawn that way" % step[0])
+	for i in [1, 2]:
+		var share := changed(stills[0], stills[i])
+		number("still_changed_" + ["", "plants", "leaves"][i], share)
+		check(share < 0.0005, "hidden %s left out: the same picture (%.5f of it differs)" % [["", "plants", "leaves"][i], share])
+	set_process(true)
+
+
 func _pairs(p_name: String, p_setting: String) -> void:
-	for i in 2:
+	for i in _rounds:
 		for on in [false, true]:
 			ProjectSettings.set_setting(p_setting, on)
-			await _block("%s_%s%d" % [p_name, "on" if on else "off", i + 1], _lap * _laps)
+			await _block("%s_%s%d" % [p_name, "on" if on else "off", i + 1], LAP * LAPS)
 	ProjectSettings.set_setting(p_setting, true)
 
 
-# Real seconds: --fixed-fps counts others.
+# Real seconds, as --fixed-fps counts others, and enough frames for the counts to be read back.
+func _wait(p_seconds: float, p_frames: int) -> void:
+	var began := Time.get_ticks_usec()
+	var frames := 0
+	while frames < p_frames or (not _quick and Time.get_ticks_usec() - began < p_seconds * 1e6):
+		await get_tree().process_frame
+		frames += 1
+
+
 func _block(p_key: String, p_seconds: float) -> void:
-	await get_tree().create_timer(_settle, true, false, true).timeout
+	await _wait(SETTLE, STILL_FRAMES)
 	var viewport := get_viewport().get_viewport_rid()
 	var gpu := []
 	var frame := []
@@ -108,7 +145,7 @@ func _block(p_key: String, p_seconds: float) -> void:
 	var first := RenderingServer.get_perf_feature_counters()
 	var began := Time.get_ticks_usec()
 	var last := began
-	while Time.get_ticks_usec() - began < p_seconds * 1e6:
+	while frame.size() < QUICK_FRAMES or (not _quick and Time.get_ticks_usec() - began < p_seconds * 1e6):
 		await get_tree().process_frame
 		var now := Time.get_ticks_usec()
 		frame.append((now - last) / 1000.0)
@@ -129,13 +166,15 @@ func _block(p_key: String, p_seconds: float) -> void:
 	number(p_key + "_frames", frame.size())
 	number(p_key + "_split_frames", split)
 	number(p_key + "_hidden_ktris", hidden[hidden.size() / 2])
+	number(p_key + "_parts_tested", after.parts_tested)
+	number(p_key + "_parts_drawn", after.parts_drawn)
 	number(p_key + "_ktris", RenderingServer.viewport_get_render_info(viewport, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME) / 1000)
 	print("  %s: %s ms GPU, %s fps, split in %d of %d frames, %d thousand triangles hidden" % [p_key, report[p_key + "_gpu_ms"], report[p_key + "_fps"], split, frame.size(), report[p_key + "_hidden_ktris"]])
 
 
 # A slow loop between the plants, the same in every block to the second.
 func _move() -> void:
-	var a := Time.get_ticks_msec() / 1000.0 / _lap * TAU
+	var a := Time.get_ticks_msec() / 1000.0 / LAP * TAU
 	var at := Vector3(3.0 * cos(a), 0.0, 3.0 * sin(a))
 	at.y = height(at.x, at.z) + _eye
 	var ahead := Vector3(0.25 * sin(a), -0.02 if _eye < 2.0 else -0.35, -1.0)
@@ -185,7 +224,7 @@ func _plants() -> void:
 		gen.apply_preset_colors()
 		var one := PlantSpecies.new()
 		one.meshes = [gen.generate()]
-		one.spacing = plant[1]
+		one.spacing = plant[1] * (1.5 if _quick else 1.0)
 		one.footprint = 0.1
 		species.append(one)
 	biome.species = species

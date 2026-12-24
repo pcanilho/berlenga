@@ -156,58 +156,58 @@ void RenderForwardMobile::_mm_cull_begin() {
 			views += vformat("%s%s%s:%d", v ? "," : "", c.stat_views[v].x > 0.0 ? vformat("%.0fm", c.stat_views[v].x) : String("lamp"), c.stat_views[v].y > 0.0 ? "/kept" : "", view_triangles[v + 1]);
 		}
 		print_line(vformat("MM_CULL mobile jobs=%d commands=%d instances=%d drawn=%d bands=%s camera_triangles=%d shadow_triangles=%d shadow_views=%s", c.jobs_dispatched, c.commands_dispatched, total, drawn, bands, triangles[0], triangles[1], views));
+		uint64_t hidden_part_triangles = 0;
 		if (c.two_phase_ran) {
 			const uint32_t part = c.job_capacity * MM_CULL_MAX_BANDS;
 			const Vector<uint8_t> all = RD::get_singleton()->buffer_get_data(c.counter_buffer);
 			const uint32_t *counters = reinterpret_cast<const uint32_t *>(all.ptr());
 			uint64_t records[4] = {}; // the camera's: kept, by phase one, hidden, rejected by phase one
-			for (uint32_t i = 0; i < c.two_phase_jobs * MM_CULL_MAX_BANDS; i++) {
+			for (uint32_t i = 0; i < c.camera_jobs * MM_CULL_MAX_BANDS; i++) {
 				for (uint32_t p = 0; p < 4; p++) {
 					records[p] += counters[p * part + i];
 				}
 			}
 			uint32_t taking_part = 0;
-			for (uint32_t i = 0; i < c.two_phase_jobs; i++) {
+			for (uint32_t i = 0; i < c.camera_jobs; i++) {
 				taking_part += c.jobs[i].reject_offset != 0xFFFFFFFF;
 			}
 			uint64_t hidden_triangles = 0;
-			uint64_t hidden_part_triangles = 0;
 			uint64_t phase_two_triangles = 0;
 			LocalVector<uint32_t> surfaces; // that share a counter: each counted the same hidden parts
-			surfaces.resize_initialized(c.two_phase_jobs * MM_CULL_MAX_BANDS);
-			for (uint32_t i = 0; i < c.two_phase_commands; i++) {
+			surfaces.resize_initialized(c.camera_jobs * MM_CULL_MAX_BANDS);
+			for (uint32_t i = 0; i < c.camera_commands; i++) {
 				surfaces[c.command_counters[i]]++;
 			}
-			for (uint32_t i = 0; i < c.two_phase_commands; i++) {
+			for (uint32_t i = 0; i < c.camera_commands; i++) {
 				const uint32_t k = c.command_counters[i];
 				const uint64_t each = uint64_t(c.commands[i * 5] / 3) * c.command_parts[i];
 				hidden_triangles += each * counters[MM_CULL_HIDDEN_PART * part + k];
 				hidden_part_triangles += uint64_t(c.commands[i * 5] / 3) * counters[MM_CULL_HIDDEN_PARTS_PART * part + k] / surfaces[k];
 				phase_two_triangles += each * (counters[k] - counters[part + k]);
 			}
-			if (!c.part_jobs.is_empty()) {
-				// Tested, kept and past the lists' room, both phases, and what the camera's draws come to with them.
-				const Vector<uint8_t> range_bytes = RD::get_singleton()->buffer_get_data(c.part_range_buffer);
-				const uint32_t *header = reinterpret_cast<const uint32_t *>(range_bytes.ptr());
-				const uint32_t *ranges = header + MULTIMESH_CULL_PART_HEADER_UINTS;
-				uint64_t whole = 0;
-				uint64_t listed = 0;
-				for (uint32_t i = 0; i < c.two_phase_commands; i++) {
-					const uint32_t k = c.command_counters[i];
-					if ((c.jobs[k / MM_CULL_MAX_BANDS].assembly[3] >> 8) == 0) {
-						continue;
-					}
-					whole += uint64_t(c.commands[i * 5] / 3) * c.command_parts[i] * counters[k];
-					for (const uint32_t at : { i, c.command_capacity + i }) {
-						const uint32_t *r = ranges + at * MULTIMESH_CULL_PART_RANGE_UINTS;
-						listed += uint64_t(c.commands[i * 5] / 3) * (r[0] == 0xFFFFFFFF ? r[1] : r[4]);
-					}
-				}
-				print_line(vformat("OCCLUSION mobile parts jobs=%d tested=%d kept=%d uncut=%d groups=%d of %d triangles=%d of %d hidden_triangles=%d", c.part_jobs.size(), header[8], header[9], header[10], header[3], c.part_group_capacity, listed, whole, hidden_part_triangles));
-			}
-			print_line(vformat("OCCLUSION mobile tested=%d jobs=%d of %d phase_one=%d rejected=%d phase_two=%d hidden=%d phase_two_triangles=%d hidden_triangles=%d", int(c.two_phase_tested), taking_part, c.two_phase_jobs, records[1], records[3], records[0] - records[1], records[2], phase_two_triangles, hidden_triangles));
+			print_line(vformat("OCCLUSION mobile tested=%d jobs=%d of %d phase_one=%d rejected=%d phase_two=%d hidden=%d phase_two_triangles=%d hidden_triangles=%d", int(c.two_phase_tested), taking_part, c.camera_jobs, records[1], records[3], records[0] - records[1], records[2], phase_two_triangles, hidden_triangles));
 		} else {
 			print_line("OCCLUSION mobile off");
+		}
+		if (!c.part_jobs.is_empty()) {
+			// Tested, kept and past the lists' room, in both phases if there are two, and what the camera's draws come to with them.
+			const Vector<uint8_t> range_bytes = RD::get_singleton()->buffer_get_data(c.part_range_buffer);
+			const uint32_t *header = reinterpret_cast<const uint32_t *>(range_bytes.ptr());
+			const uint32_t *ranges = header + MULTIMESH_CULL_PART_HEADER_UINTS;
+			uint64_t whole = 0;
+			uint64_t listed = 0;
+			for (uint32_t i = 0; i < c.camera_commands; i++) {
+				const uint32_t k = c.command_counters[i];
+				if ((c.jobs[k / MM_CULL_MAX_BANDS].assembly[3] >> 8) == 0) {
+					continue;
+				}
+				whole += uint64_t(c.commands[i * 5] / 3) * c.command_parts[i] * kept[k];
+				for (uint32_t p = 0; p < (c.two_phase_ran ? 2 : 1); p++) {
+					const uint32_t *r = ranges + (p * c.command_capacity + i) * MULTIMESH_CULL_PART_RANGE_UINTS;
+					listed += uint64_t(c.commands[i * 5] / 3) * (r[0] == 0xFFFFFFFF ? r[1] : r[4]);
+				}
+			}
+			print_line(vformat("OCCLUSION mobile parts jobs=%d tested=%d kept=%d uncut=%d groups=%d of %d triangles=%d of %d hidden_triangles=%d", c.part_jobs.size(), header[8], header[9], header[10], header[3], c.part_group_capacity, listed, whole, hidden_part_triangles));
 		}
 	}
 	if (c.perf_counted) {
@@ -222,8 +222,8 @@ void RenderForwardMobile::_mm_cull_begin() {
 	c.two_phase_ran = false;
 	c.two_phase_tested = false;
 	c.occlusion_data = nullptr;
-	c.two_phase_jobs = 0;
-	c.two_phase_commands = 0;
+	c.camera_jobs = 0;
+	c.camera_commands = 0;
 	if (!_mm_cull_enabled()) {
 		return;
 	}
@@ -585,7 +585,8 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.assembly[1] = p_lod_index;
 		job.assembly[2] = bands > 1 ? band_skip : 0;
 		job.assembly[3] = parts ? shadow_only_levels : 0;
-		if (parts && rejects) {
+		// (Not a blended surface's: the kept parts' list is in no order.)
+		if (parts && !c.view_shadow && !ordered && (rejects || _mm_cull_view_cuts(inst->transformed_aabb))) {
 			job.assembly[3] |= _mm_cull_part_job(inst, job, layout.motion_margin, room) << 8;
 		}
 		c.list_used += uint32_t(entries);
@@ -642,14 +643,17 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 	}
 	const bool two_phase = c.two_phase_ran && !p_shadows;
 	const uint32_t counter_part = c.job_capacity * MM_CULL_MAX_BANDS;
+	if (!p_shadows) {
+		c.camera_jobs = job_count;
+		c.camera_commands = command_count;
+	}
 	if (two_phase) {
-		c.two_phase_jobs = job_count;
-		c.two_phase_commands = command_count;
 		for (uint32_t p = 1; p < MM_CULL_COUNTER_PARTS; p++) {
 			rd->buffer_clear(c.counter_buffer, p * counter_part * sizeof(uint32_t), job_count * MM_CULL_MAX_BANDS * sizeof(uint32_t));
 		}
 	}
-	if (two_phase && !c.part_jobs.is_empty()) {
+	const bool part_lists = !p_shadows && !c.part_jobs.is_empty();
+	if (part_lists) {
 		const uint32_t header[MULTIMESH_CULL_PART_HEADER_UINTS] = { 0, 1, 1, 0, 0, c.part_group_capacity, c.list_capacity, c.list_capacity + c.part_group_capacity, 0, 0, 0, 0 };
 		rd->buffer_update(c.part_range_buffer, 0, sizeof(header), header);
 		rd->buffer_update(c.part_job_buffer, 0, c.part_jobs.size() * sizeof(MultiMeshCullPartJobRD), c.part_jobs.ptr());
@@ -704,10 +708,9 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 		}
 	}
 	if (command_count > c0) {
-		if (two_phase) {
-			_mm_parts_dispatch(list, run, c.occlusion_set);
+		if (part_lists) {
+			_mm_parts_dispatch(list, run, command_count, c.occlusion_set);
 		}
-		const bool part_lists = two_phase && !c.part_jobs.is_empty();
 		rd->compute_list_bind_compute_pipeline(list, part_lists ? c.pipeline_part_fill : c.pipeline_fill);
 		rd->compute_list_bind_uniform_set(list, part_lists ? c.parts_set : c.frame_set, 0);
 		uint32_t push[8] = { c0, command_count, run, 0, 0, counter_part, 0, 0 };
