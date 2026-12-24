@@ -266,8 +266,12 @@ do_run() {
 do_run_device() {
 	local dir=$1 out=$2 limit=${3:-900}
 	mkdir -p "$out"
-	"$adb" uninstall $app > /dev/null 2>&1 || true
-	"$adb" install -t "$dir/app.apk" > "$out/install.log" 2>&1 && "$adb" install -t "$dir/test.apk" >> "$out/install.log" 2>&1 || {
+	# (Signed with another key than the last one, so that must go. A busy emulator can refuse once.)
+	for _ in 1 2 3; do
+		"$adb" shell pm path $app > /dev/null 2>&1 || break
+		"$adb" uninstall $app >> "$out/install.log" 2>&1 || sleep 5
+	done
+	"$adb" install -t "$dir/app.apk" >> "$out/install.log" 2>&1 && "$adb" install -t "$dir/test.apk" >> "$out/install.log" 2>&1 || {
 		cat "$out/install.log" >&2
 		die "the apps did not install"
 	}
