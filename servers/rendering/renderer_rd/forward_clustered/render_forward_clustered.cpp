@@ -2259,7 +2259,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 					if (scene_state.prepass_motion && !p_alpha_only) {
 						// Step 3h: its prepass draw writes the motion vectors; its colour in the opaque pass.
 						surf->color_pass_inclusion_mask = 0;
-						surf->color_motion = scene_state.color_motion && (inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(inst->base_flags & INSTANCE_DATA_FLAG_PARTICLES) && surf->shader && surf->shader->uses_vertex && !surf->is_color_split();
+						surf->color_motion = scene_state.color_motion && (inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(inst->base_flags & INSTANCE_DATA_FLAG_PARTICLES) && surf->shader && surf->shader->uses_vertex && !surf->shader->stencil_enabled && !surf->is_color_split(); // A stencil writer keeps its place in the sorted list.
 						surf->prepass_motion = !surf->color_motion;
 						scene_state.motion_surfaces[surf->color_motion ? 1 : 0]++;
 					} else {
