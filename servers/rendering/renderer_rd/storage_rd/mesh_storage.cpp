@@ -5125,64 +5125,72 @@ void MeshStorage::_multimesh_mark_all_dirty(MultiMesh *multimesh, bool p_data, b
 
 void MeshStorage::_multimesh_re_create_aabb(MultiMesh *multimesh, const float *p_data, int p_instances) {
 	ERR_FAIL_COND(multimesh->mesh.is_null());
-	AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
-	// The farthest a record's mesh reaches from its origin, also with a custom box (thinned mesh parts grow by it:
-	// multimesh_get_thinned_aabb()).
-	float reach = 0.0f;
-	float record_scale = 0.0f;
+	const AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
+	const bool boxed = multimesh->custom_aabb == AABB();
 	if (multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_3D) {
+		// One pass with the box as its middle and half size: this runs every frame for each MultiMesh whose records move
+		// (falling leaves: thousands of records).
+		const Vector3 half = mesh_aabb.size * real_t(0.5);
+		const Vector3 middle = mesh_aabb.position + half;
+		real_t reach_sq = 0.0;
+		real_t scale_sq = 0.0;
+		Vector3 lo;
+		Vector3 hi;
 		for (int i = 0; i < p_instances; i++) {
-			const float *data = p_data + multimesh->stride_cache * i;
-			const Basis b(data[0], data[1], data[2], data[4], data[5], data[6], data[8], data[9], data[10]);
-			for (int c = 0; c < 8; c++) {
-				reach = MAX(reach, float(b.xform(mesh_aabb.get_endpoint(c)).length()));
+			const float *d = p_data + multimesh->stride_cache * i;
+			const Vector3 x(d[0], d[4], d[8]);
+			const Vector3 y(d[1], d[5], d[9]);
+			const Vector3 z(d[2], d[6], d[10]);
+			scale_sq = MAX(scale_sq, MAX(x.length_squared(), MAX(y.length_squared(), z.length_squared())));
+			const Vector3 m = x * middle.x + y * middle.y + z * middle.z;
+			const Vector3 u = x * half.x;
+			const Vector3 v = y * half.y;
+			const Vector3 w = z * half.z;
+			// No corner is farther than this, and for axes at right angles one is just as far. The corners themselves are
+			// tried only when it passes the farthest so far (by more than rounding).
+			const real_t bound_sq = m.length_squared() + u.length_squared() + v.length_squared() + w.length_squared() + real_t(2.0) * (Math::abs(m.dot(u)) + Math::abs(m.dot(v)) + Math::abs(m.dot(w)) + Math::abs(u.dot(v)) + Math::abs(u.dot(w)) + Math::abs(v.dot(w)));
+			if (bound_sq > reach_sq * real_t(1.00001)) {
+				for (int c = 0; c < 8; c++) {
+					reach_sq = MAX(reach_sq, (m + ((c & 1) ? u : -u) + ((c & 2) ? v : -v) + ((c & 4) ? w : -w)).length_squared());
+				}
 			}
-			for (int a = 0; a < 3; a++) {
-				record_scale = MAX(record_scale, float(b.get_column(a).length()));
+			if (boxed) {
+				const Vector3 at = m + Vector3(d[3], d[7], d[11]);
+				const Vector3 ext = u.abs() + v.abs() + w.abs();
+				lo = i == 0 ? at - ext : lo.min(at - ext);
+				hi = i == 0 ? at + ext : hi.max(at + ext);
 			}
 		}
+		// The farthest a record's mesh reaches from its origin, also with a custom box (thinned mesh parts grow by it:
+		// multimesh_get_thinned_aabb()).
+		multimesh->reach = Math::sqrt(reach_sq);
+		multimesh->record_scale = Math::sqrt(scale_sq);
+		if (boxed) {
+			multimesh->aabb = AABB(lo, hi - lo);
+		}
+		return;
 	}
-	multimesh->reach = reach;
-	multimesh->record_scale = record_scale;
-	if (multimesh->custom_aabb != AABB()) {
+	multimesh->reach = 0.0f;
+	multimesh->record_scale = 0.0f;
+	if (!boxed) {
 		return;
 	}
 	AABB aabb;
 	for (int i = 0; i < p_instances; i++) {
 		const float *data = p_data + multimesh->stride_cache * i;
 		Transform3D t;
-
-		if (multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_3D) {
-			t.basis.rows[0][0] = data[0];
-			t.basis.rows[0][1] = data[1];
-			t.basis.rows[0][2] = data[2];
-			t.origin.x = data[3];
-			t.basis.rows[1][0] = data[4];
-			t.basis.rows[1][1] = data[5];
-			t.basis.rows[1][2] = data[6];
-			t.origin.y = data[7];
-			t.basis.rows[2][0] = data[8];
-			t.basis.rows[2][1] = data[9];
-			t.basis.rows[2][2] = data[10];
-			t.origin.z = data[11];
-
-		} else {
-			t.basis.rows[0][0] = data[0];
-			t.basis.rows[0][1] = data[1];
-			t.origin.x = data[3];
-
-			t.basis.rows[1][0] = data[4];
-			t.basis.rows[1][1] = data[5];
-			t.origin.y = data[7];
-		}
-
+		t.basis.rows[0][0] = data[0];
+		t.basis.rows[0][1] = data[1];
+		t.origin.x = data[3];
+		t.basis.rows[1][0] = data[4];
+		t.basis.rows[1][1] = data[5];
+		t.origin.y = data[7];
 		if (i == 0) {
 			aabb = t.xform(mesh_aabb);
 		} else {
 			aabb.merge_with(t.xform(mesh_aabb));
 		}
 	}
-
 	multimesh->aabb = aabb;
 }
 
