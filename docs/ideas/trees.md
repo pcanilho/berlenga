@@ -1561,9 +1561,10 @@ Gorse and broom come first, then gum rockrose, kermes oak and lentisk, then the 
   third from everywhere. A spine is one triangle, a pod two sides of a tube (4 triangles), a petal a diamond of its area
   (2, not 8). `_reduce_solids()` builds them and `_blade_distance()` measures how far the outline moved (90th percentile of a sample), which is
   the level's error: 2 mm for spines and pods (from about 3 m at 1080p), 6 mm for flowers. The thinned levels draw the same shapes.
-  Full-grown bush in July: 3.75 million triangles close up as before, 2.37 to 0.55 at 7.5 m, the far mesh 1.71 to 0.41;
-  vertices 14.4 to 10.4 million near, 6.0 to 1.9 far. Level 0 is unchanged, which the path tracer
-  draws within the near range (60 m).
+  Gorse's spines, flowers and pods are shared parts: `ArrayMesh.part_thinning_error` tells the engine which levels of a part
+  only change its shape, so no part is left out before the bush itself thins (1.08 cm). Full-grown bush in July, near mesh,
+  million triangles: 3.39 close up as before, 3.39 to 1.29 at 3.7 m, 3.27 to 1.11 at 5 m, 1.46 to 0.38 at 7.5 m (1080p); the far mesh 1.43 to 0.35.
+  Level 0 is unchanged, which the path tracer draws within the near range (60 m).
 - Raster vs path-traced 100% crop (gorse in flower, April): spines and flowers both present;
   PT is darker inside the bush from occlusion, no detail lost.
 

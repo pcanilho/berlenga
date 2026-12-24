@@ -66,7 +66,7 @@ jobs:
             cache: phone-test-device|
             fallback: release-android-template_release-single|
             options: platform=android arch=arm64 target=template_release generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes
-            out: platform/android/java/lib/libs/release/arm64-v8a
+            out: bin
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
     steps:
@@ -104,8 +104,27 @@ jobs:
         with:
           platform: android
 
+      - name: Swappy, where the release's templates have it
+        if: matrix.name == 'android'
+        run: |
+          ! grep -q install_swappy .github/workflows/release.yml || python3 misc/scripts/install_swappy_android.py
+
       - name: Build
         run: scons ${{ matrix.options }} ${PHYSX_SCONS_ARGS:-} optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=7
+
+      # (The engine calls the template's Java classes by name, so both come from one commit.)
+      - name: Android template
+        if: matrix.name == 'android'
+        run: |
+          export JAVA_HOME=$JAVA_HOME_17_X64
+          cd platform/android/java
+          # (Maven Central turns hosted runners away now and then.)
+          for wait in 60 120 180 0; do
+            ./gradlew generateGodotTemplates --no-daemon && break
+            [ $wait != 0 ] || exit 1
+            sleep $wait
+          done
+          unzip -l ../../../bin/android_release.apk 'lib/*'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -113,6 +132,7 @@ jobs:
           path: |
             ${{ matrix.out }}/godot.linuxbsd.*
             ${{ matrix.out }}/*.so*
+            ${{ matrix.out }}/android_release.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -123,9 +143,6 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      # The app around the engine library: its Android template.
-      RELEASE: build-a7f97b69
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,23 +154,13 @@ jobs:
           pattern: engine-*
           path: engine
 
-      - name: Android template with this engine
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Android SDK
         run: |
-          id=${RELEASE#build-}
-          gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p "berlenga-export-templates-android-$id.tpz"
-          unzip -q "berlenga-export-templates-android-$id.tpz" templates/android_release.apk
-          mkdir -p lib/arm64-v8a
-          cp "$(find engine/engine-android -name 'libgodot*.so' | head -1)" lib/arm64-v8a/libgodot_android.so
-          zip -q -d templates/android_release.apk 'lib/*/libgodot_android.so' 'lib/x86*' 'lib/armeabi*'
-          zip -q -0 templates/android_release.apk lib/arm64-v8a/libgodot_android.so
-          unzip -l templates/android_release.apk 'lib/*'
           (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;36.1.0" "platforms;android-36" > /dev/null
 
       - name: Export
         run: |
-          export JAVA_HOME=$JAVA_HOME_21_X64 ANDROID_TEMPLATE=$PWD/templates/android_release.apk
+          export JAVA_HOME=$JAVA_HOME_21_X64 ANDROID_TEMPLATE=$PWD/engine/engine-android/android_release.apk
           GODOT=$(find "$PWD/engine/engine-linux" -name 'godot.linuxbsd.editor.*' | head -1)
           chmod +x "$GODOT"
           export GODOT

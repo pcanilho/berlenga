@@ -23,6 +23,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_perf_features.h"
 
 // MultiMesh culling, LOD and range fades per record on the Mobile renderer (docs/ideas/mobile-multimesh-culling.md):
 // Forward+'s cull (docs/ideas/gpu-driven-plants.md, steps 2a, 3b and 4) in the same shader, without the passes Mobile
@@ -113,16 +114,25 @@ void RenderForwardMobile::_mm_cull_begin() {
 		}
 		uint64_t triangles[2] = {}; // the camera's, the shadow views'
 		for (uint32_t i = 0; i < c.commands_dispatched; i++) {
-			triangles[c.command_shadow[i]] += uint64_t(c.commands[i * 5] / 3) * kept[c.command_counters[i]];
+			triangles[c.command_shadow[i]] += uint64_t(c.commands[i * 5] / 3) * kept[c.command_counters[i]] * c.command_parts[i];
 		}
 		print_line(vformat("MM_CULL mobile jobs=%d commands=%d instances=%d drawn=%d bands=%s camera_triangles=%d shadow_triangles=%d", c.jobs_dispatched, c.commands_dispatched, total, drawn, bands, triangles[0], triangles[1]));
 	}
+	if (c.perf_counted) {
+		multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws);
+	}
+	c.perf_counted = perf_render_counted();
+	c.jobs.clear();
+	c.jobs_dispatched = 0;
+	c.commands_dispatched = 0;
+	c.uncut_draws = 0;
 	if (!_mm_cull_enabled()) {
 		return;
 	}
 	RD *rd = RD::get_singleton();
 	bool remade = false;
-	if (_mm_grow(c.job_needed, 64, c.job_capacity)) {
+	// Room from the start for a planted scene (half a megabyte): what does not fit is drawn uncut, whole forests of it.
+	if (_mm_grow(c.job_needed, 1024, c.job_capacity)) {
 		if (c.job_buffer.is_valid()) {
 			rd->free_rid(c.job_buffer);
 			rd->free_rid(c.counter_buffer);
@@ -141,7 +151,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 		rd->set_resource_name(c.list_buffer, "MM cull record lists");
 		remade = true;
 	}
-	if (_mm_grow(c.command_needed, 256, c.command_capacity)) {
+	if (_mm_grow(c.command_needed, 4096, c.command_capacity)) {
 		c.command_capacity = MIN(c.command_capacity, MM_CULL_MAX_COMMANDS);
 		if (c.command_buffer.is_valid()) {
 			rd->free_rid(c.command_buffer);
@@ -168,15 +178,16 @@ void RenderForwardMobile::_mm_cull_begin() {
 	c.job_needed = 0;
 	c.list_needed = 0;
 	c.command_needed = 0;
-	c.jobs.clear();
+	c.job_spill = 0;
+	c.list_spill = 0;
+	c.command_spill = 0;
 	c.job_multimesh.clear();
 	c.commands.clear();
 	c.command_counters.clear();
 	c.command_shadow.clear();
+	c.command_parts.clear();
 	c.job_of.clear();
 	c.list_used = 0;
-	c.jobs_dispatched = 0;
-	c.commands_dispatched = 0;
 }
 
 void RenderForwardMobile::_mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data) {
@@ -235,13 +246,23 @@ uint32_t RenderForwardMobile::_mm_band_lod(uint32_t p_lod_index, uint32_t p_skip
 	return p_band == 0 ? p_lod_index : p_lod_index + p_skip + p_band;
 }
 
+// A job and its indirect draws cost about the same whatever they draw: many records are worth one, or a few with many
+// triangles (trees and their instanced shoots), as in Forward+.
+bool RenderForwardMobile::_mm_cull_worth_job(const GeometryInstanceForwardMobile *p_instance, uint32_t p_index_count) const {
+	if (p_instance->instance_count >= MM_CULL_MIN_INSTANCES) {
+		return true;
+	}
+	const uint64_t triangles = uint64_t(p_index_count / 3) * p_instance->instance_count * MAX(p_instance->get_part_count(), 1u);
+	return triangles >= uint64_t(MAX(GLOBAL_GET_CACHED(int, "rendering/gpu_driven/multimesh_culling_min_triangles"), 1));
+}
+
 uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_skip) {
 	MultiMeshCull &c = mm_cull;
 	if (!c.view_valid) {
 		return 0;
 	}
 	GeometryInstanceForwardMobile *inst = p_surface->owner;
-	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid() || inst->instance_count < MM_CULL_MIN_INSTANCES) {
+	if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || (inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid()) {
 		return 0;
 	}
 	if (p_surface->shader && p_surface->shader->uses_point_size) {
@@ -260,6 +281,10 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(draw_surface, p_lod_index);
 	if (index_count == 0) {
 		return 0; // Not indexed.
+	}
+	if (!_mm_cull_worth_job(inst, index_count)) {
+		c.uncut_draws++;
+		return 0;
 	}
 
 	// Per-record LOD (step 3b): _fill_render_list() gave the instance the LOD of its box's nearest point; the records
@@ -328,10 +353,22 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		if (count >= (1u << 24)) {
 			return 0; // The record and its fade share a list entry.
 		}
+		// A mesh part under the records: each kept record draws every part record, so instance indices run to
+		// bands x count x parts (multimesh_cull.glsl's fill, the scene shader's draw_call.assembly).
+		const uint32_t parts = inst->get_part_count();
+		if (parts && uint64_t(count) * MM_CULL_MAX_BANDS * parts >= (uint64_t(1) << 32)) {
+			return 0;
+		}
 		const uint64_t entries = uint64_t(count) * bands;
-		c.job_needed = uint32_t(MIN(MAX(uint64_t(c.job_needed), uint64_t(c.jobs.size()) + 1), uint64_t(UINT32_MAX)));
-		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), uint64_t(c.list_used) + entries), uint64_t(UINT32_MAX)));
+		// What did not fit counts too: the next render has room for all of it, not for a quarter more each time.
+		c.job_needed = uint32_t(MIN(MAX(uint64_t(c.job_needed), uint64_t(c.jobs.size()) + c.job_spill + 1), uint64_t(UINT32_MAX)));
+		c.list_needed = uint32_t(MIN(MAX(uint64_t(c.list_needed), c.list_used + c.list_spill + entries), uint64_t(UINT32_MAX)));
 		if (c.jobs.size() + 1 > c.job_capacity || c.list_used + entries > c.list_capacity) {
+			c.job_spill++;
+			c.list_spill += entries;
+			c.command_spill += bands;
+			c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), uint64_t(c.commands.size() / 5) + c.command_spill), uint64_t(UINT32_MAX)));
+			c.uncut_draws++;
 			return 0; // Drawn uncut this render; the buffers grow for the next.
 		}
 		MultiMeshCullJobRD job = {};
@@ -344,7 +381,13 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 				break;
 			}
 		}
-		multimesh_cull_job_boxes(job, layout.mesh, nullptr, MAX(inst->motion_bound, room), room, layout.motion_margin, false);
+		const uint32_t whole_levels = mesh_storage->mesh_surface_get_whole_lod_count(draw_surface);
+		if (parts) {
+			const bool poses_declared = inst->data->material_override.is_null() && inst->data->material_overlay.is_null();
+			multimesh_cull_job_part_boxes(job, layout.mesh, inst->assembly_part, inst->assembly, _mm_band_lod(p_lod_index, bands > 1 ? band_skip : 0, bands - 1), whole_levels, poses_declared, MAX(inst->motion_bound, room), room, layout.motion_margin, false);
+		} else {
+			multimesh_cull_job_boxes(job, layout.mesh, nullptr, MAX(inst->motion_bound, room), room, layout.motion_margin, false);
+		}
 		for (uint32_t i = 0; i < c.view_plane_count; i++) {
 			job.planes[i][0] = c.view_planes[i].normal.x;
 			job.planes[i][1] = c.view_planes[i].normal.y;
@@ -384,8 +427,10 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 			job.shadow_thin[1] = layout.shadow_thin_keep_min;
 			job.shadow_thin[2] = c.view_shadow_texel;
 		}
+		job.assembly[0] = parts ? inst->assembly : 0;
 		job.assembly[1] = p_lod_index;
 		job.assembly[2] = bands > 1 ? band_skip : 0;
+		job.assembly[3] = parts ? whole_levels : 0;
 		c.list_used += uint32_t(entries);
 		job_index = c.jobs.size();
 		c.jobs.push_back(job);
@@ -396,18 +441,22 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	const MultiMeshCullJobRD &job = c.jobs[job_index];
 	bands = job.lod_bands;
 	const uint32_t command = c.commands.size() / 5;
-	c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), uint64_t(command) + bands), uint64_t(UINT32_MAX)));
+	c.command_needed = uint32_t(MIN(MAX(uint64_t(c.command_needed), uint64_t(command) + c.command_spill + bands), uint64_t(UINT32_MAX)));
 	if (command + bands > c.command_capacity) {
+		c.command_spill += bands;
+		c.uncut_draws++;
 		return 0;
 	}
+	const uint32_t part_count = inst->get_part_count();
 	for (uint32_t b = 0; b < bands; b++) {
 		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(draw_surface, _mm_band_lod(p_lod_index, job.assembly[2], b)));
 		c.commands.push_back(0); // instance count, from the band's counter (MODE_FILL)
 		c.commands.push_back(0);
 		c.commands.push_back(0);
-		c.commands.push_back(b * job.count); // first instance: the band's list follows the one before
+		c.commands.push_back(b * job.count * MAX(part_count, 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
 		c.command_shadow.push_back(c.view_shadow ? 1 : 0);
+		c.command_parts.push_back(part_count ? RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b), job.assembly[3]) : 1);
 	}
 	r_list_offset = job.list_offset;
 	r_bands = bands;

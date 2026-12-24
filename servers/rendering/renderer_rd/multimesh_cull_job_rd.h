@@ -68,7 +68,7 @@ struct MultiMeshCullJobRD {
 	float shadow_thin[4];
 	// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
 	// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] bits 0-7 the
-	// surface's shadow-only levels, bits 8-31 one more than its part job when each part is tested on its own
+	// surface's levels that thin nothing, bits 8-31 one more than its part job when each part is tested on its own
 	// (MultiMeshCull::PartJob): band b's records each draw assembly_thin_parts([0], its level, [3] & 0xFF) part records.
 	uint32_t assembly[4];
 	// A lamp's shadow view: xyz the lamp, w its texel LOD multiplier (RenderSceneDataRD::shadow_lod_multiplier). A record's
@@ -80,3 +80,13 @@ static_assert(sizeof(MultiMeshCullJobRD) == 416); // multimesh_cull.glsl Job, st
 // A job's boxes for culling and for the level of detail (multimesh_cull_job_rd.cpp). p_parts: a mesh part's records' box.
 // p_room: what the node leaves past the MultiMesh's own box, part of p_motion_bound too.
 void multimesh_cull_job_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, const AABB *p_parts, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free);
+
+// The same for a mesh part's job (MeshStorage::multimesh_get_assembly_word()): the box of p_part's records in the
+// owner's record, grown by the scale its thinning gives them at p_deepest_lod, the coarsest level the job draws. A
+// part's materials that declare how far they move it (p_poses_declared: no override) need no margin that fits any shader.
+void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_part, uint32_t p_assembly, uint32_t p_deepest_lod, uint32_t p_whole_levels, bool p_poses_declared, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free);
+
+// The last render's jobs for RenderingServer.get_perf_feature_counters(), if perf_render_counted() said so of it. How many records and
+// parts the GPU kept is copied back only for the frame after the counters were read, without a stall. p_counters: a
+// count a job and band. p_uncut_draws: MultiMesh draws without a job.
+void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_t p_job_count, RID p_counters, uint32_t p_max_bands, uint32_t p_uncut_draws);

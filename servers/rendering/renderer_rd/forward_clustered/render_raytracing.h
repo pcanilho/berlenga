@@ -1801,6 +1801,8 @@ struct RTDiceRecordSet {
 struct RTViewportState {
 	RenderSceneBuffersRD *render_buffers = nullptr;
 	RTTraceContent trace_content; // Of its last trace, for the trace's dispatch sizing.
+	uint32_t traced_features = 0; // RT_MATERIAL_FEATURE_* bits its last trace ran with (BERLENGA_PT_DISPATCH_LOG).
+	float traced_thin_share = 0.0f; // rendering/pathtracing/thin_shadow_ray_share as traced, 0: off (the same log).
 	RID tlas;
 	uint32_t tlas_max_instances = 0;
 	// This frame's cage block (RenderRaytracing::CageJob): TLAS index of its first record, and the device address of
@@ -3003,6 +3005,7 @@ private:
 	RTMaterialData *_surface_material(const void *p_surf);
 	// True when _commit_capture would return a binding for p_surf, without committing.
 	bool _peek_captured(const void *p_surf, const LocalVector<RTCaptureRequest> &p_captures) const;
+	void _count_moving_copies(const RTViewportState *p_state, const RenderDataRD *p_render_data, const LocalVector<RTCaptureRequest> &p_captures) const;
 	CaptureBinding *_commit_capture(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded);
 	CaptureBinding *_commit_binding(const void *p_surf, CaptureBinding *p_binding, LocalVector<RTCaptureRequest> &r_captures, RTCaptureRequest *&r_recorded);
 	void _fill_captured_source(const void *p_surf, CaptureBinding &p_binding, const RTCaptureRequest *p_recorded, RTDeformedGeometrySource &r_source);

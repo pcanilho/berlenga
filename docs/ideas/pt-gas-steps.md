@@ -82,3 +82,34 @@ instead of 2.1 there. Not timed on a graphics card yet.
 
 The ground's closest hit shader, the largest in the valley, keeps its size (RADV: 267 registers before scheduling, 192,219
 instructions against 192,264).
+
+## The lost device with reordered threads (24 Dec)
+
+On an RTX 4090 a large landscape with five waterfalls' mist lost the device in its third traced frame, in every
+launch with shader execution reordering on. The fault dump shows a hang, no page fault: three to twenty groups of threads
+stopped at the same few instructions of two hit shaders. NVIDIA's ray tracing validation reports nothing.
+
+One change a launch, the same day:
+
+| Launch | Result |
+|---|---|
+| as it is | lost, every time |
+| no reordering, or no light sampling of the sky | runs |
+| the sky's ray traced by the lights' shadow ray function | lost |
+| bounce rays stopped by blended surfaces again | lost |
+| **no walk through gas behind the sky's ray** (two launches) | **runs** |
+
+So it takes the reordering and that walk. The walk itself can't run on: every loop in it has a cap (256 steps, five boxes,
+the table's length), and the same steps in one build without the sky's ray run. That leaves how it is compiled with
+reordering; this is an inference, the machine code can't be read. A report of the same kind, open at NVIDIA: a shadow ray
+traced as a hit object in a branch after a BSDF is evaluated gives wrong results with reordering from driver 591.44 on, and
+switching optimizations off for the SPIR-V's float operations hides it
+([developer forum, November 2026](https://forums.developer.nvidia.com/t/bug-report-non-deterministic-behaviour-when-raytracing-with-ser/388677)).
+
+`rt_volume_transmittance()` is now one loop with one way out: no break, continue or return in it, nor in the two lookups it
+calls. The steps, the random numbers and the light are the same: `PhysXWaterMist3D` boxes under a sky and a sun (lavapipe,
+16 samples, 3 bounces) differ in 0 pixels from the old form, and a control without the texture read in 5,040. **Not yet run on the 4090.**
+
+`BERLENGA_PT_GAS_WALK` picks the form for a launch: 0 this one, 1 the old one, 2 the walk before local majorants (which ran
+there), 3 at most 16 steps, 4 no texture read. The last two darken or brighten the gas and are for finding the cause only.
+`BERLENGA_PT_DISPATCH_LOG=1` now also prints the traced feature bits, the thin casters' share and whether gas is traced.
