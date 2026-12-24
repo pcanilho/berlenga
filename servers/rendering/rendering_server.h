@@ -188,6 +188,7 @@ public:
 
 	virtual void material_set_shader(RID p_shader_material, RID p_shader) = 0;
 	virtual void shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) = 0;
+	virtual void shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) = 0;
 
 	virtual void material_set_param(RID p_material, const StringName &p_param, const Variant &p_value) = 0;
 	virtual Variant material_get_param(RID p_material, const StringName &p_param) const = 0;
@@ -232,6 +233,7 @@ public:
 	virtual void mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) = 0;
 	virtual void mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) = 0;
 	virtual void mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) = 0;
+	virtual void mesh_surface_set_index_count(RID p_mesh, int p_surface, int p_count) = 0;
 
 	virtual void mesh_surface_set_material(RID p_mesh, int p_surface, RID p_material) = 0;
 	virtual RID mesh_surface_get_material(RID p_mesh, int p_surface) const = 0;

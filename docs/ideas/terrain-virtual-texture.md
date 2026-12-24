@@ -978,7 +978,9 @@ draw. Marked ground, ledges the page lacks and missing pages keep the full shade
 and water code, which returns nothing on unmarked ground. The patch follows its Landscape3D (`TerrainMaterial3D.get_page_draw()`),
 so the split's switches and the pages-only and flat diagnostics reach it too.
 
-Setting: `rendering/terrain/virtual_texture/patch_page_shader` (on, read every frame). Test:
+Setting: `rendering/terrain/virtual_texture/patch_page_shader` (read every frame; off since 24 Dec 2026). On an RTX 4090 the split costs
+more than it saves: opaque pass with it and without it, 1920 x 1080, one launch, 31.1 and 24.7 ms on the valley's floor, 14.3 and 12.1 ms on
+its slope. Test:
 `view.gd --patch=coarse --ab=terrain/virtual_texture/patch_page_shader`; `--split-view` paints the pixels the page shader draws grey.
 
 ## Mobile renderer (22 Dec)

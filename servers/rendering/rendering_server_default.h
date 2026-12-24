@@ -493,6 +493,7 @@ public:
 	FUNC4(mesh_surface_update_attribute_region, RID, int, int, const Vector<uint8_t> &)
 	FUNC4(mesh_surface_update_skin_region, RID, int, int, const Vector<uint8_t> &)
 	FUNC4(mesh_surface_update_index_region, RID, int, int, const Vector<uint8_t> &)
+	FUNC3(mesh_surface_set_index_count, RID, int, int)
 
 	FUNC3(mesh_surface_set_material, RID, int, RID)
 	FUNC2RC(RID, mesh_surface_get_material, RID, int)
@@ -1021,6 +1022,7 @@ public:
 	FUNC4R(Ref<Image>, sky_bake_panorama, RID, float, bool, const Size2i &)
 	FUNC5(sky_bake_panorama_async, RID, float, bool, const Size2i &, const Callable &)
 	FUNC3(shader_prepare_replacement, RID, RID, const Callable &)
+	FUNC4(shader_prepare_for_mesh, RID, RID, bool, const Callable &)
 
 	/* ENVIRONMENT */
 

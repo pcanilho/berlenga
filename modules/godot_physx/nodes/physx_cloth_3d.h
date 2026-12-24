@@ -173,6 +173,9 @@ private:
 	void _collide();
 	LocalVector<Vector3> pre_step_positions; // world, before the solver step, for swept collision
 	void _update_mesh(bool p_draw = true); // CPU: from the solver
+	void _draw_points();
+	void _draw_if_due();
+	bool draw_due = false; // points kept by a physics step that was not its frame's last
 	void _draw_mesh(const Array &p_arrays);
 	void _clear_mesh();
 	bool _fill_uvs(int p_count);

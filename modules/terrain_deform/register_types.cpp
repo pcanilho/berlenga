@@ -88,7 +88,7 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// takes the blend per pixel. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/patch_pages", true);
 	// Read per frame, raster: that ground's unmarked pixels are drawn with the page shader too, picked as page_shader_split does.
-	GLOBAL_DEF("rendering/terrain/virtual_texture/patch_page_shader", true);
+	GLOBAL_DEF("rendering/terrain/virtual_texture/patch_page_shader", false); // Slower on an RTX 4090 (docs/ideas/terrain-virtual-texture.md).
 	// 30 x 30 = 900 slots, about 670 MB: the landscape bench's valley asks for about 490 pages at 1080p (99% of its pixels
 	// for 360 of them), up to 1.8 times that at 1440p (docs/ideas/terrain-virtual-texture.md, "Cache size").
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,60,1"), 30);

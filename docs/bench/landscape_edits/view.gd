@@ -4,6 +4,7 @@
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
 #     [--raster | --both] [--snow=MM] [--rime=MM] [--salt=0..1] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--patch] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--split-view] [--ab=shading/region_gates,...] [--vt-truth]
+#     [--ab-turns=4 --ab-settle=24 --ab-time=10]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -222,11 +223,13 @@ func _initialize() -> void:
 			await process_frame
 	# --patch: the ground a character stands on (GroundSurface3D, 32 m round the camera), a dozen footprints ahead of it.
 	# --patch=coarse: with a sixteenth of its triangles, for a software driver (one thread runs its vertices).
+	# --patch=near: half as wide with its fine part 4 m instead of 8, 3 m ahead of the camera, prints 25 cm apart.
 	var prints: GroundSurface3D
 	if args.has("patch"):
 		var walker := Node3D.new()
 		world.add_child(walker)
-		walker.position = Vector3(eye.x, land.get_height(eye), eye.z)
+		var ahead := eye - Vector3(0, 0, 3.0 if args["patch"] == "near" else 0.0)
+		walker.position = Vector3(ahead.x, land.get_height(ahead), ahead.z)
 		prints = GroundSurface3D.new()
 		prints.light_budget = true
 		prints.keep_ruts = false
@@ -237,13 +240,19 @@ func _initialize() -> void:
 			prints.wind_ripples = false
 			prints.detail_spacing = 0.125
 			prints.outer_spacing = 0.5
+		elif args["patch"] == "near":
+			prints.deform_extent = 16.0
+			prints.deform_resolution = 256
+			prints.near_extent = 4.0
+			prints.near_resolution = 256
+			prints.wind_ripples = args.has("ripples")
 		world.add_child(prints)
 		prints.follow_target = prints.get_path_to(walker)
 		prints.height_source = prints.get_path_to(land)
 		for i in 8:
 			await physics_frame
 		for i in 12:
-			var step := eye + Vector3(0.12 if i % 2 == 0 else -0.12, 0, -2.0 - 0.7 * i)
+			var step := eye + Vector3(0.12 if i % 2 == 0 else -0.12, 0, -2.0 - (0.25 if args["patch"] == "near" else 0.7) * i)
 			prints.press(step, 0.13, land.get_height(step) - 0.06)
 			await physics_frame
 	print("crater centre projects to %s of %s" % [cam.unproject_position(at), get_root().get_visible_rect().size])
@@ -303,28 +312,32 @@ func _initialize() -> void:
 		get_root().get_texture().get_image().save_png("%s/sun_moving_%s.png" % [out, tag])
 		await _settle("sun still")
 		get_root().get_texture().get_image().save_png("%s/sun_still_%s.png" % [out, tag])
-	# --ab=setting,...: per setting under rendering/, the still view's GPU time with it on and off by turns, in one launch,
+	# --ab=setting,...: per setting under rendering/ (or ground/, named whole; a+b: both at once), the still view's GPU time with it on and off by turns, in one launch,
 	# and the pictures of the first two turns (ab_<setting>_<on|off>.png).
 	if args.has("ab"):
 		var rid := get_root().get_viewport_rid()
 		RenderingServer.viewport_set_measure_render_time(rid, true)
 		for name in String(args["ab"]).split(","):
-			var setting := "rendering/" + name
-			for turn in 4:
+			var switched := Array(name.split("+")).map(func(s: String) -> String: return s if s.begins_with("ground/") else "rendering/" + s)
+			for turn in int(args.get("ab-turns", "4")):
 				var on := turn % 2 == 0
-				ProjectSettings.set_setting(setting, on)
-				for i in 24: # reports settle, then the timings are the new shader's
+				for setting: String in switched:
+					ProjectSettings.set_setting(setting, on)
+				for i in int(args.get("ab-settle", "24")): # reports settle, then the timings are the new shader's
 					await RenderingServer.frame_post_draw
 				var times: Array[float] = []
-				for i in 10:
+				for i in int(args.get("ab-time", "10")):
 					await RenderingServer.frame_post_draw
 					times.append(RenderingServer.viewport_get_measured_render_time_gpu(rid))
 				times.sort()
 				var stats := land.get_stats()
-				print("AB %s %s page=%d split=%d reports=%s median=%.1f min=%.1f ms" % [name, "on" if on else "off", stats["page_shader_draws"], stats["page_split_draws"], stats["page_reports"], times[5], times[0]])
+				print("AB %s %s page=%d split=%d reports=%s median=%.1f min=%.1f ms" % [name, "on" if on else "off", stats["page_shader_draws"], stats["page_split_draws"], stats["page_reports"], times[times.size() / 2], times[0]])
+				if prints:
+					print("AB patch: %d triangles, %d fine tiles" % [prints.get_patch_triangle_count(), prints.get_fine_tile_count()])
 				if turn < 2:
 					get_root().get_texture().get_image().save_png("%s/ab_%s_%s.png" % [out, name.get_file(), "on" if on else "off"])
-			ProjectSettings.set_setting(setting, true)
+			for setting: String in switched:
+				ProjectSettings.set_setting(setting, true)
 	# --split-view: which pixels of the patch the page shader draws: grey in split_view.png, where its pick chooses them, and
 	# in split_flat.png, where it draws the whole patch (raster_flat_test).
 	if args.has("split-view") and prints:

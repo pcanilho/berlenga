@@ -35,18 +35,11 @@
 // The visibility resolve (docs/ideas/visibility-buffer.md, phase 2) draws each material over the screen tiles that hold
 // it (visibility_resolve_tiles.glsl), a square point per tile, so no quad is shaded twice along a tile's diagonal. Its
 // fragment stage runs this vertex stage's body per triangle corner (scene_forward_clustered_vertex_inc.glsl).
-// In every variant, as they share one uniform set (visibility_resolve_default_shader_rd).
 layout(set = 1, binding = 57, std430) restrict readonly buffer VisibilityResolveTiles {
 	uint data[]; // Per material, its tiles: column, row in the high half.
 }
 visibility_resolve_tiles;
 
-#ifdef MODE_RENDER_NORMAL_ROUGHNESS
-void main() {
-	vec2 corner = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
-	gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
-}
-#else
 void main() {
 	const float TILE = 8.0;
 	uint tile = visibility_resolve_tiles.data[gl_VertexIndex];
@@ -56,7 +49,6 @@ void main() {
 	gl_Position = vec4((corner + 0.5 * TILE) / size * 2.0 - 1.0, 0.0, 1.0);
 	gl_PointSize = TILE;
 }
-#endif
 #else
 
 #ifdef USE_MESH_SHADING
@@ -3215,7 +3207,7 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_VISIBILITY_RESOLVE
 #include "visibility_resolve_inc.glsl"
 #else
-#if defined(SCREEN_TEXTURE_USED) && !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_SDF) && !defined(MODE_SEPARATE_SPECULAR) && !defined(MODE_OIT) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW) && !defined(DEPTH_USED)
+#if defined(SCREEN_TEXTURE_USED) && !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_SDF) && !defined(MODE_SEPARATE_SPECULAR) && !defined(MODE_OIT) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW) && !defined(DEPTH_USED) && !defined(PEEL_SHADES_TWICE)
 #define PEEL_REUSES_SHADING
 #endif
 void main() {

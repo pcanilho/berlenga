@@ -33,7 +33,7 @@ struct VisibilityResolveElement {
 	uint index_format; // 0: none (vertex i = 3 primitive + corner), 1: 16 bit, 2: 32 bit
 	uvec2 index_address;
 	uint uv_offset; // the forward draw's push constant uv_offset
-	uint pad;
+	uint raster_normals; // 1: the compute rasterizer drew it, so the prepass wrote no normal and roughness
 	uvec2 multimesh_address; // its VisibilityResolveMultiMesh, 0: a plain mesh
 	VisibilityResolveAttribute attributes[10]; // locations 0-9: vertex, normal/tangent, tangent, color, uv, uv2, custom0-3
 };
@@ -373,9 +373,9 @@ void main() {
 	uint instance = (id.x & 0xFFFFFFu) - 1u;
 	// y bits 31-30: 11, a MultiMesh's record for the resolve; 10, a record drawn forward, never here; 01, a pixel the
 	// software rasterizer drew (software_raster.glsl), whose normal and roughness the prepass did not write: the
-	// normal-roughness resolve (MODE_RENDER_NORMAL_ROUGHNESS) takes only those.
+	// normal-roughness resolve (MODE_RENDER_NORMAL_ROUGHNESS) takes only those and the compute rasterizer's records.
 #ifdef MODE_RENDER_NORMAL_ROUGHNESS
-	bool mine = id.x != 0u && (id.y & 0xC0000000u) == 0x40000000u && visibility_resolve_elements.data[instance].material == draw_call.instance_index;
+	bool mine = id.x != 0u && ((id.y & 0xC0000000u) == 0x40000000u || ((id.y & 0xC0000000u) == 0xC0000000u && visibility_resolve_elements.data[instance].raster_normals != 0u)) && visibility_resolve_elements.data[instance].material == draw_call.instance_index;
 #else
 	bool mine = id.x != 0u && (id.y & 0xC0000000u) != 0x80000000u && visibility_resolve_elements.data[instance].material == draw_call.instance_index;
 #endif
