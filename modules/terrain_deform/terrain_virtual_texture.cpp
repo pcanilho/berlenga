@@ -476,14 +476,15 @@ void TerrainVirtualTexture::_missed_add(uint64_t p_key, uint64_t p_texels, uint6
 // the slot with the same blend a pixel without the page runs (4090, 23 Dec 2026: 1.3 ms a page, 17.6 ns a texel, against
 // 13.5 ns a pixel of the ground pass). It pays once the pixels it missed, over those the other page
 // served, come to as many (rent or buy, which never costs more than twice the best choice made knowing what comes), or when
-// they come so fast that they will within the time an ask is remembered.
+// they come so fast that they will within the time an ask is remembered, over MISSED_SETTLE frames at least: a single
+// readback's count is mostly chance.
 bool TerrainVirtualTexture::_missed_pays(uint64_t p_key) const {
 	const MissedEntry *e = missed.getptr(p_key);
 	if (!e) {
 		return false;
 	}
 	const uint64_t bake = uint64_t(SLOT) * SLOT;
-	return e->texels >= bake || e->texels * FEEDBACK_KEEP >= bake * MAX(frame - e->since, uint64_t(1));
+	return e->texels >= bake || e->texels * FEEDBACK_KEEP >= bake * MAX(frame - e->since, MISSED_SETTLE);
 }
 
 bool TerrainVirtualTexture::WalkView::operator==(const WalkView &p_other) const {

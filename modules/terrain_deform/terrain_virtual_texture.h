@@ -249,6 +249,7 @@ private:
 	static constexpr uint64_t HELD_KEEP = 600; // frames after its last ask that a page in view gives way only to one that pays for its bake
 	static constexpr uint64_t FEEDBACK_CELL_PIXELS = 64; // a readback samples one pixel in so many
 	static constexpr float FEEDBACK_FADE = 0.9f; // of an ask's count, a readback
+	static constexpr uint64_t MISSED_SETTLE = 20; // frames, about the ten readbacks FEEDBACK_FADE averages over
 	float feedback_hit_pixels = 0.0f; // the pixels a frame a faded count of one stands for
 	struct FeedbackEntry {
 		float hits = 0.0f; // decayed count of the cells that asked for it

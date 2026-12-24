@@ -756,17 +756,20 @@ needs to pay for the bake. This is the one-sided cumulative sum test (E. S. Page
 page count fifteenfold on both sides, as they did in the price: that is what they cost once the coarser page goes too.
 Between pages last asked for in the same frame the one that serves the least goes first.
 
-Simulated with the high view's spread of asks and 819 places (net_sim.py). The simulator trades more than the engine did
-before, so read the columns against each other:
+A page whose pixels come fast enough may still come in before it has paid, but that rate is taken over 20 frames at least, the
+ten readbacks the counts average over: an account just emptied took one lucky pixel for a rate.
+
+Simulated with the high view's spread of asks and 819 places. The simulator trades more than the engine did before, so read
+the columns against each other:
 
 | Pages that leave a readback | Bakes a frame, price alone | Bakes a frame, price less what goes |
 | --- | --- | --- |
-| None, still | 13.6 | 0.33 |
-| 0.2% | 14.2 | 2.1 |
-| 1% | 14.9 | 8.2 |
+| None, still | 13.6 | 0.23 |
+| 0.2% | 14.2 | 1.5 |
+| 1% | 14.9 | 6.4 |
 
-Pixels that run the whole blend fall from 0.21 to 0.10% (still); pixels that read the next coarser page rise from 0.33 to
-1.55%. Those are the pages of a few pixels that no longer take turns.
+Pixels that run the whole blend fall from 0.21 to 0.11% (still); pixels that read the next coarser page rise from 0.33 to
+1.3%. Those are the pages of a few pixels that no longer take turns.
 
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 
