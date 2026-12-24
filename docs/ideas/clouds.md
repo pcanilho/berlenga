@@ -2490,3 +2490,17 @@ drawn); what of it is left has not been timed there.
 The picture: without an upscaler no byte differs from before (weather bench, broken clouds with shafts, 90 frames, 640x360). With FSR2 at
 0.75, 23 pixels of 230,400 differ by more than 8 of 255 (at most 14). That is rounding FSR2 makes larger: a 0.05% change in brightness gives
 22 pixels (at most 15).
+
+## The cover map ahead of time on one worker (24 Dec 2026)
+
+The cover map is baked for three seconds ahead while the sky blends the two it has, so nothing waits for it. Yet it was a high priority task
+for every worker at once, and the frame's own tasks queued behind it: on an RTX 4090 at 30 steps a second the meadow had a frame about 8 ms
+longer every 90 frames (five shots, 13 of 13 such frames; none with the clock stopped).
+
+- A bake ahead of the sky takes one worker (0.2 to 0.3 s of one core here). Where that is more than half the lead, the next one takes twice as
+  many. The first bake and those after a jump of the camera's or the clock's still take all of them: the sky has no map until then.
+- High priority stays. As a low priority task it waited for minutes behind the long jobs.
+- The bake writes the texture's bytes on the worker and hands them over; the main thread copied 8 MB twice.
+- The texture a pair lets go of takes the next map, where each bake made a new one.
+
+The values are the same. `--verbose` prints each bake's time, its workers and whether the texture was kept.
