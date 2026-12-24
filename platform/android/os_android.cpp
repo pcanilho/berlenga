@@ -397,8 +397,21 @@ bool OS_Android::main_loop_iterate(bool *r_should_swap_buffers) {
 	DisplayServerAndroid::get_singleton()->reset_swap_buffers_flag();
 	DisplayServerAndroid::get_singleton()->process_events();
 	_update_preferred_frame_rate();
+	if (performance_hints_wanted) {
+		const DisplayServerEnums::VSyncMode vsync = DisplayServer::get_singleton()->window_get_vsync_mode(DisplayServerEnums::MAIN_WINDOW_ID);
+		int64_t longest = 0;
+		if (GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) {
+			// Dynamic resolution steers by the same GPU time. A target below its budget raises the clocks before it draws smaller.
+			const double rate = MIN(double(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_target_fps")), double(get_preferred_frame_rate()));
+			const double headroom = CLAMP(double(GLOBAL_GET_CACHED(float, "rendering/scaling_3d/dynamic_resolution_headroom")), 0.0, 0.9);
+			longest = rate > 0.0 ? int64_t(1000000000.0 / rate * (1.0 - headroom) * 0.95) : 0;
+		}
+		performance_hints.set_limits(vsync == DisplayServerEnums::VSYNC_ENABLED || vsync == DisplayServerEnums::VSYNC_ADAPTIVE, longest);
+	}
+	performance_hints.frame_begin();
 	uint64_t current_frames_drawn = Engine::get_singleton()->get_frames_drawn();
 	bool exit = Main::iteration();
+	performance_hints.frame_end();
 
 	if (r_should_swap_buffers) {
 		*r_should_swap_buffers = !is_in_low_processor_usage_mode() ||
@@ -411,6 +424,8 @@ bool OS_Android::main_loop_iterate(bool *r_should_swap_buffers) {
 }
 
 void OS_Android::main_loop_end() {
+	performance_hints.close();
+	performance_hints_wanted = false;
 #ifdef TOOLS_ENABLED
 	if (Engine::get_singleton()->is_editor_hint()) {
 		GameViewPlugin *game_view_plugin = _get_game_view_plugin();
@@ -986,13 +1001,24 @@ void OS_Android::_update_preferred_frame_rate() {
 	frame_rate_asked_max_fps = max_fps;
 	const bool low_processor_changed = frame_rate_asked_low_processor != low_processor;
 	frame_rate_asked_low_processor = low_processor;
+
+	const float frame_rate = get_preferred_frame_rate();
+	performance_hints_wanted = frame_rate > 0.0f && bool(GLOBAL_GET("display/window/frame_pacing/android/performance_hints"));
+	performance_hints.set_frame_rate(performance_hints_wanted ? frame_rate : 0.0f);
+
 	if (frame_pacer_asks_frame_rate) {
 		if (low_processor_changed) {
 			Engine::get_singleton()->set_max_fps(max_fps); // The pacer hears of a change of rate only through this.
 		}
 		return;
 	}
-	godot_io_java->set_preferred_frame_rate(get_preferred_frame_rate());
+	godot_io_java->set_preferred_frame_rate(frame_rate);
+}
+
+void OS_Android::add_frame_delay(bool p_can_draw, bool p_wake_for_events) {
+	const uint64_t wait_start = get_ticks_usec();
+	OS_Unix::add_frame_delay(p_can_draw, p_wake_for_events);
+	performance_hints.add_wait(get_ticks_usec() - wait_start);
 }
 
 Size2i OS_Android::get_display_size() const {

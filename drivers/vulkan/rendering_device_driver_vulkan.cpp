@@ -4356,6 +4356,7 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 #endif
 
 		device_queue.submit_mutex.lock();
+		const uint64_t wait_start = OS::get_singleton()->get_ticks_usec();
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 		if (swappy_paced) {
 			err = SwappyVk_queuePresent(device_queue.queue, &present_info);
@@ -4365,6 +4366,7 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 #else
 		err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
 #endif
+		OS::get_singleton()->add_frame_wait(OS::get_singleton()->get_ticks_usec() - wait_start); // Swappy waits for the frame's turn, a driver may too.
 
 		device_queue.submit_mutex.unlock();
 
@@ -5097,7 +5099,9 @@ RDD::FramebufferID RenderingDeviceDriverVulkan::swap_chain_acquire_framebuffer(C
 	swap_chain->command_queues_acquired.push_back(command_queue);
 	swap_chain->command_queues_acquired_semaphores.push_back(semaphore_index);
 
+	const uint64_t wait_start = OS::get_singleton()->get_ticks_usec();
 	err = device_functions.AcquireNextImageKHR(vk_device, swap_chain->vk_swapchain, UINT64_MAX, semaphore, VK_NULL_HANDLE, &swap_chain->image_index);
+	OS::get_singleton()->add_frame_wait(OS::get_singleton()->get_ticks_usec() - wait_start);
 	if (err == VK_ERROR_OUT_OF_DATE_KHR) {
 		// Out of date leaves the semaphore in a signaled state that will never finish, so it's necessary to recreate it.
 		bool semaphore_recreated = _recreate_image_semaphore(command_queue, semaphore_index, true);

@@ -100,6 +100,11 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 
 	TIMESTAMP_BEGIN()
 
+	const bool time_gpu_frame = OS::get_singleton()->wants_frame_gpu_time() && RenderingDevice::get_singleton() != nullptr;
+	if (time_gpu_frame) {
+		RSG::utilities->capture_timestamp("frame_gpu_begin");
+	}
+
 	uint64_t time_usec = OS::get_singleton()->get_ticks_usec();
 
 	RENDER_TIMESTAMP("Prepare Render Frame");
@@ -150,6 +155,10 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 		RSG::canvas_render->update();
 	}
 
+	if (time_gpu_frame) {
+		RSG::utilities->capture_timestamp("frame_gpu_end");
+	}
+
 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
 	{
 		FRAME_CPU_SCOPE(DRAW_END_FRAME);
@@ -188,6 +197,8 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 
 		uint64_t base_cpu = RSG::utilities->get_captured_timestamp_cpu_time(0);
 		uint64_t base_gpu = RSG::utilities->get_captured_timestamp_gpu_time(0);
+		uint64_t frame_gpu_begin = 0;
+		uint32_t profile_size = 0;
 		for (uint32_t i = 0; i < RSG::utilities->get_captured_timestamps_count(); i++) {
 			uint64_t time_cpu = RSG::utilities->get_captured_timestamp_cpu_time(i);
 			uint64_t time_gpu = RSG::utilities->get_captured_timestamp_gpu_time(i);
@@ -196,14 +207,25 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 
 			if (name.begins_with("vp_")) {
 				RSG::viewport->handle_timestamp(name, time_cpu, time_gpu);
+			} else if (name == "frame_gpu_begin") {
+				frame_gpu_begin = time_gpu;
+			} else if (name == "frame_gpu_end") {
+				// A mobile GPU starts on a frame's vertices while it still shades the one before: that time belongs to the other frame.
+				const uint64_t begin = MAX(frame_gpu_begin, frame_gpu_end_before);
+				if (frame_gpu_begin != 0 && time_gpu > begin) {
+					OS::get_singleton()->add_frame_gpu_time(time_gpu - begin);
+				}
+				frame_gpu_end_before = time_gpu;
 			}
 
-			if (RSG::utilities->capturing_timestamps) {
-				new_profile.write[i].gpu_msec = double((time_gpu - base_gpu) / 1000) / 1000.0;
-				new_profile.write[i].cpu_msec = double(time_cpu - base_cpu) / 1000.0;
-				new_profile.write[i].name = RSG::utilities->get_captured_timestamp_name(i);
+			if (RSG::utilities->capturing_timestamps && !name.begins_with("frame_gpu_")) {
+				RenderingServerTypes::FrameProfileArea &area = new_profile.write[profile_size++];
+				area.gpu_msec = double((time_gpu - base_gpu) / 1000) / 1000.0;
+				area.cpu_msec = double(time_cpu - base_cpu) / 1000.0;
+				area.name = name;
 			}
 		}
+		new_profile.resize(profile_size);
 
 		frame_profile = new_profile;
 	}
