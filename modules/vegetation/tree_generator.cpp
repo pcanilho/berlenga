@@ -25559,8 +25559,9 @@ Dictionary TreeGenerator::_shoot_levels(Builder &r_shoot, const LocalVector<Vect
 }
 
 // The first p_end indices of a small surface (broken wood, soil, fungi) as levels of the tree's ladder, each simplified within
-// its error (meshoptimizer, as the wood's; _bark_lods()), its pieces smaller than the error left out (SimplifyPrune). What
-// comes after p_end is drawn at full detail only.
+// its error (meshoptimizer, as the wood's; _bark_lods()), its pieces smaller than the error left out (SimplifyPrune). Two levels
+// before the ladder's first, half a centimetre and two: a stick's splinters are millimetres. What comes after p_end goes at the
+// ladder's first.
 void TreeGenerator::_small_levels(const Builder &p_b, int p_end, Dictionary &r_lods) {
 	const PackedInt32Array none({ 0, 0, 0 });
 	if (p_end <= 0) {
@@ -25575,28 +25576,42 @@ void TreeGenerator::_small_levels(const Builder &p_b, int p_end, Dictionary &r_l
 		}
 	}
 	LocalVector<unsigned int> out;
-	int last = p_b.indices.size();
+	const PackedInt32Array tail = p_b.indices.slice(p_end);
+	LocalVector<float> errors;
+	errors.push_back(NEAR_WOOD_ERROR);
+	errors.push_back(0.02f);
 	for (const TreeLod &level : TREE_LODS) {
+		errors.push_back(level.error);
+	}
+	int last = p_b.indices.size();
+	for (float error : errors) {
 		PackedInt32Array idx = p_b.indices.slice(0, p_end);
 		if (SurfaceTool::simplify_func) {
 			out.resize(p_end);
 			float got = 0.0f;
-			const size_t n = SurfaceTool::simplify_func(out.ptr(), (const unsigned int *)p_b.indices.ptr(), p_end, positions.ptr(), p_b.verts.size(), sizeof(float) * 3, 0, level.error,
+			const size_t n = SurfaceTool::simplify_func(out.ptr(), (const unsigned int *)p_b.indices.ptr(), p_end, positions.ptr(), p_b.verts.size(), sizeof(float) * 3, 0, error,
 					SurfaceTool::SIMPLIFY_SPARSE | SurfaceTool::SIMPLIFY_ERROR_ABSOLUTE | SurfaceTool::SIMPLIFY_PRUNE, &got);
 			if (n < size_t(p_end)) {
 				idx.resize(n);
 				memcpy(idx.ptrw(), out.ptr(), sizeof(int32_t) * n);
 			}
 		}
-		if (idx.is_empty()) {
-			r_lods[level.error] = none;
-			return;
+		const bool tail_goes = !tail.is_empty() && error == TREE_LODS[0].error;
+		if (error < TREE_LODS[0].error) {
+			idx.append_array(tail);
 		}
-		if (idx.size() * 4 > last * 3 && (last <= p_end || p_end == p_b.indices.size())) {
+		if (idx.is_empty()) {
+			r_lods[error] = none;
+			if (error >= TREE_LODS[0].error || tail.is_empty()) {
+				return;
+			}
+			continue;
+		}
+		if (idx.size() * 4 > last * 3 && !tail_goes) {
 			continue; // Under a quarter fewer than the level before.
 		}
 		last = idx.size();
-		r_lods[level.error] = idx;
+		r_lods[error] = idx;
 	}
 }
 
