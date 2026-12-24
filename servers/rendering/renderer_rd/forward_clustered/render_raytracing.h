@@ -2298,6 +2298,7 @@ private:
 		LocalVector<CaptureBudgetCopies> copies;
 		LocalVector<CaptureBudgetRecords> records;
 		LocalVector<uint32_t> serial; // Instances left for the serial pass.
+		LocalVector<uint32_t> cage_instances; // Instances with a surface that could rest on an animated cage.
 
 		void clear() {
 			sums = Sums();
@@ -2305,11 +2306,16 @@ private:
 			copies.clear();
 			records.clear();
 			serial.clear();
+			cage_instances.clear();
 		}
 	};
 	static constexpr uint32_t CAPTURE_BUDGET_CHUNK_SIZE = 1024;
+	static constexpr uint32_t CAGE_CAPTURE_CHUNK_SIZE = 128; // Fewer: most of those listed are captured.
 	LocalVector<CaptureBudgetChunk> capture_budget_chunks;
-	LocalVector<LocalVector<uint32_t>> cage_capture_lists; // By chunk, the instances _collect_cage_captures() looks at.
+	// The view's instances with a surface that could rest on an animated cage, as the budget found them, so that
+	// _collect_cage_captures() need not ask every instance again. Not listed when the budget did not run for this view.
+	LocalVector<uint32_t> cage_instances;
+	bool cage_instances_listed = false;
 	void _update_capture_budget(const RenderDataRD *p_render_data);
 	bool _update_capture_budget_records(const RenderDataRD *p_render_data, float p_limit_squared, bool p_read_all = false);
 	bool _copies_have_cages(const void *p_inst, uint32_t p_mode, bool &r_waits) const;
@@ -2593,6 +2599,13 @@ private:
 		Transform3D capture_to_world;
 	};
 	LocalVector<PlantPoseCapture> plant_pose_captures; // This view's.
+	// A surface whose cage corners _collect_cage_captures() captures, as if at the start of the arena.
+	struct CageCaptureDraft {
+		RTCaptureRequest request;
+		RTVertexCapture::DrawParams params;
+		PlantPoseCapture pose;
+	};
+	LocalVector<LocalVector<CageCaptureDraft>> cage_capture_drafts; // By chunk of the instances asked.
 	struct PlantPosesShader {
 		PlantPosesShaderRD shader;
 		RID version;
