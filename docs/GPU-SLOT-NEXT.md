@@ -4,7 +4,7 @@ Written on 24 December 2026, after the slot of that afternoon. This page changes
 
 ## What the last slot showed
 
-Integration build `46c191a710`, drawn at 1920x1080 for 2560x1440, clocks running, without the profiler. Target: 16.7 ms.
+Integration build `46c191a710`, drawn at 1920x1080 for 2560x1440, clocks running, without the profiler. The valley without its trees. Target: 16.7 ms.
 
 | View | Mean frame |
 | --- | --- |
@@ -12,8 +12,8 @@ Integration build `46c191a710`, drawn at 1920x1080 for 2560x1440, clocks running
 | Meadow, path traced | 31.8 ms |
 | Valley from above, raster | 20.2 ms |
 | Valley from above, raster, ground drawn from stored pages (a test switch) | 13.6 ms |
-| Valley floor, raster, standing | 33 ms |
-| Valley floor, raster, walking | 326 ms |
+| Valley floor, raster, standing | 31.6 ms |
+| Valley floor, raster, walking | 197 and 202 ms |
 | Valley slope, raster, standing, profiler on | 61 to 122 ms |
 | Valley, path traced, without the sky ray's walk through gas | 49 ms |
 
@@ -33,10 +33,11 @@ It needs a finished editor and a green full check. In this order:
 | Valley floor on foot: dry, on a separate render thread, in rain | Did the shelter maps' rest cure the walk? What does rain cost? | 25 |
 | Valley slope standing, on a separate render thread | What is left without the slow lookups? | 10 (guess) |
 | Three scenes with the profiler | Which passes changed? | 6 |
+| Valley with its trees, raster | What do the trees cost, and what do the tree changes reach? | 8 (guess) |
 | Valley path traced, 22 shots | The second launch of the cure, and the first full figures | 18 (guess) |
 | Valley raster, 55 shots | Floor and slope, and what each change gives | 24 (guess) |
 
-That is about 1 hour 50 minutes. If time is left, in this order: which half of the gas change was the cure, the valley with its trees, fewer bounce rays in the meadow, drifting seeds in fixed numbers, plants in compute, leaves at half size.
+That is about 2 hours, or 1 hour 35 minutes without the last row. If time is left, in this order: which half of the gas change was the cure, fewer bounce rays in the meadow, drifting seeds in fixed numbers, plants in compute, leaves at half size.
 
 ## Open
 

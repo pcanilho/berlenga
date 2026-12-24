@@ -3,6 +3,9 @@
 A slot is a stretch of time in which a real graphics card is free for measurements. This page holds what stays true from slot to slot.
 The dated plan is in [GPU-SLOT-NEXT.md](GPU-SLOT-NEXT.md).
 
+The benches' `--go`, `GRASS_CLOCK` and `REALTIME_CLOCK`, and their larger shader cache, come with the integration branch
+`claude/main-batch-6-1798104326`. Until it is on main, the check says on main that the bench does not know `--go`.
+
 ## Before the slot
 
 1. **Finish one build.** One editor, checked, with everything that is to be measured. No build per commit, and no waiting for a newer one with the card idle.
@@ -27,12 +30,15 @@ python tools/run_slot.py slot.json --until 15:30Z --wait --exe main=<editor> --r
 - Change orders by editing the list. The runner reads it before every launch; a launch is never stopped for a new order.
 - A row whose program is not there yet waits by itself. Unpack a build under another name and rename its folder when it is whole.
 - `status.json` in the output folder says how each row ended: lived, lost (the device), failed, stopped (time, silence or memory) or void.
+- A row with a mistake in it, or a list that does not read, is skipped with a message. The runner goes on.
 - The runner stops only programs it started. If another editor or game is open, it ends without touching it.
 
 ## Proof
 
 - **Every switch prints its state,** the default included: `shadow rays walk through gas in form 0`, not only a line when somebody changes it. The row names that line in its `needs`. A switch without a line gets one before the slot.
 - A log that does not show its switch was on is void, whatever it measured. The same goes for a wrong render size, an `ERROR` line, or a clock that stood still.
+  The runner looks for the row's `needs` and for lines that start with `ERROR:`. Lines that are known and harmless go into `errors_ok`. The render size and the clock need a line in `needs`.
+- Give the mean frame, not the median, when a technique works every second frame (far shadows, the sky). The median shows only one kind of frame.
 - A speed-up shows three numbers: how many of what it should reach, the milliseconds expected, the milliseconds measured.
 - Reaches its share but gains nothing: off, with the reason. Reaches too little: not done.
 - Judge the distance to a frame-time target without `--gpu-profile`. Its timestamps keep async work from running beside the rest. Use it for the shares of the passes.
@@ -45,9 +51,10 @@ A bench has settings and habits of its own. Each of these gave a wrong picture o
 | The bench | A player gets | What to do |
 | --- | --- | --- |
 | Stopped the wind and held the weather before the timed frames | Both run | `--go`, and a proof line that the clock ran (`GRASS_CLOCK`, `REALTIME_CLOCK`) |
-| Stood still in every timed shot | Walks. The valley took 33 ms standing and 326 ms walking, and nobody knew | At least one walk a scene, dry and in rain |
+| Stood still in every timed shot | Walks. The valley took 32 ms standing and about 200 ms walking, and nobody knew | At least one walk a scene, dry and in rain |
 | Walked in the mode for stills, which fills every plant tile at once | Tiles arrive over many frames | Walk with streaming as in play; keep one shot in the old mode to compare with older figures |
 | Draws on the main thread, the engine's default | A game may ship with `rendering/driver/threads/thread_model` on separate | A pair with `--render-thread separate`. Standing views showed no difference (18.5 and 18.5 ms, 31.8 and 31.8 ms, 20.2 and 19.7 ms), so only rows where the processor waits for the card need it |
+| Leaves the generated trees out of the valley (`--trees=none`) | The valley with its trees | One as-played row with `--trees=generated`, and "without trees" beside every figure taken without them |
 | Set the physics to at most 3 steps a frame | The engine's default is 8, unless the project sets it | Compare the project settings of bench and game before the slot |
 
 Before a list is final, compare the bench's `project.godot` and its command line with the game's `project.godot`, setting by setting. Judge by the game's value, or print both.
@@ -57,6 +64,7 @@ Before a list is final, compare the bench's `project.godot` and its command line
 1. Compare the frame with the card's total. If the frame is much longer, the time is on the processor or in work outside the measured view.
 2. For the processor: `BERLENGA_FRAME_CPU_STATS=60`, then `FRAME_CPU` (physics, process, drawing) and `FRAME_CPU_NODES` (which node, how many steps). The valley's slope took 61 to 122 ms while the card needed about 30: one node's physics steps were the rest.
 3. For the card: `--gpu-profile`, and read the whole list, not only the passes one expects. The walk's 278 ms were two height maps for rain and snow shelter, drawn again at every step in dry weather.
+   With the profiler on, the walk took 326 ms, without it about 200: take shares from the profiler, not frame times.
 4. When two shots with the same settings differ by more than the effect, there is no result. Look for what grows over the launch.
 
 ## Where a slot's time goes
