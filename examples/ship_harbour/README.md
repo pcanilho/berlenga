@@ -59,7 +59,8 @@ and a camera lean.
 
 - Liquid and sand use the compute solver (`solver = 2`) with a few thousand particles each.
 - The fire and the smoke keep to 64 blocks of 20 cm cells each, and never run together.
-- The hair simulates 1 strand in 20; the others follow.
+- The hair simulates 1 strand in 20; the others follow. Three plain shapes cast its shadow, since strands drawn into each
+  shadow map cost ten times what the camera sees.
 - One shadow map, no MSAA, no reflection probes.
 - `ui/frame_pace.gd` runs at the screen's own rate, 120 where the phone has it, while dynamic resolution
   (`rendering/scaling_3d/dynamic_resolution`) holds that rate. If the phone still falls behind, it goes to an even 60.

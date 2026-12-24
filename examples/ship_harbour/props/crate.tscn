@@ -61,66 +61,66 @@ size = Vector3(0.12, 0.12, 0.9)
 material = ExtResource("5_lnfno")
 size = Vector3(0.12, 0.12, 0.9)
 
-[node name="Crate" type="RigidBody3D" unique_id=1975873391 groups=["splashes"]]
+[node name="Crate" type="RigidBody3D" unique_id=871211265 groups=["splashes"]]
 
-[node name="Shape" type="CollisionShape3D" parent="." unique_id=1186188639]
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=1262343320]
 shape = SubResource("BoxShape3D_qs7lf")
 metadata/buoyancy_density = 180.0
 
-[node name="Mesh" type="MeshInstance3D" parent="." unique_id=189491828]
+[node name="Mesh" type="MeshInstance3D" parent="." unique_id=2125428152]
 mesh = SubResource("BoxMesh_cc4rr")
 
-[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=1237619528]
+[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=1103466706]
 volume_mode = 1
 max_cells = 8
 mass_from_densities = true
 wave_damping = 0.3
 script = ExtResource("2_li8rx")
 
-[node name="Batten1" type="MeshInstance3D" parent="." unique_id=1510407629]
+[node name="Batten1" type="MeshInstance3D" parent="." unique_id=448668452]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.39, -0.39)
 mesh = SubResource("BoxMesh_rp6hk")
 
-[node name="Batten2" type="MeshInstance3D" parent="." unique_id=1591479512]
+[node name="Batten2" type="MeshInstance3D" parent="." unique_id=1975390358]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.39, -0.39)
 mesh = SubResource("BoxMesh_h6v43")
 
-[node name="Batten3" type="MeshInstance3D" parent="." unique_id=2137273661]
+[node name="Batten3" type="MeshInstance3D" parent="." unique_id=1236188050]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.39, 0.39)
 mesh = SubResource("BoxMesh_k2d0p")
 
-[node name="Batten4" type="MeshInstance3D" parent="." unique_id=508713084]
+[node name="Batten4" type="MeshInstance3D" parent="." unique_id=1390985640]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.39, 0.39)
 mesh = SubResource("BoxMesh_7ctlt")
 
-[node name="Batten5" type="MeshInstance3D" parent="." unique_id=523469430]
+[node name="Batten5" type="MeshInstance3D" parent="." unique_id=977743131]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.39, 0, -0.39)
 mesh = SubResource("BoxMesh_jctps")
 
-[node name="Batten6" type="MeshInstance3D" parent="." unique_id=1376380420]
+[node name="Batten6" type="MeshInstance3D" parent="." unique_id=1604577500]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.39, 0, 0.39)
 mesh = SubResource("BoxMesh_au6kl")
 
-[node name="Batten7" type="MeshInstance3D" parent="." unique_id=41151991]
+[node name="Batten7" type="MeshInstance3D" parent="." unique_id=161996114]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.39, 0, -0.39)
 mesh = SubResource("BoxMesh_0revv")
 
-[node name="Batten8" type="MeshInstance3D" parent="." unique_id=1291706892]
+[node name="Batten8" type="MeshInstance3D" parent="." unique_id=298216654]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.39, 0, 0.39)
 mesh = SubResource("BoxMesh_od5hn")
 
-[node name="Batten9" type="MeshInstance3D" parent="." unique_id=1722589218]
+[node name="Batten9" type="MeshInstance3D" parent="." unique_id=1095961865]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.39, -0.39, 0)
 mesh = SubResource("BoxMesh_2clj4")
 
-[node name="Batten10" type="MeshInstance3D" parent="." unique_id=2012120409]
+[node name="Batten10" type="MeshInstance3D" parent="." unique_id=1575099428]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.39, -0.39, 0)
 mesh = SubResource("BoxMesh_5oqgo")
 
-[node name="Batten11" type="MeshInstance3D" parent="." unique_id=2135425082]
+[node name="Batten11" type="MeshInstance3D" parent="." unique_id=2016989084]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.39, 0.39, 0)
 mesh = SubResource("BoxMesh_dwu4e")
 
-[node name="Batten12" type="MeshInstance3D" parent="." unique_id=832820891]
+[node name="Batten12" type="MeshInstance3D" parent="." unique_id=924687289]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.39, 0.39, 0)
 mesh = SubResource("BoxMesh_qhimf")

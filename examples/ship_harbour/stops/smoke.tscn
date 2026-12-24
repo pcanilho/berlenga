@@ -2,9 +2,9 @@
 
 [ext_resource type="PackedScene" path="res://props/smoke_float.tscn" id="1_ndujh"]
 
-[node name="Smoke" type="Node3D" unique_id=196373125]
+[node name="Smoke" type="Node3D" unique_id=27355993]
 
-[node name="Flow" type="PhysXFlow3D" parent="." unique_id=1817349551]
+[node name="Flow" type="PhysXFlow3D" parent="." unique_id=962036505]
 cell_size = 0.2
 max_blocks = 64
 buoyancy = 0.0
@@ -23,17 +23,17 @@ fire_light = false
 embers = false
 heat_shimmer = false
 
-[node name="Float1" type="RigidBody3D" parent="." unique_id=1653021876 groups=["splashes"] instance=ExtResource("1_ndujh")]
+[node name="Float1" type="RigidBody3D" parent="." unique_id=487188537 groups=["splashes"] instance=ExtResource("1_ndujh")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, -4.2)
 
-[node name="Float2" type="RigidBody3D" parent="." unique_id=1369881165 groups=["splashes"] instance=ExtResource("1_ndujh")]
+[node name="Float2" type="RigidBody3D" parent="." unique_id=1373078618 groups=["splashes"] instance=ExtResource("1_ndujh")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.6, 0.1, -2.1)
 
-[node name="Float3" type="RigidBody3D" parent="." unique_id=1753768853 groups=["splashes"] instance=ExtResource("1_ndujh")]
+[node name="Float3" type="RigidBody3D" parent="." unique_id=207830397 groups=["splashes"] instance=ExtResource("1_ndujh")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
 
-[node name="Float4" type="RigidBody3D" parent="." unique_id=1252832253 groups=["splashes"] instance=ExtResource("1_ndujh")]
+[node name="Float4" type="RigidBody3D" parent="." unique_id=1909595481 groups=["splashes"] instance=ExtResource("1_ndujh")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.6, 0.1, 2.1)
 
-[node name="Float5" type="RigidBody3D" parent="." unique_id=817024520 groups=["splashes"] instance=ExtResource("1_ndujh")]
+[node name="Float5" type="RigidBody3D" parent="." unique_id=32415903 groups=["splashes"] instance=ExtResource("1_ndujh")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 4.2)

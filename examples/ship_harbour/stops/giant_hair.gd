@@ -2,7 +2,7 @@ class_name GiantHair
 ## Grows the giant's groom: hair swept back from the brow, and a beard. The strands are then gathered into locks, each
 ## strand drawn towards the middle one of its lock more and more to its tip, as groom tools do (clumping).
 
-const STRAND_POINTS := 16
+const STRAND_POINTS := 13
 ## A lock's width on the scalp, in degrees.
 const LOCK := 9.0
 ## The skull is a sphere stretched by this.
@@ -26,8 +26,8 @@ static func grow() -> HairGroom:
 	beard.fill_rect(Rect2i(53, 17, 4, 8), Color.WHITE)
 
 	var points := PackedVector3Array()
-	points.append_array(_locks(scalp, 5200, 5.0, hair, Vector3(0, 0.55, 0.84), 0.75, 0.55, 3))
-	points.append_array(_locks(scalp, 2400, 2.9, beard, Vector3(0, 1, 0.2), 0.45, 0.75, 4))
+	points.append_array(_locks(scalp, 4400, 5.0, hair, Vector3(0, 0.55, 0.84), 0.75, 0.55, 3))
+	points.append_array(_locks(scalp, 2000, 2.9, beard, Vector3(0, 1, 0.2), 0.45, 0.75, 4))
 	var counts := PackedInt32Array()
 	counts.resize(points.size() / STRAND_POINTS)
 	counts.fill(STRAND_POINTS)
