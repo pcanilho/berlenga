@@ -5820,12 +5820,16 @@ void VegetationField3D::set_far_shell_clumps(bool p_enabled) {
 	}
 }
 
-void VegetationField3D::_free_far_shell() {
+void VegetationField3D::_drop_far_shell_jobs() {
 	for (FarShellJob *job : far_shell_jobs) {
 		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
 		memdelete(job);
 	}
 	far_shell_jobs.clear();
+}
+
+void VegetationField3D::_free_far_shell() {
+	_drop_far_shell_jobs();
 	for (KeyValue<Vector3i, FarShellTile> &kv : far_shell_tiles) {
 		if (kv.value.mi) {
 			if (kv.value.mi->get_parent()) {
@@ -6089,19 +6093,21 @@ bool VegetationField3D::_update_far_shell(const Vector2 &p_centre, uint64_t p_t0
 		return false;
 	}
 	// Tiles back from the workers, the old one of each shown until now.
+	far_shell_clock++;
 	for (uint32_t i = 0; i < far_shell_jobs.size();) {
 		FarShellJob *job = far_shell_jobs[i];
-		if (!WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
+		if (job->due > far_shell_clock) {
 			i++;
 			continue;
 		}
 		if (OS::get_singleton()->get_ticks_usec() - p_t0 > p_budget) {
 			break;
 		}
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
-		_far_shell_commit(*job);
 		perf_feature_add(PERF_FAR_SHELL_TILES, 1);
 		perf_feature_add(PERF_FAR_SHELL_TILES_WORKER, 1);
+		perf_feature_add(PERF_FAR_SHELL_TILES_WAITED, !WorkerThreadPool::get_singleton()->is_task_completed(job->task));
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		_far_shell_commit(*job);
 		memdelete(job);
 		far_shell_jobs.remove_at(i);
 	}
@@ -6180,7 +6186,9 @@ bool VegetationField3D::_update_far_shell(const Vector2 &p_centre, uint64_t p_t0
 			perf_feature_add(PERF_FAR_SHELL_TILES, 1);
 			memdelete(job);
 		} else {
-			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_far_shell_build, job, false, "VegetationField3D far shell");
+			job->due = far_shell_clock + FAR_SHELL_DUE;
+			// High priority: behind the long background work it would come late, and the frame would wait.
+			job->task = WorkerThreadPool::get_singleton()->add_native_task(&VegetationField3D::_far_shell_build, job, true, "VegetationField3D far shell");
 			far_shell_jobs.push_back(job);
 		}
 	}
@@ -10826,6 +10834,7 @@ void VegetationField3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			_canopy_wait(); // it reads the data map, which may leave with us
+			_drop_far_shell_jobs(); // so do these
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &VegetationField3D::_on_exclusions_changed);
 				if (wc->is_connected(SNAME("exclusions_changed"), cb)) {

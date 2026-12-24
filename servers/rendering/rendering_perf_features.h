@@ -81,6 +81,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CONTACT_MAPS_FAR, // Not built: moves of the camera with the water nowhere near.
 	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
 	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
+	PERF_FAR_SHELL_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
 	PERF_GRASS_TILES, // Tiles of blades built, near and far (GrassField3D).
 	PERF_GRASS_TILES_WORKER, // Of those, filled on a worker.
 	PERF_GRASS_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
@@ -159,6 +160,7 @@ inline Dictionary perf_features_get() {
 		"contact_maps_far",
 		"far_shell_tiles",
 		"far_shell_tiles_worker",
+		"far_shell_tiles_waited",
 		"grass_tiles",
 		"grass_tiles_worker",
 		"grass_tiles_waited",
