@@ -607,14 +607,14 @@ private:
 	void _add_mushroom(const Transform3D &p_base, const MushroomForm &p_form, float p_tilt, float p_tilt_dir);
 	void _add_lathe(Surface p_surface, const LocalVector<Transform3D> &p_frames, const LocalVector<Vector2> &p_rz, const LocalVector<Color> &p_tint, int p_sectors, float p_wave, int p_wave_k, float p_wave_phase, float p_wave_from);
 
-	static Ref<Shader> shaders[5]; // Plain, textured and silk, shared by every generated plant; plain and textured instanced parts (made when used).
+	static Ref<Shader> shaders[3]; // Plants (textured or plain) and silk, shared by every generated plant; instanced parts (made when used).
 	static Ref<Shader> impostor_shader; // plant_impostor.cpp.
 	static Ref<Shader> impostor_shader_filtered; // plant_impostor.cpp: with filtered light.
 	static Ref<Shader> ray_planes_shader; // plant_impostor.cpp: add_ray_planes()' material.
 	static Ref<Shader> _ray_planes_shader();
 	static Ref<ShaderMaterial> _ray_proxy_material(const Ref<Mesh> &p_leaves, float p_tint, bool p_back, int p_width, int p_height, const Vector<uint8_t> &p_albedo, const Vector<uint8_t> &p_normal, const Vector<uint8_t> &p_back_data);
 	static Ref<Shader> _impostor_shader(bool p_filtered_light = false);
-	static Ref<Shader> _plant_shader(bool p_textured, bool p_silk = false, bool p_parts = false);
+	static Ref<Shader> _plant_shader(bool p_silk = false, bool p_parts = false);
 	Ref<ShaderMaterial> _silk_material() const;
 	Ref<ShaderMaterial> _material(const Color &p_color, float p_roughness, bool p_backlight) const;
 	Ref<ShaderMaterial> _textured_material(const TextureSet &p_set, float p_roughness) const;
