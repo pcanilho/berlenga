@@ -1,0 +1,32 @@
+name: Linux link test (temporary)
+on:
+  push:
+    branches: [claude/project-thread-ue8044]
+    paths: [".github/workflows/linux-link-test.yml"]
+permissions:
+  contents: read
+jobs:
+  template:
+    name: linux x86_64 release template on 22.04 with PR 920
+    runs-on: ubuntu-22.04
+    timeout-minutes: 340
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 770e24282ab050def196e5cb12757f6d95a6f304
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: link-test-none
+          restore-keys: release-linuxbsd-x86_64-template_release-single|
+      - uses: ./.github/actions/apt-update
+      - run: sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin
+      - uses: ./.github/actions/godot-deps
+      - uses: ./.github/actions/physx-sdk
+      - run: scons platform=linuxbsd arch=x86_64 target=template_release optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+      - name: Newest glibc the result needs
+        run: |
+          for f in bin/godot.linuxbsd.template_release.x86_64 bin/*.so; do echo "$f $(objdump -T "$f" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)"; done
