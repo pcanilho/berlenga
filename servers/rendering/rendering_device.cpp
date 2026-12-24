@@ -2178,20 +2178,21 @@ Error RenderingDevice::hit_sbt_range_update(RID p_hit_sbt, HitShaderBindingTable
 /***************************/
 
 RenderingDevice::Buffer *RenderingDevice::_get_buffer_from_owner(RID p_buffer) {
-	Buffer *buffer = nullptr;
-	if (vertex_buffer_owner.owns(p_buffer)) {
-		buffer = vertex_buffer_owner.get_or_null(p_buffer);
-	} else if (index_buffer_owner.owns(p_buffer)) {
-		buffer = index_buffer_owner.get_or_null(p_buffer);
-	} else if (uniform_buffer_owner.owns(p_buffer)) {
-		buffer = uniform_buffer_owner.get_or_null(p_buffer);
-	} else if (texture_buffer_owner.owns(p_buffer)) {
-		DEV_ASSERT(false && "FIXME: Broken.");
-		//buffer = texture_buffer_owner.get_or_null(p_buffer)->buffer;
-	} else if (storage_buffer_owner.owns(p_buffer)) {
-		buffer = storage_buffer_owner.get_or_null(p_buffer);
+	// Asked thousands of times a frame, mostly of storage buffers: one lookup an owner, theirs first.
+	if (Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer)) {
+		return buffer;
 	}
-	return buffer;
+	if (Buffer *buffer = vertex_buffer_owner.get_or_null(p_buffer)) {
+		return buffer;
+	}
+	if (Buffer *buffer = index_buffer_owner.get_or_null(p_buffer)) {
+		return buffer;
+	}
+	if (Buffer *buffer = uniform_buffer_owner.get_or_null(p_buffer)) {
+		return buffer;
+	}
+	DEV_ASSERT(!texture_buffer_owner.owns(p_buffer) && "FIXME: Broken.");
+	return nullptr;
 }
 
 Error RenderingDevice::_buffer_initialize(Buffer *p_buffer, Span<uint8_t> p_data, uint32_t p_required_align) {

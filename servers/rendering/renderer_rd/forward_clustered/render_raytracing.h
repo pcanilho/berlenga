@@ -2669,7 +2669,7 @@ private:
 		uint32_t surface_counter = 0;
 		bool omm = false; // Its BLAS has an opacity micromap.
 	};
-	HashMap<const void *, RestVariantGeometry> rest_variant_geometry;
+	AHashMap<const void *, RestVariantGeometry> rest_variant_geometry;
 	LocalVector<uint32_t> rest_variant_table; // Per variant of a job: entry, mirrored entry, BLAS address (2 words).
 	LocalVector<uint32_t> rest_tile_table; // Per tile slot: instance data address (2), layout, records address (2), first record, live list, pad.
 	RID rest_variant_table_buffer;
@@ -2693,7 +2693,7 @@ private:
 		uint64_t serial = 0;
 		uint32_t frame = 0;
 	};
-	HashMap<const void *, RestVariantCapture> rest_variant_captures; // Each variant's last capture, by geometry instance.
+	AHashMap<const void *, RestVariantCapture> rest_variant_captures; // Each variant's last capture, by geometry instance.
 	uint64_t rest_variant_serial = 0;
 	struct RestPatchBake {
 		RID output; // The patch's positions, or (without records) a blade mesh's shared indices.
