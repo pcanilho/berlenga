@@ -1523,6 +1523,16 @@ void sky() {
 			for (const RD::Uniform &u : uniforms) {
 				sky_scene_state.ring_uniforms[r].push_back(u);
 			}
+
+			// The same with a scene buffer of its own, for the reprojected screen passes.
+			sky_scene_state.ring_screen_uniform_buffer[r] = RD::get_singleton()->uniform_buffer_create(sizeof(SkySceneState::UBO));
+			uniforms.write[2].clear_ids();
+			uniforms.write[2].append_id(sky_scene_state.ring_screen_uniform_buffer[r]);
+			sky_scene_state.ring_screen_uniform_set[r] = RD::get_singleton()->uniform_set_create(uniforms, sky_shader.default_shader_rd, SKY_SET_UNIFORMS);
+			sky_scene_state.ring_screen_uniforms[r].clear();
+			for (const RD::Uniform &u : uniforms) {
+				sky_scene_state.ring_screen_uniforms[r].push_back(u);
+			}
 		}
 		sky_scene_state.uniform_buffer = sky_scene_state.ring_uniform_buffer[0];
 		sky_scene_state.directional_light_buffer = sky_scene_state.ring_directional_light_buffer[0];
@@ -1620,6 +1630,10 @@ SkyRD::~SkyRD() {
 		if (RD::get_singleton()->uniform_set_is_valid(sky_scene_state.ring_uniform_set[r])) {
 			RD::get_singleton()->free_rid(sky_scene_state.ring_uniform_set[r]);
 		}
+		if (RD::get_singleton()->uniform_set_is_valid(sky_scene_state.ring_screen_uniform_set[r])) {
+			RD::get_singleton()->free_rid(sky_scene_state.ring_screen_uniform_set[r]);
+		}
+		RD::get_singleton()->free_rid(sky_scene_state.ring_screen_uniform_buffer[r]);
 		RD::get_singleton()->free_rid(sky_scene_state.ring_directional_light_buffer[r]);
 		RD::get_singleton()->free_rid(sky_scene_state.ring_uniform_buffer[r]);
 	}
@@ -2704,9 +2718,12 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		u.reproject_prev_projection[1] = pp.columns[0][0];
 		u.reproject_prev_projection[2] = pp.columns[2][1];
 		u.reproject_prev_projection[3] = pp.columns[1][1];
-		const uint32_t from = offsetof(SkySceneState::UBO, reproject_tile);
-		RD::get_singleton()->buffer_update(sky_scene_state.uniform_buffer, from, sizeof(SkySceneState::UBO) - from, reinterpret_cast<const uint8_t *>(&u) + from);
 	}
+
+	// The frame's scene data with the values above, in the screen passes' own buffer (SkySceneState::ring_screen_uniform_buffer).
+	RD::get_singleton()->buffer_update(sky_scene_state.ring_screen_uniform_buffer[sky_scene_state.ring_index], 0, sizeof(SkySceneState::UBO), &sky_scene_state.ubo);
+	sky_scene_state.uniform_set = sky_scene_state.ring_screen_uniform_set[sky_scene_state.ring_index];
+	sky_scene_state.uniforms = sky_scene_state.ring_screen_uniforms[sky_scene_state.ring_index];
 
 	if (p_shader_data->uses_quarter_res) {
 		// It has no history: what it leaves out keeps the last full frame's colour, at most 20 frames old (4 in a turn).
@@ -2734,6 +2751,9 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		_render_sky(draw_list, p_time, framebuffer, pipeline, p_material->uniform_set, texture_uniform_set, jittered, p_orientation, sky_scene_state.cam_transform.origin, p_luminance_multiplier, p_brightness_multiplier, p_sky->uv_border_size);
 		RD::get_singleton()->draw_list_end();
 	}
+	// The sky draw reads the shared one.
+	sky_scene_state.uniform_set = sky_scene_state.ring_uniform_set[sky_scene_state.ring_index];
+	sky_scene_state.uniforms = sky_scene_state.ring_uniforms[sky_scene_state.ring_index];
 
 	struct PushConstant {
 		float to_prev_view[12];

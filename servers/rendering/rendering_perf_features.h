@@ -81,6 +81,10 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
 	PERF_SHADOW_VIEWS_MASKED, // Of those, drawn without the casters nothing seen receives.
+	PERF_COMPUTE_SHADOW_KTRIS, // Thousand triangles of the sun's cascades drawn in compute, of the records the GPU kept.
+	PERF_COMPUTE_SHADOW_ALL_KTRIS, // All of the cascades': --verbose tells why the others were not (COMPUTE_RASTER_REACH).
+	PERF_COMPUTE_CAMERA_KTRIS, // The same of the camera's depth prepass.
+	PERF_COMPUTE_CAMERA_ALL_KTRIS,
 	PERF_GROUND_SEARCHES_WORKER, // Searches for the ground pages a view needs, over the run: on a worker,
 	PERF_GROUND_SEARCHES_KEPT, // the last frame's kept, for a view that stands still,
 	PERF_GROUND_SEARCHES_UPDATE, // and in the node's update (the first, and after a jump).
@@ -96,6 +100,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_ASYNC_GROUPS, // Pass groups run on an async compute queue, over the run.
 	PERF_ASYNC_BESIDE, // Main queue commands recorded beside them, over the run: none means no overlap.
 	PERF_ASYNC_EARLY, // Groups started beside the last frame's tail, over the run.
+	PERF_ASYNC_KEPT, // Groups meant for an async queue that ran on the main one, over the run: something they wait for is on another queue.
 	PERF_TEXTURES_STREAMED,
 	PERF_TEXTURES_MB, // What the streamed textures hold now.
 	PERF_TEXTURES_FULL_MB, // What they would hold with every mip.
@@ -134,6 +139,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_PARTS = 4,
 	PERF_READBACK_PLANTS = 8, // Counted on the processor, but over every part.
 	PERF_READBACK_RT_MOVING = 16,
+	PERF_READBACK_COMPUTE_RASTER = 32,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -243,6 +249,10 @@ inline Dictionary perf_features_get() {
 		"resolved_multimeshes",
 		"shadow_views",
 		"shadow_views_masked",
+		"compute_shadow_ktris",
+		"compute_shadow_all_ktris",
+		"compute_camera_ktris",
+		"compute_camera_all_ktris",
 		"ground_searches_worker",
 		"ground_searches_kept",
 		"ground_searches_update",
@@ -257,6 +267,7 @@ inline Dictionary perf_features_get() {
 		"async_groups",
 		"async_beside",
 		"async_early",
+		"async_kept",
 		"textures_streamed",
 		"textures_mb",
 		"textures_full_mb",
@@ -288,6 +299,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_COMPUTE_RASTER, std::memory_order_relaxed);
 	return counters;
 }

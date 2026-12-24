@@ -149,7 +149,9 @@
 		}
 	},
 	"rendering/gpu_driven/shadow_compute_raster": {
-		"uncounted": "draws taken of draws"
+		"meadow_raster": {
+			"compute_shadow_ktris/compute_shadow_all_ktris": 0.85
+		}
 	},
 	"rendering/gpu_driven/shadow_receiver_mask": {
 		"meadow_raster": {

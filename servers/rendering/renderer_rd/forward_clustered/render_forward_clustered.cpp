@@ -4323,7 +4323,14 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	if (c.perf_counted) {
 		_mm_cull_perf_features();
 	}
+	// A render without culls leaves the request to the next one.
+	if (_compute_raster_tally_read_back(false)) {
+		compute_raster.tally_asked = false;
+	}
+	_compute_raster_tally_read_back(true);
 	c.perf_counted = perf_render_counted();
+	compute_raster.tally_asked = perf_feature_take_readback(PERF_READBACK_COMPUTE_RASTER) || compute_raster.tally_asked || _mm_cull_stats_enabled();
+	compute_raster.tally_wanted = compute_raster.tally_asked && c.perf_counted;
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	const bool stats = _mm_cull_stats_enabled();
 	if (stats && c.jobs_dispatched > 0) {
@@ -6259,6 +6266,7 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	const bool recull = recull_jobs && pyramid.is_valid() && (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_occlusion") || c.two_phase_ran);
 	ERR_FAIL_COND_MSG(c.two_phase_ran && recull_jobs && !recull, "Two-phase prepass without the colour pass's re-cull.");
 	if (recull) {
+		_compute_raster_tally_read_back(true);
 		if (_mm_cull_stats_enabled() && c.jobs_dispatched > 0) {
 			// BERLENGA_MM_CULL_STATS=1: what the prepass drew (both phases), before the counts start over.
 			const uint32_t bytes = c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t);
