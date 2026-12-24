@@ -1777,7 +1777,18 @@ void RendererSceneCull::_rt_rest_variant_set_unref(uint64_t p_key) {
 // The geometry instances of every linked variant set, in order (null where a variant was freed): the path tracer
 // captures them with IN_RT_REST and traces the linked copies over them. Hidden, so the cull never lists them itself.
 void RendererSceneCull::_rt_resolve_rest_variant_sets(PagedArray<RenderGeometryInstance *> &r_rt_instances) {
-	rt_rest_variant_frame_sets.clear();
+	// Kept from frame to frame with their storage: only sets that are gone leave.
+	if (rt_rest_variant_frame_sets.size() > 0) {
+		LocalVector<uint64_t> gone;
+		for (const KeyValue<uint64_t, LocalVector<RenderGeometryInstance *>> &E : rt_rest_variant_frame_sets) {
+			if (!rt_rest_variant_sets.has(E.key)) {
+				gone.push_back(E.key);
+			}
+		}
+		for (uint64_t key : gone) {
+			rt_rest_variant_frame_sets.erase(key);
+		}
+	}
 	for (const KeyValue<uint64_t, RTRestVariantSet> &E : rt_rest_variant_sets) {
 		LocalVector<RenderGeometryInstance *> &resolved = rt_rest_variant_frame_sets[E.key];
 		resolved.resize(E.value.variants.size());

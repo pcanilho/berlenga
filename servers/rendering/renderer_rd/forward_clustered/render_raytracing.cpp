@@ -16560,7 +16560,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 		// Sums over the interval: cages+plan context, gather (plan + apply), multimesh, finish, AS build (instance
 		// conversion, keyed upload, BLAS/TLAS recording), finalize (geometry rows, materials).
 		static uint64_t sums[6] = {};
-		static uint64_t instances_sum = 0, frame_sum = 0, kept_sum = 0, moved_sum = 0, written_sum = 0, rows_sum = 0;
+		static uint64_t instances_sum = 0, frame_sum = 0, kept_sum = 0, moved_sum = 0, written_sum = 0, rows_sum = 0, captures_sum = 0, cage_captures_sum = 0;
 		static int frames = 0;
 		for (int i = 0; i < 6; i++) {
 			sums[i] += cpu_t[i + 1] - cpu_t[i];
@@ -16572,11 +16572,15 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 		written_sum += p ? p->written_instances : 0;
 		instances_sum += frame_instances + (p ? p->enabled_instances : 0);
 		rows_sum += geometry_data.size();
+		captures_sum += r_captures.size();
+		for (const RTCaptureRequest &request : r_captures) {
+			cage_captures_sum += request.cage_corners ? 1 : 0;
+		}
 		if (++frames >= cpu_stats_interval) {
 			const double n = frames;
 			const auto ms = [&](int i) { return double(sums[i]) / 1000.0 / n; };
-			print_line(vformat("RT_TLAS_CPU frames=%d total_ms=%.3f cages_ms=%.3f gather_ms=%.3f multimesh_ms=%.3f finish_ms=%.3f as_build_ms=%.3f finalize_ms=%.3f instances=%d per_frame_instances=%d slot_kept=%d slot_moved=%d slot_written=%d frame_rows=%d",
-					frames, ms(0) + ms(1) + ms(2) + ms(3) + ms(4) + ms(5), ms(0), ms(1), ms(2), ms(3), ms(4), ms(5), int(instances_sum / frames), int(frame_sum / frames), int(kept_sum / frames), int(moved_sum / frames), int(written_sum / frames), int(rows_sum / frames)));
+			print_line(vformat("RT_TLAS_CPU frames=%d total_ms=%.3f cages_ms=%.3f gather_ms=%.3f multimesh_ms=%.3f finish_ms=%.3f as_build_ms=%.3f finalize_ms=%.3f instances=%d per_frame_instances=%d slot_kept=%d slot_moved=%d slot_written=%d frame_rows=%d captures=%d cage_captures=%d",
+					frames, ms(0) + ms(1) + ms(2) + ms(3) + ms(4) + ms(5), ms(0), ms(1), ms(2), ms(3), ms(4), ms(5), int(instances_sum / frames), int(frame_sum / frames), int(kept_sum / frames), int(moved_sum / frames), int(written_sum / frames), int(rows_sum / frames), int(captures_sum / frames), int(cage_captures_sum / frames)));
 			if (state->persistent) {
 				RTPersistentInstances &q = *state->persistent;
 				String causes;
@@ -16693,7 +16697,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 			for (int i = 0; i < 6; i++) {
 				sums[i] = 0;
 			}
-			instances_sum = frame_sum = kept_sum = moved_sum = written_sum = rows_sum = 0;
+			instances_sum = frame_sum = kept_sum = moved_sum = written_sum = rows_sum = captures_sum = cage_captures_sum = 0;
 			frames = 0;
 		}
 	}
