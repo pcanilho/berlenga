@@ -5176,6 +5176,34 @@ Dictionary TreeGenerator::get_leaf_form(Preset p_preset) {
 	return d;
 }
 
+float TreeGenerator::get_shoot_displacement(const Ref<Mesh> &p_mesh) {
+	if (p_mesh.is_null() || p_mesh->get_surface_count() == 0) {
+		return -1.0f;
+	}
+	float most = 0.0f;
+	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
+		const Ref<ShaderMaterial> sm = p_mesh->surface_get_material(i);
+		if (sm.is_null() || sm->get_shader().is_null()) {
+			return -1.0f;
+		}
+		const String code = sm->get_shader()->get_code();
+		if (!code.contains("flutter_amount")) {
+			if (!code.contains("bark_tube_spiral")) {
+				return -1.0f;
+			}
+			continue; // A twig's bark: its vertex() works out colours, not places.
+		}
+		const Variant amount = sm->get_shader_parameter(SNAME("flutter_amount"));
+		const Variant size = sm->get_shader_parameter(SNAME("flutter_size"));
+		const float a = amount.get_type() == Variant::NIL ? 1.0f : float(amount);
+		const float z = size.get_type() == Variant::NIL ? 0.1f : float(size);
+		// flutter_size x flutter_amount x (0.07 + 0.5 x 0.53) in _flutter_material(): the tip's twist and the blade's
+		// edge, across an atlas column (its gutter puts the edge at 0.53 of a column) at full wind.
+		most = MAX(most, 0.34f * Math::abs(a * z));
+	}
+	return most;
+}
+
 // Falling and blown leaves (wind thread; trees.md 2c): one leaf off the tree at true size, in the
 // canopy's own material and the date's colour. Variants: 0 as on the tree; odd variants curled
 // and a little smaller, every third one dead brown (litter lifted from the ground). Needles come

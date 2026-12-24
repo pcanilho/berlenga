@@ -492,6 +492,7 @@ private:
 		AABB aabb;
 		// The farthest any record's mesh reaches from the record's origin (its basis applied to the mesh's box corners).
 		float reach = 0.0f;
+		float record_scale = 1.0f; // The longest axis of any record's basis.
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
@@ -772,6 +773,9 @@ public:
 	virtual void mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) override;
 	// Null: the mesh declares none, and its custom AABB may leave some of its shader's motion out.
 	const MotionBounds *mesh_get_motion_bounds(RID p_mesh) const;
+	// The same of a part's mesh (mesh_set_parts()), which needs no custom AABB: its rest box grown by the displacement
+	// holds its poses.
+	const MotionBounds *mesh_get_part_motion_bounds(RID p_mesh) const;
 	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) override;
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
 
@@ -1748,6 +1752,9 @@ public:
 		// the cull grows the box by this in the records' space.
 		float motion_margin = 0.0f;
 	};
+	// How far a part MultiMesh's records can move a vertex, in their owner's space, by what their mesh declares
+	// (mesh_get_part_motion_bounds()) and with the scale thinning may give them; negative: not declared.
+	float multimesh_get_part_displacement(RID p_multimesh) const;
 	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
 	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
 	// The buffers that set binds (the batched cull reaches them by address, bounded by their sizes in vec4s: device

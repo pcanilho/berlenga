@@ -1439,6 +1439,39 @@ protected:
 			LocalVector<RID> buffers; // reached by address: declared to the frame graph (records and states)
 			LocalVector<uint32_t> ordered; // jobs with flag 16, compacted in record order after the cull
 		};
+		// Mesh parts tested one by one (rendering/gpu_driven/part_culling, multimesh_cull.glsl's MODE_PART_*): per part job
+		// what its GPU test reads, the buffers it reaches by address, and the ranges of the commands (a header, then a
+		// range per command and per phase 2 copy). The lists of parts that show follow the records' in list_buffer.
+		struct PartJob {
+			uint32_t records_address[2];
+			uint32_t parts_address[2];
+			uint32_t records_size; // vec4s
+			uint32_t parts_size;
+			uint32_t pad[2];
+			float box_centre[4]; // w: growth in the owner record's space (MultiMeshCullLayout::motion_margin)
+			float box_half[4];
+		};
+		static_assert(sizeof(PartJob) == 64);
+		static constexpr uint32_t PART_HEADER_UINTS = 12;
+		static constexpr uint32_t PART_RANGE_UINTS = 8;
+		static constexpr uint32_t PART_GROUP_UINTS = 65; // per workgroup of 64 parts: its range, then its slots
+		static constexpr uint32_t PART_GROUPS_MAX = 32768; // 2 M parts, 8.5 MB; at most what one dispatch may hold
+		RID pipeline_part_setup;
+		RID pipeline_part_args;
+		RID pipeline_part_cull; // invalid without buffer device addresses
+		LocalVector<PartJob> part_jobs;
+		LocalVector<RID> part_buffers; // the owners' and the parts' records
+		RID part_job_buffer;
+		RID part_range_buffer;
+		uint32_t part_job_capacity = 0;
+		uint32_t part_job_needed = 0;
+		uint32_t part_jobs_uploaded = 0;
+		uint32_t part_group_capacity = 0;
+		uint64_t part_groups_needed = 0;
+		uint32_t part_range_commands = 0; // the command capacity part_range_buffer was made for
+		RID stat_part_ranges; // the ranges as the prepass drew them, copied before the colour pass's re-cull
+		uint32_t stat_part_bytes = 0;
+
 		float frame_time = 0.0; // the scene's time, as instance_state() stamps the state with
 
 		// Step 2b: the camera's motion pass culls against a depth pyramid of the depth prepass.
@@ -1645,6 +1678,14 @@ protected:
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
 	void _mm_cull_perf_features();
 	static void _mm_cull_counts_read(const Vector<uint8_t> &p_data);
+	static void _mm_cull_parts_read(const Vector<uint8_t> &p_data);
+	// Tests each part of the kept records on its own after a record cull (MultiMeshCull::PartJob): the commands in
+	// [p_from, p_to) for p_run (multimesh_cull.glsl's RUN_*). _mm_parts_reset() starts a prepass's or a re-cull's lists.
+	void _mm_parts_reset();
+	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_from, uint32_t p_to, uint32_t p_run, RID p_occlusion_set);
+	static bool _part_poses_declared(const GeometryInstanceForwardClustered *p_instance);
+	// The part job of a mesh part's cull job, plus one; 0: its parts are drawn with their record.
+	uint32_t _mm_cull_part_job(const GeometryInstanceForwardClustered *p_instance, const MultiMeshCull::Job &p_job, float p_motion_margin);
 
 	// Streamed geometry drawn from its resident pages (docs/ideas/geometry-streaming-pool.md, step 4): this render's
 	// traversal (null: rendering/streaming/raster_pages off, or no mesh shading), its view and jobs.

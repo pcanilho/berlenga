@@ -67,8 +67,9 @@ struct MultiMeshCullJobRD {
 	// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
 	float shadow_thin[4];
 	// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
-	// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] the
-	// surface's shadow-only levels: band b's records each draw assembly_thin_parts([0], its level, [3]) part records.
+	// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] bits 0-7 the
+	// surface's shadow-only levels, bits 8-31 one more than its part job when each part is tested on its own
+	// (MultiMeshCull::PartJob): band b's records each draw assembly_thin_parts([0], its level, [3] & 0xFF) part records.
 	uint32_t assembly[4];
 	// A lamp's shadow view: xyz the lamp, w its texel LOD multiplier (RenderSceneDataRD::shadow_lod_multiplier). A record's
 	// LOD distance is at least its distance from here times w. w 0: none.

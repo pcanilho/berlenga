@@ -28,7 +28,8 @@ same picture (flutter included), a memory line and a 4090 row.
 | --- | --- | --- | --- |
 | A | Wind once a frame per plant part, in compute | the 21 ms of per-vertex motion (14 prepass, 7 shadows) | its branch's |
 | B | A finer test for hidden plants, in both passes of the prepass and in the colour pass | 17% of the meadow's prepass triangles (counted, below) | `rendering/gpu_driven/occlusion_footprint_texels` |
-| C | Clusters for copies and parts: bounds from the posed part, cones and levels back on | triangles off screen, turned away or hidden inside a plant | `cluster_lod` |
+| C1 | Each part (a shrub's shoot, a bamboo's twig) tested on its own, not with its whole plant | 10.3 of the 20.5 M are plants made of parts; about half of a plant's boxes are hidden at that size (counted, below) | `rendering/gpu_driven/part_culling` |
+| C2 | Clusters for copies without parts: bounds from the posed plant, cones and levels back on | triangles off screen, turned away or hidden inside a plant | `cluster_lod` |
 | D | Copies and parts in the visibility buffer and the software rasterizer, motion vectors from the resolve | the colour pass, small triangles in the prepass | `visibility_buffer`, `software_raster` |
 | E | Far form by error (bricks against the present cards) | what C leaves far away | to be set |
 
@@ -64,7 +65,27 @@ footprint at most two texels across, so with the texels it only touches the area
 footprint and more for a tall plant's, and one gap in it shows the plant. Reading a finer level (at most eight texels
 across) covers little more than the footprint itself. The test stays exact in the safe direction, so the picture cannot
 change. Checked with wind and a moving camera: eight frames of 6,000 plants are the same to the bit with 2, with 8 and
-with the prepass test off. The price is up to 81 reads instead of 9 for a hidden box, while a visible one stops at its first gap.
+with the prepass test off. The price is up to 64 reads instead of 4 for a hidden box, while a visible one stops at its first gap.
+
+## C1 in short
+
+Counting only, each plant's box was cut into pieces and the pieces tested in the same frame (20.5 M triangles): 2x2x2
+pieces leave 14.9 M, 4x4x4 pieces 10.3 M. Plants made of parts hold half of it, and their parts are pieces of that size
+already, 13 to 850 a plant with 8 to 300 triangles each. So the parts come before clusters, as Nanite tests an assembly's parts before
+their clusters.
+
+After a record cull a compute pass takes every part of the records it kept: 64 to a workgroup, each command given its
+run of workgroups and as many list slots. A part's box is its mesh's rest box grown by the motion its mesh declares, posed
+by its record and its owner's. What shows goes to the front of the command's slots; what last frame's depth hides goes
+to the back, and phase 2 of the prepass tests it again against this frame's with the parts of the records phase 2 adds. The
+draw is one instance a listed part: the top bit of its first instance says so, and the vertex stage reads the part's own
+index from the list. A command that finds no room draws every part, as before.
+
+- Memory: 260 bytes a workgroup, at most 32,768 of them (2 M parts, 8.5 MB), plus 64 bytes a draw command.
+- Only parts that declare their motion: a tree's or shrub's shoots, whose leaves flutter by at most a third of a leaf.
+  They then also lose the margin of a third of the plant's longest side that their records had.
+- Bamboo twigs bend with their culm. They wait for A's per-plant lean, which bounds where a twig can be.
+- Counters: `parts_tested`, `parts_drawn` and `parts_uncut` in `RenderingServer.get_perf_feature_counters()`.
 
 Sources: Epic, [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage) and
 [Dynamic Wind for Nanite Foliage](https://dev.epicgames.com/documentation/unreal-engine/dynamic-wind-for-nanite-foliage-in-unreal-engine)

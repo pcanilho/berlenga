@@ -2657,6 +2657,17 @@ const MeshStorage::MotionBounds *MeshStorage::mesh_get_motion_bounds(RID p_mesh)
 	return mesh && mesh->motion_bounds.displacement >= 0.0f && mesh->custom_aabb != AABB() ? &mesh->motion_bounds : nullptr;
 }
 
+const MeshStorage::MotionBounds *MeshStorage::mesh_get_part_motion_bounds(RID p_mesh) const {
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	return mesh && mesh->motion_bounds.displacement >= 0.0f ? &mesh->motion_bounds : nullptr;
+}
+
+float MeshStorage::multimesh_get_part_displacement(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	const MotionBounds *declared = multimesh ? mesh_get_part_motion_bounds(multimesh->mesh) : nullptr;
+	return declared ? declared->displacement * multimesh->record_scale : -1.0f;
+}
+
 void MeshStorage::mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
@@ -4706,6 +4717,7 @@ void MeshStorage::_multimesh_re_create_aabb(MultiMesh *multimesh, const float *p
 	// The farthest a record's mesh reaches from its origin, also with a custom box (thinned mesh parts grow by it:
 	// multimesh_get_thinned_aabb()).
 	float reach = 0.0f;
+	float record_scale = 0.0f;
 	if (multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_3D) {
 		for (int i = 0; i < p_instances; i++) {
 			const float *data = p_data + multimesh->stride_cache * i;
@@ -4713,9 +4725,13 @@ void MeshStorage::_multimesh_re_create_aabb(MultiMesh *multimesh, const float *p
 			for (int c = 0; c < 8; c++) {
 				reach = MAX(reach, float(b.xform(mesh_aabb.get_endpoint(c)).length()));
 			}
+			for (int a = 0; a < 3; a++) {
+				record_scale = MAX(record_scale, float(b.get_column(a).length()));
+			}
 		}
 	}
 	multimesh->reach = reach;
+	multimesh->record_scale = record_scale;
 	if (multimesh->custom_aabb != AABB()) {
 		return;
 	}
