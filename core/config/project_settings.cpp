@@ -1842,6 +1842,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_RST("rendering/rendering_device/parallel_command_recording", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/async_compute", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_fill", true);
+	GLOBAL_DEF("rendering/rendering_device/async_compute_builds_beside_draws", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_quiet_main_queue", false);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_frame_overlap", true);
 	GLOBAL_DEF("rendering/rendering_device/engine_order", true);
