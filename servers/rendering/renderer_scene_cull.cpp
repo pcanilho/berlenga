@@ -2413,10 +2413,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
 		const bool placing = frame - p_instance->placed_frame <= SHADOW_PLACED_FRAMES;
 		if (!placing && !shadow_kept) {
-			if (frame - p_instance->shadow_moved_frame > SHADOW_MOVER_FRAMES) {
-				p_instance->shadow_started_frame = frame;
-			}
-			p_instance->shadow_moved_frame = frame; // Without a shadow too: a particle height field draws it.
+			p_instance->shadow_changed(frame); // Without a shadow too: a particle height field draws it.
 		}
 
 		//make sure lights are updated if it casts shadow
@@ -6837,9 +6834,13 @@ void RendererSceneCull::render_probes() {
 // Whether a height field draws the caster anew on each update, over its kept layer: it goes places, or its material moves
 // its vertices by nobody knows how much. One that sways where it stands, by a declared vertex_motion_bound, is kept as it
 // stood when the layer was drawn: particles stop on it, nobody sees its pose there, and in a meadow under wind the kept
-// layer would hold nothing but the ground.
+// layer would hold nothing but the ground. A MultiMesh written once in a while (a tile of plants joins it) is among the
+// moving ones for a few frames only: the layer takes tiles in again no more often than every HEIGHTFIELD_LAYER_FRAMES. One
+// written again and again stays among them, since the layer would never hold it as it is.
 bool RendererSceneCull::_heightfield_caster_moving(const Instance *p_instance, uint64_t p_frame) const {
-	if (p_frame - p_instance->shadow_moved_frame < SHADOW_MOVING_FRAMES || _shadow_caster_goes_places(p_instance, p_frame)) {
+	const bool once = p_instance->base_type == RSE::INSTANCE_MULTIMESH && p_instance->shadow_started_frame - p_instance->shadow_rested_frame >= SHADOW_MOVING_FRAMES;
+	const uint64_t moving_frames = once ? SHADOW_MOVER_FRAMES : SHADOW_MOVING_FRAMES;
+	if (p_frame - p_instance->shadow_moved_frame < moving_frames || _shadow_caster_goes_places(p_instance, p_frame)) {
 		return true;
 	}
 	return static_cast<const InstanceGeometryData *>(p_instance->base_data)->material_is_animated && p_instance->vertex_motion_bound < 0.0f;
@@ -7330,7 +7331,7 @@ void RendererSceneCull::_update_moved_instances(uint32_t p_chunk, void *) const 
 
 		instance->version++;
 		instance->transformed_aabb = instance->transform.xform(instance->aabb);
-		instance->shadow_moved_frame = frame; // Without a shadow too: a particle height field draws it.
+		instance->shadow_changed(frame); // Without a shadow too: a particle height field draws it.
 		if (geom->can_cast_shadows) {
 			for (const Instance *E : geom->lights) {
 				InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
