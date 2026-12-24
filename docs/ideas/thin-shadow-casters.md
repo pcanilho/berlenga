@@ -142,9 +142,10 @@ to what it can bring the pixel.
 Design (`rendering/pathtracing/thin_shadow_share_by_throughput`, on, read every frame):
 
 - The share at a hit is `thin_shadow_ray_share` times the path's throughput (its largest channel, at most 1), but no
-  less than a fifth of the setting. The light found is divided by that share, so the mean is exact. Above the floor one
-  ray brings the pixel no more than a camera hit's could: no new bright dots.
-- The floor is there because the radiance cache records a bounce point's light without the path's throughput.
+  less than a fifth of the setting. The light found is divided by that share, so the mean is exact. One ray brings the
+  pixel no more than a camera hit's could: no new bright dots.
+- Paths whose light is stored without their throughput keep the full share, as it counts in full there: those that train
+  the radiance cache or fill ORCA's map, and every path with ReSTIR PT.
 - What the camera sees through its first hit is as before. A share of 1 stays 1.
 - The ray generation shader's hint (above) draws with the same share.
 
@@ -153,7 +154,7 @@ Checked on lavapipe, the forest bench with 3 bounces, 64 samples, against 256 wi
 | | mean | RMS error, of 255 | 8x8 pixel blocks |
 |---|---|---|---|
 | off (0.25 everywhere) | +0.89 % | 5.80 | 1.38 |
-| on | +0.90 % | 5.82 | 1.38 |
+| on | +0.89 % | 5.82 | 1.38 |
 | 0.05 everywhere | +0.85 % | 6.80 | 1.44 |
 
 Open: the 4090's time with the setting on and off, 1.8 ms at most.

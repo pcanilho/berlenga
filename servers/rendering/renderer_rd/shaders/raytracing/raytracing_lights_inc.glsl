@@ -1818,4 +1818,24 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 #endif
 
 #include "raytracing_radiance_cache_inc.glsl"
+
+// The share of a path vertex's shadow rays that filter through thin casters (rendering/pathtracing/
+// thin_shadow_share_by_throughput). Light met after a bounce reaches the pixel through what the path still carries,
+// p_throughput, so its rays are chosen in that proportion: the least noise for a given number of filtering rays (Rath et
+// al., "EARS: Efficiency-Aware Russian Roulette and Splitting", SIGGRAPH 2022: survival follows the root of second moment
+// over cost). One chosen ray never brings the pixel more than a camera hit's could.
+// Paths whose light is stored without their throughput keep the full share, as their light counts in full there: those that
+// train the radiance cache or fill ORCA's map, and all of them with ReSTIR PT, which also replays paths from throughput 1.
+#define RT_THIN_SHADOW_SHARE_FLOOR 0.2
+float rt_thin_shadow_vertex_share(vec3 p_throughput) {
+	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
+	if (share >= 1.0 || !rt_material_feature(RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT) || (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u) {
+		return share;
+	}
+	if (rt_orca_phase() == 1u || (rt_rc_enabled() && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy))) {
+		return share;
+	}
+	return share * clamp(max(p_throughput.r, max(p_throughput.g, p_throughput.b)), RT_THIN_SHADOW_SHARE_FLOOR, 1.0);
+}
+
 #include "raytracing_indirect_reuse_inc.glsl"
