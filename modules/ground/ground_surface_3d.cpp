@@ -11555,6 +11555,58 @@ void GroundSurface3D::_gpu_submit(double p_delta, double p_age, bool p_readback,
 	}
 }
 
+// Whether some print is deep enough for ground water to rise in it. Without one the water step changes nothing, however
+// near the surface the table lies: beside a lake it ran every frame over ground nobody had walked on.
+bool GroundSurface3D::_seep_reaches(GroundDeformGPUHost &r_host, const GroundDeformField &p_field) const {
+	if (!water_seep) {
+		return false;
+	}
+	const int fn = p_field.resolution;
+	const int nt = p_field.tiles();
+	if (r_host.time - r_host.moved < 1.5 || int(p_field.dent.size()) != fn * fn || int(p_field.tile_active.size()) != nt * nt || int(cell_inputs.size()) != ground_n * ground_n) {
+		return true; // tiles moved in that the read back has not told of yet
+	}
+	if (r_host.seep_writes == p_field.writes && r_host.seep_cells == r_host.cells_hash) {
+		return r_host.seep_reaches;
+	}
+	r_host.seep_writes = p_field.writes;
+	r_host.seep_cells = r_host.cells_hash;
+	r_host.seep_reaches = false;
+	const int T = GroundDeformField::TILE;
+	const float t = p_field.texel();
+	for (int tz = 0; tz < nt; tz++) {
+		for (int tx = 0; tx < nt; tx++) {
+			if (!p_field.tile_active[tz * nt + tx]) {
+				continue;
+			}
+			float deepest = 0.0f;
+			for (int z = tz * T; z < (tz + 1) * T; z++) {
+				const float *dent = &p_field.dent[z * fn + tx * T];
+				for (int x = 0; x < T; x++) {
+					deepest = MAX(deepest, dent[x]);
+				}
+			}
+			if (deepest <= 0.0f) {
+				continue;
+			}
+			// The table's depth at the lattice cells the tile's texels read from.
+			const int x0 = CLAMP(int(Math::floor((p_field.origin.x + tx * T) * t / ground_spacing)) - 1 - ground_origin.x, 0, ground_n - 1);
+			const int x1 = CLAMP(int(Math::ceil((p_field.origin.x + (tx + 1) * T) * t / ground_spacing)) + 1 - ground_origin.x, 0, ground_n - 1);
+			const int z0 = CLAMP(int(Math::floor((p_field.origin.y + tz * T) * t / ground_spacing)) - 1 - ground_origin.y, 0, ground_n - 1);
+			const int z1 = CLAMP(int(Math::ceil((p_field.origin.y + (tz + 1) * T) * t / ground_spacing)) + 1 - ground_origin.y, 0, ground_n - 1);
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					if (_water_table_depth(z * ground_n + x) < deepest) {
+						r_host.seep_reaches = true;
+						return true;
+					}
+				}
+			}
+		}
+	}
+	return false;
+}
+
 void GroundSurface3D::_gpu_submit_field(GroundDeformGPUHost &r_host, const GroundDeformField &p_field, bool &r_ground_dirty, bool &r_cells_dirty, double &r_slow_accum, int p_passes, float p_edge_margin, double p_delta, double p_age, bool p_readback, bool p_sync) {
 	if (r_host.gpu.is_null()) {
 		r_host.gpu.instantiate();
@@ -11623,15 +11675,19 @@ void GroundSurface3D::_gpu_submit_field(GroundDeformGPUHost &r_host, const Groun
 	if (p_age > 0.0) {
 		flags |= GroundDeformGPU::STEP_RELAX;
 	}
-	// Standing water runs while there is some, rain falls, or ground water can seep into a print.
+	if (flags & (GroundDeformGPU::STEP_RESET | GroundDeformGPU::STEP_SHIFT)) {
+		r_host.moved = r_host.time;
+	}
+	// Standing water runs while there is some, rain falls, or ground water seeps into a print.
 	int water_passes = 0;
 	if ((standing_water || _runoff_on_gpu()) && p_delta > 0.0) {
 		const WorldWeather *wm = _weather();
 		const bool rain = wm && wm->precipitation_at(Vector3(center.x, _ground_at(center.x, center.y), center.y)) > 0.0f;
 		const bool runoff = _runoff_on_gpu() && (rain || runoff_seep_any || water_seen > 0.0f);
-		if (runoff || (standing_water && (rain || water_seen > 0.0f || water_seep || !water_discs.is_empty()))) {
+		if (runoff || (standing_water && (rain || water_seen > 0.0f || !water_discs.is_empty() || _seep_reaches(r_host, p_field)))) {
 			flags |= GroundDeformGPU::STEP_WATER;
 			water_passes = _water_passes(p_field, p_delta);
+			gpu_water_steps++;
 		}
 		if (runoff) {
 			// The water cuts and fills the bed: the cuts' walls slump while it runs.
@@ -11685,24 +11741,22 @@ void GroundSurface3D::_gpu_take() {
 	// Slumping goes on while any texel still owes some (neighbours of a texel that moved are marked again,
 	// as on the CPU).
 	float owed = 0.0f;
-	// The deepest standing water (the near field holds no water the main one lacks for long).
-	float deepest = 0.0f;
-	const bool took = gpu_host.take_field(field, 2, &owed, &deepest);
+	const bool took = gpu_host.take_field(field, 2, &owed, &water_seen_main);
 	if (took && owed > 0.0f) {
 		gpu_host.slump_until = MAX(gpu_host.slump_until, gpu_host.time + owed + 0.1);
 	}
-	if (took) {
-		water_seen = deepest;
-	}
+	water_seen_near = is_near_active() ? water_seen_near : 0.0f;
 	if (is_near_active() && near_host.gpu.is_valid()) {
 		if (near_host.take_texture()) {
 			globals_published = false;
 		}
 		float near_owed = 0.0f;
-		if (near_host.take_field(near_fld, 2, &near_owed) && near_owed > 0.0f) {
+		if (near_host.take_field(near_fld, 2, &near_owed, &water_seen_near) && near_owed > 0.0f) {
 			near_host.slump_until = MAX(near_host.slump_until, near_host.time + near_owed + 0.1);
 		}
 	}
+	// Of either: a pool the wide field has lost to its coarser texels still drains in the near one.
+	water_seen = MAX(water_seen_main, water_seen_near);
 }
 
 void GroundSurface3D::sync_deformation() {
@@ -12393,6 +12447,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ripple_at", "position"), &GroundSurface3D::get_ripple_at);
 	ClassDB::bind_method(D_METHOD("is_ripples_ready"), &GroundSurface3D::is_ripples_ready);
 	ClassDB::bind_method(D_METHOD("get_ripple_steps"), &GroundSurface3D::get_ripple_steps);
+	ClassDB::bind_method(D_METHOD("get_gpu_water_steps"), &GroundSurface3D::get_gpu_water_steps);
 	ClassDB::bind_method(D_METHOD("get_ripple_heights"), &GroundSurface3D::get_ripple_heights);
 	ClassDB::bind_method(D_METHOD("get_ripple_origin"), &GroundSurface3D::get_ripple_origin);
 	ClassDB::bind_method(D_METHOD("get_ripple_cell"), &GroundSurface3D::get_ripple_cell);
