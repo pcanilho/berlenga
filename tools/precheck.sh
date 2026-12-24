@@ -638,9 +638,9 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 49.8 fixed). haze: Mobile without volumetric fog lost most of the rain haze; the bench checks the amount itself, and
 	# the pictures differ (Forward+ lights the air), so the still only has to be near.
 	# plants, grass: 24 Dec, their wind from the instance state pass; the same picture with it off, where every vertex works
-	# it out itself, and the pass has to have run. grass: blades one behind the other come out in one of two orders from launch
-	# to launch, with or without the pass (35 to 36 dB apart).
-	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20 plants:36 grass:30; do
+	# it out itself, and the pass has to have run. grass also holds --fixed-fps to one start: a launch that began a frame
+	# later drew the wind 1/30 s on, 36 dB from the others (docs/ideas/boot-splash-progress.md, Fixed rate).
+	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20 plants:36 grass:34; do
 		name=${subject%%:*}
 		for method in mobile forward_plus; do
 			log="$OUT/smoke_parity_${method}_$name.log"
@@ -655,7 +655,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$cmp_out"
 		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail still_$name"
 	done
-	for run in plants:45 grass:30; do
+	for run in plants:45 grass:45; do
 		name=${run%%:*}
 		log="$OUT/smoke_parity_nostate_$name.log"
 		launch_watched 600 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
