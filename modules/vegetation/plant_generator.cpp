@@ -13142,7 +13142,7 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 Ref<ArrayMesh> PlantGenerator::crown_picture(const Ref<Mesh> &p_mesh, const Ref<Mesh> &p_hull) {
 	constexpr int FRAMES = 8;
 	constexpr int FRAME_SIZE = 128;
-	const char *stage = "far_crown_pictures_v1";
+	const char *stage = "far_crown_pictures_v2";
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const Ref<ArrayMesh> am = p_mesh;
 	ERR_FAIL_COND_V(am.is_null(), Ref<ArrayMesh>());
