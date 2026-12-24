@@ -1318,6 +1318,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	}
 	bool is_reflection_probe = p_render_data->reflection_probe.is_valid();
 
+	scene_shader.instance_state_pass.update<GeometryInstanceForwardMobile>(p_render_data, RSG::rasterizer->get_frame_number());
+
 	RENDER_TIMESTAMP("Prepare 3D Scene");
 
 	if (page_feedback) {
@@ -3689,6 +3691,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 	uint32_t prev_pipeline_hash = 0;
 
 	bool shadow_pass = (p_params->pass_mode == PASS_MODE_SHADOW) || (p_params->pass_mode == PASS_MODE_SHADOW_DP);
+	const uint64_t frame_number = RSG::rasterizer->get_frame_number();
 
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
@@ -3778,6 +3781,12 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		// Out of the camera cut-out's reach its discard compiles out and the hardware's hidden surface removal stays. Shadow
 		// passes never cut.
 		pipeline_specialization.camera_cutout_off = shader->has_camera_cutout && (shadow_pass || !inst->in_camera_cutout);
+
+		// The pass wrote every record's state or none of them, so INSTANCE_STATE_VALID is a constant and what vertex()
+		// does without a state compiles out.
+		if (shader->instance_state.valid && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
+			pipeline_specialization.instance_state_per = mesh_storage->multimesh_get_instance_state_per(surf->owner->data->base, frame_number);
+		}
 
 		//request a redraw if one of the shaders uses TIME, or an animated MultiMesh plays
 		if (shader->uses_time || ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH && mesh_storage->multimesh_is_animation_playing(surf->owner->data->base))) {
@@ -4429,16 +4438,21 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 
 		case RSE::INSTANCE_MULTIMESH: {
 			RID mesh = mesh_storage->multimesh_get_mesh(ginstance->data->base);
+			ginstance->instance_state_material = RID();
 			if (mesh.is_valid()) {
 				const RID *materials = nullptr;
 				uint32_t surface_count;
+				RendererRD::InstanceStateRD::Choice state;
 
 				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
 				if (materials) {
 					for (uint32_t j = 0; j < surface_count; j++) {
 						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
+						scene_shader.instance_state_pass.choose(state, ginstance->data->material_override.is_valid() ? ginstance->data->material_override : materials[j]);
 					}
 				}
+				ginstance->instance_state_material = state.material;
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
@@ -5028,8 +5042,20 @@ RenderForwardMobile::RenderForwardMobile() {
 	defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
 	defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
 
-	// Page feedback needs buffer writes in the fragment stage and a storage buffer more than the 11 this shader has there.
-	if (RD::get_singleton()->has_feature(RD::SUPPORTS_FRAGMENT_PIPELINE_STORES) && RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE) >= 12) {
+	// The shader's own storage buffers a stage: 11, the instance state's one more, page feedback's another. Phones with
+	// Vulkan 1.0 drivers (Adreno 5xx, Mali-T8xx) allow 4: there every vertex() works its values out itself, as with
+	// rendering/gpu_driven/instance_state off.
+	const uint64_t max_storage_buffers = RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE);
+	const bool instance_state = max_storage_buffers >= 12;
+	if (instance_state) {
+		scene_shader.instance_state_pass.initialize(SceneShaderForwardMobile::_instance_state_material);
+		defines += "\n#define INSTANCE_STATE_SUPPORTED\n";
+	} else {
+		print_verbose(vformat("Instance state is off: it needs 12 storage buffers per shader stage, this GPU allows %d.", max_storage_buffers));
+	}
+
+	// Page feedback needs buffer writes in the fragment stage too.
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_FRAGMENT_PIPELINE_STORES) && max_storage_buffers >= 13) {
 		page_feedback = memnew(PageFeedbackRD(PageFeedbackRD::TURNS));
 		defines += "\n#define PAGE_FEEDBACK_SUPPORTED\n";
 	}
