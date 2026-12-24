@@ -1565,6 +1565,32 @@ Gorse and broom come first, then gum rockrose, kermes oak and lentisk, then the 
   56% (old); broom 13% (from 2-6%), erect as it should be. Gorse draws two side brushes of spines, not four: mature 2.05M
   triangles (was 1.53M), old 4.8M (was 2.2M). Bench: shrubs --test, "foliage in the lower 40% of the height".
 
+- Shared parts and a limit to growth (24 Dec). In the valley five plant meshes held 1.4 GB of the path tracer's memory; the
+  gorse was the largest, one cushion with 31 million vertices.
+  - **Why one bush ran away.** Every bud at the rim had half the sky's light however dense the bush, and the year's vigour is
+    the sum of the buds' light (Palubicki et al. 2009), so a bush that stopped spreading doubled its shoots each year: a
+    wind-clipped cushion had 14 times its sisters' spines. The rim's side light now goes through the bush's own spines by
+    Beer's law (k 0.5, half their surface per ground area, the clearest of three ways out, the bud's own cell counted by the
+    share of it on the way). Yardstick: a dense gorse stand leaves less than 5% of the light (Valladares, Hernandez,
+    Dobarro et al. 2003, Annals of Botany 91, after Ojea et al. 1988), an area index of 6. No measured leaf area index of
+    gorse was found. Spine area over the bush's ground area, before and after: the runaway cushion 23 and 7.6, its sisters
+    1.6, mature 4 to 5, thicket 8 to 9, old 7 to 10. Thickets and old bushes stay above the yardstick.
+  - **Shared parts.** The spine brushes are instanced shoots (9j): prototypes by pitch, length and with or without their side
+    twig. Flowers are six prototypes from dark to light, pods one. A record is 64
+    bytes. Levels of detail keep half the records of the one before, the kept ones grown (Cook et al. 2007), at errors
+    1.1 cm, 5, 20, 40 and 80 cm; a far mesh starts at the first.
+  - **What a far bush stores**, six bushes a form:
+
+| Form | Vertices before | Vertices after | Records (64 bytes) |
+|---|---|---|---|
+| Cushion | 1.5 to 2.3 M, one 31.1 M | 15 to 20 k, one 116 k | 13 to 20 k, one 48 k |
+| Mature | 5.5 to 6.8 M | 93 to 128 k | 42 to 52 k |
+| Thicket | 16.8 to 22.0 M | 279 to 324 k | 89 to 105 k |
+| Old | 21.4 to 24.7 M | 469 to 511 k | 102 to 131 k |
+
+  - **Looks.** At 20 and 60 m the bushes keep their size and density. In flower they are yellower: a bush opens a fixed number of
+    flowers (60,000 at most over the year), and fewer spines now stand in front of them.
+
 ### 5v. Gum rockrose, kermes oak and lentisk (17 Nov; Mediterranean scrub with vegetation)
 
 **Research** (Flora iberica, Castroviejo et al. 1986-, vols. 2 Cistaceae, 2 Fagaceae, 9
