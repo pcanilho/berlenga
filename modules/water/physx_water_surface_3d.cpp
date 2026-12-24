@@ -427,6 +427,7 @@ uniform float shore_wave_activity : hint_range(0.0, 1.0) = 1.0;
 // The capsules are a 32 x 2 texture (row 0 the axes, row 1 the radii and weights): the path tracer's materials take
 // textures but not uniform arrays.
 uniform int water_clip_count = 0;
+uniform vec4 water_clip_bounds = vec4(0.0); // min xz, max xz round every capsule
 uniform sampler2D water_clip_tex : filter_nearest, repeat_disable;
 
 varying vec3 v_world_normal;
@@ -2166,6 +2167,10 @@ void vertex() {
 // How much another surface owns the water at the point (0: the sea's own), from the water clip capsules.
 float water_clip_weight(vec2 p) {
 	float w = 0.0;
+	// Nearly all of a sea lies away from the capsules: no lookups there, in any of the passes that draw it.
+	if (any(lessThan(p, water_clip_bounds.xy)) || any(greaterThan(p, water_clip_bounds.zw))) {
+		return w;
+	}
 	for (int i = 0; i < water_clip_count; i++) {
 		float cu = (float(i) + 0.5) / 32.0;
 		vec4 sg = texture(water_clip_tex, vec2(cu, 0.25));
@@ -8785,12 +8790,14 @@ void PhysXWaterSurface3D::_update_water_clips(double p_delta) {
 			all.append_array(PackedFloat32Array(n->call(SNAME("get_water_clip_capsules"))));
 		}
 	}
-	if (all == water_clip_last) {
+	const int count = all.size() / 8;
+	// Which 32 are the nearest changes as the camera moves, once there are more.
+	if (all == water_clip_last && (count <= 32 || eye.distance_squared_to(water_clip_eye) < 1.0)) {
 		return;
 	}
 	water_clip_last = all;
+	water_clip_eye = eye;
 	LocalVector<Clip> clips;
-	const int count = all.size() / 8;
 	for (int i = 0; i < count; i++) {
 		const float *v = all.ptr() + i * 8;
 		Clip c;
@@ -8805,9 +8812,12 @@ void PhysXWaterSurface3D::_update_water_clips(double p_delta) {
 	clips.sort_custom<ClipNearer>();
 	const int shown = MIN(int(clips.size()), 32);
 	Ref<Image> img = Image::create_empty(32, 2, false, Image::FORMAT_RGBAF);
+	Rect2 bounds;
 	for (int i = 0; i < shown; i++) {
 		const Vector4 &a = clips[i].seg;
 		const Vector4 &b = clips[i].radius;
+		const Rect2 capsule = Rect2(Vector2(a.x, a.y), Size2()).expand(Vector2(a.z, a.w)).grow(MAX(Math::abs(b.x), Math::abs(b.y)) + 0.01f);
+		bounds = i == 0 ? capsule : bounds.merge(capsule);
 		img->set_pixel(i, 0, Color(a.x, a.y, a.z, a.w));
 		img->set_pixel(i, 1, Color(b.x, b.y, b.z, b.w));
 	}
@@ -8817,6 +8827,7 @@ void PhysXWaterSurface3D::_update_water_clips(double p_delta) {
 		water_clip_texture->update(img);
 	}
 	water_material->set_shader_parameter(SNAME("water_clip_count"), shown);
+	water_material->set_shader_parameter(SNAME("water_clip_bounds"), Vector4(bounds.position.x, bounds.position.y, bounds.get_end().x, bounds.get_end().y));
 	water_material->set_shader_parameter(SNAME("water_clip_tex"), water_clip_texture);
 }
 
