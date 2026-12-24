@@ -53,7 +53,10 @@ public:
 		int group_first = -1; // kinds made together (a species' variants): a crown picks among them
 		int group_count = 1;
 		Vector3 extents; // of the mesh, as drawn
-		LocalVector<float> shares; // of them drawn, by how small they look (LeafFall3D::_drawn_shares())
+		LocalVector<Vector3> facing; // where its surface looks, at points spread evenly over it
+		LocalVector<Vector3> lit; // and the normals it is lit with there
+		float curl = 1.0f; // its area over that of its outline laid flat
+		LocalVector<float> shares; // of the small ones drawn, by how small they look (LeafFall3D::_drawn_shares())
 	};
 
 private:
@@ -71,6 +74,8 @@ private:
 		bool alive = false;
 		int place = -1; // its instance in its kind's MultiMesh, kept while it lives; -1 until it is first drawn
 		bool placed = false; // its place held it last upload
+		bool small = false; // drawn as one a few pixels small
+		int left_place = -1; // the one it is still drawn at, among the others, as that changes
 	};
 	enum {
 		SURFACE_GROUND,
@@ -161,8 +166,9 @@ private:
 	LocalVector<LocalVector<int>> places;
 	float min_pixels = 1.0f; // a leaf is drawn at least this wide, and fewer of them for the same cover; 0: off
 	float _pixel_angle() const;
-	static void _drawn_shares(float p_aspect, LocalVector<float> &r_shares);
-	bool _drawn_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const;
+	static void _drawn_shares(Kind &r_kind);
+	uint32_t _draw_of(const Leaf &p_leaf, bool p_small) const { return p_leaf.kind + (p_small ? kinds.size() : 0); }
+	bool _small_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const;
 	bool upload_pending = false;
 	void _rebuild_draws();
 	void _upload();
