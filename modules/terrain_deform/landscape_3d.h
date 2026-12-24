@@ -136,6 +136,9 @@ private:
 		LocalVector<RenderingServerTypes::SurfaceData> walls; // one per wall material
 		LocalVector<RID> wall_materials;
 		int triangles = 0;
+		// How far TerrainMaterial3D's vertex() moves its vertices at most, metres. Under GroundSurface3D's patch the ground sinks by the skirt (the
+		// patch covers whatever a deeper one sinks further), and terracettes stay within half a rise. _build_cliff_surface adds its relief.
+		float reach = 1.0f + 0.5f * WorldContracts::TERRACETTE_RISE;
 		int tile = -1; // a quadtree tile's index at depth (chunk unused), else -1
 		int depth = 0;
 		int k = 0; // a batch: the 2^k x 2^k pieces at depth - k under that tile, each with its edge mask in masks
@@ -422,6 +425,7 @@ private:
 	void _sync_wall(int p_chunk);
 	void _free_wall(Chunk &r_chunk);
 	static void _add_mesh_entry(MeshEntry &r_entry, MeshJob &r_job);
+	static void _declare_motion(RID p_mesh, const MeshJob &p_job);
 	ObjectID hole_source;
 	void _refresh_holes(const Rect2 &p_rect);
 	void _on_holes_changed(const Rect2 &p_rect);

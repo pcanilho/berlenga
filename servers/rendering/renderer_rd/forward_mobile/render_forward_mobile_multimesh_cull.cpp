@@ -726,7 +726,8 @@ uint32_t RenderForwardMobile::_cluster_element(const GeometryInstanceSurfaceData
 	float margin = 0.0f;
 	if (moves) {
 		const RID mesh = inst->data->base;
-		margin = 0.33f * float(mesh_storage->mesh_get_aabb(mesh, RID()).get_longest_axis_size()) * inst->lod_model_scale;
+		const RendererRD::MeshStorage::MotionBounds *declared = inst->motion_bound >= 0.0f ? mesh_storage->mesh_get_motion_bounds(mesh) : nullptr; // By the mesh and for this instance's materials.
+		margin = (declared ? declared->displacement : 0.33f * float(mesh_storage->mesh_get_aabb(mesh, RID()).get_longest_axis_size())) * inst->lod_model_scale;
 		margin = MAX(margin, MAX(inst->motion_bound, mesh_storage->instance_get_declared_reach(mesh, false, inst->data->aabb, inst->transform)));
 	}
 	const bool lod = !moves || mesh_storage->mesh_surface_cluster_lod_holds(drawn);

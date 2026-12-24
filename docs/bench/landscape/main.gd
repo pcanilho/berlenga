@@ -12135,6 +12135,7 @@ const PERF_TOTALS := ["rt_slot_resets", "rt_budget_whole", "rt_plans", "rt_plans
 		"ground_moves", "ground_moves_ahead", "ground_heights_ahead", "ground_heights_on_workers", "obstacle_cells_worker", "obstacle_cells_main", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
 		"height_field_draws", "height_field_whole", "height_field_ktris", "shelter_idle",
+		"snow_fall_asleep", "snow_cover_asleep",
 		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "ground_pages_baked_total", "ground_page_bursts_total", "water_light_sent", "water_light_kept",
 		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
 		"plant_kinds_looked", "plant_kinds_built",

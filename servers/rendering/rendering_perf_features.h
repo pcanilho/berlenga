@@ -93,6 +93,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_STATE_RECORDS_WHOLE, // Of them, those that keep all four vec4s: a grass blade's whole pose and colour.
 	PERF_STATE_RECORDS_LEFT, // Those whose vertices worked it out: a buffer or a material not ready, parts of two shaders.
 	PERF_CLUSTER_JOBS,
+	PERF_CLUSTER_JOBS_GUESSED, // Of those, with a margin of a third of their mesh: vertex() moves it and no one declared how far (mesh_set_motion_bounds()).
 	PERF_CLUSTER_JOBS_TESTED, // Cluster jobs over all the frame's runs, so one tested before and after the prepass counts twice.
 	PERF_CLUSTER_JOBS_BATCHED, // Of those, in a run's one dispatch (cluster_culling_batched); the others take one each.
 	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, over the frame's batched runs.
@@ -137,6 +138,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_HEIGHT_FIELD_WHOLE, // Of those, with all that stands still in it, not only what moves over a kept layer.
 	PERF_HEIGHT_FIELD_KTRIS, // Thousands of triangles sent for them, over the run.
 	PERF_SHELTER_IDLE, // Updates of RainFall3D and SnowFall3D that left theirs alone, nothing falling, over the run.
+	PERF_SNOW_FALL_ASLEEP, // Updates of SnowFall3D that ended there, no snow in the air, over the run,
+	PERF_SNOW_COVER_ASLEEP, // and of SnowCover3D that left out what only snow and ice read.
 	// Both.
 	PERF_ASYNC_GROUPS, // Pass groups run on an async compute queue, over the run.
 	PERF_ASYNC_BESIDE, // Main queue commands recorded beside them, over the run: none means no overlap.
@@ -228,6 +231,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_BUDGET_INSTANCES, // Instances in the ray list, for the captures' memory budget,
 	PERF_RT_BUDGET_WEIGHED, // and those it had to look into: the rest have nothing to capture, or rest anyway.
 	PERF_RT_BUDGET_WHOLE, // Frames that had to look again, into every one, over the run.
+	PERF_RT_CAGES_ASKED, // Instances asked for cage corners to capture, in the last view drawn: those the budget listed, or all of them.
+	PERF_RT_CAGES_CAPTURED, // Surfaces whose corners were captured.
 	PERF_SCREEN_READERS, // Surfaces that read the screen (water, glass) tested against the camera's depth.
 	PERF_SCREEN_READERS_DRAWN, // Of those, some pixel sees and so drawn.
 	PERF_SHADING_BARRIERS, // Barriers that wait for fragments, since the start.
@@ -257,6 +262,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_SKY_AFTER_TRACE, // The sky was drawn after the trace and composited.
 	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
 	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
+	PERF_RT_BLENDED_INSTANCES, // Instances with a blended surface in the last acceleration structure: 0 lets the path tracer leave their code out.
 	PERF_FEATURE_MAX,
 };
 
@@ -394,6 +400,7 @@ inline Dictionary perf_features_get() {
 		"state_records_whole",
 		"state_records_left",
 		"cluster_jobs",
+		"cluster_jobs_guessed",
 		"cluster_jobs_tested",
 		"cluster_jobs_batched",
 		"cluster_pairs",
@@ -438,6 +445,8 @@ inline Dictionary perf_features_get() {
 		"height_field_whole",
 		"height_field_ktris",
 		"shelter_idle",
+		"snow_fall_asleep",
+		"snow_cover_asleep",
 		"async_groups",
 		"async_beside",
 		"async_early",
@@ -526,6 +535,8 @@ inline Dictionary perf_features_get() {
 		"rt_budget_instances",
 		"rt_budget_weighed",
 		"rt_budget_whole",
+		"rt_cages_asked",
+		"rt_cages_captured",
 		"screen_readers",
 		"screen_readers_drawn",
 		"shading_barriers",
@@ -555,6 +566,7 @@ inline Dictionary perf_features_get() {
 		"rt_sky_after_trace",
 		"rt_capture_draws",
 		"rt_capture_calls",
+		"rt_blended_instances",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

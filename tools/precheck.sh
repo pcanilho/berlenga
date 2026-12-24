@@ -68,6 +68,7 @@
 #                       docs/bench/landscape_edits/quality_test.gd headless (the ground's triangles per quality level, 3 s),
 #                       docs/bench/ground/walk_cells_test.gd headless (the ground patch under a walking player),
 #                       docs/bench/snow/recess_test.gd headless (snow keeps up with the cliff kit),
+#                       docs/bench/weather/storm_base.gd headless (clouds round a new storm do not jump to its base, 20 s),
 #                       docs/bench/weather/held_textures.gd (the sky's cloud textures live as long as it reads them, 1 min),
 #                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
 #                       docs/bench/cloth_touch/touch_test.gd headless (cloth stops on what a few of its points reach),
@@ -1025,6 +1026,8 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# table nobody writes, once a tet cage was animated in the same frame (bare). The table is filled with garbage first.
 	# fall: copies that move every frame, as falling leaves, entered by the GPU record pass (on) against one by one (off).
 	# Picture and motion vectors must be the same to the bit, and none may be left to the CPU.
+	# near: a grove whose nearest plants are captured one by one keeps its slot while they stay the nearest. 24 Dec: it was
+	# written again every frame.
 	# A launch each, PMM_AT_ONCE at a time: each takes up to 2 GB. 24 Dec: with all of them at once GitHub shut the runner
 	# (16 GB) down here, after 100 minutes and without a word on why.
 	# So the lowest free memory is printed as it falls: a runner that dies can't print it at the end.
@@ -1050,18 +1053,18 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	disown $memory_pid # Not one of the launches counted and waited for below.
 	p_fail=""
 	for slots in off on; do
-		for scene in mixed cages bare parts lods shaped moving fall rest kept walk cut views; do
+		for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views; do
 			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
 			validate=0; [[ $scene =~ ^(lods|shaped)$ ]] && [ $slots = on ] && validate=1
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
-			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_PERSISTENT_VALIDATE=$validate BERLENGA_CAGE_JOBS_VALIDATE=1 BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
+			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_PERSISTENT_VALIDATE=$validate BERLENGA_CAGE_JOBS_VALIDATE=1 BERLENGA_TLAS_CPU_STATS=10 RT_MEM_STATS=20 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
 		done
 		wait
 	done
 	kill $memory_pid
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages bare parts lods shaped moving fall rest kept walk cut views; do
+	for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"
@@ -1075,6 +1078,9 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			# At most two bakes a tile: one that compacts it once the views have stood still, never one for the other view.
 			baked=$(sed -n '/^PERSISTENT_MM watching/,/^PERSISTENT_MM watched/p' "$OUT/smoke_persistent_views_on.log" | grep -oE 'patches baked [1-9]' | wc -l)
 			[ "$baked" -le 2 ] || p_fail="$p_fail views:baked for each view in turn"
+		fi
+		if [ $scene = near ] && { ! grep -qE '^RT_COPY_SPLIT .* split [1-9]' "$OUT/smoke_persistent_near_on.log" || ! grep '^RT_TLAS_CPU ' "$OUT/smoke_persistent_near_on.log" | tail -1 | grep -qE 'slot_kept=[1-9].* slot_written=0 frame_rows=0 '; }; then
+			p_fail="$p_fail near:its plants written again each frame"
 		fi
 		if [ $scene = parts ] && ! grep -qE '^RT_PLANT_BLAS a frame: [1-9][0-9]* entries \([1-9]' "$OUT/smoke_persistent_parts_on.log"; then
 			p_fail="$p_fail parts:no plant as one BLAS"
@@ -1091,7 +1097,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
 	else
-		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, copies without instance data, mesh parts, meshes with levels of detail, captured meshes, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, both in one MultiMesh, copies without instance data, mesh parts, meshes with levels of detail, captured meshes, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
 	fi
 fi
 
@@ -1498,9 +1504,21 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite ground_walk WALK_CELLS docs/bench/ground 0 walk_cells_test.gd
 	# Snow keeps the cliff kit's recess and hears of its changes: one it misses stays wrong for good.
 	run_suite snow_recess SNOW_RECESS docs/bench/snow 0 recess_test.gd
+	# A cloud born over a ridge: the base of the clouds round it follows its growth, and does not jump to its own.
+	run_suite storm_base STORM_BASE docs/bench/weather 0 storm_base.gd
 	run_suite hlod HLOD docs/bench/hlod 0 test.gd
 	# The sky reads its cloud textures until the next ones come: one freed before that is white, clouds all over (24 Dec).
-	run_suite held_textures HELD_TEXTURES docs/bench/weather 1 held_textures.gd
+	# The same run's cover maps go up from their worker: on the main thread each landed one was a step of 1.5 to 5 ms.
+	BERLENGA_SLOW_TICK_MS=1 run_suite held_textures HELD_TEXTURES docs/bench/weather 1 held_textures.gd
+	if [ -f "$OUT/test_held_textures.log" ]; then
+		long_steps=$(grep -cE 'WEATHER SLOW STEP.*step_cover_map' "$OUT/test_held_textures.log")
+		# 13 maps land in the run: 14 or 15 such steps when the main thread wrote them, 0 to 4 since (a busy machine).
+		if [ "$long_steps" -le 7 ]; then
+			result PASS "cloud cover map: $long_steps physics steps over 1 ms with it"
+		else
+			result FAIL "cloud cover map: $long_steps physics steps over 1 ms with it (at most 7): its upload is back on the main thread"
+		fi
+	fi
 	# Cloth asks about its points in runs: a collider that only a few points reach must still stop them.
 	run_suite cloth_touch TOUCH docs/bench/cloth_touch 0 touch_test.gd
 	# Only a frame's last step writes the drawn cloth: one that stops before it must not keep an older picture.

@@ -1964,6 +1964,7 @@ struct RTViewportState {
 	HashSet<RID> selected_decals; // Last frame's selection while over budget (hysteresis).
 
 	uint32_t frame_counter = 0;
+	uint32_t frames_untraced = 0; // Frames drawn raster since the last trace.
 
 	// Camera-relative tracing: every position the trace sees is world minus this anchor, the
 	// grid point nearest the camera on a grid of rendering/pathtracing/relative_origin_grid metres
@@ -2297,6 +2298,7 @@ private:
 		LocalVector<CaptureBudgetCopies> copies;
 		LocalVector<CaptureBudgetRecords> records;
 		LocalVector<uint32_t> serial; // Instances left for the serial pass.
+		LocalVector<uint32_t> cage_instances; // Instances with a surface that could rest on an animated cage.
 
 		void clear() {
 			sums = Sums();
@@ -2304,11 +2306,16 @@ private:
 			copies.clear();
 			records.clear();
 			serial.clear();
+			cage_instances.clear();
 		}
 	};
 	static constexpr uint32_t CAPTURE_BUDGET_CHUNK_SIZE = 1024;
+	static constexpr uint32_t CAGE_CAPTURE_CHUNK_SIZE = 128; // Fewer: most of those listed are captured.
 	LocalVector<CaptureBudgetChunk> capture_budget_chunks;
-	LocalVector<LocalVector<uint32_t>> cage_capture_lists; // By chunk, the instances _collect_cage_captures() looks at.
+	// The view's instances with a surface that could rest on an animated cage, as the budget found them, so that
+	// _collect_cage_captures() need not ask every instance again. Not listed when the budget did not run for this view.
+	LocalVector<uint32_t> cage_instances;
+	bool cage_instances_listed = false;
 	void _update_capture_budget(const RenderDataRD *p_render_data);
 	bool _update_capture_budget_records(const RenderDataRD *p_render_data, float p_limit_squared, bool p_read_all = false);
 	bool _copies_have_cages(const void *p_inst, uint32_t p_mode, bool &r_waits) const;
@@ -2592,6 +2599,13 @@ private:
 		Transform3D capture_to_world;
 	};
 	LocalVector<PlantPoseCapture> plant_pose_captures; // This view's.
+	// A surface whose cage corners _collect_cage_captures() captures, as if at the start of the arena.
+	struct CageCaptureDraft {
+		RTCaptureRequest request;
+		RTVertexCapture::DrawParams params;
+		PlantPoseCapture pose;
+	};
+	LocalVector<LocalVector<CageCaptureDraft>> cage_capture_drafts; // By chunk of the instances asked.
 	struct PlantPosesShader {
 		PlantPosesShaderRD shader;
 		RID version;
@@ -3694,6 +3708,7 @@ private:
 	uint64_t media_seen_usec = 0; // When a material last bounded a medium for certain; 0 never.
 	bool subsurface_scan_found = true; // Custom shaders only.
 	bool thin_caster_scan_found = true; // BaseMaterial3D only.
+	uint64_t blended_layers_seen_usec = 0; // When an acceleration structure last held a blended surface; 0 never.
 	uint64_t local_lights_seen_usec = 0; // When an omni, spot or area light or an emissive surface last lit a view; 0 never.
 	bool emission_in_use = false; // Whether a BaseMaterial3D had Emission on at the last look.
 	bool _has_local_lights(const RenderDataRD *p_render_data);

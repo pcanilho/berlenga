@@ -56,6 +56,12 @@ kept loops (docs/ideas/terrain-virtual-texture.md, "The ground shader's size") w
 6. The water's foam pattern (water_foam_shared.h) keeps its loops in hit shaders: the noise's octaves and the nine cells
    around a point. Every place that reads the pattern paid for 81 copies of the noise. Raster shaders are as before.
 
+7. A hit works out where its point was last frame once (`rendering/pathtracing/hit_motion_once`, on, restart). The motion
+   vector, the lights' reuse, Ray Reconstruction's guides and indirect reuse each did it, and every one of those calls was a
+   copy of the same reads: the instance's motion, a plant's pose, a deformed triangle's last corners. Off, each does it
+   again, for an A/B in one build. `BERLENGA_PT_LEAF_COUNT=N` prints `RT_HIT_MOTION_COUNT`.
+8. The segment's fog has one call for a transparent layer and an opaque hit.
+
 `rendering/terrain/material/compact_shader_loops` off drops the marks from the ground's code, for an A/B in one build.
 
 ## Measured in the cloud
@@ -69,6 +75,17 @@ RADV, offline, the frame's own variant (`tools/rt_shader_stats`):
 | after reading the triangle once | 191,100 | 16,900 |
 | StandardMaterial3D, before | 54,600 | 4,050 |
 | after reading the triangle once | 48,400 | 3,230 |
+
+| StandardMaterial3D with Ray Reconstruction, the meadow's flags, before 7 and 8 | 48,800 | 3,250 |
+| after | 40,000 | 1,720 |
+| the shared lighting step ([pt-shared-hit-lighting.md](pt-shared-hit-lighting.md)) before 7 and 8 | 28,500 | 1,710 |
+| after | 21,900 | 670 |
+
+7 and 8 also take the lighting step's memory reads from 4,260 to 1,980, its registers from 235 to 197 and its scratch from
+25,600 to 16,384 bytes. Ray Reconstruction's own share was found by leaving parts out one at a time, with
+`DLSS_RR_ENABLED` defined: without it the sizes in the cloud miss about a third of what the 4090 runs. Checked on
+lavapipe with the guides forced on, moving instances, plant parts, walked grass and mirrors: the four guide images are
+bit-identical to the build before, the picture too but for one pixel in 57,600 (1 of 255, the fog's rounding).
 
 Leaving the fibre scattering out takes 5.3 and 5.7% of the instructions off two plain shader materials' hits (SPIR-V, all
 calls inlined, the frame's flags folded in). Path traced stills on lavapipe: a hair head 0 px different, simulated
