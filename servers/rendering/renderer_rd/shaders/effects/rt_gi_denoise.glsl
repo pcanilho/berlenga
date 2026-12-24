@@ -29,7 +29,7 @@ layout(rgba16f, set = 0, binding = 5) uniform restrict readonly image2D src3;
 layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D dst0;
 layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D dst1;
 // The surface of each block when its history was written: its normal in that frame's view space (octahedral) and its
-// distance from that camera. The reflection half gathers from the same pixels, so it reads the diffuse half's. Written
+// distance from that camera, then the luma of its light over a few frames (FAST_FRAMES). The reflection half gathers from the same pixels, so it reads the diffuse half's. Written
 // by the temporal pass alone.
 layout(rgba16f, set = 0, binding = 9) uniform restrict readonly image2D src_normal;
 layout(rgba16f, set = 0, binding = 10) uniform restrict writeonly image2D dst_normal;
@@ -228,7 +228,7 @@ void temporal_spec(ivec2 b) {
 
 // One block of the last frame's history, if its surface is the one the point p_pos (last view space) lies on: within
 // p_pos's distance of its plane that the filters below allow (geometry_weight()), and facing the same way.
-void add_history(ivec2 bt, vec3 p_pos, vec3 p_n, float p_weight, inout vec4 r_h0, inout vec4 r_h1, inout float r_weight) {
+void add_history(ivec2 bt, vec3 p_pos, vec3 p_n, float p_weight, inout vec4 r_h0, inout vec4 r_h1, inout float r_fast, inout float r_weight) {
 	if (any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.prev_block_size))) {
 		return;
 	}
@@ -237,12 +237,14 @@ void add_history(ivec2 bt, vec3 p_pos, vec3 p_n, float p_weight, inout vec4 r_h0
 		return;
 	}
 	vec4 t1 = imageLoad(src3, bt); // w: its plane's offset from that camera
-	vec3 nt = oct_decode(imageLoad(src_normal, bt).xy);
+	vec4 surface = imageLoad(src_normal, bt);
+	vec3 nt = oct_decode(surface.xy);
 	if (dot(p_n, nt) < HISTORY_MIN_COS || abs(dot(nt, p_pos) - t1.w) > 0.01 * length(p_pos) + 0.01) {
 		return;
 	}
 	r_h0 += t0 * p_weight;
 	r_h1 += t1 * p_weight;
+	r_fast += surface.w * p_weight;
 	r_weight += p_weight;
 }
 
@@ -251,17 +253,53 @@ void add_history(ivec2 bt, vec3 p_pos, vec3 p_n, float p_weight, inout vec4 r_h0
 // drops the normal, relaxes the test and looks at 16 blocks for its vegetation (Leblanc and Conte, SIGGRAPH 2025
 // Advances, "Vegetation disocclusion"); here the geometry tells, not a material: it runs only where nothing nearby was
 // on the surface, which next to anything wider than a block or two does not happen.
-void add_history_near(ivec2 bt, float p_distance, float p_weight, inout vec4 r_h0, inout vec4 r_h1, inout float r_weight) {
+void add_history_near(ivec2 bt, float p_distance, float p_weight, inout vec4 r_h0, inout vec4 r_h1, inout float r_fast, inout float r_weight) {
 	if (any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.prev_block_size))) {
 		return;
 	}
 	vec4 t0 = imageLoad(src2, bt);
-	if (t0.a <= 0.0 || abs(imageLoad(src_normal, bt).z - p_distance) > 0.08 * p_distance + 0.05) {
+	vec4 surface = imageLoad(src_normal, bt);
+	if (t0.a <= 0.0 || abs(surface.z - p_distance) > 0.08 * p_distance + 0.05) {
 		return;
 	}
 	r_h0 += t0 * p_weight;
 	r_h1 += imageLoad(src3, bt) * p_weight;
+	r_fast += surface.w * p_weight;
 	r_weight += p_weight;
+}
+
+// How much of its history's length a block keeps, 1 while the light stands still: a lamp that goes out would otherwise fade
+// over max_frames. NRD's antilag (ReBLUR, ReLAX) shortens the history where it differs from a fast one of a few frames by
+// more than the noise, and so does this. The two are compared block by block over 5x5 blocks around: what sets the blocks
+// apart cancels, and the spread of the differences is their noise (a paired t-test), so no variance is kept.
+#define FAST_FRAMES 6.0
+#define CHANGE_T2 36.0 // squared t past which the light has changed; high, since neighbours share samples through the reprojection's blur
+float history_kept(ivec2 b0) {
+	float sum = 0.0;
+	float sum2 = 0.0;
+	float level = 0.0;
+	float count = 0.0;
+	for (int i = 0; i < 25; i++) {
+		ivec2 bt = b0 + ivec2(i % 5 - 2, i / 5 - 2);
+		if (any(lessThan(bt, ivec2(0))) || any(greaterThanEqual(bt, params.prev_block_size))) {
+			continue;
+		}
+		vec4 t0 = imageLoad(src2, bt);
+		if (t0.a < FAST_FRAMES) {
+			continue;
+		}
+		float y = luma(t0.rgb);
+		float d = imageLoad(src_normal, bt).w - y;
+		sum += d;
+		sum2 += d * d;
+		level += y;
+		count += 1.0;
+	}
+	if (count < 9.0 || abs(sum) < 0.03 * level) {
+		return 1.0; // too few to tell, or too little to see
+	}
+	float variance = max(sum2 - sum * sum / count, 0.0) / (count - 1.0);
+	return min(CHANGE_T2 * variance * count / (sum * sum), 1.0);
 }
 
 void temporal(ivec2 b) {
@@ -285,7 +323,6 @@ void temporal(ivec2 b) {
 	vec3 nv = view_normal(p);
 	vec3 nw = normalize(mat3(params.inv_view) * nv);
 	float plane = dot(nv, pv);
-	imageStore(dst_normal, b, vec4(oct_encode(nv), length(pv), 0.0));
 
 	// The first image keeps the irradiance at the gather normal itself, E = pi L for a cosine draw (unbiased, no 1/cos
 	// weight); the second the luma L1 SH, L_1m = L Y_1m(w) / pdf(w), pdf = cos / pi, a grazing draw capped at cos 0.1.
@@ -300,6 +337,8 @@ void temporal(ivec2 b) {
 
 	vec4 h0 = vec4(0.0);
 	vec4 h1 = vec4(0.0);
+	float fast = 0.0; // luma of the irradiance over the last FAST_FRAMES
+	float kept = 1.0;
 	float hw = 0.0;
 	if (params.history_valid != 0u) {
 		vec3 pp = (params.cur_to_prev_view * vec4(pv, 1.0)).xyz;
@@ -311,32 +350,37 @@ void temporal(ivec2 b) {
 			vec2 f = bq - vec2(b0);
 			for (int i = 0; i < 4; i++) {
 				ivec2 o = ivec2(i & 1, i >> 1);
-				add_history(b0 + o, pp, n_prev, (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y), h0, h1, hw);
+				add_history(b0 + o, pp, n_prev, (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y), h0, h1, fast, hw);
 			}
 			// None of the four on this surface, as where a block spans an edge and its pixels take turns: the nine
 			// nearest (Schied et al. 2017).
 			if (hw <= 1e-3) {
 				h0 = vec4(0.0);
 				h1 = vec4(0.0);
+				fast = 0.0;
 				hw = 0.0;
 				b0 = ivec2(round(bq));
 				for (int i = 0; i < 9; i++) {
 					ivec2 bt = b0 + ivec2(i % 3 - 1, i / 3 - 1);
 					vec2 d = vec2(bt) - bq;
-					add_history(bt, pp, n_prev, exp(-dot(d, d)), h0, h1, hw);
+					add_history(bt, pp, n_prev, exp(-dot(d, d)), h0, h1, fast, hw);
 				}
 			}
 			if (hw <= 1e-3) {
 				h0 = vec4(0.0);
 				h1 = vec4(0.0);
+				fast = 0.0;
 				hw = 0.0;
 				b0 = ivec2(floor(bq)) - 1;
 				const float dist_prev = length(pp);
 				for (int i = 0; i < 16; i++) {
 					ivec2 bt = b0 + ivec2(i & 3, i >> 2);
 					vec2 d = vec2(bt) - bq;
-					add_history_near(bt, dist_prev, exp(-dot(d, d)), h0, h1, hw);
+					add_history_near(bt, dist_prev, exp(-dot(d, d)), h0, h1, fast, hw);
 				}
+			}
+			if (hw > 1e-3 && !skipped) {
+				kept = history_kept(ivec2(round(bq)));
 			}
 		}
 	}
@@ -344,8 +388,13 @@ void temporal(ivec2 b) {
 	if (hw > 1e-3) {
 		h0 /= hw;
 		h1 /= hw;
-		len = h0.a;
+		fast /= hw;
+		len = h0.a * kept;
 	}
+	if (!skipped) {
+		fast = mix(fast, luma(s0), 1.0 / min(len + 1.0, FAST_FRAMES));
+	}
+	imageStore(dst_normal, b, vec4(oct_encode(nv), length(pv), min(fast, HALF_MAX)));
 	if (skipped) {
 		// -1: a surface without light, which the passes after this read as none; the performance counters count it.
 		imageStore(dst0, b, hw > 1e-3 ? vec4(h0.rgb, len) : vec4(0.0, 0.0, 0.0, -1.0));
