@@ -9125,6 +9125,12 @@ uint32_t RenderRaytracing::scene_elision_flags() {
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/subsurface_scattering") && _materials_scatter_below_surface()) {
 		flags &= ~uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR);
 	}
+	// Timing only, BERLENGA_PT_KEEP_BLOCKS=1 (environment): gas and water stay compiled in, to time the difference within
+	// one build. The subsurface walk stays out with hair, so the gain read from this pair is a little low.
+	static const bool keep_blocks = OS::get_singleton()->get_environment("BERLENGA_PT_KEEP_BLOCKS").to_int() != 0;
+	if (keep_blocks) {
+		flags &= ~uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA);
+	}
 	return flags;
 }
 
