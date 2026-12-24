@@ -2221,6 +2221,7 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 	RID render_texture;
 	float zfar;
 
+	thin_caster_push = 0.0f;
 	bool use_pancake = false;
 	bool render_cubemap = false;
 	bool finalize_cubemap = false;
@@ -2240,6 +2241,7 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 		}
 
 		use_pancake = light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_PANCAKE_SIZE) > 0;
+		thin_caster_push = light_storage->light_instance_get_directional_shadow_bias(p_light, p_pass);
 		light_projection = light_storage->light_instance_get_shadow_camera(p_light, p_pass);
 		light_transform = light_storage->light_instance_get_shadow_transform(p_light, p_pass);
 
@@ -2603,6 +2605,7 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	scene_data.time = time;
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_main_cam_transform;
+	scene_data.thin_caster_push = thin_caster_push;
 	scene_data.shadow_pass = true; // Casters take their shadow-only levels of detail, as in Forward+.
 
 	RenderDataRD render_data;

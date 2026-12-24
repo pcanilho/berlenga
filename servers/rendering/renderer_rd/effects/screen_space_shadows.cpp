@@ -72,7 +72,11 @@ void ScreenSpaceShadows::process(RID p_depth, RID p_output, const Size2i &p_size
 	push_constant.depth_size[1] = p_size.y;
 	push_constant.far_depth = 0.0; // reverse Z
 	push_constant.near_depth = 1.0;
-	push_constant.surface_thickness = p_surface_thickness;
+	// One pixel, unless set: a pixel's width as a share of its distance (of the view's height / 1.53 in an orthographic
+	// one). A caster is known to be as deep as it is seen wide, and no more: a grass blade taken for a slab half a percent
+	// of the distance deep shades all the ground between it and its real shadow.
+	const float pixel = orthogonal_depth_scale > 0.0f ? 1.53f / p_size.y : float(2.0 / (MAX(Math::abs(p_projection.columns[1][1]), CMP_EPSILON) * p_size.y));
+	push_constant.surface_thickness = p_surface_thickness > 0.0f ? p_surface_thickness : pixel;
 	push_constant.bilinear_threshold = 0.02;
 	push_constant.shadow_contrast = p_contrast;
 	push_constant.orthogonal_depth_scale = orthogonal_depth_scale;
