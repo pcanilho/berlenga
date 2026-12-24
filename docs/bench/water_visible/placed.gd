@@ -6,7 +6,8 @@ extends SceneTree
 #
 # screen quad: a material that reads the screen and places itself on it (POSITION), its mesh behind a wall.
 # high lake:   PhysXWaterSurface3D with a water_level 6 m over its node, seen over a wall that hides the node's own height.
-# Each is drawn with the setting on and off, and hidden: on must change as many pixels as off does.
+# Each is drawn with the setting on and off, and hidden: on must change as many pixels as off does, within a fifth (the
+# waves move between the two pictures).
 # boxes:       the culling boxes of a sea with an 8 m swell, a lake raised 6 m and a river with live water hold their waves.
 # Prints PLACED_RESULT PASS or FAIL.
 
@@ -51,7 +52,7 @@ func compare(p_node: Node3D, p_what: String) -> void:
 	var off := changed(await picture(), without)
 	ProjectSettings.set_setting(SETTING, true)
 	var on := changed(await picture(), without)
-	check(off > 500 and absi(on - off) <= off / 20, "%s: changes %d pixels with the setting, %d without it" % [p_what, on, off])
+	check(off > 500 and absi(on - off) <= off / 5, "%s: changes %d pixels with the setting, %d without it" % [p_what, on, off])
 
 
 func drawn_box(p_node: Node3D) -> AABB:
