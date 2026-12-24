@@ -15865,7 +15865,7 @@ void RTTlasBuilder::ensure_mm_record_view() {
 	view.lod_camera[1] = camera.y;
 	view.lod_camera[2] = camera.z;
 	view.lod_camera[3] = lod_orthogonal ? 0.0f : 1.0f;
-	if (state && state->tiny_cull_valid) {
+	if (state && state->tiny_cull_valid && state->shadow_groups.tiny_bit != 0) { // Kept jobs may name a lane the casters' groups took.
 		view.tiny_eye[0] = state->tiny_cull_eye.x;
 		view.tiny_eye[1] = state->tiny_cull_eye.y;
 		view.tiny_eye[2] = state->tiny_cull_eye.z;
