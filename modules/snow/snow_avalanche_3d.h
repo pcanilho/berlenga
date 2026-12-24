@@ -174,6 +174,7 @@ class SnowAvalanche3D : public Node3D {
 	// Recent snow per cover cell (m), and its age in hours, in the cover's cell coordinates.
 	Vector<float> recent;
 	Vector<float> recent_age;
+	bool recent_none = false; // no new snow and no pack in any cell when last read
 	Vector<float> recent_pack; // the pack's depth when recent was last updated: the new snow settles and melts with it
 	Vector2i recent_origin;
 	int recent_res = 0;
@@ -203,7 +204,7 @@ class SnowAvalanche3D : public Node3D {
 	int release_count = 0;
 
 	SnowCover3D *_cover() const;
-	void _track_recent(SnowCover3D *p_cover);
+	void _track_recent(SnowCover3D *p_cover, bool p_bare = false);
 	float _slope_at(const SnowCover3D *p_cover, int p_x, int p_z) const;
 	bool _check_release(SnowCover3D *p_cover);
 	void _release(SnowCover3D *p_cover, const Vector<int> &p_cells, const Vector<float> &p_slab);

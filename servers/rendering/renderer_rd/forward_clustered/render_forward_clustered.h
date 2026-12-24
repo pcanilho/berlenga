@@ -966,6 +966,7 @@ protected:
 			BUDGET_ALWAYS, // Some never rest.
 		};
 		BudgetKind rt_budget_kind = BUDGET_ALWAYS;
+		bool rt_budget_cage = false; // And whether a surface of it could rest on an animated cage.
 		// Renewed whenever surface_caches or the procedural state change; never repeats across instances or over time.
 		uint64_t rt_surfaces_version = 0;
 		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;

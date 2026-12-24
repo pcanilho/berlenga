@@ -458,6 +458,9 @@
 	"rendering/pathtracing/back_lighting": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/blended_layer_elision": {
+		"uncounted": "on while rt_blended_instances is 0; the variant's flags (PT_DISPATCH, bit 14) say what was traced"
+	},
 	"rendering/pathtracing/bone_part_merge": {
 		"uncounted": "BERLENGA_BONE_PARTS_STATS"
 	},
@@ -524,6 +527,9 @@
 	},
 	"rendering/pathtracing/hair": {
 		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/hit_motion_once": {
+		"uncounted": "compiled into every hit shader: BERLENGA_PT_LEAF_COUNT prints RT_HIT_MOTION_COUNT"
 	},
 	"rendering/pathtracing/ignore_raster_only_discards": {
 		"valley_pt": {
@@ -831,7 +837,9 @@
 	},
 	"rendering/pathtracing/vertex_capture_triangle_budget": {
 		"meadow_pt": {
-			"rt_plant_groups_caged/rt_plant_groups": 0.7
+			"rt_plant_groups_caged/rt_plant_groups": 0.7,
+			"rt_cages_asked/rt_budget_instances": "<=0.3",
+			"rt_cages_captured": 200
 		}
 	},
 	"rendering/pathtracing/volumetric_fog_shadows": {

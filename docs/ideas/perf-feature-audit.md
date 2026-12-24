@@ -36,6 +36,7 @@ launch. A setting can be right in the meadow and cost the frame twice over down 
 | `rt_slot_resets` (over the timed frames) | 0 or a few | near `frames` |
 | `rt_plans_on_workers` against `rt_plans` (over the timed frames) | nearly all | far below: materials aren't checked before the workers start, and each instance of them is planned again on the render thread |
 | `rt_budget_weighed` against `rt_budget_instances`, `rt_budget_whole` (over the timed frames) | read well below what is listed; whole 0 or a few | equal in a meadow: nothing is left out; whole near `frames`: the limit of the last frame does not hold |
+| `rt_cages_asked` against `rt_budget_instances`, `rt_cages_captured` | asked well below what is listed, and near what is captured | equal: the budget's list is not used, and every instance is asked for cage corners |
 | `rt_captures_settled` against `rt_captures` | nearly all of a still valley's ground; captures of MultiMeshes never count, so a few in a meadow | far below in a valley: the render thread decides them one by one (RT_CAPTURE_PLAN says why) |
 | `rt_gpu_records` against `rt_tiny_tested` | tested covers both | records far above tested: the cull does not see them |
 | `rt_tiny_culled` | above 0 in open views | 0 |
