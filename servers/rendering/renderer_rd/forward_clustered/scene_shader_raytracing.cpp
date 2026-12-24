@@ -808,6 +808,7 @@ uint32_t SceneShaderRaytracing::_register_slot(const SourceHash128 &p_hash, cons
 			slot_order_dirty = true;
 			ready_version++;
 			last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
+			last_slot_fill_tick = bundle_tick;
 			return reserved_index;
 		}
 		// The code differs (another engine build generates it differently): the material takes a new slot and the
@@ -831,6 +832,7 @@ uint32_t SceneShaderRaytracing::_register_slot(const SourceHash128 &p_hash, cons
 		slot_order_dirty = true;
 		ready_version++;
 		last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
+		last_slot_fill_tick = bundle_tick;
 		for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
 			_bundle_resize_for_slots(kv.value);
 			kv.value.per_hg_states[failed_index] = HGState::Failed;
@@ -860,6 +862,7 @@ uint32_t SceneShaderRaytracing::_register_slot(const SourceHash128 &p_hash, cons
 	slot_order_dirty = true;
 	ready_version++;
 	last_slot_fill_usec = OS::get_singleton()->get_ticks_usec();
+	last_slot_fill_tick = bundle_tick;
 
 	for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
 		PipelineBundle &bundle = kv.value;
@@ -1868,7 +1871,7 @@ bool SceneShaderRaytracing::is_compiling() {
 	// still, and a start-up variant left dirty by later materials would otherwise hold the view not ready for good.
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
-		if (kv.value.dirty && kv.value.initial_pipeline_built && kv.value.last_used_tick + 1 >= bundle_tick && kv.value.last_used_frame + 2 >= frame) {
+		if (kv.value.initial_pipeline_built && (kv.value.dirty || holds_first_trace(kv.key)) && kv.value.last_used_tick + 1 >= bundle_tick && kv.value.last_used_frame + 2 >= frame) {
 			return true;
 		}
 	}
@@ -1899,6 +1902,27 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) con
 	}
 	MutexLock lock(compile_lane.mutex);
 	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
+}
+
+bool SceneShaderRaytracing::holds_first_trace(uint32_t p_rt_flags) const {
+	if (!_before_first_cpu_trace()) {
+		return false;
+	}
+	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+	if (it == pipeline_bundles.end()) {
+		return false;
+	}
+	// Nor before the materials have settled: the scene's surfaces reach the first pipeline a few frames after it is built.
+	if (it->value.dirty || bundle_tick < MAX(last_slot_fill_tick, it->value.built_tick) + CPU_SETTLE_TICKS) {
+		return true;
+	}
+	MutexLock lock(compile_lane.mutex);
+	return compile_lane.to_be_built != nullptr && compile_lane.to_be_built->rt_flags == p_rt_flags;
+}
+
+bool SceneShaderRaytracing::_before_first_cpu_trace() const {
+	static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
+	return cpu_device && async_compilation_enabled && !traced_once;
 }
 
 static uint32_t _bit_count(uint32_t p_bits) {
@@ -3086,8 +3110,9 @@ bool SceneShaderRaytracing::request_pipeline_bundle(uint32_t p_rt_flags) {
 		_mark_bundle_used(pipeline_bundles[p_rt_flags]);
 		return true;
 	}
-	if (!async_compilation_enabled || failed_async_variants.has(p_rt_flags)) {
-		// Synchronous path, which also reports the errors.
+	if (!async_compilation_enabled || failed_async_variants.has(p_rt_flags) || _before_first_cpu_trace()) {
+		// Synchronous path, which also reports the errors. Also for the first frames on a CPU device: drawn raster
+		// meanwhile, they would compile every material's raster pipelines too, for minutes and never to be seen again.
 		return ensure_pipeline_bundle(p_rt_flags).initial_pipeline_built;
 	}
 	for (VariantBuildTask *task : variant_tasks) {
@@ -3361,6 +3386,7 @@ bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, Pipeline
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
 	r_bundle.pipeline = new_pipeline;
+	r_bundle.built_tick = bundle_tick;
 	r_bundle.hit_sbt = new_sbt;
 	r_bundle.hit_sbt_range = sbt_range;
 	r_bundle.live_ready_mask.clear();
@@ -4212,14 +4238,25 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 // pre-built task waiting in line behind others.
 
 void SceneShaderRaytracing::_start_next_build_if_idle() {
+	// A CPU device's driver links every hit group into one program (minutes and gigabytes for a landscape), and frames
+	// are held until it is linked (holds_first_trace()): it waits until no material has arrived for a few traced frames.
+	if (_before_first_cpu_trace() && bundle_tick < last_slot_fill_tick + CPU_SETTLE_TICKS) {
+		return;
+	}
 	MutexLock lock(compile_lane.mutex);
 	if (compile_lane.to_be_built != nullptr) {
 		return;
 	}
 	// The variant the frames are traced with goes first: until its build lands, its materials' surfaces stay out of the
 	// scene. A variant that only stands by (the one that leaves no feature out) waits for it, as does the start-up guess.
+	// Without async compilation every build holds the frame (minutes for a landscape), so only what this frame uses is
+	// built: a variant the last frame used and this one replaced would be rebuilt for nothing.
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const auto in_use = [&](const PipelineBundle &p_bundle) {
+		return p_bundle.last_used_tick + 1 >= bundle_tick && (async_compilation_enabled || p_bundle.last_used_frame == frame);
+	};
 	HashMap<uint32_t, PipelineBundle>::Iterator target = pipeline_bundles.find(traced_rt_flags);
-	if (target != pipeline_bundles.end() && !(target->value.dirty && target->value.initial_pipeline_built && target->value.last_used_tick + 1 >= bundle_tick)) {
+	if (target != pipeline_bundles.end() && !(target->value.dirty && target->value.initial_pipeline_built && in_use(target->value))) {
 		target = pipeline_bundles.end();
 	}
 	if (target == pipeline_bundles.end()) {
@@ -4227,7 +4264,7 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 			if (!it->value.dirty || !it->value.initial_pipeline_built) {
 				continue;
 			}
-			if (it->value.last_used_tick + 1 < bundle_tick) {
+			if (!in_use(it->value)) {
 				continue; // Not traced lately: stays dirty, rebuilt if it is asked for again.
 			}
 			target = it;
