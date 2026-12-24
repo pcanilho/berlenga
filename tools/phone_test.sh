@@ -14,6 +14,8 @@
 #   tools/phone_test.sh run-device DIR OUT [seconds]      the same two on the one attached device
 #   tools/phone_test.sh check OUT                         that a run ended well, by its log
 #   tools/phone_test.sh export-ios DIR [scene arguments...]   an Xcode project (IOS_TEMPLATE: ios.zip)
+#                                                         with a release template it is for a real iPhone and a person's
+#                                                         hands: it says on the screen when it is done, and keeps its log
 #   tools/phone_test.sh run-ios DIR OUT [seconds]         builds it and runs it in the iPhone simulator, on a Mac
 #
 # Environment: GODOT (the editor), ANDROID_TEMPLATE (android_debug.apk; for export-device android_release.apk), ANDROID_HOME (platform-tools,
@@ -108,9 +110,13 @@ do_project() {
 	cp "$root/misc/dist/phone_test/export_presets.cfg" "$work"
 	cp "$root/main/app_icon.png" "$work/icon.png"
 	[ -z "${KEYSTORE:-}" ] || find "$work" -name '*.gd' -exec sed -i.bak -E 's/get_tree\(\)\.quit\(.*\)$/get_tree().paused = true/' {} +
-	python3 - "$work" "$platform" "$template" "$example" "$*" <<-'EOF'
+	if [ -n "${IOS_RELEASE:-}" ]; then
+		find "$work" -name '*.gd' -exec sed -i.bak -E 's,get_tree\(\)\.quit\(.*\)$,get_tree().change_scene_to_file("res://phone_test_done.tscn"),' {} +
+		cp "$root/misc/dist/phone_test/phone_test_done.tscn" "$work"
+	fi
+	python3 - "$work" "$platform" "$template" "$example" "${IOS_RELEASE:-}" "$*" <<-'EOF'
 		import re, sys, zipfile
-		work, platform, template, example, arguments = sys.argv[1:]
+		work, platform, template, example, release, arguments = sys.argv[1:]
 		for_engine = [a for a in arguments.split() if a in ("--gpu-profile", "--disable-vsync", "--verbose")]
 		arguments = " ".join(([] if example else ["--fixed-fps 30"]) + for_engine + ["--"] + [a for a in arguments.split() if a not in for_engine])
 		project = open(work + "/project.godot").read()
@@ -121,10 +127,12 @@ do_project() {
 		    project = project.replace("[rendering]\n", "[rendering]\n\ntextures/vram_compression/import_etc2_astc=true\n", 1)
 		if example:
 		    project += '\n[autoload]\n\nExampleTimes="*res://example_times.gd"\n\n[phone_test]\n\nname="%s"\n' % example
+		if release:
+		    project += '\n[debug]\n\nfile_logging/enable_file_logging=true\n'
 		open(work + "/project.godot", "w").write(project)
 		options = {
 		    "Android": '\n[preset.0.options]\n\ncustom_template/debug="%s"\ncustom_template/release="%s"\ncommand_line/extra_args="%s"\n' % (template, template, arguments),
-		    "iOS": '\n[preset.1.options]\n\ncustom_template/debug="%s"\n' % template,
+		    "iOS": '\n[preset.1.options]\n\ncustom_template/%s="%s"\n' % ("release" if release else "debug", template),
 		}[platform]
 		header, options = options.strip("\n").split("\n\n", 1)
 		presets = open(work + "/export_presets.cfg").read()
@@ -148,7 +156,7 @@ do_project() {
 		grep -E "^(Recorded|--record-shaders)" "$file.record.log" || echo "no shaders recorded: $file.record.log" >&2
 	fi
 	GODOT_ANDROID_KEYSTORE_RELEASE_PATH=${KEYSTORE:-} GODOT_ANDROID_KEYSTORE_RELEASE_USER=phone_test GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=phone_test \
-		"${godot[@]}" --path "$work" "--export-$([ -n "${KEYSTORE:-}" ] && echo release || echo debug)" "$platform" "$file" > "$file.log" 2>&1 || true
+		"${godot[@]}" --path "$work" "--export-$([ -n "${KEYSTORE:-}${IOS_RELEASE:-}" ] && echo release || echo debug)" "$platform" "$file" > "$file.log" 2>&1 || true
 	rm -rf "$work"
 }
 
@@ -190,6 +198,7 @@ do_export_ios() {
 	local dir
 	dir=$(full_path "$1")
 	shift
+	unzip -l "$IOS_TEMPLATE" | grep -qE "libgodot\.ios\.debug\.xcframework/.*\.a$" || IOS_RELEASE=1
 	do_project iOS "$IOS_TEMPLATE" "$dir/smoke.ipa"
 	[ -d "$dir/smoke.xcodeproj" ] || {
 		tail -40 "$dir/smoke.ipa.log" >&2
