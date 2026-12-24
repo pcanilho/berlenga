@@ -139,6 +139,11 @@ def check(slot, here, repos, exes):
                 re.compile(pattern)
             except re.error as e:
                 say("needs: %s: %s" % (pattern, e))
+                continue
+            # Its longest plain words must stand in the bench or the engine: a line nothing prints voids every run.
+            for word in re.findall(r"[A-Za-z][A-Za-z_' ]{3,}[A-Za-z]", re.sub(r"\\[a-zA-Z]|\[[^]]*\]", " ", pattern)):
+                if not any(part in code or part in bench for part in (word, word.split(" ")[0])) or not all(w in code or w in bench for w in word.split(" ")):
+                    say("needs: nothing in the bench or the engine prints '%s'" % word)
         if row.get("shots"):
             path = os.path.join(here, row["shots"])
             if not os.path.isfile(path):
