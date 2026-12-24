@@ -42,6 +42,7 @@
 #include "servers/rendering/renderer_rd/effects/visible_draws.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_material_hold.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
@@ -179,6 +180,8 @@ public:
 		RID render_sdfgi_uniform_set;
 		// Screen-space sun shadows written this frame (RenderForwardClustered::_pre_opaque_render): the frame number, else 0.
 		uint64_t screen_space_shadows_frame = 0;
+		// Path tracing: whether the view is drawn raster until its materials' hit shaders are linked.
+		RTMaterialHold rt_material_hold;
 
 		void ensure_specular();
 		bool has_specular() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SPECULAR); }

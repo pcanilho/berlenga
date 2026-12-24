@@ -266,6 +266,12 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		if (use_rt && SceneShaderRaytracing::light_grid_wanted()) {
 			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::light_grid_flags(rt_flags));
 		}
+		// Raster draws every material, a trace only those whose hit shaders are linked.
+		_update_dirty_geometry_instances(); // The surfaces that came since the last frame.
+		if (raytracing->holds_for_materials(p_render_data, use_rt ? rt_flags : own_rt_flags, rb_data->rt_material_hold)) {
+			use_rt = false;
+			rt_shader->set_traced_variant(rt_flags); // Its build goes first all the same.
+		}
 		if (use_rt) {
 			last_traced_rt_flags = rt_flags;
 			rt_shader->set_traced_variant(rt_flags);

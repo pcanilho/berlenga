@@ -757,6 +757,21 @@ uint32_t SceneShaderRaytracing::register_custom_shader(uint32_t /*p_shader_id*/,
 	return _register_slot(_material_source_hash(p_material), RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material), /*p_is_procedural=*/false);
 }
 
+bool SceneShaderRaytracing::material_has_hit_group(RID p_material) {
+	const RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	return !material_storage->material_is_builtin_standard_3d(p_material) || material_storage->material_requires_custom_rt_hit_group(p_material);
+}
+
+void SceneShaderRaytracing::note_surface_material(RID p_material) {
+	if (singleton == nullptr || p_material.is_null() || !material_has_hit_group(p_material)) {
+		return; // Without a path tracer there is no view to tell.
+	}
+	HashMap<SourceHash128, uint32_t, SourceHash128Hasher>::ConstIterator it = singleton->source_hash_to_slot.find(_material_source_hash(p_material));
+	if (it == singleton->source_hash_to_slot.end() || singleton->hit_group_slots[it->value].reserved) {
+		singleton->new_material_surfaces++;
+	}
+}
+
 uint32_t SceneShaderRaytracing::register_procedural_shader(uint32_t /*p_shader_id*/, RID p_material) {
 	return _register_slot(_material_source_hash(p_material), RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material), /*p_is_procedural=*/true);
 }
@@ -1841,6 +1856,33 @@ bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_
 	return b.live_ready_mask[p_slot_index];
 }
 
+bool SceneShaderRaytracing::is_hit_group_awaited(uint32_t p_slot_index, uint32_t p_rt_flags) const {
+	if (p_slot_index == 0 || p_slot_index >= hit_group_slots.size() || p_slot_index >= RT_SBT_SLOTS || hit_group_slots[p_slot_index].state == HGState::Failed) {
+		return false;
+	}
+	if (_needs_passes(p_rt_flags) && is_hit_group_awaited(p_slot_index, ir_pass_flags(p_rt_flags))) {
+		return true;
+	}
+	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+	if (it == pipeline_bundles.end()) {
+		return !failed_async_variants.has(p_rt_flags);
+	}
+	const PipelineBundle &bundle = it->value;
+	if (bundle.link_failed || (p_slot_index < bundle.per_hg_states.size() && bundle.per_hg_states[p_slot_index] == HGState::Failed)) {
+		return false;
+	}
+	return !is_hg_ready_in_bundle(p_slot_index, p_rt_flags);
+}
+
+bool SceneShaderRaytracing::traces_before_linked() const {
+	return async_compilation_enabled && !_waits_for_links();
+}
+
+void SceneShaderRaytracing::poll_builds() {
+	_drain_finished_builds();
+	_start_next_build_if_idle();
+}
+
 void SceneShaderRaytracing::get_ready_hit_groups(uint32_t p_rt_flags, LocalVector<uint8_t> &r_ready) const {
 	r_ready.resize(MAX(hit_group_slots.size(), 1u));
 	for (uint32_t i = 0; i < r_ready.size(); i++) {
@@ -1921,8 +1963,14 @@ bool SceneShaderRaytracing::holds_first_trace(uint32_t p_rt_flags) const {
 }
 
 bool SceneShaderRaytracing::_before_first_cpu_trace() const {
-	static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
-	return cpu_device && async_compilation_enabled && !traced_once;
+	return _waits_for_links() && async_compilation_enabled && !traced_once;
+}
+
+// A CPU device takes minutes for what a GPU's driver compiles in the background, and its raster pipelines take as long.
+// BERLENGA_PT_ASYNC_ON_CPU=1 (environment) treats it as a GPU, to test what a player sees meanwhile.
+bool SceneShaderRaytracing::_waits_for_links() {
+	static const bool waits = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && OS::get_singleton()->get_environment("BERLENGA_PT_ASYNC_ON_CPU") != "1";
+	return waits;
 }
 
 static uint32_t _bit_count(uint32_t p_bits) {
