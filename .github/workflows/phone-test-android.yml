@@ -113,7 +113,7 @@ jobs:
     env:
       SHOTS: lit,far,fog,mist,msaa,ssao,glass,screen,dof,smaa,lens,night,hole,fading,ranges
       # Scenes that check themselves and print PHONE_SCENE; one this commit does not have is left out.
-      SCENES: mobile_vrs phone_ground
+      SCENES: mobile_vrs phone_ground phone_meadow
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -151,6 +151,7 @@ jobs:
             args=
             # SwiftShader needs a small page cache.
             [ "$scene" != phone_ground ] || args=--cache=8
+            [ "$scene" != phone_meadow ] || args=--quick
             SCENE=$scene tools/phone_test.sh export "out/$scene.apk" $args
           done
 
