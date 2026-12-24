@@ -30,8 +30,10 @@
 
 #include "image_compress_astcenc.h"
 
+#include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/string/print_string.h"
+#include "core/templates/safe_refcount.h"
 
 #include <astcenc.h>
 
@@ -51,7 +53,46 @@ Image::CompressProfile _pick_profile_from_channels(Image::UsedChannels p_channel
 	}
 }
 
+namespace {
+
+// One level of an image, encoded by several threads of the pool: astcenc hands out its blocks itself, and a call that
+// finds none left returns.
+struct ASTCLevel {
+	astcenc_context *context = nullptr;
+	astcenc_image *image = nullptr;
+	uint8_t *dest = nullptr;
+	size_t size = 0;
+	SafeNumeric<int> status;
+};
+
+const astcenc_swizzle ASTC_SWIZZLE = { ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A };
+
+void compress_level_thread(void *p_level, uint32_t p_thread) {
+	ASTCLevel *level = static_cast<ASTCLevel *>(p_level);
+	const astcenc_error status = astcenc_compress_image(level->context, level->image, &ASTC_SWIZZLE, level->dest, level->size, p_thread);
+	if (status != ASTCENC_SUCCESS) {
+		level->status.set(status);
+	}
+}
+
+void compress_astc(Image *r_img, Image::UsedChannels p_channels, Image::CompressProfile p_profile, unsigned int p_threads, float p_quality);
+
+} // namespace
+
 void _compress_astc(Image *r_img, Image::UsedChannels p_channels, Image::CompressProfile p_profile) {
+	// Godot compresses multiple images each on a thread, which is more efficient for large amount of images imported.
+	compress_astc(r_img, p_channels, p_profile, 1, ASTCENC_PRE_MEDIUM);
+}
+
+Error image_compress_astc_4x4(Image *r_img, bool p_quick) {
+	const unsigned int threads = MAX(1, WorkerThreadPool::get_singleton()->get_thread_count());
+	compress_astc(r_img, Image::USED_CHANNELS_RGBA, Image::COMPRESS_PROFILE_MAX_QUALITY, threads, p_quick ? ASTCENC_PRE_FASTEST : ASTCENC_PRE_MEDIUM);
+	return r_img->get_format() == Image::FORMAT_ASTC_4x4 ? OK : FAILED;
+}
+
+namespace {
+
+void compress_astc(Image *r_img, Image::UsedChannels p_channels, Image::CompressProfile p_profile, unsigned int p_threads, float p_quality) {
 	const uint64_t start_time = OS::get_singleton()->get_ticks_msec();
 
 	if (r_img->is_compressed()) {
@@ -123,15 +164,13 @@ void _compress_astc(Image *r_img, Image::UsedChannels p_channels, Image::Compres
 	config.block_y = block_y;
 	config.profile = profile;
 
-	const float quality = ASTCENC_PRE_MEDIUM;
-	astcenc_error status = astcenc_config_init(profile, block_x, block_y, 1, quality, 0, &config);
+	astcenc_error status = astcenc_config_init(profile, block_x, block_y, 1, p_quality, 0, &config);
 	ERR_FAIL_COND_MSG(status != ASTCENC_SUCCESS,
 			vformat("astcenc: Configuration initialization failed: %s.", astcenc_get_error_string(status)));
 
 	// Context allocation.
 	astcenc_context *context;
-	const unsigned int thread_count = 1; // Godot compresses multiple images each on a thread, which is more efficient for large amount of images imported.
-	status = astcenc_context_alloc(&config, thread_count, &context);
+	status = astcenc_context_alloc(&config, p_threads, &context);
 	ERR_FAIL_COND_MSG(status != ASTCENC_SUCCESS,
 			vformat("astcenc: Context allocation failed: %s.", astcenc_get_error_string(status)));
 
@@ -173,11 +212,21 @@ void _compress_astc(Image *r_img, Image::UsedChannels p_channels, Image::Compres
 		unsigned int block_count_y = (src_mip_h + block_y - 1) / block_y;
 		size_t comp_len = block_count_x * block_count_y * 16;
 
-		const astcenc_swizzle swizzle = {
-			ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A
-		};
-
-		status = astcenc_compress_image(context, &image, &swizzle, dest_mip_write, comp_len, 0);
+		// The smallest levels are not worth waking the pool for.
+		if (p_threads > 1 && comp_len >= 256 * 16) {
+			ASTCLevel level;
+			level.context = context;
+			level.image = &image;
+			level.dest = dest_mip_write;
+			level.size = comp_len;
+			level.status.set(ASTCENC_SUCCESS);
+			WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+			const WorkerThreadPool::GroupID group = pool->add_native_group_task(&compress_level_thread, &level, p_threads, p_threads, true, SNAME("ASTC Compress"));
+			pool->wait_for_group_task_completion(group);
+			status = astcenc_error(level.status.get());
+		} else {
+			status = astcenc_compress_image(context, &image, &ASTC_SWIZZLE, dest_mip_write, comp_len, 0);
+		}
 		ERR_BREAK_MSG(status != ASTCENC_SUCCESS,
 				vformat("astcenc: ASTC image compression failed: %s.", astcenc_get_error_string(status)));
 
@@ -191,7 +240,14 @@ void _compress_astc(Image *r_img, Image::UsedChannels p_channels, Image::Compres
 
 	print_verbose(vformat("astcenc: Encoding took %d ms.", OS::get_singleton()->get_ticks_msec() - start_time));
 }
-#endif // TOOLS_ENABLED
+
+} // namespace
+#else
+
+Error image_compress_astc_4x4(Image *r_img, bool p_quick) {
+	return ERR_UNAVAILABLE;
+}
+#endif // TOOLS_ENABLED || ASTCENC_EXPORT_TEMPLATES
 
 void _decompress_astc(Image *r_img) {
 	const uint64_t start_time = OS::get_singleton()->get_ticks_msec();

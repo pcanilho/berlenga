@@ -201,6 +201,9 @@
 	"rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame": {
 		"uncounted": "shadow_views of shadow_cascades over a cycle: one frame does not tell"
 	},
+	"rendering/lights_and_shadows/directional_shadow/far_cascades_measured_turns": {
+		"uncounted": "whether the turns were moved, and the longest frame before and after; --verbose prints \"Kept shadow cascades:\""
+	},
 	"rendering/lights_and_shadows/directional_shadow/kept_cascades_draw_movers": {
 		"uncounted": "cascades that drew movers alone"
 	},

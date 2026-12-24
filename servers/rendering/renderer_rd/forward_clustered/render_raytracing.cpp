@@ -480,6 +480,9 @@ static bool _rt_particles_source(RID p_particles, RTInstanceSource &r_source) {
 	if (particles_storage->particles_get_mode(p_particles) != RSE::PARTICLES_MODE_3D) {
 		return false;
 	}
+	if (!particles_storage->particles_is_simulated(p_particles)) {
+		return false; // Rays reach it for the first time: it is simulated from the next frame on, and holds dead particles alone.
+	}
 	r_source.count = particles_storage->particles_get_amount(p_particles, r_source.trail_steps);
 	r_source.base = p_particles;
 	r_source.gpu_buffer = particles_storage->particles_get_instance_buffer(p_particles);

@@ -277,6 +277,7 @@ void ParticlesStorage::_particles_free_data(Particles *particles) {
 		RD::get_singleton()->free_rid(particles->particle_instance_buffer);
 		particles->particle_instance_buffer = RID();
 	}
+	particles->simulated = false;
 
 	particles->userdata_count = 0;
 
@@ -1198,6 +1199,7 @@ void ParticlesStorage::_particles_process(Particles *p_particles, double p_delta
 	}
 
 	p_particles->clear = false;
+	p_particles->simulated = true;
 
 	if (p_particles->trail_params.size() > 1) {
 		//fill the trail params
@@ -1773,6 +1775,12 @@ Dependency *ParticlesStorage::particles_get_dependency(RID p_particles) const {
 	ERR_FAIL_NULL_V(particles, nullptr);
 
 	return &particles->dependency;
+}
+
+bool ParticlesStorage::particles_is_simulated(RID p_particles) const {
+	const Particles *particles = particles_owner.get_or_null(p_particles);
+	ERR_FAIL_NULL_V(particles, false);
+	return particles->simulated;
 }
 
 bool ParticlesStorage::particles_is_inactive(RID p_particles) const {
