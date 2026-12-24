@@ -99,6 +99,7 @@ in the scene.
 - **Cluster geometry** (`cluster_acceleration_structures`, opt-in): RTX Mega Geometry cluster structures with a cluster LOD cut per copy.
 - **Partitioned structures** (`partitioned_tlas`, opt-in): each frame rebuilds only the parts of the scene's top-level structure whose instances changed.
 - **Far plants** (`mesh_lod_ray_cards`, `mesh_lod_plane_aggregates`, `bone_part_merge`): plants step from full parts to ray cards to crossed planes, swaying as rigid parts.
+- **Grass tiles** (`grass_patches`): a resting tile of grass traced as one structure.
 - **Tessellated displacement** (`tessellated_displacement`): shader relief split finely by its size on screen, the same in Forward+ and path traced.
 - **Inline shadow rays** (`inline_shadow_rays_auto`): shadow rays run inline when no material needs its own shadow test.
 - **Shadow roulette** (`shadow_transmittance_roulette`, opt-in): shadow rays through dense grass end early by Russian roulette.
@@ -113,6 +114,7 @@ in the scene.
 ### Raster
 - **Ray-traced GI tier** (`rendering/raytraced_gi/enabled`, opt-in): ray-traced diffuse bounce and reflections for raster frames.
 - **Sun shadows** (`directional_shadow/screen_space_shadows`, on by default): screen-space contact shadows; every cascade cached and redrawn only where it changed.
+- **Lamp shadows** (`positional_shadow/single_pass_lamps`): what moves in all lamps' shadows drawn in one pass.
 - **Exposure** (`CameraAttributes`): histogram auto exposure, local exposure, eye adaptation, night vision and natural vignetting.
 - **HDR output** (`display/window/hdr/output_encoding`): HDR on Windows, Linux (Wayland), macOS, iOS and Android; HDR10 output keeps frame generation running in HDR.
 - **Lit transparents**: weighted blended transparency, two-layer refraction and lit smoke in raster.
@@ -121,7 +123,7 @@ in the scene.
 ### Mobile renderer
 - **Lighting** (`volumetric_fog/mobile/enabled`, `sdfgi/mobile/enabled`, `Environment.ssao_enabled`): froxel fog, bounced light and ambient occlusion on phones.
 - **Cached shadows** (`rendering/lights_and_shadows/mobile/cached_shadows`): still casters of sun and lamp shadows kept in a cache.
-- **Plant culling** (`rendering/gpu_driven/multimesh_culling_mobile`): MultiMesh culling, level of detail and range fades per instance.
+- **Plant culling** (`rendering/gpu_driven/multimesh_culling_mobile`): MultiMesh culling, level of detail and range fades per instance, in VR too.
 - **Upscaling** (`Viewport.SCALING_3D_MODE_GSR`, `SCALING_3D_MODE_FSR`): GSR 1 and FSR 1, with dynamic resolution.
 - **Thermal steps** (`rendering/quality/thermal/enabled`, opt-in): a hot phone lowers the render size first, then the frame rate.
 - **Compressed scans** (`rendering/textures/scans/compress`): scanned textures as ASTC and EAC on phones.
