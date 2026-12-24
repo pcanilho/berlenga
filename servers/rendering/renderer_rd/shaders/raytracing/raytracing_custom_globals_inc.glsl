@@ -59,6 +59,9 @@ mat4 assembly_part_matrix = mat4(1.0);
 // only when the material uses INSTANCE_CUSTOM or ASSEMBLY_CUSTOM.
 vec4 assembly_custom = vec4(0.0);
 float rt_point_size = 1.0;
+// IN_SHAPED_HIT: the traced surface is a capture, which went through vertex() already and keeps its own position and
+// frame, so vertex() need only fill the varyings. False for a rested grass copy, whose frame is vertex()'s.
+bool rt_shaped_hit = false;
 bool rt_in_rest = false; // IN_RT_REST: a rested grass copy's hit (FLAG_REST_VARIANT).
 vec3 rt_previous_vertex; // PREVIOUS_VERTEX: written by vertex(), unused here.
 int rt_rest_variant = -1; // RT_REST_VARIANT / RT_REST_TRANSFORM: read only by the rest record pass.
