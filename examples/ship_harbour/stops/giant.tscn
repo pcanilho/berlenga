@@ -60,15 +60,16 @@ height = 2.2
 radial_segments = 12
 rings = 6
 
-[sub_resource type="SphereMesh" id="SphereMesh_27xgv"]
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_27xgv"]
 material = ExtResource("2_kwcre")
 radius = 2.3
-height = 4.6
+height = 9.0
 radial_segments = 32
 rings = 16
 
-[sub_resource type="SphereShape3D" id="SphereShape3D_juhyd"]
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_juhyd"]
 radius = 2.2
+height = 8.8
 
 [sub_resource type="Skin" id="Skin_fuiol"]
 bind_count = 1
@@ -147,14 +148,14 @@ cast_shadow = 3
 mesh = SubResource("SphereMesh_opdwy")
 
 [node name="Bust" type="StaticBody3D" parent="." unique_id=1370917346]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.2, -0.2)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
 
 [node name="Mesh" type="MeshInstance3D" parent="Bust" unique_id=203755785]
 transform = Transform3D(1.35, 0, 0, 0, 1, 0, 0, 0, 0.8, 0, 0, 0)
-mesh = SubResource("SphereMesh_27xgv")
+mesh = SubResource("CapsuleMesh_27xgv")
 
 [node name="Shape" type="CollisionShape3D" parent="Bust" unique_id=1944056857]
-shape = SubResource("SphereShape3D_juhyd")
+shape = SubResource("CapsuleShape3D_juhyd")
 
 [node name="Shoulders" type="Skeleton3D" parent="." unique_id=346122687]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0.1)
