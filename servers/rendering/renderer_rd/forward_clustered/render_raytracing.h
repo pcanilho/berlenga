@@ -32,6 +32,7 @@
 
 #include "core/math/transform_3d.h"
 #include "core/string/string_name.h"
+#include "core/templates/a_hash_map.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
@@ -46,6 +47,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/capture_bounds.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/emissive_pool.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
@@ -54,7 +56,6 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_patch_bake.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/raytracing/emissive_pool.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/tet_cage_transforms.glsl.gen.h"
@@ -2128,6 +2129,26 @@ private:
 		bool operator<(const CaptureBudgetCandidate &p_other) const { return distance_squared < p_other.distance_squared; }
 	};
 	LocalVector<CaptureBudgetCandidate> capture_budget_candidates; // Storage kept from frame to frame.
+	// What a run of instances adds to the budget (_update_capture_budget_records()).
+	struct CaptureBudgetChunk {
+		struct Sums {
+			uint64_t total = 0;
+			uint64_t reserved = 0;
+			uint64_t reserved_near = 0;
+			uint64_t reserved_never = 0;
+		} sums;
+		LocalVector<CaptureBudgetCandidate> candidates;
+		LocalVector<uint32_t> serial; // Instances left for the serial pass.
+
+		void clear() {
+			sums = Sums();
+			candidates.clear();
+			serial.clear();
+		}
+	};
+	static constexpr uint32_t CAPTURE_BUDGET_CHUNK_SIZE = 1024;
+	LocalVector<CaptureBudgetChunk> capture_budget_chunks;
+	LocalVector<LocalVector<uint32_t>> cage_capture_lists; // By chunk, the instances _collect_cage_captures() looks at.
 	void _update_capture_budget(const RenderDataRD *p_render_data);
 	void _update_capture_budget_records(const RenderDataRD *p_render_data);
 	void _measure_capture_memory(uint32_t p_frame);
@@ -2332,7 +2353,7 @@ private:
 		uint32_t arena_word = 0; // First float of its corners in the capture arena.
 		uint32_t corner_stride = 0; // Points per drawn instance.
 	};
-	HashMap<const void *, CageCapture> cage_captures;
+	AHashMap<const void *, CageCapture> cage_captures;
 	// Per drawn instance of an animated cage, the inputs of its tets' TLAS records (tet_cage_transforms.glsl). Its
 	// tets are records record_first on of the cage block that follows the TLAS's other records; tet t's custom index
 	// is entry_base + t.
