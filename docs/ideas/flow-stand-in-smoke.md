@@ -30,8 +30,8 @@ Each puff is a slice of an integral plume (Morton, Taylor and Turner 1956), foll
   additive form most plume models share, with the values Devenish et al. (2010) gave (table in Costa et al. 2016, the
   eruptive column intercomparison). It widens the puff and thins and slows it. Once it drifts with the wind it spreads by
   0.07 m a metre (Briggs, open country, neutral air).
-- Burning, cooling, lift and the loss of smoke follow Flow's own shader (`AdvectionCommon.hlsli`) and settings. That
-  includes Flow ignoring heat with `combustion` off (issue #780).
+- Burning, cooling, lift and the loss of smoke follow Flow's own shader (`AdvectionCommon.hlsli`) and settings.
+  Hot gas rises and cools with `combustion` off too (issue #780, Flow patch 0017).
 - What leaves an emitter is followed through it: gas crosses the shape while the couple rate pulls it to the emitter's
   values and it burns and rises.
 - Eddies: an Ornstein-Uhlenbeck velocity a puff (Thomson 1987), as Lagrangian dispersion models use. Half a plume's
