@@ -295,6 +295,7 @@ private:
 		PackedVector3Array normals;
 		PackedVector2Array uvs;
 		PackedVector2Array uv2s; // x: wind weight (0 at the root, 1 at the tips), y: the organ's base, packed (generate()).
+		float lean = 0.0f; // _level_lean(), for the levels of detail.
 		PackedInt32Array organs; // Per vertex: the basal organ it belongs to (0: the plant as a whole).
 		PackedColorArray colors; // Ambient occlusion guess, multiplies the albedo.
 		PackedInt32Array indices;
@@ -331,7 +332,10 @@ private:
 	struct CardBlades;
 	static int _card_row_lods(const CardBlades &p_blades, int p_indices, float p_until, const LocalVector<int> &p_flat, const LocalVector<int> &p_flat_start, const LocalVector<float> &p_flat_errors, CardSurface &r_cards);
 	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
-	static Dictionary _feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes);
+	static Dictionary _feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes, float p_lean);
+	Vector2 _wind_bend() const;
+	float _stiffness() const;
+	float _level_lean() const;
 	// Shadow-only levels for the mesh's shadow mesh (leaves and stems merged sideways to the shadow texel).
 	static Ref<ArrayMesh> _shadow_texel_mesh(const Ref<ImporterMesh> &p_im, const Ref<ArrayMesh> &p_mesh);
 		enum Surface {
