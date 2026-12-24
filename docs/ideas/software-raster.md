@@ -171,3 +171,74 @@ cluster to hardware once that edge, projected, passes `r.Nanite.MinPixelsPerEdge
   2 px. Cluster LOD on: at 2 px the longest edges of the hierarchy's clusters are all longer, 126 -> 0 listed; at 4 /
   8 / 16 px 127 / 158 / 163. The threshold for the longest edge is therefore not the mean-edge 2 px; the 4090 job
   sweeps 2-32 px on the valley rocks before any default.
+
+## Moving plants in the sun's shadow maps (24 Dec 2026, on by default)
+
+The clusters above are static opaque meshes in the camera's prepass. The meadow's cost is elsewhere: GPU-culled
+MultiMeshes whose `vertex()` moves them with the wind, drawn into the sun's shadow maps and the depth prepass. On the
+4090 (Nsight) these passes are held by the vertex stage: few vertex warps are in flight and each vertex is a long chain
+of dependent work. Without the plants' motion the shadows went from 12.7 to 5.3 ms.
+
+Counted (meadow, 1280x720, settled; triangles after the per-record cull, longest edge as the 99th percentile of each
+level, in texels of its map):
+
+| map (texel) | triangles | vertices per triangle | under 16 | under 32 | 64 to 128 | in levels of 16 triangles or fewer |
+|---|---|---|---|---|---|---|
+| 1.5 cm | 21.2 M | 1.4 | 72% | 87% | 8% | 23% |
+| 2.9 cm | 7.0 M | 1.8 | 96% | 96% | 0% | 40% |
+| 14.7 cm | 1.5 M | 1.7 | 99% | 99% | 0% | 58% |
+
+### What the field does (2024-2026)
+
+- Unreal 5.7 to 5.9, Nanite Foliage and the programmable rasterizer: World Position Offset runs in the compute
+  rasterizer, a cluster's vertices posed once into group-shared memory, then its triangles; clusters over about 32
+  pixels an edge go to the hardware. Virtual shadow maps draw through the same path.
+- CuRast (EGSR 2026): small triangles in one compute stage, larger ones passed on to later stages by size.
+- NVIDIA vk_lod_clusters: the same split, with 32 or 64 bit edge functions by triangle size.
+- NVIDIA's mesh shader advice, and our own trial of it on the plants: a mesh path that culls nothing only repeats the
+  vertex pipeline, and lost.
+
+### Design
+
+- `scene_compute_raster.glsl` includes the Forward+ vertex stage unchanged (`scene_forward_clustered_vertex_inc.glsl`,
+  as the visibility resolve does) with its inputs and outputs as plain globals, and calls `vertex_stage_main()` with the
+  instance the hardware would have given it. So the cull lists, the parts under records, the cascade of each record, the
+  instance state and the emulated doubles are decoded by the one piece of code that already does it.
+- A workgroup of 64 threads poses one meshlet of one copy (64 vertices, 124 triangles: the mesh shading path's meshlets,
+  mesh_storage_meshlets.cpp), then each thread rasterizes triangles. Where a level is a single small meshlet it takes up
+  to 16 copies, or the small levels would leave most threads idle.
+- Triangles: the raster rules of `software_raster.glsl`, now shared (`software_raster_inc.glsl`), in 32-bit edge
+  functions for boxes up to 126 texels, with each row's ends found from its edges (thin blades cover little of their
+  box). Larger ones go, already posed, to a list the hardware draws. If the list is full, 64-bit edge functions.
+- Depth: one 32-bit word a texel, `atomicMax`, reversed Z. After the pass's other draws a full-screen triangle writes it
+  with the depth test on, so what the pass held already (kept layers, hardware draws) stays where it is nearer.
+- The dispatches come from the cull's indirect draws (`MODE_COMPUTE_RASTER_ARGS`): nothing is read back.
+- Uniform sets: `ShaderStageSPIRVData::raster_set_layouts` lays a compute shader's sets out as the raster stages', and
+  the Vulkan driver makes raster sets visible to compute, so the material's, the pass's and the MultiMesh's sets are
+  bound as they are.
+- Meshlets are built at a surface's first use by the pass (`mesh_surface_want_meshlets()`), from its geometry read back
+  over a few frames, so only plants that are drawn this way take the memory. Until then the hardware draws.
+- A material's compute version compiles on a worker at its first draw; until then, or if it fails, the hardware draws.
+- Left to the hardware: materials that discard, use alpha or write depth; clusters and streamed pages; levels whose
+  triangles are over 64 texels on average; passes of few triangles; lamps' maps; and passes past 128 MB of depth words in
+  all (`over_limit` in the stats: an 8192 atlas drawn in one pass is past it).
+
+Setting `rendering/gpu_driven/shadow_compute_raster`, environment `BERLENGA_COMPUTE_RASTER=0/1` (CPU devices need the 1).
+Turning the setting off at run time gives the hardware's draws back, so one launch can compare the two.
+`BERLENGA_MM_CULL_STATS=1` prints a `COMPUTE_RASTER` line: passes, draws, memory, what was refused and why.
+
+### Checked
+
+`docs/bench/compute_raster` on lavapipe, 960x540, the pass on against off: swaying tufts, flowers and sails past the
+triangle limit, a mirrored node, boards, a cut-out material and clustered spheres. 35 of 518,400 pixels differ with four
+cascades and 122 with one, scattered single pixels in both directions: texels whose centre lies on an edge, or depths one
+rounding step apart. With the limit on lamps' maps lifted, a spot light standing among the plants differs in 26: the
+perspective divide holds, and triangles that cross the near plane go to the hardware's list, which clips them. That is
+what the camera's depth pass needs next.
+
+### Sources
+
+- Epic Games, "Nanite Foliage" and "Nanite Virtualized Geometry", Unreal Engine 5.9 documentation; "Bringing Nanite to
+  Fortnite Battle Royale in Chapter 4", Unreal Engine tech blog.
+- Schuetz, Lipp, Kristmann, Wimmer, "CuRast", EGSR 2026, arXiv 2604.21749.
+- NVIDIA nvpro-samples, vk_lod_clusters. Kubisch, "Introduction to Turing Mesh Shaders" (meshlet sizes).

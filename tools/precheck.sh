@@ -73,7 +73,7 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 QUICK=0; SMOKE=1; MEMORY=1; TESTS=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
 # Bench projects whose live materials the shader pass compiles; DIR|ARGS passes ARGS to the project.
-PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/ground_shader docs/bench/grass docs/bench/cloth_pt"
+PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/ground_shader docs/bench/grass docs/bench/cloth_pt docs/bench/compute_raster"
 FRAMES=${PRECHECK_FRAMES:-3}
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -223,7 +223,7 @@ if [ $QUICK = 0 ]; then
 			# The project's own import pass first, so the check sees its materials (no-op when already imported).
 			bench_snapshot "$p"
 			[ -d "$p/.godot/imported" ] || launch_watched 900 300 "$OUT/$name.import.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path "$p" --import
-			launch_watched 1800 900 "$OUT/$name.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD BERLENGA_SHADER_CHECK=$FRAMES BERLENGA_SHADER_CHECK_DUMP="$dump" \
+			launch_watched 1800 900 "$OUT/$name.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD BERLENGA_SHADER_CHECK=$FRAMES BERLENGA_SHADER_CHECK_DUMP="$dump" BERLENGA_COMPUTE_RASTER=1 \
 				xvfb-run -a "$GODOT" --path "$p" --rendering-driver vulkan --resolution 320x180 --fixed-fps 30 -- $args
 			rc=$?
 			bench_restore "$p"

@@ -285,11 +285,15 @@ private:
 			struct MeshletRange {
 				uint32_t offset = 0; // First meshlet record.
 				uint32_t count = 0;
+				uint32_t vertices = 0; // Of the first meshlet: the compute rasterizer packs copies of a level of one.
+				uint32_t triangles = 0;
+				float edge = 0.0f; // The mean over the triangles of their longest edge, in mesh units.
 			};
 			RID meshlet_buffer;
 			uint64_t meshlet_address = 0;
 			LocalVector<MeshletRange> meshlet_lods;
 			struct MeshletJob *meshlet_job = nullptr;
+			bool meshlets_off = false; // Edited in place, or not a mesh meshlets are built for (mesh_surface_want_meshlets()).
 
 			// What the background builds need, from mesh_add_surface() until the render thread starts them.
 			struct BuildRequest {
@@ -394,16 +398,21 @@ private:
 	/* MESHLETS */
 	/* MESHLETS */
 
-	bool meshlets_enabled = false;
+	bool meshlets_enabled = false; // The mesh shading path draws them.
+	bool compute_raster_enabled = false; // The compute rasterizer does (render_compute_raster.cpp).
 	// A surface's build starts after it has lived this many frames (surfaces replaced sooner never build).
 	static constexpr uint32_t MESHLET_SETTLE_FRAMES = 8;
 	LocalVector<Mesh::Surface *> meshlet_queue; // Not started, oldest first.
 	LocalVector<Mesh::Surface *> meshlet_pending; // Running.
+	HashMap<uint64_t, MeshletJob *> meshlet_reads; // By id: asked for by the compute rasterizer, geometry on its way from the GPU.
+	uint64_t meshlet_read_id = 0;
 	LocalVector<MeshletJob *> meshlet_orphans; // Running, surface dropped: freed when done.
 	void _meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
 	void _meshlets_drop(Mesh::Surface *p_surface);
 	void _meshlets_free_all();
 	static void _meshlets_build_job(void *p_job);
+	bool _meshlets_read(Mesh::Surface *p_surface);
+	static void _on_meshlets_read(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
 
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(rt_invalidation_version.increment()); }
 
@@ -1440,6 +1449,10 @@ public:
 	// Uploads finished meshlet builds. Called once a frame.
 	void meshlets_process();
 	bool meshlets_is_enabled() const { return meshlets_enabled; }
+	// The compute rasterizer draws this surface: its meshlets are built, if it can have any. Without the mesh shading path
+	// no other surface gets them, so they take memory only where they are used.
+	void mesh_surface_want_meshlets(void *p_surface);
+	bool compute_raster_is_enabled() const { return compute_raster_enabled; }
 	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
 	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
 		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
@@ -1450,6 +1463,26 @@ public:
 		r_address = s->meshlet_address;
 		r_offset = s->meshlet_lods[p_lod].offset;
 		r_count = s->meshlet_lods[p_lod].count;
+		return true;
+	}
+	struct MeshletLevel {
+		RID buffer;
+		uint64_t address = 0;
+		uint32_t first = 0;
+		uint32_t count = 0;
+		uint32_t vertices = 0; // Of its first meshlet.
+		uint32_t triangles = 0;
+		float edge = 0.0f; // Mean longest edge of its triangles, in mesh units.
+	};
+	_FORCE_INLINE_ bool mesh_surface_get_meshlet_level(void *p_surface, uint32_t p_lod, MeshletLevel &r_level) const {
+		if (!mesh_surface_get_meshlets(p_surface, p_lod, r_level.address, r_level.first, r_level.count)) {
+			return false;
+		}
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		r_level.buffer = s->meshlet_buffer;
+		r_level.vertices = s->meshlet_lods[p_lod].vertices;
+		r_level.triangles = s->meshlet_lods[p_lod].triangles;
+		r_level.edge = s->meshlet_lods[p_lod].edge;
 		return true;
 	}
 
