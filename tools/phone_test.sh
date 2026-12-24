@@ -10,8 +10,6 @@
 #   tools/phone_test.sh run APK OUT [seconds]             installs, runs and reads back from the one attached device
 #   tools/phone_test.sh compare OUT SHOT...               the stills against this machine's, at the device's size
 #   tools/phone_test.sh export-ios DIR [scene arguments...]   an Xcode project (IOS_TEMPLATE: ios.zip)
-#   tools/phone_test.sh run-metal OUT [scene arguments...]    the scene on this Mac, Mobile renderer through Metal
-#                                                         (Apple Silicon: the engine's Intel build has no Metal)
 #   tools/phone_test.sh run-ios DIR OUT [seconds]         builds it and runs it in the iPhone simulator, on a Mac
 #
 # Environment: GODOT (the editor), ANDROID_TEMPLATE (android_debug.apk), ANDROID_HOME (platform-tools,
@@ -20,6 +18,7 @@
 # user://<name>_report.json, and prints no errors. <name> is its folder's, without "phone_".
 # No --verbose: it makes the engine name its Vulkan objects, and the Android 16 emulator's driver crashes on that
 # (github.com/google/gfxstream/issues/199).
+# The Mobile renderer through Metal, on an Apple Silicon Mac: tools/phone_test_mac.py.
 # An emulator proves that the app starts, draws and fits in memory. Its times mean nothing.
 set -euo pipefail
 
@@ -56,7 +55,10 @@ do_project() {
 		work, platform, template, arguments = sys.argv[1:]
 		project = open(work + "/project.godot").read()
 		project = project.replace("[application]\n", '[application]\n\nconfig/icon="res://icon.png"', 1)
-		open(work + "/project.godot", "w").write(project + "\ntextures/vram_compression/import_etc2_astc=true\n")
+		if "[rendering]\n" not in project:
+		    project += "\n[rendering]\n"
+		project = project.replace("[rendering]\n", "[rendering]\n\ntextures/vram_compression/import_etc2_astc=true\n", 1)
+		open(work + "/project.godot", "w").write(project)
 		options = {
 		    "Android": '\n[preset.0.options]\n\ncustom_template/debug="%s"\ncommand_line/extra_args="--fixed-fps 30 -- %s"\n' % (template, arguments),
 		    "iOS": '\n[preset.1.options]\n\ncustom_template/debug="%s"\n' % template,
@@ -149,32 +151,6 @@ do_run_ios() {
 	echo "finished in $seconds s"
 }
 
-# The Mobile renderer on this Mac's own graphics chip, through Metal: Apple's shader compiler and driver, without a phone.
-do_run_metal() {
-	local out
-	out=$(full_path "$1")
-	shift
-	mkdir -p "$out"
-	"$GODOT" --path "$root/docs/bench/$scene" --rendering-driver metal --rendering-method mobile --resolution 640x360 \
-		--fixed-fps 30 -- "--out=$out/$name" "$@" > "$out/log.txt" 2>&1 &
-	watch $! "${LIMIT:-900}" || true
-	grep -E "MOBILE_SMOKE|PHONE_SCENE|ERROR|Metal" "$out/log.txt" | cut -c1-300 | head -60 || true
-	grep -qE "$end" "$out/log.txt" || die "the scene did not finish: stopped, or over ${LIMIT:-900} s"
-	! grep -qE "PHONE_SCENE $name FAIL|^(SHADER |SCRIPT |USER )?ERROR" "$out/log.txt" || die "it failed, or errors in the log"
-}
-
-# watch PID SECONDS: waits for a program of ours, and ends it when it takes longer.
-watch() {
-	SECONDS=0
-	while kill -0 "$1" 2> /dev/null; do
-		[ $SECONDS -lt "$2" ] || {
-			kill -9 "$1"
-			return 1
-		}
-		sleep 2
-	done
-}
-
 do_emulator() {
 	local gpu=${1:-swiftshader} tools
 	export ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-$HOME/.android/avd}
@@ -233,7 +209,10 @@ do_run() {
 	[ -f "$out/memory.txt" ] && echo "most memory: $(grep -oE '[0-9]+' "$out/memory.txt" | sort -n | tail -1) KB"
 	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over $limit s"
 	! grep -q "PHONE_SCENE $name FAIL" "$out/log.txt" || die "the scene failed"
-	if grep -qE "E/godot *\([ 0-9]+\): ((SHADER|SCRIPT|USER) )?ERROR" "$out/log.txt"; then
+	# (A processor that plays the GPU can take over 10 s for a submission. The engine reports that as an error, with the
+	# passes it was at; here the scene has ended by itself since. A lost device stops the engine.)
+	if grep -E "E/godot *\([ 0-9]+\): ((SHADER|SCRIPT|USER) )?ERROR" "$out/log.txt" |
+			grep -qvE "ERROR: (GPU wait: .* and the device was not lost|.*[Bb]readcrumb)"; then
 		die "errors in the log"
 	fi
 	echo "finished in $SECONDS s"
@@ -241,11 +220,14 @@ do_run() {
 
 do_compare() {
 	local out=$1 size
+	local also=()
 	shift
+	# mobile_smoke also saves the sky read back from the GPU, whatever its shots: SwiftShader's was black (24 Dec 2026).
+	[ -f "$out/${scene}_skybake.png" ] && also=(skybake)
 	size=$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("%dx%d" % (r["width"], r["height"]))' "$out/${scene}_report.json")
 	"$GODOT" --path "$root/docs/bench/$scene" --rendering-driver vulkan --rendering-method mobile --resolution "$size" \
 		--fixed-fps 30 -- "--shots=$(IFS=,; echo "$*")" --measure "--out=$(realpath "$out")/desktop" > "$out/desktop.log" 2>&1
-	python3 "$root/tools/mobile_smoke_compare.py" "$out/$scene" "$out/desktop" "$@" --min-psnr "${MIN_PSNR:-26}"
+	python3 "$root/tools/mobile_smoke_compare.py" "$out/$scene" "$out/desktop" "$@" "${also[@]}" --min-psnr "${MIN_PSNR:-26}"
 }
 
 [ $# -ge 1 ] || die "a command is missing (see the head of this file)"
@@ -255,6 +237,5 @@ case $command in
 	export | emulator | run | compare) "do_$command" "$@" ;;
 	export-ios) do_export_ios "$@" ;;
 	run-ios) do_run_ios "$@" ;;
-	run-metal) do_run_metal "$@" ;;
 	*) die "unknown command $command" ;;
 esac
