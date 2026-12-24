@@ -9527,6 +9527,7 @@ void RockField3D::rebuild() {
 	restore_broken();
 	fractures.clear();
 	obstacle_cache.clear();
+	obstacles_version++;
 	{
 		MutexLock lock(rivers_lock);
 		rivers_ready = false;
@@ -13214,6 +13215,7 @@ void RockField3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("finish_streaming", "max_msec"), &RockField3D::finish_streaming, DEFVAL(600000.0));
 	ClassDB::bind_method(D_METHOD("clear"), &RockField3D::clear);
 	ClassDB::bind_method(D_METHOD("get_obstacles", "rect", "min_size"), &RockField3D::get_obstacles, DEFVAL(0.25));
+	ClassDB::bind_method(D_METHOD("get_obstacles_version"), &RockField3D::get_obstacles_version);
 	ClassDB::bind_method(D_METHOD("get_wind_obstacles", "rect"), &RockField3D::get_wind_obstacles);
 	ClassDB::bind_method(D_METHOD("set_wind_obstacles", "enabled"), &RockField3D::set_wind_obstacles);
 	ClassDB::bind_method(D_METHOD("is_wind_obstacles_enabled"), &RockField3D::is_wind_obstacles_enabled);

@@ -10296,15 +10296,14 @@ void GrassField3D::set_obstacles(const PackedVector4Array &p_obstacles) {
 void GrassField3D::_rebuild_obstacle_grid() {
 	PackedVector4Array all = obstacles;
 	all.append_array(mound_obstacles);
-	rock_cache.gather_all(all);
 	obstacle_grid.build(all);
 }
 
-// The rock field's stones are fetched again from scratch, as the tiles are built again.
+// The rock field's stones are looked up again, as the tiles are built again (from the store of another field that read
+// them since the rocks were last placed, if there is one).
 void GrassField3D::set_rock_field(const NodePath &p_path) {
 	rock_field = p_path;
-	rock_cache.clear();
-	_rebuild_obstacle_grid();
+	obstacle_grid.rocks.unref();
 	rebuild();
 }
 
@@ -10327,12 +10326,13 @@ void GrassField3D::_rocks_for(const Rect2 &p_rect) {
 	}
 	// A blade tests the rocks within OBSTACLE_MARGIN of its root (and a tile, within its half diagonal of its centre):
 	// every stone whose centre is within the widest footprint of the rect.
-	PackedVector4Array fresh;
-	if (rock_cache.fetch(rf, p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f), rock_obstacle_min, &fresh)) {
-		if (rock_cache.max_radius > rock_footprint_max) {
-			WARN_PRINT_ONCE(vformat("GrassField3D: a stone %.1f m wide at its foot, wider than rock_footprint_max (%.1f m): raise it.", rock_cache.max_radius, rock_footprint_max));
-		}
-		obstacle_grid.add(fresh); // Main thread: the tiles are built here.
+	Ref<VegetationRocks> &store = obstacle_grid.rocks;
+	if (store.is_null() || !store->reads(rf, rock_obstacle_min)) {
+		store = VegetationRocks::for_field(rf, rock_obstacle_min);
+	}
+	store->fetch(rf, p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f));
+	if (store->get_max_radius() > rock_footprint_max) {
+		WARN_PRINT_ONCE(vformat("GrassField3D: a stone %.1f m wide at its foot, wider than rock_footprint_max (%.1f m): raise it.", store->get_max_radius(), rock_footprint_max));
 	}
 }
 

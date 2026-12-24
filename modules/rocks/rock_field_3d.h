@@ -155,6 +155,7 @@ private:
 		LocalVector<float> heights; // m over the ground, about the stone's top
 	};
 	HashMap<Vector3i, ObstacleCell> obstacle_cache;
+	int64_t obstacles_version = 0; // Counts the rebuilds that emptied it: the plant fields share the stones they read until then.
 	// get_obstacles places the cells it has not cached on the worker threads (p_job: an array of CoarseJob, placed
 	// as the coarse tier places); a cell that asks for a shape library not built yet is placed again on the main
 	// thread, as before, so the result is the same.
@@ -1198,6 +1199,7 @@ public:
 	// Where stones of at least p_min_size (b axis, m) meet the ground in p_rect, as VegetationField3D obstacles:
 	// (x, ground y, z, footprint radius). Computed from the placement rules, built or not.
 	PackedVector4Array get_obstacles(const Rect2 &p_rect, real_t p_min_size = 0.25);
+	int64_t get_obstacles_version() const { return obstacles_version; }
 	// Boulders standing at least 0.5 m out of the ground, as world boxes for the weather's shelter (the
 	// weather_shelter group): snow and sand drift in their lee.
 	Array get_wind_obstacles(const Rect2 &p_rect);
