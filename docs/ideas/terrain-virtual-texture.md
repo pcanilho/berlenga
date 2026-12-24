@@ -1070,6 +1070,11 @@ that second shader goes from 120,326 to 94,803 instructions and from 9,252 to 7,
 bounces keep their size. Until the first pages are baked such a hit, and a bounce, takes the rock's or the soil's mean colour by
 its slope (it was black at a bounce).
 
+`view.gd --patch=coarse --uplift=4` draws cliffs close to the camera: of 11,480 path traced camera hits 79% need the short shader
+alone, 13% things laid on their page, 8% a coarser page, none the blend, none is without a page. There the patch's own blend put
+a pile of scree at a rock's foot that the landscape under it, drawn with its blend or from its pages, does not have; from pages
+the patch shows what the landscape does.
+
 **The count.** Each ground pixel's report says which shader wrote it. `Landscape3D.get_stats()` sums them, and the landscape bench
 prints `GROUND_PIXELS` after its timed frames with the share on the full material and without any page: both must be 0, and the line says
 WRONG if not. `view.gd --raster --patch --pages-check` fails if a pixel takes the full material with the setting on, or if none does
