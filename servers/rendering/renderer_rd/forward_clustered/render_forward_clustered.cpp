@@ -4341,7 +4341,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		compute_raster.tally_wanted = false;
 	}
 	_compute_raster_tally_read_back(true);
-	compute_raster.tally_wanted = perf_feature_take_readback(PERF_READBACK_COMPUTE_RASTER) || compute_raster.tally_wanted;
+	compute_raster.tally_wanted = perf_feature_take_readback(PERF_READBACK_COMPUTE_RASTER) || compute_raster.tally_wanted || _mm_cull_stats_enabled();
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	const bool stats = _mm_cull_stats_enabled();
 	if (stats && c.jobs_dispatched > 0) {

@@ -40,7 +40,8 @@ The compute rasterizer's four count thousand triangles of the records the GPU's 
 were read. A tree drawn by clusters counts whole. `COMPUTE_RASTER_REACH` splits them: `compute`, and for the rest why the
 hardware drew them: `uncut` (no GPU cull), `pages` (streamed geometry), `forward` (not shaded by the visibility resolve),
 `material`, `mesh` (meshlets not built), `large` (triangles too large), `clusters`, `normals`, `waiting` (pipeline
-compiling), `limit` (memory), `few` (too few in the pass) and `off`.
+compiling), `limit` (memory), `few` (too few in the pass) and `off`. With
+`BERLENGA_MM_CULL_STATS=1` every frame prints them.
 
 The radiance cache's two shares come from a sample of its table; they show that it is learning, not how many paths end in it.
 
