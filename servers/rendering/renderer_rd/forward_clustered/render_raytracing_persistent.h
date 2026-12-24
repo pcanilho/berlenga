@@ -53,9 +53,11 @@ struct RTPersistentInstances {
 		SLOT_CAPTURED = 1 << 6, // Some of those are captured: kept once their captures are planned (slot_captures_hold()).
 		SLOT_PARTS = 1 << 7, // A mesh part under MultiMesh records, rested: kept while no record of it is captured (slot_parts_hold()).
 		SLOT_PLANES = 1 << 8, // Of those, the far planes or cards of an assembly: written again once its other parts are captured.
-		SLOT_PLAIN = 1 << 9, // A mesh instance whose TLAS entries all have its own transform: one that only moved is moved in place.
+		SLOT_PLAIN = 1 << 9, // Its TLAS entries all have the instance's own transform, or a place under it (SLOT_COPIES): one that only moved is moved in place.
 		SLOT_MIRROR = 1 << 10, // Of those, written while its transform mirrored: its facing flags hold while that stays.
 		SLOT_MOVED = 1 << 11, // Of those, has this frame's motion: moved in place next frame too, which may have none.
+		SLOT_COPIES = 1 << 12, // Of those, a MultiMesh: Slot::places has where each entry stands under its node.
+		SLOT_APART = 1 << 13, // Of those, has an entry a copy: written again once it stands still, which may take a GPU job instead.
 	};
 
 	// What LocalVector clean holds for an instance.
@@ -90,10 +92,22 @@ struct RTPersistentInstances {
 		Range merged; // Merged surfaces (stage C3).
 		Range blocks; // In block_refs: the shared row blocks its cage jobs read.
 		Range parts; // Its entries over shared part merges (PartEntry).
+		Range places; // In copy_places, one per TLAS entry (SLOT_COPIES).
+		Transform3D node; // The instance's when its entries were written or last moved, and its world box's centre.
+		Vector3 center;
 		uint32_t instances = 0; // Render info.
 		uint32_t primitives = 0;
 		bool emissive = false;
 	};
+
+	// Where an entry of a moving MultiMesh stands: on its node, or a copy at its record's transform under it.
+	struct CopyPlace {
+		Transform3D record;
+		AABB box; // The mesh's own.
+		bool on_node = false;
+	};
+	LocalVector<CopyPlace> copy_places;
+	uint32_t copy_places_end = 0;
 
 	// By rt_index. Hot fields apart, so the per-instance check and the sweep touch little memory.
 	LocalVector<uint64_t> generations;
@@ -752,17 +766,17 @@ struct RTPersistentInstances {
 
 	// Whether an instance that can't keep its entries as they are only has to have them moved: nothing but its transform
 	// changed since they were written, or it stopped and they still have last frame's motion. Reads only, as can_keep().
-	bool can_move(uint32_t p_rt_index, uint64_t p_state_generation, const Transform3D &p_transform, bool p_mirror, const Vector3 &p_center) const {
+	bool can_move(uint32_t p_rt_index, uint64_t p_state_generation, const Transform3D &p_transform, bool p_moving, bool p_mirror, const Vector3 &p_center) const {
 		if (p_rt_index >= slots.size() || (flags[p_rt_index] & (SLOT_STATIC | SLOT_ENABLED | SLOT_REWRITE | SLOT_PLAIN)) != (SLOT_STATIC | SLOT_ENABLED | SLOT_PLAIN) ||
-				state_generations[p_rt_index] != p_state_generation || ((flags[p_rt_index] & SLOT_MIRROR) != 0) != p_mirror) {
+				state_generations[p_rt_index] != p_state_generation || ((flags[p_rt_index] & SLOT_MIRROR) != 0) != p_mirror || (!p_moving && (flags[p_rt_index] & SLOT_APART))) {
 			return false;
 		}
 		const Slot &slot = slots[p_rt_index];
 		const Vector4 &lod = lod_keep[p_rt_index];
 		if (lod.w != real_t(Math::INF)) {
 			// Its cluster LOD level holds while the camera and the box together come no nearer the next one.
-			if (slot.tlas.count == 0 || tlas[slot.tlas.begin].transform.basis != p_transform.basis ||
-					camera.distance_to(Vector3(lod.x, lod.y, lod.z)) + tlas_bounds[slot.tlas.begin].center.distance_to(p_center) >= lod.w) {
+			if (slot.tlas.count == 0 || slot.node.basis != p_transform.basis ||
+					camera.distance_to(Vector3(lod.x, lod.y, lod.z)) + slot.center.distance_to(p_center) >= lod.w) {
 				return false;
 			}
 		}
@@ -903,7 +917,7 @@ struct RTPersistentInstances {
 		}
 		disable_slot(p_rt_index);
 		Slot &slot = slots[p_rt_index];
-		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.merged.capacity + slot.blocks.capacity + slot.parts.capacity;
+		garbage += slot.tlas.capacity + slot.transparent.capacity + slot.rows.capacity + slot.jobs.capacity + slot.cage_jobs.capacity + slot.merged.capacity + slot.blocks.capacity + slot.parts.capacity + slot.places.capacity;
 		if (slot.emissive) {
 			emissive.erase(p_rt_index);
 		}
@@ -946,6 +960,8 @@ struct RTPersistentInstances {
 		row_mirrors.clear();
 		plant_groups.clear();
 		parts_end = 0;
+		copy_places.clear();
+		copy_places_end = 0;
 		tlas_end = transparent_end = rows_end = jobs_end = cage_jobs_end = merged_end = 0;
 		dirty_rows.clear();
 		dirty_motion.clear();
