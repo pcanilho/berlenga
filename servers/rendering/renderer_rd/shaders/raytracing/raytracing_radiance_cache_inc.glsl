@@ -142,7 +142,7 @@ uint rt_rc_train_depth(uvec2 p_pixel) {
 float rt_rc_cell_size(vec3 p) {
 	vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w, scene_data_block.data.inv_view_matrix[2].w);
 	float level = clamp(floor(log2(max(distance(p, cam), RT_RC_NEAR) / RT_RC_NEAR)), 0.0, 15.0);
-	return RT_RC_CELL * exp2(level);
+	return ldexp(RT_RC_CELL, int(level));
 }
 
 // Levels of smaller cells for segments too short for the cells above (rendering/pathtracing/radiance_cache_fine_levels),
@@ -156,7 +156,7 @@ uint rt_rc_fine_levels() {
 float rt_rc_cell_size_for(vec3 p, float p_reach) {
 	float cell = rt_rc_cell_size(p);
 	float halvings = ceil(log2(cell / max(2.0 * p_reach, 1e-6)));
-	return cell * exp2(-clamp(halvings, 0.0, float(rt_rc_fine_levels())));
+	return ldexp(cell, -int(clamp(halvings, 0.0, float(rt_rc_fine_levels())))); // Exact: its bits go into the key.
 }
 
 uint rt_rc_key_cell(vec3 p, vec3 N, float cell) {
