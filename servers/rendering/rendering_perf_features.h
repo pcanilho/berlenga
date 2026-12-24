@@ -180,6 +180,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
 	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
 	PERF_FAR_SHELL_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_PLANT_KINDS_LOOKED, // Species of streamed plant tiles looked at for a change, over the frames (VegetationField3D).
+	PERF_PLANT_KINDS_BUILT, // Species of a tile put into the scene, or put in again with more of their plants.
 	PERF_GRASS_TILES, // Tiles of blades built, near and far (GrassField3D).
 	PERF_GRASS_TILES_WORKER, // Of those, filled on a worker.
 	PERF_GRASS_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
@@ -464,6 +466,8 @@ inline Dictionary perf_features_get() {
 		"far_shell_tiles",
 		"far_shell_tiles_worker",
 		"far_shell_tiles_waited",
+		"plant_kinds_looked",
+		"plant_kinds_built",
 		"grass_tiles",
 		"grass_tiles_worker",
 		"grass_tiles_waited",
