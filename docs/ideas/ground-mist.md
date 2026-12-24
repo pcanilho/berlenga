@@ -204,7 +204,7 @@ blocks used at most:
 | Flat | 234 | 413 | 547 | 547 |
 | 45 degree slope | 284 | 628 | 1,064 | 805 |
 | Cliff, 60 m | 490 | | 1,064 | |
-| Cliff, 200 m | | 676 | 2,700 or so | 1,560 |
+| Cliff, 200 m | | 676 | about 2,600, by its formula | 1,560 |
 
 - **Three times is for the flat layer's drift**, and wind needs it. The rows along a face are filled once: the rise adds
   one and a half times its own rows, no multiple of the patch.
