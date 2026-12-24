@@ -40,7 +40,7 @@ It holds two batches no graphics card has run, so the path traced scenes come fi
 | Meadow and valley, raster, as played | The same | 9 |
 | Valley floor on foot, dry; again with the profiler, ground from pages on and off and 3 or 16 page bakes a frame by turns; in rain | What do the page changes and the shelter change save? | 29 |
 | Valley floor standing, water no pixel sees left out, on and off; plants' colour from the depth pass, alone and with their depth in compute | What does each save here? | 9 (guess) |
-| Path traced slope and usual view: gas and water code left out; the sun's rays that look for water off; the light cache read before the hit | What does each take off the 53 ms of tracing? | 11 (guess) |
+| Path traced slope and usual view: gas and water code left out; the sun's rays that look for water sent everywhere, only near water, and off; the light cache read before the hit | What does each take off the 53 ms of tracing? | 11 (guess) |
 | Meadow path traced, light cache read before the hit | Do 3 to 5 ms go? | 12 (guess) |
 | Meadow path traced, its tracing split by leaving out bounces, sun and sky; then one lighting shader for all materials, twice | Where do 13.5 ms go, and does the shared shader win 3 or more? | 11 (guess) |
 | Meadow raster, async compute on and off without the profiler | Does it still pay? | 3 |
@@ -55,6 +55,7 @@ Just under 2 hours. If time is left: the path traced slope without the plants' m
 | --- | --- |
 | Ground from pages alone | `rendering/terrain/virtual_texture/always_pages` |
 | At most 3 page bakes a frame on a walk | `rendering/terrain/virtual_texture/steady_bake_budget` (0 is off) |
+| The sun's rays that look for water only near water | `rendering/pathtracing/caustics_by_need` |
 | Water no pixel sees | `rendering/transparency/cull_hidden_refraction` |
 | Cluster tests by batch | `rendering/gpu_driven/cluster_culling_batched` |
 | Shadows of hidden plant parts | `rendering/gpu_driven/part_culling_shadows` |
