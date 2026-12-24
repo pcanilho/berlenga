@@ -1290,10 +1290,6 @@ private:
 	RID_Owner<RenderPipeline, true> render_pipeline_owner;
 
 	bool pipeline_cache_enabled = false;
-	size_t pipeline_cache_size = 0;
-	size_t pipeline_cache_max_size = 0; // Bytes; from rendering/rendering_device/pipeline_cache/max_size_mb.
-	bool pipeline_cache_full = false; // Set once the cache outgrows pipeline_cache_max_size; saving stops.
-	String pipeline_cache_file_path;
 	WorkerThreadPool::TaskID pipeline_cache_save_task = WorkerThreadPool::INVALID_TASK_ID;
 	uint64_t pipeline_cache_check_usec = 0;
 	// Guards the fields above, never held across a driver call. The driver's cache reads wait while another thread
@@ -1301,9 +1297,7 @@ private:
 	// and under no lock the render thread takes.
 	Mutex pipeline_cache_mutex;
 
-	Vector<uint8_t> _load_pipeline_cache();
 	static void _save_pipeline_cache(void *p_data);
-	void _update_pipeline_cache_now(bool p_closing);
 
 	struct ComputePipeline {
 		RID shader;

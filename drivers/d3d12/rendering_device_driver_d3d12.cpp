@@ -4351,7 +4351,7 @@ void RenderingDeviceDriverD3D12::command_bind_push_constants(CommandBufferID p_c
 
 // ----- CACHE -----
 
-bool RenderingDeviceDriverD3D12::pipeline_cache_create(const Vector<uint8_t> &p_data) {
+bool RenderingDeviceDriverD3D12::pipeline_cache_create(const String &p_directory, uint64_t p_max_size) {
 	return false;
 }
 
@@ -4359,12 +4359,8 @@ void RenderingDeviceDriverD3D12::pipeline_cache_free() {
 	ERR_FAIL_MSG("Not implemented.");
 }
 
-size_t RenderingDeviceDriverD3D12::pipeline_cache_query_size() {
-	ERR_FAIL_V_MSG(0, "Not implemented.");
-}
-
-Vector<uint8_t> RenderingDeviceDriverD3D12::pipeline_cache_serialize() {
-	ERR_FAIL_V_MSG(Vector<uint8_t>(), "Not implemented.");
+void RenderingDeviceDriverD3D12::pipeline_cache_save(uint64_t p_min_growth, bool p_closing) {
+	ERR_FAIL_MSG("Not implemented.");
 }
 
 /*******************/
