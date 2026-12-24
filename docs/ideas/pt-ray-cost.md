@@ -61,6 +61,37 @@ compiled into raygen), raygen takes 234,700 instructions and 265 registers with 
 without either; the bamboo meadow, which has neither, runs the last one. The log says "left out for timing: gas yes, water yes",
 and `PT_DISPATCH`'s flags carry 0x200000 (gas out) and 0x400000 (media out).
 
+## One place for the scattered light's shadow rays
+
+24 Dec 2026. Where a path scatters in gas, in haze or in water, raygen lights that point (`rt_volume_direct()`). At most one of
+the three happens on a segment, yet each had its own call, and the function had a place for each shadow ray it can need: the
+sun's, a lamp's, and the two legs of a lamp's ray bent at the water's surface. A shadow ray is the walk through thin leaves and
+the one through the gas, and compilers write functions out at every call: twelve copies of both.
+
+The technique is the one the hit shaders' lights took before (one light site, one lobe site): gather what differs into
+variables, then trace from one place in a loop kept as a loop. NVIDIA's advice on live state and instruction cache misses
+gives the reasons (pt-code-size.md). Random numbers are drawn in the same order, so the picture is the same but for rounding.
+
+Proof: haze with four lamps and coloured glass, path traced on lavapipe: 0 of 57,600 pixels differ. A lamp over water
+and one in it, seen from under water, 64 samples a pixel with the scene held: 16 of 57,600 pixels differ, by one level of 255
+(products taken in another order). Before the scene is held it does not repeat: two runs of the old build differ in 15,034.
+
+| Raygen, RADV navi31, offline (`tools/rt_shader_stats`) | Before | Now |
+|---|---|---|
+| Places that trace a scattering point's shadow ray | 12 | 1 |
+| Instructions, gas and water in the scene | not known: the compile did not end in 26 minutes | 127,100 |
+| Instructions, water and no gas | not known: did not end in 16 minutes | 81,440 |
+| Instructions, neither (a meadow) | 32,256 | 23,964 |
+| Registers before scheduling, neither | 268 | 197 |
+| Stack, bytes, neither | 36,352 | 18,176 |
+
+A trap met on the way: with one place for all three, a compiler can't tell that a scene without water never scatters in it,
+and the first form kept the water's code in every variant (42,150 instructions with neither). So the tests for gas and water
+name the variant's constants too (`scatter_water`). Check the sizes of every variant, not only of the one being cured.
+
+Not timed on a GPU. The row is an A/B of two builds, since the program has no switch: the gas and water code's cost with
+`leave_out_for_timing`, before against now.
+
 ## Counted: a grassy slope against a bamboo meadow
 
 24 Dec 2026, on the processor: every plant and blade the benches place, and rays through them (docs/bench/landscape's slope,
