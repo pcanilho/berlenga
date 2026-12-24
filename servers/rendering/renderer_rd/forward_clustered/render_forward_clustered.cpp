@@ -11170,6 +11170,12 @@ void RenderForwardClustered::sdfgi_update(const Ref<RenderSceneBuffers> &p_rende
 	}
 }
 
+void RenderForwardClustered::GeometryInstanceForwardClustered::update_multimesh_uniform_set() {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID shader = RenderForwardClustered::get_singleton()->scene_shader.default_shader_rd;
+	transforms_uniform_set = (assembly & ASSEMBLY_PART_COUNT_MASK) ? mesh_storage->multimesh_get_3d_assembly_uniform_set(data->base, assembly_part, shader, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(data->base, shader, TRANSFORMS_UNIFORM_SET);
+}
+
 void RenderForwardClustered::GeometryInstanceForwardClustered::_mark_dirty() {
 	bump_rt_generation();
 	if (dirty_list_element.in_list()) {
@@ -11576,7 +11582,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 				scene_shader.instance_state_pass.choose_from_parts(state, mesh); // The mesh's parts read their owner record's state.
 				ginstance->instance_state_material = state.material;
 				ginstance->instance_state_refused = state.refused;
-				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull, true);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
@@ -11652,7 +11658,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 			ginstance->base_flags |= (ginstance->trail_steps << INSTANCE_DATA_FLAGS_PARTICLE_TRAIL_SHIFT);
 		}
 
-		ginstance->transforms_uniform_set = (ginstance->assembly & ASSEMBLY_PART_COUNT_MASK) ? mesh_storage->multimesh_get_3d_assembly_uniform_set(ginstance->data->base, ginstance->assembly_part, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+		ginstance->update_multimesh_uniform_set();
 
 	} else if (ginstance->data->base_type == RSE::INSTANCE_PARTICLES) {
 		ginstance->base_flags |= INSTANCE_DATA_FLAG_PARTICLES;
@@ -12303,6 +12309,12 @@ void RenderForwardClustered::_geometry_instance_dependency_changed(Dependency::D
 		case Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA: {
 			// The path tracer reads the records from the CPU copy each frame they change.
 			static_cast<GeometryInstanceForwardClustered *>(p_tracker->userdata)->bump_rt_generation();
+		} break;
+		case Dependency::DEPENDENCY_CHANGED_MULTIMESH_STATE: {
+			GeometryInstanceForwardClustered *ginstance = static_cast<GeometryInstanceForwardClustered *>(p_tracker->userdata);
+			if (ginstance->data->base_type == RSE::INSTANCE_MULTIMESH) {
+				ginstance->update_multimesh_uniform_set();
+			}
 		} break;
 		case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES: {
 			GeometryInstanceForwardClustered *ginstance = static_cast<GeometryInstanceForwardClustered *>(p_tracker->userdata);

@@ -48,7 +48,8 @@ layout(set = 1, binding = 0, std430) restrict readonly buffer Records {
 }
 records;
 
-// data[0]: vec4s per record, records, previous half's time, current half's time; then the current half, the previous.
+// data[0]: vec4s per record, records, previous half's time, current half's time; then the current half, the previous
+// (where a motion pass reads it), the CULL flags.
 layout(set = 1, binding = 1, std430) restrict buffer States {
 	vec4 data[];
 }
@@ -72,9 +73,9 @@ struct DispatchParams {
 	uvec2 records_address; // INSTANCE_STATE_BATCHED only
 	uvec2 states_address;
 	uint first_group; // The job's first workgroup within its batch.
+	uint cull_offset; // vec4 where the CULL flags start in the states
+	uint previous; // 1: the previous frame's half is written too (a motion pass reads it)
 	uint pad0;
-	uint pad1;
-	uint pad2;
 };
 
 layout(set = 2, binding = 0, std430) restrict readonly buffer Dispatches {
@@ -192,8 +193,12 @@ void main() {
 	for (uint k = 0u; k < p.per; k++) {
 		states.data[out_base + k] = state_out[k];
 	}
-	// CULL, one float per record after both halves (read by multimesh_cull.glsl).
-	states.data[1u + 2u * p.count * p.per + index / 4u][index % 4u] = state_cull ? 1.0 : 0.0;
+	// CULL, one float per record after the halves (read by multimesh_cull.glsl).
+	states.data[p.cull_offset + index / 4u][index % 4u] = state_cull ? 1.0 : 0.0;
+
+	if (p.previous == 0u) {
+		return;
+	}
 
 	// The previous frame, for the motion pass's previous vertex() call.
 	state_time = frame.prev_time;
