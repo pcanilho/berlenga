@@ -241,6 +241,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SHADOW_TURNS_TOTAL, // Of shadow_views_total, those of cascades drawn only every few frames.
 	PERF_SHADOW_TURNS_MASKED_TOTAL, // Of those, drawn without the casters nothing seen receives, until the next turn.
 	PERF_SHADOW_KEPT_MOVERS_TOTAL, // Kept sun cascades that drew only what moves over them, over the run.
+	PERF_RT_BLENDED_INSTANCES, // Instances with a blended surface in the last acceleration structure: 0 lets the path tracer leave their code out.
 	PERF_FEATURE_MAX,
 };
 
@@ -523,6 +524,7 @@ inline Dictionary perf_features_get() {
 		"shadow_turns_total",
 		"shadow_turns_masked_total",
 		"shadow_kept_movers_total",
+		"rt_blended_instances",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

@@ -98,9 +98,11 @@ public:
 		// (RenderRaytracing::scene_elision_flags()). The hit shaders keep the directional lights and the sky.
 		RT_FLAG_SCENE_NO_LOCAL_LIGHTS = (1 << 12),
 		RT_FLAG_SCENE_NO_GROUND = (1 << 13), // Ground Deform (patch and terrain), with its sand grain glints.
-		RT_FLAG_SCENE_NO_MUD = (1 << 14), // Mud (a vehicle's body mud).
+		// Not a material feature: no blended surface was in view of the paths lately (RenderRaytracing::scene_elision_flags()).
+		// Leaves the ray generation's walk through blended layers out, a quarter of its code, and the hits' part of it.
+		RT_FLAG_SCENE_NO_BLENDED_LAYERS = (1 << 14),
 		RT_FLAG_SCENE_NO_CANOPY_WET = (1 << 15), // wetness_canopy (a leaf's intercepted water and beads).
-		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // wetness_moving (slipstream and wiper) and wetness_body (a body's own water).
+		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // A moving body's: wetness_moving (slipstream and wiper), wetness_body (its own water) and Mud (a vehicle's).
 		RT_FLAG_SCENE_NO_HAIR = (1 << 17), // Neither BaseMaterial3D Hair (shader HAIR is not elided) nor subsurface scattering.
 		RT_FLAG_SKY_NEE_ENABLED = (1 << 18), // rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
 		// Indirect light reuse's passes after the trace, in a variant of their own (render_forward_clustered_pt.cpp): the
@@ -125,7 +127,7 @@ public:
 		RT_FLAG_SCENE_NO_VOLUME = (1 << 21),
 		RT_FLAG_SCENE_NO_MEDIA = (1 << 22),
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_LOCAL_LIGHTS | RT_FLAG_SCENE_NO_GROUND |
-				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
+				RT_FLAG_SCENE_NO_BLENDED_LAYERS | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
 				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_MEDIA,
 	};
 

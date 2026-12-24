@@ -3674,6 +3674,7 @@ private:
 	uint64_t media_seen_usec = 0; // When a material last bounded a medium for certain; 0 never.
 	bool subsurface_scan_found = true; // Custom shaders only.
 	bool thin_caster_scan_found = true; // BaseMaterial3D only.
+	uint64_t blended_layers_seen_usec = 0; // When an acceleration structure last held a blended surface; 0 never.
 	uint64_t local_lights_seen_usec = 0; // When an omni, spot or area light or an emissive surface last lit a view; 0 never.
 	bool emission_in_use = false; // Whether a BaseMaterial3D had Emission on at the last look.
 	bool _has_local_lights(const RenderDataRD *p_render_data);
