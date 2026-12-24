@@ -4777,6 +4777,9 @@ shader with the same weights as before: the sampler's own filter has 8 bit weigh
 the same as before within 256 cells of the origin and repeats past that, per octave; the octaves differ in size and
 angle, so their sum doesn't repeat with them.
 
+The table is each shader's default texture. The path tracer ignored those and read white, so a path traced river's foam
+came out as a flat sheet; it now falls back to the shader's default as rasterization does, for every custom shader.
+
 Parts multiplied by zero are skipped, which changes nothing: the bubble grain (past about 26 m from the camera), the
 rafts (18 m), the clumps (79 m), the strands and scum of thin foam, and every layer where the foam is too thin to pass its threshold.
 
