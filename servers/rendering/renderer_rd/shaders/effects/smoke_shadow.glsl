@@ -103,7 +103,8 @@ void main() {
 	out_a = vec4(t, c.x, s.x, c.y);
 	out_b = vec4(s.y, c.z, s.z, 0.0);
 #else
-	// Optical depth and its first two moments in depth (one Gaussian layer per texel).
-	out_a = vec4(t, t * z, t * (z * z + sigma * sigma), 0.0);
+	// Added: optical depth and depth weighted by it. MAX blended: 1 - the front depth, one deviation before the particle's
+	// centre (the least error against the exact sum of the Gaussians, docs/ideas/smoke-shadows-six-way.md).
+	out_a = vec4(t, t * z, 0.0, clamp(1.0 - (z - sigma), 0.0, 1.0));
 #endif
 }

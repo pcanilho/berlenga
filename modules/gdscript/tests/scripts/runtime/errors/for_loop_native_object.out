@@ -1,0 +1,3 @@
+GDTEST_RUNTIME_ERROR
+SUBTEST_NO_SCRIPT
+>> SCRIPT ERROR at runtime/errors/for_loop_native_object.gd:4 on subtest_no_script(): There was an error calling "_iter_next" on iterator object of type "Resource".

@@ -303,9 +303,19 @@ private:
 		PackedFloat32Array custom; // Per vertex: card pivot xyz; w: length in mm + rank.
 		Dictionary lods; // Error (mesh units) to the kept triangles.
 		PackedVector3Array drops; // Per level that drops cards: its error, the distance the shader has shrunk them all by, the kept cards' error.
+		// The one-triangle leaves' own vertices, after the surface's; source: the vertex each stands for.
+		struct Added {
+			LocalVector<int> source;
+			PackedVector3Array verts;
+			PackedVector3Array normals;
+			PackedVector2Array uvs;
+			PackedVector2Array uv2s;
+			PackedColorArray colors;
+		} added;
 		float last_card_error = 0.0f; // The last level that drops cards, and its index count.
 		int last_card_indices = 0;
 	};
+	static bool _card_triangle(const Builder &p_builder, const LocalVector<int> &p_tris, const LocalVector<int> &p_verts, int p_pivot, float p_max_error, float p_roll, CardSurface::Added &r_added, float &r_error);
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
 	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
 	static Dictionary _feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes);

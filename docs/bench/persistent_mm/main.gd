@@ -5,10 +5,24 @@ extends Node3D
 #                   materials are edited, one is hidden and shown again, the camera moves, a mesh joins and another is
 #                   edited in place at the end.
 #                   cages: the only copies are tet-caged (a grove behind the camera, its shadows in view), so the slots
-#                   hold cage jobs alone; another plant's cage lands later
+#                   hold cage jobs alone; another plant's cage lands later. Then path tracing pauses for longer than an untraced
+#                   cage is kept, and goes on. Last, the first plant loses its cage and a third one's
+#                   lands, while the second keeps its slots.
 #                   parts: tiles of plants drawn as parts under MultiMesh records (ArrayMesh.parts), with levels of detail
 #                   and far planes, half of them swaying. The camera goes from far to near and back, a leaf material is
 #                   edited: four stills side by side.
+#                   rest: tiles of blades with rest variants (rt_vertex_rest_variants), the far ones resting. One is walked
+#                   through (its blades drop over ten frames), one is hidden and shown, one is moved and one mirrored, the
+#                   material is edited, the camera walks in and back out: five stills side by side.
+#                   walk: rest's tiles, 5 km from their nodes' origins, their blades turned towards the camera and thinned with
+#                   the distance from it, as a grass field's are. The camera walks past them, leaves and comes back: two
+#                   stills, before and after. Between "walking" and "walked" every tile must stay one BLAS
+#                   (BERLENGA_TLAS_CPU_STATS, RT_GRASS_PATCHES).
+#                   cut: walk's tiles, the camera jumping from one end of them to the other in one frame: a still before, one
+#                   16 frames after.
+#                   views: walk's tiles seen by two path traced viewports from both ends, both still. Between "watching" and
+#                   "watched" a tile is baked at most once more, to be compacted: each keeps the records of its nearest view. A still of each.
+#   --patches=on|off  rest, walk, cut, views: rendering/pathtracing/grass_patches
 #   --tiles=N       parts: tiles of each kind (default 6); hundreds, with BERLENGA_FRAME_CPU_STATS, to time them
 #   --lod=off       parts: no levels of detail and no far planes, as rendering/pathtracing/mesh_lod is by default
 #   --slots=on|off  rendering/pathtracing/persistent_instances
@@ -25,19 +39,46 @@ const READY_LIMIT_MS := 600000
 const PARTS_FAR := 26.0 # Past the distance the far planes take over at.
 const PARTS_NEAR := 4.0
 const PARTS_SHOTS := [20, 36, 52, 64]
+const CAGES_PAUSE := 40 # Frame path tracing stops at in the cages scene, once both plants hold slots.
+const CAGES_RESUME := 180 # Past the 120 frames a cage outlives its last trace.
+const CAGES_EDIT := 190 # The first plant's mesh takes a blend shape, so it has no cage any more: the other's moves up in the shared tables.
+const CAGES_NEXT := 200 # A third plant's cage lands where the second's stood.
+const CAGES_STILL := 220
+const REST_SHOTS := [20, 48, 72, 84, 104]
+const REST_BLADES := 1200
+const WALK_SHOTS := [20, 150]
+const WALK_FROM := 21
+const WALK_TO := 100
+const WALK_STEP := 0.05
+const WALK_OFFSET := Vector3(5000, 0, 0)
+const CUT_AT := 60
+const CUT_SHOTS := [60, 76]
+const VIEWS_SHOT := 150
+const REST_FAR := Vector3(0, 1.6, 7.5)
+const REST_OPPOSITE := Vector3(0, 1.6, -13.5) # As far from the tiles, on their other side.
+const REST_NEAR := Vector3(0.4, 0.9, 1.0)
 
 var scene := "mixed"
 var out := ""
 var compare := ""
 var mats: Array[Material] = []
 var last: Node3D # The MultiMesh that is hidden and shown again.
+var grove_mesh := ArrayMesh.new() # The first plant of the cages scene.
+var grove_arrays: Array
 var camera := Camera3D.new()
+var second: SubViewport # views: the second one.
 var world := WorldEnvironment.new()
 var tiles := 6
 var lod := true
 var edited_mesh := ArrayMesh.new()
 var shots: Array[Image] = []
+var rest_tiles: Array[MultiMeshInstance3D] = []
 var clear := 0
+
+
+# The scenes on the rest tiles whose blades follow the camera.
+func _follows_camera() -> bool:
+	return scene in ["walk", "cut", "views"]
 var n := -1 # The scene's frame; -1 until path tracing is ready.
 
 
@@ -45,6 +86,7 @@ func _init() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--scene="): scene = a.substr(8)
 		elif a.begins_with("--slots="): ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", a.substr(8) != "off")
+		elif a.begins_with("--patches="): ProjectSettings.set_setting("rendering/pathtracing/grass_patches", a.substr(10) != "off")
 		elif a == "--lod=off": lod = false
 		elif a.begins_with("--tiles="): tiles = a.substr(8).to_int()
 		elif a.begins_with("--out="): out = a.substr(6)
@@ -60,8 +102,10 @@ func _init() -> void:
 	if scene == "parts" and lod:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod_per_record", true)
-	if scene == "cages":
+	if scene == "cages" or scene == "rest" or _follows_camera():
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 1.0)
+	if scene == "rest" or _follows_camera():
+		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", 1) # Rests tiles in view.
 
 
 func _add(p_mesh: Mesh, p_transforms: Array[Transform3D], p_material: Material) -> void:
@@ -110,6 +154,21 @@ func _ready() -> void:
 		camera.fov = 45.0
 		camera.position = Vector3(0, 1.5, PARTS_FAR)
 		_add_parts()
+		return
+	if scene == "rest" or _follows_camera():
+		sun.rotation_degrees = Vector3(-35, 40, 0)
+		camera.fov = 40.0
+		camera.look_at_from_position(REST_FAR, Vector3(0, 0, -1))
+		_add_rest_tiles()
+		if scene == "views":
+			second = SubViewport.new()
+			second.size = get_window().size
+			second.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+			add_child(second)
+			var eye := Camera3D.new()
+			eye.fov = camera.fov
+			second.add_child(eye)
+			eye.look_at_from_position(REST_OPPOSITE, Vector3(0, 0, -5))
 		return
 	sun.rotation_degrees = Vector3(-40, 30, 0)
 	camera.position = Vector3(0, 1, 5)
@@ -171,20 +230,22 @@ void fragment() { ALBEDO = col; }"""
 	var list: Array[Transform3D] = []
 	for i in 60:
 		list.push_back(Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(rng.randf_range(-4, 4), 1.0, rng.randf_range(5.5, 8))))
-	_add(column, list, mat)
+	grove_arrays = column.get_mesh_arrays()
+	grove_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, grove_arrays)
+	_add(grove_mesh, list, mat)
 
 
-# Another plant, whose cage lands while the first one's copies hold their slots.
-func _add_late_grove() -> void:
+# Another plant, whose cage lands while the first one's copies hold their slots (past the 1 m rest distance, or it takes none).
+func _add_late_grove(p_height: float) -> void:
 	var post := CylinderMesh.new()
 	post.top_radius = 0.12
 	post.bottom_radius = 0.05
-	post.height = 1.6
+	post.height = p_height
 	post.rings = 48
 	post.radial_segments = 24
 	var list: Array[Transform3D] = []
 	for i in 24:
-		list.push_back(Transform3D(Basis(Vector3.UP, i * 0.7), Vector3((i % 8 - 3.5) * 1.1, 0.8, 4.8 + (i / 8) * 0.9)))
+		list.push_back(Transform3D(Basis(Vector3.UP, i * 0.7), Vector3((i % 8 - 3.5) * 1.1, p_height * 0.5, 5.6 + (i / 8) * 0.9)))
 	_add(post, list, mats[0])
 
 
@@ -266,6 +327,135 @@ void fragment() { ALBEDO = col * (0.5 + tint); }""" % [["rt_vertex_static", "rt_
 			add_child(mi)
 
 
+# Nine tiles of blades. Each copy at rest is one of three shared variants (leans), stretched by its rest transform.
+func _add_rest_tiles() -> void:
+	var ground := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(30, 30)
+	ground.mesh = plane
+	add_child(ground)
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+render_mode cull_disabled, rt_vertex_rest_variants;
+uniform vec3 col : source_color = vec3(0.2, 0.6, 0.25);
+uniform float facing = 0.0;
+uniform vec4 band; // The eye's xz, the distance the blades are gone at and the run they shrink over (0: none).
+varying vec3 tint;
+vec3 blade(vec2 p, float lean) { return vec3(p.x * (1.0 - 0.8 * p.y), p.y * cos(lean * p.y), p.y * sin(lean * p.y)); }
+void vertex() {
+	vec2 p = vec2(VERTEX.x, VERTEX.y + 0.5);
+	tint = vec3(UV, 0.0);
+	if (IN_RT_REST && INSTANCE_CUSTOM.x < 0.0) {
+		float lean = INSTANCE_CUSTOM.y * 0.45;
+		VERTEX = blade(p, lean);
+		NORMAL = vec3(0.0, -sin(lean * p.y), cos(lean * p.y));
+		RT_REST_VARIANT = -1;
+	} else {
+		// Custom: x the cut share of the height (1: gone), y the variant, z the height, w the colour.
+		int variant = int(INSTANCE_CUSTOM.y);
+		float lean = float(variant) * 0.45;
+		float h = INSTANCE_CUSTOM.z * (1.0 - INSTANCE_CUSTOM.x);
+		vec3 base = MODEL_MATRIX[3].xyz;
+		if (band.w > 0.0) {
+			h *= clamp((band.z - length(base.xz - band.xy)) / band.w, 0.0, 1.0);
+		}
+		vec2 cam = normalize((inverse(mat3(MODEL_MATRIX)) * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base)).xz);
+		vec2 across = vec2(1.0, 0.0) + vec2(-cam.y, cam.x) * sign(cam.x + 1e-6) * (1.0 - abs(cam.y)) * facing;
+		mat4 rest = mat4(vec4(across.x * 0.05, 0.0, across.y * 0.05, 0.0), vec4(0.0, h, 0.0, 0.0), vec4(0.0, 0.0, h, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
+		VERTEX = (rest * vec4(blade(p, lean), 1.0)).xyz;
+		NORMAL = vec3(0.0, -sin(lean * p.y), cos(lean * p.y));
+		if (IN_RT_REST) {
+			RT_REST_VARIANT = h > 1e-3 ? variant : -1;
+			RT_REST_TRANSFORM = rest;
+		} else {
+			VERTEX.x += 0.1 * p.y * sin(TIME * 2.0 + NODE_POSITION_WORLD.x);
+		}
+		tint = vec3(UV.y, INSTANCE_CUSTOM.w, 0.3);
+	}
+}
+void fragment() { ALBEDO = col * (0.4 + tint); }"""
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	mats.push_back(mat)
+	var offset := Vector3()
+	if _follows_camera():
+		mat.set_shader_parameter("facing", 0.6)
+		offset = WALK_OFFSET
+	var strip := PlaneMesh.new()
+	strip.orientation = PlaneMesh.FACE_Z
+	strip.size = Vector2.ONE
+	strip.subdivide_depth = 2
+	strip.material = mat
+	var variants: Array[RID] = []
+	for v in 3:
+		var one := MultiMesh.new()
+		one.transform_format = MultiMesh.TRANSFORM_3D
+		one.use_custom_data = true
+		one.mesh = strip
+		one.instance_count = 1
+		one.set_instance_transform(0, Transform3D())
+		one.set_instance_custom_data(0, Color(-1, v, 0, 0))
+		var hidden := MultiMeshInstance3D.new()
+		hidden.multimesh = one
+		hidden.layers = 0
+		hidden.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(hidden)
+		variants.push_back(hidden.get_instance())
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	for t in 9:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_custom_data = true
+		mm.mesh = strip
+		mm.instance_count = REST_BLADES
+		for i in REST_BLADES:
+			mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), offset + Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1))))
+			mm.set_instance_custom_data(i, Color(1.0 if rng.randf() < 0.1 else 0.0, rng.randi() % 3, rng.randf_range(0.2, 0.5), rng.randf()))
+		var mi := MultiMeshInstance3D.new()
+		mi.multimesh = mm
+		mi.custom_aabb = AABB(offset + Vector3(-1.2, 0, -1.2), Vector3(2.4, 0.6, 2.4))
+		mi.position = Vector3((t % 3 - 1) * 2.0, 0, 1.0 - (t / 3) * 2.0) - offset
+		add_child(mi)
+		RenderingServer.instance_set_rt_rest_variants(mi.get_instance(), variants)
+		rest_tiles.push_back(mi)
+
+
+# What happens to the resting tiles between the stills.
+func _rest_step() -> void:
+	if n > 20 and n <= 30: # Walked through: a tenth of a tile's blades a frame are cut, to half or to nothing.
+		var mm := rest_tiles[7].multimesh
+		for i in range((n - 21) * REST_BLADES / 10, (n - 20) * REST_BLADES / 10):
+			var custom := mm.get_instance_custom_data(i)
+			custom.r = 0.5 if i % 2 == 0 else 1.0
+			mm.set_instance_custom_data(i, custom)
+	elif n == 49:
+		rest_tiles[8].visible = false
+		rest_tiles[6].position += Vector3(0.3, 0.2, -0.4)
+		rest_tiles[4].scale.x = -1.0
+		mats[0].set_shader_parameter("col", Color(0.7, 0.5, 0.1))
+	elif n == 53:
+		rest_tiles[8].visible = true
+	elif n == 73:
+		camera.look_at_from_position(REST_NEAR, Vector3(0, 0, -2))
+	elif n == 85:
+		camera.look_at_from_position(REST_FAR, Vector3(0, 0, -1))
+
+
+# The camera past the tiles, a walking pace; then away and back, so both runs last made their blades from the same place.
+func _walk_step() -> void:
+	if n == WALK_FROM:
+		print("PERSISTENT_MM walking")
+	elif n == WALK_TO + 1:
+		print("PERSISTENT_MM walked")
+		camera.position = REST_FAR + Vector3(0, 0, 6)
+	elif n == WALK_TO + 24:
+		camera.position = REST_FAR
+	if n >= WALK_FROM and n <= WALK_TO:
+		camera.position.x += WALK_STEP * (1.0 if n < 41 or n > 80 else -1.0)
+	mats[0].set_shader_parameter("band", Vector4(camera.position.x, camera.position.z, 13.0, 5.0))
+
+
 # How many frames shader compiles take depends on the shader cache. The scene starts once they are done, from the same
 # state in every launch: TIME at 0, and an environment of its own, for which the path tracer starts a new viewport state
 # (its noise sequence and slots).
@@ -289,7 +479,19 @@ func _process(_delta: float) -> void:
 		return
 	n += 1
 	if scene == "cages" and n == 25:
-		_add_late_grove()
+		_add_late_grove(1.6)
+	if scene == "cages" and (n == CAGES_PAUSE or n == CAGES_RESUME):
+		world.environment.pathtracing_enabled = n == CAGES_RESUME
+	if scene == "cages" and n == CAGES_EDIT:
+		grove_mesh.clear_surfaces()
+		grove_mesh.add_blend_shape("unused")
+		var shape := []
+		shape.resize(Mesh.ARRAY_MAX)
+		for k in [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_TANGENT]:
+			shape[k] = grove_arrays[k]
+		grove_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, grove_arrays, [shape])
+	if scene == "cages" and n == CAGES_NEXT:
+		_add_late_grove(0.9)
 	if scene == "mixed":
 		if n == 25:
 			for m in mats:
@@ -313,6 +515,36 @@ func _process(_delta: float) -> void:
 			add_child(late)
 		elif n == 50:
 			_edit_mesh()
+	if scene == "rest":
+		if n in REST_SHOTS:
+			await RenderingServer.frame_post_draw
+			shots.push_back(get_viewport().get_texture().get_image())
+			shots[-1].convert(Image.FORMAT_RGB8)
+		_rest_step()
+	if scene == "walk":
+		if n in WALK_SHOTS:
+			await RenderingServer.frame_post_draw
+			shots.push_back(get_viewport().get_texture().get_image())
+			shots[-1].convert(Image.FORMAT_RGB8)
+		_walk_step()
+	if scene == "cut":
+		mats[0].set_shader_parameter("band", Vector4(camera.position.x, camera.position.z, 13.0, 5.0))
+		if n in CUT_SHOTS:
+			await RenderingServer.frame_post_draw
+			shots.push_back(get_viewport().get_texture().get_image())
+			shots[-1].convert(Image.FORMAT_RGB8)
+		if n == CUT_AT:
+			camera.look_at_from_position(REST_OPPOSITE, Vector3(0, 0, -5))
+			mats[0].set_shader_parameter("band", Vector4(camera.position.x, camera.position.z, 13.0, 5.0))
+	if scene == "views":
+		if n == VIEWS_SHOT - 60:
+			print("PERSISTENT_MM watching")
+		elif n == VIEWS_SHOT:
+			print("PERSISTENT_MM watched")
+			await RenderingServer.frame_post_draw
+			for v: Viewport in [get_viewport(), second]:
+				shots.push_back(v.get_texture().get_image())
+				shots[-1].convert(Image.FORMAT_RGB8)
 	if scene == "parts":
 		if n in PARTS_SHOTS:
 			await RenderingServer.frame_post_draw
@@ -325,7 +557,7 @@ func _process(_delta: float) -> void:
 			elif shots.size() == 3:
 				camera.position.z = PARTS_NEAR
 				mats[0].set_shader_parameter("col", EDITED)
-	if n == 65:
+	if n == ({"cages": CAGES_STILL, "rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1, "cut": CUT_SHOTS[-1] + 1, "views": VIEWS_SHOT + 1}.get(scene, 65)):
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.convert(Image.FORMAT_RGB8)

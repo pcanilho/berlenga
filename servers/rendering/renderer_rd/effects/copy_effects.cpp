@@ -492,8 +492,9 @@ void CopyEffects::copy_octmap_to_panorama(RID p_source_octmap, RID p_dest_panora
 	copy.push_constant.octmap_border_size[0] = p_source_octmap_border_size.x;
 	copy.push_constant.octmap_border_size[1] = p_source_octmap_border_size.y;
 
-	// TODO, if this is needed at the copy stage, then we need to pass in the multiplier.
-	copy.push_constant.luminance_multiplier = raster_effects.has_flag(RASTER_EFFECT_COPY) ? 2.0 : 1.0;
+	// The octmap's values as they are. Its one caller, SkyRD::sky_bake_panorama(), takes the exposure it was drawn
+	// under back out, and the half scale of the Mobile renderer's maps with it.
+	copy.push_constant.luminance_multiplier = 1.0;
 
 	// setup our uniforms
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
@@ -590,7 +591,7 @@ void CopyEffects::copy_depth_to_rect_and_linearize(RID p_source_rd_texture, RID 
 	RD::get_singleton()->compute_list_end();
 }
 
-void CopyEffects::copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_framebuffer, const Rect2i &p_rect, const Rect2 &p_src_section) {
+void CopyEffects::copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_framebuffer, const Rect2i &p_rect, const Rect2 &p_src_section, bool p_scaled, const Vector2 &p_jitter_uv) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -598,6 +599,11 @@ void CopyEffects::copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_fram
 
 	memset(&copy_to_fb.push_constant, 0, sizeof(CopyToFbPushConstant));
 	copy_to_fb.push_constant.luminance_multiplier = 1.0;
+	if (p_scaled) {
+		copy_to_fb.push_constant.flags |= COPY_TO_FB_FLAG_DEPTH_PLANES;
+		copy_to_fb.push_constant.set_color[0] = p_jitter_uv.x;
+		copy_to_fb.push_constant.set_color[1] = p_jitter_uv.y;
+	}
 	if (p_src_section.has_area() && p_src_section != Rect2(0, 0, 1, 1)) {
 		copy_to_fb.push_constant.flags |= COPY_TO_FB_FLAG_USE_SRC_SECTION;
 		copy_to_fb.push_constant.section[0] = p_src_section.position.x;
@@ -963,7 +969,7 @@ void CopyEffects::gaussian_glow(RID p_source_rd_texture, RID p_back_texture, con
 	RD::get_singleton()->compute_list_end();
 }
 
-void CopyEffects::gaussian_glow_downsample_raster(RID p_source_rd_texture, RID p_dest_texture, float p_luminance_multiplier, const Size2i &p_size, float p_strength, bool p_first_pass, float p_luminance_cap, float p_exposure, float p_bloom, float p_hdr_bleed_threshold, float p_hdr_bleed_scale) {
+void CopyEffects::gaussian_glow_downsample_raster(RID p_source_rd_texture, RID p_dest_texture, float p_luminance_multiplier, const Size2i &p_size, float p_strength, bool p_first_pass, float p_luminance_cap, float p_exposure, float p_bloom, float p_hdr_bleed_threshold, float p_hdr_bleed_scale, const Vector2 &p_source_part) {
 	ERR_FAIL_COND_MSG(!raster_effects.has_flag(RASTER_EFFECT_GAUSSIAN_BLUR), "Can't use the raster version of the gaussian glow.");
 
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
@@ -979,6 +985,9 @@ void CopyEffects::gaussian_glow_downsample_raster(RID p_source_rd_texture, RID p
 
 	blur_raster.push_constant.source_pixel_size[0] = 1.0 / float(p_size.x);
 	blur_raster.push_constant.source_pixel_size[1] = 1.0 / float(p_size.y);
+
+	blur_raster.push_constant.source_part[0] = p_source_part.x;
+	blur_raster.push_constant.source_part[1] = p_source_part.y;
 
 	blur_raster.push_constant.glow_strength = p_strength;
 	blur_raster.push_constant.glow_bloom = p_bloom;
@@ -1084,7 +1093,7 @@ void CopyEffects::make_mipmap(RID p_source_rd_texture, RID p_dest_texture, const
 	RD::get_singleton()->compute_list_end();
 }
 
-void CopyEffects::make_mipmap_raster(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_size) {
+void CopyEffects::make_mipmap_raster(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_size, const Vector2 &p_source_part) {
 	ERR_FAIL_COND_MSG(!raster_effects.has_flag(RASTER_EFFECT_COPY), "Can't use the raster version of mipmap.");
 
 	RID dest_framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_dest_texture);
@@ -1100,6 +1109,8 @@ void CopyEffects::make_mipmap_raster(RID p_source_rd_texture, RID p_dest_texture
 
 	blur_raster.push_constant.dest_pixel_size[0] = 1.0 / float(p_size.x);
 	blur_raster.push_constant.dest_pixel_size[1] = 1.0 / float(p_size.y);
+	blur_raster.push_constant.source_part[0] = p_source_part.x;
+	blur_raster.push_constant.source_part[1] = p_source_part.y;
 
 	// setup our uniforms
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
@@ -1109,7 +1120,16 @@ void CopyEffects::make_mipmap_raster(RID p_source_rd_texture, RID p_dest_texture
 	RID shader = blur_raster.shader.version_get_shader(blur_raster.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer);
+	// One texel past the part is drawn too, holding its edge: a filtered lookup inside the part reaches it.
+	Rect2i region;
+	if (p_source_part != Vector2(1, 1)) {
+		region.size = (Size2i((Vector2(p_size) * p_source_part).ceil()) + Size2i(1, 1)).min(p_size);
+	}
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, region);
+	if (region != Rect2i()) {
+		// The render area is the part; the viewport stays the whole mip, so pixel and UV mapping are unchanged.
+		RD::get_singleton()->draw_list_set_viewport(draw_list, Rect2(Vector2(), Vector2(p_size)));
+	}
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, blur_raster.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(dest_framebuffer)));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
 	RD::get_singleton()->draw_list_set_push_constant(draw_list, &blur_raster.push_constant, sizeof(BlurRasterPushConstant));
