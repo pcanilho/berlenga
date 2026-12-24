@@ -91,7 +91,7 @@ struct MultiMeshCullPartJobRD {
 	uint32_t states_address[2]; // mesh_set_part_lean() only, with lean
 	uint32_t states_size;
 	uint32_t state_per;
-	float lean[4]; // x: the most it turns, y: its longest card
+	float lean[4]; // x: the most it turns, y: its longest card, z: 1 where it may be drawn for any distance (shadow views)
 };
 static_assert(sizeof(MultiMeshCullPartJobRD) == 96);
 

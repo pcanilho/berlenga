@@ -194,20 +194,21 @@ void RenderForwardMobile::_mm_cull_begin() {
 			const Vector<uint8_t> range_bytes = RD::get_singleton()->buffer_get_data(c.part_range_buffer);
 			const uint32_t *header = reinterpret_cast<const uint32_t *>(range_bytes.ptr());
 			const uint32_t *ranges = header + MULTIMESH_CULL_PART_HEADER_UINTS;
-			uint64_t whole = 0;
-			uint64_t listed = 0;
-			for (uint32_t i = 0; i < c.camera_commands; i++) {
+			uint64_t whole[2] = {}; // the camera's, the shadow views'
+			uint64_t listed[2] = {};
+			for (uint32_t i = 0; i < c.commands_dispatched; i++) {
+				const uint32_t shadow = c.command_shadow[i] ? 1 : 0;
 				const uint32_t k = c.command_counters[i];
 				if ((c.jobs[k / MM_CULL_MAX_BANDS].assembly[3] >> 8) == 0) {
 					continue;
 				}
-				whole += uint64_t(c.commands[i * 5] / 3) * c.command_parts[i] * kept[k];
-				for (uint32_t p = 0; p < (c.two_phase_ran ? 2 : 1); p++) {
+				whole[shadow] += uint64_t(c.commands[i * 5] / 3) * c.command_parts[i] * kept[k];
+				for (uint32_t p = 0; p < (c.two_phase_ran && !shadow ? 2 : 1); p++) {
 					const uint32_t *r = ranges + (p * c.command_capacity + i) * MULTIMESH_CULL_PART_RANGE_UINTS;
-					listed += uint64_t(c.commands[i * 5] / 3) * (r[0] == 0xFFFFFFFF ? r[1] : r[4]);
+					listed[shadow] += uint64_t(c.commands[i * 5] / 3) * (r[0] == 0xFFFFFFFF ? r[1] : r[4]);
 				}
 			}
-			print_line(vformat("OCCLUSION mobile parts jobs=%d tested=%d kept=%d uncut=%d groups=%d of %d triangles=%d of %d hidden_triangles=%d", c.part_jobs.size(), header[8], header[9], header[10], header[3], c.part_group_capacity, listed, whole, hidden_part_triangles));
+			print_line(vformat("OCCLUSION mobile parts jobs=%d tested=%d kept=%d uncut=%d groups=%d of %d triangles=%d of %d hidden_triangles=%d shadow_triangles=%d of %d", c.part_jobs.size(), header[8], header[9], header[10], header[3], c.part_group_capacity, listed[0], whole[0], hidden_part_triangles, listed[1], whole[1]));
 		}
 	}
 	if (c.perf_counted) {
@@ -586,7 +587,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		job.assembly[2] = bands > 1 ? band_skip : 0;
 		job.assembly[3] = parts ? shadow_only_levels : 0;
 		// (Not a blended surface's: the kept parts' list is in no order.)
-		if (parts && !c.view_shadow && !ordered && (rejects || _mm_cull_view_cuts(inst->transformed_aabb))) {
+		if (parts && !ordered && (rejects || job.receiver_mask != 0xFFFFFFFF || _mm_cull_view_cuts(inst->transformed_aabb))) {
 			job.assembly[3] |= _mm_cull_part_job(inst, job, layout.motion_margin, room) << 8;
 		}
 		c.list_used += uint32_t(entries);
@@ -652,11 +653,15 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 			rd->buffer_clear(c.counter_buffer, p * counter_part * sizeof(uint32_t), job_count * MM_CULL_MAX_BANDS * sizeof(uint32_t));
 		}
 	}
-	const bool part_lists = !p_shadows && !c.part_jobs.is_empty();
-	if (part_lists) {
+	const uint32_t p0 = c.part_jobs_dispatched;
+	const bool part_lists = c.part_jobs.size() > p0;
+	if (part_lists && p0 == 0) { // The shadow views' ranges carry on where the camera's end.
 		const uint32_t header[MULTIMESH_CULL_PART_HEADER_UINTS] = { 0, 1, 1, 0, 0, c.part_group_capacity, c.list_capacity, c.list_capacity + c.part_group_capacity, 0, 0, 0, 0 };
 		rd->buffer_update(c.part_range_buffer, 0, sizeof(header), header);
-		rd->buffer_update(c.part_job_buffer, 0, c.part_jobs.size() * sizeof(MultiMeshCullPartJobRD), c.part_jobs.ptr());
+	}
+	if (part_lists) {
+		rd->buffer_update(c.part_job_buffer, p0 * sizeof(MultiMeshCullPartJobRD), (c.part_jobs.size() - p0) * sizeof(MultiMeshCullPartJobRD), c.part_jobs.ptr() + p0);
+		c.part_jobs_dispatched = c.part_jobs.size();
 	}
 	const uint32_t run = two_phase ? 3 : 0; // RUN_PHASE_1 : RUN_FIRST (multimesh_cull.glsl)
 	if (command_count > c0) {
@@ -709,7 +714,7 @@ void RenderForwardMobile::_mm_cull_dispatch(bool p_shadows) {
 	}
 	if (command_count > c0) {
 		if (part_lists) {
-			_mm_parts_dispatch(list, run, command_count, c.occlusion_set);
+			_mm_parts_dispatch(list, run, c0, command_count, c.occlusion_set);
 		}
 		rd->compute_list_bind_compute_pipeline(list, part_lists ? c.pipeline_part_fill : c.pipeline_fill);
 		rd->compute_list_bind_uniform_set(list, part_lists ? c.parts_set : c.frame_set, 0);
