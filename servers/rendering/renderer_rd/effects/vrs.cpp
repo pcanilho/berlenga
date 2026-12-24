@@ -272,7 +272,7 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 		if (adaptive_moved_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(adaptive_moved_buffer);
 		}
-		adaptive_moved_buffer = RD::get_singleton()->storage_buffer_create(tile_count * 2 * sizeof(uint32_t));
+		adaptive_moved_buffer = RD::get_singleton()->storage_buffer_create(tile_count * 4 * sizeof(uint32_t));
 		adaptive_moved_tiles = tile_count;
 	}
 	RD::Uniform u_moved(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, adaptive_moved_buffer);
@@ -310,7 +310,7 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 		AdaptiveRatePushConstant move_push_constant = push_constant;
 		MaterialStorage::store_camera(p_reprojection.inverse(), move_push_constant.reprojection);
 		RD::get_singleton()->draw_command_begin_label("VRS Adaptive Move");
-		RD::get_singleton()->buffer_clear(adaptive_moved_buffer, 0, tile_count * 2 * sizeof(uint32_t));
+		RD::get_singleton()->buffer_clear(adaptive_moved_buffer, 0, tile_count * 4 * sizeof(uint32_t));
 		RD::ComputeListID move_list = RD::get_singleton()->compute_list_begin();
 		RD::get_singleton()->compute_list_bind_compute_pipeline(move_list, adaptive_shader.pipelines[ADAPTIVE_MOVE]);
 		RD::get_singleton()->compute_list_bind_uniform_set(move_list, uniform_set_cache->get_cache(move_shader, 0, u_tiles, u_last_depth, u_moved), 0);
