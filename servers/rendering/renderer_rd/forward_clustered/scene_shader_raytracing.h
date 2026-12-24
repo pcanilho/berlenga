@@ -248,6 +248,8 @@ public:
 	// rendering/pathtracing/ser_thin_shadow_hint: the reordering's hint also says whether the hit's shadow rays filter
 	// through thin casters. Only while a material of that kind is in use.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT = 65536;
+	// rendering/pathtracing/thin_shadow_share_by_throughput: after a bounce fewer shadow rays filter through thin casters.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT = 131072;
 	// Hit SBT layout: four records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
 	// group, the bounce one, the cheap one and the diffuse one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must
 	// match raytracing_inc.glsl.

@@ -117,3 +117,43 @@ share of 0.25, one draw a hit against one a ray.
 - 1 sample: the same mean and the same error to 0.02 %.
 
 Open: the 4090's time with the setting on and off.
+
+## Fewer filtering rays after a bounce (24 Dec 2026)
+
+Measured on the RTX 4090 with `path_core` 2, which times a path's parts apart (meadow, build 9325ef9d, 24 Dec), at two
+shares of the rays that filter:
+
+| ms | 0.25 | 0.05 |
+|---|---|---|
+| camera hits, their light rays included | 10.7 | 9.3 |
+| light rays of both bounces | 7.9 | 6.1 |
+
+So 1.8 ms go to filtering after a bounce. A bounce point's light reaches the pixel through the surface it bounced off,
+which passes on only part of it, yet its rays filtered as often as those of what the camera sees.
+
+**Technique: roulette by contribution.** For a given number of rays the noise is least when each is kept in proportion
+to what it can bring the pixel.
+
+- **Rath et al., "EARS: Efficiency-Aware Russian Roulette and Splitting"** (SIGGRAPH 2022): the best survival is the
+  root of the second moment over the cost. **Meyer et al., "MARS"** (SIGGRAPH Asia 2024) extends it to several sampling
+  techniques, and **"NRRS: Neural Russian Roulette and Splitting"** (2025) learns it. All need estimates of the light,
+  which a frame of one sample does not have. What the path still carries is the part known exactly.
+
+Design (`rendering/pathtracing/thin_shadow_share_by_throughput`, on, read every frame):
+
+- The share at a hit is `thin_shadow_ray_share` times the path's throughput (its largest channel, at most 1), but no
+  less than a fifth of the setting. The light found is divided by that share, so the mean is exact. Above the floor one
+  ray brings the pixel no more than a camera hit's could: no new bright dots.
+- The floor is there because the radiance cache records a bounce point's light without the path's throughput.
+- What the camera sees through its first hit is as before. A share of 1 stays 1.
+- The ray generation shader's hint (above) draws with the same share.
+
+Checked on lavapipe, the forest bench with 3 bounces, 64 samples, against 256 with every ray filtering:
+
+| | mean | RMS error, of 255 | 8x8 pixel blocks |
+|---|---|---|---|
+| off (0.25 everywhere) | +0.89 % | 5.80 | 1.38 |
+| on | +0.90 % | 5.82 | 1.38 |
+| 0.05 everywhere | +0.85 % | 6.80 | 1.44 |
+
+Open: the 4090's time with the setting on and off, 1.8 ms at most.
