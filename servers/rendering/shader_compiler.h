@@ -140,7 +140,7 @@ private:
 	HashMap<StringName, HashSet<StringName>> function_reads; // Uniforms, TIME and the main camera by the function that names them.
 	StringName current_func_name;
 	bool vertex_in_fragment = false; // vertex() is being written for the resolve's fragment stage
-	String function_suffix; // of the helper functions written then
+	String function_prefix; // of the helper functions written then
 	StringName time_name;
 	StringName main_camera_name;
 	void _add_function_reads(const StringName &p_function, HashSet<StringName> &r_visited, HashSet<StringName> &r_reads) const;

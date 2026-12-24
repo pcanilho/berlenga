@@ -362,7 +362,7 @@ void ShaderCompiler::_dump_function_deps(const SL::ShaderNode *p_node, const Str
 		}
 
 		header += " ";
-		header += _mkid(fnode->rname) + function_suffix;
+		header += function_prefix + _mkid(fnode->rname);
 		header += "(";
 
 		for (int i = 0; i < fnode->arguments.size(); i++) {
@@ -853,7 +853,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			HashMap<StringName, String> vertex_function_code;
 			if (p_default_actions.emit_varying_resolve_macros) {
 				vertex_in_fragment = true;
-				function_suffix = "_vs";
+				function_prefix = "vs_";
 				for (int i = 0; i < pnode->vfunctions.size(); i++) {
 					function = pnode->vfunctions[i].function;
 					current_func_name = function->name;
@@ -861,7 +861,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					function = nullptr;
 				}
 				vertex_in_fragment = false;
-				function_suffix = String();
+				function_prefix = String();
 			}
 
 			// What each stage reads, its helper functions included.
@@ -897,9 +897,9 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					Stage dep_stage = (p_default_actions.suppress_varying_io && stage == STAGE_VERTEX) ? STAGE_FRAGMENT : stage;
 					if (stage == STAGE_VERTEX && p_default_actions.emit_varying_resolve_macros) {
 						HashSet<StringName> added;
-						function_suffix = "_vs";
+						function_prefix = "vs_";
 						_dump_function_deps(pnode, fnode->name, vertex_function_code, r_gen_code.stage_globals[dep_stage], added);
-						function_suffix = String();
+						function_prefix = String();
 						r_gen_code.code[fnode->name] = vertex_function_code[fnode->name];
 					} else {
 						_dump_function_deps(pnode, fnode->name, function_code, r_gen_code.stage_globals[dep_stage], added_funcs_per_stage[dep_stage]);
@@ -1332,7 +1332,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						} else if (p_default_actions.renames.has(vnode->name)) {
 							code += p_default_actions.renames[vnode->name];
 						} else {
-							code += _mkid(vnode->rname) + function_suffix;
+							code += function_prefix + _mkid(vnode->rname);
 						}
 					}
 
