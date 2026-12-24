@@ -4746,6 +4746,42 @@ bool RenderRaytracing::slot_captures_hold(const RTPersistentInstances &p_persist
 	return bound == captured;
 }
 
+// Whether gathering the rest variant again would find the geometry p_variant holds: the same capture, not taken again
+// this frame, in the same BLAS.
+bool RenderRaytracing::_rest_variant_holds(const void *p_inst, const RestVariantGeometry &p_variant) {
+	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches;
+	if (!surf || surf->next || p_variant.surf != surf || p_variant.generation != inst->rt_generation || p_variant.mesh_surface != surf->surface) {
+		return false;
+	}
+	const CaptureBinding *binding = _capture_binding(surf);
+	if (!binding || !binding->merged || binding->entry != p_variant.entry || binding->request != UINT32_MAX || has_dice_records(surf)) {
+		return false;
+	}
+	const RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RTMergedMMEntry *entry = merged_mm_pool.get_or_null(p_variant.entry);
+	return entry && entry->bake_serial == p_variant.bake_serial && entry->blas == p_variant.blas && entry->blas_built_once && entry->surface_valid &&
+			entry->last_mm_count == uint32_t(mesh_storage->multimesh_get_instances_to_draw(inst->data->base)) &&
+			mesh_storage->mesh_surface_get_rt_invalidation_counter(surf->surface) == p_variant.surface_counter &&
+			RD::get_singleton()->acceleration_structure_is_valid(entry->blas);
+}
+
+// A settled rest variant keeps what the last build found: a meadow lists thousands, each captured once. False when it
+// must be gathered.
+bool RenderRaytracing::_keep_rest_variant(const void *p_inst) {
+	RestVariantGeometry *variant = rest_variant_geometry.getptr(p_inst);
+	if (!variant || !_rest_variant_holds(p_inst, *variant)) {
+		return false;
+	}
+	merged_mm_pool.get_or_null(variant->entry)->last_used_frame = RSG::rasterizer->get_frame_number();
+	if (variant->build != rest_variant_build) {
+		variant->build = rest_variant_build;
+		rest_variants_listed++;
+	}
+	return true;
+}
+
 // Whether _collect_cage_captures() captures the surface's cage corners this frame, its rest test aside.
 bool RenderRaytracing::_cage_corners_captured(const void *p_inst, const void *p_surf) const {
 	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
@@ -12673,6 +12709,9 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 			persistent->flags[inst->rt_index] &= ~uint16_t(RTPersistentInstances::SLOT_VALIDATE); // Wouldn't have been kept.
 		}
 		instance_kinds[i] = _instance_kind(inst);
+		if (instance_kinds[i] == INSTANCE_MERGED && persistent && inst->rt_rest_variant_source && !rt_persistent_validate() && rt._keep_rest_variant(inst)) {
+			instance_kinds[i] = INSTANCE_SKIPPED; // Never traced itself, and the copies resting on it have its geometry.
+		}
 		if (instance_kinds[i] == INSTANCE_SKIPPED) {
 			continue;
 		}
@@ -15340,7 +15379,24 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 
 	if (p_pending.mm_surf->owner->rt_rest_variant_source) {
 		// A rest variant: its BLAS and entry serve the copies that rest on it (_add_rest_variant_records).
-		RenderRaytracing::RestVariantGeometry &variant = rt.rest_variant_geometry[p_pending.mm_surf->owner];
+		const Instance *owner = p_pending.mm_surf->owner;
+		RenderRaytracing::RestVariantGeometry &variant = rt.rest_variant_geometry[owner];
+		if (rt_persistent_validate() && variant.build != 0 && rt._rest_variant_holds(owner, variant) &&
+				(memcmp(&variant.geometry, &merged_sd.geometry, sizeof(variant.geometry)) != 0 || variant.sources.vertex != merged_sd.sources.vertex ||
+						variant.sources.index != merged_sd.sources.index || variant.sources.attribute != merged_sd.sources.attribute)) {
+			print_line(vformat("RT_PERSISTENT_MISMATCH frame %d rest variant %d: geometry", int64_t(RSG::rasterizer->get_frame_number()), owner->rt_index));
+		}
+		if (variant.build != rt.rest_variant_build) {
+			variant.build = rt.rest_variant_build;
+			rt.rest_variants_listed++;
+		}
+		// Kept from the build after its capture: this one's geometry may hold last capture's positions. A micromap is
+		// asked for every frame it is used (RenderRaytracing::_omm_request()), so a BLAS with one is gathered.
+		const bool settled = p_pending.bake.captured && p_pending.bake.capture_offset == RT_OFFSET_NONE && !p_pending.bake.omm && p_job.entry->omm_serial == 0 && !p_job.entry->cluster_instance;
+		variant.surf = settled ? p_pending.mm_surf : nullptr;
+		variant.generation = owner->rt_generation;
+		variant.entry = p_pending.capture_entry;
+		variant.bake_serial = p_job.entry->bake_serial;
 		variant.geometry = merged_sd.geometry;
 		variant.sources = merged_sd.sources;
 		variant.blas = merged_sd.blas;
@@ -15938,6 +15994,18 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 void RTTlasBuilder::_update_rest_sets_ready() {
 	rt.rest_sets_ready.clear();
 	rt.rest_patch_sets.clear();
+	// Variants no longer listed, or without a capture to trace.
+	if (rt.rest_variant_geometry.size() > rt.rest_variants_listed) {
+		LocalVector<const void *> gone;
+		for (const KeyValue<const void *, RenderRaytracing::RestVariantGeometry> &E : rt.rest_variant_geometry) {
+			if (E.value.build != rt.rest_variant_build) {
+				gone.push_back(E.key);
+			}
+		}
+		for (const void *variant : gone) {
+			rt.rest_variant_geometry.erase(variant);
+		}
+	}
 	if (!render_data->rt_rest_variant_sets) {
 		return;
 	}
@@ -16663,7 +16731,8 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	cage_record_source_slots.clear();
 	mm_record_jobs.clear();
 	mm_record_job_buffers.clear();
-	rest_variant_geometry.clear();
+	rest_variant_build++;
+	rest_variants_listed = 0;
 	rest_variant_table.clear();
 	rest_tile_table.clear();
 	_apply_cage_lod_readbacks();
