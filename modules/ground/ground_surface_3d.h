@@ -633,10 +633,14 @@ private:
 	Vector2 look_velocity; // m/s, smoothed
 	bool look_valid = false;
 	Vector2i look_tile; // the tile it comes onto next, less the one it is on (0 when it stands)
+	bool look_corner = false; // the edge after it comes at almost the same time
 	bool ahead_valid = false;
-	Vector2i ahead_origin; // the ground lattice's place there
+	Vector2i ahead_origin; // a square of the ground lattice that holds the patch now and there
+	int ahead_n = 0; // its points across
+	Vector2i ahead_way; // the tiles it is for, less the one it is on (both edges near a corner)
+	Vector2i ahead_from; // the lattice's place as it was laid out
 	int ahead_next = 0; // the next lattice point to look at
-	int ahead_taken = 0; // points taken so far
+	int ahead_left = 0; // points still to take
 	LocalVector<float> ahead_ground;
 	LocalVector<float> ahead_relief;
 	LocalVector<uint8_t> ahead_have;
@@ -644,6 +648,8 @@ private:
 	WorkerThreadPool::TaskID ripple_ahead_task = WorkerThreadPool::INVALID_TASK_ID;
 	uint32_t ripple_tmpl_gen = 0;
 	uint32_t ripple_ahead_gen = 0;
+	int ripple_ahead_n = 0; // cells across of what ripple_ahead.h holds (more than a window near a corner)
+	bool _ripples_foretold(const Vector2i &p_origin) const;
 	Vector2i look_ready; // tiles walked onto with the ground heights (x) and the ripples (y) ready, for tests
 	void _look_ahead(const Vector3 &p_at, float p_delta);
 	void _ripples_ahead();
