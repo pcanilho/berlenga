@@ -106,6 +106,18 @@ TEST_CASE("[ClusterOrder] Ordered arrays keep their triangles and say where the 
 
 	CHECK(PackedInt32Array(lods[0.5]) == ordered); // The same level gives the same order.
 	CHECK(PackedInt32Array(lods[1.0]) == small); // Too small for clusters: untouched.
+
+	// A rigged surface draws whole, so it keeps the order made for the vertex cache.
+	PackedInt32Array bones;
+	PackedFloat32Array weights;
+	bones.resize_initialized(vertices.size() * 4);
+	weights.resize_initialized(vertices.size() * 4);
+	arrays[Mesh::ARRAY_BONES] = bones;
+	arrays[Mesh::ARRAY_WEIGHTS] = weights;
+	arrays[Mesh::ARRAY_INDEX] = indices;
+	lods.clear();
+	SurfaceTool::order_arrays_for_clusters(arrays, lods);
+	CHECK(PackedInt32Array(arrays[Mesh::ARRAY_INDEX]) == indices);
 }
 
 TEST_CASE("[ClusterOrder] Any other order is told apart") {

@@ -70,3 +70,7 @@ at a coarse setting, the picture the same to the pixel.
 
 - A mesh with a cluster hierarchy (solid rock, scanned objects) still has its own buffer: it holds the coarser clusters too.
 - Imported models are not reordered yet.
+- Shadow jobs that cull for several cascades at once draw a mesh's levels whole, clusters or not. In the meadow over half
+  of the triangles in those shadow passes come from levels heavy enough for clusters (4,096 triangles or more): 55 to 58%
+  in the near cascades (`heavy_ktris` in `MM_CULL_VIEW`). Next step: cluster jobs that carry the cascade with each record.
+- Meshes with bones keep their own triangle order: skinning reads the arrays as they were given.

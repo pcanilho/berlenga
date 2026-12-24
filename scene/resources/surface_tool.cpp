@@ -1294,6 +1294,9 @@ void SurfaceTool::order_arrays_for_clusters(Array &r_arrays, Dictionary &r_lods)
 	if (OS::get_singleton()->get_current_rendering_method() == "gl_compatibility") {
 		return; // Draws every mesh whole, which the vertex cache order suits better.
 	}
+	if (r_arrays[Mesh::ARRAY_WEIGHTS].get_type() != Variant::NIL) {
+		return; // A rigged surface is always drawn whole too.
+	}
 	const PackedVector3Array vertices = r_arrays[Mesh::ARRAY_VERTEX];
 	LocalVector<float> positions;
 	auto order = [&](const Variant &p_indices) -> Variant {

@@ -42,6 +42,7 @@
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/storage/cluster_order.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 
 // BERLENGA_MESH_STATS=N: every N frames, mesh path draws, task workgroups and (copy, meshlet) pairs since the last line
@@ -4045,6 +4046,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 			uint64_t instances = 0;
 			uint64_t tris = 0;
 			uint64_t alpha_tris = 0;
+			uint64_t heavy_tris = 0; // Of levels heavy enough for clusters, drawn whole.
 		};
 		HashMap<uint32_t, ViewStat> per_view;
 		LocalVector<uint32_t> order;
@@ -4063,6 +4065,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 			acc.instances += k;
 			acc.tris += tris;
 			acc.alpha_tris += c.stat_command_alpha[i] ? tris : 0;
+			acc.heavy_tris += c.stat_command_tris[i] >= ClusterOrder::MIN_TRIANGLES ? tris : 0;
 		}
 		// The heaviest draws: triangles per instance, kept instances, band, the job's first LOD and instance count.
 		LocalVector<Pair<uint64_t, uint32_t>> heavy;
@@ -4083,7 +4086,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		for (uint32_t v : order) {
 			const ViewStat &acc = per_view[v];
 			const String name = (v / 2 < c.stat_views.size() ? c.stat_views[v / 2] : String("?")) + ((v & 1) ? "/motion" : "");
-			print_line(vformat("MM_CULL_VIEW %s instances=%d ktris=%d alpha_ktris=%d", name, acc.instances, acc.tris / 1000, acc.alpha_tris / 1000));
+			print_line(vformat("MM_CULL_VIEW %s instances=%d ktris=%d alpha_ktris=%d heavy_ktris=%d", name, acc.instances, acc.tris / 1000, acc.alpha_tris / 1000, acc.heavy_tris / 1000));
 		}
 		// What the view's MultiMesh draws without a job hold (too light for one, _mm_cull_worth_job()): every record,
 		// each at the level of detail of the MultiMesh's nearest point.
