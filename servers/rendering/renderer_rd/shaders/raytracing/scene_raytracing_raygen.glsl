@@ -1388,22 +1388,40 @@ uint rt_camera_medium(vec3 p_origin) {
 	return 0u;
 }
 
-// One photon from the sun into cascade p_cascade's square, and its straight twin.
+// One photon from the sun into cascade p_cascade's square, and its straight twin. Where last frame's photons met no
+// water, most are left out and the rest only look for it (rt_caustics_by_need()).
 // p_sub of p_count: this photon's strip of the pixel (the strips stratify a pixel's photons along x).
 // p_block: the photon's cell is the p_block x p_block block of pixels the pixel lies in (2 for the outer
 // cascades, which only one pixel of each 2 x 2 block feeds a frame). With the pixel's own cell there, a
 // frame's photons covered every other column and row: the straight twins sampled that comb at one phase and
 // the bent ones, shifted by refraction in proportion to the depth, at another, so the ratio swung with the
 // depth into bands along the shore's contours under flat water.
-void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uvec2 p_pixel, uint p_block, uint p_sub, uint p_count, inout uint rng) {
+void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uvec2 p_pixel, uint p_block, uint p_sub, uint p_count, uint p_frame) {
 	CausticsFrame f;
 	if (!rt_caustics_frame(p_center, p_cascade, f)) {
 		return;
 	}
+	// Random numbers of its own, so a photon left out does not change the next one's.
+	uint rng = init_rng(p_pixel, p_frame, 7920u + p_cascade * RT_CAUSTICS_MAX_PER_PIXEL + p_sub);
 	vec2 j = rand2(rng);
 	j.x = (float(p_sub) + j.x) / float(p_count);
 	vec2 uv = (vec2((p_pixel / p_block) * p_block) + j * float(p_block)) / vec2(RT_LAUNCH_SIZE.xy);
 	vec2 q = f.origin + uv * f.size;
+	bool probe = false;
+	if (rt_caustics_by_need() && rt_caustics_history()) {
+		uint last = (p_write + 2u) % 3u;
+		CausticsFrame f_last;
+		if (rt_caustics_frame(rt_caustics_slot_center(last), p_cascade, f_last) && !rt_caustics_may_be_wet(f_last, last, q)) {
+			// The cell of 4 x 4 pixels (blocks of pixels in the outer cascades) whose turn it is probes.
+			uvec2 cell = (p_pixel / p_block) & 3u;
+			if ((cell.x | (cell.y << 2u)) != ((p_frame * 7u) & 15u)) {
+				rt_leaf_count(RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT);
+				return;
+			}
+			probe = true;
+		}
+	}
+	rt_leaf_count(probe ? RT_LEAF_COUNT_SUN_PROBES : RT_LEAF_COUNT_SUN_PHOTONS);
 	// Each photon from a point on the sun's disc (at least the real sun's, 0.27 degrees across the
 	// radius, when the light is set sharper): the disc blurs the lines by its angle times the depth,
 	// so centimetre capillaries a metre down leave a soft shimmer rather than grain, as in a real
@@ -1425,6 +1443,9 @@ void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uve
 	// their straight twins (refraction steepens them), so along one bank the bent ones had no twins to match (a bright
 	// line on the shore) and along the other the twins had no bent ones (a dark line).
 	if ((ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u) {
+		if (probe) {
+			return;
+		}
 		vec3 dry = start + dir * ps.hit_t;
 		rt_caustics_deposit(f, p_write, dry, 0u);
 		rt_caustics_deposit(f, p_write, dry, 1u);
@@ -1432,6 +1453,14 @@ void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uve
 	}
 	// Only photons entering a medium through its front face count.
 	if (ps.bsdf_pdf < 0.5) {
+		return;
+	}
+	rt_leaf_count(RT_LEAF_COUNT_SUN_PHOTONS_WET);
+	ivec2 tile = rt_caustics_tile(f, q);
+	if (tile.x >= 0) {
+		atomicMax(rt_caustics.data[rt_caustics_tile_index(p_cascade, p_write, tile)], RT_CAUSTICS_TILE_HOLD);
+	}
+	if (probe) {
 		return;
 	}
 	vec3 entry = start + dir * ps.hit_t;
@@ -1586,6 +1615,33 @@ void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_
 		rt_caustics.data[h + 3u] = floatBitsToUint(center.z);
 	}
 
+	{
+		// The tiles that met water: clear the next frame's, and carry last frame's over, a frame drier, to where this
+		// frame's square has them. Every cascade's, so none is stale when the setting's count of them grows.
+		uint share = (RT_CAUSTICS_TILE_SLOT_UINTS + threads - 1u) / threads;
+		for (uint k = 0u; k < share; k++) {
+			uint i = tid * share + k;
+			if (i >= RT_CAUSTICS_TILE_SLOT_UINTS) {
+				break;
+			}
+			rt_caustics.data[RT_CAUSTICS_TILE_BASE + clear * RT_CAUSTICS_TILE_SLOT_UINTS + i] = 0u;
+			uint cascade = i / (RT_CAUSTICS_TILES * RT_CAUSTICS_TILES);
+			CausticsFrame f;
+			CausticsFrame f_last;
+			if (!rt_caustics_history() || cascade >= cascades || !rt_caustics_frame(center, cascade, f) || !rt_caustics_frame(rt_caustics_slot_center(last), cascade, f_last)) {
+				continue;
+			}
+			uvec2 t = uvec2(i % RT_CAUSTICS_TILES, (i / RT_CAUSTICS_TILES) % RT_CAUSTICS_TILES);
+			ivec2 t_last = rt_caustics_tile(f_last, f.origin + (vec2(t) + 0.5) / float(RT_CAUSTICS_TILES) * f.size);
+			if (t_last.x >= 0) {
+				uint wet = rt_caustics.data[rt_caustics_tile_index(cascade, last, t_last)];
+				if (wet > 1u) {
+					atomicMax(rt_caustics.data[rt_caustics_tile_index(cascade, write, ivec2(t))], wet - 1u);
+				}
+			}
+		}
+	}
+
 	uint rng = init_rng(p_pixel, p_frame, 7919u);
 	// Every pixel's photons go to cascade 0; a quarter of the pixels (turning every frame) also send
 	// to cascade 1, and another quarter to cascade 2. A bright line is a density estimate, so each
@@ -1594,13 +1650,13 @@ void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_
 	// rippled water) sends up to RT_CAUSTICS_MAX_PER_PIXEL each.
 	uint n0 = clamp((RT_CAUSTICS_MIN_PHOTONS * RT_CAUSTICS_RES * RT_CAUSTICS_RES + threads - 1u) / threads, 1u, RT_CAUSTICS_MAX_PER_PIXEL);
 	for (uint k = 0u; k < n0; k++) {
-		rt_caustics_photon_cascade(center, 0u, write, p_pixel, 1u, k, n0, rng);
+		rt_caustics_photon_cascade(center, 0u, write, p_pixel, 1u, k, n0, p_frame);
 	}
 	uint quarter = ((p_pixel.x & 1u) | ((p_pixel.y & 1u) << 1u)) ^ (p_frame & 3u);
 	if (quarter >= 1u && quarter < cascades) {
 		uint n1 = clamp((RT_CAUSTICS_MIN_PHOTONS * RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 4u + threads - 1u) / threads, 1u, RT_CAUSTICS_MAX_PER_PIXEL);
 		for (uint k = 0u; k < n1; k++) {
-			rt_caustics_photon_cascade(center, quarter, write, p_pixel, 2u, k, n1, rng);
+			rt_caustics_photon_cascade(center, quarter, write, p_pixel, 2u, k, n1, p_frame);
 		}
 	}
 

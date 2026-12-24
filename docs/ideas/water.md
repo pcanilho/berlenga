@@ -4755,3 +4755,44 @@ et al. 2005 for K_d, Lee et al. 2015 for the Secchi depth). Ratios, model over m
 - A river set by `clarity` (black disc, so beam attenuation) keeps its clarity: the wash load behind it falls by about
   half, and its backscattering per unit attenuation rises about 1.3 times. A flood's load in kg/m3 is now about twice
   as opaque, as measured (a few centimetres of visibility at a few hundred mg/L).
+
+## Caustic photons by need (path tracer, 24 Dec)
+
+**Problem.** As soon as any material in a scene could bound a medium, every pixel sent the sun's photons: at 1080p one
+into cascade 0 and one from a quarter of the pixels into each outer cascade, 1.5 rays a pixel. Each starts 2 km up and
+ends in the full material shader of whatever it meets, unsorted, whether water is within 256 m or not. On the valley's
+grassy slope nearly all of them met plants. The rays an image costs were counted there without these. No time on a
+graphics card yet: `rendering/pathtracing/caustics` off gives the most this can bring.
+
+**What others do.** Yang and Ouyang (Ray Tracing Gems II, ch. 30, 2021) steer the photons by feedback: textures in
+light space hold what the last frame's photons brought, a ray density is made from them, and each texel's is blended
+with its neighbours' so that emission spreads to where caustics move next. Gruen's ray-guided water caustics (Ray
+Tracing Gems, 2019) and Kougianos and Moustakas's cascaded caustic maps (Computers and Graphics 98, 2021) draw the water
+from the sun first and start photons only on it. A search on 24 Dec found nothing newer for real-time water. The lamps'
+maps here already did it a lamp at a time: one pixel in sixteen probes while the lamp's photons meet no water.
+
+**Built** (`rendering/pathtracing/caustics_by_need`, on, followed at run time).
+- Each cascade's square has 16 x 16 tiles beside its map. A photon entering water marks the tile it was aimed at for 16
+  frames; the marks move with the square.
+- A photon aimed at a marked tile, at one of the eight round it, or where last frame's square did not reach, goes as
+  before. In the rest one 4 x 4 cell's pixel sends it, another pixel each frame. These probes mark water and draw
+  nothing, so a dry tile's texels stay empty, and the lookup gives the plain sun there, as the dry photons' ratio of 1 did.
+- Each photon has random numbers of its own, so one left out does not change the next.
+
+**Checked** (docs/bench/caustics_by_need, lavapipe, 320 x 180, the same random numbers on and off; photons counted by
+`BERLENGA_PT_LEAF_COUNT`, line `RT_SUN_PHOTON_COUNT`):
+
+| view | photons left out | pixels that differ |
+| --- | --- | --- |
+| no water within 300 m | 93.7% | 0 |
+| pool, close | 66% | 0 |
+| pool's edge | 66% | 0 |
+| pond 90 m away | 53% | 0 |
+| walking up to the pool (3 stills) | 86, 80, 62% | 0, 7 (by 1 of 255), 0 |
+| a cut to the pool, 2 and 6 frames after | 69, 66% | 208, 1 |
+| the sun turned by 40 degrees, 2 and 20 frames after | 66, 68% | 213, 1 |
+| water appears in view, 2, 18 and 40 frames after | 74, 70, 69% | 2856, 0, 0 |
+
+**Limit.** Water that appears where the ground was dry has no caustics until a probe finds it (under 16 frames).
+Water that flows in from beside a wet tile has them at once. A puddle far smaller than a tile (1, 4 and 16 m) may be
+missed for a while; its share of the photons was too small to draw a line before.

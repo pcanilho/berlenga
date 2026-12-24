@@ -3865,6 +3865,9 @@
 		<member name="rendering/pathtracing/caustics_area" type="float" setter="" getter="" default="16.0">
 			Width in metres of the square that gets [member rendering/pathtracing/caustics], centred on the surface at the middle of the screen (at least half its width ahead of the camera). The map is 512 texels across, so a smaller area gives sharper lines. With [member rendering/pathtracing/caustics_cascades] above 1, wider squares around it carry the caustics further out.
 		</member>
+		<member name="rendering/pathtracing/caustics_by_need" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the photons of [member rendering/pathtracing/caustics] are sent where they can find water: into the parts of its squares (a sixteenth of a square's width each) where photons entered a medium in the last 16 frames, the parts next to those, and any the last frame did not cover. Elsewhere one in sixteen is sent, which looks for water and draws nothing, so dry ground costs a sixteenth of the photons and is lit as before. New water found this way gets its caustics within 16 frames. If [code]false[/code], every photon is sent every frame, as soon as any material in the scene can bound a medium. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/caustics_cascades" type="int" setter="" getter="" default="3">
 			How many caustics maps cover the water, as shadow cascades do: each is 4 times wider than the one before around the same centre ([member rendering/pathtracing/caustics_area], then 4 and 16 times it: 16, 64 and 256 m by default). The first is 512 texels across and takes one photon from every pixel; the outer two are 256 texels across and take one more photon from a quarter of the pixels each, so near water keeps its sharp lines while the swell's broad bands reach far out. A point reads the finest map that covers it, blended into the next one across its border. [code]1[/code] is the single map.
 		</member>
