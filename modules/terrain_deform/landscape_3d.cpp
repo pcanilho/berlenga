@@ -17,21 +17,17 @@
 /**************************************************************************/
 
 #include "landscape_3d.h"
-#include "world_progress.h"
 
-#include "terrain_generator_3d.h"
 #include "terrain_climate.h"
+#include "terrain_generator_3d.h"
 #include "world_cache.h"
-
-#include "modules/world/streaming_source_3d.h"
-#include "modules/world/world_contracts.h"
+#include "world_progress.h"
 
 #include "core/config/project_settings.h"
 #include "core/math/geometry_2d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
-#include "servers/rendering/rendering_device.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/sort_array.h"
 #include "scene/3d/camera_3d.h"
@@ -39,7 +35,11 @@
 #include "scene/resources/3d/world_3d.h"
 #include "scene/scene_string_names.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
+
+#include "modules/world/streaming_source_3d.h"
+#include "modules/world/world_contracts.h"
 
 #ifdef TOOLS_ENABLED
 #include "editor/editor_interface.h"
@@ -6404,10 +6404,14 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 // (page_shader_split): a depth-only draw picks those the page shader serves. Only the colour pass changes (instance_geometry_set_color_material): the pages bake, the shadows and the
 // path tracer draw with the ground's own material.
 void Landscape3D::_update_page_shader(bool p_path_traced) {
-	static constexpr uint64_t SETTLE = 16; // frames of reports before a switch
-	static constexpr uint64_t HOLD_MISS = 16; // a page not held: baked within a few frames
-	static constexpr uint64_t HOLD_BLEND = 120; // small spots are not sampled each frame (one pixel in 64)
-	static constexpr uint64_t UNSEEN = 60;
+	// Mobile's reports sample the ground at half the rate (PageFeedbackRD's turns), and it draws a tile whole with one
+	// shader or the other: the split needs a depth prepass and the stencil.
+	static const bool mobile = OS::get_singleton()->get_current_rendering_method() == "mobile";
+	static const uint64_t RATE = mobile ? 2 : 1;
+	static const uint64_t SETTLE = 16 * RATE; // frames of reports before a switch
+	static const uint64_t HOLD_MISS = 16 * RATE; // a page not held: baked within a few frames
+	static const uint64_t HOLD_BLEND = 120 * RATE; // small spots are not sampled each frame (one pixel in 64)
+	static const uint64_t UNSEEN = 60 * RATE;
 	const bool allowed = !p_path_traced && virtual_texture.is_valid() && virtual_texture->is_ready() && virtual_texture->is_ledge_shadow_ready() && virtual_texture->is_feedback() && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader") && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads");
 	auto report = [&](PageShade &r_s, int p_need) {
 		if (frame - r_s.seen > UNSEEN || r_s.seen == 0) {
@@ -6461,7 +6465,7 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 	const bool force = flat || GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_pages_only_test");
 	const bool changed = page != page_drawn;
 	page_drawn = page;
-	const RID pick_mat = page.is_valid() && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call(SNAME("get_page_pick_material"))) : RID();
+	const RID pick_mat = page.is_valid() && !mobile && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call(SNAME("get_page_pick_material"))) : RID();
 	page_shader_draws = 0;
 	page_split_draws = 0;
 	auto pick = [&](RID p_instance, PageShade &r_s) {

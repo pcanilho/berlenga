@@ -70,6 +70,14 @@ protected:
 	RendererRD::Luminance *luminance = nullptr;
 	RendererRD::SMAA *smaa = nullptr;
 	RendererRD::ToneMapper *tone_mapper = nullptr;
+
+	// The clouds' sky visibility and optical depth for the scene shaders (cloud_sky_inc.glsl), from the
+	// weather_cloud_sky_map and weather_cloud_sky_rect shader globals. _update_cloud_sky() brings the buffer up to date and
+	// returns the map: white, with the buffer off, without one.
+	RID cloud_sky_buffer;
+	float cloud_sky_data[8] = {};
+	static RID _cloud_sky_texture(float r_data[8]);
+	RID _update_cloud_sky();
 	RendererRD::FSR *fsr = nullptr;
 	RendererRD::GSR *gsr = nullptr;
 	RendererRD::VRS *vrs = nullptr;

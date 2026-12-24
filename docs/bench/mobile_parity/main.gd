@@ -22,6 +22,7 @@
 #   --subject=NAME   one of the above (default hair)
 #   --frames=N       frames before the still (default 20)
 #   --night          an omni and a spot light instead of the sun
+#   --no-state       rendering/gpu_driven/instance_state off: the wind worked out in every vertex
 #   --out=FILE.png   the still
 extends Node3D
 
@@ -44,6 +45,8 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv := a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	if _args.has("no-state"):
+		ProjectSettings.set_setting("rendering/gpu_driven/instance_state", false)
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = Sky.new()

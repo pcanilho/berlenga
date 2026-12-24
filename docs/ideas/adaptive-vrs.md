@@ -229,6 +229,9 @@ What Mobile does differently from Forward+:
 - **1x1 always**: Forward+'s rule (alpha clip, discard, DEPTH writers, screen readers), MultiMesh records fading by their
   own distance, and the tonemap subpass, which shares the colour pass's framebuffer and so its rate image: tonemapping
   one pixel in four would lose the edges that coarse shading keeps.
+- **The camera cut-out** (24 Dec). Mobile compiled its discard into every draw, so the ground, rocks and trees that carry
+  it stayed at 1x1, and a tiler tested their depth late. It now tests each draw's reach as Forward+ does
+  (`CameraCutoutReach`, shared) and drops the discard where the cut can't open. Several views keep it.
 - **Dynamic resolution** no longer holds at the full size for a rate image: it covers the part drawn.
 
 Pixels shaded on Mobile stills (1600x900, docs/bench/mobile_parity, 8x8 tiles, still camera), by the estimator alone: what is
