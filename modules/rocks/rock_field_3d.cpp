@@ -11213,28 +11213,8 @@ void RockField3D::_update_contact(bool p_force) {
 	ContactJob *job = memnew(ContactJob);
 	job->start = OS::get_singleton()->get_ticks_usec();
 	job->origin = origin;
-	const TerrainGenerator3D *gen = _get_generator();
-	const PackedVector4Array obs = get_obstacles(reach, 0.1);
-	job->obstacles.resize(obs.size());
-	job->uphill.resize(obs.size());
-	job->damp_share.resize(obs.size());
-	for (int i = 0; i < obs.size(); i++) {
-		const Vector4 o = obs[i];
-		// Uphill from the ground's gradient round the foot.
-		Vector2 up;
-		real_t slope = 0.0;
-		if (gen) {
-			const real_t e = MAX(real_t(0.5), real_t(o.w));
-			up = Vector2(rf_height(gen, Vector3(o.x + e, 0, o.z)) - rf_height(gen, Vector3(o.x - e, 0, o.z)), rf_height(gen, Vector3(o.x, 0, o.z + e)) - rf_height(gen, Vector3(o.x, 0, o.z - e))) / (2.0 * e);
-			slope = up.length();
-			up = slope > 1e-4 ? up / slope : Vector2();
-		}
-		job->obstacles[i] = Vector4(o.x, o.z, o.w, slope);
-		// Scree drains: stones on talus keep no damp ring (it read as a dirty smudge on dry grey talus), only a
-		// faint one; the banked fines stay.
-		job->damp_share[i] = gen ? 1.0f - 0.85f * float(Math::smoothstep(real_t(0.25), real_t(0.5), real_t(gen->get_talus(Vector3(o.x, 0, o.z))))) : 1.0f;
-		job->uphill[i] = up;
-	}
+	job->gen = _get_generator();
+	job->stones = get_obstacles(reach, 0.1);
 	contact_job = job;
 	// High priority: a job of about 0.1 s that the ground waits on.
 	contact_task = WorkerThreadPool::get_singleton()->add_native_task(&RockField3D::_contact_job, job, true, "RockField3D contact map");
@@ -11252,10 +11232,23 @@ void RockField3D::_contact_job(void *p_job) {
 	job->data.resize(R * R * 2);
 	uint8_t *w = job->data.ptrw();
 	memset(w, 0, job->data.size());
-	for (uint32_t i = 0; i < job->obstacles.size(); i++) {
-		const Vector4 o = job->obstacles[i];
+	const TerrainGenerator3D *gen = job->gen;
+	for (int i = 0; i < job->stones.size(); i++) {
+		const Vector4 st = job->stones[i];
+		// Uphill from the ground's gradient round the foot.
+		Vector2 up;
+		real_t slope = 0.0;
+		if (gen) {
+			const real_t e = MAX(real_t(0.5), real_t(st.w));
+			up = Vector2(rf_height(gen, Vector3(st.x + e, 0, st.z)) - rf_height(gen, Vector3(st.x - e, 0, st.z)), rf_height(gen, Vector3(st.x, 0, st.z + e)) - rf_height(gen, Vector3(st.x, 0, st.z - e))) / (2.0 * e);
+			slope = up.length();
+			up = slope > 1e-4 ? up / slope : Vector2();
+		}
+		const Vector4 o = Vector4(st.x, st.z, st.w, slope);
+		// Scree drains: stones on talus keep no damp ring (it read as a dirty smudge on dry grey talus), only a
+		// faint one; the banked fines stay.
+		const float damp_share = gen ? 1.0f - 0.85f * float(Math::smoothstep(real_t(0.25), real_t(0.5), real_t(gen->get_talus(Vector3(st.x, 0, st.z))))) : 1.0f;
 		const real_t r = o.z;
-		const Vector2 up = job->uphill[i];
 		// The damp ring: about the radius wide (at least 25 cm, so small stones still show one), falling off smoothly.
 		const real_t ring = MAX(real_t(0.25), real_t(1.0) * r);
 		const real_t bank = ring * 2.5; // the banked fines reach further out uphill
@@ -11278,8 +11271,8 @@ void RockField3D::_contact_job(void *p_job) {
 				const real_t sf = CLAMP(1.0 - out / span, 0.0, 1.0);
 				const real_t fines = sf * sf * (3.0 - 2.0 * sf) * Math::lerp(real_t(0.45), real_t(1.0), u * uphill_w);
 				uint8_t *px = w + (z * R + x) * 2;
-				px[0] = MAX(px[0], uint8_t(CLAMP(damp * size_w * job->damp_share[i] * 255.0, 0.0, 255.0)));
-				px[1] = MAX(px[1], uint8_t(CLAMP(fines * size_w * (0.5f + 0.5f * job->damp_share[i]) * 255.0, 0.0, 255.0)));
+				px[0] = MAX(px[0], uint8_t(CLAMP(damp * size_w * damp_share * 255.0, 0.0, 255.0)));
+				px[1] = MAX(px[1], uint8_t(CLAMP(fines * size_w * (0.5f + 0.5f * damp_share) * 255.0, 0.0, 255.0)));
 			}
 		}
 	}
@@ -12488,7 +12481,8 @@ void RockField3D::_on_kit_generator_changing() {
 	_detail_cancel();
 	_coarse_cancel();
 	_obstacle_requests_cancel();
-	// The cover and frost maps' jobs as well; the maps are made again on the new ground, the old ones shown meanwhile.
+	// The cover, frost and contact maps' jobs as well; the maps are made again on the new ground, the old ones shown
+	// meanwhile.
 	if (cover_job) {
 		if (cover_job->task != WorkerThreadPool::INVALID_TASK_ID) {
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(cover_job->task);
@@ -12502,6 +12496,8 @@ void RockField3D::_on_kit_generator_changing() {
 	}
 	_finish_frost_map(true);
 	frost_map_origin = Vector2(1e30, 1e30);
+	_finish_contact(true);
+	contact_dirty = true;
 	// The far tier's placement jobs read the ground too (heights, rivers): waited for and dropped (their blocks were
 	// placed on the old ground), the blocks already down kept; the next look places the missing ones again.
 	for (KeyValue<Vector3i, FarJob *> &kv : far_jobs) {

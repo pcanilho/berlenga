@@ -727,9 +727,8 @@ private:
 	// The stamping runs on a worker (main thread: deciding, the obstacle list and the upload).
 	struct ContactJob {
 		Vector2 origin;
-		LocalVector<Vector4> obstacles; // x, z, footprint radius, slope
-		LocalVector<Vector2> uphill;
-		LocalVector<float> damp_share; // 0 on dry talus (it drains: no damp ring), 1 elsewhere
+		const TerrainGenerator3D *gen = nullptr;
+		PackedVector4Array stones; // as get_obstacles() gives them
 		Vector<uint8_t> data;
 		uint64_t start = 0;
 		uint64_t end = 0;

@@ -1859,6 +1859,8 @@ Here:
   the edge of the reach. Fills that must be whole at once (the first one, a still, the editor) go the old way.
 - The damp rings round the stones (the contact map) and the weather's wind shelter ask the same way when the camera
   moves on; their old map serves until the stones are there.
+- The damp rings' slope and talus readings are taken in the map's worker task. They were read on the main thread: 10 to
+  57 ms every few metres on foot in the valley (cloud).
 - The job stops before the generator changes its ground. Its cells are stored in the world cache only if the inputs are
   still the ones it was named after.
 
