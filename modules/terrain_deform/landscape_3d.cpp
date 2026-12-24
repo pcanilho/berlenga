@@ -470,6 +470,7 @@ void Landscape3D::_measure_task(uint32_t p_index, void *p_userdata) {
 void Landscape3D::_occ_mark(int p_chunk) {
 	occluder_dirty = true;
 	vt_heights_dirty = true;
+	vt_ranges_stale = true;
 	if (occ_chunk_marked.size() != chunks.size()) {
 		occ_chunk_marked.resize_initialized(chunks.size());
 	}
@@ -6010,6 +6011,7 @@ bool Landscape3D::rebuild() {
 	}
 	chunks.resize(cw * ch);
 	vt_heights_dirty = true;
+	vt_ranges_stale = true;
 	_build_breaklines();
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src);
 	const bool streaming = stream_heights && gen && levels > COARSE + 1;
@@ -6376,7 +6378,14 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	// The scans' anisotropic filtering (the project's level, 2^n), within what the pages' borders allow.
 	virtual_texture->set_anisotropy(float(1 << CLAMP(GLOBAL_GET_CACHED(int, "rendering/textures/default_filters/anisotropic_filtering_level"), 0, 4)));
 	const Transform3D gx = get_global_transform();
-	vt_grid_origin = Vector3(gx.origin.x + origin.x, gx.origin.y, gx.origin.z + origin.y);
+	const Vector3 grid_origin(gx.origin.x + origin.x, gx.origin.y, gx.origin.z + origin.y);
+	const Vector2 vt_lift(gx.origin.y, MAX(cliff_relief, bank_relief));
+	if (vt_ranges_stale || grid_origin != vt_grid_origin || vt_lift != vt_ranges_lift) {
+		vt_ranges_stale = false;
+		vt_ranges_lift = vt_lift;
+		virtual_texture->ranges_changed();
+	}
+	vt_grid_origin = grid_origin;
 	// The world's plan from the chunk grid (fixed between rebuilds; the meshes' bounds move as LODs and tiles build,
 	// and a new plan drops every page), its height range from the bounds.
 	const AABB bounds = gx.xform(get_aabb());
@@ -6384,7 +6393,6 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	const AABB world(Vector3(gx.origin.x + origin.x, bounds.position.y, gx.origin.z + origin.y), Vector3(cw * grid_cs, bounds.size.y, ch * grid_cs));
 	// The chunks' height ranges, read again once heights streamed in or were edited (every 30 frames at most: it walks
 	// every chunk), widened by the relief the mesh carries (cliff and bank relief, terracettes).
-	const Vector2 vt_lift(gx.origin.y, MAX(cliff_relief, bank_relief));
 	if (vt_heights_frame == 0 || ((vt_heights_dirty || vt_lift != vt_heights_lift) && frame - vt_heights_frame >= 30)) {
 		vt_heights_frame = frame;
 		vt_heights_dirty = false;

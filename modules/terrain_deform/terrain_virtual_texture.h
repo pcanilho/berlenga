@@ -317,6 +317,21 @@ private:
 
 	void _height_range(const Rect2 &p_rect, float &r_lo, float &r_hi) const;
 	float _max_tan(const Rect2 &p_rect) const;
+	// What update() asks of the ground under a page, kept until the ground changes: the camera's window holds much the
+	// same pages from frame to frame. One entry per place in a level's WINDOW x WINDOW, taken over by the page asking.
+	struct PageRange {
+		Vector2i page;
+		uint32_t top = 0; // the serial lo, hi and tan were read at
+		uint32_t side = 0; // the same for the sides
+		float lo, hi, tan;
+		float side_lo[SIDES], side_hi[SIDES];
+		uint8_t face;
+	};
+	LocalVector<PageRange> page_ranges[MAX_LEVELS];
+	uint32_t range_serial = 1;
+	PageRange &_page_range(int p_level, const Vector2i &p_page);
+	const PageRange &_page_range_top(int p_level, const Vector2i &p_page);
+	const PageRange &_page_range_side(int p_level, const Vector2i &p_page);
 
 protected:
 	static void _bind_methods();
@@ -329,12 +344,15 @@ public:
 	bool get_compress() const { return compress; }
 	int get_bake_budget() const { return bake_budget; }
 	void set_heights(const HeightGrid &p_heights);
+	// The heights the fine range function reads have changed: every page's range is read again.
+	void ranges_changed() { range_serial++; }
 	// A footprint's level is the floor of its log2 size: its long axis is up to twice the anisotropy in that level's
 	// texels, and the filter reaches half of it each way from the texel. Past BORDER it reads the next slot's page.
 	void set_anisotropy(float p_anisotropy) { anisotropy = CLAMP(p_anisotropy, 1.0f, float(BORDER) - 0.5f); }
 	void set_fine_range(FineRangeFn p_fn, void *p_userdata) {
 		fine_range = p_fn;
 		fine_userdata = p_userdata;
+		ranges_changed();
 	}
 	void set_side_pages(bool p_enabled);
 	void set_paused(bool p_paused) { paused = p_paused; }

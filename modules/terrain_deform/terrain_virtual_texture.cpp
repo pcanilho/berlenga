@@ -89,6 +89,7 @@ Rect2 TerrainVirtualTexture::_page_plan(uint64_t p_key) {
 
 void TerrainVirtualTexture::set_heights(const HeightGrid &p_heights) {
 	heights = p_heights;
+	ranges_changed();
 	tan_pyramid.clear();
 	tan_size.clear();
 	side_pyramid.clear();
@@ -271,6 +272,42 @@ void TerrainVirtualTexture::_side_range(const Rect2 &p_rect, float *r_lo, float 
 			}
 		}
 	}
+}
+
+TerrainVirtualTexture::PageRange &TerrainVirtualTexture::_page_range(int p_level, const Vector2i &p_page) {
+	LocalVector<PageRange> &ranges = page_ranges[p_level];
+	if (ranges.is_empty()) {
+		ranges.resize(WINDOW * WINDOW);
+	}
+	PageRange &r = ranges[(p_page.y & (WINDOW - 1)) * WINDOW + (p_page.x & (WINDOW - 1))];
+	if (r.page != p_page) {
+		r.page = p_page;
+		r.top = 0;
+		r.side = 0;
+	}
+	return r;
+}
+
+const TerrainVirtualTexture::PageRange &TerrainVirtualTexture::_page_range_top(int p_level, const Vector2i &p_page) {
+	PageRange &r = _page_range(p_level, p_page);
+	if (r.top != range_serial) {
+		const double ps = _page_size(p_level);
+		const Rect2 rect(p_page.x * ps, p_page.y * ps, ps, ps);
+		_height_range(rect, r.lo, r.hi);
+		r.tan = _max_tan(rect);
+		r.top = range_serial;
+	}
+	return r;
+}
+
+const TerrainVirtualTexture::PageRange &TerrainVirtualTexture::_page_range_side(int p_level, const Vector2i &p_page) {
+	PageRange &r = _page_range(p_level, p_page);
+	if (r.side != range_serial) {
+		const double ps = _page_size(p_level);
+		_side_range(Rect2(p_page.x * ps, p_page.y * ps, ps, ps), r.side_lo, r.side_hi, r.face);
+		r.side = range_serial;
+	}
+	return r;
 }
 
 // The latest readback's requests, decoded (the shader's tm_vt_key: the 64-bit page key with level + 1 in its top 4
@@ -610,8 +647,8 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		for (int z = MAX(pz0, wz0); z <= MIN(pz1, wz1); z++) {
 			for (int x = MAX(px0, wx0); x <= MIN(px1, wx1); x++) {
 				const Rect2 r(x * ps, z * ps, ps, ps);
-				float lo, hi;
-				_height_range(r, lo, hi);
+				const PageRange &range = _page_range_top(l, Vector2i(x, z));
+				const float lo = range.lo, hi = range.hi;
 				const double nx = CLAMP(double(cam.x), double(r.position.x), double(r.position.x + ps)) - cam.x;
 				const double nz = CLAMP(double(cam.z), double(r.position.y), double(r.position.y + ps)) - cam.z;
 				const double fx = MAX(Math::abs(cam.x - r.position.x), Math::abs(cam.x - (r.position.x + ps)));
@@ -631,7 +668,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 					}
 				}
 				const double s = in_view ? 1.0 : 4.0;
-				const float mt = _max_tan(r);
+				const float mt = range.tan;
 				const double c = mt < 0.0f ? 1.0 : MAX(1.0 / Math::sqrt(1.0 + double(mt) * double(mt)), c_floor);
 				const double lo_d = 0.9 * t / (pix * s);
 				const double hi_d = 2.0 * t / (pix * s * c);
@@ -679,9 +716,12 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			for (int z = pz0; z <= pz1; z++) {
 				for (int x = px0; x <= px1; x++) {
 					const Rect2 r(x * ps, z * ps, ps, ps);
-					float slo[SIDES], shi[SIDES];
-					uint8_t face;
-					_side_range(r, slo, shi, face);
+					const PageRange &range = _page_range_side(l, Vector2i(x, z));
+					if (range.face == 0) {
+						continue;
+					}
+					const float *slo = range.side_lo, *shi = range.side_hi;
+					const uint8_t face = range.face;
 					for (int sd_i = 0; sd_i < SIDES; sd_i++) {
 						if (!(face & (1 << sd_i)) || slo[sd_i] > shi[sd_i]) {
 							continue;
