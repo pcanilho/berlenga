@@ -9,6 +9,7 @@ uniform vec3 tint = vec3(0.25, 0.45, 0.9);
 uniform float density = 0.004;
 uniform float cover = 1.0; // 0: a clear sky
 uniform float time_scale = 1.0;
+uniform float drift = 0.0; // m, how far the wind has carried the clouds along x
 uniform bool show_cost = false; // the steps marched, summed over the segments: R = steps / 192
 
 const int STEPS = 48;
@@ -29,6 +30,7 @@ vec4 march_segment(vec3 dir, vec3 eye, float t0, float dt, int first, int last, 
 		steps++;
 		float t = t0 + (float(i) + 0.5) * dt;
 		vec3 p = eye + dir * t;
+		p.x -= drift;
 		float hf = (p.y - BASE) / (TOP - BASE);
 		float n = textureLod(noise_tex, p.xz * 0.00012 + vec2(TIME * 0.01 * time_scale, 0.0), 0.0).r;
 		float n2 = textureLod(noise_tex, p.xz * 0.0007 + vec2(hf * 0.3, 0.0), 0.0).r;

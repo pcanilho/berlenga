@@ -2607,6 +2607,8 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		}
 		// A cut or a respawn: last frame's clouds are another place's, and bent to this one's view they would stand in it for a
 		// second with torn edges. Not a fast flight's slow frame, whose clouds the reprojection follows.
+		// The clouds' own drift counts too: carried 200 m a frame by a fast weather clock, a history that followed them was torn
+		// (29 dB from the settled sky), and one frame's pixels, interpolated, are soft but right (39 dB).
 		if (jump && moved > size.y / 16) {
 			state->valid = false;
 		}

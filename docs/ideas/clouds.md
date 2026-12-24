@@ -2412,7 +2412,9 @@ Two pictures of a 4090 run, each taken after the camera had been put elsewhere, 
 - The history followed the camera however far it went. 600 m to the side under a layer 1500 m up, it bent the clouds of the old
   place over the new view and kept them for a second. Unreal and Unity drop the history at a camera cut, which their games or
   cameras announce. Here a move of over 50 m in a frame, by which the layer also moves more than a sixteenth of the picture, starts the
-  history again. A fast flight's slow frame stays under it, and a turn alone never counts: the history is right there.
+  history again. A fast flight's slow frame stays under it, and a turn alone never counts: the history is right there. The clouds'
+  own drift counts as well. Under a fast weather clock (`--drift=200`, metres a frame) the history starts again on every frame and
+  the sky is one frame's pixels, interpolated: soft, 39 dB from the settled sky. Followed at that speed, the history was torn, 28 to 29 dB.
 - The mask of the hidden sky is read where a pixel's direction was, the history where its cloud was. After a jump these
   are different places: a pixel could be left out as hidden and have its history off the screen, so nothing was drawn at
   all. Hidden sky is now skipped only while the layer moves by no more than a block of the mask, and a pixel without

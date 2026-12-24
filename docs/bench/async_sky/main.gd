@@ -23,6 +23,8 @@ extends Node3D
 # respawn puts it; --jump-turn=D: and turned by D degrees. The clouds' layer is 1500 m up (the --segments sky).
 # --whip=F: from frame F the camera turns by --whip-turn=D degrees (default 9) a frame for 10 frames, past the ridge.
 # --form=F: a clear sky until frame F, then the clouds are there (--segments), as when the weather's clock runs fast.
+# --drift=M: the wind carries the clouds (--segments) by M metres a frame, as under a fast weather clock; --drift-at=F: they
+# stand where they are at frame F, so the settled sky to compare with.
 # --time-scale=S: how fast the test sky moves (default 1; far faster than clouds do).
 # --shots=A,B,..: frames saved to --out with _A, _B.. before .png. --still: the camera does not turn. --move=M: it moves M
 # metres a frame. Compare with RD_SKY_SKIP_HIDDEN=0; RD_PIPELINE_STATS=1 --gpu-profile counts the passes' work.
@@ -32,6 +34,7 @@ var _wall: Node3D # --wall
 var cam: Camera3D
 var _weather_sky: Material # --weather-sky
 var _form_sky: ShaderMaterial # --form
+var _drift_sky: Sky # --drift
 
 
 func _ready() -> void:
@@ -130,6 +133,8 @@ func _ready() -> void:
 
 	if kv.has("jump") or kv.has("whip"):
 		RenderingServer.sky_set_reprojection_layer(sky.get_rid(), Vector3(), 1500.0)
+	if kv.has("drift"):
+		_drift_sky = sky
 	cam = Camera3D.new()
 	cam.fov = 70
 	add_child(cam)
@@ -196,6 +201,10 @@ func _pose(f: int) -> void:
 		cam.rotation_degrees.y += float(kv.get("whip-turn", "9")) * clampi(f - int(kv["whip"]) + 1, 0, 10)
 	if _form_sky:
 		_form_sky.set_shader_parameter("cover", 1.0 if f >= int(kv["form"]) else 0.0)
+	if _drift_sky:
+		var drift := float(kv["drift"]) * int(kv.get("drift-at", str(f)))
+		_drift_sky.sky_material.set_shader_parameter("drift", drift)
+		RenderingServer.sky_set_reprojection_layer(_drift_sky.get_rid(), Vector3(drift, 0.0, 0.0), 1500.0)
 
 
 # Shader TIME from the bench's own clock (RenderingServer.set_shader_time(), fork): TIME-driven animation (wind, water,

@@ -760,6 +760,23 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		echo "$name: $cmp_out"
 		echo "$cmp_out" | grep -q ' PASS' && ! echo "$cmp_out" | grep -q ' FAIL' || j_fail="$j_fail $name(still)"
 	done
+	# A fast weather clock carries the clouds 200 m a frame, a jump on every frame: 39 dB from the settled sky of clouds that
+	# stand where these are by then. A history that followed them there was torn: 28 to 29.
+	at=100
+	for stand in "" "--drift-at=$at"; do
+		log="$OUT/smoke_sky_drift${stand:+_at}.log"
+		# shellcheck disable=SC2086 # the bench's arguments
+		launch_watched 600 300 "$log" "$BAD_J" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/async_sky --rendering-driver vulkan \
+			--rendering-method mobile --fixed-fps 30 -- --segments --still --density=0.02 --time-scale=0 --drift=200 $stand \
+			--shots=$at --frames=$((at + 2)) --out="$OUT/smoke_sky_drift${stand:+_at}.png" --res=640x360
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_J" "$log"; then
+			j_fail="$j_fail drift(rc=$rc)"
+		fi
+	done
+	cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_sky_drift" "$OUT/smoke_sky_drift_at" "$at" --min-psnr 34)"
+	echo "drift: $cmp_out"
+	echo "$cmp_out" | grep -q ' PASS' && ! echo "$cmp_out" | grep -q ' FAIL' || j_fail="$j_fail drift(still)"
 	bench_restore docs/bench/async_sky
 	if [ -n "$j_fail" ]; then
 		result FAIL "smoke clouds after a jump:$j_fail (see $OUT/smoke_sky_jump_*.log)"
