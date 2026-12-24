@@ -5081,6 +5081,7 @@ Dictionary GroundSurface3D::get_patch_stats() const {
 		merged += b;
 	}
 	Dictionary d;
+	d["shown"] = int(mesh_instance && mesh_instance->is_visible()); // hidden far from the camera and where no ground has loaded
 	d["triangles"] = get_patch_triangle_count();
 	d["triangles_all_fine"] = m.n > 0 ? m.capacity / 3 : patch_triangles;
 	d["fine_tiles"] = get_fine_tile_count();

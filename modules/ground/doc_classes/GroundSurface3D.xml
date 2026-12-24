@@ -174,7 +174,7 @@
 		<method name="get_gpu_water_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				How often the standing water ran on the graphics card and why. [code]steps[/code] is [method get_gpu_water_steps], [code]of[/code] how many steps could have run it. The other keys split [code]steps[/code] by the first reason that held: [code]runoff[/code] (water flowing over the ground), [code]rain[/code], [code]standing[/code] (water seen, or poured) and [code]seeping[/code] (a print deep enough for ground water).
+				How often the standing water ran on the graphics card and why. [code]steps[/code] is [method get_gpu_water_steps], [code]of[/code] how many steps could have run it, counted for each print field (two a physics step with [member near_field] on). The other keys split [code]steps[/code] by the first reason that held: [code]runoff[/code] (water flowing over the ground), [code]rain[/code], [code]standing[/code] (water seen, or poured) and [code]seeping[/code] (a print deep enough for ground water).
 			</description>
 		</method>
 		<method name="get_gpu_water_steps" qualifiers="const">
@@ -227,7 +227,7 @@
 		<method name="get_patch_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				What the patch around the center is drawn with now. [code]triangles[/code] is [method get_patch_triangle_count], [code]triangles_all_fine[/code] what it would be with [member ProjectSettings.ground/patch/fine_triangles_where_marked] and [member ProjectSettings.ground/patch/large_triangles_where_even] off. [code]fine_tiles[/code] of [code]tiles[/code] square metres in the middle keep the fine triangles, for [code]fine_for_prints[/code] (prints, ruts and water), [code]fine_for_ripples[/code], [code]fine_for_cracks[/code], [code]fine_for_ledges[/code] or [code]fine_settling[/code] (needed within the last second). [code]merged_blocks[/code] of [code]blocks[/code] are drawn with large triangles.
+				What the patch around the center is drawn with now. [code]shown[/code] is 1, or 0 while the patch is hidden (far from the camera, or no ground loaded), when none of it is drawn. [code]triangles[/code] is [method get_patch_triangle_count], [code]triangles_all_fine[/code] what it would be with [member ProjectSettings.ground/patch/fine_triangles_where_marked] and [member ProjectSettings.ground/patch/large_triangles_where_even] off. [code]fine_tiles[/code] of [code]tiles[/code] square metres in the middle keep the fine triangles, for [code]fine_for_prints[/code] (prints, ruts and water), [code]fine_for_ripples[/code], [code]fine_for_cracks[/code], [code]fine_for_ledges[/code] or [code]fine_settling[/code] (needed within the last second); all five are 0 where that setting is off and every tile is fine. [code]merged_blocks[/code] of [code]blocks[/code] are drawn with large triangles.
 			</description>
 		</method>
 		<method name="get_patch_triangle_count" qualifiers="const">
