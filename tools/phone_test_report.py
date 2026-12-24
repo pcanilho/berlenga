@@ -100,12 +100,20 @@ def heat(p_shots, p_dir):
 
 # --hints: the same shot with Android's performance hints on, off, off and on, and what the engine says it reported (--verbose).
 def hints(p_shots, p_dir):
+    scales, scale = [], "" # Of dynamic resolution at each row's end (--verbose).
+    for line in open(os.path.join(p_dir, "log.txt"), errors="replace"):
+        if found := re.search(r"DYNRES scale [0-9.]+ -> ([0-9.]+)", line):
+            scale = found[1]
+        elif re.search(r'MOBILE_SMOKE measured .*"hints":', line):
+            scales.append(scale)
     rows = [[s["shot"].removeprefix("hints_"), "on" if s["hints"] else "off", "%.2f" % s["gpu_ms"], "%.2f" % s["cpu_ms"],
              "%.1f" % s["frame_ms"], "%.1f" % s["slowest_ms"]] for s in p_shots if "hints" in s]
+    for row, found in zip(rows, scales):
+        row.append(found if "scaled" in row[0] else "")
     if not rows:
         return ""
     said = [line.split("Android performance hints: ", 1)[1].strip() for line in open(os.path.join(p_dir, "log.txt"), errors="replace") if "Android performance hints: " in line]
-    return table(["Shot", "Performance hints", "GPU ms", "CPU ms", "frame ms", "slowest ms"], rows) + "\n\nThe engine on its hints: " + (" ".join(said[:2] + said[-2:]) or "nothing")
+    return table(["Shot", "Performance hints", "GPU ms", "CPU ms", "frame ms", "slowest ms", "render scale at the end"], rows) + "\n\nThe engine on its hints: " + (" ".join(said[:2] + said[-2:]) or "nothing")
 
 
 # What the driver allows, of vulkan.json, and decides which path a feature takes.
