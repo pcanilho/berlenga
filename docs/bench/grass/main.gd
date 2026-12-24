@@ -30,9 +30,10 @@ extends Node3D
 #                    tools/split_shot_log.py LOG cuts the launch's log into one log per shot for tools/perf_gate.py
 #                    --parts-thin=K on a later shot sets every vegetation mesh's parts thinning (keep K of its part
 #                    records per level of detail) for that shot: the parts' share of a pass (GRASS_PARTS_THIN).
-#                    --plant-shader=rest|lean|rest,lean on a later shot redraws the same plants with cheaper shaders, to
+#                    --plant-shader=rest|lean|filter (or several) on a later shot redraws the same plants with cheaper shaders, to
 #                    tell what a pass waits for (GRASS_PLANT_SHADER): rest = no wind, bend or card reduction (short vertex
-#                    work, same outputs), lean = a flat fragment (same vertex work, few outputs left to write).
+#                    work, same outputs), lean = a flat fragment (same vertex work, few outputs left to write),
+#                    filter = tree leaves no longer thin casters: every path traced shadow ray runs their shader.
 #   --spp=N          path tracing samples (default 16)
 #   --pt-debug=N     Environment.pathtracing_debug_mode N (24: timing heatmap, where the trace spends its time)
 #   --pt-mesh-lod    rendering/pathtracing/mesh_lod on: the path tracer traces each mesh at the raster's LOD (A/B)
@@ -5090,7 +5091,7 @@ func _shot_plant_shader(p_modes: String) -> void:
 			if sp != null:
 				for m in sp.get_meshes() + sp.get_near_meshes():
 					_plant_shaders_of(m as ArrayMesh, shaders)
-	var edited := {"rest": 0, "lean": 0}
+	var edited := {"rest": 0, "lean": 0, "filter": 0}
 	for sh: Shader in shaders:
 		var code := sh.code
 		if modes.has("rest"):
@@ -5098,6 +5099,11 @@ func _shot_plant_shader(p_modes: String) -> void:
 			var c := code.replace("vec3 pose = plant_pose(", "vec3 pose = rest_v; if (false) plant_pose(").replace("vec3 prev = plant_pose(", "vec3 prev = rest_v; if (false) plant_pose(")
 			c = c.replace("float fs = INSTANCE_STATE_VALID ?", "float fs = true ? 0.0 : INSTANCE_STATE_VALID ?")
 			edited["rest"] += int(c != code)
+			code = c
+		if modes.has("filter") and code.contains("float fs = INSTANCE_STATE_VALID"):
+			# Tree leaves as before they were thin casters (docs/ideas/thin-shadow-casters.md, "Tree leaves").
+			var c := code.replace("rt_thin_caster, ", "")
+			edited["filter"] += int(c != code)
 			code = c
 		if modes.has("lean"):
 			var from := code.find("void fragment()")
@@ -5118,7 +5124,7 @@ func _shot_plant_shader(p_modes: String) -> void:
 		if code != sh.code:
 			_plant_shader_saved[sh] = sh.code
 			sh.code = code
-	print("GRASS_PLANT_SHADER %s: %d plant shaders, rest edits %d, lean edits %d" % [p_modes, shaders.size(), edited["rest"], edited["lean"]])
+	print("GRASS_PLANT_SHADER %s: %d plant shaders, rest edits %d, lean edits %d, filter edits %d" % [p_modes, shaders.size(), edited["rest"], edited["lean"], edited["filter"]])
 
 
 func _plant_shaders_of(p_mesh: ArrayMesh, r_shaders: Dictionary) -> void:

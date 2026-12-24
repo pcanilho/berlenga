@@ -166,6 +166,8 @@ public:
 	virtual void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height) = 0;
 	virtual Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size) = 0;
 	virtual void sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback) = 0;
+	virtual void shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) = 0;
+	virtual void shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) = 0;
 
 	/* COMPOSITOR EFFECT API */
 
@@ -404,6 +406,9 @@ public:
 	virtual void update() = 0;
 	virtual void render_probes() = 0;
 	virtual void update_visibility_notifiers() = 0;
+	// The GPU time of a viewport's frames, by the renderer's frame number, wanted where some work can wait for a cheaper one.
+	virtual bool viewport_wants_gpu_time(RID p_viewport) const = 0;
+	virtual void viewport_set_gpu_time(RID p_viewport, uint64_t p_frame, float p_msec) = 0;
 
 	// A viewport now needs motion vectors (TAA, a temporal upscaler): the renderer may start compiling the shader
 	// variants that draw them, so materials do not all compile them on the first frame that needs them.

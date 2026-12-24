@@ -46,6 +46,14 @@ if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
 // from its tile's slot. vertex() then runs on that record at rest (IN_RT_REST), with MODEL_MATRIX = node x record as
 // raster has it: the traced instance is node x record x RT_REST_TRANSFORM.
 mat4 rt_rest_shape_inverse = mat4(1.0);
+#ifdef RT_KEEP_USED
+// The values this copy keeps (RT_KEEP_0 to 2): in its capture's second block, or in its tile's rest records.
+uint64_t rt_keep_address = 0ul;
+if ((rt_geom.flags & (FLAG_CAPTURED | FLAG_REST)) == (FLAG_CAPTURED | FLAG_REST)) {
+	uint rt_keep_copy = instance_record(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+	rt_keep_address = rt_geom.vertex_address + uint64_t(rt_geom.rest_byte_offset) + uint64_t(rt_keep_copy) * 48ul;
+}
+#endif
 #ifdef RT_REST_VARIANTS
 if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 	// The row's record names its tile's slot; its place among the tile's rows (from the slot's first record) indexes
@@ -68,8 +76,20 @@ if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 			uintBitsToFloat(uvec4(rt_rest_shape.v[4], rt_rest_shape.v[5], rt_rest_shape.v[6], rt_rest_shape.v[7])),
 			uintBitsToFloat(uvec4(rt_rest_shape.v[8], rt_rest_shape.v[9], rt_rest_shape.v[10], rt_rest_shape.v[11])), vec4(0.0, 0.0, 0.0, 1.0)));
 	rt_rest_shape_inverse = inverse(rt_shape);
+#ifdef RT_KEEP_USED
+	// After the records (16 words a copy) and the live list (one).
+	rt_keep_address = rt_rest_records + (uint64_t(rt_rest_tile.v[6] / 16u) * 17ul + uint64_t(rt_instance_record) * 12ul) * 4ul;
+#endif
 	rt_geom.flags &= ~FLAG_INSTANCE_XFORM;
 	rt_in_rest = true;
+}
+#endif
+#ifdef RT_KEEP_USED
+if (rt_keep_address != 0ul) {
+	Uint32Buffer rt_kept = Uint32Buffer(rt_keep_address);
+	rt_keep_0 = uvec4(rt_kept.v[0], rt_kept.v[1], rt_kept.v[2], rt_kept.v[3]);
+	rt_keep_1 = uvec4(rt_kept.v[4], rt_kept.v[5], rt_kept.v[6], rt_kept.v[7]);
+	rt_keep_2 = uvec4(rt_kept.v[8], rt_kept.v[9], rt_kept.v[10], rt_kept.v[11]);
 }
 #endif
 // ASSEMBLY_CUSTOM as raster gives it: a mesh part's owner record's (FLAG_ASSEMBLY), else the MultiMesh record's own.
@@ -214,6 +234,12 @@ vec3 rt_captured_vertex = vertex;
 #ifdef RT_HIT_ATTRIBS_DECLARED
 // The hit point is already displaced: give vertex() the rest pose raster gives it, when the capture kept it
 // (shaders whose varyings, UV, UV2 or COLOR outlive vertex()). Otherwise vertex() sees the displaced point.
+#ifdef RT_KEEP_USED
+// No inputs were kept: vertex() has the values above instead.
+#if defined(RT_REST_VARIANTS) && !(defined(RT_HIT_WORK) && RT_HIT_WORK == 4)
+rt_rest_frame = rt_captured && (rt_geom.flags & FLAG_REST_VARIANT) != 0u;
+#endif
+#else
 if (rt_captured) {
 	vec3 rt_rest_vertex;
 	TBNResult rt_rest_tbn;
@@ -238,6 +264,7 @@ if (rt_captured) {
 #endif
 	}
 }
+#endif // RT_KEEP_USED
 #endif
 
 // Run vertex shader (computes varyings, may modify built-ins).

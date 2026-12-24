@@ -69,17 +69,18 @@ jobs:
             local name=$1 method=$2 sensitivity=$3 shots=$4
             shift 4
             printf '[rendering]\n\nvrs/adaptive_sensitivity=%s\n' "$sensitivity" > $scene/override.cfg
-            timeout 1500 "$godot" --path $scene --rendering-driver d3d12 --rendering-method "$method" --resolution 960x540 --fixed-fps 60 \
-              -- --shots="$shots" --out="$(cygpath -m "$PWD")/out/$name" "$@" > "out/$name.log" 2>&1 || status=1
+            timeout 1500 "$godot" --path $scene --rendering-driver d3d12 --rendering-method "$method" --audio-driver Dummy --resolution 960x540 --fixed-fps 60 \
+              -- --shots="$shots" --no-depth-test --frames=60 --out="$(cygpath -m "$PWD")/out/$name" "$@" > "out/$name.log" 2>&1 || status=1
             grep -E "MOBILE_VRS|PHONE_SCENE|ERROR|DYNRES" "out/$name.log" | sort | uniq -c | sort -k2,2 -s | head -40 || true
           }
-          all=still,turn,move,msaa,ssao,glow,glass
+          # Without a depth test: WARP stops in every draw that has one under a rate image (#822).
+          all=still,turn,msaa,glow,glass
           for method in mobile forward_plus; do
-            draw ${method}_on $method 0.04 $all --expect-coarse
+            draw ${method}_on $method 0.025 $all --expect-coarse
             draw ${method}_off $method 0 $all
-            BERLENGA_DYNRES_FORCE=0.75 draw ${method}_on $method 0.04 part --expect-coarse
+            BERLENGA_DYNRES_FORCE=0.75 draw ${method}_on $method 0.025 part --expect-coarse
             BERLENGA_DYNRES_FORCE=0.75 draw ${method}_off $method 0 part
-            python tools/vrs_compare.py out/${method}_on out/${method}_off ${all//,/ } part || status=1
+            python tools/vrs_compare.py out/${method}_on out/${method}_off ${all//,/ } part --sensitivity 0.025 || status=1
           done
           exit $status
 

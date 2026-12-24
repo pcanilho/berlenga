@@ -88,6 +88,10 @@ layout(push_constant, std430) uniform DrawCall {
 	uvec2 states_address;
 	uvec2 parts_address; // Not a part under records: any that can be read.
 	uint raster_pack; // Copies per workgroup, over 1 only for a level of one small meshlet.
+	uint raster_cull_list; // 1 + the draw's cull list offset, for the visibility IDs (compute_raster_visibility_inc.glsl).
+	uint raster_clusters; // Drawn by clusters: 1 + its first command, 0: whole.
+	uint raster_cluster_sums; // The first of its commands' sums.
+	uint raster_cluster_table; // The word of the meshlet buffer where the clusters' table starts.
 	uint raster_pad;
 #endif
 }
@@ -716,6 +720,21 @@ RasterVectors transforms;
 RasterVectors instance_states;
 RasterVectors assembly_parts;
 
+#elif defined(MODE_VISIBILITY_RESOLVE)
+
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+
+// One draw shades many MultiMeshes: each pixel sets its own (visibility_resolve_inc.glsl).
+// clang-format off
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer VisibilityResolveVectors {
+	vec4 data[];
+};
+// clang-format on
+VisibilityResolveVectors transforms;
+VisibilityResolveVectors instance_states;
+VisibilityResolveVectors assembly_parts;
+
 #else
 
 layout(set = 2, binding = 0, std430) restrict readonly buffer Transforms {
@@ -738,7 +757,7 @@ layout(set = 2, binding = 2, std430) restrict readonly buffer AssemblyParts {
 }
 assembly_parts;
 
-#endif // USE_COMPUTE_RASTER
+#endif // !USE_COMPUTE_RASTER && !MODE_VISIBILITY_RESOLVE
 
 #define ASSEMBLY_PART_COUNT (draw_call.assembly & 0xFFFFFFu)
 #define ASSEMBLY_PART_STRIDE ((draw_call.assembly >> 24u) & 7u)

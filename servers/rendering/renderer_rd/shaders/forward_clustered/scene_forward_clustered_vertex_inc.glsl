@@ -279,6 +279,12 @@ void vertex_shader(vec3 vertex_input,
 #ifdef RT_REST_TRANSFORM_USED
 	mat4 rt_rest_transform = mat4(1.0);
 #endif
+// RT_KEEP_0 to 2: only the path tracer's captures and rest records read them.
+#ifdef RT_KEEP_USED
+	uvec4 rt_keep_0 = uvec4(0u);
+	uvec4 rt_keep_1 = uvec4(0u);
+	uvec4 rt_keep_2 = uvec4(0u);
+#endif
 
 	float roughness_highp = 1.0;
 
@@ -434,6 +440,9 @@ void vertex_shader(vec3 vertex_input,
 #endif
 
 #ifdef MODE_RT_CAPTURE
+#ifdef RT_KEEP_USED
+	rt_capture_store_kept(rt_keep_0, rt_keep_1, rt_keep_2);
+#endif
 	if (rt_capture_records()) {
 #if defined(RT_REST_VARIANT_USED) && defined(RT_REST_TRANSFORM_USED)
 		rt_capture_store_record(rt_rest_variant, rt_rest_transform, sc_multimesh() && rt_capture_is_non_finite(matrix[3].xyz));
@@ -819,7 +828,11 @@ void vertex_stage_main() {
 	{
 		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
 		// Each entry: the record's index, its visibility range fade in the top byte (multimesh_cull.glsl, step 4).
+#ifdef MODE_VISIBILITY_RESOLVE
+		const uint cull_list = 0u; // The pixel's ID names the record itself, and the prepass has cut its fade.
+#else
 		uint cull_list = floatBitsToUint(instances.data[draw_instance].compressed_aabb_position_pad.w);
+#endif
 		// A mesh part under MultiMesh records draws records x part records instances: the record's slot, then the part.
 		uint raw_instance = uint(RAW_INSTANCE_INDEX);
 		// Its draw's records start at its band's list start (band x count x views); each draws the first
@@ -857,6 +870,21 @@ void vertex_stage_main() {
 		// A GPU-culled record's key: its slot in the job's list region (draw's list start + record), unique per job
 		// and band. The visible-record filter (multimesh_cull.glsl, step 5j) marks what reached a pixel.
 		visibility_key = (sc_multimesh() && cull_list != 0u) ? (0x80000000u | (cull_list - 1u + uint(vertex_instance_index))) : 0u;
+		// A draw the visibility resolve shades (RenderForwardClustered::_visibility_resolve_records()): the push constant
+		// says how many bits its triangle takes (bits 0-4, 8 at least) and its LOD band (bits 5-7). The key, from bit 31:
+		// 11, the record (and its part, or its cluster) and the band, then the triangle past its low byte, which the
+		// fragment stage adds. The record itself, not its place in the list: phase 2 of the prepass writes the lists again.
+		if ((draw_call.uv_offset & 0x80000000u) != 0u) {
+			uint named = uint(vertex_instance_index);
+			if (parts != 0u) {
+				named = named * kept + vertex_assembly_part;
+			} else {
+				// Each cluster has a list of its own, as long as the records.
+				const uint records = max(draw_call.assembly_band_parts, 1u);
+				named += ((record_slot - draw_call.assembly_band_base) / records) * records;
+			}
+			visibility_key = 0xC0000000u | (((named << 3u) | ((draw_call.uv_offset >> 5u) & 7u)) << ((draw_call.uv_offset & 31u) - 8u));
+		}
 #endif
 		// A lone mesh drawn by its clusters for the visibility resolve (docs/ideas/software-raster.md): the draw's first
 		// instance is the cluster's first triangle in the cluster index buffer, so the triangle IDs name the surface's

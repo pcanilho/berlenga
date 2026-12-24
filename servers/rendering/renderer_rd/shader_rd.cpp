@@ -31,6 +31,7 @@
 #include "shader_rd.h"
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/object/worker_thread_pool.h"
@@ -673,7 +674,56 @@ void ShaderRD::_compile_variant_publish(const String &p_key, const Vector<uint8_
 	shared_variants_cond.notify_all();
 }
 
-Vector<String> ShaderRD::version_build_variant_stage_sources(RID p_version, int p_variant) {
+String ShaderRD::_setting_define_line(const SettingDefine &p_define, const Variant &p_value) {
+	// The setting's name makes the line one of a kind, so _for_export() finds it in a whole source.
+	return "\n" + p_define.define(p_value) + " // " + p_define.setting + "\n";
+}
+
+String ShaderRD::setting_define(const String &p_setting, SettingDefineFunc p_define) {
+	SettingDefine setting_define;
+	setting_define.setting = p_setting;
+	setting_define.define = p_define;
+	setting_define.line = _setting_define_line(setting_define, GLOBAL_GET(p_setting));
+	setting_define.export_line = setting_define.line;
+	for (const SettingDefine &E : setting_defines) {
+		if (E.line == setting_define.line) {
+			// Another shader's. One setting can't switch two different defines off: their lines would read the same.
+			ERR_FAIL_COND_V(E.define != p_define, E.line);
+			return E.line;
+		}
+	}
+	setting_defines.push_back(setting_define);
+	return setting_define.line;
+}
+
+Vector<String> ShaderRD::get_define_settings() {
+	Vector<String> settings;
+	for (const SettingDefine &E : setting_defines) {
+		if (!settings.has(E.setting)) {
+			settings.push_back(E.setting);
+		}
+	}
+	return settings;
+}
+
+void ShaderRD::set_export_settings(const HashMap<String, Variant> &p_values) {
+	for (SettingDefine &E : setting_defines) {
+		const Variant *value = p_values.getptr(E.setting);
+		E.export_line = value ? _setting_define_line(E, *value) : E.line;
+	}
+}
+
+String ShaderRD::_for_export(const String &p_text) {
+	String text = p_text;
+	for (const SettingDefine &E : setting_defines) {
+		if (E.export_line != E.line) {
+			text = text.replace(E.line, E.export_line);
+		}
+	}
+	return text;
+}
+
+Vector<String> ShaderRD::version_build_variant_stage_sources(RID p_version, int p_variant, bool p_for_export) {
 	Version *version = version_owner.get_or_null(p_version);
 	ERR_FAIL_NULL_V(version, Vector<String>());
 
@@ -684,7 +734,13 @@ Vector<String> ShaderRD::version_build_variant_stage_sources(RID p_version, int 
 	CompileData compile_data;
 	compile_data.version = version;
 	compile_data.group = variant_to_group[p_variant];
-	return _build_variant_stage_sources(p_variant, compile_data);
+	Vector<String> sources = _build_variant_stage_sources(p_variant, compile_data);
+	if (p_for_export) {
+		for (String &source : sources) {
+			source = _for_export(source);
+		}
+	}
+	return sources;
 }
 
 RenderingServerTypes::ShaderNativeSourceCode ShaderRD::version_get_native_source_code(RID p_version) {
@@ -813,14 +869,14 @@ RenderingServerTypes::ShaderNativeSourceCode ShaderRD::version_get_native_source
 	return source_code;
 }
 
-String ShaderRD::version_get_cache_file_relative_path(RID p_version, int p_group, const String &p_api_name) {
+String ShaderRD::version_get_cache_file_relative_path(RID p_version, int p_group, const String &p_api_name, bool p_for_export) {
 	Version *version = version_owner.get_or_null(p_version);
 	ERR_FAIL_NULL_V(version, String());
 
-	return _get_cache_file_relative_path(version, p_group, p_api_name);
+	return _get_cache_file_relative_path(version, p_group, p_api_name, p_for_export);
 }
 
-String ShaderRD::_version_get_sha1(Version *p_version) const {
+String ShaderRD::_version_get_sha1(Version *p_version, bool p_for_export) const {
 	StringBuilder hash_build;
 
 	hash_build.append("[uniforms]");
@@ -854,7 +910,11 @@ String ShaderRD::_version_get_sha1(Version *p_version) const {
 	}
 	for (int i = 0; i < p_version->custom_defines.size(); i++) {
 		hash_build.append("[custom_defines:" + itos(i) + "]");
-		hash_build.append(p_version->custom_defines[i].get_data());
+		if (p_for_export) {
+			hash_build.append(_for_export(String::utf8(p_version->custom_defines[i].get_data())));
+		} else {
+			hash_build.append(p_version->custom_defines[i].get_data());
+		}
 	}
 
 	return hash_build.as_string().sha1_text();
@@ -863,9 +923,10 @@ String ShaderRD::_version_get_sha1(Version *p_version) const {
 static const char *shader_file_header = "GDSC";
 static const uint32_t cache_file_version = 4;
 
-String ShaderRD::_get_cache_file_relative_path(Version *p_version, int p_group, const String &p_api_name) {
-	String sha1 = _version_get_sha1(p_version);
-	return name.path_join(group_sha256[p_group]).path_join(sha1) + "." + p_api_name + ".cache";
+String ShaderRD::_get_cache_file_relative_path(Version *p_version, int p_group, const String &p_api_name, bool p_for_export) {
+	String sha1 = _version_get_sha1(p_version, p_for_export);
+	const String group_hash = p_for_export ? _build_group_sha256(p_group, _for_export(String::utf8(general_defines.get_data()))) : group_sha256[p_group];
+	return name.path_join(group_hash).path_join(sha1) + "." + p_api_name + ".cache";
 }
 
 String ShaderRD::_get_cache_file_path(Version *p_version, int p_group, const String &p_api_name, bool p_user_dir) {
@@ -1202,6 +1263,20 @@ bool ShaderRD::version_is_group_compiled(RID p_version, int p_group) {
 	return version->valid;
 }
 
+bool ShaderRD::version_is_compile_finished(RID p_version) {
+	Version *version = version_owner.get_or_null(p_version);
+	ERR_FAIL_NULL_V(version, true);
+
+	MutexLock lock(*version->mutex);
+	for (int i = 0; i < version->group_compilation_tasks.size(); i++) {
+		const WorkerThreadPool::GroupID task = version->group_compilation_tasks[i];
+		if (task != 0 && !WorkerThreadPool::get_singleton()->is_group_task_completed(task)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool ShaderRD::version_free(RID p_version) {
 	if (version_owner.owns(p_version)) {
 		Version *version = version_owner.get_or_null(p_version);
@@ -1348,6 +1423,32 @@ void ShaderRD::initialize(const Vector<String> &p_variant_defines, const String 
 	}
 }
 
+String ShaderRD::_build_group_sha256(int p_group, const String &p_general_defines) const {
+	const LocalVector<int> &variants = group_to_variant_map[p_group];
+	StringBuilder hash_build;
+
+	hash_build.append("[base_hash]");
+	hash_build.append(base_sha256);
+	hash_build.append("[general_defines]");
+	hash_build.append(p_general_defines);
+	hash_build.append("[group_id]");
+	hash_build.append(itos(p_group));
+	for (uint32_t i = 0; i < variants.size(); i++) {
+		hash_build.append("[variant_defines:" + itos(variants[i]) + "]");
+		hash_build.append(variant_defines[variants[i]].text.get_data());
+	}
+
+	for (const uint64_t dyn_buffer : dynamic_buffers) {
+		hash_build.append("[dynamic_buffer]");
+		hash_build.append(uitos(dyn_buffer));
+	}
+	if (raster_set_layouts) {
+		hash_build.append("[raster_set_layouts]");
+	}
+
+	return hash_build.as_string().sha256_text();
+}
+
 void ShaderRD::_initialize_cache() {
 	shader_cache_user_dir_valid = !shader_cache_user_dir.is_empty();
 	shader_cache_res_dir_valid = !shader_cache_res_dir.is_empty();
@@ -1356,28 +1457,7 @@ void ShaderRD::_initialize_cache() {
 	}
 
 	for (const KeyValue<int, LocalVector<int>> &E : group_to_variant_map) {
-		StringBuilder hash_build;
-
-		hash_build.append("[base_hash]");
-		hash_build.append(base_sha256);
-		hash_build.append("[general_defines]");
-		hash_build.append(general_defines.get_data());
-		hash_build.append("[group_id]");
-		hash_build.append(itos(E.key));
-		for (uint32_t i = 0; i < E.value.size(); i++) {
-			hash_build.append("[variant_defines:" + itos(E.value[i]) + "]");
-			hash_build.append(variant_defines[E.value[i]].text.get_data());
-		}
-
-		for (const uint64_t dyn_buffer : dynamic_buffers) {
-			hash_build.append("[dynamic_buffer]");
-			hash_build.append(uitos(dyn_buffer));
-		}
-		if (raster_set_layouts) {
-			hash_build.append("[raster_set_layouts]");
-		}
-
-		group_sha256[E.key] = hash_build.as_string().sha256_text();
+		group_sha256[E.key] = _build_group_sha256(E.key, String::utf8(general_defines.get_data()));
 
 		if (!shader_cache_user_dir.is_empty()) {
 			// Validate if it's possible to write to all the directories required by in the user directory.

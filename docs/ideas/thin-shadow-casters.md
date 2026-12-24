@@ -42,7 +42,8 @@ S needs no shader. T is small, and only T needs one.
 - A light's shadow ray draws once. With probability `1 - share` it traces as usual and stops at the first blade: it
   returns S. With probability `share` it traces with `NoOpaque`, filters through blades as before, and divides what
   it finds past at least one of them by the share: it returns S + T / share. The mean is S + T. No extra ray.
-- **Which surfaces.** Custom shaders say so (`rt_thin_caster`: the meadow's and crops' blades, PlantGenerator's herbs).
+- **Which surfaces.** Custom shaders say so (`rt_thin_caster`: the meadow's and crops' blades, PlantGenerator's herbs,
+  TreeGenerator's leaves while they pass at most 0.25 of the light; see "Tree leaves").
   A BaseMaterial3D is one when its back light times its albedo colour is at most 0.25 and it has no backlight texture.
   Never one with alpha scissor, blending, fade, transmission or a medium: glass, curtains and lamp shades filter every
   ray as before.
@@ -242,3 +243,34 @@ Its cards let up to 0.17 through, more than grass:
   1.90 before, 2.24 now. ReSTIR PT, mean 0.00 % before and now, RMS 2.00 before, 2.39 now.
 
 Open: the 4090's time and the picture after Ray Reconstruction (pc-jobs/next-batch-thin-share.md).
+
+## Tree leaves (24 Dec)
+
+TreeGenerator's leaves were left out by mistake. Their material starts as a BaseMaterial3D and becomes a custom shader
+(`_flutter_material()`), which does not carry the BaseMaterial3D rule over, so every sun ray that met a leaf ran its
+fragment(). Counted in the bamboo meadow by following each path through the frame's own structure
+(BERLENGA_PT_RAY_COST's rays, with the real material classes and surface sides): 0.19 leaf shaders a sun ray from the
+camera's hit and 0.29 to 0.33 after a bounce, about half of them in tree leaves, although grass covers most of the view.
+
+- `_leaves_are_thin_casters()` applies the same bound, 0.25: the leaf colour, or the season's turned colour with the light
+  a dead leaf passes, times the material's tint and backlight. Dark green leaves pass 0.05 to 0.2. Pale broad leaves (beech 0.30)
+  and bright autumn crowns (aspen, wild cherry) pass more and filter every ray as before, as do cut-out leaf cards and leaves
+  with a backlight texture.
+- Pictures, a back-lit crown filling the frame (docs/bench/trees, sun at 30 degrees behind it, 192x108 on lavapipe, share
+  0.25; error of a 4 sample picture against 96 samples a pixel over five frames, of 255). The mean holds and the raw
+  noise rises by 8 %, inside the bound as past it, so what Ray Reconstruction makes of such a crown is still to be judged:
+
+  | leaf | light through | mean before / after | error before / after |
+  |---|---|---|---|
+  | oak, the palest found inside the bound | 0.249 | 0.1594 / 0.1593 | 19.7 / 21.2 |
+  | beech, forced past it | 0.298 | 0.1808 / 0.1807 | 20.3 / 22.0 (23.1 at a share of 0.1) |
+
+  A chance to filter that follows each material's own light would add less; it needs the ray to know the leaf first.
+- Leaves that burn discard, so the engine takes them as cut out and not as thin while the fire's code is in the shader.
+- Counted again with the change, structure built at 1920x1080: the shadow rays that do not filter run 0.000 leaf shaders
+  from the camera's hit instead of 0.118. After a bounce, at a share of 0.1, 59 % of 8x4 pixel groups hold a ray that runs
+  one; with the trees left as they were it is 76 to 81 %.
+- The meadow's three 4090 times at shares of 0.05, 0.25 and 1 (19.69, 22.5, 25.92 ms) lie on a line over the counted share
+  of 4x2 pixel groups in which a sun ray runs a leaf shader, within 0.03 ms: 14.0 ms + 7.1 ms a unit. That is three points
+  and the best of four measures tried, so it is a prediction to test: 22.5 ms becomes 20.9 with this change, and 17.5 with
+  a share of 0.1 as well.

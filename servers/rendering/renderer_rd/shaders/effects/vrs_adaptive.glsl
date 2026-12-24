@@ -16,6 +16,16 @@
 // frame N's tiles are carried forward by frame N's own depth (MODE_KEEP, at the end of frame N, five points a tile), each
 // into the four tiles around where it lands, the finest rate winning (the scatter with an atomic of FSR 2's "Reconstruct
 // previous depth", which carries depth the same way).
+//
+// A coarse tile can't be measured by its own picture: pixels inside a fragment are equal and the textures' mips a level or
+// two blurrier, so detail that needs full rate reads as smooth and the tile would stay coarse for good. So MODE_RATE writes
+// down the error each tile was judged by (tile_carried) and MODE_ANALYSE keeps it while the tile is coarse, unless even the
+// coarse picture shows more. One coarse tile in REFRESH_PERIOD takes a turn at full rate and is measured afresh.
+//
+// Under a moving camera the rate follows the worst error at a tile's samples, but only one point's error is carried on: the
+// worst of the worst, frame after frame, would spread over the screen a tile a frame. The point is another one every frame
+// (stochastic filtering, Pharr et al. 2024, by the R2 sequence, Roberts 2018), the same in every tile, so the errors move
+// as a whole and on average as fast as the camera; a fixed centre would hold still below half a tile a frame.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -25,14 +35,18 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 #define MAX_TILE 32
 
 layout(set = 0, binding = 0) uniform sampler2D source_image;
-layout(rgba16f, set = 0, binding = 1) uniform restrict writeonly image2D tile_stats;
+layout(rgba16f, set = 0, binding = 1) uniform restrict writeonly image2D tile_stats; // xy: E / (mean luma + l), z: mean luma, w: 1
+layout(set = 0, binding = 2) uniform sampler2D tile_carried; // MODE_RATE's, of this frame
+
+#define FLAG_DECODE_SRGB 1u // The source holds sRGB-encoded colour (the tonemapper's output for an SDR target).
+#define FLAG_CARRIED 2u // MODE_RATE ran this frame.
 
 layout(push_constant, std430) uniform Params {
 	ivec2 render_size; // The part of the internal-size buffers drawn this frame, at the origin (dynamic resolution).
 	ivec2 tile_size; // The rate image's texel, in internal pixels.
 	vec2 source_scale; // Source pixels per rendered pixel (an upscaled output is measured at the rendered pixels' stride).
-	uint decode_srgb; // The source holds sRGB-encoded colour (the tonemapper's output for an SDR target).
-	uint pad;
+	uint flags;
+	float environment_luminance; // l (Yang et al. eq. 15)
 }
 params;
 
@@ -61,7 +75,7 @@ void main() {
 			if (all(lessThan(p, params.render_size))) {
 				ivec2 sp = min(ivec2((vec2(p) + 0.5) * params.source_scale), src_max);
 				vec3 c = texelFetch(source_image, sp, 0).rgb;
-				if (params.decode_srgb != 0) {
+				if ((params.flags & FLAG_DECODE_SRGB) != 0u) {
 					c = srgb_to_linear(clamp(c, vec3(0.0), vec3(1.0)));
 				}
 				l = clamp(dot(c, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
@@ -117,7 +131,9 @@ void main() {
 		vec4 o = vec4(0.0); // w = 0: no pixel, the tile stays at full rate
 		if (red_count[0] > 0.0) {
 			vec2 e = vec2(red_n[0].x > 0.0 ? sqrt(red[0].x / red_n[0].x) : 0.0, red_n[0].y > 0.0 ? sqrt(red[0].y / red_n[0].y) : 0.0);
-			o = vec4(e, red[0].z / red_count[0], 1.0);
+			float mean = red[0].z / red_count[0];
+			vec4 carried = (params.flags & FLAG_CARRIED) != 0u ? texelFetch(tile_carried, tile, 0) : vec4(0.0, 0.0, 1.0, 1.0);
+			o = vec4(max(carried.xy, e / max(mean + params.environment_luminance, 1e-6) * carried.zw), mean, 1.0);
 		}
 		imageStore(tile_stats, tile, o);
 	}
@@ -160,10 +176,12 @@ void main() {
 #define FLAG_STATS 8u // count the tiles per rate (BERLENGA_VRS_STATS)
 #define FLAG_FAR 16u // with FLAG_REPROJECT, no depth: every point is far, which is exact for a turning camera
 #define FLAG_MOVED 32u // MODE_MOVE carried frame N's tiles to this frame: read them in place
+#define FLAG_ACCUMULATED 64u // the analysed picture is accumulated over frames (TAA, DLSS, FSR 2)
 
 layout(set = 0, binding = 0) uniform sampler2D tile_stats;
 layout(set = 0, binding = 1) uniform sampler2D depth_buffer; // MODE_RATE: this frame's; MODE_MOVE: MODE_KEEP's tile_depths of frame N
-// Per tile of this frame, the worst error ratio along x and along y of what landed there (float bits, 0: nothing did).
+// Per tile of this frame, the worst error ratio along x and along y of what landed there, then the ratios of the carried
+// point that landed there (float bits, 0: nothing did).
 layout(set = 0, binding = 4, std430) buffer restrict Moved {
 	uint data[];
 }
@@ -171,6 +189,9 @@ moved;
 
 #ifdef MODE_RATE
 layout(r8ui, set = 0, binding = 2) uniform restrict writeonly uimage2D rate_image;
+// For this frame's MODE_ANALYSE. xy: the error the tile carries on, 0 where its picture is to be measured afresh.
+// zw: what the picture's own differences count for: a fragment w pixels wide shows an even ramp's slope sqrt(w) too high.
+layout(rgba16f, set = 0, binding = 5) uniform restrict writeonly image2D tile_carried;
 layout(set = 0, binding = 3, std430) buffer restrict Stats {
 	uint counts[16];
 }
@@ -183,12 +204,18 @@ layout(push_constant, std430) uniform Params {
 	ivec2 tile_size;
 	ivec2 render_size; // The part of the internal-size buffers this frame draws, at the origin (dynamic resolution).
 	float sensitivity; // t (Yang et al. eq. 15)
-	float environment_luminance; // l
+	float pad;
 	uint flags;
-	uint pad;
+	uint frame;
 	ivec2 analysed_size; // The part frame N drew: tile_stats' grid.
 }
 params;
+
+// This frame's carried point, in pixels from the tile's corner: a pixel's centre.
+vec2 carried_point() {
+	vec2 u = vec2(uvec2(params.frame * 3242174889u, params.frame * 2447445414u) >> 8u) / 16777216.0;
+	return floor(u * vec2(params.tile_size)) + 0.5;
+}
 
 #endif // MODE_RATE || MODE_MOVE
 
@@ -201,22 +228,32 @@ void main() {
 	}
 	vec4 s = texelFetch(tile_stats, tile, 0);
 	// A tile without a pixel, or ratios of 1 and more, are full rate wherever they land.
-	vec2 ratio = s.w < 0.5 ? vec2(1.0) : clamp(s.xy / max(params.sensitivity * (s.z + params.environment_luminance), 1e-6), vec2(1e-6), vec2(1.0));
+	vec2 ratio = s.w < 0.5 ? vec2(1.0) : clamp(s.xy / max(params.sensitivity, 1e-6), vec2(1e-6), vec2(1.0));
 	uvec2 bits = floatBitsToUint(ratio);
 	ivec2 drawn = min((params.render_size + params.tile_size - 1) / params.tile_size, params.tiles);
-	for (int i = 0; i < 5; i++) {
-		vec2 px = min((vec2(tile) + TILE_SAMPLES[i]) * vec2(params.tile_size), vec2(params.analysed_size) - 0.5);
-		float depth = max(texelFetch(depth_buffer, ivec2(tile.x * 5 + i, tile.y), 0).x, 1e-6); // the sky (0, reverse Z) as a far point
+	for (int i = 0; i < 6; i++) { // The last: the carried point, at the centre's depth.
+		vec2 px = i < 5 ? (vec2(tile) + TILE_SAMPLES[i]) * vec2(params.tile_size) : vec2(tile * params.tile_size) + carried_point();
+		px = min(px, vec2(params.analysed_size) - 0.5);
+		float depth = max(texelFetch(depth_buffer, ivec2(tile.x * 5 + i % 5, tile.y), 0).x, 1e-6); // the sky (0, reverse Z) as a far point
 		vec4 clip = params.reprojection * vec4(px / vec2(params.analysed_size) * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
 		if (clip.w <= 0.0) {
 			continue; // now behind the camera
 		}
-		vec2 to = clamp((clip.xy / clip.w * 0.5 + 0.5) * vec2(params.render_size) / vec2(params.tile_size) - 0.5, vec2(-2.0), vec2(params.tiles) + 2.0);
-		ivec2 base = ivec2(floor(to));
+		vec2 to = clamp((clip.xy / clip.w * 0.5 + 0.5) * vec2(params.render_size) / vec2(params.tile_size), vec2(-2.0), vec2(params.tiles) + 2.0);
+		if (i == 5) {
+			ivec2 t = ivec2(floor(to));
+			if (all(greaterThanEqual(t, ivec2(0))) && all(lessThan(t, drawn))) {
+				int at = (t.y * params.tiles.x + t.x) * 4 + 2;
+				atomicMax(moved.data[at], bits.x);
+				atomicMax(moved.data[at + 1], bits.y);
+			}
+			continue;
+		}
+		ivec2 base = ivec2(floor(to - 0.5));
 		for (int j = 0; j < 4; j++) {
 			ivec2 t = base + ivec2(j & 1, j >> 1);
 			if (all(greaterThanEqual(t, ivec2(0))) && all(lessThan(t, drawn))) {
-				int at = (t.y * params.tiles.x + t.x) * 2;
+				int at = (t.y * params.tiles.x + t.x) * 4;
 				atomicMax(moved.data[at], bits.x);
 				atomicMax(moved.data[at + 1], bits.y);
 			}
@@ -233,6 +270,11 @@ void main() {
 // The quarter rate's error relative to the half rate's (eq. 14, fitted to the 1/f spectrum of natural images).
 const float QUARTER_K = 2.13;
 
+// A coarse tile shades at full rate for one turn in this many, each tile of a 4 x 4 block at its own: 1/16 of what coarse
+// rates save. A turn is one frame, or as many as an accumulated picture needs to show the detail again.
+const uint REFRESH_PERIOD = 16u;
+const uint REFRESH_ACCUMULATED_FRAMES = 8u;
+
 // x, y: the worst error ratio E / tau of the tile's samples in frame N (>= 1: full rate); returns false where a sample
 // has no analysis (off the previous screen, or the tile had no pixel).
 bool tile_ratio(ivec2 p_prev_tile, out vec2 r_ratio) {
@@ -241,7 +283,7 @@ bool tile_ratio(ivec2 p_prev_tile, out vec2 r_ratio) {
 		return false;
 	}
 	if ((params.flags & FLAG_MOVED) != 0u) {
-		int at = (p_prev_tile.y * params.tiles.x + p_prev_tile.x) * 2;
+		int at = (p_prev_tile.y * params.tiles.x + p_prev_tile.x) * 4;
 		uvec2 bits = uvec2(moved.data[at], moved.data[at + 1]);
 		r_ratio = bits.x == 0u ? vec2(1e6) : uintBitsToFloat(bits);
 		return bits.x != 0u; // nothing landed: just revealed
@@ -251,8 +293,7 @@ bool tile_ratio(ivec2 p_prev_tile, out vec2 r_ratio) {
 		r_ratio = vec2(1e6);
 		return false;
 	}
-	float tau = params.sensitivity * (s.z + params.environment_luminance); // Weber's law (eq. 15)
-	r_ratio = s.xy / max(tau, 1e-6);
+	r_ratio = s.xy / max(params.sensitivity, 1e-6); // Weber's law (eq. 15): tau = t (I + l), I + l divided out already
 	return true;
 }
 
@@ -271,20 +312,23 @@ void main() {
 	}
 	if (any(greaterThanEqual(tile * params.tile_size, params.render_size))) {
 		imageStore(rate_image, tile, uvec4(0)); // Past the drawn part: full rate, not counted.
+		imageStore(tile_carried, tile, vec4(0.0, 0.0, 1.0, 1.0));
 		return;
 	}
 	int lx = 0;
 	int ly = 0;
 	vec2 worst = vec2(1e6);
+	vec2 judged = vec2(1e6); // The carried point's: the error to carry on while the tile is coarse.
 	if ((params.flags & FLAG_VALID) != 0u && params.sensitivity > 0.0) {
-		// Five samples: the tile's centre and four inset corners, each reprojected into frame N (camera motion; a
+		// Six samples: the tile's centre, four inset corners and the carried point, each reprojected into frame N (camera motion; a
 		// disocclusion or a sample off the previous screen keeps the tile at full rate, as Yang et al. section 4).
 		vec2 rendered = vec2(params.render_size);
 		bool ok = true;
 		worst = vec2(0.0);
 		ivec2 centre_prev = tile; // In frame N's grid, which another render size lays out differently.
-		for (int i = 0; i < 5 && ok; i++) {
-			vec2 px = min((vec2(tile) + TILE_SAMPLES[i]) * vec2(params.tile_size), rendered - 0.5);
+		for (int i = 0; i < 6 && ok; i++) {
+			vec2 px = i < 5 ? (vec2(tile) + TILE_SAMPLES[i]) * vec2(params.tile_size) : vec2(tile * params.tile_size) + carried_point();
+			px = min(px, rendered - 0.5);
 			vec2 uv = px / rendered;
 			vec2 prev_uv = uv;
 			if ((params.flags & FLAG_REPROJECT) != 0u) {
@@ -309,6 +353,12 @@ void main() {
 			vec2 r;
 			ok = tile_ratio(prev_tile, r);
 			worst = max(worst, r);
+			judged = r;
+		}
+		if ((params.flags & FLAG_MOVED) != 0u && ok) {
+			int at = (tile.y * params.tiles.x + tile.x) * 4 + 2;
+			uvec2 bits = uvec2(moved.data[at], moved.data[at + 1]);
+			judged = bits.x == 0u ? worst : uintBitsToFloat(bits); // No carried point landed (moving closer spreads them).
 		}
 		if (ok) {
 			lx = axis_level(worst.x);
@@ -339,6 +389,20 @@ void main() {
 	// 1 x 4 and 4 x 1 are not shading rates.
 	lx = min(lx, ly + 1);
 	ly = min(ly, lx + 1);
+	vec4 carried = vec4(0.0, 0.0, 1.0, 1.0);
+	if (lx + ly > 0) {
+		uint turn_frames = (params.flags & FLAG_ACCUMULATED) != 0u ? REFRESH_ACCUMULATED_FRAMES : 1u;
+		uint slot = ((uint(tile.x) & 3u) + 4u * (uint(tile.y) & 3u)) * 7u; // * 7: the turns jump about in the block.
+		bool refresh = (params.frame / turn_frames + slot) % REFRESH_PERIOD == 0u;
+		if (refresh) {
+			lx = 0;
+			ly = 0;
+		}
+		if (!refresh || params.frame % turn_frames != turn_frames - 1u) {
+			carried = vec4(judged * params.sensitivity, exp2(-0.5 * vec2(lx, ly)));
+		}
+	}
+	imageStore(tile_carried, tile, carried);
 	// VK_KHR_fragment_shading_rate attachment texel: (log2(width) << 2) | log2(height).
 	uint rate = (uint(lx) << 2) | uint(ly);
 	imageStore(rate_image, tile, uvec4(rate));

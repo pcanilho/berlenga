@@ -1566,6 +1566,31 @@ void RendererSceneRenderRD::material_set_use_debanding(bool p_enable) {
 	_update_shader_quality_settings();
 }
 
+String RendererSceneRenderRD::get_radiance_array_define() {
+	return ShaderRD::setting_define("rendering/reflections/sky_reflections/texture_array_reflections", [](const Variant &p_value) {
+		return bool(p_value) ? String("#define USE_RADIANCE_OCTMAP_ARRAY") : String();
+	});
+}
+
+String RendererSceneRenderRD::get_setting_defines() {
+	String defines = get_radiance_array_define();
+	defines += ShaderRD::setting_define("rendering/reflections/sky_reflections/roughness_layers", [](const Variant &p_value) {
+		return "#define MAX_ROUGHNESS_LOD " + itos(int(p_value) - 1) + ".0";
+	});
+	defines += ShaderRD::setting_define("rendering/shading/overrides/force_vertex_shading", [](const Variant &p_value) {
+		return bool(p_value) ? String("#define USE_VERTEX_LIGHTING") : String();
+	});
+	defines += ShaderRD::setting_define("rendering/reflections/specular_occlusion/enabled", [](const Variant &p_value) {
+		return bool(p_value) ? String() : String("#define SPECULAR_OCCLUSION_DISABLED");
+	});
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+	defines += ShaderRD::setting_define("rendering/textures/streaming/enabled", [](const Variant &p_value) {
+		return bool(p_value) ? String("#define TEXTURE_STREAMING") : String();
+	});
+#endif
+	return defines;
+}
+
 int RendererSceneRenderRD::get_roughness_layers() const {
 	return sky.roughness_layers;
 }
@@ -1896,6 +1921,29 @@ void RendererSceneRenderRD::set_debug_draw_mode(RSE::ViewportDebugDraw p_debug_d
 void RendererSceneRenderRD::update() {
 	sky.update_dirty_skys();
 	_sync_volumetric_fog_sampling_setting();
+	_update_shader_replacements();
+}
+
+void RendererSceneRenderRD::shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) {
+	shader_replacements.push_back({ p_shader, p_replaced_shader, RID(), true, p_callback });
+}
+
+void RendererSceneRenderRD::shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) {
+	shader_replacements.push_back({ p_shader, RID(), p_mesh, p_traced, p_callback });
+}
+
+void RendererSceneRenderRD::_update_shader_replacements() {
+	for (uint32_t i = 0; i < shader_replacements.size();) {
+		const PendingReplacement &replacement = shader_replacements[i];
+		if (!replacement.callback.is_valid()) {
+			shader_replacements.remove_at_unordered(i); // Whoever asked is gone.
+		} else if (replacement.mesh.is_valid() ? _shader_ready_for_mesh(replacement.shader, replacement.mesh, replacement.traced) : _shader_replacement_ready(replacement.shader, replacement.replaced_shader)) {
+			MessageQueue::get_main_singleton()->push_callable(replacement.callback);
+			shader_replacements.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
 }
 
 // The project setting wins whenever it changes; environment_set_volumetric_fog_sampling() overrides it until then.
@@ -2139,7 +2187,7 @@ bool RendererSceneRenderRD::is_vrs_supported() const {
 
 BitField<RSE::RenderingNotReadyReason> RendererSceneRenderRD::get_not_ready_reasons() {
 	BitField<RSE::RenderingNotReadyReason> reasons = 0;
-	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0) {
+	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0 || rendering_shader_replacements_pending.get() > 0) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
 	}
 	if (RendererRD::MeshStorage::get_singleton()->get_cluster_builds_pending() > 0) {
@@ -2259,7 +2307,7 @@ void RendererSceneRenderRD::init() {
 	}
 
 	if (is_volumetric_supported()) {
-		RendererRD::Fog::get_singleton()->init_fog_shader(RendererRD::LightStorage::get_singleton()->get_max_directional_lights(), get_roughness_layers(), is_using_radiance_octmap_array());
+		RendererRD::Fog::get_singleton()->init_fog_shader(RendererRD::LightStorage::get_singleton()->get_max_directional_lights());
 	}
 
 	RSG::camera_attributes->camera_attributes_set_dof_blur_bokeh_shape(RSE::DOFBokehShape(int(GLOBAL_GET("rendering/camera/depth_of_field/depth_of_field_bokeh_shape"))));

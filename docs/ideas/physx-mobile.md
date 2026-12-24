@@ -79,13 +79,13 @@ the Mobile renderer on Linux x86_64 with a software GPU. None has run on a phone
 | `SoftBody3D` | XPBD solver on the processor | always there | `phone_cloth` |
 | `PhysXSkinnedCloth3D` (garments) | compute, 3 storage buffers | always there with Vulkan or Metal | `phone_cloth` |
 | `PhysXHair3D` (strands) | compute, 15 storage buffers | not drawn, with a warning | `phone_cloth` |
-| `PhysXParticleFluid3D`, `PhysXGranular3D` | MLS-MPM in compute, 14 storage buffers | nothing simulated, with a warning | `phone_fluid` |
+| `PhysXParticleFluid3D`, `PhysXGranular3D` | MLS-MPM in compute, 12 storage buffers | nothing simulated, with a warning | `phone_fluid` |
 | Screen-space liquid look | compute, 32-bit image atomics | drawn as an isosurface, with a warning | `phone_fluid` |
 | `PhysXWaterSurface3D`, `PhysXBuoyancy3D` | compute + processor | flat water | `phone_water` |
 | Lens dirt, flare, light shafts | same picture as Forward+ | highlights over 2.0 clip in Mobile's colour buffer; HDR 2D lifts that | `phone_lens` |
 | Flow smoke and fire | compute, see "Flow on phones" | inert, with a warning | see "Flow on phones" |
 | PXTGI, GPU rigid bodies | no | warns | |
-| 32-bit Android | no PhysX at all: PhysX 5 has no 32-bit build | the engine falls back to its default physics and warns | `UNSUPPORTED` |
+| 32-bit Android | no PhysX at all: PhysX 5 has no 32-bit build | the engine falls back to its default physics and warns, and so does the export | `UNSUPPORTED` |
 
 Storage buffers a shader stage: Vulkan promises 4, the Android Vulkan Profile 2025 asks for 35, and it covers 80% of
 devices ([Android Vulkan Profiles](https://developer.android.com/ndk/guides/graphics/android-vulkan-profile)). Before
@@ -101,6 +101,9 @@ bit over 200 frames on lavapipe, and a frame costs the same there.
 Hair had grown to 24, exactly what many Adreno phones allow, so one more would have switched it off there. The seven
 arrays of the groom as built are now one buffer and the four of the skinning binding another: 15. What the shader writes
 keeps its own buffers. The strands are the same bit for bit in four scenes on lavapipe.
+
+Fluids and sand declared 15 with foam or a drawn surface (this table said 14). The sparse grid's block count, block keys
+and hash are now ranges of one buffer: 12, and 9 for the passes that only move particles.
 
 A script that reads a cloth or sets a property of it every tick from `_physics_process` waits for its solver there, so
 that cloth gains nothing from the worker thread.
@@ -139,7 +142,8 @@ The first two are unchanged code: their difference is the machine's noise.
   position is the same bit for bit over 1,500 steps, on both. Where fewer than a quarter of the points were clear, as in
   a cloth that lies flat, the runs rest for 15 steps, so it costs what it did. Runs of 8 and 32 gained about the same.
   Test: `docs/bench/cloth_touch`.
-- Left on the main thread: about 0.4 ms a curtain to rebuild its drawn mesh.
+- Its drawn mesh is written once a picture, after the last physics step before it (24 Dec), not after every step: at two
+  steps a frame a cloth of 1,000 points spends 0.07 ms a step on it instead of 0.11. Motion and picture are the same.
 - The caustics map of `PhysXWaterSurface3D` was 2048 pixels wide on phones too, 32 MB written a frame.
   `physics/physx_3d/water/caustics_map_size` is 512 there now, with a grid to match. Desktop keeps 2048.
 - The liquid grid's block pool stays under 128 MB a buffer on phones, the storage buffer range Vulkan promises.

@@ -4,7 +4,7 @@
 		Procedural grass blades around the camera, with wind, clumps and LOD.
 	</brief_description>
 	<description>
-		Grows real blade geometry in square tiles around the current camera, out to [member radius]. Blades sit on a jittered world grid seeded by position, so the same ground always grows the same blades; neighbouring blades are grouped into clumps that share height, facing, lean and dryness. Where a [TerrainDataMap3D] is set in [member data_map], blades stand on its height and [member rules] (a [PlantSpecies]) decides where they grow (slope, wetness, water depth, distance to water); without one they grow flat at this node's height.
+		Grows real blade geometry in square tiles around the current camera, out to [member radius]. Blades sit on a jittered world grid seeded by position, so the same ground always grows the same blades; neighbouring blades are grouped into clumps that share height, lean and dryness. Where a [TerrainDataMap3D] is set in [member data_map], blades stand on its height and [member rules] (a [PlantSpecies]) decides where they grow (slope, wetness, water depth, distance to water); without one they grow flat at this node's height.
 			Each blade is a quadratic Bezier strip bent in the vertex shader by the wind from [WeatherMap3D] when one is present, else by [member fallback_wind], with its length preserved. Far tiles keep fewer blades (by a fixed rank per blade, so thinning never reshuffles) and widen them to keep the coverage. Rain from the weather map darkens and smooths the blades, and bodies in [member trample_group] lay them down (see [member trample_enabled]). Tiles are ordinary MultiMeshes, so the path tracer sees every blade.
 	</description>
 	<tutorials>
@@ -331,10 +331,10 @@
 			Blade colour at the root.
 		</member>
 		<member name="blade_pose_state" type="bool" setter="set_blade_pose_state" getter="is_blade_pose_state" default="true">
-			With [member blade_state]: the instance state holds each blade's whole pose (its height, width, lean after the wind, trampling, snow, lodging, deer beds, flood, fire and hay, its outer-band scale and its ground lifts: 96 bytes a blade), so every pass's vertex only bends the blade. Off: only the wind and the terracette step (32 bytes a blade), the rest worked out per vertex. A different shader: changing it rebuilds the field.
+			With [member blade_state]: the instance state holds each blade's whole pose (its height, width, lean after the wind, trampling, snow, lodging, deer beds, flood, fire and hay, its outer-band scale and its ground lifts) and what its colour needs (the colour field, grazing, wetness, frost and the like): 128 bytes a blade, so every pass's vertex only bends the blade. Off: only the wind and the terracette step (32 bytes a blade), the rest worked out per vertex. A different shader: changing it rebuilds the field.
 		</member>
 		<member name="blade_state" type="bool" setter="set_blade_state" getter="is_blade_state" default="true">
-			Each blade's wind (the weather's gust waves through the blade's oscillator) and its terracette step, or its whole pose ([member blade_pose_state]), worked out once per blade per frame in compute (the MultiMesh instance state), not for each of its vertices in every pass. Same formulas; off for an A/B. Plain blades only (not crops); the Forward+ renderer.
+			Each blade's wind (the weather's gust waves through the blade's oscillator) and its terracette step, or its whole pose ([member blade_pose_state]), worked out once per blade per frame in compute (the MultiMesh instance state), not for each of its vertices in every pass. Same formulas; off for an A/B. Plain blades only (not crops); the Forward+ and Mobile renderers.
 		</member>
 		<member name="burn_recovery" type="float" setter="set_burn_recovery" getter="get_burn_recovery" default="2.0">
 			Years the sward takes to grow back over burnt ground ([code]WorldFire.burn_age_at[/code]): gone on a fresh burn, short sparse blades first (a fifth of their height at five months, about half by a year), full cover after this many years (2: a year after a grassland wildfire bare ground is up by half). The rules' [member PlantSpecies.burn_recovery] wins when it is set. 0 leaves the grass blind to fire. The ages are read once a bake, so a live fire shows after the next [method rebuild].
@@ -358,7 +358,7 @@
 			Drylands: no blades (near tiles, far rings or far shell) on the climate's bare soil patches, the same pattern the terrain material draws its bare soil from ([member TerrainMaterial3D.climate_bare_soil]): bare where a two-octave value noise falls under the quantile of the bare share the year's rain gives (0.9 at 200 mm to 0 at 700 mm). In the shaders, so it costs no rebuild. Off for crop fields. No climate: no effect.
 		</member>
 		<member name="clump_size" type="float" setter="set_clump_size" getter="get_clump_size" default="1.2">
-			Size of a clump, in metres. Blades in a clump share height, facing, lean and dryness.
+			Size of a clump, in metres. Blades in a clump share height, lean and dryness; each faces its own way, and neighbouring clumps grow into each other.
 		</member>
 		<member name="color_variation" type="float" setter="set_color_variation" getter="get_color_variation" default="0.5">
 			How much blade colour varies: large patches and single blades drift towards yellower or bluer greens and lighter or darker values. 0 gives every blade the same colours.

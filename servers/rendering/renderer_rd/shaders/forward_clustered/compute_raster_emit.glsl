@@ -5,7 +5,8 @@
 #VERSION_DEFINES
 
 // Lays what scene_compute_raster.glsl drew into the pass, in its draw list: MODE_DEPTH, one full-screen triangle that
-// writes the depth buffer's pixels; MODE_BIG, the triangles too large for compute, from their clip positions.
+// writes the depth buffer's pixels; MODE_BIG, the triangles too large for compute, from their clip positions. With
+// MODE_VISIBILITY, the camera's prepass, both write the visibility IDs beside the depth.
 
 layout(push_constant, std430) uniform Params {
 	ivec2 origin; // The pass's rectangle in the framebuffer.
@@ -21,7 +22,7 @@ params;
 
 struct RasterBig {
 	vec4 clip[3];
-	uvec4 view; // x: 1 + the view (0: none), y: the record's fade, the draw's RASTER_FLAG_* from bit 8
+	uvec4 view; // x: 1 + the view (0: none), y: the record's fade, the draw's RASTER_FLAG_* from bit 8, z: MODE_VISIBILITY, the pixel's low 32 bits
 };
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer RasterBigList {
@@ -29,6 +30,10 @@ layout(set = 0, binding = 0, std430) restrict readonly buffer RasterBigList {
 	RasterBig triangles[];
 }
 big;
+
+#ifdef MODE_VISIBILITY
+layout(location = 2) out flat uint name_interp;
+#endif
 
 layout(set = 0, binding = 1, std430) restrict readonly buffer ShadowViewRects {
 	uvec4 records;
@@ -55,6 +60,9 @@ void main() {
 	vec4 position = t.clip[gl_VertexIndex % 3];
 	gl_Position = culled ? vec4(0.0, 0.0, 0.0, 1.0) : position;
 	fade_interp = t.view.y & 0xFFu;
+#ifdef MODE_VISIBILITY
+	name_interp = t.view.z;
+#endif
 	origin_interp = vec2(0.0);
 	gl_ClipDistance[0] = 1.0;
 	gl_ClipDistance[1] = 1.0;
@@ -85,20 +93,33 @@ void main() {
 
 #VERSION_DEFINES
 
+#ifdef MODE_VISIBILITY
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#endif
+
 layout(push_constant, std430) uniform Params {
 	ivec2 origin;
 	ivec2 size;
 	uint view_records;
 	uint depth_offset;
-	uint pad1;
+	uint batches; // MODE_VISIBILITY: the pass's.
 	uint pad2;
 }
 params;
+
+#ifdef MODE_VISIBILITY
+#include "compute_raster_visibility_inc.glsl"
+
+layout(location = 0) out uvec2 visibility_id_output;
+#endif
 
 #ifdef MODE_BIG
 
 layout(location = 0) in flat uint fade_interp;
 layout(location = 1) in flat vec2 origin_interp;
+#ifdef MODE_VISIBILITY
+layout(location = 2) in flat uint name_interp;
+#endif
 
 void main() {
 	if (fade_interp != 0u) {
@@ -110,6 +131,30 @@ void main() {
 			discard;
 		}
 	}
+#ifdef MODE_VISIBILITY
+	visibility_id_output = raster_visibility_id(name_interp, params.batches);
+#endif
+}
+
+#elif defined(MODE_VISIBILITY)
+
+layout(set = 0, binding = 0, std430) restrict readonly buffer RasterDepth {
+	uint64_t data[];
+}
+raster_depth;
+
+void main() {
+	ivec2 p = ivec2(gl_FragCoord.xy) - params.origin;
+	if (any(greaterThanEqual(p, params.size))) {
+		discard;
+	}
+	const uint64_t pixel = raster_depth.data[params.depth_offset + uint(p.y * params.size.x + p.x)];
+	const uint name = uint(pixel & 0xFFFFFFFFul);
+	if (name == 0u) {
+		discard;
+	}
+	gl_FragDepth = uintBitsToFloat(uint(pixel >> 32u));
+	visibility_id_output = raster_visibility_id(name, params.batches);
 }
 
 #else
