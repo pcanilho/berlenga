@@ -54,6 +54,8 @@ private:
 	jmethodID _get_screen_DPI = nullptr;
 	jmethodID _get_scaled_density = nullptr;
 	jmethodID _get_screen_refresh_rate = nullptr;
+	jmethodID _get_screen_max_refresh_rate = nullptr;
+	jmethodID _set_preferred_frame_rate = nullptr;
 	jmethodID _get_unique_id = nullptr;
 	jmethodID _show_keyboard = nullptr;
 	jmethodID _hide_keyboard = nullptr;
@@ -77,6 +79,8 @@ public:
 	int get_screen_dpi();
 	float get_scaled_density();
 	float get_screen_refresh_rate(float fallback);
+	float get_screen_max_refresh_rate(float p_fallback);
+	void set_preferred_frame_rate(float p_frame_rate);
 	TypedArray<Rect2> get_display_cutouts();
 	Rect2i get_display_safe_area();
 	String get_unique_id();
