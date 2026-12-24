@@ -274,7 +274,8 @@ traced. Two faults, both at rough and dark surfaces:
 - Grass, leaves and hair are narrower than a block: the pixel gathered from lands on another blade every frame, nothing
   passes those tests and the light starts anew each time. Where all nine fail, the 16 nearest blocks at about the same
   distance serve, without the normal: AC Shadows' cure for its vegetation (Leblanc and Conte, SIGGRAPH 2025 Advances,
-  "Vegetation disocclusion": no normal weight, relaxed test, 16 pixels for 4), which there goes by a material mask.
+  "Vegetation disocclusion": no normal weight, relaxed test, 16 pixels for 4), which there goes by a material mask. A
+  wall that comes free behind a moving object may take the object's light this way for a few frames, as before.
 - Tried and dropped: reading the history at the block's own centre. It ends the blur, but still pictures turned blotchy.
 - The raster frame dims indirect specular by how dark the ambient light is (its stand-in for occlusion). The tier's
   reflected light already is what reaches the surface, so it was dimmed twice. For the tier's share only the
@@ -314,9 +315,11 @@ material that brings a feature none had (hair or skin, snow, mud). The tier then
 that variant was built (seconds), which showed as a flash. Now the last variant goes on gathering until the new one
 holds every material, picked as the path tracer picks its stand-in. It may also go on without the feature that has just
 come back: for a few seconds the gathered light misses that alone. Epic names the same aim for Unreal ("keep rendering
-the previous material while the new one is compiling", "Game engines and shader stuttering", 2025). The very first
-gather waits until its variant holds every material: rays pass through surfaces whose hit group is missing.
-Test: `docs/bench/rt_gi_switch`, a closed room where a variant is built mid-run.
+the previous material while the new one is compiling", "Game engines and shader stuttering", 2025). The first
+frames gather without showing it until every material they met is built (rays pass through surfaces whose hit group is
+missing), at most 10 s. They must gather: that is what registers the materials and starts their build.
+Test: `docs/bench/rt_gi_switch`, a closed room where a variant is built mid-run. Run it twice: a second launch starts
+from recorded materials.
 
 | room's light, linear | before the switch | while the variant builds |
 |---|---|---|

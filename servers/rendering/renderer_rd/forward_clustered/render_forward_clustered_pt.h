@@ -69,6 +69,8 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	// Pipeline flags of the last path-traced frame; traced with while a new variant builds on a worker.
 	uint32_t last_traced_rt_flags = UINT32_MAX;
 	uint32_t last_rt_gi_flags = UINT32_MAX; // the ray traced GI tier's
+	uint32_t rt_gi_warm_up_frames = 0; // frames gathered and not shown; UINT32_MAX: shown since
+	uint64_t rt_gi_warm_up_start = 0;
 
 	bool _setup_rt();
 	void _record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_traced_view);

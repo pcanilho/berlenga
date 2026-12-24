@@ -3,6 +3,7 @@ extends SceneTree
 # with sky light that the gathered light keeps out, so a frame that falls back to it shows. Once the light has settled, a
 # small object brings a feature no material had (subsurface scattering), which asks for another variant.
 #   berlenga --path docs/bench/rt_gi_switch --script switch.gd [-- --frames=200] [--stills=DIR]
+# Run it twice: the second launch starts from the materials and shaders the first one recorded, which takes another path.
 # Prints the room's light before and the brightest and darkest frame after, and exits with 1 when one is over 5% away.
 
 const SETTLE := 200
@@ -52,6 +53,12 @@ func _initialize() -> void:
 			position[axis] = side * 3.1
 			box(world, size, position, wall)
 	box(world, Vector3(1.4, 2.0, 1.4), Vector3(-0.8, -2.0, -0.8), wall)
+	# A material with a hit group of its own, which the first frames have to register and build.
+	var shader := Shader.new()
+	shader.code = "shader_type spatial;\nvoid fragment() { ALBEDO = vec3(0.5, 0.4, 0.3) + 0.1 * sin(UV.x * 40.0); ROUGHNESS = 0.8; }"
+	var own := ShaderMaterial.new()
+	own.shader = shader
+	box(world, Vector3(0.6, 0.6, 0.6), Vector3(1.6, -2.7, -1.6), own)
 	var lamp := OmniLight3D.new()
 	lamp.position = Vector3(1.0, 1.5, 0.5)
 	lamp.omni_range = 8.0
@@ -98,4 +105,11 @@ func _initialize() -> void:
 	print("RT_GI_SWITCH before %.4f, after %.4f to %.4f, %d frames without the variant: %s" % [before, low, high, missing, "steady" if steady else "JUMPED"])
 	if not built:
 		print("RT_GI_SWITCH no variant was built: nothing tested")
-	quit(0 if steady and built else 1)
+	# The gathered light must be the one that settled: the raster ambient would be just as steady.
+	ProjectSettings.set_setting("rendering/raytraced_gi/enabled", false)
+	for i in 4:
+		await process_frame
+	var ambient := light(get_root().get_texture().get_image())
+	var gathered := before < ambient * (1.0 - LIMIT)
+	print("RT_GI_SWITCH raster ambient %.4f: %s" % [ambient, "the light was gathered" if gathered else "NEVER GATHERED"])
+	quit(0 if steady and built and gathered else 1)
