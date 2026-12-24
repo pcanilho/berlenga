@@ -9,9 +9,9 @@ permissions:
 env:
   ENGINE: 2ef2914decc6c2807aa5db83c8e0d77389969434
 jobs:
-  linux:
-    name: Linux x86_64 editor
-    runs-on: ubuntu-22.04
+  ios:
+    name: iPhone release template (devices only)
+    runs-on: macos-26-intel
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -22,22 +22,95 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-linux-x86_64-editor-single|da001eafcaf742caa450a33d27876b2dbd68b10e
-          restore-keys: release-linux-x86_64-editor-single|
-      - uses: ./.github/actions/apt-update
-      - run: sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin
+          key: release-ios-templates|da001eafcaf742caa450a33d27876b2dbd68b10e
+          restore-keys: release-ios-templates|
       - uses: ./.github/actions/godot-deps
+      - run: sh misc/scripts/install_vulkan_sdk_macos.sh
+      # The commit has its own Flow shader patch (0018), so the headers have to come from its own Android job.
+      - name: Wait for Flow's shader headers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 90); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '[.artifacts[]|select(.name=="flow-generated")]|length' || echo 0)
+            [ "$n" = 1 ] && exit 0
+            sleep 60
+          done
+          exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
       - uses: ./.github/actions/physx-sdk
+        with:
+          platform: ios
+          flow-generated: ${{ runner.temp }}/flow-generated
       - name: Build
         run: |
-          scons platform=linuxbsd arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
-          strip bin/godot.linuxbsd.editor.x86_64
-          bin/godot.linuxbsd.editor.x86_64 --version
-          mkdir pkg && cp bin/godot.linuxbsd.editor.x86_64 LICENSE.txt COPYRIGHT.txt pkg/
-          cp bin/*.so pkg/ 2>/dev/null || true
-          ls -la pkg
+          scons platform=ios arch=arm64 target=template_release generate_bundle=yes optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=14 astcenc_export_templates=yes etcpak_export_templates=yes $PHYSX_SCONS_ARGS
+          lipo -info bin/libgodot.ios.template_release.arm64.a
+          mkdir -p tpl/templates && cp bin/godot_ios.zip tpl/templates/ios.zip
+          unzip -l tpl/templates/ios.zip | grep -E "libgodot|MoltenVK.*\.a"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ship-demo-linux-editor
-          path: pkg/
+          name: ship-demo-template-ios
+          path: tpl/
+          retention-days: 14
+  android:
+    name: Android arm64 release template
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.ENGINE }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: release-android-template_release-single|da001eafcaf742caa450a33d27876b2dbd68b10e
+          restore-keys: release-android-template_release-single|
+      - uses: ./.github/actions/godot-deps
+      - name: Android NDK
+        run: |
+          ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/physx-sdk
+        with:
+          platform: android
+      - name: Check and collect Flow's shader headers
+        run: |
+          cd ../physx-sdk/flow
+          # Libraries restored from the cache come without the sources; their key already holds the patch.
+          f=source/nvflowext/shaders/RadixSortPadCS.hlsl
+          if [ -f $f ]; then grep -n numthreads $f; grep -q "numthreads(512" $f; fi
+          mkdir -p "$RUNNER_TEMP/flow-generated" && cp -R _generated/linux-x86_64/release/. "$RUNNER_TEMP/flow-generated/"
+          ls -R "$RUNNER_TEMP/flow-generated" | grep RadixSortPad || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+          retention-days: 14
+      - name: Build
+        run: |
+          scons platform=android arch=arm64 target=template_release optimize=speed lto=none debug_symbols=no generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
+          find platform/android/java/lib/libs -name '*.so' -exec ls -la {} +
+      - name: Pack
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
+          cd platform/android/java
+          for attempt in 1 2 3 4; do
+            ./gradlew generateGodotTemplates --no-daemon && break
+            [ $attempt -lt 4 ] || exit 1
+            sleep $((attempt * 60))
+          done
+          cd ../../..
+          mkdir -p tpl/templates && cp bin/android_release.apk bin/android_source.zip tpl/templates/
+          unzip -l bin/android_release.apk | grep '\.so'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ship-demo-template-android
+          path: tpl/
           retention-days: 14
