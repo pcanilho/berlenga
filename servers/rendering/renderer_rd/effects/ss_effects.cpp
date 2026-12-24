@@ -558,8 +558,12 @@ RID SSEffects::normal_from_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 	MaterialStorage::store_camera(p_projection.inverse(), push_constant.inv_projection);
 	push_constant.size[0] = rendered.x;
 	push_constant.size[1] = rendered.y;
-	push_constant.pad[0] = 0;
-	push_constant.pad[1] = 0;
+	push_constant.pad = 0;
+	// Half-size SSAO gathers at a quarter of the pixels, the first two of every four each way (ssao.glsl, full_res_coord). Only
+	// the samples pattern's edges at High and above read more.
+	const bool quarter = ssao_half_size && (ssao_visibility_bitmask || ssao_quality <= RSE::ENV_SSAO_QUALITY_MEDIUM);
+	push_constant.quarter = quarter;
+	const Size2i threads = quarter ? Size2i(rendered.x / 4 * 2 + MIN(rendered.x % 4, 2), rendered.y / 4 * 2 + MIN(rendered.y % 4, 2)) : rendered;
 
 	RID shader = normal_from_depth_data.shader.version_get_shader(normal_from_depth_data.shader_version, 0);
 	RID nearest_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
@@ -571,7 +575,7 @@ RID SSEffects::normal_from_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, normal_from_depth_data.pipeline.get_rid());
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_depth, u_normal), 0);
 	RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(NormalFromDepthPushConstant));
-	RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.x, rendered.y, 1);
+	RD::get_singleton()->compute_list_dispatch_threads(compute_list, threads.x, threads.y, 1);
 	RD::get_singleton()->compute_list_end();
 	RD::get_singleton()->draw_command_end_label();
 

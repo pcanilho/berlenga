@@ -428,7 +428,8 @@ private:
 	struct NormalFromDepthPushConstant {
 		float inv_projection[16];
 		int32_t size[2];
-		uint32_t pad[2];
+		uint32_t quarter;
+		uint32_t pad;
 	};
 
 	struct NormalFromDepth {
