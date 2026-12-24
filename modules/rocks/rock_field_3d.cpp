@@ -9936,6 +9936,10 @@ static Vector3i rf_obstacle_zone(const Vector3i &p_cell, real_t p_cell_size) {
 }
 
 PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_size) {
+	// BERLENGA_SLOW_TICK_MS=N (the tree's slow step trace): a call longer than N ms prints its parts.
+	static const float slow_ms = OS::get_singleton()->get_environment("BERLENGA_SLOW_TICK_MS").to_float();
+	const uint64_t t_start = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
+	uint64_t t_key = t_start, t_load = t_start, t_place = t_start;
 	// The cells not cached yet: placed on the worker threads in batches (a whole-world query places thousands).
 	LocalVector<Vector3i> missing;
 	for (int l = 0; l < LAYER_MAX; l++) {
@@ -9961,7 +9965,12 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 	String cache_base;
 	HashMap<Vector3i, LocalVector<Vector3i>> zones; // zone: its missing cells, in order
 	HashMap<Vector3i, String> zone_names;
-	if (!missing.is_empty() && WorldCache::is_enabled() && _obstacle_cache_base(gen, cache_base)) {
+	const uint32_t asked = missing.size();
+	const bool keyed = !missing.is_empty() && WorldCache::is_enabled() && _obstacle_cache_base(gen, cache_base);
+	if (slow_ms > 0.0f) {
+		t_key = OS::get_singleton()->get_ticks_usec();
+	}
+	if (keyed) {
 		for (const Vector3i &k : missing) {
 			zones[rf_obstacle_zone(k, _cell_size(Layer(k.x)))].push_back(k);
 		}
@@ -10019,6 +10028,9 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 			}
 		}
 		missing = std::move(rest);
+	}
+	if (slow_ms > 0.0f) {
+		t_load = OS::get_singleton()->get_ticks_usec();
 	}
 	if (!missing.is_empty()) {
 		_prepare_rivers(); // read by the workers: built here, on the main thread, before any of them start
@@ -10113,6 +10125,9 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 		}
 		WorldCache::store("rocks", zn.value, data.ptr(), data.size());
 	}
+	if (slow_ms > 0.0f) {
+		t_place = OS::get_singleton()->get_ticks_usec();
+	}
 	PackedVector4Array out;
 	for (int l = 0; l < LAYER_MAX; l++) {
 		if (!layer_enabled[l] || (l == LAYER_CLIFF && !ledge_slabs) || _is_detail(l)) {
@@ -10131,6 +10146,12 @@ PackedVector4Array RockField3D::get_obstacles(const Rect2 &p_rect, real_t p_min_
 					}
 				}
 			}
+		}
+	}
+	if (slow_ms > 0.0f) {
+		const uint64_t now = OS::get_singleton()->get_ticks_usec();
+		if (double(now - t_start) / 1000.0 > slow_ms) {
+			print_line(vformat("ROCKS SLOW OBSTACLES: %.1f ms: key %.1f, read %.1f, placed %.1f, gathered %.1f; %d cells asked, %d of them placed", double(now - t_start) / 1000.0, double(t_key - t_start) / 1000.0, double(t_load - t_key) / 1000.0, double(t_place - t_load) / 1000.0, double(now - t_place) / 1000.0, asked, missing.size()));
 		}
 	}
 	return out;
