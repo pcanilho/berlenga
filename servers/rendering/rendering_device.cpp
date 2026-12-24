@@ -1661,7 +1661,9 @@ Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_build
 void RenderingDevice::_acceleration_structure_batch_divide() {
 	LocalVector<uint32_t> &piece_starts = acceleration_structure_batch.piece_starts;
 	piece_starts.clear();
-	const uint64_t piece_size = uint64_t(MAX(0, int(GLOBAL_GET_CACHED(int, "rendering/rendering_device/acceleration_structure/submission_scratch_size_mb")))) * 1000 * 1000;
+	// RD_AS_SUBMISSION_SCRATCH_KB overrides the setting, in kilobytes: the test scenes' batches are far below a megabyte.
+	static const uint64_t env_size = uint64_t(MAX(int64_t(0), OS::get_singleton()->get_environment("RD_AS_SUBMISSION_SCRATCH_KB").to_int())) * 1000;
+	const uint64_t piece_size = env_size > 0 ? env_size : uint64_t(MAX(0, int(GLOBAL_GET_CACHED(int, "rendering/rendering_device/acceleration_structure/submission_scratch_size_mb")))) * 1000 * 1000;
 	if (piece_size == 0) {
 		return;
 	}
