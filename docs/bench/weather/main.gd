@@ -109,9 +109,10 @@ extends Node3D
 #   --no-cell-prune   clouds views: the single clouds' grid tests all nine neighbours (A/B for profiling)
 #   --pan=D           clouds view: the camera turns D degrees a second (reprojection under motion)
 #   --fly=x,y,z       clouds view: the camera moves by x,y,z m a second (the far panorama's parallax and restarts)
-#   --sky-hidden=F    a board hides most of the view until frame F, then goes: the sky behind it is hidden sky
+#   --sky-hidden=F    a board hides the sky but for a strip over the horizon until frame F, then goes: the sky behind it is hidden sky
 #                     (rendering/environment/sky/skip_hidden; compare with RD_SKY_SKIP_HIDDEN=0). Saves --out with
-#                     _hid0 (the last frame with the board), _hid1, _hid2, _hid4 and _hid16 (frames after)
+#                     _hid0 (the last frame with the board), _hid1, _hid16 and _hid64 (frames after). The hidden
+#                     sky is oldest at F = 630 (64 frames drawn, 256 kept)
 #   --cloud-time=S    clouds views: the clouds have evolved S seconds (the drift stays), for time-lapse strips
 #   --frozen          clouds views: cloud_evolution off (shapes only slide, as before step 3e)
 #
@@ -2039,12 +2040,12 @@ func _sky_board() -> void:
 		_board = MeshInstance3D.new()
 		_board.mesh = QuadMesh.new()
 		_board.mesh.size = Vector2(40.0, 10.0)
-		_board.position = Vector3(0.0, -4.0, -5.0)
+		_board.position = Vector3(0.0, 6.2, -5.0) # down to a strip over the horizon: cloud rays toward the ground cost nothing
 		_board.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		c.add_child(_board)
 	# _process() runs before the frame is drawn: the texture holds frame n - 1.
 	var since := n - 1 - sky_hidden
-	if since + 1 in [0, 1, 2, 4, 16]:
+	if since + 1 in [0, 1, 16, 64]:
 		get_viewport().get_texture().get_image().save_png(out.get_basename() + "_hid%d.png" % (since + 1))
 	if _board and n >= sky_hidden:
 		_board.visible = false

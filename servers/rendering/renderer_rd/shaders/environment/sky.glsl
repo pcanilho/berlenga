@@ -395,9 +395,9 @@ void main() {
 #endif
 #if defined(USE_HALF_RES_PASS) || defined(USE_QUARTER_RES_PASS)
 	// rendering/environment/sky/skip_hidden: where last frame's opaque surfaces hid the sky, with none of it near, and
-	// the history there has had all its samples, it is kept (cleared here as above). Every 21st frame (every 5th in a turn) draws
-	// all of it (sky.cpp), so the history is never missing where something moves aside, only older, and then bounded by the first
-	// samples drawn there. The quarter resolution pass leaves out the same, but not while the exposure moves. Whole 2 x 2 quads, so what is drawn has its derivatives.
+	// the history there has had all its samples, it is kept (cleared here as above). After 256 frames all of
+	// it is drawn for 64 (sky.cpp), so the history is never missing where something moves aside, only older, and then bounded
+	// by the first samples drawn there. The quarter resolution pass leaves out the same, but is drawn whole more often. Whole 2 x 2 quads, so what is drawn has its derivatives.
 #ifdef USE_QUARTER_RES_PASS
 	const uint skip_hidden = 128u;
 #else
