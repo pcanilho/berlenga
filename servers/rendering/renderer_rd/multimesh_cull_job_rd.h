@@ -26,6 +26,8 @@ struct MultiMeshCullJobRD {
 	float node[12];
 	float aabb_position[4];
 	float aabb_size[4];
+	float lod_position[4]; // The box the records' level of detail is measured to: the mesh's own, without its motion.
+	float lod_size[4];
 	float planes[6][4];
 	uint32_t count;
 	uint32_t stride;
@@ -65,4 +67,4 @@ struct MultiMeshCullJobRD {
 	// surface's shadow-only levels: band b's records each draw assembly_thin_parts([0], its level, [3]) part records.
 	uint32_t assembly[4];
 };
-static_assert(sizeof(MultiMeshCullJobRD) == 336); // multimesh_cull.glsl Job, std430
+static_assert(sizeof(MultiMeshCullJobRD) == 368); // multimesh_cull.glsl Job, std430

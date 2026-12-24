@@ -76,6 +76,8 @@ struct Job {
 	vec4 node[3]; // The drawing instance's transform, rows of a 3x4.
 	vec4 aabb_position; // The mesh's box; w: margin added to each side, in world units.
 	vec4 aabb_size;
+	vec4 lod_position; // The mesh's box without its motion: a record's level of detail is measured to it.
+	vec4 lod_size;
 	vec4 planes[6]; // xyz: outward normal, w: d (outside where dot(n, p) > d).
 	uint count;
 	uint stride; // vec4s per record
@@ -572,10 +574,13 @@ void main() {
 		if (visible) {
 			// The record's LOD, by the test the CPU runs per instance (RenderForwardClustered::_fill_render_list(): the
 			// distance to the nearest point of its box, times the multiplier, at least the floor), with the record's own
-			// scale on the mesh's error as the instance's scale is. The box carries the margin, so it errs finer.
+			// scale on the mesh's error as the instance's scale is. The mesh's own box, not the culling one: that holds
+			// the farthest any effect moves a vertex, and every plant within that reach counted as at the camera.
 			uint band = 0u;
 			if (j.lod_bands > 1u) {
-				vec3 gap = max(max((centre - extent) - j.lod_eye.xyz, j.lod_eye.xyz - (centre + extent)), vec3(0.0));
+				vec3 lod_half = j.lod_size.xyz * 0.5;
+				vec3 lod_centre = (m * vec4(j.lod_position.xyz + lod_half, 1.0)).xyz;
+				vec3 gap = max(abs(j.lod_eye.xyz - lod_centre) - am * lod_half, vec3(0.0));
 				float rec_scale = max(max(length(rec[0].xyz), length(rec[1].xyz)), length(rec[2].xyz));
 				float eff = max(length(gap) * j.lod_eye.w, j.lod_edge[1].w) / max(rec_scale, 1e-6);
 				for (uint b = 1u; b < j.lod_bands; b++) {
