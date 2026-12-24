@@ -96,6 +96,7 @@ MultiMesh takes one with `RenderingServer.multimesh_set_state_material()` (`Mult
   formulas both ways, so the picture does not change.
 - Buffer per MultiMesh, set 2 binding 1 beside the records: a header vec4 (vec4s per record, records, valid), then
   the current half, then the previous half.
+  Held only while something draws the MultiMesh (mobile-instance-state.md, "Memory").
 - PlantGenerator's plant shader moves `plant_wind()`, ground opened, snow pack, fire state, far scale and the
   resonant amplitude into its state shader. Each `vertex()` keeps only the bend.
 - GrassField3D's blade wind waits for step 3: the blade's wind height and natural frequency come from its height

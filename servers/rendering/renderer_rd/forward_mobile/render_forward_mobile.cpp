@@ -4373,6 +4373,12 @@ void RenderForwardMobile::GeometryInstanceForwardMobile::set_softshadow_projecto
 	use_soft_shadow = p_softshadow;
 }
 
+void RenderForwardMobile::GeometryInstanceForwardMobile::update_multimesh_uniform_set() {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID shader = RenderForwardMobile::get_singleton()->scene_shader.default_shader_rd;
+	transforms_uniform_set = get_part_count() ? mesh_storage->multimesh_get_3d_assembly_uniform_set(data->base, assembly_part, shader, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(data->base, shader, TRANSFORMS_UNIFORM_SET);
+}
+
 void RenderForwardMobile::GeometryInstanceForwardMobile::_mark_dirty() {
 	if (dirty_list_element.in_list()) {
 		return;
@@ -4707,15 +4713,18 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 				scene_shader.instance_state_pass.choose_from_parts(state, mesh); // The mesh's parts read their owner record's state.
 				ginstance->instance_state_material = state.material;
 				ginstance->instance_state_refused = state.refused;
-				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull, false);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
 			// Instance bones: a particle_trails material skins each instance against its consecutive records.
 			ginstance->trail_steps = mesh_storage->multimesh_bones_per_instance(ginstance->data->base);
-			if (part && ginstance->data->dirty_dependencies) {
+			if (ginstance->data->dirty_dependencies) {
+				// Its uniform set follows the instance state's buffer through DEPENDENCY_CHANGED_MULTIMESH_STATE.
 				RSG::utilities->base_update_dependency(ginstance->data->base, &ginstance->data->dependency_tracker);
-				RSG::utilities->base_update_dependency(ginstance->assembly_part, &ginstance->data->dependency_tracker);
+				if (part) {
+					RSG::utilities->base_update_dependency(ginstance->assembly_part, &ginstance->data->dependency_tracker);
+				}
 			}
 
 		} break;
@@ -4780,7 +4789,7 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 			ginstance->base_flags |= (ginstance->trail_steps << INSTANCE_DATA_FLAGS_PARTICLE_TRAIL_SHIFT);
 		}
 
-		ginstance->transforms_uniform_set = ginstance->get_part_count() ? mesh_storage->multimesh_get_3d_assembly_uniform_set(ginstance->data->base, ginstance->assembly_part, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+		ginstance->update_multimesh_uniform_set();
 
 	} else if (ginstance->data->base_type == RSE::INSTANCE_PARTICLES) {
 		ginstance->base_flags |= INSTANCE_DATA_FLAG_PARTICLES;
@@ -5345,6 +5354,12 @@ void RenderForwardMobile::_geometry_instance_dependency_changed(Dependency::Depe
 		case Dependency::DEPENDENCY_CHANGED_SKELETON_DATA: {
 			static_cast<RenderGeometryInstance *>(p_tracker->userdata)->_mark_dirty();
 			static_cast<GeometryInstanceForwardMobile *>(p_tracker->userdata)->data->dirty_dependencies = true;
+		} break;
+		case Dependency::DEPENDENCY_CHANGED_MULTIMESH_STATE: {
+			GeometryInstanceForwardMobile *ginstance = static_cast<GeometryInstanceForwardMobile *>(p_tracker->userdata);
+			if (ginstance->data->base_type == RSE::INSTANCE_MULTIMESH) {
+				ginstance->update_multimesh_uniform_set();
+			}
 		} break;
 		case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES: {
 			GeometryInstanceForwardMobile *ginstance = static_cast<GeometryInstanceForwardMobile *>(p_tracker->userdata);
