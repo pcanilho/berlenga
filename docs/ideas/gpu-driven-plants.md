@@ -312,7 +312,9 @@ engine with last frame's transforms. That is what is built, exact rather than ap
 - PlantGenerator plants: `plant_pose()` (card reduction, leaf wind, bend, trample, snow, sway, far scale, fire,
   ruts) runs at both times. Their hashes, trample reads and rest pose are the same expressions in both, so the
   compiler keeps one copy.
-- Not changed: crops, tree leaf flutter (trees thread), impostors. They keep two calls.
+- Tree leaf flutter (24 Dec): `leaf_flutter_on()` and `leaf_flutter_off()` run at this frame's time, wind and camera and
+  at last frame's. A bent (skinned) tree keeps the two calls: its vertex stream is another one each frame.
+- Not changed: crops, impostors. They keep two calls.
 - Setting `rendering/gpu_driven/motion_previous_vertex` (on, read every frame). Benches (grass, plants, landscape):
   `--no-motion-previous-vertex`.
 

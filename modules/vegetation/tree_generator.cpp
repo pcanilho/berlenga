@@ -26280,6 +26280,32 @@ vec3 plant_wind(vec3 wp, float h) {
 		wind += l + "\n";
 	}
 	const String uniforms = "uniform float flutter_amount = 1.0;\nuniform float flutter_size = 0.1;\nuniform float leaf_cols = 1.0;\nuniform float shoot_parts = 0.0;\n";
+	const String flutter = R"(
+// Measured leaf flutter (trees.md 8i): leaves start to flutter at about 1.4 to 4 m/s (Tadrist et al. 2015, 2018) and
+// flutter at 6 to 14 Hz, small leaves fastest (frequency scales as the inverse of the blade's length at a given wind, de
+// Langre 2008); each leaf its own rate within about 15 per cent.
+// How far, 0 to 1, at a wind speed. size: how far a leaf's corner moves at most, a third of flutter_size, in the world. It
+// is faded out under a quarter of a pixel (a 1080p, 60 degree view from the main camera, as the ground plants'), or half a
+// texel of the shadow map being drawn.
+float leaf_flutter_on(float speed, float size, float pixel) {
+	return smoothstep(1.4, 4.0, speed) * smoothstep(0.25, 0.5, size / max(pixel, 1e-6));
+}
+// How far a vertex stands off its rest place, along its normal, at a time.
+float leaf_flutter_off(float on, float time, vec3 key, vec2 uv) {
+	float ph = fract(dot(key, vec3(91.37, 47.13, 13.71))) * 6.2831853;
+	float hz = clamp(0.6 / max(flutter_size, 0.01), 6.0, 14.0) * (0.85 + 0.3 * fract(ph * 3.17));
+	float q = 6.2831853 * hz;
+	// u across the blade; on a scanned leaf atlas (leaf_cols columns, a 3% gutter each side) from its column.
+	float x = uv.x - 0.5;
+	if (leaf_cols > 1.5) {
+		float c = uv.x * leaf_cols;
+		x = (c - floor(c) - 0.03) / 0.94 - 0.5;
+	}
+	// The twist: up to about 45 degrees at the tip (Tadrist et al. 2018), the blade's edge (x 0.5, about a quarter of the
+	// leaf's length from the midrib) moved as far as it is from the midrib.
+	return flutter_size * on * (0.07 * uv.y * uv.y * sin(time * q + ph) + 0.5 * x * uv.y * sin(time * q * 1.31 + ph * 2.3));
+}
+)";
 	const String body = R"(
 	// The crown's shade of the sky (TreeGenerator._crown_occlusion, trees.md 5bl): CUSTOM0.r, or a placed shoot's
 	// INSTANCE_CUSTOM.w (instanced shoots, trees.md 9j).
@@ -26315,32 +26341,22 @@ vec3 plant_wind(vec3 wp, float h) {
 		// put VERTEX off the triangle hit.
 		vec3 fw = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float fh = max(fw.y - tree_root.y, 1.0);
+		vec3 fv = VERTEX; // At rest, before either pose below.
+		float fsize = 0.32 * flutter_size * length(MODEL_MATRIX[1].xyz);
 		// The wind's speed once per tree per frame (instance_state() below), else worked out here. A shoot under
 		// MultiMesh records reads its owner record's state (INSTANCE_INDEX is the record there, and the draw binds the
 		// owner MultiMesh's states, sampled at the tree's foot), so shoots take it too; a lone mesh's shoots work it out.
 		float fs = INSTANCE_STATE_VALID ? tree_wind_speed(INSTANCE_STATE_0, fh) : length(plant_wind(fw, fh));
-		// Measured leaf flutter (trees.md 8i): leaves start to flutter at about 1.4 to 4 m/s (Tadrist et al. 2015, 2018)
-		// and flutter at 6 to 14 Hz, small leaves fastest (frequency scales as the inverse of the blade's length at a
-		// given wind, de Langre 2008); each leaf its own rate within about 15 per cent.
-		float fa = flutter_amount * smoothstep(1.4, 4.0, fs);
-		// It moves a leaf's corner by up to a third of flutter_size (below): faded out under a quarter of a pixel (a 1080p, 60
-		// degree view from the main camera, as the ground plants'), or half a texel of the shadow map being drawn.
-		float fpx = max(length(fw - MAIN_CAM_INV_VIEW_MATRIX[3].xyz) / 1870.0, SHADOW_TEXEL);
-		fa *= smoothstep(0.25, 0.5, 0.32 * flutter_size * length(MODEL_MATRIX[1].xyz) / max(fpx, 1e-6));
+		float fa = flutter_amount * leaf_flutter_on(fs, fsize, max(length(fw - MAIN_CAM_INV_VIEW_MATRIX[3].xyz) / 1870.0, SHADOW_TEXEL));
 		if (fa > 0.0) {
-			float fph = fract(dot(COLOR.rgb, vec3(91.37, 47.13, 13.71))) * 6.2831853;
-			float fhz = clamp(0.6 / max(flutter_size, 0.01), 6.0, 14.0) * (0.85 + 0.3 * fract(fph * 3.17));
-			float fq = 6.2831853 * fhz;
-			// u across the blade; on a scanned leaf atlas (leaf_cols columns, a 3% gutter each side) from its column.
-			float fx = UV.x - 0.5;
-			if (leaf_cols > 1.5) {
-				float fc = UV.x * leaf_cols;
-				fx = (fc - floor(fc) - 0.03) / 0.94 - 0.5;
-			}
-			float ft = UV.y;
-			// The twist: up to about 45 degrees at the tip (Tadrist et al. 2018), the blade's edge (fx 0.5, about a
-			// quarter of the leaf's length from the midrib) moved as far as it is from the midrib.
-			VERTEX += NORMAL * (flutter_size * fa * (0.07 * ft * ft * sin(TIME * fq + fph) + 0.5 * fx * ft * sin(TIME * fq * 1.31 + fph * 2.3)));
+			VERTEX = fv + NORMAL * leaf_flutter_off(fa, TIME, COLOR.rgb, UV);
+		}
+		// Last frame's position in this one call (docs/ideas/gpu-driven-plants.md, step 3g): the same leaf at last frame's
+		// time, wind and camera, so the motion pass does not run all of vertex() again.
+		if (PREVIOUS_VERTEX_WANTED) {
+			fs = INSTANCE_STATE_PREVIOUS_VALID ? tree_wind_speed(INSTANCE_STATE_PREVIOUS_0, fh) : length(plant_wind(fw, fh));
+			fa = flutter_amount * leaf_flutter_on(fs, fsize, max(length(fw - PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz) / 1870.0, SHADOW_TEXEL));
+			PREVIOUS_VERTEX = fv + (fa > 0.0 ? NORMAL * leaf_flutter_off(fa, PREV_TIME, COLOR.rgb, UV) : vec3(0.0));
 		}
 	}
 )";
@@ -26522,7 +26538,7 @@ float tree_wind_speed(vec4 s, float h) {
 	return i < 0.5 ? mix(s.x, s.y, t) : (i < 1.5 ? mix(s.y, s.z, t) : mix(s.z, s.w, t));
 }
 )";
-	code = code.insert(vx, uniforms + "uniform vec3 rt_thin_caster_light; // For shadow rays; declared so that copied and cached materials keep it.\nuniform float leaf_underside = 0.0;\nuniform vec3 leaf_under = vec3(1.0);\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
+	code = code.insert(vx, uniforms + "uniform vec3 rt_thin_caster_light; // For shadow rays; declared so that copied and cached materials keep it.\nuniform float leaf_underside = 0.0;\nuniform vec3 leaf_under = vec3(1.0);\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + flutter + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
 	// The path tracer: flutter is a raster motion of millimetres; the traced leaves keep their
 	// shape and follow the bones. A static tree is traced from its rest mesh (no capture), a
 	// rigged one is captured only when its bones move (as the plain material was), never because
