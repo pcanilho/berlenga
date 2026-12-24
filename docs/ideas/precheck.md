@@ -60,8 +60,25 @@ more (mesh shading, other ray tracing stages, other feature variants), and Windo
    <n> group <g> [defines]` with the glslang error, and the sources go to `<out>/spv/<project>/failed/`.
 4. **spirv-val** on every distinct SPIR-V module from step 3.
 
-CI (`.github/workflows/precheck.yml`) runs all of it on pull requests, on pushes to main and to the PC integration
-branch, plus a Windows MSVC build. `pc-jobs/refresh_integration.sh` runs it before a tree is frozen.
+CI (`.github/workflows/precheck.yml`) runs all of it, plus Windows, Web and Android builds, on pushes to main, to batch
+branches (`claude/main-batch-*`) and to the PC integration branch. A pull request runs only step 1; its other jobs show
+as skipped, which is not a pass. `pc-jobs/refresh_integration.sh` runs the gate before a tree is frozen.
+
+Before main moves, the full check must have passed on the commit it moves to, or on the batch branch that holds it. To
+start it on a branch (it shows on the branch's pull request, and a newer push to the branch cancels it):
+
+```
+gh api -X POST repos/pcanilho/berlenga/actions/workflows/precheck.yml/dispatches -f ref=<branch>
+```
+
+A branch cut before 24 Dec runs its own older workflow file, which tests main unless told otherwise: there, also pass
+`-f 'inputs[ref]=<branch>'`.
+
+Or on one commit, kept whatever is pushed later: `-f ref=main -f 'inputs[ref]=<full commit id>'`.
+
+Why: GitHub runs about 20 of our jobs at once. On 24 Dec 11 of them were shader jobs of single pull requests, two to
+three hours each, and the batch and the PC builds waited behind them. The split into a quick check per change and a full
+one per batch is the usual one for a long gate, as in GitHub's merge queue and Chromium's commit queue.
 
 ## GPU lifetime check (14 Dec)
 

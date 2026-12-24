@@ -350,6 +350,7 @@ private:
 	GroundDrawn ground_drawn;
 	GroundDrawn stats_drawn_mark;
 	int ground_needs[2][8] = {}; // Reports by renderer (raster, path traced) and need since the last statistics line.
+	int ground_hits[2][2] = {}; // Path traced ones: on the landscape or round a character, served by a page or not.
 	LocalVector<RequestCount> ground_reports; // the last readback's reports on the shader the ground needs, each once
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
@@ -491,6 +492,8 @@ public:
 	static Vector2i report_cell(uint64_t p_report) { return _key_page(p_report); }
 	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 7); }
 	static bool report_path_traced(uint64_t p_report) { return (p_report >> 59) & 1; }
+	// tm_vt_report_patch(): the bit under the page's sign differs from it.
+	static bool report_patch(uint64_t p_report) { return ((p_report >> 27) ^ (p_report >> 26)) & 1; }
 	float get_feedback_held_share() const { return feedback_active && feedback_cells > 0 ? float(feedback_cells_held) / float(feedback_cells) : -1.0f; }
 
 	int baked_last_frame = 0;

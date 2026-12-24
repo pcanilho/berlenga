@@ -2992,6 +2992,12 @@ uvec2 tm_vt_report(int p_need, bool p_page, vec3 p_wp) {
 	return uvec2(((p_page ? 14u : 15u) << 28u) | (uint(p_need) << 24u) | (x >> 4u), (x << 28u) | z);
 }
 
+// For the statistics: a report from the ground round a character, whose hits take the short way through vertex(). The bit
+// under the page's sign, which equals it in any world under 500,000 km.
+uvec2 tm_vt_report_patch(uvec2 p_report, bool p_patch) {
+	return uvec2(p_report.x, p_patch ? p_report.y ^ (1u << 26u) : p_report.y);
+}
+
 const int TM_VT_TAPS = 5;
 // Pages whose texel (m) is finer than the stones of the scree need to be seen in parallax hold the scree without them: the
 // shader that reads such a page adds the stones to it, at the pixel (fragment(), "Rock joints and loose stones"). 1 there.
@@ -3564,6 +3570,7 @@ TM_SC_VT			}
 	// The path tracer's camera hits say so too (+ 8), only for the statistics (params2.w + 4: TERRAIN_VT_STATS).
 	if (!IN_BAKE_PASS && RAY_IS_PRIMARY && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > (IN_RAY_TRACING ? 3.5 : 1.5) && (tm_vt_column & 1u) == 1u) {
 		PAGE_FEEDBACK = tm_vt_report((!TM_VT_LAYERED && !tm_vt_may ? (terrain_vt_params2.w > 3.5 ? TM_VT_NEED : 2) : (TM_VT_LAYERED && !tm_vt ? 2 : (tm_vt_why > 1.5 ? int(tm_vt_why + 1.5) : (tm_vt_why != 0.0 ? 1 : 0)))) + (IN_RAY_TRACING ? 8 : 0), TM_VT_PAGE, wp);
+		TM_VT_PATCH_REPORT
 	}
 	// Without a blend to fall back on (TM_VT_ANY) the blend is left out: in the bounce hit group (RAY_IS_PRIMARY false)
 	// it folds away at compile time, and with it its registers. The pages-only diagnostic
@@ -5117,6 +5124,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	_region_gate_code(c);
 	const bool patch_pages = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/patch_pages", true));
 	c = c.replace("TM_VT_GATE", !ground_deform_enabled || always_pages ? "" : (patch_pages ? "&& !(ground_deform_patch && tm_patch_touched(wp.xz))" : "&& !ground_deform_patch"));
+	// The branch vertex() takes at a hit on the ground round a character: its place alone, no normal, tangent or CUSTOM.
+	c = c.replace("\t\tTM_VT_PATCH_REPORT\n", ground_deform_enabled ? "\t\tif (IN_RAY_TRACING) {\n\t\t\tPAGE_FEEDBACK = tm_vt_report_patch(PAGE_FEEDBACK, ground_deform_patch && ground_deform_rect.z > 0.0);\n\t\t}\n" : "");
 	// Why the pages do not hold it, for the statistics alone (tm_vt_report).
 	c = c.replace("TM_VT_NEED", ground_deform_enabled ? (patch_pages ? "(tm_pn.y <= terrain_vt_params2.y ? 7 : (ground_deform_patch && tm_patch_touched(wp.xz) ? 6 : 2))" : "(tm_pn.y <= terrain_vt_params2.y ? 7 : (ground_deform_patch ? (tm_patch_touched(wp.xz) ? 6 : 5) : 2))") : "(tm_pn.y <= terrain_vt_params2.y ? 7 : 2)");
 	// The patch follows cliff relief every few cm, the landscape its pages were baked from every metre or so: a ledge's

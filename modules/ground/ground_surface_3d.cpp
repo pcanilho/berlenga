@@ -51,6 +51,7 @@
 #include "scene/main/scene_tree.h"
 #include "scene/main/viewport.h"
 #include "scene/main/window.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 // The weather, through its contract (docs/ideas/world-contracts.md): null when nothing provides it, so the ground
@@ -524,6 +525,8 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 		}
 	}
 	look_ready.x += ahead && asked == 0 && d != Vector2i();
+	perf_feature_add(PERF_GROUND_MOVES, d != Vector2i());
+	perf_feature_add(PERF_GROUND_MOVES_AHEAD, ahead && asked == 0 && d != Vector2i());
 	ahead_valid = ahead; // what it holds past a corner is for the next step
 	ground = next;
 	ground_relief = next_relief;
@@ -5028,7 +5031,9 @@ void GroundSurface3D::_update_fine_tiles() {
 			}
 		}
 	}
-	if (m.written && memcmp(want.ptr(), m.fine.ptr(), count) == 0 && memcmp(merged.ptr(), m.merged.ptr(), merged.size()) == 0) {
+	// Without fine tiles both lists are null, which memcmp() may not be given even for no bytes: the compiler then took
+	// want for allocated and freed it.
+	if (m.written && (count == 0 || memcmp(want.ptr(), m.fine.ptr(), count) == 0) && memcmp(merged.ptr(), m.merged.ptr(), merged.size()) == 0) {
 		return;
 	}
 	m.written = true;

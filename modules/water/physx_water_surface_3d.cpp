@@ -80,6 +80,7 @@
 #include "scene/resources/shader_replacement.h"
 #include "scene/resources/texture_rd.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 namespace {
@@ -5956,42 +5957,6 @@ float PhysXWaterSurface3D::_ocean_jacobian_at(float p_x, float p_z, float p_fade
 // downwind. Spume appears once the wind passes about 9 m/s (Monahan et al. 1986; Andreas 1998's spray
 // generation function rises steeply above that), so its rate eases in between 9 and 20 m/s. Candidates fall
 // denser near the camera (radius drawn uniformly, not by area), where droplets show.
-// Wave impact spray (docs/ideas/water.md "Wave impact spray on rocks and cliffs"): the sites are the rock contact map's
-// cells at the foot of a steep face, on the water side, with the horizontal direction out of the face.
-void PhysXWaterSurface3D::_build_impact_sites() {
-	impact_sites.clear();
-	const int n = contact_map.get_resolution();
-	const Vector<uint8_t> &px = contact_map.get_pixels();
-	if (n <= 2 || px.size() < n * n * 4) {
-		return;
-	}
-	const float extent = contact_map.get_extent();
-	const Vector2 corner = contact_map.get_center() - Vector2(extent, extent) * 0.5f;
-	const float cell = extent / n;
-	const uint8_t *p = px.ptr();
-	auto dist = [&](int x, int y) { return float(p[(CLAMP(y, 0, n - 1) * n + CLAMP(x, 0, n - 1)) * 4]) / 255.0f * WaterContactMap::RANGE; };
-	for (int y = 1; y < n - 1; y++) {
-		for (int x = 1; x < n - 1; x++) {
-			const uint8_t *c = p + (y * n + x) * 4;
-			const float d = float(c[0]) / 255.0f * WaterContactMap::RANGE;
-			const float steep = float(c[1]) / 255.0f;
-			// The water at the face's foot (not the rock's own top, where the distance is nil), on steep faces only:
-			// a beach's gentle slope spills its waves (the shore breakers), it does not throw them up.
-			if (d < 0.1f || d > 0.6f || steep < 0.5f) {
-				continue;
-			}
-			Vector2 g(dist(x + 1, y) - dist(x - 1, y), dist(x, y + 1) - dist(x, y - 1));
-			if (g.length_squared() < 1e-8f) {
-				continue;
-			}
-			ImpactSite s;
-			s.xz = corner + (Vector2(x, y) + Vector2(0.5f, 0.5f)) * cell;
-			s.away = g.normalized();
-			impact_sites.push_back(s);
-		}
-	}
-}
-
 void PhysXWaterSurface3D::_impact_spray_off() {
 	impact_spray_rate = 0.0f;
 	if (impact_spray_node != nullptr) {
@@ -6010,7 +5975,7 @@ void PhysXWaterSurface3D::_impact_spray_off() {
 void PhysXWaterSurface3D::_update_impact_spray() {
 	const Viewport *vp = get_viewport();
 	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
-	if (!impact_spray || !contact_foam || !contact_shown || impact_sites.is_empty() || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean_height.is_empty()) {
+	if (!impact_spray || !contact_foam || !contact_shown || contact_map.get_map().sites.is_empty() || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean_height.is_empty()) {
 		_impact_spray_off();
 		return;
 	}
@@ -6044,9 +6009,10 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 	float total = 0.0f;
 	float speed_sum = 0.0f;
 	float height_sum = 0.0f;
+	const LocalVector<WaterContactMap::Site> &impact_sites = contact_map.get_map().sites;
 	const int count = impact_sites.size();
 	for (int i = 0; i < CANDIDATES; i++) {
-		const ImpactSite &s = impact_sites[impact_rng.rand() % count];
+		const WaterContactMap::Site &s = impact_sites[impact_rng.rand() % count];
 		if (Vector2(s.xz.x - cam_pos.x, s.xz.y - cam_pos.z).length_squared() > RADIUS * RADIUS) {
 			continue;
 		}
@@ -7940,104 +7906,6 @@ float PhysXWaterSurface3D::_obstacle_reflect_at(float p_wx, float p_wz, Vector2 
 	return wave_reflection * Math::smoothstep(0.5f, 0.9f, c.g) * (1.0f - Math::smoothstep(0.5f * WaterContactMap::RANGE, WaterContactMap::RANGE, d)) * inside;
 }
 
-// The lee behind cliffs and stacks: from each cell, up the waves' travel to the first rock standing out of the water;
-// in its shadow the waves arrive only round its edges, each edge a Sommerfeld half-plane (Penney and Price 1952),
-// whose amplitude past the shadow line is the knife-edge diffraction loss of the Fresnel parameter
-// v = e sqrt(2 / (lambda s)) (e how far into the shadow, s the distance behind the edge; ITU-R P.526's fit
-// J(v) = 6.9 + 20 log10(sqrt((v - 0.1)^2 + 1) + v - 0.1) dB, 0.5 at the shadow line). The two edges' waves add,
-// up to the open sea's. Measured on 1 m cells and spread to the map's pixels (alpha).
-void PhysXWaterSurface3D::_build_wave_obstacles() {
-	_breakers_join(); // (the lips' build reads it)
-	const int n = contact_map.get_resolution();
-	obstacle_pixels = contact_map.get_pixels();
-	obstacle_res = n;
-	obstacle_center = contact_map.get_center();
-	obstacle_extent = contact_map.get_extent();
-	obstacle_travel = _wave_travel(&obstacle_lambda);
-	contact_any = false;
-	if (n <= 2 || obstacle_pixels.size() < n * n * 4) {
-		return;
-	}
-	uint8_t *px = obstacle_pixels.ptrw();
-	const float cell = obstacle_extent / n;
-	const Vector2 corner = obstacle_center - Vector2(obstacle_extent, obstacle_extent) * 0.5f;
-	// Rock standing out of the water: distance nil and a steep face (a beach's dry sand is not a breakwater either,
-	// but its waves are the shore breakers' already).
-	auto land = [&](const Vector2 &w) -> bool {
-		const int x = int((w.x - corner.x) / cell);
-		const int y = int((w.y - corner.y) / cell);
-		if (x < 0 || y < 0 || x >= n || y >= n) {
-			return false;
-		}
-		const uint8_t *c = px + (y * n + x) * 4;
-		return c[0] == 0 && c[1] > 64;
-	};
-	const Vector2 t = obstacle_travel;
-	const Vector2 side(-t.y, t.x);
-	const float lambda = obstacle_lambda;
-	auto edge_amp = [](float v) -> float {
-		if (v <= -0.78f) {
-			return 1.0f;
-		}
-		const float j = 6.9f + 8.685889638f * Math::log(Math::sqrt((v - 0.1f) * (v - 0.1f) + 1.0f) + v - 0.1f); // 20 log10(x) dB
-		return MIN(Math::pow(10.0f, -j / 20.0f), 1.0f);
-	};
-	const int cn = MAX(n / 4, 2); // 1 m cells on the 0.25 m map
-	const float cc = obstacle_extent / cn;
-	LocalVector<float> lee;
-	lee.resize(cn * cn);
-	const float reach = MIN(obstacle_extent, 8.0f * lambda);
-	for (int cy = 0; cy < cn; cy++) {
-		for (int cx = 0; cx < cn; cx++) {
-			const Vector2 p = corner + (Vector2(cx, cy) + Vector2(0.5f, 0.5f)) * cc;
-			float k = 1.0f;
-			if (wave_shelter && !land(p)) {
-				// Up the waves' travel, in half-metre steps, to the first rock.
-				float s = -1.0f;
-				for (float r = 0.5f; r < reach; r += 0.5f) {
-					if (land(p - t * r)) {
-						s = r;
-						break;
-					}
-				}
-				if (s > 0.0f) {
-					// The rock's two edges across the travel, at that distance (up to 40 m out).
-					const Vector2 q = p - t * s;
-					float el = 0.0f, er = 0.0f;
-					while (el < 40.0f && land(q + side * (el + 0.25f))) {
-						el += 0.25f;
-					}
-					while (er < 40.0f && land(q - side * (er + 0.25f))) {
-						er += 0.25f;
-					}
-					const float f = Math::sqrt(2.0f / (lambda * s));
-					k = MIN(edge_amp(el * f) + edge_amp(er * f), 1.0f);
-				}
-			}
-			lee[cy * cn + cx] = k;
-		}
-	}
-	// Bilinear onto the map's pixels.
-	for (int y = 0; y < n; y++) {
-		const float fy = CLAMP(((y + 0.5f) * cell) / cc - 0.5f, 0.0f, float(cn - 1));
-		const int y0 = MIN(int(fy), cn - 2);
-		const float ty = fy - y0;
-		for (int x = 0; x < n; x++) {
-			const float fx = CLAMP(((x + 0.5f) * cell) / cc - 0.5f, 0.0f, float(cn - 1));
-			const int x0 = MIN(int(fx), cn - 2);
-			const float tx = fx - x0;
-			const float a = Math::lerp(lee[y0 * cn + x0], lee[y0 * cn + x0 + 1], tx);
-			const float b = Math::lerp(lee[(y0 + 1) * cn + x0], lee[(y0 + 1) * cn + x0 + 1], tx);
-			px[(y * n + x) * 4 + 3] = uint8_t(CLAMP(Math::lerp(a, b, ty), 0.0f, 1.0f) * 255.0f + 0.5f);
-		}
-	}
-	// Anything for the shader to draw: a face (g), wash over a rock (b) or a lee (alpha under 1). Without, its contact
-	// foam, reflection and lee all read the open sea, so the feature stays out of the shader (_push_contact_foam()).
-	for (int i = 0; i < n * n && !contact_any; i++) {
-		contact_any = px[i * 4 + 1] != 0 || px[i * 4 + 2] != 0 || px[i * 4 + 3] != 255;
-	}
-}
-
 void PhysXWaterSurface3D::set_wave_reflection(float p_coefficient) {
 	wave_reflection = CLAMP(p_coefficient, 0.0f, 1.0f);
 	if (water_material.is_valid()) {
@@ -8058,14 +7926,14 @@ void PhysXWaterSurface3D::_push_contact_foam() {
 		return;
 	}
 	const bool on = contact_foam && contact_shown && contact_texture.is_valid();
-	_set_shader_feature(SHADER_FEATURE_CONTACT_FOAM, on && contact_any);
+	_set_shader_feature(SHADER_FEATURE_CONTACT_FOAM, on && contact_map.get_map().any);
 	water_material->set_shader_parameter("contact_foam_on", on);
 	if (!on) {
 		return;
 	}
 	water_material->set_shader_parameter("contact_foam_tex", contact_texture);
-	water_material->set_shader_parameter("contact_center", contact_map.get_center());
-	water_material->set_shader_parameter("contact_extent", contact_map.get_extent());
+	water_material->set_shader_parameter("contact_center", obstacle_center);
+	water_material->set_shader_parameter("contact_extent", obstacle_extent);
 	water_material->set_shader_parameter("contact_foam_width", contact_foam_width);
 	water_material->set_shader_parameter("contact_foam_strength", contact_foam_strength);
 	// The sea's significant height: fully developed (Pierson-Moskowitz, 0.21 U^2 / g) or fetch limited (JONSWAP,
@@ -8084,18 +7952,9 @@ void PhysXWaterSurface3D::_update_contact_foam() {
 	if (!contact_foam || !is_inside_tree()) {
 		return;
 	}
-	// The lee follows the waves: rebuilt when they turn or lengthen (a weather change), from the last finished map.
-	if (contact_shown && contact_texture.is_valid() && obstacle_res > 0 && !contact_map.is_busy()) {
-		float lambda = 0.0f;
-		const Vector2 t = _wave_travel(&lambda);
-		if (t.dot(obstacle_travel) < 0.996f || Math::abs(lambda - obstacle_lambda) > 0.15f * obstacle_lambda) {
-			_build_wave_obstacles();
-			const int n = obstacle_res;
-			if (contact_texture->get_width() == n && contact_texture->get_height() == n) {
-				contact_texture->update(Image::create_from_data(n, n, false, Image::FORMAT_RGBA8, obstacle_pixels));
-			}
-		}
-	}
+	WaterContactMap::Waves waves;
+	waves.travel = _wave_travel(&waves.lambda);
+	waves.shelter = wave_shelter;
 	Viewport *vp = get_viewport();
 	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
 	if (cam == nullptr) {
@@ -8114,7 +7973,21 @@ void PhysXWaterSurface3D::_update_contact_foam() {
 		contact_dirty = true;
 	}
 	if (!contact_map.is_busy()) {
-		if (!contact_dirty && contact_shown && c == contact_map.get_center()) {
+		// Water that lies nowhere in the square (a lake in the next valley) has nothing to draw from it.
+		contact_away = !_drawn_within(c, contact_foam_extent * 0.5f + snap);
+		if (contact_away) {
+			perf_feature_add(PERF_CONTACT_MAPS_FAR, c != contact_away_at);
+			contact_away_at = c;
+			contact_spread = true;
+			return;
+		}
+		const WaterContactMap::Map &last = contact_map.get_map();
+		if (!contact_dirty && contact_shown && c == last.center) {
+			// The lee follows the waves: worked out again when they turn or lengthen (a weather change).
+			if (waves.travel.dot(last.waves.travel) >= 0.996f && Math::abs(waves.lambda - last.waves.lambda) <= 0.15f * last.waves.lambda) {
+				return;
+			}
+			contact_map.rebuild_lee(waves);
 			return;
 		}
 		contact_dirty = false;
@@ -8123,21 +7996,45 @@ void PhysXWaterSurface3D::_update_contact_foam() {
 		contact_map.begin(c, contact_foam_extent, res, level, contact_foam_depth, contact_foam_mask);
 	}
 	PhysicsDirectSpaceState3D *space = get_world_3d().is_valid() ? get_world_3d()->get_direct_space_state() : nullptr;
-	// A few thousand short rays a tick: a move never stalls a frame (the old map holds meanwhile).
-	if (!contact_map.step(space, contact_shown ? 4096 : 1 << 20)) {
+	// Some short rays a tick, then a worker: a move never stalls a frame (the old map holds meanwhile). One water casts
+	// at a time, as all of them move their square at the same places. A camera that has left the square being measured
+	// again already is fast: more rays then. Only water the scene starts at has its first map at once.
+	const bool now = !contact_shown && !contact_spread;
+	if (contact_map.is_casting() && !now) {
+		static uint64_t cast_tick = UINT64_MAX;
+		const uint64_t tick = Engine::get_singleton()->get_physics_frames();
+		if (cast_tick == tick) {
+			return;
+		}
+		cast_tick = tick;
+	}
+	if (!contact_map.step(space, c == contact_map.get_measured_center() ? 1024 : 4096, waves, now)) {
 		return;
 	}
-	const int n = contact_map.get_resolution();
-	_build_wave_obstacles();
-	Ref<Image> img = Image::create_from_data(n, n, false, Image::FORMAT_RGBA8, obstacle_pixels);
-	if (contact_texture.is_valid() && contact_texture->get_width() == n && contact_texture->get_height() == n) {
+	const WaterContactMap::Map &map = contact_map.get_map();
+	_breakers_join(); // (the lips' build reads it)
+	obstacle_pixels = map.pixels;
+	obstacle_res = map.resolution;
+	obstacle_center = map.center;
+	obstacle_extent = map.extent;
+	Ref<Image> img = Image::create_from_data(obstacle_res, obstacle_res, false, Image::FORMAT_RGBA8, obstacle_pixels);
+	if (contact_texture.is_valid() && contact_texture->get_width() == obstacle_res && contact_texture->get_height() == obstacle_res) {
 		contact_texture->update(img);
 	} else {
 		contact_texture = ImageTexture::create_from_image(img);
 	}
 	contact_shown = true;
-	_build_impact_sites();
 	_push_contact_foam();
+}
+
+// Whether the drawn surface reaches into the square of p_half metres round p_center (world xz).
+bool PhysXWaterSurface3D::_drawn_within(const Vector2 &p_center, float p_half) const {
+	if (surface_mesh.is_null() && render_extent > MAX(ocean_domain_size.x, ocean_domain_size.y)) {
+		return true; // the open sea's mesh goes with the camera
+	}
+	const Vector2 drawn = surface_mesh.is_null() ? ocean_domain_size : active_domain_size; // (as _build() sizes the mesh)
+	const Vector2 gap = (p_center - grid_center).abs() - drawn * 0.5f;
+	return MAX(gap.x, gap.y) < p_half;
 }
 
 void PhysXWaterSurface3D::set_shore_foam_band(float p_depth) {
