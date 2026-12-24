@@ -23,15 +23,15 @@
 #include "tree_bark_detail.h"
 #include "vegetation_fire.h"
 
+#include "core/math/face3.h"
 #include "core/io/config_file.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
-#include "core/math/face3.h"
+#include "core/os/mutex.h"
+#include "core/templates/sort_array.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
-#include "core/os/mutex.h"
 #include "core/os/os.h"
-#include "core/templates/sort_array.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/shader.h"
 #include "scene/resources/surface_tool.h"
@@ -6299,22 +6299,22 @@ Array TreeGenerator::_snow_cap_meshes(const LocalVector<CapSite> &p_sites) const
 	}
 	// One material for all of this generator's caps (one batch across its trees and variants).
 	if (cap_material.is_null()) {
-		Ref<StandardMaterial3D> mat;
-		mat.instantiate();
-		mat->set_name("snow_cap");
-		// Fresh snow: albedo about 0.9 in the visible, rough and a little translucent (Warren 1982).
-		mat->set_albedo(Color(0.9f, 0.91f, 0.93f));
-		mat->set_roughness(0.8f);
-		mat->set_specular(0.3f);
-		// Top side only: from below the needles under a pillow show, as they do (the pad's underside is not snow seen).
-		mat->set_cull_mode(BaseMaterial3D::CULL_BACK);
-		mat->set_feature(BaseMaterial3D::FEATURE_SUBSURFACE_SCATTERING, true);
-		mat->set_subsurface_scattering_strength(0.25f);
-		if (rigged) {
-			// Skinned per instance from TreeWind3D's bone records, read as particle trails (the trees' own path).
-			mat->set_flag(BaseMaterial3D::FLAG_PARTICLE_TRAILS_MODE, true);
-		}
-		cap_material = mat;
+	Ref<StandardMaterial3D> mat;
+	mat.instantiate();
+	mat->set_name("snow_cap");
+	// Fresh snow: albedo about 0.9 in the visible, rough and a little translucent (Warren 1982).
+	mat->set_albedo(Color(0.9f, 0.91f, 0.93f));
+	mat->set_roughness(0.8f);
+	mat->set_specular(0.3f);
+	// Top side only: from below the needles under a pillow show, as they do (the pad's underside is not snow seen).
+	mat->set_cull_mode(BaseMaterial3D::CULL_BACK);
+	mat->set_feature(BaseMaterial3D::FEATURE_SUBSURFACE_SCATTERING, true);
+	mat->set_subsurface_scattering_strength(0.25f);
+	if (rigged) {
+		// Skinned per instance from TreeWind3D's bone records, read as particle trails (the trees' own path).
+		mat->set_flag(BaseMaterial3D::FLAG_PARTICLE_TRAILS_MODE, true);
+	}
+	cap_material = mat;
 	}
 	const Ref<StandardMaterial3D> mat = cap_material;
 	const float heights[3] = { 0.025f, 0.06f, 0.12f };
@@ -7025,7 +7025,7 @@ const TreeGenerator::BarkSet &TreeGenerator::_bark_set(BarkKind p_kind) {
 					// lumpy block top (any slope over the whole block peaked into facets).
 					const float x = CLAMP(dm / (1.6f * w1), 0.0f, 1.0f);
 					const float xj = x + 0.1f * bark_fbm(u, v, 60, 40, 2, salt + 71u);
-					const float depth = dep * (1.0f - Math::smoothstep(0.04f, 0.5f, xj));
+					const float depth = dep * (1.0f - Math::smoothstep(0.04f, 0.5f, xj)) ;
 					cork_open = CLAMP(dm / (1.3f * w1), 0.0f, 1.0f);
 					// Lumpy, crumbly crowns, at the scale of a thumb.
 					const float lumps = bark_fbm(u, v, 30, 20, 3, salt + 57u);
@@ -20601,7 +20601,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					// On a cliff (trees.md 5bg) a root runs plastered over the bare rock for most of its length, half
 					// sunk where it has wedged into its crack, and only goes in at its end.
 					const float yc = cliff_angle > 0.0f && cliff_sweep <= 0.0f ? (root_top - b_h) * (1.0f - s1) * (1.0f - s1) - rr * (0.25f + 1.6f * Math::smoothstep(0.7f, 1.0f, t)) * s1
-																			   : (root_top - b_h) * (1.0f - s1) * (1.0f - s1) - rr * (0.1f + 2.0f * Math::smoothstep(0.35f, 0.85f, t)) * s1;
+													 : (root_top - b_h) * (1.0f - s1) * (1.0f - s1) - rr * (0.1f + 2.0f * Math::smoothstep(0.35f, 0.85f, t)) * s1;
 					const float lat = Math::abs(sda) * d_c;
 					const float qe = lat / a_w;
 					// The oval's top, then straight down past its widest point.
@@ -23599,7 +23599,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					best_flat_of = leaf_flat_of;
 					p.placed = placed;
 					p.area = area;
-					leaf_slot = slot; });
+					leaf_slot = slot;
+				});
 			leaf_twins = best_twins;
 			leaf_flats = best_flats;
 			leaf_twin_of = best_twin_of;
@@ -24381,7 +24382,6 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						// A shrub's flowers and pods (sized negative) thin stochastically as leaves do,
 						// survivors grown about their base by 1/sqrt(keep) (Cook et al. 2007); the other
 						// parts before big_end stay whole, those after it are LOD 0 only.
-						const int full = b.indices.size();
 						// Each kind of flower or pod (told by its triangle count) in its fewest faces once that moves it by no more than
 						// the level's error, measured on a sample.
 						Builder simple;
@@ -24397,7 +24397,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 							}
 						}
 						LocalVector<TreeLod> levels;
-						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+						const int full = b.indices.size();
 							levels.push_back(level);
 						}
 						HashMap<int, float> simple_from;
@@ -24424,6 +24424,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 							levels.insert(at, own);
 						}
 						for (const TreeLod &level : levels) {
+						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
 							const float grow = 1.0f / Math::sqrt(level.keep);
 							PackedInt32Array idx;
 							for (uint32_t i = 0; i < part_count; i++) {
@@ -24440,7 +24441,6 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 								const float u = float((uint32_t(i) * 2654435761u) >> 8) / 16777216.0f;
 								if (u >= level.keep) {
 									continue;
-								}
 								const float *from = simple_from.getptr(pt.y);
 								const bool simpler = from && *from <= level.error;
 								if (!simpler && level.keep >= 1.0f) {
@@ -24451,6 +24451,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 								}
 								const Builder &src = simpler ? simple : b;
 								const Vector4i sp = simpler ? simple.parts[i] : pt;
+								}
 								const int v0 = b.verts.size();
 								const Vector3 pivot = b.verts[pt.z];
 								for (int v = 0; v < sp.w; v++) {
@@ -25203,6 +25204,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	return mesh;
 }
 
+
 Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	Dictionary lods;
 	const int s_full_count = p_bark.indices.size();
@@ -25766,9 +25768,8 @@ float bark_moss_noise(vec3 p_p, uint p_salt) {
 	m->set_shader_parameter("lichen_leafy_share", la.leafy);
 	// Standing dead wood weathers silver-grey in sun and rain; rotting and on the ground it browns.
 	// Kelo stays silver lying down too: resin-hard heartwood weathers and does not rot for centuries (Niemela et al. 2002).
-	const Color wood = kelo ? Color(0.58f, 0.57f, 0.54f) : (fallen || fallen_branch || decay_class >= 5) ? Color(0.38f, 0.31f, 0.23f)
-			: decay_class == 4																			 ? Color(0.42f, 0.38f, 0.32f)
-																										 : Color(0.47f, 0.45f, 0.41f);
+	const Color wood = kelo ? Color(0.58f, 0.57f, 0.54f) : (fallen || fallen_branch || decay_class >= 5) ? Color(0.38f, 0.31f, 0.23f) : decay_class == 4 ? Color(0.42f, 0.38f, 0.32f)
+																																	   : Color(0.47f, 0.45f, 0.41f);
 	// Beaver-gnawed and peeled wood (trees.md 5au): cream when fresh, orange-brown within weeks, grey in a few years.
 	// A fresh lightning strip (trees.md 5ax): pale sapwood, greying over a few years to the weathered wood.
 	const Color struck = lightning_years >= 0.0f && !fallen && !fallen_branch && decay_class <= 1 ? _lightning_wood(lightning_years).lerp(wood, Math::smoothstep(3.0f, 8.0f, lightning_years)) : wood;
@@ -26180,8 +26181,7 @@ vec3 plant_wind(vec3 wp, float h) {
 		code = code.insert(al + albedo_line.length(), vformat(R"(
 	if (!FRONT_FACING) {
 		ALBEDO *= vec3(%.3f, %.3f, %.3f);
-	})",
-															  optics.under.r, optics.under.g, optics.under.b));
+	})", optics.under.r, optics.under.g, optics.under.b));
 		// Light through is the leaf's whatever face is seen: over the lower face's albedo there.
 		const String under_back = "	BACKLIGHT = (backlight.rgb + backlight_tex);\n";
 		const int ub = code.find(under_back);
@@ -31761,9 +31761,7 @@ Ref<Biome> TreeGenerator::_make_edge(Stand p_stand, int p_variants) {
 	// Edge trees all turn their open side to the open, so placement cannot vary them by turning: at least three meshes
 	// for the lead and two for the second tree, or a run of edge reads as one tree repeated.
 	Ref<PlantSpecies> edge_lead = lead == PRESET_MAX ? Ref<PlantSpecies>() : _stand_species(lead, true, MAX(p_variants, 3), FORM_STAND);
-	const Preset second = kind == EDGE_MOUNTAIN ? PRESET_BIRCH : kind == EDGE_NA ? PRESET_RED_MAPLE
-			: kind == EDGE_MEDITERRANEAN										 ? PRESET_MAX
-																				 : (lead == PRESET_OAK ? PRESET_BIRCH : PRESET_OAK);
+	const Preset second = kind == EDGE_MOUNTAIN ? PRESET_BIRCH : kind == EDGE_NA ? PRESET_RED_MAPLE : kind == EDGE_MEDITERRANEAN ? PRESET_MAX : (lead == PRESET_OAK ? PRESET_BIRCH : PRESET_OAK);
 	Ref<PlantSpecies> edge_second = second == PRESET_MAX ? Ref<PlantSpecies>() : _stand_species(second, true, MAX(p_variants, 2), FORM_STAND);
 	browse_band = saved_browse;
 	edge_band = saved_band;
