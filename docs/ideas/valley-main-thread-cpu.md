@@ -498,3 +498,19 @@ curve or the sections turn, and keeps one box for each stretch and one for the w
 Checked beside the full search at 500,000 places round 24 rivers from nearly flat to steeper than 45 degrees: none refused
 that the search accepts. `docs/bench/river/reach_test.gd` repeats the check against its own search and fails when the
 height term is left out.
+
+## The wave grids as they arrive (24 December 2026)
+
+What floats or stands in the water asks the CPU for its height, so each awake water reads its wave grids back from the GPU:
+two buffers of 256 x 256 cells for each cascade, two floats a cell. The callback took each buffer apart into two arrays
+(height and x displacement, z displacement and slope), and the water then took those. The arrays were shared between the
+solver and the water when the next readback came, so each write first copied the array it was about to overwrite. Clean call
+stacks of the valley walk (batch 8, cloud) have 4.7% of the main thread in the two callbacks and 1.6% in freeing the
+arrays, more than all the grass fields; the slope was only ever read by a test.
+
+Now the readback's own memory is the grid (`WaterOceanGrid`): held by reference, never written, read with a stride of two.
+The two floats a sample needs together, the height and the x displacement, also lie side by side. The same values reach the
+same samples; the probe that tests the solver still gets separate arrays, made when it asks.
+
+Counter: `water_grids_read` (the landscape bench's PERF_FEATURES). Test: `docs/bench/water_surface/wave_height_test.gd`; its
+HEIGHTS lines are the same on a build without this change.

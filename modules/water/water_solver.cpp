@@ -53,6 +53,7 @@
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -1588,30 +1589,8 @@ void WaterSolverGPU::rt_step(Ref<WaterSolverGPU> p_self, PackedFloat64Array p_de
 				_rt_store_velocity_cache(sraw.ptr(), sraw.size());
 			}
 		}
-		Vector<uint8_t> oraw = rd->buffer_get_data(buf_fft_b, 0, on * on * 2 * sizeof(float));
-		ocean_height_cache.resize(on * on);
-		ocean_imag_cache.resize(on * on);
-		if (oraw.size() > 0) {
-			const float *od = (const float *)oraw.ptr();
-			float *hw = ocean_height_cache.ptrw();
-			float *iw = ocean_imag_cache.ptrw();
-			for (int i = 0; i < on * on; i++) {
-				hw[i] = od[i * 2 + 0];
-				iw[i] = od[i * 2 + 1];
-			}
-		}
-		Vector<uint8_t> dzraw = rd->buffer_get_data(buf_fft_d, 0, on * on * 2 * sizeof(float));
-		ocean_dz_cache.resize(on * on);
-		ocean_slope_x_cache.resize(on * on);
-		if (dzraw.size() > 0) {
-			const float *dd = (const float *)dzraw.ptr();
-			float *zw = ocean_dz_cache.ptrw();
-			float *sw = ocean_slope_x_cache.ptrw();
-			for (int i = 0; i < on * on; i++) {
-				zw[i] = dd[i * 2 + 0];
-				sw[i] = dd[i * 2 + 1];
-			}
-		}
+		_rt_store_ocean(rd->buffer_get_data(buf_fft_b, 0, on * on * 2 * sizeof(float)), ocean_cache.height_dx);
+		_rt_store_ocean(rd->buffer_get_data(buf_fft_d, 0, on * on * 2 * sizeof(float)), ocean_cache.dz_slope);
 		_rt_store_foam_cover(rd->buffer_get_data(buf_foam_cover, 0, sizeof(uint32_t)));
 		height_ready.set();
 		return;
@@ -1697,21 +1676,18 @@ void WaterSolverGPU::_rt_store_velocity_cache(const uint8_t *p_state, int p_byte
 	}
 }
 
+// (cache_mtx held.) Takes a readback as it is, no copy; one of another size (none, or from before a change of resolution)
+// leaves what there is.
+void WaterSolverGPU::_rt_store_ocean(const PackedByteArray &p_data, Vector<uint8_t> &r_cache) {
+	if (p_data.size() == int64_t(ocean_grid_resolution) * ocean_grid_resolution * WaterOceanGrid::STRIDE * (int)sizeof(float)) {
+		r_cache = p_data;
+		perf_feature_add(PERF_WATER_GRIDS_READ, 1);
+	}
+}
+
 void WaterSolverGPU::rt_on_ocean_dz(const PackedByteArray &p_data, Ref<WaterSolverGPU> p_self) {
 	MutexLock lock(cache_mtx);
-	const int on = ocean_grid_resolution;
-	ocean_dz_cache.resize(on * on);
-	ocean_slope_x_cache.resize(on * on);
-	if (p_data.size() > 0) {
-		const float *dd = (const float *)p_data.ptr();
-		const int count = MIN((int)(p_data.size() / (2 * (int)sizeof(float))), on * on);
-		float *zw = ocean_dz_cache.ptrw();
-		float *sw = ocean_slope_x_cache.ptrw();
-		for (int i = 0; i < count; i++) {
-			zw[i] = dd[i * 2 + 0];
-			sw[i] = dd[i * 2 + 1];
-		}
-	}
+	_rt_store_ocean(p_data, ocean_cache.dz_slope);
 }
 
 void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_sun_direction, Vector3 p_light_right, Vector3 p_light_up, Vector3 p_origin, float p_half_extent, float p_reference_depth, float p_ior, bool p_open_beyond, RID p_scenario, AABB p_seen_box) {
@@ -1831,19 +1807,7 @@ void WaterSolverGPU::_rt_note_ripple_peak(const float *p_heights, int p_count, i
 void WaterSolverGPU::rt_on_ocean_height(const PackedByteArray &p_data, double p_time, Ref<WaterSolverGPU> p_self) {
 	MutexLock lock(cache_mtx);
 	ocean_cache_time = p_time;
-	const int on = ocean_grid_resolution;
-	ocean_height_cache.resize(on * on);
-	ocean_imag_cache.resize(on * on);
-	if (p_data.size() > 0) {
-		const float *od = (const float *)p_data.ptr();
-		const int count = MIN((int)(p_data.size() / (2 * (int)sizeof(float))), on * on);
-		float *hw = ocean_height_cache.ptrw();
-		float *iw = ocean_imag_cache.ptrw();
-		for (int i = 0; i < count; i++) {
-			hw[i] = od[i * 2 + 0];
-			iw[i] = od[i * 2 + 1];
-		}
-	}
+	_rt_store_ocean(p_data, ocean_cache.height_dx);
 }
 
 void WaterSolverGPU::rt_set_foam(Ref<WaterSolverGPU> p_self, bool p_enabled, float p_choppiness, float p_threshold, float p_persistence, float p_shore_band, float p_shore_undertow) {
@@ -2465,13 +2429,27 @@ RID WaterSolver::get_ocean_derivative_texture_rd_rid() const {
 	return gpu->tex_ocean_deriv;
 }
 
+// One of a readback's two arrays on its own.
+static Vector<float> _ocean_column(const float *p_first, int64_t p_bytes) {
+	const int count = int(p_bytes / (WaterOceanGrid::STRIDE * (int)sizeof(float)));
+	Vector<float> out;
+	out.resize(count);
+	float *w = out.ptrw();
+	for (int i = 0; i < count; i++) {
+		w[i] = p_first[i * WaterOceanGrid::STRIDE];
+	}
+	return out;
+}
+
 void WaterSolver::get_ocean_slope_x_grid(Vector<float> &r_slope_x) const {
 	r_slope_x.clear();
 	if (gpu.is_null()) {
 		return;
 	}
 	MutexLock lock(gpu->cache_mtx);
-	r_slope_x = gpu->ocean_slope_x_cache;
+	if (!gpu->ocean_cache.dz_slope.is_empty()) {
+		r_slope_x = _ocean_column(gpu->ocean_cache.slope_x(), gpu->ocean_cache.dz_slope.size());
+	}
 }
 
 RID WaterSolver::get_ocean_displacement_texture_rd_rid() const {
@@ -2535,7 +2513,9 @@ void WaterSolver::get_ocean_dz_grid(Vector<float> &r_dz) const {
 		return;
 	}
 	MutexLock lock(gpu->cache_mtx);
-	r_dz = gpu->ocean_dz_cache;
+	if (!gpu->ocean_cache.dz_slope.is_empty()) {
+		r_dz = _ocean_column(gpu->ocean_cache.dz(), gpu->ocean_cache.dz_slope.size());
+	}
 }
 
 RID WaterSolver::get_shore_depth_texture_rd_rid() const {
@@ -2588,24 +2568,30 @@ void WaterSolver::get_height_grid(Vector<float> &r_height, int &r_n, Vector2 &r_
 	}
 }
 
-void WaterSolver::get_ocean_height_grid(Vector<float> &r_height, Vector<float> &r_imag, int &r_n, Vector2 &r_domain_size, double *r_time) const {
-	r_height.clear();
-	r_imag.clear();
+void WaterSolver::get_ocean_grid(WaterOceanGrid &r_grid, int &r_n, Vector2 &r_domain_size, double *r_time) const {
+	r_grid = WaterOceanGrid();
 	r_n = settings.ocean_grid_resolution;
 	r_domain_size = settings.ocean_domain_size;
 	if (gpu.is_null()) {
 		return;
 	}
 	MutexLock lock(gpu->cache_mtx);
-	r_height = gpu->ocean_height_cache;
-	r_imag = gpu->ocean_imag_cache;
 	if (r_time != nullptr) {
 		*r_time = gpu->ocean_cache_time;
 	}
-	if (r_height.size() != r_n * r_n || r_imag.size() != r_n * r_n) {
-		// ocean_grid_resolution just changed (see get_height_grid()).
-		r_height.clear();
-		r_imag.clear();
+	if (gpu->ocean_cache.cells() == r_n * r_n) {
+		r_grid = gpu->ocean_cache;
+	} // else ocean_grid_resolution just changed: not ready until the rebuilt solver reads back.
+}
+
+void WaterSolver::get_ocean_height_grid(Vector<float> &r_height, Vector<float> &r_imag, int &r_n, Vector2 &r_domain_size, double *r_time) const {
+	r_height.clear();
+	r_imag.clear();
+	WaterOceanGrid grid;
+	get_ocean_grid(grid, r_n, r_domain_size, r_time);
+	if (!grid.is_empty()) {
+		r_height = _ocean_column(grid.height(), grid.height_dx.size());
+		r_imag = _ocean_column(grid.dx(), grid.height_dx.size());
 	}
 }
 

@@ -899,12 +899,8 @@ private:
 		Ref<Texture2DRD> disp_tex;
 		Ref<Texture2DRD> deriv_tex;
 		Ref<Texture2DRD> foam_tex;
-		Vector<float> height;
-		Vector<float> dx;
-		Vector<float> dz;
-		Vector<float> previous_height;
-		Vector<float> previous_dx;
-		Vector<float> previous_dz;
+		WaterOceanGrid grid;
+		WaterOceanGrid previous;
 		int n = 0;
 		Vector2 cached_domain;
 		double time = 0.0;
@@ -1177,9 +1173,9 @@ private:
 	Vector2 _plume_at(float p_x, float p_z) const;
 	// The shader's flow_phases() at grid-relative (x, z): the two phases' offsets and the first's weight.
 	float _flow_phases(float p_x, float p_z, Vector2 &r_offset_a, Vector2 &r_offset_b) const;
-	// An ocean grid at grid-relative (x, z), carried by the flow (the shader's ocean_tex()).
-	float _tile_blend_sample(const Vector<float> &p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const;
-	float _ocean_flow_sample(const Vector<float> &p_grid, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n = -1, Vector2 p_domain = Vector2()) const;
+	// An ocean grid (one of WaterOceanGrid's arrays) at grid-relative (x, z), carried by the flow (the shader's ocean_tex()).
+	float _tile_blend_sample(const float *p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const;
+	float _ocean_flow_sample(const float *p_grid, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n, Vector2 p_domain) const;
 	// Two grids of one layer (the displacements) read at the same point: the same values as two calls, the lattice,
 	// offsets and cell lookups worked out once.
 	Vector2 _tile_blend_sample2(const float *p_a, const float *p_b, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const;
@@ -1260,18 +1256,14 @@ private:
 	Vector<float> cached_ripple_height;
 	int cached_ripple_n = 0;
 	Vector2 cached_ripple_domain;
-	Vector<float> cached_ocean_height;
-	Vector<float> cached_ocean_dx;
-	Vector<float> cached_ocean_dz;
+	WaterOceanGrid cached_ocean;
 	int cached_ocean_n = 0;
 	Vector2 cached_ocean_domain;
 	// The readback before the cached one, and when each was read: sample_vertical_speed().
 	double cached_ripple_time = 0.0;
 	double cached_ocean_time = 0.0;
 	Vector<float> previous_ripple_height;
-	Vector<float> previous_ocean_height;
-	Vector<float> previous_ocean_dx;
-	Vector<float> previous_ocean_dz;
+	WaterOceanGrid previous_ocean;
 	double previous_ripple_time = 0.0;
 	double previous_ocean_time = 0.0;
 	float _ripple_height_at(const Vector<float> &p_height, float p_x, float p_z) const;
