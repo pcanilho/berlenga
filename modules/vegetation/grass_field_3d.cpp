@@ -8323,9 +8323,8 @@ DirectionalLight3D *GrassField3D::_get_sun() {
 	}
 	sun_search_wait = 60;
 	const Ref<World3D> world = get_world_3d();
-	TypedArray<Node> lights = get_tree()->get_root()->find_children("*", "DirectionalLight3D", true, false);
-	for (int i = 0; i < lights.size(); i++) {
-		DirectionalLight3D *l = Object::cast_to<DirectionalLight3D>(lights[i]);
+	for (Node *n : get_tree()->get_nodes_in_group(SNAME("_lights_3d"))) {
+		DirectionalLight3D *l = Object::cast_to<DirectionalLight3D>(n);
 		if (l && l->is_visible_in_tree() && l->get_world_3d() == world) {
 			sun_cache = l->get_instance_id();
 			return l;
@@ -9933,6 +9932,7 @@ void GrassField3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_ENTER_TREE: {
+			add_to_group(SNAME("_grass_fields"));
 			if (WorldContracts *wc = WorldContracts::get_singleton()) {
 				const Callable cb = callable_mp(this, &GrassField3D::_on_exclusions_changed);
 				if (!wc->is_connected(SNAME("exclusions_changed"), cb)) {

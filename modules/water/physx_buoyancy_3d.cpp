@@ -576,6 +576,9 @@ void PhysXBuoyancy3D::_physics_step() {
 
 void PhysXBuoyancy3D::_notification(int p_what) {
 	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			add_to_group(SNAME("_buoyancy_3d")); // for PhysXWaterBubbles3D
+		} break;
 		case NOTIFICATION_READY: {
 			_resolve();
 			if (!Engine::get_singleton()->is_editor_hint()) {
