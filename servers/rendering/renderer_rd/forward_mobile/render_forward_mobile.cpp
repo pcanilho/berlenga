@@ -3476,6 +3476,7 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 		// Sets lod_index and uses_lightmap at once (and no cull command).
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0x1FF);
 		element_info.cluster_job = _cluster_element(surface, element_info.lod_index);
+		element_info.joined_levels = 0;
 
 		// A large MultiMesh culled per record in this view (docs/ideas/mobile-multimesh-culling.md): its draws are
 		// indirect, a command per LOD band, the vertex stage reading each record through the job's list.
@@ -3488,6 +3489,7 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 			if (command != 0) {
 				element_info.cull_command = command;
 				element_info.cull_bands = bands;
+				element_info.joined_levels = _mm_cull_joins_levels(surface);
 				list_word = list_offset + 1;
 			}
 		}
@@ -3883,6 +3885,9 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 	RID prev_index_array_rd;
 	RID prev_xforms_uniform_set;
 	bool should_request_redraw = false;
+	const bool multi_draw = RD::get_singleton()->has_feature(RD::SUPPORTS_MULTI_DRAW_INDIRECT);
+	uint32_t level_draws = 0; // PERF_CULL_LEVEL_DRAWS
+	uint32_t level_draws_joined = 0;
 
 	void *mesh_surface;
 	SceneShaderForwardMobile::ShaderData *shader = nullptr;
@@ -4116,7 +4121,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 
 		if (pipeline_valid) {
 			if (!emulate_point_size) {
-				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
+				index_array_rd = element_info.joined_levels ? mesh_storage->mesh_surface_get_joined_index_array(mesh_surface) : mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
 			} else {
 				index_array_rd = RID();
 			}
@@ -4194,8 +4199,15 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				const uint32_t first = element_info.cull_command - 1;
 				const MultiMeshCullJobRD &job = mm_cull.jobs[mm_cull.command_counters[first] / MM_CULL_MAX_BANDS];
 				const uint32_t band_levels = job.assembly[2];
-				for (uint32_t b = 0; b < element_info.cull_bands; b++) {
-					if (b > 0) {
+				// One call for all bands where nothing but their commands differs: a mesh part's have push constants of their own.
+				const bool joined_call = multi_draw && element_info.joined_levels && inst->get_part_count() == 0;
+				const uint32_t call_draws = joined_call ? element_info.cull_bands : 1;
+				if (element_info.cull_bands > 1) {
+					level_draws += element_info.cull_bands;
+					level_draws_joined += joined_call ? element_info.cull_bands : 0;
+				}
+				for (uint32_t b = 0; b < element_info.cull_bands; b += call_draws) {
+					if (b > 0 && !element_info.joined_levels) {
 						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, band_levels, b));
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
@@ -4208,10 +4220,10 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
 					if (p_params->cull_phase != MM_CULL_PHASE_TWO) {
-						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), 1, 0);
+						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), call_draws, 5 * sizeof(uint32_t));
 					}
 					if (two_phases && p_params->cull_phase != MM_CULL_PHASE_ONE) {
-						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (mm_cull.command_capacity + first + b) * 5 * sizeof(uint32_t), 1, 0);
+						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (mm_cull.command_capacity + first + b) * 5 * sizeof(uint32_t), call_draws, 5 * sizeof(uint32_t));
 					}
 				}
 			} else if (element_info.cluster_job != 0) {
@@ -4228,6 +4240,11 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				RD::get_singleton()->draw_list_draw(draw_list, index_array_rd.is_valid(), instance_count);
 			}
 		}
+	}
+
+	if (level_draws > 0) {
+		perf_feature_add_render(PERF_CULL_LEVEL_DRAWS, level_draws, RSG::rasterizer->get_frame_number());
+		perf_feature_add_render(PERF_CULL_LEVEL_DRAWS_JOINED, level_draws_joined, RSG::rasterizer->get_frame_number());
 	}
 
 	// Make the actual redraw request

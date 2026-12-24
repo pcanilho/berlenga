@@ -264,6 +264,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
 	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
 	PERF_RT_BLENDED_INSTANCES, // Instances with a blended surface in the last acceleration structure: 0 lets the path tracer leave their code out.
+	PERF_CULL_LEVEL_DRAWS, // Indirect draws of culled MultiMeshes that draw several levels of detail in a pass, one a level,
+	PERF_CULL_LEVEL_DRAWS_JOINED, // and those of them sent in one call with their MultiMesh's others.
 	PERF_FEATURE_MAX,
 };
 
@@ -569,6 +571,8 @@ inline Dictionary perf_features_get() {
 		"rt_capture_draws",
 		"rt_capture_calls",
 		"rt_blended_instances",
+		"cull_level_draws",
+		"cull_level_draws_joined",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

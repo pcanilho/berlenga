@@ -562,7 +562,8 @@ private:
 			};
 			uint32_t value;
 		};
-		uint32_t cluster_job; // 1 + the ClusterCompactRD job drawing it, 0: none.
+		uint32_t cluster_job : 31; // 1 + the ClusterCompactRD job drawing it, 0: none.
+		uint32_t joined_levels : 1; // The culled draw's commands name their levels in the surface's joined index array.
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);
@@ -1050,6 +1051,8 @@ public:
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardMobile *p_instance) const;
 	bool _mm_cull_worth_job(const GeometryInstanceForwardMobile *p_instance, uint32_t p_index_count) const;
 	// The element's first command + 1 (0: drawn directly), its list offset and its bands.
+	void *_mm_cull_drawn_surface(const GeometryInstanceSurfaceDataCache *p_surface) const;
+	bool _mm_cull_joins_levels(const GeometryInstanceSurfaceDataCache *p_surface) const;
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_levels);
 	static float _lod_drop_scale(const GeometryInstanceForwardMobile *p_instance);
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_levels, uint32_t p_band);

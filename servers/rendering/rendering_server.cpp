@@ -4092,6 +4092,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
 	GLOBAL_DEF("rendering/gpu_driven/visible_record_filter", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_lod", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_joined_draws", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_visibility_range", true);
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_coherence_hints", true);

@@ -1287,7 +1287,14 @@ public:
 		SUPPORTS_FRAGMENT_PIPELINE_STORES,
 		// Copies of a part of a depth texture. Direct3D 12 has them only with programmable sample positions.
 		SUPPORTS_PARTIAL_DEPTH_COPIES,
+		// Buffers that are parts of another (RenderingDevice::index_buffer_create_range()).
+		SUPPORTS_BUFFER_RANGES,
+		// Several indirect draws in one command (Vulkan multiDrawIndirect).
+		SUPPORTS_MULTI_DRAW_INDIRECT,
 	};
+
+	// Where a part of a buffer can start: no device asks more of a storage buffer, nor a structure build of its input.
+	static constexpr uint32_t BUFFER_RANGE_ALIGNMENT = 256;
 
 	enum SubgroupOperations {
 		SUBGROUP_BASIC_BIT = 1,

@@ -3361,6 +3361,9 @@
 		<member name="rendering/gpu_driven/prepass_motion_vectors" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], when motion vectors are drawn (upscaling or TAA) the depth prepass writes the motion vectors of moving surfaces in a second phase after the still ones, and those surfaces shade in the opaque colour pass instead of a separate motion pass (Forward+ only; one view, no MSAA, not with VoxelGI or MetalFX). Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/multimesh_joined_draws" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [MultiMesh] whose instances are drawn at several levels of detail (see [member rendering/gpu_driven/multimesh_lod]) sends the draws of all its levels in one call, from one index buffer that holds them all, instead of binding an index buffer and drawing once per level. This saves processor time in scenes with many [MultiMesh]es; the picture is the same. The parts of a mesh ([method RenderingServer.mesh_set_parts]) and the levels drawn by clusters keep a call each. Vulkan only, and Mobile as well as Forward+. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/multimesh_lod" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a culled MultiMesh draw (see [member rendering/gpu_driven/multimesh_culling]) picks each instance's mesh LOD from that instance's own distance and scale, with the same test a lone mesh instance uses, and draws each LOD in its own indirect draw. If [code]false[/code], every instance of the MultiMesh draws at the LOD of the point of its bounds nearest the camera. Read every frame.
 		</member>

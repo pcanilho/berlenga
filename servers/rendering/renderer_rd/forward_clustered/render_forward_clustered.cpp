@@ -529,6 +529,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	RID prev_vertex_array_rd;
 	RID prev_index_array_rd;
 	RID prev_xforms_uniform_set;
+	const bool multi_draw = RD::get_singleton()->has_feature(RD::SUPPORTS_MULTI_DRAW_INDIRECT);
+	uint32_t level_draws = 0; // PERF_CULL_LEVEL_DRAWS
+	uint32_t level_draws_joined = 0;
 
 	SceneShaderForwardClustered::ShaderData *shader = nullptr;
 	SceneShaderForwardClustered::ShaderData *prev_shader = nullptr;
@@ -1163,7 +1166,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 		if (pipeline_valid) {
 			if (!emulate_point_size) {
-				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, raster_diced ? 0 : element_info.lod_index);
+				index_array_rd = element_info.joined_levels ? mesh_storage->mesh_surface_get_joined_index_array(mesh_surface) : mesh_storage->mesh_surface_get_index_array(mesh_surface, raster_diced ? 0 : element_info.lod_index);
 			} else {
 				index_array_rd = RID();
 			}
@@ -1278,6 +1281,13 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				// Culled per view on the GPU (MultiMeshCull): one draw per LOD band (step 3b), each by as many instances as
 				// survived, or (step 5) by the clusters that survived of those instances, an indexed draw per cluster.
 				const uint32_t bands = element_info.cull_command != 0 ? element_info.cull_bands : 1;
+				// The bands not drawn by clusters go in one call where nothing but their commands differs: a mesh part's and
+				// the visibility resolve's have push constants of their own.
+				const bool joined_call = multi_draw && element_info.joined_levels && !resolve_bits && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK);
+				if (element_info.cull_command != 0 && bands > element_info.cluster_bands + 1) {
+					level_draws += bands - element_info.cluster_bands;
+					level_draws_joined += joined_call ? bands - element_info.cluster_bands : 0;
+				}
 				for (uint32_t b = 0; b < bands; b++) {
 					if (b < element_info.cluster_bands) {
 						const uint32_t k = element_info.cluster_job - 1 + b;
@@ -1294,7 +1304,13 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						RD::get_singleton()->draw_list_draw_indexed_indirect_count(draw_list, mm_cull.cluster_command_buffer, cj.command_offset * sizeof(uint32_t), cj.count_slot * sizeof(uint32_t), cj.cluster_count * mm_cull.cluster_job_group[k], 5 * sizeof(uint32_t), mm_cull.cluster_count_buffer);
 						continue;
 					}
-					if (b > 0 || element_info.cluster_bands > 0) {
+					if (element_info.joined_levels) {
+						index_array_rd = mesh_storage->mesh_surface_get_joined_index_array(mesh_surface);
+						if (prev_index_array_rd != index_array_rd) {
+							RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd); // After draws by clusters.
+							prev_index_array_rd = index_array_rd;
+						}
+					} else if (b > 0 || element_info.cluster_bands > 0) {
 						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, element_info.cull_band_levels, b));
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
@@ -1314,7 +1330,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 					}
 					// Phase 2 of the two-phase prepass draws the records appended after phase 1's (the commands' copies).
 					const uint32_t command = element_info.cull_command - 1 + b + (mm_cull.prepass_phase == 2 ? mm_cull.command_capacity : 0);
-					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, command * 5 * sizeof(uint32_t), 1, 0);
+					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, command * 5 * sizeof(uint32_t), joined_call ? bands - b : 1, 5 * sizeof(uint32_t));
+					if (joined_call) {
+						break;
+					}
 				}
 			} else if (p_params->visible_args_offsets && p_params->visible_args_offsets[i] != 0) {
 				RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), p_params->visible_args, p_params->visible_args_offsets[i], 1, 0);
@@ -1329,6 +1348,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	if (p_params->perf_counted) {
 		perf_feature_add(PERF_PREPASS_DRAWS, prepass_draws);
 		perf_feature_add(PERF_PREPASS_DRAWS_MATERIAL, prepass_draws_material);
+	}
+
+	if (level_draws > 0) {
+		perf_feature_add_render(PERF_CULL_LEVEL_DRAWS, level_draws, RSG::rasterizer->get_frame_number());
+		perf_feature_add_render(PERF_CULL_LEVEL_DRAWS_JOINED, level_draws_joined, RSG::rasterizer->get_frame_number());
 	}
 
 	// Make the actual redraw request
@@ -2013,6 +2037,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		element_info.cull_band_levels = cull_command ? cull_band_levels : 0;
 		element_info.resolve_bits = 0;
 		element_info.resolve_request = 0;
+		element_info.joined_levels = cull_command && _mm_cull_joins_levels(surface);
 		if (visibility_resolve.list_records && (inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH)) {
 			const uint64_t fill_from = _visibility_stats_enabled() ? OS::get_singleton()->get_ticks_usec() : 0;
 			element_info.resolve_bits = _visibility_resolve_records(surface, element_info, i + p_offset);
@@ -5180,6 +5205,21 @@ bool RenderForwardClustered::_mm_cull_record_ranges(const GeometryInstanceForwar
 	return mm_cull.record_ranges && (p_instance->fade_near || p_instance->fade_far) && (p_instance->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(p_instance->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && p_instance->mesh_instance.is_null() && p_instance->instance_count >= MM_CULL_MIN_INSTANCES;
 }
 
+// The surface whose levels a culled draw's commands count: a shadow view has its own.
+void *RenderForwardClustered::_mm_cull_drawn_surface(const GeometryInstanceSurfaceDataCache *p_surface) const {
+	if (!mm_cull.view_shadow) {
+		return p_surface->surface;
+	}
+	return p_surface->surface_shadow_only ? p_surface->surface_shadow_only : (p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface);
+}
+
+// Whether the surface's commands name their levels in its joined index array. The camera's depth pass draws them from
+// surface_depth, which has the same levels at the same places.
+bool RenderForwardClustered::_mm_cull_joins_levels(const GeometryInstanceSurfaceDataCache *p_surface) const {
+	const RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	return mesh_storage->mesh_surface_has_joined_levels(_mm_cull_drawn_surface(p_surface)) && (mm_cull.view_shadow || mesh_storage->mesh_surface_has_joined_levels(p_surface->surface_depth)) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_joined_draws");
+}
+
 uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_levels, bool p_paged) {
 	MultiMeshCull &c = mm_cull;
 	if (!c.view_valid) {
@@ -5203,7 +5243,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	// A shadow view draws the shadow mesh, with its own LODs (_fill_render_list()).
 	// A shadow view draws its shadow-only levels (surface_shadow_only) or the shadow mesh, with their own LODs
 	// (_fill_render_list(), _render_list_template()).
-	void *lod_surface = c.view_shadow ? (p_surface->surface_shadow_only ? p_surface->surface_shadow_only : (p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface)) : p_surface->surface;
+	void *lod_surface = _mm_cull_drawn_surface(p_surface);
 	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(lod_surface, p_lod_index);
 	if (index_count == 0) {
 		return 0; // Not indexed.
@@ -5439,10 +5479,12 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 	if (job.assembly[3] >> 8) {
 		c.part_groups_needed += (uint64_t(job.count) * (job.assembly[0] & ASSEMBLY_PART_COUNT_MASK) + 63) / 64 + bands;
 	}
+	const bool joined_levels = _mm_cull_joins_levels(p_surface);
 	for (uint32_t b = 0; b < bands; b++) {
-		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(lod_surface, _mm_band_lod(p_lod_index, job.assembly[2], b)));
+		const uint32_t level = _mm_band_lod(p_lod_index, job.assembly[2], b);
+		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(lod_surface, level));
 		c.commands.push_back(0); // instance count, from the band's counter
-		c.commands.push_back(0);
+		c.commands.push_back(joined_levels ? mesh_storage->mesh_surface_get_joined_first_index(lod_surface, level) : 0);
 		c.commands.push_back(0);
 		c.commands.push_back(_mm_job_band_start(job, b) * MAX(job.assembly[0] & ASSEMBLY_PART_COUNT_MASK, 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);

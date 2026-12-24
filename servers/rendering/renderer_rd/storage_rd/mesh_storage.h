@@ -246,6 +246,12 @@ private:
 			uint32_t index_buffer_size = 0;
 			RID index_array;
 			uint32_t index_count = 0;
+			// The indices of the full mesh and of every level, one after another, of which index_buffer and lods[].index_buffer
+			// are parts: one indirect call draws several levels from it (docs/ideas/gpu-driven-plants.md, "One call for all
+			// levels"). None without levels, or on a device without SUPPORTS_BUFFER_RANGES.
+			RID joined_index_buffer;
+			RID joined_index_array;
+			bool joined_index_edited = false; // The full mesh's part can change by itself: levels are drawn one by one.
 			float part_thinning_error = 0.0f; // Its mesh's (mesh_set_part_thinning_error()).
 
 			// mesh_set_rt_bone_parts(): the surface's triangles grouped by the bone that carries most of their weight,
@@ -261,6 +267,7 @@ private:
 				float drop_distance = 0.0;
 				float drop_error = 0.0;
 				uint32_t index_count = 0;
+				uint32_t joined_first_index = 0; // Where the level starts in joined_index_buffer.
 				RID index_buffer;
 				uint32_t index_buffer_size = 0;
 				RID index_array;
@@ -458,6 +465,7 @@ private:
 	HashMap<RID, Mesh::Surface *> buffer_rid_surfaces;
 	HashMap<RID, uint32_t> buffer_rid_holds;
 	void _buffers_map_rids(Mesh::Surface *p_surface, bool p_add);
+	static void _surface_create_index_buffers(Mesh::Surface *p_surface, RD::IndexBufferFormat p_format, const Vector<uint8_t> &p_indices, const LocalVector<Vector<uint8_t>> &p_lod_indices, BitField<RD::BufferCreationBits> p_flags);
 	struct BufferStats {
 		uint32_t released = 0; // Surfaces whose buffers are gone now.
 		uint64_t released_bytes = 0;
@@ -1494,6 +1502,24 @@ public:
 		} else {
 			return s->lods[p_lod - 1].index_array;
 		}
+	}
+
+	// Whether indirect commands can name the surface's levels by their place in one index array.
+	_FORCE_INLINE_ bool mesh_surface_has_joined_levels(void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		return s->joined_index_array.is_valid() && !s->joined_index_edited;
+	}
+
+	_FORCE_INLINE_ RID mesh_surface_get_joined_index_array(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		const_cast<MeshStorage *>(this)->_buffers_use(s);
+		return s->joined_index_array;
+	}
+
+	// p_lod is 0 for the full mesh, else level index + 1.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_joined_first_index(void *p_surface, uint32_t p_lod) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		return p_lod == 0 ? 0 : s->lods[p_lod - 1].joined_first_index;
 	}
 
 	_FORCE_INLINE_ uint32_t mesh_surface_get_rt_invalidation_counter(void *p_surface) const {
