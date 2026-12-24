@@ -3343,6 +3343,11 @@ float tm_vt_displacement(vec3 p_wp, float p_fp) {
 		vec2 cl_wts = terrain_cliff_relief.y > 0.0 ? tm_cl_weights_at(cl_w.xz) : vec2(0.0);
 		float cl_wt = cl_wts.x;
 		float cl_wb = cl_wts.y;
+		// The pixel's layers go by it too: by the patch's own normal, the wall of a print in level soil is steep enough for
+		// bare rock.
+		if (terrain_cliff_relief.y > 0.0) {
+			tm_cl_n = vec4(cl_nw, 0.0);
+		}
 		if (cl_ml > 1e-4 && (cl_wt > 0.0 || (cl_wb > 0.0 && terrain_bank_relief.x > 0.0))) {
 			vec3 cl_p = cl_w;
 			vec3 cl_m = vec3(cl_nw.x, 0.0, cl_nw.z) / cl_ml;
