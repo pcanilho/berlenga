@@ -189,6 +189,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_FEATURES_LEFT_OUT, // Effects compiled out of the path tracer: the scene has none.
 	PERF_GROUND_PAGES_HELD_PERCENT, // Of the ground pixels that asked for a page, those whose own page is held.
 	PERF_GROUND_PAGES_COARSER_PERCENT, // Those the page one level coarser serves meanwhile.
+	PERF_SHADER_VARIANTS_COMPILED, // Since the start: shader variants compiled from source, neither baked nor cached.
 	PERF_FEATURE_MAX,
 };
 
@@ -417,6 +418,7 @@ inline Dictionary perf_features_get() {
 		"rt_features_left_out",
 		"ground_pages_held_percent",
 		"ground_pages_coarser_percent",
+		"shader_variants_compiled",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
