@@ -349,7 +349,7 @@ struct RTPersistentInstances {
 	// layers, uniforms, material) isn't the bake's, so only the words of the bake that changed are written.
 	void patch_merged(MergedInfo &r_info, const RT_GeometryData &p_geometry, RID p_blas) {
 		RD::AccelerationStructureInstance &entry = tlas[r_info.tlas];
-		if (entry.mask != 0 && entry.blas != p_blas) {
+		if (entry.blas != p_blas) {
 			unref_blas(entry.blas);
 			ref_blas(p_blas);
 			entry.blas = p_blas;
@@ -649,9 +649,10 @@ struct RTPersistentInstances {
 			undo_plant(p_entry.plant);
 		}
 		RD::AccelerationStructureInstance &entry = tlas[p_entry.tlas];
-		// Mask 0: its BLAS was lost (written again next frame), or no ray meets it here (traced_blas()) and the transparent
-		// TLAS still reads the row.
-		if (entry.mask != 0 && entry.blas != p_blas) {
+		if (entry.mask == 0) {
+			return; // Its BLAS was lost: written again next frame.
+		}
+		if (entry.blas != p_blas) {
 			unref_blas(entry.blas);
 			ref_blas(p_blas);
 			entry.blas = p_blas;
@@ -856,13 +857,7 @@ struct RTPersistentInstances {
 		}
 	}
 
-	// The BLAS an entry holds: none with mask 0, which a blended surface that casts no shadow has in the scene's TLAS (its
-	// entry in the transparent TLAS holds the BLAS). disable_entry() takes mask 0 as holding no reference.
-	static RID traced_blas(RID p_blas, uint32_t p_mask) {
-		return p_mask != 0 ? p_blas : RID();
-	}
-
-	// Mask 0 and no BLAS: RenderingDevice leaves the entry out of the build.
+	// Mask 0 and no BLAS: RenderingDevice leaves the entry out of the build. Live entries never have mask 0.
 	void disable_entry(RD::AccelerationStructureInstance &r_entry, bool p_transparent) {
 		if (r_entry.mask == 0) {
 			return;
