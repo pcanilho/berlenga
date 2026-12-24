@@ -412,9 +412,8 @@ cars step. So a kept cascade tells the two apart:
   next frame.
 
 Two faults of kept cascades came up and are fixed for all renderers: another view drawing into the shared atlas between two
-frames did not redraw them, and a layer made ahead for a turning sun was spread over frames in which its cascade was not
+frames did not redraw them (GrassField3D's far colour bake does so on each of its frames after a scene loads), and a layer made ahead for a turning sun was spread over frames in which its cascade was not
 drawn, so it came too late. A layer that leads the sun no longer starts the next one at once.
 
 Settings: `kept_cascades_draw_movers`, `swaying_casters_kept_from` (1), `far_cascades_kept_frames` (4). Forward+ only: the
 Mobile renderer keeps its far cascades as before.
-
