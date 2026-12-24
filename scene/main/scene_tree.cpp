@@ -2263,7 +2263,7 @@ SceneTree::SceneTree() {
 		SlowCallTrace::owner_name = &_slow_tick_owner_name;
 	}
 	ServerSyncStats::init_from_environment();
-	if (OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS")) {
+	if (OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS") || OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_LONG_MS")) {
 		FrameCpuStats::init_from_environment();
 		FrameCpuStats::owner_name = &_frame_cpu_owner_name;
 	}
