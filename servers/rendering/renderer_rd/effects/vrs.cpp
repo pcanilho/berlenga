@@ -38,6 +38,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_perf_features.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 #ifndef XR_DISABLED
 #include "servers/xr/xr_interface.h"
@@ -105,6 +106,10 @@ VRS::~VRS() {
 	if (adaptive_moved_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(adaptive_moved_buffer);
 	}
+}
+
+bool VRS::is_adaptive_supported() {
+	return RD::get_singleton()->vrs_get_method() == RD::VRS_METHOD_FRAGMENT_SHADING_RATE && RD::get_singleton()->texture_is_format_supported_for_usage(RenderSceneBuffersRD::get_vrs_format(), RenderSceneBuffersRD::get_vrs_usage_bits());
 }
 
 bool VRS::is_adaptive_available() const {
@@ -341,6 +346,17 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	}
 
 	p_render_buffers->set_vrs_adaptive_rated_frame(frame);
+	rated_frame = RSG::rasterizer->get_frame_number();
+}
+
+void VRS::update_rate_counters() {
+	// A count that was still on its way when the rates stopped arrives some frames later, so this goes on for as long as
+	// nothing is rated.
+	if (RSG::rasterizer->get_frame_number() > rated_frame + 1) {
+		perf_feature_set(PERF_RATE_TILES, 0);
+		perf_feature_set(PERF_RATE_TILES_COARSE, 0);
+		perf_feature_set(PERF_RATE_SHADED_PERCENT, 0);
+	}
 }
 
 void VRS::_rates_counted(const PackedByteArray &p_counts) {
