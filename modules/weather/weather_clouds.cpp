@@ -2735,6 +2735,29 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 	return best;
 }
 
+// Cumulus fractus at p under the base p_b0 (scud_at() on the CPU). The rags' own noise is read first: where it leaves
+// clear air whatever hangs above, the search for that cloud is skipped, and so it is under a closed deck, which counts
+// in full by itself. The same value either way.
+float wc_scud(vec3 p, float p_b0, vec2 ct, float p_step) {
+	float dz = p_b0 - p.y;
+	if (cloud_scud <= 0.0 || dz <= 20.0 || dz >= 450.0) {
+		return 0.0;
+	}
+	float fn = wc_shape(vec3(8.0 * (p.xz - cloud_drift) + cloud_drift, 8.0 * p.y).xzy, p_step * 8.0);
+	float v = smoothstep(20.0, 120.0, dz + 100.0 * (fn - 0.5)) * (1.0 - smoothstep(150.0, 450.0, dz + 200.0 * (fn - 0.5)));
+	if (fn <= 0.45 || v <= 0.0) {
+		return 0.0;
+	}
+	float under = smoothstep(0.6, 0.9, ct.x);
+	if (under < 1.0) {
+		float hc;
+		vec4 loc;
+		float decay;
+		under = max(smoothstep(0.0, 0.6, wc_cells(vec3(p.x, p_b0 + 60.0, p.z), p_b0, ct, 1.0, hc, loc, decay)), under);
+	}
+	return under > 0.0 ? 0.5 * cloud_scud * v * smoothstep(0.45, 0.8, fn - 0.2 * (1.0 - under)) : 0.0;
+}
+
 float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_profile) {
 	r_profile = 0.0;
 	vec3 p_unsheared = p;
@@ -2752,6 +2775,13 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	float tcell = cloud_storm_count > 0 || cloud_lake.x > 0.0 ? max(ct.y, wc_type_at(p.xz, 3.0 * cloud_cell_size)) : ct.y;
 	vec2 br = cloud_storm_count > 0 ? wc_base_range(p.xz, b0, 3.0 * cloud_cell_size) : vec2(b0);
 	if (p.y <= br.x - (scud_share > 0.0 ? 450.0 : 40.0) || p.y >= br.y + wc_top_height(max(tcol, tcell))) {
+		return 0.0;
+	}
+	// Under every base and its sag (BASE_SAG), with no storm's body and no effector, there is fractus or nothing: the
+	// single clouds and the deck are zero there. So its noise alone settles the clear air between the rags, most of the
+	// 450 m that rain adds to the layer, before the cells and the shape noise are read.
+	float scud = wc_scud(p, b0, ct, p_step);
+	if (scud <= 0.0 && cloud_storm_deep_count == 0 && cloud_effector_count == 0 && p.y < br.x - 40.0) {
 		return 0.0;
 	}
 	float h = min((p.y - b0) / wc_top_height(ct.y), 1.0);
@@ -2842,21 +2872,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	// Inside the storm's body (and its shelf) their own outlines rule: single cells there would stand out of
 	// them as loose puffs.
 	float other = max(max(cells, deck) * (1.0 - max(near_body, shelf)), wedge);
-	// Cumulus fractus under the bases in humid air (scud_at() on the CPU).
-	float dz_s = b0 - p.y;
-	if (scud_share > 0.0 && dz_s > 20.0 && dz_s < 450.0) {
-		float hc_b;
-		vec4 loc_b;
-		float dec_b;
-		float env_b = wc_cells(vec3(p.x, b0 + 60.0, p.z), b0, ct, 1.0, hc_b, loc_b, dec_b);
-		float under = max(smoothstep(0.0, 0.6, env_b), smoothstep(0.6, 0.9, ct.x));
-		if (under > 0.0) {
-			vec3 q8 = vec3(8.0 * (p.xz - cloud_drift) + cloud_drift, 8.0 * p.y).xzy;
-			float fn = wc_shape(q8, p_step * 8.0);
-			float v = smoothstep(20.0, 120.0, dz_s + 100.0 * (fn - 0.5)) * (1.0 - smoothstep(150.0, 450.0, dz_s + 200.0 * (fn - 0.5)));
-			other = max(other, 0.5 * scud_share * v * smoothstep(0.45, 0.8, fn - 0.2 * (1.0 - under)));
-		}
-	}
+	other = max(other, scud);
 	float shape = max(other, body) * (1.0 + min(eff, 0.0));
 	bool storm_body = body > other; // its own density (extinction_at() on the CPU)
 	// The tower keeps more of its envelope: its lobes are kilometre turrets, and the cumulus erosion at full strength

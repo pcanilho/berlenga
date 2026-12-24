@@ -641,6 +641,12 @@ below it (Schultz et al. 2006, Mon. Wea. Rev. 134).
   of its scale, thresholded, raised under a cloud or a deck; their top and bottom wander with the same noise, so
   no straight walls; the cumulus wisps erode them. Bench `--humidity=H`.
 - Raster and PT match (640).
+- Cost (24 Dec): the rags make the layer 410 m deeper, and rain or humid air hangs them under every cloud. Each sample there
+  searched the cells twice and read the shape noise before it knew of a rag. Under the bases and their sag nothing else can
+  be, so the rags' own noise is read first and settles the clear air between them (Schneider 2015's cheap sample, taken by
+  kind of cloud), and the cell search is left out under a closed deck. On the software renderer (480x270, cover 0.95, rain
+  8 mm/h) the sky's frame fell from 884 to 782 ms, 589 of them there without rain; the picture is the same to the bit. Reading that noise ahead of the
+  cover's as well gained nothing: the rags' samples then read it twice.
 
 ## Lake-effect snow bands
 
