@@ -55,7 +55,7 @@ static constexpr float MESHLET_CONE_WEIGHT = 0.25f;
 static constexpr uint32_t MESHLET_RECORD_WORDS = 8;
 static constexpr uint32_t MESHLET_HEADER_WORDS = 16;
 // The compute rasterizer draws meshes a MultiMesh repeats: a level of more triangles is drawn by its clusters or whole.
-// A tree's finest is 80,000 to 260,000, about 3 MB of meshlets.
+// A tree's finest is 80,000 to 260,000, up to about 2 MB of meshlets.
 static constexpr uint32_t MESHLET_COMPUTE_RASTER_MAX_TRIANGLES = 1 << 18;
 static constexpr uint64_t MESHLET_READ_BYTES = 8 * 1024 * 1024; // Read back a frame for the meshlets it asks for.
 
