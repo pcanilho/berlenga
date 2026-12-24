@@ -1710,7 +1710,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 		if (rand(ps.rng_state) < p_trans) {
 			vec3 trans_dir;
 			vec3 trans_weight;
-			bool volume = m.ior >= 1.0 && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && (ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u;
+			bool volume = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA) && m.ior >= 1.0 && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && (ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u;
 			bool refracted = true;
 			if (volume) {
 				// Into the medium through a front face, out of it through a back face (raygen tracks it).
@@ -1801,7 +1801,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 		}
 	}
 
-	if (brdf_type == DIFFUSE_TYPE && material.subsurface > 0.5) {
+	if (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR) && brdf_type == DIFFUSE_TYPE && material.subsurface > 0.5) {
 		return sample_subsurface_entry(h, m, material, N, ps);
 	}
 	// ReSTIR PT may shade this bounce from the reservoirs instead (raytracing_restir_pt_inc.glsl).

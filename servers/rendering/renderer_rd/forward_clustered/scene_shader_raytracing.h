@@ -99,7 +99,7 @@ public:
 		RT_FLAG_SCENE_NO_MUD = (1 << 14), // Mud (a vehicle's body mud).
 		RT_FLAG_SCENE_NO_CANOPY_WET = (1 << 15), // wetness_canopy (a leaf's intercepted water and beads).
 		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // wetness_moving (slipstream and wiper) and wetness_body (a body's own water).
-		RT_FLAG_SCENE_NO_HAIR = (1 << 17), // BaseMaterial3D Hair (shader HAIR is not elided).
+		RT_FLAG_SCENE_NO_HAIR = (1 << 17), // Neither BaseMaterial3D Hair (shader HAIR is not elided) nor subsurface scattering.
 		RT_FLAG_SKY_NEE_ENABLED = (1 << 18), // rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
 		// Indirect light reuse's passes after the trace, in a variant of their own (render_forward_clustered_pt.cpp): the
 		// trace's variant folds the passes and the hit shaders' replay out, so its raygen keeps only the trace's state.
@@ -118,13 +118,13 @@ public:
 		// block from the raster G-buffer instead of a camera path (scene_raytracing_raygen.glsl, RT_HYBRID_GI).
 		RT_FLAG_HYBRID_GI = (1 << 23),
 		// Not material features: no simulated or dense gas volume was published lately (RTVolumes::seen_recently()), and
-		// caustics are off or find no medium to refract into (RenderRaytracing::scene_elision_flags()). Their code is
-		// the raygen's two largest optional blocks (docs/ideas/pt-raygen-scene-elision.md).
+		// no material bounds a medium, water or caustics (RenderRaytracing::scene_elision_flags()). With subsurface
+		// scattering they are the raygen's largest optional blocks (docs/ideas/pt-raygen-scene-elision.md).
 		RT_FLAG_SCENE_NO_VOLUME = (1 << 21),
-		RT_FLAG_SCENE_NO_CAUSTICS = (1 << 22),
+		RT_FLAG_SCENE_NO_MEDIA = (1 << 22),
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_GLAZE | RT_FLAG_SCENE_NO_GROUND |
 				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
-				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_CAUSTICS,
+				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_MEDIA,
 	};
 
 	// Sample count encoding (must match shader RT_SAMPLE_MODE_* defines).
@@ -703,6 +703,7 @@ public:
 		bool bounds_medium = false; // Writes TRANSMISSION and IOR: rays cross it into a medium, so it is traced from both sides.
 		bool displaces = false; // vertex() writes DISPLACEMENT: tessellated displacement dices the surface.
 		bool may_refract = false; // Writes TRANSMISSION and IOR, procedural too: a path or caustic photon can cross it into a medium.
+		bool uses_subsurface = false; // Writes SSS_STRENGTH. Read off the generated code, so the saved entries need no field.
 		bool uses_scene_depth = false; // Reads SCENE_DEPTH; gates the rt_scene_depth imageLoad
 		bool uses_instance_custom = false; // Gates the MultiMesh custom-data buffer read.
 		bool uses_custom_attribs = false; // Reads CUSTOM0-3: gates their vertex fetch (GeometryData::custom_layout).
