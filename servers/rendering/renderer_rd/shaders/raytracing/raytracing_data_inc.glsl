@@ -278,7 +278,7 @@ bool rt_material_wetness_canopy(MaterialData p_mat) {
 
 // BaseMaterial3D glaze: clear ice from freezing rain, the rain map's alpha (material.cpp weather_glaze_apply()).
 bool rt_material_glaze(MaterialData p_mat) {
-	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_GLAZE)) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SNOW)) {
 		return false;
 	}
 	return ((p_mat.subsurface_texture >> 26u) & 1u) != 0u;

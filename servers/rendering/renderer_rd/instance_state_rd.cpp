@@ -19,6 +19,7 @@
 #include "instance_state_rd.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -234,11 +235,42 @@ void InstanceStateRD::choose(Choice &r_choice, RID p_material) const {
 
 bool InstanceStateRD::_begin(const RenderDataRD *p_render_data) {
 	dispatches.clear();
+	candidates.clear();
 	// Off: no state is written, so every vertex() works the values out itself (the A/B baseline).
 	return is_initialized() && p_render_data != nullptr && p_render_data->scene_data != nullptr && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state");
 }
 
-void InstanceStateRD::_gather(RID p_multimesh, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform, uint64_t p_frame) {
+void InstanceStateRD::_add_candidates(const PagedArray<RenderGeometryInstance *> &p_instances) {
+	for (uint32_t i = 0; i < p_instances.size(); i++) {
+		candidates.push_back(p_instances[i]);
+	}
+}
+
+void InstanceStateRD::_gather(GatherRun p_gather_run, uint64_t p_frame) {
+	// Thousands of instances, each a few cache misses away: split over the workers.
+	const uint32_t run_count = (candidates.size() + RUN - 1) / RUN;
+	if (runs.size() < run_count) {
+		runs.resize(run_count);
+	}
+	if (run_count > 1) {
+		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+		pool->wait_for_group_task_completion(pool->add_native_group_task(p_gather_run, this, int(run_count), -1, true));
+	} else if (run_count == 1) {
+		p_gather_run(this, 0);
+	}
+	// Once a frame per MultiMesh: a second instance drawing the same MultiMesh elsewhere reads the first one's state.
+	MeshStorage *mesh_storage = MeshStorage::get_singleton();
+	for (uint32_t run = 0; run < run_count; run++) {
+		for (Dispatch &d : runs[run]) {
+			if (mesh_storage->multimesh_claim_instance_state(d.multimesh, p_frame)) {
+				d.order = dispatches.size();
+				dispatches.push_back(d);
+			}
+		}
+	}
+}
+
+void InstanceStateRD::_gather_multimesh(RID p_multimesh, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform, LocalVector<Dispatch> &r_dispatches) const {
 	MeshStorage *mesh_storage = MeshStorage::get_singleton();
 	const Material md = material_function(p_material);
 	if (md.program == nullptr) {
@@ -246,10 +278,6 @@ void InstanceStateRD::_gather(RID p_multimesh, RID p_material, const Transform3D
 	}
 	MeshStorage::MultiMeshStateLayout layout;
 	if (!mesh_storage->multimesh_get_instance_state_layout(p_multimesh, layout) || layout.count == 0 || layout.per < md.program->per) {
-		return;
-	}
-	// Once a frame per MultiMesh: a second instance drawing the same MultiMesh elsewhere reads the first one's state.
-	if (!mesh_storage->multimesh_claim_instance_state(p_multimesh, p_frame)) {
 		return;
 	}
 
@@ -273,8 +301,7 @@ void InstanceStateRD::_gather(RID p_multimesh, RID p_material, const Transform3D
 	d.records = layout.records;
 	d.states = layout.state;
 	d.count = layout.count;
-	d.order = dispatches.size();
-	dispatches.push_back(d);
+	r_dispatches.push_back(d);
 }
 
 void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t p_frame) {
@@ -339,6 +366,7 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 		}
 		params_capacity = MAX(needed, params_capacity * 2);
 		params_buffer = rd->storage_buffer_create(params_capacity * sizeof(Params));
+		rd->set_resource_name(params_buffer, "Instance state params");
 		frame_set = RID();
 	}
 	if (frame_buffer.is_null()) {

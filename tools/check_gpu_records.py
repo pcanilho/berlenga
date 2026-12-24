@@ -2,14 +2,18 @@
 # This file is part of Berlenga. SPDX-License-Identifier: MPL-2.0
 """Fail on ray tracing records the CPU and the GPU could read differently.
 
-1. Hit group offsets built by hand. Each hit group slot owns RT_SBT_RAY_TYPES records in the hit SBT, so a TLAS
-   instance's offset is slot * RT_SBT_RAY_TYPES (render_raytracing.cpp, _rt_rd_instance()). An instance whose
-   HitShaderBindingTableRange is built from a bare slot points every ray at the wrong hit group (9 Dec: the GPU TLAS
-   record job kept a bare slot after the bounce hit groups doubled the records, and the 4090 lost the device). Once
-   the tree defines RT_SBT_RAY_TYPES, every HitShaderBindingTableRange(...) built from a variable must name it.
+1. Hit group offsets built by hand. Each hit group slot owns RT_SBT_RAY_TYPES records in the hit SBT, after a run of
+   the default one's, so a TLAS instance's offset is rt_sbt_record(slot) (render_raytracing.cpp, _rt_rd_instance()).
+   An instance whose HitShaderBindingTableRange is built from a bare slot points every ray at the wrong hit group (9
+   Dec: the GPU TLAS record job kept a bare slot after the bounce hit groups doubled the records, and the 4090 lost
+   the device). Once the tree has rt_sbt_record(), every HitShaderBindingTableRange(...) built from a variable must go
+   through it; before, once it has RT_SBT_RAY_TYPES, it must name that.
 2. Struct layouts shared with GLSL. Where C++ says static_assert(sizeof(T) == N, "Must match Job in file.glsl") or
    "T must be N bytes for std430" (matched by name, T, or RT_T as T or RTT, among structs a buffer block holds), the
    GLSL struct's std430 size must be N too.
+3. Trace calls. Where raytracing_inc.glsl defines RT_SBT_STRIDE, each traceRayEXT() and hitObjectTraceRayEXT() must pass
+   it as sbtRecordStride: with 0, every geometry of a BLAS takes the first one's hit group, and only a plant or mesh
+   of several materials shows it.
 
     python3 tools/check_gpu_records.py [repo root]
 """
@@ -36,10 +40,11 @@ problems = []
 checked = []
 
 # 1. Hit group offsets.
-has_ray_types = any("RT_SBT_RAY_TYPES" in open(f, errors="replace").read() for f in SRC if f.endswith(".h"))
+headers = "".join(open(f, errors="replace").read() for f in SRC if f.endswith(".h"))
+offset_rule = next((name for name in ("rt_sbt_record", "RT_SBT_RAY_TYPES") if name in headers), None)
 RANGE = re.compile(r"HitShaderBindingTableRange\s*\((.*)\)")
 for f in SRC:
-    if not has_ray_types or re.search(r"(^|/)rendering_device[^/]*\.(cpp|h)$", f) or "/drivers/" in f:
+    if not offset_rule or re.search(r"(^|/)rendering_device[^/]*\.(cpp|h)$", f) or "/drivers/" in f:
         continue
     for n, line in enumerate(open(f, errors="replace"), 1):
         m = RANGE.search(line.split("//")[0])
@@ -47,11 +52,40 @@ for f in SRC:
             continue
         arg = m.group(1)
         # A constant range (1ULL << 32: one record count, offset 0) is hit group 0 for every ray type.
-        if re.fullmatch(r"\s*\(?\s*1ULL\s*<<\s*32\s*\)?\s*", arg) or "RT_SBT_RAY_TYPES" in arg:
+        if re.fullmatch(r"\s*\(?\s*1ULL\s*<<\s*32\s*\)?\s*", arg) or offset_rule in arg:
             continue
         problems.append(
-            f"{rel(f)}:{n}: hit group offset built without RT_SBT_RAY_TYPES (use _rt_rd_instance() or slot * RT_SBT_RAY_TYPES): {line.strip()[:140]}"
+            f"{rel(f)}:{n}: hit group offset built without {offset_rule} (use _rt_rd_instance()): {line.strip()[:140]}"
         )
+
+# 3. Trace calls.
+def call_arguments(text, start):
+    arguments, depth, begin = [], 1, start
+    for i in range(start, len(text)):
+        if text[i] in "([":
+            depth += 1
+        elif text[i] in ")]":
+            depth -= 1
+        if depth == 0 or (depth == 1 and text[i] == ","):
+            arguments.append(text[begin:i].strip())
+            begin = i + 1
+        if depth == 0:
+            return arguments
+    return arguments
+
+
+traces = 0
+RT_SHADERS = glob.glob(os.path.join(ROOT, "servers/rendering/renderer_rd/shaders/raytracing/*.glsl"))
+shader_text = {f: re.sub(r"//[^\n]*", "", open(f, errors="replace").read()) for f in sorted(RT_SHADERS)}
+if any(re.search(r"#define\s+RT_SBT_STRIDE\b", text) for text in shader_text.values()):
+    for f, text in shader_text.items():
+        for m in re.finditer(r"\b(traceRayEXT|hitObjectTraceRayEXT)\s*\(", text):
+            arguments = call_arguments(text, m.end())
+            stride = 4 if m.group(1) == "traceRayEXT" else 5  # The hit object comes first.
+            traces += 1
+            if len(arguments) != stride + 7 or arguments[stride] != "RT_SBT_STRIDE":
+                line = text.count("\n", 0, m.start()) + 1
+                problems.append(f"{rel(f)}:{line}: {m.group(1)}() without RT_SBT_STRIDE as its sbtRecordStride")
 
 # 2. Shared struct layouts.
 SCALAR = {"float": (4, 4), "int": (4, 4), "uint": (4, 4), "bool": (4, 4)}
@@ -171,5 +205,5 @@ for f in SRC:
 
 for p in problems:
     print("GPU RECORDS: " + p)
-print(f"check_gpu_records: {len(set(checked))} C++/GLSL struct pairs compared, {len(problems)} problem(s)")
+print(f"check_gpu_records: {len(set(checked))} C++/GLSL struct pairs compared, {traces} trace calls, {len(problems)} problem(s)")
 sys.exit(1 if problems else 0)

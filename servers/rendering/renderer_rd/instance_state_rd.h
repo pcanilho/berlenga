@@ -108,6 +108,9 @@ private:
 	RID base_uniform_set;
 
 	LocalVector<Dispatch> dispatches;
+	// The instances whose state may be needed, and the dispatches a worker found in each run of them.
+	LocalVector<const RenderGeometryInstance *> candidates;
+	LocalVector<LocalVector<Dispatch>> runs;
 	LocalVector<uint8_t> params_data;
 	RID params_buffer;
 	uint32_t params_capacity = 0;
@@ -117,15 +120,24 @@ private:
 	RID _get_base_uniform_set();
 	RID _get_material_set(const Material &p_material);
 	bool _begin(const RenderDataRD *p_render_data);
-	void _gather(RID p_multimesh, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform, uint64_t p_frame);
+	static constexpr uint32_t RUN = 512;
+	typedef void (*GatherRun)(void *p_self, uint32_t p_run);
+	void _add_candidates(const PagedArray<RenderGeometryInstance *> &p_instances);
+	void _gather(GatherRun p_gather_run, uint64_t p_frame);
+	// Adds the dispatch a MultiMesh would need. Run by several workers at once: it writes to r_dispatches only.
+	void _gather_multimesh(RID p_multimesh, RID p_material, const Transform3D &p_transform, const Transform3D &p_prev_transform, LocalVector<Dispatch> &r_dispatches) const;
 	void _dispatch(const RenderSceneDataRD *p_scene_data, uint64_t p_frame);
 
 	template <typename GeometryInstance>
-	void _gather_instances(const PagedArray<RenderGeometryInstance *> &p_instances, uint64_t p_frame) {
-		for (uint32_t i = 0; i < p_instances.size(); i++) {
-			const GeometryInstance *instance = static_cast<const GeometryInstance *>(p_instances[i]);
+	static void _gather_run(void *p_self, uint32_t p_run) {
+		InstanceStateRD *self = static_cast<InstanceStateRD *>(p_self);
+		LocalVector<Dispatch> &found = self->runs[p_run];
+		found.clear();
+		const uint32_t end = MIN((p_run + 1) * RUN, self->candidates.size());
+		for (uint32_t i = p_run * RUN; i < end; i++) {
+			const GeometryInstance *instance = static_cast<const GeometryInstance *>(self->candidates[i]);
 			if (instance->instance_state_material.is_valid() && instance->data->base_type == RSE::INSTANCE_MULTIMESH) {
-				_gather(instance->data->base, instance->instance_state_material, instance->transform, instance->prev_transform, p_frame);
+				self->_gather_multimesh(instance->data->base, instance->instance_state_material, instance->transform, instance->prev_transform, found);
 			}
 		}
 	}
@@ -151,17 +163,18 @@ public:
 			return;
 		}
 		if (p_render_data->instances) {
-			_gather_instances<GeometryInstance>(*p_render_data->instances, p_frame);
+			_add_candidates(*p_render_data->instances);
 		}
 		for (int s = 0; s < p_render_data->render_shadow_count; s++) {
-			_gather_instances<GeometryInstance>(p_render_data->render_shadows[s].instances, p_frame);
-			_gather_instances<GeometryInstance>(p_render_data->render_shadows[s].dynamic_instances, p_frame);
-			_gather_instances<GeometryInstance>(p_render_data->render_shadows[s].mover_instances, p_frame);
+			_add_candidates(p_render_data->render_shadows[s].instances);
+			_add_candidates(p_render_data->render_shadows[s].dynamic_instances);
+			_add_candidates(p_render_data->render_shadows[s].mover_instances);
 		}
 		if (p_render_data->rt_instances) {
 			// Traced but not drawn: the path tracer's capture runs vertex() on them too.
-			_gather_instances<GeometryInstance>(*p_render_data->rt_instances, p_frame);
+			_add_candidates(*p_render_data->rt_instances);
 		}
+		_gather(_gather_run<GeometryInstance>, p_frame);
 		_dispatch(p_render_data->scene_data, p_frame);
 	}
 };

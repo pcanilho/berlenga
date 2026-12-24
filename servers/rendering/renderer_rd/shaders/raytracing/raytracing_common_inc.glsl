@@ -122,9 +122,12 @@ bool rt_prev_inside(ivec2 p_pixel) {
 // rendering/pathtracing/path_core 1 and 2 (RT_PASS_PATH_*): each pixel's path between its dispatches, one 32-bit word a
 // field, field-major so a warp's loads and stores coalesce (rt_pq()). It holds a pool of whole rows (the path core runs
 // a pool through every pass, then the next; RenderRaytracing::path_pool_paths()), its planes' size in every path pass's
-// word 7 (rt_pq_capacity()). A 16-byte stand-in while the queue is unused. The closest hits read and write it only in
+// word 7 (rt_pq_capacity()). While the queue is unused the trace
+// keeps its radiance cache training records here (rt_rcr_store()). The closest hits read and write it only in
 // the wavefront passes (rt_wf_record(), the shade kernels).
-layout(set = 0, binding = 60, std430) restrict buffer PathQueueBuffer {
+// Coherent: a thread that reorderThreadNV() moved to another core sees what it wrote before the move only with this and
+// a barrier (HLSL proposal 0027, shader execution reordering).
+layout(set = 0, binding = 60, std430) restrict coherent buffer PathQueueBuffer {
 	uint data[];
 }
 rt_path_queue;
@@ -291,7 +294,9 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // Scene-feature elision (SceneShaderRaytracing::compute_scene_elision_flags()): set while no material holds the
 // BaseMaterial3D feature, so its accessor in raytracing_data_inc.glsl folds to off and its code leaves the hit shaders.
 #define RT_FLAG_SCENE_NO_SNOW (1u << 11)
-#define RT_FLAG_SCENE_NO_GLAZE (1u << 12)
+// No omni, spot or area light and no emissive surface sampled as one: the light buffer holds directional lights only and
+// the light grid no emissive section (RenderRaytracing::update_scene_ubo()), so choosing among them folds away.
+#define RT_FLAG_SCENE_NO_LOCAL_LIGHTS (1u << 12)
 #define RT_FLAG_SCENE_NO_GROUND (1u << 13)
 #define RT_FLAG_SCENE_NO_MUD (1u << 14)
 #define RT_FLAG_SCENE_NO_CANOPY_WET (1u << 15)
@@ -497,10 +502,26 @@ bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, 
 // Set around a shadow ray that only asks whether the segment is clear (a ReSTIR reconnection): thin casters are solid.
 bool rt_shadow_clear_only = false;
 
+// One draw for all the shadow rays of a path vertex, from the random state its hit receives (p_rng). The ray generation
+// shader makes the same draw before it reorders the threads (rendering/pathtracing/ser_thin_shadow_hint), so that the
+// rays that run a shader at every blade share their groups, and a group of rays that need none never waits for one.
+// p_share: rt_thin_shadow_vertex_share().
+bool rt_thin_shadow_vertex_filters(uint p_rng, float p_share) {
+	return float(pcg_hash(pcg_hash(p_rng ^ 0x7468696eu)) >> 8u) * (1.0 / 16777216.0) < p_share;
+}
+
+// The closest hit's draw: 1 its shadow rays stop at thin casters, 2 they filter through them, 0 each ray draws its own.
+uint rt_thin_shadow_choice = 0u;
+// The share that draw was made with. Read only where the choice is 1 or 2.
+float rt_thin_shadow_choice_share = 1.0;
+
 bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
 	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
 	if (rt_shadow_clear_only || !(share > 0.0)) {
 		return false; // Off: thin casters are not flagged opaque, and every ray filters through them.
+	}
+	if (rt_thin_shadow_choice != 0u) {
+		return rt_thin_shadow_choice == 2u;
 	}
 	const uvec3 o = floatBitsToUint(p_origin);
 	const uvec3 d = floatBitsToUint(p_direction);
@@ -511,7 +532,7 @@ bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
 
 // The weight of the light a ray that rt_thin_shadow_filters() chose found, p_passed: past at least one thin caster.
 float rt_thin_shadow_weight(bool p_filters, bool p_passed) {
-	return p_filters && p_passed ? 1.0 / get_rt_param(RT_PARAM_THIN_SHADOW_SHARE) : 1.0;
+	return p_filters && p_passed ? 1.0 / (rt_thin_shadow_choice != 0u ? rt_thin_shadow_choice_share : get_rt_param(RT_PARAM_THIN_SHADOW_SHARE)) : 1.0;
 }
 
 // RT_PARAM_SELF_SHADOW_MASK: low byte = the SELF_SHADOWING group bit, next byte = the tiny far lane's bit.

@@ -133,6 +133,10 @@ private:
 	RID buf_water_tmp; // ground: the shifted depth and clay
 	RID buf_ledger; // ground: water add_water could not take, mm3 (cumulative, wraps)
 	RID buf_mud; // ground: the liquid mud's pipe outflows (mud round 14)
+	// Dry, firm ground binds 16-byte tokens for the three above; they stay real once made, until the field starts over.
+	bool water_live = false;
+	bool mud_live = false;
+	int cache_slots = 0; // tiles buf_cache has room for now: doubles as the cache fills, up to dims.slots
 	RID tex_out;
 	RID uset[2]; // state = buf_state[i], out = buf_state[1 - i]
 	Dims dims;
@@ -156,8 +160,13 @@ private:
 
 	void _rt_compile();
 	void _rt_ensure(const Dims &p_dims);
+	// Makes the ground's water (or liquid mud) buffers real, all zero, the first time a step needs them.
+	bool _rt_hold_water();
+	bool _rt_hold_mud();
+	// Grows the tile cache to hold at least p_slots, keeping what is in it.
+	bool _rt_hold_cache(int p_slots);
 	void _rt_free_buffers();
-	RID _rt_storage(int p_bytes);
+	RID _rt_storage(int p_bytes, const char *p_name);
 	void _rt_make_sets();
 	void _dispatch(int64_t p_list, int p_mode, int p_count, int p_groups);
 

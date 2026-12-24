@@ -35,6 +35,9 @@ vec3 fetch_object_position(in GeometryData geom, uint idx) {
 
 // The entry sampling geometry p_geometry_idx, plus 1; 0 when it is not sampled as a light.
 uint rt_emissive_entry_of(uint p_geometry_idx) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_LOCAL_LIGHTS)) {
+		return 0u;
+	}
 	uint b = rt_light_grid[9];
 	if (b == 0u) {
 		return 0u;

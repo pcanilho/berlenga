@@ -693,7 +693,7 @@ static void _rt_set_entry_material(RT_GeometryData &r_geometry, const RTMaterial
 }
 
 // One TLAS instance for RenderingDevice, relative to the trace origin; hit group slot p_sbt_offset of the pipeline
-// (its records start at RT_SBT_RAY_TYPES * slot).
+// (SceneShaderRaytracing::rt_sbt_record()).
 static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_transform, const Vector3 &p_origin, RID p_blas, uint32_t p_custom_index, uint32_t p_flags, uint8_t p_mask, uint32_t p_sbt_offset) {
 	RD::AccelerationStructureInstance inst;
 	inst.id = p_custom_index;
@@ -702,7 +702,7 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 	inst.blas = p_blas;
 	inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
 	inst.mask = p_mask;
-	inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
+	inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(SceneShaderRaytracing::rt_sbt_record(p_sbt_offset)));
 	return inst;
 }
 
@@ -744,7 +744,45 @@ static bool _rt_deformed_prefers_fast_build(bool p_rebuilds_only) {
 			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/dynamic_blas_fast_trace");
 }
 
-static RID _create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bool p_prefer_fast_build, bool p_allow_update, const String &p_name, LocalVector<RID> &r_dirty_blas_list) {
+// Triangles of a surface at one of its mesh LOD levels.
+static uint64_t _rt_surface_triangles(const void *p_mesh_surface, uint32_t p_lod = 0) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	void *mesh_surface = const_cast<void *>(p_mesh_surface);
+	const uint32_t indices = mesh_storage->mesh_surface_get_index_count(mesh_surface, p_lod);
+	return (indices > 0 ? indices : mesh_storage->mesh_surface_get_vertex_count(mesh_surface)) / 3;
+}
+
+// After geometry could not be made: whether that was for want of memory, which everything else this frame would meet too.
+bool RenderRaytracing::_note_memory_short() {
+	const uint64_t device_budget = RD::get_singleton()->get_video_memory_budget();
+	if (device_budget == 0 || RD::get_singleton()->get_video_memory_usage() <= device_budget - device_budget / 8) {
+		return false;
+	}
+	build_budget.set_exhausted();
+	return true;
+}
+
+// Counts a BLAS just made in the frame's memory for new geometry, or that there was no memory left for it.
+void RenderRaytracing::_count_new_blas(RID p_blas, Span<RD::AccelerationStructureGeometry> p_geometries) {
+	if (!p_blas.is_valid()) {
+		_note_memory_short(); // Else refused for its geometry.
+		return;
+	}
+	uint64_t triangles = 0;
+	for (const RD::AccelerationStructureGeometry &geometry : p_geometries) {
+		if (geometry.type == RD::AccelerationStructureGeometry::TYPE_TRIANGLES) {
+			const RD::AccelerationStructureGeometry::Triangles &t = geometry.geometry.triangles;
+			triangles += (t.index_buffer.is_valid() ? t.index_count : t.vertex_count) / 3;
+		}
+	}
+	build_budget.add_created(RD::get_singleton()->acceleration_structure_get_memory_size(p_blas), triangles);
+}
+
+RID RenderRaytracing::_create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bool p_prefer_fast_build, bool p_allow_update, const String &p_name, LocalVector<RID> &r_dirty_blas_list) {
+	if (build_budget.is_exhausted()) {
+		build_budget.add_waiting();
+		return RID();
+	}
 	BitField<RD::AccelerationStructureFlagBits> as_flags = p_prefer_fast_build
 			? RD::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT
 			: RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT;
@@ -752,6 +790,7 @@ static RID _create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bo
 		as_flags.set_flag(RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT);
 	}
 	RID blas = RD::get_singleton()->blas_create(p_geometries, as_flags);
+	_count_new_blas(blas, p_geometries);
 	if (!blas.is_valid()) {
 		return RID();
 	}
@@ -1743,6 +1782,11 @@ void RenderRaytracing::mat_ubo_pool_release(uint32_t p_slot) {
 
 void RenderRaytracing::_mat_free_dedicated_buffer(RTMaterialData *p_mat_data) {
 	_free_rid_if_valid(p_mat_data->uniform_buffer);
+	for (RTMaterialData::SpareUniformBuffer &spare : p_mat_data->spare_uniform_buffers) {
+		_free_rid_if_valid(spare.buffer);
+	}
+	p_mat_data->spare_uniform_buffers.clear();
+	p_mat_data->uniform_buffer_size = 0;
 }
 
 void RenderRaytracing::mat_ubo_pool_update(uint32_t p_slot, const void *p_data, uint32_t p_size) {
@@ -2339,8 +2383,8 @@ void RenderRaytracing::_print_mem_stats(uint32_t p_frame) {
 void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 	// RT_MM_RESIDENT_IDLE_FRAMES: test override of the idle age (lavapipe draws a frame in tens of seconds).
 	static const int idle_env = OS::get_singleton()->get_environment("RT_MM_RESIDENT_IDLE_FRAMES").to_int();
-	static const uint32_t RESIDENT_MIN_IDLE = idle_env > 0 ? uint32_t(idle_env) : 30u;
-	static const uint32_t RESIDENT_MEASURE_FRAMES = MIN(16u, RESIDENT_MIN_IDLE);
+	const uint32_t RESIDENT_MIN_IDLE = _idle_frames_kept(idle_env > 0 ? uint32_t(idle_env) : 30u);
+	const uint32_t RESIDENT_MEASURE_FRAMES = MIN(16u, RESIDENT_MIN_IDLE);
 	if (p_frame % RESIDENT_MEASURE_FRAMES != 0) {
 		return;
 	}
@@ -2375,7 +2419,8 @@ void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 	if (budget_mb < 0) {
 		return; // -1: TTL only.
 	}
-	const uint64_t budget = uint64_t(budget_mb) * 1024 * 1024;
+	// New geometry waits for memory that idle entries hold: they go whatever the pool's budget.
+	const uint64_t budget = build_memory_short ? 0 : uint64_t(budget_mb) * 1024 * 1024;
 	if (total <= budget || idle.is_empty()) {
 		return;
 	}
@@ -2389,6 +2434,45 @@ void RenderRaytracing::_evict_merged_mm_over_budget(uint32_t p_frame) {
 		merged_mm_budget_evicted++;
 	}
 	merged_mm_resident_bytes = total;
+}
+
+// rendering/pathtracing/blas_build_memory_budget_mb (docs/ideas/pt-build-memory-budget.md).
+void RenderRaytracing::_begin_build_budget(uint32_t p_frame) {
+	if (build_budget_frame == p_frame) {
+		return;
+	}
+	// RT_BUILD_BUDGET_LOG=1: each frame that made or held back new geometry.
+	static const bool log = OS::get_singleton()->get_environment("RT_BUILD_BUDGET_LOG").to_int() != 0;
+	if (log && (build_budget.get_created() > 0 || build_budget.get_waiting() > 0)) {
+		constexpr double mb = 1.0 / (1024.0 * 1024.0);
+		print_line(vformat("RT_BUILD_BUDGET frame=%d made_mb=%.1f limit_mb=%.1f waiting=%d waiting_mb=%.1f reach=%.0f bytes_per_triangle=%.0f memory_short=%s", build_budget_frame, build_budget.get_created() * mb, build_budget.get_limit() * mb,
+				build_budget.get_waiting(), build_budget.get_waiting_bytes() * mb, MIN(build_budget.get_reach(), 1e6f), build_budget.get_bytes_per_triangle(), build_memory_short || build_budget.is_exhausted() ? "yes" : "no"));
+	}
+	build_budget_frame = p_frame;
+
+	int64_t limit_mb = GLOBAL_GET_CACHED(int64_t, "rendering/pathtracing/blas_build_memory_budget_mb");
+	static const String limit_env = OS::get_singleton()->get_environment("RT_BUILD_BUDGET_MB"); // A/B override.
+	if (!limit_env.is_empty()) {
+		limit_mb = limit_env.to_int();
+	}
+	uint64_t limit = 0;
+	const uint64_t device_budget = limit_mb >= 0 ? RD::get_singleton()->get_video_memory_budget() : 0;
+	if (limit_mb > 0) {
+		limit = uint64_t(limit_mb) * 1024 * 1024;
+	} else if (limit_mb == 0) {
+		// Automatic: 1/64 of the video memory budget (375 MB on a 24 GB card), so the few frames made before the first
+		// is compacted stay under a tenth of it.
+		limit = CLAMP(device_budget / 64, uint64_t(64) * 1024 * 1024, uint64_t(512) * 1024 * 1024);
+	}
+	uint64_t available = UINT64_MAX;
+	if (limit > 0 && device_budget > 0) {
+		const uint64_t usage = RD::get_singleton()->get_video_memory_usage();
+		available = device_budget > usage ? device_budget - usage : 0;
+		// A new BLAS keeps its full size for the few frames until it is compacted: what is left is shared among them.
+		limit = MIN(limit, MAX(available / 4, uint64_t(16) * 1024 * 1024));
+	}
+	build_budget.begin_frame(p_frame, limit);
+	build_memory_short = build_budget.last_frame_exhausted() || (build_budget.last_frame_waited() && available < device_budget / 8);
 }
 
 void RenderRaytracing::prepare_frame() {
@@ -2406,6 +2490,7 @@ void RenderRaytracing::prepare_frame() {
 	motion_transforms.clear();
 
 	const uint32_t current_frame = RSG::rasterizer->get_frame_number();
+	_begin_build_budget(current_frame);
 
 	_rt_sweep_pool(deformed_sweep, deformed_pool, [&](RID p_handle, RTDeformedCacheEntry &p_entry) {
 		if (_rt_deformed_entry_expired(p_entry, current_frame)) {
@@ -2521,6 +2606,12 @@ RTSurfaceData *RenderRaytracing::process_surface_cached(
 
 	cache_misses++;
 
+	// Made anew in place of one that went out of date: no more memory than before. Anything else waits its turn.
+	const bool replaces = entry->ptr && entry->ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas);
+	if (!replaces && !_admit_cached(*entry, _rt_surface_triangles(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface))) {
+		return _built_surface_level(p_cache_key, p_mesh_rid_version, p_surface_invalidation_counter, 0);
+	}
+
 	// Allocate or reuse entry
 	if (!entry->ptr) {
 		entry->ptr = memnew(RTSurfaceData);
@@ -2544,6 +2635,55 @@ RTSurfaceData *RenderRaytracing::process_surface_cached(
 	return surf_data;
 }
 
+bool RenderRaytracing::_admit_surface(const void *p_surf, uint32_t p_lod) {
+	const void *mesh_surface = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface;
+	return build_budget.admit(build_distance, _rt_surface_triangles(mesh_surface, p_lod));
+}
+
+// As RTBuildMemoryBudget::admit(), for geometry its instances share: its bytes count once a frame, and again only for an
+// instance nearer than the ones before it.
+bool RenderRaytracing::_admit_cached(RTCacheEntry &r_entry, uint64_t p_triangles) {
+	const uint32_t frame = RSG::rasterizer->get_frame_number();
+	if (r_entry.waited_frame == frame && build_distance >= r_entry.waited_distance) {
+		build_budget.add_waiting();
+		return false;
+	}
+	const uint32_t waiting = build_budget.get_waiting();
+	if (build_budget.admit(build_distance, p_triangles)) {
+		return true;
+	}
+	if (build_budget.get_waiting() != waiting) {
+		r_entry.waited_frame = frame;
+		r_entry.waited_distance = build_distance;
+	}
+	return false;
+}
+
+// The built level of a static surface nearest to p_lod, traced while that one waits for build_budget; null when none is.
+RTSurfaceData *RenderRaytracing::_built_surface_level(uint32_t p_cache_key, uint32_t p_mesh_rid_version, uint32_t p_surface_invalidation_counter, uint32_t p_lod) {
+	static constexpr int32_t MAX_LEVELS = 16;
+	const auto built = [&](RTCacheEntry *p_entry) -> RTSurfaceData * {
+		if (!p_entry || !p_entry->ptr || !p_entry->ptr->blas.is_valid() || p_entry->cached_rid_version != p_mesh_rid_version || p_entry->cached_counter != p_surface_invalidation_counter ||
+				!RD::get_singleton()->acceleration_structure_is_valid(p_entry->ptr->blas)) {
+			return nullptr;
+		}
+		p_entry->last_used_frame = RSG::rasterizer->get_frame_number();
+		return p_entry->ptr;
+	};
+	for (int32_t away = 1; away < MAX_LEVELS; away++) {
+		for (const int32_t level : { int32_t(p_lod) + away, int32_t(p_lod) - away }) {
+			if (level < 0) {
+				continue;
+			}
+			RTSurfaceData *surf_data = built(level == 0 ? _find_surface_cache_entry(p_cache_key) : surface_lod_cache.getptr((uint64_t(p_cache_key) << 8) | uint32_t(level)));
+			if (surf_data) {
+				return surf_data;
+			}
+		}
+	}
+	return nullptr;
+}
+
 // A coarser level of a static surface (Godot's mesh LODs), cached per (surface, level) and shared by
 // every instance that traces that level.
 RTSurfaceData *RenderRaytracing::process_surface_lod(
@@ -2563,6 +2703,11 @@ RTSurfaceData *RenderRaytracing::process_surface_lod(
 			RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas)) { // As above.
 		entry->last_used_frame = current_frame;
 		return entry->ptr;
+	}
+	const bool replaces = entry->ptr && entry->ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->ptr->blas); // As above.
+	if (!replaces && !_admit_cached(*entry, _rt_surface_triangles(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf)->surface, p_lod))) {
+		entry->last_used_frame = current_frame;
+		return _built_surface_level(p_cache_key, p_mesh_rid_version, p_surface_invalidation_counter, p_lod);
 	}
 	if (!entry->ptr) {
 		entry->ptr = memnew(RTSurfaceData);
@@ -3000,6 +3145,22 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 		entry->cache.last_used_frame = current_frame;
 		return entry->cache.ptr;
 	}
+	const bool replaces = entry->cache.ptr && entry->cache.ptr->blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry->cache.ptr->blas);
+	// The hierarchy's own count for level 0, halved a level: close enough to rank what waits.
+	if (!replaces && !_admit_cached(entry->cache, _rt_surface_triangles(mesh_surface) >> MIN(p_level, 31u))) {
+		// The nearest built level of the hierarchy stands in, else the mesh's own levels (the caller asks for those).
+		for (uint32_t away = 1; away <= levels->level_count; away++) {
+			for (const int64_t level : { int64_t(p_level) + away, int64_t(p_level) - away }) {
+				RTDagLevelEntry *other = level > 0 && level <= int64_t(levels->level_count) ? dag_level_cache.getptr((uint64_t(p_cache_key) << 8) | uint64_t(level)) : nullptr;
+				if (other && other->cache.ptr && other->cache.ptr->blas.is_valid() && other->cache.cached_rid_version == p_mesh_rid_version && other->cache.cached_counter == p_surface_invalidation_counter &&
+						RD::get_singleton()->acceleration_structure_is_valid(other->cache.ptr->blas)) {
+					other->cache.last_used_frame = current_frame;
+					return other->cache.ptr;
+				}
+			}
+		}
+		return nullptr;
+	}
 	// Keeps the verdict that this level can't be a cluster BLAS (_free_dag_level() clears it): without it the next
 	// instance at this level would try the cluster path again, fail, and free the plain BLAS this one just queued.
 	_free_dag_level_plain(*entry);
@@ -3113,7 +3274,7 @@ RTSurfaceData *RenderRaytracing::process_surface_dag_level(
 // a mesh that left the view, a freed mesh), a few chunks a frame. A surface traced again is rebuilt from the same
 // mesh, so it traces the same. Persistent slots keep tracing a BLAS without touching its entry, so those stay.
 void RenderRaytracing::_evict_surfaces(uint32_t p_frame) {
-	static const uint32_t SURFACE_TTL = 120; // Frames a surface stays after its last use.
+	const uint32_t SURFACE_TTL = _idle_frames_kept(120); // Frames a surface stays after its last use.
 	static const uint32_t CHUNKS_PER_FRAME = 64;
 	// A captured surface traced its bare mesh until the capture landed: free that BLAS as soon as no instance traced
 	// it in the last frame, instead of after the TTL.
@@ -3164,7 +3325,7 @@ void RenderRaytracing::_evict_surfaces(uint32_t p_frame) {
 
 // Frees the LOD levels no instance traced for a while.
 void RenderRaytracing::_evict_surface_lods(uint32_t p_frame) {
-	static const uint32_t LOD_TTL = 120; // Frames a level stays after its last use.
+	const uint32_t LOD_TTL = _idle_frames_kept(120); // Frames a level stays after its last use.
 	LocalVector<uint64_t> expired;
 	for (KeyValue<uint64_t, RTCacheEntry> &kv : surface_lod_cache) {
 		// Persistent slots (expanded MultiMesh records at their own level) trace a level without touching its entry.
@@ -3892,17 +4053,24 @@ void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
 		return;
 	}
 	RD *rd = RD::get_singleton();
+	// A structure's memory changes only when it moves (compacted, or back to its full size), so each is asked for once:
+	// thousands of them a frame in a meadow.
+	const uint64_t serial = rd->acceleration_structure_get_relocation_serial();
 	uint64_t measured = 0;
 	uint64_t estimated = 0;
 	measured_mm_entries.resize(merged_mm_pool.get_rid_count());
 	measured_mm_entries.resize(merged_mm_pool.fill_owned_buffer(measured_mm_entries.ptr(), measured_mm_entries.size()));
 	for (const RID &rid : measured_mm_entries) {
-		const RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
+		RTMergedMMEntry *e = merged_mm_pool.get_or_null(rid);
 		if (!e || e->capture.stamp == 0 || !e->blas_built_once || e->estimate_bytes == 0 || e->last_used_frame + 2 < p_frame) {
 			continue;
 		}
-		measured += uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes +
-				rd->acceleration_structure_get_memory_size(e->blas);
+		if (e->measured_blas != e->blas || e->measured_serial != serial || e->cluster_instance) {
+			e->measured_blas = e->blas;
+			e->measured_serial = serial;
+			e->measured_bytes = rd->acceleration_structure_get_memory_size(e->blas);
+		}
+		measured += uint64_t(e->vtx_capacity_bytes) + e->prev_pos_capacity_bytes + e->measured_bytes;
 		estimated += e->estimate_bytes;
 	}
 	capture_budget.measured = measured;
@@ -3915,6 +4083,21 @@ void RenderRaytracing::_measure_capture_memory(uint32_t p_frame) {
 	}
 	// Tetrahedral cages of rested plants: one set of shared rest-pose BLASes per surface (not per copy), counted as a
 	// fixed cost the captures' room shrinks by.
+	uint64_t key = hash_murmur3_one_64(serial, hash_murmur3_one_64(cage_surfaces.size()));
+	const auto mix = [&key](RID p_blas) {
+		key = (key ^ p_blas.get_id()) * 0x9E3779B97F4A7C15ull;
+		key ^= key >> 32;
+	};
+	for (const KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
+		for (const RID &blas : kv.value->tet_blas) {
+			mix(blas);
+		}
+		mix(kv.value->rigid_blas);
+	}
+	if (key == cage_bytes_key) {
+		return;
+	}
+	cage_bytes_key = key;
 	uint64_t cage_bytes = 0;
 	for (const KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
 		for (const RID &blas : kv.value->tet_blas) {
@@ -6529,7 +6712,7 @@ uint32_t RenderRaytracing::add_cage_job(const void *p_surf, const RTCageSurface 
 	RD::AccelerationStructureInstance instance;
 	instance.blas = p_cage.tet_blas[0];
 	instance.mask = p_mask;
-	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(p_sbt_offset * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
+	instance.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(SceneShaderRaytracing::rt_sbt_record(p_sbt_offset)));
 	instance.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_flags);
 	uint32_t words[32] = {};
 	RD *rd = RD::get_singleton();
@@ -9309,7 +9492,33 @@ RTMaterialData *RenderRaytracing::touch_material(uint32_t p_slot) {
 	return entry->ptr;
 }
 
-uint32_t RenderRaytracing::scene_elision_flags() {
+// Whether anything but directional lights and the sky is sampled as a light in this view: the omni, spot and area lights
+// gather_lights() would take, and the emissive surfaces of the last built frame. A material that turns Emission on
+// counts at once, so a lamp loaded into the scene is sampled from its first frame. One that was loaded long before it is
+// first drawn is found by bounce rays alone in that one frame, which has the same mean.
+bool RenderRaytracing::_has_local_lights(const RenderDataRD *p_render_data) {
+	const RTBaseMaterialState used = RTBaseMaterialState::decode(RendererRD::MaterialStorage::get_singleton()->material_get_rt_state_bits_in_use());
+	const bool emission_arrived = used.emission && !emission_in_use;
+	emission_in_use = used.emission;
+	if ((emission_arrived || !emissive_candidates.is_empty()) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/emissive_lights")) {
+		return true;
+	}
+	if (!p_render_data || !p_render_data->lights || !p_render_data->rt_lights) {
+		return false;
+	}
+	RendererRD::LightStorage *ls = RendererRD::LightStorage::get_singleton();
+	const Vector3 camera = p_render_data->scene_data->cam_transform.origin;
+	const PagedArray<RID> &lights = *p_render_data->rt_lights;
+	for (uint32_t i = 0; i < (uint32_t)lights.size(); i++) {
+		const float distance = ls->light_instance_get_base_transform(lights[i]).origin.distance_to(camera);
+		if (ls->light_get_distance_fade(ls->light_instance_get_base_light(lights[i]), distance) > 0.0f) {
+			return true;
+		}
+	}
+	return false;
+}
+
+uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data) {
 	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags();
 	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
 		return flags;
@@ -9329,6 +9538,13 @@ uint32_t RenderRaytracing::scene_elision_flags() {
 	const bool media_lately = media_seen_usec != 0 && now - MIN(media_seen_usec, now) <= RTVolumes::ELISION_WINDOW_USEC;
 	if (!(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && (bounds_media || media_lately))) {
 		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA;
+	}
+	// Lamps, fires and glowing surfaces: kept for a while once seen, as water is.
+	if (_has_local_lights(p_render_data)) {
+		local_lights_seen_usec = MAX(now, uint64_t(1));
+	}
+	if (local_lights_seen_usec == 0 || now - MIN(local_lights_seen_usec, now) > RTVolumes::ELISION_WINDOW_USEC) {
+		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS;
 	}
 	// Skin comes with hair, so the two share a bit.
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/subsurface_scattering") && _materials_scatter_below_surface()) {
@@ -9358,6 +9574,15 @@ bool RenderRaytracing::_materials_scatter_below_surface() {
 	return subsurface_scan_found;
 }
 
+// Whether any live material can be a thin caster (RT_MAT_BLEND_CLASS_THIN). Errs towards true the same way.
+bool RenderRaytracing::_materials_cast_thin_shadows() {
+	if ((RendererRD::MaterialStorage::get_singleton()->material_get_rt_named_features_in_use() & RendererRD::MaterialStorage::RT_NAMED_THIN_CASTER) != 0) {
+		return true;
+	}
+	_scan_material_media();
+	return thin_caster_scan_found;
+}
+
 void RenderRaytracing::_scan_material_media() {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	const uint64_t version = material_storage->material_get_rt_version();
@@ -9369,9 +9594,10 @@ void RenderRaytracing::_scan_material_media() {
 	media_scan_found = false;
 	media_scan_unknown = false;
 	subsurface_scan_found = false;
+	thin_caster_scan_found = false;
 	bool media_known = false;
 	const uint32_t slot_count = uint32_t(material_chunks.size()) * RT_CACHE_CHUNK_SIZE;
-	for (uint32_t slot = 0; slot < slot_count && !(media_known && subsurface_scan_found); slot++) {
+	for (uint32_t slot = 0; slot < slot_count && !(media_known && subsurface_scan_found && thin_caster_scan_found); slot++) {
 		const RTMaterialCacheEntry *entry = _find_material_cache_entry(slot);
 		if (!entry || !entry->ptr) {
 			continue;
@@ -9381,6 +9607,7 @@ void RenderRaytracing::_scan_material_media() {
 			continue;
 		}
 		const RTMaterialData *mat = entry->ptr;
+		thin_caster_scan_found = thin_caster_scan_found || mat->thin_caster;
 		if (mat->data.flags & RT_MAT_FLAG_VOLUME) {
 			media_known = true;
 		} else if (mat->is_custom_shader && mat->rt_sbt_offset > 0) { // Slot 0 (no code of its own): traced as a plain material.
@@ -9896,8 +10123,8 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 
 			if (!used_pool) {
 				// Oversized or pool exhausted: dedicated per-material buffer.
-				// This is the slow path: a per-material storage_buffer_create on
-				// every rebuild. Warn once so it's visible in the log; the fix is
+				// This is the slow path: a buffer per material, and one for each
+				// frame in flight when it changes every frame. Warn once so it's visible in the log; the fix is
 				// either to shrink the material's uniform footprint below
 				// MAT_UBO_POOL_SLOT_SIZE or to grow the pool slot/capacity.
 				const char *reason = (cse->uniform_total_size > MAT_UBO_POOL_SLOT_SIZE)
@@ -9913,9 +10140,25 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 					mat_ubo_pool_release(mat_data->uniform_pool_slot);
 					mat_data->uniform_pool_slot = UINT32_MAX;
 				}
-				_mat_free_dedicated_buffer(mat_data);
-				mat_data->uniform_buffer = RD::get_singleton()->storage_buffer_create(cse->uniform_total_size, ubo_data, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
-				RD::get_singleton()->set_resource_name(mat_data->uniform_buffer, String("RT Material UBO [sbt=") + itos(mat_data->rt_sbt_offset) + "]");
+				if (mat_data->uniform_buffer_size != cse->uniform_total_size) {
+					_mat_free_dedicated_buffer(mat_data);
+				}
+				RD *rd = RD::get_singleton();
+				const uint64_t frame = rd->get_frames_drawn();
+				LocalVector<RTMaterialData::SpareUniformBuffer> &spares = mat_data->spare_uniform_buffers;
+				if (mat_data->uniform_buffer.is_valid()) {
+					spares.push_back({ mat_data->uniform_buffer, frame });
+					mat_data->uniform_buffer = RID();
+				}
+				if (!spares.is_empty() && spares[0].frame + rd->get_frame_delay() < frame) {
+					mat_data->uniform_buffer = spares[0].buffer;
+					spares.remove_at(0);
+					rd->buffer_update(mat_data->uniform_buffer, 0, cse->uniform_total_size, ubo_data.ptr());
+				} else {
+					mat_data->uniform_buffer = rd->storage_buffer_create(cse->uniform_total_size, ubo_data, 0, RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+					rd->set_resource_name(mat_data->uniform_buffer, String("RT Material UBO [sbt=") + itos(mat_data->rt_sbt_offset) + "]");
+				}
+				mat_data->uniform_buffer_size = cse->uniform_total_size;
 				mat.uniform_address = RD::get_singleton()->buffer_get_device_address(mat_data->uniform_buffer);
 			}
 		}
@@ -10447,7 +10690,9 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 // A part's entry as _merge_plant_parts() groups them: a run of one plant, and of one kind of TLAS instance, becomes one.
 struct RenderRaytracing::PlantRun {
 	uint64_t plant = 0; // Group and owner record.
-	uint64_t kind = 0; // The instance's hit group, mask and flags.
+	uint64_t kind = 0; // The instance's mask and flags.
+	uint32_t slot = 0; // Its hit group: one a geometry of the plant's BLAS (SceneShaderRaytracing::get_sbt_run()).
+	bool opaque = false; // Its opacity too.
 	RID merged;
 	uint32_t index = 0; // In plant_parts, or the slots' parts.
 
@@ -10458,12 +10703,16 @@ struct RenderRaytracing::PlantRun {
 		if (kind != p_other.kind) {
 			return kind < p_other.kind;
 		}
+		if (slot != p_other.slot) {
+			return slot < p_other.slot; // The same hit groups in the same order in every plant, for few runs of them.
+		}
 		return merged != p_other.merged ? merged < p_other.merged : index < p_other.index;
 	}
 };
 
-static uint64_t _rt_plant_run_kind(uint32_t p_sbt_offset, uint32_t p_flags, uint8_t p_mask) {
-	return (uint64_t(p_sbt_offset) << 32) | (uint64_t(p_flags & 0xFFFFFFu) << 8) | p_mask;
+// What a geometry can't have of its own: the ray mask and which sides a ray meets. Its opacity it can.
+static uint64_t _rt_plant_run_kind(uint32_t p_flags, uint8_t p_mask) {
+	return (uint64_t(p_flags & ~uint32_t(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT)) << 8) | p_mask;
 }
 
 // Lets go of the plants' BLASes that no longer stand for their parts: one baked again or gone, or not used for a while.
@@ -10539,6 +10788,8 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 		const uint64_t content = captured ? entry->blas.get_id() : entry->bake_serial;
 		key = hash_murmur3_one_64(content, uint32_t(key));
 		check = hash_djb2_one_64(content, hash_djb2_one_64(p_run[i].merged.get_id(), check));
+		key = hash_murmur3_one_32(p_run[i].opaque, uint32_t(key));
+		check = hash_djb2_one_64(p_run[i].opaque, check);
 	}
 	key = (key << 32) | uint32_t(check);
 	const auto part_triangles = [&](uint32_t p_part) {
@@ -10562,7 +10813,7 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 	if (PlantBlas *found = plant_blas.getptr(key)) {
 		bool same = found->parts.size() == p_count && found->captured == captured;
 		for (uint32_t i = 0; same && i < p_count; i++) {
-			same = found->parts[i] == p_run[i].merged && (captured ? found->part_blas[i] == entries[i]->blas : found->serials[i] == entries[i]->bake_serial);
+			same = found->parts[i] == p_run[i].merged && found->opaque[i] == p_run[i].opaque && (captured ? found->part_blas[i] == entries[i]->blas : found->serials[i] == entries[i]->bake_serial);
 		}
 		if (!same) {
 			return nullptr; // Two plants under one key.
@@ -10599,6 +10850,10 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 	geometries.resize(p_count);
 	for (uint32_t i = 0; i < p_count; i++) {
 		geometries[i] = entries[i]->blas_geometry;
+		if (p_run[i].opaque) {
+			geometries[i].flags.set_flag(RD::ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT);
+			geometries[i].geometry.triangles.micromap = RID(); // It would decide over the flag, as it can't over the instance's.
+		}
 		triangles += part_triangles(i);
 		// New parts are built this frame either way, in the plant's BLAS instead of theirs.
 		parts_build = parts_build && captured && r_dirty_blas_list.find(entries[i]->blas) >= 0;
@@ -10611,8 +10866,14 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 		r_waits = true;
 		return nullptr;
 	}
+	// Its parts trace without it, so everything that waits to be seen at all goes first.
+	if (captured ? build_budget.is_exhausted() : !build_budget.admit(Math::INF, triangles)) {
+		r_waits = true;
+		return nullptr;
+	}
 	RD *rd = RD::get_singleton();
 	const RID blas = rd->blas_create(geometries, captured ? entries[0]->blas_flags : BitField<RD::AccelerationStructureFlagBits>(RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT));
+	_count_new_blas(blas, geometries);
 	ERR_FAIL_COND_V(!blas.is_valid(), nullptr);
 	rd->set_resource_name(blas, "RT plant BLAS");
 	r_dirty_blas_list.push_back(blas);
@@ -10624,10 +10885,12 @@ RenderRaytracing::PlantBlas *RenderRaytracing::_plant_blas_for(const PlantRun *p
 	plant.captured = captured;
 	plant.triangles = triangles;
 	plant.parts.resize(p_count);
+	plant.opaque.resize(p_count);
 	plant.serials.resize(p_count);
 	plant.part_blas.resize(p_count);
 	for (uint32_t i = 0; i < p_count; i++) {
 		plant.parts[i] = p_run[i].merged;
+		plant.opaque[i] = p_run[i].opaque;
 		plant.serials[i] = entries[i]->bake_serial;
 		plant.part_blas[i] = entries[i]->blas;
 		bool rebuilds = false;
@@ -10674,6 +10937,18 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 		return;
 	}
 
+	SceneShaderRaytracing *shader = SceneShaderRaytracing::get_singleton();
+	LocalVector<uint32_t> run_slots;
+	// The plant's slot, and whether all its parts are opaque; UINT32_MAX when the hit group table is full.
+	const auto run_slot = [&](const PlantRun *p_run, uint32_t p_count, bool &r_opaque) {
+		run_slots.resize(p_count);
+		r_opaque = true;
+		for (uint32_t i = 0; i < p_count; i++) {
+			run_slots[i] = p_run[i].slot;
+			r_opaque = r_opaque && p_run[i].opaque;
+		}
+		return shader->get_sbt_run(run_slots);
+	};
 	LocalVector<PlantRun> runs;
 	const auto each_run = [&](auto &&p_merge) {
 		runs.sort();
@@ -10702,7 +10977,9 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 		}
 		PlantRun run;
 		run.plant = (uint64_t(part.group) << 32) | part.record;
-		run.kind = _rt_plant_run_kind(tlas_instances.sbt_offsets[part.tlas], tlas_instances.flags[part.tlas], tlas_instances.masks[part.tlas]);
+		run.kind = _rt_plant_run_kind(tlas_instances.flags[part.tlas], tlas_instances.masks[part.tlas]);
+		run.slot = tlas_instances.sbt_offsets[part.tlas];
+		run.opaque = (tlas_instances.flags[part.tlas] & RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT) != 0;
 		run.merged = part.merged;
 		run.index = i;
 		runs.push_back(run);
@@ -10719,7 +10996,9 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			grow(bounds, tlas_instances.bounds[entry]);
 		}
 		bool waits = false;
-		const PlantBlas *plant = _plant_blas_for(p_run, p_count, r_dirty_blas_list, r_dirty_blas_update_list, waits);
+		bool opaque = false;
+		const uint32_t slot = run_slot(p_run, p_count, opaque);
+		const PlantBlas *plant = slot == UINT32_MAX ? nullptr : _plant_blas_for(p_run, p_count, r_dirty_blas_list, r_dirty_blas_update_list, waits);
 		if (!plant) {
 			plant_blas_stats[2] += p_count;
 			return;
@@ -10727,6 +11006,10 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 		tlas_instances.push_copy(tlas_instances, first, tlas_instances.masks[first]);
 		const uint32_t entry = tlas_instances.blass.size() - 1;
 		tlas_instances.blass[entry] = plant->blas;
+		tlas_instances.sbt_offsets[entry] = slot;
+		if (!opaque) {
+			tlas_instances.flags[entry] &= ~uint32_t(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT);
+		}
 		tlas_instances.custom_indices[entry] = geometry_data.size();
 		tlas_instances.bounds[entry] = bounds;
 		for (uint32_t i = 0; i < p_count; i++) {
@@ -10737,8 +11020,8 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			geometry_data.push_back(row);
 			motion_indices.push_back(motion);
 			if (part.row < geometry_material_slots.size()) {
-				const uint32_t slot = geometry_material_slots[part.row];
-				geometry_material_slots.push_back(slot);
+				const uint32_t material_slot = geometry_material_slots[part.row];
+				geometry_material_slots.push_back(material_slot);
 			}
 			RT_VALIDATE(const RTGeometrySources sources = geometry_sources[part.row]; geometry_sources.push_back(sources));
 			if (part.coverage_records) {
@@ -10774,7 +11057,9 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			}
 			PlantRun run;
 			run.plant = (uint64_t(part.group) << 32) | part.record;
-			run.kind = _rt_plant_run_kind(uint32_t(uint64_t(entry.hit_sbt_range) & 0xFFFFFFFFu), uint32_t(entry.flags), entry.mask);
+			run.kind = _rt_plant_run_kind(uint32_t(entry.flags), entry.mask);
+			run.slot = SceneShaderRaytracing::rt_sbt_slot(uint32_t(uint64_t(entry.hit_sbt_range) & 0xFFFFFFFFu));
+			run.opaque = uint32_t(entry.flags) & RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT;
 			run.merged = p.part_merges[part.merge].merged;
 			run.index = i;
 			runs.push_back(run);
@@ -10792,7 +11077,9 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 				grow(bounds, p.tlas_bounds[entry]);
 			}
 			bool waits = false;
-			const PlantBlas *plant = _plant_blas_for(p_run, p_count, r_dirty_blas_list, r_dirty_blas_update_list, waits);
+			bool opaque = false;
+			const uint32_t slot = run_slot(p_run, p_count, opaque);
+			const PlantBlas *plant = slot == UINT32_MAX ? nullptr : _plant_blas_for(p_run, p_count, r_dirty_blas_list, r_dirty_blas_update_list, waits);
 			if (!plant) {
 				if (waits) {
 					p.plant_groups.insert(p.parts[p_run[0].index].group);
@@ -10808,6 +11095,10 @@ void RenderRaytracing::_merge_plant_parts(RTViewportState *p_state, LocalVector<
 			RD::AccelerationStructureInstance entry = p.tlas[first];
 			entry.mask = p.tlas[first].mask;
 			entry.blas = plant->blas;
+			entry.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(SceneShaderRaytracing::rt_sbt_record(slot)));
+			if (!opaque) {
+				entry.flags.clear_flag(RD::ACCELERATION_STRUCTURE_INSTANCE_FORCE_OPAQUE_BIT);
+			}
 			entry.id = merged.row;
 			p.tlas[merged.tlas] = entry;
 			p.tlas_owner[merged.tlas] = p.tlas_owner[first];
@@ -11227,7 +11518,7 @@ void RenderRaytracing::_prepare_tlas(RID &r_tlas, uint32_t &r_max_instances, con
 		inst.flags = BitField<RD::AccelerationStructureInstanceFlagBits>(p_instances.flags[i]);
 		inst.mask = p_instances.masks[i];
 		uint32_t sbt_off = p_instances.sbt_offsets[i];
-		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(sbt_off * SceneShaderRaytracing::RT_SBT_RAY_TYPES));
+		inst.hit_sbt_range = RD::HitShaderBindingTableRange((1ULL << 32) | uint64_t(SceneShaderRaytracing::rt_sbt_record(sbt_off)));
 	}
 }
 
@@ -11511,6 +11802,18 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	if (p_action == RT_SCHEDULER_HOLD && (structure_changed || !entry.blas_built_once)) {
 		return false; // Held before its first build: nothing to trace yet.
 	}
+	if (structure_changed || !entry.blas_built_once) {
+		// New geometry waits its turn, before its first buffer is made. What changes in place, moves or was captured has
+		// its own budget (RTDynamicScheduler), and only waits once there is no memory left.
+		const bool replaces = entry.blas_built_once && entry.blas.is_valid() && RD::get_singleton()->acceleration_structure_is_valid(entry.blas);
+		const bool dynamic = p_inputs.captured || p_source.particles || billboarded;
+		if (dynamic ? (!entry.blas.is_valid() && build_budget.is_exhausted()) : (!replaces && !build_budget.admit(build_distance, uint64_t(instance_count) * prim_count, uint64_t(instance_count) * vertex_count * 20))) {
+			if (dynamic) {
+				build_budget.add_waiting();
+			}
+			return false;
+		}
+	}
 	touch.commit();
 
 	entry.indexed = indexed;
@@ -11574,8 +11877,13 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		_free_rid_if_valid(entry.merged_vtx_buffer);
 		entry.vtx_capacity_bytes = merged_vtx_bytes;
 		entry.merged_vtx_buffer = rd->vertex_buffer_create(merged_vtx_bytes, {}, gpu_buf_flags);
-		ERR_FAIL_COND_V(!entry.merged_vtx_buffer.is_valid(), false);
+		if (!entry.merged_vtx_buffer.is_valid()) {
+			entry.vtx_capacity_bytes = 0;
+			ERR_FAIL_COND_V(!_note_memory_short(), false);
+			return false; // Left out, and asked for again next frame.
+		}
 		rd->set_resource_name(entry.merged_vtx_buffer, "RT MM merged vtx [" + itos(cache_key) + "]");
+		build_budget.add_created(merged_vtx_bytes);
 	}
 
 	// --- Shared replicated index buffer (every merge of this surface and LOD) ---
@@ -11588,13 +11896,19 @@ bool RenderRaytracing::_build_merged_mm_blas(
 		release_blas();
 		const RTSharedIndicesKey key = { uint64_t(uintptr_t(p_mesh_surface)), p_surface_counter, lod, vertex_count, index_count };
 		entry.shared_indices = _rt_acquire_shared_indices(key, instance_count);
-		ERR_FAIL_NULL_V(entry.shared_indices, false);
+		if (!entry.shared_indices) {
+			ERR_FAIL_COND_V(!_note_memory_short(), false);
+			return false;
+		}
 	}
 	if (omm && !entry.omm_indices) {
 		release_blas();
 		const RTSharedIndicesKey key = { omm->serial, 0, RT_SHARED_INDICES_OMM, 0, prim_count };
 		entry.omm_indices = _rt_acquire_shared_indices(key, instance_count);
-		ERR_FAIL_NULL_V(entry.omm_indices, false);
+		if (!entry.omm_indices) {
+			ERR_FAIL_COND_V(!_note_memory_short(), false);
+			return false;
+		}
 	}
 
 	// Pre-validate source vertex buffer before opening the compute list.
@@ -11607,7 +11921,10 @@ bool RenderRaytracing::_build_merged_mm_blas(
 	// Captured previous positions are snapshot before the compute list (_snapshot_captured_positions).
 	const bool bake_motion = needs_rebake && p_inputs.bake_motion && !p_inputs.captured;
 	if (bake_motion) {
-		ERR_FAIL_COND_V(!_rt_ensure_prev_pos_buffer(entry, instance_count * vertex_count * 12), false);
+		if (!_rt_ensure_prev_pos_buffer(entry, instance_count * vertex_count * 12)) {
+			ERR_FAIL_COND_V(!_note_memory_short(), false);
+			return false;
+		}
 	}
 
 	// Vertex bakes use MODE_NON_INDEXED (positions-only ones, for motion vectors, with TBN off); MODE_INDEXED with
@@ -11795,6 +12112,7 @@ bool RenderRaytracing::_build_merged_mm_blas(
 				(transient ? RD::ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT : RD::ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT) |
 				RD::ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT;
 		entry.blas = rd->blas_create({ &as_geom, 1 }, as_flags);
+		_count_new_blas(entry.blas, { &as_geom, 1 });
 		ERR_FAIL_COND_V(!entry.blas.is_valid(), false);
 		entry.blas_geometry = as_geom;
 		entry.blas_flags = as_flags;
@@ -11890,22 +12208,42 @@ bool RenderRaytracing::_build_merged_mm_blas(
 // ---------------------------------------------------------------------------
 
 RTMeshGroupEntry *RenderRaytracing::_process_mesh_group(const RTMeshGroupKey &p_key, Span<const RTPlanSurface> p_members, LocalVector<RID> &r_dirty_blas_list, RTOmmEntry *const *p_omm) {
+	const auto up_to_date = [&](const RTMeshGroupEntry *p_entry, RTOmmEntry *const *p_member_omm) {
+		bool holds = p_entry && p_entry->blas.is_valid() && p_entry->surface_counters.size() == p_members.size();
+		for (uint32_t i = 0; holds && i < p_members.size(); i++) {
+			holds = p_entry->surface_counters[i] == p_members[i].surface_counter && p_entry->omm_serials[i] == (p_member_omm && p_member_omm[i] ? p_member_omm[i]->serial : 0);
+		}
+		return holds;
+	};
 	RTMeshGroupEntry *entry = mesh_groups.getptr(p_key);
+	if (up_to_date(entry, p_omm)) {
+		entry->last_used = ++mesh_group_use_counter;
+		cache_hits++;
+		return entry;
+	}
+	cache_misses++;
+	if (!entry || !entry->blas.is_valid() || !RD::get_singleton()->acceleration_structure_is_valid(entry->blas)) {
+		uint64_t triangles = 0;
+		for (const RTPlanSurface &member : p_members) {
+			triangles += _rt_surface_triangles(static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(member.surf)->surface);
+		}
+		if (!build_budget.admit(build_distance, triangles)) {
+			// Its variant without micromaps stands in: the same picture, with more any-hit work.
+			RTMeshGroupKey plain_key = p_key;
+			plain_key.omm_key = 0;
+			RTMeshGroupEntry *plain = p_key.omm_key ? mesh_groups.getptr(plain_key) : nullptr;
+			if (up_to_date(plain, nullptr) && RD::get_singleton()->acceleration_structure_is_valid(plain->blas)) {
+				plain->last_used = ++mesh_group_use_counter;
+				return plain;
+			}
+			return nullptr;
+		}
+	}
 	if (!entry) {
 		_trim_mesh_group_variants(p_key.mesh_id);
 		entry = &mesh_groups.insert(p_key, RTMeshGroupEntry())->value;
 	}
 	entry->last_used = ++mesh_group_use_counter;
-
-	bool up_to_date = entry->blas.is_valid() && entry->surface_counters.size() == p_members.size();
-	for (uint32_t i = 0; up_to_date && i < p_members.size(); i++) {
-		up_to_date = entry->surface_counters[i] == p_members[i].surface_counter && entry->omm_serials[i] == (p_omm && p_omm[i] ? p_omm[i]->serial : 0);
-	}
-	if (up_to_date) {
-		cache_hits++;
-		return entry;
-	}
-	cache_misses++;
 
 	_free_blas_resources(blas_transform_pool, entry->blas, entry->transforms.ptr(), entry->transforms.size());
 
@@ -12454,6 +12792,8 @@ private:
 
 	// Applying a plan: every side effect, in TLAS order.
 	void _apply_mesh_instance(const Instance &p_inst, const RTPlanArena &p_arena, const RTPlanInstance &p_record);
+	void _set_build_distance(const AABB &p_bounds);
+	void _expect_after_cut(const RTPlanArena &p_arena);
 	void _apply_surface_group(const Instance &p_inst, const RTPlanGroup &p_group, Span<const RTPlanSurface> p_members, int32_t p_motion_index);
 	RTSurfaceData *_process_plan_surface(const Instance &p_inst, const RTPlanSurface &p_surface, uint32_t p_lod = 0);
 	RTDeformedGeometrySource _deformed_source(const Instance &p_inst, const RTPlanSurface &p_surface, uint32_t p_lod = 0);
@@ -12773,6 +13113,7 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 	}
 	gather_phase(2);
 	const bool timed = rt_row_stats();
+	_expect_after_cut(r_arena);
 
 	for (uint32_t i = 0; i < count; i++) {
 		const Instance *inst = static_cast<const Instance *>(instances[i]);
@@ -12795,7 +13136,9 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 					const RTPersistentInstances::Mark mark = _persistent_mark();
 					record_lod_margin = Math::INF;
 					rt.dag_level_pending = false;
+					const uint32_t waiting = rt.build_budget.get_waiting();
 					_apply_mesh_instance(*inst, r_arena, record);
+					rt.dag_level_pending = rt.dag_level_pending || rt.build_budget.get_waiting() != waiting;
 					_persistent_commit(*inst, r_arena, record, mark);
 				} else {
 					_apply_mesh_instance(*inst, r_arena, record);
@@ -12809,6 +13152,34 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 				break;
 		}
 	}
+}
+
+// The first frame after a camera cut (and the first of all): counts the instances in reach by distance, so that the
+// limit on new geometry starts with the nearest (RTBuildMemoryBudget::expect()). Built ones count too, which only makes
+// that one frame's reach shorter.
+void RTTlasBuilder::_expect_after_cut(const RTPlanArena &p_arena) {
+	static constexpr real_t CUT_DISTANCE = 10.0; // Metres in one frame.
+	const Vector3 eye = render_data->scene_data->cam_transform.origin;
+	const bool cut = !state->build_eye_valid || eye.distance_squared_to(state->build_eye) > CUT_DISTANCE * CUT_DISTANCE;
+	state->build_eye = eye;
+	state->build_eye_valid = true;
+	if (!cut || rt.build_budget.get_limit() == 0 || rt.build_budget.last_frame_waited() || rt.build_budget.get_waiting() > 0 || rt.build_budget.get_created() > 0) {
+		return;
+	}
+	const PagedArray<RenderGeometryInstance *> &instances = *render_data->rt_instances;
+	for (uint32_t i = 0; i < p_arena.instances.size(); i++) {
+		if (instance_kinds[i] != INSTANCE_MESH && instance_kinds[i] != INSTANCE_MERGED) {
+			continue;
+		}
+		const Instance *inst = static_cast<const Instance *>(instances[i]);
+		uint64_t triangles = 0;
+		for (const SurfaceCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			triangles += _rt_surface_triangles(surf->surface);
+		}
+		_set_build_distance(inst->transformed_aabb);
+		rt.build_budget.expect(rt.build_distance, triangles);
+	}
+	rt.build_budget.expected();
 }
 
 void RTTlasBuilder::_gather_mm_instance(const Instance &p_inst, const InstanceMasks &p_masks) {
@@ -13520,6 +13891,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 				continue;
 			}
 			const bool keeps_parts = _keeps_parts(pending);
+			const uint32_t waiting = rt.build_budget.get_waiting();
 			if (surfaces.persistable && jobs[i].entry && (keeps_parts || _keeps_merged(pending))) {
 				const DirtyMark mark = _dirty_mark();
 				RTSurfaceData baked;
@@ -13538,7 +13910,13 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 					continue;
 				}
 			}
-			const bool merged = _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
+			const bool merged = rt.build_budget.get_waiting() == waiting && _add_merged_mm_surface(pending, jobs[i], instance_data, compute_list);
+			if (rt.build_budget.get_waiting() != waiting) {
+				// Its merge waits for memory: left out until then, not entered copy by copy.
+				surfaces.persistable = false;
+				surfaces.refusal = surfaces.refusal ? surfaces.refusal : uint8_t(MM_EXPANSION_INCOMPLETE);
+				continue;
+			}
 			if (merged && pending.bake.captured) {
 				diced.push_back({ i, instance_data });
 			}
@@ -13590,6 +13968,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 		uint32_t cage_mask = 0;
 		bool cage_unheld = false;
 		bool complete = true;
+		const uint32_t waiting = rt.build_budget.get_waiting();
 		merged_infos.clear();
 		part_infos.clear();
 		copy_places.clear();
@@ -13606,6 +13985,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 			const PendingMMSurface &fallback = pending_mm_surfaces[fallbacks[f].pending_index];
 			const uint32_t gpu_before = gpu_expands;
 			const uint32_t cage_jobs_before = rt.cage_jobs.size();
+			_set_build_distance(fallback.aabb);
 			complete = _add_expanded_mm_surface(fallback, fallbacks[f].instance_data) && complete;
 			if (keep && rt.cage_jobs.size() != cage_jobs_before) {
 				// An animated cage: the slot holds while its corners are captured (RenderRaytracing::slot_rests_hold()).
@@ -13625,6 +14005,7 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 			rt_mm_copies[kind] += fallback.source.count;
 		}
 		storing_slot = false;
+		complete = complete && rt.build_budget.get_waiting() == waiting; // Another level stands in for one that waits.
 		// Copies written on the GPU keep their jobs in the slot (stage C), queued again each frame as stored; not while
 		// a job stands in for a level not built yet. Tet cage jobs too (C4), their corners and levels patched at queue.
 		uint8_t refusal = surfaces.refusal;
@@ -13693,6 +14074,7 @@ void RTTlasBuilder::finish() {
 			}
 		}
 	}
+	pending_surface_count += rt.build_budget.get_waiting();
 	if (pending_surface_count > 0) {
 		rt._flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
 	}
@@ -13948,7 +14330,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		pending.transform_moved = transform_moved;
 		pending.raster_mirror = p_inst.mirror;
 		pending.aabb = p_inst.transformed_aabb;
-		pending.bake.lod = is_particles ? 0u : _mm_surface_lod(p_inst, mm_surf);
+		pending.bake.lod = _mm_surface_lod(p_inst, mm_surf);
 		pending.lod_bias = p_inst.lod_bias;
 		pending.blas_update = rt_resolve_blas_update(p_inst.rt_blas_update, mm_surf->shader->rt_blas_update);
 		pending.mat_data = mat_data;
@@ -14663,12 +15045,20 @@ void RTTlasBuilder::_apply_mesh_instance(const Instance &p_inst, const RTPlanAre
 	if (p_record.surface_count == 0) {
 		return;
 	}
+	_set_build_distance(p_inst.transformed_aabb);
 	const int32_t motion_index = _moved(p_inst) ? _push_motion_transform(_prev_transform(p_inst)) : -1;
 	const RTPlanSurface *surfaces = p_arena.surfaces.ptr() + p_record.range_begin;
 	for (uint32_t g = 0; g < p_record.group_count; g++) {
 		const RTPlanGroup &group = p_arena.groups[p_record.range_begin + g];
 		_apply_surface_group(p_inst, group, Span<const RTPlanSurface>(surfaces + group.surface_begin, group.surface_count), motion_index);
 	}
+}
+
+// How far the geometry handled next is, for what of it is new (RTBuildMemoryBudget): to the nearest point of its box.
+void RTTlasBuilder::_set_build_distance(const AABB &p_bounds) {
+	const Vector3 eye = render_data->scene_data->cam_transform.origin;
+	const Vector3 end = p_bounds.position + p_bounds.size;
+	rt.build_distance = float(Vector3().max(p_bounds.position - eye).max(eye - end).length());
 }
 
 // Adds one TLAS instance on the group's shared multi-geometry BLAS, or one per member.
@@ -14710,7 +15100,8 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 		}
 	}
 	RTMeshGroupEntry *group = nullptr;
-	if (p_members.size() > 1 && !any_lod && !any_cage) {
+	const uint32_t group_slot = p_members.size() > 1 && !any_lod && !any_cage ? rt_shader->get_sbt_run(p_group.key.sbt_offset, p_members.size()) : UINT32_MAX;
+	if (group_slot != UINT32_MAX) {
 		RTMeshGroupKey group_key;
 		group_key.mesh_id = p_inst.data->base.get_id();
 		group_key.surface_mask = p_group.surface_mask;
@@ -14728,11 +15119,15 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 			}
 			group_key.omm_key = RenderRaytracing::_omm_group_key(omm, p_members.size());
 		}
+		const uint32_t waiting = rt.build_budget.get_waiting();
 		group = rt._process_mesh_group(group_key, p_members, dirty_blas_list, any_omm ? omm : nullptr);
+		// The group's BLAS waits: its members trace on their own where they are built, and none is built for this.
+		rt.build_budget.set_built_only(!group && rt.build_budget.get_waiting() != waiting);
 	}
 	if (group) {
 		// Any-hit runs only on members without the opaque geometry flag.
 		RTSurfaceGroupKey instance_key = p_group.key;
+		instance_key.sbt_offset = group_slot;
 		instance_key.opaque = p_group.opaque_mask == p_group.surface_mask;
 		const uint32_t facing_flags = _push_tlas_instance(tlas_transform, group->blas, p_inst.transformed_aabb, instance_key, p_group.transparent, p_inst.mirror);
 		for (uint32_t m = 0; m < p_members.size(); m++) {
@@ -14763,6 +15158,7 @@ void RTTlasBuilder::_apply_surface_group(const Instance &p_inst, const RTPlanGro
 			_push_tlas_entry(surf_data->geometry, surf_data->sources, facing_flags, mat_data, member.material_flags, p_inst.layer_mask, uniforms_ofs, instance_alpha, motion_index, member.material_slot);
 		}
 	}
+	rt.build_budget.set_built_only(false);
 
 	if (collect_render_info) {
 		uint32_t prim_count = 0;
@@ -14877,9 +15273,17 @@ RTSurfaceData *RTTlasBuilder::_process_plan_surface(const Instance &p_inst, cons
 				level_omm.entry = omm;
 			}
 		}
+		const uint32_t waiting = rt.build_budget.get_waiting();
 		RTSurfaceData *level = rt.process_surface_dag_level(surf, p_surface.cache_key, p_surface.mesh_rid_version, p_surface.surface_counter, p_lod & ~RenderRaytracing::DAG_LOD_FLAG, dirty_blas_list, false, level_omm.serial ? &level_omm : nullptr);
 		if (level) {
 			return level;
+		}
+		if (rt.build_budget.get_waiting() != waiting) {
+			// The level waits: the mesh's own ones stand in where they are built, and none is built for this.
+			rt.build_budget.set_built_only(true);
+			RTSurfaceData *built = rt.process_surface_cached(surf, p_surface.cache_key, p_surface.mesh_rid_version, p_surface.surface_counter, p_inst.transform, dirty_blas_list);
+			rt.build_budget.set_built_only(false);
+			return built;
 		}
 		p_lod = 0;
 	}
@@ -15103,6 +15507,7 @@ bool RTTlasBuilder::_bake_merged(const PendingMMSurface &p_pending, const Merged
 		rebuilt_particles.dead_position = rt_particles_dead_position(true, RD::get_singleton()->get_driver_workarounds().avoid_inactive_primitives, p_pending.source.dead_position);
 		merge_source = &rebuilt_particles;
 	}
+	_set_build_distance(p_pending.aabb);
 	return p_job.entry && rt._build_merged_mm_blas(*merge_source, p_pending.mesh_surface, p_pending.surface_counter, *p_job.entry, p_job.cache_key, state, p_pending.bake, p_job.action, p_compute_list, dirty_blas_list, dirty_blas_update_list, &r_surf_data);
 }
 
@@ -15686,6 +16091,11 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 			merge_levels = 0;
 		}
 	}
+	RTSurfaceGroupKey bone_group_key = p_pending.key;
+	if (merge_levels > 0) {
+		bone_group_key.sbt_offset = rt_shader->get_sbt_run(p_pending.key.sbt_offset, bone_part_count);
+		merge_levels = bone_group_key.sbt_offset == UINT32_MAX ? 0 : merge_levels;
+	}
 	// A split owner's resting plants count their primary hits, so a hidden plant wakes once it shows again.
 	const bool counted = resting && resting->owner != 0 && RenderRaytracing::coverage_wanted();
 	uint32_t part_cache_key = 0;
@@ -15745,7 +16155,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 					const RTMeshGroupEntry *group = groups && groups->parts[g].size() > 1 ? &groups->entries[g] : nullptr;
 					const uint32_t members = group ? group->geometries.size() : 1u;
 					RTSurfaceData *single = group ? nullptr : bone_part_surfaces[groups ? groups->parts[g][0] : g];
-					const uint32_t facing_flags = _push_tlas_instance(part_world, group ? group->blas : single->blas, RenderRaytracing::RTInstanceBounds(part_world, copy_box), p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+					const uint32_t facing_flags = _push_tlas_instance(part_world, group ? group->blas : single->blas, RenderRaytracing::RTInstanceBounds(part_world, copy_box), group ? bone_group_key : p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 					for (uint32_t m = 0; m < members; m++) {
 						RT_GeometryData geom = group ? group->geometries[m] : single->geometry;
 						RTGeometrySources sources = group ? group->sources[m] : single->sources;
@@ -16651,6 +17061,11 @@ void RenderRaytracing::_apply_tiny_far_cull(RTViewportState *p_state, RTPersiste
 	const uint32_t count = entries.size();
 	const uint32_t persistent_end = p_persistent ? MIN(p_persistent->tlas_end, count) : 0;
 	p_state->tiny_culled = 0;
+	// Every slot written afresh, in another order (RTPersistentInstances::reset()): an entry is another instance's now, and
+	// would take over that one's lane.
+	if (p_persistent && p_persistent->changed_all) {
+		lane.own_masks.clear();
+	}
 	// Entries hold their own masks here (RTTinyLane). Per-frame ones follow the slots and are new each frame.
 	if (lane.own_masks.size() > persistent_end) {
 		lane.own_masks.resize(persistent_end);
@@ -17446,15 +17861,16 @@ void RenderRaytracing::build_light_grid(const RT_LightData *p_lights, uint32_t p
 //   [12] geometry index, [13] facing (RTEmissiveCandidate::facing), [14] its first bin, [15] its radiance (float),
 //   then G uints: per geometry index, its entry + 1 (0: not sampled as a light),
 //   then, on the GPU, three levels of sums in groups of RT_EMISSIVE_GROUP: the bins, their groups, the groups of those.
-void RenderRaytracing::append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, LocalVector<uint32_t> &r_grid) const {
+void RenderRaytracing::append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, bool p_sampled, LocalVector<uint32_t> &r_grid) const {
 	if (r_grid.size() < RT_LIGHT_GRID_HEADER) {
 		return;
 	}
 	r_grid[9] = 0;
 	r_grid[10] = 0;
 	r_grid[11] = 0;
-	// Off: no emissive section, so the shaders take the old path (emission found by bounce rays only).
-	if (emissive_candidates.is_empty() || !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/emissive_lights")) {
+	// Off, or not compiled into the traced variant: no emissive section, so the shaders take the old path (emission found by
+	// bounce rays only).
+	if (!p_sampled || emissive_candidates.is_empty() || !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/emissive_lights")) {
 		return;
 	}
 	const bool pool = SceneShaderRaytracing::emissive_pool_enabled();
@@ -17562,7 +17978,7 @@ void RenderRaytracing::append_emissive_lights(const Vector3 &p_camera, const Vec
 	}
 }
 
-uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, const RTViewportState *p_state, RT_LightData *r_light_data, uint32_t p_max_lights, LocalVector<RID> *r_instances) {
+uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, const RTViewportState *p_state, RT_LightData *r_light_data, uint32_t p_max_lights, LocalVector<RID> *r_instances, bool p_local_lights) {
 	uint32_t rt_light_count = 0;
 	if (r_instances) {
 		r_instances->clear();
@@ -17706,7 +18122,7 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 	}
 
 	// Positional lights from the AABB-culled RT list (superset of frustum).
-	if (p_render_data->rt_lights) {
+	if (p_local_lights && p_render_data->rt_lights) {
 		const PagedArray<RID> &rt_lights = *p_render_data->rt_lights;
 		for (uint32_t li = 0; li < (uint32_t)rt_lights.size(); li++) {
 			score_positional_light(rt_lights[li]);
@@ -17938,7 +18354,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SHADOW_ROULETTE] = CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/shadow_transmittance_roulette"), 0.0f, 1.0f);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_OMM_SHADOW_FOOTPRINT] = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/opacity_micromap_2state_shadow_footprint"), 0.0f);
 		// Thin casters flagged opaque at start-up stay so: a share of 0 would then black out the light through them.
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_THIN_SHADOW_SHARE] = SceneShaderRaytracing::thin_casters_opaque() ? CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/thin_shadow_ray_share"), 0.05f, 1.0f) : 0.0f;
+		// BERLENGA_PT_THIN_SHARE_MIN (environment, read at startup), a measuring aid: the least share, below the usual 0.05.
+		static const float thin_share_min = [] {
+			const String env = OS::get_singleton()->get_environment("BERLENGA_PT_THIN_SHARE_MIN");
+			return env.is_empty() ? 0.05f : CLAMP(env.to_float(), 0.00001f, 1.0f);
+		}();
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_THIN_SHADOW_SHARE] = SceneShaderRaytracing::thin_casters_opaque() ? CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/thin_shadow_ray_share"), thin_share_min, 1.0f) : 0.0f;
 
 		// rt_params layout (see RaytracingParamIndex enum):
 		// [0] = VIS_MODE, [1] = SAMPLE_COUNT, [2] = MAX_BOUNCES,
@@ -18022,10 +18443,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		RT_LightData *rt_light_data = rt_light_scratch.ptr();
 		const bool light_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/light_reuse");
 		const bool indirect_reuse = p_state && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/indirect_reuse");
-		const uint32_t rt_light_count = gather_lights(p_render_data, p_state, rt_light_data, RT_LIGHTS_MAX, (light_reuse || indirect_reuse) ? &rt_light_instances_scratch : nullptr);
+		// A variant without local lights reads the directional ones as the whole buffer (lights_directional_count()).
+		const bool local_lights = (p_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS) == 0;
+		const uint32_t rt_light_count = gather_lights(p_render_data, p_state, rt_light_data, RT_LIGHTS_MAX, (light_reuse || indirect_reuse) ? &rt_light_instances_scratch : nullptr, local_lights);
 		// Light positions are relative to the anchor (gather_lights), so is the grid.
 		build_light_grid(rt_light_data, rt_light_count, p_render_data->scene_data->cam_transform.origin - p_state->rt_origin, rt_light_grid_scratch);
-		append_emissive_lights(p_render_data->scene_data->cam_transform.origin, p_state->rt_origin, rt_light_grid_scratch);
+		append_emissive_lights(p_render_data->scene_data->cam_transform.origin, p_state->rt_origin, local_lights, rt_light_grid_scratch);
 
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_COUNT] = float(rt_light_count);
 		// Low byte: the SELF_SHADOWING group bit; next byte: the tiny far lane's bit (rendering/pathtracing/tiny_far_cull),
@@ -18052,7 +18475,10 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			print_line(vformat("RT_LIGHT_STATS lights=%d directional=%d positional=%d visibility_memory=%d", rt_light_count, rt_directional_count, rt_light_count - rt_directional_count, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f ? 1 : 0));
 		}
 		const bool scene_media = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media();
+		const bool thin_shadow_hint = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
+				(thin_shadow_hint ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_share_by_throughput") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/clearcoat") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CLEARCOAT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/back_lighting") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BACK_LIGHTING : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transmission") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_TRANSMISSION : 0u) |
@@ -18864,10 +19290,14 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	// of every pixel of a pool of whole rows between the trace's dispatches, field-major (the path core runs a pool
 	// through every pass, then the next: path_pool_paths()). Its fields are written before they are read each frame,
 	// so it is made without data, sized for the internal size's rows and the radiance cache records a path may keep
-	// (four with radiance_cache_every_bounce, else one; the raygen keeps no more). A 16-byte stand-in otherwise.
+	// (four with radiance_cache_every_bounce, else one; the raygen keeps no more). Without a path core the trace keeps those
+	// records here itself, in a ring of slots (rt_rcr_store()).
 	{
+		// ORCA's sparse pass trains with every path it traces, so as many as the GPU keeps in flight.
+		const uint64_t ring_slots = orca_wanted(p_rt_flags) ? RT_RC_RECORD_SLOTS * 4 : RT_RC_RECORD_SLOTS;
+		const uint64_t ring_bytes = (4 + ring_slots * RT_RC_RECORD_SLOT_WORDS) * sizeof(uint32_t);
 		uint32_t paths = 0;
-		uint64_t bytes = 16;
+		uint64_t bytes = ring_bytes;
 		uint32_t wf_capacity = 0;
 		if (path_core_wanted(p_rt_flags)) {
 			const Size2i size = rb->get_internal_size();
@@ -18885,10 +19315,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			if (bytes > uint64_t(UINT32_MAX)) {
 				WARN_PRINT_ONCE("Path tracing: the path queue (rendering/pathtracing/path_core) would pass 4 GiB; tracing in one dispatch. Lower BERLENGA_PT_PATH_POOL.");
 				paths = 0;
-				bytes = 16;
+				bytes = ring_bytes;
 				wf_capacity = 0;
 			}
 		}
+		// The trace runs in one dispatch until the path core's variants are built, so its ring fits either way.
+		bytes = MAX(bytes, ring_bytes);
 		if (wf_capacity > 0 && !p_state->path_wf_args_buffer.is_valid()) {
 			p_state->path_wf_args_buffer = RD::get_singleton()->storage_buffer_create(RT_PATH_WAVEFRONT_KEYS * 3 * sizeof(uint32_t), {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 			RD::get_singleton()->set_resource_name(p_state->path_wf_args_buffer, "RT Path Wavefront Shade Args");

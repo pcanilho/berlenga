@@ -39,6 +39,7 @@
 #include "core/templates/rid_owner.h"
 #include "core/templates/vector.h"
 #include "servers/rendering/renderer_rd/bindless_block.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_build_budget.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
@@ -1094,6 +1095,14 @@ struct RTMaterialData {
 	bool thin_caster = false; // A BaseMaterial3D whose back light passes at most RT_THIN_CASTER_MAX of the light.
 	float alpha_scissor_threshold = 0.5f; // A custom shader's alpha_scissor_threshold uniform (opacity micromaps).
 	RID uniform_buffer; // Buffer pointer for mats > 512 bytes.
+	uint32_t uniform_buffer_size = 0;
+	// Those it had in earlier frames, oldest first, with the frame they were replaced in: written again once no frame in
+	// flight reads them, so a material that changes every frame (water_time) makes and frees no buffer a frame.
+	struct SpareUniformBuffer {
+		RID buffer;
+		uint64_t frame = 0;
+	};
+	LocalVector<SpareUniformBuffer> spare_uniform_buffers;
 	uint32_t uniform_pool_slot = UINT32_MAX; // Index into the material UBO pool, or UINT32_MAX (unused)
 	RID albedo_texture_rd;
 	RID normal_texture_rd;
@@ -1138,6 +1147,8 @@ struct RTCacheEntry {
 	uint32_t cached_counter = 0;
 	uint32_t cached_rid_version = 0;
 	uint8_t failed_attempts = 0;
+	uint32_t waited_frame = UINT32_MAX; // Counted in RTBuildMemoryBudget then,
+	float waited_distance = 0.0f; // from this far.
 	uint64_t size_bytes = 0;
 };
 
@@ -1401,6 +1412,10 @@ struct RTMergedMMEntry {
 	// The capture budget's estimate of this entry's per-copy geometry (_update_capture_budget's formula: LOD 0, 20 B a
 	// vertex, 64 B a triangle, per copy), against which the measured bytes calibrate the budget.
 	uint64_t estimate_bytes = 0;
+	// The memory of `blas`, for _measure_capture_memory(): of that structure, at that relocation serial.
+	RID measured_blas;
+	uint64_t measured_serial = UINT64_MAX;
+	uint64_t measured_bytes = 0;
 	// Cluster BLAS rebuilt every frame (RTClusters), or null: blas is then that cluster BLAS's view, owned by
 	// RTClusters and never freed as a plain BLAS.
 	RTClusterInstance *cluster_instance = nullptr;
@@ -1854,6 +1869,8 @@ struct RTViewportState {
 	float first_sun_radius = 0.0f; // radians
 	uint8_t first_sun_mask = 0;
 	bool rt_origin_valid = false;
+	Vector3 build_eye; // The camera of the last TLAS build (RTTlasBuilder::_expect_after_cut()).
+	bool build_eye_valid = false;
 
 	// Off-screen cull band of MultiMeshes with multimesh_set_rt_offscreen_cull(): the camera frustum's side planes
 	// widened by RT_CULL_BAND_GUARD degrees a side. Redone only when the camera turns or moves past the limits below,
@@ -2309,6 +2326,7 @@ private:
 		uint32_t surface_index = 0;
 	};
 	HashMap<uint32_t, RTCageSurface *> cage_surfaces; // By surface cache key.
+	uint64_t cage_bytes_key = 0; // The cages' structures and relocation serial capture_budget.cage_bytes was added up for.
 	LocalVector<CageRequest> cage_requests;
 	// A cage build's CPU half, run on a worker thread (_cage_build_task): every level's cage and its pieces encoded as a
 	// mesh surface. The render thread reads the mesh before and makes the meshes and BLASes after.
@@ -3030,6 +3048,19 @@ private:
 	uint64_t mesh_change_epoch = 0;
 	void _note_mesh_change(uint64_t p_mesh_id);
 	bool dag_level_pending = false; // Set by process_surface_dag_level() while the level asked for is not built yet.
+	// The memory new geometry may take a frame, and how far from the camera what is handled now is.
+	RTBuildMemoryBudget build_budget;
+	uint32_t build_budget_frame = UINT32_MAX;
+	float build_distance = 0.0f;
+	bool build_memory_short = false; // New geometry waits and video memory is nearly out: idle geometry is freed early.
+	void _begin_build_budget(uint32_t p_frame);
+	uint32_t _idle_frames_kept(uint32_t p_frames) const { return build_memory_short ? MIN(p_frames, 8u) : p_frames; }
+	void _count_new_blas(RID p_blas, Span<RD::AccelerationStructureGeometry> p_geometries);
+	RID _create_blas(Span<RD::AccelerationStructureGeometry> p_geometries, bool p_prefer_fast_build, bool p_allow_update, const String &p_name, LocalVector<RID> &r_dirty_blas_list);
+	bool _note_memory_short();
+	bool _admit_surface(const void *p_surf, uint32_t p_lod);
+	bool _admit_cached(RTCacheEntry &r_entry, uint64_t p_triangles);
+	RTSurfaceData *_built_surface_level(uint32_t p_cache_key, uint32_t p_mesh_rid_version, uint32_t p_surface_invalidation_counter, uint32_t p_lod);
 	uint64_t omm_budget_bytes = 0; // rendering/pathtracing/opacity_micromap_budget_mb; 0 = none.
 	uint64_t omm_live_bytes = 0; // Micromaps built and not yet released.
 	RID omm_sampler;
@@ -3221,6 +3252,7 @@ private:
 	struct PlantBlas {
 		RID blas;
 		LocalVector<RID> parts; // The parts' entries in merged_mm_pool, one a geometry, and the bakes it was built from.
+		LocalVector<bool> opaque; // The geometries' opacity.
 		LocalVector<uint64_t> serials;
 		LocalVector<RID> part_blas; // The parts' own: another one is another structure.
 		bool captured = false;
@@ -3330,9 +3362,14 @@ private:
 	bool media_scan_unknown = true; // Found only for a custom shader whose entry is not known yet.
 	uint64_t media_seen_usec = 0; // When a material last bounded a medium for certain; 0 never.
 	bool subsurface_scan_found = true; // Custom shaders only.
+	bool thin_caster_scan_found = true; // BaseMaterial3D only.
+	uint64_t local_lights_seen_usec = 0; // When an omni, spot or area light or an emissive surface last lit a view; 0 never.
+	bool emission_in_use = false; // Whether a BaseMaterial3D had Emission on at the last look.
+	bool _has_local_lights(const RenderDataRD *p_render_data);
 	void _scan_material_media();
 	bool _materials_bound_media();
 	bool _materials_scatter_below_surface();
+	bool _materials_cast_thin_shadows();
 	void _touch_material_entry(RTMaterialCacheEntry &r_entry, uint32_t p_slot, uint32_t p_frame);
 	bool _custom_shader_slot_current(RTMaterialCacheEntry &r_entry, RID p_material_rid, uint32_t p_frame);
 	void _refresh_custom_shader_slots();
@@ -3551,7 +3588,7 @@ public:
 	// the ones traced this view are marked committed.
 	RTViewportState *build_tlas(const RenderDataRD *p_render_data, uint32_t p_rt_flags, LocalVector<RTCaptureRequest> &r_captures);
 	void build_decal_volumes(RTViewportState *p_state, const RenderDataRD *p_render_data);
-	uint32_t gather_lights(const RenderDataRD *p_render_data, const RTViewportState *p_state, RT_LightData *r_light_data, uint32_t p_max_lights, LocalVector<RID> *r_instances = nullptr);
+	uint32_t gather_lights(const RenderDataRD *p_render_data, const RTViewportState *p_state, RT_LightData *r_light_data, uint32_t p_max_lights, LocalVector<RID> *r_instances = nullptr, bool p_local_lights = true);
 	// The world grid of positional light lists the shaders pick lights from (layout in
 	// render_raytracing.cpp).
 	static void build_light_grid(const RT_LightData *p_lights, uint32_t p_count, const Vector3 &p_camera, LocalVector<uint32_t> &r_grid);
@@ -3560,7 +3597,7 @@ public:
 	LocalVector<RID> rt_light_instances_scratch; // light instances by index (light reuse)
 	LocalVector<uint32_t> rt_light_reuse_header_scratch;
 	// Appends the emissive surfaces' section to the light grid array (layout in render_raytracing.cpp).
-	void append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, LocalVector<uint32_t> &r_grid) const;
+	void append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, bool p_sampled, LocalVector<uint32_t> &r_grid) const;
 	// p_rt_flags: the pipeline variant the frame is traced with.
 	void update_scene_ubo(RTViewportState *p_state, const RenderDataRD *p_render_data, const Size2i &p_screen_size, const Color &p_default_bg_color, uint32_t p_rt_flags);
 	RID update_uniform_set(RTViewportState *p_state, const RenderDataRD *p_render_data, uint32_t p_rt_flags);
@@ -3600,6 +3637,10 @@ public:
 	// The path queue's words a path: the raygen's RT_PQ_BASE_WORDS and RT_PQ_RECORD_WORDS a radiance cache record.
 	static constexpr uint32_t RT_PATH_QUEUE_BASE_WORDS = 33;
 	static constexpr uint32_t RT_PATH_QUEUE_RECORD_WORDS = 6;
+	// The radiance cache training records of the paths in flight, a ring in binding 60 while no path core uses it
+	// (scene_raytracing_raygen.glsl RT_RCR_*): 8 MB, four times that with radiance_cache_per_frame.
+	static constexpr uint32_t RT_RC_RECORD_SLOTS = 65536;
+	static constexpr uint32_t RT_RC_RECORD_SLOT_WORDS = 32;
 	// rendering/pathtracing/path_core 2 (docs/ideas/pt-core-occupancy.md, Form B): the bounce passes as a wavefront, each
 	// bounce of a band of rows in four steps: extend (trace, the closest hit records its hit), sort by hit group, one
 	// compute shade kernel a hit group, resume (the rays the kernels cannot trace, then the segment's end). Path core 1's
@@ -3659,8 +3700,9 @@ public:
 
 	SceneShaderRaytracing *get_shader() const { return shader; }
 	// SceneShaderRaytracing::compute_scene_elision_flags() plus RT_FLAG_SCENE_NO_MEDIA while no material bounds a medium,
-	// and without RT_FLAG_SCENE_NO_HAIR while one scatters light below its surface: the traced variants' spec-constant elision bits.
-	uint32_t scene_elision_flags();
+	// without RT_FLAG_SCENE_NO_HAIR while one scatters light below its surface, and plus RT_FLAG_SCENE_NO_LOCAL_LIGHTS
+	// while only directional lights and the sky light the view: the traced variants' spec-constant elision bits.
+	uint32_t scene_elision_flags(const RenderDataRD *p_render_data);
 
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
 	BindlessBlock *get_bindless_block() const { return bindless_block; }

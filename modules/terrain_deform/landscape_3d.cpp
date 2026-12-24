@@ -2131,7 +2131,7 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 	if (bl_segs.is_empty()) {
 		return;
 	}
-	LocalVector<float> best;
+	LocalVector<float> best, best_off;
 	for (const TerrainBreaklineMesh::Segment &s : bl_segs) {
 		const Vector2 lo = (Vector2(MIN(s.a.x, s.b.x), MIN(s.a.y, s.b.y)) - origin) / spacing - Vector2(1, 1);
 		const Vector2 hi = (Vector2(MAX(s.a.x, s.b.x), MAX(s.a.y, s.b.y)) - origin) / spacing + Vector2(1, 1);
@@ -2142,6 +2142,7 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 		}
 		if (best.is_empty()) {
 			best.resize(size_t(p_w) * p_h);
+			best_off.resize(size_t(p_w) * p_h);
 			for (float &b : best) {
 				b = 1e30f;
 			}
@@ -2152,11 +2153,17 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 				float t;
 				const float d = TerrainBreaklineMesh::distance(s, p, t);
 				float &b = best[size_t(j) * p_w + i];
-				if (d >= float(spacing) || d >= b) {
+				float &bo = best_off[size_t(j) * p_w + i];
+				const float side = s.side(p);
+				const float off = Math::abs(side) / MAX(float(s.a.distance_to(s.b)), 1e-6f);
+				// Beside a bend both segments are equally near: the one the point stands more squarely off has the
+				// right side (TerrainBreaklineMesh::nearest).
+				if (d >= float(spacing) || d > b + 1e-4f || (d >= b - 1e-4f && off <= bo)) {
 					continue;
 				}
 				b = d;
-				r_h[size_t(j) * p_stride + i] = s.side(p) >= 0.0f ? s.top(t) : s.bottom(t);
+				bo = off;
+				r_h[size_t(j) * p_stride + i] = side >= 0.0f ? s.top(t) : s.bottom(t);
 			}
 		}
 	}
@@ -2265,8 +2272,7 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 		const real_t area = (pb - pa).cross(pc - pa);
 		for (Piece &pc_ : pieces) {
 			snap(pc_, ls.ptr(), cand.ptr(), int(cand.size()));
-			bool top = false;
-			side_of(pc_, ls.ptr(), top);
+			const Vector2 mid = centre(pc_);
 			pv.clear();
 			for (const Vertex &v : pc_) {
 				if (v.seg < 0) {
@@ -2274,12 +2280,13 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 					continue;
 				}
 				const Segment &g = ls[v.seg];
-				float hh;
-				float ht = g.top(v.t), hb = g.bottom(v.t);
-				if (taper(v.p, hh)) {
-					ht = hb = hh;
-				}
-				hh = top ? ht : hb;
+				float edge_h = 0.0f;
+				const bool closed_here = taper(v.p, edge_h);
+				// The piece's side of this vertex's own line (another line may bound the piece too).
+				float nd, nt;
+				const int ns = nearest(ls.ptr(), int(ls.size()), mid, g.line, nd, nt);
+				const bool top = ns >= 0 && ls[ns].side(mid) > 0.0f;
+				const float hh = closed_here ? edge_h : (top ? g.top(v.t) : g.bottom(v.t));
 				pv.push_back(int(r_verts.size()));
 				r_verts.push_back(Vector3(v.p.x, hh, v.p.y));
 				if (p_norms) {
@@ -2288,16 +2295,42 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 					const real_t wc = 1.0 - wa - wb;
 					r_norms.push_back((p_norms[va] * wa + p_norms[vb] * wb + p_norms[vc] * wc).normalized());
 				}
-				wall_points.push_back({ v.seg, v.t, v.p, ht, hb });
+				// A wall point on every segment through here: at a bend both walls start from it.
+				for (int id : cand) {
+					float st;
+					if (id == v.seg) {
+						st = v.t;
+					} else if (distance(ls[id], v.p, st) > spacing * 1e-3) {
+						continue;
+					}
+					wall_points.push_back({ id, st, v.p, closed_here ? edge_h : ls[id].top(st), closed_here ? edge_h : ls[id].bottom(st) });
+				}
 			}
-			for (uint32_t k = 1; k + 1 < pv.size(); k++) {
-				const Vector2 a2(r_verts[pv[0]].x, r_verts[pv[0]].z), b2(r_verts[pv[k]].x, r_verts[pv[k]].z), c2(r_verts[pv[k + 1]].x, r_verts[pv[k + 1]].z);
-				if (Math::abs((b2 - a2).cross(c2 - a2)) < 1e-9) {
+			// Fanned from the vertex that leaves the fewest triangles without area: a vertex on a straight side must be
+			// a corner of one, or the piece beside it, which has it, stands off this one there.
+			const uint32_t np = pv.size();
+			auto flat = [&](uint32_t p_from, uint32_t p_k) {
+				const Vector3 &a = r_verts[pv[p_from]], &b = r_verts[pv[(p_from + p_k) % np]], &c = r_verts[pv[(p_from + p_k + 1) % np]];
+				return Math::abs(Vector2(b.x - a.x, b.z - a.z).cross(Vector2(c.x - a.x, c.z - a.z))) < 1e-9;
+			};
+			uint32_t from = 0, fewest = UINT32_MAX;
+			for (uint32_t f = 0; f < np && fewest > 0; f++) {
+				uint32_t n_flat = 0;
+				for (uint32_t k = 1; k + 1 < np; k++) {
+					n_flat += flat(f, k) ? 1 : 0;
+				}
+				if (n_flat < fewest) {
+					fewest = n_flat;
+					from = f;
+				}
+			}
+			for (uint32_t k = 1; k + 1 < np; k++) {
+				if (flat(from, k)) {
 					continue;
 				}
-				r_idx.push_back(pv[0]);
-				r_idx.push_back(pv[k]);
-				r_idx.push_back(pv[k + 1]);
+				r_idx.push_back(pv[from]);
+				r_idx.push_back(pv[(from + k) % np]);
+				r_idx.push_back(pv[(from + k + 1) % np]);
 			}
 		}
 	}
@@ -5607,6 +5640,8 @@ void Landscape3D::clear() {
 		gw = gh = 0;
 		_bump_height_gen();
 	}
+	_clear_relief_map(); // The next ground may have the same key: nothing of these is carried over to it.
+	_clear_cliff_map();
 	need.clear();
 	target_lod.clear();
 	target_mask.clear();
@@ -7038,6 +7073,46 @@ static void ls_map_span(const Rect2 &p_area, const Vector2 &p_org, real_t p_size
 	r_z1 = CLAMP(int(Math::ceil((p_area.get_end().y - p_org.y) / texel)) + 1, 0, p_res);
 }
 
+// What to draw of an p_res square map whose origin moved by p_move texels: the rows and columns it came onto, and the
+// texels p_dirty (landscape space, may be empty) touches; the whole map when nothing of it can be kept.
+static LocalVector<Rect2i> ls_map_redraw(bool p_keep, const Vector2i &p_move, const Rect2 &p_dirty, const Vector2 &p_org, real_t p_size, int p_res) {
+	LocalVector<Rect2i> out;
+	const Vector2i m = p_move.abs();
+	if (!p_keep || m.x >= p_res || m.y >= p_res) {
+		out.push_back(Rect2i(0, 0, p_res, p_res));
+		return out;
+	}
+	if (m.y > 0) {
+		out.push_back(Rect2i(0, p_move.y > 0 ? p_res - m.y : 0, p_res, m.y));
+	}
+	if (m.x > 0) {
+		out.push_back(Rect2i(p_move.x > 0 ? p_res - m.x : 0, p_move.y > 0 ? 0 : m.y, m.x, p_res - m.y));
+	}
+	if (p_dirty.has_area()) {
+		int x0, x1, z0, z1;
+		ls_map_span(p_dirty, p_org, p_size, p_res, x0, x1, z0, z1);
+		if (x1 > x0 && z1 > z0) {
+			out.push_back(Rect2i(x0, z0, x1 - x0, z1 - z0));
+		}
+	}
+	return out;
+}
+
+// Moves the texels an p_res square map keeps when its origin moves by p_move texels; the others hold old values.
+static void ls_map_shift(uint8_t *p_data, int p_texel_bytes, int p_res, const Vector2i &p_move) {
+	const Vector2i m = p_move.abs();
+	if (p_move == Vector2i() || m.x >= p_res || m.y >= p_res) {
+		return;
+	}
+	const size_t pitch = size_t(p_res) * p_texel_bytes;
+	const size_t bytes = size_t(p_res - m.x) * p_texel_bytes;
+	for (int i = 0; i < p_res - m.y; i++) {
+		// From the side the rows move to, so none is overwritten before it has moved.
+		const int z = p_move.y >= 0 ? i : p_res - 1 - i;
+		memmove(p_data + z * pitch + MAX(-p_move.x, 0) * p_texel_bytes, p_data + (z + p_move.y) * pitch + MAX(p_move.x, 0) * p_texel_bytes, bytes);
+	}
+}
+
 void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 	if (!_has_heights() || (cliff_relief <= 0.0 && bank_relief <= 0.0 && !has_edits.load())) {
 		_clear_relief_map();
@@ -7050,34 +7125,38 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 	// Rebuilt when the camera moves a step, the relief settings change or any chunk's heights change (their gen).
 	const uint64_t gens = _relief_gens();
 	auto key_for = [&](uint64_t p_gens) {
-		return hash_murmur3_one_64(uint64_t(gw) * 73856093u ^ uint64_t(gh), hash_murmur3_one_double(cliff_relief, hash_murmur3_one_double(bank_relief, hash_murmur3_one_64(p_gens))));
+		uint64_t place = hash_murmur3_one_double(spacing, hash_murmur3_one_double(origin.x, hash_murmur3_one_double(origin.y)));
+		place = hash_murmur3_one_64(uint64_t(gw) * 73856093u ^ uint64_t(gh), place);
+		return hash_murmur3_one_64(place, hash_murmur3_one_double(cliff_relief, hash_murmur3_one_double(bank_relief, hash_murmur3_one_64(p_gens))));
 	};
 	const uint64_t key = key_for(gens);
 	if (org == relief_origin && key == relief_key) {
 		return;
 	}
 	const int R = RELIEF_RES;
-	// Only a touch-up's area when nothing else changed since the maps were drawn: the relief reads the ground a few
-	// texels round each one, the cliff map's feet walk up to 64 m down the fall line.
-	const bool partial = org == relief_origin && relief_key == key_for(relief_gens) && relief_dirty.has_area() && gens == relief_dirty_gens && relief_data.size() == R * R * 4 && relief_texture.is_valid();
-	const Rect2 dirty = partial ? relief_dirty : Rect2();
+	// Only what the camera's step brings in, and a touch-up's area, when nothing else changed since the maps were drawn:
+	// a texel depends on its own place alone (the geometry clipmaps' update, Losasso and Hoppe 2004). The relief reads
+	// the ground a few texels round each one, the cliff map's feet walk up to 64 m down the fall line.
+	const bool touched = gens != relief_gens;
+	const bool keep = relief_key == key_for(relief_gens) && relief_data.size() == R * R * 4 && (!touched || (relief_dirty.has_area() && gens == relief_dirty_gens));
+	const Rect2 dirty = keep && touched ? relief_dirty : Rect2();
+	const Vector2i move = keep ? Vector2i(((org - relief_origin) * (real_t(R) / RELIEF_SIZE)).round()) : Vector2i();
 	relief_dirty = Rect2();
 	relief_origin = org;
 	relief_key = key;
 	relief_gens = gens;
-	_update_cliff_map(org + Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5, partial ? dirty.grow(64.0 + 2.0 * spacing) : Rect2());
+	_update_cliff_map(org + Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5, keep, dirty.has_area() ? dirty.grow(64.0 + 2.0 * spacing) : Rect2());
 	const real_t texel = RELIEF_SIZE / real_t(R);
-	int x0, x1, z0, z1;
-	ls_map_span(partial ? dirty.grow(4.0 * spacing) : Rect2(), org, RELIEF_SIZE, R, x0, x1, z0, z1);
 	if (relief_data.size() != R * R * 4) {
 		relief_data.resize(R * R * 4);
 		memset(relief_data.ptrw(), 0, relief_data.size());
 	}
-	if (x1 > x0 && z1 > z0) {
+	ls_map_shift(relief_data.ptrw(), 4, R, move);
+	for (const Rect2i &area : ls_map_redraw(keep, move, dirty.has_area() ? dirty.grow(4.0 * spacing) : Rect2(), org, RELIEF_SIZE, R)) {
 		uint16_t *w = reinterpret_cast<uint16_t *>(relief_data.ptrw());
-		TerrainClimate::parallel_for(z1 - z0, [&](int k) {
-			const int z = z0 + k;
-			for (int x = x0; x < x1; x++) {
+		TerrainClimate::parallel_for(area.size.y, [&](int k) {
+			const int z = area.position.y + k;
+			for (int x = area.position.x; x < area.get_end().x; x++) {
 				// Without the terracettes' steps: a 3 m step pattern sampled at texel centres aliases, and placers on the
 				// GPU add the steps at their own roots (wc_terracette_step).
 				const Vector3 lp(org.x + (x + 0.5) * texel, 0.0, org.y + (z + 0.5) * texel);
@@ -7100,10 +7179,7 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 		}
 	}
 	if (!any) {
-		_clear_relief_map();
-		relief_origin = org;
-		relief_key = key;
-		relief_gens = gens;
+		_unpublish_relief_map(); // the texels stay, for the next step
 		return;
 	}
 	Ref<Image> img = Image::create_from_data(R, R, false, Image::FORMAT_RGH, relief_data);
@@ -7121,7 +7197,7 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 // The cliff relief's share (Landscape3D::_relief_weights' x, as the meshes weight it) at CLIFF_MAP_SIZE / CLIFF_MAP_RES
 // texels: only the heightfield's normal per texel, no relief offsets, so a square four times the relief map's width
 // costs about a quarter of it.
-void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirty) {
+void Landscape3D::_update_cliff_map(const Vector2 &p_center, bool p_keep, const Rect2 &p_dirty) {
 	if (cliff_relief <= 0.0) {
 		_clear_cliff_map();
 		return;
@@ -7129,14 +7205,15 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirt
 	const int R = CLIFF_MAP_RES;
 	const real_t texel = CLIFF_MAP_SIZE / real_t(R);
 	const Vector2 org = p_center - Vector2(CLIFF_MAP_SIZE, CLIFF_MAP_SIZE) * 0.5;
-	const bool partial = p_dirty.has_area() && org == cliff_org && cliff_data.size() == R * R && cliff_foot.size() == R * R;
-	if (!partial) {
+	const bool keep = p_keep && cliff_data.size() == R * R && cliff_foot.size() == R * R;
+	const Vector2i move = keep ? Vector2i(((org - cliff_org) / texel).round()) : Vector2i();
+	if (!keep) {
 		cliff_data.resize(R * R);
 		cliff_foot.resize(R * R);
 	}
 	cliff_org = org;
-	int x0, x1, z0, z1;
-	ls_map_span(partial ? p_dirty : Rect2(), org, CLIFF_MAP_SIZE, R, x0, x1, z0, z1);
+	ls_map_shift(cliff_data.ptrw(), 1, R, move);
+	ls_map_shift(reinterpret_cast<uint8_t *>(cliff_foot.ptrw()), sizeof(float), R, move);
 	uint8_t *w = cliff_data.ptrw();
 	// The foot under each wall texel: down the heightfield's fall line from it until the ground eases under 40 degrees
 	// (the talus or the floor), up to 64 m out; off the walls the ground's own height.
@@ -7148,10 +7225,10 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirt
 	};
 	const real_t gentle = Math::cos(Math::deg_to_rad(real_t(40.0)));
 	const real_t walk = 0.75; // grid cells a step
-	if (x1 > x0 && z1 > z0) {
-		TerrainClimate::parallel_for(z1 - z0, [&](int k) {
-			const int z = z0 + k;
-			for (int x = x0; x < x1; x++) {
+	for (const Rect2i &area : ls_map_redraw(keep, move, p_dirty, org, CLIFF_MAP_SIZE, R)) {
+		TerrainClimate::parallel_for(area.size.y, [&](int k) {
+			const int z = area.position.y + k;
+			for (int x = area.position.x; x < area.get_end().x; x++) {
 				const real_t fx = (org.x + (x + 0.5) * texel - origin.x) / spacing, fz = (org.y + (z + 0.5) * texel - origin.y) / spacing;
 				float share = 0.0f;
 				float fh = 0.0f;
@@ -7182,7 +7259,7 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirt
 		any = w[i] > 0;
 	}
 	if (!any) {
-		_clear_cliff_map();
+		_unpublish_cliff_map(); // the texels stay, for the next step
 		return;
 	}
 	Ref<Image> img = Image::create_from_data(R, R, false, Image::FORMAT_R8, cliff_data);
@@ -7208,21 +7285,39 @@ void Landscape3D::_update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirt
 	cliff_map_published = true;
 }
 
-void Landscape3D::_clear_cliff_map() {
+void Landscape3D::_unpublish_cliff_map() {
 	if (cliff_map_published) {
 		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_cliff_rect", Vector4());
 		cliff_map_published = false;
 	}
+}
+
+void Landscape3D::_clear_cliff_map() {
+	_unpublish_cliff_map();
 	cliff_org = Vector2(1e30, 1e30);
 	cliff_data.clear();
 	cliff_foot.clear();
 }
 
-void Landscape3D::_clear_relief_map() {
+void Landscape3D::_unpublish_relief_map() {
 	if (relief_published) {
 		RenderingServer::get_singleton()->global_shader_parameter_set("terrain_relief_rect", Vector4());
 		relief_published = false;
 	}
+}
+
+Array Landscape3D::_get_relief_maps() const {
+	Array maps;
+	maps.push_back(relief_origin);
+	maps.push_back(relief_data);
+	maps.push_back(cliff_org);
+	maps.push_back(cliff_data);
+	maps.push_back(cliff_foot);
+	return maps;
+}
+
+void Landscape3D::_clear_relief_map() {
+	_unpublish_relief_map();
 	relief_origin = Vector2(1e30, 1e30);
 	relief_key = 0;
 	relief_data.clear();
@@ -7513,6 +7608,7 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_chunk_edge_mask", "chunk"), &Landscape3D::get_chunk_edge_mask);
 	ClassDB::bind_method(D_METHOD("get_chunk_lod_error", "chunk", "level"), &Landscape3D::get_chunk_lod_error);
 	ClassDB::bind_method(D_METHOD("get_chunk_triangles", "chunk"), &Landscape3D::get_chunk_triangles);
+	ClassDB::bind_method(D_METHOD("_get_relief_maps"), &Landscape3D::_get_relief_maps); // for tests
 	ClassDB::bind_method(D_METHOD("get_height", "global_position"), &Landscape3D::get_height);
 	ClassDB::bind_method(D_METHOD("edit_heights", "rect", "heights", "mode", "weight", "marks", "clear", "clear_above"), &Landscape3D::edit_heights, DEFVAL(EDIT_ADD), DEFVAL(1.0), DEFVAL(Ref<Image>()), DEFVAL(3), DEFVAL(0.05));
 	ClassDB::bind_method(D_METHOD("add_crater", "global_position", "radius", "depth", "clear"), &Landscape3D::add_crater, DEFVAL(-1.0), DEFVAL(3));
