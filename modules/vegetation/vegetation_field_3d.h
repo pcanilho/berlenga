@@ -801,6 +801,7 @@ private:
 		float d0 = 0.0f; // m: where the streamed tail's inverse-square thinning starts (half the range)
 		float range = 0.0f;
 		float reach = 0.0f;
+		int field_species = -1; // The field's species it stands for
 		bool dry_rooted = false; // Takes no standing water: kept off open water, as placement keeps it.
 		float top = 0.0f; // m: the crown's top over the ground at scale 1 (skyline trees)
 		bool skyline = true; // Species meta far_skyline (true): a crown on the skyline is not thinned.
@@ -816,6 +817,7 @@ private:
 		Vector2 built_at;
 		Vector3 built_eye; // The eye the skyline trees were found from
 		bool built_eye_valid = false;
+		uint64_t near_key = 0; // Which streamed tiles over it drew which trees when it was built (_far_near_keys())
 		int trees = 0;
 		int skyline_trees = 0; // Kept because their crowns break the skyline
 	};
@@ -833,6 +835,9 @@ private:
 	float _tree_end() const;
 	float _far_tree_start(const FarTreeKind &p_kind) const;
 	float _far_known_start(const FarTreeKind &p_kind) const;
+	static float _far_known_end(const FarTreeKind &p_kind);
+	bool _streamed_draws(const Vector2 &p_xz, int p_field_species) const;
+	void _far_near_keys(HashMap<Vector3i, uint64_t> &r_keys) const;
 	void _far_tree_kinds();
 	bool _update_far_trees(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
 	void _build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, FarTreeTile &r_tile);
