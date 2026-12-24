@@ -1079,7 +1079,7 @@ a pile of scree at a rock's foot that the landscape under it, drawn with its ble
 the patch shows what the landscape does.
 
 **Snow in the short hit.** The short camera hit asked for the second one wherever any pack lay, so snowy ground ran both
-shaders: with 40 mm of snow 4,956 of 4,957 hits. It now lays the pack and its sparkle itself
+shaders: with 40 mm of snow 4,956 of 4,957 hits (now 1,023, as many as without snow). It now lays the pack and its sparkle itself
 (`rendering/terrain/virtual_texture/short_hit_snow`, on). Its page holds what they read of the ground, the rock's and the bare
 soil's shares. The rest are the normals, which would hold nine registers through the whole shader, so they are kept packed.
 On RADV the short hit goes from 64,608 to 70,546 instructions (188 to 192 registers before scheduling, 18,688 to 19,456 bytes of
