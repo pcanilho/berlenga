@@ -5121,6 +5121,7 @@ func _tree_mesh(conifer: bool, h: float) -> Mesh:
 # Ground mist (VegetationMist3D: Flow gas pooled in hollows, its amount from the weather) and pollen puffs
 # (VegetationPollen3D: flowering grass shaken by movers in "grass_trample"). Both inert without a Flow build.
 # --mist=0 / --pollen=0 leave them out; --mist-amount=A overrides the weather's amount.
+# --mist-slow=S: the mist's PhysXFlow3D.slow_interval (default 0.1 s; 0 steps it every frame).
 func _build_mist_pollen() -> void:
 	if args.get("mist", "1") != "0":
 		var m := VegetationMist3D.new()
@@ -5133,6 +5134,8 @@ func _build_mist_pollen() -> void:
 		m.follow_target = m.get_path_to(cam)
 		if args.has("mist-amount"):
 			m.mist_amount = float(args["mist-amount"])
+		if args.has("mist-slow") and m.get_flow() != null:
+			m.get_flow().slow_interval = float(args["mist-slow"])
 	if args.get("pollen", "1") != "0" and veg != null:
 		var p := VegetationPollen3D.new()
 		p.name = "Pollen"
