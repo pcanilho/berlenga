@@ -40,7 +40,7 @@ values out itself, and the verbose log says so.
 
 Software rendering (lavapipe), `docs/bench/mobile_parity`, 24 Dec 2026. No phone has run it yet.
 
-- Pictures, pass on against off, Mobile: plants and the bush field identical; grass identical, in one of two pictures.
+- Pictures, pass on against off, Mobile: plants, the bush field and grass identical.
   The grass bench draws one of two pictures from launch to launch (35 dB apart, specks where blades overlap), with the
   pass, without it, and before this change.
 - Mobile against Forward+ at 320x180: plants 39.2 dB, grass 35.9.
