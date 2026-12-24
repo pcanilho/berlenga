@@ -7458,7 +7458,7 @@
     "rendering/scaling_3d/dynamic_resolution"
    ],
    "note": "",
-   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers, also with MSAA, glow, FXAA, SMAA, depth of field, bounced light, VR and shaders that read the screen. A compositor effect says it can follow with `CompositorEffect.supports_dynamic_resolution`; variable rate shading holds it at full size.",
+   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers, also with MSAA, glow, FXAA, SMAA, depth of field, bounced light, VR and shaders that read the screen. A compositor effect says it can follow with `CompositorEffect.supports_dynamic_resolution`; a headset's own shading rates (`Viewport.VRS_XR`) hold it at full size.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
