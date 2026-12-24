@@ -209,6 +209,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_BUDGET_WHOLE, // Frames that had to look again, into every one, over the run.
 	PERF_SCREEN_READERS, // Surfaces that read the screen (water, glass) tested against the camera's depth.
 	PERF_SCREEN_READERS_DRAWN, // Of those, some pixel sees and so drawn.
+	PERF_SHADING_BARRIERS, // Barriers that wait for fragments, since the start.
+	PERF_SHADING_BARRIERS_VERTEX, // Of those, the ones that hold back vertex work too: no overlap between those passes.
 	PERF_FEATURE_MAX,
 };
 
@@ -458,6 +460,8 @@ inline Dictionary perf_features_get() {
 		"rt_budget_whole",
 		"screen_readers",
 		"screen_readers_drawn",
+		"shading_barriers",
+		"shading_barriers_vertex",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
