@@ -28,6 +28,7 @@
 #include "core/object/ref_counted.h"
 #include "core/math/vector2.h"
 #include "core/math/vector3.h"
+#include "core/os/rw_lock.h"
 #include "core/variant/dictionary.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/hash_map.h"
@@ -1123,6 +1124,7 @@ class WorldContracts : public Object {
 	LocalVector<WorldCoverProvider *> cover_providers;
 	LocalVector<WorldGroundColorProvider *> ground_color_providers;
 	static inline uint32_t ground_color_version = 1;
+	RWLock ground_color_lock; // Written by the main thread; the plants' workers read what grows at a point.
 	LocalVector<WorldReliefProvider *> relief_providers;
 	LocalVector<WorldRecessProvider *> recess_providers;
 	LocalVector<WorldFrostSortedProvider *> frost_sorted_providers;
@@ -1312,6 +1314,7 @@ public:
 	static void register_frost_sorted(WorldFrostSortedProvider *p_provider); // any number: the strongest answers
 	static void unregister_frost_sorted(WorldFrostSortedProvider *p_provider);
 	static const LocalVector<WorldFrostSortedProvider *> *frost_sorted_providers_list() { return singleton ? &singleton->frost_sorted_providers : nullptr; }
+	static RWLock *ground_color_list_lock() { return singleton ? &singleton->ground_color_lock : nullptr; }
 	static const LocalVector<WorldGroundColorProvider *> *ground_color_providers_list() { return singleton ? &singleton->ground_color_providers : nullptr; }
 	static void register_plant_color(WorldPlantColorProvider *p_provider); // any number: each lays its cover over the ground in turn
 	static void unregister_plant_color(WorldPlantColorProvider *p_provider);
