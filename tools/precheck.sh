@@ -773,6 +773,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	pmm_args() { # scene, off or on
 		case $1 in
 			rest | walk | cut | views) echo "--scene=$1 --patches=$2" ;;
+			kept) echo "--scene=rest --keep=$2" ;; # What a blade's record keeps for its hits.
 			parts) echo "--scene=parts --slots=$2 --plants=$2" ;;
 			fall) echo "--scene=moving --fall --motion --groups=16 --gpu-records=$2" ;;
 			*) echo "--scene=$1 --slots=$2" ;;
@@ -787,7 +788,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	disown $memory_pid # Not one of the launches counted and waited for below.
 	p_fail=""
 	for slots in off on; do
-		for scene in mixed cages bare parts lods moving fall rest walk cut views; do
+		for scene in mixed cages bare parts lods moving fall rest kept walk cut views; do
 			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
 			validate=0; [ $scene = lods ] && [ $slots = on ] && validate=1
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
@@ -798,7 +799,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	done
 	kill $memory_pid
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages bare parts lods moving fall rest walk cut views; do
+	for scene in mixed cages bare parts lods moving fall rest kept walk cut views; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"

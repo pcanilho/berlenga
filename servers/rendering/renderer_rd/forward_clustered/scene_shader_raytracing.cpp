@@ -1711,7 +1711,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 		r_entry.intersection_globals = gen_code.stage_globals[ShaderCompiler::STAGE_INTERSECTION];
 	}
 	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
-	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
+	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
 	for (const String &define : gen_code.defines) {
 		for (const char *rt_define : rt_render_mode_defines) {
 			if (define.strip_edges() == rt_define) {
@@ -4484,6 +4484,12 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["POINT_SIZE"] = "rt_point_size";
 		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant"; // raytracing_custom_globals_inc.glsl
 		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
+		actions.renames["RT_KEEP_0"] = "rt_keep_0";
+		actions.renames["RT_KEEP_1"] = "rt_keep_1";
+		actions.renames["RT_KEEP_2"] = "rt_keep_2";
+		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
+		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.renames["DISPLACEMENT"] = "rt_displacement";
 		actions.renames["DISPLACEMENT_SPACING"] = "0.0"; // Hits re-run vertex() for varyings only; the capture displaced the point.
 		actions.renames["INSTANCE_ID"] = "rt_instance_id";

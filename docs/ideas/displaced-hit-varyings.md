@@ -72,7 +72,8 @@ Left as it was:
 A shader whose varyings do not come from the vertex inputs needs neither the block nor its displacement at a hit
 (24 Dec 2026). `render_mode rt_vertex_hit_no_inputs` leaves the block out, `IN_SHAPED_HIT` is true where the surface went
 through `vertex()` already, and `IN_RAY_TRACING` at any hit at all. The generated plants use all three:
-[plant-generator.md](plant-generator.md), "A hit does not pose the plant again".
+[plant-generator.md](plant-generator.md), "A hit does not pose the plant again". What is the same all over a MultiMesh copy can be kept with its capture instead:
+`RT_KEEP_0` to `RT_KEEP_2`, [grass.md](grass.md), "A hit reads what its blade kept".
 
 ## Check
 

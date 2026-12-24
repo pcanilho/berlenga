@@ -279,6 +279,12 @@ void vertex_shader(vec3 vertex_input,
 #ifdef RT_REST_TRANSFORM_USED
 	mat4 rt_rest_transform = mat4(1.0);
 #endif
+// RT_KEEP_0 to 2: only the path tracer's captures and rest records read them.
+#ifdef RT_KEEP_USED
+	uvec4 rt_keep_0 = uvec4(0u);
+	uvec4 rt_keep_1 = uvec4(0u);
+	uvec4 rt_keep_2 = uvec4(0u);
+#endif
 
 	float roughness_highp = 1.0;
 
@@ -434,6 +440,9 @@ void vertex_shader(vec3 vertex_input,
 #endif
 
 #ifdef MODE_RT_CAPTURE
+#ifdef RT_KEEP_USED
+	rt_capture_store_kept(rt_keep_0, rt_keep_1, rt_keep_2);
+#endif
 	if (rt_capture_records()) {
 #if defined(RT_REST_VARIANT_USED) && defined(RT_REST_TRANSFORM_USED)
 		rt_capture_store_record(rt_rest_variant, rt_rest_transform, sc_multimesh() && rt_capture_is_non_finite(matrix[3].xyz));
