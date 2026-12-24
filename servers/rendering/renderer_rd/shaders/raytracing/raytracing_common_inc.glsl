@@ -436,7 +436,8 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 	uvec4 rt_cage_records;
 	// The rest tile table's address (x low, y high): per slot 8 words, the tile's instance data address (2), its
 	// layout, its rest records' address (2), the cage record table index of its first row and its live list's first
-	// word in the rest records. FLAG_REST_VARIANT entries read it.
+	// word in the rest records. FLAG_REST_VARIANT entries read it. z: the word of the cage record table where each record's
+	// plant pose starts (plant_poses.glsl; plus one, 0: none), 0 without a table.
 	uvec4 rt_rest_tiles;
 };
 

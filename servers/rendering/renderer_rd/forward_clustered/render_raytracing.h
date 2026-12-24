@@ -51,6 +51,7 @@
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/plant_poses.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_path_sort.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_rr_guide_flatten.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
@@ -1694,6 +1695,68 @@ struct RTTinyLane {
 struct RTPersistentInstances; // render_raytracing_persistent.h
 struct RTTlasScratch;
 
+// The poses of a view's plants that rest or follow their cage (plant_poses.glsl, docs/ideas/resting-parts-sway.md).
+struct RTPlantPoses {
+	struct Range {
+		uint32_t first = 0;
+		uint32_t count = 0;
+		uint32_t frame = 0; // The last one with a pose.
+	};
+	struct Group { // As Group in plant_poses.glsl.
+		float o[12] = {};
+		float rest_inverse[12] = {};
+		uint32_t point_word = 0;
+		uint32_t point_stride = 0;
+		uint32_t first_pose = 0;
+		uint32_t first = 0;
+		uint32_t count = 0;
+		uint32_t has_history = 0;
+		uint32_t pad[2] = {};
+	};
+	static_assert(sizeof(Group) == 128, "Must match Group in plant_poses.glsl.");
+	struct Entry { // As Entry in plant_poses.glsl.
+		uint32_t pose = 0;
+		uint32_t id = 0;
+		uint32_t mask_word = 0;
+		uint32_t sbt_flags_word = 0;
+		uint32_t blas[2] = {};
+		uint32_t pad[2] = {};
+	};
+	static_assert(sizeof(Entry) == 32, "Must match Entry in plant_poses.glsl.");
+	HashMap<const void *, Range> ranges; // By surface cache: its MultiMesh's poses, one a drawn instance, kept between frames.
+	uint32_t end = 0; // Of the ranges given out.
+	uint32_t frame = 0; // Frames with poses.
+	LocalVector<Group> groups; // This frame's.
+	uint32_t count = 0; // Their poses.
+	HashMap<uint32_t, Range> by_assembly; // This frame's, by assembly group.
+	uint64_t assembly_hash = 0; // Of by_assembly, and the one the kept entries were gathered for.
+	uint64_t kept_hash = 0;
+	uint64_t kept_relocation = UINT64_MAX;
+	LocalVector<Entry> entries; // The slots' first, on the GPU while they stay as they are, then this frame's.
+	uint32_t kept = 0;
+	bool upload_kept = true;
+	LocalVector<uint32_t> held_entries; // Out of the CPU's records during the build, and their masks.
+	LocalVector<uint8_t> held_masks;
+	Vector3 origin; // The trace origin last frame's poses are relative to, and this frame's.
+	Vector3 origin_before;
+	bool lost = false; // The buffer was made anew: no history.
+	RID pose_buffer;
+	uint32_t pose_capacity = 0; // Poses a frame.
+	RID group_buffer;
+	uint32_t group_capacity = 0;
+	RID entry_buffer;
+	uint32_t entry_capacity = 0; // Entries.
+
+	void free_buffers() {
+		for (RID *rid : { &pose_buffer, &group_buffer, &entry_buffer }) {
+			if (rid->is_valid()) {
+				RD::get_singleton()->free_rid(*rid);
+				*rid = RID();
+			}
+		}
+	}
+};
+
 // Per-viewport raytracing state.
 //
 // Each viewport has its own visibility set (frustum/LOD/visibility ranges), so
@@ -1724,6 +1787,8 @@ struct RTViewportState {
 	uint64_t cage_record_table_address = 0;
 	uint32_t cage_record_sources_word = 0; // Where the per-record sources start in the record table (words); 0 without.
 	uint64_t rest_tile_table_address = 0; // This frame's rest tile table (RenderRaytracing::rest_tile_table).
+	uint32_t cage_record_poses_word = 0; // Where the per-record poses start in the record table (words); 0 without.
+	RTPlantPoses plant_poses;
 	RID tlas_transparent;
 	uint32_t tlas_transparent_max_instances = 0;
 
@@ -2274,6 +2339,10 @@ private:
 		// frame) per tet.
 		RID point_mesh;
 		uint32_t corner_count = 0;
+		// Four more points after them, around the height its mesh parts hang at (RenderingServer.mesh_set_parts()): the
+		// affine that takes them where vertex() does is the pose of the whole plant (docs/ideas/resting-parts-sway.md).
+		uint32_t pose_first = 0;
+		Transform3D pose_inverse; // From mesh space to their frame.
 		LocalVector<uint32_t> tet_corners;
 		LocalVector<float> tet_rest_inverse;
 		uint32_t table_first = 0; // First tet in the shared tet table (cage_tet_buffer).
@@ -2353,7 +2422,35 @@ private:
 		uint32_t request = 0;
 		uint32_t arena_word = 0; // First float of its corners in the capture arena.
 		uint32_t corner_stride = 0; // Points per drawn instance.
+		uint32_t pose = UINT32_MAX; // Drawn instance 0's pose, when its plants' are worked out.
 	};
+	// The captured pose points of a MultiMesh's plants (RTCageSurface::pose_first), by plant mesh instance: what moves
+	// the parts that rest while their stems follow their cage (plant_poses.glsl).
+	struct PlantPoseCapture {
+		const void *surf = nullptr;
+		uint32_t assembly_group = 0; // GeometryInstance::set_assembly_group(); 0: no parts, only motion.
+		uint32_t point_word = 0;
+		uint32_t point_stride = 0; // Floats.
+		uint32_t count = 0; // Drawn instances.
+		Transform3D pose_inverse;
+		Transform3D capture_to_world;
+	};
+	LocalVector<PlantPoseCapture> plant_pose_captures; // This view's.
+	struct PlantPosesShader {
+		PlantPosesShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} plant_poses_shader;
+	void _open_plant_poses(RTViewportState *p_state);
+	void _gather_plant_poses(RTViewportState *p_state, RTPersistentInstances *p_persistent);
+	enum PlantPoseMode : uint32_t {
+		PLANT_POSE_POSES,
+		PLANT_POSE_RECORDS,
+		PLANT_POSE_MOTION,
+	};
+	bool _write_plant_poses(RTViewportState *p_state, Span<PlantPoseMode> p_modes, uint32_t p_record_first, uint32_t p_key_base);
+
 	AHashMap<const void *, CageCapture> cage_captures;
 	// Per drawn instance of an animated cage, the inputs of its tets' TLAS records (tet_cage_transforms.glsl). Its
 	// tets are records record_first on of the cage block that follows the TLAS's other records; tet t's custom index
@@ -2376,7 +2473,8 @@ private:
 		uint32_t mm_source = 0; // Its MultiMesh's slot in the cage record sources, for entries shared across MultiMeshes.
 		// CPU only: entry_base is a persistent row (RTPersistentInstances::RowBlock), not one of this frame's.
 		uint32_t persistent_rows = 0;
-		uint32_t pad[2] = {};
+		uint32_t pose = 0; // Its plant's pose plus one (PlantPoseCapture), 0 without.
+		uint32_t pad = 0;
 	};
 	static_assert(sizeof(CageJob) == 112, "Must match Job in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
@@ -2550,7 +2648,7 @@ private:
 		RID version_shader;
 		RID pipeline;
 	} mm_records_shader;
-	bool _write_mm_records(uint32_t p_key_base, uint32_t p_row_offset);
+	bool _write_mm_records(uint32_t p_key_base, uint32_t p_row_offset, uint32_t p_poses_word);
 	// Grass rest variants (render_mode rt_vertex_rest_variants, RenderingServer.instance_set_rt_rest_variants;
 	// docs/ideas/grass-rest-variants.md). Each variant (a one-copy MultiMesh the cull lists apart) is captured once with
 	// IN_RT_REST; a tile past the rest distance then traces each copy as an instance of its variant's BLAS, through
@@ -3242,6 +3340,15 @@ private:
 		uint32_t coverage_divisor = UINT32_MAX;
 	};
 	struct PlantRun; // In render_raytracing.cpp.
+	// Entries of resting parts outside the slots, whole plants included: the plants whose pose moves them.
+	struct PosedPart {
+		uint32_t group = 0;
+		uint32_t record = 0;
+		uint32_t tlas = 0;
+		uint32_t row = 0;
+		uint32_t rows = 1;
+	};
+	LocalVector<PosedPart> posed_parts;
 	HashMap<uint64_t, PlantBlas> plant_blas;
 	LocalVector<PlantPart> plant_parts;
 	uint64_t merged_bake_serial = 0; // RTMergedMMEntry::bake_serial.
