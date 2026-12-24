@@ -70,6 +70,15 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_TEXTURES_STREAMED,
 	PERF_TEXTURES_MB, // What the streamed textures hold now.
 	PERF_TEXTURES_FULL_MB, // What they would hold with every mip.
+	// Work kept off the frame as the camera moves, all over the run (docs/ideas/perf-feature-audit.md, "On foot").
+	PERF_GROUND_MOVES, // Times GroundSurface3D's patch stepped to its next place.
+	PERF_GROUND_MOVES_AHEAD, // Of those, with every new height sampled in the frames before.
+	PERF_RELIEF_MOVES, // Times Landscape3D's relief map stepped.
+	PERF_RELIEF_MOVES_SPREAD, // Of those, drawn over the frames before.
+	PERF_CONTACT_MAPS, // Contact maps the waters built.
+	PERF_CONTACT_MAPS_WORKER, // Of those, on a worker.
+	PERF_CONTACT_MAPS_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_CONTACT_MAPS_FAR, // Not built: moves of the camera with the water nowhere near.
 	PERF_FEATURE_MAX,
 };
 
@@ -135,6 +144,14 @@ inline Dictionary perf_features_get() {
 		"textures_streamed",
 		"textures_mb",
 		"textures_full_mb",
+		"ground_moves",
+		"ground_moves_ahead",
+		"relief_moves",
+		"relief_moves_spread",
+		"contact_maps",
+		"contact_maps_worker",
+		"contact_maps_waited",
+		"contact_maps_far",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
