@@ -339,13 +339,14 @@ func _initialize() -> void:
 			for setting: String in switched:
 				ProjectSettings.set_setting(setting, true)
 	# --pages-check: with always_pages on no pixel may run the full material nor go without a page, prints, stones and cliffs in
-	# view too; off, some must (so the count counts).
+	# view too; off, some must (so the count counts). Pictures: pages_on.png, pages_off.png.
 	if args.has("pages-check"):
 		var ok := true
 		for on: bool in [true, false, true]:
 			ProjectSettings.set_setting("rendering/terrain/virtual_texture/always_pages", on)
 			for i in int(args.get("ab-settle", "40")):
 				await RenderingServer.frame_post_draw
+			get_root().get_texture().get_image().save_png("%s/pages_%s.png" % [out, "on" if on else "off"])
 			var s0 := land.get_stats()
 			for i in int(args.get("ab-time", "20")):
 				await RenderingServer.frame_post_draw
