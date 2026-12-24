@@ -1,0 +1,7 @@
+; Pass overlap: small passes whose waits are easy to get wrong (docs/ideas/pass-overlap.md).
+config_version=5
+
+[application]
+
+config/name="pass_overlap"
+run/main_scene="res://main.tscn"

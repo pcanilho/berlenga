@@ -1846,6 +1846,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("rendering/rendering_device/async_compute_quiet_main_queue", false);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_frame_overlap", true);
 	GLOBAL_DEF("rendering/rendering_device/engine_order", true);
+	GLOBAL_DEF("rendering/rendering_device/pass_overlap", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_lighting", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_sky_screen", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/forward_clustered/debug/motion_pass_diagnostic", PROPERTY_HINT_ENUM, "Off,Vertex Only,Skip"), 0);

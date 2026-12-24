@@ -123,6 +123,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_DRAWS_PAGE, // Of those, drawn whole with the page shader.
 	PERF_GROUND_DRAWS_SPLIT, // Of those, drawn with both, each on its own pixels.
 	PERF_GROUND_SERVED_PERCENT, // Of the sampled ground pixels, those a baked page serves, on either renderer.
+	PERF_SHADING_BARRIERS, // Barriers that wait for fragments, since the start.
+	PERF_SHADING_BARRIERS_VERTEX, // Of those, the ones that hold back vertex work too: no overlap between those passes.
 	PERF_FEATURE_MAX,
 };
 
@@ -282,6 +284,8 @@ inline Dictionary perf_features_get() {
 		"ground_draws_page",
 		"ground_draws_split",
 		"ground_served_percent",
+		"shading_barriers",
+		"shading_barriers_vertex",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
