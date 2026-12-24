@@ -14,6 +14,7 @@ extends Node3D
 #   --motion          also save every pixel's motion vector (two floats), as the picture with .motion added
 #   --taa             temporal antialiasing
 #   --walk            the camera moves
+#   --coat            the tufts have a next pass, which the hardware draws at the same depth: both passes are its own
 #   --change=fog|area the captured frame is the first with depth fog, or with an area light: another colour pass
 #   --out=path.png    save the last frame
 # Runs with BERLENGA_COMPUTE_RASTER=0, 1 (shadow maps) and 2 (and the prepass) must save the same picture; BERLENGA_MM_CULL_STATS=1 prints what was drawn.
@@ -27,6 +28,7 @@ var ssao := false
 var view := ""
 var walk := false
 var change := ""
+var coat := false
 var environment: Environment
 var motion: MotionReader
 var camera: Camera3D
@@ -43,6 +45,7 @@ func _ready() -> void:
 		elif a == "--ssao": ssao = true
 		elif a == "--taa": get_viewport().use_taa = true
 		elif a == "--walk": walk = true
+		elif a == "--coat": coat = true
 		elif a.begins_with("--change="): change = a.substr(9)
 		elif a.begins_with("--view="): view = a.substr(7)
 		elif a == "--motion": motion = MotionReader.new()
@@ -71,7 +74,14 @@ func _ready() -> void:
 	plane.size = Vector2(80, 80)
 	ground.mesh = plane
 	add_child(ground)
-	field(tuft_mesh(), sway_material(false), 14000, 1.0, Vector3.ONE)
+	var tufts := sway_material(false)
+	if coat:
+		var over: ShaderMaterial = tufts.duplicate()
+		over.shader = Shader.new()
+		over.shader.code = tufts.shader.code.replace("vec3(0.2, 0.45, 0.12)", "vec3(0.7, 0.1, 0.1)")
+		tufts.next_pass = over
+		swaying.push_back(over)
+	field(tuft_mesh(), tufts, 14000, 1.0, Vector3.ONE)
 	field(tuft_mesh(), sway_material(true), 1500, 0.8, Vector3.ONE)
 	field(petal_mesh(0.0), sway_material(false), 60000, 1.0, Vector3.ONE)
 	field(petal_mesh(4.0), sway_material(false), 260, 1.0, Vector3(1, 1, -1))

@@ -247,7 +247,8 @@ with one.
 
 ## Moving plants in the camera's depth prepass (24 Dec 2026, off until the 4090 has timed it)
 
-The same rasterizer for the raster meadow's largest pass (25 ms on the 4090 against 11 for the shadow maps, A33). Setting
+The same rasterizer for the raster meadow's largest pass: 5.1 ms of 19.8 on the 4090 (main batch 4, 1440p from 0.75, the
+grass clock stopped), where the sun's shadow maps take 3.2 ms in compute and 1.6 in hardware (10.4 before, A34). Setting
 `rendering/gpu_driven/prepass_compute_raster`; it takes the MultiMeshes the visibility resolve shades
 (`rendering/forward_clustered/visibility_resolve_multimesh`, visibility-buffer.md), since those need nothing from the
 prepass but depth and an ID.
@@ -263,13 +264,16 @@ prepass but depth and an ID.
 - Both phases of the two-phase occlusion cull: hardware draws, compute, emit; then the second phase's cull against a
   pyramid that holds both; then the same again with the second phase's commands.
 - MultiMeshes drawn by clusters: their commands are one per cluster that shows, and a cluster of up to 128 triangles is
-  too large for a workgroup. Each cluster is split into meshlets of 64 vertices when it is built
-  (`MeshStorage::cluster_meshlets()`), and the counting pass sums over the commands.
+  too large for a workgroup. Each cluster is split into meshlets of 64 vertices (`MeshStorage::cluster_meshlets()`) once
+  the pass first meets its mesh, from the clusters read back over a few frames, so that the clusters of rocks, terrain and
+  buildings carry none. The counting pass sums over the commands.
 - Normals and roughness: the hardware writes them with the depth. Where an effect reads them (SSAO, SSR, SSIL, GI, the
   screen's normal texture) the resolve's normal-roughness variant writes them for the pixels compute drew, now over the
   materials' tiles; where nothing reads them, that is skipped.
 - Left to the hardware, besides what the shadow maps leave: what the resolve does not take, draws that write their
-  motion vectors in the prepass, objects in the camera cut-out's reach, and what waits for a pipeline.
+  motion vectors in the prepass, objects in the camera cut-out's reach, surfaces with a next pass or an overlay (drawn
+  against the exact depth again), and what waits for a pipeline.
+- A level is left to the hardware for its large triangles by the distance its band starts at, not by the nearest copy's.
 
 ### Checked
 

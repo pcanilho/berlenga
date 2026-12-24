@@ -51,6 +51,7 @@
 namespace RendererRD {
 
 struct MeshletJob;
+struct ClusterMeshletJob;
 
 class GeometryPageRaster;
 
@@ -295,6 +296,8 @@ private:
 			};
 			ClusterLevel *cluster_levels = nullptr;
 			uint32_t cluster_level_count = 0;
+			struct ClusterMeshletJob *cluster_meshlet_job = nullptr;
+			bool cluster_meshlets_off = false; // These clusters can have none.
 			bool cluster_lod_asked = false; // Mesh::cluster_lod_asked.
 			bool cluster_dag = false; // level 0 is a cluster LOD hierarchy (step 5c), standing for every LOD
 			bool cluster_index_16 = false; // the cluster index buffers' format
@@ -569,6 +572,13 @@ private:
 	static void _meshlets_build_job(void *p_job);
 	bool _meshlets_read(Mesh::Surface *p_surface);
 	static void _on_meshlets_read(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
+	LocalVector<ClusterMeshletJob *> cluster_meshlet_jobs; // Oldest first; those whose surface dropped them too, until done.
+	uint64_t cluster_meshlet_id = 0;
+	void _cluster_meshlets_process();
+	void _cluster_meshlets_drop(Mesh::Surface *p_surface);
+	bool _cluster_meshlets_read(ClusterMeshletJob *p_job);
+	static void _cluster_meshlets_build_job(void *p_job);
+	static void _on_cluster_meshlets_read(const Vector<uint8_t> &p_data, uint64_t p_id, int p_level, bool p_rows);
 
 	uint32_t _next_rt_invalidation_counter() { return uint32_t(rt_invalidation_version.increment()); }
 	void _surface_rt_invalidate(Mesh::Surface *p_surface, bool p_moved_only = false) {
@@ -1579,8 +1589,6 @@ public:
 		Vector<uint8_t> indices;
 		Vector<uint8_t> table;
 		Vector<uint8_t> local; // _mesh_cluster_local_data(), when ClusterBuild::local
-		LocalVector<uint32_t> meshlets; // cluster_meshlets(), when ClusterBuild::meshlets
-		uint32_t meshlets_table = 0;
 		Vector<uint8_t> pack; // ClusterPack: its rows, or with ClusterBuild::pack the triangles too, in place of the indices
 		uint32_t count = 0;
 		bool own_indices = false; // `indices` is the level's own index data, already in cluster order
@@ -1599,7 +1607,6 @@ public:
 		uint32_t min_triangles = 0;
 		bool lod = false;
 		bool local = false; // also the software rasterizer's vertex lists
-		bool meshlets = false; // also the compute rasterizer's meshlets
 		bool pack = false; // ClusterPack alone: only the Mobile renderer reads them
 		bool pages_only = false; // A foliage hierarchy for the pages (mesh_set_cluster_foliage()), no GPU buffers.
 		float foliage_coverage_error = 0.0f; // rendering/gpu_driven/cluster_foliage_coverage_error when it started.
@@ -1713,9 +1720,10 @@ public:
 	// The compute rasterizer draws this surface: its meshlets are built, if it can have any. Without the mesh shading path
 	// no other surface gets them, so they take memory only where they are used.
 	void mesh_surface_want_meshlets(void *p_surface);
+	void mesh_surface_want_cluster_meshlets(void *p_surface); // Of its cluster levels.
 	bool compute_raster_is_enabled() const { return compute_raster_enabled; }
 	bool compute_raster_draws_camera() const { return compute_raster_camera; }
-	static uint32_t cluster_meshlets(uint64_t p_format, uint32_t p_vertex_count, const Vector<uint8_t> &p_indices, bool p_index_16, const Vector<uint8_t> &p_table, uint32_t p_count, LocalVector<uint32_t> &r_words);
+	static uint32_t cluster_meshlets(uint64_t p_format, uint32_t p_vertex_count, const Vector<uint8_t> &p_indices, bool p_index_16, const Vector<uint8_t> &p_rows, uint32_t p_count, LocalVector<uint32_t> &r_words);
 	// Meshlets of a surface at a LOD (0 = full detail, 1.. = the surface LODs). False while not built.
 	_FORCE_INLINE_ bool mesh_surface_get_meshlets(void *p_surface, uint32_t p_lod, uint64_t &r_address, uint32_t &r_offset, uint32_t &r_count) const {
 		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);

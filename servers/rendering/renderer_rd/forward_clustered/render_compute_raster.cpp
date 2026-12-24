@@ -119,6 +119,10 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 		return false;
 	}
 	SceneShaderForwardClustered::ShaderData *shader = p_view.visibility ? surf->shader : surf->shader_shadow;
+	if (p_view.visibility && surf->one_of_passes) {
+		r_work.stat_refused[0]++;
+		return false; // The hardware draws the other passes, against its own depth to the last bit.
+	}
 	if (p_view.visibility && (info.resolve_bits == 0 || surf->prepass_motion || (shader && shader->has_camera_cutout && inst->in_camera_cutout))) {
 		return false; // Drawn forward, with its motion vectors, or cut per pixel.
 	}
@@ -142,17 +146,25 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 	RendererRD::MeshStorage::MeshletLevel levels[MM_CULL_MAX_BANDS];
 	for (uint32_t b = 0; b < MIN(bands, uint32_t(info.cluster_bands)); b++) {
 		if (mm_cull.cluster_job_group[info.cluster_job - 1 + b] != 1 || !mesh_storage->mesh_surface_get_cluster_meshlets(surf->surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b])) {
+			mesh_storage->mesh_surface_want_cluster_meshlets(surf->surface);
 			r_work.stat_refused[3]++;
 			return false;
 		}
 	}
+	const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[info.cull_command - 1] / MM_CULL_MAX_BANDS];
 	for (uint32_t b = info.cluster_bands; b < bands; b++) {
 		if (!mesh_storage->mesh_surface_get_meshlet_level(mesh_surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b]) || levels[b].count == 0 || levels[b].vertices == 0 || levels[b].triangles == 0) {
 			mesh_storage->mesh_surface_want_meshlets(mesh_surface);
 			r_work.stat_refused[1]++;
 			return false;
 		}
-		if (levels[b].edge > COMPUTE_RASTER_MAX_EDGE * p_view.texel) {
+		float texel = p_view.texel;
+		if (p_view.distance > 0.0f) {
+			// A coarse level's copies are not where the element is nearest, but from where its band starts.
+			const float from = b > 0 && job.lod_eye[3] > 0.0f ? job.lod_edge[b - 1] / job.lod_eye[3] : 0.0f;
+			texel *= MAX(p_view.distance, from);
+		}
+		if (levels[b].edge > COMPUTE_RASTER_MAX_EDGE * texel) {
 			r_work.stat_refused[2]++;
 			return false;
 		}
@@ -191,7 +203,6 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 	push.base_index = p_element;
 	push.assembly = inst->assembly;
 	mesh_storage->_multimesh_get_motion_vectors_offsets(inst->data->base, push.multimesh_motion_vectors_current_offset, push.multimesh_motion_vectors_previous_offset);
-	const MultiMeshCull::Job &job = mm_cull.jobs[mm_cull.command_counters[info.cull_command - 1] / MM_CULL_MAX_BANDS];
 	const uint64_t records_address = rd->buffer_get_device_address(records_buffer);
 	const uint64_t states_address = rd->buffer_get_device_address(states_buffer);
 	// No part: its records, not 0, since a driver may move a guarded read above its guard and an address has no bounds.
@@ -410,7 +421,7 @@ void RenderForwardClustered::_compute_raster_camera_begin(const RenderDataRD *p_
 		view.texel = pixel;
 		if (!projection.is_orthogonal()) {
 			const AABB &aabb = surf->owner->transformed_aabb;
-			view.texel *= MAX(float(eye.distance_to(eye.clamp(aabb.position, aabb.get_end()))), COMPUTE_RASTER_NEAR_DISTANCE);
+			view.distance = MAX(float(eye.distance_to(eye.clamp(aabb.position, aabb.get_end()))), COMPUTE_RASTER_NEAR_DISTANCE);
 		}
 		const uint32_t before = work.draws.size();
 		if (_compute_raster_element(work, view, e)) {

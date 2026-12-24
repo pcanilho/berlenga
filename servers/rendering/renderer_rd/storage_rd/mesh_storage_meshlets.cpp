@@ -44,6 +44,7 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
+#include "servers/rendering/renderer_rd/storage_rd/cluster_pack.h"
 #include "servers/rendering/rendering_server.h"
 
 namespace RendererRD {
@@ -77,6 +78,27 @@ struct MeshletJob {
 	LocalVector<uint32_t> lod_offsets;
 	LocalVector<uint32_t> lod_counts;
 	LocalVector<float> lod_edges; // Mean longest edge per level.
+};
+
+// The meshlets of a surface's cluster levels, asked for once a MultiMesh draws them in compute: rocks, terrain and
+// buildings have clusters too, and no use for these.
+struct ClusterMeshletJob {
+	struct Level {
+		Vector<uint8_t> indices;
+		Vector<uint8_t> rows; // ClusterPack::encode_rows()
+		uint32_t count = 0;
+		LocalVector<uint32_t> words;
+		uint32_t table = 0;
+	};
+	uint64_t id = 0;
+	void *surface = nullptr; // Its Mesh::Surface; none once that dropped its clusters.
+	uint64_t format = 0;
+	uint32_t vertex_count = 0;
+	bool index_16 = false;
+	LocalVector<Level> levels;
+	bool read = false; // Its reads are asked for.
+	uint32_t reads_left = 0;
+	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 };
 
 void MeshStorage::mesh_fetch_header(uint64_t p_format, uint32_t p_vertex_count, uint32_t *r_words) {
@@ -135,11 +157,12 @@ struct MeshletTriangle {
 	static uint32_t hash(const MeshletTriangle &p_triangle) { return hash_fmix32(hash_murmur3_one_32(p_triangle.v[2], hash_murmur3_one_32(p_triangle.v[1], hash_murmur3_one_32(p_triangle.v[0])))); }
 };
 
-// On a cluster build's worker: the compute rasterizer's meshlets of a cluster level, whose clusters hold up to 128
+// On a worker: the compute rasterizer's meshlets of a cluster level, whose clusters hold up to 128
 // vertices. A cluster's triangles come in an order that keeps neighbours together, so each run of them that names no
 // more than a meshlet's vertices is one. Returns the word its table of clusters starts at, 0 when it has none.
-uint32_t MeshStorage::cluster_meshlets(uint64_t p_format, uint32_t p_vertex_count, const Vector<uint8_t> &p_indices, bool p_index_16, const Vector<uint8_t> &p_table, uint32_t p_count, LocalVector<uint32_t> &r_words) {
+uint32_t MeshStorage::cluster_meshlets(uint64_t p_format, uint32_t p_vertex_count, const Vector<uint8_t> &p_indices, bool p_index_16, const Vector<uint8_t> &p_rows, uint32_t p_count, LocalVector<uint32_t> &r_words) {
 	const uint32_t index_count = p_indices.size() / (p_index_16 ? 2 : 4);
+	ERR_FAIL_COND_V(uint64_t(p_rows.size()) < (ClusterPack::HEADER_WORDS + uint64_t(p_count) * ClusterPack::ROW_WORDS) * sizeof(uint32_t), 0);
 	const uint8_t *ir = p_indices.ptr();
 	LocalVector<uint32_t> counts; // Per meshlet: vertices | triangles << 8.
 	LocalVector<uint32_t> vertices;
@@ -147,9 +170,10 @@ uint32_t MeshStorage::cluster_meshlets(uint64_t p_format, uint32_t p_vertex_coun
 	LocalVector<uint32_t> clusters;
 	clusters.resize(p_count);
 	for (uint32_t c = 0; c < p_count; c++) {
-		uint32_t range[2]; // First index and index count (_mesh_cluster_row()).
-		memcpy(range, p_table.ptr() + c * CLUSTER_ROW_SIZE + 48, sizeof(range));
-		ERR_FAIL_COND_V(range[1] % 3 != 0 || range[1] / 3 > 256 || uint64_t(range[0]) + range[1] > index_count, 0);
+		uint32_t range[2]; // First index, and triangles - 1 in the low 16 bits (ClusterPack::encode_rows()).
+		memcpy(range, p_rows.ptr() + (ClusterPack::HEADER_WORDS + c * ClusterPack::ROW_WORDS + 5) * sizeof(uint32_t), sizeof(range));
+		range[1] = ((range[1] & 0xFFFF) + 1) * 3;
+		ERR_FAIL_COND_V(range[1] / 3 > 256 || uint64_t(range[0]) + range[1] > index_count, 0);
 		const uint32_t first_meshlet = counts.size();
 		uint32_t first_vertex = vertices.size();
 		uint32_t in_meshlet = 0;
@@ -481,6 +505,159 @@ void MeshStorage::_on_meshlets_read(const Vector<uint8_t> &p_data, uint64_t p_id
 	}
 }
 
+void MeshStorage::mesh_surface_want_cluster_meshlets(void *p_surface) {
+	Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	if (!compute_raster_enabled || cluster_builds_draw_only || s->cluster_meshlets_off || s->cluster_meshlet_job || s->cluster_level_count == 0 || s->cluster_levels[0].meshlets.is_valid()) {
+		return;
+	}
+	ClusterMeshletJob *job = memnew(ClusterMeshletJob);
+	job->id = ++cluster_meshlet_id;
+	job->surface = s;
+	job->format = s->format;
+	job->vertex_count = s->vertex_count;
+	job->index_16 = s->cluster_index_16;
+	job->levels.resize(s->cluster_level_count);
+	for (uint32_t l = 0; l < s->cluster_level_count; l++) {
+		job->levels[l].count = s->cluster_levels[l].count;
+	}
+	s->cluster_meshlet_job = job;
+	cluster_meshlet_jobs.push_back(job);
+}
+
+// The clusters' triangles and rows back from the GPU, over the next frames.
+bool MeshStorage::_cluster_meshlets_read(ClusterMeshletJob *p_job) {
+	const Mesh::Surface *s = static_cast<const Mesh::Surface *>(p_job->surface);
+	p_job->read = true;
+	p_job->reads_left = 1; // Until every read is asked for.
+	const auto read = [&](RID p_buffer, uint32_t p_bytes, uint32_t p_level, bool p_rows) {
+		if (p_buffer.is_null() || p_bytes == 0) {
+			return false;
+		}
+		p_job->reads_left++;
+		return RD::get_singleton()->buffer_get_data_async(p_buffer, callable_mp_static(&MeshStorage::_on_cluster_meshlets_read).bind(p_job->id, int(p_level), p_rows), 0, p_bytes) == OK;
+	};
+	bool ok = true;
+	for (uint32_t l = 0; ok && l < p_job->levels.size(); l++) {
+		const Mesh::Surface::ClusterLevel &cl = s->cluster_levels[l];
+		ok = read(cl.table, (ClusterPack::HEADER_WORDS + cl.count * ClusterPack::ROW_WORDS) * sizeof(uint32_t), l, true);
+		if (!ok) {
+			break;
+		}
+		if (!cl.own_indices) {
+			ok = read(cl.index_buffer, cl.index_count * (cl.index_16 ? 2 : 4), l, false);
+		} else if (const BufferHost *host = s->buffer_host) {
+			ok = l == 0 || l - 1 < host->lods.size();
+			if (ok) {
+				p_job->levels[l].indices = l == 0 ? host->index : host->lods[l - 1];
+			}
+		} else if (l == 0) {
+			ok = read(s->index_buffer, s->index_buffer_size, l, false);
+		} else {
+			ok = l - 1 < s->lod_count && read(s->lods[l - 1].index_buffer, s->lods[l - 1].index_buffer_size, l, false);
+		}
+	}
+	p_job->reads_left--;
+	return ok;
+}
+
+void MeshStorage::_on_cluster_meshlets_read(const Vector<uint8_t> &p_data, uint64_t p_id, int p_level, bool p_rows) {
+	MeshStorage *storage = get_singleton();
+	if (!storage) {
+		return;
+	}
+	for (ClusterMeshletJob *job : storage->cluster_meshlet_jobs) {
+		if (job->id == p_id) {
+			(p_rows ? job->levels[p_level].rows : job->levels[p_level].indices) = p_data;
+			job->reads_left--;
+			return;
+		}
+	}
+}
+
+void MeshStorage::_cluster_meshlets_build_job(void *p_job) {
+	ClusterMeshletJob *job = static_cast<ClusterMeshletJob *>(p_job);
+	for (ClusterMeshletJob::Level &level : job->levels) {
+		level.table = cluster_meshlets(job->format, job->vertex_count, level.indices, job->index_16, level.rows, level.count, level.words);
+		level.indices = Vector<uint8_t>();
+		level.rows = Vector<uint8_t>();
+	}
+}
+
+// Its clusters go: so does what waits for them. A build that runs finishes on its worker.
+void MeshStorage::_cluster_meshlets_drop(Mesh::Surface *p_surface) {
+	ClusterMeshletJob *job = p_surface->cluster_meshlet_job;
+	p_surface->cluster_meshlet_job = nullptr;
+	p_surface->cluster_meshlets_off = false;
+	if (!job) {
+		return;
+	}
+	job->surface = nullptr;
+	if (job->task == WorkerThreadPool::INVALID_TASK_ID) {
+		cluster_meshlet_jobs.erase(job);
+		memdelete(job);
+	}
+}
+
+void MeshStorage::_cluster_meshlets_process() {
+	RD *rd = RD::get_singleton();
+	const bool cpu_device = rd->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
+	const uint32_t running_max = cpu_device ? UINT32_MAX : MAX(1, int(WorkerThreadPool::get_singleton()->get_thread_count() * 0.3f));
+	uint32_t running = 0;
+	for (const ClusterMeshletJob *job : cluster_meshlet_jobs) {
+		running += job->task != WorkerThreadPool::INVALID_TASK_ID;
+	}
+	uint64_t read_bytes = 0;
+	uint32_t kept = 0;
+	for (uint32_t i = 0; i < cluster_meshlet_jobs.size(); i++) {
+		ClusterMeshletJob *job = cluster_meshlet_jobs[i];
+		Mesh::Surface *s = static_cast<Mesh::Surface *>(job->surface);
+		bool done = false;
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID) {
+			done = WorkerThreadPool::get_singleton()->is_task_completed(job->task);
+			if (done) {
+				WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+			}
+			for (uint32_t l = 0; done && s && l < job->levels.size(); l++) {
+				ClusterMeshletJob::Level &level = job->levels[l];
+				if (level.table == 0) {
+					continue;
+				}
+				const uint64_t addresses[2] = { s->vertex_buffer.is_valid() ? rd->buffer_get_device_address(s->vertex_buffer) : 0, s->attribute_buffer.is_valid() ? rd->buffer_get_device_address(s->attribute_buffer) : 0 };
+				for (uint32_t a = 0; a < 2; a++) {
+					level.words[a * 2] = uint32_t(addresses[a]);
+					level.words[a * 2 + 1] = uint32_t(addresses[a] >> 32);
+				}
+				BitField<RD::BufferCreationBits> bits = 0;
+				bits.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
+				Mesh::Surface::ClusterLevel &cl = s->cluster_levels[l];
+				cl.meshlets = rd->storage_buffer_create(level.words.size() * sizeof(uint32_t), Span<uint8_t>(reinterpret_cast<const uint8_t *>(level.words.ptr()), level.words.size() * sizeof(uint32_t)), 0, bits);
+				cl.meshlets_table = level.table;
+				rd->set_resource_name(cl.meshlets, "Mesh cluster meshlets");
+			}
+		} else if (!job->read) {
+			if (read_bytes < MESHLET_READ_BYTES || cpu_device) {
+				for (uint32_t l = 0; l < job->levels.size(); l++) {
+					read_bytes += s->cluster_levels[l].index_count * (job->index_16 ? 2 : 4);
+				}
+				done = !_cluster_meshlets_read(job);
+			}
+		} else if (job->reads_left == 0 && running < running_max) {
+			job->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_cluster_meshlets_build_job, job, false, "Build cluster meshlets");
+			running++;
+		}
+		if (!done) {
+			cluster_meshlet_jobs[kept++] = job;
+			continue;
+		}
+		if (s) {
+			s->cluster_meshlet_job = nullptr;
+			s->cluster_meshlets_off = s->cluster_levels[0].meshlets.is_null();
+		}
+		memdelete(job);
+	}
+	cluster_meshlet_jobs.resize(kept);
+}
+
 void MeshStorage::_meshlets_drop(Mesh::Surface *p_surface) {
 	MeshletJob *job = p_surface->meshlet_job;
 	if (job) {
@@ -521,9 +698,20 @@ void MeshStorage::_meshlets_free_all() {
 		memdelete(job);
 	}
 	meshlet_orphans.clear();
+	for (ClusterMeshletJob *job : cluster_meshlet_jobs) {
+		if (job->surface) {
+			static_cast<Mesh::Surface *>(job->surface)->cluster_meshlet_job = nullptr;
+		}
+		if (job->task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(job->task);
+		}
+		memdelete(job);
+	}
+	cluster_meshlet_jobs.clear();
 }
 
 void MeshStorage::meshlets_process() {
+	_cluster_meshlets_process();
 	for (uint32_t i = 0; i < meshlet_orphans.size();) {
 		if (!WorkerThreadPool::get_singleton()->is_task_completed(meshlet_orphans[i]->task)) {
 			i++;

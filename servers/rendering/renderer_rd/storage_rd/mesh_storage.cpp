@@ -1578,9 +1578,6 @@ void MeshStorage::_cluster_build_levels(ClusterBuild *p_build) {
 			if (build->local && !build->pages_only) {
 				_mesh_cluster_local_data(level.indices, build->index_16, level.table, level.count, level.local);
 			}
-			if (build->meshlets && !build->pages_only) {
-				level.meshlets_table = cluster_meshlets(build->data.format, build->data.vertex_count, level.indices, build->index_16, level.table, level.count, level.meshlets);
-			}
 			build->levels.push_back(level);
 			build->pages = pages;
 			build->dag = true;
@@ -1615,9 +1612,6 @@ void MeshStorage::_cluster_build_levels(ClusterBuild *p_build) {
 		}
 		if (build->local) {
 			_mesh_cluster_local_data(level.indices, build->index_16, level.table, level.count, level.local);
-		}
-		if (build->meshlets) {
-			level.meshlets_table = cluster_meshlets(build->data.format, build->data.vertex_count, level.indices, build->index_16, level.table, level.count, level.meshlets);
 		}
 		build->levels.push_back(level);
 	}
@@ -1734,17 +1728,6 @@ void MeshStorage::process_cluster_builds() {
 					cl.local_triangles = index_count / 3;
 				}
 				RD::get_singleton()->set_resource_name(cl.table, "Mesh cluster table");
-				if (level.meshlets_table > 0 && s->vertex_buffer.is_valid()) {
-					const uint64_t addresses[2] = { RD::get_singleton()->buffer_get_device_address(s->vertex_buffer), s->attribute_buffer.is_valid() ? RD::get_singleton()->buffer_get_device_address(s->attribute_buffer) : 0 };
-					LocalVector<uint32_t> words(level.meshlets);
-					for (uint32_t a = 0; a < 2; a++) {
-						words[a * 2] = uint32_t(addresses[a]);
-						words[a * 2 + 1] = uint32_t(addresses[a] >> 32);
-					}
-					cl.meshlets = RD::get_singleton()->storage_buffer_create(words.size() * sizeof(uint32_t), Span<uint8_t>(reinterpret_cast<const uint8_t *>(words.ptr()), words.size() * sizeof(uint32_t)), 0, table_bits);
-					cl.meshlets_table = level.meshlets_table;
-					RD::get_singleton()->set_resource_name(cl.meshlets, "Mesh cluster meshlets");
-				}
 				if (cl.local_buffer.is_valid()) {
 					RD::get_singleton()->set_resource_name(cl.local_buffer, "Mesh cluster vertex lists");
 				}
@@ -1801,6 +1784,7 @@ void MeshStorage::_cluster_builds_submit() {
 }
 
 void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages) {
+	_cluster_meshlets_drop(&r_surface);
 	for (uint32_t j = 0; j < r_surface.cluster_level_count; j++) {
 		if (r_surface.cluster_levels[j].pack.is_valid()) {
 			RD::get_singleton()->free_rid(r_surface.cluster_levels[j].pack);
@@ -1943,7 +1927,6 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 		return sw && (reuse.is_empty() ? bool(GLOBAL_GET("rendering/gpu_driven/software_raster_vertex_reuse")) : reuse == "1");
 	}();
 	build->local = !p_pages_only && cluster_local && !cluster_builds_draw_only;
-	build->meshlets = !p_pages_only && compute_raster_enabled && !cluster_builds_draw_only;
 	build->pack = cluster_builds_draw_only;
 	if (!p_pack_file.is_empty()) {
 		build->from_file = true;

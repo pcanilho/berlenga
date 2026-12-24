@@ -851,6 +851,7 @@ protected:
 		// Single-pass lamps: its object in the merged pass being filled, while the stamp is that pass's (shadow_object_stamp).
 		uint64_t shadow_object_stamp = 0;
 		uint32_t shadow_object = 0;
+		bool one_of_passes = false; // Its mesh surface is drawn by several materials: a next pass, an overlay.
 		bool in_opaque_list = false; // The last colour fill put it in the opaque list, so in the depth prepass too.
 		// Needs the depth prepass even where the rest does without: colour in the transparent pass, or a shader that may
 		// discard (with early depth tests it would write depth where it drew nothing).
@@ -1913,7 +1914,8 @@ protected:
 			bool visibility = false; // The camera's, from the opaque list; else from the secondary one.
 			bool flip_cull = false;
 			bool shadow_views = false;
-			float texel = 0.0f; // World units a pixel.
+			float texel = 0.0f; // World units a pixel, in a perspective view at a distance of 1.
+			float distance = 0.0f; // To the element's nearest point, in a perspective view.
 		};
 		struct Draw {
 			RID pipeline;
