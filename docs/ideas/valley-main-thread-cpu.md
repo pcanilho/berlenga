@@ -512,4 +512,4 @@ the box's farthest height decides); a water without an outline says it may. What
 needs (the transform, the snapshot) is taken once for 64 places on the main thread too, as the workers' runs did already.
 
 Counters: `water_batch_producers` and `water_batch_asked` (the landscape bench's PERF_FEATURES). Test:
-`docs/bench/river/reach_test.gd` holds 9,600 boxes against 64 places read in each.
+`docs/bench/river/reach_test.gd` holds 9,600 boxes against 64 places read in each refused one.
