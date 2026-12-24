@@ -396,8 +396,11 @@ bool OS_Android::main_loop_iterate(bool *r_should_swap_buffers) {
 	}
 	DisplayServerAndroid::get_singleton()->reset_swap_buffers_flag();
 	DisplayServerAndroid::get_singleton()->process_events();
+	_update_preferred_frame_rate();
+	performance_hints.frame_begin();
 	uint64_t current_frames_drawn = Engine::get_singleton()->get_frames_drawn();
 	bool exit = Main::iteration();
+	performance_hints.frame_end();
 
 	if (r_should_swap_buffers) {
 		*r_should_swap_buffers = !is_in_low_processor_usage_mode() ||
@@ -410,6 +413,8 @@ bool OS_Android::main_loop_iterate(bool *r_should_swap_buffers) {
 }
 
 void OS_Android::main_loop_end() {
+	performance_hints.close();
+	performance_hints_wanted = false;
 #ifdef TOOLS_ENABLED
 	if (Engine::get_singleton()->is_editor_hint()) {
 		GameViewPlugin *game_view_plugin = _get_game_view_plugin();
@@ -957,6 +962,52 @@ Error OS_Android::move_to_trash(const String &p_path) {
 
 void OS_Android::set_display_size(const Size2i &p_size) {
 	display_size = p_size;
+	// Called for every new surface, and a new surface has no rate asked of it yet.
+	frame_rate_asked = false;
+}
+
+float OS_Android::get_preferred_frame_rate() const {
+	if (Engine::get_singleton()->is_editor_hint() || Engine::get_singleton()->is_project_manager_hint() || is_in_low_processor_usage_mode()) {
+		return 0.0f;
+	}
+	float frame_rate = godot_io_java->get_screen_max_refresh_rate(0.0f);
+	const int max_fps = Engine::get_singleton()->get_max_fps();
+	if (max_fps > 0 && max_fps < frame_rate) {
+		// The screen's own share where that is what is meant: on a 60.1 Hz screen a frame of exactly 1/60 s takes two refreshes.
+		const float share = frame_rate / Math::round(frame_rate / max_fps);
+		return Math::abs(share - max_fps) < max_fps * 0.01f ? share : float(max_fps);
+	}
+	return frame_rate;
+}
+
+void OS_Android::_update_preferred_frame_rate() {
+	const int max_fps = Engine::get_singleton()->get_max_fps();
+	const bool low_processor = is_in_low_processor_usage_mode();
+	if (frame_rate_asked && frame_rate_asked_max_fps == max_fps && frame_rate_asked_low_processor == low_processor) {
+		return;
+	}
+	frame_rate_asked = true;
+	frame_rate_asked_max_fps = max_fps;
+	const bool low_processor_changed = frame_rate_asked_low_processor != low_processor;
+	frame_rate_asked_low_processor = low_processor;
+
+	const float frame_rate = get_preferred_frame_rate();
+	performance_hints_wanted = frame_rate > 0.0f && bool(GLOBAL_GET("display/window/frame_pacing/android/performance_hints"));
+	performance_hints.set_frame_rate(performance_hints_wanted ? frame_rate : 0.0f);
+
+	if (frame_pacer_asks_frame_rate) {
+		if (low_processor_changed) {
+			Engine::get_singleton()->set_max_fps(max_fps); // The pacer hears of a change of rate only through this.
+		}
+		return;
+	}
+	godot_io_java->set_preferred_frame_rate(frame_rate);
+}
+
+void OS_Android::add_frame_delay(bool p_can_draw, bool p_wake_for_events) {
+	const uint64_t wait_start = get_ticks_usec();
+	OS_Unix::add_frame_delay(p_can_draw, p_wake_for_events);
+	performance_hints.add_wait(get_ticks_usec() - wait_start);
 }
 
 Size2i OS_Android::get_display_size() const {

@@ -10835,9 +10835,11 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 
 	if (frames[p_frame].fence_signaled) {
 		GodotProfileZoneGroupedFirst(_profile_zone, "driver->fence_wait");
-		stall_gpu_wait_since_usec.set(OS::get_singleton()->get_ticks_usec());
+		const uint64_t wait_start = OS::get_singleton()->get_ticks_usec();
+		stall_gpu_wait_since_usec.set(wait_start);
 		driver->fence_wait(frames[p_frame].fence);
 		stall_gpu_wait_since_usec.set(0);
+		OS::get_singleton()->add_frame_wait(OS::get_singleton()->get_ticks_usec() - wait_start);
 		frames[p_frame].fence_signaled = false;
 
 		// Flush any pending requests for asynchronous buffer downloads.

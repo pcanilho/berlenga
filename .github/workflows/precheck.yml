@@ -278,6 +278,9 @@ jobs:
           ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
 
+      - name: Swappy (Android frame pacing)
+        run: python3 misc/scripts/install_swappy_android.py
+
       - name: Build the Android template (arm64)
         run: scons platform=android arch=arm64 target=template_release optimize=speed lto=none debug_symbols=no generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes cache_path="$SCONS_CACHE" cache_limit=7
 
