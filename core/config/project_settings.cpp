@@ -1836,6 +1836,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/staging_buffer/texture_upload_region_size_px", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/staging_buffer/texture_download_region_size_px", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb", PROPERTY_HINT_RANGE, "1,4095,1"), 256);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/acceleration_structure/submission_scratch_size_mb", PROPERTY_HINT_RANGE, "0,4095,1"), 32);
 	GLOBAL_DEF("rendering/rendering_device/acceleration_structure/compaction", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/acceleration_structure/dynamic_compaction", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/parallel_command_recording", true);

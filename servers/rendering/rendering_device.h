@@ -1537,9 +1537,13 @@ private:
 
 	struct AccelerationStructureBatch {
 		LocalVector<RDG::RecordedAccelerationStructureBuild> builds;
+		LocalVector<uint32_t> piece_starts; // Builds that begin a queue submission of their own, after the first.
 		bool barrier_pending = false;
 		bool copies_recorded = false; // Keyed TLAS records were copied (behind a barrier) for this batch.
 	};
+
+	static constexpr uint32_t ACCELERATION_STRUCTURE_BATCH_PIECES_MAX = 8;
+	void _acceleration_structure_batch_divide();
 
 	AccelerationStructureScratch acceleration_structure_scratch;
 	AccelerationStructureBatch acceleration_structure_batch;

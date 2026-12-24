@@ -1648,10 +1648,55 @@ Error RenderingDevice::acceleration_structure_build_batch(Span<RID> p_blas_build
 	if (!acceleration_structure_batch.builds.is_empty()) {
 		// Also covers the scratch memory and structures still used by earlier batches.
 		draw_graph.add_full_barrier();
-		draw_graph.add_acceleration_structure_build_batch(acceleration_structure_batch.builds, p_async_compute);
+		_acceleration_structure_batch_divide();
+		draw_graph.add_acceleration_structure_build_batch(acceleration_structure_batch.builds, p_async_compute, acceleration_structure_batch.piece_starts);
 	}
 	acceleration_structure_scratch.sizer.record_peak(acceleration_structure_scratch.batch_peak, OS::get_singleton()->get_ticks_msec());
 	return first_err;
+}
+
+// Divides a large batch into pieces the graph submits one by one. Windows resets a GPU whose current submission doesn't end
+// within about 2 s of being asked to yield, and a camera cut can bring enough builds for that once video memory runs short.
+// The scratch memory of a build stands for its work.
+void RenderingDevice::_acceleration_structure_batch_divide() {
+	LocalVector<uint32_t> &piece_starts = acceleration_structure_batch.piece_starts;
+	piece_starts.clear();
+	const uint64_t piece_size = uint64_t(MAX(0, int(GLOBAL_GET_CACHED(int, "rendering/rendering_device/acceleration_structure/submission_scratch_size_mb")))) * 1000 * 1000;
+	if (piece_size == 0) {
+		return;
+	}
+	const LocalVector<RDG::RecordedAccelerationStructureBuild> &builds = acceleration_structure_batch.builds;
+	const auto work_of = [&](const RDG::RecordedAccelerationStructureBuild &p_build) -> uint64_t {
+		switch (p_build.type) {
+			case RDG::RecordedAccelerationStructureBuild::TYPE_BLAS_BUILD:
+			case RDG::RecordedAccelerationStructureBuild::TYPE_BLAS_UPDATE:
+			case RDG::RecordedAccelerationStructureBuild::TYPE_TLAS_BUILD:
+				return driver->acceleration_structure_get_scratch_size_bytes(p_build.acceleration_structure);
+			default:
+				return 0;
+		}
+	};
+	uint64_t total = 0;
+	for (const RDG::RecordedAccelerationStructureBuild &build : builds) {
+		total += work_of(build);
+	}
+	if (total <= piece_size) {
+		return;
+	}
+	const uint64_t target = MAX(piece_size, Math::division_round_up(total, uint64_t(ACCELERATION_STRUCTURE_BATCH_PIECES_MAX)));
+	uint64_t piece = 0;
+	for (uint32_t i = 0; i < builds.size(); i++) {
+		const uint64_t work = work_of(builds[i]);
+		// A build larger than a piece gets one of its own.
+		if (piece > 0 && work > 0 && piece + work > target && piece_starts.size() + 1 < ACCELERATION_STRUCTURE_BATCH_PIECES_MAX) {
+			piece_starts.push_back(i);
+			piece = 0;
+		}
+		piece += work;
+	}
+	if (!piece_starts.is_empty()) {
+		print_verbose(vformat("Acceleration structure builds: %d in %d submissions, %.1f MB of scratch.", builds.size(), piece_starts.size() + 1, total / 1000000.0));
+	}
 }
 
 RenderingDevice::AccelerationStructureScratchUsage RenderingDevice::acceleration_structure_get_scratch_usage() const {
@@ -10607,6 +10652,16 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 	// it was signalled; the first main submission waits for it.
 	const int8_t prefix_group = buffer_pool.submissions.is_empty() ? int8_t(-1) : buffer_pool.prefix_group;
 	const bool previous_tail = previous_pool && previous_pool->tail_signalled;
+	// An async group's submissions: one, or one per piece of a divided acceleration structure batch.
+	const auto execute_async_group = [&](uint32_t p_group, RDD::SemaphoreID p_wait) {
+		const uint32_t later_pieces = p_group == RDG::ASYNC_GROUP_AS_BATCH ? buffer_pool.async_batch_buffers_used : 0;
+		for (uint32_t p = 0; p <= later_pieces; p++) {
+			driver->command_queue_execute_and_present(async_compute_group_queues[p_group],
+					p == 0 ? VectorView<RDD::SemaphoreID>(p_wait) : VectorView<RDD::SemaphoreID>(),
+					p == 0 ? buffer_pool.async_buffers[p_group] : buffer_pool.async_batch_buffers[p - 1],
+					p == later_pieces ? VectorView<RDD::SemaphoreID>(buffer_pool.async_join_semaphores[p_group]) : VectorView<RDD::SemaphoreID>(), RDD::FenceID(), {});
+		}
+	};
 	if (prefix_group >= 0) {
 		const RDD::SemaphoreID prefix_wait = previous_tail ? previous_pool->tail_semaphores[RDG::ASYNC_GROUP_MAX] : RDD::SemaphoreID();
 		driver->command_queue_execute_and_present(async_compute_group_queues[prefix_group], prefix_wait ? VectorView<RDD::SemaphoreID>(prefix_wait) : VectorView<RDD::SemaphoreID>(), buffer_pool.prefix_buffer, buffer_pool.prefix_semaphore, RDD::FenceID(), {});
@@ -10617,7 +10672,7 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 	if (previous_tail) {
 		for (uint32_t g = 0; g < RDG::ASYNC_GROUP_MAX; g++) {
 			if (early_groups & (1u << g)) {
-				driver->command_queue_execute_and_present(async_compute_group_queues[g], previous_pool->tail_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
+				execute_async_group(g, previous_pool->tail_semaphores[g]);
 			} else {
 				wait_semaphores.push_back(previous_pool->tail_semaphores[g]);
 			}
@@ -10669,7 +10724,7 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 			for (uint32_t k = 0; k < buffer_pool.async_order_count; k++) {
 				const uint32_t g = buffer_pool.async_order[k];
 				if (signal_forks & (1u << g)) {
-					driver->command_queue_execute_and_present(async_compute_group_queues[g], buffer_pool.async_fork_semaphores[g], buffer_pool.async_buffers[g], buffer_pool.async_join_semaphores[g], RDD::FenceID(), {});
+					execute_async_group(g, buffer_pool.async_fork_semaphores[g]);
 				}
 			}
 		}
@@ -11791,6 +11846,7 @@ void RenderingDevice::finalize() {
 				driver->semaphore_free(buffer_pool.async_join_semaphores[g]);
 			}
 			buffer_pool.async_pool = RDD::CommandPoolID();
+			buffer_pool.async_batch_buffers.clear();
 		}
 		if (buffer_pool.tail_semaphores[0]) {
 			for (uint32_t g = 0; g <= RDG::ASYNC_GROUP_MAX; g++) {
