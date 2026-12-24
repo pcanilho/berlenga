@@ -450,6 +450,8 @@ Nanite (Karis, SIGGRAPH 2021), Unity 6's GPU occlusion culling and the mesh-shad
   pyramid of the same render buffers, seen from the camera that built it (DepthPyramid.view_projection, so no
   motion vectors are needed). Each instance job lists the records it hid (a count then the records, in the list
   buffer); each cluster job sets a bit per record slot x cluster it drew.
+  Both regions start at 0. They are taken from the list buffer's end, so one clear covers all jobs' (a clear per job
+  put a barrier between every two: 864 graph levels a frame with a thousand MultiMeshes, 42 with one clear).
 - The pyramid is rebuilt from phase 1's depth. Phase 2 re-tests the listed records against it and appends those that
   show after phase 1's records (the counters as phase 1 left them are copied, and a second half of the indirect
   commands draws the appended range); the cluster jobs re-run over all records, phase 1's and the appended, and keep
