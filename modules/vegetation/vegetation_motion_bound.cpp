@@ -20,9 +20,7 @@
 
 #include "plant_generator.h"
 
-#include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
-#include "servers/rendering/rendering_server.h"
 
 #include "modules/modules_enabled.gen.h"
 #include "modules/weather/weather_map_3d.h"
@@ -118,54 +116,6 @@ float mesh_offset(const Ref<Mesh> &p_mesh, float p_speed, bool p_impostor) {
 		return 0.0f;
 	}
 	return PlantGenerator::get_bend_bounds(p_mesh, p_speed)["offset"];
-}
-
-static Ref<ImageTexture> bend_map_texture;
-static const void *bend_map_owner = nullptr; // The field whose press the globals hold.
-
-static void _set_bend_map(const Vector4 &p_rect, const Vector4 &p_live) {
-	// Plants lean out of the bounds they are placed with, and their organs' bases lie beside their roots.
-	constexpr float REACH_MARGIN = 2.0f; // m
-	static const char *names[] = { "grass_trample_map", "grass_trample_rect", "grass_trample_live" };
-	RenderingServer *rs = RenderingServer::get_singleton();
-	rs->global_shader_parameter_set(names[1], p_rect);
-	rs->global_shader_parameter_set(names[2], p_live);
-	const Rect2 reach = p_live.z > 0.0f && p_live.w > 0.0f ? Rect2(p_live.x, p_live.y, p_live.z, p_live.w).grow(REACH_MARGIN) : Rect2();
-	for (const char *name : names) {
-		rs->global_shader_parameter_set_region(name, reach);
-	}
-}
-
-void publish_bend_map(const void *p_owner, const Ref<Image> &p_map, const Vector4 &p_rect, const Vector4 &p_live) {
-	ERR_FAIL_COND(p_map.is_null());
-	const bool pressed = p_live.z > 0.0f && p_live.w > 0.0f;
-	if (bend_map_owner ? bend_map_owner != p_owner : !pressed && bend_map_texture.is_valid()) {
-		return; // Another field's press is published, or none is and there is none to publish.
-	}
-	bend_map_owner = pressed ? p_owner : nullptr;
-	if (bend_map_texture.is_null()) {
-		bend_map_texture = ImageTexture::create_from_image(p_map);
-		RenderingServer::get_singleton()->global_shader_parameter_set("grass_trample_map", bend_map_texture->get_rid());
-	} else if (Size2i(bend_map_texture->get_size()) == p_map->get_size() && bend_map_texture->get_format() == p_map->get_format()) {
-		bend_map_texture->update(p_map);
-	} else {
-		bend_map_texture->set_image(p_map); // Keeps its RID.
-	}
-	_set_bend_map(p_rect, p_live);
-}
-
-void retract_bend_map(const void *p_owner) {
-	if (bend_map_owner == p_owner) {
-		bend_map_owner = nullptr;
-		if (RenderingServer::get_singleton()) {
-			_set_bend_map(Vector4(), Vector4());
-		}
-	}
-}
-
-void free_bend_map() {
-	bend_map_texture.unref();
-	bend_map_owner = nullptr;
 }
 
 } // namespace VegetationMotionBound

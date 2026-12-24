@@ -51,6 +51,7 @@ class ContactTrample {
 	HashMap<ObjectID, Vector3> last;
 	WaterCurrentBend current;
 	Ref<Image> image;
+	Ref<ImageTexture> texture;
 	LocalVector<Vector2> sent; // bend as last uploaded (motion bounds: the plants it changes redraw their shadows)
 	Vector2i sent_origin;
 	SceneTree *tree = nullptr;
@@ -118,6 +119,7 @@ class ContactTrample {
 	}
 
 	void _upload() {
+		RenderingServer *rs = RenderingServer::get_singleton();
 		Rect2 dirty;
 		if (tree && VegetationMotionBound::bend_map_changed(bend, origin, res, size / res, sent, sent_origin, dirty)) {
 			VegetationMotionBound::bump_pressable_in(tree, dirty.grow(2.0f)); // a bent plant reaches past its root
@@ -134,8 +136,15 @@ class ContactTrample {
 		} else {
 			image = Image::create_from_data(res, res, false, Image::FORMAT_RGH, data);
 		}
+		if (texture.is_valid() && texture->get_width() == res) {
+			texture->update(image);
+		} else {
+			texture = ImageTexture::create_from_image(image);
+		}
 		const float texel = size / res;
-		VegetationMotionBound::publish_bend_map(this, image, Vector4(origin.x * texel, origin.y * texel, size, size), VegetationMotionBound::bend_map_live_rect(bend, origin, res, texel));
+		rs->global_shader_parameter_set("grass_trample_map", texture->get_rid());
+		rs->global_shader_parameter_set("grass_trample_rect", Vector4(origin.x * texel, origin.y * texel, size, size));
+		rs->global_shader_parameter_set("grass_trample_live", VegetationMotionBound::bend_map_live_rect(bend, origin, res, texel));
 		published = true;
 	}
 
@@ -206,7 +215,11 @@ public:
 	// Gives the globals back (another field took over, or this one leaves).
 	void release() {
 		if (published) {
-			VegetationMotionBound::retract_bend_map(this);
+			RenderingServer *rs = RenderingServer::get_singleton();
+			if (rs) {
+				rs->global_shader_parameter_set("grass_trample_rect", Vector4());
+				rs->global_shader_parameter_set("grass_trample_live", Vector4());
+			}
 			published = false;
 		}
 		bend.clear();
