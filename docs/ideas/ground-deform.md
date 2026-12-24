@@ -228,8 +228,10 @@ the near field's own tiles, and a tile is fine only with one of these on it:
 - wind ripples that show, by blocks of 16 cells;
 - open drying cracks (`desiccation_cracks`): the vertices carry their slots, rims and curls as finely as the field's texels
   lie, and the shading only what is finer, so on coarser triangles they would be missing from both;
-- ground steep enough for the landscape's ledges (a normal's y under 0.80; ledges start at 0.766), when cliff or bank
-  relief is on, as far round as the relief is filtered.
+- the landscape's ledges, when cliff or bank relief is on: where the relief contract (`WorldGround.relief_at`, asked at the
+  25 cm lattice anyway) gives them a share over 0. At 0 they move no vertex, so nothing is lost. First this went by the
+  ground's slope, a normal's y under 0.80, and 4.2 m round it: the lattice holds the terracettes, whose risers are as steep, so
+  a grassy valley slope kept all 64 tiles fine for ledges it has none of.
 
 A tile stays fine for a second after that. The rest is the coarse grid, a sixteenth of the triangles, and the coarse
 quads next to a fine tile are fanned to the fine vertices on their edge, so the two share every vertex and no crack can

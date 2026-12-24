@@ -645,7 +645,7 @@ private:
 	int ahead_next = 0; // the next lattice point to look at
 	int ahead_left = 0; // points still to take
 	LocalVector<float> ahead_ground;
-	LocalVector<float> ahead_relief;
+	LocalVector<Vector2> ahead_relief;
 	LocalVector<uint8_t> ahead_have;
 	GroundRipples ripple_ahead; // the ripple window's place there, and a copy of the template it is filled from
 	WorkerThreadPool::TaskID ripple_ahead_task = WorkerThreadPool::INVALID_TASK_ID;
@@ -797,7 +797,8 @@ private:
 	uint64_t ground_retry_usec = 0;
 	// Of each ground height, the drawn ground's relief (WorldGround.relief_at, in it since mud round 23): a terrain
 	// material's patch adds that relief in its own vertex(), so it gets the heights without it (_ground_changed()).
-	LocalVector<float> ground_relief;
+	// Its y is the ledges' share there: where it is 0 no ledge moves the patch (_update_fine_tiles()).
+	LocalVector<Vector2> ground_relief;
 	LocalVector<Cell> cells;
 	// Each cell's inputs, so water can redo one cell without the type map and weather lookups.
 	struct CellInput {

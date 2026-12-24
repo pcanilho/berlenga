@@ -435,7 +435,7 @@ float GroundSurface3D::_edge_distance(float p_x, float p_z) const {
 void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	const GroundHeightQuery q = _height_query();
 	LocalVector<float> next;
-	LocalVector<float> next_relief;
+	LocalVector<Vector2> next_relief;
 	next.resize(p_n * p_n);
 	next_relief.resize(p_n * p_n);
 	const bool keep = ground_valid && ground_n == p_n;
@@ -456,11 +456,11 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 			const int sx = x + d.x;
 			const int sz = z + d.y;
 			float h;
-			float rl = 0.0f;
+			Vector2 rl;
 			uint8_t none = 0;
 			if (keep && sx >= 0 && sz >= 0 && sx < p_n && sz < p_n && !(keep_lack && ground_lack[sz * p_n + sx])) {
 				h = ground[sz * p_n + sx];
-				rl = keep_relief ? ground_relief[sz * p_n + sx] : 0.0f;
+				rl = keep_relief ? ground_relief[sz * p_n + sx] : Vector2();
 				fresh[z * p_n + x] = 0;
 			} else {
 				fresh[z * p_n + x] = 1;
@@ -476,7 +476,7 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 				}
 				if (!Math::is_finite(h)) {
 					h = fallback;
-					rl = 0.0f;
+					rl = Vector2();
 					none = 1;
 				}
 			}
@@ -651,7 +651,7 @@ void GroundSurface3D::_ground_changed() {
 	if (material.is_valid() && material->is_class("TerrainMaterial3D") && (int)ground_relief.size() == p_n * p_n) {
 		float *hp = reinterpret_cast<float *>(bytes.ptrw());
 		for (int i = 0; i < p_n * p_n; i++) {
-			hp[i] -= ground_relief[i];
+			hp[i] -= ground_relief[i].x;
 		}
 	}
 	if (height_image.is_null() || height_image->get_width() != p_n) {
@@ -4985,7 +4985,7 @@ void GroundSurface3D::_update_fine_tiles() {
 			}
 		}
 	}
-	if (!all && m.tiles > 0 && ground_valid && (cliff.x > 0.0f || bank.x > 0.0f)) {
+	if (!all && m.tiles > 0 && ground_valid && (int)ground_relief.size() == ground_n * ground_n && (cliff.x > 0.0f || bank.x > 0.0f)) {
 		// The ledges go by the ground alone: found again when it, the patch's place or the relief changes, kept otherwise.
 		if (!m.ledges_found || m.ledges_merge != merge) {
 			m.ledges_found = true;
@@ -4997,21 +4997,19 @@ void GroundSurface3D::_update_fine_tiles() {
 			mark_fine = m.ledges.ptr();
 			mark_merged = m.ledge_free.ptr();
 			perf_feature_add(PERF_GROUND_LEDGE_SEARCHES, 1);
-			// Ledges start at a normal's y of 0.766 (tm_cl_weights()), filtered over 5.25 times their depth: from 0.8 on here.
-			const float reach = MAX(5.25f * MAX(cliff.x, bank.x), MAX(ground_spacing, cliff.y)); // and the landscape's grid
-			const float steepest = (1.0f / (0.8f * 0.8f) - 1.0f) * ground_spacing * ground_spacing;
+			// Where the ledges' share is 0 at the lattice's points they move no vertex: the drawn weights are the same ones,
+			// filtered over metres (tm_cl_weights_at(), Landscape3D::_relief_weights_at()). The ground's own slope can't tell:
+			// it holds the terracettes, whose risers are as steep as a ledge on any grazed slope.
+			const float reach = ground_spacing;
 			const float width = size * m.tiles + 2.0f * reach;
 			const int x0 = MAX((int)Math::floor((origin.x - reach) / ground_spacing) - ground_origin.x, 0);
 			const int z0 = MAX((int)Math::floor((origin.y - reach) / ground_spacing) - ground_origin.y, 0);
-			const int x1 = MIN((int)Math::ceil((origin.x - reach + width) / ground_spacing) - ground_origin.x, ground_n - 2);
-			const int z1 = MIN((int)Math::ceil((origin.y - reach + width) / ground_spacing) - ground_origin.y, ground_n - 2);
+			const int x1 = MIN((int)Math::ceil((origin.x - reach + width) / ground_spacing) - ground_origin.x, ground_n - 1);
+			const int z1 = MIN((int)Math::ceil((origin.y - reach + width) / ground_spacing) - ground_origin.y, ground_n - 1);
 			for (int z = z0; z <= z1; z++) {
 				for (int x = x0; x <= x1; x++) {
-					const float *h = &ground[z * ground_n + x];
-					const float dx = MAX(Math::abs(h[1] - h[0]), Math::abs(h[ground_n + 1] - h[ground_n]));
-					const float dz = MAX(Math::abs(h[ground_n] - h[0]), Math::abs(h[ground_n + 1] - h[1]));
-					if (dx * dx + dz * dz > steepest) {
-						mark(Rect2(Vector2(ground_origin.x + x, ground_origin.y + z) * ground_spacing, Vector2(ground_spacing, ground_spacing)).grow(reach));
+					if (ground_relief[z * ground_n + x].y > 0.0) {
+						mark(Rect2(Vector2(ground_origin.x + x, ground_origin.y + z) * ground_spacing, Vector2()).grow(reach));
 					}
 				}
 			}
@@ -5304,7 +5302,7 @@ void GroundSurface3D::_look_ahead(const Vector3 &p_at, float p_delta) {
 	if (!ahead_valid || ahead_origin != go || ahead_n != an || ahead_way != way || ahead_from != ground_origin) {
 		// What was foretold already and is wanted here too stays.
 		LocalVector<float> was_ground;
-		LocalVector<float> was_relief;
+		LocalVector<Vector2> was_relief;
 		LocalVector<uint8_t> was_have;
 		const int was_n = ahead_valid ? ahead_n : 0;
 		const Vector2i was = go - ahead_origin;
