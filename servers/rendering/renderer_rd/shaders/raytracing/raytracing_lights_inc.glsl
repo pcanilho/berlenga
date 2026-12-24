@@ -736,10 +736,11 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 #endif
 #endif
 
-// Raygen (the transparent pass's light cache) has no geometry tables: it traces its shadow rays.
-#ifndef RT_LIGHTS_TRACE_SHADOWS_ONLY
+// Raygen (the transparent pass's light cache) traces its shadow rays, unless rendering/pathtracing/raygen_inline_shadows.
+// With RT_RAYGEN_READS_GEOMETRY it has the geometry tables and takes the alpha test for its reflections' motion.
+#if !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY) || defined(RT_RAYGEN_READS_GEOMETRY)
 #include "raytracing_shadow_query_inc.glsl"
-#ifdef USE_RAY_QUERY_SHADOWS
+#if defined(USE_RAY_QUERY_SHADOWS) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
 #include "raytracing_shadow_inline_inc.glsl"
 #endif
 #endif
