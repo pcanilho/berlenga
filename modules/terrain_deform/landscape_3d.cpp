@@ -7170,6 +7170,79 @@ static void ls_map_shift(uint8_t *p_data, int p_texel_bytes, int p_res, const Ve
 	}
 }
 
+// A texel of the relief map: the relief's height and its share, half floats.
+void Landscape3D::_relief_texel(const Vector2 &p_origin, int p_x, int p_z, uint16_t *r_texel) const {
+	// Without the terracettes' steps: a 3 m step pattern sampled at texel centres aliases, and placers on the
+	// GPU add the steps at their own roots (wc_terracette_step).
+	const real_t texel = RELIEF_SIZE / real_t(RELIEF_RES);
+	const Vector3 lp(p_origin.x + (p_x + 0.5) * texel, 0.0, p_origin.y + (p_z + 0.5) * texel);
+	Vector2 r = _relief_at_local(lp, false);
+	if (Math::is_nan(r.x)) {
+		r = Vector2(0.0, 0.0);
+	} else if (has_edits.load()) {
+		r.x += _edit_at_local((lp.x - origin.x) / spacing, (lp.z - origin.y) / spacing); // as relief_at
+	}
+	r_texel[0] = Math::make_half_float(float(r.x));
+	r_texel[1] = Math::make_half_float(float(r.y));
+}
+
+// The camera came a step on and nothing else changed: some of the rows and columns the map comes onto each frame, the
+// map in use left as it is. In one frame they made a hitch at every step of a walk. True once the map has moved.
+bool Landscape3D::_relief_step(const Vector2 &p_origin, const Vector2i &p_move, uint64_t p_key, const Vector2 &p_camera) {
+	const int R = RELIEF_RES;
+	const bool first = relief_next_origin != p_origin || relief_next_key != p_key;
+	if (first) {
+		relief_next_origin = p_origin;
+		relief_next_key = p_key;
+		relief_next_areas = ls_map_redraw(true, p_move, Rect2(), p_origin, RELIEF_SIZE, R);
+		relief_next_done = 0;
+	}
+	int total = 0;
+	for (const Rect2i &area : relief_next_areas) {
+		total += area.get_area();
+	}
+	relief_next.resize(total * 2);
+	// Whole by the time the camera is half way to the next step, however fast it goes.
+	const Vector2 way = (p_origin - relief_origin) / RELIEF_STEP;
+	const Vector2 gone = (p_camera - relief_origin - Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5) / RELIEF_STEP;
+	const real_t part = CLAMP(2.0 * (MAX(gone.x * way.x, gone.y * way.y) - 0.5), 0.0, 1.0);
+	const int from = relief_next_done;
+	const int to = CLAMP(MAX(from + RELIEF_FRAME_TEXELS, int(Math::ceil(part * total))), 0, total);
+	constexpr int RUN = 32;
+	TerrainClimate::parallel_for((to - from + RUN - 1) / RUN, [&](int k) {
+		const int end = MIN(from + (k + 1) * RUN, to);
+		for (int i = from + k * RUN; i < end; i++) {
+			int at = i;
+			uint32_t a = 0;
+			while (at >= relief_next_areas[a].get_area()) {
+				at -= relief_next_areas[a].get_area();
+				a++;
+			}
+			const Rect2i &area = relief_next_areas[a];
+			_relief_texel(p_origin, area.position.x + at % area.size.x, area.position.y + at / area.size.x, &relief_next[i * 2]);
+		}
+	});
+	relief_next_done = to;
+	if (first) {
+		_update_cliff_map(p_origin + Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5, true, Rect2());
+	}
+	if (to < total) {
+		return false;
+	}
+	ls_map_shift(relief_data.ptrw(), 4, R, p_move);
+	uint16_t *w = reinterpret_cast<uint16_t *>(relief_data.ptrw());
+	const uint16_t *r = relief_next.ptr();
+	for (const Rect2i &area : relief_next_areas) {
+		for (int z = area.position.y; z < area.get_end().y; z++) {
+			memcpy(w + (z * R + area.position.x) * 2, r, area.size.x * 2 * sizeof(uint16_t));
+			r += area.size.x * 2;
+		}
+	}
+	relief_origin = p_origin;
+	relief_next_origin = Vector2(1e30, 1e30);
+	return true;
+}
+
 void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 	if (!_has_heights() || (cliff_relief <= 0.0 && bank_relief <= 0.0 && !has_edits.load())) {
 		_clear_relief_map();
@@ -7177,7 +7250,7 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 		return;
 	}
 	// Landscape space is world space for the map (as for the stand map).
-	const real_t step = 16.0;
+	const real_t step = RELIEF_STEP;
 	const Vector2 org = Vector2(Math::round(p_camera.x / step) * step, Math::round(p_camera.z / step) * step) - Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5;
 	// Rebuilt when the camera moves a step, the relief settings change or any chunk's heights change (their gen).
 	const uint64_t gens = _relief_gens();
@@ -7198,35 +7271,32 @@ void Landscape3D::_update_relief_map(const Vector3 &p_camera) {
 	const bool keep = relief_key == key_for(relief_gens) && relief_data.size() == R * R * 4 && (!touched || (relief_dirty.has_area() && gens == relief_dirty_gens));
 	const Rect2 dirty = keep && touched ? relief_dirty : Rect2();
 	const Vector2i move = keep ? Vector2i(((org - relief_origin) * (real_t(R) / RELIEF_SIZE)).round()) : Vector2i();
-	relief_dirty = Rect2();
-	relief_origin = org;
-	relief_key = key;
-	relief_gens = gens;
-	_update_cliff_map(org + Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5, keep, dirty.has_area() ? dirty.grow(64.0 + 2.0 * spacing) : Rect2());
-	const real_t texel = RELIEF_SIZE / real_t(R);
-	if (relief_data.size() != R * R * 4) {
-		relief_data.resize(R * R * 4);
-		memset(relief_data.ptrw(), 0, relief_data.size());
-	}
-	ls_map_shift(relief_data.ptrw(), 4, R, move);
-	for (const Rect2i &area : ls_map_redraw(keep, move, dirty.has_area() ? dirty.grow(4.0 * spacing) : Rect2(), org, RELIEF_SIZE, R)) {
-		uint16_t *w = reinterpret_cast<uint16_t *>(relief_data.ptrw());
-		TerrainClimate::parallel_for(area.size.y, [&](int k) {
-			const int z = area.position.y + k;
-			for (int x = area.position.x; x < area.get_end().x; x++) {
-				// Without the terracettes' steps: a 3 m step pattern sampled at texel centres aliases, and placers on the
-				// GPU add the steps at their own roots (wc_terracette_step).
-				const Vector3 lp(org.x + (x + 0.5) * texel, 0.0, org.y + (z + 0.5) * texel);
-				Vector2 r = _relief_at_local(lp, false);
-				if (Math::is_nan(r.x)) {
-					r = Vector2(0.0, 0.0);
-				} else if (has_edits.load()) {
-					r.x += _edit_at_local((lp.x - origin.x) / spacing, (lp.z - origin.y) / spacing); // as relief_at
+	const Vector2 stepped = (org - relief_origin).abs();
+	if (keep && !touched && stepped.x <= step && stepped.y <= step) {
+		if (!_relief_step(org, move, key, Vector2(p_camera.x, p_camera.z))) {
+			return;
+		}
+	} else {
+		relief_dirty = Rect2();
+		relief_origin = org;
+		relief_key = key;
+		relief_gens = gens;
+		relief_next_origin = Vector2(1e30, 1e30);
+		_update_cliff_map(org + Vector2(RELIEF_SIZE, RELIEF_SIZE) * 0.5, keep, dirty.has_area() ? dirty.grow(64.0 + 2.0 * spacing) : Rect2());
+		if (relief_data.size() != R * R * 4) {
+			relief_data.resize(R * R * 4);
+			memset(relief_data.ptrw(), 0, relief_data.size());
+		}
+		ls_map_shift(relief_data.ptrw(), 4, R, move);
+		for (const Rect2i &area : ls_map_redraw(keep, move, dirty.has_area() ? dirty.grow(4.0 * spacing) : Rect2(), org, RELIEF_SIZE, R)) {
+			uint16_t *w = reinterpret_cast<uint16_t *>(relief_data.ptrw());
+			TerrainClimate::parallel_for(area.size.y, [&](int k) {
+				const int z = area.position.y + k;
+				for (int x = area.position.x; x < area.get_end().x; x++) {
+					_relief_texel(org, x, z, &w[(z * R + x) * 2]);
 				}
-				w[(z * R + x) * 2] = Math::make_half_float(float(r.x));
-				w[(z * R + x) * 2 + 1] = Math::make_half_float(float(r.y));
-			}
-		});
+			});
+		}
 	}
 	bool any = false;
 	{
