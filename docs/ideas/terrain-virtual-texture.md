@@ -1072,7 +1072,7 @@ page shader's pixels are only known after it: such a view paid for the blend onc
 split now, so where a colour material draws a whole surface the normals pass draws it with that material too
 (`RenderForwardClustered`, `is_color_whole()`), and the effects read the normals the colour is lit with. Pages, shadows and
 views without those effects are as before; Mobile has no such pass. `normals_surfaces_color` in the
-performance feature counters says how many surfaces it reached, and `view.gd --raster --ssao --pages-check` fails if none.
+performance feature counters says how many surfaces it reached, and `view.gd --raster --ssao --patch --pages-check` fails if none.
 
 **Path traced camera hits.** The short hit shader (`cheap_camera_hits`) still draws what its own page holds. A hit it refuses
 (prints, scree in view, another face, a page not held) used to run a second shader with the whole blend; that shader now
