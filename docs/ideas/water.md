@@ -4759,6 +4759,47 @@ et al. 2005 for K_d, Lee et al. 2015 for the Secchi depth). Ratios, model over m
   half, and its backscattering per unit attenuation rises about 1.3 times. A flood's load in kg/m3 is now about twice
   as opaque, as measured (a few centimetres of visibility at a few hundred mg/L).
 
+## What a phone pays for a water pixel, and the foam's noise (24 Dec)
+
+Arm's offline compiler (cycles on a Mali-G68, the phone tests' slower GPU) over every pass the ship demo draws in a
+frame put the sea's surface shader first, well ahead of the smoke, the fluid and the waves' own compute passes. With
+the demo's settings and every loop written out, a pixel without foam costs about 230 cycles; one with foam cost up to 690. The difference is
+`wf_structure()`: one call is a few hundred values of a hash (three layers of holes, each with four octave sums and
+nine cells of three values, then rafts, scum and grain), and a pixel can call it for the sea's foam and again for the
+shore's.
+
+**What others do.** Lattice noise reads its random numbers from a table (Perlin 1985; Olano 2005 for GPUs). Hashes
+took over in shaders to save a texture and to never repeat. Measured side by side, the table is still the faster one
+(Valdenegro-Toro and Pincheira 2019, "Implementing Noise with Hash Functions for Graphics Processing Units": 4.6 ms
+against 6.2 and 7.0 for the best hashes). No newer comparison on phone GPUs turned up.
+
+**Built.** `wf_lattice`, 256 x 256 cells of the same hash (red: the cell; green and blue: the two offsets the holes
+read), made once and shared by every water shader. A noise value is one gather of its four corners, blended in the
+shader with the same weights as before: the sampler's own filter has 8 bit weights, whose steps the foam's relief
+(the foam's screen derivatives) would show up close. Compatibility reads the four corners one by one. The pattern is
+the same as before over cells 0 to 255 and repeats from there (below 0 too), per octave; the octaves differ in size and
+angle, so their sum doesn't repeat with them.
+
+The table is each shader's default texture. The path tracer ignored those and read white, so a path traced river's foam
+came out as a flat sheet; it now falls back to the shader's default as rasterization does, for every custom shader.
+
+Parts multiplied by zero are skipped, which changes nothing: the bubble grain (past about 26 m from the camera), the
+rafts (18 m), the clumps (79 m), the strands and scum of thin foam, and every layer where the foam is too thin to pass its threshold.
+
+Inside a cell 16 bits are enough (`mediump`), which a phone does twice as many of.
+
+One call: about 220 cycles before, 70 after. The worst water pixel in the demo: 690 to 370. (The compiler counts a
+loop's body once: loops have to be written out before counting, `[[unroll]]` and spirv-opt's `--loop-unroll`.) Over one lattice the new
+noise is the old one to 2 in 255; over 60 m of foam the mean cover is 98.98 against 98.40 of 255.
+
+**Where it runs in the demo** (default settings, Mobile; share of the screen where the whole pattern is worked out,
+before and after): boat 13.1% and 10.7%, beach from above 20.6% and 14.2%, by the pier 45.8% and 26.0%. The water
+covers 41%, 59% and 54%.
+
+**Next.** The waves' shadows on the water (`wave_shadows`) look the whole surface up at six steps a pixel: about 60
+cycles in the demo, whose sea has one wave layer, and more with every layer. After them the clear water's look through
+the surface, about 70.
+
 ## Caustic photons by need (path tracer, 24 Dec)
 
 **Problem.** As soon as any material in a scene could bound a medium, every pixel sent the sun's photons: at 1080p one

@@ -3999,9 +3999,9 @@ RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scrat
 			RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 			uint64_t versions[2] = { stamps.material, 0 };
 			for (const StringName &name : textures) {
-				const Variant param = material_storage->material_get_param(surf->rt_material, name);
-				if (param.get_type() == Variant::RID || param.get_type() == Variant::OBJECT) {
-					versions[1] = texture_storage->texture_get_content_version(RID(param));
+				const RID texture = material_storage->material_get_texture_param(surf->rt_material, name);
+				if (texture.is_valid()) {
+					versions[1] = texture_storage->texture_get_content_version(texture);
 					versions[0] = _rt_hash_bytes(versions, sizeof(versions));
 				}
 			}
@@ -11389,11 +11389,7 @@ static void _rt_infer_stand_in(RID p_material, const SceneShaderRaytracing::Cust
 		if (score <= best) {
 			continue;
 		}
-		const Variant value = material_storage->material_get_param(p_material, t.name);
-		if (value.get_type() != Variant::OBJECT && value.get_type() != Variant::RID) {
-			continue; // Unset, or an array of textures.
-		}
-		const RID texture = value;
+		const RID texture = material_storage->material_get_texture_param(p_material, t.name); // Invalid: unset, or an array of textures.
 		// The default hit group samples 2D textures only.
 		if (!texture.is_valid() || texture_storage->texture_get_type(texture) != RendererRD::TextureStorage::TYPE_2D) {
 			continue;
@@ -11485,14 +11481,8 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	// Helper lambda to get texture from material parameter
 	// p_srgb should be true for color textures (albedo, emission) that need sRGB->linear conversion
 	auto get_material_texture = [&](const StringName &p_param, bool p_srgb = false) -> RID {
-		Variant tex_var = material_storage->material_get_param(p_material_rid, p_param);
-		if (tex_var.get_type() == Variant::OBJECT || tex_var.get_type() == Variant::RID) {
-			RID tex_rid = tex_var;
-			if (tex_rid.is_valid()) {
-				return texture_storage->texture_get_rd_texture(tex_rid, p_srgb);
-			}
-		}
-		return RID();
+		const RID tex_rid = material_storage->material_get_texture_param(p_material_rid, p_param);
+		return tex_rid.is_valid() ? texture_storage->texture_get_rd_texture(tex_rid, p_srgb) : RID();
 	};
 
 	// Textures
@@ -11700,14 +11690,11 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 						}
 					}
 				} else {
-					Variant tex_var = material_storage->material_get_param(p_material_rid, tui.name);
-					if (tex_var.get_type() == Variant::OBJECT || tex_var.get_type() == Variant::RID) {
-						RID tex_rid = tex_var;
-						if (tex_rid.is_valid()) {
-							RID rd_tex = ts->texture_get_rd_texture(tex_rid, tui.use_color);
-							if (rd_tex.is_valid()) {
-								bindless_idx = bindless_block->add_texture(rd_tex);
-							}
+					const RID tex_rid = material_storage->material_get_texture_param(p_material_rid, tui.name);
+					if (tex_rid.is_valid()) {
+						RID rd_tex = ts->texture_get_rd_texture(tex_rid, tui.use_color);
+						if (rd_tex.is_valid()) {
+							bindless_idx = bindless_block->add_texture(rd_tex);
 						}
 					}
 				}

@@ -1305,11 +1305,7 @@ float foam_hash(vec2 p) {
 }
 
 float foam_value_noise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	vec2 u = f * f * (3.0 - 2.0 * f);
-	return mix(mix(foam_hash(i), foam_hash(i + vec2(1.0, 0.0)), u.x),
-			mix(foam_hash(i + vec2(0.0, 1.0)), foam_hash(i + vec2(1.0, 1.0)), u.x), u.y);
+	return wf_noise(p);
 }
 
 float foam_fbm(vec2 p) {
@@ -1466,11 +1462,8 @@ vec2 foam_noise_grad(vec2 p) {
 	vec2 f = fract(p);
 	vec2 du = 6.0 * f * (1.0 - f);
 	vec2 u = f * f * (3.0 - 2.0 * f);
-	float a = foam_hash(i);
-	float b = foam_hash(i + vec2(1.0, 0.0));
-	float c = foam_hash(i + vec2(0.0, 1.0));
-	float d = foam_hash(i + vec2(1.0, 1.0));
-	return du * (vec2(b - a, c - a) + (a - b - c + d) * u.yx);
+	vec4 c = wf_corners(i);
+	return du * (vec2(c.y - c.x, c.z - c.x) + (c.x - c.y - c.z + c.w) * u.yx);
 }
 
 // The height of a breaking crest above its local mean, for its roller. A whitecap on the chop rides wherever

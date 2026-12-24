@@ -25,6 +25,7 @@
 #include "core/object/object.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "modules/water/water_foam_shared.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/shader.h"
 
@@ -876,6 +877,7 @@ inline Ref<Shader> water_shared_shader_add(const Ref<Shader> &p_shader) {
 	if (existing.is_valid()) {
 		return existing;
 	}
+	water_foam_set_lattice(p_shader);
 	_water_shared_shaders()[code] = p_shader->get_instance_id();
 	return p_shader;
 }
@@ -888,6 +890,7 @@ inline Ref<Shader> water_shared_shader(const String &p_code) {
 	Ref<Shader> shader;
 	shader.instantiate();
 	shader->set_code(p_code);
+	water_foam_set_lattice(shader);
 	_water_shared_shaders()[p_code] = shader->get_instance_id();
 	return shader;
 }
