@@ -2194,7 +2194,7 @@ func _run_patch_tests() -> void:
 	snow.refresh_heights()
 	var car := Marker3D.new()
 	car.name = "Car"
-	car.position.z = 0.03 # off the patch's own grid lines
+	car.position = Vector3(0.013, 0, 0.03) # off the patch's own grid lines: a ray along one can slip between two triangles
 	add_child(car)
 	surface = SnowSurface3D.new()
 	surface.snow_cover = NodePath("../SnowCover3D")

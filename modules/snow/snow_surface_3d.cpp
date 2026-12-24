@@ -2115,7 +2115,7 @@ void SnowSurface3D::_place_collision(const Vector<real_t> &p_heights, int p_widt
 		collision_shape->set_map_depth(p_width);
 	}
 	collision_shape->set_map_data(p_heights);
-	collision_dirty = false;
+	collision_dirty = p_center != mesh_center; // heights read back from the GPU can be for a place already left
 }
 
 void SnowSurface3D::_update_collision() {
