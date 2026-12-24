@@ -1618,6 +1618,7 @@ public:
 				// those that move. Its window then starts at origin_x, origin_y units of `unit` metres in the light's
 				// plane (units across the window), its near plane at depth_step steps of the depth grid.
 				bool cached = false;
+				bool cached_far = false; // As the setting that keeps it has it: far_cascades_cached, not near_cascades_cached.
 				double unit = 0.0;
 				int64_t origin_x = 0;
 				int64_t origin_y = 0;

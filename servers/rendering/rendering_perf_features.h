@@ -175,19 +175,26 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_CAPTURES_UNPOSED, // Captures of plants whose pose no compute pass wrote: vertex() works it out again.
 	PERF_SHADOW_VIEWS_TOTAL, // Sun cascades drawn over the run: of shadow_cascades_total, what the turns of the far ones leave.
 	PERF_SHADOW_CASCADES_TOTAL,
-	PERF_SHADOW_LAYERS_TOTAL, // Of shadow_views_total, those whose still casters have a kept layer.
-	PERF_SHADOW_LAYERS_KEPT_TOTAL, // Of those, the layer kept: only what moves is drawn.
+	PERF_SHADOW_NEAR_LAYERS_TOTAL, // Of shadow_views_total, those before far_cascades_from whose still casters have a kept layer.
+	PERF_SHADOW_NEAR_LAYERS_KEPT_TOTAL, // Of those, the layer kept: only what moves is drawn.
+	PERF_SHADOW_FAR_LAYERS_TOTAL, // As the two above, from far_cascades_from on.
+	PERF_SHADOW_FAR_LAYERS_KEPT_TOTAL,
 	PERF_SHADOW_SHARED_JOBS, // Culling jobs that serve several sun cascades with one draw.
 	PERF_CUTOUT_SURFACES, // Opaque surfaces of the camera whose shader cuts pixels out.
 	PERF_CUTOUT_SURFACES_SKIPPED, // Of those, drawn in the colour pass without testing the cut again.
 	PERF_GATED_SURFACES, // Opaque surfaces whose shader has an effect with regions (shader_set_region_gate()).
 	PERF_GATED_SURFACES_OFF, // Of those, drawn with at least one such effect left out.
-	PERF_CULL_RECORDS_PREPASS, // cull_records_drawn as the depth prepass had it: the colour pass draws fewer.
+	PERF_CULL_RECORDS_PREPASS, // cull_records_drawn as the depth prepass had it: the colour pass draws fewer. 0: not culled again for it.
+	PERF_CULL_JOBS_RUN, // Culling jobs run for the frame, one again for each of its culls (two-phase prepass, colour pass).
+	PERF_CULL_DISPATCHES, // The dispatches that ran them: batched, a few for all.
+	PERF_CULL_RECORDS_OCCLUDED, // Records left out of the colour pass as the prepass's depth hides their box.
+	PERF_CULL_RECORDS_UNMARKED, // Records left out of it as no pixel of the prepass kept one of their triangles.
 	PERF_LAMP_LAYERS_TOTAL, // Lamp shadow views drawn over the run that have a kept layer.
 	PERF_LAMP_LAYERS_KEPT_TOTAL, // Of those, the layer kept: only what moves is drawn.
 	PERF_SKY_FRAMES_TOTAL, // Frames of the sky's screen pass over the run.
 	PERF_SKY_FRAMES_RESTED, // Of those, not drawn: the radiance had its turn.
-	PERF_SKY_FRAMES_HIDDEN_SKIPPED, // Of those, drawn without what the scene hides.
+	PERF_SKY_FRAMES_HIDDEN_DUE, // Of those, drawn outside the turns that take what the scene hides along.
+	PERF_SKY_FRAMES_HIDDEN_SKIPPED, // Of sky_frames_hidden_due, drawn without it.
 	PERF_RT_MATERIALS, // Materials of the path tracer's last built pipeline.
 	PERF_RT_MATERIALS_CHEAP, // Of those, with a hit shader of their own for a far or rough camera hit.
 	PERF_RT_MATERIALS_DIFFUSE, // Of those, with one for rays past a diffuse bounce.
@@ -415,18 +422,25 @@ inline Dictionary perf_features_get() {
 		"rt_captures_unposed",
 		"shadow_views_total",
 		"shadow_cascades_total",
-		"shadow_layers_total",
-		"shadow_layers_kept_total",
+		"shadow_near_layers_total",
+		"shadow_near_layers_kept_total",
+		"shadow_far_layers_total",
+		"shadow_far_layers_kept_total",
 		"shadow_shared_jobs",
 		"cutout_surfaces",
 		"cutout_surfaces_skipped",
 		"gated_surfaces",
 		"gated_surfaces_off",
 		"cull_records_prepass",
+		"cull_jobs_run",
+		"cull_dispatches",
+		"cull_records_occluded",
+		"cull_records_unmarked",
 		"lamp_layers_total",
 		"lamp_layers_kept_total",
 		"sky_frames_total",
 		"sky_frames_rested",
+		"sky_frames_hidden_due",
 		"sky_frames_hidden_skipped",
 		"rt_materials",
 		"rt_materials_cheap",
