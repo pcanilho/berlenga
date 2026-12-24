@@ -938,7 +938,7 @@ Dictionary SceneShaderRaytracing::_entry_to_dict(const CustomShaderEntry &p_entr
 	}
 	d["texture_uniforms"] = textures;
 	uint32_t bits = 0;
-	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural };
+	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural, p_entry.rest_variants };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		bits |= flags[i] ? (1u << i) : 0u;
 	}
@@ -983,7 +983,7 @@ bool SceneShaderRaytracing::_entry_from_dict(const Dictionary &p_dict, CustomSha
 		r_entry.texture_uniforms.push_back(t);
 	}
 	const uint32_t bits = (uint32_t)(int64_t)p_dict["flags"];
-	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural };
+	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural, &r_entry.rest_variants };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		*flags[i] = (bits & (1u << i)) != 0;
 	}
@@ -1286,6 +1286,8 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	bool uses_instance_custom = false;
 	actions.usage_flag_pointers["INSTANCE_CUSTOM"] = &uses_instance_custom;
 	actions.usage_flag_pointers["ASSEMBLY_CUSTOM"] = &uses_instance_custom; // The owner record's, read the same way.
+	bool rest_variants = false;
+	actions.render_mode_flags["rt_vertex_rest_variants"] = &rest_variants;
 	bool uses_custom_attribs = false;
 	actions.usage_flag_pointers["CUSTOM0"] = &uses_custom_attribs;
 	actions.usage_flag_pointers["CUSTOM1"] = &uses_custom_attribs;
@@ -1344,6 +1346,7 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	r_entry.uses_scene_depth = uses_scene_depth;
 	r_entry.uses_instance_custom = uses_instance_custom;
 	r_entry.uses_custom_attribs = uses_custom_attribs;
+	r_entry.rest_variants = rest_variants;
 	r_entry.vertex_code = gen_code.code.has("vertex") ? gen_code.code["vertex"] : String();
 	r_entry.fragment_code = gen_code.code.has("fragment") ? gen_code.code["fragment"] : String();
 	r_entry.fragment_globals = gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
@@ -2774,6 +2777,12 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			tex_defines += "#define RT_USES_CUSTOM_ATTRIBS\n";
 		}
 		tex_defines += entry.render_mode_defines;
+		// Read by the includes, so they go right after the stage's #version. A material with rest variants (render_mode
+		// rt_vertex_rest_variants) reads a rested copy's hit; every other hit group leaves that code out.
+		const String stage_defines = entry.rest_variants ? String("#define RT_REST_VARIANTS\n") : String();
+		const auto insert_defines = [](const String &p_source, const String &p_defines) {
+			return p_defines.is_empty() ? p_source : p_source.insert(p_source.find("\n", p_source.find("#version")) + 1, p_defines);
+		};
 
 		String vertex_function;
 		String vertex_call;
@@ -2821,8 +2830,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
 			// The hit group's slot, which its hits record for their shade kernel (rendering/pathtracing/path_core 2).
-			const int ver = s.find("#version");
-			s = s.insert(s.find("\n", ver) + 1, vformat("#define RT_WF_SLOT %du\n", i));
+			s = insert_defines(s, vformat("#define RT_WF_SLOT %du\n", i) + stage_defines);
 			si.ch_src = s;
 		}
 		// Per-HG any-hit: alpha-clip materials need it for scissor, blend
@@ -2835,7 +2843,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			s = s.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
 			s = s.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 			s = s.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
-			si.ah_src = s;
+			si.ah_src = insert_defines(s, stage_defines);
 			if (ctx.has_callables && !entry.is_procedural) {
 				// Its any-hit's code again, for inline shadow rays (scene_raytracing_raygen.glsl #[callable]).
 				String c = ctx.call_template;
@@ -2845,7 +2853,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 				c = c.replace("/* RT_CUSTOM_TEXTURE_DEFINES */", tex_defines);
 				c = c.replace("/* RT_CUSTOM_VERTEX_FUNCTION */", vertex_function);
 				c = c.replace("/* RT_CUSTOM_VERTEX_CALL */", vertex_call);
-				si.call_src = c;
+				si.call_src = insert_defines(c, stage_defines);
 			}
 		}
 		if (entry.is_procedural && !ctx.is_template.is_empty()) {

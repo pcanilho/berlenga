@@ -289,7 +289,8 @@ public:
 		float fade_bias = 0.0f;
 		float pixel_per_metre = 0.0f;
 		float pixel = 0.0f;
-		// The dicing outside the view (RTDisplacementDicer::get_view_off_view()): its scale, and the view's sides.
+		// The dicing outside the view (RTDisplacementDicer::get_view_off_view()): its scale, and the view's sides. The rest
+		// record pass is never diced: there view_sides holds the main camera's position vertex() reads.
 		float off_view_scale = 0.0f;
 		float view_sides[4] = {};
 	};

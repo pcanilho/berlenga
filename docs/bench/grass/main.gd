@@ -216,6 +216,8 @@ var realtime := 0.0 # --realtime[=S]: 1 spp, DLSS from S of the output, the fram
 # a 64 spp still after it (frozen, --pt-scale=1) give same-moment stills against a reference.
 var pt_scale := 1.0
 var time_frames := 240
+var walk := 0.0 # --walk=M (GRASS_SHOT_KEYS).
+var walk_home := Vector3.INF # Where the walk started; the next shot starts there again.
 var time_ci := 0.0 # --time-ci=TOL: see _timing_settled()
 var _time_frames_set := false # --time-frames given (command line or shot): a fixed window
 var frame_gen := false
@@ -339,9 +341,11 @@ var t_frames := 0
 # --sky-params=name:value,... (the weather sky's parameters; the launch's put back after), --no-sky-view-table and
 # --no-cell-mask (the weather map's). They apply from the second shot on (the first is built with the scene).
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
+# --walk=M: with --realtime, the camera goes M m a frame (0.05: a walk at 30 fps) 3 m ahead and back through the timed
+# frames, the same way in every shot: standing still leaves out all that a moving view makes new.
 # --hold: not --realtime, not the first shot: the same moment as the shot before (wind, water and sky stopped), for a
 # many-sample reference of a --pt-scale still. Without it every shot starts at its own TIME, so the plants stand elsewhere.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold", "walk"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _sky_switched := false # a shot switched the sky's shader: wait for its pipelines, then for the sky to settle
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
@@ -731,6 +735,7 @@ func _ready() -> void:
 		elif a.begins_with("--time-frames="):
 			time_frames = int(a.substr(14))
 			_time_frames_set = true
+		elif a.begins_with("--walk="): walk = float(a.substr(7))
 		elif a.begins_with("--time-ci="): time_ci = float(a.substr(10))
 		elif a == "--raster-time": raster_time = 8
 		elif a.begins_with("--raster-time="): raster_time = int(a.substr(14))
@@ -4642,10 +4647,10 @@ func _process(dt: float) -> void:
 			print(_perf_features_report(RenderingServer.get_perf_feature_counters(), 1))
 	# Shadow pass primitives and draws (all cascades), beside the camera's: the fullest of the last four frames, since the
 	# far cascades are drawn every other frame and one frame alone reads high or low by chance.
-	var prims := Vector3i()
+	var shadow_prims := Vector3i()
 	for counted in _prims_last:
-		prims = prims.max(counted)
-	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [prims.x, prims.y, prims.z])
+		shadow_prims = shadow_prims.max(counted)
+	print("GRASS_SHADOW_PRIMS shadow=%d draws=%d visible=%d" % [shadow_prims.x, shadow_prims.y, shadow_prims.z])
 	set_process(false)
 	if t_frames > 0:
 		var blades := grass.get_blade_count() + (under.get_blade_count() if under else 0)
@@ -4871,7 +4876,7 @@ func _load_shots(p_path: String) -> bool:
 	if test or far_match or not clip.is_empty():
 		push_error("--shots: not with --test, --far-match or --clip (one-run features)")
 		return false
-	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode, "pt-scale": pt_scale, "time-frames-set": _time_frames_set}
+	_shot_cmd = {"raster": raster, "taa": get_viewport().use_taa, "spp": spp, "frames": frames, "out": out, "realtime": realtime, "time-frames": time_frames, "fg": frame_gen, "fg-mult": frame_gen_multiplier, "reflex": reflex_mode, "pt-scale": pt_scale, "time-frames-set": _time_frames_set, "walk": walk}
 	for a in OS.get_cmdline_user_args():
 		for key in ["sr-preset", "rr-preset"]:
 			if a.begins_with("--%s=" % key):
@@ -4970,6 +4975,10 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		get_viewport().frame_generation = frame_gen
 	time_frames = int(p_shot.get("time-frames", _shot_cmd["time-frames"]))
 	_time_frames_set = p_shot.has("time-frames") or bool(_shot_cmd["time-frames-set"])
+	walk = float(p_shot.get("walk", _shot_cmd["walk"]))
+	if walk_home.is_finite():
+		get_viewport().get_camera_3d().position = walk_home
+		walk_home = Vector3.INF
 	pt_scale = float(p_shot.get("pt-scale", _shot_cmd["pt-scale"]))
 	if _shot_i > 0:
 		_apply_shot_scene(p_shot)
@@ -5255,7 +5264,15 @@ func _time_realtime() -> void:
 	var ms := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
 	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
+	var cam := get_viewport().get_camera_3d()
+	var ahead := -cam.global_transform.basis.z
+	ahead = Vector3(ahead.x, 0.0, ahead.z).normalized()
+	if walk > 0.0:
+		walk_home = cam.position
 	for i in time_frames:
+		if walk > 0.0:
+			var p := walk_home + ahead * pingpong(walk * i, 3.0)
+			cam.position = Vector3(p.x, walk_home.y + height(p.x, p.z) - height(walk_home.x, walk_home.z), p.z)
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
 		ms.append((now - last) / 1000.0)

@@ -1209,7 +1209,8 @@ protected:
 	// the scene data of those it holds.
 	static constexpr uint32_t SHADOW_VIEWS_MAX = 128;
 	static constexpr uint32_t SHADOW_VIEWS_RECTS = 16;
-	static constexpr uint32_t SHADOW_VIEWS_HEADER = SHADOW_VIEWS_RECTS + SHADOW_VIEWS_MAX * 16;
+	static constexpr uint32_t SHADOW_VIEWS_ORIGINS = SHADOW_VIEWS_RECTS + SHADOW_VIEWS_MAX * 16;
+	static constexpr uint32_t SHADOW_VIEWS_HEADER = SHADOW_VIEWS_ORIGINS + SHADOW_VIEWS_MAX * 16;
 	struct ShadowViewPending {
 		RID light;
 		RID framebuffer;
@@ -1224,6 +1225,7 @@ protected:
 		float lod_distance_multiplier = 0.0;
 		float screen_mesh_lod_threshold = 0.0;
 		uint32_t receiver_mask = 0xFFFFFFFF;
+		bool own_target = false; // A cube's face, drawn beside others: its fragment coordinates count from its corner.
 		bool moving_casters = false; // A lamp's, drawn over the kept layer of its still ones (mm_cull.lamp_moving_casters).
 		RenderingServerTypes::RenderInfo *render_info = nullptr;
 		Size2i viewport_size;
