@@ -40,6 +40,29 @@ what the device compiles.
   those lines in the source and in both cache keys. A new setting that becomes a define must go through it.
 - Nothing changes for a launch: the lines hold the same defines as before, and a comment.
 
+## On by default, and not silent (24 Dec)
+
+The first run on a real mid-range phone (Samsung A35, `examples/ship_harbour`) took 85 s to its first picture. The app had
+been exported as most build servers do it: `--headless`, no `shader_baker/enabled` in the preset. The option was off by
+default, and a headless editor skips the baker without a word, since the renderers' shaders only exist while one runs.
+
+- `shader_baker/enabled` is on for new presets and for presets that don't name it.
+- The export warns when nothing could be baked (headless or Compatibility editor, or a rendering driver the exporting
+  machine can't make shaders for: Metal needs a Mac) and when the editor runs another renderer than the target's.
+
+What a first launch of the ship demo compiles, exported for Mobile with an engine without PhysX (its cloth and smoke are
+missing), first 12 frames in software rendering (`SHADER_COMPILE_LOG=1`):
+
+| Export | Shader variants compiled | Pack |
+| --- | --- | --- |
+| Headless | 279 | 0.25 MB |
+| Baked by an editor running Forward+ | 118 | 6.7 MB |
+| Baked by an editor running Mobile | 42 | 4.2 MB |
+| The same after `--record-shaders` | 0 | 6.0 MB |
+
+The whole export took 16 to 22 s on four cores, 4 s without baking. A build server without a GPU runs the export in `xvfb-run` with lavapipe
+(`mesa-vulkan-drivers`); `BAKE=1 tools/phone_test.sh` does so.
+
 ## What it does not cover
 
 - **The device's own limits** that are defines: 12 storage buffers per stage (`instance_state()`), 13 with fragment writes
