@@ -13911,7 +13911,7 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		pending.transform_moved = transform_moved;
 		pending.raster_mirror = p_inst.mirror;
 		pending.aabb = p_inst.transformed_aabb;
-		pending.bake.lod = is_particles ? 0u : _mm_surface_lod(p_inst, mm_surf);
+		pending.bake.lod = _mm_surface_lod(p_inst, mm_surf);
 		pending.lod_bias = p_inst.lod_bias;
 		pending.blas_update = rt_resolve_blas_update(p_inst.rt_blas_update, mm_surf->shader->rt_blas_update);
 		pending.mat_data = mat_data;

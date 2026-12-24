@@ -5379,6 +5379,13 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 	breaker_instance->set_visible(p_visible);
 }
 
+// A turn about the vertical for each droplet, so that a crowd of them shows its few-sided shapes from every side.
+static void _spray_droplet_turn(const Ref<ParticleProcessMaterial> &p_material) {
+	p_material->set_particle_flag(ParticleProcessMaterial::PARTICLE_FLAG_ROTATE_Y, true);
+	p_material->set_param_min(ParticleProcessMaterial::PARAM_ANGLE, 0.0f);
+	p_material->set_param_max(ParticleProcessMaterial::PARAM_ANGLE, 360.0f);
+}
+
 // The spray: one GPUParticles3D emitting from up to 512 points a tick, drawn from the lip's emitters in
 // proportion to their rates (systematic resampling), at a total rate that follows theirs.
 void PhysXWaterSurface3D::_update_breaker_spray(const LocalVector<Vector3> &p_points, const LocalVector<Vector3> &p_dirs, const LocalVector<float> &p_weights, float p_rate, float p_speed) {
@@ -5404,6 +5411,7 @@ void PhysXWaterSurface3D::_update_breaker_spray(const LocalVector<Vector3> &p_po
 		breaker_spray_material->set_param_max(ParticleProcessMaterial::PARAM_DAMPING, 0.8f);
 		breaker_spray_material->set_param_min(ParticleProcessMaterial::PARAM_SCALE, 0.015f);
 		breaker_spray_material->set_param_max(ParticleProcessMaterial::PARAM_SCALE, 0.045f);
+		_spray_droplet_turn(breaker_spray_material);
 		breaker_spray->set_process_material(breaker_spray_material);
 		breaker_spray->set_draw_pass_mesh(0, _spray_droplet_mesh());
 		add_child(breaker_spray, false, INTERNAL_MODE_BACK);
@@ -5489,8 +5497,56 @@ Ref<Mesh> PhysXWaterSurface3D::_spray_droplet_mesh() {
 	// Droplets pass most light on (back lighting, also under path tracing), so spray against the sun glows.
 	dm->set_feature(BaseMaterial3D::FEATURE_BACKLIGHT, true);
 	dm->set_backlight(Color(0.8f, 0.85f, 0.85f));
-	drop->set_material(dm);
-	return drop;
+
+	// Far off, an octahedron: 8 triangles in place of 48. A level is picked by its error in the mesh's own units, which
+	// knows nothing of a particle's scale, so the error is given at the largest droplet's (the materials' PARAM_SCALE).
+	// It starts where that whole droplet is under two pixels at the default threshold.
+	static constexpr float LARGEST = 0.05f;
+	Array arrays = drop->get_mesh_arrays();
+	PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+	PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
+	PackedFloat32Array tangents = arrays[Mesh::ARRAY_TANGENT];
+	PackedVector2Array uvs = arrays[Mesh::ARRAY_TEX_UV];
+	const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+	// A convex body's mean silhouette is a quarter of its surface (Cauchy), so with equal surfaces the spray keeps its
+	// density.
+	float surface = 0.0f;
+	for (int i = 0; i < indices.size(); i += 3) {
+		surface += 0.5f * (vertices[indices[i + 1]] - vertices[indices[i]]).cross(vertices[indices[i + 2]] - vertices[indices[i]]).length();
+	}
+	const float radius = Math::sqrt(surface / (4.0f * Math::sqrt(3.0f)));
+	const int first = vertices.size();
+	// Its silhouette still varies with the side seen, by a fifth. Each droplet has its own turn (_spray_droplet_turn()),
+	// and this tilt keeps the mean over the turns within 4% of the sphere's from any height.
+	const Basis tilt = Basis(Vector3(1, 0, 0), Math::deg_to_rad(24.0f)) * Basis(Vector3(0, 0, 1), Math::deg_to_rad(27.0f));
+	const Vector3 corners[6] = { Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 1, 0), Vector3(0, -1, 0), Vector3(0, 0, 1), Vector3(0, 0, -1) };
+	for (int i = 0; i < 6; i++) {
+		const Vector3 corner = tilt.xform(corners[i]);
+		vertices.push_back(corner * radius);
+		normals.push_back(corner);
+		const Vector3 tangent = tilt.xform(corners[(i + 2) % 6]);
+		tangents.append_array({ float(tangent.x), float(tangent.y), float(tangent.z), 1.0f });
+		uvs.push_back(Vector2(0.5f, 0.5f));
+	}
+	PackedInt32Array far_indices;
+	for (int i = 0; i < 8; i++) {
+		const int x = first + (i & 1);
+		const int y = first + 2 + ((i >> 1) & 1);
+		const int z = first + 4 + ((i >> 2) & 1);
+		const bool flip = ((i & 1) + ((i >> 1) & 1) + ((i >> 2) & 1)) % 2 == 1;
+		far_indices.append_array({ x, flip ? y : z, flip ? z : y }); // Clockwise from outside.
+	}
+	arrays[Mesh::ARRAY_VERTEX] = vertices;
+	arrays[Mesh::ARRAY_NORMAL] = normals;
+	arrays[Mesh::ARRAY_TANGENT] = tangents;
+	arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	Dictionary lods;
+	lods[0.5f * LARGEST] = far_indices;
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods);
+	mesh->surface_set_material(0, dm);
+	return mesh;
 }
 
 void PhysXWaterSurface3D::set_crest_spray(bool p_enabled) {
@@ -6014,6 +6070,7 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 		impact_spray_material->set_param_max(ParticleProcessMaterial::PARAM_DAMPING, 0.8f);
 		impact_spray_material->set_param_min(ParticleProcessMaterial::PARAM_SCALE, 0.015f);
 		impact_spray_material->set_param_max(ParticleProcessMaterial::PARAM_SCALE, 0.05f);
+		_spray_droplet_turn(impact_spray_material);
 		impact_spray_node->set_process_material(impact_spray_material);
 		impact_spray_node->set_draw_pass_mesh(0, _spray_droplet_mesh());
 		add_child(impact_spray_node, false, INTERNAL_MODE_BACK);
@@ -6185,6 +6242,7 @@ void PhysXWaterSurface3D::_update_crest_spray() {
 		crest_spray_material->set_param_max(ParticleProcessMaterial::PARAM_DAMPING, 0.4f);
 		crest_spray_material->set_param_min(ParticleProcessMaterial::PARAM_SCALE, 0.015f);
 		crest_spray_material->set_param_max(ParticleProcessMaterial::PARAM_SCALE, 0.04f);
+		_spray_droplet_turn(crest_spray_material);
 		crest_spray_node->set_process_material(crest_spray_material);
 		crest_spray_node->set_draw_pass_mesh(0, _spray_droplet_mesh());
 		add_child(crest_spray_node, false, INTERNAL_MODE_BACK);
