@@ -4631,6 +4631,7 @@ void SnowCover3D::clear() {
 
 void SnowCover3D::add_snow(float p_swe_mm, float p_density, bool p_world) {
 	_finish_background(true);
+	bare = false;
 	// A storm falls on the whole terrain: the world tier takes it too, so slopes outside the near square (where
 	// get_depth_at reads the world tier) carry it.
 	if (p_world && world && !owner) {
@@ -4691,6 +4692,7 @@ void SnowCover3D::add_snow(float p_swe_mm, float p_density, bool p_world) {
 // on the near square.
 void SnowCover3D::add_drift(const Vector3 &p_position, float p_radius, float p_depth, float p_density) {
 	_finish_background(true);
+	bare = false;
 	if (cell_swe.size() != resolution * resolution) {
 		_allocate();
 		_follow(_follow_position());
@@ -4730,6 +4732,7 @@ void SnowCover3D::add_drift(const Vector3 &p_position, float p_radius, float p_d
 // volume lands on the cells that take it.
 void SnowCover3D::add_mound(const Vector3 &p_position, float p_radius, float p_volume, float p_density, float p_ceiling, float p_taper) {
 	_finish_background(true);
+	bare = false;
 	if (cell_swe.size() != resolution * resolution) {
 		_allocate();
 		_follow(_follow_position());
