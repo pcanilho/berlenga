@@ -8,8 +8,8 @@ extends Node3D
 #     --pt           path traced
 #     --materials=N  quads and materials (400)
 #
-# It ends with STEADY_FRAMES frames in which three publishers set the global texture and every material gets its
-# parameters again, unchanged. With BERLENGA_FRAME_CPU_STATS=20 those frames must rebuild no material:
+# It ends with STEADY_FRAMES frames in which three publishers set the global texture, an instance is freed after each
+# of them and every material gets its parameters again, unchanged. With BERLENGA_FRAME_CPU_STATS=20 those frames must rebuild no material:
 #   tools/material_updates_gate.py LOG
 
 const GLOBAL := "bench_shared_map"
@@ -158,13 +158,35 @@ func _run(red: ImageTexture) -> void:
 		material.set_shader_parameter("gains", gains)
 	await _check("array changed in place", Color.WHITE)
 
+	# Instances freed with changes still waiting (mesh, material, place, skeleton) leave nothing behind.
+	var scenario := get_world_3d().scenario
+	var cover := QuadMesh.new()
+	cover.size = Vector2(100.0, 100.0)
+	var skeleton := RenderingServer.skeleton_create()
+	RenderingServer.skeleton_allocate_data(skeleton, 1)
+	for i in 16:
+		var instance := RenderingServer.instance_create2(cover.get_rid(), scenario)
+		if i % 2:
+			await RenderingServer.frame_post_draw
+		RenderingServer.instance_set_transform(instance, Transform3D(Basis(), Vector3(0.0, 0.0, 1.0 + i * 0.1)))
+		RenderingServer.instance_geometry_set_material_override(instance, materials[i].get_rid())
+		RenderingServer.instance_attach_skeleton(instance, skeleton)
+		RenderingServer.instance_set_base(instance, cover.get_rid() if i % 3 else RID())
+		RenderingServer.free_rid(instance)
+	RenderingServer.free_rid(skeleton)
+	cover = null
+	await _check("instances freed with changes waiting", Color.WHITE)
+
 	print("MATERIALS_STEADY")
 	for material in materials:
 		material.set_shader_parameter("tint", Color.GREEN)
+	var quad_rid: RID = (get_child(1) as MeshInstance3D).mesh.get_rid()
 	for i in STEADY_FRAMES:
-		_publish(red)
-		_publish(blue)
-		_publish(white)
+		# Between two publishers an instance is freed, as streamed tiles are: it must not apply what is set so far.
+		for texture in [red, blue, white]:
+			var passing_by := RenderingServer.instance_create2(quad_rid, scenario)
+			_publish(texture)
+			RenderingServer.free_rid(passing_by)
 		for material in materials:
 			RenderingServer.material_set_param(material.get_rid(), "tint", Color.GREEN)
 		await RenderingServer.frame_post_draw

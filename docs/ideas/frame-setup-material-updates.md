@@ -36,11 +36,14 @@ No newer (2025-26) source describes a different approach.
   its own (copy on write) copy of an array: scripts share theirs, so one changed in place and set again used to compare
   equal to itself, and the path tracer kept the old values.
 - A global texture removed and added again in one frame lists its materials again (they kept the old texture before).
+- Freeing an instance settles only that instance (`RendererSceneCull::free()`). It used to update every dirty instance,
+  material and MultiMesh. With several grass fields publishing the bend map in turn and tiles dropped behind a walking
+  camera, each free applied whichever map was set at that moment: about 1,700 materials rebuilt a frame.
 
 ## Checks
 
 - `docs/bench/material_updates`: what is on screen after each kind of change, raster and path traced (`--pt`).
-- Its last frames set one texture from three publishers and every parameter unchanged;
+- Its last frames set one texture from three publishers, free an instance after each, and set every parameter unchanged;
   `tools/material_updates_gate.py` (Precheck) fails if any material is rebuilt in them.
 
 ## Result
@@ -56,3 +59,12 @@ The same view on lavapipe with 3D drawing off, terrain virtual texture off, sett
 
 What is left are the few water and particle materials whose time parameters do change each frame. The 4090's gain is
 not measured yet (its 14 ms came from a build whose terrain material did not compile).
+
+Walking through the large valley at 4 m/s, lavapipe with GPU work skipped, means over the walk's first 160 frames before
+and 1,640 after (24 Dec 2026). A slower frame also walks further, so it drops more tiles:
+
+| ms a frame | before | after |
+|---|---|---|
+| scene updates | 94 | 27 |
+| drawing, processor side | 115 | 66 |
+| materials requeued a frame | 1,793 | 0 |
