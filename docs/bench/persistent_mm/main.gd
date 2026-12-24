@@ -119,6 +119,8 @@ var clear := 0
 # The scenes on the rest tiles whose blades follow the camera.
 func _follows_camera() -> bool:
 	return scene in ["walk", "cut", "views"]
+var cage_jobs_held := 0 # Over the frames: plant copies on animated cages in the slots, and of those the ones sent to the GPU.
+var cage_jobs_sent := 0
 var n := -1 # The scene's frame; -1 until path tracing is ready.
 
 
@@ -825,6 +827,9 @@ func _process(_delta: float) -> void:
 		_start_when_ready()
 		return
 	n += 1
+	var counts := RenderingServer.get_perf_feature_counters()
+	cage_jobs_held += counts.get("rt_cage_jobs_kept", 0)
+	cage_jobs_sent += counts.get("rt_cage_jobs_sent", 0)
 	if scene == "moving":
 		_move(n)
 	if scene == "cages" and n == 25:
@@ -937,6 +942,7 @@ func _process(_delta: float) -> void:
 			image.save_png(out)
 		if not compare.is_empty():
 			print("PERSISTENT_MM %s differing_pixels=%d" % [scene, _differing(image, Image.load_from_file(compare))])
+		print("PERSISTENT_MM %s cage_jobs_held=%d sent=%d" % [scene, cage_jobs_held, cage_jobs_sent])
 		print("PERSISTENT_MM done")
 		get_tree().quit()
 

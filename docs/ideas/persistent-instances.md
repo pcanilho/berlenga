@@ -412,6 +412,24 @@ GPU day's split says which kind dominates (lesson 33).
   Before the fix, the still at frame 300 differed from slots off in 1 pixel. With it, the still is 0 px at frame 300
   (past the caches' 120-frame lifetimes).
 
+### C4 kept on the GPU (24 Dec): only changed cage jobs are sent
+
+- Before, the kept jobs were built and sent again every frame: 87,000 of 112 bytes on the valley's slope on a 4090. Now
+  they stay in a buffer of their view, and a frame sends only what changed, as Unreal's GPU Scene does and as
+  NVIDIA's foliage keeps its plants in GPU item slots ("What shipped engines and the 2025-2026 work do").
+- What moved every frame was never the job's own: the corner word, the cage's place in the level table, the record
+  offset, the MultiMesh's records and the pose. Neighbouring jobs of one slot and surface share them, so they form a run
+  (`CageRun`), and a frame sends one 32-byte `CageGroup` a run. A kept job holds its place within its run.
+- A job is sent again when its slot is written or a level in its run changes, since the record offsets after it move.
+- The cage pass is dispatched twice: over the kept jobs, then over the frame's own. The level errors come back in that order;
+  the keys they belong to are copied on write, so a read-back holds the ones it was asked with.
+- Partitioned TLASes keep the old way: a job's partition is the frame's.
+- `BERLENGA_CAGE_JOBS_RESEND=1` is the old way, for comparison. `BERLENGA_CAGE_JOBS_VALIDATE=1` compares what the GPU
+  holds with every job as it should be (`RT_PERSISTENT_MISMATCH kept cage jobs`). Counters: `rt_cage_jobs_kept`,
+  `rt_cage_jobs_sent`.
+- Slope, settled, lavapipe on 4 cores with no GPU work: 43,491 jobs kept, 0 sent on the last frame; `RT_TLAS_CPU` about 13 to
+  8.6 ms, of which its finish step 2.8 to 0.9. Not timed on a 4090.
+
 ### C3 as built (23 Dec): merged and captured surfaces
 
 - A slot also holds a MultiMesh's merged surfaces, static or captured: the TLAS entry, its row, and what the bake needs

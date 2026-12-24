@@ -2663,7 +2663,21 @@ private:
 		uint32_t pad = 0;
 	};
 	static_assert(sizeof(CageJob) == 112, "Must match Job in tet_cage_transforms.glsl.");
+	// What the kept jobs of one MultiMesh surface share in a frame (RTPersistentInstances::CageRun). A kept job on the GPU
+	// holds its place in it: corner_word is its drawn instance, record_first counts from the group's, mm_source is the group.
+	struct CageGroup {
+		uint32_t corner_word = 0;
+		uint32_t corner_stride = 0; // Floats a copy.
+		uint32_t level_first = 0;
+		uint32_t record_first = 0;
+		uint32_t mm_source = 0;
+		uint32_t pose = 0; // Its first plant's pose plus one, 0 without.
+		uint32_t live = 0; // 0: its jobs write nothing this frame.
+		uint32_t pad = 0;
+	};
+	static_assert(sizeof(CageGroup) == 32, "Must match Group in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
+	RTPersistentInstances *kept_cages = nullptr; // This view's slots, when the cage pass runs their kept jobs from the GPU.
 	uint32_t cage_record_count = 0; // Records in this view's cage block.
 	uint32_t cage_record_count_last = 0; // The last TLAS build's cage tet records (RT_CAGE_LOD_STATS).
 	uint64_t cage_jobs_by_level[4] = {}; // RT_CAGE_LOD_STATS: cage jobs and their tet records per level since the last line.
@@ -2766,7 +2780,9 @@ private:
 		PackedByteArray data;
 	};
 	struct CageLodPending {
-		LocalVector<uint64_t> keys;
+		Vector<uint64_t> kept_keys; // Of the jobs kept on the GPU, whose errors come first (0: not live).
+		Vector<float> kept_scales;
+		LocalVector<uint64_t> keys; // Of the frame's own.
 		LocalVector<float> scales; // Per job: its tolerance factor (tet_cage_lod_off_view_scale when off view, else 1).
 		float tolerance = 0.0f;
 	};
@@ -2781,6 +2797,7 @@ private:
 	RID cage_rest_buffer;
 	RID cage_blas_buffer;
 	RID cage_job_buffer;
+	RID cage_no_groups_buffer; // Bound for the frame's own jobs.
 	RID cage_records_buffer; // The cage block, in the driver's record layout.
 	RID cage_record_table_buffer; // Per cage block record, its job's mm_record (device address).
 	uint64_t cage_record_table_address = 0;
@@ -3295,6 +3312,8 @@ private:
 	void _persistent_finish(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list);
 	void _persistent_queue_jobs(RTPersistentInstances &p);
 	void _persistent_queue_cage_jobs(RTPersistentInstances &p);
+	void _persistent_run_kept_cages(RTPersistentInstances &p, bool p_view_moved);
+	void _persistent_send_kept_cages(RTPersistentInstances &p);
 	void _persistent_free(RTViewportState *p_state);
 	void _persistent_blas_freed(RID p_blas);
 	bool _persistent_blas_referenced(RID p_blas) const;
