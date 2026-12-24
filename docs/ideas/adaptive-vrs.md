@@ -47,8 +47,8 @@ still ship it or a cruder edge test.
 
 ## What the fork does (built)
 
-Viewport.VRS_ADAPTIVE (RenderingServer.VIEWPORT_VRS_ADAPTIVE), default for the main viewport through
-`rendering/vrs/mode` = Adaptive. Forward clustered only (the mobile renderer leaves the rate image at 1x1).
+Viewport.VRS_ADAPTIVE (RenderingServer.VIEWPORT_VRS_ADAPTIVE), on the main viewport through `rendering/vrs/mode` =
+Adaptive. Off by default until stills from a card that draws coarse pixels match. Forward clustered only (the mobile renderer leaves the rate image at 1x1).
 
 1. **Analyse** (end of frame N, right after tonemapping, before 2D): a compute pass reads the tonemapped image at the
    centre of every internal (render resolution) pixel, so with DLSS the error is measured as displayed at the
@@ -100,6 +100,11 @@ mips one level blurrier, so fine detail that comes into view in a coarse tile ma
 Intel's VALAR, the Gears articles and NVIDIA's patent do not discuss it. The PC job compares the rates and the
 picture after a run at coarse rates with those after 1x1 frames at the same moment; if they differ, tiles need a regular
 full-rate frame to be measured on.
+Counting only the pairs that straddle two coarse pixels was looked at (24 Dec review) and left out. Inside a 2x2 block
+half the pairs are zero, so the error reads 1/sqrt(2) of the difference two pixels apart. In an image with the 1/f
+spectrum that the quarter rate's factor is fitted to, that is the difference one pixel apart: no bias. White noise reads
+0.71 of its true error, an even ramp 1.41. Straddling pairs alone would read a natural image 1.41 too high, so a tile just
+under the threshold would switch back and forth.
 
 ## Cloud check (8 Dec, lavapipe)
 

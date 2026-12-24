@@ -346,11 +346,12 @@ var t_frames := 0
 # --fg[=N] and --reflex=M (frame generation and Reflex, per frame) apply from the first shot on.
 # --walk=M: with --realtime, the camera goes M m a frame (0.05: a walk at 30 fps) 3 m ahead and back through the timed
 # frames, the same way in every shot: standing still leaves out all that a moving view makes new.
-# --hold: not --realtime, not the first shot: the same moment as the shot before (wind, water and sky stopped), for a
-# many-sample reference of a --pt-scale still. Without it every shot starts at its own TIME, so the plants stand elsewhere.
+# --hold: not the first two shots (the scene moves until the first still is taken): the same moment as the shot before (wind, water and sky stopped), for a
+# many-sample reference of a --pt-scale still, or with --realtime for a switch's on and off stills. Without it every shot starts at its own TIME, so the plants stand elsewhere.
 # Its samples a frame stop at HOLD_SPP_MAX and the rest become more frames, which Ray Reconstruction gathers: a held
 # frame of 32 samples at 2560x1440 is seconds of GPU work, and Windows resets a GPU that does not answer for 2 s.
 const HOLD_SPP_MAX := 8
+var _time_shot := 0 # the shot whose TIME this one uses: its own, or with --hold the last one without
 # --eye=H:PITCH:AHEAD (with --shots): the camera H m over the ground, AHEAD m on from its place, looking PITCH degrees down along its
 # heading (PITCH and AHEAD 0 when left out). --eye=1.65:15:4 is a player looking over the sward: grass fills the frame,
 # where --bamboo-shot's own eye sits at 0.5 m and has about half sky. Prints GRASS_EYE with the height over the ground.
@@ -4963,6 +4964,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	# Each shot's TIME from its index: its frames count the same however long earlier shots waited for the sky.
 	# --hold keeps the TIME the last still stopped at, so the shot shows that still's moment.
 	if not p_shot.has("hold"):
+		_time_shot = _shot_i
 		_bench_time(100.0 * _shot_i)
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
 	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
@@ -5303,7 +5305,7 @@ func _time_realtime() -> void:
 			waited += 1
 			reasons = _shot_wm.get_sky_not_ready_reasons()
 		# The wait's length varies from launch to launch: the timed window's TIME starts at a fixed point after it.
-		_bench_time(100.0 * _shot_i + 50.0)
+		_bench_time(100.0 * _time_shot + 50.0)
 		if waited > 0 or not _sky_settled:
 			for i in 64:
 				await RenderingServer.frame_post_draw
