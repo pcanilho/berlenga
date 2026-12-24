@@ -75,5 +75,7 @@ struct ScanTextureStats {
 	uint64_t bytes_after = 0;
 };
 ScanTextureStats scan_texture_get_stats();
+// Why colour scans stay uncompressed here, for a log; empty when they do not.
+String scan_texture_uncompressed_reason();
 // One log line of the totals so far, prefixed by p_who.
 void scan_texture_print_stats(const String &p_who);

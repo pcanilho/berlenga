@@ -328,6 +328,19 @@ static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, ScanKin
 	return ImageTexture::create_from_image(c);
 }
 
+String scan_texture_uncompressed_reason() {
+	if (scan_texture_get_format() != Image::FORMAT_MAX) {
+		return String();
+	}
+	if (!bool(GLOBAL_GET("rendering/textures/scans/compress"))) {
+		return "rendering/textures/scans/compress is off";
+	}
+	if (RenderingDevice::get_singleton() == nullptr) {
+		return "the Compatibility renderer keeps pictures as they are";
+	}
+	return _scan_codec(SCAN_KIND_COLOUR) == SCAN_CODEC_NONE ? "the device samples neither BC7 nor ASTC" : "this build has no encoder for the device's format";
+}
+
 Image::Format scan_texture_get_format() {
 	switch (_scan_codec(SCAN_KIND_COLOUR)) {
 		case SCAN_CODEC_BC7:
