@@ -2567,6 +2567,137 @@ VmaPool RenderingDeviceDriverVulkan::_find_or_create_as_build_pool(uint32_t p_me
 	return pool;
 }
 
+bool RenderingDeviceDriverVulkan::_buffer_can_share(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type) {
+	if (p_size == 0 || p_size > SHARED_BUFFER_RANGE_MAX_SIZE || p_allocation_type != MEMORY_ALLOCATION_TYPE_GPU) {
+		return false;
+	}
+	if (Engine::get_singleton()->is_extra_gpu_memory_tracking_enabled()) {
+		return false; // Every buffer is tracked by its own handle.
+	}
+	// Mapped, viewed by format, or aligned by rules of their own.
+	return (uint64_t(p_usage) & (BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT | BUFFER_USAGE_TEXEL_BIT | BUFFER_USAGE_SHADER_BINDING_TABLE_BIT | BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT | BUFFER_USAGE_MICROMAP_STORAGE_BIT)) == 0;
+}
+
+RDD::BufferID RenderingDeviceDriverVulkan::_shared_buffer_range_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, uint64_t p_alignment) {
+	if (p_usage.has_flag(BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
+		// Acceleration structures live at multiples of 256, and what reads a buffer by address can ask as much of it.
+		p_alignment = MAX(p_alignment, uint64_t(256));
+	}
+
+	MutexLock lock(shared_buffers_mutex);
+	SharedBufferPool *&pool = shared_buffer_pools[uint32_t(p_usage)];
+	if (pool == nullptr) {
+		pool = memnew(SharedBufferPool);
+	}
+
+	VmaVirtualAllocationCreateInfo range_info = {};
+	range_info.size = p_size;
+	range_info.alignment = p_alignment;
+	VmaVirtualAllocation range = VK_NULL_HANDLE;
+	VkDeviceSize offset = 0;
+	SharedBuffer *shared = nullptr;
+	for (SharedBuffer *candidate : pool->buffers) {
+		if (p_size >= candidate->refused_size || candidate->used + p_size > candidate->buffer->size) {
+			continue;
+		}
+		if (vmaVirtualAllocate(candidate->ranges, &range_info, &range, &offset) == VK_SUCCESS) {
+			shared = candidate;
+			break;
+		}
+		candidate->refused_size = p_size;
+	}
+
+	if (shared == nullptr) {
+		// As large as the pool so far: a few hundred KB where little is made, and few buffers where much is.
+		const uint64_t shared_size = CLAMP(pool->size, SHARED_BUFFER_MIN_SIZE, SHARED_BUFFER_MAX_SIZE);
+		const BufferID buffer = _buffer_create(shared_size, p_usage, MEMORY_ALLOCATION_TYPE_GPU, UINT64_MAX, false);
+		if (!buffer) {
+			return BufferID(); // The caller tries an allocation of just its size.
+		}
+		VmaVirtualBlockCreateInfo block_info = {};
+		block_info.size = shared_size;
+		VmaVirtualBlock ranges = VK_NULL_HANDLE;
+		VkResult err = vmaCreateVirtualBlock(&block_info, &ranges);
+		if (err == VK_SUCCESS) {
+			err = vmaVirtualAllocate(ranges, &range_info, &range, &offset);
+		}
+		if (err != VK_SUCCESS) {
+			if (ranges != VK_NULL_HANDLE) {
+				vmaDestroyVirtualBlock(ranges);
+			}
+			buffer_free(buffer);
+			ERR_FAIL_V_MSG(BufferID(), vformat("Can't divide a shared buffer (VkResult error %d).", err));
+		}
+		shared = memnew(SharedBuffer);
+		shared->pool = pool;
+		shared->buffer = (BufferInfo *)buffer.id;
+		shared->ranges = ranges;
+		pool->buffers.push_back(shared);
+		pool->size += shared_size;
+		shared_buffers_size += shared_size;
+		shared_buffers_count++;
+#if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
+		_set_object_name(VK_OBJECT_TYPE_BUFFER, (uint64_t)shared->buffer->vk_buffer, vformat("Shared small buffers (usage 0x%x)", uint32_t(p_usage)));
+#endif
+	}
+	shared->used += p_size;
+	shared_buffers_used += p_size;
+	shared_buffers_range_count++;
+
+	BufferInfo *buf_info = VersatileResource::allocate<BufferInfo>(resources_allocator);
+	buf_info->vk_buffer = shared->buffer->vk_buffer;
+	buf_info->offset = offset;
+	buf_info->allocation.size = p_size;
+	buf_info->size = p_size;
+	if (p_usage.has_flag(BUFFER_USAGE_DEVICE_ADDRESS_BIT)) {
+		buf_info->device_address = shared->buffer->device_address + offset;
+	}
+	buf_info->shared = shared;
+	buf_info->shared_range = range;
+	return BufferID(buf_info);
+}
+
+void RenderingDeviceDriverVulkan::_shared_buffer_range_free(BufferInfo *p_buf_info) {
+	MutexLock lock(shared_buffers_mutex);
+	SharedBuffer *shared = p_buf_info->shared;
+	vmaVirtualFree(shared->ranges, p_buf_info->shared_range);
+	shared->used -= p_buf_info->size;
+	shared->refused_size = UINT64_MAX;
+	shared_buffers_used -= p_buf_info->size;
+	shared_buffers_range_count--;
+	if (shared->used > 0) {
+		return;
+	}
+	// One empty buffer stays per pool, for what comes next.
+	for (SharedBuffer *other : shared->pool->buffers) {
+		if (other != shared && other->used == 0) {
+			shared->pool->buffers.erase(shared);
+			_shared_buffer_destroy(shared);
+			break;
+		}
+	}
+}
+
+void RenderingDeviceDriverVulkan::_shared_buffer_destroy(SharedBuffer *p_shared) {
+	p_shared->pool->size -= p_shared->buffer->size;
+	shared_buffers_size -= p_shared->buffer->size;
+	shared_buffers_count--;
+	vmaDestroyVirtualBlock(p_shared->ranges);
+	buffer_free(BufferID(p_shared->buffer));
+	memdelete(p_shared);
+}
+
+void RenderingDeviceDriverVulkan::_shared_buffer_pools_finalize() {
+	for (const KeyValue<uint32_t, SharedBufferPool *> &E : shared_buffer_pools) {
+		for (SharedBuffer *shared : E.value->buffers) {
+			vmaClearVirtualBlock(shared->ranges); // Of buffers never freed.
+			_shared_buffer_destroy(shared);
+		}
+		memdelete(E.value);
+	}
+	shared_buffer_pools.clear();
+}
+
 RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) {
 	return _buffer_create(p_size, p_usage, p_allocation_type, p_frames_drawn, false);
 }
@@ -2587,6 +2718,13 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 	// A micromap build reads its states and triangle array at device addresses that are multiples of 256
 	// (VUID-vkCmdBuildMicromapsEXT-pInfos-07515), which the memory requirements don't carry.
 	const VkDeviceSize min_address_alignment = p_usage.has_flag(BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT) ? 256 : 0;
+
+	if (!p_as_build_pool && _buffer_can_share(p_size, p_usage, p_allocation_type)) {
+		const BufferID range = _shared_buffer_range_create(p_size, p_usage, alignment);
+		if (range) {
+			return range;
+		}
+	}
 
 	const size_t original_size = p_size;
 	if (p_usage.has_flag(BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT)) {
@@ -2711,6 +2849,7 @@ bool RenderingDeviceDriverVulkan::buffer_set_texel_format(BufferID p_buffer, Dat
 	BufferInfo *buf_info = (BufferInfo *)p_buffer.id;
 
 	DEV_ASSERT(!buf_info->vk_view);
+	DEV_ASSERT(buf_info->shared == nullptr); // Texel buffers are never ranges of a shared buffer.
 
 	VkBufferViewCreateInfo view_create_info = {};
 	view_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO;
@@ -2726,6 +2865,11 @@ bool RenderingDeviceDriverVulkan::buffer_set_texel_format(BufferID p_buffer, Dat
 
 void RenderingDeviceDriverVulkan::buffer_free(BufferID p_buffer) {
 	BufferInfo *buf_info = (BufferInfo *)p_buffer.id;
+	if (buf_info->shared != nullptr) {
+		_shared_buffer_range_free(buf_info);
+		VersatileResource::free(resources_allocator, buf_info);
+		return;
+	}
 	if (buf_info->vk_view) {
 		vkDestroyBufferView(vk_device, buf_info->vk_view, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_BUFFER_VIEW));
 	}
@@ -3589,9 +3733,10 @@ void RenderingDeviceDriverVulkan::command_pipeline_barrier(
 		vk_buffer_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 		vk_buffer_barriers[i].srcAccessMask = _rd_to_vk_access_flags(p_buffer_barriers[i].src_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
 		vk_buffer_barriers[i].dstAccessMask = _rd_to_vk_access_flags(p_buffer_barriers[i].dst_access) & ~VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-		vk_buffer_barriers[i].buffer = ((const BufferInfo *)p_buffer_barriers[i].buffer.id)->vk_buffer;
-		vk_buffer_barriers[i].offset = p_buffer_barriers[i].offset;
-		vk_buffer_barriers[i].size = p_buffer_barriers[i].size;
+		const BufferInfo *buf_info = (const BufferInfo *)p_buffer_barriers[i].buffer.id;
+		vk_buffer_barriers[i].buffer = buf_info->vk_buffer;
+		vk_buffer_barriers[i].offset = buf_info->offset + p_buffer_barriers[i].offset;
+		vk_buffer_barriers[i].size = _buffer_range_size(buf_info, p_buffer_barriers[i].offset, p_buffer_barriers[i].size);
 	}
 
 	VkImageMemoryBarrier *vk_image_barriers = ALLOCA_ARRAY(VkImageMemoryBarrier, p_texture_barriers.size());
@@ -3646,9 +3791,10 @@ void RenderingDeviceDriverVulkan::command_pipeline_barrier(
 		vk_accel_barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 		vk_accel_barriers[i].srcAccessMask = src_access;
 		vk_accel_barriers[i].dstAccessMask = dst_access;
-		vk_accel_barriers[i].buffer = ((const BufferInfo *)accel_info->buffer.id)->vk_buffer;
-		vk_accel_barriers[i].offset = p_acceleration_structure_barriers[i].offset;
-		vk_accel_barriers[i].size = p_acceleration_structure_barriers[i].size;
+		const BufferInfo *buf_info = (const BufferInfo *)accel_info->buffer.id;
+		vk_accel_barriers[i].buffer = buf_info->vk_buffer;
+		vk_accel_barriers[i].offset = buf_info->offset + p_acceleration_structure_barriers[i].offset;
+		vk_accel_barriers[i].size = _buffer_range_size(buf_info, p_acceleration_structure_barriers[i].offset, p_acceleration_structure_barriers[i].size);
 	}
 
 #if PRINT_NATIVE_COMMANDS
@@ -5833,6 +5979,7 @@ RDD::UniformSetID RenderingDeviceDriverVulkan::uniform_set_create(VectorView<Bou
 				VkDescriptorBufferInfo *vk_buf_info = ALLOCA_SINGLE(VkDescriptorBufferInfo);
 				*vk_buf_info = {};
 				vk_buf_info->buffer = buf_info->vk_buffer;
+				vk_buf_info->offset = buf_info->offset;
 				vk_buf_info->range = buf_info->size;
 
 				ERR_FAIL_COND_V_MSG(buf_info->is_dynamic(), UniformSetID(),
@@ -5846,6 +5993,7 @@ RDD::UniformSetID RenderingDeviceDriverVulkan::uniform_set_create(VectorView<Bou
 				VkDescriptorBufferInfo *vk_buf_info = ALLOCA_SINGLE(VkDescriptorBufferInfo);
 				*vk_buf_info = {};
 				vk_buf_info->buffer = buf_info->vk_buffer;
+				vk_buf_info->offset = buf_info->offset;
 				vk_buf_info->range = buf_info->size;
 
 				ERR_FAIL_COND_V_MSG(!buf_info->is_dynamic(), UniformSetID(),
@@ -5862,6 +6010,7 @@ RDD::UniformSetID RenderingDeviceDriverVulkan::uniform_set_create(VectorView<Bou
 				VkDescriptorBufferInfo *vk_buf_info = ALLOCA_SINGLE(VkDescriptorBufferInfo);
 				*vk_buf_info = {};
 				vk_buf_info->buffer = buf_info->vk_buffer;
+				vk_buf_info->offset = buf_info->offset;
 				vk_buf_info->range = buf_info->size;
 
 				ERR_FAIL_COND_V_MSG(buf_info->is_dynamic(), UniformSetID(),
@@ -5875,6 +6024,7 @@ RDD::UniformSetID RenderingDeviceDriverVulkan::uniform_set_create(VectorView<Bou
 				VkDescriptorBufferInfo *vk_buf_info = ALLOCA_SINGLE(VkDescriptorBufferInfo);
 				*vk_buf_info = {};
 				vk_buf_info->buffer = buf_info->vk_buffer;
+				vk_buf_info->offset = buf_info->offset;
 				vk_buf_info->range = buf_info->size;
 
 				ERR_FAIL_COND_V_MSG(!buf_info->is_dynamic(), UniformSetID(),
@@ -6151,14 +6301,24 @@ static void _texture_copy_region_to_vk(const RDD::TextureCopyRegion &p_copy_regi
 void RenderingDeviceDriverVulkan::command_clear_buffer(CommandBufferID p_cmd_buffer, BufferID p_buffer, uint64_t p_offset, uint64_t p_size) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_buffer.id;
-	vkCmdFillBuffer(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_size, 0);
+	vkCmdFillBuffer(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, _buffer_range_size(buf_info, p_offset, p_size), 0);
 }
 
 void RenderingDeviceDriverVulkan::command_copy_buffer(CommandBufferID p_cmd_buffer, BufferID p_src_buffer, BufferID p_dst_buffer, VectorView<BufferCopyRegion> p_regions) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *src_buf_info = (const BufferInfo *)p_src_buffer.id;
 	const BufferInfo *dst_buf_info = (const BufferInfo *)p_dst_buffer.id;
-	vkCmdCopyBuffer(command_buffer->vk_command_buffer, src_buf_info->vk_buffer, dst_buf_info->vk_buffer, p_regions.size(), (const VkBufferCopy *)p_regions.ptr());
+	const VkBufferCopy *vk_regions = (const VkBufferCopy *)p_regions.ptr();
+	if (src_buf_info->offset != 0 || dst_buf_info->offset != 0) {
+		VkBufferCopy *moved_regions = ALLOCA_ARRAY(VkBufferCopy, p_regions.size());
+		for (uint32_t i = 0; i < p_regions.size(); i++) {
+			moved_regions[i] = vk_regions[i];
+			moved_regions[i].srcOffset += src_buf_info->offset;
+			moved_regions[i].dstOffset += dst_buf_info->offset;
+		}
+		vk_regions = moved_regions;
+	}
+	vkCmdCopyBuffer(command_buffer->vk_command_buffer, src_buf_info->vk_buffer, dst_buf_info->vk_buffer, p_regions.size(), vk_regions);
 }
 
 void RenderingDeviceDriverVulkan::command_copy_texture(CommandBufferID p_cmd_buffer, TextureID p_src_texture, TextureLayout p_src_texture_layout, TextureID p_dst_texture, TextureLayout p_dst_texture_layout, VectorView<TextureCopyRegion> p_regions) {
@@ -6273,6 +6433,9 @@ void RenderingDeviceDriverVulkan::command_copy_buffer_to_texture(CommandBufferID
 		ERR_PRINT("TEXTURE_USAGE_TRANSIENT_BIT p_dst_texture must not be used in command_copy_buffer_to_texture.");
 	}
 #endif
+	for (uint32_t i = 0; i < p_regions.size(); i++) {
+		vk_copy_regions[i].bufferOffset += buf_info->offset;
+	}
 	vkCmdCopyBufferToImage(command_buffer->vk_command_buffer, buf_info->vk_buffer, tex_info->vk_view_create_info.image, RD_TO_VK_LAYOUT[p_dst_texture_layout], p_regions.size(), vk_copy_regions);
 }
 
@@ -6296,6 +6459,9 @@ void RenderingDeviceDriverVulkan::command_copy_texture_to_buffer(CommandBufferID
 		ERR_PRINT("TEXTURE_USAGE_TRANSIENT_BIT p_src_texture must not be used in command_copy_texture_to_buffer.");
 	}
 #endif
+	for (uint32_t i = 0; i < p_regions.size(); i++) {
+		vk_copy_regions[i].bufferOffset += buf_info->offset;
+	}
 	vkCmdCopyImageToBuffer(command_buffer->vk_command_buffer, tex_info->vk_view_create_info.image, RD_TO_VK_LAYOUT[p_src_texture_layout], buf_info->vk_buffer, p_regions.size(), vk_copy_regions);
 }
 
@@ -6833,17 +6999,17 @@ void RenderingDeviceDriverVulkan::command_render_draw_indexed_indirect(CommandBu
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	if (lavapipe_count_ones) {
 		const BufferInfo *ones_info = (const BufferInfo *)lavapipe_count_ones.id;
-		vkCmdDrawIndexedIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, ones_info->vk_buffer, 0, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndexedIndirectCommand))));
+		vkCmdDrawIndexedIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, ones_info->vk_buffer, ones_info->offset, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndexedIndirectCommand))));
 		return;
 	}
-	vkCmdDrawIndexedIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
+	vkCmdDrawIndexedIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, p_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_indexed_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *indirect_buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	const BufferInfo *count_buf_info = (const BufferInfo *)p_count_buffer.id;
-	vkCmdDrawIndexedIndirectCount(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
+	vkCmdDrawIndexedIndirectCount(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, indirect_buf_info->offset + p_offset, count_buf_info->vk_buffer, count_buf_info->offset + p_count_buffer_offset, p_max_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
@@ -6851,17 +7017,17 @@ void RenderingDeviceDriverVulkan::command_render_draw_indirect(CommandBufferID p
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	if (lavapipe_count_ones) {
 		const BufferInfo *ones_info = (const BufferInfo *)lavapipe_count_ones.id;
-		vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, ones_info->vk_buffer, 0, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndirectCommand))));
+		vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, ones_info->vk_buffer, ones_info->offset, p_draw_count, MAX(p_stride, uint32_t(sizeof(VkDrawIndirectCommand))));
 		return;
 	}
-	vkCmdDrawIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
+	vkCmdDrawIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, p_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *indirect_buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	const BufferInfo *count_buf_info = (const BufferInfo *)p_count_buffer.id;
-	vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
+	vkCmdDrawIndirectCount(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, indirect_buf_info->offset + p_offset, count_buf_info->vk_buffer, count_buf_info->offset + p_count_buffer_offset, p_max_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks(CommandBufferID p_cmd_buffer, uint32_t p_x, uint32_t p_y, uint32_t p_z) {
@@ -6872,14 +7038,14 @@ void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks(CommandBufferID
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
-	device_functions.CmdDrawMeshTasksIndirectEXT(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_draw_count, p_stride);
+	device_functions.CmdDrawMeshTasksIndirectEXT(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, p_draw_count, p_stride);
 }
 
 void RenderingDeviceDriverVulkan::command_render_draw_mesh_tasks_indirect_count(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, BufferID p_count_buffer, uint64_t p_count_buffer_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *indirect_buf_info = (const BufferInfo *)p_indirect_buffer.id;
 	const BufferInfo *count_buf_info = (const BufferInfo *)p_count_buffer.id;
-	device_functions.CmdDrawMeshTasksIndirectCountEXT(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, p_offset, count_buf_info->vk_buffer, p_count_buffer_offset, p_max_draw_count, p_stride);
+	device_functions.CmdDrawMeshTasksIndirectCountEXT(command_buffer->vk_command_buffer, indirect_buf_info->vk_buffer, indirect_buf_info->offset + p_offset, count_buf_info->vk_buffer, count_buf_info->offset + p_count_buffer_offset, p_max_draw_count, p_stride);
 }
 
 const RDD::MeshShaderCapabilities &RenderingDeviceDriverVulkan::get_mesh_shader_capabilities() {
@@ -6892,13 +7058,13 @@ void RenderingDeviceDriverVulkan::command_render_bind_vertex_buffers(CommandBuff
 	uint64_t *vk_offsets = ALLOCA_ARRAY(uint64_t, p_binding_count);
 	for (uint32_t i = 0; i < p_binding_count; i++) {
 		const BufferInfo *buf_info = (const BufferInfo *)p_buffers[i].id;
-		uint64_t offset = p_offsets[i];
+		uint64_t offset = buf_info->offset + p_offsets[i];
 		if (buf_info->is_dynamic()) {
 			uint64_t frame_idx = p_dynamic_offsets & 0x3; // Assuming max 4 frames.
 			p_dynamic_offsets >>= 2;
 			offset += frame_idx * buf_info->size;
 		}
-		vk_buffers[i] = ((const BufferInfo *)p_buffers[i].id)->vk_buffer;
+		vk_buffers[i] = buf_info->vk_buffer;
 		vk_offsets[i] = offset;
 	}
 	vkCmdBindVertexBuffers(command_buffer->vk_command_buffer, 0, p_binding_count, vk_buffers, vk_offsets);
@@ -6907,7 +7073,7 @@ void RenderingDeviceDriverVulkan::command_render_bind_vertex_buffers(CommandBuff
 void RenderingDeviceDriverVulkan::command_render_bind_index_buffer(CommandBufferID p_cmd_buffer, BufferID p_buffer, IndexBufferFormat p_format, uint64_t p_offset) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_buffer.id;
-	vkCmdBindIndexBuffer(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset, p_format == INDEX_BUFFER_FORMAT_UINT16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+	vkCmdBindIndexBuffer(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, p_format == INDEX_BUFFER_FORMAT_UINT16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
 }
 
 void RenderingDeviceDriverVulkan::command_render_set_blend_constants(CommandBufferID p_cmd_buffer, const Color &p_constants) {
@@ -7791,6 +7957,7 @@ bool RenderingDeviceDriverVulkan::_acceleration_structure_create_storage(VkAccel
 	accel_create_info.type = p_type;
 	accel_create_info.size = p_size;
 	accel_create_info.buffer = ((const BufferInfo *)buffer.id)->vk_buffer;
+	accel_create_info.offset = ((const BufferInfo *)buffer.id)->offset;
 	VkAccelerationStructureKHR vk_acceleration_structure = VK_NULL_HANDLE;
 	VkResult err = device_functions.CreateAccelerationStructureKHR(vk_device, &accel_create_info, nullptr, &vk_acceleration_structure);
 	if (err) {
@@ -8079,7 +8246,7 @@ RDD::MicromapID RenderingDeviceDriverVulkan::micromap_create(BufferID p_storage,
 	VkMicromapCreateInfoEXT create_info = {};
 	create_info.sType = VK_STRUCTURE_TYPE_MICROMAP_CREATE_INFO_EXT;
 	create_info.buffer = ((const BufferInfo *)p_storage.id)->vk_buffer;
-	create_info.offset = 0;
+	create_info.offset = ((const BufferInfo *)p_storage.id)->offset;
 	create_info.size = size_info.micromapSize;
 	create_info.type = VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT;
 	const VkResult err = vkCreateMicromapEXT(vk_device, &create_info, nullptr, &micromap_info->vk_micromap);
@@ -9447,7 +9614,7 @@ void RenderingDeviceDriverVulkan::command_compute_dispatch(CommandBufferID p_cmd
 void RenderingDeviceDriverVulkan::command_compute_dispatch_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_indirect_buffer.id;
-	vkCmdDispatchIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, p_offset);
+	vkCmdDispatchIndirect(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset);
 }
 
 // ----- PIPELINE -----
@@ -10159,7 +10326,9 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 		} break;
 		case OBJECT_TYPE_BUFFER: {
 			const BufferInfo *buf_info = (const BufferInfo *)p_driver_id.id;
-			_set_object_name(VK_OBJECT_TYPE_BUFFER, (uint64_t)buf_info->vk_buffer, p_name);
+			if (buf_info->shared == nullptr) {
+				_set_object_name(VK_OBJECT_TYPE_BUFFER, (uint64_t)buf_info->vk_buffer, p_name);
+			}
 			if (buf_info->vk_view) {
 				_set_object_name(VK_OBJECT_TYPE_BUFFER_VIEW, (uint64_t)buf_info->vk_view, p_name + " View");
 			}
@@ -10303,6 +10472,14 @@ void RenderingDeviceDriverVulkan::get_allocator_free_ranges(uint32_t &r_range_co
 		r_range_count += stats.memoryHeap[i].unusedRangeCount;
 		r_largest_range = MAX(r_largest_range, uint64_t(stats.memoryHeap[i].unusedRangeSizeMax));
 	}
+}
+
+void RenderingDeviceDriverVulkan::get_shared_buffer_info(uint64_t &r_used_bytes, uint32_t &r_range_count, uint64_t &r_shared_bytes, uint32_t &r_shared_count) {
+	MutexLock lock(shared_buffers_mutex);
+	r_used_bytes = shared_buffers_used;
+	r_range_count = shared_buffers_range_count;
+	r_shared_bytes = shared_buffers_size;
+	r_shared_count = shared_buffers_count;
 }
 
 void RenderingDeviceDriverVulkan::get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) {
@@ -10597,6 +10774,7 @@ RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {
 		buffer_free(lavapipe_count_ones);
 	}
 
+	_shared_buffer_pools_finalize();
 	while (as_build_pools.size()) {
 		HashMap<uint32_t, VmaPool>::Iterator E = as_build_pools.begin();
 		vmaDestroyPool(allocator, E->value);

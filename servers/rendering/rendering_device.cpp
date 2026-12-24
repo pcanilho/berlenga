@@ -10111,6 +10111,14 @@ void RenderingDevice::_log_memory_report() {
 			print_line(vformat("  free inside blocks: %d ranges, largest %.1f MB, mean %.2f MB.", free_ranges, largest_free * mb,
 					free_bytes > 0 ? double(free_bytes) / free_ranges * mb : 0.0));
 		}
+		uint64_t shared_used = 0;
+		uint32_t shared_ranges = 0;
+		uint64_t shared_bytes = 0;
+		uint32_t shared_count = 0;
+		driver->get_shared_buffer_info(shared_used, shared_ranges, shared_bytes, shared_count);
+		if (shared_count > 0) {
+			print_line(vformat("  small buffers: %d, %.1f MB, in %d shared buffers of %.1f MB.", shared_ranges, shared_used * mb, shared_count, shared_bytes * mb));
+		}
 	}
 	const uint32_t shown = MIN(entries.size(), 32u);
 	for (uint32_t i = 0; i < shown; i++) {
