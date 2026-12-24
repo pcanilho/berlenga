@@ -2593,7 +2593,7 @@ void main() {
 #elif defined(RT_EXECUTE_AGAIN_EMULATED)
 						// tools/lavapipe/execute-again.patch: a trace with an empty mask runs the last hit again, at the record
 						// given as the miss index.
-						traceRayEXT(tlas, trace_flags, 0u, 0u, 0u, light_record, ray_origin, t_min, ray_dir, t_trace, 0);
+						traceRayEXT(tlas, trace_flags, 0u, 0u, RT_SBT_STRIDE, light_record, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
 						break;
 					}
