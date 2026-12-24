@@ -10275,13 +10275,28 @@ void RockField3D::_obstacle_load(const String &p_base, LocalVector<Vector3i> &r_
 	}
 }
 
-// Main thread: keeps the cells of a piece from p_got that are not kept yet (a get_obstacles() can have placed some while
-// a request was on its way), and remembers the piece they come back from. p_stored: the world cache has the piece.
+// Kept, or in a piece that went and comes back whole when it is asked for.
+bool RockField3D::_obstacle_known(const Vector3i &p_key) const {
+	if (obstacle_cache.has(p_key)) {
+		return true;
+	}
+	if (const LocalVector<ObstacleSource> *sources = obstacle_sources.getptr(rf_obstacle_zone(p_key, _cell_size(Layer(p_key.x))))) {
+		for (const ObstacleSource &source : *sources) {
+			if (!source.held && source.cells.has(p_key)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// Main thread: keeps the cells of a piece from p_got that are not known yet (a get_obstacles() can have placed some while
+// a request was on its way, and they can have gone again since: no cell is in two pieces), and remembers the piece they come back from. p_stored: the world cache has the piece.
 // p_base: empty where nothing can be stored.
 void RockField3D::_obstacle_take(ObstacleSource &p_piece, bool p_stored, const String &p_base, HashMap<Vector3i, ObstacleCell> &p_got) {
 	LocalVector<Vector3i> fresh;
 	for (const Vector3i &k : p_piece.cells) {
-		if (!obstacle_cache.has(k)) {
+		if (!_obstacle_known(k)) {
 			_keep_obstacles(k, std::move(p_got[k]));
 			fresh.push_back(k);
 		}
@@ -10504,7 +10519,7 @@ void RockField3D::_obstacle_requests_finish() {
 			_obstacle_take(piece, false, base, job->got);
 		}
 		for (KeyValue<Vector3i, ObstacleCell> &kv : job->got) {
-			if (!obstacle_cache.has(kv.key)) { // (Without the world cache there are no pieces.)
+			if (!_obstacle_known(kv.key)) { // (Without the world cache there are no pieces.)
 				_keep_obstacles(kv.key, std::move(kv.value));
 			}
 			if (ObstacleZone *zone = obstacle_zones.getptr(rf_obstacle_zone(kv.key, _cell_size(Layer(kv.key.x))))) {
