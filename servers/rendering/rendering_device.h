@@ -510,6 +510,18 @@ public:
 		Vector<uint8_t> landed; // As in BufferGetDataRequest, each region in its place.
 	};
 
+	// A callback may ask for the next download. The lists it would go into are being read out then, and the frame's commands
+	// may not have begun, so it is recorded once they have.
+	struct DownloadAskedLanding {
+		RID rid;
+		Callable callback;
+		uint32_t offset_or_layer = 0;
+		uint32_t size = 0;
+		bool texture = false;
+	};
+	LocalVector<DownloadAskedLanding> downloads_asked_landing;
+	bool downloads_landing = false;
+
 public:
 	struct TextureView {
 		DataFormat format_override = DATA_FORMAT_MAX; // // Means, use same as format.
