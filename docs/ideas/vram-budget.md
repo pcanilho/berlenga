@@ -151,7 +151,7 @@ Snow's kept tiles (16 MB) work the same way.
   its own, is missing on many phones, and saves nothing over a buffer whose slots are filled from the front.
 
 Measured on lavapipe with `docs/bench/ground -- --test=buffers` (soil, both fields; buffers with the bench's own patch):
-209 to 70 MB dry, 4.5 MB for 80 kept tiles, 36 MB with the first water. The 64 prints and the 3 l of water come back
+209 to 70 MB dry, 4.5 MB for the kept tiles of 64 prints, 36 MB with the first water. The 64 prints and the 3 l of water come back
 from the kept tiles as they were. The step that makes the water's buffers took no longer than the steps around it.
 
 ## Reductions, largest first
