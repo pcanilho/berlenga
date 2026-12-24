@@ -495,6 +495,7 @@ void RendererCanvasRenderRD::_precompile_note_key(const PipelineKey &p_key) {
 	precompile.templates.push_back(key);
 	for (CanvasShaderData *shader_data : precompile.shaders) {
 		if (shader_data->version.is_valid()) {
+			shader.canvas_shader.version_is_group_compiled(shader_data->version, 0); // See _precompile_shader().
 			shader_data->pipeline_hash_map.compile_pipeline(key, hash, RSE::PIPELINE_SOURCE_CANVAS, false);
 		}
 	}
@@ -505,6 +506,9 @@ void RendererCanvasRenderRD::_precompile_shader(CanvasShaderData *p_shader) {
 		return;
 	}
 	MutexLock lock(shader.mutex);
+	// Starts the new code's shaders here, without waiting for them. Left to the first background pipeline, that frees the old
+	// code's shaders on its worker thread, which RenderingDevice refuses, so each edit leaked them.
+	shader.canvas_shader.version_is_group_compiled(p_shader->version, 0);
 	for (const PipelineKey &key : precompile.templates) {
 		p_shader->pipeline_hash_map.compile_pipeline(key, key.hash(), RSE::PIPELINE_SOURCE_CANVAS, false);
 	}
@@ -1590,6 +1594,10 @@ void RendererCanvasRenderRD::CanvasShaderData::_create_pipeline(PipelineKey p_pi
 void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	//compile
 
+	// First, and without shader.mutex: a pipeline of the old code may still be compiling in the background, from the version
+	// and the modes set below, and it takes that lock.
+	pipeline_hash_map.clear_pipelines();
+
 	code = p_code;
 	ubo_size = 0;
 	uniforms.clear();
@@ -1626,9 +1634,12 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	actions.uniforms = &uniforms;
 
 	RendererCanvasRenderRD *canvas_singleton = static_cast<RendererCanvasRenderRD *>(RendererCanvasRender::singleton);
-	MutexLock lock(canvas_singleton->shader.mutex);
+	Error err = OK;
+	{
+		MutexLock lock(canvas_singleton->shader.mutex);
+		err = canvas_singleton->shader.compiler.compile(RSE::SHADER_CANVAS_ITEM, code, &actions, path, gen_code);
+	}
 
-	Error err = canvas_singleton->shader.compiler.compile(RSE::SHADER_CANVAS_ITEM, code, &actions, path, gen_code);
 	if (err != OK) {
 		if (version.is_valid()) {
 			canvas_singleton->shader.canvas_shader.version_free(version);
@@ -1639,8 +1650,6 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 
 	uses_screen_texture_mipmaps = gen_code.uses_screen_texture_mipmaps;
 	uses_screen_texture = gen_code.uses_screen_texture;
-
-	pipeline_hash_map.clear_pipelines();
 
 	if (version.is_null()) {
 		version = canvas_singleton->shader.canvas_shader.version_create(false);
