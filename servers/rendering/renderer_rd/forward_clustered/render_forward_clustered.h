@@ -1652,6 +1652,7 @@ protected:
 			float sw_pixel_scale; // pixels a world unit covers at view depth 1
 			float sw_max_edge; // rendering/gpu_driven/software_raster_max_edge_px
 			// Flag 128: the visibility resolve shades it, so it is not culled again for the colour pass.
+			// Flag 256: its vertices move by nobody knows how much, so its margin is a guess of a third of the mesh.
 			// Flag 64: a lone mesh of a joined draw, whose jobs follow each other and share count_slot and command_offset.
 			float lod_light[4]; // MultiMeshCullJobRD::lod_light
 		};

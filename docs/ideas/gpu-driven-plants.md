@@ -939,6 +939,32 @@ fails when a vertex leaves its box: change it with the shader.
 A field of 1,600 plants behind a wall: the picture is the same to the bit, the camera's triangles 602,000 to 383,000 after
 the occlusion test, the sun's cascades 4.84 to 3.53 and 7.45 to 4.48 million (levels as of 24 Dec, bent poses too).
 
+### The box a landscape's cluster is culled by (24 Dec)
+
+The landscape draws its blocks by clusters, and its material eases relief in and out in `vertex()`. Nobody had said how far, so
+each cluster's sphere grew by 0.33 of the block's longest side: 85 m on a block 256 m wide, more than the cluster itself. The
+camera and the sun's cascades then kept clusters far outside their view and behind ridges.
+
+`Landscape3D` now declares the way its vertices go (`RenderingServer.mesh_set_motion_bounds()`), as Unreal's Max World Position
+Offset Displacement does for Nanite's clusters: 1 m for the skirt under `GroundSurface3D`'s patch and half a terracette's rise,
+and on a block with cliffs the relief measured as the block is built and what is left of it as it eases back. The ground's one
+material is an override, and a mesh declares for its own materials only; an instance that states its own motion
+(`instance_geometry_set_motion_bound()`), as the landscape's do, now keeps the declaration under an override, in Forward+
+and Mobile. Another material on the landscape gets the old margin, or none if it has no `vertex()`.
+
+Counted in `docs/bench/landscape_edits` (`view.gd --raster --only-after --uplift=2`, cliffs, 480 x 270), thousand triangles after the cull:
+
+| View | A third of the block | Declared |
+| --- | --- | --- |
+| Camera | 57 | 28 |
+| Sun, its largest draw | 42 | 28 |
+| Sun, the five others | 115 | 117 |
+
+The picture is the same to the bit. A view that covers its blocks whole gains nothing, and two grew by one or two thousand:
+the blocks' boxes now hold the eased relief, so a few more blocks pass the coarse test.
+
+`cluster_jobs_guessed` in the performance feature counters says how many cluster jobs still have the guessed margin.
+
 ### Later: visibility buffer
 
 Paulo chose both (6 Dec): after 5c, a visibility buffer for opaque standard, terrain and rock materials, custom
