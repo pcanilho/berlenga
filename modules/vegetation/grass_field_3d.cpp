@@ -4923,6 +4923,10 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	const float size = RING_TILE * float(1 << level);
 	const Rect2 rect(p_key.x * size, p_key.y * size, size, size);
 	const bool rocks = !obstacle_grid.is_empty();
+	VegetationObstaclePatch rock_patch; // As the near tiles': the same answers without a hashed look-up per blade.
+	if (rocks) {
+		rock_patch.build(obstacle_grid, rect, OBSTACLE_MARGIN, MAX(size / 64.0f, 1.0f));
+	}
 	const bool holed = !holes.is_empty() && holes.any_in(rect.grow(OBSTACLE_MARGIN));
 	const bool excluded = !exclusions.is_empty() && exclusions.any_in(rect);
 	const bool fielded = crop_mask.any_in(rect);
@@ -5020,7 +5024,7 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 			if (p_map && !map_rect.has_point(q)) {
 				continue;
 			}
-			if (rocks && obstacle_grid.blocks(q, OBSTACLE_MARGIN)) {
+			if (rocks && rock_patch.blocks(q)) {
 				continue;
 			}
 			if (fielded && crop_mask.contains(q)) {
