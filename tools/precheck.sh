@@ -547,6 +547,15 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# pipelines compiled ahead, not at their first draw.
 	[ "$(grep -c 'pipelines compiled at draw time: 0$' "$OUT/smoke_mobile_mobile_lit.log")" = 2 ] || m_fail="$m_fail late_pipelines"
 	grep -q 'DYNRES forced scale' "$OUT/smoke_mobile_dynres_part.log" || m_fail="$m_fail dynres_never_scaled"
+	# The editor on an empty project: its grid draws after the sky, so the sky's radiance slice is bound before the whole map.
+	mkdir -p "$OUT/smoke_editor"
+	printf 'config_version=5\n[application]\nconfig/name="Empty"\n[rendering]\nrenderer/rendering_method="mobile"\n' >"$OUT/smoke_editor/project.godot"
+	launch_watched 600 300 "$OUT/smoke_mobile_editor.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --editor --path "$OUT/smoke_editor" \
+		--rendering-driver vulkan --rendering-method mobile --quit-after 150
+	rc=$?
+	if [ $rc -ne 0 ] || grep -qE "$BAD_M" "$OUT/smoke_mobile_editor.log"; then
+		m_fail="$m_fail editor(rc=$rc)"
+	fi
 	bench_restore docs/bench/mobile_smoke
 	# Page requests come from what is seen: a draw that writes them is depth tested late, so a hidden surface runs too.
 	bench_snapshot docs/bench/phone_ground
@@ -577,7 +586,7 @@ $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/sm
 	if [ -n "$m_fail" ]; then
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
-		result PASS "smoke Mobile renderer (27 stills against Forward+ or their own reference, 12 at dynamic resolution, Compatibility drew, no shader or graph errors)"
+		result PASS "smoke Mobile renderer (27 stills against Forward+ or their own reference, 12 at dynamic resolution, Compatibility drew, the editor opened, no shader or graph errors)"
 	fi
 fi
 

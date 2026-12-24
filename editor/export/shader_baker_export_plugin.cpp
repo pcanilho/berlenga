@@ -241,13 +241,14 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 	if (!tasks_cancelled) {
 		String file_cache_path = shader_cache_export_path.path_join("file_cache");
 		Ref<FileAccess> cache_list_access = FileAccess::open(file_cache_path, FileAccess::READ_WRITE);
+		const bool has_list = cache_list_access.is_valid(); // A new list is opened for writing only, and can't be read.
 		if (cache_list_access.is_null()) {
 			cache_list_access = FileAccess::open(file_cache_path, FileAccess::WRITE);
 		}
 
 		if (cache_list_access.is_valid()) {
 			String cache_list_line;
-			while (cache_list_line = cache_list_access->get_line(), !cache_list_line.is_empty()) {
+			while (has_list && (cache_list_line = cache_list_access->get_line(), !cache_list_line.is_empty())) {
 				// Only add if it wasn't already added.
 				if (!shader_paths_processed.has(cache_list_line)) {
 					PackedByteArray cache_file_bytes = FileAccess::get_file_as_bytes(shader_cache_export_path.path_join(cache_list_line));
