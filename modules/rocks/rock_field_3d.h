@@ -191,6 +191,7 @@ private:
 	String _obstacle_name(const String &p_base, const LocalVector<Vector3i> &p_cells) const;
 	static bool _obstacle_read(const ObstacleSource &p_source, HashMap<Vector3i, ObstacleCell> &r_got);
 	void _obstacle_load(const String &p_base, LocalVector<Vector3i> &r_cells, LocalVector<ObstacleSource> &r_loaded, LocalVector<ObstacleSource> &r_new, HashMap<Vector3i, ObstacleCell> &r_got) const;
+	bool _obstacle_over(const ObstacleSource &p_piece, const Rect2 &p_rect) const;
 	bool _obstacle_known(const Vector3i &p_key) const;
 	void _obstacle_take(ObstacleSource &p_piece, bool p_stored, const String &p_base, HashMap<Vector3i, ObstacleCell> &p_got);
 	void _obstacle_back(const ObstacleSource &p_piece, bool p_read, HashMap<Vector3i, ObstacleCell> &p_got);

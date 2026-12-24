@@ -10275,6 +10275,19 @@ void RockField3D::_obstacle_load(const String &p_base, LocalVector<Vector3i> &r_
 	}
 }
 
+// Whether a piece has a cell over the rect.
+bool RockField3D::_obstacle_over(const ObstacleSource &p_piece, const Rect2 &p_rect) const {
+	const real_t cs = _cell_size(Layer(p_piece.cells[0].x));
+	const Vector2i from = (p_rect.position / cs).floor();
+	const Vector2i to = (p_rect.get_end() / cs).floor();
+	for (const Vector3i &k : p_piece.cells) {
+		if (k.y >= from.x && k.y <= to.x && k.z >= from.y && k.z <= to.y) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Kept, or in a piece that went and comes back whole when it is asked for.
 bool RockField3D::_obstacle_known(const Vector3i &p_key) const {
 	if (obstacle_cache.has(p_key)) {
@@ -10519,7 +10532,7 @@ void RockField3D::_obstacle_requests_finish() {
 			_obstacle_take(piece, false, base, job->got);
 		}
 		for (KeyValue<Vector3i, ObstacleCell> &kv : job->got) {
-			if (!_obstacle_known(kv.key)) { // (Without the world cache there are no pieces.)
+			if (job->base.is_empty() && !_obstacle_known(kv.key)) { // (Without the world cache there are no pieces.)
 				_keep_obstacles(kv.key, std::move(kv.value));
 			}
 			if (ObstacleZone *zone = obstacle_zones.getptr(rf_obstacle_zone(kv.key, _cell_size(Layer(kv.key.x))))) {
@@ -10570,7 +10583,7 @@ bool RockField3D::request_obstacles(const Rect2 &p_rect) {
 		const LocalVector<ObstacleSource> *sources = obstacle_sources.getptr(p_zone);
 		for (uint32_t i = 0; sources && i < sources->size(); i++) {
 			const ObstacleSource &source = (*sources)[i];
-			if (source.held || obstacle_waiting.has(source.cells[0])) {
+			if (source.held || obstacle_waiting.has(source.cells[0]) || !_obstacle_over(source, p_rect)) {
 				continue;
 			}
 			if (!job) {
@@ -10614,12 +10627,12 @@ void RockField3D::_ensure_obstacles(const Rect2 &p_rect) {
 	uint64_t t_key = t_start, t_load = t_start;
 	obstacle_query++;
 	HashMap<Vector3i, ObstacleCell> got;
-	// The pieces of zones that went, back from the world cache as they were.
+	// The pieces of zones that went and have a cell here, back from the world cache as they were.
 	LocalVector<ObstacleSource> went;
 	_visit_obstacle_zones(p_rect, [&](const Vector3i &p_zone) {
 		if (const LocalVector<ObstacleSource> *sources = obstacle_sources.getptr(p_zone)) {
 			for (const ObstacleSource &source : *sources) {
-				if (!source.held) {
+				if (!source.held && _obstacle_over(source, p_rect)) {
 					went.push_back(source);
 				}
 			}
