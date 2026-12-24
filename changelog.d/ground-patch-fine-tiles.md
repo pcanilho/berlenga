@@ -3,3 +3,6 @@
 
 ### Added
 - `RenderingServer.mesh_surface_set_index_count()` draws only the first part of a surface's index buffer, for meshes whose triangle count changes at run time.
+
+### Fixed
+- Terrain: the steep walls of footprints in soil no longer take the rock layer (dark strokes inside prints).
