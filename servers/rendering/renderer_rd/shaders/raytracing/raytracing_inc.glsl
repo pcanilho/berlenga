@@ -715,8 +715,12 @@ bool rt_ray_is_primary(uint packed) {
 }
 
 // The hit SBT holds four records a hit group slot (SceneShaderRaytracing::RT_SBT_RAY_TYPES): traceRayEXT's
-// sbtRecordOffset, with stride 0. Rays that are not primary take the bounce hit groups when the setting is on,
+// sbtRecordOffset. Rays that are not primary take the bounce hit groups when the setting is on,
 // past a diffuse scatter the diffuse ones (the bounce group again where a material has none).
+// The records' stride is four as well: geometry g of a BLAS takes the g-th slot after its instance's. The first
+// RT_SBT_DEFAULT_RECORDS are all the default material's hit group (slot 0).
+#define RT_SBT_STRIDE 4u
+#define RT_SBT_DEFAULT_RECORDS 256u
 #define RT_SBT_RAY_TYPE_BOUNCE 1u
 #define RT_SBT_RAY_TYPE_CHEAP 2u // the camera segment's first try; the camera's own hit group where a material has no cheap one
 #define RT_SBT_RAY_TYPE_DIFFUSE 3u

@@ -3153,6 +3153,7 @@ private:
 	struct PlantBlas {
 		RID blas;
 		LocalVector<RID> parts; // The parts' entries in merged_mm_pool, one a geometry, and the bakes it was built from.
+		LocalVector<bool> opaque; // The geometries' opacity.
 		LocalVector<uint64_t> serials;
 		LocalVector<RID> part_blas; // The parts' own: another one is another structure.
 		bool captured = false;

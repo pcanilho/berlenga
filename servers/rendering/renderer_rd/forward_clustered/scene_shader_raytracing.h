@@ -238,10 +238,19 @@ public:
 	// rendering/pathtracing/diffuse_hit_groups: rays past a diffuse scatter take the diffuse hit groups.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS = 16384;
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE = 32768; // rendering/pathtracing/sky_ray_by_share.
-	// Hit SBT layout: four records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
-	// group, the bounce one, the cheap one and the diffuse one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must
-	// match raytracing_inc.glsl.
+	// Hit SBT layout: four records a hit group slot, the camera's hit group, the bounce one, the cheap one and the diffuse
+	// one, chosen by traceRayEXT's sbtRecordOffset. sbtRecordStride is four too, so geometry g of a BLAS takes the g-th
+	// slot after its TLAS instance's (rt_sbt_record()): the first RT_SBT_DEFAULT_RUN are all slot 0, for the usual mesh of
+	// several surfaces; then each other slot once, for a BLAS of one geometry; then the runs of get_sbt_run(), for the
+	// rest. Must match raytracing_common_inc.glsl.
 	static constexpr uint32_t RT_SBT_RAY_TYPES = 4;
+	static constexpr uint32_t RT_SBT_DEFAULT_RUN = 64;
+	static constexpr uint32_t RT_SBT_SLOTS = 4096;
+	static constexpr uint32_t RT_SBT_RUN_SLOTS = 4096;
+	static constexpr uint32_t RT_SBT_RECORDS = (RT_SBT_DEFAULT_RUN - 1 + RT_SBT_SLOTS + RT_SBT_RUN_SLOTS) * RT_SBT_RAY_TYPES;
+	// The first record of a slot, or of what get_sbt_run() returned, and back.
+	static constexpr uint32_t rt_sbt_record(uint32_t p_slot) { return (p_slot == 0 ? 0 : p_slot + RT_SBT_DEFAULT_RUN - 1) * RT_SBT_RAY_TYPES; }
+	static constexpr uint32_t rt_sbt_slot(uint32_t p_record) { return p_record < RT_SBT_DEFAULT_RUN * RT_SBT_RAY_TYPES ? 0 : p_record / RT_SBT_RAY_TYPES - RT_SBT_DEFAULT_RUN + 1; }
 	static constexpr uint32_t RT_SBT_RAY_TYPE_BOUNCE = 1;
 	static constexpr uint32_t RT_SBT_RAY_TYPE_CHEAP = 2;
 	static constexpr uint32_t RT_SBT_RAY_TYPE_DIFFUSE = 3;
@@ -778,6 +787,8 @@ public:
 	struct PipelineBundle {
 		RID pipeline; // RD::free_rid on swap (deferred internally).
 		RID hit_sbt; // RD::free_rid on swap.
+		RD::HitShaderBindingTableRange hit_sbt_range;
+		LocalVector<uint32_t> slot_hit_groups; // RT_SBT_RAY_TYPES a live slot: the pipeline's hit group of each ray type.
 		RID base_shader; // Immutable for variant lifetime; uniform_set is bound to this.
 
 		// Parallel to hit_group_slots.
@@ -807,6 +818,16 @@ public:
 	};
 
 	HashMap<uint32_t, PipelineBundle> pipeline_bundles;
+
+	// The hit groups of BLASes with several geometries (get_sbt_run()): slots, one a geometry, run after run. Runs stay for
+	// good: they are few, as they name hit groups and not meshes.
+	struct SBTRun {
+		uint32_t begin = 0;
+		uint32_t count = 0;
+	};
+	LocalVector<uint32_t> sbt_run_slots;
+	HashMap<uint64_t, SBTRun> sbt_runs;
+	void _fill_sbt_records(const PipelineBundle &p_bundle, uint32_t p_first, uint32_t p_count, LocalVector<uint32_t> &r_hit_groups) const;
 	uint64_t bundle_tick = 2; // Advanced once per traced frame by drain_completed_compiles().
 	uint32_t traced_rt_flags = UINT32_MAX;
 	void _mark_bundle_used(PipelineBundle &r_bundle);
@@ -868,6 +889,10 @@ public:
 
 	RID get_raytracing_pipeline(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).pipeline; }
 	RID get_hit_sbt(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).hit_sbt; }
+	// Render thread: the TLAS instance's slot for a BLAS whose geometry g takes hit group slot p_slots[g]. UINT32_MAX when
+	// the table has no room for one more list: trace the geometries in BLASes of their own.
+	uint32_t get_sbt_run(Span<uint32_t> p_slots);
+	uint32_t get_sbt_run(uint32_t p_slot, uint32_t p_count); // p_count geometries, all with one hit group.
 	RID get_pipeline_base_shader(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).base_shader; }
 
 	// Uniform set layout shader (same as base_shader).
