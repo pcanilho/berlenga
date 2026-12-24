@@ -177,7 +177,8 @@ vortices, Raupach, Finnigan and Brunet 1996).
       and Kaplanyan 2019), as every curled leaf's does and a flat one's does not. So the small leaf's normal turns across its
       chord as fast as the real one's would, up to what the limiter takes. In the path tracer, which has none, it stays flat.
     - Needles stand along their mesh's y axis, so each kind is turned first: its longest side is the span. A bundle that laid
-      flat covers under a third of its outline (white pine's five) is one strip, as wide as what its needles show.
+      flat covers under 0.316 of its outline is one strip, as wide as what its needles show. Over 16 variants of every tree, the
+      closest pair is white pine's five needles (0.246 to 0.306) and a rowan's leaf (0.327 to 0.336); next is elder (0.375).
 
     Light of all leaves against full size at scale 0.5 (`docs/bench/blown_leaves`, `light.tscn`; raster 5 seeds, path traced 2;
     blue is nearly all shine):

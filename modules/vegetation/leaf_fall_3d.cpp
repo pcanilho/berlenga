@@ -1027,8 +1027,8 @@ static void _add_shown(const Vector<Face3> &p_faces, const Vector3 &p_view, floa
 }
 
 // A mesh that laid flat covers less than this share of its chord by its span is needles, not a blade: a white
-// pine's bundle of five covers 0.31, and an ash's leaf with its leaflets, the most open of the blades, 0.33.
-static constexpr float NEEDLE_FILL = 0.32f;
+// pine's bundle of five covers 0.25 to 0.31, and a rowan's leaf with its leaflets, the most open of the trees' blades, 0.33.
+static constexpr float NEEDLE_FILL = 0.316f;
 
 // The kind's mesh for leaves a few pixels small: its outline laid flat, so that an instance's y axis alone says how it is lit
 // however its outline is stretched. A tuft of needles is one strip, as long as they are and as wide as all of them. And where

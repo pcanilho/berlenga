@@ -21,6 +21,7 @@ var scale3d := 0.5
 var pt := false
 var sweep := false
 var leaves := 1000
+var trees := false # Few of a pine's needles are drawn.
 var out := ""
 var fall := LeafFall3D.new()
 var cam := Camera3D.new()
@@ -33,6 +34,7 @@ func _ready() -> void:
 		if a.begins_with("--scale="): scale3d = float(a.substr(8))
 		elif a == "--pt": pt = true
 		elif a == "--sweep": sweep = true
+		elif a.begins_with("--tree="): trees = true
 		elif a.begins_with("--leaves="): leaves = int(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
 	seed(1)
@@ -83,7 +85,7 @@ func _ready() -> void:
 	print("LEAVES records: %d compared over 60 frames, %d jumped to another leaf" % [compared, jumps])
 	var blinks := 60.0 * hidden / maxi(flown, 1)
 	print("LEAVES blinks: %d of %d times a leaf in the air was gone in the next frame, %.2f a second for each leaf" % [hidden, flown, blinks])
-	ok = compared > 500 and jumps == 0 and blinks < 0.1
+	ok = compared > (500 if trees else 4000) and jumps == 0 and blinks < 0.1
 	Engine.time_scale = 1e-6 # The leaves stop.
 	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	var reference := PackedFloat32Array()
