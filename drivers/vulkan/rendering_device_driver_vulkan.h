@@ -611,11 +611,15 @@ private:
 		uint32_t image_index = 0;
 #ifdef ANDROID_ENABLED
 		uint64_t refresh_duration = 0;
+		bool swappy_paced = false;
 #endif
 	};
 
 	bool _determine_swap_chain_format(RenderingContextDriver::SurfaceID p_surface, VkFormat &r_format, VkColorSpaceKHR &r_color_space, RDD::ColorSpace &r_rdd_color_space);
 	void _swap_chain_release(SwapChain *p_swap_chain);
+#ifdef SWAPPY_FRAME_PACING_ENABLED
+	void _swappy_update_rate(const SwapChain *p_swap_chain);
+#endif
 
 public:
 	virtual SwapChainID swap_chain_create(RenderingContextDriver::SurfaceID p_surface) override final;

@@ -122,16 +122,25 @@ void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_
 	int64_t records = 0;
 	int64_t thinned = 0;
 	int64_t parts = 0;
+	int64_t shadow_parts = 0;
+	int64_t shadow_parts_tested = 0;
 	for (uint32_t i = 0; i < p_job_count; i++) {
 		records += p_jobs[i].count;
 		thinned += p_jobs[i].shadow_thin[0] > 0.0f ? p_jobs[i].count : 0;
-		parts += int64_t(p_jobs[i].count) * (p_jobs[i].assembly[0] & MeshStorage::ASSEMBLY_PART_COUNT_MASK);
+		const int64_t job_parts = int64_t(p_jobs[i].count) * (p_jobs[i].assembly[0] & MeshStorage::ASSEMBLY_PART_COUNT_MASK);
+		parts += job_parts;
+		if (p_jobs[i].flags & 32) {
+			shadow_parts += job_parts;
+			shadow_parts_tested += (p_jobs[i].assembly[3] >> 8) ? job_parts : 0;
+		}
 	}
 	perf_feature_set(PERF_CULL_RECORDS, records);
 	perf_feature_set(PERF_SHADOW_THINNED_RECORDS, thinned);
 	perf_feature_set(PERF_CULL_JOBS, p_job_count);
 	perf_feature_set(PERF_CULL_UNCUT, p_uncut_draws);
 	perf_feature_set(PERF_MESH_PARTS, parts);
+	perf_feature_set(PERF_SHADOW_PARTS, shadow_parts);
+	perf_feature_set(PERF_SHADOW_PARTS_TESTED, shadow_parts_tested);
 	if (p_job_count == 0 || !perf_feature_take_readback(PERF_READBACK_CULL)) {
 		return;
 	}

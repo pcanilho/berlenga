@@ -286,6 +286,7 @@ cluster_batch;
 // command whose range did not fit draws every part of its kept records, as with the setting off.
 #define PART_LIST_FLAG 0x80000000u
 #define PART_UNCUT 0xFFFFFFFFu
+#define PART_GROUP_ROW 1024u // workgroups along x (MODE_PART_ARGS)
 #define MM_BANDS 8u // MM_CULL_MAX_BANDS
 
 struct PartJob {
@@ -364,13 +365,13 @@ layout(set = 0, binding = 17, std430) restrict buffer PartRanges {
 	uint args[3]; // the indirect dispatch of MODE_PART_CULL
 	uint used; // workgroups given out
 	uint first; // the pass's first workgroup
+	uint given; // and how many it has
 	uint capacity;
 	uint table_base; // in the list buffer: the range of each workgroup
 	uint region_base; // in the list buffer: 64 slots per workgroup
 	uint tested; // this frame's totals (RenderingServer.get_perf_feature_counters())
 	uint kept;
 	uint uncut;
-	uint pad;
 	PartRange ranges[]; // per command, then per phase 2 copy
 }
 part_ranges;
@@ -1214,11 +1215,14 @@ void main() {
 	// One thread: the workgroups the setup before gave out.
 	if (gl_LocalInvocationID.x == 0u) {
 		// used is held at the capacity, where the passes of this frame's next phase carry on.
-		uint first = part_ranges.first + part_ranges.args[0];
+		uint first = part_ranges.first + part_ranges.given;
 		uint used = min(part_ranges.used, part_ranges.capacity);
 		part_ranges.first = first;
 		part_ranges.used = used;
-		part_ranges.args[0] = used - first;
+		part_ranges.given = used - first;
+		// In rows: a device may take no more than 65,535 workgroups along one axis.
+		part_ranges.args[0] = min(used - first, PART_GROUP_ROW);
+		part_ranges.args[1] = (used - first + PART_GROUP_ROW - 1u) / PART_GROUP_ROW;
 	}
 #elif defined(MODE_PART_CULL)
 	if (gl_LocalInvocationID.x == 0u) {
@@ -1226,8 +1230,8 @@ void main() {
 		part_hidden = 0u;
 	}
 	barrier();
-	const uint group = part_ranges.first + gl_WorkGroupID.x;
-	const uint at = lists.data[part_ranges.table_base + group];
+	const uint group = part_ranges.first + gl_WorkGroupID.y * PART_GROUP_ROW + gl_WorkGroupID.x;
+	const uint at = group < part_ranges.used ? lists.data[part_ranges.table_base + group] : PART_UNCUT;
 	// Every thread goes on to the barriers below; one with nothing to test keeps nothing.
 	const bool used = at != PART_UNCUT;
 	const PartRange r = part_ranges.ranges[used ? at : 0u];

@@ -725,6 +725,14 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 // never weighs more than the light itself.
 constexpr float RT_THIN_CASTER_MAX = 0.25f;
 
+constexpr uint32_t RT_THIN_LIGHT_VERTEX_COLOR = 1u << 30;
+
+// RT_MaterialData::thin_light.
+static uint32_t rt_thin_light_code(float p_r, float p_g, float p_b) {
+	const auto unorm10 = [](float p_value) { return uint32_t(Math::sqrt(CLAMP(p_value, 0.0f, 1.0f)) * 1023.0f + 0.5f); };
+	return 0x80000000u | unorm10(p_r) | (unorm10(p_g) << 10) | (unorm10(p_b) << 20);
+}
+
 // Whether a surface gets the opaque geometry flag. Every ray accepts such a candidate without its any-hit, so with
 // opaque shadow traversal (SceneShaderRaytracing::opaque_shadow_traversal()) shadow rays drop gl_RayFlagsNoOpaqueEXT
 // and only a surface that lets no light through is flagged: not one cut by alpha scissor, blended or faded, nor glass,
@@ -4365,25 +4373,145 @@ void RenderRaytracing::coverage_register(uint32_t p_entry, uint64_t p_owner, con
 	}
 }
 
+// Must match raytracing_leaf_count_inc.glsl.
+enum RTLeafCount : uint32_t {
+	RT_LEAF_COUNT_RAYS,
+	RT_LEAF_COUNT_BY_MATERIAL,
+	RT_LEAF_COUNT_THIN_SHADERS,
+	RT_LEAF_COUNT_OTHER_SHADERS,
+	RT_LEAF_COUNT_THIN_RAYS,
+	RT_LEAF_COUNT_CUT_SHADERS,
+	RT_LEAF_COUNT_RAYGEN_RAYS,
+	RT_LEAF_COUNT_MAX,
+};
+
+// BERLENGA_PT_LEAF_COUNT=N: printed every N frames; 0 is off.
+static uint64_t _rt_leaf_count() {
+	static const uint64_t interval = MAX(OS::get_singleton()->get_environment("BERLENGA_PT_LEAF_COUNT").strip_edges().to_int(), int64_t(0));
+	return interval;
+}
+
+void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
+	ERR_FAIL_COND(p_data.size() < int64_t(RT_LEAF_COUNT_MAX * sizeof(uint32_t)));
+	const uint32_t *c = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	const double rays = MAX(1.0, double(c[RT_LEAF_COUNT_RAYS]) + double(c[RT_LEAF_COUNT_RAYGEN_RAYS]));
+	print_line(vformat("RT_LEAF_COUNT light rays %d from hits and %d from ray generation; first ended at a thin caster %d (%.1f%%); leaves answered by the material %d; shaders run: thin casters %d (%.4f a ray), other surfaces that pass light %d (%.4f), cut-outs %d (%.4f)",
+			c[RT_LEAF_COUNT_RAYS], c[RT_LEAF_COUNT_RAYGEN_RAYS], c[RT_LEAF_COUNT_THIN_RAYS], 100.0 * c[RT_LEAF_COUNT_THIN_RAYS] / rays, c[RT_LEAF_COUNT_BY_MATERIAL],
+			c[RT_LEAF_COUNT_THIN_SHADERS], c[RT_LEAF_COUNT_THIN_SHADERS] / rays, c[RT_LEAF_COUNT_OTHER_SHADERS], c[RT_LEAF_COUNT_OTHER_SHADERS] / rays,
+			c[RT_LEAF_COUNT_CUT_SHADERS], c[RT_LEAF_COUNT_CUT_SHADERS] / rays));
+}
+
+// PERF_FEATURES' rt_leaf_materials, rt_thin_casters and rt_thin_light_known, by the geometry rows this frame traces. With
+// BERLENGA_PT_LEAF_COUNT also a line for each material that lets light through.
+void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
+	const bool list = _rt_leaf_count() > 0 && RSG::rasterizer->get_frame_number() % _rt_leaf_count() == 0;
+	if (!perf_feature_take_readback(PERF_READBACK_LEAVES) && !list) {
+		return;
+	}
+	const Span<RT_MaterialData> materials = material_table.get_entries();
+	struct Seen {
+		uint32_t flags = 0;
+		uint32_t rows = 0;
+	};
+	LocalVector<Seen> seen;
+	seen.resize_initialized(materials.size());
+	const auto see = [&](const RT_GeometryData &p_row) {
+		const uint32_t m = p_row.material_index & RT_MATERIAL_INDEX_MASK;
+		if (m < materials.size()) {
+			seen[m].flags = p_row.material_flags | materials[m].flags;
+			seen[m].rows++;
+		}
+	};
+	for (const RT_GeometryData &row : geometry_data) {
+		see(row);
+	}
+	const RTPersistentInstances *p = p_state->persistent && p_state->persistent->active ? p_state->persistent : nullptr;
+	for (uint32_t s = 0; p && s < p->slots.size(); s++) {
+		const RTPersistentInstances::Slot &slot = p->slots[s];
+		for (uint32_t i = slot.rows.begin; (p->flags[s] & RTPersistentInstances::SLOT_ENABLED) && i < slot.rows.begin + slot.rows.count; i++) {
+			see(p->rows[i]);
+		}
+	}
+	if (p) {
+		for (const RTPersistentInstances::RowBlock &block : p->row_blocks) {
+			for (uint32_t i = block.begin; block.live && block.refs > 0 && i < block.begin + block.count; i++) {
+				see(p->rows[i]);
+			}
+		}
+	}
+	HashMap<uint32_t, String> names;
+	if (list) {
+		RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+		const uint32_t slot_count = uint32_t(material_chunks.size()) * RT_CACHE_CHUNK_SIZE;
+		for (uint32_t slot = 0; slot < slot_count; slot++) {
+			const RTMaterialCacheEntry *entry = _find_material_cache_entry(slot);
+			const RID material = entry && entry->ptr ? RID::from_uint64((uint64_t(entry->cached_rid_version) << 32) | slot) : RID();
+			if (material_storage->owns_material(material)) {
+				const String path = material_storage->material_get_shader_path_hint(material);
+				names[entry->ptr->table_index] = vformat("hit group %d%s%s", entry->ptr->rt_sbt_offset, entry->ptr->is_custom_shader ? "" : ", BaseMaterial3D", path.is_empty() ? path : String(", ") + path);
+			}
+		}
+	}
+	uint32_t leaves = 0;
+	uint32_t thin = 0;
+	uint32_t known = 0;
+	for (uint32_t m = 0; m < seen.size(); m++) {
+		const uint32_t flags = seen[m].flags;
+		if (seen[m].rows == 0 || (flags & (RT_MAT_FLAG_BACKLIT | RT_MAT_FLAG_CUSTOM_TRANSMITTANCE)) == 0) {
+			continue;
+		}
+		const char *kind = "asks its shader";
+		if (flags & (RT_MAT_FLAG_TRANSPARENT | RT_MAT_FLAG_INSTANCE_FADE)) {
+			kind = "blended: asks its shader";
+		} else if (flags & RT_MAT_FLAG_VOLUME) {
+			kind = "medium: asks its shader";
+		} else if (flags & RT_MAT_FLAG_ALPHA_SCISSOR) {
+			kind = "cut-out: asks its shader";
+		} else {
+			leaves++;
+			if (((flags >> RT_MAT_BLEND_CLASS_SHIFT) & 7u) == RT_MAT_BLEND_CLASS_THIN) {
+				thin++;
+				kind = "thin caster, light from its shader";
+				if (materials[m].thin_light >> 31) {
+					known++;
+					kind = "thin caster, light from the material";
+				}
+			}
+		}
+		if (list) {
+			const String *name = names.getptr(m);
+			print_line(vformat("RT_LEAF_MATERIAL %d: %s; %d geometry rows; %s", m, kind, seen[m].rows, name ? *name : String("?")));
+		}
+	}
+	perf_feature_set(PERF_RT_LEAF_MATERIALS, leaves);
+	perf_feature_set(PERF_RT_THIN_CASTERS, thin);
+	perf_feature_set(PERF_RT_THIN_LIGHT_KNOWN, known);
+	if (list) {
+		print_line(vformat("RT_LEAF_MATERIALS %d let light through as plain surfaces: %d thin casters, %d of them tell their light", leaves, thin, known));
+	}
+}
+
 // Header (raytracing_closest_hit_common_inc.glsl, rt_count_primary_coverage()): the first counted entry's geometry row,
 // the entry count, the slot count, a pad word, then per entry its first slot and copy divisor, then the counters.
 void RenderRaytracing::_upload_coverage(RTViewportState *p_state) {
 	p_state->coverage_live = false;
 	p_state->coverage_slot_count = 0;
-	if (coverage_slots.is_empty() || !coverage_wanted()) {
+	const bool leaf_count = _rt_leaf_count() > 0;
+	if ((coverage_slots.is_empty() || !coverage_wanted()) && !leaf_count) {
 		return;
 	}
 	// Per-frame geometry rows follow the persistent ones (finalize_buffers()).
 	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
 	const uint32_t entries = coverage_entry_words.size() / 2;
 	thread_local LocalVector<uint32_t> words;
-	words.resize(4 + entries * 2 + coverage_slots.size());
+	const uint32_t counters = coverage_slots.size() + (leaf_count ? uint32_t(RT_LEAF_COUNT_MAX) : 0);
+	words.resize(4 + entries * 2 + counters);
 	words[0] = row_offset + coverage_first_entry;
 	words[1] = entries;
 	words[2] = coverage_slots.size();
 	words[3] = 0;
 	memcpy(words.ptr() + 4, coverage_entry_words.ptr(), entries * 2 * sizeof(uint32_t));
-	memset(words.ptr() + 4 + entries * 2, 0, coverage_slots.size() * sizeof(uint32_t));
+	memset(words.ptr() + 4 + entries * 2, 0, counters * sizeof(uint32_t));
 	_rt_update_or_grow_storage(p_state->coverage_buffer, p_state->coverage_buffer_capacity, words.ptr(), words.size() * sizeof(uint32_t), "RT Coverage");
 	p_state->coverage_live = true;
 	p_state->coverage_counter_offset = (4 + entries * 2) * sizeof(uint32_t);
@@ -4393,6 +4521,13 @@ void RenderRaytracing::_upload_coverage(RTViewportState *p_state) {
 void RenderRaytracing::coverage_after_trace(const RenderDataRD *p_render_data) {
 	RTViewportState *state = _get_viewport_state(p_render_data);
 	if (!state || !state->coverage_live || state->coverage_slot_count != coverage_slots.size()) {
+		return;
+	}
+	if (_rt_leaf_count() > 0 && RSG::rasterizer->get_frame_number() % _rt_leaf_count() == 0) {
+		RD::get_singleton()->buffer_get_data_async(state->coverage_buffer, callable_mp_static(&RenderRaytracing::_on_leaf_count_read),
+				state->coverage_counter_offset + state->coverage_slot_count * sizeof(uint32_t), RT_LEAF_COUNT_MAX * sizeof(uint32_t));
+	}
+	if (state->coverage_slot_count == 0) {
 		return;
 	}
 	const uint64_t ticket = coverage_next_ticket++;
@@ -11145,6 +11280,27 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 		// intersection shader (CustomShaderEntry::albedo_opacity).
 		mat.shadow_opacity.threshold = 0;
 		mat.shadow_opacity.albedo = 0;
+		static const StringName thin_light_name = StringName("rt_thin_caster_light", true);
+		const Variant thin_light = material_storage->material_get_param(p_material_rid, thin_light_name);
+		if (thin_light.get_type() == Variant::VECTOR3) {
+			const Vector3 l = thin_light;
+			mat.thin_light = rt_thin_light_code(l.x, l.y, l.z);
+		} else if (thin_light.get_type() == Variant::VECTOR4) {
+			const Vector4 l = thin_light;
+			mat.thin_light = rt_thin_light_code(l.x, l.y, l.z);
+			if (l.w > 0.5f) {
+				static const StringName worn_name = StringName("rt_thin_caster_light_worn", true);
+				static const StringName dead_name = StringName("rt_thin_caster_light_dead", true);
+				const Variant worn = material_storage->material_get_param(p_material_rid, worn_name);
+				const Variant dead = material_storage->material_get_param(p_material_rid, dead_name);
+				const Vector3 living(l.x, l.y, l.z);
+				const Vector3 w = worn.get_type() == Variant::VECTOR3 ? Vector3(worn) : living;
+				const Vector3 d = dead.get_type() == Variant::VECTOR3 ? Vector3(dead) : w;
+				mat.thin_light |= RT_THIN_LIGHT_VERTEX_COLOR;
+				mat.thin_light_worn = rt_thin_light_code(w.x, w.y, w.z);
+				mat.thin_light_dead = rt_thin_light_code(d.x, d.y, d.z);
+			}
+		}
 		{
 			// As the 8 Dec opaque-traversal branch had it (lavapipe parity at the noise floor): a cut-out surface is cut or
 			// opaque for shadows, its BACKLIGHT and TRANSMISSION only reach the shadow where it is not cut.
@@ -11349,6 +11505,12 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 				// What rt_shadow_transmittance() passes at most: the textures only dim it, but texture_backlight adds.
 				mat_data->thin_caster = mat.backlight_texture.index == 0u &&
 						MAX(mat.albedo_color[0] * c.r, MAX(mat.albedo_color[1] * c.g, mat.albedo_color[2] * c.b)) <= RT_THIN_CASTER_MAX;
+				if (mat_data->thin_caster && mat.albedo_texture.index == 0u) {
+					// rt_shadow_transmittance() whole. An albedo texture's light is known only where it is sampled.
+					const float dielectric = 1.0f - CLAMP(rt_state.orm ? 1.0f : get_float("metallic", 0.0f), 0.0f, 1.0f);
+					const Color back = c.srgb_to_linear();
+					mat.thin_light = rt_thin_light_code(mat.albedo_color[0] * back.r * dielectric, mat.albedo_color[1] * back.g * dielectric, mat.albedo_color[2] * back.b * dielectric);
+				}
 			}
 		}
 		if (mat.backlight_texture.index != 0u) {
@@ -13167,6 +13329,7 @@ void RenderRaytracing::finalize_buffers(RTViewportState *p_state) {
 	}
 	material_table.upload();
 	_upload_coverage(p_state);
+	_count_leaf_materials(p_state);
 	// The plants' poses take entries from the end of the motion transforms, two each.
 	const uint64_t motion_bytes = uint64_t(motion_transforms.size() + uint64_t(p_state->plant_poses.end) * 2) * sizeof(RT_InstanceMotionData);
 	if (p_state->plant_poses.count > 0 && motion_bytes > p_state->motion_transform_buffer_capacity) {
@@ -20308,8 +20471,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			print_line(vformat("RT_LIGHT_STATS lights=%d directional=%d positional=%d visibility_memory=%d", rt_light_count, rt_directional_count, rt_light_count - rt_directional_count, rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_VISIBILITY] > 0.5f ? 1 : 0));
 		}
 		const bool scene_media = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media();
-		const bool thin_shadow_hint = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
+		const bool thin_light_by_material = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_light_by_material") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
+		// With the light from the material no draw is made before the hit, so there is nothing to sort by.
+		const bool thin_shadow_hint = !thin_light_by_material && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
+				(thin_light_by_material ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL : 0u) |
 				(thin_shadow_hint ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_share_by_throughput") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_before_hit") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CACHE_BEFORE_HIT : 0u) |

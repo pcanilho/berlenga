@@ -45,6 +45,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_INLINE_SHADOWS,
 	PERF_RT_OMM_SURFACES, // Surfaces with an opacity micromap, waiting ones and failed ones too (rt_omm_built).
 	PERF_RT_OMM_KNOWN_PERCENT, // Micro-triangles that need no alpha test.
+	PERF_RT_LEAF_MATERIALS, // Traced materials that let light through without being cut out, blended or a medium.
+	PERF_RT_THIN_CASTERS, // Of those, the ones rays meet without a shader (thin_shadow_ray_share).
+	PERF_RT_THIN_LIGHT_KNOWN, // Of those, the ones whose light the material tells (thin_shadow_light_by_material).
 	PERF_RT_LIGHT_MEMORY,
 	PERF_RT_RADIANCE_CELLS_PERCENT, // Radiance cache cells written lately, of a sample of the table.
 	PERF_RT_RADIANCE_READY_PERCENT, // Of those, cells with samples enough for a path to end on.
@@ -83,9 +86,11 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CLUSTER_JOBS_BATCHED, // Of those, in a run's one dispatch (cluster_culling_batched); the others take one each.
 	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, over the frame's batched runs.
 	PERF_CLUSTER_PAIRS_TESTED, // Of those, given a thread: the copies the instance cull kept. Read back, in 64s.
-	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
+	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases, and in the shadow maps.
 	PERF_PARTS_DRAWN, // Of those, drawn.
 	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
+	PERF_SHADOW_PARTS, // Parts of the records offered to the shadow views' cull.
+	PERF_SHADOW_PARTS_TESTED, // Of those, in draws whose parts are then tested one by one.
 	PERF_PREPASS_TWO_PHASE,
 	PERF_VISIBLE_RECORD_FILTER,
 	PERF_MOTION_IN_PREPASS, // Moving surfaces whose motion vectors the depth prepass writes, for every record it draws.
@@ -164,6 +169,29 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CLOUD_BAKES, // Rounds of the clouds' shadow maps and light grid worked out on the processor, over the run,
 	PERF_CLOUD_BAKES_DRAWN, // those that drew each cloud once for the whole round (all but under a very low sun),
 	PERF_CLOUD_BAKE_US, // and the time the workers spent on them, in microseconds.
+	PERF_RT_CAPTURES_UNPOSED, // Captures of plants whose pose no compute pass wrote: vertex() works it out again.
+	PERF_SHADOW_VIEWS_TOTAL, // Sun cascades drawn over the run: of shadow_cascades_total, what the turns of the far ones leave.
+	PERF_SHADOW_CASCADES_TOTAL,
+	PERF_SHADOW_LAYERS_TOTAL, // Of shadow_views_total, those whose still casters have a kept layer.
+	PERF_SHADOW_LAYERS_KEPT_TOTAL, // Of those, the layer kept: only what moves is drawn.
+	PERF_SHADOW_SHARED_JOBS, // Culling jobs that serve several sun cascades with one draw.
+	PERF_CUTOUT_SURFACES, // Opaque surfaces of the camera whose shader cuts pixels out.
+	PERF_CUTOUT_SURFACES_SKIPPED, // Of those, drawn in the colour pass without testing the cut again.
+	PERF_GATED_SURFACES, // Opaque surfaces whose shader has an effect with regions (shader_set_region_gate()).
+	PERF_GATED_SURFACES_OFF, // Of those, drawn with at least one such effect left out.
+	PERF_CULL_RECORDS_PREPASS, // cull_records_drawn as the depth prepass had it: the colour pass draws fewer.
+	PERF_LAMP_LAYERS_TOTAL, // Lamp shadow views drawn over the run that have a kept layer.
+	PERF_LAMP_LAYERS_KEPT_TOTAL, // Of those, the layer kept: only what moves is drawn.
+	PERF_SKY_FRAMES_TOTAL, // Frames of the sky's screen pass over the run.
+	PERF_SKY_FRAMES_RESTED, // Of those, not drawn: the radiance had its turn.
+	PERF_SKY_FRAMES_HIDDEN_SKIPPED, // Of those, drawn without what the scene hides.
+	PERF_RT_MATERIALS, // Materials of the path tracer's last built pipeline.
+	PERF_RT_MATERIALS_CHEAP, // Of those, with a hit shader of their own for a far or rough camera hit.
+	PERF_RT_MATERIALS_DIFFUSE, // Of those, with one for rays past a diffuse bounce.
+	PERF_RT_FEATURES_LEFT_OUT, // Effects compiled out of the path tracer: the scene has none.
+	PERF_GROUND_PAGES_HELD_PERCENT, // Of the ground pixels that asked for a page, those whose own page is held.
+	PERF_GROUND_PAGES_COARSER_PERCENT, // Those the page one level coarser serves meanwhile.
+	PERF_SHADER_VARIANTS_COMPILED, // Since the start: shader variants compiled from source, neither baked nor cached.
 	PERF_FEATURE_MAX,
 };
 
@@ -177,6 +205,8 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_RT_MOVING = 16,
 	PERF_READBACK_CLUSTERS = 32,
 	PERF_READBACK_COMPUTE_RASTER = 64,
+	PERF_READBACK_LEAVES = 128, // Counted on the CPU, but only when asked for.
+	PERF_READBACK_PREPASS = 256,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -253,6 +283,9 @@ inline Dictionary perf_features_get() {
 		"rt_inline_shadows",
 		"rt_omm_surfaces",
 		"rt_omm_known_percent",
+		"rt_leaf_materials",
+		"rt_thin_casters",
+		"rt_thin_light_known",
 		"rt_light_memory",
 		"rt_radiance_cells_percent",
 		"rt_radiance_ready_percent",
@@ -290,6 +323,8 @@ inline Dictionary perf_features_get() {
 		"parts_tested",
 		"parts_drawn",
 		"parts_uncut",
+		"shadow_parts",
+		"shadow_parts_tested",
 		"prepass_two_phase",
 		"visible_record_filter",
 		"motion_in_prepass",
@@ -365,12 +400,35 @@ inline Dictionary perf_features_get() {
 		"cloud_bakes",
 		"cloud_bakes_drawn",
 		"cloud_bake_us",
+		"rt_captures_unposed",
+		"shadow_views_total",
+		"shadow_cascades_total",
+		"shadow_layers_total",
+		"shadow_layers_kept_total",
+		"shadow_shared_jobs",
+		"cutout_surfaces",
+		"cutout_surfaces_skipped",
+		"gated_surfaces",
+		"gated_surfaces_off",
+		"cull_records_prepass",
+		"lamp_layers_total",
+		"lamp_layers_kept_total",
+		"sky_frames_total",
+		"sky_frames_rested",
+		"sky_frames_hidden_skipped",
+		"rt_materials",
+		"rt_materials_cheap",
+		"rt_materials_diffuse",
+		"rt_features_left_out",
+		"ground_pages_held_percent",
+		"ground_pages_coarser_percent",
+		"shader_variants_compiled",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS, std::memory_order_relaxed);
 	return counters;
 }

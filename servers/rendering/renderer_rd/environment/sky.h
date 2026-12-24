@@ -136,8 +136,8 @@ private:
 		float brightness_multiplier; // 4 - 96
 		float res_luminance_multiplier; // 4 - 100, what the half and quarter resolution colors were stored with
 		uint32_t float_color_dither; // 4 - 104, the target is B10G11R11
-		float pad[2]; // 8 - 112
-		// 128 is the max size of a push constant. We can replace "pad" but we can't add any more.
+		float half_res_jitter[2]; // 8 - 112, uv: where to read the reprojected half resolution pass (SkyReprojectState::output_jitter)
+		// 128 is the max size of a push constant.
 	};
 
 	struct SkyShaderData : public RendererRD::MaterialStorage::ShaderData {
@@ -213,7 +213,7 @@ private:
 		virtual ~SkyShaderData();
 	};
 
-	void _render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_modifier, float p_border_size = 0.0, float p_res_luminance_multiplier = 0.0, bool p_float_color_dither = false);
+	void _render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_modifier, float p_border_size = 0.0, float p_res_luminance_multiplier = 0.0, bool p_float_color_dither = false, const Vector2 &p_half_res_jitter = Vector2());
 
 public:
 	struct SkySceneState {
@@ -376,6 +376,9 @@ public:
 		Vector3 prev_drift; // the layer's drift at last frame
 		float prev_luminance = 1.0f; // last frame's luminance multiplier (the pre-exposure the history holds)
 		bool valid = false;
+		uint32_t resolved = 0; // which of the two resolves (and of their distances) is the newest
+		Vector2 output_jitter; // the TAA jitter the sky draw reads it at (uv)
+		bool resampled = false; // read at the jitter by a pass of its own instead (a resolve at half the screen's resolution)
 
 		// The hidden mask (update_hidden_mask()): two take turns, last frame's read while this frame's is written.
 		HiddenMaskPushConstant mask_view; // this frame's cameras, for the mask written after the opaque pass

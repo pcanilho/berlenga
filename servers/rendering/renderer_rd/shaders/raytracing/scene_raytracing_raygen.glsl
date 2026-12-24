@@ -95,15 +95,12 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 #include "raytracing_hair_inc.glsl"
 #include "brdf_inc.glsl"
-#if defined(USE_RAY_QUERY_SHADOWS) && defined(RT_RAYGEN_INLINE_SHADOWS)
-// Its shadow rays inline too (rendering/pathtracing/raygen_inline_shadows; raytracing_shadow_inline_inc.glsl), as the
-// closest-hit's: the candidates' materials decided in the loop, custom hit groups through their shadow callables, only
-// procedural primitives traced. A traced ray from the raygen spills the raygen's own large live state around it.
-vec2 rt_raygen_bary = vec2(0.0); // The hit attribute helpers need these; the inline loop passes its candidate's own.
+// The hit triangle's attributes, for its shadow rays: a leaf's light by its vertex colour (rt_entry_thin_light()).
+vec2 rt_raygen_bary = vec2(0.0); // The hit attribute helpers name these; the callers pass their candidate's own.
 int rt_raygen_primitive = 0;
 #define attribs rt_raygen_bary
 #define RT_HIT_PRIMITIVE_ID rt_raygen_primitive
-// Hit built-ins the material helpers name in code the loop never reaches (it passes the candidate's transforms).
+// Hit built-ins the material helpers name in code the loop never reaches (they are never called from here with these).
 #undef RT_HIT_GEOMETRY_IDX
 #undef RT_OBJECT_TO_WORLD
 #undef RT_WORLD_TO_OBJECT
@@ -119,9 +116,11 @@ int rt_raygen_primitive = 0;
 #define RT_HIT_T 0.0
 #define RT_INSTANCE_ID 0
 #define RT_HIT_ATTRIBS_DECLARED
-#endif
 #include "raytracing_hit_inc.glsl" // once a stage (the shader builder drops a second include)
 #if defined(USE_RAY_QUERY_SHADOWS) && defined(RT_RAYGEN_INLINE_SHADOWS)
+// Its shadow rays inline too (rendering/pathtracing/raygen_inline_shadows; raytracing_shadow_inline_inc.glsl), as the
+// closest-hit's: the candidates' materials decided in the loop, custom hit groups through their shadow callables, only
+// procedural primitives traced. A traced ray from the raygen spills the raygen's own large live state around it.
 // clang-format off
 layout(set = 0, binding = 4, std430) readonly buffer MotionIndexBuffer {
 	int motion_indices[];
@@ -134,6 +133,7 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 #else
 #define RT_LIGHTS_TRACE_SHADOWS_ONLY
 #endif
+#include "raytracing_leaf_count_inc.glsl"
 #include "raytracing_lights_inc.glsl"
 #include "raytracing_emissive_pool_inc.glsl"
 #include "raytracing_radiance_octmap_inc.glsl"
@@ -3554,6 +3554,7 @@ void main() {
 #define hitObjectIsHitEXT hitObjectIsHitNV
 #define hitObjectGetInstanceCustomIndexEXT hitObjectGetInstanceCustomIndexNV
 #define hitObjectGetGeometryIndexEXT hitObjectGetGeometryIndexNV
+#define hitObjectGetPrimitiveIndexEXT hitObjectGetPrimitiveIndexNV
 #define hitObjectGetRayTMaxEXT hitObjectGetRayTMaxNV
 #define reorderThreadEXT reorderThreadNV
 #else
@@ -3634,6 +3635,7 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 #endif
 #endif
 #endif
+#include "raytracing_leaf_count_inc.glsl"
 #include "raytracing_lights_inc.glsl"
 // clang-format on
 
@@ -5202,6 +5204,15 @@ void main() {
 		payload.hit_t = -CUTOUT_REPORT_SCALE * gl_HitTEXT;
 		return;
 	}
+#if !defined(USE_SER) && !defined(RT_STAGE_SHADE)
+	// A shadow ray that asks what stopped it (lights_trace_thin_walk()): the entry, its triangle and the distance, nothing shaded.
+	if (is_shadow_ray(payload.packed_bounces_flags)) {
+		payload.oct_offset_nrm = RT_HIT_GEOMETRY_IDX;
+		payload.oct_next_dir = uint(RT_GL_PRIMITIVE_ID);
+		payload.hit_t = gl_HitTEXT;
+		return;
+	}
+#endif
 #ifndef RT_STAGE_SHADE
 	// rendering/pathtracing/path_core 2's extend pass: record the hit for its shade kernel, shade nothing here.
 	if (payload.hit_t == RT_WF_RECORD_T) {
@@ -6821,6 +6832,7 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 // clang-format on
 
 #include "raytracing_entry_material_inc.glsl"
+#include "raytracing_leaf_count_inc.glsl"
 #ifdef RT_REST_VARIANTS
 #include "raytracing_rest_patch_inc.glsl"
 #endif

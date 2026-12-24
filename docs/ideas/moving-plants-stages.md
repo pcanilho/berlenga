@@ -81,7 +81,7 @@ to the back, and phase 2 of the prepass tests it again against this frame's with
 draw is one instance a listed part: the top bit of its first instance says so, and the vertex stage reads the part's own
 index from the list. A command that finds no room draws every part, as before.
 
-- Memory: 260 bytes a workgroup, at most 65,535 of them (4 M parts, 17 MB, what one dispatch may hold), plus 64 bytes a draw command.
+- Memory: 260 bytes a workgroup, at most 131,072 of them (8 M parts, 34 MB), plus 64 bytes a draw command.
 - Only parts that declare their motion: a tree's or shrub's shoots, whose leaves flutter by at most a third of a leaf.
   They then also lose the margin of a third of the plant's longest side that their records had.
 - Bamboo twigs bend with their culm, by the lean A works out once per plant. A culm is one organ on the plant's own foot,
@@ -93,7 +93,8 @@ index from the list. A command that finds no room draws every part, as before.
   bamboo twigs too.
 - Not built: clusters for lighter plants. Every level from 256 triangles on by clusters, with no room at all for motion (the
   best case), leaves 6.8 M triangles against 7.4 M: 8%, for half as many cluster tests again. What is left mostly shows.
-- Counters: `parts_tested`, `parts_drawn` and `parts_uncut` in `RenderingServer.get_perf_feature_counters()`.
+- Counters: `parts_tested`, `parts_drawn` and `parts_uncut` in `RenderingServer.get_perf_feature_counters()`, and for the
+  shadow maps `shadow_parts` and `shadow_parts_tested`. `parts_uncut` has to be 0 (tools/perf_reach.json).
 
 ### The same test in the shadow maps
 

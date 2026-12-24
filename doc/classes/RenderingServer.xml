@@ -1730,7 +1730,7 @@
 		<method name="get_perf_feature_counters" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				Returns what the renderer's speed-ups did in the last drawn frame, by name, such as [code]cull_records[/code] and [code]cull_records_drawn[/code] ([MultiMesh] instances tested on the GPU, and kept), [code]rt_slots_kept[/code] (path traced entries carried over from the frame before) or [code]sky_specialized[/code]. A setting that is on but shows [code]0[/code] here does nothing in this scene. The counts are for profiling and may change between versions. [code]cull_records_drawn[/code] comes from the GPU: it is copied back for the frame after a call, so read it on a second call a few frames later.
+				Returns what the renderer's speed-ups did in the last drawn frame, by name, such as [code]cull_records[/code] and [code]cull_records_drawn[/code] ([MultiMesh] instances tested on the GPU, and kept), [code]rt_slots_kept[/code] (path traced entries carried over from the frame before) or [code]sky_specialized[/code]. A setting that is on but shows [code]0[/code] here does nothing in this scene. [code]shader_variants_compiled[/code] counts since the start of the engine: the shaders that were neither baked into the export nor in the cache. The counts are for profiling and may change between versions. [code]cull_records_drawn[/code] comes from the GPU: it is copied back for the frame after a call, so read it on a second call a few frames later.
 			</description>
 		</method>
 		<method name="get_rendering_info">
