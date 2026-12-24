@@ -295,7 +295,7 @@ void RenderSceneBuffersRD::ensure_mfx(RendererRD::MFXSpatialEffect *p_effect) {
 	RendererRD::MFXSpatialEffect::CreateParams params = {
 		.input_size = internal_size,
 		.output_size = target_size,
-		.input_format = get_base_data_format(),
+		.input_format = get_display_data_format(), // It upscales the tonemapped image.
 		.output_format = output_format,
 	};
 
