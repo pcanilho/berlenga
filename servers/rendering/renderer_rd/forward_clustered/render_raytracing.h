@@ -2637,7 +2637,8 @@ private:
 	void _apply_rest_live_counts();
 	static void _radiance_cache_sample_read(const PackedByteArray &p_data);
 	static void _take_next_rest_records(RestTile &r_tile);
-	// Per variant's geometry instance this frame: its captured entry, the BLAS rested copies trace.
+	// Per variant's geometry instance: its captured entry, the BLAS rested copies trace. Kept from build to build while
+	// its capture stays as it is (_keep_rest_variant()); one no build lists any more goes (_update_rest_sets_ready()).
 	struct RestVariantGeometry {
 		RT_GeometryData geometry;
 		RTGeometrySources sources;
@@ -2645,10 +2646,20 @@ private:
 		void *mesh_surface = nullptr;
 		uint32_t surface_counter = 0;
 		bool omm = false; // Its BLAS has an opacity micromap.
+		uint64_t build = 0; // The last TLAS build that listed it (rest_variant_build).
+		// What it was filled from: the same values mean the same geometry.
+		const void *surf = nullptr; // Null: not to be kept.
+		uint64_t generation = 0;
+		RID entry;
+		uint64_t bake_serial = 0;
 	};
 	// Entering a variant may move the others, and RestPatchSet::first points into it: nothing may be entered between
 	// _update_rest_sets_ready() and the end of the TLAS build.
 	AHashMap<const void *, RestVariantGeometry> rest_variant_geometry;
+	uint64_t rest_variant_build = 0;
+	uint32_t rest_variants_listed = 0; // Entries of rest_variant_geometry this build listed.
+	bool _rest_variant_holds(const void *p_inst, const RestVariantGeometry &p_variant);
+	bool _keep_rest_variant(const void *p_inst);
 	LocalVector<uint32_t> rest_variant_table; // Per variant of a job: entry, mirrored entry, BLAS address (2 words).
 	LocalVector<uint32_t> rest_tile_table; // Per tile slot: instance data address (2), layout, records address (2), first record, live list, pad.
 	RID rest_variant_table_buffer;
