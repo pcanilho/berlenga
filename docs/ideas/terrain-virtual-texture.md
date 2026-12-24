@@ -979,7 +979,7 @@ and water code, which returns nothing on unmarked ground. The patch follows its 
 so the split's switches and the pages-only and flat diagnostics reach it too.
 
 Setting: `rendering/terrain/virtual_texture/patch_page_shader` (on, read every frame). Test:
-`view.gd --patch --ab=terrain/virtual_texture/patch_page_shader`.
+`view.gd --patch=coarse --ab=terrain/virtual_texture/patch_page_shader`; `--split-view` paints the pixels the page shader draws grey.
 
 ## Mobile renderer (22 Dec)
 
