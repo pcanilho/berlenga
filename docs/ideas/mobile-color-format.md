@@ -29,6 +29,14 @@ glow around lamps and the sun was much weaker than on Forward+ (18.8 dB between 
   bands and hue shifts in bright skies. The shader rounds itself, so a GPU's own rounding makes no difference.
 - AgX uses the Environment's own white with the float format, as on Forward+.
 
+## Checked (24 Dec, lavapipe)
+
+- `mobile_smoke` against Forward+: glow 30.4 dB (18.8 with 10 bits), the other shots as before (38.9 to 47.7).
+- Traffic counted with `RD_PASS_CENSUS=8` at 1600x720: 5.90 MB read and 33.62 written in the lit shot, with either format.
+- Dynamic resolution at 0.75 against the full size: glow 33.1 dB, lens flare 34.9 (28.6 with 10 bits). Against buffers of
+  0.75 of the size the two are further apart than with 10 bits (32.3 and 28.7), since those buffers' own glow and flare
+  are wider.
+
 ## Open
 
 - Time on a phone: Adreno names the 10-bit format as the one its hardware is tuned for.
