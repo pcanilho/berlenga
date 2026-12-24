@@ -15547,11 +15547,13 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		return _rt_indices_to_primitives(p_pending.mm_surf->primitive, indices);
 	};
 
-	// RTXPT 1.9's GPU instance write: copies that don't move this frame are written by multimesh_tlas_records.glsl
-	// from the record buffer, levels and culling included; the CPU adds one job. Moving copies need their own motion
-	// entries, transparent ones the transparent TLAS, emissive ones their NEE candidates: those stay here.
-	if (!resting && rt.has_mm_gpu_records() && !cage && p_pending.bake.billboard_index == UINT32_MAX && !p_pending.transparent && !p_pending.transform_moved &&
-			source.prev_offset == source.current_offset && source.gpu_buffer.is_valid() && source.stride >= 12 && !_rt_entry_emits(p_pending.mat_data, p_pending.material_flags)) {
+	// RTXPT 1.9's GPU instance write: copies are written by multimesh_tlas_records.glsl from the record buffer, levels
+	// and culling included; the CPU adds one job. Copies that moved share one motion entry, and the hit reads where its
+	// copy was from the record buffer (rt_prev_world_pos()); a slot being stored would keep that entry, so not there.
+	// Transparent copies need the transparent TLAS, emissive ones their NEE candidates: those stay here.
+	const bool moved = p_pending.transform_moved || source.prev_offset != source.current_offset;
+	if (!resting && rt.has_mm_gpu_records() && !cage && p_pending.bake.billboard_index == UINT32_MAX && !p_pending.transparent && !(moved && storing_slot) &&
+			source.gpu_buffer.is_valid() && source.stride >= 12 && !_rt_entry_emits(p_pending.mat_data, p_pending.material_flags)) {
 		if (_add_gpu_mm_records(p_pending, p_instance_data, surf_data, lod_switch, lod_levels, lod_cache_key, lod_mesh_version, cull ? cull_tan : 0.0f, surf_center, surf_radius)) {
 			expanded_on_gpu = true;
 			gpu_expands++;
@@ -15790,7 +15792,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 			reason = 3;
 		} else if (p_pending.transparent) {
 			reason = 4;
-		} else if (p_pending.transform_moved || source.prev_offset != source.current_offset) {
+		} else if (moved && storing_slot) {
 			reason = 5;
 		} else if (_rt_entry_emits(p_pending.mat_data, p_pending.material_flags)) {
 			reason = 6;
@@ -15874,6 +15876,22 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 	}
 	job.cull_tan = p_cull_tan;
 
+	// Copies that moved: the node's previous transform, then where last frame's records are.
+	int32_t motion_index = -1;
+	RID motion_records;
+	if (p_pending.transform_moved || source.prev_offset != source.current_offset) {
+		const uint64_t address = _rt_buffer_address(source.gpu_buffer, motion_records);
+		if (address == 0) {
+			return false;
+		}
+		motion_index = _push_motion_transform(source.world_space ? Transform3D() : p_pending.prev_instance_transform);
+		const uint64_t previous = address + uint64_t(source.prev_offset) * source.stride * sizeof(float);
+		const uint32_t record_words[3] = { uint32_t(previous), uint32_t(previous >> 32), source.stride };
+		RT_InstanceMotionData records = {};
+		memcpy(records.prev_object_to_world, record_words, sizeof(record_words));
+		rt.motion_transforms.push_back(records);
+	}
+
 	// The record words that don't depend on the copy, from records written on the CPU: mask, hit group and flags per
 	// mirroring, the BLAS address per level.
 	const uint32_t record_size = rd->acceleration_structure_get_instance_size();
@@ -15910,10 +15928,12 @@ bool RTTlasBuilder::_add_gpu_mm_records(const PendingMMSurface &p_pending, const
 			geom.instance_data_layout = p_instance_data.layout;
 			if (p_instance_data.address != 0) {
 				sources.instance_data = p_instance_data.source;
+			} else if (motion_records.is_valid()) {
+				sources.instance_data = motion_records;
 			}
 			job.entries[m * RenderRaytracing::MM_RECORD_LEVELS + l] = rt.geometry_data.size();
 			RT_ROW_SITE(8);
-			_push_tlas_entry(geom, sources, geometry_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, -1, p_pending.material_slot);
+			_push_tlas_entry(geom, sources, geometry_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, motion_index, p_pending.material_slot);
 		}
 	}
 	rt.add_mm_record_job(job, source.gpu_buffer);
