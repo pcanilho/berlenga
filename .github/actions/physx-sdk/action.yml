@@ -17,16 +17,26 @@ inputs:
 runs:
   using: composite
   steps:
+    # The SDKs are built next to the checkout. actions/cache rejects a path with ".." in it with only a warning,
+    # and saves nothing, so it gets the folder's real path (with a drive letter on Windows).
+    - name: Find the SDK folder
+      id: root
+      shell: bash
+      run: |
+        cd "$GITHUB_WORKSPACE/.."
+        if [ "$RUNNER_OS" = "Windows" ]; then dir=$(pwd -W); else dir=$(pwd); fi
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
     - name: Restore PhysX SDK cache
       id: cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
-          ${{ github.workspace }}/../physx-sdk/physx/install
-          ${{ github.workspace }}/../physx-sdk/blast/_build/*/release/blast-sdk
-          ${{ github.workspace }}/../physx-sdk/flow/include
-          ${{ github.workspace }}/../physx-sdk/flow/_build/*/release
-          ${{ github.workspace }}/../physx-sdk/flow/_generated/*/release
+          ${{ steps.root.outputs.dir }}/physx-sdk/physx/install
+          ${{ steps.root.outputs.dir }}/physx-sdk/blast/_build/*/release/blast-sdk
+          ${{ steps.root.outputs.dir }}/physx-sdk/flow/include
+          ${{ steps.root.outputs.dir }}/physx-sdk/flow/_build/*/release
+          ${{ steps.root.outputs.dir }}/physx-sdk/flow/_generated/*/release
         key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}', runner.os, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
 
     - uses: ./.github/actions/apt-update
@@ -88,11 +98,11 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
-          ${{ github.workspace }}/../physx-sdk/physx/install
-          ${{ github.workspace }}/../physx-sdk/blast/_build/*/release/blast-sdk
-          ${{ github.workspace }}/../physx-sdk/flow/include
-          ${{ github.workspace }}/../physx-sdk/flow/_build/*/release
-          ${{ github.workspace }}/../physx-sdk/flow/_generated/*/release
+          ${{ steps.root.outputs.dir }}/physx-sdk/physx/install
+          ${{ steps.root.outputs.dir }}/physx-sdk/blast/_build/*/release/blast-sdk
+          ${{ steps.root.outputs.dir }}/physx-sdk/flow/include
+          ${{ steps.root.outputs.dir }}/physx-sdk/flow/_build/*/release
+          ${{ steps.root.outputs.dir }}/physx-sdk/flow/_generated/*/release
         key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}', runner.os, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
       continue-on-error: true
 

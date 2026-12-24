@@ -22,12 +22,14 @@ There are no beta or release-candidate tags for now.
    git push origin v0.2.0
    ```
 
-   Add `[mac-runner=self-hosted]` to the message to build macOS and iOS on a registered Mac instead of GitHub's.
+   Add `[mac-runner=self-hosted]` to the message to build macOS and iOS on a registered Mac instead of GitHub's Intel Macs.
 
 The release workflow builds everything, publishes the `changelog.d/` entries as the notes and moves them into CHANGELOG.md under the version. The site's downloads and What's new follow. Published releases are immutable: a mistake is fixed by the next patch version.
+
+If a build is missing, the release stays a draft and the publish job fails. Re-run the failed jobs: it is published once they pass. Only the double-precision downloads can be left out.
 
 A fix to an older version is tagged on a branch named `release/MAJOR.MINOR`, started from that version's tag. It does not become the latest download.
 
 ## Test builds
 
-Running the workflow by hand builds any branch or commit and keeps the zips as workflow artifacts for 14 days. It never publishes.
+Running the workflow by hand builds any branch or commit and keeps the zips as workflow artifacts for 14 days. It never publishes. Tick `windows_editor_only` for a quick Windows editor and nothing else.

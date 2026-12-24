@@ -2551,15 +2551,13 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	RID out_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_OUT, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, size);
 	RID acc_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_ACC, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT, RD::TEXTURE_SAMPLES_1, size);
 	RID history_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_HISTORY, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, size);
-	// 8x8 and 16x16: each pixel's distance to what it shows (REPROJECTION_DEPTH), drawn beside the colour, carried with
+	// Each pixel's distance to what it shows (REPROJECTION_DEPTH), drawn beside the colour, carried with
 	// the history, and used to reproject the pixel itself (Unreal's volumetric render target keeps its tracing depth
-	// for the same reason): one plane for the layer was right only for clouds lying on it. 4x4 binds them unused.
-	const bool use_depth = mode != 0;
+	// for the same reason): one plane for the layer was right only for clouds lying on it.
 	const Size2i depth_low = low_size; // the pass's second target, written always (sky.glsl)
-	const Size2i depth_size = use_depth ? size : Size2i(1, 1);
 	RID new_depth_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_NEW_DEPTH, RD::DATA_FORMAT_R32_SFLOAT, pass_target_usage, RD::TEXTURE_SAMPLES_1, depth_low);
-	RID depth_acc_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_DEPTH_ACC, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT, RD::TEXTURE_SAMPLES_1, depth_size);
-	RID depth_history_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_DEPTH_HISTORY, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, depth_size);
+	RID depth_acc_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_DEPTH_ACC, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT, RD::TEXTURE_SAMPLES_1, size);
+	RID depth_history_tex = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_REPROJECT_DEPTH_HISTORY, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, size);
 
 	// The frame number the sky shader reads as REPROJECTION_FRAME, so a shader knows which of its pixels it draws
 	// (the low four bits) and how many times it has drawn it (the rest): its samples per pixel can be stratified.
@@ -2660,7 +2658,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		// 16x16 settled, hidden blocks: what is not drawn keeps alpha -1 (the resolve's marker) and depth 0.
 		RD::DrawListID draw_list;
 		if (gaps) {
-			draw_list = RD::get_singleton()->draw_list_begin(framebuffer, use_depth ? RD::DRAW_CLEAR_COLOR_0 | RD::DRAW_CLEAR_COLOR_1 : RD::DRAW_CLEAR_COLOR_0, use_depth ? Vector<Color>({ Color(0.0f, 0.0f, 0.0f, -1.0f), Color(0.0f, 0.0f, 0.0f, 0.0f) }) : Vector<Color>({ Color(0.0f, 0.0f, 0.0f, -1.0f) }));
+			draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_CLEAR_COLOR_0 | RD::DRAW_CLEAR_COLOR_1, Vector<Color>({ Color(0.0f, 0.0f, 0.0f, -1.0f), Color(0.0f, 0.0f, 0.0f, 0.0f) }));
 		} else {
 			draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
 		}
@@ -2734,20 +2732,17 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	RD::Uniform u_history(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, history_tex }));
 	RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 2, acc_tex);
 
-	// The layer (sky_set_reprojection_layer): a pixel's direction meets it at distance D; that point drifted by the
-	// layer's drift since last frame and the camera moved, so last frame saw it along (D v + camera move - drift),
-	// in this frame's view space, turned into last frame's. Without a layer the sky is at infinity (rotation alone).
+	// The layer (sky_set_reprojection_layer): what a pixel shows at its own distance D drifted by the layer's drift since
+	// last frame and the camera moved, so last frame saw it along (D v + camera move - drift), in this frame's view
+	// space, turned into last frame's. Clear sky (no distance) is at infinity: rotation alone.
 	{
 		const Vector3 origin = sky_scene_state.cam_transform.origin;
-		// 8x8 and 16x16 settled only: under 4x4 the sky at infinity is what has been tested.
-		const bool layer = state->valid && mode != 0 && p_sky->reprojection_height != 0.0f;
 		const Basis to_view = p_orientation.inverse();
-		const Vector3 c = to_view.xform((origin - state->prev_origin) - (p_sky->reprojection_drift - state->prev_drift));
-		const Vector3 up = to_view.xform(Vector3(0, 1, 0));
-		float data[12] = {
-			float(c.x), float(c.y), float(c.z), layer ? 1.0f : 0.0f,
-			float(up.x), float(up.y), float(up.z), float(p_sky->reprojection_height - origin.y),
-			200000.0f, float(block), gaps ? 1.0f : 0.0f, use_depth ? 1.0f : 0.0f
+		const Vector3 drifted = p_sky->reprojection_height != 0.0f ? p_sky->reprojection_drift - state->prev_drift : Vector3();
+		const Vector3 c = to_view.xform((origin - state->prev_origin) - drifted);
+		float data[8] = {
+			float(c.x), float(c.y), float(c.z), 0.0f,
+			float(block), gaps ? 1.0f : 0.0f, mode != 0 ? 1.0f : 0.0f, 0.0f
 		};
 		if (state->layer_buffer.is_null()) {
 			state->layer_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(data), Span<uint8_t>((const uint8_t *)data, sizeof(data)));
@@ -2773,9 +2768,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	RD::get_singleton()->compute_list_end();
 
 	RD::get_singleton()->texture_copy(acc_tex, history_tex, Vector3(), Vector3(), Vector3(size.x, size.y, 1), 0, 0, 0, 0);
-	if (use_depth) {
-		RD::get_singleton()->texture_copy(depth_acc_tex, depth_history_tex, Vector3(), Vector3(), Vector3(size.x, size.y, 1), 0, 0, 0, 0);
-	}
+	RD::get_singleton()->texture_copy(depth_acc_tex, depth_history_tex, Vector3(), Vector3(), Vector3(size.x, size.y, 1), 0, 0, 0, 0);
 
 	// The output. A temporal upscaler (FSR2, MetalFX temporal, DLSS) is told the jitter and takes its input as
 	// jittered, so for it the accumulation is read at this frame's jitter: the jittered view sees at NDC x what the
