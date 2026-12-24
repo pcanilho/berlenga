@@ -915,7 +915,7 @@ void main() {
 #else
 #define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
-uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
+uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -938,7 +938,14 @@ uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 
-// Since material feedback writes to a ssbo buffer, early fragment tests likely get disabled by the
+#endif // TEXTURE_STREAMING
+
+#if !defined(MODE_RENDER_DEPTH) && defined(PAGE_FEEDBACK_USED) && defined(PAGE_FEEDBACK_SUPPORTED)
+#define PAGE_FEEDBACK_WRITES
+#endif
+
+#if defined(TEXTURE_STREAMING) || defined(PAGE_FEEDBACK_WRITES)
+// Since material and page feedback write to a ssbo buffer, early fragment tests likely get disabled by the
 // driver so unless we want bad performance, we need to force enable it again when we can.
 //
 // To Early-Z, or Not To Early-Z
@@ -956,7 +963,7 @@ layout(early_fragment_tests) in;
 #define EARLY_Z_ON
 #endif // early fragment tests are safe
 
-#endif // TEXTURE_STREAMING
+#endif // TEXTURE_STREAMING || PAGE_FEEDBACK_WRITES
 
 // All interpolators are intentionally kept at full precision as storageInputOutput16 is not
 // checked for support. Devices with Adreno GPUs don't usually support this capability.
@@ -1654,6 +1661,30 @@ void main() {
 	}
 #endif // MODE_RENDER_MATERIAL
 #endif // ALPHA_SCISSOR_USED
+
+#ifdef PAGE_FEEDBACK_WRITES
+	// Page feedback, as Forward+'s: in this draw's turn one pixel of each cell stores the page it wanted, another one each
+	// turn. The pick's columns are odd and even by cell in a checkerboard: a material that asks for one thing in odd columns
+	// and another in even ones (TerrainMaterial3D) gets both each turn.
+	// Pixels a fragment covers: more than one at a coarse shading rate, where gl_FragCoord is its centre. Derivatives want
+	// no branch around them.
+	uvec2 fb_rate = uvec2(max(round(abs(vec2(dFdx(gl_FragCoord.x), dFdy(gl_FragCoord.y)))), vec2(1.0)));
+	if (sc_page_feedback() && page_feedback != uvec2(0u) && !gl_HelperInvocation) {
+		uvec2 fb_px = uvec2(gl_FragCoord.xy);
+		uvec2 fb_size = uvec2(scene_data.viewport_size);
+		uint fb_shift = fb_size.x * fb_size.y > 1920u * 1080u ? 3u : 2u;
+		uint fb_mask = (1u << fb_shift) - 1u;
+		uvec2 fb_cell = fb_px >> fb_shift;
+		uint fb_pick = (scene_data.frame_number / PAGE_FEEDBACK_TURNS * 7u + fb_cell.x * 5u + fb_cell.y * 3u) & ((1u << (2u * fb_shift)) - 1u);
+		uvec2 fb_target = (fb_cell << fb_shift) + uvec2(fb_pick & fb_mask, fb_pick >> fb_shift);
+		if (all(equal(fb_target / fb_rate, fb_px / fb_rate))) { // the fragment that covers it
+			uint fb_i = fb_cell.y * ((fb_size.x + fb_mask) >> fb_shift) + fb_cell.x;
+			if (fb_i < PAGE_FEEDBACK_CELLS) {
+				page_feedback_buffer.data[fb_i] = page_feedback;
+			}
+		}
+	}
+#endif
 
 #if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_UV_USED))
 	if (sc_material_feedback()) {
