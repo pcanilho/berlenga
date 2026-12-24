@@ -16,17 +16,36 @@
 // facing from the sign of the area in framebuffer space (front: clockwise, as Forward+'s pipelines), depth z / w
 // interpolated linearly in screen space and clipped to [0, 1].
 
-#ifdef MODE_COMPUTE_RASTER_ARGS
+#if defined(MODE_COMPUTE_RASTER_COUNT) || defined(MODE_COMPUTE_RASTER_ARGS)
 
-// The dispatches of scene_compute_raster.glsl from the GPU-culled draws they stand for: as many workgroups as the draw's
-// instances ask for, in rows of at most ROW_GROUPS (every device takes 65535 a dimension).
+// The dispatches of scene_compute_raster.glsl from the GPU-culled draws they stand for. A batch is the draws of one pass
+// and material, in blocks of 64 (its last block's rest is empty). MODE_COMPUTE_RASTER_COUNT, a workgroup per block:
+// each draw's workgroups, summed over the draws before it in the block. MODE_COMPUTE_RASTER_ARGS, a thread per batch:
+// the same over its blocks, and the batch's dispatch, in rows of at most ROW_GROUPS (every device takes 65535 a
+// dimension).
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 #define ROW_GROUPS 65535u
 
+struct DrawCount {
+	uint instances;
+	uint first_instance;
+	uint groups_before;
+};
+
+layout(push_constant, std430) uniform Params {
+	uint count; // Blocks, batches.
+	uint pad0;
+	uint pad1;
+	uint pad2;
+}
+params;
+
+#ifdef MODE_COMPUTE_RASTER_COUNT
+
 struct Draw {
-	uint command; // The draw's culled command: index count, instances, first index, vertex offset, first instance.
+	uint command; // 1 + the draw's culled command (index count, instances, first index, vertex offset, first instance), 0: none.
 	uint meshlets;
 	uint pack; // Copies per workgroup, over 1 only with one meshlet.
 	uint pad;
@@ -42,39 +61,78 @@ layout(set = 0, binding = 1, std430) restrict readonly buffer Draws {
 }
 draws;
 
+layout(set = 0, binding = 2, std430) restrict writeonly buffer DrawCounts {
+	DrawCount data[];
+}
+draw_counts;
+
+layout(set = 0, binding = 3, std430) restrict writeonly buffer Blocks {
+	uint data[];
+}
+blocks;
+
+shared uint s_groups[64];
+
+void main() {
+	const uint lane = gl_LocalInvocationIndex;
+	const uint i = gl_WorkGroupID.x * 64u + lane;
+	const Draw d = draws.data[i];
+	uint instances = 0u;
+	uint first = 0u;
+	if (d.command != 0u) {
+		const uint at = (d.command - 1u) * 5u;
+		instances = commands.data[at + 1u];
+		first = commands.data[at + 4u];
+	}
+	const uint groups = d.pack > 1u ? (instances + d.pack - 1u) / d.pack : instances * d.meshlets;
+	s_groups[lane] = groups;
+	barrier();
+	uint before = 0u;
+	for (uint k = 0u; k < lane; k++) {
+		before += s_groups[k];
+	}
+	draw_counts.data[i] = DrawCount(instances, first, before);
+	if (lane == 63u) {
+		blocks.data[gl_WorkGroupID.x] = before + groups;
+	}
+}
+
+#else
+
+layout(set = 0, binding = 0, std430) restrict readonly buffer Batches {
+	uvec2 data[]; // First block, blocks.
+}
+batches;
+
+layout(set = 0, binding = 1, std430) restrict buffer Blocks {
+	uint data[];
+}
+blocks;
+
 layout(set = 0, binding = 2, std430) restrict writeonly buffer DispatchArgs {
 	uint data[];
 }
 dispatch_args;
 
-// Per draw, its instances and the first of them (scene_compute_raster.glsl, RasterDraws).
-layout(set = 0, binding = 3, std430) restrict writeonly buffer DrawInstances {
-	uvec2 data[];
-}
-draw_instances;
-
-layout(push_constant, std430) uniform Params {
-	uint count;
-	uint pad0;
-	uint pad1;
-	uint pad2;
-}
-params;
-
 void main() {
-	uint i = gl_GlobalInvocationID.x;
+	const uint i = gl_GlobalInvocationID.x;
 	if (i >= params.count) {
 		return;
 	}
-	Draw d = draws.data[i];
-	uvec2 instances = uvec2(commands.data[d.command * 5u + 1u], commands.data[d.command * 5u + 4u]);
-	uint groups = d.pack > 1u ? (instances.x + d.pack - 1u) / d.pack : instances.x * d.meshlets;
-	uint rows = (groups + ROW_GROUPS - 1u) / ROW_GROUPS;
+	const uvec2 batch = batches.data[i];
+	uint groups = 0u;
+	for (uint b = batch.x; b < batch.x + batch.y; b++) {
+		const uint of_block = blocks.data[b];
+		blocks.data[b] = groups;
+		groups += of_block;
+	}
+	const uint rows = (groups + ROW_GROUPS - 1u) / ROW_GROUPS;
 	dispatch_args.data[i * 3u + 0u] = rows > 0u ? (groups + rows - 1u) / rows : 0u;
 	dispatch_args.data[i * 3u + 1u] = rows;
 	dispatch_args.data[i * 3u + 2u] = 1u;
-	draw_instances.data[i] = instances;
 }
+
+#endif
 
 #else
 
@@ -354,4 +412,4 @@ void main() {
 
 #endif // MODE_RASTER
 
-#endif // !MODE_COMPUTE_RASTER_ARGS
+#endif // !MODE_COMPUTE_RASTER_COUNT && !MODE_COMPUTE_RASTER_ARGS

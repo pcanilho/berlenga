@@ -6,12 +6,14 @@ extends Node3D
 # BERLENGA_COMPUTE_RASTER=1 godot --path docs/bench/compute_raster --rendering-driver vulkan -- [options]
 #   --atlas           show the sun's shadow atlas in place of the picture
 #   --splits=1|2|4    the sun's cascades (default 4)
+#   --patches=N       cut each swaying field into N strips: that many draws of one material (default 1)
 #   --frames=N        frames before the capture (default 40)
 #   --out=path.png    save the last frame
 # Two runs, BERLENGA_COMPUTE_RASTER=0 and 1, must save the same picture; BERLENGA_MM_CULL_STATS=1 prints what was drawn.
 
 var atlas := false
 var splits := 4
+var patches := 1
 var frames := 40
 var out := ""
 var n := 0
@@ -21,6 +23,7 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a == "--atlas": atlas = true
 		elif a.begins_with("--splits="): splits = int(a.substr(9))
+		elif a.begins_with("--patches="): patches = int(a.substr(10))
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
 	seed(7)
@@ -63,20 +66,23 @@ func _ready() -> void:
 		get_viewport().debug_draw = Viewport.DEBUG_DRAW_DIRECTIONAL_SHADOW_ATLAS
 
 func field(mesh: Mesh, material: Material, count: int, scale_by: float, mirror: Vector3) -> void:
-	var mm := MultiMesh.new()
-	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_custom_data = true
-	mm.mesh = mesh
-	mm.instance_count = count
-	for i in count:
-		var b := Basis(Vector3.UP, randf() * TAU).scaled(Vector3.ONE * scale_by * randf_range(0.6, 1.2))
-		mm.set_instance_transform(i, Transform3D(b, Vector3(randf_range(-22, 22), 0.0, randf_range(-30, 11))))
-		mm.set_instance_custom_data(i, Color(randf(), randf(), randf(), randf()))
-	var node := MultiMeshInstance3D.new()
-	node.multimesh = mm
-	node.material_override = material
-	node.scale = mirror
-	add_child(node)
+	var strips := patches if material else 1
+	for strip in strips:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_custom_data = true
+		mm.mesh = mesh
+		mm.instance_count = count * (strip + 1) / strips - count * strip / strips
+		for i in mm.instance_count:
+			var b := Basis(Vector3.UP, randf() * TAU).scaled(Vector3.ONE * scale_by * randf_range(0.6, 1.2))
+			var x := lerpf(-22, 22, (strip + randf()) / strips)
+			mm.set_instance_transform(i, Transform3D(b, Vector3(x, 0.0, randf_range(-30, 11))))
+			mm.set_instance_custom_data(i, Color(randf(), randf(), randf(), randf()))
+		var node := MultiMeshInstance3D.new()
+		node.multimesh = mm
+		node.material_override = material
+		node.scale = mirror
+		add_child(node)
 
 func sway_material(cut_out: bool) -> ShaderMaterial:
 	var shader := Shader.new()
