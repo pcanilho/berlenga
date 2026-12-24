@@ -5143,3 +5143,57 @@ keep the old model.
 - **Fix.** `_add_blade()` winds the triangles by the sign of `normal x along . side`. Clump normals (5ad) lean a leaf
   toward or away from the clump by the side it shows outward, and stay on the leaf's front.
 - **Check.** `_leaf_facing_check` in the vegetation bench: one kind of each leaf form, far and near mesh.
+
+### 9k. No more triangles than pixels (24 Dec, performance)
+
+**Fault.** The river valley's trees took 7.6 ms of a raster frame on the 4090. Read from the running scene, level by level:
+- A yew on the cliff (4.8 m, leaves of 4 cm) drew 157,560 leaf triangles at 95 to 142 m, on some 1,500 pixels: a
+  hundred a pixel. `TREE_LODS` keeps a fixed share of the leaves at each level (0.5 to 0.04), whatever the leaf's size. The
+  shares fit leaves of 12 to 20 cm; the bound of 9g only ever raised them.
+- Shoot prototypes (9j) kept every leaf at every level: only whole shoots thinned. A holly at 284 m drew 130,000 triangles.
+- Broken wood and fungi had one level. The splintered ends of a beech stick half a metre long (1,200 triangles) were drawn whole
+  at 280 m, 1,363 sticks in the valley.
+
+**Research.** Stochastic simplification bounds the pruning by what the kept, grown leaves move on screen (Cook, Halstead, Planck and
+Ryu, SIGGRAPH 2007). Nanite aims at about a triangle a pixel (Karis, SIGGRAPH Advances 2021), and Nanite Foliage (UE 5.7, 2025)
+keeps the area of what it drops. NVIDIA's dynamic foliage (HPG 2026) simplifies leaves within a pixel. All three set the share from the
+size of the leaf on screen, not from the level.
+
+**Built.**
+- `leaf_keep()`: a level of error e keeps 1 / (1 + e / L)^2 of leaves L long. The kept leaf grows by 1 + e / L, so its edge moves by e,
+  one pixel where the level is drawn. The same for flowers, pods and mistletoe. A far mesh starts at the old share (half the
+  leaves, 0.15 on a light one) and not at its first level's: it is drawn and path traced nearer than that error is a pixel.
+- Halfway levels before 5 cm (2.5, 1.25 cm and on) where a level would drop half the leaves or more: 2.5 cm for a yew.
+- `_shoot_levels()`: the kept shoots thin leaf by leaf to the share the records leave over, as diamonds, the area kept exactly. The
+  leaves are taken in an order that keeps the shoot's mean colour, tilt and place, and stay within its box.
+- `_small_levels()`: broken wood, a root plate's soil and fungi simplified within each level's error; pieces under it go. Two more levels, at 0.54 and 2 cm.
+
+**Triangles of a whole tree** at the levels' errors, before and after:
+
+| | 0.05 m | 0.1 m | 0.2 m | 0.4 m | 0.8 m |
+|---|---|---|---|---|---|
+| Yew on a cliff | 314k, 189k | 170k, 88k | 90k, 32k | 47k, 11k | 24k, 3k |
+| Holly | 75k, 21k | 37k, 10k | 19k, 4k | 9k, 1k | 5k, 0.4k |
+| Beech | 187k, 50k | 95k, 27k | 46k, 10k | 23k, 3k | 12k, 1k |
+| White willow, open | 539k, 145k | 276k, 81k | 145k, 45k | 73k, 14k | 38k, 4k |
+| Black alder, open | 172k, 38k | 86k, 19k | 43k, 8k | 21k, 3k | 11k, 1k |
+| Norway spruce | 87k, 81k | 49k, 47k | 25k, 20k | 13k, 7k | 7k, 2k |
+| Beech log | 119k, 18k | 116k, 14k | 111k, 9k | 107k, 4k | 104k, 1k |
+| Beech stick | 1271, 72 | 1271, 72 | 1271, 72 | 1271, 72 | 1271, 72 |
+
+`BERLENGA_MM_CULL_STATS=1` now also lists the heaviest cluster draws (`MM_CLUSTERS_HEAVY`).
+
+**In the valley** (its trees alone, bench camera, 2560x1440, cloud count; before the halfway levels):
+
+| Camera triangles | Before | After |
+|---|---|---|
+| MultiMesh draws | 5.23M | 1.17M |
+| of them shoots | 2.90M | 0.64M |
+| Cluster draws | 6.43M | 4.53M |
+| Together | 11.66M | 5.70M |
+
+**Pictures.** Twelve trees at 60, 110, 220 and 400 m, 2560x1440, no anti-aliasing: old levels, new levels and full detail. Cover is
+within 3 % of the old levels' everywhere (4 % on the beech at 400 m, 291 pixels) and mean colour within 3 of 255 to 220 m.
+
+**Left.** Both ladders thin a dead tree's bare branches without widening the ones they keep: a beech snag covers 382 of its 559 pixels
+at 220 m.
