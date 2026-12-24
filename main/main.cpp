@@ -5068,6 +5068,7 @@ bool Main::iteration() {
 	Engine::get_singleton()->_frame_ticks = ticks;
 	main_timer_sync.set_cpu_ticks_usec(ticks);
 	main_timer_sync.set_fixed_fps(fixed_fps);
+	Engine::get_singleton()->_fixed_frame_rate = fixed_fps != -1;
 
 	const uint64_t ticks_elapsed = ticks - last_ticks;
 

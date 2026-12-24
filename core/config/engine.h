@@ -87,6 +87,7 @@ private:
 	int32_t gpu_idx = -1;
 
 	uint64_t _process_frames = 0;
+	bool _fixed_frame_rate = false;
 	bool _in_physics = false;
 
 	List<Singleton> singletons;
@@ -144,6 +145,9 @@ public:
 	// rendering (RenderingServer::sync and draw, which hold for the display's interval under vsync). QualityBenchmark.
 	uint64_t get_main_thread_work_usec() const { return _main_thread_work_usec; }
 	uint64_t get_process_frames() const { return _process_frames; }
+	// Whether every frame steps by the same time however long it takes (--fixed-fps, --write-movie): what loads in the
+	// background is waited for, so that each launch draws the same frames.
+	bool is_frame_rate_fixed() const { return _fixed_frame_rate; }
 	bool is_in_physics_frame() const { return _in_physics; }
 	uint64_t get_frame_ticks() const { return _frame_ticks; }
 	double get_process_step() const { return _process_step; }

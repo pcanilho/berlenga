@@ -303,6 +303,7 @@ public:
 
 		bool unshaded = false;
 		bool uses_vertex = false;
+		bool uses_vertex_id = false;
 		bool uses_position = false;
 		bool uses_sss = false;
 		bool uses_transmittance = false;

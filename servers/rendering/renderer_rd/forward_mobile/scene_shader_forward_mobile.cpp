@@ -86,6 +86,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 
 	unshaded = false;
 	uses_vertex = false;
+	uses_vertex_id = false;
 	uses_position = false;
 	uses_sss = false;
 	uses_transmittance = false;
@@ -163,6 +164,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["ANISOTROPY"] = &uses_tangent;
 	actions.usage_flag_pointers["ANISOTROPY_FLOW"] = &uses_tangent;
 
+	actions.usage_flag_pointers["VERTEX_ID"] = &uses_vertex_id;
 	actions.usage_flag_pointers["POINT_SIZE"] = &uses_point_size;
 	actions.usage_flag_pointers["POINT_COORD"] = &uses_point_size;
 

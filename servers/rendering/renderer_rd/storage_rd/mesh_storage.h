@@ -41,8 +41,12 @@
 #include "servers/rendering/renderer_rd/shaders/multimesh_animation.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/skeleton.glsl.gen.h"
 #include "servers/rendering/rendering_server_globals.h"
+#include "servers/rendering/storage/mesh_level_file.h"
+#include "servers/rendering/storage/mesh_level_residency.h"
 #include "servers/rendering/storage/mesh_storage.h"
 #include "servers/rendering/storage/utilities.h"
+
+#include <atomic>
 
 namespace RendererRD {
 
@@ -148,6 +152,8 @@ public:
 		INDIRECT_MULTIMESH_COMMAND_STRIDE = 5
 	};
 
+	struct ClusterBuild;
+
 private:
 	static MeshStorage *singleton;
 
@@ -169,6 +175,34 @@ private:
 		BitField<RD::BufferCreationBits> other_flags = {};
 		bool index_16 = false;
 		uint64_t bytes = 0;
+	};
+
+	// A heavy surface on Mobile (docs/ideas/mobile-mesh-streaming.md): its far detail levels stay in graphics memory, its near
+	// ones come from a file as views ask for them. Between frames only: within one, what is resident does not change, so
+	// every pass that clamps a level by _levels_clamp() draws the same one.
+	struct SurfaceLevels {
+		static constexpr uint32_t NONE = 0xFFFFFFFF;
+
+		uint64_t id = 0; // In level_surfaces; the jobs name their surface by it.
+		RID mesh;
+		uint32_t resident = 0; // The finest level there is.
+		uint32_t vertices = 0; // How many of the vertices.
+		uint32_t vertex_padding = 0; // Bytes past the last normal (mesh_add_surface()).
+		// What this frame's passes asked for, some of them on threads of their own.
+		std::atomic<uint32_t> asked = NONE;
+		std::atomic<float> zoom = 0.0f;
+
+		RenderingServerTypes::SurfaceData source; // The surface as it was added, until its file is there.
+		MeshLevelFile file;
+		bool ready = false; // The file is there.
+		bool failed = false; // The file could not be read back: the surface stays at what it has.
+		bool frozen = false; // The file went (_levels_freeze()): reported once, and not looked for again.
+		uint32_t residency = NONE; // In level_residency, once ready.
+		bool loading = false;
+		uint32_t reads = 0; // Whole surfaces read back from the file.
+
+		MeshLevelPackFile packs; // Its clusters, once built.
+		uint32_t packs_generation = 0; // They went, or others came.
 	};
 
 	struct Mesh {
@@ -276,6 +310,8 @@ private:
 			uint64_t buffer_asked_frame = 0;
 			bool buffers_released = false;
 			uint64_t cluster_pages_build = 0; // the pages-only build this surface waits for (0: none)
+			// Its finer detail levels wait in a file (mesh_storage_levels.cpp); never together with buffer_host.
+			SurfaceLevels *levels = nullptr;
 
 			AABB aabb;
 
@@ -409,7 +445,106 @@ private:
 		_buffers_use(p_surface);
 	}
 
-	/* MESHLETS */
+	/* MESH LEVELS (docs/ideas/mobile-mesh-streaming.md, mesh_storage_levels.cpp) */
+
+	bool mesh_levels_enabled = false; // Mobile, with rendering/streaming/mesh_levels.
+	String mesh_level_dir; // rendering/streaming/mesh_level_cache.
+	uint64_t mesh_level_next = 1;
+	HashMap<uint64_t, Mesh::Surface *> level_surfaces; // Render thread only.
+	MeshLevelResidency level_residency;
+	HashMap<uint32_t, uint64_t> level_residency_ids; // Its meshes, as level_surfaces' ids.
+
+	// Cuts a surface and writes its file, on a worker (or on the loading thread that adds it).
+	struct LevelPrepare {
+		uint64_t id = 0;
+		RenderingServerTypes::SurfaceData source;
+		String dir;
+		MeshLevelFile file;
+		Error error = OK;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	};
+	LocalVector<LevelPrepare *> level_prepares;
+
+	// Brings levels in: read on a worker, uploaded a few megabytes a frame, then swapped in between two frames.
+	struct LevelLoad {
+		uint64_t id = 0;
+		MeshLevelFile file;
+		MeshLevelPackFile packs;
+		uint32_t packs_generation = 0;
+		uint32_t from = 0; // The level the surface is resident down to.
+		uint32_t to = 0; // The level it will be; the same where only clusters are missing.
+		LocalVector<MeshLevelFile::Tail> tails; // Levels to..from - 1.
+		LocalVector<uint32_t> pack_levels;
+		LocalVector<Vector<uint8_t>> pack_bytes;
+		Error error = OK; // Of the levels.
+		Error pack_error = OK; // Of the clusters: without them the levels are drawn whole.
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+
+		struct Piece {
+			RID buffer;
+			uint32_t offset = 0;
+			Vector<uint8_t> bytes;
+		};
+		bool reading = true;
+		RID vertex_buffer;
+		RID attribute_buffer;
+		LocalVector<RID> index_buffers;
+		LocalVector<RID> pack_buffers;
+		LocalVector<Piece> pieces; // Uploaded from the last one.
+		uint32_t piece_done = 0; // Bytes of it.
+	};
+	LocalVector<LevelLoad *> level_loads;
+
+	struct LevelStats {
+		uint32_t loads = 0; // Since the last stats line.
+		uint32_t drops = 0;
+		uint64_t uploaded = 0;
+	} level_stats;
+
+	SurfaceLevels *_levels_start(const Mesh *p_mesh, RID p_mesh_rid, Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
+	static void _levels_prepare(void *p_prepare);
+	void _levels_register(Mesh::Surface *p_surface);
+	void _levels_submit_prepares();
+	void _levels_ready(Mesh *p_mesh, Mesh::Surface *p_surface, const MeshLevelFile &p_file);
+	bool _levels_source(const Mesh::Surface *p_surface, RenderingServerTypes::SurfaceData &r_data) const;
+	String _levels_pack_name(const Mesh *p_mesh, const Mesh::Surface *p_surface) const;
+	void _levels_start_clusters(Mesh *p_mesh, Mesh::Surface *p_surface);
+	void _levels_clusters_built(Mesh::Surface *p_surface, const ClusterBuild *p_build);
+	void _levels_attach_packs(Mesh::Surface *p_surface);
+	void _levels_detach_packs(Mesh::Surface *p_surface);
+	void _levels_update_bytes(Mesh::Surface *p_surface);
+	static void _levels_read(void *p_load);
+	void _levels_start_load(Mesh::Surface *p_surface, uint32_t p_level);
+	void _levels_begin_upload(LevelLoad *p_load, uint32_t p_vertex_padding);
+	uint64_t _levels_upload(LevelLoad *p_load, uint64_t p_max_bytes);
+	void _levels_finish_load(LevelLoad *p_load);
+	void _levels_free_load(LevelLoad *p_load);
+	void _levels_drop(Mesh::Surface *p_surface, uint32_t p_level);
+	void _levels_resize(Mesh::Surface *p_surface, uint32_t p_level, RID p_vertex_buffer, RID p_attribute_buffer);
+	void _levels_free(Mesh::Surface *p_surface);
+	void _levels_free_all();
+	// Makes the surface an ordinary one: whole, its vertices in the order they were given in.
+	bool _levels_keep_whole(Mesh *p_mesh, uint32_t p_surface);
+	void _levels_freeze(Mesh::Surface *p_surface);
+	// False where the rest of the surface can't be read any more: its buffers then hold the far levels only, for good.
+	_FORCE_INLINE_ bool _levels_leave(Mesh *p_mesh, uint32_t p_surface) {
+		return likely(!p_mesh->surfaces[p_surface]->levels) || _levels_keep_whole(p_mesh, p_surface);
+	}
+	_FORCE_INLINE_ static uint32_t _levels_clamp(const Mesh::Surface *p_surface, uint32_t p_lod) {
+		return likely(!p_surface->levels) ? p_lod : MAX(p_lod, p_surface->levels->resident);
+	}
+	_FORCE_INLINE_ static void _levels_ask(const Mesh::Surface *p_surface, uint32_t p_lod) {
+		uint32_t was = p_surface->levels->asked.load(std::memory_order_relaxed);
+		while (p_lod < was && !p_surface->levels->asked.compare_exchange_weak(was, p_lod, std::memory_order_relaxed)) {
+		}
+	}
+	_FORCE_INLINE_ static void _levels_see(const Mesh::Surface *p_surface, float p_scale, float p_distance) {
+		const float zoom = p_scale / MAX(p_distance, 1e-3f);
+		float was = p_surface->levels->zoom.load(std::memory_order_relaxed);
+		while (zoom > was && !p_surface->levels->zoom.compare_exchange_weak(was, zoom, std::memory_order_relaxed)) {
+		}
+	}
+
 	/* MESHLETS */
 
 	bool meshlets_enabled = false;
@@ -937,7 +1072,7 @@ public:
 	// Returns their count; 0 where it has none.
 	_FORCE_INLINE_ uint32_t mesh_surface_get_cluster_pack(void *p_surface, uint32_t p_lod, RID &r_pack) const {
 		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
-		const uint32_t level = s->cluster_dag ? 0 : p_lod;
+		const uint32_t level = s->cluster_dag ? 0 : _levels_clamp(s, p_lod);
 		if (level >= s->cluster_level_count || !s->cluster_levels[level].pack.is_valid()) {
 			return 0;
 		}
@@ -975,6 +1110,13 @@ public:
 		}
 		r_triangles = s->cluster_levels[p_lod].local_triangles;
 		return s->cluster_levels[p_lod].local_buffer;
+	}
+
+	// Whether the surface has a hierarchy that is only there with its full mesh (_levels_attach_packs()): from afar it is
+	// drawn by its levels instead, and those have to be as fine as the hierarchy would be.
+	_FORCE_INLINE_ bool mesh_surface_cluster_dag_streams(void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		return s->levels && s->cluster_dag;
 	}
 
 	_FORCE_INLINE_ bool mesh_surface_has_lod(void *p_surface) const {
@@ -1207,6 +1349,7 @@ public:
 	// Index count for raytracing. p_lod is 0 for the base mesh, else LOD index + 1.
 	_FORCE_INLINE_ uint32_t mesh_surface_get_index_count(void *p_surface, uint32_t p_lod = 0) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		p_lod = _levels_clamp(s, p_lod);
 		if (p_lod == 0) {
 			return s->index_count;
 		} else {
@@ -1219,6 +1362,10 @@ public:
 	// shadow passes (p_shadow) take it at its absolute error, every other pass skips it.
 	_FORCE_INLINE_ uint32_t mesh_surface_get_lod(void *p_surface, float p_model_scale, float p_distance_threshold, float p_mesh_lod_threshold, uint32_t &r_index_count, bool p_shadow = false, float p_drop_scale = 0.0f, float p_distance_multiplier = 1.0f, float p_floor = 0.0f) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+
+		if (unlikely(s->levels)) {
+			_levels_see(s, p_model_scale, p_distance_threshold);
+		}
 
 		int32_t current_lod = -1;
 		r_index_count = s->index_count;
@@ -1243,6 +1390,11 @@ public:
 	_FORCE_INLINE_ RID mesh_surface_get_index_array(void *p_surface, uint32_t p_lod) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		const_cast<MeshStorage *>(this)->_buffers_use(s);
+		if (unlikely(s->levels)) {
+			// Drawn from what is there; the level asked for comes with a later frame (update_mesh_levels()).
+			_levels_ask(s, p_lod);
+			p_lod = _levels_clamp(s, p_lod);
+		}
 
 		if (p_lod == 0) {
 			return s->index_array;
@@ -1424,6 +1576,11 @@ public:
 		uint32_t surface = 0;
 		uint64_t id = 0;
 		RenderingServerTypes::SurfaceData data; // copy-on-write copies of the surface's arrays
+		// A surface whose levels wait in a file: read from it when the build starts, its packs written beside it.
+		bool from_file = false;
+		MeshLevelFile level_file;
+		String pack_file;
+		Error pack_error = OK;
 		bool index_16 = false;
 		uint32_t min_triangles = 0;
 		bool lod = false;
@@ -1479,7 +1636,7 @@ public:
 	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
 	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
 	void _surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
-	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only, bool p_plain = false);
+	void _surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_surface_data, RID p_mesh_rid, uint32_t p_surface, const RenderingServerTypes::SurfaceData &p_data, bool p_pages_only, bool p_plain = false, const String &p_pack_file = String());
 	// Whether the renderer has a cluster path and collects builds with process_cluster_builds() (Forward+ turns it on at
 	// start, Mobile with cluster_culling_mobile). Off, no surface queues a cluster build: each would keep its copy of the
 	// arrays for the life of the mesh and never use it. p_draw_only (Mobile): a compute pass reads the clusters' indices,
@@ -1493,6 +1650,14 @@ public:
 	// Attaches the builds the workers finished and starts the next (RendererCompositorRD::begin_frame(), once a frame,
 	// whether or not any viewport draws 3D: a build waiting on a drawn frame held the queue through a loading screen).
 	void process_cluster_builds(); // Also pumps geometry streaming once a frame.
+	// Whether heavy meshes added from now on keep their finer levels in a file (the Mobile renderer, at start).
+	void set_mesh_levels_enabled(bool p_enabled);
+	// Once a frame before any list is filled: brings in the levels the last frame asked for, drops what the budget has no
+	// room for.
+	void update_mesh_levels(uint64_t p_frame);
+	// For what reads a mesh's vertices by number, or draws it by counts of its own: whole from now on, as it was added.
+	void mesh_surface_keep_whole(RID p_mesh, uint32_t p_surface);
+	void mesh_keep_whole(RID p_mesh); // Every surface, where the mesh is there.
 	// Surfaces whose clusters are still building or queued (RenderingServer.RENDERING_NOT_READY_MESH_CLUSTER_BUILDS):
 	// until they attach, those surfaces draw without their clusters and their cluster buffers are still to come.
 	uint32_t get_cluster_builds_pending() const { return cluster_builds.size() + cluster_build_queue.size(); }
