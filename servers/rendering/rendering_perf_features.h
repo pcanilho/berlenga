@@ -60,6 +60,11 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
 	PERF_SHADOW_VIEWS_MASKED, // Of those, drawn without the casters nothing seen receives.
+	PERF_GROUND_SEARCHES_WORKER, // Searches for the ground pages a view needs, over the run: on a worker,
+	PERF_GROUND_SEARCHES_KEPT, // the last frame's kept, for a view that stands still,
+	PERF_GROUND_SEARCHES_UPDATE, // and in the node's update (the first, and after a jump).
+	PERF_GROUND_PAGES_WANTED, // What the last search found.
+	PERF_GROUND_REQUESTS, // Page requests the picture sent back, counted on that worker.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
 	PERF_STOCHASTIC_FILTERING,
@@ -126,6 +131,11 @@ inline Dictionary perf_features_get() {
 		"resolved_multimeshes",
 		"shadow_views",
 		"shadow_views_masked",
+		"ground_searches_worker",
+		"ground_searches_kept",
+		"ground_searches_update",
+		"ground_pages_wanted",
+		"ground_requests",
 		"sky_compute",
 		"sky_specialized",
 		"stochastic_filtering",
