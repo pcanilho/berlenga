@@ -160,13 +160,40 @@ private:
 		LocalVector<LocalVector<Vector3>> cap_points, cap_normals;
 	};
 
-	// get_obstacles per placement cell: (x, ground y, z, footprint) and the stone's size, kept until a rebuild.
+	// get_obstacles per placement cell: (x, ground y, z, footprint) and the stone's size, kept until a rebuild while they
+	// fit OBSTACLE_BUDGET; past it the 512 m zones asked for longest ago go (_trim_obstacles), where the world cache
+	// has them for the next query: without it nothing goes, as placing them again takes much longer.
 	struct ObstacleCell {
 		LocalVector<Vector4> obstacles;
 		LocalVector<float> sizes;
 		LocalVector<float> heights; // m over the ground, about the stone's top
 	};
 	HashMap<Vector3i, ObstacleCell> obstacle_cache;
+	struct ObstacleZone {
+		LocalVector<Vector3i> cells;
+		uint64_t bytes = 0;
+		uint64_t used = 0; // obstacle_query when last asked for
+	};
+	static constexpr uint64_t OBSTACLE_BUDGET = 16 * 1024 * 1024;
+	HashMap<Vector3i, ObstacleZone> obstacle_zones; // of the cells in obstacle_cache
+	// The world cache's entries a zone was put together from, one for each query that found cells of it missing, and the
+	// cells in each, in its order: what brings back a zone that went.
+	struct ObstacleSource {
+		String name;
+		LocalVector<Vector3i> cells;
+	};
+	HashMap<Vector3i, LocalVector<ObstacleSource>> obstacle_sources;
+	static bool _load_obstacles(const String &p_name, uint32_t p_count, LocalVector<ObstacleCell> &r_cells);
+	uint64_t obstacle_bytes = 0;
+	uint64_t obstacle_query = 0;
+	void _keep_obstacles(const Vector3i &p_key, ObstacleCell &&p_cell);
+	void _forget_obstacles();
+	void _trim_obstacles();
+	// Calls p_visit(cell) for every kept cell over the rect, layer by layer.
+	template <typename F>
+	void _visit_obstacles(const Rect2 &p_rect, F p_visit);
+	// Loads or places the cells over the rect that are not kept, and marks its zones as used.
+	void _ensure_obstacles(const Rect2 &p_rect);
 	// get_obstacles places the cells it has not cached on the worker threads (p_job: an array of CoarseJob, placed
 	// as the coarse tier places); a cell that asks for a shape library not built yet is placed again on the main
 	// thread, as before, so the result is the same.
@@ -1236,6 +1263,7 @@ public:
 	// Where stones of at least p_min_size (b axis, m) meet the ground in p_rect, as VegetationField3D obstacles:
 	// (x, ground y, z, footprint radius). Computed from the placement rules, built or not.
 	PackedVector4Array get_obstacles(const Rect2 &p_rect, real_t p_min_size = 0.25);
+	int64_t get_obstacle_memory() const { return int64_t(obstacle_bytes); }
 	// Boulders standing at least 0.5 m out of the ground, as world boxes for the weather's shelter (the
 	// weather_shelter group): snow and sand drift in their lee.
 	Array get_wind_obstacles(const Rect2 &p_rect);

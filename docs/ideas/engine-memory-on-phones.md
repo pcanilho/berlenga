@@ -40,10 +40,13 @@ resident after the first frames become 1,915.
    without a table at all, and Go 1.24 starts with a single group of 8 ([Go](https://github.com/golang/go/issues/54766)). Reading
    takes the same time. A table that passes three elements is filled 60 ns slower, once.
 5. **The ground's collision heights twice**, once as the floats a shape was made from and once in PhysX. Only PhysX's stay.
+6. **The stones as obstacles for plants** (with plants on). The rock field kept the list of every stone a plant field ever asked
+   for, 78 MB for the valley, until a rebuild. It now keeps 16 MB, the 512 m squares asked for lately; the others come back from the
+   world cache (without one it keeps them all). The plant fields' own copies are a change of their own (one list for all of them, 76 to 25 MB).
 
 ## What is left
 
 The largest shares now: the stones' own lists (165 MB), PhysX's height fields (90), the landscape's heights (85), the erosion's
-tiles (84), the cliff blocks (80), the stones as obstacles for plants (75), the terrain data maps (105).
+tiles (84), the cliff blocks (80), the terrain data maps (105).
 
 Not run on a phone.

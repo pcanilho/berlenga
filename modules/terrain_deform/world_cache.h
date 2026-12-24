@@ -80,7 +80,8 @@ public:
 	static bool load(const char *p_stage, const String &p_name, uint8_t *r_data, size_t p_size);
 	// The same for a piece of any length.
 	static bool load_any(const char *p_stage, const String &p_name, Vector<uint8_t> &r_data);
-	static void store(const char *p_stage, const String &p_name, const uint8_t *p_data, size_t p_size);
+	// Whether the piece was written: not with the cache off, for a piece no load would take, or on a full disk.
+	static bool store(const char *p_stage, const String &p_name, const uint8_t *p_data, size_t p_size);
 	// Counters for the log: pieces loaded and stored since the start.
 	static uint64_t get_loaded();
 	static uint64_t get_stored();
