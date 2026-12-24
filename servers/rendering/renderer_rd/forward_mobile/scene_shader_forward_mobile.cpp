@@ -45,6 +45,10 @@ using namespace RendererSceneRenderImplementation;
 void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	//compile
 
+	// First: a pipeline of the old code may still be compiling in the background, from the version and the modes set below, and
+	// it takes singleton_mutex. (Waited for with the lock held, neither went on.)
+	pipeline_hash_map.clear_pipelines();
+
 	code = p_code;
 	ubo_size = 0;
 	uniforms.clear();
@@ -182,8 +186,11 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 
 	actions.uniforms = &uniforms;
 
-	MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
-	Error err = SceneShaderForwardMobile::singleton->compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen_code);
+	Error err = OK;
+	{
+		MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
+		err = SceneShaderForwardMobile::singleton->compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen_code);
+	}
 
 	if (err != OK) {
 		if (version.is_valid()) {
@@ -258,8 +265,6 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	ubo_size = gen_code.uniform_total_size;
 	ubo_offsets = gen_code.uniform_offsets;
 	texture_uniforms = gen_code.texture_uniforms;
-
-	pipeline_hash_map.clear_pipelines();
 
 	// If any form of Alpha Antialiasing is enabled, set the blend mode to alpha to coverage.
 	if (alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF) {

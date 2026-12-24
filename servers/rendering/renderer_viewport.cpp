@@ -1766,6 +1766,7 @@ void RendererViewport::viewport_set_transparent_background(RID p_viewport, bool 
 
 	RSG::texture_storage->render_target_set_transparent(viewport->render_target, p_enabled);
 	viewport->transparent_bg = p_enabled;
+	_configure_3d_render_buffers(viewport); // The color format depends on it (RenderSceneBuffersRD::get_base_data_format()).
 }
 
 void RendererViewport::viewport_set_global_canvas_transform(RID p_viewport, const Transform2D &p_transform) {

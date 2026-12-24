@@ -171,6 +171,7 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	render_target = p_config->get_render_target();
 	force_hdr = texture_storage->render_target_is_using_hdr(render_target);
+	needs_alpha = texture_storage->render_target_get_transparent(render_target);
 
 	target_size = p_config->get_target_size();
 	internal_size = p_config->get_internal_size();
@@ -238,6 +239,7 @@ void RenderSceneBuffersRD::configure_for_reflections(const Size2i p_reflection_s
 	render_size = p_reflection_size;
 	prev_render_size = p_reflection_size;
 	render_target = RID();
+	needs_alpha = true; // Drawn into the probe atlas, in get_reflection_probe_color_format().
 	scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
 	fsr_sharpness = 0.0;
 	msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
@@ -885,7 +887,6 @@ uint32_t RenderSceneBuffersRD::get_vrs_usage_bits() {
 }
 
 float RenderSceneBuffersRD::get_luminance_multiplier() const {
-	// On mobile renderer when not using HDR2D we need to scale HDR values by two
-	// to fit 0-2 range color values into a UNORM buffer.
-	return (force_hdr || can_be_storage) ? 1.0 : 2.0;
+	// A UNORM buffer (the Mobile renderer's 10-bit one) holds 0-2 range color values scaled by two.
+	return get_base_data_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32 ? 2.0 : 1.0;
 }

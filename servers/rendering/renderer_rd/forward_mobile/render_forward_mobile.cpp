@@ -491,8 +491,36 @@ void RenderForwardMobile::update() {
 /* Render functions */
 
 RD::DataFormat RenderForwardMobile::_render_buffers_get_preferred_color_format() {
-	// Using 32bit buffers enables AFBC on mobile devices which should have a definite performance improvement (MALI G710 and newer support this on 64bit RTs)
+	return color_format;
+}
+
+RD::DataFormat RenderForwardMobile::_render_buffers_get_alpha_color_format() {
 	return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+}
+
+RD::DataFormat RenderForwardMobile::_choose_color_format() {
+	// 32 bits a pixel either way: that keeps the framebuffer compression of phones (Mali compresses 64 bits only from
+	// the G710). See docs/ideas/mobile-color-format.md.
+	const int setting = GLOBAL_GET("rendering/viewport/mobile_color_format");
+	if (setting == 1) {
+		return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+	}
+
+	const RD::DataFormat float_format = RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32;
+	if (!RD::get_singleton()->texture_is_format_supported_for_usage(float_format, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_INPUT_ATTACHMENT_BIT)) {
+		return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+	}
+
+	if (setting == 0) {
+		// Mali before Valhall (up to 2019) can't compress the float format, so there it would cost bandwidth.
+		const String device = RD::get_singleton()->get_device_name();
+		for (const char *old_mali : { "Mali-T", "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G71", "Mali-G72", "Mali-G76" }) {
+			if (device.contains(old_mali)) {
+				return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+			}
+		}
+	}
+	return float_format;
 }
 
 bool RenderForwardMobile::_render_buffers_can_be_storage() {
@@ -1386,6 +1414,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		hdr_render_target = RendererRD::TextureStorage::get_singleton()->render_target_is_using_hdr(rb->get_render_target());
 		if (hdr_render_target) {
 			global_pipeline_data_required.use_hdr_render_target = true;
+		} else if (p_render_data->transparent_bg) {
+			global_pipeline_data_required.use_transparent_render_target = true;
 		} else {
 			global_pipeline_data_required.use_ldr_render_target = true;
 		}
@@ -1591,6 +1621,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		base_specialization.scene_use_reflection_cubemap = use_reflection_cubemap;
 		base_specialization.scene_roughness_limiter_enabled = p_render_data->render_buffers.is_valid() && screen_space_roughness_limiter_is_active();
 		base_specialization.luminance_multiplier = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_luminance_multiplier() : 1.0;
+		base_specialization.float_color_dither = p_render_data->render_buffers.is_valid() && p_render_data->render_buffers->get_base_data_format() == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32;
 	}
 	// The AO is that of the opaque surface behind a transparent one, so transparents don't take it, as in Forward+.
 	SceneShaderForwardMobile::ShaderSpecialization transparent_specialization = base_specialization;
@@ -1724,7 +1755,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 			// Note, sky.setup should have been called up above and setup stuff we need.
 
-			sky.draw_sky(draw_list, rb, p_render_data->environment, framebuffer, time, inverse_luminance_multiplier, sky_brightness_multiplier);
+			sky.draw_sky(draw_list, rb, p_render_data->environment, framebuffer, time, inverse_luminance_multiplier, sky_brightness_multiplier, sky_luminance_multiplier);
 
 			RD::get_singleton()->draw_command_end_label(); // Draw Sky
 		}
@@ -4288,14 +4319,23 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 	const uint32_t post_pass_start = p_global.use_separate_post_pass ? 0 : 1;
 	const uint32_t post_pass_iterations = p_global.use_subpass_post_pass ? 2 : (post_pass_start + 1);
 
-	const uint32_t hdr_start = p_global.use_ldr_render_target ? 0 : 1;
-	const uint32_t hdr_target_iterations = p_global.use_hdr_render_target ? 2 : 1;
+	RD::DataFormat color_formats[3];
+	uint32_t color_format_count = 0;
+	if (p_global.use_ldr_render_target) {
+		color_formats[color_format_count++] = _render_buffers_get_preferred_color_format();
+	}
+	if (p_global.use_transparent_render_target && !(p_global.use_ldr_render_target && _render_buffers_get_preferred_color_format() == _render_buffers_get_alpha_color_format())) {
+		color_formats[color_format_count++] = _render_buffers_get_alpha_color_format();
+	}
+	if (p_global.use_hdr_render_target) {
+		color_formats[color_format_count++] = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	}
 
 	for (uint32_t use_vrs = 0; use_vrs < vrs_iterations; use_vrs++) {
 		for (uint32_t use_post_pass = post_pass_start; use_post_pass < post_pass_iterations; use_post_pass++) {
-			const uint32_t hdr_iterations = use_post_pass ? hdr_target_iterations : (hdr_start + 1);
-			for (uint32_t use_hdr = hdr_start; use_hdr < hdr_iterations; use_hdr++) {
-				const RD::DataFormat buffers_color_format = use_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : _render_buffers_get_preferred_color_format();
+			for (uint32_t i = 0; i < color_format_count; i++) {
+				const RD::DataFormat buffers_color_format = color_formats[i];
+				const bool use_hdr = buffers_color_format == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
 				pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_post_pass, use_hdr, 1);
 				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
@@ -4496,7 +4536,8 @@ void RenderForwardMobile::_update_shader_quality_settings() {
 
 	specialization.use_lightmap_bicubic_filter = lightmap_filter_bicubic_get();
 	specialization.use_material_debanding = material_use_debanding_get();
-	specialization.luminance_multiplier = 2.0f;
+	specialization.luminance_multiplier = _render_buffers_get_preferred_color_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32 ? 2.0f : 1.0f;
+	specialization.float_color_dither = _render_buffers_get_preferred_color_format() == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32;
 	scene_shader.set_default_specialization(specialization);
 
 	base_uniforms_changed(); //also need this
@@ -4512,7 +4553,8 @@ RenderForwardMobile::RenderForwardMobile() {
 		print_verbose("Ubershaders: Enabled");
 	}
 
-	sky.set_texture_format(_render_buffers_get_preferred_color_format());
+	color_format = _choose_color_format();
+	sky.set_texture_format(_render_buffers_get_alpha_color_format());
 
 	String defines;
 

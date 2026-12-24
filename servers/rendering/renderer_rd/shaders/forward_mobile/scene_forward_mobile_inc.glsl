@@ -241,6 +241,11 @@ bool sc_use_ssao() {
 	return (sc_packed_3() & 2U) != 0;
 }
 
+// The color buffer is B10G11R11.
+bool sc_float_color_dither() {
+	return (sc_packed_3() & 4U) != 0;
+}
+
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
 bool sc_use_volumetric_fog() {
 	return ((sc_packed_1() >> 31) & 1U) != 0;
