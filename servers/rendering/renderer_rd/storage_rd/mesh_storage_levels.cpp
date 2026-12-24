@@ -214,13 +214,24 @@ void MeshStorage::_levels_register(Mesh::Surface *p_surface) {
 	prepare->id = levels->id;
 	prepare->source = levels->source;
 	prepare->dir = mesh_level_dir;
+	prepare->bytes = prepare->source.vertex_data.size() + prepare->source.attribute_data.size() + prepare->source.index_data.size();
+	for (const RenderingServerTypes::SurfaceData::LOD &lod : prepare->source.lods) {
+		prepare->bytes += lod.index_data.size();
+	}
 	level_prepares.push_back(prepare);
-	_levels_submit_prepares();
+	_levels_collect_prepares(false);
 }
 
 void MeshStorage::_levels_submit_prepares() {
 	// A few at a time, but not behind the cluster builds: until a surface's file is there, its arrays stay in memory.
-	const uint32_t running_max = MAX(1, WorkerThreadPool::get_singleton()->get_thread_count() / 4);
+	// More of them while much waits, as Unreal's memory-bound queues do the other way round: here each task that ends
+	// gives memory back.
+	uint64_t waiting = 0;
+	for (const LevelPrepare *prepare : level_prepares) {
+		waiting += prepare->bytes;
+	}
+	const uint32_t threads = WorkerThreadPool::get_singleton()->get_thread_count();
+	const uint32_t running_max = CLAMP(uint32_t(waiting / LEVELS_WAITING_BYTES) + 1, MAX(1u, threads / 4), MAX(1u, threads / 2));
 	uint32_t running = 0;
 	for (LevelPrepare *prepare : level_prepares) { // Oldest first.
 		if (running == running_max) {
@@ -761,25 +772,21 @@ void MeshStorage::_levels_free_all() {
 	level_loads.clear();
 }
 
-void MeshStorage::update_mesh_levels(uint64_t p_frame) {
-	if (level_surfaces.is_empty() && level_prepares.is_empty() && level_loads.is_empty()) {
-		return;
-	}
+// Takes in the files the workers finished and starts the next. Once a frame, and with each surface that joins the line:
+// a scene that grows its meshes adds hundreds before a frame is drawn, and their arrays wait here.
+void MeshStorage::_levels_collect_prepares(bool p_wait) {
 	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
-	// Frames counted out rather than timed (a movie, a comparison) wait for what they draw.
-	const bool wait = Engine::get_singleton()->is_frame_rate_fixed();
-
 	for (uint32_t i = 0; i < level_prepares.size();) {
 		LevelPrepare *prepare = level_prepares[i];
 		const bool started = prepare->task != WorkerThreadPool::INVALID_TASK_ID;
 		if (!started && level_surfaces.has(prepare->id)) {
-			if (!wait) {
+			if (!p_wait) {
 				i++;
 				continue;
 			}
 			_levels_prepare(prepare);
 		} else if (started) {
-			if (!wait && !pool->is_task_completed(prepare->task)) {
+			if (!p_wait && !pool->is_task_completed(prepare->task)) {
 				i++;
 				continue;
 			}
@@ -795,6 +802,17 @@ void MeshStorage::update_mesh_levels(uint64_t p_frame) {
 		memdelete(prepare);
 	}
 	_levels_submit_prepares();
+}
+
+void MeshStorage::update_mesh_levels(uint64_t p_frame) {
+	if (level_surfaces.is_empty() && level_prepares.is_empty() && level_loads.is_empty()) {
+		return;
+	}
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	// Frames counted out rather than timed (a movie, a comparison) wait for what they draw.
+	const bool wait = Engine::get_singleton()->is_frame_rate_fixed();
+
+	_levels_collect_prepares(wait);
 
 	const auto advance = [&]() {
 		uint64_t room = wait ? UINT64_MAX : LEVELS_UPLOAD_BYTES;
