@@ -106,6 +106,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_DRAWS_PAGE, // Of those, drawn whole with the page shader.
 	PERF_GROUND_DRAWS_SPLIT, // Of those, drawn with both, each on its own pixels.
 	PERF_GROUND_SERVED_PERCENT, // Of the sampled ground pixels, those a baked page serves, on either renderer.
+	PERF_SCREEN_READERS, // Surfaces that read the screen (water, glass) tested against the camera's depth.
+	PERF_SCREEN_READERS_DRAWN, // Of those, some pixel sees and so drawn.
 	PERF_FEATURE_MAX,
 };
 
@@ -116,6 +118,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_RADIANCE = 2,
 	PERF_READBACK_PARTS = 4,
 	PERF_READBACK_PLANTS = 8, // Counted on the processor, but over every part.
+	PERF_READBACK_SCREEN_READERS = 16,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -236,12 +239,14 @@ inline Dictionary perf_features_get() {
 		"ground_draws_page",
 		"ground_draws_split",
 		"ground_served_percent",
+		"screen_readers",
+		"screen_readers_drawn",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_SCREEN_READERS, std::memory_order_relaxed);
 	return counters;
 }

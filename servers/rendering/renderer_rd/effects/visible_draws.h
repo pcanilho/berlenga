@@ -123,7 +123,7 @@ class VisibleDraws {
 	void _create_buffers();
 	void _run(GPUItem *p_items, uint32_t p_count, PushConstant &r_push, RID p_depth);
 	static void _state_read(const PackedByteArray &p_state);
-	static void _surfaces_read(const PackedByteArray &p_state, uint32_t p_count, uint64_t p_asked);
+	static void _surfaces_read(const PackedByteArray &p_state, uint32_t p_count, uint64_t p_asked, bool p_print);
 
 public:
 	static VisibleDraws *get_singleton() { return singleton; }

@@ -22,6 +22,7 @@
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -213,14 +214,16 @@ void VisibleDraws::process(RID p_scenario, const Transform3D &p_camera, const Pr
 	push.size[1] = p_region.size.y;
 	_run(gpu_items, count, push, p_depth);
 
-	// BERLENGA_HIDDEN_DRAWS_STATS=N: every N frames, how many of the surfaces' draws and triangles were left out.
+	// How many of the surfaces' draws were left out: for the counters (PERF_FEATURES) when they were asked for, and with
+	// BERLENGA_HIDDEN_DRAWS_STATS=N printed every N frames with the triangles.
 	static const int64_t stats_every = OS::get_singleton()->get_environment("BERLENGA_HIDDEN_DRAWS_STATS").to_int();
-	if (stats_every > 0 && surface_count > 0 && surfaces_frame++ % uint64_t(stats_every) == 0) {
-		RD::get_singleton()->buffer_get_data_async(state_buffer, callable_mp_static(&VisibleDraws::_surfaces_read).bind(surface_count, asked), MAX_ITEMS * sizeof(GPUSlot), surface_count * sizeof(GPUSlot));
+	const bool print = stats_every > 0 && surface_count > 0 && surfaces_frame++ % uint64_t(stats_every) == 0;
+	if (surface_count > 0 && (perf_feature_take_readback(PERF_READBACK_SCREEN_READERS) || print)) {
+		RD::get_singleton()->buffer_get_data_async(state_buffer, callable_mp_static(&VisibleDraws::_surfaces_read).bind(surface_count, asked, print), MAX_ITEMS * sizeof(GPUSlot), surface_count * sizeof(GPUSlot));
 	}
 }
 
-void VisibleDraws::_surfaces_read(const PackedByteArray &p_state, uint32_t p_count, uint64_t p_asked) {
+void VisibleDraws::_surfaces_read(const PackedByteArray &p_state, uint32_t p_count, uint64_t p_asked, bool p_print) {
 	if (p_state.size() < int64_t(p_count * sizeof(GPUSlot))) {
 		return;
 	}
@@ -231,7 +234,11 @@ void VisibleDraws::_surfaces_read(const PackedByteArray &p_state, uint32_t p_cou
 		drawn += slots[i].args[1];
 		indices += slots[i].args[0];
 	}
-	print_line(vformat("HIDDEN_DRAWS surfaces that read the screen: %d of %d drawn, %d of %d triangles", drawn, p_count, indices / 3, p_asked / 3));
+	perf_feature_set(PERF_SCREEN_READERS, p_count);
+	perf_feature_set(PERF_SCREEN_READERS_DRAWN, drawn);
+	if (p_print) {
+		print_line(vformat("HIDDEN_DRAWS surfaces that read the screen: %d of %d drawn, %d of %d triangles", drawn, p_count, indices / 3, p_asked / 3));
+	}
 }
 
 void VisibleDraws::process_traced(RID p_scenario) {

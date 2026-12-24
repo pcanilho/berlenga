@@ -46,6 +46,7 @@ GROUPS = (
     "rendering/terrain/",
     "rendering/textures/stochastic_filtering",
     "rendering/textures/streaming/",
+    "rendering/transparency/cull_hidden_refraction",
 )
 WORDS = ("none", "known", "as_played", "uncounted", "picture")
 DEFINED = re.compile(r'GLOBAL_DEF\w*\(\s*(?:PropertyInfo\(\s*Variant::BOOL,\s*)?"(rendering/[^"]+)"[^;]*?,\s*(true|false)\s*\)\s*;')
