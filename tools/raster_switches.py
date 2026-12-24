@@ -28,8 +28,8 @@ GPU = "gpu_driven/"
 # Name: the settings to flip, as (setting under rendering/, value).
 SWITCHES = {
     "visibility_resolve": [("forward_clustered/visibility_resolve", "true")],
-    "visibility_resolve_multimesh": [("forward_clustered/visibility_resolve", "true"), ("forward_clustered/visibility_resolve_multimesh", "true")],
-    "prepass_compute_raster": [("forward_clustered/visibility_resolve", "true"), ("forward_clustered/visibility_resolve_multimesh", "true"), (GPU + "prepass_compute_raster", "true")],
+    "visibility_resolve_multimesh": [("forward_clustered/visibility_resolve_multimesh", "false")],
+    "prepass_compute_raster": [("forward_clustered/visibility_resolve", "true")],
     "software_raster": [(GPU + "software_raster", "true")],
     "resolve_and_software": [("forward_clustered/visibility_resolve", "true"), (GPU + "software_raster", "true")],
     "clusters": [(GPU + "cluster_culling", "false")],
@@ -53,7 +53,8 @@ SWITCHES = {
     "lamp_rate": [(LAMP + "moving_caster_update", "0")],
     "rigid_reuse": [(LAMP + "rigid_motion_reuse", "false")],
 }
-# What a switch needs in its launch's environment: a CPU device rasterizes in compute only when told to.
+# What a switch needs in its launch's environment: a CPU device rasterizes in compute only when told to, so the plain run
+# has it off though the setting is on by default.
 ENVIRONMENT = {"prepass_compute_raster": {"BERLENGA_COMPUTE_RASTER": "2"}}
 NOISE = re.compile(r"ALSA|audio|leaked|still in use at exit", re.IGNORECASE)
 
