@@ -5096,6 +5096,7 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 		return cage->built ? cage : nullptr;
 	}
 	if (cage) {
+		cage_version += cage->built ? 1 : 0; // Its tets leave the table (_update_cage_table()).
 		_free_cage_surface(*cage);
 		cage->tried = false;
 		cage->building = false; // A build still running for the old mesh is dropped when it ends.
@@ -6823,6 +6824,19 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 	}
 }
 
+RenderRaytracing::CageLod *RenderRaytracing::_add_cage_lod(uint64_t p_key) {
+	uint32_t index = cage_lods.size();
+	if (cage_lods_free.is_empty()) {
+		cage_lods.push_back(CageLod());
+	} else {
+		index = cage_lods_free[cage_lods_free.size() - 1];
+		cage_lods_free.resize(cage_lods_free.size() - 1);
+		cage_lods[index] = CageLod();
+	}
+	cage_lod_levels.insert(p_key, index);
+	return &cage_lods[index];
+}
+
 RenderRaytracing::CageLevelPick RenderRaytracing::pick_cage_level(const void *p_surf, const RTCageSurface &p_cage, uint32_t p_drawn_instance, const AABB &p_world_box) {
 	// A copy neither in view nor shadowing it is seen only by bounce rays, whose footprints are far wider than a
 	// pixel: it picks its level as if this much farther (NVIDIA's forest demo, outOfFrustumDistanceMultiplier).
@@ -6836,9 +6850,9 @@ RenderRaytracing::CageLevelPick RenderRaytracing::pick_cage_level(const void *p_
 		level = uint32_t(cage_lod_mode);
 	} else if (cage_lod_mode == -2) {
 		const uint64_t key = hash_murmur3_one_64(uint64_t(p_surf), p_drawn_instance);
-		CageLod *lod = cage_lod_levels.getptr(key);
+		CageLod *lod = _find_cage_lod(key);
 		if (!lod) {
-			lod = &cage_lod_levels.insert(key, CageLod())->value;
+			lod = _add_cage_lod(key);
 			lod->level = pick.off_view ? uint8_t(MIN(p_cage.level_count() - 1, 3u)) : 0;
 		}
 		lod->frame = RSG::rasterizer->get_frame_number();
@@ -6927,18 +6941,47 @@ void RenderRaytracing::_update_cage_table() {
 	if (cage_table_version == cage_version && cage_table_relocation == relocation) {
 		return;
 	}
+	const bool cages_changed = cage_table_version != cage_version;
 	cage_table_version = cage_version;
 	cage_table_relocation = relocation;
-	cage_table_corners.clear();
-	cage_table_rest.clear();
-	cage_table_blas.clear();
-	cage_table_levels.clear();
-	cage_table_interp.clear();
 	RD::AccelerationStructureInstance instance;
 	instance.hit_sbt_range = RD::HitShaderBindingTableRange(1ULL << 32);
 	// Both layouts end with the BLAS reference.
 	uint32_t words[32] = {};
 	const uint32_t address_word = MIN(record_size, uint32_t(sizeof(words))) / 4 - 2;
+	const auto encode_blas = [&](const RID &p_blas) {
+		instance.blas = p_blas;
+		words[address_word] = words[address_word + 1] = 0;
+		if (cage_gpu_records) {
+			rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
+		}
+	};
+	if (!cages_changed) {
+		// Some BLAS of the scene moved: the same cages, so only their addresses can differ, and mostly none do.
+		bool moved = false;
+		uint32_t at = 0;
+		for (const KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
+			if (!kv.value->built) {
+				continue;
+			}
+			for (const RID &tet_blas : kv.value->tet_blas) {
+				encode_blas(tet_blas);
+				ERR_FAIL_COND(at + 2 > cage_table_blas.size()); // A cage that lands or goes changes cage_version.
+				moved = moved || cage_table_blas[at] != words[address_word] || cage_table_blas[at + 1] != words[address_word + 1];
+				cage_table_blas[at++] = words[address_word];
+				cage_table_blas[at++] = words[address_word + 1];
+			}
+		}
+		if (moved) {
+			_rt_update_or_grow_storage(cage_blas_buffer, cage_blas_capacity, cage_table_blas.ptr(), cage_table_blas.size() * sizeof(uint32_t), "RT cage BLAS addresses");
+		}
+		return;
+	}
+	cage_table_corners.clear();
+	cage_table_rest.clear();
+	cage_table_blas.clear();
+	cage_table_levels.clear();
+	cage_table_interp.clear();
 	for (KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
 		RTCageSurface &cage = *kv.value;
 		if (!cage.built) {
@@ -6970,11 +7013,7 @@ void RenderRaytracing::_update_cage_table() {
 			cage_table_rest.push_back(f);
 		}
 		for (const RID &tet_blas : cage.tet_blas) {
-			instance.blas = tet_blas;
-			words[address_word] = words[address_word + 1] = 0;
-			if (cage_gpu_records) {
-				rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
-			}
+			encode_blas(tet_blas);
 			cage_table_blas.push_back(words[address_word]);
 			cage_table_blas.push_back(words[address_word + 1]);
 		}
@@ -7413,11 +7452,20 @@ void RenderRaytracing::_apply_cage_lod_readbacks() {
 		}
 		const float *errors = reinterpret_cast<const float *>(readback.data.ptr());
 		const uint32_t jobs = MIN(pending->keys.size(), uint32_t(readback.data.size() / 16));
+		if (cage_lod_order.size() < jobs) {
+			cage_lod_order.resize_initialized(jobs);
+		}
 		for (uint32_t j = 0; j < jobs; j++) {
-			CageLod *lod = cage_lod_levels.getptr(pending->keys[j]);
-			if (!lod) {
+			CageLodSlot &slot = cage_lod_order[j];
+			if (slot.index == UINT32_MAX || slot.key != pending->keys[j]) {
+				const uint32_t *index = cage_lod_levels.getptr(pending->keys[j]);
+				slot.key = pending->keys[j];
+				slot.index = index ? *index : UINT32_MAX;
+			}
+			if (slot.index == UINT32_MAX) {
 				continue;
 			}
+			CageLod *lod = &cage_lods[slot.index];
 			const float *e = errors + j * 4;
 			const float tolerance = pending->tolerance * e[3] * (j < pending->scales.size() ? pending->scales[j] : 1.0f);
 			uint8_t level = 0;
@@ -7450,9 +7498,10 @@ void RenderRaytracing::_apply_cage_lod_readbacks() {
 	static const int stats_every = OS::get_singleton()->get_environment("RT_CAGE_LOD_STATS").to_int();
 	if (stats_every > 0 && frame % uint32_t(stats_every) == 0) {
 		uint32_t count[4] = {};
-		for (const KeyValue<uint64_t, CageLod> &kv : cage_lod_levels) {
-			if (frame - kv.value.frame <= 2) {
-				count[MIN(kv.value.level, uint8_t(3))]++;
+		for (const KeyValue<uint64_t, uint32_t> &kv : cage_lod_levels) {
+			const CageLod &lod = cage_lods[kv.value];
+			if (frame - lod.frame <= 2) {
+				count[MIN(lod.level, uint8_t(3))]++;
 			}
 		}
 		// The tet records the cage pass wrote last: TLAS instances the cages add.
@@ -7467,13 +7516,17 @@ void RenderRaytracing::_apply_cage_lod_readbacks() {
 	}
 	if (frame % 64 == 0) {
 		stale.clear();
-		for (const KeyValue<uint64_t, CageLod> &kv : cage_lod_levels) {
-			if (frame - kv.value.frame > 120) {
+		for (const KeyValue<uint64_t, uint32_t> &kv : cage_lod_levels) {
+			if (frame - cage_lods[kv.value].frame > 120) {
 				stale.push_back(kv.key);
+				cage_lods_free.push_back(kv.value);
 			}
 		}
 		for (uint64_t key : stale) {
 			cage_lod_levels.erase(key);
+		}
+		if (!stale.is_empty()) {
+			cage_lod_order.clear(); // Their indices go to other keys.
 		}
 	}
 }
@@ -11432,7 +11485,7 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 		if (cage_lod_mode >= 0) {
 			level = uint32_t(cage_lod_mode);
 		} else if (cage_lod_mode == -2) {
-			const CageLod *lod = cage_lod_levels.getptr(p.cage_infos[p_index].key);
+			const CageLod *lod = _find_cage_lod(p.cage_infos[p_index].key);
 			if (!lod) {
 				return;
 			}
@@ -11477,6 +11530,8 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 	const bool touch = lod_stats || frame % 32 == 0;
 	const void *last_surf = nullptr;
 	const CageCapture *capture = nullptr;
+	uint64_t last_records = 0;
+	uint32_t last_source = 0;
 	for (uint32_t j = 0; j < p.cage_jobs_end; j++) {
 		RTPersistentInstances::CageJobInfo &info = p.cage_infos[j];
 		if (!info.live || !(p.flags[info.owner] & RTPersistentInstances::SLOT_ENABLED)) {
@@ -11496,9 +11551,9 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 			info.scale = off_view ? cage_lod_off_view_scale : 1.0f;
 		}
 		if (touch && cage_lod_mode == -2) {
-			CageLod *lod = cage_lod_levels.getptr(info.key);
+			CageLod *lod = _find_cage_lod(info.key);
 			if (!lod) {
-				lod = &cage_lod_levels.insert(info.key, CageLod())->value;
+				lod = _add_cage_lod(info.key);
 				lod->level = uint8_t(p.cage_jobs[j].level);
 			}
 			lod->frame = frame;
@@ -11509,7 +11564,11 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 		job.record_first = cage_record_count;
 		job.entry_base -= p.rows_end;
 		if (info.record_address != 0) {
-			job.mm_source = _cage_record_source(info.record_address); // The sources last one frame.
+			if (info.record_address != last_records) { // The copies of a MultiMesh follow each other.
+				last_records = info.record_address;
+				last_source = _cage_record_source(info.record_address); // The sources last one frame.
+			}
+			job.mm_source = last_source;
 		}
 		job.pose = capture->pose != UINT32_MAX ? capture->pose + info.drawn + 1 : 0;
 		const uint32_t level = MIN(job.level, 3u);

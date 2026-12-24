@@ -2572,7 +2572,22 @@ private:
 		uint8_t level = 0;
 		uint32_t frame = 0;
 	};
-	HashMap<uint64_t, CageLod> cage_lod_levels;
+	// Side by side, as every copy's is read once a frame (_apply_cage_lod_readbacks()): the map gives a key's index.
+	LocalVector<CageLod> cage_lods;
+	LocalVector<uint32_t> cage_lods_free;
+	HashMap<uint64_t, uint32_t> cage_lod_levels;
+	CageLod *_find_cage_lod(uint64_t p_key) {
+		const uint32_t *index = cage_lod_levels.getptr(p_key);
+		return index ? &cage_lods[*index] : nullptr;
+	}
+	CageLod *_add_cage_lod(uint64_t p_key);
+	// The keys of the last read-back in its order, and their indices: the next one's are nearly all the same, so few are
+	// looked up again. Emptied when a level is dropped.
+	struct CageLodSlot {
+		uint64_t key = 0;
+		uint32_t index = UINT32_MAX;
+	};
+	LocalVector<CageLodSlot> cage_lod_order;
 	// Keys whose level this frame's read-backs changed, for the jobs kept in persistent slots (stage C4); base: the
 	// changes cleared before (RTPersistentInstances::cage_lod_cursor counts the ones a view has taken).
 	LocalVector<uint64_t> cage_lod_changed;
