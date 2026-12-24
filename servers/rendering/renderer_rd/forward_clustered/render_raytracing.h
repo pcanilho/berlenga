@@ -355,7 +355,13 @@ struct alignas(16) RT_MaterialData {
 		uint32_t albedo : 1;
 		uint32_t unused : 15;
 	} shadow_opacity;
-	uint32_t reserved[3]; // std430 rounds the struct to its vec4 alignment.
+	// A thin caster (RT_MAT_BLEND_CLASS_THIN): the light it lets through, unorm10 rgb (linear), and bit 31 when known: a
+	// BaseMaterial3D's from its colours, a custom shader's from its uniform rt_thin_caster_light (GLSL rt_entry_thin_light()).
+	// Bit 30: times the vertex colour, with thin_light_worn at vertex alpha 0.65 and thin_light_dead at 0 (the uniforms
+	// rt_thin_caster_light as a vec4 with w = 1, rt_thin_caster_light_worn and rt_thin_caster_light_dead).
+	uint32_t thin_light;
+	uint32_t thin_light_worn;
+	uint32_t thin_light_dead;
 };
 static_assert(sizeof(RT_MaterialData) == 192, "RT_MaterialData must be 192 bytes for std430, with every bitfield struct in one uint");
 static_assert(BindlessBlock::MAX_BINDLESS_TEXTURES <= (1u << RT_MaterialData::TEXTURE_INDEX_BITS), "Bindless texture indices must fit RT_MaterialData textures");
@@ -2347,6 +2353,10 @@ private:
 	static void _on_coverage_read(const PackedByteArray &p_data, uint64_t p_ticket);
 	void _apply_coverage_readbacks();
 	void _upload_coverage(RTViewportState *p_state);
+	bool thin_light_covered = false; // RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED this frame.
+	// Which traced materials let light through, and what the hits' light rays ran at them (BERLENGA_PT_LEAF_COUNT).
+	void _count_leaf_materials(const RTViewportState *p_state);
+	static void _on_leaf_count_read(const PackedByteArray &p_data);
 	// The owner record lists the capture draws read (RTCaptureDraw::record_list), per view.
 	LocalVector<uint32_t> capture_record_words;
 	RID capture_records_buffer;

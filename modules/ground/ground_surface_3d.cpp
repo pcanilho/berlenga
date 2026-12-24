@@ -6472,6 +6472,10 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 			pmud = plant_mud_state[i] > 0.0f;
 		}
 	}
+	if (pmud != plant_mud_published && (on || active == this)) {
+		_set_global("ground_plant_mud", pmud, RSE::GLOBAL_VAR_TYPE_BOOL); // the path tracer: herbs let less light through
+		plant_mud_published = pmud;
+	}
 	// Then, with coloured deposits (a debris fan's ash and char), their block (cover; linear colour; texel 5's tag
 	// 7.5): the ground shows the deposit in the colour the flow's sheet draws it with (material.cpp
 	// ground_deposit_state()).

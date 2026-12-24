@@ -292,6 +292,8 @@ public:
 		Ref<ImageTexture> albedo;
 		Ref<ImageTexture> normal;
 		Ref<ImageTexture> backlight;
+		Color mean_albedo; // Linear, over the blade.
+		Color mean_backlight; // The light it lets through as a share of its colour.
 	};
 
 private:
@@ -616,6 +618,7 @@ private:
 	Ref<ShaderMaterial> _silk_material() const;
 	Ref<ShaderMaterial> _material(const Color &p_color, float p_roughness, bool p_backlight) const;
 	Ref<ShaderMaterial> _textured_material(const TextureSet &p_set, float p_roughness) const;
+	static void _set_thin_light(const Ref<ShaderMaterial> &p_material, const Color &p_albedo, const Color &p_backlight);
 	bool textures = true;
 	int texture_size = 256;
 	float leaf_wear = 0.5f;

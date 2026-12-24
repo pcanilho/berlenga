@@ -282,10 +282,12 @@ void rt_geometry_hit_report(in GeometryData geom, uint p_primitive, float p_worl
 // pixel grid, as the demo counts both. Read back, it rests plants in view that are hidden. Header: the first
 // counted geometry row, the entry count, the slot count, a pad word, per entry its first slot (0xFFFFFFFF: none) and
 // copy divisor, then the counters. The stand-in holds no entries.
+#ifndef RT_LEAF_COUNT // declared in raytracing_leaf_count_inc.glsl
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {
 	uint data[];
 }
 rt_coverage;
+#endif
 
 // Page feedback for virtual textures (PageFeedbackRD), the buffer the raster colour pass writes: one request per 8 x 8
 // pixel cell, up to 3840 x 2160. Only materials that write PAGE_FEEDBACK store to it (raytracing_custom_fragment_inc.glsl);
