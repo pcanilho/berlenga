@@ -224,7 +224,7 @@
 			The physics mask of the collision patch.
 		</member>
 		<member name="collision_rate" type="float" setter="set_collision_rate" getter="get_collision_rate" default="15.0">
-			How many times a second the collision patch follows the snow.
+			How many times a second the collision patch follows the snow. Between two updates it stays where its heights are, so keep [member collision_extent] well above twice the distance the target covers in one: at 0.5 a car at 30 m/s covers 60 m.
 		</member>
 		<member name="compacted_density" type="float" setter="set_compacted_density" getter="get_compacted_density" default="0.0">
 			The density pressed snow reaches, in kg/m³. At 0 (the default) it is the snow's own density plus what a walker's boot ([member character_mass] on [member character_contact_area]) adds, from [method packing_added_density] (Abele and Gow 1975): fresh 100 kg/m³ snow packs to about 200, settled 300 kg/m³ snow to about 400. A negative value adds that much to the snow's own density instead; a positive one is a fixed density, and snow already that dense takes no prints.
