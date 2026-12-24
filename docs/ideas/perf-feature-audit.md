@@ -30,6 +30,11 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |
+| `rt_moving_shaped`, `rt_moving_kept` of `rt_moving_copies` | nearly all: a hit does not pose the plant or the blade again | low |
+| `rt_moving_posed_again` | 0 with plants and grass from the engine's generators | above 0: a shader without `rt_vertex_hit_no_inputs` |
+| `rt_moving_caged`, `rt_moving_still` | the plants past `vertex_capture_memory_budget_mb` | most of the copies near the camera |
+| `rt_moving_waiting` | 0 once the scene has settled | stays above 0: missing from the picture |
+| `rt_thin_caster_copies`, `rt_thin_share_percent` | the blades and leaves; 10 | 0 copies, or 100 |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
 
