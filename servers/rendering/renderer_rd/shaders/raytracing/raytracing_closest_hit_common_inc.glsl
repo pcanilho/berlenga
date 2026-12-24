@@ -2687,7 +2687,8 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		vec3 sky_light = shadow_light_scale * rt_sky_req_light;
 		float trace_chance = 1.0;
 		if (total_bounces == 0u && !peel && rt_material_feature(RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE)) {
-			trace_chance = rt_sky_ray_chance(sky_light, resolved_radiance);
+			// Without the lamp's sample ReSTIR PT holds, which raygen takes back out of this radiance (rt_ir_take_light()).
+			trace_chance = rt_sky_ray_chance(sky_light, resolved_radiance - shadow_light_scale * rt_pt_cap_added);
 		}
 		if (trace_chance >= 1.0 || rand(resolve_rng) < trace_chance) {
 			vec3 visibility = rt_sky_visibility(rt_sky_req_origin, rt_sky_req_dir, resolve_rng);
