@@ -4411,6 +4411,8 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_SUN_PROBES,
 	RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT,
 	RT_LEAF_COUNT_SUN_PHOTONS_WET,
+	RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY,
+	RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4433,6 +4435,11 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 		print_line(vformat("RT_SUN_PHOTON_COUNT sent from the sun to look for water %d (%d of them probes), left out %d (%.1f%%), entered water %d",
 				photons, c[RT_LEAF_COUNT_SUN_PROBES], c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT],
 				100.0 * c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] / (double(photons) + double(c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT])), c[RT_LEAF_COUNT_SUN_PHOTONS_WET]));
+	}
+	const double photon_hits = double(c[RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY]) + double(c[RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE]);
+	if (photon_hits > 0.0) {
+		print_line(vformat("RT_SUN_PHOTON_HIT_COUNT surfaces the photons met %d, reported before their material ran %d (%.1f%%)", uint64_t(photon_hits), c[RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY],
+				100.0 * c[RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY] / photon_hits));
 	}
 	if (SceneShaderRaytracing::rt_shared_hit_lighting()) {
 		const double lit = MAX(1.0, double(c[RT_LEAF_COUNT_SHARED_LIGHT]) + double(c[RT_LEAF_COUNT_WHOLE_LIGHT]));

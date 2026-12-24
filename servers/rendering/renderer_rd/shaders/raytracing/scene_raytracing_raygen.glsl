@@ -5410,6 +5410,17 @@ void main() {
 		rt_sss_probe_hit(h);
 		return;
 	}
+#ifdef RT_CUSTOM_HIT_GROUP
+#ifndef TRANSMISSION_USED
+	if (rt_photon_met_solid(h)) {
+		return;
+	}
+#endif
+#else
+	if ((rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_TRANSMISSIVE) == 0u && rt_photon_met_solid(h)) {
+		return;
+	}
+#endif
 	write_primary_hit_depth(h.hit_pos);
 	write_primary_hit_velocity(h.hit_pos);
 	if (!RT_CHEAP_HIT_GROUP && RT_HIT_STEP == RT_HIT_STEP_WHOLE) {

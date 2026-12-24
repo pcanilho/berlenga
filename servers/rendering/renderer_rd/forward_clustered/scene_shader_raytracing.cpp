@@ -1819,7 +1819,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 		r_entry.intersection_globals = gen_code.stage_globals[ShaderCompiler::STAGE_INTERSECTION];
 	}
 	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
-	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", RT_HAIR_USED_DEFINE, "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
+	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", RT_HAIR_USED_DEFINE, "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", "#define TRANSMISSION_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
 	if (discards_ignored && !detected_alpha_clip) {
 		r_entry.render_mode_defines += String(RT_DISCARDS_IGNORED_DEFINE) + "\n";
 	}
@@ -4845,6 +4845,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["RT_KEEP_1"] = "rt_keep_1";
 		actions.renames["RT_KEEP_2"] = "rt_keep_2";
 		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["TRANSMISSION"] = "#define TRANSMISSION_USED\n";
 		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
 		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.renames["DISPLACEMENT"] = "rt_displacement";

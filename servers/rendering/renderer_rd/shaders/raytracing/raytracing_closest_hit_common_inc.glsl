@@ -2309,6 +2309,22 @@ void rt_hit_work_end(vec3 p_shown) {
 #include "raytracing_hit_surface_inc.glsl"
 #endif
 
+// A caustic photon (raytracing_caustics_inc.glsl) that met a surface which bounds no medium: its distance is all that is
+// asked for, so a material that never transmits reports before any of it runs.
+bool rt_photon_met_solid(HitData h) {
+	if ((payload.packed_bounces_flags & (CAUSTIC_PHOTON_FLAG | PEEL_RAY_FLAG)) != CAUSTIC_PHOTON_FLAG) {
+		return false;
+	}
+	rt_leaf_count(RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY);
+	PathState ps = path_unpack(payload);
+	ps.hit_t = gl_HitTEXT;
+	ps.packed_bounces_flags &= ~MEDIUM_CHANGE_FLAG;
+	ps.bsdf_pdf = 0.0;
+	ps.offset_normal = h.geometry_normal;
+	path_pack(payload, ps);
+	return true;
+}
+
 bool rt_surface_own_normal = false; // The material gave the hit a geometry normal of its own (a rested grass copy).
 
 void shade_and_bounce(HitData h, MaterialResult m) {
@@ -2393,6 +2409,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 	if ((ps.packed_bounces_flags & (CAUSTIC_PHOTON_FLAG | PEEL_RAY_FLAG)) == CAUSTIC_PHOTON_FLAG) {
 		// A caustic photon (raytracing_caustics_inc.glsl): report the surface, shade nothing.
+		rt_leaf_count(RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE);
 		ps.packed_bounces_flags &= ~MEDIUM_CHANGE_FLAG;
 		ps.bsdf_pdf = 0.0;
 		ps.offset_normal = h.geometry_normal;
