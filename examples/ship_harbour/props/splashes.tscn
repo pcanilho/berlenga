@@ -1,0 +1,217 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://props/splash.gd" id="1_2rxnn"]
+[ext_resource type="Material" path="res://materials/spray.tres" id="2_0ysd7"]
+
+[sub_resource type="Curve" id="Curve_tfxry"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.3, 1), 0.0, 0.0, 0, 0, Vector2(1, 0), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_u3fvf"]
+curve = SubResource("Curve_tfxry")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_jp0mj"]
+emission_shape = 1
+emission_sphere_radius = 0.3
+direction = Vector3(0, 1, 0)
+spread = 28.0
+initial_velocity_min = 2.8
+initial_velocity_max = 7.0
+scale_min = 0.4
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_u3fvf")
+
+[sub_resource type="SphereMesh" id="SphereMesh_hwmb4"]
+material = ExtResource("2_0ysd7")
+radius = 0.07
+height = 0.14
+radial_segments = 6
+rings = 3
+
+[sub_resource type="Curve" id="Curve_7h62h"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.3, 1), 0.0, 0.0, 0, 0, Vector2(1, 0), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_q1855"]
+curve = SubResource("Curve_7h62h")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_06vw2"]
+emission_shape = 1
+emission_sphere_radius = 0.3
+direction = Vector3(0, 1, 0)
+spread = 28.0
+initial_velocity_min = 2.8
+initial_velocity_max = 7.0
+scale_min = 0.4
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_q1855")
+
+[sub_resource type="SphereMesh" id="SphereMesh_4b6fc"]
+material = ExtResource("2_0ysd7")
+radius = 0.07
+height = 0.14
+radial_segments = 6
+rings = 3
+
+[sub_resource type="Curve" id="Curve_xtdym"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.3, 1), 0.0, 0.0, 0, 0, Vector2(1, 0), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_e1227"]
+curve = SubResource("Curve_xtdym")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_b48pv"]
+emission_shape = 1
+emission_sphere_radius = 0.3
+direction = Vector3(0, 1, 0)
+spread = 28.0
+initial_velocity_min = 2.8
+initial_velocity_max = 7.0
+scale_min = 0.4
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_e1227")
+
+[sub_resource type="SphereMesh" id="SphereMesh_b800h"]
+material = ExtResource("2_0ysd7")
+radius = 0.07
+height = 0.14
+radial_segments = 6
+rings = 3
+
+[sub_resource type="Curve" id="Curve_qhp4k"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.3, 1), 0.0, 0.0, 0, 0, Vector2(1, 0), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_f5x4c"]
+curve = SubResource("Curve_qhp4k")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_lik8v"]
+emission_shape = 1
+emission_sphere_radius = 0.3
+direction = Vector3(0, 1, 0)
+spread = 28.0
+initial_velocity_min = 2.8
+initial_velocity_max = 7.0
+scale_min = 0.4
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_f5x4c")
+
+[sub_resource type="SphereMesh" id="SphereMesh_orp5k"]
+material = ExtResource("2_0ysd7")
+radius = 0.07
+height = 0.14
+radial_segments = 6
+rings = 3
+
+[sub_resource type="Curve" id="Curve_4m8w2"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.3, 1), 0.0, 0.0, 0, 0, Vector2(1, 0), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_tff1e"]
+curve = SubResource("Curve_4m8w2")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_irvqc"]
+emission_shape = 1
+emission_sphere_radius = 0.3
+direction = Vector3(0, 1, 0)
+spread = 28.0
+initial_velocity_min = 2.8
+initial_velocity_max = 7.0
+scale_min = 0.4
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_tff1e")
+
+[sub_resource type="SphereMesh" id="SphereMesh_tk1et"]
+material = ExtResource("2_0ysd7")
+radius = 0.07
+height = 0.14
+radial_segments = 6
+rings = 3
+
+[sub_resource type="Curve" id="Curve_358ow"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.3, 1), 0.0, 0.0, 0, 0, Vector2(1, 0), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_3orcb"]
+curve = SubResource("Curve_358ow")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_dfjor"]
+emission_shape = 1
+emission_sphere_radius = 0.3
+direction = Vector3(0, 1, 0)
+spread = 28.0
+initial_velocity_min = 2.8
+initial_velocity_max = 7.0
+scale_min = 0.4
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_3orcb")
+
+[sub_resource type="SphereMesh" id="SphereMesh_rvx7c"]
+material = ExtResource("2_0ysd7")
+radius = 0.07
+height = 0.14
+radial_segments = 6
+rings = 3
+
+[node name="Splashes" type="Node3D" unique_id=414860724]
+script = ExtResource("1_2rxnn")
+
+[node name="Burst1" type="GPUParticles3D" parent="." unique_id=2002244461]
+emitting = false
+amount = 48
+lifetime = 1.1
+one_shot = true
+explosiveness = 0.95
+visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
+process_material = SubResource("ParticleProcessMaterial_jp0mj")
+draw_pass_1 = SubResource("SphereMesh_hwmb4")
+
+[node name="Burst2" type="GPUParticles3D" parent="." unique_id=1552877940]
+emitting = false
+amount = 48
+lifetime = 1.1
+one_shot = true
+explosiveness = 0.95
+visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
+process_material = SubResource("ParticleProcessMaterial_06vw2")
+draw_pass_1 = SubResource("SphereMesh_4b6fc")
+
+[node name="Burst3" type="GPUParticles3D" parent="." unique_id=1791717873]
+emitting = false
+amount = 48
+lifetime = 1.1
+one_shot = true
+explosiveness = 0.95
+visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
+process_material = SubResource("ParticleProcessMaterial_b48pv")
+draw_pass_1 = SubResource("SphereMesh_b800h")
+
+[node name="Burst4" type="GPUParticles3D" parent="." unique_id=1700072017]
+emitting = false
+amount = 48
+lifetime = 1.1
+one_shot = true
+explosiveness = 0.95
+visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
+process_material = SubResource("ParticleProcessMaterial_lik8v")
+draw_pass_1 = SubResource("SphereMesh_orp5k")
+
+[node name="Burst5" type="GPUParticles3D" parent="." unique_id=477571678]
+emitting = false
+amount = 48
+lifetime = 1.1
+one_shot = true
+explosiveness = 0.95
+visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
+process_material = SubResource("ParticleProcessMaterial_irvqc")
+draw_pass_1 = SubResource("SphereMesh_tk1et")
+
+[node name="Burst6" type="GPUParticles3D" parent="." unique_id=1853078475]
+emitting = false
+amount = 48
+lifetime = 1.1
+one_shot = true
+explosiveness = 0.95
+visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
+process_material = SubResource("ParticleProcessMaterial_dfjor")
+draw_pass_1 = SubResource("SphereMesh_rvx7c")

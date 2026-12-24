@@ -1,0 +1,13 @@
+[gd_scene format=3]
+
+[ext_resource type="Material" path="res://materials/tower_stone.tres" id="1_l5li2"]
+[ext_resource type="Script" path="res://stops/tower.gd" id="2_vbrwi"]
+
+[node name="Tower" type="Node3D" unique_id=940217077]
+
+[node name="Tower" type="PhysXDestructible3D" parent="." unique_id=178535804 groups=["breakable", "splashes"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5.6, -1.2)
+material_override = ExtResource("1_l5li2")
+shatter_speed = 5.0
+anchor = 1
+script = ExtResource("2_vbrwi")

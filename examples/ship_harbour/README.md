@@ -1,0 +1,62 @@
+# Ship harbour
+
+A ship sails one lap of a rectangular harbour. Every stop on the way is one or two PhysX features doing something you
+can bump into, break or set swinging. It is made for phones: the Mobile renderer, held sideways.
+
+    berlenga --path examples/ship_harbour
+
+The autopilot sails the lap. Drag sideways to steer, tap anything to fire the cannon at it, and let go to hand the helm
+back.
+
+## The lap
+
+| Stop | Scene | Nodes to look at |
+|---|---|---|
+| Harbour | `stops/quay.tscn` | `PhysXCloth3D` flags, a crane's load on a chain of `PinJoint3D` |
+| Drifting cargo | `stops/cargo.tscn` | `PhysXBuoyancy3D` on crates and barrels, a boom of buoys that parts |
+| Rubber fenders | `stops/fenders.tscn` | `SoftBody3D`, inflated and glued to posts |
+| Winched gate | `stops/gate.tscn` | `PhysXVehicle3D` pulls a `HingeJoint3D` gate open with `PhysXWinch3D`; `PhysXTank3D`, `PhysXMotorcycle3D` |
+| Old tower | `stops/tower.tscn` | `PhysXDestructible3D`: Blast breaks it where the cannonball lands |
+| Aqueduct and sand hopper | `stops/aqueduct.tscn` | `PhysXParticleFluid3D`, `PhysXGranular3D` |
+| Drying cloths | `stops/cloths.tscn` | `PhysXCloth3D` with `tear_factor`: the mast rips them |
+| Sea giant | `stops/giant.tscn` | `PhysXHair3D` strands, a `PhysXSkinnedCloth3D` cloak |
+| Fire beacon | `stops/beacon.tscn` | `PhysXFlow3D` fire and smoke |
+
+## How the scene is composed
+
+- **Main** (`main.tscn`): Harbour, Ship, Stops, Autopilot, Camera, UI. Nothing else is built by code.
+- **Harbour** (`harbour/harbour.tscn`): sun, sky, quays, the route (`Path3D`) and the sea. The sea is one
+  `PhysXWaterSurface3D`. Things that float find it by its group.
+- **Ship** (`ship/ship.tscn`): a `RigidBody3D`. `PhysXBuoyancy3D` holds it up, `PhysXBoat3D` drives it,
+  `PhysXWaterWake3D` and `PhysXWaterSpray3D` draw the wake, and the sail is `PhysXCloth3D`. Hull and sail are
+  `PrimitiveMesh` scripts, so their numbers are in the inspector.
+- **Stops** (`stops/stop.gd`): each one makes its scene when the ship comes near and frees it afterwards. Only a stop or
+  two run at a time, and every lap finds the tower whole and the cloths untorn.
+
+To add a stop: save a scene in `stops/`, add a `Node3D` with `stop.gd` under `Main/Stops`, and give it the scene, a title
+and a camera lean.
+
+## Kept small for a phone
+
+- Liquid and sand use the compute solver (`solver = 2`) with a few thousand particles each.
+- The fire keeps to 64 blocks of 20 cm cells.
+- The hair simulates about 1 strand in 12; the others follow.
+- One shadow map, no MSAA, no reflection probes.
+
+Where the GPU can't run Flow, its stand-in puffs of smoke are drawn instead.
+
+## Not here
+
+- PhysX on the graphics card (GPU rigid bodies, the PBD particle solver) needs CUDA, which phones don't have. Liquid and
+  sand have a compute solver for that reason. Rigid bodies, joints, vehicles, cloth and Blast run on the processor.
+- Path tracing and the effects built on it.
+
+## Techniques
+
+- Steering: pure pursuit, R. Craig Coulter, *Implementation of the Pure Pursuit Path Tracking Algorithm*, CMU-RI-TR-92-01,
+  1992.
+- Boat forces (damping, drag, slamming): Jacques Kerner,
+  [Water interaction model for boats in video games, part 2](https://www.gamedeveloper.com/programming/water-interaction-model-for-boats-in-video-games-part-2),
+  2016.
+- Flame colour: the engine's blackbody ramp, after Nguyen, Fedkiw and Jensen, *Physically Based Modeling and Animation of
+  Fire*, 2002.

@@ -1,0 +1,194 @@
+[gd_scene format=3]
+
+[ext_resource type="Material" path="res://materials/planks_y.tres" id="1_aj4gu"]
+[ext_resource type="Material" path="res://materials/buoy_orange.tres" id="2_gswse"]
+[ext_resource type="Script" path="res://props/fender.gd" id="3_k5bia"]
+[ext_resource type="Material" path="res://materials/white_paint.tres" id="4_u6mmv"]
+
+[sub_resource type="BoxMesh" id="BoxMesh_cvx3v"]
+material = ExtResource("1_aj4gu")
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_ofw0y"]
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="SphereMesh" id="SphereMesh_0ncm3"]
+material = ExtResource("2_gswse")
+radius = 0.95
+height = 1.9
+radial_segments = 18
+rings = 9
+
+[sub_resource type="BoxMesh" id="BoxMesh_wuvoh"]
+material = ExtResource("1_aj4gu")
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_yweeg"]
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="SphereMesh" id="SphereMesh_xj542"]
+material = ExtResource("2_gswse")
+radius = 0.95
+height = 1.9
+radial_segments = 18
+rings = 9
+
+[sub_resource type="BoxMesh" id="BoxMesh_b2icy"]
+material = ExtResource("1_aj4gu")
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_toct2"]
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="SphereMesh" id="SphereMesh_tvmc5"]
+material = ExtResource("4_u6mmv")
+radius = 0.95
+height = 1.9
+radial_segments = 18
+rings = 9
+
+[sub_resource type="BoxMesh" id="BoxMesh_pqgya"]
+material = ExtResource("1_aj4gu")
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_uaw77"]
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="SphereMesh" id="SphereMesh_swg1f"]
+material = ExtResource("4_u6mmv")
+radius = 0.95
+height = 1.9
+radial_segments = 18
+rings = 9
+
+[sub_resource type="BoxMesh" id="BoxMesh_unyw7"]
+material = ExtResource("1_aj4gu")
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_u2x8u"]
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="SphereMesh" id="SphereMesh_w3m1i"]
+material = ExtResource("2_gswse")
+radius = 0.95
+height = 1.9
+radial_segments = 18
+rings = 9
+
+[sub_resource type="BoxMesh" id="BoxMesh_1too3"]
+material = ExtResource("1_aj4gu")
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_oy3e4"]
+size = Vector3(0.7, 6.5, 0.7)
+
+[sub_resource type="SphereMesh" id="SphereMesh_pbf84"]
+material = ExtResource("2_gswse")
+radius = 0.95
+height = 1.9
+radial_segments = 18
+rings = 9
+
+[node name="Fenders" type="Node3D" unique_id=2022564221]
+
+[node name="PostNorth1" type="StaticBody3D" parent="." unique_id=284210468]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.6, -0.4, -3.05)
+
+[node name="Mesh" type="MeshInstance3D" parent="PostNorth1" unique_id=1353655389]
+mesh = SubResource("BoxMesh_cvx3v")
+
+[node name="Shape" type="CollisionShape3D" parent="PostNorth1" unique_id=35240904]
+shape = SubResource("BoxShape3D_ofw0y")
+
+[node name="FenderNorth1" type="SoftBody3D" parent="." unique_id=1979821847]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.6, 0.75, -1.85)
+mesh = SubResource("SphereMesh_0ncm3")
+total_mass = 8.0
+linear_stiffness = 0.6
+pressure_coefficient = 60.0
+script = ExtResource("3_k5bia")
+
+[node name="PostSouth1" type="StaticBody3D" parent="." unique_id=2097122624]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.6, -0.4, 3.05)
+
+[node name="Mesh" type="MeshInstance3D" parent="PostSouth1" unique_id=2011955980]
+mesh = SubResource("BoxMesh_wuvoh")
+
+[node name="Shape" type="CollisionShape3D" parent="PostSouth1" unique_id=822489466]
+shape = SubResource("BoxShape3D_yweeg")
+
+[node name="FenderSouth1" type="SoftBody3D" parent="." unique_id=1740306907]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -2.6, 0.75, 1.85)
+mesh = SubResource("SphereMesh_xj542")
+total_mass = 8.0
+linear_stiffness = 0.6
+pressure_coefficient = 60.0
+script = ExtResource("3_k5bia")
+
+[node name="PostNorth2" type="StaticBody3D" parent="." unique_id=1659725720]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.4, -3.05)
+
+[node name="Mesh" type="MeshInstance3D" parent="PostNorth2" unique_id=1874678043]
+mesh = SubResource("BoxMesh_b2icy")
+
+[node name="Shape" type="CollisionShape3D" parent="PostNorth2" unique_id=1227267306]
+shape = SubResource("BoxShape3D_toct2")
+
+[node name="FenderNorth2" type="SoftBody3D" parent="." unique_id=614887097]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.75, -1.85)
+mesh = SubResource("SphereMesh_tvmc5")
+total_mass = 8.0
+linear_stiffness = 0.6
+pressure_coefficient = 60.0
+script = ExtResource("3_k5bia")
+
+[node name="PostSouth2" type="StaticBody3D" parent="." unique_id=1511969803]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.4, 3.05)
+
+[node name="Mesh" type="MeshInstance3D" parent="PostSouth2" unique_id=862536329]
+mesh = SubResource("BoxMesh_pqgya")
+
+[node name="Shape" type="CollisionShape3D" parent="PostSouth2" unique_id=1201323694]
+shape = SubResource("BoxShape3D_uaw77")
+
+[node name="FenderSouth2" type="SoftBody3D" parent="." unique_id=1863030154]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0, 0.75, 1.85)
+mesh = SubResource("SphereMesh_swg1f")
+total_mass = 8.0
+linear_stiffness = 0.6
+pressure_coefficient = 60.0
+script = ExtResource("3_k5bia")
+
+[node name="PostNorth3" type="StaticBody3D" parent="." unique_id=2079352469]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.6, -0.4, -3.05)
+
+[node name="Mesh" type="MeshInstance3D" parent="PostNorth3" unique_id=1789560140]
+mesh = SubResource("BoxMesh_unyw7")
+
+[node name="Shape" type="CollisionShape3D" parent="PostNorth3" unique_id=1191034064]
+shape = SubResource("BoxShape3D_u2x8u")
+
+[node name="FenderNorth3" type="SoftBody3D" parent="." unique_id=1196310723]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.6, 0.75, -1.85)
+mesh = SubResource("SphereMesh_w3m1i")
+total_mass = 8.0
+linear_stiffness = 0.6
+pressure_coefficient = 60.0
+script = ExtResource("3_k5bia")
+
+[node name="PostSouth3" type="StaticBody3D" parent="." unique_id=2138915986]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.6, -0.4, 3.05)
+
+[node name="Mesh" type="MeshInstance3D" parent="PostSouth3" unique_id=755699629]
+mesh = SubResource("BoxMesh_1too3")
+
+[node name="Shape" type="CollisionShape3D" parent="PostSouth3" unique_id=2092875236]
+shape = SubResource("BoxShape3D_oy3e4")
+
+[node name="FenderSouth3" type="SoftBody3D" parent="." unique_id=1033638564]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 2.6, 0.75, 1.85)
+mesh = SubResource("SphereMesh_pbf84")
+total_mass = 8.0
+linear_stiffness = 0.6
+pressure_coefficient = 60.0
+script = ExtResource("3_k5bia")
