@@ -4259,6 +4259,34 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 			acc.tris += tris;
 			acc.alpha_tris += c.stat_command_alpha[i] ? tris : 0;
 		}
+		// The camera's opaque jobs count twice: the prepass's draws, then the colour pass's after its re-cull, which
+		// leaves out what no prepass pixel kept. The counters above hold the second; this is the first.
+		if (c.stat_prepass_jobs > 0) {
+			const Vector<uint8_t> prepass_counts = RD::get_singleton()->buffer_get_data(c.stat_prepass_counters, 0, c.stat_prepass_jobs * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+			const uint32_t *drew = reinterpret_cast<const uint32_t *>(prepass_counts.ptr());
+			uint64_t instances = 0, tris = 0, shown = 0;
+			LocalVector<Pair<uint64_t, uint32_t>> most;
+			for (uint32_t i = 0; i < stat_n; i++) {
+				const uint32_t counter = c.command_counters[i];
+				if (counter / MM_CULL_MAX_BANDS >= c.stat_prepass_jobs || !(c.jobs[counter / MM_CULL_MAX_BANDS].flags & 8) || c.stat_clustered_jobs.has(counter / MM_CULL_MAX_BANDS)) {
+					continue;
+				}
+				const uint64_t t = uint64_t(drew[counter]) * c.stat_command_tris[i];
+				instances += drew[counter];
+				tris += t;
+				shown += uint64_t(kept[counter]) * c.stat_command_tris[i];
+				most.push_back(Pair<uint64_t, uint32_t>(t, i));
+			}
+			print_line(vformat("MM_CULL_PREPASS camera instances=%d ktris=%d colour_ktris=%d", instances, tris / 1000, shown / 1000));
+			most.sort_custom<PairSort<uint64_t, uint32_t>>();
+			for (uint32_t h = 0; h < MIN(most.size(), 12u); h++) {
+				const uint32_t i = most[most.size() - 1 - h].second;
+				const uint32_t counter = c.command_counters[i];
+				const MultiMeshCull::Job &job = c.jobs[counter / MM_CULL_MAX_BANDS];
+				print_line(vformat("MM_CULL_PREPASS_HEAVY ktris=%d tris_per=%d drawn=%d colour=%d of %d band=%d lod_first=%d margin=%.2f", most[most.size() - 1 - h].first / 1000, c.stat_command_tris[i], drew[counter], kept[counter], job.count, counter % MM_CULL_MAX_BANDS, job.lod_first, job.aabb_position[3]));
+			}
+		}
+		c.stat_prepass_jobs = 0;
 		// The heaviest draws: triangles per instance, kept instances, band, the job's first LOD and instance count.
 		LocalVector<Pair<uint64_t, uint32_t>> heavy;
 		for (uint32_t i = 0; i < stat_n; i++) {
@@ -5863,6 +5891,20 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	const bool recull = recull_jobs && pyramid.is_valid() && (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_occlusion") || c.two_phase_ran);
 	ERR_FAIL_COND_MSG(c.two_phase_ran && recull_jobs && !recull, "Two-phase prepass without the colour pass's re-cull.");
 	if (recull) {
+		if (_mm_cull_stats_enabled() && c.jobs_dispatched > 0) {
+			// BERLENGA_MM_CULL_STATS=1: what the prepass drew (both phases), before the counts start over.
+			const uint32_t bytes = c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t);
+			if (c.stat_prepass_counters.is_valid() && c.stat_prepass_bytes < bytes) {
+				rd->free_rid(c.stat_prepass_counters);
+				c.stat_prepass_counters = RID();
+			}
+			if (c.stat_prepass_counters.is_null()) {
+				c.stat_prepass_bytes = c.job_capacity * MM_CULL_MAX_BANDS * sizeof(uint32_t);
+				c.stat_prepass_counters = rd->storage_buffer_create(c.stat_prepass_bytes);
+			}
+			rd->buffer_copy(c.counter_buffer, c.stat_prepass_counters, 0, 0, bytes);
+			c.stat_prepass_jobs = c.jobs_dispatched;
+		}
 		if (c.recull_job_end > c.recull_job_begin) {
 			rd->buffer_clear(c.counter_buffer, c.recull_job_begin * MM_CULL_MAX_BANDS * sizeof(uint32_t), (c.recull_job_end - c.recull_job_begin) * MM_CULL_MAX_BANDS * sizeof(uint32_t));
 		}
@@ -12155,6 +12197,9 @@ RenderForwardClustered::~RenderForwardClustered() {
 		RD::get_singleton()->free_rid(mm_cull.receiver_camera_buffer);
 		RD::get_singleton()->free_rid(mm_cull.receiver_box_buffer);
 		RD::get_singleton()->free_rid(mm_cull.receiver_column_buffer);
+		if (mm_cull.stat_prepass_counters.is_valid()) {
+			RD::get_singleton()->free_rid(mm_cull.stat_prepass_counters);
+		}
 		if (mm_cull.counter_snapshot_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(mm_cull.counter_snapshot_buffer);
 		}
