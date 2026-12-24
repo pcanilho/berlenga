@@ -434,6 +434,11 @@ float GroundSurface3D::_edge_distance(float p_x, float p_z) const {
 	return MIN(MIN(p_x - r.position.x, r.position.x + r.size.x - p_x), MIN(p_z - r.position.y, r.position.y + r.size.y - p_z));
 }
 
+Vector3 GroundSurface3D::_land_reliefs() {
+	const Vector4 bank = Landscape3D::get_last_bank_relief();
+	return Vector3(Landscape3D::get_last_cliff_relief().x, bank.x, bank.y);
+}
+
 void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	_ahead_finish();
 	const GroundHeightQuery q = _height_query();
@@ -533,6 +538,9 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	ahead_valid = ahead; // what it holds past a corner is for the next step
 	ground = next;
 	ground_relief = next_relief;
+	if (!keep) {
+		ground_relief_of = _land_reliefs();
+	}
 	ground_lack = lack;
 	ground_lacking = lacking;
 	ground_retry_usec = OS::get_singleton()->get_ticks_usec();
@@ -5476,6 +5484,13 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 		land_check_usec = land_now;
 		if (Landscape3D::get_last_cliff_relief() != land_grid || Landscape3D::get_last_bank_relief() != land_bank) {
 			_update_land_normals();
+		}
+		// The heights and the cliffs' share under the patch were read with the old relief, and stay as long as the player
+		// does: cliffs turned on got no fine triangles for their ledges, and heights kept terracettes that had gone.
+		const Vector3 reliefs = _land_reliefs();
+		if (reliefs != ground_relief_of) {
+			ground_relief_of = reliefs;
+			_on_ground_edited(Rect2(Vector2(ground_origin) * ground_spacing, Vector2(ground_n, ground_n) * ground_spacing));
 		}
 	}
 	const Vector2 c = r.position + r.size * 0.5f;

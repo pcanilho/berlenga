@@ -814,6 +814,9 @@ private:
 	// material's patch adds that relief in its own vertex(), so it gets the heights without it (_ground_changed()).
 	// Its y is the cliffs' share there: where it is 0 no ledge moves the patch (_update_fine_tiles()).
 	LocalVector<Vector2> ground_relief;
+	// The landscape's reliefs (cliffs, banks, terracettes) ground_relief was asked for: changed since, it is asked again.
+	Vector3 ground_relief_of;
+	static Vector3 _land_reliefs();
 	LocalVector<Cell> cells;
 	// Each cell's inputs, so water can redo one cell without the type map and weather lookups.
 	struct CellInput {
