@@ -24,7 +24,6 @@
 #include "tests/test_macros.h"
 
 #include "modules/vegetation/tree_generator.h"
-#include "servers/rendering/rendering_server.h"
 
 namespace TestTreeSmallParts {
 
