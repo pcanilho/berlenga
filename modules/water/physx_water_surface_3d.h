@@ -921,6 +921,7 @@ private:
 	float measured_sigma = -1.0f; // the simulated sea's rms height (m), from the CPU grids; < 0 until read
 	int sigma_countdown = 0;
 	float shore_baked_height = -1.0f; // the swell height the shore waves were last baked for (m)
+	float shore_crest = 0.0f; // the highest a shore wave can stand over the still water (m)
 	float shore_baked_period = 8.0f; // and their period (s)
 	void _configure_cascades(const WaterSolver::Settings &p_base);
 	void _clear_cascades();
@@ -1189,6 +1190,7 @@ private:
 	Vector2 mesh_offset; // see _update_mesh_offset()
 	void _update_mesh_offset();
 	void _update_cull_box();
+	float _wave_room() const;
 	Ref<Texture2DRD> ripple_height_tex;
 	Ref<Texture2DRD> ocean_height_tex;
 	Ref<Texture2DRD> ocean_fade_tex;

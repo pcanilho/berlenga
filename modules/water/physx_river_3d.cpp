@@ -1466,6 +1466,7 @@ void PhysXRiver3D::set_live_flow(bool p_enabled) {
 	if (!live_flow) {
 		_live_stop();
 	}
+	_update_cull_box();
 }
 
 void PhysXRiver3D::set_live_domain_size(float p_size) {
@@ -1953,6 +1954,46 @@ void PhysXRiver3D::_live_fit_tilt() {
 	if (water_material.is_valid() && live_bound) {
 		water_material->set_shader_parameter(SNAME("live_tilt"), live_tilt);
 	}
+	_live_fit_lift();
+}
+
+// How high the live water stands over the ribbon, for the cull box: twice what the last readback holds (it is a few steps
+// old), at least the metre it may run up a bank, and the surface waves' limit (0.39 of the depth, as vertex() has it).
+void PhysXRiver3D::_live_fit_lift() {
+	const int n = live_grid_resolution;
+	const float cell = live_domain_size / n;
+	const float *h = live_height_cache.ptr();
+	const float *d = live_depth.ptr();
+	float most = 0.0f;
+	float deepest = 0.0f;
+	for (int z = 0; z < n; z++) {
+		for (int x = 0; x < n; x++) {
+			const int i = z * n + x;
+			if (d[i] > -1.0f && Math::is_finite(h[i])) {
+				most = MAX(most, h[i] - (live_tilt.x + live_tilt.y * (x + 0.5f - 0.5f * n) * cell + live_tilt.z * (z + 0.5f - 0.5f * n) * cell));
+				deepest = MAX(deepest, d[i]);
+			}
+		}
+	}
+	const float want = MAX(2.0f * most, 1.0f) + (live_surface_waves ? 0.39f * deepest : 0.0f);
+	if (want > live_lift || want < 0.5f * live_lift) {
+		live_lift = 1.25f * want; // (room to spare, so it is not set at each readback)
+		_update_cull_box();
+	}
+}
+
+// The material's vertex() raises the ribbon: a view culls it, and leaves it out behind what hides it, by this box.
+void PhysXRiver3D::_update_cull_box() {
+	if (mesh_instance == nullptr || mesh_instance->get_mesh().is_null()) {
+		return;
+	}
+	AABB box = ribbon_box;
+	if (live_flow) {
+		const float lift = MAX(live_lift, 1.25f); // (before the first readback: the bank's metre)
+		box.position.y -= lift;
+		box.size.y += 2.0f * lift;
+	}
+	mesh_instance->set_custom_aabb(box);
 }
 
 // The live window's disturbance height at a world point, 0 outside it (eased
@@ -4534,6 +4575,13 @@ void PhysXRiver3D::_build_mesh() {
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, Array(), Dictionary(), Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT);
 	mesh_instance->set_mesh(mesh);
+	ribbon_box = AABB(verts[0], Vector3());
+	for (int k = 0; k < verts.size(); k++) {
+		const Vector3 stands(0.0f, Math::abs(custom0[k * 4]), 0.0f); // the standing wave behind a jump
+		ribbon_box.expand_to(verts[k] + stands);
+		ribbon_box.expand_to(verts[k] - stands);
+	}
+	_update_cull_box();
 	if (water_material.is_valid()) {
 		water_material->set_shader_parameter(SNAME("section_step"), count > 1 ? (sections[count - 1].s - sections[0].s) / (count - 1) : step_length);
 		water_material->set_shader_parameter(SNAME("live_near_spacing"), live_near_mesh_used);

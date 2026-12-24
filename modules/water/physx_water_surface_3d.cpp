@@ -4115,6 +4115,7 @@ static void _shore_diffract(Vector<float> &r_phase, const LocalVector<float> &p_
 void PhysXWaterSurface3D::_bake_shore_waves() {
 	_breakers_join(); // (the lips' build reads it)
 	shore_bake_serial++;
+	shore_crest = 0.0f;
 	const int n = grid_resolution;
 	if (!shore_waves || cell_depth.size() != n * n || n < 4) {
 		for (int t = 0; t < SHORE_TRAINS; t++) {
@@ -4126,6 +4127,7 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 		}
 		shore_iribarren.clear();
 		_update_shore_material();
+		_update_cull_box();
 		return;
 	}
 	const Vector2 cell = active_domain_size / (real_t)n;
@@ -4278,6 +4280,7 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 		hh.resize(n * n);
 		st.resize(n * n);
 		const float wavelength_deep = Math::TAU / k_deep;
+		float highest = 0.0f;
 		for (int z = 0; z < n; z++) {
 			for (int x = 0; x < n; x++) {
 				const int i = z * n + x;
@@ -4303,11 +4306,15 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 					const float unbroken = h0 * shoal * deep_fade * face;
 					height = MIN(unbroken, BREAKER_INDEX * h);
 					stage = unbroken / (BREAKER_INDEX * h);
+					// The highest wave of a set is 5 / sqrt(5) times the train's (shore_wave_set()), and shore_wave() puts at
+					// most 0.66 of a wave's height over the still water, once it breaks.
+					highest = MAX(highest, 0.66f * MIN((float)Math::sqrt(5.0f) * unbroken, BREAKER_INDEX * h));
 				}
 				hh.write[i] = height;
 				st.write[i] = stage;
 			}
 		}
+		shore_crest += highest;
 	}
 	// Surf similarity (Iribarren) number per cell, xi = tan(beta) / sqrt(H0 / L0),
 	// from the beach slope over the cell and its neighbours (Battjes 1974).
@@ -4347,6 +4354,7 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 		}
 	}
 	_update_shore_material();
+	_update_cull_box();
 }
 
 void PhysXWaterSurface3D::_update_shore_material() {
@@ -8301,6 +8309,7 @@ void PhysXWaterSurface3D::set_swell(float p_swell) {
 void PhysXWaterSurface3D::set_swell_height(float p_height) {
 	swell_height = MAX(p_height, 0.0f);
 	_apply_remote_swell();
+	_update_cull_box();
 	if (shore_baked_height >= 0.0f) {
 		_bake_shore_waves();
 	}
@@ -9426,7 +9435,17 @@ void PhysXWaterSurface3D::_update_mesh_offset() {
 	_update_cull_box();
 }
 
-// The mesh is flat and the shader displaces it, so culling needs room for the waves (and whatever else a material adds).
+// How far the material's waves reach from the still water (m), for culling. In a sea summed from many waves one crest in
+// 270,000 stands over 1.25 significant heights H_s: exp(-8 (c / H_s)^2), Longuet-Higgins 1952. The wind sea and the swell
+// each get that much.
+float PhysXWaterSurface3D::_wave_room() const {
+	const float crest = 1.25f * (4.0f * _wind_sea_sigma_full() + _remote_swell().x);
+	// (surface_offset() lays the film of the swash on a beach up to 3.3 m over the still water.)
+	return MAX(MAX(crest, MAX(wave_amplitude * 4.0f, 2.0f) * wave_cascades) + shore_crest, 3.3f) + cull_margin;
+}
+
+// The mesh is flat and the shader displaces it, so culling needs room for the waves (and whatever else a material adds),
+// about the level the water stands at.
 void PhysXWaterSurface3D::_update_cull_box() {
 	if (mesh_instance == nullptr || water_mesh.is_null()) {
 		return;
@@ -9435,7 +9454,8 @@ void PhysXWaterSurface3D::_update_cull_box() {
 	if (mesh_offset.is_finite() && mesh_offset != Vector2()) {
 		box.position += mesh_instance->get_global_transform().basis.xform_inv(Vector3(mesh_offset.x, 0, mesh_offset.y));
 	}
-	mesh_instance->set_custom_aabb(box.grow(MAX(wave_amplitude * 4.0f, 2.0f) * wave_cascades + cull_margin));
+	box.position += mesh_instance->get_global_transform().basis.xform_inv(Vector3(0, _level(), 0));
+	mesh_instance->set_custom_aabb(box.grow(_wave_room()));
 }
 
 // The astronomical tide by harmonic prediction (Pugh 1987, "Tides, Surges and Mean Sea-Level", ch. 4; Schureman
@@ -9510,6 +9530,7 @@ void PhysXWaterSurface3D::_tide_capture_mean() {
 		if (water_material.is_valid()) {
 			water_material->set_shader_parameter("water_level", _level());
 		}
+		_update_cull_box();
 	}
 }
 
@@ -9550,6 +9571,7 @@ void PhysXWaterSurface3D::_apply_tide(float p_tide) {
 		_bake_shore_waves();
 	}
 	solver.set_water_level(_level());
+	_update_cull_box();
 	if (water_material.is_valid()) {
 		water_material->set_shader_parameter("water_level", _level());
 	}
@@ -9772,7 +9794,7 @@ AABB PhysXWaterSurface3D::_seen_box() const {
 // between the surface and such a bed (tan 48.6 degrees = 1.13 each in still water; 1.5 each leaves room for the waves).
 AABB PhysXWaterSurface3D::_caustics_seen_box() const {
 	const float fade_depth = 8.0f * caustics_reference_depth;
-	const float waves = MAX(wave_amplitude * 4.0f, 2.0f) * wave_cascades + cull_margin; // as _update_cull_box()
+	const float waves = _wave_room();
 	Vector2 half = solver.get_caustics_tile_size() * (0.5f * WaterSolverGPU::CAUSTICS_TILE_MARGIN);
 	if (!_open_beyond()) {
 		half = half.min(domain_size * 0.5f); // the map is even light past the grid (water_caustics_map.glsl, depth_at())

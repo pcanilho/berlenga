@@ -1453,10 +1453,11 @@ bool RenderForwardClustered::_request_visible_screen_readers() {
 		const RenderElementInfo &info = alpha.element_info[i];
 		const GeometryInstanceForwardClustered *inst = surf->owner;
 		const SceneShaderForwardClustered::ShaderData *shader = surf->shader;
-		// One mesh drawn once, inside its bounds (what the view's own culling trusts), and only in front of the scene.
+		// One mesh drawn once, inside its bounds (what the view's own culling trusts), and only in front of the scene: not a
+		// shader that places itself on the screen, nor one that marks the stencil where it is hidden (mesh_bound_hiz_safe).
 		if (!(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE) || info.repeat != 1 || info.cull_command || info.cluster_job || info.page_job || surf->is_raster_diced() || surf->has_raster_dice_copies() ||
 				(inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT | INSTANCE_DATA_FLAG_PARTICLES)) || inst->instance_count > 1 || (inst->assembly & ASSEMBLY_PART_COUNT_MASK) || inst->ignore_culling ||
-				shader->depth_test != SceneShaderForwardClustered::ShaderData::DEPTH_TEST_ENABLED || shader->uses_point_size || shader->writes_depth || shader->wireframe) {
+				!shader->mesh_bound_hiz_safe || shader->uses_point_size || shader->wireframe) {
 			continue;
 		}
 		const uint32_t indices = mesh_storage->mesh_surface_get_lod_index_count(surf->surface, info.lod_index);
