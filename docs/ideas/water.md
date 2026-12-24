@@ -1633,6 +1633,9 @@ Arm's offline compiler, Mali-G68, cycles a point at N = 256, loops counted whole
 | one level at a time | 5.9 | 28 |
 | radix 8 | 1.1 | 5.5 |
 
+Both keep every thread of a core busy: the new one needs exactly 32 registers, the most a thread may take before a core
+runs half as many. Radix 16 would pass that. The angles stay below pi, where Vulkan bounds the error of sin and cos.
+
 A sea of one 256 and one 128 cascade with a boat's wake transforms 917,504 points a step: at most 7.7 ms before, 1.3 ms
 now on that GPU. "At worst" assumes no two threads share a cache line. These are counts, not timings on a phone.
 
