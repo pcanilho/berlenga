@@ -1734,6 +1734,7 @@ public:
 	PASS3(sky_set_reprojection_layer, RID, const Vector3 &, float)
 	PASS4R(Ref<Image>, sky_bake_panorama, RID, float, bool, const Size2i &)
 	PASS5(sky_bake_panorama_async, RID, float, bool, const Size2i &, const Callable &)
+	PASS3(shader_prepare_replacement, RID, RID, const Callable &)
 
 	// Compositor effect
 

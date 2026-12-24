@@ -394,6 +394,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_TEXTURE_MIPMAP_BIAS 125 // the render buffers' sampler mipmap bias (bindings 16-27)
 #define RT_PARAM_DLSS_RR_CURVED_MIRRORS 126 // 1: specular motion and surface replacement follow mirror curvature
 #define RT_PARAM_SHADOW_ROULETTE 127 // shadow_transmittance_roulette: light share below which shadow rays play roulette (0 = off)
+#define RT_PARAM_BOUNCE_RATE 128 // bounce_ray_rate: share of the samples that light what their first bounce hits, in 64ths
 #define RT_VIS_MIRROR_GUIDES 31
 
 // ============================================================================

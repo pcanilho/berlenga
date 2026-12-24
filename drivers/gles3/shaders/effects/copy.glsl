@@ -13,6 +13,7 @@ mode_mipmap = #define MODE_MIPMAP
 mode_simple_color = #define MODE_SIMPLE_COLOR \n#define USE_COPY_SECTION
 mode_cube_to_octahedral = #define CUBE_TO_OCTAHEDRAL \n#define USE_COPY_SECTION
 mode_cube_to_panorama = #define CUBE_TO_PANORAMA
+mode_copy_depth_2d_array = #define MODE_COPY_DEPTH \n#define USE_TEXTURE_2D_ARRAY
 mode_apply_linear_exposure_to_srgb = #define MODE_SIMPLE_COPY \n#define MODE_MULTIPLY \n#define APPLY_LINEAR_EXPOSURE_TO_SRGB
 
 #[specializations]
@@ -109,7 +110,9 @@ uniform float aspect_ratio;
 uniform float exposure;
 #endif
 
+#ifndef MODE_COPY_DEPTH
 layout(location = 0) out vec4 frag_color;
+#endif
 
 // This approximation expects non-negative input; negative input behaves poorly.
 vec3 srgb_to_linear(vec3 color) {
@@ -187,6 +190,10 @@ void main() {
 #endif // APPLY_LENS_DISTORTION
 
 #endif // MODE_SIMPLE_COPY
+
+#ifdef MODE_COPY_DEPTH
+	gl_FragDepth = texelFetch(source_2d_array, ivec3(uv_interp * vec2(textureSize(source_2d_array, 0).xy), int(layer)), 0).r;
+#endif
 
 #ifdef MODE_SIMPLE_COLOR
 	frag_color = color_in;

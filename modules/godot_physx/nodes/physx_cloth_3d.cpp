@@ -525,7 +525,7 @@ void PhysXCloth3D::_gather() {
 #ifdef GODOT_PHYSX_FLOW
 	_step_burn(task.delta);
 #endif
-	_update_mesh();
+	_update_mesh(Engine::get_singleton()->is_last_physics_step());
 	if (task.torn > 0) {
 		const Transform3D inv = get_global_transform().affine_inverse();
 		const LocalVector<Vector3> at(solver.get_last_tears()); // a copy: a listener may change the cloth
@@ -966,7 +966,9 @@ bool PhysXCloth3D::_fill_uvs(int p_count) {
 	return true;
 }
 
-void PhysXCloth3D::_update_mesh() {
+// The cloth's points and normals in local space, and the drawn mesh from them. Only a frame's last physics step is seen:
+// the ones before it keep their points for the rain's catch and get_aabb(), and leave the mesh (p_draw off).
+void PhysXCloth3D::_update_mesh(bool p_draw) {
 	if (mesh.is_null()) {
 		return;
 	}
@@ -1004,6 +1006,9 @@ void PhysXCloth3D::_update_mesh() {
 	}
 	for (int i = 0; i < n; i++) {
 		nw[i] = nw[i].normalized();
+	}
+	if (!p_draw) {
+		return;
 	}
 
 	Array arrays;

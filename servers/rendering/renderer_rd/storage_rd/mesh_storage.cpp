@@ -1714,7 +1714,11 @@ void MeshStorage::process_cluster_builds() {
 					// Named for the memory report (RD_MEMORY_REPORT groups buffers by name), as the rest below.
 					RD::get_singleton()->set_resource_name(cl.index_buffer, "Mesh cluster index");
 				}
-				cl.table = RD::get_singleton()->storage_buffer_create(level.pack.size(), level.pack);
+				BitField<RD::BufferCreationBits> table_bits = 0;
+				if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+					table_bits.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT); // The visibility resolve reads each cluster's first triangle.
+				}
+				cl.table = RD::get_singleton()->storage_buffer_create(level.pack.size(), level.pack, 0, table_bits);
 				if (!level.local.is_empty() && cluster_index_flags.has_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
 					cl.local_buffer = RD::get_singleton()->storage_buffer_create(level.local.size(), level.local, 0, cluster_index_flags);
 					cl.local_triangles = index_count / 3;
