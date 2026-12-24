@@ -64,6 +64,7 @@
 #                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit),
 #                       docs/bench/landscape_edits/patch_tiles_test.gd (the ground patch's fine tiles, no cracks),
 #                       docs/bench/landscape_edits/relief_walk_test.gd headless (the relief maps round a walking camera),
+#                       docs/bench/landscape_edits/kept_meshes_test.gd headless (kept ground meshes are not built twice),
 #                       docs/bench/landscape_edits/quality_test.gd headless (the ground's triangles per quality level, 3 s),
 #                       docs/bench/ground/walk_cells_test.gd headless (the ground patch under a walking player),
 #                       docs/bench/snow/recess_test.gd headless (snow keeps up with the cliff kit),
@@ -410,6 +411,66 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		fi
 	done
 	bench_restore docs/bench/shadow_receivers
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/shadow_cache/project.godot ]; then
+	echo "== smoke: a second view leaves the main view's kept sun shadows alone, on both renderers (lavapipe)"
+	# As many shadow objects drawn with a second view of the same world beside it, and with a reflection probe, as without.
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|Error compiling'
+	bench_snapshot docs/bench/shadow_cache
+	for method in mobile forward_plus; do
+		alone=
+		for beside in none same probe; do
+			name=smoke_shadow_views_${method}_$beside
+			args=; [ $beside = none ] || args=--beside=$beside
+			launch_watched 600 300 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path docs/bench/shadow_cache --rendering-driver vulkan \
+				--rendering-method $method --fixed-fps 30 -- --res=320x180 --size=1024 --frames=125 --shots= --casters=1000 --plants=100 $args
+			rc=$?
+			drawn=$(grep '^SHADOWS' "$OUT/$name.log" | cut -d' ' -f2)
+			[ $beside = none ] && alone=$drawn
+			if [ $rc -ne 0 ] || [ -z "$drawn" ] || [ "$drawn" != "$alone" ]; then
+				grep -E "$BAD" "$OUT/$name.log" | head -8; result FAIL "smoke shadow views $method $beside ($drawn, alone $alone, rc=$rc; see $OUT/$name.log)"
+			else
+				result PASS "smoke shadow views $method $beside ($drawn)"
+			fi
+		done
+		# Two suns, of which the second view sees one and draws its cascades anew on each frame: each view's lie elsewhere in its
+		# atlas, and the main view must read its kept ones where they were drawn. The same picture, not only as many objects.
+		for beside in none same; do
+			name=smoke_shadow_views_${method}_two_suns_$beside
+			args=; [ $beside = none ] || args="--beside=$beside --beside-jump=1"
+			rm -f "$OUT/${name}_124.png"
+			launch_watched 600 300 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path docs/bench/shadow_cache --rendering-driver vulkan \
+				--rendering-method $method --fixed-fps 30 -- --res=320x180 --size=1024 --frames=125 --shots=124 --out="$OUT/$name" --casters=1000 --plants=100 \
+				--mover-to=0 --turn=0.02 --speed=0.02 --second-sun=1 $args
+			rc=$?
+			if [ $rc -ne 0 ] || [ ! -f "$OUT/${name}_124.png" ]; then
+				grep -E "$BAD" "$OUT/$name.log" | head -8; result FAIL "smoke shadow views $method, two suns, $beside (rc=$rc; see $OUT/$name.log)"
+			elif ! cmp -s "$OUT/smoke_shadow_views_${method}_two_suns_none_124.png" "$OUT/${name}_124.png"; then
+				result FAIL "smoke shadow views $method, two suns: the second view changes the main view's picture (see $OUT/${name}_124.png)"
+			else
+				result PASS "smoke shadow views $method, two suns, $beside"
+			fi
+		done
+		# What goes places is drawn into the kept cascades on every frame: the same picture as with every cascade drawn on each.
+		# (Without Forward+'s merged pass, whose rounding of a cascade's texels depends on which cascades share it.)
+		for kept in true false; do
+			name=smoke_shadow_kept_${method}_$kept
+			rm -f "$OUT/${name}_123.png"
+			launch_watched 600 300 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path docs/bench/shadow_cache --rendering-driver vulkan \
+				--rendering-method $method --fixed-fps 60 -- --res=320x180 --size=1024 --frames=124 --shots=123 --out="$OUT/$name" --casters=1000 --plants=0 --movers=60 \
+				--speed=0 --turn=0 --sun-turn=0 --set=single_pass_cascades:false,far_cascades_every_other_frame:$kept
+			rc=$?
+			if [ $rc -ne 0 ] || [ ! -f "$OUT/${name}_123.png" ]; then
+				grep -E "$BAD" "$OUT/$name.log" | head -8; result FAIL "smoke moving casters in kept shadows $method $kept (rc=$rc; see $OUT/$name.log)"
+			elif ! cmp -s "$OUT/smoke_shadow_kept_${method}_true_123.png" "$OUT/${name}_123.png"; then
+				result FAIL "smoke moving casters in kept shadows $method: not as with every cascade drawn (see $OUT/${name}_123.png)"
+			else
+				result PASS "smoke moving casters in kept shadows $method $kept"
+			fi
+		done
+	done
+	bench_restore docs/bench/shadow_cache
 fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/project.godot ]; then
@@ -806,14 +867,16 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# resolve cut what a material moves out of its box; contact shadows covered open ground in an orthographic view; the
 	# grass blades no cull had thinned were widened all the same; the camera cut-out's globals, set every frame, redrew
 	# the kept shadow of all it cuts; no lamp reached the last pixel row of some picture heights; leaves lit from behind
-	# got a contact shadow from themselves. Each scene is drawn with its switches off and on.
+	# got a contact shadow from themselves. 24 Dec: no scene here lacked ambient occlusion, so the prepass form of a view
+	# that reads no normals was never drawn (no_ao). Each scene is drawn with its switches off and on.
 	r_fail=""
 	# A runner's own Python has neither (the pictures are compared with them).
 	python3 -c "import numpy, PIL" 2>/dev/null || python3 -m pip install --quiet numpy==2.5.5 pillow==13.0.0
 	for run in "changes|sun_cache|45|--changes --shots=116,124,132,140,148,156,164,172,180,188" "cutout|sun_cache|60|--cutout --shots=100,130" "edges|clusters|60|--edges --shots=20" \
 		"lifted|clusters,multimesh_culling,occlusion|50|--lifted --shots=20" "bare|contact_shadows|60|--bare --shots=20" "backlit|contact_shadows|60|--backlit --shots=20" \
 		"cases|visibility_resolve,resolve_and_software,prepass_compute_raster|60|--cases --shots=20" "displaced|visibility_resolve,visibility_resolve_multimesh,prepass_compute_raster|50|--displaced --shots=20" \
-		"blades|shadow_thinning,multimesh_culling|50|--blades=small --shots=20"; do
+		"blades|shadow_thinning,multimesh_culling|50|--blades=small --shots=20" \
+		"no_ao|visibility_resolve_multimesh,prepass_compute_raster|60|--no-ao --taa --shots=20"; do
 		IFS='|' read -r name switches least bench_args <<<"$run"
 		# shellcheck disable=SC2086 # the bench's arguments
 		if ! VK_ICD_FILENAMES=$ICD python3 tools/raster_switches.py --godot "$GODOT" --out "$OUT/raster_$name" --jobs 2 --timeout 600 \
@@ -821,10 +884,17 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			r_fail="$r_fail $name"
 		fi
 	done
+	# 24 Dec (4090): the visibility resolve needs triangle IDs, so it turned the valley's plain depth prepass into the one that
+	# writes normals. Nothing read them, yet the terrain's whole material ran for them, layer over layer: 48 ms a frame. Here a
+	# ground with a long fragment() and no effect that reads normals: 13 times the plain depth pass's time then, 2.6 now.
+	if ! VK_ICD_FILENAMES=$ICD python3 tools/raster_switches.py --godot "$GODOT" --out "$OUT/raster_ids_only" --jobs 1 --timeout 600 --resolution 320x180 \
+		--only visibility_resolve_multimesh,visibility_resolve --min 50 --most-depth-time 6 -- --no-ao --costly-ground --shots=20; then
+		r_fail="$r_fail ids_only"
+	fi
 	if [ -n "$r_fail" ]; then
 		result FAIL "smoke raster speed-ups:$r_fail (see $OUT/raster_*/)"
 	else
-		result PASS "smoke raster speed-ups (9 scenes the same with each speed-up on and off)"
+		result PASS "smoke raster speed-ups (11 scenes the same with each speed-up on and off, no colour work in a depth pass)"
 	fi
 fi
 
@@ -1320,6 +1390,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
 	run_suite patch_tiles PATCH_TILES docs/bench/landscape_edits 1 patch_tiles_test.gd
 	run_suite relief_walk RELIEF_WALK docs/bench/landscape_edits 0 relief_walk_test.gd
+	run_suite kept_meshes KEPT_MESHES docs/bench/landscape_edits 0 kept_meshes_test.gd
 	run_suite landscape_quality QUALITY docs/bench/landscape_edits 0 quality_test.gd
 	run_suite ground_walk WALK_CELLS docs/bench/ground 0 walk_cells_test.gd
 	# Snow keeps the cliff kit's recess and hears of its changes: one it misses stays wrong for good.

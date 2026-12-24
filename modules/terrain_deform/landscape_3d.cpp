@@ -938,6 +938,7 @@ void Landscape3D::_apply_target() {
 				memcpy(job.masks.ptr(), target_batch_masks.ptr() + target_tile_masks[k], job.masks.size());
 			}
 			_build_tile_surface(job);
+			mesh_builds_late++;
 			MeshEntry entry;
 			entry.mesh = RS::get_singleton()->mesh_create();
 			RS::get_singleton()->mesh_set_cluster_lod(entry.mesh, true); // As _add_mesh_entry().
@@ -2602,6 +2603,7 @@ void Landscape3D::_set_chunk_mesh(int p_chunk, int p_level, int p_mask) {
 		job.level = p_level;
 		job.mask = p_mask;
 		_build_surface(job);
+		mesh_builds_late++;
 		MeshEntry entry;
 		_add_mesh_entry(entry, job);
 		meshes.insert(key, entry);
@@ -2966,6 +2968,7 @@ void Landscape3D::_collision_tile(int p_chunk, bool p_relief) {
 	d["min_height"] = lo;
 	d["max_height"] = MAX(hi, lo + 0.001f);
 	d["fan_blocks"] = true;
+	d["keep_heights"] = false;
 	c.shape = ps->heightmap_shape_create();
 	ps->shape_set_data(c.shape, d);
 	c.body = ps->body_create();
@@ -4281,6 +4284,16 @@ void Landscape3D::_pick_tiles(const Vector3 &p_eye, bool p_ortho, real_t p_k) {
 // Builds the meshes the target lacks on worker threads; with p_wait, waits and shows the target.
 void Landscape3D::_launch_meshes(bool p_wait) {
 	HashSet<uint64_t> queued;
+	// A mesh kept from an earlier visit is wanted from here on: _evict() may come round before the jobs are done and the
+	// whole target shows, and _apply_target() then built it again on the main thread (1.2 s in one frame on the way back
+	// to a place left half a minute before).
+	const auto kept = [&](uint64_t p_key) {
+		MeshEntry *e = meshes.getptr(p_key);
+		if (e) {
+			e->last_used = frame;
+		}
+		return e != nullptr;
+	};
 	mesh_jobs.clear();
 	// For the jobs' recess reads (_recessed); the jobs before these are done (mesh_jobs is clear).
 	recess_on = WorldContracts::ground()->has_recess();
@@ -4289,7 +4302,7 @@ void Landscape3D::_launch_meshes(bool p_wait) {
 		const uint32_t id = target_tiles[t];
 		const int bk = int(id >> 28), d = int((id >> 24) & 15), ti = int(id & 0xFFFFFF);
 		const uint64_t key = _draw_key(id, target_tile_masks[t]);
-		if (meshes.has(key) || queued.has(key)) {
+		if (kept(key) || queued.has(key)) {
 			continue;
 		}
 		queued.insert(key);
@@ -4310,7 +4323,7 @@ void Landscape3D::_launch_meshes(bool p_wait) {
 			continue;
 		}
 		const uint64_t key = _mesh_key(i, target_lod[i], target_mask[i]);
-		if (meshes.has(key) || queued.has(key)) {
+		if (kept(key) || queued.has(key)) {
 			continue;
 		}
 		queued.insert(key);
@@ -6032,7 +6045,8 @@ bool Landscape3D::rebuild() {
 		if (WorldCache::is_enabled()) {
 			WorldCacheKey key("land_heights_base");
 			if (key.object(gen)) {
-				gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+				const CharString result = gen->get_result_key().utf8();
+				key.bytes(result.get_data(), result.length());
 				const double place[] = { double(origin.x), double(origin.y), double(spacing) };
 				key.bytes(place, sizeof(place));
 				const int32_t dims[] = { vw, vh, gw, gh, chunk_quads, COARSE_BLOCK, 256 };
@@ -6727,6 +6741,7 @@ Dictionary Landscape3D::get_stats() const {
 	d["chunks_per_level"] = per_level;
 	d["meshes"] = int(meshes.size());
 	d["mesh_builds"] = int64_t(mesh_builds);
+	d["mesh_builds_late"] = int64_t(mesh_builds_late);
 	d["lod_switches"] = int64_t(lod_switches);
 	d["build_msec"] = last_build_msec;
 	d["source_msec"] = last_source_msec;
@@ -7102,6 +7117,20 @@ Vector2 Landscape3D::contract_relief_at(const Vector3 &p_position, bool p_steps,
 	return r;
 }
 
+float Landscape3D::contract_cliff_share_at(const Vector3 &p_position) const {
+	const Transform3D xf = is_inside_tree() ? get_global_transform() : Transform3D();
+	RWLockRead hl(heights_lock);
+	if (!_has_heights()) {
+		return 0.0f;
+	}
+	const Vector3 p = xf.affine_inverse().xform(p_position);
+	const real_t fx = (p.x - origin.x) / spacing, fz = (p.z - origin.y) / spacing;
+	if (fx < 0.0 || fz < 0.0 || fx > real_t(gw - 1) || fz > real_t(gh - 1)) {
+		return NAN;
+	}
+	return cliff_relief > 0.0 ? (float)_relief_weights_at(fx, fz).x : 0.0f;
+}
+
 // What contract_relief_at reads besides the stored properties: the placement, the grid and its heights as read so far.
 void Landscape3D::contract_relief_state(void (*p_add)(void *p_user, const void *p_data, size_t p_size), void *p_user) const {
 	RWLockRead hl(heights_lock);
@@ -7122,7 +7151,8 @@ void Landscape3D::contract_relief_state(void (*p_add)(void *p_user, const void *
 		if (sg->has_result()) {
 			const int32_t streamed[] = { 1, vw, vh };
 			p_add(p_user, streamed, sizeof(streamed));
-			sg->hash_result([&](const void *p_data, size_t p_size) { p_add(p_user, p_data, p_size); });
+			const CharString result = sg->get_result_key().utf8();
+			p_add(p_user, result.get_data(), result.length());
 			return;
 		}
 	}

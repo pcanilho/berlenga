@@ -35,6 +35,8 @@ class VisibleDraws {
 	static VisibleDraws *singleton;
 
 	static constexpr uint32_t MAX_ITEMS = 64;
+	static constexpr uint32_t MAX_SURFACES = 192; // of one view, their slots after the items'
+	static constexpr uint32_t MAX_SLOTS = MAX_ITEMS + MAX_SURFACES; // as in visible_draws.glsl
 
 	enum ShaderMode {
 		MODE_TEST,
@@ -98,7 +100,16 @@ class VisibleDraws {
 		uint32_t args[ARGS_MAX] = {};
 	};
 
+	// A surface's own draw in the view that is processed next.
+	struct Surface {
+		AABB box;
+		uint32_t count = 0; // indices, or vertices when not indexed
+		bool indexed = false;
+	};
+
 	Item items[MAX_ITEMS];
+	LocalVector<Surface> surfaces;
+	uint64_t surfaces_frame = 0;
 	uint32_t item_count = 0;
 	uint32_t last_serial = 0;
 
@@ -109,8 +120,10 @@ class VisibleDraws {
 	RID items_buffer;
 
 	Item *_request(const void *p_owner, Kind p_kind, RID p_scenario, const AABB &p_box, const Callable &p_work, const Callable &p_seen);
+	void _create_buffers();
 	void _run(GPUItem *p_items, uint32_t p_count, PushConstant &r_push, RID p_depth);
 	static void _state_read(const PackedByteArray &p_state);
+	static void _surfaces_read(const PackedByteArray &p_state, uint32_t p_count, uint64_t p_asked, const PackedStringArray &p_boxes);
 
 public:
 	static VisibleDraws *get_singleton() { return singleton; }
@@ -127,6 +140,11 @@ public:
 	// Only tells: asked for every frame it matters in.
 	bool watch(const void *p_owner, RID p_scenario, const AABB &p_box, const Callable &p_seen);
 	void remove(const void *p_owner);
+	// A surface the view processed next draws once, with p_count indices (or vertices): the offset of its indirect draw's
+	// arguments in get_args_buffer(), which come out empty when no pixel sees into p_box. For that view's passes after
+	// process() only. 0 when every slot is taken: the caller draws by itself.
+	uint32_t add_surface(const AABB &p_box, uint32_t p_count, bool p_indexed);
+	RID get_args_buffer();
 
 	// Whether anything waits in p_scenario.
 	bool has_requests(RID p_scenario) const;

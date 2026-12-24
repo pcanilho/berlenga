@@ -1858,7 +1858,6 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 		// world draws none): once that viewport was gone, every other frame's sky drew no clouds.
 		RD::get_singleton()->buffer_update(sky_scene_state.directional_light_buffer, 0, sizeof(SkyDirectionalLightData) * sky_scene_state.max_directional_lights, sky_scene_state.directional_lights);
 		if (light_data_dirty) {
-
 			SkyDirectionalLightData *temp = sky_scene_state.last_frame_directional_lights;
 			sky_scene_state.last_frame_directional_lights = sky_scene_state.directional_lights;
 			sky_scene_state.directional_lights = temp;
@@ -1960,6 +1959,10 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 	sky_scene_state.ubo.reprojection_block_height = sky_scene_state.ubo.reprojection_block; // _reproject_half_res halves it for a pair of rays
 	sky_scene_state.ubo.reprojection_period = reprojection_mode == 1 ? 64 : (reprojection_mode == 2 ? 256 : 16);
 	sky_scene_state.ubo.reproject_tile = 0; // set by _reproject_half_res for its own pass
+	sky_scene_state.ubo.reproject_uv[0] = 1.0f; // the same
+	sky_scene_state.ubo.reproject_uv[1] = 1.0f;
+	sky_scene_state.ubo.reproject_uv[2] = 0.0f;
+	sky_scene_state.ubo.reproject_uv[3] = 0.0f;
 
 	_far_panorama_setup(sky, shader_data, material, p_render_data->scene_data->cam_transform.origin);
 
@@ -2452,8 +2455,7 @@ void SkyRD::_far_panorama_setup(Sky *p_sky, SkyShaderData *p_shader_data, SkyMat
 	// What it sees jumps (another sky, the sun more than a degree from where the one being read was drawn with): the one
 	// being read goes, and the next is drawn from the start. The sun's slow travel is followed by the turns.
 	const float jump = Math::cos(Math::deg_to_rad(1.0f));
-	const bool sun_jump = p_sky->panorama_read >= 0 && (sun.is_zero_approx() != p_sky->panorama_sun[p_sky->panorama_read].is_zero_approx() ||
-																(!sun.is_zero_approx() && sun.normalized().dot(p_sky->panorama_sun[p_sky->panorama_read].normalized()) < jump));
+	const bool sun_jump = p_sky->panorama_read >= 0 && (sun.is_zero_approx() != p_sky->panorama_sun[p_sky->panorama_read].is_zero_approx() || (!sun.is_zero_approx() && sun.normalized().dot(p_sky->panorama_sun[p_sky->panorama_read].normalized()) < jump));
 	if (p_sky->panorama_material != p_material || sun_jump) {
 		p_sky->panorama_material = p_material;
 		p_sky->panorama_read = -1;
@@ -2709,6 +2711,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	const bool turning = turned > 0.1;
 	const bool mask_on = !tiled && _skip_hidden_enabled() && sky_hidden_mask.pipeline.is_valid();
 	const bool skip_hidden = mask_on && !hidden_drawn && state->valid && state->mask_frame != 0 && state->mask_frame + 1 == state->frame && p_render_buffers->has_texture(RB_SCOPE_SKY, state->mask_index ? RB_HIDDEN_MASK_1 : RB_HIDDEN_MASK_0);
+	perf_feature_add(PERF_SKY_FRAMES_HIDDEN_DUE, draws && !tiled && !hidden_drawn);
 	perf_feature_add(PERF_SKY_FRAMES_HIDDEN_SKIPPED, draws && skip_hidden);
 	const bool gaps = tiled || skip_hidden; // some of the pass's pixels are not drawn
 	// The quarter resolution pass has no history to follow a turn or to rescale to this frame's pre-exposure. It is drawn whole
@@ -2718,9 +2721,14 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	if (!skip_hidden_quarter) {
 		state->quarter_luminance = p_luminance_multiplier;
 	}
-	if (gaps || alternate) {
-		// What sky.glsl's discard reads: whose turn it is, and last frame's view to tell the tiles it saw.
+	{
+		// Where on the screen the pass's pixels lie, as the projection above, and what sky.glsl's discard reads: whose
+		// turn it is, and last frame's view to tell the tiles it saw.
 		SkySceneState::UBO &u = sky_scene_state.ubo;
+		u.reproject_uv[0] = float(grid.x) * low_size.x / size.x;
+		u.reproject_uv[1] = float(grid.y) * low_size.y / size.y;
+		u.reproject_uv[2] = (offset.x - 0.5f * (grid.x - 1)) / size.x;
+		u.reproject_uv[3] = (offset.y - 0.5f * (grid.y - 1)) / size.y;
 		u.reproject_tile = tiled ? (tile_turn | 16u | (state->valid ? 32u : 0u)) : ((skip_hidden ? 64u : 0u) | (skip_hidden_quarter ? 128u : 0u));
 		u.reprojection_block_height = uint32_t(grid.y);
 		u.hidden_mask_scale[0] = float(p_sky->screen_size.x) / HIDDEN_MASK_BLOCK;

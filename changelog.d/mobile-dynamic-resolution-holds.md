@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Dynamic resolution on Mobile now works with SMAA, depth of field and VR. In VR it goes through FSR 1 or GSR 1, or, with no upscaler, draws each view in a part of the headset's image and has the headset show that part (OpenXR and the native mobile interface). Variable rate shading still holds the full size.
+- Dynamic resolution on Mobile now works with SMAA, depth of field and VR. In VR it goes through FSR 1 or GSR 1, or, with no upscaler, draws each view in a part of the headset's image and has the headset show that part (OpenXR and the native mobile interface). A headset's own shading rates (`Viewport.VRS_XR`) still hold the full size.
 
 ### Fixed
 

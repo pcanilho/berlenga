@@ -218,6 +218,8 @@ private:
 	Vector<float> live_velocity_cache;
 	PackedFloat32Array live_depth; // still-water depth per window cell, for the tilt fit
 	Vector3 live_tilt; // the window's mean plane (h0, dh/dx, dh/dz), taken out
+	float live_lift = 0.0f; // the most the live water may raise the ribbon (m), as the cull box has it
+	AABB ribbon_box; // the ribbon with its standing waves
 	int live_refresh = 0;
 	bool contact_wetness = true;
 	uint64_t contact_wet_serial = 0;
@@ -294,6 +296,8 @@ private:
 	void _live_stop();
 	void _live_material();
 	void _live_fit_tilt();
+	void _live_fit_lift();
+	void _update_cull_box();
 	Node *_mouth_node() const;
 	void _register_mouth();
 	void _unregister_mouth();

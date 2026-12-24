@@ -36,7 +36,7 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 - **Glints on tiny curved surfaces** (`rendering/pathtracing/specular_filtering`): bubbles, droplets and beads smaller than a pixel catch the sun at once instead of as rare bright speckles; larger surfaces stay sharp.
 - **Six-way lit smoke** (`SmokeMaterial3D`): flipbook smoke baked from six light directions lights from the sun, lamps and sky as a volume does, with emission for fire.
 
-- **Subsurface scattering** (`rendering/pathtracing/subsurface_scattering`, radius `subsurface_scattering_scale`): random walk inside closed meshes; skin, wax and marble soften and thin parts glow when backlit.
+- **Subsurface scattering** (`rendering/pathtracing/subsurface_scattering`, radius `subsurface_scattering_scale`): random walk inside closed meshes; skin, wax and marble soften and thin parts glow when backlit. In raster, `subsurf_scatter_enabled` materials spread light on Forward+ and Mobile (`rendering/environment/subsurface_scattering/subsurface_scattering_quality`).
 
   ![Backlit skin slabs 2 to 20 cm thick, subsurface scattering off and on](media/subsurface.jpg)
 

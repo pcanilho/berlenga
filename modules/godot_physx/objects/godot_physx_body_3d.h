@@ -194,6 +194,7 @@ private:
 	void _apply_filter_data();
 	// The actor whose state this body reports: its own, or the vehicle chassis it stands for.
 	physx::PxRigidActor *_state_actor() const;
+	physx::PxRigidDynamic *_pushable() const;
 	void _collision_exceptions_changed();
 	void _apply_damping();
 	void _apply_axis_lock();

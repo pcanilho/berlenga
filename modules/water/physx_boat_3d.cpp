@@ -180,6 +180,9 @@ void PhysXBoat3D::_physics_step() {
 
 void PhysXBoat3D::_notification(int p_what) {
 	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			add_to_group(SNAME("_boats_3d")); // for PhysXWaterBubbles3D
+		} break;
 		case NOTIFICATION_READY: {
 			buoyancy_id = ObjectID();
 			if (get_parent() != nullptr) {

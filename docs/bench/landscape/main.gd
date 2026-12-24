@@ -14,6 +14,8 @@ extends Node3D
 #   --shots=FILE      several shots of one built world in one launch: each line of FILE holds one shot's --cam, --look,
 #                     --time, --raster, --frames, --out, --set=<setting>:<value>... (SHOT_KEYS, see _load_shots); the
 #                     world args stay on the command line
+#   --hide-water      on a shot's line: the sea, lakes and rivers not drawn
+#   --far-trees=0     on a shot's line too: no impostor trees past the streamed ones
 #   --frame-times     log each capture frame's milliseconds
 #   --prim-report     with --out: every mesh and MultiMesh ranked by the triangles it draws at its LOD (perf hunts)
 #   --spp=N           path tracing samples (default 16)
@@ -1847,46 +1849,48 @@ func _ready() -> void:
 				stack.append(ch)
 			if n is VisualInstance3D and n.is_visible_in_tree():
 				var bb: AABB = n.global_transform * n.get_aabb()
-				var rock_mm: bool = n is MultiMeshInstance3D and n.has_meta("rock_library")
-				if bb.size.x < 3000.0 and not rock_mm and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
+				if bb.size.x < 3000.0 and bb.grow(1.0).has_point(Vector3(hit.x, clampf(hit.y, bb.position.y, bb.end.y), hit.z)):
 					_log("  %s (%s) box %s" % [n.get_path(), n.get_class(), bb])
-				elif args.has("probe-ray") and (bb.size.x < 3000.0 or rock_mm) and bb.intersects_segment(o, hit + dv * 4.0):
+				elif args.has("probe-ray") and bb.size.x < 3000.0 and bb.intersects_segment(o, hit + dv * 4.0):
 					# --probe-ray: also what stands in front of the ground along the ray (a mesh above the ground).
 					var what := ""
 					if n is MeshInstance3D and n.mesh:
 						what = "mesh %s %s" % [n.mesh.resource_name, n.mesh.resource_path]
 					elif n is MultiMeshInstance3D and n.multimesh and n.multimesh.mesh:
-						var mm: MultiMesh = n.multimesh
-						var lb := mm.mesh.get_aabb()
-						for k in mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count:
-							var ib: AABB = n.global_transform * mm.get_instance_transform(k) * lb
-							if ib.intersects_segment(o, hit + dv * 4.0):
-								what += " [instance %d box %s%s]" % [k, ib, (" custom %s" % mm.get_instance_custom_data(k)) if mm.use_custom_data else ""]
+						what = _probe_multimesh(n.multimesh, n.global_transform, o, hit + dv * 4.0)
 						if what == "":
 							continue
-						what = "mesh %s %s%s%s" % [mm.mesh.resource_name, mm.mesh.resource_path, (" rock " + str(n.get_meta("rock_library"))) if n.has_meta("rock_library") else "", what]
-						if rock_mm:
-							# The stone's material and mesh: what its shading reads (scans, lichen, age, varnish).
-							var rm: Material = n.material_override
-							if rm is ShaderMaterial:
-								var ps := ""
-								for p in ["stone_scan", "cliff_match", "lichen_cover", "surface_age", "varnish", "varnish_wall", "moss_cover", "small_linear", "ground_blend", "ground_blend_height", "base_color", "rind_color", "speck_share"]:
-									ps += " %s=%s" % [p, str(rm.get_shader_parameter(p))]
-								_log("    rock material%s" % ps)
-							var arr: Array = mm.mesh.surface_get_arrays(0)
-							var cols = arr[Mesh.ARRAY_COLOR]
-							var cs := "no colours"
-							if cols is PackedColorArray and cols.size() > 0:
-								var lo := Color(1, 1, 1, 1)
-								var hi := Color(0, 0, 0, 0)
-								var sum := Color(0, 0, 0, 0)
-								for c in cols:
-									lo = Color(minf(lo.r, c.r), minf(lo.g, c.g), minf(lo.b, c.b), minf(lo.a, c.a))
-									hi = Color(maxf(hi.r, c.r), maxf(hi.g, c.g), maxf(hi.b, c.b), maxf(hi.a, c.a))
-									sum += c
-								cs = "colours %d min %s max %s mean %s" % [cols.size(), lo, hi, sum / cols.size()]
-							_log("    rock mesh: %d vertices, uv %s, uv2 %s, %s" % [arr[Mesh.ARRAY_VERTEX].size(), arr[Mesh.ARRAY_TEX_UV] != null, arr[Mesh.ARRAY_TEX_UV2] != null, cs])
 					_log("  on the ray: %s (%s) box %s %s" % [n.get_path(), n.get_class(), bb, what.left(600)])
+		if args.has("probe-ray") and rocks != null:
+			# The rock field's groups are no nodes: also the stone's material and mesh, what its shading reads (scans,
+			# lichen, age, varnish).
+			for g in rocks.get_drawn_groups():
+				var mm: MultiMesh = g["multimesh"]
+				if not mm.get_aabb().intersects_segment(o, hit + dv * 4.0):
+					continue
+				var what := _probe_multimesh(mm, Transform3D(), o, hit + dv * 4.0)
+				if what == "":
+					continue
+				var rm: Material = g["material"]
+				if rm is ShaderMaterial:
+					var ps := ""
+					for p in ["stone_scan", "cliff_match", "lichen_cover", "surface_age", "varnish", "varnish_wall", "moss_cover", "small_linear", "ground_blend", "ground_blend_height", "base_color", "rind_color", "speck_share"]:
+						ps += " %s=%s" % [p, str(rm.get_shader_parameter(p))]
+					_log("    rock material%s" % ps)
+				var arr: Array = mm.mesh.surface_get_arrays(0)
+				var cols = arr[Mesh.ARRAY_COLOR]
+				var cs := "no colours"
+				if cols is PackedColorArray and cols.size() > 0:
+					var lo := Color(1, 1, 1, 1)
+					var hi := Color(0, 0, 0, 0)
+					var sum := Color(0, 0, 0, 0)
+					for c in cols:
+						lo = Color(minf(lo.r, c.r), minf(lo.g, c.g), minf(lo.b, c.b), minf(lo.a, c.a))
+						hi = Color(maxf(hi.r, c.r), maxf(hi.g, c.g), maxf(hi.b, c.b), maxf(hi.a, c.a))
+						sum += c
+					cs = "colours %d min %s max %s mean %s" % [cols.size(), lo, hi, sum / cols.size()]
+				_log("    rock mesh: %d vertices, uv %s, uv2 %s, %s" % [arr[Mesh.ARRAY_VERTEX].size(), arr[Mesh.ARRAY_TEX_UV] != null, arr[Mesh.ARRAY_TEX_UV2] != null, cs])
+				_log("  on the ray: rock %s box %s %s" % [g["library"], mm.get_aabb(), what.left(600)])
 	if args.has("river-falls"):
 		for r in rivers:
 			var pc: Curve3D = r.curve
@@ -3625,7 +3629,8 @@ func _build_ground() -> void:
 	var t := Time.get_ticks_msec()
 	var use_landscape: bool = args.get("mesh", "landscape") == "landscape"
 	# The ground body: Landscape3D's own 1 m heightfield tiles with the landscape mesh (vertical lips stay vertical
-	# for the rivers' falls), the 4 m HeightMapShape3D with the grid mesh or --collision=heightmap.
+	# for the rivers' falls), the 4 m HeightMapShape3D with the grid mesh or --collision=heightmap. --collision=near: only
+	# round the camera, its heights streamed, as a game leaves it (the memory a game takes).
 	if not use_landscape or args.get("collision", "landscape") == "heightmap":
 		_build_heightmap_body()
 	var gh := Ground.new()
@@ -3701,7 +3706,8 @@ func _build_ground() -> void:
 		landscape.source = landscape.get_path_to(gen)
 		var own_body := ground_body == null
 		landscape.collision_enabled = own_body
-		if own_body:
+		var whole: bool = own_body and args.get("collision", "landscape") != "near"
+		if whole:
 			# Every chunk gets its body: the checks probe the whole world (peak, beach, banks), not only round the
 			# camera. 4096 tiles of 64 m at 1 m, about 0.2 s.
 			var centre := Node3D.new()
@@ -3712,7 +3718,7 @@ func _build_ground() -> void:
 			landscape.collision_target = landscape.get_path_to(centre)
 			landscape.collision_radius = wr.size.length() * 0.5 + 64.0
 		landscape.rebuild()
-		if own_body:
+		if whole:
 			landscape.load_all_heights()
 			landscape.update_collision()
 		var st: Dictionary = landscape.get_stats()
@@ -11151,6 +11157,9 @@ func _prim_report() -> void:
 	var rows := []
 	var per := {}
 	var lod_cache := {}
+	# [mesh, instances, box, LOD scale, range begin, its margin, range end, its margin, path, lod_bias]: what is drawn by
+	# nodes, then the rock field's groups, which have none.
+	var drawn := []
 	var stack: Array = [get_tree().root]
 	while stack.size() > 0:
 		var n: Node = stack.pop_back()
@@ -11168,14 +11177,25 @@ func _prim_report() -> void:
 		if mesh == null or cnt <= 0 or not (n as GeometryInstance3D).is_visible_in_tree():
 			continue
 		var gi := n as GeometryInstance3D
-		var ab := gi.global_transform * gi.get_aabb()
+		var lod_scale: float = gi.global_transform.basis.get_scale().abs().x * gi.lod_bias * (gi.lod_record_scale if gi is MultiMeshInstance3D else 1.0)
+		drawn.append([mesh, cnt, gi.global_transform * gi.get_aabb(), lod_scale, gi.visibility_range_begin, gi.visibility_range_begin_margin, gi.visibility_range_end, gi.visibility_range_end_margin, str(n.get_path()).trim_prefix("/root/Main/"), gi.lod_bias])
+	if rocks != null and rocks.is_visible_in_tree():
+		var rocks_path := str(rocks.get_path()).trim_prefix("/root/Main/")
+		for g: Dictionary in rocks.get_drawn_groups():
+			var mm: MultiMesh = g["multimesh"]
+			if mm.mesh != null:
+				drawn.append([mm.mesh, mm.visible_instance_count if mm.visible_instance_count >= 0 else mm.instance_count, mm.get_aabb(), g["lod_record_scale"], 0.0, 0.0, g["visibility_range_end"], g["visibility_range_end_margin"], rocks_path + "/" + g["library"], 1.0])
+	for item: Array in drawn:
+		var mesh: Mesh = item[0]
+		var cnt: int = item[1]
+		var ab: AABB = item[2]
 		var d := Vector3.ZERO.max(ab.position - cp).max(cp - ab.end).length()
 		var dc := (cp - ab.get_center()).length() # the renderer's visibility range distance: to the box's centre
-		if gi.visibility_range_end > 0.0 and dc > gi.visibility_range_end + gi.visibility_range_end_margin:
+		if item[6] > 0.0 and dc > item[6] + item[7]:
 			continue
-		if gi.visibility_range_begin > 0.0 and dc < gi.visibility_range_begin - gi.visibility_range_begin_margin:
+		if item[4] > 0.0 and dc < item[4] - item[5]:
 			continue
-		var scale: float = gi.global_transform.basis.get_scale().abs().x * gi.lod_bias * (gi.lod_record_scale if gi is MultiMeshInstance3D else 1.0)
+		var scale: float = item[3]
 		var tris := 0
 		var lods := ""
 		for si in mesh.get_surface_count():
@@ -11198,10 +11218,10 @@ func _prim_report() -> void:
 				li = k + 1
 			tris += t
 			lods += "%d/%d " % [li, (c[1] as Array).size()]
-		var path := str(n.get_path()).trim_prefix("/root/Main/")
+		var path: String = item[8]
 		var sys := path.get_slice("/", 0)
 		per[sys] = int(per.get(sys, 0)) + tris * cnt
-		rows.append([tris * cnt, cnt, tris, d, lods, path.left(90), gi.lod_bias])
+		rows.append([tris * cnt, cnt, tris, d, lods, path.left(90), item[9]])
 	rows.sort_custom(func(a, b): return a[0] > b[0])
 	var tot := 0
 	for r in rows:
@@ -11446,6 +11466,19 @@ func _sky_shader_wait() -> void:
 	_log("sky shader ready after %.1f s" % ((Time.get_ticks_msec() - t0) / 1000.0))
 
 
+# Nothing is timed while shaders still compile on workers: ground whose fast shader is not in yet draws with the full one,
+# at about twice the GPU time (24 Dec, a build's first launch). Eight clear frames in a row, since one shader's first use
+# can ask for the next; 300 s at most.
+func _timing_shader_wait() -> void:
+	var flag := RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+	var t0 := Time.get_ticks_msec()
+	var clear := 0
+	while clear < 8 and Time.get_ticks_msec() - t0 < 300000:
+		await RenderingServer.frame_post_draw
+		clear = clear + 1 if (int(RenderingServer.get_rendering_not_ready_reasons()) & flag) == 0 else 0
+	print("TIMING_SHADERS %s after %.1f s" % ["ready" if clear >= 8 else "NOT READY", (Time.get_ticks_msec() - t0) / 1000.0])
+
+
 # --shots=FILE: several pictures of one built world in one launch. Each non-empty line of FILE (# starts a comment)
 # holds one shot's arguments, e.g.
 #   --cam=200,-150,700 --look=-300,-20,-1800 --time=15 --taa --raster --frames=48 --out=heroes/hero_aerial.png
@@ -11457,7 +11490,7 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go", "seeds-aloft",
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "hide-water", "far-trees", "settle-max", "walk", "go", "seeds-aloft",
 		"still-shot"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
@@ -11588,13 +11621,31 @@ func _hide_vegetation(p_hide: bool) -> void:
 	_veg_hidden = p_hide
 	for f in [cover, veg] + sward:
 		if f != null and not (args.has("keep-turf") and f.name == "Turf"): # --keep-turf: the short turf layer stays (a cropped floor)
-			f.visible = not p_hide and not (f == cover and args.has("hide-cover"))
+			# --trees=none: the stand-in forest stays out when the rest comes back.
+			f.visible = not p_hide and not (f == cover and args.has("hide-cover")) and not (f == veg and args.get("trees", "cones") == "none")
 	_log("cover, forest and grass fields %s" % ("hidden" if p_hide else "shown"))
+
+
+var _water_hidden := false
+# --hide-water, of one shot: the sea, lakes and rivers not drawn, for what a frame's water costs in all.
+func _hide_water(p_hide: bool) -> void:
+	if p_hide == _water_hidden:
+		return
+	_water_hidden = p_hide
+	for w: Variant in [ocean] + lakes + rivers:
+		if is_instance_valid(w):
+			w.visible = not p_hide
+	_log("sea, lakes and rivers %s" % ("hidden" if p_hide else "shown"))
 
 
 # The shot's camera, light, sky and render mode, then every stream round the new camera.
 func _shot_setup() -> void:
+	_hide_water(args.has("hide-water"))
 	_hide_vegetation(args.has("hide-veg")) # before the streams settle: fields shown again fill up first
+	var far_on: bool = args.get("far-trees", "1") != "0" # --far-trees=0 of one shot
+	if veg != null and veg.streaming and veg.far_trees != far_on:
+		veg.far_trees = far_on
+		_log("far trees %s" % ("shown" if far_on else "hidden"))
 	if clock != null:
 		var stand_view := args.has("stand-in") or (args.has("meadow-eye") and not args.has("hay"))
 		clock.time_of_day = float(args.get("time", "12.5" if stand_view else "16.5"))
@@ -11841,6 +11892,7 @@ func _time_realtime() -> void:
 	var walk_tiles := [0, 0]
 	if walk and walk_cover != null and walk_cover.has_method("get_stream_tile_count"):
 		walk_tiles[0] = walk_cover.get_stream_tile_count()
+	await _timing_shader_wait()
 	var walk_home := cam.position
 	var walk_dir := Vector3(-cam.global_basis.z.x, 0.0, -cam.global_basis.z.z).normalized()
 	var walk_metres := 0.0
@@ -11938,6 +11990,10 @@ func _time_realtime() -> void:
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
 	_log(_ground_pixels_report(pixels_start))
+	if landscape != null:
+		# Since the start: the late ones are built on the way back to an earlier shot's place, before its timed frames.
+		var land: Dictionary = landscape.get_stats()
+		_log("GROUND_MESHES built=%d late=%d (none may be late)" % [land.get("mesh_builds", 0), land.get("mesh_builds_late", 0)])
 	for line in _ground_report(water_start):
 		_log(line)
 	for line in _world_step_report(self, world_start, ms.size()):
@@ -12003,15 +12059,15 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept",
+const PERF_TOTALS := ["rt_slot_resets", "rt_budget_whole", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept",
 		"ground_searches_worker", "ground_searches_kept", "ground_searches_update",
-		"ground_moves", "ground_moves_ahead", "ground_heights_ahead", "ground_heights_on_workers", "relief_moves", "relief_moves_spread",
+		"ground_moves", "ground_moves_ahead", "ground_heights_ahead", "ground_heights_on_workers", "obstacle_cells_worker", "obstacle_cells_main", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
 		"height_field_draws", "height_field_whole", "height_field_ktris", "shelter_idle",
-		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept",
+		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "ground_pages_baked_total", "ground_page_bursts_total", "water_light_sent", "water_light_kept",
 		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
 		"grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
-		"shadow_views_total", "shadow_cascades_total", "shadow_layers_total", "shadow_layers_kept_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_skipped"]
+		"shadow_views_total", "shadow_cascades_total", "shadow_near_layers_total", "shadow_near_layers_kept_total", "shadow_far_layers_total", "shadow_far_layers_kept_total", "shadow_turns_total", "shadow_turns_masked_total", "shadow_kept_movers_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_due", "sky_frames_hidden_skipped"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()
@@ -12141,3 +12197,14 @@ static func _dlss_presets(user_args: PackedStringArray) -> void:
 static func _bench_time(p_seconds: float) -> void:
 	if RenderingServer.has_method(&"set_shader_time"):
 		RenderingServer.call(&"set_shader_time", p_seconds)
+
+
+# The instances of a MultiMesh whose boxes a ray crosses, as text (--probe-ray); empty when it crosses none.
+func _probe_multimesh(p_mm: MultiMesh, p_xform: Transform3D, p_from: Vector3, p_to: Vector3) -> String:
+	var hits := ""
+	var lb := p_mm.mesh.get_aabb()
+	for k in p_mm.visible_instance_count if p_mm.visible_instance_count >= 0 else p_mm.instance_count:
+		var ib: AABB = p_xform * p_mm.get_instance_transform(k) * lb
+		if ib.intersects_segment(p_from, p_to):
+			hits += " [instance %d box %s%s]" % [k, ib, (" custom %s" % p_mm.get_instance_custom_data(k)) if p_mm.use_custom_data else ""]
+	return "" if hits == "" else "mesh %s %s%s" % [p_mm.mesh.resource_name, p_mm.mesh.resource_path, hits]
