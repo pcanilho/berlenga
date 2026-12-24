@@ -1129,6 +1129,9 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 	if (rb->get_screen_space_aa() == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA) {
 		return "SMAA";
 	}
+	if (rb->get_vrs_mode() == RSE::VIEWPORT_VRS_XR) {
+		return "the headset's shading rates"; // The runtime's image may be read as it is, laid out over the whole buffer.
+	}
 	if (get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 		return "a debug draw";
 	}
@@ -1151,8 +1154,6 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 	return nullptr;
 }
 
-// The shading rates the colour pass reads: Adaptive's from last frame's analysis, or the texture's again when the drawn
-// size changed after _update_vrs().
 static bool _camera_moved(const RenderSceneDataRD *p_scene_data) {
 	return !p_scene_data->prev_cam_transform.origin.is_equal_approx(p_scene_data->cam_transform.origin);
 }
@@ -1163,6 +1164,8 @@ static bool _vrs_resolves_depth(const RendererRD::VRS *p_vrs) {
 	return p_vrs && p_vrs->is_adaptive_available() && RD::get_singleton()->has_feature(RD::SUPPORTS_FRAMEBUFFER_DEPTH_RESOLVE);
 }
 
+// The shading rates the colour pass reads: Adaptive's from last frame's analysis, or the texture's again when the drawn
+// size changed after _update_vrs().
 void RenderForwardMobile::_update_vrs_before_opaque(const RenderDataRD *p_render_data, bool p_depth_prepass, const Size2i &p_written_size) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	if (!vrs || p_render_data->reflection_probe.is_valid() || !rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
@@ -1867,7 +1870,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	// A camera that moved in this frame will likely move in the next, which then needs this depth. A still or turning one
 	// leaves it in the tile memory, and its first moving frame shades at full rate.
-	if (rb_data.is_valid() && vrs && rb->get_vrs_mode() == RSE::VIEWPORT_VRS_ADAPTIVE && !using_ssao && (!use_msaa || supports_depth_resolve) && _camera_moved(p_render_data->scene_data)) {
+	if (rb_data.is_valid() && vrs && rb->get_vrs_mode() == RSE::VIEWPORT_VRS_ADAPTIVE && rb->get_view_count() == 1 && !using_ssao && (!use_msaa || supports_depth_resolve) && _camera_moved(p_render_data->scene_data)) {
 		vrs->adaptive_keep_depth(rb);
 	}
 
