@@ -105,6 +105,7 @@ public:
 		uint64_t time_cpu_end;
 
 		uint64_t time_gpu_begin;
+		uint64_t time_gpu_begin_read = 0; // Its frame's, until the end of that frame is known too.
 		uint64_t time_gpu_end;
 
 		// Dynamic resolution (docs/ideas/dynamic-resolution.md, RendererViewport::_update_dynamic_resolution).

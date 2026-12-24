@@ -2165,12 +2165,17 @@ void RendererViewport::handle_timestamp(String p_timestamp, uint64_t p_cpu_time,
 
 	if (p_timestamp.begins_with("vp_begin")) {
 		viewport->time_cpu_begin = p_cpu_time;
-		viewport->time_gpu_begin = p_gpu_time;
+		viewport->time_gpu_begin_read = p_gpu_time;
 	}
 
 	if (p_timestamp.begins_with("vp_end")) {
 		viewport->time_cpu_end = p_cpu_time;
-		viewport->time_gpu_end = p_gpu_time;
+		// A time that the GPU has not written is 0. The last whole measurement stays then: half of one would read as the time
+		// since the device started, and dynamic resolution would drop to its floor.
+		if (viewport->time_gpu_begin_read > 0 && p_gpu_time >= viewport->time_gpu_begin_read) {
+			viewport->time_gpu_begin = viewport->time_gpu_begin_read;
+			viewport->time_gpu_end = p_gpu_time;
+		}
 	}
 }
 
