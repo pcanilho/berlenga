@@ -427,12 +427,21 @@ func _enter(p_stage: String) -> void:
 
 
 static func _process_memory() -> Dictionary:
+	var text := ""
+	if OS.has_feature("android"):
+		# FileAccess goes through Android's storage there, which has no /proc; a command of the app's own may read it.
+		var output := []
+		OS.execute("/system/bin/cat", ["/proc/%d/status" % OS.get_process_id()], output)
+		text = "".join(output)
+	else:
+		var file := FileAccess.open("/proc/self/status", FileAccess.READ)
+		while file != null:
+			var line := file.get_line() # (Its length is given as 0, so it can't be read whole.)
+			if line.is_empty():
+				break
+			text += line + "\n"
 	var found := {}
-	var file := FileAccess.open("/proc/self/status", FileAccess.READ)
-	while file != null:
-		var line := file.get_line() # (Its length is given as 0, so it can't be read whole.)
-		if line.is_empty():
-			break
+	for line in text.split("\n", false):
 		var part := line.replace("\t", " ").split(" ", false)
 		if part.size() == 3 and part[0] in ["VmRSS:", "VmHWM:", "RssAnon:", "VmSwap:"]:
 			found[part[0].trim_suffix(":")] = part[1].to_int() / 1024
@@ -460,7 +469,7 @@ func _sample() -> void:
 		for key: String in now:
 			peak[key] = maxi(peak.get(key, 0), now[key])
 		_peaks_lock.unlock()
-		OS.delay_msec(100)
+		OS.delay_msec(500 if OS.has_feature("android") else 100) # (A command for each look there.)
 
 
 func _judge() -> void:
