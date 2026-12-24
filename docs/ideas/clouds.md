@@ -2454,7 +2454,7 @@ the uv stayed at the block's center, and the clear sky behind the clouds (`QUART
 block got the same air: flat blocks that no number of frames settled, seen where the air changes fast, round the sun. `SCREEN_UV` and
 volumetric fog in that pass had the same fault. The uv now goes to the drawn pixel (`reproject_uv`, sky.glsl).
 
-Mobile on lavapipe, 320x148, clear sky 20 to 40 degrees beside the sun, the step from one column to the next, of 255:
+Mobile on lavapipe, 320x148, clear sky beside the sun, the step from one column to the next, of 255:
 
 | | at a block's edge | elsewhere |
 |---|---|---|
