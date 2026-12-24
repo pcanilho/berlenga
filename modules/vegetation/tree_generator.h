@@ -1552,6 +1552,9 @@ public:
 	static Dictionary get_leaf_season(Preset p_preset, const Dictionary &p_season);
 	// One detached leaf (or needle fascicle) at true size with the canopy's leaf material, for
 	// falling and blown leaves; and its flight figures.
+	// The most a shoot's shaders (a part's mesh, ArrayMesh.parts) can move a vertex, in the mesh's units: its leaves'
+	// flutter. Negative: a material here is not TreeGenerator's, so not known.
+	static float get_shoot_displacement(const Ref<Mesh> &p_mesh);
 	static Ref<ArrayMesh> make_leaf_mesh(Preset p_preset, const Dictionary &p_season = Dictionary(), int p_variant = 0);
 	static Dictionary get_leaf_physics(Preset p_preset);
 	void set_season(const Dictionary &p_season) {

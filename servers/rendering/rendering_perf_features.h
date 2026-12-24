@@ -50,6 +50,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CULL_JOBS,
 	PERF_CULL_UNCUT, // MultiMesh draws too light for a job, or past its buffers.
 	PERF_CLUSTER_JOBS,
+	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
+	PERF_PARTS_DRAWN, // Of those, drawn.
+	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
 	PERF_PREPASS_TWO_PHASE,
 	PERF_VISIBLE_RECORD_FILTER,
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
@@ -72,6 +75,7 @@ inline std::atomic<int64_t> rendering_perf_features[PERF_FEATURE_MAX];
 enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_CULL = 1,
 	PERF_READBACK_RADIANCE = 2,
+	PERF_READBACK_PARTS = 4,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -109,6 +113,9 @@ inline Dictionary perf_features_get() {
 		"cull_jobs",
 		"cull_uncut",
 		"cluster_jobs",
+		"parts_tested",
+		"parts_drawn",
+		"parts_uncut",
 		"prepass_two_phase",
 		"visible_record_filter",
 		"shadow_views",
@@ -128,6 +135,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS, std::memory_order_relaxed);
 	return counters;
 }

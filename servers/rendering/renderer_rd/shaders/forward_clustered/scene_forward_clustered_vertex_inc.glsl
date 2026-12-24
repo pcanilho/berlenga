@@ -825,6 +825,11 @@ void vertex_stage_main() {
 		// Its draw's records start at its band's list start (band x count x views); each draws the first
 		// assembly_band_parts part records (thinned per level of detail).
 		uint parts = ASSEMBLY_PART_COUNT;
+		// Parts tested one by one: the first instance's top bit is set and the rest is where the cull listed each instance
+		// that shows, by the index it has with every part drawn (multimesh_cull.glsl, MODE_PART_CULL).
+		if (parts != 0u && sc_multimesh() && cull_list != 0u && (raw_instance & 0x80000000u) != 0u) {
+			raw_instance = cull_lists.data[raw_instance & 0x7FFFFFFFu];
+		}
 		uint kept = max(draw_call.assembly_band_parts, 1u);
 		uint rel = parts != 0u ? raw_instance - draw_call.assembly_band_base * parts : raw_instance;
 		uint record_slot = parts != 0u ? draw_call.assembly_band_base + rel / kept : raw_instance;

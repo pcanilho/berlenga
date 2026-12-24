@@ -5176,6 +5176,65 @@ Dictionary TreeGenerator::get_leaf_form(Preset p_preset) {
 	return d;
 }
 
+// Whether a shader may place a vertex elsewhere: it writes VERTEX or POSITION, or has includes this can't see.
+static bool _moves_vertices(const String &p_code) {
+	if (p_code.contains("#include") || p_code.contains("POSITION") || p_code.contains("MODELVIEW_MATRIX =")) {
+		return true;
+	}
+	for (int at = p_code.find("VERTEX"); at >= 0; at = p_code.find("VERTEX", at + 6)) {
+		if (at > 0 && is_ascii_identifier_char(p_code[at - 1])) {
+			continue;
+		}
+		int i = at + 6;
+		if (i < p_code.length() && is_ascii_identifier_char(p_code[i])) {
+			continue;
+		}
+		while (i < p_code.length() && (p_code[i] == '.' || is_ascii_identifier_char(p_code[i]))) {
+			i++; // .xz
+		}
+		while (i < p_code.length() && is_whitespace(p_code[i])) {
+			i++;
+		}
+		if (i + 1 < p_code.length() && ((p_code[i] == '=' && p_code[i + 1] != '=') || (String("+-*/").contains_char(p_code[i]) && p_code[i + 1] == '='))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+float TreeGenerator::get_shoot_displacement(const Ref<Mesh> &p_mesh) {
+	if (p_mesh.is_null() || p_mesh->get_surface_count() == 0) {
+		return -1.0f;
+	}
+	float most = 0.0f;
+	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
+		const Ref<Material> material = p_mesh->surface_get_material(i);
+		const Ref<BaseMaterial3D> plain = material;
+		if (plain.is_valid() && !plain->get_flag(BaseMaterial3D::FLAG_FIXED_SIZE) && !plain->is_grow_enabled() && plain->get_billboard_mode() == BaseMaterial3D::BILLBOARD_DISABLED && plain->get_next_pass().is_null()) {
+			continue;
+		}
+		const Ref<ShaderMaterial> sm = material;
+		if (sm.is_null() || sm->get_shader().is_null() || sm->get_next_pass().is_valid()) {
+			return -1.0f;
+		}
+		const String code = sm->get_shader()->get_code();
+		if (!code.contains("flutter_amount")) {
+			if (_moves_vertices(code)) {
+				return -1.0f;
+			}
+			continue; // Bark: its vertex() works out colours, not places.
+		}
+		const Variant amount = sm->get_shader_parameter(SNAME("flutter_amount"));
+		const Variant size = sm->get_shader_parameter(SNAME("flutter_size"));
+		const float a = amount.get_type() == Variant::NIL ? 1.0f : float(amount);
+		const float z = size.get_type() == Variant::NIL ? 0.1f : float(size);
+		// flutter_size x flutter_amount x (0.07 + 0.5 x 0.53) in _flutter_material(): the tip's twist and the blade's
+		// edge, across an atlas column (its gutter puts the edge at 0.53 of a column) at full wind.
+		most = MAX(most, 0.34f * Math::abs(a * z));
+	}
+	return most;
+}
+
 // Falling and blown leaves (wind thread; trees.md 2c): one leaf off the tree at true size, in the
 // canopy's own material and the date's colour. Variants: 0 as on the tree; odd variants curled
 // and a little smaller, every third one dead brown (litter lifted from the ground). Needles come

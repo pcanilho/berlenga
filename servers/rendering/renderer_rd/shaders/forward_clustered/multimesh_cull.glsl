@@ -6,7 +6,7 @@
 
 #extension GL_EXT_samplerless_texture_functions : enable
 
-#ifdef MM_CULL_BATCHED
+#if defined(MM_CULL_BATCHED) || defined(MODE_PART_CULL)
 // One dispatch per run over every job (Vulkanised 2026, "GPU driven rendering"): each job starts on a workgroup of its
 // own, a workgroup finds its job by a binary search over the jobs' first workgroups, and reaches the MultiMesh's
 // records and states by device address instead of a set 1 bound per job.
@@ -38,6 +38,17 @@ RecordsRef records;
 StatesRef states;
 #define STATES_PRESENT (j.cull_flags + index / 4u < states_size)
 #define STATE_INDEX(m_index) min(m_index, max(states_size, 1u) - 1u)
+
+#elif defined(MODE_PART_CULL)
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer RecordsRef {
+	vec4 data[];
+};
+
+shared uint part_visible;
+shared uint part_hidden;
+shared uint part_visible_base;
+shared uint part_hidden_base;
 
 #elif defined(MODE_CULL) || defined(MODE_CLUSTER)
 
@@ -112,6 +123,7 @@ struct Job {
 	vec4 shadow_thin;
 	// x: a mesh part's job (RenderingServer.mesh_set_parts, docs/ideas/plant-assemblies.md), the part records each kept
 	// record draws: its commands draw kept x x instances, from first instance x x the band's list start. 0: none.
+	// w: the surface's shadow-only levels (bits 0-7), and 1 + its PartJob when each part is tested on its own (bits 8-31).
 	uvec4 assembly;
 	vec4 lod_light; // a lamp's shadow view: xyz the lamp, w its texel LOD multiplier (docs/ideas/lamp-shadow-lod.md); w 0: none
 };
@@ -218,6 +230,103 @@ layout(set = 0, binding = 13, std430) restrict readonly buffer BatchEntries {
 	BatchEntry data[];
 }
 batch_entries;
+
+// Mesh parts tested one by one (docs/ideas/moving-plants-stages.md, stage C; Unreal's Nanite Assemblies cull their parts
+// the same way, 5.6 on): after a record cull, each kept record's part records against the view and the depth pyramid.
+// MODE_PART_SETUP gives each part command a range of workgroups and a region of the list buffer, MODE_PART_CULL fills the
+// region (what shows from its front, what phase 1 hides from its back, for phase 2 to test again), and MODE_FILL draws it
+// from first instance PART_LIST_FLAG | region: the vertex stage reads there which record and part an instance is. A
+// command whose range did not fit draws every part of its kept records, as with the setting off.
+#define PART_LIST_FLAG 0x80000000u
+#define PART_UNCUT 0xFFFFFFFFu
+#define MM_BANDS 8u // MM_CULL_MAX_BANDS
+
+struct PartJob {
+	uvec2 records_address; // the owners' records, and the part's, by address
+	uvec2 parts_address;
+	uint records_size; // vec4s
+	uint parts_size;
+	uint custom_offset; // the part record's custom data, a vec4 in it (0xFFFFFFFF: none)
+	uint state_base; // the owners' instance states, this frame's half
+	vec4 box_centre; // the part mesh's box with every pose its shader gives it, w: growth in the owner record's space
+	vec4 box_half; // w: growth in the world's
+	uvec2 states_address;
+	uint states_size;
+	uint state_per;
+	vec4 lean; // x: the most a part turns about its plant's foot (0: it does not turn), y: its longest leaf card
+};
+
+#ifdef MODE_PART_CULL
+// A part that leans with its plant (RenderingServer.mesh_set_part_lean()), posed as PlantGenerator's plant_pose() does:
+// the turn about the plant's foot (weighted by the part's own custom data), how far its leaf cards reach past their rest
+// box by growing with distance and turning about their own bases, and what is done to the whole plant after. False: a
+// press, a rut, snow or fire shapes it, which only its vertices work out.
+bool part_lean(PartJob pj, vec4 s0, vec4 s1, vec4 s2, float weight, float size, float far, out mat3 r_turn, out float r_grow) {
+	r_turn = mat3(1.0);
+	r_grow = 0.0;
+	if (s1.x != 0.0 || s1.y != 0.0 || s1.w != 0.0 || s2.x != 0.0) {
+		return false;
+	}
+	float ws = length(s0.xz);
+	if (ws > 1e-4) {
+		vec2 wd = s0.xz / ws;
+		vec2 lean = wd * (s0.y + s2.z) + vec2(-wd.y, wd.x) * s2.w;
+		float len = length(lean);
+		if (len > 1e-6) {
+			float a = min(len, pj.lean.x) * clamp(weight, 0.0, 1.0);
+			vec3 axis = vec3(lean.y, 0.0, -lean.x) / len;
+			float s = sin(a);
+			float c = cos(a);
+			mat3 cross_axis = mat3(vec3(0.0, axis.z, -axis.y), vec3(-axis.z, 0.0, axis.x), vec3(axis.y, -axis.x, 0.0));
+			r_turn = mat3(1.0) * c + cross_axis * s + outerProduct(axis, axis) * (1.0 - c);
+		}
+	}
+	// A card c long is drawn g = 1 / sqrt(clamp(k c, 1/8, 1)) long and turned by up to turn: no corner leaves its rest
+	// place by more than c ((1 + turn) g - 1). The most over every card up to the longest.
+	float turn = 1.3 * min(0.1 * pow(ws / 6.0, 11.0 / 6.0), 0.25) + 0.1 * smoothstep(1.35, 1.35 * 1.3, ws);
+	float k = 935.0 / 4.0 * size / max(far, 0.01);
+	float card = pj.lean.y;
+	float small = min(card, 0.125 / k);
+	r_grow = small * ((1.0 + turn) * 2.8285 - 1.0);
+	float peak = min(card, 0.25 * (1.0 + turn) * (1.0 + turn) / k);
+	if (peak > small) {
+		r_grow = max(r_grow, (1.0 + turn) * sqrt(peak / k) - peak);
+	}
+	r_grow = max(r_grow, card * turn);
+	return true;
+}
+#endif
+
+layout(set = 0, binding = 16, std430) restrict readonly buffer PartJobs {
+	PartJob data[];
+}
+part_jobs;
+
+struct PartRange {
+	uint first_group; // its first workgroup, and first region slot / 64; PART_UNCUT: did not fit
+	uint items; // (record, part) pairs to test
+	uint fresh; // the first of them are every part of the records from first_record on, the rest what phase 1 hid
+	uint first_record;
+	uint visible;
+	uint hidden;
+	uint pad0;
+	uint pad1;
+};
+
+layout(set = 0, binding = 17, std430) restrict buffer PartRanges {
+	uint args[3]; // the indirect dispatch of MODE_PART_CULL
+	uint used; // workgroups given out
+	uint first; // the pass's first workgroup
+	uint capacity;
+	uint table_base; // in the list buffer: the range of each workgroup
+	uint region_base; // in the list buffer: 64 slots per workgroup
+	uint tested; // this frame's totals (RenderingServer.get_perf_feature_counters())
+	uint kept;
+	uint uncut;
+	uint pad;
+	PartRange ranges[]; // per command, then per phase 2 copy
+}
+part_ranges;
 
 uint receiver_orderable(float p_value) {
 	uint b = floatBitsToUint(p_value);
@@ -361,7 +470,7 @@ layout(set = 2, binding = 0, rg32ui) uniform restrict readonly uimage2D visibili
 
 #endif
 
-#if defined(MODE_CULL) || defined(MODE_CLUSTER)
+#if defined(MODE_CULL) || defined(MODE_CLUSTER) || defined(MODE_PART_CULL)
 
 /* SET 2: THE DEPTH PYRAMID (step 2b) */
 
@@ -467,6 +576,14 @@ uint assembly_thin_parts(uint word, uint level) {
 		parts = (parts * mul + 255u) >> 8u;
 	}
 	return parts;
+}
+
+// The part records a command's band keeps of each record. Levels count past the surface's shadow-only ones: those thin
+// nothing (MeshStorage::parts_thin_level()).
+uint assembly_band_parts(uvec4 assembly, uint band) {
+	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
+	uint shadow_only = assembly.w & 0xFFu;
+	return max(assembly_thin_parts(assembly.x, lod > shadow_only ? lod - shadow_only : 0u), 1u);
 }
 
 void main() {
@@ -869,6 +986,170 @@ void main() {
 			atomicOr(visible_marks.data[key >> 5u], bit);
 		}
 	}
+#elif defined(MODE_PART_SETUP)
+	// job: the first command of this dispatch; command_count: one past its last.
+	uint c = params.job + gl_GlobalInvocationID.x;
+	if (c >= params.command_count) {
+		return;
+	}
+	uint k = command_counters.data[c];
+	uvec4 assembly = jobs.data[k / MM_BANDS].assembly;
+	if ((assembly.w >> 8u) == 0u) {
+		return;
+	}
+	PartRange r = PartRange(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+	uint at = c;
+	uint records_kept = counters.data[k];
+	uint hidden = 0u;
+	if (params.run == RUN_PHASE_2) {
+		at = params.phase_two_commands + c;
+		r.first_record = phase_one_counters.data[k];
+		records_kept -= r.first_record;
+		hidden = part_ranges.ranges[c].first_group != PART_UNCUT ? part_ranges.ranges[c].hidden : 0u;
+	}
+	r.fresh = records_kept * assembly_band_parts(assembly, k % MM_BANDS);
+	r.items = r.fresh + hidden;
+	uint groups = (r.items + 63u) / 64u;
+	if (groups > 0u) {
+		const uint capacity = part_ranges.capacity;
+		uint first = PART_UNCUT;
+		if (groups <= capacity && part_ranges.used < capacity) {
+			first = atomicAdd(part_ranges.used, groups);
+			for (uint g = first; g < min(first + groups, capacity); g++) {
+				lists.data[part_ranges.table_base + g] = first + groups <= capacity ? at : PART_UNCUT;
+			}
+		}
+		r.first_group = first < capacity && first + groups <= capacity ? first : PART_UNCUT;
+		atomicAdd(part_ranges.uncut, r.first_group == PART_UNCUT ? r.items : 0u);
+	}
+	part_ranges.ranges[at] = r;
+#elif defined(MODE_PART_ARGS)
+	// One thread: the workgroups the setup before gave out.
+	if (gl_LocalInvocationID.x == 0u) {
+		// used is held at the capacity, where the passes of this frame's next phase carry on.
+		uint first = part_ranges.first + part_ranges.args[0];
+		uint used = min(part_ranges.used, part_ranges.capacity);
+		part_ranges.first = first;
+		part_ranges.used = used;
+		part_ranges.args[0] = used - first;
+	}
+#elif defined(MODE_PART_CULL)
+	if (gl_LocalInvocationID.x == 0u) {
+		part_visible = 0u;
+		part_hidden = 0u;
+	}
+	barrier();
+	const uint group = part_ranges.first + gl_WorkGroupID.x;
+	const uint at = lists.data[part_ranges.table_base + group];
+	// Every thread goes on to the barriers below; one with nothing to test keeps nothing.
+	const bool used = at != PART_UNCUT;
+	const PartRange r = part_ranges.ranges[used ? at : 0u];
+	const uint item = (group - r.first_group) * 64u + gl_LocalInvocationID.x;
+	const bool active_item = used && item < r.items;
+	uint raw = 0u;
+	bool visible = false;
+	bool hide = false;
+	if (active_item) {
+		const uint c = params.run == RUN_PHASE_2 ? at - params.phase_two_commands : at;
+		const uint k = command_counters.data[c];
+		const uint band = k % MM_BANDS;
+		const uint job = k / MM_BANDS;
+		const uvec4 assembly = jobs.data[job].assembly;
+		const uint parts = assembly.x & 0xFFFFFFu;
+		const uint per = assembly_band_parts(assembly, band);
+		const uint band_start = band * jobs.data[job].count;
+		// The instance index the draw would have without the list: the band's start x parts, then record x kept + part.
+		if (item < r.fresh) {
+			raw = band_start * parts + r.first_record * per + item;
+		} else {
+			const PartRange one = part_ranges.ranges[c];
+			raw = lists.data[part_ranges.region_base + (one.first_group + (one.items + 63u) / 64u) * 64u - 1u - (item - r.fresh)];
+		}
+		const uint rel = raw - band_start * parts;
+		const uint index = lists.data[jobs.data[job].list_offset + band_start + rel / per] & 0xFFFFFFu;
+		const PartJob pj = part_jobs.data[(assembly.w >> 8u) - 1u];
+		const uint stride = jobs.data[job].stride;
+		const uint part_stride = (assembly.x >> 24u) & 7u;
+		// Loads by address are not bounds-checked: every index clamped (MODE_CULL).
+		const uint ofs = min(jobs.data[job].base + index * stride, max(pj.records_size, 3u) - 3u);
+		const uint pofs = min((rel % per) * part_stride, max(pj.parts_size, 3u) - 3u);
+		RecordsRef records = RecordsRef(pj.records_address);
+		RecordsRef part_records = RecordsRef(pj.parts_address);
+		const vec4 last = vec4(0.0, 0.0, 0.0, 1.0);
+		mat4 rec = transpose(mat4(records.data[ofs + 0u], records.data[ofs + 1u], records.data[ofs + 2u], last));
+		mat4 part = transpose(mat4(part_records.data[pofs + 0u], part_records.data[pofs + 1u], part_records.data[pofs + 2u], last));
+		mat4 node = transpose(mat4(jobs.data[job].node[0], jobs.data[job].node[1], jobs.data[job].node[2], last));
+		mat4 m = node * rec;
+		mat4 mp = m * part;
+		// A thinned part grows about its own origin (assembly_part_rows()).
+		const float grown = sqrt(float(parts) / float(per));
+		vec3 rest = (part * vec4(pj.box_centre.xyz * grown, 1.0)).xyz;
+		vec3 centre = (m * vec4(rest, 1.0)).xyz;
+		bool known = true;
+		if (pj.lean.x > 0.0) {
+			RecordsRef states = RecordsRef(pj.states_address);
+			const uint sofs = min(pj.state_base + index * pj.state_per, max(pj.states_size, 3u) - 3u);
+			const vec4 s0 = states.data[sofs + 0u];
+			const vec4 s1 = states.data[sofs + 1u];
+			const vec4 s2 = states.data[sofs + 2u];
+			const float weight = pj.custom_offset != 0xFFFFFFFFu ? part_records.data[min((rel % per) * part_stride + pj.custom_offset, max(pj.parts_size, 1u) - 1u)].x : 1.0;
+			const float size = length(m[0].xyz);
+			const float part_size = length(part[0].xyz) * grown;
+			const float far = length(centre - jobs.data[job].lod_eye.xyz) + length(pj.box_half.xyz) * part_size * size;
+			mat3 turn;
+			float grow;
+			known = part_lean(pj, s0, s1, s2, weight, size, far, turn, grow);
+			mat3 posed = turn * mat3(part);
+			vec3 half_size = mat3(abs(posed[0]), abs(posed[1]), abs(posed[2])) * (pj.box_half.xyz * grown) + vec3(grow * part_size + 0.003);
+			rest = turn * rest;
+			// Kept above the ground by the plant's shader.
+			const float top = max(rest.y + half_size.y, 0.01);
+			const float bottom = rest.y - half_size.y;
+			rest.y = 0.5 * (top + bottom);
+			half_size.y = 0.5 * (top - bottom);
+			centre = (m * vec4(rest * s0.w, 1.0)).xyz - vec3(0.0, s1.z, 0.0);
+			m = mat4(m[0] * s0.w, m[1] * s0.w, m[2] * s0.w, m[3]);
+			mp = mat4(vec4(m[0].xyz * half_size.x, 0.0), vec4(m[1].xyz * half_size.y, 0.0), vec4(m[2].xyz * half_size.z, 0.0), last);
+		}
+		const vec3 half_axes = pj.lean.x > 0.0 ? vec3(1.0) : pj.box_half.xyz * grown;
+		vec3 extent = mat3(abs(mp[0].xyz), abs(mp[1].xyz), abs(mp[2].xyz)) * half_axes;
+		extent += mat3(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz)) * vec3(pj.box_centre.w) + vec3(pj.box_half.w);
+		visible = true;
+		// Not known: with its record, which was tested with room for any pose.
+		const uint plane_count = known ? jobs.data[job].plane_count : 0u;
+		for (uint p = 0u; visible && p < plane_count; p++) {
+			vec4 pl = jobs.data[job].planes[p];
+			visible = dot(pl.xyz, centre) - pl.w <= dot(abs(pl.xyz), extent);
+		}
+		// As the records are (MODE_CULL).
+		const uint flags = jobs.data[job].flags;
+		const bool two_phase = (flags & 8u) != 0u && jobs.data[job].reject_offset != 0xFFFFFFFFu;
+		const bool opaque_run = (flags & 8u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || two_phase);
+		if (visible && known && ((flags & 1u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, extent)) {
+			visible = false;
+			hide = params.run == RUN_PHASE_1 && two_phase;
+		}
+	}
+	uint slot = 0u;
+	if (visible) {
+		slot = atomicAdd(part_visible, 1u);
+	} else if (hide) {
+		slot = atomicAdd(part_hidden, 1u);
+	}
+	barrier();
+	if (gl_LocalInvocationID.x == 0u && used) {
+		part_visible_base = part_visible > 0u ? atomicAdd(part_ranges.ranges[at].visible, part_visible) : 0u;
+		part_hidden_base = part_hidden > 0u ? atomicAdd(part_ranges.ranges[at].hidden, part_hidden) : 0u;
+		atomicAdd(part_ranges.tested, min(r.items - item, 64u));
+		atomicAdd(part_ranges.kept, part_visible);
+	}
+	barrier();
+	const uint region = part_ranges.region_base + r.first_group * 64u;
+	if (visible) {
+		lists.data[region + part_visible_base + slot] = raw;
+	} else if (hide) {
+		lists.data[region + (r.items + 63u) / 64u * 64u - 1u - part_hidden_base - slot] = raw;
+	}
 #else
 	// job: the first command of this dispatch; command_count: one past its last.
 	uint c = params.job + gl_GlobalInvocationID.x;
@@ -878,10 +1159,29 @@ void main() {
 	uint k = command_counters.data[c];
 	// A mesh part's command draws each kept record's part records (Job.assembly), as many as its band's level keeps.
 	uvec4 assembly = jobs.data[k / 8u].assembly; // a job's counters: job x MM_CULL_MAX_BANDS (8) + band
-	uint band = k % 8u;
-	// Levels count past the surface's shadow-only ones (assembly.w): those thin nothing (MeshStorage::parts_thin_level()).
-	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
-	uint per = max(assembly_thin_parts(assembly.x, lod > assembly.w ? lod - assembly.w : 0u), 1u);
+	uint per = assembly_band_parts(assembly, k % 8u);
+#ifndef MM_CULL_BASIC
+	if ((assembly.w >> 8u) != 0u) {
+		// Its parts were tested one by one: draw the list of those that show.
+		const bool phase_2 = params.run == RUN_PHASE_2;
+		uint at = phase_2 ? params.phase_two_commands + c : c;
+		PartRange r = part_ranges.ranges[at];
+		uint count = r.visible;
+		uint first_instance = PART_LIST_FLAG | (part_ranges.region_base + r.first_group * 64u);
+		if (r.first_group == PART_UNCUT) {
+			// Did not fit: every part, and in phase 2 every record's again if phase 1 hid parts one by one.
+			uint first = phase_2 && part_ranges.ranges[c].first_group == PART_UNCUT ? phase_one_counters.data[k] : 0u;
+			count = (counters.data[k] - first) * per;
+			first_instance = (k % 8u) * jobs.data[k / 8u].count * (assembly.x & 0xFFFFFFu) + first * per;
+		}
+		commands.data[at * 5u + 0u] = commands.data[c * 5u + 0u];
+		commands.data[at * 5u + 1u] = count;
+		commands.data[at * 5u + 2u] = commands.data[c * 5u + 2u];
+		commands.data[at * 5u + 3u] = commands.data[c * 5u + 3u];
+		commands.data[at * 5u + 4u] = first_instance;
+		return;
+	}
+#endif
 #ifndef MM_CULL_BASIC
 	if (params.run == RUN_PHASE_2) {
 		// Phase 2 of the prepass draws the records appended after phase 1's, by a copy of the command.

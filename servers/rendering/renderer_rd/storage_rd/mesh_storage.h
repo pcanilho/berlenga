@@ -87,6 +87,8 @@ public:
 		float near_distance = 0.0f;
 		float displacement = -1.0f; // The most one vertex moves, in the mesh's units. Negative: not declared.
 		Vector2 lift; // How far a whole copy may sit above and below where it is placed, in world units along Y.
+			float lean_max = 0.0f; // mesh_set_part_lean(): the most a part turns about its plant's foot; 0: it does not.
+		float lean_card = 0.0f; // and its longest leaf card, which turns about its own base
 	};
 
 	// Leaf cards a mesh's shader shrinks out with distance (mesh_set_cluster_foliage_cards()): card triangles carry
@@ -493,6 +495,7 @@ private:
 		AABB aabb;
 		// The farthest any record's mesh reaches from the record's origin (its basis applied to the mesh's box corners).
 		float reach = 0.0f;
+		float record_scale = 1.0f; // The longest axis of any record's basis.
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
@@ -771,8 +774,12 @@ public:
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) override;
 	virtual void mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) override;
+	virtual void mesh_set_part_lean(RID p_mesh, float p_max_angle, float p_card_length) override;
 	// Null: the mesh declares none, and its custom AABB may leave some of its shader's motion out.
 	const MotionBounds *mesh_get_motion_bounds(RID p_mesh) const;
+	// The same of a part's mesh (mesh_set_parts()), which needs no custom AABB: its rest box grown by the displacement
+	// holds its poses.
+	const MotionBounds *mesh_get_part_motion_bounds(RID p_mesh) const;
 	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) override;
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
 
@@ -1769,6 +1776,10 @@ public:
 		// the cull grows the box by this in the records' space.
 		float motion_margin = 0.0f;
 	};
+	// How far a part MultiMesh's records can move a vertex, in their owner's space, by what their mesh declares
+	// (mesh_get_part_motion_bounds()) and with the scale thinning may give them; negative: not declared.
+	float multimesh_get_part_displacement(RID p_multimesh) const;
+	uint32_t multimesh_get_custom_vec4(RID p_multimesh) const; // vec4s into a record; 0xFFFFFFFF: none
 	bool multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout &r_layout);
 	RID multimesh_get_cull_compute_set(RID p_multimesh, RID p_shader, uint32_t p_set);
 	// The buffers that set binds (the batched cull reaches them by address, bounded by their sizes in vec4s: device
