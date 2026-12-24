@@ -585,6 +585,7 @@ func _physics_process(_d: float) -> void:
 		await _grazing_stream_check()
 		await _grazing_order_check()
 		await _flower_drift_check()
+		await _quality_density_check()
 		_carpet_check()
 		print("VEG_RESULT ", "PASS" if fails == 0 else "FAIL (%d)" % fails)
 	if out.is_empty():
@@ -2581,6 +2582,90 @@ func _grazing_order_check() -> void:
 
 # Flower drifts (VegetationField3D.flower_drifts, PlantGenerator.get_flower_drift): ox-eye daisies gather into drifts
 # tens of metres across, about as many in all, so whole 10 m squares turn white while others hold a few.
+func _quality_places(f: VegetationField3D, count: int, at: Vector3) -> Array:
+	var out := []
+	for s in count:
+		var set := {}
+		for d in f.get_instances_near(s, at, 40.0):
+			set[(d.transform as Transform3D).origin.snapped(Vector3.ONE * 0.001)] = true
+		out.append(set)
+	return out
+
+func _quality_subset(part: Dictionary, whole: Dictionary) -> bool:
+	for p in part:
+		if not whole.has(p):
+			return false
+	return true
+
+# The quality ladder's vegetation rows: herbs and shrubs thin to the row's share, the ones kept stay where they were,
+# trees (and what opts out) keep every plant, and High brings the same plants back.
+# Streamed fields follow while they run; a field placed at once takes the level when it is populated.
+func _quality_density_check() -> void:
+	var ladder: Object = Engine.get_singleton("RenderingQuality") if Engine.has_singleton("RenderingQuality") else null
+	if ladder == null:
+		_check("quality: the ladder exists", false, "no RenderingQuality")
+		return
+	const GROUP_VEGETATION := 6
+	var level_before: int = ladder.get_group_level(GROUP_VEGETATION)
+	var sps: Array[PlantSpecies] = []
+	for k in 4: # A herb, a tree, a shrub that opts in, a herb that opts out.
+		var sp := PlantSpecies.new()
+		var m := BoxMesh.new()
+		m.size = Vector3.ONE * 0.1
+		sp.meshes = [m]
+		sp.spacing = 1.0
+		sp.footprint = 0.0
+		sp.water_depth_range = Vector2(-1000, 1000)
+		sp.canopy_radius = 0.5 if k == 1 or k == 2 else 0.0
+		sp.density_scaling = [PlantSpecies.DENSITY_SCALING_AUTO, PlantSpecies.DENSITY_SCALING_AUTO, PlantSpecies.DENSITY_SCALING_ON, PlantSpecies.DENSITY_SCALING_OFF][k]
+		sps.append(sp)
+	var b := Biome.new()
+	b.species = sps
+	var anchor := Node3D.new()
+	add_child(anchor)
+	anchor.global_position = Vector3(-40, 0, -40)
+	var fs := []
+	for k in 2:
+		var f := VegetationField3D.new()
+		f.far_volume = false
+		f.populate_on_ready = false
+		f.bark_detail = false
+		f.biome = b
+		f.tile_size = 16.0
+		f.stream_radius = 60.0
+		add_child(f)
+		f.data_map = f.get_path_to(dm)
+		f.stream_target = f.get_path_to(anchor)
+		f.streaming = k == 0
+		fs.append(f)
+	var seen := []
+	for level in [2, 1, 0, 2]:
+		ladder.set_group_level(GROUP_VEGETATION, level)
+		for i in 3:
+			await get_tree().process_frame
+		await _stream_wait(fs[0])
+		fs[1].populate()
+		var share: float = ProjectSettings.get_setting("rendering/vegetation/undergrowth_density")
+		seen.append([share, _quality_places(fs[0], 4, anchor.global_position), _quality_places(fs[1], 4, anchor.global_position)])
+	var notes := []
+	for field_kind in 2:
+		var full: Array = seen[0][1 + field_kind]
+		var ok: bool = full[0].size() > 1000 and full[1].size() > 100 and full[2].size() > 100
+		var shares_fall: bool = seen[0][0] == 1.0 and seen[1][0] < 1.0 and seen[2][0] < seen[1][0]
+		for k in 4:
+			var row: Array = seen[k]
+			var now: Array = row[1 + field_kind]
+			for s in 4:
+				var want: float = row[0] if s == 0 or s == 2 else 1.0
+				ok = ok and absf(float(now[s].size()) / full[s].size() - want) < 0.04 and _quality_subset(now[s], full[s])
+			notes.append([row[0], now.map(func(d: Dictionary) -> int: return d.size())])
+		_check("quality: a %s field's herbs and shrubs thin to the level's share, trees stay, High brings the same plants back" % ["streamed", "populated"][field_kind], ok and shares_fall, notes.slice(-4))
+	ladder.set_group_level(GROUP_VEGETATION, level_before)
+	for f in fs:
+		f.queue_free()
+	anchor.queue_free()
+	await get_tree().process_frame
+
 func _flower_drift_check() -> void:
 	var stats := []
 	for on in [false, true]:

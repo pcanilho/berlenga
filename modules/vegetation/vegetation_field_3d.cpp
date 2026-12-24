@@ -2057,6 +2057,9 @@ void VegetationField3D::_setup_species(PlaceSetup &r_setup, int s, const Ref<Pla
 			ps.deadwood_pits.push_back(m.is_valid() && m->has_meta(SNAME("tree_root_pit")) ? PackedFloat32Array(m->get_meta(SNAME("tree_root_pit"))) : PackedFloat32Array());
 		}
 	}
+	// The quality levels thin ground plants; trees, and wood that other plants grow on, stay whole unless they opt in.
+	const PlantSpecies::DensityScaling scaling = ps.sp->get_density_scaling();
+	ps.density_scaled = scaling == PlantSpecies::DENSITY_SCALING_ON || (scaling == PlantSpecies::DENSITY_SCALING_AUTO && ps.sp->get_canopy_radius() <= 0.0f && ps.deadwood_reach <= 0.0f);
 	// A stone under the roots (trees.md 5q): the floor keeps clear of it as of a root pit. The
 	// bank shear only lifts the mesh, so its footprint across the ground holds.
 	{
@@ -5299,6 +5302,7 @@ void VegetationField3D::_draw_blocks_recommit() {
 			const float keep = t->committed_keep[s];
 			const Vector3 eye = t->committed_eye[s];
 			const float cell = t->committed_cell[s];
+			t->committed_density[s] = quality_density;
 			_stream_free_species(t, s);
 			t->nodes[s] = fresh;
 			t->blocks[s] = fresh_blocks;
@@ -5361,12 +5365,34 @@ void VegetationField3D::set_draw_block_size(float p_size) {
 	_draw_blocks_recommit();
 }
 
+// The quality levels' undergrowth (rendering/vegetation/undergrowth_density): every plant is still placed, so shade,
+// litter and what grows beside what stay the same at every level, but only the first share of them by their blue-noise
+// rank is drawn. The kept ones' ranks are stretched back over 0 to 1, so the thinning by distance takes the same share
+// of them as at full density. A plant of rank 0 (surveyed, or a mound's own) always stays.
+static _FORCE_INLINE_ bool _quality_keeps(Color &r_custom, float p_share) {
+	const float whole = Math::floor(r_custom.r);
+	const float rank = (r_custom.r - whole) / p_share;
+	r_custom.r = whole + MIN(rank, 0.999f);
+	return rank < 1.0f;
+}
+
+// Streamed tiles are committed again at it, by priority, within the frame's budget;
+// a field placed at once (populate()) keeps no undrawn plants to bring back, and takes it when it is next populated.
+void VegetationField3D::_follow_quality_density() {
+	const float share = CLAMP(float(GLOBAL_GET_CACHED(float, "rendering/vegetation/undergrowth_density")), 0.05f, 1.0f);
+	if (share != quality_density) {
+		print_verbose(vformat("VegetationField3D \"%s\": undergrowth quality density %.2f -> %.2f.", get_name(), quality_density, share));
+		quality_density = share;
+	}
+}
+
 void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut &p_tile, int p_species, LocalVector<MultiMeshInstance3D *> &r_nodes, float p_max_rank, LocalVector<BlockRef> *r_blocks) {
 	const PlaceSpecies &ps = p_setup.species[p_species];
 	if (ps.sp.is_null() || ps.meshes.is_empty()) {
 		return;
 	}
 	const TileOut::Species &so = p_tile.species[p_species];
+	const float share = ps.density_scaled ? quality_density : 1.0f;
 	const float range = ps.range;
 	const float reach = MAX(ps.reach, range);
 	const float near_range = ps.sp->get_near_range();
@@ -5447,7 +5473,11 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 		buckets.resize(cells * cells);
 		for (uint32_t i = 0; i < so.xforms[v].size(); i++) {
 			bool extra = false;
-			if (p_max_rank < 1.0f && Math::fmod(so.customs[v][i].r, 1.0f) >= p_max_rank) {
+			Color custom = so.customs[v][i];
+			if (share < 1.0f && !_quality_keeps(custom, share)) {
+				continue;
+			}
+			if (p_max_rank < 1.0f && Math::fmod(custom.r, 1.0f) >= p_max_rank) {
 				// Thinned out at the tile's distance (the far tail), unless a tree's crown breaks the skyline from the
 				// camera (trees.md 9c): ridgeline silhouettes against the sky are what reads of a far forest, and a
 				// thinned ridge shows gaps there first.
@@ -5458,7 +5488,7 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 			}
 			// A surveyed tree (rank 0) is never thinned, so it does not widen for the thinned ones either: it keeps the
 			// size it was surveyed at.
-			extra = extra || Math::fmod(so.customs[v][i].r, 1.0f) == 0.0f;
+			extra = extra || Math::fmod(custom.r, 1.0f) == 0.0f;
 			const Vector3 o = p_setup.global_xf.xform(so.xforms[v][i].origin);
 			const int cx = CLAMP(int((o.x - tile_origin.x) / ts * cells), 0, cells - 1);
 			const int cz = CLAMP(int((o.z - tile_origin.y) / ts * cells), 0, cells - 1);
@@ -5484,8 +5514,12 @@ void VegetationField3D::_commit_species(const PlaceSetup &p_setup, const TileOut
 				if (!(bi & 0x80000000u)) {
 					x.basis = x.basis * widen;
 				}
+				Color custom = so.customs[v][i];
+				if (share < 1.0f) {
+					_quality_keeps(custom, share);
+				}
 				bx.push_back(x);
-				bc.push_back(so.customs[v][i]);
+				bc.push_back(custom);
 			}
 			for (int pass = 0; pass < 3; pass++) {
 				const bool near_pass = pass == 1;
@@ -5713,7 +5747,11 @@ MultiMeshInstance3D *VegetationField3D::_far_volume_node(const PlaceSetup &p_set
 		}
 		const Basis fit = Basis::from_scale(Vector3(size.x / mean.x, size.y / mean.y, size.x / mean.x));
 		for (uint32_t i = 0; i < so.xforms[v].size(); i++) {
-			if (2.0f * size.x * so.customs[v][i].b >= far_volume_cell) { // Thinner: likewise.
+			Color custom = so.customs[v][i];
+			if (ps.density_scaled && quality_density < 1.0f && !_quality_keeps(custom, quality_density)) {
+				continue;
+			}
+			if (2.0f * size.x * custom.b >= far_volume_cell) { // Thinner: likewise.
 				Transform3D x = so.xforms[v][i];
 				x.basis = x.basis * fit;
 				xforms.push_back(x);
@@ -8665,6 +8703,7 @@ Error VegetationField3D::populate() {
 	impostors_traced = is_inside_tree() && _path_traced(); // Cells start with the right mesh.
 	draw_blocks_active = _draw_blocks_wanted();
 	LocalVector<BlockRef> populate_blocks;
+	_follow_quality_density();
 	PlaceSetup setup;
 	if (!_make_setup(setup)) {
 		return ERR_UNCONFIGURED;
@@ -10009,6 +10048,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		_build_cover(stream_setup);
 		_build_canopy(stream_setup, true);
 	}
+	_follow_quality_density();
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	const uint64_t budget = uint64_t(stream_budget_msec * 1000.0f);
 	if (stream_maps_job && stream_maps_job->done.is_set()) {
@@ -10047,11 +10087,13 @@ void VegetationField3D::_stream_update(double p_delta) {
 				t->blocks.resize(species_count);
 				t->committed.resize(species_count);
 				t->committed_keep.resize(species_count);
+				t->committed_density.resize(species_count);
 				t->committed_eye.resize(species_count);
 				t->committed_cell.resize(species_count);
 				for (int s = 0; s < species_count; s++) {
 					t->committed[s] = false;
 					t->committed_keep[s] = 1.0f;
+					t->committed_density[s] = quality_density;
 					t->committed_eye[s] = _stream_nearest_eye(tile_rect(tile));
 					t->committed_cell[s] = 0.0f;
 				}
@@ -10268,6 +10310,8 @@ void VegetationField3D::_stream_update(double p_delta) {
 				_stream_free_species(kv.value, s);
 			} else if (!kv.value->committed[s] && wanted) {
 				pending.push_back({ d, kv.key, order });
+			} else if (kv.value->committed[s] && ps.density_scaled && kv.value->committed_density[s] != quality_density) {
+				pending.push_back({ d, kv.key, order }); // The quality level's share of the undergrowth changed.
 			} else if (kv.value->committed[s] && reach > range && kv.value->committed_keep[s] < 1.0f && _stream_rank(range, reach, d, ts) > kv.value->committed_keep[s] * 1.3f) {
 				pending.push_back({ d, kv.key, order }); // Closer: its cells need more of the tail's plants.
 			} else if (kv.value->committed[s] && ps.far_top > 0.0f && kv.value->committed_keep[s] < 1.0f && eye.distance_to(kv.value->committed_eye[s]) > 0.1f * d) {
@@ -10305,8 +10349,9 @@ void VegetationField3D::_stream_update(double p_delta) {
 			float rank = reach > range ? _stream_rank(range, reach, p.d, ts) : 1.0f;
 			if (t->committed[s]) {
 				const bool skyline_moved = stream_setup.species[s].far_top > 0.0f && t->committed_keep[s] < 1.0f && eye.distance_to(t->committed_eye[s]) > 0.1f * p.d;
+				const bool share_changed = stream_setup.species[s].density_scaled && t->committed_density[s] != quality_density;
 				const bool cell_changed = t->committed_cell[s] > 0.0f && _heavy_cell(stream_setup.species[s], p.tile, ts) != t->committed_cell[s];
-				if (!skyline_moved && !cell_changed && (rank <= t->committed_keep[s] * 1.3f || t->committed_keep[s] >= 1.0f)) {
+				if (!skyline_moved && !cell_changed && !share_changed && (rank <= t->committed_keep[s] * 1.3f || t->committed_keep[s] >= 1.0f)) {
 					continue;
 				}
 				if (cell_changed && rank < t->committed_keep[s]) {
@@ -10324,6 +10369,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 			t->committed[s] = true;
 			t->committed_keep[s] = rank;
+			t->committed_density[s] = quality_density;
 			t->committed_eye[s] = eye;
 			t->committed_cell[s] = t->nodes[s].is_empty() && !t->blocks[s].is_empty() ? 0.0f : _heavy_cell(stream_setup.species[s], p.tile, ts);
 		}

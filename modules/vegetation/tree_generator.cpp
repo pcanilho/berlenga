@@ -30225,6 +30225,9 @@ Ref<PlantSpecies> TreeGenerator::_stand_species(Preset p_preset, bool p_stand_gr
 			p_preset == PRESET_WHITE_PINE || p_preset == PRESET_HEMLOCK || p_preset == PRESET_STONE_PINE || p_preset == PRESET_MARITIME_PINE;
 	sp->set("canopy_conifer", conifer);
 	sp->set_canopy_radius(crown);
+	// The quality levels may thin shrubs, the saplings under the canopy and loose sticks; a tree's place is a landmark at
+	// every level, and moss grows on logs and limbs.
+	sp->set_density_scaling(is_shrub(p_preset) || p_form == FORM_SAPLING || p_form == FORM_STICKS ? PlantSpecies::DENSITY_SCALING_ON : PlantSpecies::DENSITY_SCALING_AUTO);
 	sp->set_canopy_opacity(h.opacity);
 	sp->set_footprint(h.footprint);
 	sp->set_scale_range(Vector2(0.85f, 1.15f));
