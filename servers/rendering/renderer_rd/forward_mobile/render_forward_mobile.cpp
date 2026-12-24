@@ -1474,15 +1474,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		}
 
 		// The light under skin, drawn apart and blurred after the opaque pass.
-		using_sss = scene_state.used_sss && sss_settings.quality != RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED && (!use_msaa || supports_depth_resolve) && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED && screen_size.x >= 8 && screen_size.y >= 8;
-		if (using_sss) {
-			// Two pixels round it, which the pass clears: the blur stops at them.
-			const Rect2i drawn = p_render_data->render_region == Rect2i() ? Rect2i(Point2i(), screen_size) : Rect2i(p_render_data->render_region);
-			const Point2i from = Point2i((scene_state.sss_bounds.position * Size2(drawn.size)).floor()) - Point2i(2, 2);
-			const Point2i to = Point2i((scene_state.sss_bounds.get_end() * Size2(drawn.size)).ceil()) + Point2i(2, 2);
-			sss_rect = Rect2i(drawn.position + from, to - from).intersection(drawn);
-			using_sss = sss_rect.has_area();
-		}
+		using_sss = scene_state.used_sss && sss_settings.quality != RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED && (!use_msaa || supports_depth_resolve) && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED && screen_size.x >= 8 && screen_size.y >= 8 && scene_state.sss_bounds.intersects(Rect2(0, 0, 1, 1));
 		if (using_sss) {
 			merge_transparent_pass = false;
 			using_subpass_post_process = false;
@@ -1549,6 +1541,14 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				p_render_data->scene_data->buffer_uv_scale = Vector2(render_size) / Vector2(screen_size);
 			}
 		}
+	}
+
+	if (using_sss) {
+		// Two pixels round it, which the pass clears: the blur stops at them.
+		const Rect2i drawn = p_render_data->render_region == Rect2i() ? Rect2i(Point2i(), render_size) : Rect2i(p_render_data->render_region);
+		const Point2i from = Point2i((scene_state.sss_bounds.position * Size2(drawn.size)).floor()) - Point2i(2, 2);
+		const Point2i to = Point2i((scene_state.sss_bounds.get_end() * Size2(drawn.size)).ceil()) + Point2i(2, 2);
+		sss_rect = Rect2i(drawn.position + from, to - from).intersection(drawn);
 	}
 
 	if (render_target.is_valid()) {
