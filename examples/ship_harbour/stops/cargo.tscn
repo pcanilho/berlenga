@@ -30,67 +30,67 @@ rings = 1
 height = 7.5
 radius = 0.35
 
-[node name="Cargo" type="Node3D" unique_id=1027818871]
+[node name="Cargo" type="Node3D" unique_id=1776413697]
 
-[node name="Crate1" type="RigidBody3D" parent="." unique_id=958623083 groups=["splashes"] instance=ExtResource("1_0wckx")]
+[node name="Crate1" type="RigidBody3D" parent="." unique_id=526641321 groups=["splashes"] instance=ExtResource("1_0wckx")]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -7, 0.4, -1.6)
 
-[node name="Barrel2" type="RigidBody3D" parent="." unique_id=521688034 groups=["splashes"] instance=ExtResource("2_4m56j")]
+[node name="Barrel2" type="RigidBody3D" parent="." unique_id=1617524592 groups=["splashes"] instance=ExtResource("2_4m56j")]
 transform = Transform3D(0.79863554, 0.601815, -2.6306168e-08, 0, -4.371139e-08, -1, -0.601815, 0.79863554, -3.490947e-08, -6.2, 0.4, 1.8)
 
-[node name="Crate3" type="RigidBody3D" parent="." unique_id=1231113944 groups=["splashes"] instance=ExtResource("1_0wckx")]
+[node name="Crate3" type="RigidBody3D" parent="." unique_id=562701009 groups=["splashes"] instance=ExtResource("1_0wckx")]
 transform = Transform3D(0.2756374, 0, 0.9612617, 0, 1, 0, -0.9612617, 0, 0.2756374, -5, 0.4, 0.2)
 
-[node name="Crate4" type="RigidBody3D" parent="." unique_id=1198214467 groups=["splashes"] instance=ExtResource("1_0wckx")]
+[node name="Crate4" type="RigidBody3D" parent="." unique_id=1485516050 groups=["splashes"] instance=ExtResource("1_0wckx")]
 transform = Transform3D(-0.35836795, 0, 0.93358046, 0, 1, 0, -0.93358046, 0, -0.35836795, -4.1, 0.4, -3.2)
 
-[node name="Barrel5" type="RigidBody3D" parent="." unique_id=1619061166 groups=["splashes"] instance=ExtResource("2_4m56j")]
+[node name="Barrel5" type="RigidBody3D" parent="." unique_id=1369381052 groups=["splashes"] instance=ExtResource("2_4m56j")]
 transform = Transform3D(-0.84804803, 0.5299193, -2.316351e-08, 0, -4.371139e-08, -1, -0.5299193, -0.84804803, 3.7069356e-08, -3.4, 0.4, 2.6)
 
-[node name="Crate6" type="RigidBody3D" parent="." unique_id=1795225844 groups=["splashes"] instance=ExtResource("1_0wckx")]
+[node name="Crate6" type="RigidBody3D" parent="." unique_id=2097571304 groups=["splashes"] instance=ExtResource("1_0wckx")]
 transform = Transform3D(-0.9961947, 0, -0.08715581, 0, 1, 0, 0.08715581, 0, -0.9961947, -2.6, 0.4, -0.9)
 
-[node name="Crate7" type="RigidBody3D" parent="." unique_id=611499274 groups=["splashes"] instance=ExtResource("1_0wckx")]
+[node name="Crate7" type="RigidBody3D" parent="." unique_id=652359631 groups=["splashes"] instance=ExtResource("1_0wckx")]
 transform = Transform3D(-0.7431448, 0, -0.6691306, 0, 1, 0, 0.6691306, 0, -0.7431448, -1.6, 0.4, 1.2)
 
-[node name="Barrel8" type="RigidBody3D" parent="." unique_id=1819611606 groups=["splashes"] instance=ExtResource("2_4m56j")]
+[node name="Barrel8" type="RigidBody3D" parent="." unique_id=134570255 groups=["splashes"] instance=ExtResource("2_4m56j")]
 transform = Transform3D(-0.19080885, -0.9816272, 4.290829e-08, 0, -4.371139e-08, -1, 0.9816272, -0.19080885, 8.340519e-09, -0.8, 0.4, -2.4)
 
-[node name="Crate9" type="RigidBody3D" parent="." unique_id=948724972 groups=["splashes"] instance=ExtResource("1_0wckx")]
+[node name="Crate9" type="RigidBody3D" parent="." unique_id=760176577 groups=["splashes"] instance=ExtResource("1_0wckx")]
 transform = Transform3D(0.438371, 0, -0.8987941, 0, 1, 0, 0.8987941, 0, 0.438371, -0.2, 0.4, 3.4)
 
-[node name="Crate10" type="RigidBody3D" parent="." unique_id=527461106 groups=["splashes"] instance=ExtResource("1_0wckx")]
+[node name="Crate10" type="RigidBody3D" parent="." unique_id=359303648 groups=["splashes"] instance=ExtResource("1_0wckx")]
 transform = Transform3D(0.8910065, 0, -0.45399052, 0, 1, 0, 0.45399052, 0, 0.8910065, 0.9, 0.4, 0.1)
 
-[node name="Barrel11" type="RigidBody3D" parent="." unique_id=2046798217 groups=["splashes"] instance=ExtResource("2_4m56j")]
+[node name="Barrel11" type="RigidBody3D" parent="." unique_id=1487115545 groups=["splashes"] instance=ExtResource("2_4m56j")]
 transform = Transform3D(0.9848077, 0.17364831, -7.590409e-09, 0, -4.371139e-08, -1, -0.17364831, 0.9848077, -4.304731e-08, 1.7, 0.4, -1.5)
 
-[node name="Crate12" type="RigidBody3D" parent="." unique_id=120426673 groups=["splashes"] instance=ExtResource("1_0wckx")]
+[node name="Crate12" type="RigidBody3D" parent="." unique_id=435871320 groups=["splashes"] instance=ExtResource("1_0wckx")]
 transform = Transform3D(0.6819985, 0, 0.7313536, 0, 1, 0, -0.7313536, 0, 0.6819985, 2.2, 0.4, 1.9)
 
-[node name="PostNorth" type="StaticBody3D" parent="." unique_id=918969518]
+[node name="PostNorth" type="StaticBody3D" parent="." unique_id=1160833627]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0.6, -7.2)
 
-[node name="Mesh" type="MeshInstance3D" parent="PostNorth" unique_id=840565366]
+[node name="Mesh" type="MeshInstance3D" parent="PostNorth" unique_id=1941859569]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.6, 0)
 mesh = SubResource("CylinderMesh_cuos8")
 
-[node name="Shape" type="CollisionShape3D" parent="PostNorth" unique_id=1368236867]
+[node name="Shape" type="CollisionShape3D" parent="PostNorth" unique_id=606861594]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.6, 0)
 shape = SubResource("CylinderShape3D_e3p73")
 
-[node name="PostSouth" type="StaticBody3D" parent="." unique_id=2124765043]
+[node name="PostSouth" type="StaticBody3D" parent="." unique_id=1776152746]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0.6, 7.2)
 
-[node name="Mesh" type="MeshInstance3D" parent="PostSouth" unique_id=847319749]
+[node name="Mesh" type="MeshInstance3D" parent="PostSouth" unique_id=44448110]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.6, 0)
 mesh = SubResource("CylinderMesh_cg7ik")
 
-[node name="Shape" type="CollisionShape3D" parent="PostSouth" unique_id=881686270]
+[node name="Shape" type="CollisionShape3D" parent="PostSouth" unique_id=32282703]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.6, 0)
 shape = SubResource("CylinderShape3D_vfh8s")
 
-[node name="Boom" type="Node3D" parent="." unique_id=2087338042]
+[node name="Boom" type="Node3D" parent="." unique_id=238149974]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0.1, -6.86)
 script = ExtResource("4_gm84i")
 link = ExtResource("5_4xn8b")
