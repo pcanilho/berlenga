@@ -1589,7 +1589,8 @@ Gorse and broom come first, then gum rockrose, kermes oak and lentisk, then the 
 | Old | 21.4 to 24.7 M | 469 to 511 k | 102 to 131 k |
 
   - **Looks.** At 20 and 60 m the bushes keep their size and density. In flower they are yellower: a bush opens a fixed number of
-    flowers (60,000 at most over the year), and fewer spines now stand in front of them.
+    flowers (60,000 at most over the year), and fewer spines now stand in front of them. Path traced at 16 m the
+    bush's mean moves from (95, 87, 47) to (99, 88, 45) of 255, the whole frame's by under 1.
 
 ### 5v. Gum rockrose, kermes oak and lentisk (17 Nov; Mediterranean scrub with vegetation)
 
