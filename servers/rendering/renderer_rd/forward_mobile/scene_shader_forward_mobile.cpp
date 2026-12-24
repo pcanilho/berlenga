@@ -73,6 +73,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_blend_alpha = false;
 	uses_depth_prepass_alpha = false;
 	uses_discard = false;
+	writes_depth = false;
 	uses_page_feedback = false;
 	uses_roughness = false;
 	uses_normal = false;
@@ -147,6 +148,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["SSS_TRANSMITTANCE_DEPTH"] = &uses_transmittance;
 
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
+	actions.usage_flag_pointers["DEPTH"] = &writes_depth;
 	actions.write_flag_pointers["PAGE_FEEDBACK"] = &uses_page_feedback;
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
@@ -401,6 +403,10 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 	RD::PipelineRasterizationState raster_state;
 	raster_state.cull_mode = p_pipeline_key.cull_mode;
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
+	// Variable rate shading leaves these at 1x1, by Forward+'s rule (docs/ideas/adaptive-vrs.md): a coarse pixel's
+	// discard or DEPTH holds for all its pixels, and screen readers refract pixel by pixel. The ubershader stands in for
+	// a pipeline still compiling, without its specialization, so it takes no chance.
+	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || uses_discard || writes_depth || uses_screen_texture || p_pipeline_key.shader_specialization.record_fade || p_pipeline_key.ubershader;
 
 	RD::PipelineMultisampleState multisample_state;
 	multisample_state.sample_count = RD::get_singleton()->framebuffer_format_get_texture_samples(p_pipeline_key.framebuffer_format_id, 0);

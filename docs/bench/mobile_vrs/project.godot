@@ -1,0 +1,21 @@
+; Adaptive variable rate shading on the Mobile renderer: see main.gd.
+config_version=5
+
+[application]
+
+config/name="mobile_vrs"
+run/main_scene="res://main.tscn"
+; The splash draws a transparent view, in another color format than the scene. SwiftShader (the Android emulator) keeps the
+; tonemapper it compiled for the first format and reads the scene's colors wrong: its routine cache leaves the input
+; attachment's format out (PixelProcessor::States). A phone's driver compiles one per render pass.
+boot_splash/intro=false
+
+[display]
+
+window/size/viewport_width=960
+window/size/viewport_height=540
+
+[rendering]
+
+renderer/rendering_method="mobile"
+textures/vram_compression/import_etc2_astc=true

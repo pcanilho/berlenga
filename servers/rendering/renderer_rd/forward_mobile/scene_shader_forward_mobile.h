@@ -162,7 +162,8 @@ public:
 				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
 				uint32_t sss_specular_only : 1; // Skin's reflections, without the light its blur spreads (_process_sss()).
 				uint32_t sss_diffuse_only : 1; // Skin's light to blur, its strength in the alpha.
-				uint32_t padding_3 : 16;
+				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
+				uint32_t padding_3 : 15;
 			};
 		};
 	};
@@ -280,6 +281,7 @@ public:
 		bool uses_alpha_antialiasing = false;
 		bool uses_depth_prepass_alpha = false;
 		bool uses_discard = false;
+		bool writes_depth = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes.
 		bool discard_only_camera_cutout = false;
 		bool has_camera_cutout = false; // it calls camera_cutout_discard()

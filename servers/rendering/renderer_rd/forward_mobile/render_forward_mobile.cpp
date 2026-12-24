@@ -1281,9 +1281,6 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 	if (p_depth_override && !(rb->get_view_count() > 1 && rb->get_scaling_3d_mode() == RSE::VIEWPORT_SCALING_3D_MODE_OFF)) {
 		return "a depth override";
 	}
-	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
-		return "variable rate shading";
-	}
 	if (get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 		return "a debug draw";
 	}
@@ -1299,6 +1296,30 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 		return "a compositor effect without supports_dynamic_resolution";
 	}
 	return nullptr;
+}
+
+// The shading rates the colour pass reads: Adaptive's from last frame's analysis, or the texture's again when the drawn
+// size changed after _update_vrs().
+void RenderForwardMobile::_update_vrs_before_opaque(const RenderDataRD *p_render_data, bool p_depth_prepass, const Size2i &p_written_size) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (!vrs || p_render_data->reflection_probe.is_valid() || !rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+		return;
+	}
+	if (rb->get_vrs_mode() != RSE::VIEWPORT_VRS_ADAPTIVE) {
+		if (rb->get_render_size() != p_written_size) {
+			_update_vrs(rb); // A feature held the frame at the internal size.
+		}
+		return;
+	}
+	// Last frame's analysis, moved with the camera (docs/ideas/adaptive-vrs.md, "Phones"). Only SSAO's prepass gives this
+	// frame's depth before the colour pass; a tiler otherwise keeps it in tile memory, and every point counts as far.
+	Projection correction;
+	correction.set_depth_correction(true, true, false);
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	const Projection reprojection = (correction * sd->prev_cam_projection) * sd->prev_cam_transform.affine_inverse() * sd->cam_transform * (correction * sd->cam_projection).inverse();
+	const bool moved = !sd->prev_cam_transform.origin.is_equal_approx(sd->cam_transform.origin);
+	const bool has_depth = p_depth_prepass && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED;
+	vrs->adaptive_rate(rb, has_depth ? rb->get_depth_texture() : RID(), reprojection, false, !has_depth, !has_depth && moved);
 }
 
 void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
@@ -1324,7 +1345,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		page_feedback->begin_scene(RD::get_singleton()->get_frames_drawn());
 	}
 
-	_update_vrs(rb);
+	if (rb->get_vrs_mode() != RSE::VIEWPORT_VRS_ADAPTIVE) { // Adaptive rates: _update_vrs_before_opaque().
+		_update_vrs(rb);
+	}
+	const Size2i vrs_render_size = rb->get_render_size(); // Dynamic resolution may be held at the internal size below.
 
 	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
 		global_pipeline_data_required.use_vrs = true;
@@ -1840,6 +1864,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			}
 		}
 
+		_update_vrs_before_opaque(p_render_data, using_ssao || using_screen_space_shadows, vrs_render_size);
+
 		// opaque pass
 		RD::get_singleton()->draw_command_begin_label("Render Opaque");
 
@@ -1953,6 +1979,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			RD::get_singleton()->draw_command_end_label(); // Render 3D Pass / Render Reflection Probe Pass
 
 			RD::get_singleton()->draw_list_end();
+
+			if (rb_data.is_valid() && using_subpass_post_process) {
+				_vrs_adaptive_analyse(rb, false, false); // Tonemapped in the subpass above.
+			}
 
 			// note, if MSAA is used we should get an automatic resolve of the color buffer here.
 
@@ -3739,6 +3769,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			pipeline_specialization.area_lights = SceneShaderForwardMobile::shader_count_for(inst->area_light_count);
 			pipeline_specialization.reflection_probes = SceneShaderForwardMobile::shader_count_for(inst->reflection_probe_count);
 			pipeline_specialization.decals = inst->decals_count > 0;
+			pipeline_specialization.record_fade = element_info.cull_command != 0 && _mm_cull_record_ranges(inst);
 
 #ifdef DEBUG_ENABLED
 			if (unlikely(get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_LIGHTING)) {

@@ -9,6 +9,20 @@ with the Mobile renderer (`--rendering-method mobile`; in an export, `rendering/
 the phone's native resolution. Bench arguments go in the export's `command_line/extra_args`, after `--`. Read GPU time
 from Android GPU Inspector or an Xcode capture; `--gpu-profile` names the same passes in the log.
 
+## Without a phone
+
+`tools/phone_test.sh` runs a scene of `docs/bench` where it costs nothing, and brings back stills, a report and the log:
+
+| Where | Proves | Doesn't |
+|---|---|---|
+| Android emulator (`phone-test-android.yml`: SwiftShader and lavapipe) | the app installs, starts, draws the desktop's pictures, fits in memory | time, heat, Adreno's and Mali's drivers |
+| A Mac's graphics chip through Metal (`phone-test-ios.yml`) | the Mobile renderer's shaders and resources on Metal | an iPhone's tile memory and time |
+| iPhone simulator (same workflow) | the iOS app installs, starts and draws; with the Compatibility renderer, since the simulator's engine has no Metal | the Mobile renderer |
+
+The same script runs a phone on a cable: `export`, then `run`, with no other device attached. `--measure` gives the times
+of each feature between two plain shots, `--heat=1800` the half hour. No `--verbose`: it names the Vulkan objects, and the
+Android 16 emulator's driver crashes on that (github.com/google/gfxstream/issues/199).
+
 Memory traffic is counted without a phone: `RD_PASS_CENSUS=8` with `--gpu-markers` prints, for each pass, the bytes of
 the attachments it loads and stores (what a tile based GPU moves to and from main memory), its draws and its compute
 threads. Texture and geometry reads come on top. Shipped mobile games stay near 100 MB read and 1,000 draws a frame (Arm,

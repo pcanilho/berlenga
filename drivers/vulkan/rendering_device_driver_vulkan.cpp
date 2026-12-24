@@ -40,6 +40,7 @@
 #include "core/templates/fixed_vector.h"
 #include "core/templates/safe_refcount.h"
 #include "drivers/vulkan/vulkan_hooks.h"
+#include "servers/rendering/rendering_server_enums.h"
 
 #include <thirdparty/misc/smolv.h>
 
@@ -1698,7 +1699,11 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 }
 
 void RenderingDeviceDriverVulkan::_choose_vrs_capabilities() {
-	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM;
+	// Adaptive rates (Viewport.VRS_ADAPTIVE) go by tile, as the shading rate attachment does; the density map is read
+	// per bin. So outside OpenXR (its hooks are set by now) a project in that mode takes the attachment on Qualcomm too.
+	// SceneTree defines the setting, Adaptive by default, after the device exists.
+	const bool adaptive = VulkanHooks::get_singleton() == nullptr && (!ProjectSettings::get_singleton()->has_setting("rendering/vrs/mode") || int(GLOBAL_GET("rendering/vrs/mode")) == RSE::VIEWPORT_VRS_ADAPTIVE);
+	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM && !adaptive;
 	if (fdm_capabilities.attachment_supported && (!fsr_capabilities.attachment_supported || prefer_fdm_on_qualcomm)) {
 		// If available, we prefer using fragment density maps on Qualcomm as they adjust tile distribution when using
 		// this technique. Performance as a result is higher than when using fragment shading rate.
@@ -7338,6 +7343,12 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		fsr_create_info->fragmentSize = { 4, 4 };
 		fsr_create_info->combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR; // We don't use pipeline/primitive FSR so this really doesn't matter.
 		fsr_create_info->combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR; // Always use the outcome of attachment FSR if enabled.
+		if (p_rasterization_state.full_rate_shading) {
+			// Berlenga: the pipeline's own 1x1 kept over the attachment (KEEP needs no non-trivial combiner support; with
+			// no pipeline shading rate support the fragment size is ignored and the draw shades at 1x1 anyway).
+			fsr_create_info->fragmentSize = { 1, 1 };
+			fsr_create_info->combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+		}
 
 		graphics_pipeline_nextptr = fsr_create_info;
 	}
