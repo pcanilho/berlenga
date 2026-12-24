@@ -9414,22 +9414,52 @@ vec2 plant_sway_envelope(float ws, float time) {
 	return plant_sway_amp(ws) * vec2(2.0 * cos(t + 1.05), cos(0.75 * t - 0.45));
 }
 
-// An organ's own share of that sway, by where its foot is (world xz).
-vec2 plant_sway_phase(vec2 org, float time) {
-	float ph = fract(sin(dot(org, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+// Random numbers for the plant's motion: PCG (Jarzynski and Olano 2020), from the bits of what the plant and its mesh
+// store. A position worked out on the way differs in its last bits between two shaders that draw the same leaf (the
+// visibility resolve, compute), and the usual fract(sin(dot())) turns one such bit into another phase, another pose.
+uint plant_hash(uint a, uint b) {
+	uint s = (a ^ (b * 2246822519u + (b >> 15u))) * 747796405u + 2891336453u;
+	uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+	return (w >> 22u) ^ w;
+}
+
+float plant_unorm(uint h) {
+	return float(h >> 8u) / 16777216.0;
+}
+
+// The plant's own: from its rank and scale, as its tone, so a moved plant or world origin keeps its phases, and so do
+// the path tracer's merged copies, whose model is the field's. A plant with no custom data has only its place.
+uint plant_key(vec4 icustom, vec3 root) {
+	ivec2 at = ivec2(floor(root.xz * 16.0 + 0.5)); // Its steps halfway between round numbers, where plants stand.
+	return icustom.z > 0.0 ? plant_hash(floatBitsToUint(icustom.x), floatBitsToUint(icustom.z)) : plant_hash(uint(at.x), uint(at.y));
+}
+
+// A leaf card's, from its base in the mesh.
+uint plant_card_key(vec3 base) {
+	return plant_hash(plant_hash(floatBitsToUint(base.x), floatBitsToUint(base.y)), floatBitsToUint(base.z));
+}
+
+// An organ's: the plant's and its foot's place (uv2.y, plant_pose()); one key for all that stands on the plant's own foot.
+uint plant_organ_key(uint plant, float foot) {
+	return plant_hash(plant, one_organ || rigid_sway || fract(foot) == 0.0 ? 0u : floatBitsToUint(foot));
+}
+
+// An organ's own share of that sway.
+vec2 plant_sway_phase(uint organ, float time) {
+	float ph = plant_unorm(organ) * 6.2831853;
 	float t = time * 6.2831853 * sway_hz;
 	return vec2(cos(t + 1.05 + ph), cos(t * (1.0 + 0.05 * sway_damping) + 0.85 + 1.7 * ph));
 }
 
-// The lean (rad, along the plant's x and z) of an organ whose foot is at org (world xz) in the wind wl (the plant's
+// The lean (rad, along the plant's x and z) of an organ (plant_organ_key()) in the wind wl (the plant's
 // frame): the mean bend and the sway, env from plant_sway_envelope(), or its product with the phase already (whole).
-vec2 plant_wind_lean(vec2 wl, vec2 org, float time, vec2 env, bool whole, float bend) {
+vec2 plant_wind_lean(vec2 wl, uint organ, float time, vec2 env, bool whole, float bend) {
 	float ws = length(wl);
 	if (ws <= 1e-4) {
 		return vec2(0.0);
 	}
 	vec2 wd = wl / ws;
-	vec2 sway = whole ? env : env * plant_sway_phase(org, time);
+	vec2 sway = whole ? env : env * plant_sway_phase(organ, time);
 	return wd * (bend + sway.x) + vec2(-wd.y, wd.x) * sway.y;
 }
 
@@ -9457,7 +9487,7 @@ void instance_state() {
 	vec4 fire_v = fire_state_at(root.xz);
 	vec2 sway = plant_sway_envelope(ws, TIME);
 	if (one_organ) {
-		sway *= plant_sway_phase(root.xz, TIME);
+		sway *= plant_sway_phase(plant_organ_key(plant_key(INSTANCE_CUSTOM, root), 0.0), TIME);
 	}
 	STATE_2 = vec4(fire_v.x, fire_v.z, sway);
 }
@@ -9466,10 +9496,11 @@ void instance_state() {
 // time, from that time's half of the instance state: for this frame's VERTEX and NORMAL and, in the motion pass's one
 // call (docs/ideas/gpu-driven-plants.md, step 3g), last frame's position. Work that does not change between frames
 // (hashes, the trample map's reads, the rest pose) is the same expression in both, so the compiler keeps one. turn_n:
-// the caller shades with n.
-vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0, vec4 s1, vec4 s2, vec3 cam_w, mat4 model, vec4 custom0, vec2 uv2, vec4 icustom) {
+// the caller shades with n. card: the leaf card's own number (plant_card_key()).
+vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0, vec4 s1, vec4 s2, vec3 cam_w, mat4 model, vec4 custom0, vec2 uv2, vec4 icustom, uint card) {
 	vec3 root = model[3].xyz;
-	float plant_rnd = fract(sin(dot(root.xz, vec2(12.9898, 78.233))) * 43758.5453);
+	uint own = plant_key(icustom, root);
+	float plant_rnd = plant_unorm(own);
 	// Card reduction (docs/ideas/vegetation-lod-streaming.md): as a leaf card shrinks below a few
 	// pixels, cards drop out in rank order, shrinking to their pivot, and the survivors grow to
 	// keep the covered area (SpeedTree leaf reduction, Nanite Preserve Area). The mesh's LODs drop
@@ -9507,12 +9538,9 @@ vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0,
 			float moved = smoothstep(0.25, 0.5, moves);
 			if (lws > 0.3 && (moved > 0.0 || turn_n)) {
 				vec3 cell = floor(pivot / 0.35);
-				// The plant's own number (a part's is its owner's) in both, or every copy of a variant moves in step. From
-				// its rank and scale, as its tone: a moved plant or world origin keeps its phases, and so do the path
-				// tracer's merged copies, whose model is the field's. A plant with no custom data has only its place.
-				float own = icustom.z > 0.0 ? fract(sin(dot(icustom.xz, vec2(39.3468, 11.1353))) * 24634.6345) : plant_rnd;
-				float bph = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453 + own);
-				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453 + own);
+				// The plant's own number (a part's is its owner's) in both, or every copy of a variant moves in step.
+				float bph = plant_unorm(plant_hash(plant_hash(own, uint(int(cell.x)) * 73856093u ^ uint(int(cell.y)) * 19349663u), uint(int(cell.z))));
+				float lph = plant_unorm(plant_hash(own, card));
 				float fb = 0.8 + 0.5 * bph;
 				float tb = time * 6.2832 * fb + 6.2832 * bph;
 				float fl = (6.0 + 4.0 * lph) * clamp(sqrt(0.1 / max(card_len, 0.01)), 0.8, 1.4);
@@ -9587,7 +9615,7 @@ vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0,
 				push = (hl > 1e-4 ? hd : own) * 1.2 / max(sqrt(stiffness), 0.3);
 			}
 		}
-		vec2 off = plant_wind_lean(wl, pw, time, st ? s2.zw : plant_sway_envelope(ws, time), st && one_organ, st ? s0.y : min(plant_lean(ws), 1.1));
+		vec2 off = plant_wind_lean(wl, plant_organ_key(own, uv2.y), time, st ? s2.zw : plant_sway_envelope(ws, time), st && one_organ, st ? s0.y : min(plant_lean(ws), 1.1));
 		// Upright parts lean about their base along the push (or the wind). Parts that spread out
 		// (fronds, arching canes, rosette leaves) cannot be leaned sideways without rolling them
 		// over: they are laid down by the push's outward share and swung about their base by its
@@ -9650,6 +9678,11 @@ void vertex() {
 	mat4 part_m = ASSEMBLY_PART_MATRIX;
 	vec4 PLANT_C = ASSEMBLY_CUSTOM;
 	vec4 PLANT_CUSTOM0 = vec4((part_m * vec4(CUSTOM0.xyz, 1.0)).xyz, CUSTOM0.w);
+	// Where the part hangs and which way it points: two may share a node. The way is not taken bit for bit, as the axis
+	// is scaled by how far its plant is thinned; in steps halfway between round numbers, as many parts lie along an axis.
+	ivec3 part_way = ivec3(floor(normalize(part_m[0].xyz) * 16.0 + 0.5));
+	uint part_key = plant_hash(plant_hash(floatBitsToUint(part_m[3].x), floatBitsToUint(part_m[3].y)), floatBitsToUint(part_m[3].z));
+	uint PLANT_CARD = plant_hash(plant_card_key(CUSTOM0.xyz), plant_hash(part_key, uint(part_way.x) * 73856093u ^ uint(part_way.y) * 19349663u ^ uint(part_way.z) * 83492791u));
 	// Per-plant values (wind at the plant, ground, snow, fire): the owner's. A part under MultiMesh records reads the
 	// instance state of its owner record (INSTANCE_INDEX there is the record; set 2 holds the owner MultiMesh's states,
 	// written once per plant by the owner's own materials, which share this shader's instance_state() and uniforms).
@@ -9669,6 +9702,7 @@ void vertex() {
 	vec3 rest_v = VERTEX;
 	vec3 rest_n = NORMAL;
 	vec2 PLANT_UV2 = UV2;
+	uint PLANT_CARD = plant_card_key(CUSTOM0.xyz);
 #endif
 	// The path tracer's any-hit (IN_ANY_HIT: a shadow ray through the leaves, which it lets through by their colour and
 	// back light) needs only the plant's tone and light here: the hit is already where raster draws it, so none of the
@@ -9694,7 +9728,7 @@ void vertex() {
 	}
 	if (!IN_ANY_HIT) {
 		vec3 n = rest_n;
-		vec3 pose = plant_pose(rest_v, n, !IN_SHADOW_PASS, TIME, st, INSTANCE_STATE_0, INSTANCE_STATE_1, INSTANCE_STATE_2, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, PLANT_UV2, PLANT_C);
+		vec3 pose = plant_pose(rest_v, n, !IN_SHADOW_PASS, TIME, st, INSTANCE_STATE_0, INSTANCE_STATE_1, INSTANCE_STATE_2, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, PLANT_UV2, PLANT_C, PLANT_CARD);
 		v_world = (PLANT_M * vec4(pose, 1.0)).xyz;
 		v_geo_n = normalize(mat3(PLANT_M) * n);
 #ifdef PLANT_PARTS
@@ -9711,7 +9745,7 @@ void vertex() {
 		// Last frame's position in this one call (step 3g), from last frame's half of the state and camera.
 		if (PREVIOUS_VERTEX_WANTED) {
 			vec3 prev_n = rest_n;
-			vec3 prev = plant_pose(rest_v, prev_n, false, PREV_TIME, prev_st, INSTANCE_STATE_PREVIOUS_0, INSTANCE_STATE_PREVIOUS_1, INSTANCE_STATE_PREVIOUS_2, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, PLANT_UV2, PLANT_C);
+			vec3 prev = plant_pose(rest_v, prev_n, false, PREV_TIME, prev_st, INSTANCE_STATE_PREVIOUS_0, INSTANCE_STATE_PREVIOUS_1, INSTANCE_STATE_PREVIOUS_2, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, PLANT_UV2, PLANT_C, PLANT_CARD);
 #ifdef PLANT_PARTS
 			prev = (part_inv * vec4(prev, 1.0)).xyz;
 #endif
