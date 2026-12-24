@@ -121,25 +121,29 @@ class ContactTrample {
 	void _upload() {
 		RenderingServer *rs = RenderingServer::get_singleton();
 		Rect2 dirty;
-		if (tree && VegetationMotionBound::bend_map_changed(bend, origin, res, size / res, sent, sent_origin, dirty)) {
+		const bool changed = VegetationMotionBound::bend_map_changed(bend, origin, res, size / res, sent, sent_origin, dirty);
+		if (changed && tree) {
 			VegetationMotionBound::bump_pressable_in(tree, dirty.grow(2.0f)); // a bent plant reaches past its root
 		}
-		Vector<uint8_t> data;
-		data.resize(res * res * 4);
-		uint16_t *w = (uint16_t *)data.ptrw();
-		for (int i = 0; i < res * res; i++) {
-			w[i * 2 + 0] = Math::make_half_float(bend[i].x);
-			w[i * 2 + 1] = Math::make_half_float(bend[i].y);
-		}
-		if (image.is_valid() && image->get_width() == res) {
-			image->set_data(res, res, false, Image::FORMAT_RGH, data);
-		} else {
-			image = Image::create_from_data(res, res, false, Image::FORMAT_RGH, data);
-		}
-		if (texture.is_valid() && texture->get_width() == res) {
-			texture->update(image);
-		} else {
-			texture = ImageTexture::create_from_image(image);
+		// A steady current keeps the field active without changing it: the texture is sent only when it differs.
+		if (changed || texture.is_null() || texture->get_width() != res) {
+			Vector<uint8_t> data;
+			data.resize(res * res * 4);
+			uint16_t *w = (uint16_t *)data.ptrw();
+			for (int i = 0; i < res * res; i++) {
+				w[i * 2 + 0] = Math::make_half_float(bend[i].x);
+				w[i * 2 + 1] = Math::make_half_float(bend[i].y);
+			}
+			if (image.is_valid() && image->get_width() == res) {
+				image->set_data(res, res, false, Image::FORMAT_RGH, data);
+			} else {
+				image = Image::create_from_data(res, res, false, Image::FORMAT_RGH, data);
+			}
+			if (texture.is_valid() && texture->get_width() == res) {
+				texture->update(image);
+			} else {
+				texture = ImageTexture::create_from_image(image);
+			}
 		}
 		const float texel = size / res;
 		rs->global_shader_parameter_set("grass_trample_map", texture->get_rid());
@@ -161,13 +165,9 @@ public:
 			const float keep = recovery > 0.0f ? Math::pow(0.5f, float(p_delta) / recovery) : 0.0f;
 			float largest = 0.0f;
 			for (Vector2 &b : bend) {
-				b *= keep;
-				largest = MAX(largest, b.length_squared());
+				largest = MAX(largest, VegetationMotionBound::bend_relax(b, keep));
 			}
-			if (largest < 1e-6f) {
-				for (Vector2 &b : bend) {
-					b = Vector2();
-				}
+			if (largest <= 0.0f) {
 				active = false;
 				_upload();
 			}

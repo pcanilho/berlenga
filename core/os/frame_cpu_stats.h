@@ -117,6 +117,8 @@ public:
 	static void count(Count p_count, uint64_t p_n = 1);
 	// One processed dirty instance: its base type, CPU time and owner (the node that made it, 0 if none).
 	static void dirty_instance(int p_base_type, uint64_t p_usec, ObjectID p_owner);
+	// One node's step in the frame (its internal and own notification): the FRAME_CPU_NODES line names the costliest.
+	static void node_step(ObjectID p_node, bool p_physics, uint64_t p_usec);
 	// One material update: its shader (path, or the head of its code) and CPU time.
 	static void material_update(const String &p_shader, uint64_t p_usec);
 	// One material_set_param call that queued an update: the parameter, and whether its value is the one it had.

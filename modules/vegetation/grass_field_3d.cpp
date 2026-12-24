@@ -9168,13 +9168,9 @@ void GrassField3D::_trample_step(double p_delta) {
 		const float keep = trample_recovery > 0.0f ? Math::pow(0.5f, float(p_delta) / trample_recovery) : 0.0f;
 		float largest = 0.0f;
 		for (Vector2 &b : trample) {
-			b *= keep;
-			largest = MAX(largest, b.length_squared());
+			largest = MAX(largest, VegetationMotionBound::bend_relax(b, keep));
 		}
-		if (largest < 1e-6f) {
-			for (Vector2 &b : trample) {
-				b = Vector2();
-			}
+		if (largest <= 0.0f) {
 			trample_active = false;
 			_trample_upload(); // Upload the relaxed field once.
 		}
@@ -9308,31 +9304,36 @@ void GrassField3D::_trample_upload() {
 		rs->global_shader_parameter_set("grass_trample_live", Vector4());
 		return;
 	}
-	Vector<uint8_t> data;
-	data.resize(res * res * 4);
-	uint16_t *w = (uint16_t *)data.ptrw();
-	for (int i = 0; i < res * res; i++) {
-		w[i * 2 + 0] = Math::make_half_float(trample[i].x);
-		w[i * 2 + 1] = Math::make_half_float(trample[i].y);
-	}
+	bool changed = false;
 	{
 		// The texels this upload changes, in the world, redraw the cached shadows of what they bend: the tiles here
 		// and every pressable plant (PlantGenerator's shader reads the same map). A bent blade reaches past its root
 		// by its height.
 		Rect2 dirty;
-		if (VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty)) {
+		changed = VegetationMotionBound::bend_map_changed(trample, trample_origin, res, trample_size / res, trample_sent, trample_sent_origin, dirty);
+		if (changed) {
 			_motion_bump_rect(dirty.grow(MAX(blade_height.x, blade_height.y) * 1.2f));
 		}
 	}
-	if (trample_image.is_valid() && trample_image->get_width() == res) {
-		trample_image->set_data(res, res, false, Image::FORMAT_RGH, data);
-	} else {
-		trample_image = Image::create_from_data(res, res, false, Image::FORMAT_RGH, data);
-	}
-	if (trample_texture.is_valid() && trample_texture->get_width() == res) {
-		trample_texture->update(trample_image);
-	} else {
-		trample_texture = ImageTexture::create_from_image(trample_image);
+	// A steady current keeps the field active without changing it: the texture is sent only when it differs.
+	if (changed || trample_texture.is_null() || trample_texture->get_width() != res) {
+		Vector<uint8_t> data;
+		data.resize(res * res * 4);
+		uint16_t *w = (uint16_t *)data.ptrw();
+		for (int i = 0; i < res * res; i++) {
+			w[i * 2 + 0] = Math::make_half_float(trample[i].x);
+			w[i * 2 + 1] = Math::make_half_float(trample[i].y);
+		}
+		if (trample_image.is_valid() && trample_image->get_width() == res) {
+			trample_image->set_data(res, res, false, Image::FORMAT_RGH, data);
+		} else {
+			trample_image = Image::create_from_data(res, res, false, Image::FORMAT_RGH, data);
+		}
+		if (trample_texture.is_valid() && trample_texture->get_width() == res) {
+			trample_texture->update(trample_image);
+		} else {
+			trample_texture = ImageTexture::create_from_image(trample_image);
+		}
 	}
 	if (material->get_shader_parameter("trample_map") != Variant(trample_texture)) {
 		material->set_shader_parameter("trample_map", trample_texture);
