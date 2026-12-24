@@ -4534,6 +4534,9 @@ specialisation constants, so the variants are preprocessor ones: `#ifdef WATER_H
   the foam's pattern, which compilers inline at every call. Measured on a small sea, SPIR-V instructions after
   spirv-opt with the variant's flags folded: the vertex part alone takes the any-hit from 86,190 to 39,464 and the
   closest hit from 311,037 to 248,318, and that pipeline's build on lavapipe from 119 s to 88 s.
+- 24 Dec: Forward+ compiles the shore ground into every water. A sea over generated ground had it and a lake beside it
+  did not, so one scene built the largest hit shader twice for four texel fetches. It adds 1.1% to the lake's closest
+  hit (344,884 to 348,620 instructions, measured as above) and nothing runs while its uniform is off.
 - Measured (lavapipe, Mesa shader cache off, 320x180): a default sea's two pipelines 89 s and 92 s with every feature,
   29 s and 36 s as its variant; frames identical (bit for bit). The water_surface bench's river view (rock, shore
   waves, detail) uses those features, so it compiles about what it did; its frames differ run to run by the same

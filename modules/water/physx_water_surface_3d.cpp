@@ -8967,6 +8967,11 @@ void PhysXWaterSurface3D::_rebuild() {
 	}
 	if (water_material.is_null()) {
 		_seed_shader_features();
+		if (OS::get_singleton()->get_current_rendering_method() == "forward_plus") {
+			// A few texel fetches, on for a sea over generated ground and off for a lake beside it: compiled into both,
+			// they share one shader rather than build the same one twice.
+			shader_features |= SHADER_FEATURE_SHORE_GROUND;
+		}
 		Ref<Shader> shader = water_shared_shader(_water_src());
 		Ref<ShaderMaterial> m;
 		m.instantiate();
