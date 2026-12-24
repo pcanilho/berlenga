@@ -30,8 +30,10 @@
 
 #include "compute_kit_rd.h"
 
+#include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "core/os/thread.h"
+#include "servers/rendering/rendering_server.h"
 
 ComputeKitRD::Counts ComputeKitRD::counts;
 
@@ -220,6 +222,20 @@ RID ComputeKitRD::get_pipeline(uint32_t p_pass) const {
 }
 
 void ComputeKitRD::free_passes() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		_free_passes();
+		return;
+	}
+	rs->call_on_render_thread(callable_mp_static(&ComputeKitRD::_rt_free_passes).bind((uint64_t)this)); // free_rid() is that thread's
+	rs->sync();
+}
+
+void ComputeKitRD::_rt_free_passes(uint64_t p_kit) {
+	reinterpret_cast<ComputeKitRD *>(p_kit)->_free_passes();
+}
+
+void ComputeKitRD::_free_passes() {
 	for (uint32_t i = 0; i < count; i++) {
 		Pass &pass = passes[i];
 		if (pass.task != WorkerThreadPool::INVALID_TASK_ID) {

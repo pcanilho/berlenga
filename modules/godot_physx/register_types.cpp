@@ -94,6 +94,7 @@
 #include "core/object/class_db.h"
 #include "scene/resources/packed_scene.h"
 #include "servers/physics_3d/physics_server_3d_wrap_mt.h"
+#include "servers/rendering/rendering_server.h"
 
 #ifdef TOOLS_ENABLED
 #include "editor/editor_node.h"
@@ -236,7 +237,10 @@ void uninitialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		PhysXFlowTracedEffect::free_shared();
 		PhysXBurnable3D::free_materials();
 		FlowPuffs::free_shared();
-		FlowContextRD::free_shared_pipelines();
+		if (RenderingServer::get_singleton() != nullptr) {
+			RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&FlowContextRD::free_shared_pipelines));
+			RenderingServer::get_singleton()->sync();
+		}
 	}
 #endif
 }

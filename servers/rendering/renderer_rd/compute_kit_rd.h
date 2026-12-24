@@ -62,6 +62,9 @@ public:
 	};
 
 private:
+	static void _rt_free_passes(uint64_t p_kit);
+	void _free_passes();
+
 	class PassShader : public ShaderRD {
 		CharString source; // ShaderRD keeps a pointer to it
 
