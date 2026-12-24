@@ -522,8 +522,9 @@ Counted with rays traced offline through a grassy, planted slope (15,325 plants,
 | First bounce | 3.71 | 3.17 |
 | Second bounce | 3.06 | 2.64 |
 
-The rest are the ground, the blades and the far shells, which do different work. The time on a graphics card is not measured
-yet. `rt_moving_shaders` in the `PERF_FEATURES` line counts the shaders of the moving plants in a real scene
+The rest are the ground, the blades and the far shells, which do different work. The hit shader itself stays as large as the
+textured one was (25,950 to 26,107 instructions and 185 registers, RADV offline); a plain surface skips the texture part. The
+time on a graphics card is not measured yet. `rt_moving_shaders` in the `PERF_FEATURES` line counts the shaders of the moving plants in a real scene
 ([perf-feature-audit.md](perf-feature-audit.md)).
 
 ## References
