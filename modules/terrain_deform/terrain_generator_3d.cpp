@@ -9154,11 +9154,11 @@ void TerrainGenerator3D::_sun_poll(double p_delta) {
 				root = get_tree() ? get_tree()->get_root() : nullptr;
 			}
 			if (root) {
-				TypedArray<Node> found = root->find_children("*", "DirectionalLight3D", true, false);
-				for (int i = 0; i < found.size() && !light; i++) {
-					DirectionalLight3D *l = Object::cast_to<DirectionalLight3D>(found[i]);
-					if (l && l->is_visible_in_tree()) {
+				for (Node *n : get_tree()->get_nodes_in_group(SNAME("_lights_3d"))) {
+					DirectionalLight3D *l = Object::cast_to<DirectionalLight3D>(n);
+					if (l && l->is_visible_in_tree() && root->is_ancestor_of(l)) {
 						light = l;
+						break;
 					}
 				}
 			}

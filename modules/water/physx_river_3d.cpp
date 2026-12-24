@@ -2121,6 +2121,7 @@ void PhysXRiver3D::set_clarity(float p_metres) {
 void PhysXRiver3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
+			add_to_group(SNAME("_water_bodies"));
 			if (!is_connected(SNAME("curve_changed"), callable_mp(this, &PhysXRiver3D::_on_curve_changed))) {
 				connect(SNAME("curve_changed"), callable_mp(this, &PhysXRiver3D::_on_curve_changed));
 			}

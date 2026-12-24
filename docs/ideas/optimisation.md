@@ -818,3 +818,23 @@ sites of each callee's size); the remedy is one call site per heavy function.
 - Cost (trees.md 5br, 3 Dec): stand-grown broadleaf crowns under their measured leaf area now carry up to 2.5x the
   leaves: leaf triangles of a stand alder 59k to 102k, birch 130k to 343k, poplar 171k to 406k in the near mesh;
   far LODs thin by their own error, so the far cost grows less. Check on the PC with the woodland hero view.
+
+## No walks of the scene for lights and waters (24 Dec 2026)
+
+A `perf` record of the main thread on foot in the valley (cloud, 24 Dec) gave about 13% of its time to
+`Node::find_children`: string compares over every node of the scene. The waters looked for lights that way every 15
+frames, the rain for waters, boats and grass fields three times every 10 seconds; the bubbles, the pollen, the grass
+field and the terrain had one each. The cost comes in single long frames, and grows with the scene, not with what is
+looked for.
+
+Other engines warn against the same thing (Unreal's "Get All Actors Of Class": not every frame; Unity's
+`Object.FindObjectsOfType`: slow, keep a list): the objects register themselves. Godot's form of that is the node group, and
+`_vegetation_fields` was one already. Now also `_lights_3d`, `_water_bodies`, `_buoyancy_3d`, `_boats_3d` and
+`_grass_fields`: a node joins as it is made or enters the tree, the group is not saved with a scene, and the tree keeps
+its order, so the first light found is the same one as before.
+
+New code that looks for nodes of a type during play uses a group. `find_children` is for tools and loading.
+
+Test: `docs/bench/water_surface/lookup_test.gd` compares the groups with a walk of the scene through adding, removing,
+moving, duplicating and loading, then times a water in a scene of 60,000 more nodes (long frames 20 ms before, 7 after,
+the same as without them).

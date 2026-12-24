@@ -744,6 +744,8 @@ Light3D::Light3D(RSE::LightType p_type) {
 	set_param(PARAM_INTENSITY, 1000.0);
 	set_temperature(6500.0); // Nearly white.
 	set_disable_scale(true);
+
+	add_to_group(SNAME("_lights_3d")); // For the nodes that look the scene's lights up while the game runs.
 }
 
 Light3D::Light3D() {
