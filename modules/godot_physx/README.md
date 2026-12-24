@@ -236,7 +236,8 @@ On Linux the binary looks for the `.so` files next to itself (`SCsub` sets an
 `$ORIGIN` rpath). Android (arm64, x86_64), iOS (devices, simulators) and macOS
 link the libraries statically, without CUDA: see
 [physx-mobile.md](../../docs/ideas/physx-mobile.md). The web and 32-bit Android
-have no PhysX.
+have no PhysX: the default 3D physics engine runs there, the PhysX nodes are
+missing, and an Android export with a 32-bit architecture ticked warns.
 
 ## Selecting the backend
 
