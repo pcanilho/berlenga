@@ -790,6 +790,15 @@ public:
 		HeightfieldView heightfield_view;
 		bool heightfield_still_valid = false;
 		bool heightfield_had_moving = false; // The field holds more than the still layer.
+		bool heightfield_stood = false; // The still layer served more than the update that drew it.
+		// What the still layer holds, by instance.
+		struct HeightfieldHeld {
+			uint64_t version = 0;
+			uint64_t seen = 0; // The last frame that met it as it is in the layer.
+			bool tile = false; // A MultiMesh: plants and stones, which come, go and refill as the camera walks.
+		};
+		HashMap<RID, HeightfieldHeld> heightfield_held;
+		uint64_t heightfield_layer_frame = 0; // When it was drawn.
 	};
 
 	struct InstanceFogVolumeData : public InstanceBaseData {
@@ -1362,6 +1371,9 @@ public:
 	static constexpr real_t SHADOW_NEAR_M = 30.0;
 	static bool _shadow_caster_moving(const Instance *p_instance, uint64_t p_frame, real_t p_texel_size = 0.0);
 	static bool _shadow_caster_goes_places(const Instance *p_instance, uint64_t p_since);
+	bool _heightfield_caster_moving(const Instance *p_instance, uint64_t p_frame) const;
+	static constexpr uint64_t HEIGHTFIELD_LAYER_FRAMES = 30;
+	bool _heightfield_layer_serves(InstanceParticlesCollisionData *p_collision, const InstanceParticlesCollisionData::HeightfieldView &p_view, const LocalVector<const Instance *> &p_still, uint64_t p_frame);
 	// Rigid shadow reuse (docs/ideas/rigid-shadow-reuse.md): one positional light's shadow update, telling its casters
 	// apart by their transform relative to it.
 	struct RigidShadowPass {

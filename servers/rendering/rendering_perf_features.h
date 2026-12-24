@@ -90,6 +90,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SKY_SPECIALIZED,
 	PERF_STOCHASTIC_FILTERING,
 	PERF_HEIGHT_FIELD_DRAWS, // Particle height fields (the rain's and the snow's shelter) drawn from the scene, over the run.
+	PERF_HEIGHT_FIELD_WHOLE, // Of those, with all that stands still in it, not only what moves over a kept layer.
 	PERF_HEIGHT_FIELD_KTRIS, // Thousands of triangles sent for them, over the run.
 	PERF_SHELTER_IDLE, // Updates of RainFall3D and SnowFall3D that left theirs alone, nothing falling, over the run.
 	// Both.
@@ -252,6 +253,7 @@ inline Dictionary perf_features_get() {
 		"sky_specialized",
 		"stochastic_filtering",
 		"height_field_draws",
+		"height_field_whole",
 		"height_field_ktris",
 		"shelter_idle",
 		"async_groups",
