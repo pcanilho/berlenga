@@ -3820,6 +3820,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/far_cascades_from", PROPERTY_HINT_RANGE, "1,3"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/far_cascades_cached", true);
+	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/kept_cascades_draw_movers", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/swaying_casters_kept_from", PROPERTY_HINT_RANGE, "1,3"), 1);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/far_cascades_kept_frames", PROPERTY_HINT_RANGE, "2,4,2"), 4);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/near_cascades_cached", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels", PROPERTY_HINT_RANGE, "0,4,0.05"), 0.35);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered", true);

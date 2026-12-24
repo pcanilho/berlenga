@@ -780,6 +780,18 @@ RID LightStorage::light_instance_get_shadow_cache_scratch(RID p_light_instance) 
 	return li->shadow_cache_scratch;
 }
 
+RID LightStorage::light_instance_get_shadow_cache_movers(RID p_light_instance, int p_cascade) {
+	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
+	ERR_FAIL_NULL_V(li, RID());
+	ERR_FAIL_COND_V(!li->shadow_cache_pair, RID());
+	ERR_FAIL_INDEX_V(p_cascade, RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES, RID());
+	RID &tex = li->shadow_cache_movers[p_cascade];
+	if (!tex.is_valid() || !RD::get_singleton()->texture_is_valid(tex)) {
+		tex = _shadow_cache_pair_make(li, "Shadow Kept Cascade (without movers)", false, nullptr);
+	}
+	return tex;
+}
+
 void LightStorage::light_instance_free_shadow_cache(RID p_light_instance) {
 	LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
 	ERR_FAIL_NULL(li);
@@ -803,6 +815,12 @@ void LightStorage::light_instance_free_shadow_cache(RID p_light_instance) {
 		RD::get_singleton()->free_rid(li->shadow_cache_scratch);
 	}
 	li->shadow_cache_scratch = RID();
+	for (RID &tex : li->shadow_cache_movers) {
+		if (tex.is_valid() && RD::get_singleton()->texture_is_valid(tex)) {
+			RD::get_singleton()->free_rid(tex);
+		}
+		tex = RID();
+	}
 	li->shadow_cache_size = Size2i();
 	li->shadow_cache_pair = false;
 	li->shadow_cache_fresh = 0;

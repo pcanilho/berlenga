@@ -23,6 +23,10 @@ extends Node3D
 #     --motion-bound=0|1  the plants declare their sway (vertex_motion_bound), so cascades with texels over four
 #                       times it cache them (cached_motion_bound), 0
 #     --mm-move=F       a MultiMesh with a fixed AABB whose instances move once, at frame F (its shadow must follow)
+#     --set=NAME:VALUE,...  settings under rendering/lights_and_shadows/directional_shadow/, such as
+#                       far_cascades_every_other_frame:false (every cascade drawn on every frame, the reference for the
+#                       cascades kept between frames; run at --fixed-fps 60 for far_cascades_kept_frames 4)
+#     --mover-from=F, --mover-to=F  the boxes slide only from frame F, and stop at frame F (0, never)
 #     --splits=N        1, 2 or 4 cascades (4), --shadow-max=M (300), --size=N directional shadow size (4096)
 #     --rigged=N        rigged hazels (TreeGenerator, TreeWind3D bones) in --rigged-cells=C MultiMeshes over
 #                       --rigged-span=M metres round the start (0, 16, 2000), in a --rigged-wind=U m/s wind (10); their
@@ -69,6 +73,9 @@ func _ready() -> void:
 		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_spread_frames", int(args["spread"]))
 	if args.has("sun-hold"):
 		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/cached_sun_turn_texels", float(args["sun-hold"]))
+	for pair in args.get("set", "").split(",", false):
+		var nv: PackedStringArray = pair.split(":")
+		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/" + nv[0], str_to_var(nv[1]))
 	RenderingServer.directional_shadow_atlas_set_size(int(args.get("size", "4096")), true)
 	var res: PackedStringArray = args.get("res", "960x540").split("x")
 	get_window().size = Vector2i(int(res[0]), int(res[1]))
@@ -238,8 +245,9 @@ func _place(f: int) -> void:
 	sun.rotation_degrees = Vector3(-38.0, 30.0 + f * float(args.get("sun-turn", "0.002")), 0.0)
 	if sway:
 		sway.set_shader_parameter("bench_time", f / 30.0)
-	for i in movers.size():
-		movers[i].position.x = mover_x[i] + 4.0 * sin(f * 0.05 + i)
+	if f == 0 or (f >= int(args.get("mover-from", "0")) and f <= int(args.get("mover-to", "1000000"))):
+		for i in movers.size():
+			movers[i].position.x = mover_x[i] + 4.0 * sin(f * 0.05 + i)
 	if tree_wind:
 		tree_wind.time = f / 30.0
 		tree_wind.update(1.0 / 30.0)
