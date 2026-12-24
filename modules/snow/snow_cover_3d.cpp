@@ -5674,6 +5674,7 @@ void SnowCover3D::_notification(int p_what) {
 					}
 				}
 			}
+			cell_recess_y.fill(NAN); // the rocks may have changed while this was out of the tree
 			if (cell_swe.size() != resolution * resolution) {
 				_allocate();
 			}
@@ -5984,6 +5985,7 @@ void SnowCover3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("shake_canopy", "position", "radius", "share"), &SnowCover3D::shake_canopy);
 	ClassDB::bind_method(D_METHOD("get_canopy_capacity_at", "position"), &SnowCover3D::get_canopy_capacity_at);
 	ClassDB::bind_method(D_METHOD("get_catch_texture"), &SnowCover3D::get_catch_texture);
+	ClassDB::bind_method(D_METHOD("_get_cell_recess"), &SnowCover3D::_get_cell_recess);
 	ClassDB::bind_static_method("SnowCover3D", D_METHOD("canopy_capacity", "closure", "snow_density"), &SnowCover3D::canopy_capacity);
 	ClassDB::bind_method(D_METHOD("set_ground_collision_mask", "mask"), &SnowCover3D::set_ground_collision_mask);
 	ClassDB::bind_method(D_METHOD("get_ground_collision_mask"), &SnowCover3D::get_ground_collision_mask);

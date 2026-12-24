@@ -386,6 +386,7 @@ WorldGround already says when the kit changes (recess_changed, which the drawn l
 
 So each cell keeps the height its recess was read at, and is read again when that height differs (edited ground, water
 over the bed), when recess_changed covers it, or when it enters the square. A producer still waiting for its ground
-(contract_recess_ready) and a scripted one are swept as before (WorldGround.is_recess_settled).
+(contract_recess_ready), one whose ground was freed, and a scripted one are swept as before
+(WorldGround.is_recess_settled). docs/bench/snow/recess_test.gd changes the rocks and their terrain under the snow.
 
 Checked in the valley against a full read of each swept row: 1,920 rows, no cell different, 0.01 ms an update.
