@@ -195,6 +195,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_PAGES_HELD_PERCENT, // Of the ground pixels that asked for a page, those whose own page is held.
 	PERF_GROUND_PAGES_COARSER_PERCENT, // Those the page one level coarser serves meanwhile.
 	PERF_SHADER_VARIANTS_COMPILED, // Since the start: shader variants compiled from source, neither baked nor cached.
+	PERF_RT_BUDGET_INSTANCES, // Instances in the ray list, for the captures' memory budget,
+	PERF_RT_BUDGET_WEIGHED, // and those it had to look into: the rest have nothing to capture, or rest anyway.
+	PERF_RT_BUDGET_WHOLE, // Frames that had to look again, into every one, over the run.
 	PERF_FEATURE_MAX,
 };
 
@@ -429,6 +432,9 @@ inline Dictionary perf_features_get() {
 		"ground_pages_held_percent",
 		"ground_pages_coarser_percent",
 		"shader_variants_compiled",
+		"rt_budget_instances",
+		"rt_budget_weighed",
+		"rt_budget_whole",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
