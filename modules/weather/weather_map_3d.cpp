@@ -2190,6 +2190,10 @@ void WeatherMap3D::_notification(int p_what) {
 				WEATHER_TIMED("update_sky_view_table", _update_sky_view_table());
 				WEATHER_TIMED("update_cloud_cell_mask", _update_cloud_cell_mask());
 				WEATHER_TIMED("update_cloud_sky_vis", _update_cloud_sky_vis());
+				Ref<WeatherSkyMaterial> sky = WeatherSkyMaterial::find_for(this);
+				if (sky.is_valid()) {
+					sky->release_replaced_textures(); // the copies of its parameters above were the last to read them
+				}
 			}
 			WEATHER_TIMED("update_contact", _update_contact(wdt));
 			WEATHER_TIMED("tracks_step", _tracks_step(float(dt)));
@@ -6168,6 +6172,7 @@ void WeatherMap3D::_finish_cover_map_bake(bool p_discard) {
 	cover_map_baking.data = cover_map_bake->data;
 	cover_map_bake->data = Vector<float>();
 	if (p_discard) {
+		cover_map_baking = CoverMap();
 		return;
 	}
 	print_verbose(vformat("Cloud cover map: %.1f ms, %d workers ahead of the sky.", (OS::get_singleton()->get_ticks_usec() - cover_map_begun) / 1000.0, cover_map_workers));

@@ -2607,5 +2607,12 @@ belongs to the frame. A new texture is nobody's yet: the engine makes it on the 
 The worker that bakes the last row now makes the texture, and the main thread takes over the reference. The spare texture is gone, 8 MB
 less held, and so is the list of retired ones, since the sky's material holds what it reads. The texels are the same.
 
+The cells' table, the shafts, the sky-view table and the sky's visibility copy the material's parameters once a step. A script that sets
+something of the weather in `_process` pushes the sky on to the next maps after that, and the copies would read freed ones for a frame. So
+the material also keeps the textures it has let go of until the step's copies are taken anew (`release_replaced_textures()`). The check pushes
+every frame half of the time: 2 of 223 frames without this, none with it. In such a frame the table is still of the evolve before, and the
+sky works its cells out itself.
+
 Check: `BERLENGA_SLOW_TICK_MS=1` with `docs/bench/weather/held_textures.gd` prints each weather step over 1 ms with its parts; the Precheck counts
-those with the cover map: 14 and 15 in a run before, 0 to 4 in four runs after, for 13 maps.
+those with the cover map: 14 and 15 in a run before, 0 to 4 in six runs after, for 13 maps.
+Those left are the main thread put aside while it starts the worker, on four busy cores.
