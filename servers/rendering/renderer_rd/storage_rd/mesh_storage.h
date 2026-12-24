@@ -2082,7 +2082,7 @@ public:
 
 	// The indices one record draws at a level: a mesh part's (p_assembly, its owner's word; 0 for none) once per part record
 	// the level keeps.
-	_FORCE_INLINE_ double mesh_surface_get_drawn_index_count(void *p_surface, uint32_t p_lod, uint32_t p_assembly) const {
+	_FORCE_INLINE_ double mesh_surface_get_drawn_index_count(void *p_surface, uint32_t p_lod, uint32_t p_assembly) {
 		const double count = mesh_surface_get_index_count(p_surface, p_lod);
 		return (p_assembly & ASSEMBLY_PART_COUNT_MASK) ? count * assembly_thin_parts(p_assembly, p_lod, mesh_surface_get_whole_lod_count(p_surface)) : count;
 	}
