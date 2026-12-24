@@ -60,6 +60,7 @@
 #                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
 #                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit),
 #                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
+#                       docs/bench/cloth_touch/touch_test.gd headless (cloth stops on what a few of its points reach),
 #                       docs/bench/trees --storm --snow-test, --glaze-test and --avalanche-test on lavapipe (~2 min);
 #                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
 #                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
@@ -1117,6 +1118,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
 	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
 	run_suite hlod HLOD docs/bench/hlod 0 test.gd
+	# Cloth asks about its points in runs: a collider that only a few points reach must still stop them.
+	run_suite cloth_touch TOUCH docs/bench/cloth_touch 0 touch_test.gd
 	# Trees a storm broke grew whole again past the wind's range (23 Dec).
 	run_suite storm STORM docs/bench/trees 0 "" --storm
 fi

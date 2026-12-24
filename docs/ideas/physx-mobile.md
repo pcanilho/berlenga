@@ -122,6 +122,13 @@ The first two are unchanged code: their difference is the machine's noise.
   Cloth and NvCloth's scheduler split work the same way. The motion is the same bit for bit (240 ticks of three cloths
   with wind, colliders and tearing).
 - A cloth with nothing near it skips the two scene queries a point: one box query round the whole cloth decides.
+- One that does touch something (24 Dec) asks the same of each run of 16 points and queries only the runs with a collider
+  near their path, the usual middle phase between a whole object's box and its single points (Ericson, *Real-Time
+  Collision Detection*, chapters 6 and 7). Curtain on a post, flag dragging on the ground, sheet on a box and a tape down
+  to the ground, mean a cloth on a cloud core: 0.54 to 0.30 ms with PhysX, 0.48 to 0.24 ms with Godot Physics. Every
+  position is the same bit for bit over 1,500 steps, on both. Where fewer than a quarter of the points were clear, as in
+  a cloth that lies flat, the runs rest for 15 steps, so it costs what it did. Runs of 8 and 32 gained about the same.
+  Test: `docs/bench/cloth_touch`.
 - Left on the main thread: about 0.4 ms a curtain to rebuild its drawn mesh.
 - The caustics map of `PhysXWaterSurface3D` was 2048 pixels wide on phones too, 32 MB written a frame.
   `physics/physx_3d/water/caustics_map_size` is 512 there now, with a grid to match. Desktop keeps 2048.

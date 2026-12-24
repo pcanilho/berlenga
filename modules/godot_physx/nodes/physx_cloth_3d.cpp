@@ -854,16 +854,20 @@ void PhysXCloth3D::_collide() {
 	LocalVector<Vector3> &vel = solver.velocities_mut();
 	const int n = solver.vertex_count();
 	const bool swept = (int)pre_step_positions.size() == n;
-	// Nothing near the whole cloth's path: no vertex's two queries can find anything (most curtains, flags and sheets).
-	if (n > 0) {
-		AABB path(pos[0], Vector3());
-		for (int i = 0; i < n; i++) {
+	// Whether a collider lies in the box round the path of the vertices [p_from, p_to): with none there, none of their two
+	// queries each can find anything.
+	auto near_path = [&](int p_from, int p_to) {
+		AABB path(pos[p_from], Vector3());
+		for (int i = p_from; i < p_to; i++) {
 			path.expand_to(pos[i]);
 			if (swept) {
 				path.expand_to(pre_step_positions[i]);
 			}
 		}
 		path = path.grow(radius + gap + 0.01f);
+		if (!path.is_finite()) {
+			return true;
+		}
 		if (collision_box.is_null()) {
 			collision_box = ps->box_shape_create();
 		}
@@ -872,11 +876,25 @@ void PhysXCloth3D::_collide() {
 		near.shape_rid = collision_box;
 		near.transform = Transform3D(Basis(), path.get_center());
 		PhysicsDirectSpaceState3D::ShapeResult found;
-		if (path.is_finite() && ss->intersect_shape(near, &found, 1) == 0) {
-			return;
-		}
+		return ss->intersect_shape(near, &found, 1) > 0;
+	};
+	// Most curtains, flags and sheets touch nothing at all.
+	if (n == 0 || !near_path(0, n)) {
+		return;
 	}
+	// The others often touch with an edge or a corner only: a run of vertices (neighbours in a sheet's rows) at a time. Not
+	// where few runs were clear lately, as in a cloth that lies on the ground: there the boxes cost more than they save.
+	constexpr int NEAR_RUN = 16;
+	constexpr int NEAR_REST = 15; // steps without the runs' boxes
+	const bool by_run = near_rest == 0 && n > NEAR_RUN;
+	near_rest = MAX(near_rest - 1, 0);
+	int clear = 0;
 	for (int i = 0; i < n; i++) {
+		if (by_run && i % NEAR_RUN == 0 && !near_path(i, MIN(i + NEAR_RUN, n))) {
+			clear += NEAR_RUN;
+			i += NEAR_RUN - 1;
+			continue;
+		}
 		if (solver.is_pinned(i)) {
 			continue;
 		}
@@ -927,6 +945,9 @@ void PhysXCloth3D::_collide() {
 			}
 			vel[i] -= (vel[i] - push_dir * vel[i].dot(push_dir)) * (0.5f * wet_friction);
 		}
+	}
+	if (by_run && clear < n / 4) {
+		near_rest = NEAR_REST;
 	}
 }
 
