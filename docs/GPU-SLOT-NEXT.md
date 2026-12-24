@@ -9,7 +9,7 @@ Build `6c0fad95cd`, now on main, drawn at 1920x1080 for 2560x1440, clocks runnin
 | View | Mean frame | The build before |
 | --- | --- | --- |
 | Meadow, raster | 18.4 ms | 18.0 to 18.5 |
-| Meadow, raster, plants' depth in compute (on by default in the next build) | 17.1 ms | |
+| Meadow, raster, plants' depth in compute (two settings, off by default) | 17.1 ms | |
 | Meadow, path traced | 23.3 ms | 31.8 |
 | Valley from above, raster | 19.1 ms | 20.2 |
 | Valley floor, raster, standing | 21.2 ms | 31.6 |
@@ -24,6 +24,9 @@ Build `6c0fad95cd`, now on main, drawn at 1920x1080 for 2560x1440, clocks runnin
 - **Rain** draws one shelter map again in every frame, with 775 million triangles. The next build draws it every few metres.
 - **Plants are more than half of the path traced slope:** 67.6 ms with them, 30.4 without.
 - **A first launch after a build is no measurement.** The raster valley read 34.9 ms while its shaders compiled and 19.1 ms warm. The benches now wait for the shaders before a timed shot and print `TIMING_SHADERS`; rows should ask for that line.
+- **Plants coloured from the depth pass** (`visibility_resolve_multimesh`) cost 48 ms on the valley's floor, all of it in the depth pass, though they gain in the meadow together with the depth in compute. Both stay off by default.
+- **The valley with its trees** takes 31.9 ms, 19.7 without. About 7 ms of that are the card's.
+- **The valley's floor towards the river** takes 42.6 ms with the profiler: colour pass 24.7, depth pass 4.8, water 3.4. A fifth of its ground pixels have no page and run the whole material.
 - **Clouds** that come into view of a resting camera are drawn in blocks for hundreds of frames. Open.
 
 ## The next build
@@ -36,6 +39,7 @@ It holds two batches no graphics card has run, so the path traced scenes come fi
 | Meadow and valley, raster, as played | The same | 9 |
 | Valley floor on foot, dry; again with the profiler, ground from pages on and off by turns; in rain | What do the page change and the shelter change save? | 26 |
 | Valley floor standing, water no pixel sees left out, on and off | What does it save? | 7 (guess) |
+| Valley floor, plants' depth in compute with their colour from it, on and off | Is the pair a gain here too, or as slow as the second alone? | 5 (guess) |
 | Valley path traced, gas and water code left out of the shaders | What do pixels without gas or water pay for that code? | 14 (guess) |
 | Path traced slope without the plants' material code | Is it the materials or the light? | 8 (guess) |
 | Meadow path traced, light cache read before the hit | Do 3 to 5 ms go? | 12 (guess) |
@@ -44,14 +48,13 @@ It holds two batches no graphics card has run, so the path traced scenes come fi
 | Meadow and valley raster with the profiler | Which passes changed? | 4 |
 | Meadow with ray traced light on the raster picture | At most 3 ms without reflections, 6 with? | 5 |
 
-About 1 hour 55 minutes. If time is left: the ray traced light in the valley, fewer rays for mirrors' motion, cluster tests by batch, levels of detail of plants, shadows of plant parts.
+About 2 hours. If time is left: the ray traced light in the valley, fewer rays for mirrors' motion, cluster tests by batch, levels of detail of plants, shadows of plant parts.
 
 ## Finding a loss without another build
 
 | Change | Switch |
 | --- | --- |
 | Ground from pages alone | `rendering/terrain/virtual_texture/always_pages` |
-| Plants' depth in compute, and their colour from it | `rendering/gpu_driven/prepass_compute_raster`, `rendering/forward_clustered/visibility_resolve_multimesh` |
 | Water no pixel sees | `rendering/transparency/cull_hidden_refraction` |
 | Cluster tests by batch | `rendering/gpu_driven/cluster_culling_batched` |
 | Shadows of hidden plant parts | `rendering/gpu_driven/part_culling_shadows` |

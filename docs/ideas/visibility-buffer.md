@@ -214,7 +214,7 @@ CPU cull does (`MeshStorage::instance_get_declared_reach()`). Test: `tools/raste
 
 ## Phase 3: MultiMeshes and moving plants (24 Dec 2026)
 
-`rendering/forward_clustered/visibility_resolve_multimesh`, on by default with `prepass_compute_raster`, which needs it: 2.2 ms a frame on the 4090 for the two, nothing for this one alone (software-raster.md). It turns the "worst case" of the
+`rendering/forward_clustered/visibility_resolve_multimesh`, off: on the 4090 it gains nothing in the meadow by itself and costs 48 ms on the valley's floor, all of it in the depth pass (software-raster.md). It turns the "worst case" of the
 decision above round. A plant's wind already runs for every vertex of every triangle the colour pass draws, and most of its
 triangles show less than a pixel. In the meadow (1280x720) the colour pass draws 4.4 million triangles, about 7.7 million
 `vertex()` runs, for 603,000 covered pixels, 90% of them moving plants. Three corners for each triangle a pixel block
