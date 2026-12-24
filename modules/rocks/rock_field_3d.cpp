@@ -9912,7 +9912,8 @@ bool RockField3D::_obstacle_cache_base(const TerrainGenerator3D *p_gen, String &
 	_block_climate(bc);
 	const float clim[] = { float(bc.on), bc.maat, bc.warm, bc.lapse, bc.lapse_warm, bc.reference };
 	key.bytes(clim, sizeof(clim));
-	p_gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+	const CharString ground = p_gen->get_result_key().utf8();
+	key.bytes(ground.get_data(), ground.length());
 	if (const LocalVector<WorldReliefProvider *> *rel = WorldContracts::relief_providers_list()) {
 		key.value(uint64_t(rel->size()));
 		for (const WorldReliefProvider *rp : *rel) {
@@ -12224,7 +12225,8 @@ void RockField3D::_kit_base_update() {
 	const WorldGround *wg = WorldContracts::ground();
 	if (gen && WorldCache::is_enabled() && cliff_kit && !(wg && wg->get_script_instance())) {
 		WorldCacheKey key("rocks_kit_base");
-		gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+		const CharString ground = gen->get_result_key().utf8();
+		key.bytes(ground.get_data(), ground.length());
 		bool ok = true;
 		if (const LocalVector<WorldReliefProvider *> *rel = WorldContracts::relief_providers_list()) {
 			key.value(uint64_t(rel->size()));

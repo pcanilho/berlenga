@@ -352,6 +352,7 @@ bool TerrainGenerator3D::generate() {
 	last_touch_rect = Rect2(); // a new world: everything changed
 	touch_pending = Rect2();
 	touch_all = false;
+	_result_changed();
 	emit_signal(SNAME("changing"));
 	if (size.x <= 0.0 || size.y <= 0.0) {
 		clear_result();
@@ -3049,6 +3050,7 @@ bool TerrainGenerator3D::generate() {
 		_bake_crest_weight();
 	}
 	last_generate_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+	_result_changed();
 	emit_signal(SNAME("generated"));
 	if (nest_up) {
 		nest_up->_nest_add(this);
@@ -3060,8 +3062,39 @@ bool TerrainGenerator3D::generate() {
 
 void TerrainGenerator3D::clear_result() {
 	holes.clear();
+	_result_changed();
 	emit_signal(SNAME("changing"));
 	_clear_layers();
+	_result_changed();
+}
+
+String TerrainGenerator3D::get_result_key() const {
+	String layers;
+	{
+		MutexLock lock(result_key_mutex); // A second caller waits for the first one's work.
+		const uint32_t serial = result_serial.get();
+		// For tests: worked out anew each time, and compared.
+		static const bool check = OS::get_singleton()->get_environment("BERLENGA_RESULT_KEY_CHECK") == "1";
+		if (result_key_for != serial || check) {
+			WorldCacheKey key("terrain_result_layers");
+			_hash_layers([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+			const String now = key.finish();
+			ERR_FAIL_COND_V_MSG(result_key_for == serial && now != result_key, now, "The terrain's layers changed without _result_changed().");
+			result_key = now;
+			result_key_for = serial;
+		}
+		layers = result_key;
+	}
+	WorldCacheKey key("terrain_result");
+	_hash_place([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+	const CharString l = layers.utf8();
+	key.bytes(l.get_data(), l.length());
+	for (const TerrainGenerator3D *nest : nest_list) {
+		key.value(nest->nest_w_world);
+		const CharString n = nest->get_result_key().utf8();
+		key.bytes(n.get_data(), n.length());
+	}
+	return key.finish();
 }
 
 // Every grid and layer of the result. generate() starts from here too: the ground reads the late stages' layers
@@ -6322,6 +6355,7 @@ bool TerrainGenerator3D::add_hole(const Transform3D &p_box) {
 	}
 	h.rect = Rect2(lo, hi - lo);
 	holes.push_back(h);
+	_result_changed();
 	emit_signal(SNAME("holes_changed"), h.rect);
 	return true;
 }
@@ -6335,6 +6369,7 @@ void TerrainGenerator3D::clear_holes() {
 		r = r.merge(h.rect);
 	}
 	holes.clear();
+	_result_changed();
 	emit_signal(SNAME("holes_changed"), r);
 }
 
@@ -13945,9 +13980,11 @@ bool TerrainGenerator3D::apply_touch_ups() {
 	touch_pending = Rect2();
 	touch_all = false;
 	touching_up = true;
+	_result_changed();
 	emit_signal(SNAME("changing"));
 	_touch_up();
 	_bake_crest_weight();
+	_result_changed();
 	emit_signal(SNAME("generated"));
 	touching_up = false;
 	if (auto_water.is_valid() && !last_touch_water_same) {

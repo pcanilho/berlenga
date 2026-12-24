@@ -6032,7 +6032,8 @@ bool Landscape3D::rebuild() {
 		if (WorldCache::is_enabled()) {
 			WorldCacheKey key("land_heights_base");
 			if (key.object(gen)) {
-				gen->hash_result([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+				const CharString result = gen->get_result_key().utf8();
+				key.bytes(result.get_data(), result.length());
 				const double place[] = { double(origin.x), double(origin.y), double(spacing) };
 				key.bytes(place, sizeof(place));
 				const int32_t dims[] = { vw, vh, gw, gh, chunk_quads, COARSE_BLOCK, 256 };
@@ -7110,7 +7111,8 @@ void Landscape3D::contract_relief_state(void (*p_add)(void *p_user, const void *
 		if (sg->has_result()) {
 			const int32_t streamed[] = { 1, vw, vh };
 			p_add(p_user, streamed, sizeof(streamed));
-			sg->hash_result([&](const void *p_data, size_t p_size) { p_add(p_user, p_data, p_size); });
+			const CharString result = sg->get_result_key().utf8();
+			p_add(p_user, result.get_data(), result.length());
 			return;
 		}
 	}
