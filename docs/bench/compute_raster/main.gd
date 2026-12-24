@@ -12,6 +12,7 @@ extends Node3D
 
 var atlas := false
 var splits := 4
+var spot := false
 var frames := 40
 var out := ""
 var n := 0
@@ -19,6 +20,7 @@ var n := 0
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a == "--atlas": atlas = true
+		elif a == "--spot": spot = true
 		elif a.begins_with("--splits="): splits = int(a.substr(9))
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
@@ -37,6 +39,16 @@ func _ready() -> void:
 	sun.directional_shadow_max_distance = 60.0
 	sun.directional_shadow_mode = [DirectionalLight3D.SHADOW_ORTHOGONAL, DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS, DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS][[1, 2, 4].find(splits)]
 	add_child(sun)
+	if spot:
+		sun.visible = false
+		var lamp := SpotLight3D.new()
+		lamp.position = Vector3(3, 0.9, 3)
+		lamp.rotation_degrees = Vector3(-12, 20, 0)
+		lamp.spot_range = 40.0
+		lamp.spot_angle = 50.0
+		lamp.light_energy = 12.0
+		lamp.shadow_enabled = true
+		add_child(lamp)
 	var ground := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(80, 80)

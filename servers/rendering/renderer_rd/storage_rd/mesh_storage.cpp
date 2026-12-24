@@ -2181,6 +2181,7 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->vertex_buffer, p_offset, data_size, r);
 	_meshlets_drop(mesh->surfaces[p_surface]); // The bounds and meshlets no longer match; the surface keeps the vertex path.
+	mesh->surfaces[p_surface]->meshlets_off = true;
 
 	// Moved vertices leave the clusters' bounds behind (step 5): the surface draws whole from now on.
 	_surface_free_clusters(*mesh->surfaces[p_surface]);
@@ -2242,6 +2243,7 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->index_buffer, p_offset, data_size, r);
 	_meshlets_drop(mesh->surfaces[p_surface]); // The bounds and meshlets no longer match; the surface keeps the vertex path.
+	mesh->surfaces[p_surface]->meshlets_off = true;
 
 	// Invalidate RT cache for this surface.
 	mesh->surfaces[p_surface]->rt_invalidation_counter = _next_rt_invalidation_counter();

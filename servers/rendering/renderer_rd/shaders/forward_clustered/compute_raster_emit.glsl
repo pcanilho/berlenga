@@ -11,7 +11,7 @@ layout(push_constant, std430) uniform Params {
 	ivec2 origin; // The pass's rectangle in the framebuffer.
 	ivec2 size;
 	uint view_records; // Whether the views' rectangles hold (ShadowViews).
-	uint pad0;
+	uint depth_offset; // The pass's first word of the depth buffer.
 	uint pad1;
 	uint pad2;
 }
@@ -89,7 +89,7 @@ layout(push_constant, std430) uniform Params {
 	ivec2 origin;
 	ivec2 size;
 	uint view_records;
-	uint pad0;
+	uint depth_offset;
 	uint pad1;
 	uint pad2;
 }
@@ -121,7 +121,7 @@ raster_depth;
 
 void main() {
 	ivec2 p = ivec2(gl_FragCoord.xy) - params.origin;
-	uint depth = raster_depth.data[p.y * params.size.x + p.x];
+	uint depth = raster_depth.data[params.depth_offset + uint(p.y * params.size.x + p.x)];
 	if (depth == 0u) {
 		discard;
 	}

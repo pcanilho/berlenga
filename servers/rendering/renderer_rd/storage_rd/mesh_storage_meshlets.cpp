@@ -37,6 +37,7 @@
 #include "mesh_storage.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -47,9 +48,9 @@ static constexpr uint32_t MESHLET_MAX_TRIANGLES = 124;
 static constexpr float MESHLET_CONE_WEIGHT = 0.25f;
 static constexpr uint32_t MESHLET_RECORD_WORDS = 8;
 static constexpr uint32_t MESHLET_HEADER_WORDS = 16;
-// Without the mesh shading path only the compute rasterizer draws meshlets, of meshes a MultiMesh repeats: a surface of
-// more triangles (terrain, buildings) is drawn by its clusters or whole, and its meshlets would only take memory.
+// The compute rasterizer draws meshes a MultiMesh repeats: one of more triangles is drawn by its clusters or whole.
 static constexpr uint32_t MESHLET_COMPUTE_RASTER_MAX_TRIANGLES = 65536;
+static constexpr uint64_t MESHLET_READ_BYTES = 8 * 1024 * 1024; // Read back a frame for the meshlets it asks for.
 
 struct MeshletJob {
 	uint64_t format = 0;
@@ -60,6 +61,10 @@ struct MeshletJob {
 	Vector<Vector<uint8_t>> lod_index_data;
 	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID; // INVALID_TASK_ID while queued.
 	uint32_t queued_frames = 0; // meshlets_process() calls spent in the queue.
+	bool wants_read = false; // Asked for after the surface was made: its geometry comes back from the GPU first.
+	uint64_t read_id = 0; // In meshlet_reads; 0: not reading.
+	uint32_t reads_left = 0;
+	void *surface = nullptr; // Its Mesh::Surface, while reading.
 
 	// Result: words of the buffer, then first meshlet and meshlet count per level.
 	LocalVector<uint32_t> words;
@@ -246,15 +251,11 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 }
 
 void MeshStorage::_meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data) {
-	if ((!meshlets_enabled && !compute_raster_enabled) || RendererMeshStorage::meshlet_funcs.build == nullptr) {
+	if (!meshlets_enabled || RendererMeshStorage::meshlet_funcs.build == nullptr) {
 		return;
 	}
 	// Static triangle meshes only: skinned and blend-shape surfaces deform on the GPU and keep the vertex path.
 	if (p_data.primitive != RSE::PRIMITIVE_TRIANGLES || p_data.vertex_count == 0 || p_data.skin_data.size() || p_surface->blend_shape_buffer.is_valid() || (p_data.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(p_data.format & RSE::ARRAY_FORMAT_VERTEX)) {
-		return;
-	}
-
-	if (!meshlets_enabled && uint32_t(p_data.index_count > 0 ? p_data.index_count : p_data.vertex_count) / 3 > MESHLET_COMPUTE_RASTER_MAX_TRIANGLES) {
 		return;
 	}
 
@@ -273,11 +274,96 @@ void MeshStorage::_meshlets_request(Mesh::Surface *p_surface, const RenderingSer
 	meshlet_queue.push_back(p_surface);
 }
 
+void MeshStorage::mesh_surface_want_meshlets(void *p_surface) {
+	Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	if (!compute_raster_enabled || meshlets_enabled || s->meshlets_off || s->meshlet_job || s->meshlet_address != 0 || RendererMeshStorage::meshlet_funcs.build == nullptr) {
+		return;
+	}
+	// As _meshlets_request().
+	if (s->primitive != RSE::PRIMITIVE_TRIANGLES || s->vertex_count == 0 || s->skin_buffer.is_valid() || s->blend_shape_buffer.is_valid() || (s->format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(s->format & RSE::ARRAY_FORMAT_VERTEX) || (s->index_count > 0 ? s->index_count : s->vertex_count) / 3 > MESHLET_COMPUTE_RASTER_MAX_TRIANGLES) {
+		s->meshlets_off = true;
+		return;
+	}
+	MeshletJob *job = memnew(MeshletJob);
+	job->format = s->format;
+	job->vertex_count = s->vertex_count;
+	job->aabb = s->aabb;
+	job->wants_read = true;
+	s->meshlet_job = job;
+	meshlet_queue.push_back(s);
+}
+
+// Fills the job of a surface asked for late: from the host bytes geometry streaming keeps, or read back from the GPU
+// over the next frames (meshlet_reads). False when it can't be.
+bool MeshStorage::_meshlets_read(Mesh::Surface *p_surface) {
+	MeshletJob *job = p_surface->meshlet_job;
+	job->wants_read = false;
+	job->lod_index_data.resize(p_surface->lod_count);
+	if (p_surface->buffer_host) {
+		const BufferHost *host = p_surface->buffer_host;
+		job->vertex_data = host->vertex;
+		job->index_data = host->index;
+		for (uint32_t i = 0; i < p_surface->lod_count && i < host->lods.size(); i++) {
+			job->lod_index_data.write[i] = host->lods[i];
+		}
+		return true;
+	}
+	if (p_surface->vertex_buffer.is_null()) {
+		return false;
+	}
+	job->read_id = ++meshlet_read_id;
+	job->surface = p_surface;
+	meshlet_reads[job->read_id] = job;
+	RD *rd = RD::get_singleton();
+	job->reads_left = 1; // Until every read is asked for.
+	const auto read = [&](RID p_buffer, uint32_t p_bytes, int p_part) {
+		if (p_buffer.is_null() || p_bytes == 0) {
+			return true;
+		}
+		job->reads_left++;
+		return rd->buffer_get_data_async(p_buffer, callable_mp_static(&MeshStorage::_on_meshlets_read).bind(job->read_id, p_part), 0, p_bytes) == OK;
+	};
+	bool ok = read(p_surface->vertex_buffer, p_surface->vertex_buffer_size, -2) && read(p_surface->index_buffer, p_surface->index_buffer_size, -1);
+	for (uint32_t i = 0; ok && i < p_surface->lod_count; i++) {
+		ok = read(p_surface->lods[i].index_buffer, p_surface->lods[i].index_buffer_size, int(i));
+	}
+	job->reads_left--;
+	if (!ok) {
+		meshlet_reads.erase(job->read_id);
+		job->read_id = 0;
+	}
+	return ok;
+}
+
+void MeshStorage::_on_meshlets_read(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part) {
+	MeshStorage *storage = get_singleton();
+	MeshletJob **found = storage ? storage->meshlet_reads.getptr(p_id) : nullptr;
+	if (!found) {
+		return; // Its surface went meanwhile.
+	}
+	MeshletJob *job = *found;
+	if (p_part == -2) {
+		job->vertex_data = p_data;
+	} else if (p_part == -1) {
+		job->index_data = p_data;
+	} else {
+		job->lod_index_data.write[p_part] = p_data;
+	}
+	if (--job->reads_left == 0) {
+		storage->meshlet_reads.erase(p_id);
+		job->read_id = 0;
+		storage->meshlet_queue.push_back(static_cast<Mesh::Surface *>(job->surface)); // It settled before the read.
+	}
+}
+
 void MeshStorage::_meshlets_drop(Mesh::Surface *p_surface) {
 	MeshletJob *job = p_surface->meshlet_job;
 	if (job) {
 		p_surface->meshlet_job = nullptr;
-		if (job->task == WorkerThreadPool::INVALID_TASK_ID) {
+		if (job->read_id != 0) {
+			meshlet_reads.erase(job->read_id);
+			memdelete(job);
+		} else if (job->task == WorkerThreadPool::INVALID_TASK_ID) {
 			meshlet_queue.erase(p_surface);
 			memdelete(job);
 		} else {
@@ -298,6 +384,9 @@ void MeshStorage::_meshlets_drop(Mesh::Surface *p_surface) {
 void MeshStorage::_meshlets_free_all() {
 	while (meshlet_queue.size()) {
 		_meshlets_drop(meshlet_queue[meshlet_queue.size() - 1]);
+	}
+	while (!meshlet_reads.is_empty()) {
+		_meshlets_drop(static_cast<Mesh::Surface *>(meshlet_reads.begin()->value->surface));
 	}
 	while (meshlet_pending.size()) {
 		_meshlets_drop(meshlet_pending[meshlet_pending.size() - 1]);
@@ -359,13 +448,32 @@ void MeshStorage::meshlets_process() {
 
 	// Start settled surfaces' builds, oldest first, as many at once as the pool runs low-priority tasks (as cluster
 	// builds do): a wait on the render thread for any other task then never sits behind a backlog of builds.
-	const uint32_t running_max = MAX(1, int(WorkerThreadPool::get_singleton()->get_thread_count() * 0.3f));
+	// On a CPU device, whose frames take seconds, all of them at once.
+	const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
+	const uint32_t running_max = cpu_device ? UINT32_MAX : MAX(1, int(WorkerThreadPool::get_singleton()->get_thread_count() * 0.3f));
+	uint64_t read_bytes = 0;
 	uint32_t kept = 0;
 	for (uint32_t i = 0; i < meshlet_queue.size(); i++) {
 		Mesh::Surface *s = meshlet_queue[i];
 		MeshletJob *job = s->meshlet_job;
 		if (job->queued_frames < MESHLET_SETTLE_FRAMES) {
 			job->queued_frames++;
+		}
+		if (job->wants_read) {
+			if (job->queued_frames < MESHLET_SETTLE_FRAMES || (read_bytes >= MESHLET_READ_BYTES && !cpu_device)) {
+				meshlet_queue[kept++] = s;
+				continue;
+			}
+			read_bytes += s->vertex_buffer_size + s->index_buffer_size * 2;
+			if (!_meshlets_read(s)) {
+				s->meshlet_job = nullptr;
+				s->meshlets_off = true;
+				memdelete(job);
+				continue;
+			}
+			if (job->read_id != 0) {
+				continue; // Back in the queue once it is read.
+			}
 		}
 		if (job->queued_frames >= MESHLET_SETTLE_FRAMES && meshlet_pending.size() + meshlet_orphans.size() < running_max) {
 			job->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_meshlets_build_job, job, false, "Build meshlets");

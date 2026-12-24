@@ -110,6 +110,7 @@ bool RenderForwardClustered::_compute_raster_element(const SceneState::ShadowPas
 	RendererRD::MeshStorage::MeshletLevel levels[MM_CULL_MAX_BANDS];
 	for (uint32_t b = 0; b < bands; b++) {
 		if (!mesh_storage->mesh_surface_get_meshlet_level(mesh_surface, _mm_band_lod(info.lod_index, info.cull_band_skip, b), levels[b]) || levels[b].count == 0 || levels[b].vertices == 0 || levels[b].triangles == 0) {
+			mesh_storage->mesh_surface_want_meshlets(mesh_surface);
 			cr.stat_refused[1]++;
 			return false;
 		}
@@ -154,7 +155,7 @@ bool RenderForwardClustered::_compute_raster_element(const SceneState::ShadowPas
 	for (uint32_t b = 0; b < bands; b++) {
 		if (inst->assembly & ASSEMBLY_PART_COUNT_MASK) {
 			push.assembly_band_base = _mm_job_band_start(job, b);
-			push.assembly_band_parts = assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b), job.assembly[3]);
+			push.assembly_band_parts = assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b), job.assembly[3] & 0xFF);
 		}
 		const uint32_t draw_index = cr.draws.size();
 		const uint32_t pack = levels[b].count == 1 ? MAX(1u, MIN(COMPUTE_RASTER_PACK_MAX, MIN(64u / levels[b].vertices, 124u / levels[b].triangles))) : 1u;
@@ -195,6 +196,7 @@ void RenderForwardClustered::_compute_raster_shadows() {
 	cr.draw_data.clear();
 	cr.stat_waiting = 0;
 	memset(cr.stat_refused, 0, sizeof(cr.stat_refused));
+	cr.stat_over_limit = 0;
 	const RenderList &list_elements = render_list[RENDER_LIST_SECONDARY];
 	cr.drawn.resize(list_elements.elements.size());
 	memset(cr.drawn.ptr(), 0, cr.drawn.size());
@@ -208,6 +210,7 @@ void RenderForwardClustered::_compute_raster_shadows() {
 		}
 		const uint64_t bytes = uint64_t(pass.rect.size.x) * pass.rect.size.y * sizeof(uint32_t);
 		if (depth_bytes + bytes > COMPUTE_RASTER_MAX_DEPTH_BYTES) {
+			cr.stat_over_limit++;
 			continue;
 		}
 		const uint32_t draw_from = cr.draws.size();
@@ -234,12 +237,13 @@ void RenderForwardClustered::_compute_raster_shadows() {
 		p.rect = pass.rect;
 		p.rp_uniform_set = pass.rp_uniform_set;
 		p.views_buffer = pass.shadow_views >= 0 ? scene_state.shadow_views_buffers[pass.shadow_views] : RID();
+		p.depth_offset = uint32_t(depth_bytes / sizeof(uint32_t));
 		cr.pass_of[i] = cr.passes.size();
 		cr.passes.push_back(p);
 		depth_bytes += bytes;
 	}
 	if (unlikely(_mm_cull_stats_enabled())) {
-		print_line(vformat("COMPUTE_RASTER passes=%d draws=%d depth_mb=%.1f waiting=%d refused material=%d mesh=%d large=%d clusters=%d", cr.passes.size(), cr.draws.size(), double(depth_bytes) / 1048576.0, cr.stat_waiting, cr.stat_refused[0], cr.stat_refused[1], cr.stat_refused[2], cr.stat_refused[3]));
+		print_line(vformat("COMPUTE_RASTER passes=%d draws=%d depth_mb=%.1f waiting=%d refused material=%d mesh=%d large=%d clusters=%d over_limit=%d", cr.passes.size(), cr.draws.size(), double(depth_bytes) / 1048576.0, cr.stat_waiting, cr.stat_refused[0], cr.stat_refused[1], cr.stat_refused[2], cr.stat_refused[3], cr.stat_over_limit));
 	}
 	if (cr.passes.is_empty()) {
 		return;
@@ -274,27 +278,27 @@ void RenderForwardClustered::_compute_raster_shadows() {
 		rd->set_resource_name(target.big_buffer, "Compute Raster Triangles");
 		cr.targets.push_back(target);
 	}
+	if (cr.depth_capacity < depth_bytes) {
+		if (cr.depth_buffer.is_valid()) {
+			rd->free_rid(cr.depth_buffer);
+		}
+		cr.depth_buffer = rd->storage_buffer_create(uint32_t(depth_bytes), {}, 0, addressed);
+		rd->set_resource_name(cr.depth_buffer, "Compute Raster Depth");
+		cr.depth_capacity = uint32_t(depth_bytes);
+	}
+	rd->buffer_clear(cr.depth_buffer, 0, uint32_t(depth_bytes));
 	rd->buffer_update(cr.draw_buffer, 0, cr.draw_data.size() * sizeof(uint32_t), cr.draw_data.ptr());
 
 	const uint64_t pass_address = rd->buffer_get_device_address(cr.pass_buffer);
+	const uint64_t depth_base = rd->buffer_get_device_address(cr.depth_buffer);
 	const uint64_t instances_address = rd->buffer_get_device_address(cr.instances_buffer);
 	LocalVector<uint32_t> pass_data;
 	for (uint32_t p = 0; p < cr.passes.size(); p++) {
 		const ComputeRaster::Pass &pass = cr.passes[p];
 		ComputeRaster::Target &target = cr.targets[p];
-		const uint32_t bytes = uint32_t(pass.rect.size.x) * uint32_t(pass.rect.size.y) * sizeof(uint32_t);
-		if (target.depth_bytes < bytes) {
-			if (target.depth_buffer.is_valid()) {
-				rd->free_rid(target.depth_buffer);
-			}
-			target.depth_buffer = rd->storage_buffer_create(bytes, {}, 0, addressed);
-			rd->set_resource_name(target.depth_buffer, "Compute Raster Depth");
-			target.depth_bytes = bytes;
-		}
-		rd->buffer_clear(target.depth_buffer, 0, bytes);
 		const uint32_t big_header[8] = { 0, 1, 0, 0, COMPUTE_RASTER_BIG_TRIANGLES, 0, 0, 0 };
 		rd->buffer_update(target.big_buffer, 0, sizeof(big_header), big_header);
-		const uint64_t depth_address = rd->buffer_get_device_address(target.depth_buffer);
+		const uint64_t depth_address = depth_base + uint64_t(pass.depth_offset) * sizeof(uint32_t);
 		const uint64_t big_address = rd->buffer_get_device_address(target.big_buffer);
 		for (uint64_t address : { depth_address, instances_address, big_address }) {
 			pass_data.push_back(uint32_t(address));
@@ -321,14 +325,15 @@ void RenderForwardClustered::_compute_raster_shadows() {
 	}
 	rd->compute_list_end();
 
-	// Every pass in one list, without barriers between them: each has its own depth buffer, and atomics order the draws.
+	// Every pass in one list, without barriers between them: each has its own part of the depth buffer, and atomics order
+	// the draws.
 	list = rd->compute_list_begin();
 	rd->compute_list_add_buffer_usage(list, cr.pass_buffer, false);
 	rd->compute_list_add_buffer_usage(list, cr.instances_buffer, false);
+	rd->compute_list_add_buffer_usage(list, cr.depth_buffer, true);
 	const RID base_set = render_base_uniform_set_depth.is_valid() ? render_base_uniform_set_depth : render_base_uniform_set;
 	for (uint32_t p = 0; p < cr.passes.size(); p++) {
 		const ComputeRaster::Pass &pass = cr.passes[p];
-		rd->compute_list_add_buffer_usage(list, cr.targets[p].depth_buffer, true);
 		rd->compute_list_add_buffer_usage(list, cr.targets[p].big_buffer, true);
 		const uint64_t address = pass_address + p * COMPUTE_RASTER_PASS_BYTES;
 		RID bound_pipeline;
@@ -382,8 +387,9 @@ void RenderForwardClustered::_compute_raster_emit(RD::DrawListID p_draw_list, RD
 		int32_t origin[2];
 		int32_t size[2];
 		uint32_t view_records;
-		uint32_t pad[3];
-	} push = { { pass.rect.position.x, pass.rect.position.y }, { pass.rect.size.x, pass.rect.size.y }, pass.views_buffer.is_valid() ? 1u : 0u, {} };
+		uint32_t depth_offset;
+		uint32_t pad[2];
+	} push = { { pass.rect.position.x, pass.rect.position.y }, { pass.rect.size.x, pass.rect.size.y }, pass.views_buffer.is_valid() ? 1u : 0u, pass.depth_offset, {} };
 	for (int mode = 0; mode < 2; mode++) {
 		const RID shader = cr.emit_shader.version_get_shader(cr.emit_version, mode);
 		RID *pipeline = cr.emit_pipelines[mode].getptr(p_framebuffer_format);
@@ -399,7 +405,7 @@ void RenderForwardClustered::_compute_raster_emit(RD::DrawListID p_draw_list, RD
 		}
 		rd->draw_list_bind_render_pipeline(p_draw_list, *pipeline);
 		if (mode == 0) {
-			RD::Uniform u_depth(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, target.depth_buffer);
+			RD::Uniform u_depth(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, cr.depth_buffer);
 			rd->draw_list_bind_uniform_set(p_draw_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_depth), 0);
 		} else {
 			RD::Uniform u_big(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, target.big_buffer);
@@ -419,15 +425,12 @@ void RenderForwardClustered::_compute_raster_emit(RD::DrawListID p_draw_list, RD
 void RenderForwardClustered::_compute_raster_free() {
 	ComputeRaster &cr = compute_raster;
 	RD *rd = RD::get_singleton();
-	for (const RID &buffer : { cr.draw_buffer, cr.args_buffer, cr.instances_buffer, cr.pass_buffer }) {
+	for (const RID &buffer : { cr.draw_buffer, cr.args_buffer, cr.instances_buffer, cr.pass_buffer, cr.depth_buffer }) {
 		if (buffer.is_valid()) {
 			rd->free_rid(buffer);
 		}
 	}
 	for (const ComputeRaster::Target &target : cr.targets) {
-		if (target.depth_buffer.is_valid()) {
-			rd->free_rid(target.depth_buffer);
-		}
 		rd->free_rid(target.big_buffer);
 	}
 	cr.targets.clear();

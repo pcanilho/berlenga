@@ -1828,11 +1828,10 @@ protected:
 			Rect2i rect;
 			RID rp_uniform_set;
 			RID views_buffer; // Single-pass cascades.
+			uint32_t depth_offset = 0; // Its first word in depth_buffer.
 		};
 		// Per pass of the frame, in order.
 		struct Target {
-			RID depth_buffer;
-			uint32_t depth_bytes = 0;
 			RID big_buffer; // The triangles too large for compute, and their indirect draw.
 		};
 		SoftwareRasterShaderRD args_shader;
@@ -1853,10 +1852,13 @@ protected:
 		RID args_buffer; // Per draw, its dispatch.
 		RID instances_buffer; // Per draw, its instances and the first of them.
 		RID pass_buffer; // RasterPass per pass.
+		RID depth_buffer; // A word a pixel, every pass's rectangle after the other.
+		uint32_t depth_capacity = 0; // Bytes.
 		uint32_t draw_capacity = 0;
 		uint32_t pass_capacity = 0;
 		uint32_t stat_waiting = 0; // Draws whose pipeline was still compiling.
 		uint32_t stat_refused[4] = {}; // Per reason: material, mesh, large triangles, clusters.
+		uint32_t stat_over_limit = 0; // Passes left to the hardware for the memory they would take.
 	} compute_raster;
 	bool _compute_raster_initialize();
 	bool _compute_raster_element(const SceneState::ShadowPass &p_pass, uint32_t p_element);

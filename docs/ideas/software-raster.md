@@ -216,9 +216,12 @@ level, in texels of its map):
 - Uniform sets: `ShaderStageSPIRVData::raster_set_layouts` lays a compute shader's sets out as the raster stages', and
   the Vulkan driver makes raster sets visible to compute, so the material's, the pass's and the MultiMesh's sets are
   bound as they are.
+- Meshlets are built at a surface's first use by the pass (`mesh_surface_want_meshlets()`), from its geometry read back
+  over a few frames, so only plants that are drawn this way take the memory. Until then the hardware draws.
 - A material's compute version compiles on a worker at its first draw; until then, or if it fails, the hardware draws.
 - Left to the hardware: materials that discard, use alpha or write depth; clusters and streamed pages; levels whose
-  triangles are over 64 texels on average; passes of few triangles; lamps' maps; and passes past 128 MB of depth words.
+  triangles are over 64 texels on average; passes of few triangles; lamps' maps; and passes past 128 MB of depth words in
+  all (`over_limit` in the stats: an 8192 atlas drawn in one pass is past it).
 
 Setting `rendering/gpu_driven/shadow_compute_raster`, environment `BERLENGA_COMPUTE_RASTER=0/1` (CPU devices need the 1).
 Turning the setting off at run time gives the hardware's draws back, so one launch can compare the two.
