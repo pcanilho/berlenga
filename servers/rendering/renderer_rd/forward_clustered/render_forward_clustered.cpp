@@ -3346,6 +3346,22 @@ bool RenderForwardClustered::_visibility_resolve_debug_draw_ok() const {
 	return mode == RSE::VIEWPORT_DEBUG_DRAW_DISABLED || mode == RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER || mode == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS;
 }
 
+// The counters show the frame's view with the most MultiMesh surfaces: small views (a bake, a preview) draw in it too.
+void RenderForwardClustered::_visibility_resolve_count() {
+	VisibilityResolve &vr = visibility_resolve;
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (vr.counted_frame == frame && vr.offered_multimeshes < vr.counted_multimeshes) {
+		return;
+	}
+	vr.counted_frame = frame;
+	vr.counted_multimeshes = vr.offered_multimeshes;
+	perf_feature_set(PERF_RESOLVED_MULTIMESHES, vr.resolved_multimeshes);
+	perf_feature_set(PERF_RESOLVE_OFFERED, vr.offered_multimeshes);
+	for (uint32_t i = 0; i < VisibilityResolve::LEFT_MAX; i++) {
+		perf_feature_set(RenderingPerfFeature(PERF_RESOLVE_LEFT_SURFACE + i), vr.left_out[i]);
+	}
+}
+
 // Before the camera's opaque list is filled: whether its MultiMeshes are offered to the resolve.
 void RenderForwardClustered::_visibility_resolve_begin(bool p_wanted) {
 	VisibilityResolve &vr = visibility_resolve;
@@ -3354,7 +3370,9 @@ void RenderForwardClustered::_visibility_resolve_begin(bool p_wanted) {
 	vr.prepared = false;
 	vr.fill_usec = 0;
 	vr.resolved_multimeshes = 0;
-	perf_feature_set(PERF_RESOLVED_MULTIMESHES, 0);
+	vr.offered_multimeshes = 0;
+	memset(vr.left_out, 0, sizeof(vr.left_out));
+	_visibility_resolve_count();
 	if (vr.multimeshes) {
 		vr.table.resize(MAX(render_list[RENDER_LIST_OPAQUE].elements.size(), 1u) * VISIBILITY_RESOLVE_ELEMENT_UINTS);
 		memset(vr.table.ptr(), 0, vr.table.size() * sizeof(uint32_t));
@@ -3370,23 +3388,32 @@ uint32_t RenderForwardClustered::_visibility_resolve_records(const GeometryInsta
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RD *rd = RD::get_singleton();
 	VisibilityResolve &vr = visibility_resolve;
+	const auto left_out = [&vr](VisibilityResolve::LeftOut p_why) -> uint32_t {
+		vr.left_out[p_why]++;
+		return 0;
+	};
+	vr.offered_multimeshes++;
 	const GeometryInstanceForwardClustered *inst = p_surface->owner;
 	SceneShaderForwardClustered::ShaderData *shader = p_surface->get_color_shader();
 	if (!shader || !p_surface->surface || !(p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH) || p_surface->is_color_split() || p_surface->is_raster_diced() || p_surface->has_raster_dice_copies() || p_surface->color_pass_inclusion_mask) {
-		return 0;
+		return left_out(VisibilityResolve::LEFT_SURFACE);
 	}
 	if ((inst->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) || inst->mesh_instance.is_valid() || inst->mirror || inst->dither_fade || inst->instance_count == 0 || r_info.page_job != 0 || r_info.uses_lightmap || (p_surface->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS)) {
-		return 0;
+		return left_out(VisibilityResolve::LEFT_INSTANCE);
 	}
 	if ((shader->uses_alpha && !shader->uses_alpha_clip) || shader->uses_depth_prepass_alpha || shader->uses_alpha_antialiasing || shader->uses_point_size || shader->stencil_enabled || shader->uses_particle_trails || shader->depth_test != SceneShaderForwardClustered::ShaderData::DEPTH_TEST_ENABLED) {
-		return 0;
+		return left_out(VisibilityResolve::LEFT_MATERIAL);
 	}
-	if (mesh_storage->mesh_surface_get_primitive(p_surface->surface) != RSE::PRIMITIVE_TRIANGLES || !shader->visibility_resolve_compile(false)) {
-		return 0;
+	if (mesh_storage->mesh_surface_get_primitive(p_surface->surface) != RSE::PRIMITIVE_TRIANGLES) {
+		return left_out(VisibilityResolve::LEFT_SURFACE);
+	}
+	if (!shader->visibility_resolve_compile(false)) {
+		// Without a version it will never be ready: it writes DEPTH or lights per vertex.
+		return left_out(shader->visibility_resolve.version.is_valid() ? VisibilityResolve::LEFT_WAITING : VisibilityResolve::LEFT_MATERIAL);
 	}
 	const RID material_set = p_surface->get_color_material() ? p_surface->get_color_material()->get_visibility_resolve_uniform_set() : RID();
 	if (material_set.is_null() && p_surface->get_color_uniform_set().is_valid()) {
-		return 0;
+		return left_out(VisibilityResolve::LEFT_WAITING);
 	}
 	RID records_buffer;
 	RID states_buffer;
@@ -3394,14 +3421,14 @@ uint32_t RenderForwardClustered::_visibility_resolve_records(const GeometryInsta
 	RID parts_states;
 	const uint32_t parts = inst->assembly & ASSEMBLY_PART_COUNT_MASK;
 	if (!mesh_storage->multimesh_get_draw_buffers(inst->data->base, records_buffer, states_buffer) || (parts && !mesh_storage->multimesh_get_draw_buffers(inst->assembly_part, parts_buffer, parts_states))) {
-		return 0;
+		return left_out(VisibilityResolve::LEFT_BUFFERS);
 	}
 	const uint64_t records_address = rd->buffer_get_device_address(records_buffer);
 	const uint64_t states_address = rd->buffer_get_device_address(states_buffer);
 	// A mesh that is no part reads none, but addresses are not bounds checked and a compiler may load ahead of the test.
 	const uint64_t parts_address = parts ? rd->buffer_get_device_address(parts_buffer) : records_address;
 	if (records_address == 0 || states_address == 0 || parts_address == 0) {
-		return 0;
+		return left_out(VisibilityResolve::LEFT_BUFFERS);
 	}
 
 	uint32_t header[VISIBILITY_RESOLVE_MULTIMESH_UINTS] = {};
@@ -3422,7 +3449,7 @@ uint32_t RenderForwardClustered::_visibility_resolve_records(const GeometryInsta
 			index_buffer = mesh_storage->mesh_surface_get_cluster_index_buffer(p_surface->surface, lod, index_16);
 			clusters_address = rd->buffer_get_device_address(mm_cull.cluster_job_table[r_info.cluster_job - 1 + b]);
 			if (index_buffer.is_null() || clusters_address == 0) {
-				return 0;
+				return left_out(VisibilityResolve::LEFT_BUFFERS);
 			}
 			band[3] = cj.record_count;
 			names = MAX(names, uint64_t(cj.record_count) * cj.cluster_count);
@@ -3438,7 +3465,7 @@ uint32_t RenderForwardClustered::_visibility_resolve_records(const GeometryInsta
 		}
 		const uint64_t index_address = index_buffer.is_valid() ? rd->buffer_get_device_address(index_buffer) : 0;
 		if (index_buffer.is_valid() && index_address == 0) {
-			return 0;
+			return left_out(VisibilityResolve::LEFT_BUFFERS);
 		}
 		band[0] = uint32_t(index_address);
 		band[1] = uint32_t(index_address >> 32);
@@ -3448,14 +3475,14 @@ uint32_t RenderForwardClustered::_visibility_resolve_records(const GeometryInsta
 	}
 	const uint32_t triangle_bits = MAX(8u, Math::nearest_shift(triangles - 1));
 	if (triangle_bits > 31 || ((names * 8) << (triangle_bits - 8)) > (uint64_t(1) << 30)) {
-		return 0;
+		return left_out(VisibilityResolve::LEFT_BUFFERS);
 	}
 	if (!shader->visibility_resolve.ready.has(_visibility_resolve_ready_key(_visibility_resolve_bits(p_surface, r_info, true)))) {
 		r_info.resolve_request = 1;
-		return 0;
+		return left_out(VisibilityResolve::LEFT_WAITING);
 	}
 	if (!_visibility_resolve_element_fill(p_surface, r_info.lod_index, false, vr.table.ptr() + p_element * VISIBILITY_RESOLVE_ELEMENT_UINTS)) {
-		return 0;
+		return left_out(VisibilityResolve::LEFT_BUFFERS);
 	}
 	mesh_storage->_multimesh_get_motion_vectors_offsets(inst->data->base, header[0], header[1]);
 	header[2] = inst->assembly;
@@ -3535,6 +3562,7 @@ void RenderForwardClustered::_visibility_resolve_records_forward() {
 			continue;
 		}
 		any = true;
+		vr.left_out[VisibilityResolve::LEFT_WAITING]++;
 		info.resolve_bits = 0;
 		info.resolve_request = 1;
 		for (uint32_t b = 0; b < info.cluster_bands; b++) {
@@ -3545,7 +3573,7 @@ void RenderForwardClustered::_visibility_resolve_records_forward() {
 		}
 	}
 	if (vr.prepared) {
-		perf_feature_set(PERF_RESOLVED_MULTIMESHES, vr.resolved_multimeshes);
+		_visibility_resolve_count();
 	}
 	if (!any) {
 		return;
@@ -3713,7 +3741,7 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		vr.tile_buffer = rd->storage_buffer_create(tile_words * sizeof(uint32_t));
 	}
 	vr.tiles_size = target_size;
-	perf_feature_set(PERF_RESOLVED_MULTIMESHES, vr.resolved_multimeshes);
+	_visibility_resolve_count();
 }
 
 // Before the resolves: which screen tiles each batch covers (visibility_resolve_tiles.glsl).
@@ -7590,7 +7618,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					_visibility_resolve_prepare(p_render_data); // else the normal-roughness resolve's, this render
 				}
 				if (_visibility_stats_enabled()) {
-					print_line(vformat("VIS_RESOLVE elements=%d/%d multimeshes=%d batches=%d fill_us=%d prepare_us=%d", visibility_resolve.resolved_elements, render_list[RENDER_LIST_OPAQUE].elements.size(), visibility_resolve.resolved_multimeshes, visibility_resolve.batches.size(), visibility_resolve.fill_usec, OS::get_singleton()->get_ticks_usec() - prepare_from));
+					print_line(vformat("VIS_RESOLVE elements=%d/%d multimeshes=%d/%d left_surface=%d left_instance=%d left_material=%d left_waiting=%d left_buffers=%d batches=%d fill_us=%d prepare_us=%d", visibility_resolve.resolved_elements, render_list[RENDER_LIST_OPAQUE].elements.size(), visibility_resolve.resolved_multimeshes, visibility_resolve.offered_multimeshes, visibility_resolve.left_out[0], visibility_resolve.left_out[1], visibility_resolve.left_out[2], visibility_resolve.left_out[3], visibility_resolve.left_out[4], visibility_resolve.batches.size(), visibility_resolve.fill_usec, OS::get_singleton()->get_ticks_usec() - prepare_from));
 				}
 				if (visibility_resolve.resolved_elements > 0) {
 					if (!resolve_prepared) {
