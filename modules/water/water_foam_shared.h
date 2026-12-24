@@ -14,6 +14,14 @@
 // p in world metres, amount 0..1 (how much foam is left), footprint the pixel's size on the water (m; 0 under the
 // path tracer: full detail), drawn out along streak_dir by 1 + stretch.
 inline constexpr const char *WATER_FOAM_SHARED_GLSL = R"(
+// In a hit shader the pattern's loops stay loops: drivers inline every call and unroll short loops, so each place that
+// reads the pattern paid for 81 copies of the noise (docs/ideas/pt-code-size.md). Rasterization unrolls them as before.
+#if defined(RT)
+#define WF_KEEP [[dont_unroll]]
+#else
+#define WF_KEEP
+#endif
+
 // A hash's values at whole cells, 256 x 256 of them, repeating (water_foam_lattice()): r at the cell, g and b at the
 // two offsets wf_holes() reads. The foam's pattern asks for a few hundred of them a pixel: read, not worked out each time.
 uniform sampler2D wf_lattice : filter_nearest, repeat_enable;
@@ -48,7 +56,15 @@ vec2 wf_rot(vec2 p) {
 }
 
 mediump float wf_fbm(vec2 p) {
-	return 0.5 * wf_noise(p) + 0.3 * wf_noise(wf_rot(p) * 2.3 + 7.1) + 0.2 * wf_noise(wf_rot(wf_rot(p)) * 5.1 - 3.3);
+	const vec3 weight = vec3(0.5, 0.3, 0.2);
+	const vec3 rate = vec3(1.0, 2.3, 5.1);
+	const vec3 offset = vec3(0.0, 7.1, -3.3);
+	mediump float r = 0.0;
+	WF_KEEP for (int k = 0; k < 3; k++) {
+		r += weight[k] * wf_noise(p * rate[k] + offset[k]);
+		p = wf_rot(p);
+	}
+	return r;
 }
 
 // Holes torn in a foam sheet, one per feature of a jittered grid (Worley 1996), each its own size: the cover left
@@ -68,8 +84,8 @@ mediump vec4 wf_holes(vec2 p, float open, float scale, float bias, float soft, f
 	mediump float d2 = 8.0;
 	mediump float keep = 1.0;
 	mediump float inside = 0.0;
-	for (int y = -1; y <= 1; y++) {
-		for (int x = -1; x <= 1; x++) {
+	WF_KEEP for (int y = -1; y <= 1; y++) {
+		WF_KEEP for (int x = -1; x <= 1; x++) {
 			mediump vec2 g = vec2(float(x), float(y));
 			mediump vec3 rnd = texelFetch(wf_lattice, ivec2(i + g) & ivec2(255), 0).rgb;
 			mediump vec2 o = rnd.rg;

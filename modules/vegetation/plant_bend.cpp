@@ -290,6 +290,9 @@ void PlantGenerator::set_card_lod_distances(const Ref<Mesh> &p_mesh) {
 	if (am.is_null()) {
 		return;
 	}
+	if (am->has_meta(SNAME("plant_shape_aabb"))) {
+		RS::get_singleton()->mesh_set_lod_aabb(am->get_rid(), am->get_meta(SNAME("plant_shape_aabb")));
+	}
 	if (am->has_meta(SNAME("card_lod_distances"))) {
 		const Array drops = am->get_meta(SNAME("card_lod_distances"));
 		const Ref<ArrayMesh> shadow = am->get_shadow_mesh();

@@ -1625,8 +1625,15 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 			// our vrs_texture to be used as the VRS attachment. In this particular case we're writing to it
 			// so it needs to be set as our color attachment
 
+			// Where a rate image can't be a color attachment, the rates are drawn beside it and copied in.
+			const bool copied = !RD::get_singleton()->vrs_is_attachment_drawable();
+			RID drawn = vrs_texture;
+			if (copied) {
+				drawn = p_render_buffers->create_texture(RB_SCOPE_VRS, RB_VRS_DRAWN, RenderSceneBuffersRD::get_vrs_format(), RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT, RD::TEXTURE_SAMPLES_1, p_render_buffers->get_texture_slice_size(RB_SCOPE_VRS, RB_TEXTURE, 0));
+			}
+
 			Vector<RID> textures;
-			textures.push_back(vrs_texture);
+			textures.push_back(drawn);
 
 			Vector<RD::FramebufferPass> passes;
 			RD::FramebufferPass pass;
@@ -1645,6 +1652,12 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 			}
 			if (vrs->update_vrs_texture(vrs_fb, p_render_buffers->get_render_target(), region, written_size != Size2i() && written_size != render_size)) {
 				p_render_buffers->set_vrs_render_size(render_size);
+				if (copied) {
+					const Size2i rate_size = p_render_buffers->get_texture_slice_size(RB_SCOPE_VRS, RB_TEXTURE, 0);
+					for (uint32_t v = 0; v < p_render_buffers->get_view_count(); v++) {
+						RD::get_singleton()->texture_copy(drawn, vrs_texture, Vector3(), Vector3(), Vector3(rate_size.x, rate_size.y, 1), 0, 0, v, v);
+					}
+				}
 			}
 		}
 	}

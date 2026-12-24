@@ -926,6 +926,47 @@ class WaterRasterReflections {
 	Vector3 sky_irradiance; // the baked sky's irradiance on a level surface
 	LocalVector<ObjectID> lamps; // the omni and spot lights nearest the camera, at most four
 	int lamp_scan = 0;
+
+	static constexpr int MAX_LAMPS = 4; // raster_lamp_pos and the others
+	template <typename T>
+	struct LampValues {
+		T v[MAX_LAMPS] = {}; // an unused place is zero, so it never reads as a change
+		bool operator==(const LampValues &p_other) const {
+			for (int i = 0; i < MAX_LAMPS; i++) {
+				if (v[i] != p_other.v[i]) {
+					return false;
+				}
+			}
+			return true;
+		}
+		operator Variant() const {
+			Vector<T> values;
+			values.resize(MAX_LAMPS);
+			memcpy(values.ptrw(), v, sizeof(v));
+			return values;
+		}
+	};
+	// What the material holds of the values set every frame.
+	struct Sent {
+		template <typename T>
+		struct Value {
+			T value = T();
+			bool known = false;
+		};
+		ObjectID material;
+		Value<Vector3> sun_travel;
+		Value<Vector3> sun_irradiance;
+		Value<float> sky_energy;
+		Value<Vector3> sky_irradiance;
+		Value<int> lamp_count;
+		Value<LampValues<Vector4>> lamp_pos;
+		Value<LampValues<Vector4>> lamp_dir;
+		Value<LampValues<Vector4>> lamp_color;
+		Value<LampValues<float>> lamp_rim;
+	};
+	Sent sent;
+	template <typename T>
+	static void _send(const Ref<ShaderMaterial> &p_material, const StringName &p_name, const T &p_value, Sent::Value<T> &r_sent);
 	void _update_lamps(Node3D *p_node, const Camera3D *p_camera, const Ref<ShaderMaterial> &p_material);
 
 public:

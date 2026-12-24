@@ -2405,6 +2405,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_foliage_cards", "mesh", "reach", "min_rank"), &RenderingServer::mesh_set_cluster_foliage_cards);
 	ClassDB::bind_method(D_METHOD("mesh_set_motion_bounds", "mesh", "near_aabb", "near_distance", "displacement", "lift"), &RenderingServer::mesh_set_motion_bounds, DEFVAL(Vector2()));
 	ClassDB::bind_method(D_METHOD("mesh_set_part_lean", "mesh", "max_angle", "card_length"), &RenderingServer::mesh_set_part_lean);
+	ClassDB::bind_method(D_METHOD("mesh_set_lod_aabb", "mesh", "aabb"), &RenderingServer::mesh_set_lod_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_surface_set_lod_drop_distances", "mesh", "surface", "levels"), &RenderingServer::mesh_surface_set_lod_drop_distances);
 	ClassDB::bind_method(D_METHOD("mesh_get_custom_aabb", "mesh"), &RenderingServer::mesh_get_custom_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_surface_remove", "mesh", "surface"), &RenderingServer::mesh_surface_remove);
@@ -2424,6 +2425,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_set_shadow_mesh", "mesh", "shadow_mesh"), &RenderingServer::mesh_set_shadow_mesh);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts", "mesh", "multimeshes"), &RenderingServer::mesh_set_parts);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts_thinning", "mesh", "keep_per_level"), &RenderingServer::mesh_set_parts_thinning);
+	ClassDB::bind_method(D_METHOD("mesh_set_part_thinning_error", "mesh", "error"), &RenderingServer::mesh_set_part_thinning_error);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts_ray_planes", "mesh", "planes", "error"), &RenderingServer::mesh_set_parts_ray_planes);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts_ray_cards", "mesh", "cards", "error"), &RenderingServer::mesh_set_parts_ray_cards);
 	ClassDB::bind_method(D_METHOD("mesh_set_rt_bone_parts", "mesh", "enable"), &RenderingServer::mesh_set_rt_bone_parts);
@@ -3984,6 +3986,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/vrs/adaptive_sensitivity", PROPERTY_HINT_RANGE, "0.0,1.0,0.005"), 0.025);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/vrs/adaptive_environment_luminance", PROPERTY_HINT_RANGE, "0.0,1.0,0.005"), 0.05);
 	GLOBAL_DEF("rendering/transparency/refraction_second_layer", true);
+	GLOBAL_DEF("rendering/transparency/cull_hidden_refraction", true);
 
 	{
 		String mode_hints;
@@ -4070,6 +4073,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/instance_state_batched", true);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state_specialization", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_cull_batched", true);
+	GLOBAL_DEF("rendering/gpu_driven/cluster_culling_batched", true);
 	GLOBAL_DEF("rendering/gpu_driven/shadow_thinning", true);
 	GLOBAL_DEF("rendering/gpu_driven/motion_previous_vertex", true);
 	GLOBAL_DEF("rendering/gpu_driven/motion_specialization", true);
@@ -4080,7 +4084,10 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_motion_vectors", true);
 	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gpu_driven/occlusion_footprint_texels", PROPERTY_HINT_RANGE, "2,16,1"), 8);
+	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling_mobile", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/occlusion_culling_mobile_min_hidden", PROPERTY_HINT_RANGE, "0,8,0.01,or_greater"), 1.0);
 	GLOBAL_DEF("rendering/gpu_driven/part_culling", true);
+	GLOBAL_DEF("rendering/gpu_driven/part_culling_shadows", true);
 	GLOBAL_DEF("rendering/gpu_driven/prepass_occlusion", true);
 	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
 	GLOBAL_DEF("rendering/gpu_driven/visible_record_filter", true);
@@ -4091,10 +4098,12 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/ser_termination_hint", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_thin_shadow_hint", true);
 	GLOBAL_DEF("rendering/pathtracing/thin_shadow_share_by_throughput", true);
+	GLOBAL_DEF("rendering/pathtracing/thin_shadow_light_by_material", true);
 	GLOBAL_DEF("rendering/pathtracing/specular_filtering", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/cheap_camera_hits", true);
 	GLOBAL_DEF("rendering/pathtracing/diffuse_hit_groups", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/shared_hit_lighting", false);
 	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/bounce_ray_rate", PROPERTY_HINT_RANGE, "0.125,1,0.015625"), 1.0);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
@@ -4123,6 +4132,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/refraction", true);
 	GLOBAL_DEF("rendering/pathtracing/hair", true);
 	GLOBAL_DEF("rendering/pathtracing/caustics", true);
+	GLOBAL_DEF("rendering/pathtracing/caustics_by_need", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_probe_light_path", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_free_flight_first", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/medium_max_scatter_events", PROPERTY_HINT_RANGE, "-1,16,1"), -1);
@@ -4143,7 +4153,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/raytraced_gi/specular_occlusion", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/converged_ray_rate", PROPERTY_HINT_RANGE, "0.25,1,0.05"), 0.5);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
+	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_hit", false);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/radiance_cache_fine_levels", PROPERTY_HINT_RANGE, "0,4,1"), 3);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_per_frame", false);
 	GLOBAL_DEF("rendering/pathtracing/simulated_gas", true);
 	GLOBAL_DEF("rendering/pathtracing/mesh_lod", false);
@@ -4239,6 +4251,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tet_cage_lod_pixel_error", PROPERTY_HINT_RANGE, "0,8,0.05,suffix:px"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/tet_cage_lod_off_view_scale", PROPERTY_HINT_RANGE, "1,64,0.5"), 8.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/vertex_capture_memory_budget_mb", PROPERTY_HINT_RANGE, "-1,65536,1,suffix:MB"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/vertex_capture_triangle_budget", PROPERTY_HINT_RANGE, "0,10000000,1,or_greater"), 400000);
 	GLOBAL_DEF_RST("rendering/pathtracing/multimesh_cache_cpu_transforms", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/deformed_mesh_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,3600,1"), 60);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/multimesh_blas_cache_ttl_frames", PROPERTY_HINT_RANGE, "1,18000,1"), 3600);

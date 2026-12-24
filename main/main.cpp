@@ -86,6 +86,7 @@
 #include "servers/display/display_server.h"
 #include "servers/movie_writer/movie_writer.h"
 #include "servers/register_server_types.h"
+#include "servers/rendering/renderer_rd/compute_kit_rd.h"
 #include "servers/rendering/renderer_rd/shader_rd.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_quality.h"
@@ -2196,7 +2197,8 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		} else {
 			int worker_threads = GLOBAL_GET("threading/worker_pool/max_threads");
 			float low_priority_ratio = GLOBAL_GET("threading/worker_pool/low_priority_thread_ratio");
-			WorkerThreadPool::get_singleton()->init(worker_threads, low_priority_ratio);
+			float low_priority_idle_ratio = GLOBAL_GET("threading/worker_pool/low_priority_idle_thread_ratio");
+			WorkerThreadPool::get_singleton()->init(worker_threads, low_priority_ratio, low_priority_idle_ratio);
 		}
 #else
 		WorkerThreadPool::get_singleton()->init(0, 0);
@@ -5056,6 +5058,7 @@ static uint64_t navigation_process_max = 0;
 // BERLENGA_SHADER_CHECK (see Main::iteration()).
 static int shader_check_failures = 1;
 static void _shader_check_run(const String &p_dump_dir) {
+	ComputeKitRD::make_all_shaders();
 	shader_check_failures = ShaderRD::check_all_variants(p_dump_dir);
 }
 

@@ -73,6 +73,10 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// Raster: ground whose pages serve every pixel is drawn with a second shader, without the blend per pixel's code and
 	// registers (Landscape3D picks it per tile from the page feedback).
 	GLOBAL_DEF("rendering/terrain/virtual_texture/page_shader", true);
+	// All of it, near the player too: every pixel in raster reads a page, a coarser one until its own is baked, and what no page
+	// holds (stones, prints, mud, water) is drawn on top. Off: the pixels a page does not fit take the blend, told apart as
+	// page_shader_split says.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/always_pages", true);
 	// The rest of the ground, with some pixels no page serves: that shader draws the pixels it can, the full one only the
 	// others, told apart by a depth-only draw and the stencil. Off: the full one draws all of such a tile.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/page_shader_split", true);
@@ -93,6 +97,9 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// for 360 of them), up to 1.8 times that at 1440p (docs/ideas/terrain-virtual-texture.md, "Cache size").
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/cache_pages", PROPERTY_HINT_RANGE, "8,60,1"), 30);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/bake_budget", PROPERTY_HINT_RANGE, "1,64,1"), 16);
+	// Read per frame, with always_pages: the bakes a frame once most of the view reads its page or the next coarser one.
+	// A page is 0.68 ms on an RTX 4090 (24 Dec 2026), so 3 are 2 ms; bake_budget holds after a cut. 0: bake_budget always.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/steady_bake_budget", PROPERTY_HINT_RANGE, "0,64,1"), 3);
 	// Phones: 16 x 16 = 256 slots, about 120 MB in the Mobile renderer's five atlases, for 720p of that valley (the pages go
 	// with the pixels: some 220, 99% of them for 160), and few enough bakes that a frame keeps its time.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/cache_pages.mobile", 16);

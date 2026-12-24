@@ -1271,6 +1271,7 @@ float WorldGround::plant_share_at(const Vector3 &p_position) const {
 		return r;
 	}
 	if (const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list()) {
+		RWLockRead guard(*WorldContracts::ground_color_list_lock()); // A worker may ask while a ground comes or goes.
 		for (const WorldGroundColorProvider *g : *list) {
 			const float v = g->contract_ground_plant_share_at(p_position);
 			if (v >= 0.0f) {
@@ -1287,6 +1288,7 @@ int WorldGround::surface_class_at(const Vector3 &p_position) const {
 		return r;
 	}
 	if (const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list()) {
+		RWLockRead guard(*WorldContracts::ground_color_list_lock()); // A worker may ask while a ground comes or goes.
 		for (const WorldGroundColorProvider *g : *list) {
 			const int v = g->contract_ground_surface_class_at(p_position);
 			if (v >= 0) {
@@ -1369,6 +1371,7 @@ void WorldGround::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("surface_class_at", "position"), &WorldGround::surface_class_at);
 	GDVIRTUAL_BIND(_surface_class_at, "position");
 	ClassDB::bind_method(D_METHOD("relief_at", "position", "steps", "recess"), &WorldGround::relief_at, DEFVAL(true), DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("cliff_share_at", "position"), &WorldGround::cliff_share_at);
 	GDVIRTUAL_BIND(_relief_at, "position");
 	ClassDB::bind_method(D_METHOD("recess_at", "position"), &WorldGround::recess_at);
 	ClassDB::bind_method(D_METHOD("has_recess"), &WorldGround::has_recess);
@@ -1998,13 +2001,17 @@ vec4 wc_cliff_varnish(vec3 p, vec3 n, float fp, float k, float shade, float wall
 
 void WorldContracts::register_ground_color(WorldGroundColorProvider *p_provider) {
 	if (singleton && p_provider && singleton->ground_color_providers.find(p_provider) < 0) {
+		RWLockWrite guard(singleton->ground_color_lock);
 		singleton->ground_color_providers.push_back(p_provider);
+		ground_color_changed();
 	}
 }
 
 void WorldContracts::unregister_ground_color(WorldGroundColorProvider *p_provider) {
 	if (singleton) {
+		RWLockWrite guard(singleton->ground_color_lock);
 		singleton->ground_color_providers.erase(p_provider);
+		ground_color_changed();
 	}
 }
 
@@ -2038,6 +2045,22 @@ float WorldGround::edit_at(const Vector3 &p_position) const {
 			const float e = p->contract_relief_edit_at(p_position);
 			if (e != 0.0f && Math::is_finite(e)) {
 				return e;
+			}
+		}
+	}
+	return 0.0f;
+}
+
+float WorldGround::cliff_share_at(const Vector3 &p_position) const {
+	if (get_script_instance()) {
+		return (float)relief_at(p_position).y; // a script stub answers relief_at whole
+	}
+	const LocalVector<WorldReliefProvider *> *list = WorldContracts::relief_providers_list();
+	if (list) {
+		for (const WorldReliefProvider *p : *list) {
+			const float share = p->contract_cliff_share_at(p_position);
+			if (Math::is_finite(share)) {
+				return CLAMP(share, 0.0f, 1.0f);
 			}
 		}
 	}

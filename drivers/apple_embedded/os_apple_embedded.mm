@@ -44,6 +44,9 @@
 #import "drivers/apple_embedded/display_server_apple_embedded.h"
 #import "drivers/apple_embedded/godot_view_apple_embedded.h"
 #import "drivers/apple_embedded/godot_view_controller.h"
+#ifdef IOS_ENABLED
+#import "drivers/apple_embedded/steady_frame_rate.h"
+#endif
 #ifdef SDL_ENABLED
 #include "drivers/sdl/joypad_sdl.h"
 #endif
@@ -556,6 +559,15 @@ String OS_AppleEmbedded::get_processor_name() const {
 #endif
 	return OS::get_processor_name();
 }
+
+#ifdef IOS_ENABLED
+void OS_AppleEmbedded::add_frame_delay(bool p_can_draw, bool p_wake_for_events) {
+	// The sleep that holds Engine.max_fps is no work.
+	const uint64_t wait_start = get_ticks_usec();
+	OS_Unix::add_frame_delay(p_can_draw, p_wake_for_events);
+	SteadyFrameRate::get_singleton()->add_wait((get_ticks_usec() - wait_start) / 1000000.0);
+}
+#endif
 
 Vector<String> OS_AppleEmbedded::get_system_fonts() const {
 	HashSet<String> font_names;

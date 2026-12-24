@@ -45,47 +45,17 @@ layout(push_constant, std430) uniform Params {
 	uint history_valid;
 	uint drawn; // samples this frame's pixel has had since the history was reset, this one included
 	float history_scale; // this frame's pre-exposure over the history's
-	float resample; // 1: the second pass, the accumulated (unjittered) image resampled at this frame's TAA jitter
+	float resample; // 1: the second pass, the accumulated (unjittered) image resampled at this frame's TAA jitter (kept at half the screen's resolution only; else the sky draw reads it so, sky.glsl)
 	vec2 jitter_uv; // that jitter in uv
 }
 params;
 
-// Last frame's resolve through a Catmull-Rom filter from 9 bilinear taps (Jimenez, "Filmic SMAA",
-// SIGGRAPH 2016 course; as TAA resolves do): a bilinear history blurs a little more every frame.
+#define SKY_RESOLVE_SAMPLER history
+#include "sky_resolve_inc.glsl"
+
+// Last frame's resolve, at this pixel's place in it.
 vec4 sample_history(vec2 uv) {
-	vec2 tex_size = vec2(params.size);
-	vec2 pos = uv * tex_size;
-	vec2 center = floor(pos - 0.5) + 0.5;
-	vec2 f = pos - center;
-	vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-	vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-	vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-	vec2 w3 = f * f * (-0.5 + 0.5 * f);
-	vec2 w12 = w1 + w2;
-	vec2 tc0 = (center - 1.0) / tex_size;
-	vec2 tc12 = (center + w2 / w12) / tex_size;
-	vec2 tc3 = (center + 2.0) / tex_size;
-	vec4 c = textureLod(history, vec2(tc0.x, tc0.y), 0.0) * (w0.x * w0.y) +
-			textureLod(history, vec2(tc12.x, tc0.y), 0.0) * (w12.x * w0.y) +
-			textureLod(history, vec2(tc3.x, tc0.y), 0.0) * (w3.x * w0.y) +
-			textureLod(history, vec2(tc0.x, tc12.y), 0.0) * (w0.x * w12.y) +
-			textureLod(history, vec2(tc12.x, tc12.y), 0.0) * (w12.x * w12.y) +
-			textureLod(history, vec2(tc3.x, tc12.y), 0.0) * (w3.x * w12.y) +
-			textureLod(history, vec2(tc0.x, tc3.y), 0.0) * (w0.x * w3.y) +
-			textureLod(history, vec2(tc12.x, tc3.y), 0.0) * (w12.x * w3.y) +
-			textureLod(history, vec2(tc3.x, tc3.y), 0.0) * (w3.x * w3.y);
-	// The filter's negative lobes ring beside a hard edge, and a sunlit rim is many times brighter than the sky next to it:
-	// the ring went below zero there and drew the rim a black outline. Held to the range of the four pixels round the point
-	// (the deringing of AMD's FSR 2 upsampling and reprojection filters).
-	ivec2 i0 = ivec2(floor(pos - 0.5));
-	vec4 lo = vec4(1e20);
-	vec4 hi = vec4(-1e20);
-	for (int i = 0; i < 4; i++) {
-		vec4 v = texelFetch(history, clamp(i0 + ivec2(i & 1, i >> 1), ivec2(0), params.size - 1), 0);
-		lo = min(lo, v);
-		hi = max(hi, v);
-	}
-	return clamp(c, lo, hi);
+	return sky_resolve_sample(uv, params.size);
 }
 
 // Where a view direction at distance d (m; 0 at infinity) lay in last frame's screen, drifted with the layer.
@@ -168,22 +138,17 @@ vec4 clamp_history(ivec2 px, vec4 p_prev) {
 	int reach = layer.misc.w < layer.misc.x ? 2 : 1;
 	int rows = 2 * reach + 2;
 	vec4 s[24];
+	bool settled = layer.misc.y > 0.5;
 	for (int y = 0; y < rows; y++) {
 		for (int x = 0; x < 4; x++) {
-			s[y * 4 + x] = texelFetch(new_samples, clamp(c0 + ivec2(x - 1, y - reach), ivec2(0), params.low_size - 1), 0);
-		}
-	}
-	bool settled = layer.misc.y > 0.5;
-	if (settled) {
-		// 16x16 settled, or a hidden part of the screen: most tiles were not drawn this frame. Clamped to the one or two that were, the history would
-		// lose all its detail, so a settled pixel keeps its history (its drift followed by the layer) and only where
-		// the neighbourhood was drawn in full (a revealed region) is it bounded.
-		int n = 0;
-		for (int i = 0; i < rows * 4; i++) {
-			n += s[i].a < -0.5 ? 0 : 1;
-		}
-		if (n < rows * 4) {
-			return p_prev;
+			vec4 v = texelFetch(new_samples, clamp(c0 + ivec2(x - 1, y - reach), ivec2(0), params.low_size - 1), 0);
+			// 16x16 settled, or a hidden part of the screen: most tiles were not drawn this frame. Clamped to the one or two that were, the history would
+			// lose all its detail, so a settled pixel keeps its history (its drift followed by the layer) and only where
+			// the neighbourhood was drawn in full (a revealed region) is it bounded. The first gap found settles it.
+			if (settled && v.a < -0.5) {
+				return p_prev;
+			}
+			s[y * 4 + x] = v;
 		}
 	}
 	vec4 lo = vec4(0.0);

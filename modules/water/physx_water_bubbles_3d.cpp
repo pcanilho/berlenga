@@ -368,19 +368,17 @@ void PhysXWaterBubbles3D::_physics_step(double p_delta) {
 			bodies.push_back(n3);
 		}
 	}
-	// The floating bodies and boats, found again about once a second (not every tick: a walk of the whole tree).
+	// The floating bodies and boats, found again about once a second.
 	scan_clock -= dt;
 	if (scan_clock <= 0.0f) {
 		scan_clock = 1.0f;
 		floaters.clear();
 		boats.clear();
-		const TypedArray<Node> fl = get_tree()->get_root()->find_children("*", "PhysXBuoyancy3D", true, false);
-		for (int i = 0; i < fl.size(); i++) {
-			floaters.push_back(Object::cast_to<Node>(fl[i])->get_instance_id());
+		for (const Node *n : get_tree()->get_nodes_in_group(SNAME("_buoyancy_3d"))) {
+			floaters.push_back(n->get_instance_id());
 		}
-		const TypedArray<Node> bt = get_tree()->get_root()->find_children("*", "PhysXBoat3D", true, false);
-		for (int i = 0; i < bt.size(); i++) {
-			boats.push_back(Object::cast_to<Node>(bt[i])->get_instance_id());
+		for (const Node *n : get_tree()->get_nodes_in_group(SNAME("_boats_3d"))) {
+			boats.push_back(n->get_instance_id());
 		}
 	}
 	for (const ObjectID &fid : floaters) {

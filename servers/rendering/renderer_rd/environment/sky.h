@@ -136,8 +136,8 @@ private:
 		float brightness_multiplier; // 4 - 96
 		float res_luminance_multiplier; // 4 - 100, what the half and quarter resolution colors were stored with
 		uint32_t float_color_dither; // 4 - 104, the target is B10G11R11
-		float pad[2]; // 8 - 112
-		// 128 is the max size of a push constant. We can replace "pad" but we can't add any more.
+		float half_res_jitter[2]; // 8 - 112, uv: where to read the reprojected half resolution pass (SkyReprojectState::output_jitter)
+		// 128 is the max size of a push constant.
 	};
 
 	struct SkyShaderData : public RendererRD::MaterialStorage::ShaderData {
@@ -213,7 +213,7 @@ private:
 		virtual ~SkyShaderData();
 	};
 
-	void _render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_modifier, float p_border_size = 0.0, float p_res_luminance_multiplier = 0.0, bool p_float_color_dither = false);
+	void _render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_modifier, float p_border_size = 0.0, float p_res_luminance_multiplier = 0.0, bool p_float_color_dither = false, const Vector2 &p_half_res_jitter = Vector2());
 
 public:
 	struct SkySceneState {
@@ -253,6 +253,7 @@ public:
 			float hidden_mask_scale[2]; // 8 - 472: the screen's size over the hidden mask's block
 			uint32_t reprojection_block_height; // 4 - 476: as reprojection_block, between the pass's rows (alternate_frames: half)
 			float pad_hidden_mask; // 4 - 480
+			float reproject_uv[4]; // 16 - 496: the half resolution pass's uv to the screen's: scale, offset
 		};
 
 		UBO ubo;
@@ -277,6 +278,12 @@ public:
 		LocalVector<RD::Uniform> ring_uniforms[2];
 		RID ring_uniform_buffer[2];
 		uint32_t ring_index = 0;
+		// The reprojected screen passes' own set and copy of the UBO, a pair per ring entry: they need values the frame's other
+		// sky passes do not. Written into the shared buffer, those values had to wait for the radiance map's band, which
+		// reads it on another async queue, and the frame graph took the screen passes off theirs.
+		RID ring_screen_uniform_set[2];
+		LocalVector<RD::Uniform> ring_screen_uniforms[2];
+		RID ring_screen_uniform_buffer[2];
 		RID fog_uniform_set;
 		RID fog_texture; // fog_uniform_set's texture (or the default one), for the compute variants.
 		RID default_fog_uniform_set;
@@ -370,6 +377,9 @@ public:
 		Vector3 prev_drift; // the layer's drift at last frame
 		float prev_luminance = 1.0f; // last frame's luminance multiplier (the pre-exposure the history holds)
 		bool valid = false;
+		uint32_t resolved = 0; // which of the two resolves (and of their distances) is the newest
+		Vector2 output_jitter; // the TAA jitter the sky draw reads it at (uv)
+		bool resampled = false; // read at the jitter by a pass of its own instead (a resolve at half the screen's resolution)
 
 		// The hidden mask (update_hidden_mask()): two take turns, last frame's read while this frame's is written.
 		HiddenMaskPushConstant mask_view; // this frame's cameras, for the mask written after the opaque pass

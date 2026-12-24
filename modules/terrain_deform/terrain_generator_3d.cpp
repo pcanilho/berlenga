@@ -347,12 +347,13 @@ void TerrainGenerator3D::_wait_ground_readers() {
 bool TerrainGenerator3D::generate() {
 	// Readers on other threads (Landscape3D streaming heights) finish before any grid is replaced.
 	_wait_ground_readers();
-	holes.clear();
 	touching_up = false;
 	last_touch_rect = Rect2(); // a new world: everything changed
 	touch_pending = Rect2();
 	touch_all = false;
+	_result_changed();
 	emit_signal(SNAME("changing"));
+	holes.clear(); // After those who read them on workers have stopped.
 	if (size.x <= 0.0 || size.y <= 0.0) {
 		clear_result();
 		return false;
@@ -3049,6 +3050,7 @@ bool TerrainGenerator3D::generate() {
 		_bake_crest_weight();
 	}
 	last_generate_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+	_result_changed();
 	emit_signal(SNAME("generated"));
 	if (nest_up) {
 		nest_up->_nest_add(this);
@@ -3059,9 +3061,40 @@ bool TerrainGenerator3D::generate() {
 }
 
 void TerrainGenerator3D::clear_result() {
-	holes.clear();
+	_result_changed();
 	emit_signal(SNAME("changing"));
+	holes.clear(); // After those who read them on workers have stopped.
 	_clear_layers();
+	_result_changed();
+}
+
+String TerrainGenerator3D::get_result_key() const {
+	String layers;
+	{
+		MutexLock lock(result_key_mutex); // A second caller waits for the first one's work.
+		const uint32_t serial = result_serial.get();
+		// For tests: worked out anew each time, and compared.
+		static const bool check = OS::get_singleton()->get_environment("BERLENGA_RESULT_KEY_CHECK") == "1";
+		if (result_key_for != serial || check) {
+			WorldCacheKey key("terrain_result_layers");
+			_hash_layers([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+			const String now = key.finish();
+			ERR_FAIL_COND_V_MSG(result_key_for == serial && now != result_key, now, "The terrain's layers changed without _result_changed().");
+			result_key = now;
+			result_key_for = serial;
+		}
+		layers = result_key;
+	}
+	WorldCacheKey key("terrain_result");
+	_hash_place([&](const void *p_data, size_t p_size) { key.bytes(p_data, p_size); });
+	const CharString l = layers.utf8();
+	key.bytes(l.get_data(), l.length());
+	for (const TerrainGenerator3D *nest : nest_list) {
+		key.value(nest->nest_w_world);
+		const CharString n = nest->get_result_key().utf8();
+		key.bytes(n.get_data(), n.length());
+	}
+	return key.finish();
 }
 
 // Every grid and layer of the result. generate() starts from here too: the ground reads the late stages' layers
@@ -6322,6 +6355,7 @@ bool TerrainGenerator3D::add_hole(const Transform3D &p_box) {
 	}
 	h.rect = Rect2(lo, hi - lo);
 	holes.push_back(h);
+	_result_changed();
 	emit_signal(SNAME("holes_changed"), h.rect);
 	return true;
 }
@@ -6335,6 +6369,7 @@ void TerrainGenerator3D::clear_holes() {
 		r = r.merge(h.rect);
 	}
 	holes.clear();
+	_result_changed();
 	emit_signal(SNAME("holes_changed"), r);
 }
 
@@ -7856,6 +7891,8 @@ void TerrainGenerator3D::_publish_globals() {
 		set_global("terrain_sky_full", Vector4(sky_full[0], sky_full[1], sky_full[2], sky_full[3]), RSE::GLOBAL_VAR_TYPE_VEC4);
 		set_global("terrain_sky_full2", Vector4(sky_full[4], sky_full[5], sky_full[6], sky_full[7]), RSE::GLOBAL_VAR_TYPE_VEC4);
 		set_global("terrain_sky_full3", sky_full[8], RSE::GLOBAL_VAR_TYPE_FLOAT);
+		set_global("terrain_sky_below", sky_below, RSE::GLOBAL_VAR_TYPE_FLOAT);
+		set_global("terrain_ground_albedo", ground_albedo_texture.is_valid() ? ground_albedo_texture->get_rid() : RID(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 	} else {
 		set_rect("terrain_sky_rect", Vector4());
 	}
@@ -8337,6 +8374,10 @@ void TerrainGenerator3D::_bake_sky() {
 	sky_sh.clear();
 	sun_heights.clear();
 	sun_azimuth_done = -1000.0;
+	ground_albedo_texture.unref();
+	ground_albedo.clear();
+	ground_albedo_version = 0;
+	ground_albedo_wait = 0.0;
 	sky_nx = sky_ny = 0;
 	if (!sky_occlusion || nx < 2 || ny < 2 || !nest_parent.is_empty()) {
 		// (A nest's sky and sun are its parent's maps, baked over the nest's ground through the parent's.)
@@ -8381,10 +8422,73 @@ void TerrainGenerator3D::_bake_sky() {
 	_sky_light(&even);
 	sky_light_last.clear();
 	sky_light_wait = 0.0;
-	if (sky_near && is_inside_tree()) {
-		set_process_internal(true);
+	if (is_inside_tree()) {
+		set_process_internal(true); // the sky window, and the ground's albedo once a material gives it
 	}
 	last_sky_msec = double(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
+}
+
+void TerrainGenerator3D::_ground_albedo_node(void *p_self, uint32_t p_index) {
+	TerrainGenerator3D *g = static_cast<TerrainGenerator3D *>(p_self);
+	const int i = g->ground_albedo_done + int(p_index);
+	const Vector2 step = Vector2(g->sky_nx - 1, g->sky_ny - 1) * g->sky_grid_cell / Vector2(g->ground_albedo_size - Vector2i(1, 1));
+	const Vector3 at(g->result_rect.position.x + (i % g->ground_albedo_size.x) * step.x, 0, g->result_rect.position.y + (i / g->ground_albedo_size.x) * step.y);
+	Color &out = g->ground_albedo[i];
+	out = Color(0, 0, 0);
+	const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list();
+	for (const WorldGroundColorProvider *p : *list) {
+		const Color c = p->contract_ground_albedo_at(at);
+		if (c.a >= 0.0f) {
+			out = Color(MAX(c.r, 1e-4f), MAX(c.g, 1e-4f), MAX(c.b, 1e-4f)); // zero: not known
+			break;
+		}
+	}
+}
+
+// A slice of the ground's albedo a frame on the worker threads, waited for: the ground and its colours are edited on
+// this thread, so nothing changes under it. Colours that keep changing are taken up again every two seconds.
+void TerrainGenerator3D::_ground_albedo_poll(double p_delta) {
+	const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list();
+	if (sky_nx < 2 || !list || list->is_empty()) {
+		return;
+	}
+	if (ground_albedo.is_empty()) {
+		ground_albedo_wait -= p_delta;
+		if (ground_albedo_version == WorldContracts::get_ground_color_version() || ground_albedo_wait > 0.0) {
+			return;
+		}
+		ground_albedo_version = WorldContracts::get_ground_color_version();
+		// The sky grid's own nodes up to GROUND_ALBEDO_SIDE a side; the shader reads it by its share of the same rectangle.
+		ground_albedo_size = Vector2i(MIN(sky_nx, GROUND_ALBEDO_SIDE), MIN(sky_ny, GROUND_ALBEDO_SIDE));
+		ground_albedo.resize(ground_albedo_size.x * ground_albedo_size.y);
+		ground_albedo_done = 0;
+	}
+	const int count = MIN(ground_albedo_texture.is_null() ? GROUND_ALBEDO_FIRST : GROUND_ALBEDO_SLICE, int(ground_albedo.size()) - ground_albedo_done);
+	WorkerThreadPool::GroupID g = WorkerThreadPool::get_singleton()->add_native_group_task(&TerrainGenerator3D::_ground_albedo_node, this, count, -1, true, SNAME("TerrainGroundAlbedo"));
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(g);
+	ground_albedo_done += count;
+	if (ground_albedo_done < int(ground_albedo.size())) {
+		return;
+	}
+	Vector<uint8_t> bytes;
+	bytes.resize(ground_albedo.size() * 4 * sizeof(uint16_t));
+	uint16_t *w = reinterpret_cast<uint16_t *>(bytes.ptrw());
+	for (uint32_t i = 0; i < ground_albedo.size(); i++) {
+		for (int k = 0; k < 4; k++) {
+			w[i * 4 + k] = Math::make_half_float(ground_albedo[i][k]);
+		}
+	}
+	const Ref<Image> img = Image::create_from_data(ground_albedo_size.x, ground_albedo_size.y, false, Image::FORMAT_RGBAH, bytes);
+	ground_albedo.clear();
+	ground_albedo_wait = 2.0;
+	if (ground_albedo_texture.is_valid()) {
+		ground_albedo_texture->update(img);
+	} else {
+		ground_albedo_texture = ImageTexture::create_from_image(img);
+		if (is_inside_tree()) {
+			_publish_globals();
+		}
+	}
 }
 
 void TerrainGenerator3D::_upload_sky() {
@@ -8440,6 +8544,7 @@ void TerrainGenerator3D::_sky_light(const void *p_bins) {
 	for (int k = 0; k < SKY_SH; k++) {
 		sky_full[k] = bins.full[k] * inv;
 	}
+	sky_below = TerrainSky::mean_below(bins) * inv;
 	sky_sh.resize(n * SKY_SH);
 	SkyLightJob job{ &bins, sky_horizon.ptr(), sky_sh.ptr(), inv, sky_nx };
 	WorkerThreadPool::GroupID g = WorkerThreadPool::get_singleton()->add_native_group_task(&TerrainGenerator3D::_sky_light_row, &job, sky_ny, -1, true, SNAME("TerrainSkyLight"));
@@ -8488,7 +8593,7 @@ void TerrainGenerator3D::set_sky_light_source(const NodePath &p_path) {
 	sky_light_wait = 0.0;
 	sky_light_last.clear();
 	if (is_inside_tree()) {
-		set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near);
+		set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near || (sky_occlusion && sky_nx >= 2));
 	}
 }
 
@@ -8729,8 +8834,8 @@ void TerrainGenerator3D::_sky_near_shade(int p_slot) {
 		for (int x = 0; x < SKY_TILE; x++) {
 			TerrainSky::seen_sky(*bins, sl.horizon.ptr() + size_t(z * SKY_TILE + x) * TerrainSky::DIRECTIONS, sh);
 			const size_t texel = (size_t(sz + z) * side + sx + x) * 4;
-			for (int c = 0; c < 12; c++) {
-				lay[c / 4][texel + c % 4] = Math::make_half_float(c < SKY_SH ? sh[c] * inv : 0.0f);
+			for (int c = 0; c < SKY_SH; c++) {
+				lay[c / 4][texel + c % 4] = Math::make_half_float(sh[c] * inv);
 			}
 		}
 	}
@@ -9084,11 +9189,11 @@ void TerrainGenerator3D::_sun_poll(double p_delta) {
 				root = get_tree() ? get_tree()->get_root() : nullptr;
 			}
 			if (root) {
-				TypedArray<Node> found = root->find_children("*", "DirectionalLight3D", true, false);
-				for (int i = 0; i < found.size() && !light; i++) {
-					DirectionalLight3D *l = Object::cast_to<DirectionalLight3D>(found[i]);
-					if (l && l->is_visible_in_tree()) {
+				for (Node *n : get_tree()->get_nodes_in_group(SNAME("_lights_3d"))) {
+					DirectionalLight3D *l = Object::cast_to<DirectionalLight3D>(n);
+					if (l && l->is_visible_in_tree() && root->is_ancestor_of(l)) {
 						light = l;
+						break;
 					}
 				}
 			}
@@ -9138,7 +9243,7 @@ void TerrainGenerator3D::_notification(int p_what) {
 				// In the editor on the next frame, outside the deferred calls, so its progress can show.
 				WorldProgress::call_soon(callable_mp(this, &TerrainGenerator3D::_auto_generate));
 			}
-			set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near || spray_window);
+			set_process_internal(!sky_light_source.is_empty() || sun_shadows || sky_near || spray_window || (sky_occlusion && sky_nx >= 2));
 			set_notify_transform(true);
 			world_centre = get_global_position();
 		} break;
@@ -9172,6 +9277,9 @@ void TerrainGenerator3D::_notification(int p_what) {
 			if (!sky_light_source.is_empty()) {
 				_sky_light_poll(get_process_delta_time());
 			}
+			if (sky_occlusion) {
+				_ground_albedo_poll(get_process_delta_time());
+			}
 			if (preview_wait >= 0.0) {
 				preview_wait -= get_process_delta_time();
 				if (preview_wait < 0.0) {
@@ -9184,7 +9292,7 @@ void TerrainGenerator3D::_notification(int p_what) {
 					write_to_terrain(); // a Landscape3D reads the generator itself
 				}
 			}
-			if (preview_wait < 0.0 && touch_wait < 0.0 && sky_light_source.is_empty() && !sun_shadows && !sky_near) {
+			if (preview_wait < 0.0 && touch_wait < 0.0 && sky_light_source.is_empty() && !sun_shadows && !sky_near && !(sky_occlusion && sky_nx >= 2)) {
 				set_process_internal(false);
 			}
 		} break;
@@ -13865,16 +13973,18 @@ bool TerrainGenerator3D::apply_touch_ups() {
 	if (nx <= 0 || heights_generated.size() != uint32_t(nx * ny)) {
 		return false;
 	}
-	holes.clear();
 	// What changed: the brushes' and strokes' areas since the last pass, or everything when not known (a script's
 	// call, a brush added or removed without an area). _touch_up adds the water that moved.
 	last_touch_rect = touch_all ? Rect2() : touch_pending;
 	touch_pending = Rect2();
 	touch_all = false;
 	touching_up = true;
+	_result_changed();
 	emit_signal(SNAME("changing"));
+	holes.clear(); // After those who read them on workers have stopped.
 	_touch_up();
 	_bake_crest_weight();
+	_result_changed();
 	emit_signal(SNAME("generated"));
 	touching_up = false;
 	if (auto_water.is_valid() && !last_touch_water_same) {

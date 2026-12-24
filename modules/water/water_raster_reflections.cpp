@@ -29,6 +29,7 @@
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
 #include "scene/resources/sky.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 void WaterSkyReadback::request(RID p_sky, bool p_bake_irradiance, const Size2i &p_size) {
@@ -52,10 +53,10 @@ bool WaterSkyReadback::take(Ref<Image> &r_image) {
 	return true;
 }
 
-// Every directional, omni and spot light in the tree, found by one walk of the whole tree shared by all water
-// nodes and done at most every 15 process frames. Each water node searched the tree itself (once a second for
-// the sun, twice a second for lamps), and with dozens of water nodes in a valley the walks were about a tenth of
-// the main thread's frame. A light added since the last walk is seen at the next one, within a quarter second.
+// Every directional, omni and spot light in the tree (the group Light3D adds itself to), listed for all water nodes
+// at once at most every 15 process frames. This was a walk of the whole tree: in the valley, with dozens of waters,
+// still about a tenth of the main thread's time on foot, in single frames 60 ms longer than the rest. A light
+// added since the last list is seen at the next one, within a quarter second.
 static struct {
 	SceneTree *tree = nullptr;
 	uint64_t frame = 0;
@@ -75,9 +76,8 @@ static void _shared_lights_refresh(Node *p_node) {
 	shared_lights.valid = true;
 	shared_lights.directional.clear();
 	shared_lights.local.clear();
-	TypedArray<Node> lights = tree->get_root()->find_children("*", "Light3D", true, false);
-	for (int i = 0; i < lights.size(); i++) {
-		Object *o = lights[i];
+	const Vector<Node *> lights = tree->get_nodes_in_group(SNAME("_lights_3d"));
+	for (Node *o : lights) {
 		if (Object::cast_to<DirectionalLight3D>(o) != nullptr) {
 			shared_lights.directional.push_back(o->get_instance_id());
 		} else if (Object::cast_to<OmniLight3D>(o) != nullptr || Object::cast_to<SpotLight3D>(o) != nullptr) {
@@ -149,13 +149,32 @@ void WaterRasterReflections::free_shared() {
 	shared_lights.local.reset();
 }
 
+// Sets one of the values below on the material, unless it holds it already: a valley's rivers and lakes set all of them
+// every frame, and nearly none change.
+template <typename T>
+void WaterRasterReflections::_send(const Ref<ShaderMaterial> &p_material, const StringName &p_name, const T &p_value, Sent::Value<T> &r_sent) {
+	if (r_sent.known && r_sent.value == p_value) {
+		perf_feature_add(PERF_WATER_LIGHT_KEPT, 1);
+		return;
+	}
+	r_sent.known = true;
+	r_sent.value = p_value;
+	perf_feature_add(PERF_WATER_LIGHT_SENT, 1);
+	p_material->set_shader_parameter(p_name, p_value);
+}
+
 void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p_material, bool p_enabled, const Camera3D *p_camera) {
 	if (p_material.is_null() || p_node == nullptr || !p_node->is_inside_tree()) {
 		return;
 	}
-	p_material->set_shader_parameter("raster_reflections", p_enabled);
+	const bool other_material = sent.material != p_material->get_instance_id();
+	if (other_material) {
+		sent = Sent();
+		sent.material = p_material->get_instance_id();
+	}
+	p_material->set_shader_parameter(SNAME("raster_reflections"), p_enabled); // the node sets it too
 	if (!p_enabled) {
-		p_material->set_shader_parameter("raster_lamp_count", 0);
+		_send(p_material, SNAME("raster_lamp_count"), 0, sent.lamp_count);
 		return;
 	}
 	DirectionalLight3D *s = find_sun(p_node);
@@ -167,14 +186,17 @@ void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p
 		const Color c = s->get_color().srgb_to_linear() * s->get_param(Light3D::PARAM_ENERGY) * Math::PI;
 		irradiance = Vector3(c.r, c.g, c.b);
 	}
-	p_material->set_shader_parameter("raster_sun_travel", travel);
-	p_material->set_shader_parameter("raster_sun_irradiance", irradiance);
+	_send(p_material, SNAME("raster_sun_travel"), travel, sent.sun_travel);
+	_send(p_material, SNAME("raster_sun_irradiance"), irradiance, sent.sun_irradiance);
 
 	const Viewport *vp = p_node->get_viewport();
 	const Camera3D *cam = p_camera != nullptr ? p_camera : (vp != nullptr ? vp->get_camera_3d() : nullptr);
 	Ref<Environment> env = cam != nullptr ? cam->get_environment() : Ref<Environment>();
 	if (env.is_null() && p_node->get_world_3d().is_valid()) {
 		env = p_node->get_world_3d()->get_environment();
+	}
+	if (other_material && sky_texture.is_valid()) {
+		p_material->set_shader_parameter(SNAME("raster_sky_panorama"), sky_texture);
 	}
 	float energy = 0.0f;
 	if (env.is_valid() && env->get_background() == Environment::BG_SKY && env->get_sky().is_valid()) {
@@ -250,8 +272,8 @@ void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p
 		}
 		energy = sky_energy * env->get_bg_energy_multiplier();
 	}
-	p_material->set_shader_parameter("raster_sky_energy", energy);
-	p_material->set_shader_parameter("raster_sky_irradiance", sky_irradiance);
+	_send(p_material, SNAME("raster_sky_energy"), energy, sent.sky_energy);
+	_send(p_material, SNAME("raster_sky_irradiance"), sky_irradiance, sent.sky_irradiance);
 	_update_lamps(p_node, cam, p_material);
 }
 
@@ -260,7 +282,7 @@ void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p
 // so a moving torch or a swinging spot follows at once.
 void WaterRasterReflections::_update_lamps(Node3D *p_node, const Camera3D *p_camera, const Ref<ShaderMaterial> &p_material) {
 	if (p_camera == nullptr) {
-		p_material->set_shader_parameter("raster_lamp_count", 0);
+		_send(p_material, SNAME("raster_lamp_count"), 0, sent.lamp_count);
 		return;
 	}
 	const Vector3 cp = p_camera->get_global_position();
@@ -286,39 +308,35 @@ void WaterRasterReflections::_update_lamps(Node3D *p_node, const Camera3D *p_cam
 			}
 		}
 		found.sort();
-		for (uint32_t i = 0; i < MIN(found.size(), 4u); i++) {
+		for (uint32_t i = 0; i < MIN(found.size(), uint32_t(MAX_LAMPS)); i++) {
 			lamps.push_back(found[i].id);
 		}
 	}
-	PackedVector4Array pos;
-	PackedVector4Array dir;
-	PackedVector4Array color;
-	PackedFloat32Array rim;
-	pos.resize(4);
-	dir.resize(4);
-	color.resize(4);
-	rim.resize(4);
+	LampValues<Vector4> pos;
+	LampValues<Vector4> dir;
+	LampValues<Vector4> color;
+	LampValues<float> rim;
 	int count = 0;
 	for (const ObjectID &id : lamps) {
 		Light3D *light = ObjectDB::get_instance<Light3D>(id);
-		if (light == nullptr || !light->is_inside_tree() || !light->is_visible_in_tree() || count >= 4) {
+		if (light == nullptr || !light->is_inside_tree() || !light->is_visible_in_tree() || count >= MAX_LAMPS) {
 			continue;
 		}
 		const Transform3D xf = light->get_global_transform();
-		pos.set(count, Vector4(xf.origin.x, xf.origin.y, xf.origin.z, MAX(light->get_param(Light3D::PARAM_RANGE), 1e-3f)));
+		pos.v[count] = Vector4(xf.origin.x, xf.origin.y, xf.origin.z, MAX(light->get_param(Light3D::PARAM_RANGE), 1e-3f));
 		const Vector3 travel = -xf.basis.get_column(2).normalized();
 		const bool spot = Object::cast_to<SpotLight3D>(light) != nullptr;
 		const float cutoff = spot ? Math::cos(Math::deg_to_rad(light->get_param(Light3D::PARAM_SPOT_ANGLE))) : -2.0f;
-		dir.set(count, Vector4(travel.x, travel.y, travel.z, cutoff));
+		dir.v[count] = Vector4(travel.x, travel.y, travel.z, cutoff);
 		// Raster lights are pi x energy in irradiance at unit distance.
 		const Color c = light->get_color().srgb_to_linear() * light->get_param(Light3D::PARAM_ENERGY) * Math::PI;
-		color.set(count, Vector4(c.r, c.g, c.b, light->get_param(Light3D::PARAM_ATTENUATION)));
-		rim.set(count, spot ? light->get_param(Light3D::PARAM_SPOT_ATTENUATION) : 1.0f);
+		color.v[count] = Vector4(c.r, c.g, c.b, light->get_param(Light3D::PARAM_ATTENUATION));
+		rim.v[count] = spot ? light->get_param(Light3D::PARAM_SPOT_ATTENUATION) : 1.0f;
 		count++;
 	}
-	p_material->set_shader_parameter("raster_lamp_count", count);
-	p_material->set_shader_parameter("raster_lamp_pos", pos);
-	p_material->set_shader_parameter("raster_lamp_dir", dir);
-	p_material->set_shader_parameter("raster_lamp_color", color);
-	p_material->set_shader_parameter("raster_lamp_rim", rim);
+	_send(p_material, SNAME("raster_lamp_count"), count, sent.lamp_count);
+	_send(p_material, SNAME("raster_lamp_pos"), pos, sent.lamp_pos);
+	_send(p_material, SNAME("raster_lamp_dir"), dir, sent.lamp_dir);
+	_send(p_material, SNAME("raster_lamp_color"), color, sent.lamp_color);
+	_send(p_material, SNAME("raster_lamp_rim"), rim, sent.lamp_rim);
 }

@@ -9,7 +9,7 @@ share: "home-lights.jpg"
 - **4096 lights** (upstream 64): camera-following light grid with resampled importance sampling.
 - **Emissive surfaces as lights** (`rendering/pathtracing/emissive_lights`, `emissive_light_pool`): glowing meshes light the scene, their triangles picked by the light they send; the points light rays go to are drawn once a frame, before the trace.
 - **Light visibility memory** (`rendering/pathtracing/light_visibility_memory`): hidden lights stop taking samples.
-- **Radiance cache** (`rendering/pathtracing/radiance_cache`): bounces end on cached light, which fades soon after a lamp goes off or a door shuts.
+- **Radiance cache** (`rendering/pathtracing/radiance_cache`): bounces end on cached light, which fades soon after a lamp goes off or a door shuts. Short bounces among leaves and grass use smaller cells (`radiance_cache_fine_levels`), and a bounce that ends there can skip the hit shader (`radiance_cache_before_hit`, off by default).
 - **Transmission bounces** (`rendering/pathtracing/transmission_bounces`): glass, ice and water get their own bounce budget; matches 6 bounces in about 70% of the time, so icicles under an eave no longer go dark at the default 3.
 - **Light reuse** (`rendering/pathtracing/light_reuse`, off by default): ReSTIR DI reuses light samples across pixels and frames.
 - **Indirect light reuse** (`rendering/pathtracing/indirect_reuse`, off by default): ReSTIR GI; rooms and shade lit by bounced light are far less noisy at the same samples.
@@ -21,7 +21,7 @@ share: "home-lights.jpg"
 - **Inline shadow rays** (`rendering/pathtracing/inline_shadow_rays_auto`; `inline_shadow_call_batch`, `inline_shadow_rays_auto_batched`): shadow rays run inline when no material needs its own shadow test; custom shaders run theirs once after the walk.
 - **Shadow roulette** (`rendering/pathtracing/shadow_transmittance_roulette`): shadow rays through dense grass and other back-lit casters end early by Russian roulette.
 - **Bounce rate** (`rendering/pathtracing/bounce_ray_rate`): a share of the pixels light what their bounce rays hit each frame, in turn, for denoisers that gather light over frames.
-- **Thin casters** (`rendering/pathtracing/thin_shadow_ray_share`, `thin_shadow_share_by_throughput`, `ser_thin_shadow_hint`; `render_mode rt_thin_caster` in shaders): grass blades and herb leaves are opaque to the ray tracing hardware, and a share of the shadow rays, smaller after a bounce, still measures the light they let through.
+- **Thin casters** (`rendering/pathtracing/thin_shadow_light_by_material`, `thin_shadow_ray_share`, `thin_shadow_share_by_throughput`, `ser_thin_shadow_hint`; `render_mode rt_thin_caster` in shaders): grass blades and leaves are opaque to the ray tracing hardware, and the light they let through comes from their material, with no shader run; where a material can't tell it, a share of the shadow rays measures it.
 - **Sky rays by need** (`rendering/pathtracing/sky_ray_by_share`, `sky_light_sampling_by_need`): rays that check for open sky go mostly to the shade, where the sky's light counts, and are left out under an even sky, which the bounce ray finds by itself.
 - **Light on transparents** (`rendering/pathtracing/transparent_lighting/enabled`, `bounce`, `bounce_block`): transparents drawn over a path traced frame, such as rain, smoke and glass, take direct, sky and bounced light from a light grid, refreshed only where they are seen.
 

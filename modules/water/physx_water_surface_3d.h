@@ -921,6 +921,7 @@ private:
 	float measured_sigma = -1.0f; // the simulated sea's rms height (m), from the CPU grids; < 0 until read
 	int sigma_countdown = 0;
 	float shore_baked_height = -1.0f; // the swell height the shore waves were last baked for (m)
+	float shore_crest = 0.0f; // the highest a shore wave can stand over the still water (m)
 	float shore_baked_period = 8.0f; // and their period (s)
 	void _configure_cascades(const WaterSolver::Settings &p_base);
 	void _clear_cascades();
@@ -1069,6 +1070,7 @@ private:
 		SHADER_FEATURE_CONTACT_FOAM = 4,
 		SHADER_FEATURE_FLOW = 8,
 		SHADER_FEATURE_SHORE_GROUND = 16,
+		SHADER_FEATURE_VERTEX_NORMALS = 32, // the normal and foam per vertex
 	};
 	// Kept beside them in the world cache: the camera went under this water, so the next run compiles for it at load.
 	static constexpr uint32_t SEEN_UNDERWATER = 1 << 16;
@@ -1077,7 +1079,8 @@ private:
 	int features_settling = 0; // frames the surface still waits, undrawn, for its first step to settle its features
 	String features_cache_name; // this surface's piece of the world cache holding the features its last run ended with
 	void _seed_shader_features();
-	void _store_shader_features() const;
+	void _store_shader_features();
+	int64_t features_store_task = -1; // writes the file on a worker thread
 	String _water_src() const { return _water_src(shader_features); }
 	String _water_src(uint32_t p_features) const;
 	// Whether water_material still draws with this node's own shader. Asked every frame: the sources (hundreds of
@@ -1187,6 +1190,7 @@ private:
 	Vector2 mesh_offset; // see _update_mesh_offset()
 	void _update_mesh_offset();
 	void _update_cull_box();
+	float _wave_room() const;
 	Ref<Texture2DRD> ripple_height_tex;
 	Ref<Texture2DRD> ocean_height_tex;
 	Ref<Texture2DRD> ocean_fade_tex;

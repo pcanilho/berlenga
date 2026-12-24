@@ -124,8 +124,58 @@ the field stays where it was, hidden from other particles, and moves to the came
 first frame that has any. `docs/bench/rain/shelter_test.gd` starts rain and snow after a dry walk to a roof the field never
 saw. PERF_FEATURES counts `height_field_draws`, `height_field_ktris` and `shelter_idle`.
 
-Next, for a walk in rain: scroll the field and draw only the strip that comes in, as Unreal's virtual shadow map clipmaps
-render only the pages the camera's move reveals, with the plants' lighter levels.
+## The shelter while it rains (24 Dec)
+
+On the RTX 4090 (raster, valley, on foot, dry, before the section above) this height field took 151 to 405 ms of card time
+a frame, 278 on average, of about 320. Two reasons, and both held in rain after that fix:
+
+- Its pass set up no view for the GPU cull, so every copy of every plant tile it touches was drawn whole, at full detail.
+- It moved with the camera, and what stands still in it is kept only while it stands still.
+
+What it does now is what engines do for the sun's shadow, the same picture from another direction:
+
+- **Copies culled one by one, detail by the texel**, as a cascade's kept layer. A field of 20 m over 2,000 copies keeps 43.
+- **Steps instead of sliding.** The field snaps to 4 m in the world (`ShelterPlace`), larger by a step than what it covers.
+  Cascades snap to texels for steadiness, clipmaps (Unreal's virtual shadow maps) to pages to keep them. The first
+  update after a step draws straight into the kept layer when the last layer had been of use.
+- **What sways where it stands is kept** when it declares how far (`vertex_motion_bound`): grass and trees. Unreal stops such
+  materials from invalidating its shadow pages past a distance (`r.Shadow.Virtual.Cache.MaxMaterialPositionInvalidationRange`).
+  Drops land on a crown as it stood at the last step. What moves its vertices by an undeclared amount (waves, the
+  ground patch with its prints) and what goes places is drawn on every frame, over the layer.
+- **New plant tiles wait.** A walk brings and drops about a hundred grass tiles a second. A new one is drawn over the layer, and
+  one that has gone stays in it, until the layer is 30 frames old. Anything else that goes or changes has the layer
+  drawn again at once.
+
+Counted in the valley, 80 m on foot in rain, 400 frames, on lavapipe with the draws skipped: the whole field was drawn 62 times
+(`height_field_whole`), once in 1.3 m of way, where it was drawn in every frame. The render thread's preparation of the field went
+from 17 to 29 ms a frame to about 0.5. No plant tiles had arrived in that cloud run, only the grass, so it says nothing about the triangles saved,
+and there is no 4090 time yet.
+
+Counted again at 60 fps steps (`--fixed-fps 60`), 4 m/s, 4 to 23 plant tiles there:
+
+| | frames | draws a frame | drawn whole |
+|---|---|---|---|
+| rain, standing | 300 | 1.0 | 2 |
+| rain, walking | 300, 500 | 1.1 | 32, 30 |
+| snow after rain, standing (drips and flakes, a field each) | 300 | 2.0 | 4 |
+| snow after rain, walking | 300, 500 | 2.1 | 43, 61 |
+
+Most draws are only what moves, about 1.1 million triangles, nearly all of them the ground patch. The 4090 drew the old
+field's 780 million in about 180 ms, so by that rate a patch is a quarter of a millisecond (an estimate).
+
+**Plants that arrive.** VegetationField3D keeps the plants of several tiles in one MultiMesh, written when a tile comes or
+goes, and what was written counted as moving for 90 frames, as a shadow's casters do: up to 50 of them were drawn on every
+frame over a layer that could have held them. A MultiMesh now counts as moving for 8 frames, then waits for the layer's next
+drawing like a new one, unless it had been written in the 90 frames before: one written again and again stays among the
+moving ones. `docs/bench/rain/arrivals_test.gd`: one written once was drawn 91 times, now 31. The layer is
+still drawn again for tiles at most once in 30 frames.
+
+`docs/bench/rain/shelter_test.gd`: rain and snow each draw it 8 times in 30 m, and stop on the same roofs.
+`docs/bench/heightfield_cache` compares the field itself, texel for texel: kept against drawn whole (`--cache=0`), and copies
+culled against a node each (`--single`).
+
+Left: the ground patch round the player, a million triangles, is still drawn on every frame. A scrolling field (only the new
+strip drawn, as clipmaps do) would save more of each step.
 
 ## Step 4b: rain and drips on moving bodies (built 23 Nov; Paulo: PhysX for rain)
 

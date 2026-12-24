@@ -1123,6 +1123,7 @@ public:
 		bool pipeline_supported = false;
 		bool primitive_supported = false;
 		bool attachment_supported = false;
+		bool attachment_drawable = true; // The rate image can also be a color attachment.
 	};
 
 	struct FragmentDensityMapCapabilities {

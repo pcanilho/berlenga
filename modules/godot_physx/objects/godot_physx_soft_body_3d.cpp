@@ -42,14 +42,13 @@
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_enums.h"
 
+GodotPhysXSoftBody3D::StepCounts GodotPhysXSoftBody3D::step_counts;
+
 GodotPhysXSoftBody3D::~GodotPhysXSoftBody3D() {
 	pending_rebuilds.erase(this);
 	set_space(nullptr);
 	if (volume) {
 		memdelete(volume);
-	}
-	if (collision_sphere.is_valid()) {
-		PhysicsServer3D::get_singleton()->free_rid(collision_sphere);
 	}
 }
 
@@ -545,10 +544,10 @@ void GodotPhysXSoftBody3D::_update_normals_and_bounds() {
 	bounds = b;
 }
 
-// One physics query per vertex per frame -- the expensive part -- caching each
-// contact as a plane. _resolve_contacts() then re-projects against those cached
-// planes every substep for free, which is what stops a fast body tunnelling
-// through thin geometry (a once-per-frame push can't).
+// Every point's contact with the rigid world, cached as a plane that
+// _resolve_contacts() projects onto. The colliders within reach of the whole
+// body are looked up once and each point is tested against those alone, so a
+// body in the open costs one query.
 void GodotPhysXSoftBody3D::_refresh_contacts() {
 	const int n = solver.vertex_count();
 	contact_n.resize(n);
@@ -559,47 +558,37 @@ void GodotPhysXSoftBody3D::_refresh_contacts() {
 	}
 	contact_count = 0;
 
-	if (!space) {
+	GodotPhysXDirectSpaceState3D *ss = space ? static_cast<GodotPhysXDirectSpaceState3D *>(space->get_direct_state()) : nullptr;
+	if (!ss || n == 0) {
 		return;
 	}
-	PhysicsDirectSpaceState3D *ss = space->get_direct_state();
-	if (!ss) {
-		return;
-	}
-	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
-	const float radius = MAX(solver.vertex_radius(), 0.02f);
-	if (collision_sphere.is_null()) {
-		collision_sphere = ps->sphere_shape_create();
-	}
-	ps->shape_set_data(collision_sphere, radius);
-
-	PhysicsDirectSpaceState3D::ShapeParameters params;
-	params.shape_rid = collision_sphere;
-	params.collision_mask = collision_mask;
-	params.collide_with_bodies = true;
-	params.collide_with_areas = false;
-	params.exclude = collision_exceptions;
-
 	const LocalVector<Vector3> &pos = solver.get_positions();
+	const float radius = MAX(solver.vertex_radius(), 0.02f);
+	AABB box(pos[0], Vector3());
+	for (int i = 1; i < n; i++) {
+		box.expand_to(pos[i]);
+	}
+	ss->find_near_shapes(box.grow(radius), collision_mask, collision_exceptions, near_shapes);
+	step_counts.points += n;
+	step_counts.colliders += near_shapes.entries.size();
+	if (near_shapes.entries.is_empty()) {
+		return;
+	}
+
 	for (int i = 0; i < n; i++) {
 		if (solver.is_pinned(i)) {
 			continue;
 		}
-		params.transform = Transform3D(Basis(), pos[i]);
-		PhysicsDirectSpaceState3D::ShapeRestInfo info;
-		if (!ss->rest_info(params, &info)) {
+		step_counts.points_tested++;
+		Vector3 normal;
+		real_t depth;
+		if (!near_shapes.sphere_contact(pos[i], radius, normal, depth)) {
 			continue;
 		}
-		// rest_info reports info.point = query_center - normal * penetration, so
-		// penetration = (pos - info.point) . normal (> 0 while overlapping). Cache
-		// the actual surface plane -- point on the surface + its outward normal --
-		// so _resolve_contacts() can keep the vertex on the outside all frame
-		// even as it moves.
-		const float penetration = (pos[i] - info.point).dot(info.normal);
-		contact_n[i] = info.normal;
-		contact_p[i] = pos[i] + info.normal * penetration; // point on the surface
+		contact_n[i] = normal;
+		contact_p[i] = pos[i] + normal * depth; // on the collider's surface
 		contact_hit[i] = 1;
-		if (penetration > 0.0f) {
+		if (depth > 0.0f) {
 			contact_count++;
 		}
 	}
@@ -628,21 +617,23 @@ void GodotPhysXSoftBody3D::_resolve_contacts() {
 	}
 }
 
-void GodotPhysXSoftBody3D::step(double p_delta, const Vector3 &p_gravity) {
-	if (using_gpu) {
-		return; // the PxDeformableVolume advances inside px_scene->simulate()
-	}
-	// Wait for the node to hand us its world transform -- stepping from the
-	// mesh-local rest pose would drop the body through the floor and the
-	// collision pass would then fling it out.
-	if (!mesh_ready || !placed || p_delta <= 0.0) {
-		return;
-	}
+bool GodotPhysXSoftBody3D::can_step() const {
+	// Not before the node has handed over its world transform: stepping from
+	// the mesh-local rest pose would drop the body through the floor, and the
+	// collision pass would then fling it out. A GPU body advances inside
+	// px_scene->simulate().
+	return !using_gpu && mesh_ready && placed;
+}
+
+void GodotPhysXSoftBody3D::solve(double p_delta, const Vector3 &p_gravity) {
 	solver.step((float)p_delta, p_gravity, Vector3());
-	// One contact query per frame, then project positions out. The max_speed
-	// clamp keeps a body slow enough that this once-per-frame pass still catches
-	// it before it tunnels through thin geometry; a per-substep re-query is too
-	// expensive at useful body counts.
+}
+
+void GodotPhysXSoftBody3D::finish_step() {
+	// One contact pass per step, then project positions out. The max_speed
+	// clamp keeps a body slow enough that this still catches it before it
+	// tunnels through thin geometry.
+	step_counts.bodies++;
 	_refresh_contacts();
 	_resolve_contacts();
 	_damp_rigid_drift();
