@@ -3207,6 +3207,7 @@ void RenderingDeviceGraph::begin() {
 	command_list_nodes.clear();
 	read_slice_list_nodes.clear();
 	write_slice_list_nodes.clear();
+	discardable_attachments.clear();
 	command_count = 0;
 	command_label_count = 0;
 	command_timestamp_index = -1;
@@ -4072,13 +4073,16 @@ void RenderingDeviceGraph::add_draw_list_end() {
 				bool resource_has_parent = resource_tracker->parent != nullptr;
 				ResourceTracker *search_tracker = resource_has_parent ? resource_tracker->parent : resource_tracker;
 				search_tracker->reset_if_outdated(tracking_frame);
-				bool resource_was_modified_this_frame = search_tracker->write_command_or_list_index >= 0;
+				bool resource_was_modified_this_frame = search_tracker->write_command_or_list_index >= 0 || carried_attachments.has(search_tracker);
 				load_ops[i] = resource_was_modified_this_frame ? RDD::ATTACHMENT_LOAD_OP_LOAD : RDD::ATTACHMENT_LOAD_OP_DONT_CARE;
 			} else {
 				load_ops[i] = RDD::ATTACHMENT_LOAD_OP_LOAD;
 			}
 
 			store_ops[i] = resource_tracker->is_discardable ? RDD::ATTACHMENT_STORE_OP_DONT_CARE : RDD::ATTACHMENT_STORE_OP_STORE;
+			if (resource_tracker->is_discardable) {
+				discardable_attachments.push_back(resource_tracker->parent != nullptr ? resource_tracker->parent : resource_tracker);
+			}
 		} else {
 			load_ops[i] = RDD::ATTACHMENT_LOAD_OP_DONT_CARE;
 			store_ops[i] = RDD::ATTACHMENT_STORE_OP_DONT_CARE;
@@ -4303,6 +4307,23 @@ void RenderingDeviceGraph::end_label() {
 	if (!command_label_stack.is_empty()) {
 		command_label_index = command_label_stack[command_label_stack.size() - 1];
 		command_label_stack.resize(command_label_stack.size() - 1);
+	}
+}
+
+void RenderingDeviceGraph::carry_discardable_attachments() {
+	for (uint32_t i = 0; i < command_count; i++) {
+		RecordedDrawListCommand *command = reinterpret_cast<RecordedDrawListCommand *>(&command_data[command_data_offsets[i]]);
+		if (command->type != RecordedCommand::TYPE_DRAW_LIST) {
+			continue;
+		}
+		for (uint32_t j = 0; j < command->trackers_count; j++) {
+			if (command->trackers()[j] != nullptr) {
+				command->store_ops()[j] = RDD::ATTACHMENT_STORE_OP_STORE;
+			}
+		}
+	}
+	for (const ResourceTracker *tracker : discardable_attachments) {
+		carried_attachments.insert(tracker);
 	}
 }
 

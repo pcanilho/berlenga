@@ -2476,7 +2476,7 @@ protected:
 public:
 	void _free_internal(RID p_id);
 	void _begin_frame(bool p_presented = false);
-	void _end_frame();
+	void _end_frame(bool p_frame_goes_on = false);
 	void _execute_frame(bool p_present);
 	void _stall_for_frame(uint32_t p_frame);
 	void _stall_for_previous_frames();
