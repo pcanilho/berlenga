@@ -5273,6 +5273,7 @@ void RenderForwardMobile::_update_dirty_geometry_instances() {
 
 // Whether meshes that nothing has drawn yet should expect a view like this one. A small view may have the screen's format
 // and other samples (a map, a portrait), so a change of samples counts only from the frame's largest view.
+// (An off-screen view larger than the screen is taken for it: what loads meanwhile then waits for its first draw.)
 bool RenderForwardMobile::_draws_as_root(PipelineTarget p_target, RD::TextureSamples p_samples, const Size2i &p_size) {
 	if (p_target != root_pipeline_target) {
 		return false;
