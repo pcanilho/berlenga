@@ -2579,6 +2579,10 @@ void MaterialStorage::shader_take_code(RID p_shader, RID p_from) {
 	SWAP(shader->code_rt, from->code_rt);
 	SWAP(shader->code_rt_hash, from->code_rt_hash);
 	SWAP(shader->code_rt_hash_b, from->code_rt_hash_b);
+	SWAP(shader->rt_named_features, from->rt_named_features);
+	SWAP(shader->calls_camera_cutout, from->calls_camera_cutout);
+	_shader_update_rt_named(from);
+	_shader_update_rt_named(shader);
 	_shadow_globals_update(p_from, from->data);
 	_shadow_globals_update(p_shader, shader->data);
 
