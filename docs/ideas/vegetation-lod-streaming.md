@@ -139,13 +139,15 @@ several times its own ground, and its neighbours place the same plants again. Wh
 a job now takes a block of 2 x 2 or 4 x 4 and the halo is shared. No block is wider than it is far away, so the ground at the
 camera still comes a tile at a time: a first version without that rule filled the field sooner but showed the nearest ground
 12 s late. Every tile comes out the same (331 of 331 hashes). Three jumps in a 256 m map with `make_floor()`, flowering grasses,
-heath and six herbs, 8 m tiles, 80 m radius, 2 ms budget, 4 cloud cores:
+heath and six herbs, 8 m tiles, 80 m radius, 2 ms budget, 4 cloud cores, means of six runs each:
 
 | | Whole field, before | After | First tile, before | After | Nine nearest, before | After |
 |---|---|---|---|---|---|---|
-| Start | 34.1 s | 22.1 s | 3.6 s | 3.4 s | 4.3 s | 4.3 s |
-| Jump of 170 m | 30.4 s | 17.7 s | 0.41 s | 0.34 s | 0.77 s | 0.80 s |
-| Jump of 82 m | 10.3 s | 5.4 s | 0.14 s | 0.16 s | 0.38 s | 0.69 s |
+| Start | 32.3 s | 20.0 s | 3.2 s | 3.3 s | 3.9 s | 3.9 s |
+| Jump of 170 m | 29.0 s | 17.1 s | 0.34 s | 0.30 s | 0.72 s | 0.65 s |
+| Jump of 82 m | 11.4 s | 4.0 s | 0.18 s | 0.19 s | 0.40 s | 0.46 s |
+
+In one run of an earlier ten, the nine nearest tiles took 4.2 s after the last jump. It did not come back in these twelve.
 
 Measured (`--stream-cost`: 1 km map, trees with crowns over the 12-species oak floor from
 `make_floor()`, 16 m tiles, 200 m radius, running at 6 m/s, 4 cloud cores): about 600 tiles and
