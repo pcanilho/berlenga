@@ -72,6 +72,7 @@ void RenderSceneBuffersRD::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_render_target"), &RenderSceneBuffersRD::get_render_target);
 	ClassDB::bind_method(D_METHOD("get_view_count"), &RenderSceneBuffersRD::get_view_count);
 	ClassDB::bind_method(D_METHOD("get_internal_size"), &RenderSceneBuffersRD::get_internal_size);
+	ClassDB::bind_method(D_METHOD("get_render_size"), &RenderSceneBuffersRD::get_render_size);
 	ClassDB::bind_method(D_METHOD("get_target_size"), &RenderSceneBuffersRD::get_target_size);
 	ClassDB::bind_method(D_METHOD("get_scaling_3d_mode"), &RenderSceneBuffersRD::get_scaling_3d_mode);
 	ClassDB::bind_method(D_METHOD("get_fsr_sharpness"), &RenderSceneBuffersRD::get_fsr_sharpness);
@@ -361,7 +362,11 @@ RID RenderSceneBuffersRD::create_texture_from_format(const StringName &p_context
 	NamedTexture &named_texture = named_textures[key];
 	named_texture.format = p_texture_format;
 	named_texture.is_unique = p_unique;
-	named_texture.texture = RD::get_singleton()->texture_create(p_texture_format, p_view);
+
+	// Under dynamic resolution a frame fills only a part of its buffers, and passes filter right up to that part's edge.
+	RD::TextureFormat format = p_texture_format;
+	format.clear_on_first_use = !format.is_discardable;
+	named_texture.texture = RD::get_singleton()->texture_create(format, p_view);
 
 	Array arr = { p_context, p_texture_name };
 	RD::get_singleton()->set_resource_name(named_texture.texture, String("RenderBuffer {0}/{1}").format(arr));

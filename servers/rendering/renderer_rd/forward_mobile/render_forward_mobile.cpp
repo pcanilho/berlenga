@@ -1164,17 +1164,19 @@ void RenderForwardMobile::_volumetric_fog_update(RenderDataRD *p_render_data) {
 const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDataRD *p_render_data, bool p_depth_override) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	const RID env = p_render_data->environment;
-	if (rb->get_view_count() != 1 || p_render_data->scene_data->view_count != 1) {
-		return "several views";
+	if (rb->get_view_count() != p_render_data->scene_data->view_count) {
+		return "views the buffers don't have";
 	}
-	if (p_render_data->scene_data->calculate_motion_vectors || p_depth_override) {
-		return "motion vectors or a depth override";
+	if (p_render_data->scene_data->calculate_motion_vectors) {
+		return "motion vectors";
+	}
+	// A headset takes the depth's part with the colour's (XRInterface::set_drawn_region), but only where the part itself
+	// is what it shows, not where an upscaler stretches the colour.
+	if (p_depth_override && !(rb->get_view_count() > 1 && rb->get_scaling_3d_mode() == RSE::VIEWPORT_SCALING_3D_MODE_OFF)) {
+		return "a depth override";
 	}
 	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
 		return "variable rate shading";
-	}
-	if (rb->get_screen_space_aa() == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA) {
-		return "SMAA";
 	}
 	if (get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 		return "a debug draw";
@@ -1187,13 +1189,8 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 			return "a canvas background";
 		}
 	}
-	if (RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes)) {
-		return "depth of field";
-	}
-	for (int t = 0; t < RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX; t++) {
-		if (_has_compositor_effect(RSE::CompositorEffectCallbackType(t), p_render_data)) {
-			return "a compositor effect";
-		}
+	if (_compositor_effects_hold_render_size(p_render_data)) {
+		return "a compositor effect without supports_dynamic_resolution";
 	}
 	return nullptr;
 }

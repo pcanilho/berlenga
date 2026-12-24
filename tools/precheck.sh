@@ -423,6 +423,72 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	done
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/xr_smoke/project.godot ]; then
+	echo "== smoke: dynamic resolution in VR (Mobile, both views, a part against views of that size)"
+	bench_snapshot docs/bench/xr_smoke
+	x_fail=""; cmp_out=""
+	for up in "" gsr; do
+		for run in part native; do
+			log="$OUT/smoke_xr_dynres_$run$up.log"
+			size=320x176; [ "$run$up" = native ] && size=240x132 # The views' own size without an upscaler.
+			launch_watched 900 300 "$log" "$BAD_XR|DYNRES (held|off)" "" env VK_ICD_FILENAMES=$ICD $([ $run = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
+				--path docs/bench/xr_smoke --rendering-driver vulkan --rendering-method mobile --resolution $size -- \
+				--frames=6 --$run=0.75 ${up:+--$up} --out="$OUT/smoke_xr_dynres_$run$up"
+			rc=$?
+			if [ $rc -ne 0 ] || grep -qE "$BAD_XR" "$log" || ! grep -q '^XR_SMOKE done' "$log"; then
+				x_fail="$x_fail $run$up(rc=$rc)"
+			fi
+		done
+		grep -q 'DYNRES forced scale' "$OUT/smoke_xr_dynres_part$up.log" || x_fail="$x_fail never_scaled$up"
+		cmp_out="$cmp_out
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_xr_dynres_part$up" "$OUT/smoke_xr_dynres_native$up" noglow glow ssao glass smaa dof --min-psnr 38)"
+	done
+	bench_restore docs/bench/xr_smoke
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' FAIL' && x_fail="$x_fail stills"
+	if [ -n "$x_fail" ]; then
+		result FAIL "smoke dynamic resolution in VR:$x_fail (see $OUT/smoke_xr_dynres_*.log)"
+	else
+		result PASS "smoke dynamic resolution in VR (12 stills against views of that size)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dynres_effects/project.godot ]; then
+	echo "== smoke: dynamic resolution with the engine's own compositor effects (Mobile, a part against buffers of that size)"
+	# (gas is run by hand: lavapipe's 16-bit floats are off here, see docs/bench/dynres_effects/main.gd)
+	bench_snapshot docs/bench/dynres_effects
+	e_fail=""
+	for run in part native; do
+		log="$OUT/smoke_dynres_effects_$run.log"
+		launch_watched 900 300 "$log" "$BAD_XR|DYNRES (held|off)" "" env VK_ICD_FILENAMES=$ICD $([ $run = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
+			--path docs/bench/dynres_effects --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
+			--shots=none,dirt,flare,shafts,fluid --frames=20 --$run=0.75 --out="$OUT/smoke_dynres_effects_$run"
+		rc=$?
+		if grep -q "PhysX.*not declared\|Identifier \"PhysX" "$log"; then
+			e_fail=skip; break
+		fi
+		if [ $rc -ne 0 ] || grep -qE "$BAD_XR" "$log" || ! grep -q '^DYNRES_EFFECTS done' "$log"; then
+			e_fail="$e_fail $run(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/dynres_effects
+	if [ "$e_fail" = skip ]; then
+		result SKIP "smoke dynamic resolution with compositor effects (this build has no PhysX module)"
+	else
+		# The flare and the dirt blur in textures of the full size's quarter, so they stay nearer the full picture than a
+		# frame of the smaller size does; the fluid's particles land a little differently each run.
+		cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_native" none shafts dirt --min-psnr 42)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_native" flare fluid --min-psnr 30)"
+		echo "$cmp_out"
+		echo "$cmp_out" | grep -q ' FAIL' && e_fail="$e_fail stills"
+		if [ -n "$e_fail" ]; then
+			result FAIL "smoke dynamic resolution with compositor effects:$e_fail (see $OUT/smoke_dynres_effects_*.log)"
+		else
+			result PASS "smoke dynamic resolution with compositor effects (5 stills against buffers of that size)"
+		fi
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_smoke/project.godot ]; then
 	echo "== smoke: Mobile renderer stills against Forward+, Compatibility errors (lavapipe, #613)"
 	# Nothing else drew with the Mobile renderer, so its breaks showed up only on a phone (PREV_TIME left unnamed, the
@@ -431,7 +497,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_snapshot docs/bench/mobile_smoke
 	m_fail=""
 	# SDFGI in its own launch: llvmpipe's optimiser darkens the Mobile SDFGI sun shadow, GALLIVM_PERF=nopt draws it right.
-	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog|" "mobile|sdfgi,skygi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog|" "forward_plus|sdfgi,skygi|nopt" "gl_compatibility|lit|"; do
+	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof|" "mobile|sdfgi,skygi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof|" "forward_plus|sdfgi,skygi|nopt" "gl_compatibility|lit|"; do
 		IFS='|' read -r method shots perf <<<"$run"
 		name=smoke_mobile_${method}_${shots%%,*}
 		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
@@ -447,7 +513,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	for part in part native; do
 		launch_watched 900 300 "$OUT/smoke_mobile_dynres_$part.log" "$BAD_M|DYNRES held" "" env VK_ICD_FILENAMES=$ICD $([ $part = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
 			--path docs/bench/mobile_smoke --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
-			--shots=msaa,ssao,cutout,glow,screen,fxaa --$part=0.75 --out="$OUT/smoke_mobile_dynres_$part"
+			--shots=msaa,ssao,cutout,glow,screen,fxaa,smaa,dof,effect --$part=0.75 --out="$OUT/smoke_mobile_dynres_$part"
 		rc=$?
 		if [ $rc -ne 0 ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/smoke_mobile_dynres_$part.log"; then
 			m_fail="$m_fail dynres_$part(rc=$rc)"
@@ -460,6 +526,11 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ $rc -ne 0 ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/smoke_mobile_uncached.log"; then
 		m_fail="$m_fail uncached(rc=$rc)"
 	fi
+	# A compositor effect that doesn't say it supports dynamic resolution must hold the frame at the full size, and say so.
+	launch_watched 900 300 "$OUT/smoke_mobile_dynres_undeclared.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD BERLENGA_DYNRES_FORCE=0.75 xvfb-run -a "$GODOT" \
+		--path docs/bench/mobile_smoke --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
+		--shots=effect --part=0.75 --undeclared --out="$OUT/smoke_mobile_dynres_undeclared"
+	grep -q 'DYNRES held.*supports_dynamic_resolution' "$OUT/smoke_mobile_dynres_undeclared.log" || m_fail="$m_fail dynres_undeclared"
 	# A material that arrives while SSAO is on, and the casters of the lights' first kept shadow layers, have their
 	# pipelines compiled ahead, not at their first draw.
 	[ "$(grep -c 'pipelines compiled at draw time: 0$' "$OUT/smoke_mobile_mobile_lit.log")" = 2 ] || m_fail="$m_fail late_pipelines"
@@ -469,21 +540,21 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows
 	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22,
 	# fog with half the sky's light 21, the sky read back twice as bright 15,
-	# lamps' kept shadows of a plant's near and far forms together 23.
+	# lamps' kept shadows of a plant's near and far forms together 23, depth of field softening what is in focus 33.
 	cmp_out="$cmp_out
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout ranges skyfog skybake --min-psnr 38)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout ranges skyfog skybake dof --min-psnr 38)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" smoke=smokelocal --min-psnr 30)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" formsnear=near formsfar=farform --min-psnr 36)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_forward_plus" "$OUT/smoke_mobile_forward_plus" formsnear=near formsfar=farform --min-psnr 36)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_uncached" "$OUT/smoke_mobile_uncached" formsnear=near formsfar=farform --min-psnr 36)
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" wire smoke --min-psnr 28)
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/smoke_mobile_dynres_native" msaa ssao cutout glow screen fxaa --min-psnr 38)"
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/smoke_mobile_dynres_native" msaa ssao cutout glow screen fxaa smaa dof effect --min-psnr 38)"
 	echo "$cmp_out"
 	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
 	if [ -n "$m_fail" ]; then
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
-		result PASS "smoke Mobile renderer (21 stills against Forward+ or their own reference, 6 at dynamic resolution, Compatibility drew, no shader or graph errors)"
+		result PASS "smoke Mobile renderer (22 stills against Forward+ or their own reference, 9 at dynamic resolution, Compatibility drew, no shader or graph errors)"
 	fi
 fi
 

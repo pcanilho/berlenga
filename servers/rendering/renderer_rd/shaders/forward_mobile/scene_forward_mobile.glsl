@@ -184,22 +184,29 @@ layout(location = 13) out highp vec4 prev_screen_position;
 
 #ifdef USE_MULTIVIEW
 #extension GL_EXT_multiview : enable
+#endif
+
+// As the fragment stage's: a screen or depth texture read in vertex() too, with dynamic resolution.
+vec2 part_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
+	}
+	return uv;
+}
+
+#ifdef USE_MULTIVIEW
 #define ViewIndex gl_ViewIndex
 vec3 multiview_uv(vec2 uv) {
-	return vec3(uv, ViewIndex);
+	return vec3(part_uv(uv), ViewIndex);
 }
 ivec3 multiview_uv(ivec2 uv) {
 	return ivec3(uv, int(ViewIndex));
 }
 #else // USE_MULTIVIEW
 #define ViewIndex 0
-// As the fragment stage's: a screen or depth texture read in vertex() too, with dynamic resolution.
 vec2 multiview_uv(vec2 uv) {
-	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
-	if (any(lessThan(share, vec2(1.0)))) {
-		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
-	}
-	return uv;
+	return part_uv(uv);
 }
 ivec2 multiview_uv(ivec2 uv) {
 	return uv;
@@ -1074,23 +1081,30 @@ vec4 textureArray_bicubic(texture2DArray tex, vec3 uv, vec2 texture_size) {
 
 #ifdef USE_MULTIVIEW
 #extension GL_EXT_multiview : enable
+#endif
+
+// A screen, depth or AO texture lookup's UV: the view's UV, scaled with dynamic resolution to the rendered part's
+// share of the buffers and kept half a texel inside it, as on Forward+. Here screen_pixel_size is the part's.
+vec2 part_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
+	}
+	return uv;
+}
+
+#ifdef USE_MULTIVIEW
 #define ViewIndex gl_ViewIndex
 vec3 multiview_uv(vec2 uv) {
-	return vec3(uv, ViewIndex);
+	return vec3(part_uv(uv), ViewIndex);
 }
 ivec3 multiview_uv(ivec2 uv) {
 	return ivec3(uv, int(ViewIndex));
 }
 #else // USE_MULTIVIEW
 #define ViewIndex 0
-// A screen, depth or AO texture lookup's UV: the view's UV, scaled with dynamic resolution to the rendered part's
-// share of the buffers and kept half a texel inside it, as on Forward+. Here screen_pixel_size is the part's.
 vec2 multiview_uv(vec2 uv) {
-	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
-	if (any(lessThan(share, vec2(1.0)))) {
-		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
-	}
-	return uv;
+	return part_uv(uv);
 }
 ivec2 multiview_uv(ivec2 uv) {
 	return uv;

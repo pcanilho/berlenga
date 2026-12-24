@@ -3183,6 +3183,11 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 
 	// Create.
 
+	const bool clear_on_first_use = format.clear_on_first_use && data.is_empty() && !(format.usage_bits & TEXTURE_USAGE_TRANSIENT_BIT);
+	if (clear_on_first_use && !(format.usage_bits & TEXTURE_USAGE_CAN_COPY_TO_BIT)) {
+		forced_usage_bits |= TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	}
+
 	Texture texture;
 	format.usage_bits |= forced_usage_bits;
 	texture.driver_id = driver->texture_create(format, tv);
@@ -3208,6 +3213,7 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 		// Check if a clear for this texture must be performed the first time it's used if the driver requires explicit clears after initialization.
 		texture.pending_clear = !texture.has_initial_data && (format.usage_bits & (TEXTURE_USAGE_STORAGE_BIT | TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
 	}
+	texture.pending_clear = texture.pending_clear || clear_on_first_use;
 
 	if ((format.usage_bits & (TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT))) {
 		texture.read_aspect_flags.set_flag(RDD::TEXTURE_ASPECT_DEPTH_BIT);
@@ -4096,7 +4102,7 @@ void RenderingDevice::_texture_check_pending_clear(RID p_texture_rid, Texture *p
 	}
 
 	if (p_texture != nullptr && clear) {
-		if (p_texture->usage_flags & TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+		if (p_texture->usage_flags & (TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | TEXTURE_USAGE_DEPTH_RESOLVE_ATTACHMENT_BIT)) {
 			_texture_clear_depth_stencil(p_texture_rid, p_texture, 0.0f, 0, 0, p_texture->mipmaps, 0, p_texture->layers);
 		} else {
 			_texture_clear_color(p_texture_rid, p_texture, Color(), 0, p_texture->mipmaps, 0, p_texture->layers);

@@ -6304,6 +6304,9 @@
 		<constant name="COMPOSITOR_EFFECT_FLAG_NEEDS_SEPARATE_SPECULAR" value="16" enum="CompositorEffectFlags">
 			The rendering effect requires specular data to be separated out (Forward+ only).
 		</constant>
+		<constant name="COMPOSITOR_EFFECT_FLAG_DYNAMIC_RESOLUTION" value="32" enum="CompositorEffectFlags">
+			The rendering effect works on the part of the render buffers a frame is drawn in, so dynamic resolution can stay on while it runs. See [member CompositorEffect.supports_dynamic_resolution].
+		</constant>
 		<constant name="COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE" value="0" enum="CompositorEffectCallbackType">
 			The callback is called before our opaque rendering pass, but after depth prepass (if applicable).
 		</constant>
