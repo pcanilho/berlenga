@@ -120,7 +120,9 @@ private:
 	} adaptive_shader;
 
 	bool adaptive_available = false;
-	RID adaptive_stats_buffer; // BERLENGA_VRS_STATS: tiles per rate texel value
+	static constexpr uint32_t RATE_VALUES = 16; // Of a tile in the rate image.
+	static void _rates_counted(const PackedByteArray &p_counts);
+	RID adaptive_stats_buffer; // Tiles per rate texel value, for BERLENGA_VRS_STATS and the performance counters.
 	bool adaptive_stats = false;
 	RID adaptive_moved_buffer; // ADAPTIVE_MOVE's result, read by the ADAPTIVE_RATE after it
 	uint32_t adaptive_moved_tiles = 0;

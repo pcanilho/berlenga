@@ -1727,8 +1727,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 void RenderingDeviceDriverVulkan::_choose_vrs_capabilities() {
 	// Adaptive rates (Viewport.VRS_ADAPTIVE) go by tile, as the shading rate attachment does; the density map is read
 	// per bin. So outside OpenXR (its hooks are set by now) a project in that mode takes the attachment on Qualcomm too.
-	// SceneTree defines the setting, off by default, after the device exists: until then only a project that sets it has it.
-	const bool adaptive = VulkanHooks::get_singleton() == nullptr && ProjectSettings::get_singleton()->has_setting("rendering/vrs/mode") && int(GLOBAL_GET("rendering/vrs/mode")) == RSE::VIEWPORT_VRS_ADAPTIVE;
+	const bool adaptive = VulkanHooks::get_singleton() == nullptr && int(GLOBAL_GET("rendering/vrs/mode")) == RSE::VIEWPORT_VRS_ADAPTIVE;
 	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM && !adaptive;
 	if (fdm_capabilities.attachment_supported && (!fsr_capabilities.attachment_supported || prefer_fdm_on_qualcomm)) {
 		// If available, we prefer using fragment density maps on Qualcomm as they adjust tile distribution when using

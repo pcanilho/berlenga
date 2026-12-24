@@ -4926,7 +4926,10 @@
 			With [b]Adaptive[/b] VRS, the contrast threshold [code]t[/code] of the just-noticeable difference: a tile shades at half rate along an axis when the estimated error of doing so is below [code]t * (mean luminance + environment luminance)[/code], and at quarter rate when 2.13 times that error is (never under a temporal upscaler such as DLSS). Lower keeps more of the frame at full rate. [code]0[/code] shades everything at full rate (an off switch that is read every frame).
 		</member>
 		<member name="rendering/vrs/mode" type="int" setter="" getter="" default="0">
-			Set the default Variable Rate Shading (VRS) mode for the main viewport. See [member Viewport.vrs_mode] to change this at runtime, and [enum Viewport.VRSMode] for possible values. [b]Adaptive[/b] shades flat, low-contrast areas at a coarser rate; [b]Disabled[/b] (the default) attaches no shading rate image at all.
+			Set the default Variable Rate Shading (VRS) mode for the main viewport. See [member Viewport.vrs_mode] to change this at runtime, and [enum Viewport.VRSMode] for possible values. [b]Adaptive[/b] shades flat, low-contrast areas at a coarser rate; [b]Disabled[/b] (the default on computers, see [member rendering/vrs/mode.mobile] for phones) attaches no shading rate image at all.
+		</member>
+		<member name="rendering/vrs/mode.mobile" type="int" setter="" getter="" default="3">
+			Mobile override for [member rendering/vrs/mode]: [b]Adaptive[/b], where the GPU can choose the rate tile by tile (Adreno 710 and later, Mali-G615 and later, Xclipse 530 and later). Elsewhere nothing changes. A project that sets [member rendering/vrs/mode] itself, but not this override, keeps its own mode on phones too.
 		</member>
 		<member name="rendering/vrs/texture" type="String" setter="" getter="" default="&quot;&quot;">
 			If [member rendering/vrs/mode] is set to [b]Texture[/b], this is the path to default texture loaded as the VRS image.

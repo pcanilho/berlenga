@@ -31,11 +31,13 @@
 #include "vrs.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_perf_features.h"
 
 #ifndef XR_DISABLED
 #include "servers/xr/xr_interface.h"
@@ -254,7 +256,9 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	if (p_render_buffers->get_use_taa() || RSE::scaling_3d_mode_type(p_render_buffers->get_scaling_3d_mode()) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
 		flags |= ADAPTIVE_FLAG_ACCUMULATED;
 	}
-	if (adaptive_stats) {
+	// The counts of RenderingServer.get_perf_feature_counters(), in a frame that was asked for them.
+	const bool count = !adaptive_stats && perf_feature_take_readback(PERF_READBACK_RATES);
+	if (adaptive_stats || count) {
 		flags |= ADAPTIVE_FLAG_STATS;
 	}
 	push_constant.flags = flags;
@@ -321,6 +325,9 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	}
 
 	RD::get_singleton()->draw_command_begin_label("VRS Adaptive Rate");
+	if (count) {
+		RD::get_singleton()->buffer_clear(adaptive_stats_buffer, 0, RATE_VALUES * sizeof(uint32_t));
+	}
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, adaptive_shader.pipelines[ADAPTIVE_RATE]);
 	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_tiles, u_depth, u_rate, u_stats, u_moved, u_carried), 0);
@@ -329,7 +336,27 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	RD::get_singleton()->compute_list_end();
 	RD::get_singleton()->draw_command_end_label();
 
+	if (count) {
+		RD::get_singleton()->buffer_get_data_async(adaptive_stats_buffer, callable_mp_static(&VRS::_rates_counted), 0, RATE_VALUES * sizeof(uint32_t));
+	}
+
 	p_render_buffers->set_vrs_adaptive_rated_frame(frame);
+}
+
+void VRS::_rates_counted(const PackedByteArray &p_counts) {
+	if (p_counts.size() < int64_t(RATE_VALUES * sizeof(uint32_t))) {
+		return;
+	}
+	const uint32_t *counts = (const uint32_t *)p_counts.ptr();
+	uint64_t tiles = 0;
+	double shaded = 0.0;
+	for (uint32_t i = 0; i < RATE_VALUES; i++) { // (log2 width << 2) | log2 height.
+		tiles += counts[i];
+		shaded += double(counts[i]) / double(1 << ((i >> 2) + (i & 3)));
+	}
+	perf_feature_set(PERF_RATE_TILES, tiles);
+	perf_feature_set(PERF_RATE_TILES_COARSE, tiles - counts[0]);
+	perf_feature_set(PERF_RATE_SHADED_PERCENT, tiles > 0 ? int64_t(100.0 * shaded / double(tiles) + 0.5) : 0);
 }
 
 void VRS::copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multiview, const Rect2i &p_region, float p_texel_factor_scale) {

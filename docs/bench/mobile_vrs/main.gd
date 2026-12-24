@@ -1,7 +1,7 @@
 # Berlenga. Mozilla Public License 2.0 (see COPYRIGHT.txt).
 # Adaptive variable rate shading (docs/ideas/adaptive-vrs.md, "Phones"): what each pixel was really shaded at, and what
 # it does to the picture. A smooth wall, a floor of fine and coarse detail, a clear sky, and one surface of each kind that must stay at 1x1:
-# alpha scissor, discard, a DEPTH writer and a screen reader (the last with the pass split it brings). The boxes and balls
+# alpha scissor, discard and a DEPTH writer. The glass shot adds a screen reader, coarse where it is smooth, with the pass split it brings. The boxes and balls
 # carry the camera cut-out's discard as the ground does: coarse where the cut can't reach, 1x1 on the quad it can.
 #
 # Each shot runs the camera (still, turning, or moving) for some frames and saves the frame drawn with adaptive rates.
@@ -154,7 +154,7 @@ func _ready() -> void:
 	vec2 bend = vec2(noise(UV * 9.0), noise(UV * 9.0 + 5.0)) * 0.03;
 	ALBEDO = vec3(0.0);
 	EMISSION = textureLod(screen, SCREEN_UV + bend, 0.0).rgb * vec3(0.8, 0.95, 0.9);
-	ALPHA = 1.0;""", true, "", "uniform sampler2D screen : hint_screen_texture, repeat_disable, filter_linear_mipmap;\n"))
+	ALPHA = 1.0;""", false, "", "uniform sampler2D screen : hint_screen_texture, repeat_disable, filter_linear_mipmap;\n"))
 	print("MOBILE_VRS %s %s %s" % [RenderingServer.get_current_rendering_method(), RenderingServer.get_video_adapter_name(), RenderingServer.get_current_rendering_driver_name()])
 	_next_shot()
 
