@@ -25817,7 +25817,8 @@ static bool _engine_has_rt_opacity_albedo() {
 // Whether this tree's leaves pass little enough light to be thin casters (render_mode rt_thin_caster,
 // docs/ideas/thin-shadow-casters.md): the path tracer then runs their shader for a share of the shadow rays instead of
 // all of them. The bound is a thin BaseMaterial3D's, a quarter of the light: dark and leathery leaves pass 0.05 to
-// 0.2, pale broad ones (beech 0.30) and gold autumn crowns more, and those keep filtering every ray. Cut-out leaves and a backlight texture (which adds light) are left out, as there.
+// 0.2, pale broad ones (beech 0.30) and gold autumn crowns more, and those keep filtering every ray. Cut-out leaves and
+// a backlight texture (which adds light) are left out, as there.
 bool TreeGenerator::_leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const {
 	if (p_base->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED || p_base->get_texture(BaseMaterial3D::TEXTURE_BACKLIGHT).is_valid()) {
 		return false;

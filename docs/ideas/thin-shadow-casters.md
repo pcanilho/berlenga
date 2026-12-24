@@ -78,8 +78,8 @@ fragment(). Counted in the bamboo meadow by following each path through the fram
 camera's hit and 0.29 to 0.33 after a bounce, about half of them in tree leaves, although grass covers most of the view.
 
 - `_leaves_are_thin_casters()` applies the same bound, 0.25: the leaf colour, or the season's turned colour with the light
-  a dead leaf passes, times the material's tint and backlight. Dark green leaves pass 0.05 to 0.2. Pale broad leaves (beech 0.30) and
-  bright autumn crowns (aspen, wild cherry) pass more and filter every ray as before, as do cut-out leaf cards and leaves
+  a dead leaf passes, times the material's tint and backlight. Dark green leaves pass 0.05 to 0.2. Pale broad leaves (beech 0.30)
+  and bright autumn crowns (aspen, wild cherry) pass more and filter every ray as before, as do cut-out leaf cards and leaves
   with a backlight texture.
 - Why the bound stays: a back-lit beech was forced past it (docs/bench/trees, sun at 30 degrees behind the crown, 192x108 on
   lavapipe). The mean holds (0.1808 against 0.1807 over 96 samples a pixel for five frames), but the noise of a 4 sample
