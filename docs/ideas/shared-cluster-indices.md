@@ -56,8 +56,14 @@ draw.
 | Tree near the camera: cluster indices | 74.3 MB | 6.5 MB |
 | Same: clusters kept, camera triangles | 5,263, 672,000 | 5,261, 672,000 |
 | Same: pictures | | 93 dB, no pixel off by more than 2 of 255 |
+| Same: cluster table | 6.5 MB | 2.4 MB |
 | Stand of brambles: cluster indices | 0.9 MB | 0.3 MB |
 | Same: pictures | | 61 dB, 19 of 518,400 pixels off by more than 16 |
+
+The 6.5 MB left is one mesh with a hierarchy; with `cluster_lod` off none is left.
+
+A solid rock of a million triangles with the new cone test: 591 clusters instead of 589 at 25 m, 649 instead of 625 at 7 m
+at a coarse setting, the picture the same to the pixel.
 
 ## Left
 
