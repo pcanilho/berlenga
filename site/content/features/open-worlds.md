@@ -32,7 +32,10 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Cached far sun shadows** (`rendering/lights_and_shadows/directional_shadow/far_cascades_cached`): still casters redraw only when they change.
 - **Shadow caster culling** (`rendering/lights_and_shadows/directional_shadow/cull_hidden_casters`, `cull_hidden_casters_kept_cascades`): casters whose shadows fall only where nothing is seen are skipped.
 - **Plant culling on Mobile** (`rendering/gpu_driven/multimesh_culling_mobile`): the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, in VR too, as Forward+ does.
+- **Mesh clusters on Mobile** (`rendering/gpu_driven/cluster_culling_mobile`): the Mobile renderer draws heavy meshes by clusters, only those in view, and solid meshes only as fine as their distance needs.
 - **Heavy groups culled per instance** (`rendering/gpu_driven/multimesh_culling_min_triangles`): on Forward+, small MultiMeshes of heavy plants are culled, hidden and given their level of detail one instance at a time, as large ones are.
+- **Finer occlusion tests** (`rendering/gpu_driven/occlusion_footprint_texels`): on Forward+, hidden plants and mesh clusters are tested against a finer level of the depth pyramid, so fewer slip through.
+- **Plants culled by their poses** (`PlantGenerator.get_pose_aabb()`, `RenderingServer.mesh_set_motion_bounds()`): plants are culled by boxes that hold the poses the wind gives them, far narrower than a box for any bend.
 - **Leaves dropped with distance** (`rendering/mesh_lod/lod_change/shader_dropped_triangles`): on Forward+, leaves the plant shader has shrunk to nothing leave the draw.
 - **Effects only where they reach** (`rendering/shading/region_gates`; `RenderingServer.shader_set_region_gate()`, `REGION_REACH0` to `REGION_REACH7` in shaders): on Forward+, effects such as snow, prints and crops are compiled out of the ground draws none of them reaches.
 - **Texture streaming** (`rendering/textures/streaming/enabled`): mip levels stream in by what is on screen, within a memory budget.
@@ -44,16 +47,18 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 ## Path tracing
 
 - **Camera-relative tracing** (`rendering/pathtracing/relative_origin_grid`): shadows, reflections and fine detail stay exact far from the world origin.
-- **Persistent instances** (`rendering/pathtracing/persistent_instances`): unchanged objects cost no per-frame work.
+- **Persistent instances** (`rendering/pathtracing/persistent_instances`): unchanged objects cost no per-frame work, and objects that only moved are moved in place.
 - **Off-screen culling** (`rendering/pathtracing/cull_max_distance`, `cull_min_size`): small or distant unseen objects leave the trace.
+- **Tiny far objects** (`rendering/pathtracing/tiny_far_cull`, `tiny_far_cull_pixels`): objects of about a pixel leave shadow and bounce rays; camera rays still meet them.
 - **Opacity micromaps** (`rendering/pathtracing/opacity_micromaps`): cut-out foliage traced without any-hit shaders, at full detail and at cached cluster LOD levels.
-- **Two-state micromaps for sky rays** (`rendering/pathtracing/opacity_micromap_2state_sky_visibility`): sky visibility rays skip the alpha test at leaf edges, so they see the same leaves as bounce rays.
+- **Two-state micromaps for sky rays** (`rendering/pathtracing/opacity_micromap_2state_sky_visibility`; `opacity_micromap_2state_shadow_footprint`, off by default): sky visibility rays, and with the second setting light shadow rays far away, skip the alpha test at leaf edges, so sky rays see the same leaves as bounce rays.
 - **Mesh LOD in the path tracer** (`rendering/pathtracing/mesh_lod`).
 - **Far planes for placed trees** (`rendering/pathtracing/mesh_lod`): trees placed one by one trace three crossed micromap planes once their detail and their sway in the wind are under a few pixels; `HLOD3D` and `WorldPartition3D` give placed plants their sway bound from the weather.
 - **Plant ray cards** (`rendering/pathtracing/mesh_lod_ray_cards`; `PlantGenerator.add_ray_cards()`, `ArrayMesh.ray_cards`): between a plant's full parts and its far planes, rays meet a tree of small boxes, each with its leaves baked onto three crossed cards.
 - **Far tree groups** (`rendering/pathtracing/mesh_lod_plane_aggregates`): far trees on their crossed planes trace as one structure per ground cell instead of one entry per tree.
 - **Grass tiles as one** (`rendering/pathtracing/grass_patches`): a resting grass tile traces as one structure of all its blades, baked on the GPU and again only when a blade's place changes.
 - **Rigged plants in parts** (`rendering/pathtracing/bone_part_merge`; `RenderingServer.mesh_set_rt_bone_parts()`): trees trace as rigid parts posed at their bones, so they keep swaying without rebuilding their geometry; farther out, parts whose sway no longer shows merge, easing into each level.
+- **Plants as one structure** (`rendering/pathtracing/merge_plant_parts`): the parts of a plant trace as one structure, resting or swaying, instead of one a part whose boxes all overlap.
 - **Hidden plants rest** (`rendering/pathtracing/coverage_rest`): plants almost wholly hidden behind others stop swaying until they show again.
 - **Compacted ray tracing structures** (`rendering/rendering_device/acceleration_structure/compaction`): static structures shrink in video memory.
 - **Cluster ray tracing** (`rendering/pathtracing/cluster_acceleration_structures`, off by default; `cluster_lod`, `cluster_lod_pixel_error`, `cluster_lod_budget_mb`): RTX Mega Geometry cluster structures; each copy traces a cut of its mesh's cluster hierarchy at its screen error.
