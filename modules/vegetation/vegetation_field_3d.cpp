@@ -7603,6 +7603,7 @@ uint32_t VegetationField3D::_far_tree_season_key() const {
 // band's crown colour relative to the crown in leaf, one look per distinct colour (at most FAR_TREE_VARIANTS), and
 // each tree takes its band's look at its height. Baked again when the canopy map's season colours change.
 void VegetationField3D::_far_tree_kinds() {
+	far_near_version = UINT64_MAX; // The keys go by these kinds' species.
 	far_tree_kinds_built = true;
 	far_tree_season_key = _far_tree_season_key();
 	far_tree_kinds.clear();
@@ -7756,8 +7757,11 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 			shrink_ends.push_back(_far_known_end(kind));
 		}
 	}
-	HashMap<Vector3i, uint64_t> near_keys;
-	_far_near_keys(near_keys);
+	if (far_near_version != stream_tiles_version) { // A still frame has none to sum.
+		far_near_version = stream_tiles_version;
+		far_near_keys.clear();
+		_far_near_keys(far_near_keys);
+	}
 	// A quadtree of the far shell's tile sizes: a tile nearer than its level's split gives way to its 4 x 4 smaller
 	// ones, so each place is in one tile and no tree is drawn by two (as rings of tiles overlapping at the splits did).
 	constexpr int TOP = FAR_SHELL_LEVELS - 1;
@@ -7798,7 +7802,7 @@ bool VegetationField3D::_update_far_trees(const Vector2 &p_centre, uint64_t p_t0
 		// The skyline from another eye (up or down as well as across) is another: built again once the eye has moved
 		// a tenth of the way, as the streamed tiles' skyline trees (trees.md 9c).
 		const bool eye_moved = stream_eye_valid && (!have || !have->built_eye_valid || have->built_eye.distance_to(stream_eye) > 0.1f * MAX(d_near, 1.0f));
-		const uint64_t *over = d_near < near_end ? near_keys.getptr(k) : nullptr;
+		const uint64_t *over = d_near < near_end ? far_near_keys.getptr(k) : nullptr;
 		const uint64_t near_key = over ? *over : 0;
 		const bool now = have && have->near_key != near_key;
 		// Under streamed trees that shrink away as the centre leaves them, the far ones take their place within a
@@ -9920,6 +9924,7 @@ void VegetationField3D::_stream_free_species(StreamTile *p_tile, int p_species) 
 		_draw_blocks_release(p_tile->blocks[p_species]);
 	}
 	p_tile->committed[p_species] = false;
+	stream_tiles_version++;
 }
 
 void VegetationField3D::_stream_clear() {
@@ -9940,6 +9945,7 @@ void VegetationField3D::_stream_clear() {
 		memdelete(kv.value);
 	}
 	stream_tiles.clear();
+	stream_tiles_version++;
 	_draw_blocks_clear();
 	stream_setup = PlaceSetup();
 	stream_setup_valid = false;
@@ -10016,6 +10022,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 				t->committed_cell.resize(species_count);
 				for (int s = 0; s < species_count; s++) {
 					t->committed[s] = false;
+					stream_tiles_version++;
 					t->committed_keep[s] = 1.0f;
 					t->committed_eye[s] = _stream_nearest_eye(tile_rect(tile));
 					t->committed_cell[s] = 0.0f;
@@ -10027,6 +10034,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 						if (old_tile->committed[s]) {
 							_commit_species(stream_setup, t->out, s, t->nodes[s], old_tile->committed_keep[s], &t->blocks[s]);
 							t->committed[s] = true;
+							stream_tiles_version++;
 							t->committed_keep[s] = old_tile->committed_keep[s];
 							// In draw blocks the GPU picks each record's LOD: no cells to recut.
 							t->committed_cell[s] = t->nodes[s].is_empty() && !t->blocks[s].is_empty() ? 0.0f : _heavy_cell(stream_setup.species[s], tile, ts);
@@ -10042,6 +10050,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 					*existing = t;
 				} else {
 					stream_tiles.insert(tile, t);
+					stream_tiles_version++;
 				}
 				t->flood_key = flood_follow ? _flood_key(tile, ts) : 0;
 				t->preview = job->density < 1.0f;
@@ -10254,6 +10263,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			memdelete(t);
 		}
 		stream_tiles.erase(key);
+		stream_tiles_version++;
 		stream_maps_dirty = true;
 		shelter_dirty = true;
 	}
@@ -10288,6 +10298,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 				_commit_species(stream_setup, t->out, s, t->nodes[s], rank, &t->blocks[s]);
 			}
 			t->committed[s] = true;
+			stream_tiles_version++;
 			t->committed_keep[s] = rank;
 			t->committed_eye[s] = eye;
 			t->committed_cell[s] = t->nodes[s].is_empty() && !t->blocks[s].is_empty() ? 0.0f : _heavy_cell(stream_setup.species[s], p.tile, ts);

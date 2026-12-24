@@ -858,6 +858,9 @@ private:
 	static float _far_known_end(const FarTreeKind &p_kind);
 	bool _streamed_draws(const Vector2 &p_xz, int p_field_species) const;
 	void _far_near_keys(HashMap<Vector3i, uint64_t> &r_keys) const;
+	HashMap<Vector3i, uint64_t> far_near_keys; // As of far_near_version
+	uint64_t stream_tiles_version = 0; // Counted up as a streamed tile, or a species of one, comes or goes
+	uint64_t far_near_version = UINT64_MAX;
 	void _far_tree_kinds();
 	bool _update_far_trees(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
 	void _build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, FarTreeTile &r_tile);
