@@ -11913,6 +11913,8 @@ func _time_realtime() -> void:
 			seed_down.release_at(cam.global_position + Vector3(srng.randf_range(-20, 20), srng.randf_range(0, 8), srng.randf_range(-20, 20)), i % 3, 1)
 		_log("SEEDS_ALOFT start aloft=%d" % seed_down.get_aloft_count())
 	var world_start := _world_step_counts(self)
+	var rain_mm_h := PackedFloat64Array()
+	var rain_drops := 0
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
 		if walk and i > 0:
@@ -11934,6 +11936,9 @@ func _time_realtime() -> void:
 		split["render_cpu"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
 		split["setup_cpu"].append(RenderingServer.get_frame_setup_time_cpu())
 		split["gpu"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+		if rainfall != null:
+			rain_mm_h.append(rainfall.get_rainfall_rate())
+			rain_drops += rainfall.get_visible_drops()
 		if not ab_nodes.is_empty() and i % ab_block >= 3:
 			ab_gpu[ab_on].append(split["gpu"][split["gpu"].size() - 1])
 			ab_wall[ab_on].append(ms[ms.size() - 1])
@@ -11954,6 +11959,13 @@ func _time_realtime() -> void:
 		v.sort()
 		parts.append("%s_ms=%.2f %s_p95=%.2f" % [k, v[v.size() / 2], k, v[mini(v.size() - 1, int(v.size() * 0.95))]])
 	_log("REALTIME_CPU " + " ".join(parts))
+	if rainfall != null and weather != null and not rain_mm_h.is_empty():
+		# What rained through the timed frames. A rain rate alone makes no rain: WeatherMap3D lets it fall under the thick
+		# cloud only, and a clear sky's shot was timed for a wet one with no drop in the air.
+		rain_mm_h.sort()
+		var at := cam.global_position
+		_log("REALTIME_RAIN fell=%d of %d mm_h=%.2f min=%.2f drops=%d drips_s=%.0f wetness=%.2f canopy=%.2f" % [rain_mm_h.size() - rain_mm_h.bsearch(0.01), rain_mm_h.size(), rain_mm_h[rain_mm_h.size() / 2], rain_mm_h[0], rain_drops / rain_mm_h.size(),
+				rainfall.get_drip_rate(), weather.get_wetness_at(at), weather.get_canopy_wetness_at(at)])
 	if not ab_nodes.is_empty():
 		for abn in ab_nodes:
 			abn.visible = true

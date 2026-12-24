@@ -73,6 +73,63 @@ vec4 rain_splash_shape(float p_d, bool p_water) {
 	}
 	return vec4(life, 2.0 * reach + 0.01, rise + 0.01, u);
 }
+uint rain_splash_seed(float p_z) {
+	return uint(fract(p_z) * 16777216.0);
+}
+// The jet p_t s after the impact: (its half width, the height of its top), m; p_h the splash's height.
+vec2 rain_jet(float p_d, float p_t, float p_h) {
+	float vj = sqrt(max(2.0 * 9.81 * (p_h - 0.004), 0.0));
+	return vec2(0.6 * p_d * 0.001, max(vj * p_t - 0.5 * 9.81 * p_t * p_t, 0.0));
+}
+// The crown: (its half width, its height), m, none after its first 30 ms.
+vec2 rain_crown(float p_d, float p_t) {
+	float tc = p_t / 0.03;
+	float d = p_d * 0.001;
+	return tc < 1.0 ? vec2(2.0 * d * sqrt(max(tc, 0.0)) + 0.5 * d, 2.5 * d * sin(3.14159 * tc)) : vec2(0.0);
+}
+// Droplet p_k of eight, thrown at p_u m/s: (x across, y up, radius), m; below 0 it has landed.
+vec3 rain_droplet(uint p_seed, int p_k, float p_d, float p_u, float p_t) {
+	uint h = rain_hash(p_seed * 31u + uint(p_k) * 977u);
+	float az = 6.2831853 * rain_rand(h);
+	float el = mix(0.5, 1.1, rain_rand(h + 1u));
+	float u = p_u * mix(0.5, 1.0, rain_rand(h + 2u));
+	return vec3(cos(az) * cos(el) * u * p_t, sin(el) * u * p_t - 0.5 * 9.81 * p_t * p_t, p_d * 0.001 * mix(0.12, 0.3, rain_rand(h + 3u)) + 0.0004);
+}
+// The rectangle round what a splash has in the air at this moment: (left, right, top), m, over its impact, p_margin
+// wider: a droplet is a small part of a pixel, and one at the very edge would be lost to the rounding of the corners. Its
+// quad is this and no larger: over the whole reach of a splash a thousand pixels in a thousand and one are empty, and in heavy
+// rain those were more than the screen has.
+vec3 rain_splash_box(vec4 p_state, float p_margin) {
+	bool water = p_state.z >= 2.0;
+	vec4 sh = rain_splash_shape(p_state.x, water);
+	float left = 0.0;
+	float right = 0.0;
+	float top = 0.0;
+	if (water) {
+		vec2 jet = rain_jet(p_state.x, p_state.y, sh.z);
+		right = 1.2 * jet.x;
+		left = -right;
+		top = jet.y + 2.7 * jet.x;
+	} else {
+		vec2 crown = rain_crown(p_state.x, p_state.y);
+		right = crown.x;
+		left = -right;
+		top = crown.y;
+		uint seed = rain_splash_seed(p_state.z);
+		for (int k = 0; k < 8; k++) {
+			vec3 o = rain_droplet(seed, k, p_state.x, sh.w, p_state.y);
+			if (o.y >= 0.0) {
+				left = min(left, o.x - o.z);
+				right = max(right, o.x + o.z);
+				top = max(top, o.y + o.z);
+			}
+		}
+	}
+	if (right <= left || top <= 0.0) {
+		return vec3(0.0); // All of it has landed.
+	}
+	return vec3(max(left - p_margin, -0.5 * sh.y), min(right + p_margin, 0.5 * sh.y), min(top + p_margin, sh.z));
+}
 )";
 
 // The particles: falling drops (and their splashes), or drips (drip_mode) from the sources.
@@ -205,13 +262,26 @@ mat4 rain_streak(vec3 p, vec3 v, float size, inout float alpha) {
 	return mat4(vec4(across * w, 0.0), vec4(along * l, 0.0), vec4(-view * w, 0.0), vec4(p, 1.0));
 }
 
-// A splash's quad: upright, facing the eye about the vertical, its bottom edge on the impact.
-mat4 rain_splash_quad(vec3 p, float w, float h) {
+// A splash's quad: upright, facing the eye about the vertical, its bottom edge on the impact, p_box round what is in the
+// air (rain_splash_box()).
+mat4 rain_splash_quad(vec3 p, vec3 p_box) {
 	vec3 view = p - eye;
 	vec3 vh = vec3(view.x, 0.0, view.z);
 	vh = length(vh) > 1e-4 ? normalize(vh) : vec3(0.0, 0.0, 1.0);
 	vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), vh));
-	return mat4(vec4(right * w, 0.0), vec4(0.0, h, 0.0, 0.0), vec4(-vh * w, 0.0), vec4(p + vec3(0.0, 0.5 * h, 0.0), 1.0));
+	float w = p_box.y - p_box.x;
+	float h = p_box.z;
+	if (w <= 0.0 || h <= 0.0) {
+		return mat4(vec4(0.0), vec4(0.0), vec4(0.0), vec4(p, 1.0));
+	}
+	return mat4(vec4(right * w, 0.0), vec4(0.0, h, 0.0, 0.0), vec4(-vh * w, 0.0), vec4(p + right * (0.5 * (p_box.x + p_box.y)) + vec3(0.0, 0.5 * h, 0.0), 1.0));
+}
+// The impact a quad was made for: a particle keeps no more of it than the quad.
+vec3 rain_splash_impact(mat4 p_quad, vec3 p_box) {
+	if (p_quad[1].y <= 0.0) {
+		return p_quad[3].xyz;
+	}
+	return p_quad[3].xyz - p_quad[0].xyz * (0.5 * (p_box.x + p_box.y) / (p_box.y - p_box.x)) - vec3(0.0, 0.5 * p_box.z, 0.0);
 }
 
 float rain_draw_size(uint s) {
@@ -279,20 +349,25 @@ void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec
 	vec3 v = o_vel;
 	uint s = rain_hash(i_index * 9781u + uint(i_time * 61.0) * 13u);
 	bool on_water = c.z >= 2.0;
+	bool collided = i_collided;
 	// Splashing: the crown and its droplets, then back to the sky (or the drips' wait).
 	if (c.y >= 0.0) {
+		p = rain_splash_impact(o_xf, o_col.rgb);
 		c.y += i_dt;
 		vec4 sh = rain_splash_shape(c.x, on_water);
 		if (c.y > sh.x) {
+			collided = false; // That was where it splashed.
 			c.z = fract(c.z);
 			rain_spawn(c, p, v, s, true);
 		} else {
 			o_custom = c;
 			o_vel = vec3(0.0);
-			o_xf = rain_splash_quad(p, sh.y, sh.z);
-			// Faded by distance as the streaks: a splash finer than a few pixels is not drawn.
 			float px = pixel_angle * distance(p, eye);
-			o_col = vec4(1.0, 1.0, 1.0, clamp(sh.z / (4.0 * px), 0.0, 1.0) * step(c.w, ratio));
+			vec3 box = rain_splash_box(c, 0.5 * px);
+			o_xf = rain_splash_quad(p, box);
+			// Faded by distance as the streaks: a splash finer than a few pixels is not drawn. The rectangle goes to the
+			// drop's material in the colour, which a splash has no use for.
+			o_col = vec4(box, clamp(sh.z / (4.0 * px), 0.0, 1.0) * step(c.w, ratio));
 			return;
 		}
 	}
@@ -304,6 +379,7 @@ void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec
 			p = src + vec3(rain_rand(s + 8u) - 0.5, -0.02, rain_rand(s + 9u) - 0.5) * vec3(0.5, 1.0, 0.5);
 			v = vec3(0.0);
 			c.y = -0.5;
+			collided = false; // That was where it waited.
 		} else {
 			o_custom = c;
 			o_xf = mat4(vec4(0.0), vec4(0.0), vec4(0.0), vec4(p, 1.0));
@@ -319,17 +395,18 @@ void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec
 	float tau = max(vt / 9.81, 0.02);
 	vec3 target = rain_air(p, max(p.y - max(gr.x, box_center.y - 0.5 * box_size.y), 0.2)) + vec3(0.0, -vt, 0.0);
 	v = target + (v - target) * exp(-i_dt / tau);
+	vec3 met = p + i_cn * i_cd; // The engine's collision is that of the place before this step.
 	p += v * i_dt;
 	vec3 rel = p - box_center;
 	vec3 body_q;
 	vec3 body_n;
 	bool on_body = body_count > 0 && rain_hit_body(p, body_q, body_n);
-	bool landed = i_collided || p.y < gr.x || on_body;
+	bool landed = collided || p.y < gr.x || on_body;
 	if (i_started && landed && !drip_mode) {
 		// Begun under the ground or a roof: somewhere above it instead, as had it fallen all along. A sky full of drops
 		// waking at once must not splash in one frame, nor all come down from the top of the box together.
 		float top = box_center.y + 0.5 * box_size.y;
-		float low = max(gr.x, i_collided ? p.y + max(i_cd, 0.0) / max(i_cn.y, 0.2) : p.y);
+		float low = max(gr.x, collided ? p.y + max(i_cd, 0.0) / max(i_cn.y, 0.2) : p.y);
 		p.y = mix(min(low, top), top, rain_rand(s + 5u));
 		rel = p - box_center;
 		landed = false;
@@ -343,7 +420,7 @@ void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec
 			p = body_q + body_n * 0.002;
 			on_water = false;
 		} else {
-			p += i_cn * i_cd;
+			p = met;
 			on_water = false;
 		}
 		// Yarin and Weiss (1995): a crown where K = We Oh^-0.4 > 2100; water's sigma 0.072 N/m, mu 1 mPa s.
@@ -356,9 +433,9 @@ void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec
 			c.z = fract(c.z) + (on_water ? 2.0 : 0.0);
 			o_custom = c;
 			o_vel = vec3(0.0);
-			vec4 sh = rain_splash_shape(d, on_water);
-			o_xf = rain_splash_quad(p, sh.y, sh.z);
-			o_col = vec4(1.0, 1.0, 1.0, 0.0);
+			vec3 box = rain_splash_box(c, 0.5 * pixel_angle * distance(p, eye));
+			o_xf = rain_splash_quad(p, box);
+			o_col = vec4(box, 0.0);
 			return;
 		}
 		rain_spawn(c, p, v, s, true);
@@ -409,7 +486,7 @@ static const char *RAIN_DRAW = R"(
 shader_type spatial;
 render_mode cull_disabled, depth_draw_never, shadows_disabled;
 
-varying vec4 v_state;
+varying flat vec4 v_state; // Flat: a seed is no number to interpolate, a rounding of it is another splash.
 
 void vertex() {
 	v_state = INSTANCE_CUSTOM;
@@ -418,58 +495,41 @@ void vertex() {
 // The splash at local (x across, y up, m): coverage and the surface's slope (in the quad's plane) for its normal.
 float rain_splash_cover(vec2 q, vec4 st, out vec2 r_n) {
 	bool water = st.z >= 2.0;
-	float d = st.x * 0.001;
 	vec4 sh = rain_splash_shape(st.x, water);
-	float t = st.y;
 	float cover = 0.0;
 	r_n = vec2(0.0);
-	uint seed = uint(fract(st.z) * 16777216.0);
 	if (water) {
-		// The jet: a column rising at vj and falling back, its tip a drop pinched off (Rayleigh-Plateau).
-		float vj = sqrt(max(2.0 * 9.81 * (sh.z - 0.004), 0.0));
-		float top = max(vj * t - 0.5 * 9.81 * t * t, 0.0);
-		float rad = 0.6 * d;
-		if (q.y < top && abs(q.x) < rad) {
+		// The jet: a column rising and falling back, its tip a drop pinched off (Rayleigh-Plateau).
+		vec2 jet = rain_jet(st.x, st.y, sh.z);
+		if (q.y < jet.y && abs(q.x) < jet.x) {
 			cover = 1.0;
-			r_n = vec2(q.x / rad, 0.0);
+			r_n = vec2(q.x / jet.x, 0.0);
 		}
-		vec2 tip = q - vec2(0.0, top + rad * 1.5);
-		if (length(tip) < rad * 1.2) {
+		vec2 tip = q - vec2(0.0, jet.y + jet.x * 1.5);
+		if (length(tip) < jet.x * 1.2) {
 			cover = 1.0;
-			r_n = tip / (rad * 1.2);
+			r_n = tip / (jet.x * 1.2);
 		}
 		return cover;
 	}
-	// The crown: a sheet rising from a rim spreading as sqrt(t) (Yarin and Weiss 1995), a few millimetres tall, for its
-	// first 30 ms.
-	float tc = t / 0.03;
-	if (tc < 1.0) {
-		float rim = 2.0 * d * sqrt(max(tc, 0.0)) + 0.5 * d;
-		float height = 2.5 * d * sin(3.14159 * min(tc, 1.0));
-		float wall = abs(abs(q.x) - rim * 0.95);
-		if (q.y < height && abs(q.x) < rim) {
-			float side = smoothstep(0.35 * rim, 0.0, wall);
-			cover = max(cover, mix(0.25, 1.0, side) * (1.0 - q.y / max(height, 1e-4) * 0.5));
-			r_n = vec2(sign(q.x) * clamp(abs(q.x) / rim, 0.0, 1.0), 0.0);
-		}
+	// The crown: a sheet rising from a rim spreading as sqrt(t) (Yarin and Weiss 1995), a few millimetres tall.
+	vec2 crown = rain_crown(st.x, st.y);
+	if (q.y < crown.y && abs(q.x) < crown.x) {
+		float side = smoothstep(0.35 * crown.x, 0.0, abs(abs(q.x) - crown.x * 0.95));
+		cover = mix(0.25, 1.0, side) * (1.0 - q.y / max(crown.y, 1e-4) * 0.5);
+		r_n = vec2(sign(q.x) * clamp(abs(q.x) / crown.x, 0.0, 1.0), 0.0);
 	}
 	// The droplets: eight thrown from the rim, on ballistic arcs, seen projected on the quad.
+	uint seed = rain_splash_seed(st.z);
 	for (int k = 0; k < 8; k++) {
-		uint h = rain_hash(seed * 31u + uint(k) * 977u);
-		float az = 6.2831853 * rain_rand(h);
-		float el = mix(0.5, 1.1, rain_rand(h + 1u));
-		float u = sh.w * mix(0.5, 1.0, rain_rand(h + 2u));
-		float x = cos(az) * cos(el) * u * t;
-		float y = sin(el) * u * t - 0.5 * 9.81 * t * t;
-		if (y < 0.0) {
+		vec3 drop = rain_droplet(seed, k, st.x, sh.w, st.y);
+		if (drop.y < 0.0) {
 			continue;
 		}
-		float r = d * mix(0.12, 0.3, rain_rand(h + 3u)) + 0.0004;
-		vec2 o = q - vec2(x, y);
-		float l = length(o);
-		if (l < r) {
+		vec2 o = q - drop.xy;
+		if (length(o) < drop.z) {
 			cover = 1.0;
-			r_n = o / r;
+			r_n = o / drop.z;
 		}
 	}
 	return cover;
@@ -481,8 +541,7 @@ void fragment() {
 	vec2 nq;
 	float shape;
 	if (st.y >= 0.0) {
-		vec4 sh = rain_splash_shape(st.x, st.z >= 2.0);
-		vec2 q = vec2((UV.x - 0.5) * sh.y, (1.0 - UV.y) * sh.z);
+		vec2 q = vec2(mix(COLOR.r, COLOR.g, UV.x), (1.0 - UV.y) * COLOR.b); // In the splash's rectangle (rain_splash_box()).
 		shape = rain_splash_cover(q, st, nq);
 	} else {
 		// The streak: round across, tapered at its ends.
@@ -1392,7 +1451,7 @@ RainFall3D::RainFall3D() {
 	drip_process->set_shader(process_shader);
 	drip_process->set_shader_parameter("drip_mode", true);
 	draw_shader.instantiate();
-	draw_shader->set_code(String(RAIN_DRAW).replace("varying vec4 v_state;", String(RAIN_SHARED) + "\nvarying vec4 v_state;"));
+	draw_shader->set_code(String(RAIN_DRAW).replace("varying flat vec4 v_state;", String(RAIN_SHARED) + "\nvarying flat vec4 v_state;"));
 	drop_material.instantiate();
 	drop_material->set_shader(draw_shader);
 }
