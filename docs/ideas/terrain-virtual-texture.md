@@ -884,9 +884,14 @@ texture's result or write them into its pages. No newer talk (GDC and SIGGRAPH 2
 ground that deforms.
 
 Most of the patch is untouched, and there it draws the very ground the pages were baked from. So the choice is per pixel:
-`tm_patch_touched()` reads the deform field at the point and one texel to each side (as the patch's normal does) and asks for
-cracks, laid mud and sand with real ripples. Anything found takes the blend and the mud, print and water code as before; the
-rest reads its page.
+`tm_patch_touched()` reads the deform field at the point (pressed or raised by over 6 mm, water, a tint) and asks for cracks,
+laid mud and sand with real ripples. Anything found takes the blend and the mud, print and water code as before; the rest
+reads its page. The bed's own fixed roughness (up to 3 mm) is in that field everywhere, so it does not count as a mark: its
+slope goes on top of the page's normal.
+
+Allowed to read pages, the patch still found almost none that matched ("another face's depth", the side debug view). The bake
+drew the landscape with the vertex code that sinks it under the patch, so every page baked near a character held ground lower
+than it lies, and kept it after the character had walked on. The bake leaves that code out now.
 
 The path tracer's cheap camera hit then works on the patch too. A touched hit writes `NEEDS_FULL_HIT`, and since an untouched
 one has none of them, the cheap build leaves the mud, prints and water out. `RAY_CHEAP_HIT` is readable in functions for that.
