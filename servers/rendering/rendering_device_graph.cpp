@@ -2145,6 +2145,33 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 			}
 		}
 	}
+
+	// Structure builds nothing runs beside (frame-graph.md, "Structure builds with nothing beside them"): on the async queue
+	// they would only add two semaphores and two more submissions to a frame whose main queue waits for them. Copies
+	// and dispatches do not count: beside async compute they wait for it on NVIDIA. No group depends on another here,
+	// so the others keep their forks and joins.
+	bool builds_kept = false;
+	if (async_builds_beside_draws && group_used[ASYNC_GROUP_AS_BATCH]) {
+		bool any_draw = false;
+		for (uint32_t i = 0; i < command_count && !any_draw; i++) {
+			const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[i]]);
+			any_draw = command->type == RecordedCommand::TYPE_DRAW_LIST && command_groups[i] < 0 && command_levels[i] >= group_fork[ASYNC_GROUP_AS_BATCH] && command_levels[i] < group_join[ASYNC_GROUP_AS_BATCH];
+		}
+		if (!any_draw) {
+			builds_kept = true;
+			group_used[ASYNC_GROUP_AS_BATCH] = false;
+			any_group = false;
+			for (uint32_t i = 0; i < command_count; i++) {
+				if (command_groups[i] == int8_t(ASYNC_GROUP_AS_BATCH)) {
+					command_groups[i] = -1;
+				}
+			}
+			for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
+				any_group = any_group || group_used[g];
+			}
+		}
+	}
+
 	// Frame overlap (async-frame-overlap.md): a group no main queue command of this frame feeds can start at the
 	// previous frame's tail (its upscale, Ray Reconstruction and post) instead of after it, as RTXPT 1.9's async prefix
 	// does, when it touches nothing that tail used, nor anything a group of that frame still running after the tail
@@ -2286,6 +2313,7 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 
 	if (stats_logging) {
 		stats_fill_moved += fill_moved;
+		stats_builds_kept += builds_kept ? 1 : 0;
 		bool scope_used = false;
 		for (const AsyncScopeCommand &scope_command : async_scope_commands) {
 			scope_used = scope_used || group_used[scope_command.group];
@@ -4642,9 +4670,9 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 				}
 			}
 			if (stats_logging && ++stats_frames % 120 == 0) {
-				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute, %d with the async scope beside %.1f of %.1f main queue levels, %d with the scope kept on the main queue, %d with fog or screen-space groups, %d commands moved beside groups, forks moved past %d copy or dispatch levels, %d groups started beside the previous frame's tail, %d leading copies moved before them), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",
+				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute, %d with the async scope beside %.1f of %.1f main queue levels, %d with the scope kept on the main queue, %d with fog or screen-space groups, %d commands moved beside groups, forks moved past %d copy or dispatch levels, %d frames with the structure builds kept on the main queue, %d groups started beside the previous frame's tail, %d leading copies moved before them), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",
 						stats_frames, stats_planned_frames, stats_planned_frames ? double(stats_segments) / stats_planned_frames : 0.0, stats_async_frames, stats_async_scope_frames,
-						stats_async_scope_frames ? double(stats_async_scope_levels) / stats_async_scope_frames : 0.0, stats_async_scope_frames ? double(stats_levels) / stats_async_scope_frames : 0.0, stats_async_scope_missed, stats_lighting_frames, stats_fill_moved, stats_quiet_levels, stats_early_groups, stats_hoisted_commands,
+						stats_async_scope_frames ? double(stats_async_scope_levels) / stats_async_scope_frames : 0.0, stats_async_scope_frames ? double(stats_levels) / stats_async_scope_frames : 0.0, stats_async_scope_missed, stats_lighting_frames, stats_fill_moved, stats_quiet_levels, stats_builds_kept, stats_early_groups, stats_hoisted_commands,
 						stats_planned_frames ? stats_recorded_bytes / stats_planned_frames / 1024 : 0, double(stats_record_usec) / 120000.0, double(stats_segment_usec.get()) / 120000.0));
 				print_line(vformat("Render graph barriers: %.1f levels per frame (max %d), %.1f full barriers (max %d), %.1f copy/compute ping-pongs (max %d), %.1f engine switches (max %d; %.1f in type order), over 120 frames.",
 						double(stats_graph_levels) / 120.0, stats_graph_levels_max, double(stats_full_barriers) / 120.0, stats_full_barriers_max, double(stats_ping_pongs) / 120.0, stats_ping_pongs_max,
