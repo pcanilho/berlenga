@@ -5148,6 +5148,10 @@ RID RenderingDevice::framebuffer_create_multipass(const Vector<RID> &p_texture_a
 	framebuffer_cache->height = size.height;
 	framebuffer_cache->textures = textures;
 	framebuffer_cache->trackers = trackers;
+	for (const AttachmentFormat &af : attachments) {
+		const bool used = af.usage_flags != AttachmentFormat::UNUSED_ATTACHMENT;
+		framebuffer_cache->texel_bytes.push_back(used ? get_image_format_pixel_size(af.format) * TEXTURE_SAMPLES_COUNT[af.samples] * p_view_count : 0);
+	}
 	framebuffer.framebuffer_cache = framebuffer_cache;
 
 	RID id = framebuffer_owner.make_rid(framebuffer);
@@ -8600,6 +8604,7 @@ void RenderingDevice::compute_list_dispatch(ComputeListID p_list, uint32_t p_x_g
 		draw_graph.add_compute_list_bind_uniform_sets(compute_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count);
 	}
 	draw_graph.add_compute_list_dispatch(p_x_groups, p_y_groups, p_z_groups);
+	draw_graph.census_add_threads(uint64_t(p_x_groups) * p_y_groups * p_z_groups * compute_list.state.local_group_size[0] * compute_list.state.local_group_size[1] * compute_list.state.local_group_size[2]);
 	compute_list.state.dispatch_count++;
 }
 

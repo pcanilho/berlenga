@@ -222,7 +222,7 @@ void ToneMapper::tonemapper(RID p_source_color, RID p_dst_framebuffer, const Ton
 	RID shader = tonemap.shader.version_get_shader(tonemap.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, p_settings.dest_region);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer, RD::DRAW_IGNORE_COLOR_ALL, Vector<Color>(), 1.0f, 0, p_settings.dest_region);
 	if (p_settings.dest_region != Rect2i()) {
 		// The render area is the part; the viewport stays the whole destination, so pixel and UV mapping are unchanged.
 		RD::get_singleton()->draw_list_set_viewport(draw_list, Rect2(Vector2(), Vector2(RD::get_singleton()->framebuffer_get_size(p_dst_framebuffer))));
@@ -325,7 +325,7 @@ void ToneMapper::tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, co
 	RID shader = tonemap_mobile.shader.version_get_shader(tonemap_mobile.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, p_settings.dest_region);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer, RD::DRAW_IGNORE_COLOR_ALL, Vector<Color>(), 1.0f, 0, p_settings.dest_region);
 	if (p_settings.dest_region != Rect2i()) {
 		// The render area is the part; the viewport stays the whole destination, so pixel and UV mapping are unchanged.
 		RD::get_singleton()->draw_list_set_viewport(draw_list, Rect2(Vector2(), Vector2(RD::get_singleton()->framebuffer_get_size(p_dst_framebuffer))));
