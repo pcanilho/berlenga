@@ -2569,10 +2569,9 @@ VmaPool RenderingDeviceDriverVulkan::_find_or_create_memory_pool(MemoryPool p_po
 
 	VmaPoolCreateInfo pci = {};
 	pci.memoryTypeIndex = p_mem_type_index;
-	const bool keep_resident = p_pool == MEMORY_POOL_AS_BUILD || p_pool == MEMORY_POOL_KEEP_RESIDENT;
-	pci.blockSize = keep_resident || !memory_by_size ? 0 : POOL_BLOCK_SIZE; // 0: VMA's default, which starts small and takes any size.
+	pci.blockSize = p_pool == MEMORY_POOL_AS_BUILD || !memory_by_size ? 0 : POOL_BLOCK_SIZE; // 0: VMA's default, which starts small and takes any size.
 	pci.maxBlockCount = SIZE_MAX;
-	pci.priority = keep_resident ? 1.0f : 0.5f; // Ignored without memory_priority_support.
+	pci.priority = p_pool == MEMORY_POOL_AS_BUILD || p_pool == MEMORY_POOL_KEEP_RESIDENT ? 1.0f : 0.5f; // Ignored without memory_priority_support.
 	VmaPool pool = VK_NULL_HANDLE;
 	VkResult res = vmaCreatePool(allocator, &pci, &pool);
 	pools[p_mem_type_index] = pool; // Don't try to create it again if failed the first time.
@@ -2887,7 +2886,13 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 			} else if (p_as_build_pool || keep_resident || p_size <= OWN_MEMORY_MIN_SIZE) {
 				uint32_t mem_type_index = 0;
 				vmaFindMemoryTypeIndexForBufferInfo(allocator, &create_info, &alloc_create_info, &mem_type_index);
-				const MemoryPool pool = p_as_build_pool ? MEMORY_POOL_AS_BUILD : keep_resident ? MEMORY_POOL_KEEP_RESIDENT : (p_size <= SMALL_ALLOCATION_MAX_SIZE ? MEMORY_POOL_SMALL : MEMORY_POOL_MEDIUM);
+				MemoryPool pool = p_size <= SMALL_ALLOCATION_MAX_SIZE ? MEMORY_POOL_SMALL : MEMORY_POOL_MEDIUM;
+				if (p_as_build_pool) {
+					pool = MEMORY_POOL_AS_BUILD;
+				} else if (keep_resident) {
+					// One too large for the small blocks that couldn't have memory of its own goes where any size fits.
+					pool = memory_by_size && p_size > OWN_MEMORY_MIN_SIZE ? MEMORY_POOL_AS_BUILD : MEMORY_POOL_KEEP_RESIDENT;
+				}
 				alloc_create_info.pool = _find_or_create_memory_pool(pool, mem_type_index);
 			}
 		} break;
