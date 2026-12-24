@@ -3133,6 +3133,8 @@ private:
 	uint64_t media_scan_material_version = UINT64_MAX;
 	uint64_t media_scan_rebuild_serial = UINT64_MAX;
 	bool media_scan_found = true;
+	bool media_scan_unknown = true; // Found only for a custom shader whose entry is not known yet.
+	uint64_t media_seen_usec = 0; // When a material last bounded a medium for certain; 0 never.
 	bool subsurface_scan_found = true; // Custom shaders only.
 	void _scan_material_media();
 	bool _materials_bound_media();
@@ -3365,7 +3367,8 @@ public:
 	LocalVector<uint32_t> rt_light_reuse_header_scratch;
 	// Appends the emissive surfaces' section to the light grid array (layout in render_raytracing.cpp).
 	void append_emissive_lights(const Vector3 &p_camera, const Vector3 &p_origin, LocalVector<uint32_t> &r_grid) const;
-	void update_scene_ubo(RTViewportState *p_state, const RenderDataRD *p_render_data, const Size2i &p_screen_size, const Color &p_default_bg_color);
+	// p_rt_flags: the pipeline variant the frame is traced with.
+	void update_scene_ubo(RTViewportState *p_state, const RenderDataRD *p_render_data, const Size2i &p_screen_size, const Color &p_default_bg_color, uint32_t p_rt_flags);
 	RID update_uniform_set(RTViewportState *p_state, const RenderDataRD *p_render_data, uint32_t p_rt_flags);
 
 	void copy_output_texture(const RenderDataRD *p_render_data);
