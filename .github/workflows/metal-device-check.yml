@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-26, arch: arm64, key: arm }
+          - { runner: macos-15, arch: arm64, key: arm15 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     env:
@@ -23,6 +23,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: The newest Xcode
+        run: |
+          x=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)
+          [ -z "$x" ] || sudo xcode-select -s "$x"
+          xcodebuild -version
 
       - name: The GPU
         run: |
@@ -43,7 +49,9 @@ jobs:
         with:
           path: ${{ env.SCONS_CACHE }}
           key: metal-device-check-${{ matrix.key }}|${{ github.sha }}
-          restore-keys: metal-device-check-${{ matrix.key }}|
+          restore-keys: |
+            metal-device-check-${{ matrix.key }}|
+            metal-device-check-arm|
 
       - uses: ./.github/actions/godot-deps
 
