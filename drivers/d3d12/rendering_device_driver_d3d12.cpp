@@ -3945,13 +3945,15 @@ void RenderingDeviceDriverD3D12::command_clear_buffer(CommandBufferID p_cmd_buff
 	}
 
 	D3D12_UNORDERED_ACCESS_VIEW_DESC uav_desc = {};
-	uav_desc.Format = DXGI_FORMAT_R32_TYPELESS;
+	// A raw view starts at a multiple of 16 bytes, a typed one at any element.
+	const bool raw = p_offset % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT == 0;
+	uav_desc.Format = raw ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_R32_UINT;
 	uav_desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
 	uav_desc.Buffer.FirstElement = p_offset / 4;
 	uav_desc.Buffer.NumElements = p_size / 4;
 	uav_desc.Buffer.StructureByteStride = 0;
 	uav_desc.Buffer.CounterOffsetInBytes = 0;
-	uav_desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+	uav_desc.Buffer.Flags = raw ? D3D12_BUFFER_UAV_FLAG_RAW : D3D12_BUFFER_UAV_FLAG_NONE;
 	device->CreateUnorderedAccessView(
 			buf_info->resource,
 			nullptr,
