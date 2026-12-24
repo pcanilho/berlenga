@@ -695,7 +695,36 @@ private:
 	HashMap<Vector3i, FarShellTile> far_shell_tiles;
 	int far_shell_columns = 0;
 	bool _update_far_shell(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
-	MeshInstance3D *_build_far_shell_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, int &r_columns);
+	struct FarShellKind {
+		Ref<PlantSpecies> sp;
+		float height;
+		Color color;
+		float cover; // At most.
+		float reach; // m: where its own plants end (its range, else the field's stream radius).
+	};
+	struct FarShellJob {
+		Vector3i key;
+		Vector2 centre;
+		float start = 0.0f;
+		float range = 0.0f;
+		bool clumps = true;
+		LocalVector<FarShellKind> kinds;
+		const TerrainDataMap3D *map = nullptr;
+		Rect2 rect;
+		float ground_y = 0.0f;
+		Transform3D to_local;
+		PackedVector3Array verts;
+		PackedVector3Array normals;
+		PackedColorArray colors;
+		PackedInt32Array indices;
+		int columns = 0;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	};
+	static constexpr uint32_t FAR_SHELL_JOBS = 4;
+	LocalVector<FarShellJob *> far_shell_jobs;
+	void _far_shell_kinds(LocalVector<FarShellKind> &r_kinds) const;
+	static void _far_shell_build(void *p_job);
+	void _far_shell_commit(const FarShellJob &p_job);
 	float _far_shell_start() const;
 	static Color _mesh_albedo(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
 	static Color _mesh_albedo_of(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays);
