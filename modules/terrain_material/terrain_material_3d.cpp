@@ -5231,7 +5231,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// page adds them; the path tracer's short camera hit has no code for them and asks for the whole one.
 	c = c.replace("TM_STONES_APART", rock_detail_enabled ? "(p_texel < 0.08 * tm_rock_detail_scale ? 1.0 : 0.0)" : "0.0");
 	c = c.replace("TM_STONES_READ", cheap_hit ? "(!RAY_CHEAP_HIT && (RAY_IS_PRIMARY || !RAY_IS_DIFFUSE))" : "(RAY_IS_PRIMARY || !RAY_IS_DIFFUSE)");
-	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled && cheap_hit ? "if (RAY_CHEAP_HIT && vt2.g > 1e-3 && tm_stones_apart > 0.0) {\n\t\t\t\tfloat vt_blocks = tm_scree_blocks_distance > 0.0 ? smoothstep(0.8 * tm_scree_blocks_distance, tm_scree_blocks_distance, tm_cam_d) : 1.0;\n\t\t\t\tvt_whole = vt_blocks * (1.0 - smoothstep(0.03, 0.08, max(length(tm_dpx), length(tm_dpy)) / tm_rock_detail_scale)) <= 0.0;\n\t\t\t}" : "");
+	// Wherever such a page is read, not only where the parallax reaches: past it the stones still have their colour and normals.
+	c = c.replace("TM_VT_SCREE_GATE", rock_detail_enabled && cheap_hit ? "vt_whole = !RAY_CHEAP_HIT || vt2.g <= 1e-3 || tm_stones_apart <= 0.0;" : "");
 	c = c.replace("TM_VT_ANY", vt_any);
 	// A layer's mean colour: its scan's smallest mip, tinted by the layer; a scan that is only detail averages to the tint.
 	for (const int i : { int(LAYER_ROCK), int(LAYER_SOIL) }) {
