@@ -86,7 +86,7 @@ void multimesh_cull_job_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, const AABB 
 // part's materials that declare how far they move it (p_poses_declared: no override) need no margin that fits any shader.
 void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_part, uint32_t p_assembly, uint32_t p_deepest_lod, uint32_t p_shadow_only_levels, bool p_poses_declared, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free);
 
-// Adds the last render's jobs to its frame's totals (RenderingServer.get_perf_feature_counters()). How many records and
+// The last render's jobs for RenderingServer.get_perf_feature_counters(), if perf_render_counted() said so of it. How many records and
 // parts the GPU kept is copied back only for the frame after the counters were read, without a stall. p_counters: a
 // count a job and band. p_uncut_draws: MultiMesh draws without a job.
 void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_t p_job_count, RID p_counters, uint32_t p_max_bands, uint32_t p_uncut_draws);

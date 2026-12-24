@@ -8,4 +8,4 @@
 ### Fixed
 - Mobile: a single plant's instanced leaves sway with their plant instead of each about its own twig.
 - Mobile: far depth of field no longer blurs what is in focus in front of it, such as leaves against the sky. Near blur spreads over what is behind it, as on Forward+.
-- `RenderingServer.get_perf_feature_counters()`: the culling and instance state counters add up every view of a frame. They held the last one drawn, often a small `SubViewport`.
+- `RenderingServer.get_perf_feature_counters()`: the instance state counters add up every view of a frame, and the culling counters on Mobile stand for its largest view, as on Forward+.

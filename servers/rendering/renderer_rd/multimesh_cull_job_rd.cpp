@@ -80,36 +80,26 @@ static void _multimesh_cull_counts_read(const Vector<uint8_t> &p_data, const Pac
 		drawn += counts[i];
 		parts += int64_t(counts[i]) * p_parts[i];
 	}
-	perf_feature_add(PERF_CULL_RECORDS_DRAWN, drawn);
-	perf_feature_add(PERF_MESH_PARTS_DRAWN, parts);
+	perf_feature_set(PERF_CULL_RECORDS_DRAWN, drawn);
+	perf_feature_set(PERF_MESH_PARTS_DRAWN, parts);
 }
 
 void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_t p_job_count, RID p_counters, uint32_t p_max_bands, uint32_t p_uncut_draws) {
 	typedef RendererRD::MeshStorage MeshStorage;
-	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	int64_t records = 0;
+	int64_t thinned = 0;
 	int64_t parts = 0;
 	for (uint32_t i = 0; i < p_job_count; i++) {
 		records += p_jobs[i].count;
+		thinned += p_jobs[i].shadow_thin[0] > 0.0f ? p_jobs[i].count : 0;
 		parts += int64_t(p_jobs[i].count) * (p_jobs[i].assembly[0] & MeshStorage::ASSEMBLY_PART_COUNT_MASK);
 	}
-	perf_feature_add_render(PERF_CULL_RECORDS, records, frame);
-	perf_feature_add_render(PERF_CULL_JOBS, p_job_count, frame);
-	perf_feature_add_render(PERF_CULL_UNCUT, p_uncut_draws, frame);
-	perf_feature_add_render(PERF_MESH_PARTS, parts, frame);
-
-	// The counts of every render of one frame, added up as they arrive.
-	static uint64_t read_frame = UINT64_MAX;
-	static uint64_t last_frame = UINT64_MAX;
-	if (frame != last_frame) {
-		last_frame = frame;
-		if (perf_feature_take_readback(PERF_READBACK_CULL)) {
-			read_frame = frame;
-			perf_feature_set(PERF_CULL_RECORDS_DRAWN, 0);
-			perf_feature_set(PERF_MESH_PARTS_DRAWN, 0);
-		}
-	}
-	if (p_job_count == 0 || read_frame != frame) {
+	perf_feature_set(PERF_CULL_RECORDS, records);
+	perf_feature_set(PERF_SHADOW_THINNED_RECORDS, thinned);
+	perf_feature_set(PERF_CULL_JOBS, p_job_count);
+	perf_feature_set(PERF_CULL_UNCUT, p_uncut_draws);
+	perf_feature_set(PERF_MESH_PARTS, parts);
+	if (p_job_count == 0 || !perf_feature_take_readback(PERF_READBACK_CULL)) {
 		return;
 	}
 	PackedInt32Array band_parts;

@@ -39,8 +39,8 @@
 #include "servers/rendering/renderer_rd/multimesh_cull_job_rd.h"
 #include "servers/rendering/renderer_rd/page_feedback_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
-#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
 #define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
@@ -910,6 +910,7 @@ public:
 		uint32_t list_used = 0;
 		uint32_t jobs_dispatched = 0;
 		uint32_t commands_dispatched = 0;
+		bool perf_counted = false; // The jobs below are of the render the counters stand for (perf_render_counted()).
 		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job, or past the buffers' room.
 
 		// The view jobs are made for (_mm_cull_set_view()), invalid between views.

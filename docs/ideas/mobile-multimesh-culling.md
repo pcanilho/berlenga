@@ -106,7 +106,8 @@ Forward+ itself, plants, grass, hair, the planted slope and the far trees are th
 (`xr_smoke`): the posts' arms are drawn in both views.
 
 **What it reaches in the bamboo meadow** (`docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200 --raster`, default
-settings, lavapipe at 160x90; `PERF_FEATURES`, every view of a frame):
+settings, lavapipe at 160x90; `PERF_FEATURES`, summed over a frame's renders; since then the parts and
+culling counts stand for its largest render, the main view with its shadows):
 
 | | Mobile | Forward+ |
 | --- | --- | --- |

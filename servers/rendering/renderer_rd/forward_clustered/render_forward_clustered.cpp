@@ -3354,7 +3354,9 @@ void RenderForwardClustered::_visibility_resolve_begin(bool p_wanted) {
 	vr.prepared = false;
 	vr.fill_usec = 0;
 	vr.resolved_multimeshes = 0;
-	perf_feature_set(PERF_RESOLVED_MULTIMESHES, 0);
+	if (perf_render_counted()) {
+		perf_feature_set(PERF_RESOLVED_MULTIMESHES, 0);
+	}
 	if (vr.multimeshes) {
 		vr.table.resize(MAX(render_list[RENDER_LIST_OPAQUE].elements.size(), 1u) * VISIBILITY_RESOLVE_ELEMENT_UINTS);
 		memset(vr.table.ptr(), 0, vr.table.size() * sizeof(uint32_t));
@@ -3544,7 +3546,7 @@ void RenderForwardClustered::_visibility_resolve_records_forward() {
 			vr.keys[i] = 0;
 		}
 	}
-	if (vr.prepared) {
+	if (vr.prepared && perf_render_counted()) {
 		perf_feature_set(PERF_RESOLVED_MULTIMESHES, vr.resolved_multimeshes);
 	}
 	if (!any) {
@@ -3713,7 +3715,9 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		vr.tile_buffer = rd->storage_buffer_create(tile_words * sizeof(uint32_t));
 	}
 	vr.tiles_size = target_size;
-	perf_feature_set(PERF_RESOLVED_MULTIMESHES, vr.resolved_multimeshes);
+	if (perf_render_counted()) {
+		perf_feature_set(PERF_RESOLVED_MULTIMESHES, vr.resolved_multimeshes);
+	}
 }
 
 // Before the resolves: which screen tiles each batch covers (visibility_resolve_tiles.glsl).
@@ -4289,10 +4293,9 @@ bool RenderForwardClustered::supports_multimesh_record_ranges(uint32_t p_view_co
 void RenderForwardClustered::_mm_cull_perf_features() {
 	const MultiMeshCull &c = mm_cull;
 	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws);
-	const uint64_t frame = RSG::rasterizer->get_frame_number();
-	perf_feature_add_render(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched, frame);
-	perf_feature_add_render(PERF_PREPASS_TWO_PHASE, c.two_phase_ran, frame);
-	perf_feature_add_render(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs, frame);
+	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);
+	perf_feature_set(PERF_PREPASS_TWO_PHASE, c.two_phase_ran);
+	perf_feature_set(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs);
 }
 
 void RenderForwardClustered::_mm_cull_parts_read(const Vector<uint8_t> &p_data) {
@@ -4317,7 +4320,10 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 	// As RendererSceneCull::_render_scene() decides visibility_record_ranges.
 	c.record_ranges = p_render_data && p_render_data->scene_data && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && supports_multimesh_record_ranges(p_render_data->scene_data->view_count) && p_render_data->reflection_probe.is_null() && !pathtracing_is_used(p_render_data->environment, p_render_data->viewport);
 	c.view_valid = false;
-	_mm_cull_perf_features();
+	if (c.perf_counted) {
+		_mm_cull_perf_features();
+	}
+	c.perf_counted = perf_render_counted();
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	const bool stats = _mm_cull_stats_enabled();
 	if (stats && c.jobs_dispatched > 0) {
@@ -6303,7 +6309,7 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 			}
 			rd->buffer_copy(c.part_range_buffer, c.stat_part_ranges, 0, 0, bytes);
 		}
-		if (perf_feature_take_readback(PERF_READBACK_PARTS)) {
+		if (c.perf_counted && perf_feature_take_readback(PERF_READBACK_PARTS)) {
 			rd->buffer_get_data_async(c.part_range_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_parts_read), 0, MultiMeshCull::PART_HEADER_UINTS * sizeof(uint32_t));
 		}
 		_mm_parts_reset(); // The prepass has drawn from its lists.
@@ -6923,7 +6929,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 	scene_state.motion_surfaces[0] = scene_state.motion_surfaces[1] = 0;
 	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi || using_rtgi, using_motion_pass);
-	if (!is_reflection_probe) {
+	if (perf_render_counted()) {
 		perf_feature_set(PERF_MOTION_IN_PREPASS, scene_state.motion_surfaces[0]);
 		perf_feature_set(PERF_MOTION_IN_COLOR, scene_state.motion_surfaces[1]);
 	}
