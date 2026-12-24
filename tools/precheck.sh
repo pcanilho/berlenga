@@ -684,6 +684,12 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ $rc -ne 0 ] || ! grep -q 'LARGE_DOWNLOADS PASS' "$OUT/smoke_large_downloads.log"; then
 		m_fail="$m_fail large_downloads(rc=$rc)"
 	fi
+	# Buffers read back in the middle of a frame: each byte, and only unwritten ones beside the frame.
+	launch_watched 300 120 "$OUT/smoke_buffer_reads.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/buffer_reads --rendering-driver vulkan -s main.gd
+	rc=$?
+	if [ $rc -ne 0 ] || ! grep -q 'BUFFER_READS PASS' "$OUT/smoke_buffer_reads.log"; then
+		m_fail="$m_fail buffer_reads(rc=$rc)"
+	fi
 	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi skygi glow --min-psnr 26)
 	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows
 	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22,

@@ -226,6 +226,7 @@ private:
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
+		int32_t contents_worker_index = -1; // As transfer_worker_index, but kept when a frame uses the buffer. -1: made empty.
 		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 		CreationSite creation_site; // Stands in for the name in that log until there is one.
 	};
@@ -2326,7 +2327,7 @@ private:
 	void _release_transfer_worker(TransferWorker *p_transfer_worker);
 	void _end_transfer_worker(TransferWorker *p_transfer_worker);
 	void _submit_transfer_worker(TransferWorker *p_transfer_worker, VectorView<RDD::SemaphoreID> p_signal_semaphores = VectorView<RDD::SemaphoreID>());
-	void _wait_for_transfer_worker(TransferWorker *p_transfer_worker);
+	void _wait_for_transfer_worker(TransferWorker *p_transfer_worker, const char *p_reason = "transfer worker fence (resource upload)");
 	void _flush_barriers_for_transfer_worker(TransferWorker *p_transfer_worker);
 	void _check_transfer_worker_operation(uint32_t p_transfer_worker_index, uint64_t p_transfer_worker_operation);
 	void _check_transfer_worker_buffer(Buffer *p_buffer);
@@ -2336,6 +2337,11 @@ private:
 	void _submit_transfer_workers(RDD::CommandBufferID p_draw_command_buffer = RDD::CommandBufferID());
 	void _submit_transfer_barriers(RDD::CommandBufferID p_draw_command_buffer);
 	void _wait_for_transfer_workers();
+	struct BufferRead {
+		Buffer *buffer = nullptr;
+		RDD::BufferCopyRegion region;
+	};
+	bool _read_buffers_aside(const LocalVector<BufferRead> &p_reads, RDD::BufferID p_dst);
 	void _free_transfer_workers();
 
 	/***********************/
