@@ -27,6 +27,7 @@
 #include "core/math/convex_hull.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
+#include "scene/3d/camera_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/multimesh_instance_3d.h"
 #include "scene/3d/occluder_instance_3d.h"
@@ -38,7 +39,6 @@
 #include "scene/resources/streamed_texture.h"
 #include "scene/resources/surface_tool.h"
 #include "servers/rendering/rendering_server.h"
-#include "scene/3d/camera_3d.h"
 
 #include "modules/modules_enabled.gen.h" // For vegetation.
 
