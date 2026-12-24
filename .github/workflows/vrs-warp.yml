@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           curl -sSfL -o warp.zip "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.WARP/$WARP_VERSION"
-          unzip -q -o warp.zip -d warp
+          python -m zipfile -e warp.zip warp
           find warp -name d3d10warp.dll
           cp "$(find warp -path '*x64*' -name d3d10warp.dll | head -1)" bin/
           pip install -q numpy pillow
