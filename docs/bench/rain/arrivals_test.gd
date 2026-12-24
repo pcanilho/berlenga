@@ -67,5 +67,13 @@ func _initialize() -> void:
 	var after: Array = await drawn(120, tile_ktris)
 	check("written once, drawn until the layer takes it in (times in 120 frames)", after[0] >= 1 and after[0] <= 45, after)
 	check("the layer is drawn again for it at most twice", after[1] >= 1 and after[1] <= 2, after[1])
+	# One written every 20 frames is drawn over the layer all along, and has it drawn again no more than one that comes once.
+	var before := counters()
+	for k in 12:
+		mm.set_instance_transform(3, Transform3D(Basis(), Vector3(1.5, 0.3 + 0.1 * (k % 2), 0)))
+		for i in 20:
+			await process_frame
+	var often: int = counters()["height_field_whole"] - before["height_field_whole"]
+	check("written every 20 frames, 240 frames: the layer is drawn again at most twice", often <= 2, often)
 	print("ARRIVALS_RESULT %s" % ("PASS" if fails == 0 else "FAIL"))
 	quit(0 if fails == 0 else 1)
