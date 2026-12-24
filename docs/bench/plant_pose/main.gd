@@ -15,17 +15,23 @@ extends Node3D
 #                    same --fixed-fps each launch shows the same moment
 #   --many=N         no comparison: N rows of 11 bamboos past the memory budget from the first frame on, then a walk through
 #                    them. Poses used before their capture's shader has compiled crash here, or take minutes a frame
+#   --changeover=motion or picture
+#                    only this: plants change between their captures and their cages while time stands still. motion: each
+#                    frame's vectors have to match those with every plant captured. picture: a plant eases to its cage, as
+#                    large as in a picture of 1080 lines; the frames called sway show how far the wind moves it in 1/60 s
+#   --wind=N         in m/s (default 14, a storm)
 #   --frames=N       frames to settle in path tracing (default 24)
 # Prints POSE lines, then POSE PASS or POSE FAIL (exit code 1).
 
 # A row's middle may differ by this share of how far the wind moves it.
 const ALLOWED := 0.12
-const WIND := Vector2(14.0, 0.0)
 
+var wind := Vector2(14.0, 0.0)
 var out := ""
 var pt_frames := 24
 var motion := ""
 var many := 0
+var changeover := ""
 var env: Environment
 var grass: GrassField3D
 var camera := Camera3D.new()
@@ -37,6 +43,8 @@ func _ready() -> void:
 		if a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--motion="): motion = a.substr(9)
 		elif a.begins_with("--many="): many = int(a.substr(7))
+		elif a.begins_with("--changeover="): changeover = a.substr(13)
+		elif a.begins_with("--wind="): wind.x = float(a.substr(7))
 		elif a.begins_with("--frames="): pt_frames = int(a.substr(9))
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", false)
 	env = Environment.new()
@@ -78,27 +86,30 @@ func _ready() -> void:
 		await _many(mm)
 		return
 	await _shot("raster_still", false, Vector2.ZERO, 0)
-	grass.fallback_wind = WIND
+	grass.fallback_wind = wind
 	for i in 60:
 		await get_tree().process_frame
 	if not motion.is_empty():
 		await _motion()
 		return
+	if not changeover.is_empty():
+		await _changeover(mm, box.end.y)
+		return
 	Engine.time_scale = 1e-6 # Every shot has the same gust.
-	await _shot("raster_wind", false, WIND, 0)
-	await _shot("pt_captured", true, WIND, -1)
-	await _shot("pt_resting", true, WIND, 1)
+	await _shot("raster_wind", false, wind, 0)
+	await _shot("pt_captured", true, wind, -1)
+	await _shot("pt_resting", true, wind, 1)
 	# Without slots, every part is this frame's own.
 	ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", false)
-	await _shot("pt_resting_no_slots", true, WIND, 1)
+	await _shot("pt_resting_no_slots", true, wind, 1)
 	ProjectSettings.set_setting("rendering/pathtracing/persistent_instances", true)
 	# The nearest bamboo captured, the other one of the same MultiMesh on its cage: culm and leaf sprays switch together.
 	var triangles: int = ProjectSettings.get_setting("rendering/pathtracing/vertex_capture_triangle_budget")
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_triangle_budget", 1)
-	await _shot("pt_nearest", true, WIND, 0)
+	await _shot("pt_nearest", true, wind, 0)
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_triangle_budget", triangles)
 	ProjectSettings.set_setting("rendering/pathtracing/sway_resting_parts", false)
-	await _shot("pt_still_parts", true, WIND, 1)
+	await _shot("pt_still_parts", true, wind, 1)
 	var ok := _compare("pt_captured")
 	ok = _compare("pt_resting") and ok
 	ok = _compare("pt_resting_no_slots") and ok
@@ -125,7 +136,7 @@ func _many(p_first: MultiMesh) -> void:
 		add_child(node)
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", 1)
 	env.pathtracing_enabled = true
-	grass.fallback_wind = WIND
+	grass.fallback_wind = wind
 	for i in 60:
 		if i >= 30:
 			camera.position.z -= 0.5
@@ -134,12 +145,90 @@ func _many(p_first: MultiMesh) -> void:
 	get_tree().quit()
 
 
+# Motion, four bamboos side by side: the camera steps from beside one to beside another (as many captured, another one),
+# then room for all comes and goes. Picture, two bamboos: room for one of them goes, and the farther one eases to its cage.
+func _changeover(p_multimesh: MultiMesh, p_height: float) -> void:
+	var motion_run := changeover == "motion"
+	p_multimesh.instance_count = 4 if motion_run else 2
+	for i in p_multimesh.instance_count:
+		var place := Vector3(-4.5 + 3.0 * i, 0.0, 0.0) if motion_run else Vector3(-1.5 + 3.0 * i, 0.0, 0.0)
+		p_multimesh.set_instance_transform(i, Transform3D(Basis(Vector3.UP, 1.1 * i if motion_run else 0.0), place))
+		p_multimesh.set_instance_custom_data(i, Color(0.0, 0.0, 1.0, 0.0))
+	if not motion_run:
+		_aim_at_changing(p_height)
+		Engine.time_scale = 0.5 # At --fixed-fps 30.
+		for i in 8:
+			await get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			if not out.is_empty():
+				get_viewport().get_texture().get_image().save_png(out.path_join("sway_%d.png" % i))
+	Engine.time_scale = 1e-6
+	env.pathtracing_enabled = true
+	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", 0)
+	if motion_run:
+		await _changeover_frames("motion", p_height, 34, func(f: int) -> int: return 1000000 if f >= 10 and f < 20 else 1)
+	else:
+		await _changeover_frames("picture", p_height, 26, func(f: int) -> int: return 1000000 if f < 2 else 1)
+		return
+	get_tree().quit()
+
+
+# The farther bamboo, as large as in a picture of 1080 lines at 40 degrees.
+func _aim_at_changing(p_height: float) -> void:
+	camera.fov = 13.0
+	camera.position = Vector3(3.0, p_height * 0.6, 7.0)
+	camera.look_at(Vector3(-0.6, p_height * 0.7, 0.0))
+
+
+func _changeover_frames(p_name: String, p_height: float, p_frames: int, p_room: Callable) -> void:
+	var vectors := p_name == "motion"
+	var viewport := get_viewport()
+	viewport.debug_draw = Viewport.DEBUG_DRAW_MOTION_VECTORS if vectors else Viewport.DEBUG_DRAW_DISABLED
+	viewport.use_taa = vectors
+	var frames := [[], []]
+	for run in 2:
+		for f in range(-pt_frames, p_frames if vectors or run == 1 else 1): # Time stands still: one picture of all captured does.
+			ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_triangle_budget", p_room.call(f) if run == 1 else 0)
+			camera.position = Vector3(-0.6 if vectors and f < 4 else 0.6, p_height * 0.6, 7.0)
+			if not vectors:
+				_aim_at_changing(p_height)
+			await get_tree().process_frame
+			await RenderingServer.frame_post_draw
+			if f >= 0:
+				frames[run].push_back(viewport.get_texture().get_image())
+	var line := ""
+	var steps := PackedFloat32Array()
+	for f in frames[1].size():
+		# Motion: against every plant captured. Picture: against the frame before.
+		var captured: Image = frames[0][mini(f, frames[0].size() - 1)]
+		var other: Image = captured if vectors else frames[1][maxi(f - 1, 0)]
+		steps.push_back(frames[1][f].compute_image_metrics(other, true)["root_mean_squared"])
+		line += "%.1f " % steps[-1]
+		if not out.is_empty():
+			frames[1][f].save_png(out.path_join("%s_%03d.png" % [p_name, f]))
+			if f < frames[0].size():
+				captured.save_png(out.path_join("%s_%03d_captured.png" % [p_name, f]))
+	print("POSE changeover %s, RMS difference a frame: %s" % [p_name, line])
+	print("POSE changeover %s, captured against cages at the end: %.1f" % [p_name, frames[1][-1].compute_image_metrics(frames[0][-1], true)["root_mean_squared"]])
+	if vectors:
+		return
+	# Evenly to the cage: no step much larger than the others.
+	var moving := PackedFloat32Array()
+	for step in steps:
+		if step > 2.0:
+			moving.push_back(step)
+	moving.sort()
+	var ok := moving.size() > 10 and moving[-1] < 1.5 * moving[moving.size() / 2]
+	print("POSE ", "PASS" if ok else "FAIL")
+	get_tree().quit(0 if ok else 1)
+
+
 func _motion() -> void:
 	get_viewport().debug_draw = Viewport.DEBUG_DRAW_MOTION_VECTORS
 	get_viewport().use_taa = true
 	ProjectSettings.set_setting("rendering/pathtracing/sway_resting_parts", motion != "still_parts")
 	pt_frames = 40
-	await _shot("motion_" + motion, motion != "raster", WIND, -1 if motion == "captured" else 1)
+	await _shot("motion_" + motion, motion != "raster", wind, -1 if motion == "captured" else 1)
 	get_tree().quit()
 
 

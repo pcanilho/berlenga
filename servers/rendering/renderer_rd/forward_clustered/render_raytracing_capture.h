@@ -131,6 +131,7 @@ public:
 		// The owner records a capture of some only holds (plant-assemblies.md 7c, 7e): a change rebuilds, the last
 		// capture traced until then (RTCaptureState::records).
 		uint64_t records = 0;
+		uint64_t cage_blends = 0; // How far each of them is on its way to its cage (RTRecordSplit::cage_blend).
 		uint32_t mode_version = 0; // Any change rebuilds.
 		// Set after needs_recapture() compared the rest (RenderRaytracing::_apply_capture_instance()).
 		uint64_t displacement_fade = 0; // RTDisplacementDicer::get_fade_stamp(): the relief's fade follows the camera.
@@ -156,7 +157,7 @@ public:
 		if (!p_has_capture || p_previous.mode_version != p_current.mode_version || p_previous.source != p_current.source || p_previous.records != p_current.records) {
 			return RECAPTURE_REBUILD;
 		}
-		if ((changed_dependencies(p_previous, p_current) & p_dependencies) != 0 || p_previous.deformation != p_current.deformation ||
+		if ((changed_dependencies(p_previous, p_current) & p_dependencies) != 0 || p_previous.deformation != p_current.deformation || p_previous.cage_blends != p_current.cage_blends ||
 				p_previous.instances != p_current.instances) {
 			return RECAPTURE_UPDATE;
 		}
@@ -233,6 +234,7 @@ public:
 		// of their list, so a capture of another set of records is rebuilt. 0: every owner record.
 		uint64_t records_hash = 0;
 		uint32_t records_total = 0; // With records_hash: the copies all owner records would take.
+		uint32_t cage_blends_hash = 0; // RTRecordSplit::cage_blends_hash.
 
 		constexpr uint64_t point_count() const { return uint64_t(vertex_count) * instance_count; }
 		constexpr uint64_t point_index(uint32_t p_instance, uint32_t p_vertex) const { return uint64_t(p_instance) * vertex_count + p_vertex; }

@@ -848,17 +848,16 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/plant_pose/project.godot ]; then
-	echo "== smoke: plants in wind, raster against path traced (lavapipe)"
-	# 24 Dec: past the capture memory budget a bamboo's culms bent and its leaf sprays stood still beside them.
+	echo "== smoke: a plant that changes from its capture to its cage (lavapipe)"
+	# 24 Dec: a bamboo 8 m away jumped by 5 px on the frame it changed over.
 	bench_snapshot docs/bench/plant_pose
-	timeout 1500 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/plant_pose --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 -- --out="$OUT" > "$OUT/smoke_plant_pose.log" 2>&1
-	timeout 600 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/plant_pose --audio-driver Dummy --rendering-driver vulkan --resolution 320x180 --fixed-fps 30 -- --many=5 >> "$OUT/smoke_plant_pose.log" 2>&1
+	timeout 900 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/plant_pose --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 -- --changeover=picture --frames=8 > "$OUT/smoke_plant_changeover.log" 2>&1
 	bench_restore docs/bench/plant_pose
-	grep '^POSE pt' "$OUT/smoke_plant_pose.log"
-	if grep -q '^POSE PASS' "$OUT/smoke_plant_pose.log" && grep -q '^POSE MANY done' "$OUT/smoke_plant_pose.log" && ! grep -qE "^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE" "$OUT/smoke_plant_pose.log"; then
-		result PASS "smoke plants in wind (culms and leaf sprays where raster has them, captured and caged, with and without slots)"
+	grep '^POSE changeover' "$OUT/smoke_plant_changeover.log"
+	if grep -q '^POSE PASS' "$OUT/smoke_plant_changeover.log" && ! grep -qE "^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE" "$OUT/smoke_plant_changeover.log"; then
+		result PASS "smoke plant changeover (it eases onto its cage in even steps)"
 	else
-		result FAIL "smoke plants in wind (see $OUT/smoke_plant_pose.log and pt_*.png there)"
+		result FAIL "smoke plant changeover (see $OUT/smoke_plant_changeover.log)"
 	fi
 fi
 

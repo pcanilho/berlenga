@@ -120,8 +120,8 @@ So the copies of a MultiMesh are budgeted one by one, by the triangles that have
 
 - Nearest first over all MultiMeshes, until the budget is full. A MultiMesh's copies are looked at only when its box is
   nearer than the budget may reach (best-first search over two levels), so a frame looks at a few hundred copies, not at every
-  plant. The distance shrinks at once and grows back with a tenth to spare, as the memory budget's does. The nearest
-  copy is always captured.
+  plant. A copy that was captured last frame counts as a tenth nearer, so two at the edge don't trade places. Inside
+  several boxes at once the one whose middle is nearest goes first. The nearest copy is always captured.
 - The others of the same MultiMesh follow their tetrahedral cages. This is Unreal's
   r.RayTracing.Geometry.InstancedStaticMeshes.SimulationCount with a better fallback: there the instances past the count stand
   still.
@@ -130,6 +130,15 @@ So the copies of a MultiMesh are budgeted one by one, by the triangles that have
 - The capture holds the listed copies side by side (RTCaptureDraw::record_list, as for owner records). Its hits read copy k's
   instance data as record k, so those records are packed the same way in a buffer of the view: no new binding, no new flag, no
   shader change.
+- A plant eases from one to the other over 0.3 s, at the wind's pace. A cage bends a stem in straight pieces, and all sprays of
+  a plant hang on one pose without a swing of their own, so a bamboo 8 m away jumped by 3 px (7 m/s) to 5 px (14 m/s) of a
+  1080-line picture on the frame it changed over, twice what the wind moves it in 1/60 s. `capture_ease.glsl` blends the captured
+  points and normals toward where the cage has them: the tet that holds the point at rest, moved by its captured corners, or the
+  plant's pose for a spray. Both captures also write their points at rest while a plant is on its way. Leaving plants come on
+  top of the budget, until they pass half of it (one always may); if more leave at once, the farthest change without easing. This
+  keeps the shape continuous, as the geomorphs of terrain levels do (Hoppe 1998), where a dithered crossfade would trace two plants.
+- The motion vectors of a captured plant follow the plant, not its place in the list: when the set changes, last frame's points are
+  copied to where each one is now, and a newcomer has no motion that frame.
 - What stays as before: a MultiMesh without cages (skinned, transparent, displaced, moving records), one whose cages are not
   built yet (it is captured whole and counts as pending), and a scene whose plants all fit.
 
@@ -138,3 +147,8 @@ bamboo captured and one caged in the same MultiMesh: 1.10 px off raster of the 4
 1.13 px. 60 tinted columns (`docs/bench/cages --face-grove --tint --mode=rest --triangles=50000`): the 11 nearest captured, each
 column in its own colour; the caged ones differ from full capture by the cages' own error (about 1 px at full detail, the level
 rule of [cage-lod.md](cage-lod.md) past that). Not timed on the 4090 yet.
+`docs/bench/plant_pose --changeover=picture` freezes the wind and lets one bamboo change over: every step differs from the frame
+before by 20 levels of 255 (RMS), about half a pixel, and the last by 2, where it was 30 after steps of 5 with only the leaves
+eased in their shader. `--changeover=motion` changes the captured set and its size: the vectors show no movement, as with all captured.
+`RT_MEM_STATS=N` prints what the budget reaches (`RT_COPY_SPLIT`, `RT_CAPTURE_REACH`): the captures drawn and held back a frame, by
+whether their copies are picked one by one, belong to a MultiMesh that could rest, or can only be captured.

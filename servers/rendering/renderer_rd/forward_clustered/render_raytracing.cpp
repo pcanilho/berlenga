@@ -893,6 +893,16 @@ void RenderRaytracing::initialize(RenderForwardClustered *p_owner) {
 		plant_poses_shader.pipeline = RD::get_singleton()->compute_pipeline_create(plant_poses_shader.version_shader);
 	}
 
+	// Plants on their way between their capture and their cage.
+	{
+		Vector<String> ease_modes;
+		ease_modes.push_back("\n");
+		capture_ease_shader.shader.initialize(ease_modes);
+		capture_ease_shader.version = capture_ease_shader.shader.version_create();
+		capture_ease_shader.version_shader = capture_ease_shader.shader.version_get_shader(capture_ease_shader.version, 0);
+		capture_ease_shader.pipeline = RD::get_singleton()->compute_pipeline_create(capture_ease_shader.version_shader);
+	}
+
 	// The sky's importance map for its light sample.
 	{
 		Vector<String> sky_modes;
@@ -1071,6 +1081,9 @@ RenderRaytracing::~RenderRaytracing() {
 	}
 	if (plant_poses_shader.version.is_valid()) {
 		plant_poses_shader.shader.version_free(plant_poses_shader.version);
+	}
+	if (capture_ease_shader.version.is_valid()) {
+		capture_ease_shader.shader.version_free(capture_ease_shader.version);
 	}
 	_free_capture_bounds_buffers();
 	if (capture_bounds_shader.version.is_valid()) {
@@ -3981,6 +3994,7 @@ RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scrat
 	};
 	stamps.source = _rt_hash_bytes(source, sizeof(source));
 	stamps.records = p_layout.records_hash;
+	stamps.cage_blends = p_layout.cage_blends_hash;
 	return stamps;
 }
 
@@ -4172,23 +4186,32 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 	}
 	capture_budget.over = capture_budget.distance_squared < Math::INF;
 	capture_budget.frame = frame;
-	for (KeyValue<uint64_t, CopySplit> &kv : copy_splits) {
-		CopySplit &copies = kv.value;
-		RecordSplit &split = copies.records;
-		if (copies.state == CopySplit::SPLIT) {
-			const float cutoff = MIN(capture_budget.copies_distance_squared, capture_budget.distance_squared);
-			uint64_t hash = HASH_MURMUR3_SEED;
-			for (uint32_t r = 0; r < split.distance_squared.size(); r++) {
-				split.rests[r] = split.distance_squared[r] >= cutoff ? 1 : 0;
-				if (!split.rests[r]) {
-					split.captured.push_back(r);
-					hash = hash_murmur3_one_64(r, hash);
-				}
+	{
+		const float cutoff = MIN(capture_budget.copies_distance_squared, capture_budget.distance_squared);
+		const double delta = RSG::rasterizer->get_frame_delta_time();
+		const uint32_t step = uint32_t(CLAMP((delta > 1e-4 ? delta : 1.0 / 60.0) / CAGE_BLEND_SECONDS * 255.0, 1.0, 255.0)); // Also while time stands still.
+		// The plants on their way to their cages come on top of the budget, until they pass half of it (one plant always may):
+		// the others change at once.
+		int64_t leaving = MAX(int64_t(capture_budget.copies_triangles / 2), int64_t(1));
+		for (KeyValue<uint64_t, CopySplit> &kv : copy_splits) {
+			CopySplit &copies = kv.value;
+			if (copies.state == CopySplit::SPLIT) {
+				_choose_copies(kv.key, copies, cutoff, step, leaving);
 			}
-			split.hash = hash_murmur3_one_64(split.captured.size(), hash) | 1u;
-			copies.state = split.captured.is_empty() ? CopySplit::RESTS : (split.captured.size() == split.rests.size() ? CopySplit::WHOLE : CopySplit::SPLIT);
+			capture_budget.over = capture_budget.over || copies.state == CopySplit::RESTS || copies.state == CopySplit::SPLIT;
+			CopyHold &hold = copy_holds[kv.key];
+			hold.frame = frame;
+			hold.kind = copies.state == CopySplit::SPLIT ? CopyHold::SPLIT : (copies.state == CopySplit::RESTS ? CopyHold::RESTED : CopyHold::WHOLE);
 		}
-		capture_budget.over = capture_budget.over || copies.state == CopySplit::RESTS || copies.state == CopySplit::SPLIT;
+		copy_holds_gone.clear();
+		for (const KeyValue<uint64_t, CopyHold> &kv : copy_holds) {
+			if (kv.value.frame != frame) {
+				copy_holds_gone.push_back(kv.key);
+			}
+		}
+		for (uint64_t gone : copy_holds_gone) {
+			copy_holds.erase(gone);
+		}
 	}
 	// Each split's records that keep the capture: those the budget's distance and their own tests leave captured.
 	for (KeyValue<uint64_t, RecordSplit> &kv : record_splits) {
@@ -4197,7 +4220,13 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		split.needs_coverage = false;
 		// A plant's leaf sprays rest with its stem, whose cage they then sway with (plant-parts-sway.md).
 		const CopySplit *stems = copy_splits.getptr(kv.key);
-		const float cutoff = stems && stems->state != CopySplit::WAITS ? MIN(capture_budget.copies_distance_squared, capture_budget.distance_squared) : capture_budget.distance_squared;
+		const bool stems_rest = stems && stems->state == CopySplit::RESTS;
+		stems = stems && stems->state != CopySplit::WAITS && stems->records.rests.size() == split.rests.size() ? stems : nullptr;
+		split.cage_blend.clear();
+		split.cage_blends_hash = stems ? stems->records.cage_blends_hash : 0;
+		if (split.cage_blends_hash != 0) {
+			split.cage_blend = stems->records.cage_blend;
+		}
 		// RT_BONE_PARTS=0: budget-rested plants rest whole in their bind pose, as before (the A/B); =all: every plant
 		// that would be captured is posed as bone parts instead (the other A/B: parts against the capture).
 		static const String bone_parts_env = OS::get_singleton()->get_environment("RT_BONE_PARTS");
@@ -4206,9 +4235,10 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 		split.bone_parts.resize(split.rests.size());
 		uint64_t hash = HASH_MURMUR3_SEED;
 		for (uint32_t r = 0; r < split.rests.size(); r++) {
-			const bool rests = split.rests_anyway[r] || bone_parts_all || split.distance_squared[r] >= cutoff;
+			const bool past_budget = stems_rest || (stems ? stems->records.rests[r] != 0 : split.distance_squared[r] >= capture_budget.distance_squared);
+			const bool rests = split.rests_anyway[r] || bone_parts_all || past_budget;
 			split.rests[r] = rests ? 1 : 0;
-			split.needs_coverage = split.needs_coverage || (split.rests_hidden[r] && split.distance_squared[r] < cutoff);
+			split.needs_coverage = split.needs_coverage || (split.rests_hidden[r] && !past_budget);
 			const bool posed_anyway = r < split.posed_anyway.size() && split.posed_anyway[r];
 			split.bone_parts[r] = bone_parts_on && rests && (!split.rests_anyway[r] || posed_anyway) ? 1 : 0;
 			if (!rests) {
@@ -4249,7 +4279,7 @@ void RenderRaytracing::_update_capture_budget(const RenderDataRD *p_render_data)
 				copies += kv.value.records.rests.size();
 				held += kv.value.records.captured.size();
 			}
-			print_line(vformat("RT_COPY_SPLIT MultiMeshes whole %d waiting %d resting %d split %d, copies looked at %d captured %d (distance %.2f m)", by_state[CopySplit::WHOLE], by_state[CopySplit::WAITS], by_state[CopySplit::RESTS], by_state[CopySplit::SPLIT], copies, held, Math::sqrt(capture_budget.copies_distance_squared)));
+			print_line(vformat("RT_COPY_SPLIT MultiMeshes whole %d waiting %d resting %d split %d, copies looked at %d captured %d (distance %.2f m)", by_state[CopySplit::WHOLE], by_state[CopySplit::WAITS], by_state[CopySplit::RESTS], by_state[CopySplit::SPLIT], copies, held, Math::sqrt(MAX(capture_budget.copies_distance_squared, 0.0f))));
 		}
 		if (records > 0) {
 			print_line(vformat("RT_RECORD_SPLIT owners %d records %d captured %d (budget distance %.1f m)", record_splits.size(), records, captured, Math::sqrt(capture_budget.distance_squared)));
@@ -4647,27 +4677,56 @@ bool RenderRaytracing::_copies_have_cages(const void *p_inst, uint32_t p_mode, b
 	return any;
 }
 
-// The distance at which the nearest copies of capture_budget_copies fill p_triangle_budget, and each MultiMesh's state.
-// Best first over two levels: a MultiMesh's copies are looked at only once its box is nearer than that distance may be.
+const RenderRaytracing::CopyHold *RenderRaytracing::_copy_hold(uint64_t p_multimesh) const {
+	const CopyHold *hold = copy_holds.getptr(p_multimesh);
+	return hold && hold->frame + 1 == uint32_t(RSG::rasterizer->get_frame_number()) ? hold : nullptr;
+}
+
+// The order in which the triangle budget takes plants: by the squared distance to the plant's box, and below 0 the plants
+// whose boxes hold the camera (crowns that overlap), by the distance to their middles. A plant captured last frame counts
+// as a tenth nearer, so two at nearly the same distance don't trade places with every step.
+static constexpr float RT_COPY_HELD_NEARER = 0.9f * 0.9f;
+
+static float _rt_copy_rank(const AABB &p_box, const Vector3 &p_camera, bool p_held) {
+	const float outside = p_camera.clamp(p_box.position, p_box.position + p_box.size).distance_squared_to(p_camera);
+	if (outside > 0.0f) {
+		return p_held ? outside * RT_COPY_HELD_NEARER : outside;
+	}
+	const float inside = -1.0f / (1.0f + float(p_box.get_center().distance_squared_to(p_camera)));
+	return p_held ? inside / RT_COPY_HELD_NEARER : inside;
+}
+
+// The rank from which on copies of capture_budget_copies rest, so that the nearest fill p_triangle_budget, and each
+// MultiMesh's state. Best first over two levels: a MultiMesh's copies are looked at only once its box is nearer than that
+// rank may be.
 void RenderRaytracing::_budget_copies(uint64_t p_triangle_budget) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	capture_budget.copies_distance_squared = Math::INF;
+	capture_budget.copies_triangles = p_triangle_budget;
+	const auto multimesh_of = [](const CaptureBudgetCopies &p_copies) {
+		return static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_copies.inst)->data->base.get_id();
+	};
 	uint64_t total = 0;
+	bool all_whole = true;
 	for (const CaptureBudgetCopies &copies : capture_budget_copies) {
 		total += copies.triangles * copies.count;
+		const CopyHold *hold = _copy_hold(multimesh_of(copies));
+		all_whole = all_whole && (!hold || hold->kind == CopyHold::WHOLE);
 	}
-	const uint64_t grow_budget = uint64_t(double(p_triangle_budget) * (1.0 - CAPTURE_BUDGET_HYSTERESIS));
-	if (total <= grow_budget) {
-		capture_budget.held_copies_distance_squared = Math::INF;
+	if (total <= p_triangle_budget && all_whole) {
+		for (const CaptureBudgetCopies &copies : capture_budget_copies) {
+			CopyHold &hold = copy_holds[multimesh_of(copies)];
+			hold.frame = RSG::rasterizer->get_frame_number();
+			hold.kind = CopyHold::WHOLE;
+		}
 		return;
 	}
 	capture_budget_copies.sort();
 	for (const CaptureBudgetCopies &copies : capture_budget_copies) {
-		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
-				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(copies.inst);
-		CopySplit &split = copy_splits[inst->data->base.get_id()];
+		CopySplit &split = copy_splits[multimesh_of(copies)];
 		if (split.inst == nullptr) {
 			split.inst = copies.inst;
+			split.triangles = copies.triangles;
 			split.state = copies.waits ? CopySplit::WAITS : CopySplit::RESTS;
 		}
 	}
@@ -4693,44 +4752,115 @@ void RenderRaytracing::_budget_copies(uint64_t p_triangle_budget) {
 		split.copies = true;
 		split.rests.resize(source.count);
 		split.distance_squared.resize(source.count);
+		const CopyHold *hold = _copy_hold(inst->data->base.get_id());
+		const bool all_held = hold && hold->kind == CopyHold::WHOLE;
+		const bool some_held = hold && hold->kind == CopyHold::SPLIT && hold->held.size() == source.count;
 		const AABB plant_box = mesh_storage->mesh_get_aabb(mesh);
 		for (uint32_t r = 0; r < source.count; r++) {
 			const AABB box = (inst->transform * _rt_mm_record_transform(data + (source.current_offset + r) * source.stride)).xform(plant_box);
-			split.distance_squared[r] = rest_view.camera.clamp(box.position, box.position + box.size).distance_squared_to(rest_view.camera);
+			split.distance_squared[r] = _rt_copy_rank(box, rest_view.camera, all_held || (some_held && hold->held[r] == CopyHold::CAPTURED));
 			capture_budget_pool.push_back({ split.distance_squared[r], p_copies.triangles });
 		}
 	};
 	capture_budget_pool.clear();
 	float fit = Math::INF;
-	float grow = Math::INF;
 	const uint32_t count = capture_budget_copies.size();
-	for (uint32_t begin = 0, end = MIN(8u, count); begin < count && fit == Math::INF; begin = end, end = MIN(end * 2, count)) {
-		for (uint32_t i = begin; i < end; i++) {
-			look_at_copies(capture_budget_copies[i]);
+	uint32_t looked_at = 0;
+	for (uint32_t end = MIN(8u, count); looked_at < count && fit == Math::INF; end = MIN(end * 2, count)) {
+		for (; looked_at < end; looked_at++) {
+			look_at_copies(capture_budget_copies[looked_at]);
 		}
 		capture_budget_pool.sort();
-		// What the MultiMeshes not looked at yet hold lies past their nearest point.
-		const float known = end < count ? capture_budget_copies[end].distance_squared : Math::INF;
-		grow = Math::INF;
+		// What the MultiMeshes not looked at yet hold ranks past this.
+		const float next = end < count ? capture_budget_copies[end].distance_squared : Math::INF;
+		const float known = next > 0.0f ? next * RT_COPY_HELD_NEARER : -Math::INF;
 		uint64_t sum = 0;
 		for (uint32_t c = 0; c < capture_budget_pool.size() && capture_budget_pool[c].distance_squared <= known; c++) {
 			sum += capture_budget_pool[c].triangles;
-			if (c == 0) {
-				continue; // The nearest plant is always captured.
-			}
-			if (sum > grow_budget && grow == Math::INF) {
-				grow = capture_budget_pool[c].distance_squared;
-			}
-			if (sum > p_triangle_budget) {
-				fit = capture_budget_pool[c].distance_squared;
+			if (c > 0 && sum > p_triangle_budget) {
+				// The nearest plant is always captured, and any that ties with it.
+				fit = MAX(capture_budget_pool[c].distance_squared, std::nextafter(capture_budget_pool[0].distance_squared, float(Math::INF)));
 				break;
 			}
 		}
 	}
-	// The hysteresis of the memory budget (_update_capture_budget()).
-	const float held = capture_budget.held_copies_distance_squared;
-	capture_budget.held_copies_distance_squared = fit <= held ? fit : MAX(held, grow);
-	capture_budget.copies_distance_squared = capture_budget.held_copies_distance_squared;
+	// Farther MultiMeshes with plants that were captured last frame: those ease out.
+	for (; looked_at < count; looked_at++) {
+		const CopyHold *hold = _copy_hold(multimesh_of(capture_budget_copies[looked_at]));
+		if (hold && hold->kind != CopyHold::RESTED) {
+			look_at_copies(capture_budget_copies[looked_at]);
+		}
+	}
+	capture_budget.copies_distance_squared = fit;
+}
+
+// Which copies of a MultiMesh are captured this frame: those before p_cutoff, and those on their way to their cages
+// (p_step of 255 a frame) while r_leaving_triangles has room. Raster blends between levels over time the same way.
+void RenderRaytracing::_choose_copies(uint64_t p_multimesh, CopySplit &r_copies, float p_cutoff, uint32_t p_step, int64_t &r_leaving_triangles) {
+	RecordSplit &split = r_copies.records;
+	const uint32_t count = split.distance_squared.size();
+	const CopyHold *last = _copy_hold(p_multimesh);
+	const bool known = last && (last->kind != CopyHold::SPLIT || last->held.size() == count);
+	const CopyHold::Kind kind = known ? last->kind : CopyHold::WHOLE;
+	CopyHold &hold = copy_holds[p_multimesh]; // The same as `last`, if there is one.
+	if (kind != CopyHold::SPLIT || !known) {
+		hold.held.resize(count);
+		hold.blend.resize(count);
+		for (uint32_t r = 0; r < count; r++) {
+			hold.held[r] = kind == CopyHold::WHOLE ? CopyHold::CAPTURED : CopyHold::CAGED;
+			hold.blend[r] = kind == CopyHold::WHOLE ? 0 : 255;
+		}
+	}
+	struct Leaving {
+		float rank;
+		uint32_t copy;
+		bool operator<(const Leaving &p_other) const { return rank < p_other.rank; }
+	};
+	thread_local LocalVector<Leaving> leaving;
+	leaving.clear();
+	for (uint32_t r = 0; r < count; r++) {
+		uint8_t &held = hold.held[r];
+		uint8_t &blend = hold.blend[r];
+		if (split.distance_squared[r] < p_cutoff) {
+			blend = held == CopyHold::CAGED ? 255 : uint8_t(blend - MIN(uint32_t(blend), p_step));
+			held = CopyHold::CAPTURED;
+			continue;
+		}
+		if (known && held != CopyHold::CAGED && blend < 255) {
+			leaving.push_back({ split.distance_squared[r], r });
+			blend = uint8_t(MIN(blend + p_step, 255u));
+		} else {
+			blend = 255;
+		}
+		held = CopyHold::CAGED;
+	}
+	leaving.sort();
+	for (uint32_t i = 0; i < leaving.size() && r_leaving_triangles > 0; i++) { // Nearest first.
+		hold.held[leaving[i].copy] = CopyHold::LEAVING;
+		r_leaving_triangles -= int64_t(r_copies.triangles);
+	}
+	split.captured.clear();
+	bool blends = false;
+	uint64_t hash = HASH_MURMUR3_SEED;
+	uint64_t blends_hash = HASH_MURMUR3_SEED;
+	for (uint32_t r = 0; r < count; r++) {
+		const uint8_t held = hold.held[r];
+		const uint8_t blend = hold.blend[r];
+		split.rests[r] = held == CopyHold::CAGED ? 1 : 0;
+		if (held != CopyHold::CAGED) {
+			split.captured.push_back(r);
+			hash = hash_murmur3_one_64(r, hash);
+			blends_hash = hash_murmur3_one_64(blend, blends_hash);
+			blends = blends || blend > 0;
+		}
+	}
+	split.hash = hash_murmur3_one_64(split.captured.size(), hash) | 1u; // Never 0 (0: no split).
+	split.cage_blends_hash = blends ? uint32_t(blends_hash) | 1u : 0;
+	split.cage_blend.clear();
+	if (blends) {
+		split.cage_blend = hold.blend;
+	}
+	r_copies.state = split.captured.is_empty() ? CopySplit::RESTS : (split.captured.size() == count && !blends ? CopySplit::WHOLE : CopySplit::SPLIT);
 }
 
 static bool _rt_plan_parallel(uint32_t p_count);
@@ -4766,7 +4896,6 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 		triangle_budget = triangle_budget_env.to_int();
 	}
 	if (budget_mb < 0 || rest_view.distance <= 0.0f || !p_render_data->rt_instances) {
-		capture_budget.held_copies_distance_squared = Math::INF;
 		return; // -1: no cap.
 	}
 	if (budget_mb == 0) {
@@ -4971,8 +5100,6 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 			copies.triangles += parts ? *parts : 0;
 		}
 		_budget_copies(uint64_t(triangle_budget));
-	} else {
-		capture_budget.held_copies_distance_squared = Math::INF;
 	}
 	// What the triangle budget leaves captured competes for the memory budget.
 	const float copies_cutoff = capture_budget.copies_distance_squared;
@@ -5015,10 +5142,22 @@ void RenderRaytracing::_update_capture_budget_records(const RenderDataRD *p_rend
 			add_candidate(records.distance_squared, records.bytes * records.count);
 			continue;
 		}
-		const float cutoff = stems == CopySplit::RESTS || stems == CopySplit::SPLIT ? copies_cutoff : float(Math::INF);
+		if (stems == CopySplit::RESTS) {
+			continue;
+		}
+		// With their stems' ranks, where those are split.
+		const LocalVector<float> *ranks = &split->distance_squared;
+		float cutoff = Math::INF;
+		if (stems == CopySplit::SPLIT) {
+			const LocalVector<float> &stem_ranks = copy_splits[static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(records.inst)->data->base.get_id()].records.distance_squared;
+			if (stem_ranks.size() == ranks->size()) {
+				ranks = &stem_ranks;
+				cutoff = copies_cutoff;
+			}
+		}
 		for (uint32_t r = 0; r < split->rests_anyway.size(); r++) {
-			if (!split->rests_anyway[r] && (cutoff == float(Math::INF) || split->distance_squared[r] < cutoff)) {
-				add_candidate(split->distance_squared[r], records.bytes);
+			if (!split->rests_anyway[r] && (cutoff == float(Math::INF) || (*ranks)[r] < cutoff)) {
+				add_candidate((*ranks)[r], records.bytes);
 			}
 		}
 	}
@@ -7064,6 +7203,127 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 	}
 }
 
+// Lists the captured plants on their way to or from their cages, once this view's captures and cage corners are queued.
+// Both then also write their points as vertex() gets them, past everything else in the arena.
+void RenderRaytracing::_collect_capture_eases(const LocalVector<RTCaptureRequest> &p_requests, uint64_t &r_arena_size) {
+	if (plant_pose_captures.is_empty() || !capture_ease_shader.pipeline.is_valid()) {
+		return;
+	}
+	const auto keep_rest = [&](uint32_t p_request) {
+		RTVertexCapture::DrawParams &params = capture_params[p_request];
+		if (params.flags & RTVertexCapture::DRAW_FLAG_REST) {
+			return true;
+		}
+		const RTVertexCapture::Layout &layout = p_requests[p_request].layout;
+		if (r_arena_size + layout.block_bytes() > UINT32_MAX) {
+			return false;
+		}
+		params.flags |= RTVertexCapture::DRAW_FLAG_REST;
+		params.rest_position_offset = uint32_t(r_arena_size / 4);
+		params.rest_tbn_offset = uint32_t((r_arena_size + layout.position_bytes()) / 4);
+		r_arena_size += layout.block_bytes();
+		return true;
+	};
+	const bool parts_sway = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sway_resting_parts");
+	for (uint32_t i = 0; i < p_requests.size(); i++) {
+		const RTCaptureRequest &request = p_requests[i];
+		if (request.layout.cage_blends_hash == 0 || request.layout.records_hash == 0 || request.cage_corners || request.rest_records) {
+			continue;
+		}
+		const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(request.surf);
+		const RecordSplit *split = capture_split(surf);
+		if (!split || split->hash != request.layout.records_hash || split->cage_blend.is_empty() || split->captured.is_empty()) {
+			continue;
+		}
+		// Its own cage, or for a mesh part the pose of its plant, taken from the first of the plant's caged surfaces as
+		// _open_plant_poses() does.
+		const bool part = request.layout.assembly_parts != 0;
+		if (part && !parts_sway) {
+			continue; // It rests where it stands without wind.
+		}
+		const PlantPoseCapture *plant = nullptr;
+		for (const PlantPoseCapture &pose : plant_pose_captures) {
+			if (part ? pose.assembly_group != 0 && pose.assembly_group == surf->owner->assembly_group : pose.surf == request.surf) {
+				plant = &pose;
+				break;
+			}
+		}
+		const CageCapture *corners = plant ? cage_captures.getptr(plant->surf) : nullptr;
+		if (!corners || !plant->capture_to_world.is_equal_approx(surf->owner->transform)) {
+			continue; // Both are in the space of their node.
+		}
+		uint32_t key = 0;
+		uint32_t version = 0;
+		_surface_cache_key(plant->surf, key, version);
+		RTCageSurface *const *found = cage_surfaces.getptr(key);
+		if (!found || !(*found)->built) {
+			continue;
+		}
+		const RTCageSurface &cage = **found;
+		if (!keep_rest(corners->request) || !keep_rest(i)) {
+			continue;
+		}
+		const RTVertexCapture::DrawParams &params = capture_params[i];
+		const RTVertexCapture::DrawParams &corner_params = capture_params[corners->request];
+		CaptureEase ease;
+		ease.request = i;
+		ease.corner_request = corners->request;
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(cage.pose_inverse, ease.push.pose_inverse);
+		ease.push.count = request.layout.point_count() / split->captured.size();
+		ease.push.tbn_stride = request.layout.tbn_stride() / 4;
+		ease.push.pose_first = cage.pose_first;
+		ease.push.tet_first = cage.table_first;
+		ease.push.tet_count = part ? 0 : cage.level_tet_count(0);
+		for (uint32_t c = 0; c < split->captured.size(); c++) {
+			const uint32_t record = split->captured[c];
+			if (split->cage_blend[record] == 0 || record >= plant->count) {
+				continue;
+			}
+			const uint32_t first = c * ease.push.count;
+			ease.push.position_word = params.position_offset + first * 3;
+			ease.push.tbn_word = params.tbn_offset + first * ease.push.tbn_stride;
+			ease.push.rest_position_word = params.rest_position_offset + first * 3;
+			ease.push.rest_tbn_word = params.rest_tbn_offset + first * ease.push.tbn_stride;
+			ease.push.corner_word = corner_params.position_offset + record * corners->corner_stride * 3;
+			ease.push.rest_corner_word = corner_params.rest_position_offset + record * corners->corner_stride * 3;
+			ease.push.weight = split->cage_blend[record] / 255.0f;
+			capture_eases.push_back(ease);
+		}
+	}
+}
+
+// Runs capture_ease.glsl over this view's captures, before anything reads them.
+void RenderRaytracing::ease_captures(const LocalVector<RTCaptureRequest> &p_requests) {
+	if (capture_eases.is_empty() || !cage_tet_buffer.is_valid() || !cage_rest_buffer.is_valid()) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
+	Vector<RD::Uniform> uniforms;
+	const RID buffers[] = { capture_arena, cage_tet_buffer, cage_rest_buffer };
+	for (int b = 0; b < 3; b++) {
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, b, buffers[b]));
+	}
+	const RID uniform_set = rd->uniform_set_create(uniforms, capture_ease_shader.version_shader, 0, /*p_linear_pool=*/true);
+	ERR_FAIL_COND_MSG(!uniform_set.is_valid(), "Couldn't bind the capture ease pass.");
+	RENDER_TIMESTAMP("RT Capture Ease");
+	rd->draw_command_begin_label("RT Capture Ease");
+	RD::ComputeListID list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(list, capture_ease_shader.pipeline);
+	rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+	for (const CaptureEase &ease : capture_eases) {
+		if (!p_requests[ease.request].recorded || !p_requests[ease.corner_request].recorded || ease.push.count == 0) {
+			continue; // Its pipeline is still compiling.
+		}
+		rd->compute_list_set_push_constant(list, &ease.push, sizeof(ease.push));
+		const uint32_t groups = (ease.push.count + 63) / 64;
+		const uint32_t groups_x = MIN(groups, 65535u);
+		rd->compute_list_dispatch(list, groups_x, (groups + groups_x - 1) / groups_x, 1); // Each writes its own points.
+	}
+	rd->compute_list_end();
+	rd->free_rid(uniform_set);
+	rd->draw_command_end_label();
+}
+
 RenderRaytracing::CageLevelPick RenderRaytracing::pick_cage_level(const void *p_surf, const RTCageSurface &p_cage, uint32_t p_drawn_instance, const AABB &p_world_box) {
 	// A copy neither in view nor shadowing it is seen only by bounce rays, whose footprints are far wider than a
 	// pixel: it picks its level as if this much farther (NVIDIA's forest demo, outOfFrustumDistanceMultiplier).
@@ -8451,6 +8711,7 @@ bool RenderRaytracing::_plan_capture_instance(const RTPlanContext &p_ctx, const 
 				layout.instance_count = split->captured.size() * MAX(layout.assembly_parts, 1u);
 				layout.records_hash = split->hash;
 				layout.records_total = split->rests.size() * MAX(layout.assembly_parts, 1u);
+				layout.cage_blends_hash = split->cage_blends_hash;
 			}
 		}
 		if (layout.point_count() == 0) {
@@ -8678,6 +8939,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	capture_measure_tags.clear();
 	cage_captures.clear();
 	plant_pose_captures.clear();
+	capture_eases.clear();
 	rest_record_copies.clear();
 	capture_record_words.clear();
 	_clear_capture_bindings();
@@ -8843,7 +9105,26 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 			capture_params[skip.request].skip_count = skip.count;
 		}
 	}
+	static const int reach_stats_interval = OS::get_singleton()->get_environment("RT_MEM_STATS").to_int();
+	if (reach_stats_interval > 0 && RSG::rasterizer->get_frame_number() % uint32_t(reach_stats_interval) == 0) {
+		// What vertex_capture_triangle_budget reaches: the captures drawn and held back this frame, by whether their copies
+		// are picked one by one, are a MultiMesh's that could rest, or can only be captured.
+		uint32_t counts[3][2] = {};
+		uint64_t vertices[3][2] = {};
+		for (uint32_t i = 0; i < capture_candidates.size(); i++) {
+			const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(capture_candidates[i].surf);
+			const RTVertexCapture::Layout &layout = capture_candidates[i].layout;
+			const int kind = layout.records_hash != 0 ? 0 : (_rests_far(surf) ? 1 : 2);
+			const int held = dynamic_actions[i] == RT_SCHEDULER_HOLD ? 1 : 0;
+			counts[kind][held]++;
+			vertices[kind][held] += layout.point_count();
+		}
+		print_line(vformat("RT_CAPTURE_REACH captures (thousand vertices) drawn, held: picked by copy %d (%d), %d (%d); could rest %d (%d), %d (%d); others %d (%d), %d (%d)",
+				counts[0][0], int64_t(vertices[0][0] / 1000), counts[0][1], int64_t(vertices[0][1] / 1000), counts[1][0], int64_t(vertices[1][0] / 1000), counts[1][1], int64_t(vertices[1][1] / 1000),
+				counts[2][0], int64_t(vertices[2][0] / 1000), counts[2][1], int64_t(vertices[2][1] / 1000)));
+	}
 	_collect_cage_captures(p_render_data, mode, r_requests, arena_size);
+	_collect_capture_eases(r_requests, arena_size);
 	_collect_rest_records(p_render_data, ctx, r_requests, arena_size);
 	_reserve_capture_arena(arena_size);
 	if (r_requests.is_empty()) {
@@ -9077,6 +9358,10 @@ RenderRaytracing::CaptureBinding *RenderRaytracing::_commit_binding(const void *
 	ERR_FAIL_NULL_V(capture, nullptr);
 	if (binding->request != UINT32_MAX && r_captures[binding->request].recorded) {
 		r_recorded = &r_captures[binding->request];
+		if (!r_recorded->committed) {
+			capture->records_hash_before = capture->records.hash;
+			SWAP(capture->captured_before, capture->records.captured);
+		}
 		r_recorded->committed = true;
 		capture->frame = RSG::rasterizer->get_frame_number();
 		capture->stamp = ++capture_stamp_counter;
@@ -9180,13 +9465,54 @@ void RenderRaytracing::flush_merged_capture_copies() {
 }
 
 // Keeps the merged positions of r_entry's previous capture as its motion vector source before a new capture is baked.
-void RenderRaytracing::_snapshot_captured_positions(RTMergedMMEntry &r_entry, uint32_t p_point_count) {
-	const uint32_t bytes = p_point_count * 12;
-	if (!r_entry.blas_built_once || !_rt_ensure_prev_pos_buffer(r_entry, bytes)) {
+// Where the two hold other records (RTRecordSplit), each copy takes its own last positions, and one that was not captured
+// the new ones: it stands still for a frame.
+void RenderRaytracing::_snapshot_captured_positions(RTMergedMMEntry &r_entry, uint32_t p_copies, uint32_t p_copies_per_record, uint32_t p_vertex_count, uint32_t p_surface_counter, uint32_t p_capture_offset) {
+	if (!r_entry.blas_built_once || r_entry.last_surface_counter != p_surface_counter) {
 		return;
 	}
-	RD::get_singleton()->buffer_copy(r_entry.merged_vtx_buffer, r_entry.prev_pos_buffer, 0, 0, bytes);
+	const uint32_t per_record = MAX(p_copies_per_record, 1u);
+	const RTCaptureState &capture = r_entry.capture;
+	const uint32_t records = p_copies / per_record;
+	const uint32_t records_before = capture.records_hash_before != 0 ? capture.captured_before.size() : (capture.records.hash != 0 ? capture.records.rests.size() : records);
+	if (r_entry.last_mm_count != records_before * per_record) {
+		return; // Other parts a record than before, or other records in all.
+	}
+	const uint32_t bytes = p_copies * p_vertex_count * 12;
+	if (!_rt_ensure_prev_pos_buffer(r_entry, bytes)) {
+		return;
+	}
+	RD *rd = RD::get_singleton();
 	r_entry.motion_frame = RSG::rasterizer->get_frame_number();
+	if (capture.records_hash_before == capture.records.hash) {
+		rd->buffer_copy(r_entry.merged_vtx_buffer, r_entry.prev_pos_buffer, 0, 0, bytes);
+		return;
+	}
+	const uint32_t record_bytes = per_record * p_vertex_count * 12;
+	const auto record_at = [](const LocalVector<uint32_t> &p_captured, uint64_t p_hash, uint32_t p_slot) {
+		return p_hash != 0 ? p_captured[p_slot] : p_slot; // Hash 0: every record.
+	};
+	uint32_t before = 0; // Both lists ascend.
+	for (uint32_t begin = 0; begin < records;) {
+		const auto find = [&](uint32_t p_slot) {
+			const uint32_t record = record_at(capture.records.captured, capture.records.hash, p_slot);
+			while (before < records_before && record_at(capture.captured_before, capture.records_hash_before, before) < record) {
+				before++;
+			}
+			return before < records_before && record_at(capture.captured_before, capture.records_hash_before, before) == record ? before : UINT32_MAX;
+		};
+		const uint32_t from = find(begin);
+		uint32_t end = begin + 1;
+		while (end < records && find(end) == (from == UINT32_MAX ? UINT32_MAX : from + (end - begin))) {
+			end++;
+		}
+		if (from != UINT32_MAX) {
+			rd->buffer_copy(r_entry.merged_vtx_buffer, r_entry.prev_pos_buffer, from * record_bytes, begin * record_bytes, (end - begin) * record_bytes);
+		} else {
+			rd->buffer_copy(capture_arena, r_entry.prev_pos_buffer, p_capture_offset + begin * record_bytes, begin * record_bytes, (end - begin) * record_bytes);
+		}
+		begin = end;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -16374,7 +16700,7 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 			ERR_CONTINUE(!job.entry);
 			job.action = pending.capture_action;
 			if (pending.bake.bake_motion && pending.bake.capture_offset != RT_OFFSET_NONE) {
-				rt._snapshot_captured_positions(*job.entry, pending.source.count * mesh_storage->mesh_surface_get_vertex_count(pending.mesh_surface));
+				rt._snapshot_captured_positions(*job.entry, pending.source.count, pending.assembly_parts, mesh_storage->mesh_surface_get_vertex_count(pending.mesh_surface), pending.surface_counter, pending.bake.capture_offset);
 			}
 			continue;
 		}

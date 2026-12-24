@@ -48,15 +48,16 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/capture_bounds.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/capture_ease.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/emissive_pool.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_merge.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/multimesh_tlas_records.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/opacity_micromap.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/plant_poses.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_path_sort.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_volume_majorants.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_rr_guide_flatten.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_sky_composite.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/raytracing/raytracing_volume_majorants.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_patch_bake.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/rest_records_compact.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/raytracing/sky_importance.glsl.gen.h"
@@ -1174,6 +1175,10 @@ struct RTRecordSplit {
 	uint64_t owner = 0; // The owner MultiMesh's RID id (RenderRaytracing::plant_coverage keys), 0 for `copies`.
 	// The copies of a plain MultiMesh (vertex_capture_triangle_budget): those that rest follow their tetrahedral cages.
 	bool copies = false;
+	// Per record, how far (0-255) its capture is on its way to its cage's shape (capture_ease.glsl): a plant eases
+	// out of its leaves' own motion before it rests, and into it once it is captured. Empty: none is.
+	LocalVector<uint8_t> cage_blend;
+	uint32_t cage_blends_hash = 0; // Of the captured ones' (0: none is on its way).
 	// Scratch while the budget is worked out: each record's squared distance, and whether it rests whatever the budget.
 	LocalVector<float> distance_squared;
 	LocalVector<uint8_t> rests_anyway;
@@ -1191,6 +1196,9 @@ struct RTCaptureState {
 	// The owner records the capture holds when it holds some only (hash 0: all of them). Traced until a capture of
 	// the budget's new set is recorded, the others resting meanwhile, so a change of set never drops a frame.
 	RTRecordSplit records;
+	// What the capture before it held, in the same terms: where each copy's last positions are.
+	LocalVector<uint32_t> captured_before;
+	uint64_t records_hash_before = 0;
 };
 
 // BLAS cache entry for a surface driven by a per-frame-deformed vertex buffer.
@@ -2221,7 +2229,7 @@ private:
 		uint64_t measured = 0; // Bytes of those entries.
 		bool over = false;
 		float copies_distance_squared = Math::INF; // Copies of plants that have cages rest on them from here on
-		float held_copies_distance_squared = Math::INF; // (vertex_capture_triangle_budget), and last frame's.
+		uint64_t copies_triangles = 0; // (vertex_capture_triangle_budget, this value).
 	} capture_budget;
 	struct CaptureBudgetCandidate {
 		float distance_squared = 0.0f;
@@ -2236,7 +2244,6 @@ private:
 		uint32_t count = 0;
 		uint64_t bytes = 0;
 		uint64_t triangles = 0; // Its mesh parts' too, once summed.
-		bool near = false;
 		bool waits = false; // For a cage to be built.
 		bool operator<(const CaptureBudgetCopies &p_other) const { return distance_squared < p_other.distance_squared; }
 	};
@@ -2308,6 +2315,7 @@ public:
 		};
 		State state = WHOLE;
 		const void *inst = nullptr; // The one instance it holds for: a second one of the same MultiMesh stays whole.
+		uint64_t triangles = 0; // A copy's.
 		RecordSplit records;
 	};
 	CopySplit::State copies_state(const void *p_inst) const;
@@ -2362,6 +2370,29 @@ private:
 	void _sweep_plane_aggregates(uint32_t p_frame);
 	HashMap<uint64_t, RecordSplit> record_splits; // By owner MultiMesh RID id.
 	HashMap<uint64_t, CopySplit> copy_splits; // By MultiMesh RID id.
+	// How each MultiMesh's copies were traced last frame, by its RID id: a captured copy keeps its place until another is
+	// clearly nearer, and one that changes over eases from one shape to the other.
+	struct CopyHold {
+		enum Kind : uint8_t {
+			WHOLE, // Every copy captured.
+			RESTED, // None.
+			SPLIT, // As `held` says.
+		};
+		enum Held : uint8_t {
+			CAGED,
+			CAPTURED,
+			LEAVING, // Captured until its blend is full.
+		};
+		uint32_t frame = 0;
+		Kind kind = WHOLE;
+		LocalVector<uint8_t> held; // Per copy, and its RTRecordSplit::cage_blend.
+		LocalVector<uint8_t> blend;
+	};
+	HashMap<uint64_t, CopyHold> copy_holds;
+	LocalVector<uint64_t> copy_holds_gone;
+	static constexpr double CAGE_BLEND_SECONDS = 0.3; // A leaf's swing takes about 1 s.
+	const CopyHold *_copy_hold(uint64_t p_multimesh) const;
+	void _choose_copies(uint64_t p_multimesh, CopySplit &r_copies, float p_cutoff, uint32_t p_step, int64_t &r_leaving_triangles);
 	uint32_t record_splits_frame = UINT32_MAX;
 	RecordSplit *_record_split_of(const void *p_inst, const RTLodView &p_lod, bool p_with_stems = false);
 	// Whether a rested mesh part under MultiMesh records keeps its persistent slot: every surface of it would be traced from
@@ -2533,6 +2564,36 @@ private:
 		RID version_shader;
 		RID pipeline;
 	} plant_poses_shader;
+	// Plants changing between their capture and their cage: each listed one's captured points go part of the way to where
+	// its cage puts them (RTRecordSplit::cage_blend), once all of this view's captures are drawn.
+	struct CaptureEase {
+		uint32_t request = 0; // The plant's capture and its cage corners' (requests of this view).
+		uint32_t corner_request = 0;
+		struct Push { // As Params in capture_ease.glsl.
+			float pose_inverse[12] = {};
+			uint32_t position_word = 0;
+			uint32_t tbn_word = 0;
+			uint32_t rest_position_word = 0;
+			uint32_t rest_tbn_word = 0;
+			uint32_t count = 0;
+			uint32_t tbn_stride = 0;
+			uint32_t corner_word = 0;
+			uint32_t rest_corner_word = 0;
+			uint32_t pose_first = 0;
+			uint32_t tet_first = 0;
+			uint32_t tet_count = 0;
+			float weight = 0.0f;
+		} push;
+		static_assert(sizeof(Push) == 96, "Must match Params in capture_ease.glsl.");
+	};
+	LocalVector<CaptureEase> capture_eases; // This view's.
+	struct CaptureEaseShader {
+		CaptureEaseShaderRD shader;
+		RID version;
+		RID version_shader;
+		RID pipeline;
+	} capture_ease_shader;
+	void _collect_capture_eases(const LocalVector<RTCaptureRequest> &p_requests, uint64_t &r_arena_size);
 	void _open_plant_poses(RTViewportState *p_state, const LocalVector<RTCaptureRequest> &p_requests);
 	void _gather_plant_poses(RTViewportState *p_state, RTPersistentInstances *p_persistent);
 	enum PlantPoseMode : uint32_t {
@@ -3048,7 +3109,7 @@ private:
 	void _fill_captured_source(const void *p_surf, CaptureBinding &p_binding, const RTCaptureRequest *p_recorded, RTDeformedGeometrySource &r_source);
 	bool _resolve_captured_source(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RTDeformedGeometrySource &r_source);
 	bool _resolve_captured_mm(const void *p_surf, LocalVector<RTCaptureRequest> &r_captures, RID &r_entry, RTSchedulerAction &r_action, RTMergeBakeInputs &r_bake);
-	void _snapshot_captured_positions(RTMergedMMEntry &r_entry, uint32_t p_point_count);
+	void _snapshot_captured_positions(RTMergedMMEntry &r_entry, uint32_t p_copies, uint32_t p_copies_per_record, uint32_t p_vertex_count, uint32_t p_surface_counter, uint32_t p_capture_offset);
 	// Captured merges of this view, rebaked by copying their capture into the merged vertex buffer
 	// (_build_merged_mm_blas()). Copied after the merge compute list, which RD forbids copies inside
 	// (flush_merged_capture_copies()).
@@ -3749,6 +3810,7 @@ public:
 	// first record's index in the cage block.
 	uint32_t add_mm_record_job(const MMRecordJob &p_job, RID p_mm_buffer);
 	// After the capture draws: copies this frame's rest records from the capture arena into their tiles' buffers.
+	void ease_captures(const LocalVector<RTCaptureRequest> &p_requests);
 	void copy_rest_records(const LocalVector<RTCaptureRequest> &p_requests);
 	bool is_cage_animated_surface(const void *p_surf, RTVertexCapture::Mode p_mode) const;
 	RTDisplacementDicer *get_dicer() const { return dicer; }
