@@ -1350,6 +1350,7 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 #ifdef RT_STAGE_SHADE
 	return vec3(0.0); // never called in a shade kernel: its ray waits for the resume pass (shade_local_surface())
 #else
+	rt_leaf_count(RT_LEAF_COUNT_SKY_RAYS);
 	PathPayloadKept saved_payload = rt_payload_keep(payload);
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;

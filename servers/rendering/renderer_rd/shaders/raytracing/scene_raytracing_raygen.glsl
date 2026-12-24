@@ -153,6 +153,7 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 // (RenderRaytracing::path_wavefront_ok()): shadow rays through the pipeline, no simulated gas (so
 // rt_volume_transmittance() is 1 without a random number), no indirect light reuse.
 vec3 rt_wf_sky_visibility(vec3 p_origin, vec3 p_dir, uint p_rng) {
+	rt_leaf_count(RT_LEAF_COUNT_SKY_RAYS);
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -853,6 +854,7 @@ bool rt_volume_bent(RTLightData p_light, vec3 x, vec3 p_dir, float g, out vec3 r
 	r_water = RTVolumeShadowRay(x, 0.0, vec3(0.0, 1.0, 0.0));
 	r_air = r_water;
 	PathState ps;
+	rt_leaf_count(RT_LEAF_COUNT_WATER_PROBES);
 	if (!rt_caustics_trace_flags(x, vec3(0.0, 1.0, 0.0), 0.0, 0u, ps, RT_MEDIUM_PROBE) || (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u ||
 			ps.bsdf_pdf >= 0.0 || abs(ps.offset_normal.y) < 0.7) {
 		return false;
@@ -1145,6 +1147,7 @@ vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint
 	}
 	PathState ps;
 	// Out through the back face of a medium's surface (photon report: a negative bsdf_pdf), not a rock overhead.
+	rt_leaf_count(RT_LEAF_COUNT_WATER_PROBES);
 	if (!rt_caustics_trace_flags(x, d, 0.0, 0u, ps, RT_MEDIUM_PROBE) || (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u || ps.bsdf_pdf >= 0.0) {
 		return vec3(0.0);
 	}
@@ -2738,6 +2741,15 @@ void main() {
 				rt_bounce_count(pixel, ended_before_hit ? RT_BOUNCE_COUNT_BEFORE_HIT : (payload.hit_t <= 0.0 ? RT_BOUNCE_COUNT_UNLIT : (is_path_terminated(payload.packed_bounces_flags) && payload.oct_next_dir == RT_RC_ENDED_MARK ? RT_BOUNCE_COUNT_IN_HIT : RT_BOUNCE_COUNT_HITS)),
 						ray_origin + ray_dir * max(payload.hit_t, 0.0), max(payload.hit_t, cone_width + rt_cone_spread_angle() * payload.hit_t));
 			}
+#ifdef RT_LEAF_COUNT
+			rt_leaf_count(camera_segment ? RT_LEAF_COUNT_PATH_CAMERA : (scene_media && medium_code != 0u ? RT_LEAF_COUNT_PATH_WATER : RT_LEAF_COUNT_PATH_BOUNCE));
+			if (ended_before_hit || payload.hit_t > 0.0 || (stops_at_hit && !is_path_terminated(payload.packed_bounces_flags))) {
+				rt_leaf_count(RT_LEAF_COUNT_PATH_HITS);
+			}
+			if (ended_before_hit) {
+				rt_leaf_count(RT_LEAF_COUNT_PATH_CACHED);
+			}
+#endif
 			ps = path_unpack(payload);
 			if (stops_at_hit && !is_path_terminated(ps.packed_bounces_flags)) {
 				break; // a hit, whose shader did not run: the payload is as the trace took it (a miss ends the path)
@@ -2901,6 +2913,7 @@ void main() {
 			// the water's code in every variant.
 			const bool scatter_water = scene_media && scatter == SCATTER_WATER;
 			if (scatter != SCATTER_NONE) {
+				rt_leaf_count(scatter == SCATTER_GAS ? RT_LEAF_COUNT_SCATTER_GAS : (scatter == SCATTER_HAZE ? RT_LEAF_COUNT_SCATTER_HAZE : RT_LEAF_COUNT_SCATTER_WATER));
 				scatter_light = rt_volume_direct(ray_origin + ray_dir * scatter_t, ray_dir, scatter_g, scatter == SCATTER_HAZE, scatter_water, ps.rng_state);
 			}
 			if (haze_segment) {

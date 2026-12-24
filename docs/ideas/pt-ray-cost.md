@@ -117,6 +117,24 @@ tests is not its cost, a shaded hit is. Two things differ there: the hits spread
 shaders, each with its own copy of the lighting, and the shaders hold gas and water
 (`leave_out_for_timing`). Not told apart yet.
 
+## Counted: the valley floor's rays by kind
+
+24 Dec 2026. `BERLENGA_PT_LEAF_COUNT=N` also prints `RT_PATH_COUNT` every N frames: path segments, hits, sky rays, and the points
+lit in gas, haze and water. The valley floor by the river (docs/bench/landscape, clear weather, no plants, one sample a pixel,
+640x360, the processor's Vulkan, batch 8 with one light site):
+
+| A pixel | |
+|---|---|
+| Path segments: camera, bounces in air, bounces in water | 1.00, 0.89, 0.16 |
+| Segments that end at a surface | 1.43 |
+| Points lit in the air's haze, each a ray to the sun | **1.44** |
+| Rays to the sky from surfaces | 0.66 |
+| Points lit in water, each a ray to the lights and one that looks for the surface | 0.12 |
+| Points lit in simulated gas | under 0.001 |
+
+Every segment that ends at a surface lights one point of the haze in front of it, however thin, so clear air sends more light rays
+than anything else there. `haze_ray_by_share` is the cure. No hit ended in the radiance cache before its shader.
+
 ## Reading it
 
 - "+Bounce 2 Light" near the path tracer's time: the structures are the cost. Then: fewer boxes and triangles a ray.
