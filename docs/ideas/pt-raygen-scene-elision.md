@@ -92,7 +92,8 @@ Pixels that train the radiance cache (one in 16 with every bounce, `RT_RC_TRAIN_
 24 bytes each, until their path ends. As arrays in the raygen they were live across every trace of every path. Now a
 path writes them to memory as it makes them, and reads them once at its end. The path core's variants use the path's own
 planes in the queue. The trace's own variant uses a ring of 65,536 slots (8 MB) in the same buffer, binding 60, and
-takes a slot with its first record. NVIDIA's SHaRC trains in an
+takes a slot with its first record. With `radiance_cache_per_frame` every path of the sparse pass trains, so the
+ring is 262,144 slots (32 MB) there. NVIDIA's SHaRC trains in an
 update pass of its own over 4% of the pixels (its integration guide); ours trains inside the drawn paths, so the state
 is moved instead of the paths.
 

@@ -18867,7 +18867,9 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	// (four with radiance_cache_every_bounce, else one; the raygen keeps no more). Without a path core the trace keeps those
 	// records here itself, in a ring of slots (rt_rcr_store()).
 	{
-		constexpr uint64_t ring_bytes = (4 + uint64_t(RT_RC_RECORD_SLOTS) * RT_RC_RECORD_SLOT_WORDS) * sizeof(uint32_t);
+		// ORCA's sparse pass trains with every path it traces, so as many as the GPU keeps in flight.
+		const uint64_t ring_slots = orca_wanted(p_rt_flags) ? RT_RC_RECORD_SLOTS * 4 : RT_RC_RECORD_SLOTS;
+		const uint64_t ring_bytes = (4 + ring_slots * RT_RC_RECORD_SLOT_WORDS) * sizeof(uint32_t);
 		uint32_t paths = 0;
 		uint64_t bytes = ring_bytes;
 		uint32_t wf_capacity = 0;
