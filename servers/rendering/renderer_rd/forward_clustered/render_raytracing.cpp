@@ -13024,7 +13024,7 @@ void RTTlasBuilder::_persistent_validate(const Instance &p_inst, const RTPersist
 	}
 	for (uint32_t i = 0; why.is_empty() && i < MIN(slot.tlas.count, tlas_count); i++) {
 		const uint32_t src = p_mark.tlas + i;
-		const RD::AccelerationStructureInstance fresh = _rt_rd_instance(tlas.transforms[src], rt.trace_origin, tlas.blass[src], row_base + (tlas.custom_indices[src] - p_mark.rows), tlas.flags[src], tlas.masks[src], tlas.sbt_offsets[src]);
+		const RD::AccelerationStructureInstance fresh = _rt_rd_instance(tlas.transforms[src], rt.trace_origin, RTPersistentInstances::traced_blas(tlas.blass[src], tlas.masks[src]), row_base + (tlas.custom_indices[src] - p_mark.rows), tlas.flags[src], tlas.masks[src], tlas.sbt_offsets[src]);
 		const RD::AccelerationStructureInstance &kept = p.tlas[slot.tlas.begin + i];
 		if (kept.transform != fresh.transform || kept.id != fresh.id || kept.mask != fresh.mask || kept.blas != fresh.blas || uint64_t(kept.hit_sbt_range) != uint64_t(fresh.hit_sbt_range) ||
 				uint32_t(kept.flags) != uint32_t(fresh.flags)) {
@@ -13191,11 +13191,12 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 	for (uint32_t i = 0; i < tlas_count; i++) {
 		const uint32_t src = p_mark.tlas + i;
 		const uint32_t custom_index = row_base + (tlas.custom_indices[src] - p_mark.rows);
-		p.tlas[slot.tlas.begin + i] = _rt_rd_instance(tlas.transforms[src], rt.trace_origin, tlas.blass[src], custom_index, tlas.flags[src], tlas.masks[src], tlas.sbt_offsets[src]);
+		const RID blas = RTPersistentInstances::traced_blas(tlas.blass[src], tlas.masks[src]);
+		p.tlas[slot.tlas.begin + i] = _rt_rd_instance(tlas.transforms[src], rt.trace_origin, blas, custom_index, tlas.flags[src], tlas.masks[src], tlas.sbt_offsets[src]);
 		p.tlas_owner[slot.tlas.begin + i] = index;
 		p.tlas_bounds[slot.tlas.begin + i] = tlas.bounds[src];
 		p.changed_tlas.push_back(slot.tlas.begin + i);
-		p.ref_blas(tlas.blass[src]);
+		p.ref_blas(blas);
 	}
 	for (uint32_t i = 0; i < transparent_count; i++) {
 		const uint32_t src = p_mark.transparent + i;
@@ -13341,7 +13342,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 		entry.tlas = slot.tlas.begin + info.tlas;
 		entry.row = row_base + info.row;
 		const uint32_t merge_index = p.part_merge(_part_merge_key(pending));
-		p.update_part_merge(merge_index, part_geometries[info.pending_index], p.tlas[entry.tlas].blas);
+		p.update_part_merge(merge_index, part_geometries[info.pending_index], tlas.blass[p_mark.tlas + info.tlas]);
 		RTPersistentInstances::PartMerge &merge = p.part_merges[merge_index];
 		merge.source = pending.source;
 		merge.mesh_surface = pending.mesh_surface;
