@@ -986,6 +986,7 @@ protected:
 				dirty_list_element(this) {}
 
 		virtual void _mark_dirty() override;
+		void update_multimesh_uniform_set(); // Its records, their instance state and its part's records (set 2).
 
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void reset_motion_vectors() override;

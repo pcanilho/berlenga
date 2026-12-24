@@ -303,7 +303,8 @@ void InstanceStateRD::_gather(GatherRun p_gather_run, uint64_t p_frame) {
 	MeshStorage *mesh_storage = MeshStorage::get_singleton();
 	for (uint32_t run = 0; run < run_count; run++) {
 		for (Dispatch &d : runs[run]) {
-			if (mesh_storage->multimesh_claim_instance_state(d.multimesh, p_frame)) {
+			d.states = mesh_storage->multimesh_claim_instance_state(d.multimesh, p_frame);
+			if (d.states.is_valid()) {
 				d.order = dispatches.size();
 				dispatches.push_back(d);
 			}
@@ -335,13 +336,14 @@ void InstanceStateRD::_gather_multimesh(RID p_multimesh, RID p_material, const T
 	p.current_base = layout.current_base;
 	p.previous_base = layout.previous_base;
 	p.per = layout.per;
+	p.cull_offset = layout.cull_offset;
+	p.previous = layout.previous ? 1 : 0;
 	p.format_2d = layout.format_2d ? 1 : 0;
 
 	d.multimesh = p_multimesh;
 	d.material = p_material;
 	d.material_data = md;
 	d.records = layout.records;
-	d.states = layout.state;
 	d.count = layout.count;
 	r_dispatches.push_back(d);
 }
@@ -544,7 +546,9 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 	perf_feature_add_render(PERF_STATE_RECORDS_WHOLE, records_whole, p_frame);
 	perf_feature_add_render(PERF_STATE_RECORDS_LEFT, records_left - records, p_frame);
 	if (stats) {
-		print_line(vformat("INSTANCE_STATE jobs=%d batched=%d dispatches=%d records=%d left=%d", dispatches.size(), stat_batched, stat_dispatches, records, uint64_t(records_left) - records));
+		uint32_t held = 0;
+		const uint64_t held_bytes = mesh_storage->multimesh_get_instance_state_memory(held);
+		print_line(vformat("INSTANCE_STATE jobs=%d batched=%d dispatches=%d records=%d left=%d held=%d held_kb=%d", dispatches.size(), stat_batched, stat_dispatches, records, uint64_t(records_left) - records, held, held_bytes / 1024));
 	}
 	rd->draw_command_end_label();
 }
