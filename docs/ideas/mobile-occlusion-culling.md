@@ -79,10 +79,11 @@ their records' order and are drawn as before.
 clusters of an assembly in each virtual shadow map page (Unreal 5.6 on; Horizon Forbidden West culls casters by what
 receives them, after Bittner et al. 2011): against the view's box, and against the grid of what the camera sees
 (`shadow_receiver_mask`) that already takes whole plants. A kept cascade is drawn for later cameras as well, so a part's
-box has room there for its cards at any distance. The shadow views come between the camera's two phases and leave as much
-of the camera's list room for the second as the first took; what does not fit is drawn with its plant. In a wood the camera
-fills its room, so the shadow views have room of their own after it: none at first, then a quarter more than what they asked
-for, counted every 16 frames, up to the 65,535 workgroups one dispatch may hold (17 MB; the river valley's 36,000 take 11 MB).
+box has room there for its cards at any distance. The shadow views come between the camera's two phases and leave as
+much of the camera's list room for the second as the first took; what does not fit is drawn with its plant. In a wood
+the camera fills its room, so the shadow views have room of their own after it: none at first, then a quarter more than
+what they asked for (the most of any frame, as far cascades take turns; read every 16 frames), up to 65,536 workgroups
+(17 MB; the river valley's 36,000 take 11 MB).
 
 The compute reads no more storage buffers than before (8, which is all some phones allow): phase one's counts, the hidden
 ones and the lists' lengths are further parts of the counters buffer.
