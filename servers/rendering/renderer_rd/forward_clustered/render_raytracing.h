@@ -843,7 +843,8 @@ enum {
 	RT_GEOM_FLAG_SIDE_CHECK = 64u,
 	// SHADOW_CASTING_SETTING_SELF_SHADOWING receiver: its shadow rays keep the self-shadow group bit.
 	RT_GEOM_FLAG_SELF_SHADOWING = 128u,
-	// Captured geometry that also keeps its vertex() inputs at rest_byte_offset: hit shaders re-run vertex() on them.
+	// Captured geometry that also keeps, at rest_byte_offset, its vertex() inputs, on which hit shaders re-run vertex(), or
+	// for a material that writes RT_KEEP_0 those values of each copy.
 	RT_GEOM_FLAG_REST = 256u,
 	// A merged MultiMesh whose instance records start with the 3x4 transform baked into its BLAS: hit shaders read it
 	// and run vertex() in the instance's own space with MODEL_MATRIX = node x instance, as raster does.
@@ -1057,7 +1058,7 @@ struct RTDeformedGeometrySource {
 	RID current_vb;
 	uint32_t current_vb_offset = 0; // Byte offset of the surface's positions in `current_vb`.
 	bool captured = false; // Vertex capture output (RT_GEOM_FLAG_CAPTURED). Only `change_stamp` tells captures apart.
-	bool has_rest = false; // The capture also holds vertex()'s inputs (RTVertexCapture::Layout::has_rest).
+	RTVertexCapture::RestBlock rest_block = RTVertexCapture::REST_NONE; // What the capture also holds.
 	bool force_rebuild = false; // Rebuild the BLAS even when a refit would do.
 	bool rebuild_only = false; // Never refitted (RT_BLAS_UPDATE_REBUILD): its BLAS is made without ALLOW_UPDATE.
 	bool rebuilds_only = false; // Every update is a rebuild (rt_blas_rebuild, dice meshes): its BLAS prefers fast builds.
@@ -1340,7 +1341,7 @@ struct RTMergeBakeInputs {
 	bool captured = false;
 	// Byte offset of this view's capture in the capture arena; RT_OFFSET_NONE keeps the entry's last bake.
 	uint32_t capture_offset = RT_OFFSET_NONE;
-	bool has_rest = false; // The capture also holds vertex()'s inputs (RTVertexCapture::Layout::has_rest).
+	RTVertexCapture::RestBlock rest_block = RTVertexCapture::REST_NONE; // What the capture also holds.
 	bool rebuilds_only = false; // RTDeformedGeometrySource::rebuilds_only.
 	// Mesh LOD level whose index buffer the merged BLAS replicates (rendering/pathtracing/mesh_lod): the level the
 	// rasterizer draws the MultiMesh at. Its vertices are the whole mesh's, so a capture serves every level.
@@ -1397,7 +1398,7 @@ struct RTMergedMMEntry {
 	bool blas_behind = false; // The last bakes went to its plant's BLAS alone: built before it is traced again.
 	uint32_t last_mm_count = 0;
 	uint32_t last_surface_counter = 0;
-	bool last_has_rest = false; // The merged buffer holds a rest block (RTMergeBakeInputs::has_rest).
+	RTVertexCapture::RestBlock last_rest_block = RTVertexCapture::REST_NONE; // The merged buffer's (RTMergeBakeInputs::rest_block).
 	uint32_t last_lod = 0; // The LOD level the replicated index buffer holds (RTMergeBakeInputs::lod).
 	uint32_t last_used_frame = 0;
 	// The frames a view bound this capture entry for its trace: the last, and the first without a break before it
@@ -1680,17 +1681,20 @@ struct RTTinyLane {
 
 	bool has(uint32_t p_entry) const { return p_entry < own_masks.size() && own_masks[p_entry] != 0; }
 
+	// Room for p_count entries: after it, move() of different ones may run on several threads.
+	void reserve(uint32_t p_count) {
+		const uint32_t old_size = own_masks.size();
+		if (p_count > old_size) {
+			own_masks.resize(p_count);
+			memset(own_masks.ptr() + old_size, 0, p_count - old_size);
+		}
+	}
+
 	// Returns true when the entry's mask is not the one the last build had.
 	bool move(uint32_t p_entry, uint8_t &r_mask, bool p_onto, uint8_t p_tiny_bit) {
 		const bool was_on = has(p_entry);
 		if (p_onto) {
-			if (p_entry >= own_masks.size()) {
-				const uint32_t old_size = own_masks.size();
-				own_masks.resize(p_entry + 1);
-				for (uint32_t i = old_size; i <= p_entry; i++) {
-					own_masks[i] = 0;
-				}
-			}
+			reserve(p_entry + 1);
 			own_masks[p_entry] = r_mask;
 			r_mask = p_tiny_bit;
 		} else if (was_on) {
@@ -2687,7 +2691,7 @@ private:
 	// live copies (those with a variant), and only those get TLAS records.
 	struct RestTile {
 		// The records the TLAS uses: 64 bytes a copy (RT_REST_TRANSFORM's rows, then RT_REST_VARIANT), then the live list,
-		// 4 bytes a copy.
+		// 4 bytes a copy, then with `keeps` the RT_KEEP_* values, RTVertexCapture::KEPT_WORDS a copy.
 		RID records;
 		uint64_t address = 0;
 		uint32_t copies = 0; // Copies the records hold.
@@ -2703,6 +2707,7 @@ private:
 		uint64_t multimesh = 0; // Its MultiMesh's id: a surface cache reused for another starts over.
 		uint64_t set = 0; // Its variant set (RenderGeometryInstanceBase::rt_rest_variant_set) and its size when recorded.
 		uint32_t variant_count = 0;
+		bool keeps = false; // Its material writes RT_KEEP_0.
 		uint32_t frame = 0; // Last frame it was listed.
 		uint32_t recorded_frame = 0; // Frame of the latest record pass: refreshes go oldest first.
 		Vector3 record_camera; // The main camera's position vertex() read in it (RT_REST_VIEW_ERROR).

@@ -1288,6 +1288,9 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
 		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant";
 		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
+		actions.renames["RT_KEEP_0"] = "rt_keep_0";
+		actions.renames["RT_KEEP_1"] = "rt_keep_1";
+		actions.renames["RT_KEEP_2"] = "rt_keep_2";
 
 		actions.renames["ALPHA_SCISSOR_THRESHOLD"] = "alpha_scissor_threshold";
 		actions.renames["ALPHA_HASH_SCALE"] = "alpha_hash_scale";
@@ -1337,8 +1340,10 @@ MaterialStorage::MaterialStorage() {
 			actions.renames["REGION_REACH" + itos(i)] = "true";
 		}
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_SHAPED_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
 		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
+		actions.renames["IN_RT_CAGE"] = "false"; // Set only by the path tracer's cage corner captures.
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "scene_data_block.data.viewport_size";
@@ -1462,6 +1467,9 @@ MaterialStorage::MaterialStorage() {
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
 		actions.usage_defines["RT_REST_VARIANT"] = "#define RT_REST_VARIANT_USED\n";
 		actions.usage_defines["RT_REST_TRANSFORM"] = "#define RT_REST_TRANSFORM_USED\n";
+		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
+		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";

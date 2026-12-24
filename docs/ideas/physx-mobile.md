@@ -77,8 +77,8 @@ the Mobile renderer on Linux x86_64 with a software GPU. None has run on a phone
 | Destruction (Blast fracture and break) | processor | always there | `phone_physics` |
 | `PhysXCloth3D` | XPBD solver on worker threads | always there | `phone_cloth`, `phone_physx` |
 | `SoftBody3D` | XPBD solver on the processor | always there | `phone_cloth` |
-| `PhysXSkinnedCloth3D` (garments) | compute, 18 storage buffers | follows its bones, with a warning | `phone_cloth` |
-| `PhysXHair3D` (strands) | compute, 22 storage buffers | not drawn, with a warning | `phone_cloth` |
+| `PhysXSkinnedCloth3D` (garments) | compute, 3 storage buffers | always there with Vulkan or Metal | `phone_cloth` |
+| `PhysXHair3D` (strands) | compute, 15 storage buffers | not drawn, with a warning | `phone_cloth` |
 | `PhysXParticleFluid3D`, `PhysXGranular3D` | MLS-MPM in compute, 14 storage buffers | nothing simulated, with a warning | `phone_fluid` |
 | Screen-space liquid look | compute, 32-bit image atomics | drawn as an isosurface, with a warning | `phone_fluid` |
 | `PhysXWaterSurface3D`, `PhysXBuoyancy3D` | compute + processor | flat water | `phone_water` |
@@ -91,6 +91,16 @@ Storage buffers a shader stage: Vulkan promises 4, the Android Vulkan Profile 20
 devices ([Android Vulkan Profiles](https://developer.android.com/ndk/guides/graphics/android-vulkan-profile)). Before
 23 Dec a device with too few failed inside the driver with no word on which feature was off.
 `godot_physx_missing_for_compute()` now counts what the shader declares against the device's limits first.
+
+Garments took 18 until 24 Dec and now take 3: what only the processor writes, the particles' arrays, and the hash of the
+self collision, each array a range of one buffer ([Khronos's Vulkan sample on descriptor and buffer management](https://docs.vulkan.org/samples/latest/samples/performance/descriptor_management/README.html)
+advises few large buffers too). The three are uint or vec4 arrays read through one function an array, so integers never pass through a
+float. Positions and normals of three moving skirts with bones, capsules, a box and self collision are the same bit for
+bit over 200 frames on lavapipe, and a frame costs the same there.
+
+Hair had grown to 24, exactly what many Adreno phones allow, so one more would have switched it off there. The seven
+arrays of the groom as built are now one buffer and the four of the skinning binding another: 15. What the shader writes
+keeps its own buffers. The strands are the same bit for bit in four scenes on lavapipe.
 
 A script that reads a cloth or sets a property of it every tick from `_physics_process` waits for its solver there, so
 that cloth gains nothing from the worker thread.
@@ -122,6 +132,13 @@ The first two are unchanged code: their difference is the machine's noise.
   Cloth and NvCloth's scheduler split work the same way. The motion is the same bit for bit (240 ticks of three cloths
   with wind, colliders and tearing).
 - A cloth with nothing near it skips the two scene queries a point: one box query round the whole cloth decides.
+- One that does touch something (24 Dec) asks the same of each run of 16 points and queries only the runs with a collider
+  near their path, the usual middle phase between a whole object's box and its single points (Ericson, *Real-Time
+  Collision Detection*, chapters 6 and 7). Curtain on a post, flag dragging on the ground, sheet on a box and a tape down
+  to the ground, mean a cloth on a cloud core: 0.54 to 0.30 ms with PhysX, 0.48 to 0.24 ms with Godot Physics. Every
+  position is the same bit for bit over 1,500 steps, on both. Where fewer than a quarter of the points were clear, as in
+  a cloth that lies flat, the runs rest for 15 steps, so it costs what it did. Runs of 8 and 32 gained about the same.
+  Test: `docs/bench/cloth_touch`.
 - Left on the main thread: about 0.4 ms a curtain to rebuild its drawn mesh.
 - The caustics map of `PhysXWaterSurface3D` was 2048 pixels wide on phones too, 32 MB written a frame.
   `physics/physx_3d/water/caustics_map_size` is 512 there now, with a grid to match. Desktop keeps 2048.

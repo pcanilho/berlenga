@@ -46,6 +46,9 @@ A `PT_RAY_COST` line every 60 frames says how many rays of each kind hit, and ho
 | 3 | and its material | camera ray only |
 | 4 | everything, over plain grey surfaces: no material code, no lobes past diffuse and specular | full paths |
 
+Until 24 Dec 2026 mode 4 still ran every material's `vertex()`, for a normal that was handed on. Its older times therefore
+price `fragment()` and the lobes only.
+
 `GRASS_DIAG=bounce0` in the grass bench adds the first hit's lights to 3.
 
 ## Reading it

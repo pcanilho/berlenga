@@ -302,6 +302,28 @@ bool russian_roulette_survives(uint p_next_bounce, inout PathState ps) {
 	return true;
 }
 
+// rendering/pathtracing/bounce_ray_rate: how many of every 64 samples go on past the camera's hit (64: all).
+uint rt_bounce_rate_window() {
+	return uint(get_rt_param(RT_PARAM_BOUNCE_RATE) * 64.0 + 0.5);
+}
+
+// Whether this pixel's path goes on past the camera's hit this frame. The pixels of an 8x8 block are ranked along a
+// quadtree whose every level is shuffled (Owen scrambling of a Z order; Ahmed and Wonka, "Screen-Space Blue-Noise
+// Diffusion of Monte Carlo Sampling Error via Hierarchical Ordering of Pixels", SIGGRAPH Asia 2020), and a window over
+// the ranks moves on by its own length each frame. So a rate of 3/4 leaves out one pixel of every 2x2, 1/2 traces one of
+// its diagonals, and over 8 frames, after which the shuffle changes, every pixel is traced at the rate exactly.
+bool rt_bounce_traced(uvec2 p_pixel, uint p_index, uint p_window) {
+	uint rank = 0u;
+	for (uint level = 0u; level < 3u; level++) {
+		const uvec2 cell = p_pixel >> level;
+		const uint key = pcg_hash(pcg_hash(pcg_hash((cell.x >> 1u) + level * 0x9e3779b9u) + (cell.y >> 1u)) + (p_index >> 3u));
+		const uint diagonal = ((cell.x ^ cell.y) & 1u) ^ (key & 1u);
+		const uint side = (cell.y & 1u) ^ ((key >> (1u + diagonal)) & 1u);
+		rank = (rank << 2u) | (diagonal << 1u) | side;
+	}
+	return ((rank + (p_index & 7u) * (64u - p_window)) & 63u) < p_window;
+}
+
 #ifdef DLSS_RR_ENABLED
 // Maximum number of mirrors followed, including the primary one.
 #define DLSS_RR_REPLACEMENT_MAX_MIRRORS 2u
@@ -2283,7 +2305,7 @@ void main() {
 		// Set at a scattering event in water, whose sky rt_water_sky_direct() counted: the path's own way to the sky
 		// from there (out through the surface, then a miss) adds nothing. Cleared by any other surface.
 		bool rt_sky_nee_open = false;
-		bool vr_stop = false; // variable rate: this sample's diffuse bounce is skipped
+		bool vr_stop = false; // this sample ends at the camera's hit (variable rate of the reuse, or bounce_ray_rate)
 #ifdef RT_DEBUG_ENABLED
 #define RT_PQ_DEBUG_LAYERS debug_tlayers
 #else
@@ -2962,6 +2984,18 @@ void main() {
 					debug_tlayers = peel_hits;
 				}
 #endif
+			}
+
+			// rendering/pathtracing/bounce_ray_rate: only a share of the samples go on past the camera's hit, their light
+			// divided by it, and the others keep what the hit itself received. Not behind a mirror or clear glass, whose
+			// next surface is what the pixel shows, nor in the radiance cache's training pixels, which keep the light
+			// they find for others, nor with the indirect light reuse, which has a rate of its own (rt_ir_rate()).
+			if (camera_segment && !opaque_terminated && !ir_allowed && !is_singular_path(ps.packed_bounces_flags)) {
+				const uint window = rt_bounce_rate_window();
+				if (window < 64u && !(rt_rc_enabled() && rt_rc_is_training_pixel(pixel))) {
+					vr_stop = !rt_bounce_traced(pixel, frame_index * samples_per_pixel + sample_idx, window);
+					ps.throughput *= 64.0 / float(window);
+				}
 			}
 
 			// A path that may take a hybrid shift goes on past x2 without Russian roulette, so the density it reached x3
@@ -7003,7 +7037,7 @@ void rt_shadow_any_hit() {
 #ifdef RT_SHADOW_CALL_BATCH
 // One candidate of the batch, as a pipeline any-hit would see it: its built-ins, then the any-hit's code on the light
 // let through so far. True when it blocks the ray.
-bool rt_shadow_call_candidate(uint p_index) {
+bool rt_shadow_call_candidate(uint p_index, float p_thin_share) {
 	rt_call_geometry_idx = rt_shadow_call.candidates[p_index].geometry_idx;
 	rt_call_primitive = rt_shadow_call.candidates[p_index].primitive;
 	rt_call_instance_id = rt_shadow_call.candidates[p_index].instance_id;
@@ -7023,7 +7057,7 @@ bool rt_shadow_call_candidate(uint p_index) {
 	ps.throughput = rt_shadow_call.throughput;
 	ps.packed_bounces_flags = set_shadow_ray(rt_shadow_call.ray_flags);
 	ps.rng_state = 0u;
-	ps.hit_t = 0.0;
+	ps.hit_t = p_thin_share;
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, ps);
@@ -7051,9 +7085,10 @@ bool rt_shadow_call_candidate(uint p_index) {
 }
 
 void main() {
+	const float thin_share = rt_thin_shadow_share_decode(rt_shadow_call.flags >> RT_SHADOW_CALL_SHARE_SHIFT);
 	rt_shadow_call.flags = RT_SHADOW_CALL_IGNORE;
 	for (uint i = 0u; i < RT_SHADOW_CALL_BATCH_MAX; i++) {
-		if ((rt_shadow_call.mask & (1u << i)) != 0u && rt_shadow_call_candidate(i)) {
+		if ((rt_shadow_call.mask & (1u << i)) != 0u && rt_shadow_call_candidate(i, thin_share)) {
 			rt_shadow_call.flags = RT_SHADOW_CALL_ACCEPT;
 			return;
 		}
@@ -7082,9 +7117,10 @@ void main() {
 	ps.bsdf_pdf = 0.0;
 	ps.radiance = vec3(0.0);
 	ps.throughput = rt_shadow_call.throughput;
-	ps.packed_bounces_flags = set_shadow_ray((rt_shadow_call.flags & RT_SHADOW_CALL_SIMILAR_MEDIUM) != 0u ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u);
+	ps.packed_bounces_flags = set_shadow_ray((rt_shadow_call.flags & RT_SHADOW_CALL_SIMILAR_MEDIUM) != 0u ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u) |
+			((rt_shadow_call.flags & RT_SHADOW_CALL_THIN_PASSED) != 0u ? SHADOW_THIN_PASSED_FLAG : 0u);
 	ps.rng_state = 0u;
-	ps.hit_t = 0.0;
+	ps.hit_t = rt_thin_shadow_share_decode(rt_shadow_call.flags >> RT_SHADOW_CALL_SHARE_SHIFT);
 	ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, ps);

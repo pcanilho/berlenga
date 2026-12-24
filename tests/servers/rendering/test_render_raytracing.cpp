@@ -34,6 +34,7 @@ TEST_FORCE_LINK(test_render_raytracing)
 
 #ifdef RD_ENABLED
 
+#include "servers/rendering/index_list_sort.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Defines RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
@@ -144,6 +145,33 @@ TEST_CASE("[RenderRaytracing] Material table merges dirty entries into upload ra
 	REQUIRE(ranges.size() == 2);
 	CHECK(ranges[0].end == 10);
 	CHECK(ranges[1].begin == 20);
+}
+
+TEST_CASE("[Rendering] Index lists sort the same by bits and by comparing") {
+	LocalVector<uint32_t> list;
+	sort_unique_indices(list);
+	CHECK(list.is_empty());
+	uint32_t state = 12345;
+	for (const uint32_t count : { 1u, 63u, 64u, 500u, 5000u }) {
+		for (const uint32_t bound : { 1u, 64u, 65u, 20000u, 100000000u }) {
+			list.clear();
+			for (uint32_t i = 0; i < count; i++) {
+				state = state * 1664525u + 1013904223u;
+				list.push_back((state >> 3) % bound);
+			}
+			HashSet<uint32_t> all;
+			for (const uint32_t index : list) {
+				all.insert(index);
+			}
+			sort_unique_indices(list);
+			CHECK(list.size() == uint32_t(all.size()));
+			bool right = true;
+			for (uint32_t i = 0; i < list.size(); i++) {
+				right = right && all.has(list[i]) && (i == 0 || list[i] > list[i - 1]);
+			}
+			CHECK(right);
+		}
+	}
 }
 
 TEST_CASE("[RenderRaytracing] Material table grows with default materials and keeps entry 0 the default") {
@@ -703,22 +731,23 @@ TEST_CASE("[RenderRaytracing] Unmirrored back face culling keeps the TLAS facing
 }
 
 // ShaderLanguage reads RSG::utilities, which only a live RenderingServer keeps valid.
-TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only fragment inputs with a raster value each") {
+TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only inputs with a raster value each") {
 	const ShaderTypes *types = ShaderTypes::get_singleton();
 	REQUIRE(types != nullptr);
-	const ShaderLanguage::FunctionInfo &fragment = types->get_functions(RSE::SHADER_SPATIAL).get("fragment");
 	HashMap<StringName, String> raster_renames;
 	ShaderTypes::add_raster_ray_renames(raster_renames);
 
 	int ray_built_ins = 0;
-	for (const KeyValue<StringName, ShaderLanguage::BuiltInInfo> &built_in : fragment.built_ins) {
-		const String name = built_in.key;
-		if (!name.begins_with("RAY_")) {
-			continue;
+	for (const char *function : { "fragment", "global" }) { // RAY_CHEAP_HIT is global: the material's own functions read it too.
+		for (const KeyValue<StringName, ShaderLanguage::BuiltInInfo> &built_in : types->get_functions(RSE::SHADER_SPATIAL).get(function).built_ins) {
+			const String name = built_in.key;
+			if (!name.begins_with("RAY_")) {
+				continue;
+			}
+			ray_built_ins++;
+			CHECK_MESSAGE(built_in.value.constant, name);
+			CHECK_MESSAGE(raster_renames.has(built_in.key), name);
 		}
-		ray_built_ins++;
-		CHECK_MESSAGE(built_in.value.constant, name);
-		CHECK_MESSAGE(raster_renames.has(built_in.key), name);
 	}
 	CHECK(ray_built_ins == raster_renames.size());
 

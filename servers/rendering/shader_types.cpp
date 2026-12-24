@@ -122,6 +122,9 @@ ShaderTypes::ShaderTypes() {
 	}
 	// True in the path tracer's any-hit pass, which reads only the coverage and the light let through.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_ANY_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True at a path traced hit on a captured surface: vertex() already moved it, and the hit keeps the captured position,
+	// NORMAL, TANGENT and BINORMAL, so vertex() need only fill the varyings.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_SHAPED_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
 	// Stochastic texture filtering (docs/ideas/stochastic-texture-filtering.md): true where a weighted sum of texture
 	// reads may be estimated by one read chosen with probability equal to its weight, because something averages the
 	// result afterwards (TAA, FSR2 or DLSS in raster; the path tracer's own samples and denoiser). False in shadow
@@ -130,6 +133,10 @@ ShaderTypes::ShaderTypes() {
 	// True only while the path tracer captures a material's rest variant shapes (render mode rt_vertex_rest_variants):
 	// vertex() builds the variant its instance data names, with no wind, contact or view-dependent shaping.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RT_REST"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True only while the path tracer moves the corners of a tetrahedral cage (docs/ideas/tetrahedral-cages.md): points
+	// off the mesh, each with the inputs of the mesh vertex nearest to it. vertex() then gives the motion of that part of
+	// the mesh and leaves out what belongs to one leaf alone (its own scale or turn about its base).
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RT_CAGE"] = constt(ShaderLanguage::TYPE_BOOL);
 	// Drawn by the cluster page fetch (geometry streaming step 4): the clusters are a paged, coverage-bound cut, so effects
 	// that thin the mesh themselves (the plant shader's card reduction) stay off. False wherever no page fetch draws.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_CLUSTER_PAGES"] = constt(ShaderLanguage::TYPE_BOOL);
@@ -159,6 +166,12 @@ ShaderTypes::ShaderTypes() {
 	// (negative: none) and the transform, in the copy's own frame, from that variant's blade onto this copy's rest pose.
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_REST_VARIANT"] = ShaderLanguage::TYPE_INT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_REST_TRANSFORM"] = ShaderLanguage::TYPE_MAT4;
+	// What a path traced hit needs of vertex() that is one value over the whole copy (a MultiMesh record, or the mesh),
+	// packed by the shader. Written, they are stored once a copy, by its vertex 0, with every capture and rest record, in
+	// place of the capture's vertex() inputs; at a hit (IN_RAY_TRACING) they hold the values stored.
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_KEEP_0"] = ShaderLanguage::TYPE_UVEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_KEEP_1"] = ShaderLanguage::TYPE_UVEC4;
+	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["RT_KEEP_2"] = ShaderLanguage::TYPE_UVEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_ID"] = constt(ShaderLanguage::TYPE_INT);
 	shader_modes[RSE::SHADER_SPATIAL].functions["vertex"].built_ins["INSTANCE_CUSTOM"] = constt(ShaderLanguage::TYPE_VEC4);
 	// The plant (assembly) a vertex belongs to: a mesh part's owner (RenderingServer.mesh_set_parts), else the instance.
@@ -500,6 +513,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex"), { "auto", "dynamic", "static", "frozen" } });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_far_rest") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_far_rigid") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_hit_no_inputs") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_rest_variants") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_opacity_albedo") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_thin_caster") });

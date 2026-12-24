@@ -241,13 +241,14 @@ void ShaderBakerExportPlugin::_end_customize_resources() {
 	if (!tasks_cancelled) {
 		String file_cache_path = shader_cache_export_path.path_join("file_cache");
 		Ref<FileAccess> cache_list_access = FileAccess::open(file_cache_path, FileAccess::READ_WRITE);
+		const bool has_list = cache_list_access.is_valid(); // A new list is opened for writing only, and can't be read.
 		if (cache_list_access.is_null()) {
 			cache_list_access = FileAccess::open(file_cache_path, FileAccess::WRITE);
 		}
 
 		if (cache_list_access.is_valid()) {
 			String cache_list_line;
-			while (cache_list_line = cache_list_access->get_line(), !cache_list_line.is_empty()) {
+			while (has_list && (cache_list_line = cache_list_access->get_line(), !cache_list_line.is_empty())) {
 				// Only add if it wasn't already added.
 				if (!shader_paths_processed.has(cache_list_line)) {
 					PackedByteArray cache_file_bytes = FileAccess::get_file_as_bytes(shader_cache_export_path.path_join(cache_list_line));
@@ -410,6 +411,7 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 		work_item.shader_name = p_shader->get_name();
 		work_item.stage_sources = p_shader->version_build_variant_stage_sources(p_version, i);
 		work_item.dynamic_buffers = p_shader->get_dynamic_buffers();
+		work_item.raster_set_layouts = p_shader->has_raster_set_layouts();
 		work_item.variant = i;
 
 		WorkerThreadPool::TaskID task_id = WorkerThreadPool::get_singleton()->add_template_task(this, &ShaderBakerExportPlugin::_process_work_item, work_item);
@@ -425,7 +427,7 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 void ShaderBakerExportPlugin::_process_work_item(WorkItem p_work_item) {
 	if (!tasks_cancelled) {
 		// Only process the item if the tasks haven't been cancelled by the user yet.
-		Vector<RD::ShaderStageSPIRVData> spirv_data = ShaderRD::compile_stages(p_work_item.stage_sources, p_work_item.dynamic_buffers);
+		Vector<RD::ShaderStageSPIRVData> spirv_data = ShaderRD::compile_stages(p_work_item.stage_sources, p_work_item.dynamic_buffers, p_work_item.raster_set_layouts);
 		if (unlikely(spirv_data.is_empty())) {
 			ERR_PRINT("Unable to retrieve SPIR-V data for shader.");
 		} else {

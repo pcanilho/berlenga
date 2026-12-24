@@ -6348,6 +6348,7 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 		}
 		if (vt_material.is_valid()) {
 			vt_material->call("set_vt_driven", false);
+			vt_material->call(SNAME("set_page_draw"), 0);
 		}
 		vt_material = material;
 		vt_material->connect(CoreStringName(changed), changed);
@@ -6513,6 +6514,7 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 	const bool changed = page != page_drawn;
 	page_drawn = page;
 	const RID pick_mat = page.is_valid() && !mobile && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call(SNAME("get_page_pick_material"))) : RID();
+	material->call(SNAME("set_page_draw"), page.is_null() ? 0 : (flat ? 3 : (force ? 2 : (pick_mat.is_valid() ? 1 : 0)))); // TerrainMaterial3D::PageDraw
 	page_shader_draws = 0;
 	page_split_draws = 0;
 	auto pick = [&](RID p_instance, PageShade &r_s) {
@@ -6552,6 +6554,7 @@ void Landscape3D::_clear_virtual_texture() {
 			vt_material->disconnect(CoreStringName(changed), changed);
 		}
 		vt_material->call("set_vt_driven", false);
+		vt_material->call(SNAME("set_page_draw"), 0);
 		vt_material.unref();
 	}
 	if (vt_owner == this) {

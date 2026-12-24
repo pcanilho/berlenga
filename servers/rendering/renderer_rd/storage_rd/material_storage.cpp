@@ -649,6 +649,7 @@ void MaterialStorage::ShaderData::get_instance_param_list(List<RendererMaterialS
 		p.info.name = E.key; //supply name
 		p.index = E.value.instance_index;
 		p.default_value = ShaderLanguage::constant_value_to_variant(E.value.default_value, E.value.type, E.value.array_size, E.value.hint);
+		p.shapes_shadow = shadow_inputs.has(E.key) && !is_animated(); // an animated caster is drawn again every frame already
 		p_param_list->push_back(p);
 	}
 }

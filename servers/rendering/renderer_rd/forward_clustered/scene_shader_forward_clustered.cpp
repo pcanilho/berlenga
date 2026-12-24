@@ -54,6 +54,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 
 	// First: a pipeline of the old code may still be compiling in the background, from the version and the modes set below.
 	pipeline_hash_map.clear_pipelines();
+	_free_compute_raster(); // Its workers read the code; compiled again on the next draw that asks.
 
 	code = p_code;
 	ubo_size = 0;
@@ -182,6 +183,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_values["rt_vertex_frozen"] = Pair<int *, int>(&rt_vertexi, RTVertexCapture::OVERRIDE_FROZEN);
 	actions.render_mode_flags["rt_vertex_far_rest"] = &rt_capture.far_rest;
 	actions.render_mode_flags["rt_vertex_far_rigid"] = &rt_capture.far_rigid;
+	actions.render_mode_flags["rt_vertex_hit_no_inputs"] = &rt_capture.hit_no_inputs;
+	actions.usage_flag_pointers["RT_KEEP_0"] = &rt_capture.keeps_values;
 	actions.render_mode_flags["rt_vertex_rest_variants"] = &rt_capture.rest_variants;
 	actions.render_mode_flags["rt_opacity_albedo"] = &rt_opacity_albedo;
 	actions.render_mode_flags["rt_thin_caster"] = &rt_thin_caster;
@@ -303,7 +306,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	mesh_cull_safe = mesh_bound_cull_safe && !uses_vertex;
 	rt_capture.writes_modelview = writes_modelview;
 	rt_capture.particle_trails = uses_particle_trails;
-	rt_capture.keeps_vertex_outputs = gen_code.uses_vertex_varyings || writes_vertex_attributes;
+	rt_capture.keeps_vertex_outputs = (gen_code.uses_vertex_varyings || writes_vertex_attributes) && !rt_capture.hit_no_inputs;
 	rt_capture.far_rest = rt_capture.far_rest || rt_capture.far_rigid; // Rigid is a far rest without the cage.
 	if (depth_test_disabledi) {
 		depth_test = DEPTH_TEST_DISABLED;
@@ -1069,6 +1072,7 @@ SceneShaderForwardClustered::ShaderData::ShaderData() :
 		shader_list_element(this) {
 	pipeline_hash_map.set_creation_object_and_function(this, &ShaderData::_create_pipeline);
 	pipeline_hash_map.set_compilations(SceneShaderForwardClustered::singleton->pipeline_compilations, &SceneShaderForwardClustered::singleton_mutex);
+	compute_raster_pipelines.set_creation_object_and_function(this, &ShaderData::_create_compute_raster_pipeline);
 }
 
 SceneShaderForwardClustered::ShaderData::~ShaderData() {
@@ -1080,6 +1084,7 @@ SceneShaderForwardClustered::ShaderData::~ShaderData() {
 	}
 	SceneShaderForwardClustered::singleton->instance_state_pass.free_program(instance_state);
 	_free_visibility_resolve();
+	_free_compute_raster();
 
 	if (version.is_valid()) {
 		ERR_FAIL_NULL(SceneShaderForwardClustered::singleton);
@@ -1090,6 +1095,100 @@ SceneShaderForwardClustered::ShaderData::~ShaderData() {
 		memdelete(rt);
 		rt = nullptr;
 	}
+}
+
+void SceneShaderForwardClustered::ShaderData::_free_compute_raster() {
+	compute_raster_pipelines.clear_pipelines();
+	if (compute_raster.version.is_valid() && SceneShaderForwardClustered::singleton) {
+		SceneShaderForwardClustered::singleton->compute_raster_shader.version_free(compute_raster.version);
+	}
+	compute_raster.version = RID();
+	compute_raster.tried = false;
+}
+
+// On a worker. The uniforms keep the order and offsets of the raster compile, so the material's own set is bound.
+RID SceneShaderForwardClustered::ShaderData::_compute_raster_compile() {
+	MutexLock compile_lock(compute_raster.mutex);
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	ERR_FAIL_NULL_V(ss, RID());
+	if (!compute_raster.tried) {
+		compute_raster.tried = true;
+		ShaderCompiler::GeneratedCode gen;
+		ShaderCompiler::IdentifierActions actions;
+		actions.entry_point_stages["vertex"] = ShaderCompiler::STAGE_VERTEX;
+		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> raster_uniforms;
+		actions.uniforms = &raster_uniforms;
+		Error err;
+		{
+			MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+			err = ss->compute_raster_compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen);
+		}
+		if (err != OK) {
+			return RID();
+		}
+		if (gen.uniform_total_size != ubo_size || gen.texture_uniforms.size() != texture_uniforms.size()) {
+			ERR_PRINT("Compute raster: the compute compile's uniform layout differs from the raster one; drawn in hardware.");
+			return RID();
+		}
+		if (gen.uses_screen_texture) {
+			gen.defines.push_back("#define SCREEN_TEXTURE_USED\n");
+		}
+		_add_displacement_defines(gen.defines);
+		HashMap<String, String> code_map;
+		code_map["VERTEX"] = gen.code["vertex"];
+		// The compiler puts a vertex function without varying outputs in the fragment stage's globals.
+		const RID raster_version = ss->compute_raster_shader.version_create(false);
+		ss->compute_raster_shader.version_set_compute_code(raster_version, code_map, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen.defines);
+		if (!ss->compute_raster_shader.version_is_valid(raster_version)) {
+			ss->compute_raster_shader.version_free(raster_version);
+			return RID();
+		}
+		compute_raster.version = raster_version;
+	}
+	return compute_raster.version.is_valid() ? ss->compute_raster_shader.version_get_shader(compute_raster.version, 0) : RID();
+}
+
+void SceneShaderForwardClustered::ShaderData::_create_compute_raster_pipeline(ComputeRasterKey p_key) {
+	RID pipeline;
+	const RID shader_rid = _compute_raster_compile();
+	if (shader_rid.is_valid()) {
+		Vector<RD::PipelineSpecializationConstant> specialization_constants;
+		RD::PipelineSpecializationConstant sc;
+		sc.constant_id = 0;
+		sc.int_value = p_key.specialization.packed_0;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+		specialization_constants.push_back(sc);
+		sc.constant_id = 1;
+		sc.int_value = p_key.specialization.packed_1;
+		specialization_constants.push_back(sc);
+		sc = {};
+		sc.constant_id = 2;
+		sc.bool_value = false;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		specialization_constants.push_back(sc);
+		pipeline = RD::get_singleton()->compute_pipeline_create(shader_rid, specialization_constants);
+	}
+	compute_raster_pipelines.add_compiled_pipeline(p_key.hash(), pipeline); // Null when it failed: not asked for again.
+}
+
+bool SceneShaderForwardClustered::compute_raster_initialize() {
+	if (compute_raster_initialized) {
+		return compute_raster_supported;
+	}
+	compute_raster_initialized = true;
+	RD *rd = RD::get_singleton();
+	// 64-bit integers (SUPPORTS_BUFFER_INT64_ATOMICS holds them) for the triangles past 32-bit edge functions.
+	if (!rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) || !rd->has_feature(RD::SUPPORTS_BUFFER_INT64_ATOMICS) || !rd->has_feature(RD::SUPPORTS_RASTER_SETS_IN_COMPUTE)) {
+		return false;
+	}
+	Vector<String> versions;
+	versions.push_back("\n#define MODE_RENDER_DEPTH\n");
+	Vector<uint64_t> dynamic_buffers;
+	dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
+	compute_raster_shader.set_raster_set_layouts(true);
+	compute_raster_shader.initialize(versions, visibility_resolve_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
+	compute_raster_supported = true;
+	return true;
 }
 
 void SceneShaderForwardClustered::ShaderData::_free_visibility_resolve() {
@@ -1572,6 +1671,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
 		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant";
 		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
+		actions.renames["RT_KEEP_0"] = "rt_keep_0";
+		actions.renames["RT_KEEP_1"] = "rt_keep_1";
+		actions.renames["RT_KEEP_2"] = "rt_keep_2";
 
 		actions.renames["ALPHA_SCISSOR_THRESHOLD"] = "alpha_scissor_threshold";
 		actions.renames["ALPHA_HASH_SCALE"] = "alpha_hash_scale";
@@ -1624,8 +1726,10 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			actions.renames["REGION_REACH" + itos(i)] = "(!sc_region_off(" + itos(i) + "u))";
 		}
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_SHAPED_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
 		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
+		actions.renames["IN_RT_CAGE"] = "SHADER_IN_RT_CAGE"; // True only in the path tracer's cage corner captures (rt_capture_inc.glsl).
 		actions.renames["IN_RT_REST"] = "SHADER_IN_RT_REST"; // True only in the path tracer's rest captures (rt_capture_inc.glsl).
 		actions.renames["IN_CLUSTER_PAGES"] = "in_cluster_pages"; // True in the paged mesh variants (scene_forward_clustered_inc.glsl).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
@@ -1751,6 +1855,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["PREVIOUS_VERTEX"] = "#define PREVIOUS_VERTEX_USED\n";
 		actions.usage_defines["RT_REST_VARIANT"] = "#define RT_REST_VARIANT_USED\n";
 		actions.usage_defines["RT_REST_TRANSFORM"] = "#define RT_REST_TRANSFORM_USED\n";
+		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
+		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
@@ -1856,6 +1963,11 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		resolve_actions.renames["FRAGCOORD"] = "vs_frag_coord";
 		resolve_actions.renames["FRONT_FACING"] = "vs_front_facing";
 		visibility_resolve_compiler.initialize(resolve_actions);
+
+		// The compute rasterizer's: vertex() alone, its outputs plain globals.
+		ShaderCompiler::DefaultIdentifierActions raster_actions = actions;
+		raster_actions.suppress_varying_io = true;
+		compute_raster_compiler.initialize(raster_actions);
 	}
 
 	instance_state_pass.initialize(_instance_state_material);

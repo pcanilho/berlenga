@@ -23294,6 +23294,9 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						_add_spray(leaves, b0, bdir, blen + size * 0.5f, half, cross, c);
 						leaves.end(part, 0.0f);
 					}
+					if (sh > 0) {
+						bark.part_role[bark.part_role.size() - 1] = Builder::ROLE_SPRAYED; // The side shoot's tube, just above.
+					}
 					leaf_count += per_brush;
 					// Snow lies on a brush that is near level (Schmidt and Gluns 1991: interception falls off
 					// steeply as branches tilt past some 40 degrees); upright leaders shed it.
@@ -24587,7 +24590,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				float twig_floor = light_far_meshes ? TREE_LODS[0].min_radius : FAR_TWIG_RADIUS;
 				auto skip_part = [&](uint32_t i) {
 					if (far_twigs) {
-						return b.part_role[i] == Builder::ROLE_RELIEF || (b.part_role[i] == Builder::ROLE_ALL && b.part_size[i] < twig_floor);
+						return b.part_role[i] == Builder::ROLE_RELIEF || (b.part_role[i] != Builder::ROLE_PLAIN && b.part_size[i] < twig_floor);
 					}
 					return b.part_role[i] == Builder::ROLE_PLAIN;
 				};
@@ -25180,6 +25183,10 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		levels.insert(wood_at + 1, SHRUB_WOOD_LODS[1]);
 	}
 	float last_shadow_error = 0.0f;
+	int last_wood = 0; // What the camera draws close up, then its last kept wood level.
+	for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
+		last_wood += p_bark.part_role[i] == Builder::ROLE_PLAIN ? 0 : p_bark.parts[i].y;
+	}
 	for (uint32_t li = 0; li < levels.size(); li++) {
 		const TreeLod &level = levels[li];
 		const bool shadow_only = int(li) < shadow_count;
@@ -25189,9 +25196,16 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		const Builder::Role other_tube = tree_wood ? Builder::ROLE_PLAIN : Builder::ROLE_RELIEF;
 		const bool fine = shadow_only || shrub_wood || tree_wood || (near_shrub && level.error <= NEAR_WOOD_ERROR); // Simplified within a quarter of its error, thin shoots along their axis.
 		const float min_radius = shadow_only ? MAX(level.min_radius, shadow_floor) : level.min_radius;
+		// A needled side shoot under half the level's error across (half a pixel) is left to its sprays, whose image has the same
+		// twig up the middle. A spruce carries 200 thousand of them, a tube of six triangles each that cannot be
+		// simplified: two thirds of its wood.
+		const auto left_out = [&](uint32_t p_i) {
+			return p_bark.part_size[p_i] < min_radius || p_bark.part_role[p_i] == other_tube ||
+					(p_bark.part_role[p_i] == Builder::ROLE_SPRAYED && 4.0f * p_bark.part_size[p_i] <= level.error);
+		};
 		PackedInt32Array idx;
 		for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-			if (p_bark.part_size[i] < min_radius || p_bark.part_role[i] == other_tube) {
+			if (left_out(i)) {
 				continue;
 			}
 			const Vector4i &pt = p_bark.parts[i];
@@ -25221,7 +25235,7 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 			PackedInt32Array simplified;
 			LocalVector<unsigned int> out;
 			for (uint32_t i = 0; i < p_bark.parts.size(); i++) {
-				if (p_bark.part_size[i] < min_radius || p_bark.part_role[i] == other_tube) {
+				if (left_out(i)) {
 					continue;
 				}
 				const Vector4i &pt = p_bark.parts[i];
@@ -25265,8 +25279,13 @@ Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 		if (shadow_only && last_shadow_error > 0.0f && idx.size() >= PackedInt32Array(lods[-last_shadow_error]).size() * 9 / 10) {
 			continue; // Under a tenth fewer than the finer shadow level: not worth its index buffer.
 		}
+		if (tree_wood && int64_t(idx.size()) * 4 >= int64_t(last_wood) * 3) {
+			continue; // Under a quarter fewer than the camera draws without it: 91% of a spruce's wood took 18 MB a tree.
+		}
 		if (shadow_only) {
 			last_shadow_error = level.error;
+		} else {
+			last_wood = idx.size();
 		}
 		lods[shadow_only ? -level.error : level.error] = idx;
 	}
@@ -25891,6 +25910,28 @@ static bool _engine_has_rt_opacity_albedo() {
 	return has;
 }
 
+// Whether this tree's leaves pass little enough light to be thin casters (render_mode rt_thin_caster,
+// docs/ideas/thin-shadow-casters.md): the path tracer then runs their shader for a share of the shadow rays instead of
+// all of them. The bound is a thin BaseMaterial3D's, a quarter of the light: dark and leathery leaves pass 0.05 to
+// 0.2, pale broad ones (beech 0.30) and gold autumn crowns more, and those keep filtering every ray. Cut-out leaves and
+// a backlight texture (which adds light) are left out, as there.
+bool TreeGenerator::_leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const {
+	if (p_base->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED || p_base->get_texture(BaseMaterial3D::TEXTURE_BACKLIGHT).is_valid()) {
+		return false;
+	}
+	const LeafSeason ls = _tree_leaf_season();
+	const Color tone = p_base->get_albedo().srgb_to_linear();
+	const Color back = p_base->get_backlight().srgb_to_linear();
+	const float dead_back[3] = { 0.82f, 0.47f, 0.71f }; // leaf_dead_back, below.
+	float most = 0.0f;
+	for (int i = 0; i < 3; i++) {
+		const float living = leaf_color[i] * (ls.out < 1.0f ? 1.6f : 1.0f); // Young leaves are paler (season_leaf).
+		const float turned = ls.autumn > 0.0f ? ls.color[i] * 1.15f * dead_back[i] : 0.0f;
+		most = MAX(most, MAX(living, turned) * tone[i] * back[i]);
+	}
+	return most <= 0.25f;
+}
+
 // The underside: paler and greyer than the top on nearly every broadleaf (a thinner cuticle,
 // spongy mesophyll and often hairs; rowan grey-green and downy, white willow silvery: Stace
 // 2019). Seen from below a crown is mostly undersides. The path tracer follows FRONT_FACING.
@@ -26221,6 +26262,9 @@ float tree_wind_speed(vec4 s, float h) {
 	const int rm = code.find("render_mode ");
 	if (rm >= 0) {
 		code = code.insert(rm + String("render_mode ").length(), rigged ? "rt_vertex_frozen, " : "rt_vertex_static, ");
+		if (_leaves_are_thin_casters(p_base)) {
+			code = code.insert(rm + String("render_mode ").length(), "rt_thin_caster, ");
+		}
 		// An alpha-cut leaf's cut-out is BaseMaterial3D's own (the albedo texture's alpha times the albedo's, at the UV1
 		// transform, against alpha_scissor_threshold): the path tracer may bake it into an opacity micromap, so rays
 		// skip the cut parts and accept the solid ones without the any-hit (cluster-opacity-micromaps.md). Only where

@@ -887,3 +887,36 @@ Interface (render mode `rt_vertex_rest_variants` on the meadow material, the pat
   other passes both are throwaway locals.
 - Check: grass bench `GRASS_REST=ab --wind=0,0 --out=X.png` saves X_rest.png (rest pose) and X_restvar.png (each
   blade as its variant through its transform); the pair shows the binning's error.
+
+### A hit reads what its blade kept
+
+(24 Dec 2026)
+
+A path traced hit runs vertex() for the varyings. For the blade that was the largest hit shader of the meadow and the
+valley: of its 38,353 instructions 15,859 read the grazing, flood, snow, fire, hay, burn, salt, tint and ground maps
+again, for values that are the same all over the blade.
+
+What others do: Unreal evaluates a material's vertex interpolators at the hit and asks for as little as possible there;
+NVIDIA's path tracing work on Indiana Jones (2025) and Capcom's on RE Engine (GDC 2026) both name the live state and
+size of the hit shaders as the cost to cut, by moving work out of them. A blade already has a pass that runs vertex()
+once a copy, the capture or the rest record, so that is where its values are worked out.
+
+- `RT_KEEP_0` to `RT_KEEP_2` (uvec4, vertex() outs of any spatial shader). In a capture or a rest record pass vertex()
+  writes them; vertex 0's values are kept once a copy, 48 bytes, instead of the capture's copy of vertex()'s inputs, or
+  after a rested tile's records. At a hit (`IN_RAY_TRACING`) they hold what was kept. In other passes they are
+  throwaway locals. Such a shader has no vertex() inputs at a hit: `VERTEX` is the hit itself, on the shaped blade.
+- `grass_keep()` packs the blade's pose, bites, snow, melt, salt, regrowth, tint and ground normal; `grass_kept()`
+  unpacks them. The place along the blade is its UV. What changes along the blade (snow height, width, normal) is still
+  worked out at the hit, and so are wetness, frost and wet contact, which weather changes on a blade that rests.
+- A resting tile's records are rewritten when vertex() may answer differently (a map, the camera). When the blades did
+  not move, their joined patch BLAS stays and only the kept values are replaced: the change test leaves them out.
+
+Hit shader (RADV, offline, instructions / registers / spilled / memory reads):
+
+| | Before | After |
+|---|---|---|
+| Camera hit | 38,353 / 221 / 3,047 / 6,729 | 24,076 / 201 / 1,729 / 3,868 |
+| Bounce hit | 32,179 / 191 / 2,065 / 4,786 | 18,650 / 169 / 583 / 1,637 |
+
+Check: `docs/bench/persistent_mm --scene=rest|walk|cut|views --keep=off|on`: the blades' colour comes from a map that is
+rewritten in place, kept with the blade or read at each hit; no pixel may differ (Precheck runs the first).

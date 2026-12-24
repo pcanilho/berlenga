@@ -786,6 +786,8 @@ public:
 		}
 	}
 	// For results cached by what they read (the world cache), as the relief's.
+	// False while the producer waits for its ground: it answers (0, 0) until then and says nothing when that ends.
+	virtual bool contract_recess_ready() const { return true; }
 	virtual const Object *contract_recess_object() const { return nullptr; }
 	virtual void contract_recess_state(void (*p_add)(void *p_user, const void *p_data, size_t p_size), void *p_user) const {}
 	virtual ~WorldRecessProvider() {}
@@ -928,6 +930,9 @@ public:
 	Vector4 recess_vector_at(const Vector3 &p_position) const;
 	void recess_points(const Vector3 *p_points, int p_count, Vector2 *r_recess) const;
 	bool has_recess() const;
+	// Whether what recess_at answers now holds until recess_changed (at the same position): every producer has its
+	// ground, and none is a script, which need not report its changes.
+	bool is_recess_settled() const;
 	// A recess producer reports that the recess changed within a world box (it came or went, its pillars' settings
 	// changed): signal recess_changed(box), so the drawn relief there is built again.
 	void notify_recess_changed(const AABB &p_box);

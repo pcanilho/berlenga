@@ -49,7 +49,7 @@ struct RTShadowCallData {
 	vec3 ray_direction;
 	uint ray_flags; // In: the shadow ray's input flags (rt_shadow_input_flags).
 	vec3 throughput; // In: the light let through so far. Out: after these candidates.
-	uint flags; // Out: RT_SHADOW_CALL_ACCEPT when one of them blocks the ray.
+	uint flags; // In: rt_thin_shadow_share_code() << RT_SHADOW_CALL_SHARE_SHIFT. Out: RT_SHADOW_CALL_ACCEPT when one of them blocks the ray.
 	RTShadowCallCandidate candidates[RT_SHADOW_CALL_BATCH_MAX];
 };
 #else
@@ -66,7 +66,7 @@ struct RTShadowCallData {
 	uint primitive;
 	vec2 bary;
 	int instance_id;
-	uint flags; // In: RT_SHADOW_CALL_FRONT_FACING. Out, with RT_SHADOW_CALL_COMPACT: RT_SHADOW_CALL_*.
+	uint flags; // In: RT_SHADOW_CALL_FRONT_FACING, _SIMILAR_MEDIUM, _THIN_PASSED, the share code. Out, with RT_SHADOW_CALL_COMPACT: RT_SHADOW_CALL_*.
 #ifndef RT_SHADOW_CALL_COMPACT
 	uint result; // Out: RT_SHADOW_CALL_*.
 #endif
@@ -74,6 +74,8 @@ struct RTShadowCallData {
 #endif
 #define RT_SHADOW_CALL_FRONT_FACING 1u
 #define RT_SHADOW_CALL_SIMILAR_MEDIUM 2u // In: the ray's SHADOW_SIMILAR_MEDIUM_FLAG.
+#define RT_SHADOW_CALL_THIN_PASSED 4u // In: the ray's SHADOW_THIN_PASSED_FLAG.
+#define RT_SHADOW_CALL_SHARE_SHIFT 16u // In: above it, rt_thin_shadow_share_code().
 #define RT_SHADOW_CALL_IGNORE 0u // The light goes on past it (throughput updated).
 #define RT_SHADOW_CALL_ACCEPT 1u // It blocks the ray.
 
@@ -391,6 +393,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_TEXTURE_MIPMAP_BIAS 125 // the render buffers' sampler mipmap bias (bindings 16-27)
 #define RT_PARAM_DLSS_RR_CURVED_MIRRORS 126 // 1: specular motion and surface replacement follow mirror curvature
 #define RT_PARAM_SHADOW_ROULETTE 127 // shadow_transmittance_roulette: light share below which shadow rays play roulette (0 = off)
+#define RT_PARAM_BOUNCE_RATE 128 // bounce_ray_rate: share of the samples whose path goes on past the camera's hit, in 64ths
 #define RT_VIS_MIRROR_GUIDES 31
 
 // ============================================================================
@@ -639,6 +642,11 @@ const uint SHADOW_SIMILAR_MEDIUM_FLAG = (1u << 30);
 // Shadow ray output (on camera and guide rays the bit is GUIDE_LAST_FLAG): the ray filtered through a thin caster
 // (RT_BLEND_CLASS_THIN), so its light is divided by RT_PARAM_THIN_SHADOW_SHARE (rt_thin_shadow_weight()).
 const uint SHADOW_THIN_PASSED_FLAG = (1u << 10);
+// A light's shadow ray carries that share in hit_t (0: it does not filter through thin casters, or draws no share).
+// Returns it once the ray has passed one, else 0.
+float rt_thin_share_passed(PathState p_ps) {
+	return (p_ps.packed_bounces_flags & SHADOW_THIN_PASSED_FLAG) != 0u ? p_ps.hit_t : 0.0;
+}
 // The input flags the shadow rays a shader traces start with (SHADOW_SIMILAR_MEDIUM_FLAG); set around a light sample.
 uint rt_shadow_input_flags = 0u;
 uint set_shadow_ray(uint packed) {

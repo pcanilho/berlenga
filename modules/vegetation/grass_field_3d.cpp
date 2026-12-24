@@ -1487,6 +1487,47 @@ float grass_unpack_half(float v) {
 	return clamp((fract(v) - 0.05) / 0.9, 0.0, 1.0) * GRASS_HALF_MAX;
 }
 
+// How far a blade eases towards the sward's own look at p_d metres from the fade band's centre (v_soft).
+float grass_soft(float p_d) {
+	return smoothstep(6.0, 35.0, p_d);
+}
+
+// What vertex() works out once for the whole blade, in RT_KEEP_0 to 2: a path traced hit reads it from the blade's
+// capture or rest record (docs/ideas/grass.md, "A hit reads what its blade kept"). Wetness and frost, which weather can
+// change faster than far tiles are recorded, stay live.
+void grass_keep(vec4 pose0, vec4 pose1, vec4 pose2, float graze, float crop, float hay, vec3 cut, float fairy_dead, vec3 melt, vec2 wash, vec2 snow_pk, float salt, float flush, vec3 tint, vec3 ground_n, out uvec4 r_0, out uvec4 r_1, out uvec4 r_2) {
+	// The lifts along the world's up, in one: terracette step, opened ground, heaped hay.
+	float lift = pose2.w - pose1.w + (hay >= 0.0 ? pose2.z : 0.0);
+	vec2 oct = ground_n.xz / (abs(ground_n.x) + ground_n.y + abs(ground_n.z)); // Always faces up.
+	r_0 = uvec4(packHalf2x16(pose0.xy), packHalf2x16(pose0.zw), packHalf2x16(vec2(pose1.y, lift)), packHalf2x16(pose2.xy));
+	r_1 = uvec4(packHalf2x16(tint.rg), packHalf2x16(vec2(tint.b, hay)), packHalf2x16(snow_pk), packHalf2x16(vec2(melt.z, 0.0)) | uint(clamp(salt, 0.0, 1.0) * 255.0 + 0.5) << 16u | uint(pose1.z + 0.5) << 24u);
+	r_2 = uvec4(packUnorm4x8(vec4(graze, crop, fairy_dead, flush)), packUnorm4x8(vec4(wash, melt.xy)), packUnorm2x16(vec2(cut.y, 0.0)) | packUnorm4x8(vec4(0.0, 0.0, cut.x, cut.z)), packSnorm2x16(oct));
+}
+
+void grass_kept(uvec4 k0, uvec4 k1, uvec4 k2, out vec4 r_pose0, out vec4 r_pose1, out vec4 r_pose2, out float graze, out float crop, out float hay, out vec3 cut, out float fairy_dead, out vec3 melt, out vec2 wash, out vec2 snow_pk, out float salt, out float flush, out vec3 tint, out vec3 ground_n) {
+	vec2 b_hay = unpackHalf2x16(k1.y);
+	vec2 scale_lift = unpackHalf2x16(k0.z);
+	vec4 u0 = unpackUnorm4x8(k2.x);
+	vec4 u1 = unpackUnorm4x8(k2.y);
+	vec4 u2 = unpackUnorm4x8(k2.z);
+	graze = u0.x;
+	crop = u0.y;
+	fairy_dead = u0.z;
+	flush = u0.w;
+	hay = b_hay.y;
+	r_pose0 = vec4(unpackHalf2x16(k0.x), unpackHalf2x16(k0.y));
+	r_pose1 = vec4(crop, scale_lift.x, float(k1.w >> 24u), 0.0);
+	r_pose2 = vec4(unpackHalf2x16(k0.w), 0.0, scale_lift.y);
+	tint = vec3(unpackHalf2x16(k1.x), b_hay.x);
+	snow_pk = unpackHalf2x16(k1.z);
+	melt = vec3(u1.zw, unpackHalf2x16(k1.w).x);
+	salt = float((k1.w >> 16u) & 0xFFu) / 255.0;
+	wash = u1.xy;
+	cut = vec3(u2.z, unpackUnorm2x16(k2.z).x, u2.w);
+	vec2 oct = unpackSnorm2x16(k2.w);
+	ground_n = normalize(vec3(oct.x, 1.0 - abs(oct.x) - abs(oct.y), oct.y));
+}
+
 uniform float color_variation;
 uniform float fibre_shading = 0.8;
 uniform float blade_arch = 0.0;
@@ -1971,6 +2012,28 @@ vec3 grass_blade_point(vec4 pose0, vec4 pose1, vec4 pose2, float hay, float t, f
 	return p;
 }
 
+// The blade's wetness and frost: they change with the weather, so a path traced hit reads them itself too.
+void grass_blade_weather(vec3 base_w, out float wet, out float frost) {
+	wet = 0.0;
+	frost = 0.0;
+	if (weather_map_rect.z > 0.0) {
+		vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
+		vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
+		wet = textureLod(weather_state_map, uv, 0.0).g;
+		// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
+		frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
+	}
+	if (weather_contact_rect.z > 0.0) {
+		// Wet where water has been (WeatherMap3D contact wetness), easing out at its square's edge.
+		vec2 cuv = (base_w.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
+		vec2 ce = min(cuv, 1.0 - cuv);
+		float edge = smoothstep(0.0, 0.1, min(ce.x, ce.y));
+		if (edge > 0.0) {
+			wet = max(wet, textureLod(weather_contact_map, cuv, 0.0).r * edge);
+		}
+	}
+}
+
 // What the fragment needs of a blade past its pose, the same for all its vertices: the colour field's drift, the ground's
 // normal the far blades ease towards (ground: false leaves it up), salt burn, the regrowth's flush, wetness and frost.
 void grass_blade_shade(vec3 base_w, bool ground, out float drift, out vec3 ground_n, out float salt, out float flush, out float wet, out float frost) {
@@ -1994,24 +2057,7 @@ void grass_blade_shade(vec3 base_w, bool ground, out float drift, out vec3 groun
 			flush = textureLod(burn_flush_map, fuv, 0.0).r;
 		}
 	}
-	wet = 0.0;
-	frost = 0.0;
-	if (weather_map_rect.z > 0.0) {
-		vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
-		vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-		wet = textureLod(weather_state_map, uv, 0.0).g;
-		// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
-		frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
-	}
-	if (weather_contact_rect.z > 0.0) {
-		// Wet where water has been (WeatherMap3D contact wetness), easing out at its square's edge.
-		vec2 cuv = (base_w.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
-		vec2 ce = min(cuv, 1.0 - cuv);
-		float edge = smoothstep(0.0, 0.1, min(ce.x, ce.y));
-		if (edge > 0.0) {
-			wet = max(wet, textureLod(weather_contact_map, cuv, 0.0).r * edge);
-		}
-	}
+	grass_blade_weather(base_w, wet, frost);
 }
 
 #ifdef GRASS_BLADE_POSE
@@ -2146,7 +2192,7 @@ void instance_state() {
 }
 
 void vertex() {
-	if (IN_RT_REST && INSTANCE_CUSTOM.x < 0.0) {
+	if (!IN_RAY_TRACING && IN_RT_REST && INSTANCE_CUSTOM.x < 0.0) {
 		// A rest variant's capture (GrassField3D.get_rest_variant_custom(), at identity): the canonical blade at its
 		// bins, which each resting copy's RT_REST_TRANSFORM maps onto that copy (docs/ideas/grass.md, "Rest variants").
 		vec3 n_c;
@@ -2165,8 +2211,9 @@ void vertex() {
 		v_trod = smoothstep(1.1, 2.2, rest_lean);
 		v_light = light_q / 100.0 * 1.5;
 		float rnd = fract(INSTANCE_CUSTOM.w);
-		float t = VERTEX.y;
-		float side = VERTEX.x;
+		// At a path traced hit VERTEX is the hit on the shaped blade; the strip's coordinates are its UV's.
+		float t = IN_RAY_TRACING ? UV.y : VERTEX.y;
+		float side = IN_RAY_TRACING ? UV.x - 0.5 : VERTEX.x;
 		vec3 base_w = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
 		mat3 to_local = inverse(mat3(MODEL_MATRIX));
 		// The blade's pose and what the fragment needs of it from the instance state when it is there (once per blade per
@@ -2177,24 +2224,47 @@ void vertex() {
 		float graze, crop_f, hay, fairy_dead;
 		vec3 cut, fairy, melt;
 		vec2 wash, snow_pk;
-		float drift, salt, flush, wet, frost;
-		vec3 ground_n;
-		bool ground = !IN_ANY_HIT && fade_band.w > 0.0; // The normal eased towards the ground's: raster's look and the shape's.
-#ifdef GRASS_BLADE_POSE
-		if (st) {
-			pose0 = INSTANCE_STATE_0;
-			pose1 = INSTANCE_STATE_1;
-			pose2 = INSTANCE_STATE_2;
-			grass_state_unpack_shade(pose1, pose2, INSTANCE_STATE_3, graze, cut, fairy_dead, fairy, melt, wash, snow_pk, drift, ground_n, salt, flush, wet, frost);
-			grass_state_unpack_pose(pose1, pose2, hay);
+		// What the maps say of the blade: its salt burn, regrowth, tint near and far, the ground's normal, wetness and frost.
+		float salt, flush, wet, frost;
+		vec3 tint, ground_n;
+		if (IN_RAY_TRACING) {
+			// Kept by its capture or its rest record (docs/ideas/grass.md, "A hit reads what its blade kept").
+			grass_kept(RT_KEEP_0, RT_KEEP_1, RT_KEEP_2, pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, melt, wash, snow_pk, salt, flush, tint, ground_n);
+			grass_blade_weather(base_w, wet, frost);
+			fairy = vec3(0.0); // In the tint kept.
 		} else {
-			grass_blade_shade(base_w, ground, drift, ground_n, salt, flush, wet, frost);
-			grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
-		}
+			float drift;
+			bool ground = fade_band.w > 0.0; // The normal eased towards the ground's.
+#ifdef GRASS_BLADE_POSE
+			if (st) {
+				pose0 = INSTANCE_STATE_0;
+				pose1 = INSTANCE_STATE_1;
+				pose2 = INSTANCE_STATE_2;
+				grass_state_unpack_shade(pose1, pose2, INSTANCE_STATE_3, graze, cut, fairy_dead, fairy, melt, wash, snow_pk, drift, ground_n, salt, flush, wet, frost);
+				grass_state_unpack_pose(pose1, pose2, hay);
+				crop_f = pose1.x;
+			} else {
+				grass_blade_shade(base_w, ground, drift, ground_n, salt, flush, wet, frost);
+				grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, false, vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+			}
 #else
-		grass_blade_shade(base_w, ground, drift, ground_n, salt, flush, wet, frost);
-		grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, st, st ? INSTANCE_STATE_0 : vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
+			grass_blade_shade(base_w, ground, drift, ground_n, salt, flush, wet, frost);
+			grass_blade_pose(base_w, to_local, INSTANCE_CUSTOM, TIME, st, st ? INSTANCE_STATE_0 : vec4(0.0), pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, fairy, melt, wash, snow_pk);
 #endif
+			tint = grass_drift_tint(drift, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
+			if (fade_band.w > 0.0) {
+				// Towards the large-scale drift with distance (v_soft below).
+				tint = mix(tint, grass_drift_tint(drift, 0.5, 0.5, color_variation), 0.5 * grass_soft(length(base_w.xz - fade_band.xy)));
+			}
+			// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
+			// post-fire green flush), fading over a year and a half; the plants' shader does the same.
+			tint *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), flush);
+			// Grazed turf is all young leaf: a brighter, fresher green than the standing sward.
+			tint *= mix(vec3(1.0), vec3(1.06, 1.16, 0.88), graze);
+			// A fairy ring's lush bands: a deeper, bluer green (nitrogen).
+			tint *= mix(vec3(1.0), vec3(0.6, 0.86, 0.5), clamp(fairy.x + fairy.z, 0.0, 1.0));
+			grass_keep(pose0, pose1, pose2, graze, crop_f, hay, cut, fairy_dead, melt, wash, snow_pk, salt, flush, tint, ground_n, RT_KEEP_0, RT_KEEP_1, RT_KEEP_2);
+		}
 		v_graze = graze;
 		v_hay = hay;
 		v_cut = cut;
@@ -2296,7 +2366,8 @@ void vertex() {
 		v_frost = frost;
 		v_salt = grass_pack_salt_half(salt, blade_half);
 		v_snow = max(snow_pk.x > 0.01 ? clamp((snow_pk.x - p.y) / 0.01 + 0.5, 0.0, 1.0) : 0.0, grass_snow_coat(snow_pk, rnd, t, h));
-		v_tint = grass_drift_tint(drift, fract(rnd * 7.31 + 0.13), fract(rnd * 13.7 + 0.51), color_variation);
+		v_tint = tint;
+		v_flush = flush;
 		v_soft = 0.0;
 		// Softness with distance (docs/ideas/grass.md, "Colour without blotches"; Ghost of Tsushima, GDC 2021: normals
 		// blended towards a common normal with distance): past a few metres each blade's own facing and value flicker
@@ -2305,7 +2376,7 @@ void vertex() {
 		// fade band's centre, so the shadow pass and the path tracer agree.
 		if (fade_band.w > 0.0) {
 			float soft_d = length(base_w.xz - fade_band.xy);
-			float soft = smoothstep(6.0, 35.0, soft_d);
+			float soft = grass_soft(soft_d);
 			v_soft = soft;
 			// Towards the ground's own normal, not straight up (Ghost of Tsushima; Pesce 2024, "Making a greener grass"),
 			// so a far hillside's blades take the slope's light as the ground and the far shell under them do, and further
@@ -2319,7 +2390,6 @@ void vertex() {
 			// light the front faces take. It blends its own flipped normal instead, stored negated for the flip.
 			float face = dot(NORMAL, to_local * (MAIN_CAM_INV_VIEW_MATRIX[3].xyz - base_w) - p) < 0.0 ? -1.0 : 1.0;
 			NORMAL = face * normalize(mix(face * NORMAL, normalize(to_local * ground_n), soft_mix));
-			v_tint = mix(v_tint, grass_drift_tint(drift, 0.5, 0.5, color_variation), 0.5 * soft);
 		}
 		// Fibre shading (docs/ideas/grass.md): the blade's normals spread across its width, not along it, so its
 		// specular lobe widens across the strand (ANISOTROPY along TANGENT) and the sward's highlight runs as a sheen
@@ -2330,14 +2400,6 @@ void vertex() {
 			TANGENT = dot(fib_t, fib_t) > 1e-8 ? normalize(fib_t) : normalize(cross(NORMAL, tangent));
 			BINORMAL = normalize(cross(NORMAL, TANGENT));
 		}
-		// Regrowth on burnt ground: the new blades come up a lighter, fresher yellow-green than the sward around (the
-		// post-fire green flush), fading over a year and a half; the plants' shader does the same.
-		v_flush = flush;
-		v_tint *= mix(vec3(1.0), vec3(1.10, 1.22, 0.84), v_flush);
-		// Grazed turf is all young leaf: a brighter, fresher green than the standing sward.
-		v_tint *= mix(vec3(1.0), vec3(1.06, 1.16, 0.88), v_graze);
-		// A fairy ring's lush bands: a deeper, bluer green (nitrogen).
-		v_tint *= mix(vec3(1.0), vec3(0.6, 0.86, 0.5), clamp(fairy.x + fairy.z, 0.0, 1.0));
 		v_graze += 2.0 * round(crop * 255.0);
 	}
 }
