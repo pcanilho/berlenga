@@ -1212,29 +1212,17 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	}
 #ifdef RT_EMISSIVE_POOL
 	// One of the points drawn for the whole frame before the trace (emissive_pool.glsl), each as likely as the draw below.
-	uint r = rt_light_grid[10] + min(uint(rand(rng_state) * float(RT_EMISSIVE_POOL_RECORDS)), RT_EMISSIVE_POOL_RECORDS - 1u) * RT_EMISSIVE_POOL_UINTS;
-	float pdf_area = uintBitsToFloat(rt_light_grid[r + 3u]);
-	if (!(pdf_area > 0.0)) {
-		return vec3(0.0); // The point emits nothing.
-	}
-	vec3 to_light = vec3(uintBitsToFloat(rt_light_grid[r]), uintBitsToFloat(rt_light_grid[r + 1u]), uintBitsToFloat(rt_light_grid[r + 2u])) - p_origin;
-	float dist = length(to_light);
-	if (!(dist > 1e-4)) {
+	RTEmissiveSample light;
+	if (!rt_emissive_pool_sample(rt_emissive_pool_place(rand(rng_state), RT_EMISSIVE_POOL_RECORDS), p_origin, light)) {
 		return vec3(0.0);
 	}
-	vec3 L = to_light / dist;
+	vec3 L = light.direction;
 	if (dot(N, L) <= 0.0 && !godotShadesBackfacingLight(material)) {
 		return vec3(0.0);
 	}
-	uint color = rt_light_grid[r + 4u];
-	if (!rt_emissive_faces(color >> 30u, oct_to_vec3(unpackSnorm2x16(rt_light_grid[r + 7u])), L)) {
-		return vec3(0.0);
-	}
-	float pdf_l = rt_emissive_solid_angle_pdf(pdf_area, oct_to_vec3(unpackSnorm2x16(rt_light_grid[r + 6u])), to_light);
-	if (!(pdf_l > 0.0) || isinf(pdf_l)) {
-		return vec3(0.0);
-	}
-	vec3 Le = vec3(color & 1023u, (color >> 10u) & 1023u, (color >> 20u) & 1023u) * (uintBitsToFloat(rt_light_grid[r + 5u]) / 1023.0) * scene_data_block.data.emissive_exposure_normalization;
+	float dist = light.dist;
+	float pdf_l = light.pdf;
+	vec3 Le = light.radiance;
 #else
 	RTEmissivePick pick;
 	if (!rt_emissive_pick(rand(rng_state), pick)) {
