@@ -25,6 +25,8 @@ touches the water was moved as far as the horizon, so its own pixels showed the 
   point is then solved from that depth and read once more: if the thing isn't there, the ray goes on.
 - **What it passes behind isn't taken**, nor is what stands in front of the water: the furthest point that nothing hides
   is. Next to something nearer it is read as one pixel, so the picture's filter doesn't bring that thing's colour in.
+- **The tint follows the bent ray.** Past a pole that stands in the water there is more water than in front of it; with
+  the pixel's own thickness the pole had a pale edge.
 
 The scene's distance comes from the pass that composes the liquid, which has it before the liquid is written into the
 depth buffer, in a channel that was empty. The depth texture won't do: Mobile copies it after that write, so there the
@@ -37,7 +39,7 @@ Forward+. Before, the last one was in pieces on both; after, all four are unbrok
 
 ## Cost
 
-No fetch more where the surface faces the camera. Elsewhere 7 to 20 fetches of one half float texture for each pixel of
+Two fetches more where the surface faces the camera. Elsewhere 7 to 20 fetches of one half float texture for each pixel of
 liquid, on top of the 3 there were. Not measured on a graphics card yet.
 
 ## Left

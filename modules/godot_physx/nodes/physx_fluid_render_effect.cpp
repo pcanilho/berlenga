@@ -618,9 +618,15 @@ void fragment() {
 	// of fluid reaches it), denser where it's thicker: a thin stream keeps its
 	// colour rather than going clear.
 	float own = 1.0 - exp(-body.a * max(T, 0.05));
-	float share = min(abs(refraction) / max(0.125 * PROJECTION_MATRIX[1][1], 1e-3), 0.95); // of what real water would do
+	float share = min(abs(refraction) / max(0.125 * abs(PROJECTION_MATRIX[1][1]), 1e-3), 0.95); // of what real water would do
 	vec2 ruv = refracted_uv(SCREEN_UV, b.x, share, n.xy * refraction * min(T / 0.07, 1.0), VIEWPORT_SIZE);
-	vec3 through = textureLod(screen, ruv, 0.0).rgb * exp(-absorption * T);
+	// The liquid in front of what is seen, not of what this pixel would have shown: past a pole in the water there is
+	// more of it, on the pole less.
+	ivec2 there = ivec2(ruv * VIEWPORT_SIZE);
+	vec4 seen = texelFetch(surf_b, there, 0);
+	float seen_T = seen.y > 0.5 ? texelFetch(surf_a, there, 0).w : T;
+	float through_T = seen.a > b.a * 1.01 ? max(T, seen_T) : (seen.a < b.a * 0.99 ? min(T, seen_T) : T);
+	vec3 through = textureLod(screen, ruv, 0.0).rgb * exp(-absorption * through_T);
 	ALBEDO = mix(body.rgb * own, foam_color.rgb, foam);
 	// (Godot's own specular adds the reflection on top; it doesn't take the
 	// grazing-angle share out of what shows through, so neither does this.)
