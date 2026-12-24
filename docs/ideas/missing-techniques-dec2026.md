@@ -19,13 +19,14 @@ rays and hit shaders.
 |---|---|---|---|---|
 | 1 | Bounces for a share of the pixels each frame, Ray Reconstruction filling in the rest | RTXPT 1.9 (Oct 2026): 3/4 of the pixels by default, 1/2 in its two performance presets | Meadow 3.6 ms at 3/4, 7 at 1/2. Valley from above 5.7 and 11.5 | The bounces' measured share of the trace shrinking with the number of paths. Prototype: `bounce_ray_rate` |
 | 2 | The camera's hit from a visibility buffer, shaded once outside the hit shaders | RTXPT 1.9 (its pre-pass writes one, paths start from it), DOOM: The Dark Ages (GDC 2026) | Valley only: up to 6 ms from above, less with every page shader that lands | Raster colours the same view in 15 ms, sun shadows included, against 21.6. Meadow: nothing (measured 9 Dec) |
-| 3 | The next frame's structures and trace on the async queue, beside this frame's Ray Reconstruction | RTXPT 1.9, on by default | 1.5 to 3 ms in every path traced view | Bounded by Ray Reconstruction and what follows it (2.5 to 3 ms). The fork's frame overlap moves the sky only, and measured nothing |
-| 4 | Plants' sun shadows traced in the raster frame, no shadow map for them | MegaLights (Unreal 5.7 to 5.9) | Meadow raster, at most 5 ms | Bare sun rays cost about 1.3 ms there, but the structures 3 more. Only if shadow maps drawn in compute fall short |
+| 3 | Plants' sun shadows traced in the raster frame, no shadow map for them | MegaLights (Unreal 5.7 to 5.9) | Meadow raster, at most 5 ms | Bare sun rays cost about 1.3 ms there, but the structures 3 more. Only if shadow maps drawn in compute fall short |
 
 In the raster frames nothing else of 3 ms was found: after the depth pass, the sun shadows and the ground's colour,
 all being rebuilt, no single pass is left that large. On foot in the valley the processor is the limit.
 
-Checked and left out: voxels for far plants (3% of the meadow's triangles), one light ray per bounce point (no gain on
+Checked and left out: the next frame's structures and trace on the async queue beside this frame's Ray Reconstruction
+(RTXPT 1.9; Ray Reconstruction takes 2.5 ms and the sky already fills most of it, so at most 1.4 ms is left by
+another count of 24 Dec), voxels for far plants (3% of the meadow's triangles), one light ray per bounce point (no gain on
 the 4090, 24 Dec), a depth pre-pass bounding the camera's rays (lost 5 ms, 9 Dec), ORCA (2.7 ms slower in the meadow,
 9 Dec), a lower render scale (Ray Reconstruction at 0.5 saves 9 ms and loses blown leaves; its own thread). Neural
 Irradiance Volumes (2026, 1 ms) are trained per scene and hold for one or two moving things.
@@ -45,8 +46,9 @@ Adaptively" (2026) finds a learnt choice of pixels at 1/4 sample better than a u
   thins those too: sun shadow edges among blades are the detail most easily lost, and bounces are the larger part.
 - Which pixels: an 8x8 block ranked along a quadtree shuffled at every level (Ahmed and Wonka, SIGGRAPH Asia 2020),
   and a window over the ranks that moves on by its length each frame. 3/4 leaves out one pixel of every 2x2, 1/2 traces
-  a diagonal of each, and over 8 frames each pixel is traced at the rate exactly.
-- Full rate behind mirrors and clear glass, and in the radiance cache's training pixels (a dimmed or boosted path would
+  a diagonal of each, and at a rate in eighths each pixel is traced at it exactly over 8 frames.
+- Full rate for reflections and glass (only the diffuse lobe is thinned), for subsurface scattering, whose direct light
+  is found past the camera's hit, and in the radiance cache's training pixels (a dimmed or boosted path would
   be stored for others). No effect with the indirect reuse, whose variable rate does the same with its reservoirs.
 
 **Cloud (lavapipe, 192x108, 64 samples, 3 bounces).**
@@ -60,6 +62,10 @@ Adaptively" (2026) finds a learnt choice of pixels at 1/4 sample better than a u
 
 The differences are the noise left at 64 samples; the tone curve turns noise into a slightly lower mean. One run each at
 16 samples: 1,079 ms a frame at 1, 899 at 0.5.
+
+**With other settings.** `sky_light_sampling_by_need` (on) leaves an even sky to the bounce ray alone, so under it a
+pixel without a bounce has no sky light that frame: judged on the 4090 with it on and off. What makes each bounce
+cheaper (light rays through leaves) and this do not add up.
 
 **Open.** The 4090's time, and the picture under Ray Reconstruction, which only runs there: stills against a reference
 at 100% crop, and a moving view. Then a rate per pixel: less where the sun lights the surface, more where the bounces
