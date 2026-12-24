@@ -1514,7 +1514,11 @@ protected:
 
 		LocalVector<Job> jobs;
 		LocalVector<RID> job_multimesh;
-		HashMap<uint64_t, uint32_t> job_of; // (instance, view) -> job
+		// Scratch of _mm_cull_dispatch() and _mm_cull_run_prepare(), kept for its storage.
+		LocalVector<uint32_t> zeros;
+		LocalVector<uint32_t> run_jobs;
+		AHashMap<RID, bool> declared_buffers;
+		AHashMap<uint64_t, uint32_t> job_of; // (instance, view) -> job
 		// Step 5j, the visible-record filter (docs/ideas/gpu-driven-plants.md): after the camera's prepass, a culled
 		// record no prepass pixel kept is left out of the colour and motion passes. Per job: whether it may be filtered
 		// (every element drawing from it is in the prepass and draws it whole), and the prepass job its marks come from.
@@ -1523,7 +1527,7 @@ protected:
 		bool marks_written = false; // this frame's marks exist (the prepass wrote IDs and MODE_MARK ran)
 		LocalVector<uint8_t> job_visible_ok;
 		LocalVector<uint32_t> job_visible_source; // 0xFFFFFFFF: none yet, 0xFFFFFFFE: conflicting
-		HashMap<const void *, uint32_t> prepass_job_of_surface; // camera's opaque list: surface -> its job
+		AHashMap<const void *, uint32_t> prepass_job_of_surface; // camera's opaque list: surface -> its job
 		RID mark_buffer; // a bit per list entry
 		uint32_t mark_capacity = 0; // uints
 		LocalVector<uint32_t> commands; // 5 uints each
