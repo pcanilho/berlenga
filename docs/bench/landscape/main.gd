@@ -122,6 +122,7 @@ extends Node3D
 #   --map=path.png        save a top-down map of the generated land (hillshade, water, rivers, falls) and quit
 #                         (--map-clean: without the red fall markers, for docs pairs)
 #   --mesh=landscape|grid ground: Landscape3D, 1 m with LODs (default), or the 4 m grid mesh; --lod-error=px (2)
+#   --ground-lods=1,2,4 the ground's triangles at each geometry quality scale (High, Medium, Low), logged, then quits
 #   --forest-radius=M     the forest streams round the camera to M m (150 with generated trees); --far-trees=0 without
 #                         the impostor trees past it (VegetationField3D.far_trees), --far-trees-range=M (4000)
 #   --trees=cones|generated|none  forest: stand-in cones (default), TreeGenerator's rigged woodland with wind, or not drawn
@@ -1494,6 +1495,10 @@ func _ready() -> void:
 			nb += 1
 		if nb > 0:
 			_log("near tree meshes: waited %d frames" % nb)
+	if landscape and args.has("ground-lods"):
+		await _ground_lods(String(args["ground-lods"]))
+		get_tree().quit()
+		return
 	await RenderingServer.frame_post_draw
 	var out: String = args.get("out", "")
 	if args.has("clip") and out != "":
@@ -2532,6 +2537,29 @@ func _apply_film_look(env: Environment) -> void:
 		cl.add_child(r)
 		add_child(cl)
 		_log("film: vignette %s" % args["vignette"])
+
+# --ground-lods=1,2,4: the ground's triangles at each geometry quality scale (rendering/mesh_lod/lod_change/quality_scale;
+# RenderingQuality's High, Medium and Low), each once its meshes are in. Needs no picture (--headless).
+func _ground_lods(p_scales: String) -> void:
+	const KEY := "rendering/mesh_lod/lod_change/quality_scale"
+	var before: Variant = ProjectSettings.get_setting(KEY)
+	if DisplayServer.get_name() == "headless": # its window is 64 pixels high: levels as for 1920 x 1080
+		get_tree().root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+		get_tree().root.content_scale_size = Vector2i(1920, 1080)
+	for scale in p_scales.split(",", false):
+		ProjectSettings.set_setting(KEY, float(scale))
+		var builds := -1
+		var still := 0
+		var from := Time.get_ticks_msec()
+		while still < 10 and Time.get_ticks_msec() - from < 300000:
+			await get_tree().process_frame
+			var st: Dictionary = landscape.get_stats()
+			still = still + 1 if int(st["mesh_builds"]) == builds and not st["busy"] else 0
+			builds = int(st["mesh_builds"])
+		var s: Dictionary = landscape.get_stats()
+		_log("GROUND_LODS scale %s, %d pixels high: %.2f px, %d triangles, %d in view, %d draws in all, chunks per level %s, settled %s" % [scale, int(get_viewport().get_visible_rect().size.y), s["lod_error_now"], s["triangles"], s["triangles_in_view"], s["instances"], s["chunks_per_level"], still >= 10])
+	ProjectSettings.set_setting(KEY, before)
+
 
 func _log(s: String) -> void:
 	print("[landscape] ", s)
