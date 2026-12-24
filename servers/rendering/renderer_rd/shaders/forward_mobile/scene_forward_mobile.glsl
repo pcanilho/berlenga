@@ -1168,6 +1168,8 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 /* clang-format on */
 #endif
 
+#include "../cloud_sky_inc.glsl"
+
 // sun_visibility(world_position) (spatial fragment and light): the first directional light's shadow,
 // with its projector (the cloud shadow), at any world position. One hardware PCF tap from the cascade
 // that covers the point; callers that march through a medium jitter their steps instead.
@@ -1198,16 +1200,7 @@ vec3 sun_visibility(vec3 p_world) {
 			shadow = mix(1.0, shadow, directional_lights.data[0].shadow_opacity);
 		}
 	}
-	vec3 projector = vec3(1.0);
-	vec4 rect = directional_lights.data[0].projector_rect;
-	if (rect != vec4(0.0)) {
-		vec2 uv = vec2(dot(vec4(vertex, 1.0), directional_lights.data[0].projector_u), dot(vec4(vertex, 1.0), directional_lights.data[0].projector_v));
-		if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
-			vec4 proj = textureLod(sampler2D(decal_atlas_srgb, light_projector_sampler), uv * rect.zw + rect.xy, 0.0);
-			projector = proj.rgb * proj.a;
-		}
-	}
-	return shadow * projector;
+	return shadow * directional_cloud_projector(0u, vertex);
 }
 
 // sun_direction() (spatial fragment and light): the first directional light's direction, toward the light, in
@@ -1434,7 +1427,7 @@ void main() {
 #endif
 	vec3 albedo_highp = vec3(1.0);
 	vec3 backlight_highp = vec3(0.0);
-	vec4 transmittance_color_highp = vec4(0.0);
+	vec4 transmittance_color_highp = vec4(0.0, 0.0, 0.0, 1.0);
 	float transmittance_depth_highp = 0.0;
 	float transmittance_boost_highp = 0.0;
 	float metallic_highp = 0.0;
@@ -1661,11 +1654,7 @@ void main() {
 #endif // NORMAL_USED
 
 #ifdef LIGHT_TRANSMITTANCE_USED
-#ifdef SSS_MODE_SKIN
-	transmittance_color.a = sss_strength;
-#else
 	transmittance_color.a *= sss_strength;
-#endif
 #endif
 
 #ifndef USE_SHADOW_TO_OPACITY
@@ -2011,13 +2000,17 @@ void main() {
 	hvec3 indirect_normal = normal;
 #endif
 
+	// The sky's light through the clouds over this point (cloud_sky_light()).
+	float sky_light_clouds = cloud_sky_light(vec3(dot(scene_data.inv_view_matrix[0], vec4(vertex, 1.0)), dot(scene_data.inv_view_matrix[1], vec4(vertex, 1.0)), dot(scene_data.inv_view_matrix[2], vec4(vertex, 1.0))),
+			vec3(scene_data.inv_view_matrix[0].w, scene_data.inv_view_matrix[1].w, scene_data.inv_view_matrix[2].w));
+
 	if (sc_scene_use_reflection_cubemap()) {
 #ifdef LIGHT_ANISOTROPY_USED
 		// https://google.github.io/filament/Filament.html#lighting/imagebasedlights/anisotropy
 		hvec3 anisotropic_direction = anisotropy >= 0.0 ? binormal : tangent;
 		hvec3 anisotropic_tangent = cross(anisotropic_direction, view);
 		hvec3 anisotropic_normal = cross(anisotropic_tangent, anisotropic_direction);
-		hvec3 bent_normal = normalize(mix(indirect_normal, anisotropic_normal, anisotropy * clamp(half(5.0) * roughness, half(0.0), half(1.0))));
+		hvec3 bent_normal = normalize(mix(indirect_normal, anisotropic_normal, abs(anisotropy) * clamp(half(5.0) * roughness, half(0.0), half(1.0))));
 		hvec3 ref_vec = reflect(-view, bent_normal);
 		ref_vec = mix(ref_vec, bent_normal, roughness * roughness);
 #else
@@ -2040,7 +2033,7 @@ void main() {
 		vec2 ref_uv = vec3_to_oct_with_border(ref_vec, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
 		vec3 sky_light = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ref_uv, lod).rgb;
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-		indirect_specular_light = half_map_light(sky_light * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a));
+		indirect_specular_light = half_map_light(sky_light * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a));
 		indirect_specular_light *= horizon * horizon;
 	}
 
@@ -2064,7 +2057,7 @@ void main() {
 			vec2 ambient_uv = vec3_to_oct_with_border(ambient_dir, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
 			vec3 octmap_ambient = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ambient_uv, roughness_lod).rgb;
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-			hvec3 sky_ambient = half_map_light(octmap_ambient * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a));
+			hvec3 sky_ambient = half_map_light(octmap_ambient * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a));
 			ambient_light = mix(ambient_light, sky_ambient, half(scene_data.ambient_color_sky_mix));
 		}
 	}
@@ -2079,7 +2072,7 @@ void main() {
 	six_way_n = normalize(vec3(normal));
 #ifndef USE_LIGHTMAP
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT)) {
-		ambient_light = hvec3(six_way_ambient(scene_data.ambient_light_color_energy.rgb, sc_scene_use_ambient_cubemap(), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix));
+		ambient_light = hvec3(six_way_ambient(scene_data.ambient_light_color_energy.rgb, sc_scene_use_ambient_cubemap(), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix));
 	}
 #endif // !USE_LIGHTMAP
 #endif // SIX_WAY_USED
@@ -2108,7 +2101,7 @@ void main() {
 		vec3 clearcoat_light = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ref_uv, roughness_lod).rgb;
 
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-		cc_specular_light += half_map_light(clearcoat_light * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a));
+		cc_specular_light += half_map_light(clearcoat_light * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a));
 	}
 #endif // LIGHT_CLEARCOAT_USED
 #endif // !AMBIENT_LIGHT_DISABLED
@@ -2625,7 +2618,43 @@ void main() {
 				continue; // Statically baked light and object uses lightmap, skip.
 			}
 
-			// We're not doing light transmittence
+#ifdef LIGHT_TRANSMITTANCE_USED
+			// Thickness from the shadow map, as in Forward+ (Jimenez et al. 2010, "Real-Time Realistic Skin
+			// Translucency"): the way the light went between where it entered the surface and this point. No depth
+			// without a shadow map: the full transmittance_depth.
+			half transmittance_z = transmittance_depth;
+#ifndef SHADOWS_DISABLED
+			if (directional_lights.data[i].shadow_opacity > 0.001) {
+				float depth_z = -vertex.z;
+				mat4 trans_matrix;
+				float trans_bias;
+				float trans_z_range;
+
+				if (depth_z < directional_lights.data[i].shadow_split_offsets.x) {
+					trans_matrix = directional_lights.data[i].shadow_matrix1;
+					trans_bias = directional_lights.data[i].shadow_transmittance_bias.x;
+					trans_z_range = directional_lights.data[i].shadow_z_range.x;
+				} else if (depth_z < directional_lights.data[i].shadow_split_offsets.y) {
+					trans_matrix = directional_lights.data[i].shadow_matrix2;
+					trans_bias = directional_lights.data[i].shadow_transmittance_bias.y;
+					trans_z_range = directional_lights.data[i].shadow_z_range.y;
+				} else if (depth_z < directional_lights.data[i].shadow_split_offsets.z) {
+					trans_matrix = directional_lights.data[i].shadow_matrix3;
+					trans_bias = directional_lights.data[i].shadow_transmittance_bias.z;
+					trans_z_range = directional_lights.data[i].shadow_z_range.z;
+				} else {
+					trans_matrix = directional_lights.data[i].shadow_matrix4;
+					trans_bias = directional_lights.data[i].shadow_transmittance_bias.w;
+					trans_z_range = directional_lights.data[i].shadow_z_range.w;
+				}
+
+				vec4 trans_coord = trans_matrix * vec4(vertex - vec3(geo_normal) * trans_bias, 1.0);
+				trans_coord /= trans_coord.w;
+				float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
+				transmittance_z = half((trans_coord.z - shadow_z) * trans_z_range);
+			}
+#endif // !SHADOWS_DISABLED
+#endif // LIGHT_TRANSMITTANCE_USED
 
 			half shadow = half(1.0);
 #ifndef SHADOWS_DISABLED
@@ -2651,20 +2680,18 @@ void main() {
 			float size_A = sc_use_light_soft_shadows() ? directional_lights.data[i].size : 0.0;
 
 			light_compute(normal, hvec3(directional_lights.data[i].direction), view, saturateHalf(size_A),
-					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_projector_color(i, vec3(vertex)) * (directional_volume_shadow(i, vec3(vertex)) * directional_smoke_shadow(i, vec3(vertex)))),
+					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_cloud_projector(i, vec3(vertex)) * (directional_volume_shadow(i, vec3(vertex)) * directional_smoke_shadow(i, vec3(vertex)))),
 					true, shadow, f0, roughness, metallic, half(directional_lights.data[i].specular), albedo, alpha,
 					screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 					backlight,
 #endif
-/* not supported here
 #ifdef LIGHT_TRANSMITTANCE_USED
 					transmittance_color,
 					transmittance_depth,
 					transmittance_boost,
 					transmittance_z,
 #endif
-*/
 #ifdef LIGHT_RIM_USED
 					rim, rim_tint,
 #endif
@@ -2693,13 +2720,11 @@ void main() {
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
-/*
 #ifdef LIGHT_TRANSMITTANCE_USED
 				transmittance_color,
 				transmittance_depth,
 				transmittance_boost,
 #endif
-*/
 #ifdef LIGHT_RIM_USED
 				rim,
 				rim_tint,
@@ -2725,13 +2750,11 @@ void main() {
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
-/*
 #ifdef LIGHT_TRANSMITTANCE_USED
 				transmittance_color,
 				transmittance_depth,
 				transmittance_boost,
 #endif
-*/
 #ifdef LIGHT_RIM_USED
 				rim,
 				rim_tint,
@@ -2757,13 +2780,11 @@ void main() {
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
-/*
 #ifdef LIGHT_TRANSMITTANCE_USED
 				transmittance_color,
 				transmittance_depth,
 				transmittance_boost,
 #endif
-*/
 #ifdef LIGHT_RIM_USED
 				rim,
 				rim_tint,

@@ -246,10 +246,6 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	if (uses_sss) {
 		WARN_PRINT_ONCE_ED("Subsurface scattering is only available when using the Forward+ renderer.");
 	}
-
-	if (uses_transmittance) {
-		WARN_PRINT_ONCE_ED("Transmittance is only available when using the Forward+ renderer.");
-	}
 #endif
 
 #if 0
