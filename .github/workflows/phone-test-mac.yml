@@ -1,0 +1,58 @@
+name: Mobile renderer on Apple's graphics (MoltenVK)
+# Draws the Mobile renderer's benches through MoltenVK on GitHub's Intel Macs, the nearest free machine to an iPhone that
+# comes: Apple's Metal and its shader compiler, with a virtual graphics card. Not an iPhone, not the engine's own Metal
+# driver, and its speed says nothing. The stills are compared with desktop ones made elsewhere.
+on:
+  push:
+    branches: ["claude/phone-test-mac-*"]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  mac:
+    permissions:
+      contents: read
+    runs-on: macos-26-intel
+    timeout-minutes: 180
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: phone-test-mac|${{ github.sha }}
+          restore-keys: phone-test-mac|
+
+      - uses: ./.github/actions/godot-deps
+
+      - name: Setup Vulkan SDK
+        run: sh misc/scripts/install_vulkan_sdk_macos.sh
+
+      - name: Build
+        run: |
+          scons platform=macos arch=x86_64 disable_path_overrides=no target=template_debug optimize=none lto=none debug_symbols=no accesskit=no \
+            cache_path="$SCONS_CACHE" cache_limit=7 -j"$(sysctl -n hw.logicalcpu)"
+
+      - name: Save build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: phone-test-mac|${{ github.sha }}
+        continue-on-error: true
+
+      - name: Draw
+        if: ${{ !cancelled() }}
+        run: python3 tools/phone_test_mac.py "$(ls bin/godot.macos.template_debug.x86_64* | head -n 1)" "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: phone-test-mac
+          path: ${{ runner.temp }}/out

@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Draws the Mobile renderer's benches through MoltenVK (.github/workflows/phone-test-mac.yml).
+
+phone_test_mac.py ENGINE OUT_DIR
+
+Each group of shots is one launch, so a crash loses only its own. Fails when a launch crashes, hangs, never says that it is
+done, or prints a shader or rendering error. Compare the stills with a desktop's by tools/mobile_smoke_compare.py.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+ERRORS = re.compile(
+    r"SCRIPT ERROR|Error compiling|failed to compile|Uniform set|is not compatible|never supplied|Program crashed"
+    r"|ERROR: .*(pipeline|shader|uniform|binding|framebuffer)|\[mvk-error\]"
+)
+SMOKE = [
+    "lit,far,fog", "mist", "msaa,ssao,glass", "screen,glow,fxaa", "smaa", "dof,effect", "cutout,hole,fading", "ranges",
+    "lens,night", "skyfog,skybake", "sdfgi",
+]  # fmt: skip
+MATERIALS = [
+    "base,aniso,rim,backlight,coat,normal,height,detail", "burley,wrap,toon,triplanar,ao,emission,vertex_lit",
+    "transmit,skin", "soft,area,projector,sun_projector,decal,proximity", "clouds,refraction,alpha,hash,shadow_only",
+    "fog,height_fog,adjust,agx,glow", "blur,blur_skin,blur_msaa,blur_screen,blur_fog",
+]  # fmt: skip
+SUBJECTS = ["hair", "strands", "impostor", "clear", "haze"]
+
+
+def launches(out):
+    for shots in SMOKE:
+        yield "smoke_" + shots.split(",")[0], "mobile_smoke", "320x180", "MOBILE_SMOKE done", [
+            "--shots=" + shots, f"--out={out}/smoke"]  # fmt: skip
+    with open("docs/bench/material_parity/main.gd", encoding="utf-8") as f:
+        known = f.read()
+    for shots in MATERIALS:
+        if f'"{shots.split(",")[0]}"' in known:
+            yield "mat_" + shots.split(",")[0], "material_parity", "480x270", "MATERIALS done", [
+                "--shots=" + shots, f"--out={out}/mat"]  # fmt: skip
+    for subject in SUBJECTS:
+        yield "parity_" + subject, "mobile_parity", "320x180", "MOBILE_PARITY done err=0", [
+            "--subject=" + subject, f"--out={out}/parity_{subject}.png"]  # fmt: skip
+
+
+def main():
+    engine, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+    os.makedirs(out, exist_ok=True)
+    env = dict(os.environ, MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS="0")
+    failed = []
+    for name, bench, size, done, args in launches(out):
+        command = [engine, "--path", "docs/bench/" + bench, "--rendering-driver", "vulkan", "--rendering-method", "mobile",
+            "--audio-driver", "Dummy", "--resolution", size, "--fixed-fps", "30", "--", *args]  # fmt: skip
+        with open(f"{out}/{name}.log", "w+", encoding="utf-8", errors="replace") as log:
+            try:
+                code = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=env, timeout=600).returncode
+            except subprocess.TimeoutExpired:
+                code = "timeout"
+            log.seek(0)
+            text = log.read()
+        errors = [line for line in text.splitlines() if ERRORS.search(line)]
+        ok = code == 0 and not errors and done in text
+        print(f"{'PASS' if ok else 'FAIL'} {name} exit={code}", flush=True)
+        if not ok:
+            failed.append(name)
+            print("\n".join(errors[:12]) or text[-3000:], flush=True)
+    print("PHONE_TEST_MAC", "FAIL " + " ".join(failed) if failed else "PASS")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
