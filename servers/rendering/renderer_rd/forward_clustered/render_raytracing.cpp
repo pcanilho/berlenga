@@ -18172,6 +18172,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		const bool thin_shadow_hint = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
 				(thin_shadow_hint ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_share_by_throughput") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/clearcoat") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CLEARCOAT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/back_lighting") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BACK_LIGHTING : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transmission") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_TRANSMISSION : 0u) |

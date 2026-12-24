@@ -505,12 +505,15 @@ bool rt_shadow_clear_only = false;
 // One draw for all the shadow rays of a path vertex, from the random state its hit receives (p_rng). The ray generation
 // shader makes the same draw before it reorders the threads (rendering/pathtracing/ser_thin_shadow_hint), so that the
 // rays that run a shader at every blade share their groups, and a group of rays that need none never waits for one.
-bool rt_thin_shadow_vertex_filters(uint p_rng) {
-	return float(pcg_hash(pcg_hash(p_rng ^ 0x7468696eu)) >> 8u) * (1.0 / 16777216.0) < get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
+// p_share: rt_thin_shadow_vertex_share().
+bool rt_thin_shadow_vertex_filters(uint p_rng, float p_share) {
+	return float(pcg_hash(pcg_hash(p_rng ^ 0x7468696eu)) >> 8u) * (1.0 / 16777216.0) < p_share;
 }
 
 // The closest hit's draw: 1 its shadow rays stop at thin casters, 2 they filter through them, 0 each ray draws its own.
 uint rt_thin_shadow_choice = 0u;
+// The share that draw was made with. Read only where the choice is 1 or 2.
+float rt_thin_shadow_choice_share = 1.0;
 
 bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
 	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
@@ -529,7 +532,7 @@ bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
 
 // The weight of the light a ray that rt_thin_shadow_filters() chose found, p_passed: past at least one thin caster.
 float rt_thin_shadow_weight(bool p_filters, bool p_passed) {
-	return p_filters && p_passed ? 1.0 / get_rt_param(RT_PARAM_THIN_SHADOW_SHARE) : 1.0;
+	return p_filters && p_passed ? 1.0 / (rt_thin_shadow_choice != 0u ? rt_thin_shadow_choice_share : get_rt_param(RT_PARAM_THIN_SHADOW_SHARE)) : 1.0;
 }
 
 // RT_PARAM_SELF_SHADOW_MASK: low byte = the SELF_SHADOWING group bit, next byte = the tiny far lane's bit.
@@ -544,6 +547,20 @@ uint rt_self_shadow_bit() {
 // True when the RT_MATERIAL_FEATURE_* setting p_feature is on.
 bool rt_material_feature(uint p_feature) {
 	return (uint(get_rt_param(RT_PARAM_MATERIAL_FEATURES)) & p_feature) != 0u;
+}
+
+// The share of a path vertex's shadow rays that filter (rendering/pathtracing/thin_shadow_share_by_throughput). Light met
+// after a bounce reaches the pixel through what the path still carries, p_throughput, so its rays are chosen in that
+// proportion: the least noise for a given number of filtering rays (Rath et al., "EARS: Efficiency-Aware Russian Roulette
+// and Splitting", SIGGRAPH 2022: survival follows the root of second moment over cost). One chosen ray never brings the
+// pixel more than a camera hit's could, until the floor, which bounds the light a cache record takes undimmed.
+#define RT_THIN_SHADOW_SHARE_FLOOR 0.2
+float rt_thin_shadow_vertex_share(vec3 p_throughput) {
+	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
+	if (share >= 1.0 || !rt_material_feature(RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT)) {
+		return share;
+	}
+	return share * clamp(max(p_throughput.r, max(p_throughput.g, p_throughput.b)), RT_THIN_SHADOW_SHARE_FLOOR, 1.0);
 }
 
 // Project a world-space point to UV through an unjittered VP.

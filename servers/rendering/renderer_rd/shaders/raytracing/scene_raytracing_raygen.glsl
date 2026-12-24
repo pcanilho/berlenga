@@ -2441,9 +2441,9 @@ void main() {
 					uint ser_hint_bits = 2u;
 					// Next bit: the hit's shadow rays will filter through thin casters (rt_thin_shadow_vertex_filters()).
 					// Those rays run a shader at every blade they cross, and a group of threads waits for its slowest.
-					// The payload's random state is the one the hit draws from.
+					// The payload's random state and throughput are the ones the hit draws with.
 					if (rt_material_feature(RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT)) {
-						ser_hint |= hitObjectIsHitEXT(hitObject) && rt_thin_shadow_vertex_filters(payload.rng_state) ? 4u : 0u;
+						ser_hint |= hitObjectIsHitEXT(hitObject) && rt_thin_shadow_vertex_filters(payload.rng_state, rt_thin_shadow_vertex_share(path_unpack(payload).throughput)) ? 4u : 0u;
 						ser_hint_bits = 3u;
 					}
 					// The most significant bit: the hit will likely end the path in the radiance cache (above), without
