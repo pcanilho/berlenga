@@ -485,7 +485,7 @@ would be 97,000 and 28,000.
 
 Counted in the valley, standing on its slope (1920x1080, every plant inside the view, hidden ones too): 9.4 M plant
 triangles in 159,000 copies. No one plant leads: Yorkshire fog 28%, leaf litter 14%, false oat grass 11%, bell heather 7%.
-Two faults of the levels showed in the count.
+Four faults of the levels showed in the count.
 
 **A level waited for its worst leaf.** Section 8's one triangle a leaf, and section 4's flat leaf before it, came in where the
 last leaf of the plant lay within the error. Dry grass went from 288 triangles (1.7 cm) to 110 (4.2 cm), leaf litter from 308
@@ -517,6 +517,15 @@ Triangles over the same surfaces after this and with levels kept for a fifth, as
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0.88 | 0.89 | 0.90 | 0.91 | 0.92 | 0.89 | 0.89 | 0.91 | 0.91 | 0.93 | 0.93 | 0.94 |
 
+**A box for far levels, measured from near.** The cull picks a copy's level by the distance to the mesh's box, and that
+box held every vertex, also those that only far levels use: a few pieces grown for many (`_feature_lods()`), one
+triangle for a leaf. Over the plants its diagonal was 1.04 times the plant's own in the median, 1.47 at the ninth decile
+and 2.5 at most, so a heather 29 cm tall had a box from 34 cm under the ground to 86 cm. Copies counted as nearer than
+they were. `generate()` now keeps the box of the full mesh (`plant_shape_aabb`) and tells the renderer
+(`RenderingServer.mesh_set_lod_aabb()`); the vegetation field's own measures of a plant (crown top, spread, the far
+shell's height) read the same box. The culling boxes still hold every pose and every level.
+29 size checks of `docs/bench/plants --test` had failed on the larger box; one still does.
+
 **A patch drew eight levels in a row.** A culled MultiMesh sorts its records into eight bands (gpu-driven-plants.md, step 3b),
 which were the nearest record's level and the seven after it. A patch the camera stands in starts at the full mesh, and a
 grass has 13 to 16 levels, so its records past the eighth all drew that one: Yorkshire fog's stems 258 triangles at 50
@@ -525,10 +534,13 @@ saves over the one before, times the ground its records lie on, and the least wo
 record whose level is left out draws the next finer one, so no error grows. The same choice serves Forward+, Mobile and the
 sun's cascades in one job, which before fell back to a job a cascade past eight levels.
 
-Four patches of 4,000 plants with the camera inside (Yorkshire fog, false oat, bramble, leaf litter; 1920x1080, cluster
-culling off so that every plant is counted): 11.9 M triangles before, 11.3 M after, the same on Mobile. More than half are
-bramble leaves, which had their levels already; the plants drawn whole, without clusters, go from 1.00 M to 0.66 M. 1.2% of
-the pixels differ by more than 16 of 255, the mean colour by 0.02 of 255. The sun's cascades barely change, 14.9 M to 14.3 M.
+Counted on the valley's slope with its nearest 14 tiles (1920x1080, 120,000 copies in view, cluster culling off so that every
+plant is counted): 5.17 M triangles before, 4.02 M after, 22% fewer; without the 0.49 M of the lawn's patches, 4.68 M to 3.53 M.
+The box alone is 1.4% of it.
+Four patches of 4,000 plants with the camera inside (Yorkshire fog, false oat, bramble, leaf
+litter), more than half of it bramble leaves that had their levels already: 11.9 M to 11.1 M, the same on Mobile to within
+1%. The sun's cascades barely change. Pictures of ten kinds against their full meshes are as close as before (mean difference
+0.1 to 1.5 of 255), and path traced, old against new differs like two frames of one build.
 No GPU time measured yet.
 
 ## References

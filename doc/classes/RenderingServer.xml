@@ -2783,6 +2783,14 @@
 				Sets a mesh's custom aabb.
 			</description>
 		</method>
+		<method name="mesh_set_lod_aabb">
+			<return type="void" />
+			<param index="0" name="mesh" type="RID" />
+			<param index="1" name="aabb" type="AABB" />
+			<description>
+				Sets the box to which the distance of each [MultiMesh] copy of the mesh is measured when its level of detail is picked on the GPU (Forward+ and Mobile). By default that is the box of all the mesh's vertices. Set it to the box of the most detailed level when coarser levels use vertices of their own that reach further out, so that copies do not count as nearer than they are. It has no effect on culling. An [AABB] without a size returns to the default.
+			</description>
+		</method>
 		<method name="mesh_set_motion_bounds">
 			<return type="void" />
 			<param index="0" name="mesh" type="RID" />

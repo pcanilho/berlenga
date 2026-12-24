@@ -12058,6 +12058,31 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 			mesh->set_shadow_mesh(shadow);
 		}
 	}
+	if (lods && mesh.is_valid()) {
+		// The plant's own box. The mesh's holds the vertices that only far levels use as well, where a few pieces stand
+		// grown for many: up to eleven times the volume (a dwarf shrub), so its levels were picked as if it were nearer.
+		AABB shape;
+		bool any = false;
+		for (int i = 0; i < im->get_surface_count(); i++) {
+			const Array arrays = im->get_surface_arrays(i);
+			const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+			const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+			for (const int v : indices) {
+				if (any) {
+					shape.expand_to(verts[v]);
+				} else {
+					shape.position = verts[v];
+					any = true;
+				}
+			}
+		}
+		if (any) {
+			mesh->set_meta(SNAME("plant_shape_aabb"), shape); // Kept with the mesh, as the levels' distances below.
+			if (card_surfaces.is_empty()) {
+				set_card_lod_distances(mesh);
+			}
+		}
+	}
 	if (mesh.is_valid() && !card_surfaces.is_empty()) {
 		// Kept with the mesh: the world cache stores it, and the renderer has to be told again after a load.
 		Array drops;
