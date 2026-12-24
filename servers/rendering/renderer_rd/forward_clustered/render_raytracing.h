@@ -686,6 +686,7 @@ enum {
 	// Radiance cache (binding 45, raytracing_radiance_cache_inc.glsl): 16 uints an entry.
 	RT_RADIANCE_CACHE_ENTRIES = 1 << 18,
 	RT_RADIANCE_CACHE_UINTS = RT_RADIANCE_CACHE_ENTRIES * 16,
+	RT_BOUNCE_COUNT_UINTS = 8, // The last words of the buffer: where bounces ended (raygen, RT_BOUNCE_COUNT_WORDS).
 	// ORCA's per-frame map after the cells (RT_ORCA_ENTRIES / RT_ORCA_BASE in raytracing_radiance_cache_inc.glsl):
 	// 8 uints an entry, 8 MiB, made only once ORCA is wanted.
 	RT_ORCA_ENTRIES = 1 << 18,
@@ -2817,6 +2818,7 @@ private:
 	static void _on_rest_live_counts_read(const PackedByteArray &p_data, uint64_t p_ticket);
 	void _apply_rest_live_counts();
 	static void _radiance_cache_sample_read(const PackedByteArray &p_data);
+	static void _bounce_count_read(const PackedByteArray &p_data);
 	static void _take_next_rest_records(RestTile &r_tile);
 	// Per variant's geometry instance: its captured entry, the BLAS rested copies trace. Kept from build to build while
 	// its capture stays as it is (_keep_rest_variant()); one no build lists any more goes (_update_rest_sets_ready()).

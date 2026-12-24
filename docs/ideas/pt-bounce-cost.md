@@ -195,3 +195,56 @@ Step 3, radiance cache at every bounce (branch claude/project-thread-12zdzf-shar
 - Grass bench (nofog, no grass, terrain material): within the cache's run-to-run spread (54 dB at 4 spp, 50 dB at
   1 spp); bounce 2 from open ground mostly reaches the sky. With grass on, about 1% of pixels end at bounce 2 or later.
 - Time: within lavapipe noise; the PC jobs are in pc-jobs/next-batch-rc-every-bounce.md.
+
+# Dense vegetation: fewer bounces shaded (24 Dec 2026)
+
+**The question.** The path traced bamboo meadow takes 21.6 ms of trace on the 4090 (1920x1080, build 46c191a710); 60 fps
+leaves about 8. GPU traces show the ray tracing units 16% busy and the shader cores waiting mostly for instructions: every
+material's hit group carries its own copy of the lighting. So the cure is to run fewer hit shaders, not to trace faster.
+
+**What bounces cost.** With bounces off the trace fell from 22.5 to 8.15 ms, so bounces are about 14 ms.
+**So 8 ms cannot come from the bounces alone:** the camera's hit, with its light rays, already takes all of it.
+
+**Where first bounces went**, counted in that meadow in the cloud (160x90, software driver, training density of a
+1080p frame, same frame index):
+
+| first bounces that hit | cells of 25 cm only | with cells down to 3 cm |
+|---|---|---|
+| ended in the cache | 61.9% | 76.8% |
+| shaded: too near for the cell | 25.3% | 1.4% |
+| shaded: cell has too few samples | 8.9% | 14.1% |
+| shaded: no cell | 3.8% | 7.7% |
+
+One index later the smaller cells were at 79.1% and still filling. Each of these frames holds the samples of about four
+real ones.
+
+**Built.**
+1. `radiance_cache_fine_levels` (3). A cell halves until the path's footprint covers half of it. After ORCA (Greenberg,
+   SIGGRAPH 2026: the smallest voxel that holds light) and SHaRC's rule that a segment must be longer than its voxel.
+   Training writes the cell that a reader with the same reach looks up.
+2. `radiance_cache_before_hit` (on, needs shader execution reordering). The ray generation shader reads the cache from the
+   hit object, before the reorder. NVIDIA's reordering whitepaper calls it early termination. Key, tests and value are the
+   hit shader's own: 357,395 of 357,395 hits in the meadow named the same cell, and a closed scene where 49% of the
+   bounces took the short way matched to the last bit (cloud, the lookup driven from a ray query, since the software
+   driver has no reordering).
+3. With both, `bounce_ray_rate` thins only the hits that are left to shade.
+
+**Counters** (PERF_FEATURES): rt_bounce_hits, then in percent of them rt_bounce_before_hit, rt_bounce_in_hit,
+rt_bounce_unlit, rt_bounce_short, rt_bounce_training. Rest: cells without enough light yet.
+
+**Off by itself.** Before the hit: no reordering on the GPU, ORCA (`radiance_cache_per_frame`), indirect reuse,
+`radiance_cache_before_material` off, procedural hits, mirror-like paths, training pixels at their first cells.
+
+**Expected.** Shaded first bounces fall from 38% to 23%. If the bounces' 14 ms went with that share alone, 5 ms; part of
+it is the bounce ray itself and the reorder, so 3 to 5 is the guess. No 4090 time yet.
+
+**Not found.** A published radiance cache made for dense vegetation. Split Radiance Cascades reports leaves blurred
+together; AC Shadows and RE Requiem shorten what one hit costs instead.
+
+**What 8 ms still needs.** The camera hit: one shared lighting shader in place of a copy a material, light rays that
+start no leaf shader, and the camera's hit from a visibility buffer.
+
+Sources: ORCA, SIGGRAPH 2026 Advances; NVIDIA SHaRC 1.8.3 integration guide (read for ideas, no code taken); Binder et al.,
+"Fast Path Space Filtering by Jittered Spatial Hashing", 2018; NVIDIA, "Shader Execution Reordering" whitepaper, 2022;
+Split Radiance Cascades, https://arxiv.org/abs/2607.20384 ; Capcom, "Implementing Real-Time Path Tracing in RE ENGINE",
+GDC 2026.

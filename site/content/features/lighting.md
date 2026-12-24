@@ -9,7 +9,7 @@ share: "home-lights.jpg"
 - **4096 lights** (upstream 64): camera-following light grid with resampled importance sampling.
 - **Emissive surfaces as lights** (`rendering/pathtracing/emissive_lights`, `emissive_light_pool`): glowing meshes light the scene, their triangles picked by the light they send; the points light rays go to are drawn once a frame, before the trace.
 - **Light visibility memory** (`rendering/pathtracing/light_visibility_memory`): hidden lights stop taking samples.
-- **Radiance cache** (`rendering/pathtracing/radiance_cache`): bounces end on cached light, which fades soon after a lamp goes off or a door shuts.
+- **Radiance cache** (`rendering/pathtracing/radiance_cache`): bounces end on cached light, which fades soon after a lamp goes off or a door shuts. Short bounces among leaves and grass use smaller cells (`radiance_cache_fine_levels`), and a bounce that ends there starts no hit shader (`radiance_cache_before_hit`).
 - **Transmission bounces** (`rendering/pathtracing/transmission_bounces`): glass, ice and water get their own bounce budget; matches 6 bounces in about 70% of the time, so icicles under an eave no longer go dark at the default 3.
 - **Light reuse** (`rendering/pathtracing/light_reuse`, off by default): ReSTIR DI reuses light samples across pixels and frames.
 - **Indirect light reuse** (`rendering/pathtracing/indirect_reuse`, off by default): ReSTIR GI; rooms and shade lit by bounced light are far less noisy at the same samples.

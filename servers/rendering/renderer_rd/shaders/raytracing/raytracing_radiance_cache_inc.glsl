@@ -30,6 +30,8 @@
 // read after the material, as before (rendering/pathtracing/radiance_cache_before_material, RT_PARAM 107, turns the
 // early read off). This is how NVIDIA's SHaRC (RTXGI) and Lumen's surface cache save the material and lighting work
 // at the hits they end (docs/ideas/pt-bounce-cost.md).
+// With shader execution reordering the ray generation shader makes the same read before the hit shader starts
+// (raytracing_hit_object_inc.glsl): its key, tests and value must stay those of rt_rc_end_before_material().
 //
 // Every bounce (rendering/pathtracing/radiance_cache_every_bounce, RT_PARAM_RADIANCE_CACHE 2, on by default): SHaRC's
 // full rules (NVIDIA SHARC 1.4, docs/Integration.md). A training path records up to RT_RC_MAX_RECORDS rough vertices,

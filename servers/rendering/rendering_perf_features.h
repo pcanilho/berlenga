@@ -44,6 +44,12 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_LIGHT_MEMORY,
 	PERF_RT_RADIANCE_CELLS_PERCENT, // Radiance cache cells written lately, of a sample of the table.
 	PERF_RT_RADIANCE_READY_PERCENT, // Of those, cells with samples enough for a path to end on.
+	PERF_RT_BOUNCE_HITS, // First bounces that hit a surface since the last read, counted in one pixel of 64.
+	PERF_RT_BOUNCE_BEFORE_HIT_PERCENT, // Of those: ended in the radiance cache before a hit program ran.
+	PERF_RT_BOUNCE_IN_HIT_PERCENT, // Ended in it by the hit program.
+	PERF_RT_BOUNCE_UNLIT_PERCENT, // Left out by bounce_ray_rate.
+	PERF_RT_BOUNCE_SHORT_PERCENT, // Shaded, for a hit too near for the cache's smallest cells.
+	PERF_RT_BOUNCE_TRAINING_PERCENT, // Shaded, for the cache to learn from. The rest met cells with too little light yet.
 	// Rasterizer.
 	PERF_CULL_RECORDS, // MultiMesh records tested on the GPU, all views.
 	PERF_CULL_RECORDS_DRAWN, // Read back when the counters were last asked for.
@@ -111,6 +117,12 @@ inline Dictionary perf_features_get() {
 		"rt_light_memory",
 		"rt_radiance_cells_percent",
 		"rt_radiance_ready_percent",
+		"rt_bounce_hits",
+		"rt_bounce_before_hit_percent",
+		"rt_bounce_in_hit_percent",
+		"rt_bounce_unlit_percent",
+		"rt_bounce_short_percent",
+		"rt_bounce_training_percent",
 		"cull_records",
 		"cull_records_drawn",
 		"cull_jobs",
