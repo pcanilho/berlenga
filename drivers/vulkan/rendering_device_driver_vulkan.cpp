@@ -9147,6 +9147,7 @@ void RenderingDeviceDriverVulkan::command_trace_rays(CommandBufferID p_cmd_buffe
 // libraries are used. Keep in sync with raytracing_inc.glsl / raytracing_common_inc.glsl.
 #if VULKAN_RAYTRACING_ENABLED
 static const uint32_t RT_LIBRARY_MAX_PAYLOAD_SIZE = 36;
+static const uint32_t RT_LIBRARY_SURFACE_PAYLOAD_SIZE = 12 * 4; // RT_SURFACE_WORDS more with rendering/pathtracing/shared_hit_lighting.
 static const uint32_t RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE = 24;
 #endif
 
@@ -9703,7 +9704,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 
 	VkRayTracingPipelineInterfaceCreateInfoKHR library_interface = {};
 	library_interface.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_INTERFACE_CREATE_INFO_KHR;
-	library_interface.maxPipelineRayPayloadSize = RT_LIBRARY_MAX_PAYLOAD_SIZE;
+	library_interface.maxPipelineRayPayloadSize = RT_LIBRARY_MAX_PAYLOAD_SIZE + (GLOBAL_GET("rendering/pathtracing/shared_hit_lighting") ? RT_LIBRARY_SURFACE_PAYLOAD_SIZE : 0);
 	library_interface.maxPipelineRayHitAttributeSize = RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE;
 
 	VkRayTracingPipelineCreateInfoKHR pipeline_create_info = {};
@@ -9844,7 +9845,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 
 	VkRayTracingPipelineInterfaceCreateInfoKHR library_interface = {};
 	library_interface.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_INTERFACE_CREATE_INFO_KHR;
-	library_interface.maxPipelineRayPayloadSize = RT_LIBRARY_MAX_PAYLOAD_SIZE;
+	library_interface.maxPipelineRayPayloadSize = RT_LIBRARY_MAX_PAYLOAD_SIZE + (GLOBAL_GET("rendering/pathtracing/shared_hit_lighting") ? RT_LIBRARY_SURFACE_PAYLOAD_SIZE : 0);
 	library_interface.maxPipelineRayHitAttributeSize = RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE;
 
 	VkRayTracingPipelineCreateInfoKHR pipeline_create_info = {};

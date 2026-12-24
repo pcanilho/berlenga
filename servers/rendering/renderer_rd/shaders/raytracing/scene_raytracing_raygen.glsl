@@ -73,6 +73,12 @@ layout(set = 0, binding = 29) uniform texture2D prepass_depth_texture;
 layout(set = 0, binding = 30) uniform texture2D prepass_color_texture;
 
 layout(location = 0) rayPayloadEXT PathPayload payload;
+#if defined(USE_SER) && defined(RT_SER_NV) && defined(RT_SHARED_HIT_LIGHTING)
+struct RTHitAttribs {
+	vec2 bary;
+};
+layout(location = 2) hitObjectAttributeNV RTHitAttribs rt_light_attribs; // the triangle's barycentrics, for the hit recorded again
+#endif
 
 // Materials, for the medium a path travels in (water scattering).
 #extension GL_EXT_buffer_reference : require
@@ -2502,6 +2508,13 @@ void main() {
 					sbt_ray_type = RT_SBT_RAY_TYPE_CHEAP;
 				}
 			}
+#ifdef RT_SHARED_HIT_LIGHTING
+			// Two-step shading (raytracing_hit_surface_inc.glsl): the material's step, then the one lighting shader below. The
+			// extend pass only records its hits.
+			if (rt_wf_pass != RT_PASS_PATH_EXTEND) {
+				sbt_ray_type += RT_SBT_RAY_TYPE_STEP;
+			}
+#endif
 			if (rt_wf_pass == RT_PASS_PATH_RESUME) {
 				// The segment's hit as its shade kernel left it, then its end (the rays the kernel could not trace).
 				rt_wf_resume_hit(rt_wf_local(pixel));
@@ -2510,6 +2523,9 @@ void main() {
 					payload.hit_t = RT_WF_RECORD_T; // a hit records itself (rt_wf_record()); a miss answers as always
 				}
 				for (uint cut_layer = 0u;;) {
+#ifdef RT_SHARED_HIT_LIGHTING
+					payload.surface[RT_SURFACE_FLAGS] = 0u;
+#endif
 #ifdef USE_SER
 					hitObjectEXT hitObject;
 					hitObjectTraceRayEXT(hitObject, tlas, trace_flags, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, RT_SBT_STRIDE, 0, ray_origin, t_min, ray_dir, t_trace, 0);
@@ -2554,6 +2570,43 @@ void main() {
 #else
 					traceRayEXT(tlas, trace_flags, camera_segment ? RT_VIS_MASK : RT_BOUNCE_MASK, sbt_ray_type, RT_SBT_STRIDE, 0, ray_origin, t_min, ray_dir, t_trace, 0);
 #endif
+#ifdef RT_SHARED_HIT_LIGHTING
+					if ((payload.surface[RT_SURFACE_FLAGS] & RT_SURFACE_READY) != 0u) {
+						// The same hit again, now at the lighting's record: no second trace, and the threads stay together.
+						const uint light_record = RT_SBT_LIGHT_RECORD + sbt_ray_type;
+						rt_leaf_count(RT_LEAF_COUNT_SHARED_LIGHT);
+#if defined(USE_SER) && defined(RT_SER_NV)
+						// NVIDIA's spelling has no setter: the hit is recorded anew with the other record. A cluster's triangle goes
+						// in as its index in the whole surface, since a recorded hit has no cluster (RT_GL_PRIMITIVE_ID).
+						int light_primitive = hitObjectGetPrimitiveIndexEXT(hitObject);
+#ifdef RT_CLUSTERS
+						light_primitive += max(hitObjectGetClusterIdNV(hitObject), 0);
+#endif
+						hitObjectGetAttributesNV(hitObject, 2);
+						hitObjectNV light_hit;
+						hitObjectRecordHitWithIndexNV(light_hit, tlas, hitObjectGetInstanceIdNV(hitObject), light_primitive, hitObjectGetGeometryIndexEXT(hitObject), hitObjectGetHitKindNV(hitObject), light_record,
+								ray_origin, t_min, ray_dir, hitObjectGetRayTMaxEXT(hitObject), 2);
+						hitObjectExecuteShaderEXT(light_hit, 0);
+#elif defined(USE_SER)
+						hitObjectSetShaderBindingTableRecordIndexEXT(hitObject, light_record);
+						hitObjectExecuteShaderEXT(hitObject, 0);
+#elif defined(RT_EXECUTE_AGAIN_EMULATED)
+						// tools/lavapipe/execute-again.patch: a trace with an empty mask runs the last hit again, at the record
+						// given as the miss index.
+						traceRayEXT(tlas, trace_flags, 0u, 0u, 0u, light_record, ray_origin, t_min, ray_dir, t_trace, 0);
+#endif
+						break;
+					}
+					if (sbt_ray_type >= RT_SBT_RAY_TYPE_STEP && payload.hit_t < -FULL_HIT_ASKED) {
+						// A lobe the lighting step has no words for, or a cheap material that cannot shade this hit: as below,
+						// again from just short of it with the camera's step, or the whole shader.
+						rt_leaf_count(RT_LEAF_COUNT_WHOLE_AGAIN);
+						t_min = max(t_min, -payload.hit_t / FULL_HIT_SCALE * 0.9999);
+						sbt_ray_type = sbt_ray_type == RT_SBT_RAY_TYPE_STEP + RT_SBT_RAY_TYPE_CHEAP ? RT_SBT_RAY_TYPE_STEP : sbt_ray_type - RT_SBT_RAY_TYPE_STEP;
+						payload.hit_t = cut_probe ? -(t_cut + CUTOUT_PROBE_BASE) : -1.0;
+						continue;
+					}
+#endif
 					if (sbt_ray_type == RT_SBT_RAY_TYPE_CHEAP && payload.hit_t < -FULL_HIT_ASKED) {
 						// From just short of the hit, so nothing in front of it is met twice. A trace and a reorder of its
 						// own: the few such rays run the whole shader together, not each beside a wave of cheap ones.
@@ -2575,7 +2628,7 @@ void main() {
 					payload.hit_t = cut_probe ? -(t_cut + CUTOUT_PROBE_BASE) : -1.0;
 				}
 				if (cheap_test_cell < RT_CHEAP_REFUSED_CELLS) {
-					rt_cheap_refused.data[cheap_test_cell] = sbt_ray_type == RT_SBT_RAY_TYPE_CHEAP ? 0u : 1u;
+					rt_cheap_refused.data[cheap_test_cell] = (sbt_ray_type & 3u) == RT_SBT_RAY_TYPE_CHEAP ? 0u : 1u;
 				}
 				if (rt_wf_pass == RT_PASS_PATH_EXTEND) {
 					if (payload.hit_t == RT_WF_RECORDED_T) {
@@ -3567,6 +3620,10 @@ void main() {
 
 #define GLSL 1
 #define RT_STAGE_CLOSEST_HIT 1
+#if defined(RT_SHARED_HIT_LIGHTING) && !defined(RT_CUSTOM_HIT_GROUP) && !defined(RT_STAGE_SHADE) && !defined(RT_REST_VARIANTS)
+// The one lighting step is this shader (RT_HIT_STEP_LIGHT), and it lights the hits of rested grass tiles too.
+#define RT_REST_VARIANTS
+#endif
 // clang-format off
 #include "raytracing_inc.glsl"
 #include "../scene_data_inc.glsl"
@@ -5197,6 +5254,15 @@ void main() {
 #if defined(RT_LSS) && !defined(RT_STAGE_SHADE)
 	rt_lss_resolve();
 #endif
+#if defined(RT_SHARED_HIT_LIGHTING) && !defined(RT_STAGE_SHADE)
+	if (RT_HIT_STEP == RT_HIT_STEP_LIGHT) {
+		HitData surface_hit;
+		MaterialResult surface;
+		rt_surface_load(surface_hit, surface);
+		shade_and_bounce(surface_hit, surface);
+		return;
+	}
+#endif
 	// The camera cut-out (raygen): a camera ray's surface that opens in the cut, short of where the cut ends, reports
 	// its distance unshaded so the ray goes on past it, as raster discards it.
 	if (payload.hit_t <= -CUTOUT_PROBE_BASE && payload.hit_t > -CUTOUT_REPORTED && gl_HitTEXT < -payload.hit_t - CUTOUT_PROBE_BASE &&
@@ -5228,13 +5294,18 @@ void main() {
 	}
 	write_primary_hit_depth(h.hit_pos);
 	write_primary_hit_velocity(h.hit_pos);
-	if (!RT_CHEAP_HIT_GROUP) {
+	if (!RT_CHEAP_HIT_GROUP && RT_HIT_STEP == RT_HIT_STEP_WHOLE) {
 		rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID);
 	}
 	if (rt_rc_end_before_material(h)) {
 		return;
 	}
-	rt_triangle_shape(h);
+#ifndef RT_DEBUG_ENABLED
+	if (RT_HIT_STEP != RT_HIT_STEP_MATERIAL) // only the lighting reads it
+#endif
+	{
+		rt_triangle_shape(h);
+	}
 #if defined(RT_HIT_WORK) && RT_HIT_WORK == 2
 	rt_hit_work_end(abs(h.geometry_normal) * (0.5 + 0.5 * fract(vec3(h.uv, h.uv2.x))) + abs(h.tangent) * 0.1 + h.color.rgb * 0.1);
 	return;
@@ -5256,12 +5327,13 @@ void main() {
 
 #include "raytracing_custom_fragment_inc.glsl"
 
-	if (RT_CHEAP_HIT_GROUP) {
+	if (RT_CHEAP_HIT_GROUP && RT_HIT_STEP == RT_HIT_STEP_WHOLE) {
 		rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID); // once a hit: not where the whole shader follows
 	}
 
 	if (rt_rest_frame) {
 		h.geometry_normal = rt_rest_geometry_normal;
+		rt_surface_own_normal = true;
 	}
 
 	// Relief drawn without faces shades itself from the sun (SUN_SHADOW with relief_sun_direction()).

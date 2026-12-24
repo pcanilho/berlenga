@@ -4382,6 +4382,9 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_THIN_RAYS,
 	RT_LEAF_COUNT_CUT_SHADERS,
 	RT_LEAF_COUNT_RAYGEN_RAYS,
+	RT_LEAF_COUNT_SHARED_LIGHT,
+	RT_LEAF_COUNT_WHOLE_AGAIN,
+	RT_LEAF_COUNT_WHOLE_LIGHT,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4399,6 +4402,11 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 			c[RT_LEAF_COUNT_RAYS], c[RT_LEAF_COUNT_RAYGEN_RAYS], c[RT_LEAF_COUNT_THIN_RAYS], 100.0 * c[RT_LEAF_COUNT_THIN_RAYS] / rays, c[RT_LEAF_COUNT_BY_MATERIAL],
 			c[RT_LEAF_COUNT_THIN_SHADERS], c[RT_LEAF_COUNT_THIN_SHADERS] / rays, c[RT_LEAF_COUNT_OTHER_SHADERS], c[RT_LEAF_COUNT_OTHER_SHADERS] / rays,
 			c[RT_LEAF_COUNT_CUT_SHADERS], c[RT_LEAF_COUNT_CUT_SHADERS] / rays));
+	if (SceneShaderRaytracing::rt_shared_hit_lighting()) {
+		const double lit = MAX(1.0, double(c[RT_LEAF_COUNT_SHARED_LIGHT]) + double(c[RT_LEAF_COUNT_WHOLE_LIGHT]));
+		print_line(vformat("RT_SHARED_LIGHT_COUNT hits lit by the one lighting shader %d (%.1f%% of the hits lit), by their material's own %d; material steps that asked for another shader %d",
+				c[RT_LEAF_COUNT_SHARED_LIGHT], 100.0 * c[RT_LEAF_COUNT_SHARED_LIGHT] / lit, c[RT_LEAF_COUNT_WHOLE_LIGHT], c[RT_LEAF_COUNT_WHOLE_AGAIN]));
+	}
 }
 
 // Whether a fire, thrown mud or a snowpack may lie on plants now, by the globals PlantGenerator's fragment() reads them from.

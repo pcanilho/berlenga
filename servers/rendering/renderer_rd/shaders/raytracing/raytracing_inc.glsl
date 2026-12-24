@@ -411,6 +411,12 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 // below the 8-bit normal quantization baked into offset_ray_origin).
 // Use PathState + path_pack/path_unpack for fp32 working copies.
 
+#ifdef RT_SHARED_HIT_LIGHTING
+#define RT_SURFACE_WORDS 12 // must match RT_LIBRARY_MAX_PAYLOAD_SIZE (rendering_device_driver_vulkan.cpp)
+#define RT_SURFACE_FLAGS 8 // the word that says what the others hold; the raygen clears it before each trace
+#define RT_SURFACE_READY 1u // a material step left a surface to light
+#endif
+
 struct PathPayload {
 	uint packed_rt[3]; // 12 bytes - radiance+throughput interleaved as fp16
 	uint packed_bounces_flags; //  4 bytes - flag bits 7-31 (below), [diffuse:3][total:4]
@@ -419,6 +425,9 @@ struct PathPayload {
 	uint oct_offset_nrm; //  4 bytes - packUnorm2x16(vec3_to_oct(offset normal))
 	uint oct_next_dir; //  4 bytes - packUnorm2x16(vec3_to_oct(next direction)); peel-ray input: SCENE_DEPTH, see path_pack_peel()
 	float bsdf_pdf; //  4 bytes - solid-angle density the ray's direction was drawn with at a vertex that also sampled emissive surfaces; 0: none (emission counts in full). Lowest bit: rt_sky_mark_pdf()
+#ifdef RT_SHARED_HIT_LIGHTING
+	uint surface[RT_SURFACE_WORDS]; // the surface a material step hands to the lighting step (raytracing_hit_surface_inc.glsl)
+#endif
 };
 
 // Set by payload_set_cone_width(), cleared by path_pack(): oct_next_dir holds the ray cone's width
@@ -725,6 +734,16 @@ layout(constant_id = 3) const bool RT_DIFFUSE_HIT_GROUP = false;
 const bool RT_DIFFUSE_HIT_GROUP = false;
 #endif
 
+// Two-step shading (raytracing_hit_surface_inc.glsl): what this closest hit does of the hit's work.
+#define RT_HIT_STEP_WHOLE 0u
+#define RT_HIT_STEP_MATERIAL 1u // the material alone; the surface goes into the payload
+#define RT_HIT_STEP_LIGHT 2u // the lighting alone, from that surface
+#if defined(RT_STAGE_CLOSEST_HIT) && !defined(RT_STAGE_SHADE) && defined(RT_SHARED_HIT_LIGHTING)
+layout(constant_id = 4) const uint RT_HIT_STEP = RT_HIT_STEP_WHOLE;
+#else
+const uint RT_HIT_STEP = RT_HIT_STEP_WHOLE;
+#endif
+
 // RAY_* shader built-ins. Shadow rays start from zeroed bounce state, so every query but RAY_IS_SHADOW excludes them.
 // Peel rays report the segment they peel: transparent layers seen by the camera are primary.
 bool rt_ray_is_primary(uint packed) {
@@ -736,7 +755,12 @@ bool rt_ray_is_primary(uint packed) {
 // past a diffuse scatter the diffuse ones (the bounce group again where a material has none).
 // The records' stride is four as well: geometry g of a BLAS takes the g-th slot after its instance's. The first
 // RT_SBT_DEFAULT_RECORDS are all the default material's hit group (slot 0).
+#ifdef RT_SHARED_HIT_LIGHTING
+#define RT_SBT_STRIDE 8u
+#define RT_SBT_RAY_TYPE_STEP 4u // plus a ray type: that hit group, ended with the material (RT_HIT_STEP_MATERIAL)
+#else
 #define RT_SBT_STRIDE 4u
+#endif
 #define RT_SBT_DEFAULT_RECORDS 256u
 #define RT_SBT_RAY_TYPE_BOUNCE 1u
 #define RT_SBT_RAY_TYPE_CHEAP 2u // the camera segment's first try; the camera's own hit group where a material has no cheap one
