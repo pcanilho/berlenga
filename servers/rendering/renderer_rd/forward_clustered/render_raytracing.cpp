@@ -10869,8 +10869,8 @@ bool RenderRaytracing::_has_local_lights(const RenderDataRD *p_render_data) {
 }
 
 // rendering/pathtracing/leave_out_for_timing, a setting only benches have, timing only: 1 leaves simulated gas out of the
-// path tracer's shaders though the scene has some, 2 water and other media, 3 both. What the frame gains is what carrying
-// that code costs every pixel (docs/ideas/pt-ray-cost.md).
+// path tracer's shaders though the scene has some, 2 water and other media, 3 both. What the frame gains is at most
+// what carrying that code costs every pixel: the work it did goes too (docs/ideas/pt-ray-cost.md).
 static uint32_t _left_out_for_timing() {
 	static uint32_t read_version = 0;
 	static uint32_t flags = 0;
