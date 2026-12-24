@@ -13,13 +13,13 @@ height = 0.36
 radial_segments = 20
 rings = 10
 
-[node name="Cannonball" type="RigidBody3D" unique_id=1521427818 groups=["splashes"]]
+[node name="Cannonball" type="RigidBody3D" unique_id=1100230902 groups=["splashes"]]
 mass = 25.0
 continuous_cd = true
 script = ExtResource("1_jq83m")
 
-[node name="Shape" type="CollisionShape3D" parent="." unique_id=915317301]
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=1711886181]
 shape = SubResource("SphereShape3D_60p4j")
 
-[node name="Mesh" type="MeshInstance3D" parent="." unique_id=1519365568]
+[node name="Mesh" type="MeshInstance3D" parent="." unique_id=960158968]
 mesh = SubResource("SphereMesh_2e1pv")
