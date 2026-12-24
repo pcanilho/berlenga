@@ -150,6 +150,23 @@ vortices, Raupach, Finnigan and Brunet 1996).
   - Falling leaves use the quasi-steady fluttering and tumbling plate model of Andersen, Pesavento and
     Wang (2005, JFM 541). Broad leaves flutter and needles drop almost straight.
   - Litter lifts when the near-ground wind passes a threshold.
+  - In the air a leaf is drawn at least a pixel of the 3D render wide as the camera sees it (`min_pixels`): its outline on the
+    screen is widened along its narrow direction, its depth kept. As many fewer are drawn, so that together they cover as much.
+    Without it, at half render size a 1 cm leaf is under a pixel from 9 m on, falls between the pixels' centres and is lost by
+    the upscaler. TressFX, HairWorks and Unreal treat hair so ([hair.md](hair.md)); the DLSS guide (310.5.0, December 2025) names
+    small particles and very thin objects among what it loses.
+    Measured with `docs/bench/blown_leaves` in raster at scale 0.5, bamboo leaves 4 to 40 m away, the picture shifted by parts of
+    a pixel between frames as an upscaler's jitter does:
+
+    | `min_pixels` | Seen in a frame | Cover against 16 renders at full size | Still there in the next frame |
+    |---|---|---|---|
+    | 0 (at their size) | 70 | 1.00 | 36% |
+    | 0.75 | 63 | 1.03 | 77% |
+    | 1 (default) | 62 | 1.02 | 89% |
+    | 1.5 | 37 | 0.98 | 100% |
+    | 2 | 18 | 0.84 | 100% |
+
+    Widening a leaf along its own axes instead was not enough: most leaves are seen at a slant, and 45% stayed.
 
 ## The wind contract (for docs/ideas/world-contracts.md)
 
