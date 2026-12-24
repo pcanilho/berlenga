@@ -19983,6 +19983,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				vp.level[i * 8 + 5] = uint32_t(b.size.y);
 				vp.level[i * 8 + 6] = uint32_t(b.size.z);
 				vp.level[i * 8 + 7] = uint32_t(b.atlas_z);
+				vp.heat_ramp[i][0] = b.max_density; // the box's own majorant: these boxes never glow
 				lo = lo.min(b.origin);
 				hi = hi.max(b.origin + Vector3(b.size) * b.cell);
 			}
@@ -19994,9 +19995,6 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			vp.world_max[1] = hi.y;
 			vp.world_max[2] = hi.z;
 			vp.world_max[3] = 1.0f;
-			vp.block_size[0] = 1.0f; // empty space is skipped a metre at a time
-			vp.block_size[1] = 1.0f;
-			vp.block_size[2] = 1.0f;
 			vp.medium[0] = dense.extinction;
 			vp.medium[1] = dense.albedo;
 			vp.medium[2] = dense.anisotropy;

@@ -10,7 +10,7 @@
 // - transmittance on shadow rays: ratio tracking (Novak, Selle, Jarosz, "Residual Ratio Tracking for
 //   Estimating Attenuation in Participating Media", 2014), Russian roulette below 0.1;
 // - scattering: Henyey-Greenstein phase function.
-// Empty space is skipped a block at a time through the sparse table.
+// Empty space is skipped a block at a time through the sparse table, and in one step between dense boxes.
 //
 // Units: the shader works in meters; the atlas and table are in the simulation's units
 // (units_per_meter).
@@ -25,7 +25,7 @@ struct RTVolumeParams {
 	vec4 block_size; // xyz: block size (simulation units); w: layer index
 	vec4 medium; // x: extinction per meter at density 1; y: albedo; z: HG g; w: density majorant
 	vec4 emission; // x: emission scale (radiance per heat ramp unit); y: 1 / temperature range; z: 1 when emissive, 2 when a proxy light carries its lighting (emission seen after a diffuse bounce is dropped); w: dense box count (0: the sparse atlas)
-	vec4 heat_ramp[8]; // rgb: emitted color along the temperature range
+	vec4 heat_ramp[8]; // rgb: emitted color along the temperature range; dense boxes: x: box i's densest texel
 	vec4 smoke_color; // rgb: scattering color
 	vec4 shimmer; // heat shimmer (rt_volume_bend): x: kelvin per temperature unit (0: off), y: air kelvin, z: sub-grid turbulence, w: time (s)
 };
@@ -107,31 +107,53 @@ void rt_volume_accessor_update(inout RTVolumeAccessor a, ivec4 p_loc) {
 
 // Dense boxes (RTDenseVolumes: waterfall mist), instead of the sparse atlas when emission.w holds a
 // box count: box i is level[2i] (min corner in meters, meters per texel) and level[2i + 1] (texels,
-// first atlas slice); the boxes are stacked along the atlas's z with a zero texel between them, the
-// density in r (no temperature: they never emit).
-bool rt_volume_dense_fetch(vec3 p_pos, out vec2 r_temp_smoke) {
-	r_temp_smoke = vec2(0.0);
+// first atlas slice), its densest texel heat_ramp[i].x; the boxes are stacked along the atlas's z with a
+// zero texel between them, the density in r (no temperature: they never emit).
+bool rt_volume_is_dense() {
+	return rt_volume.emission.w > 0.5;
+}
+
+// The smoke of box p_box at a point inside it (meters, absolute).
+float rt_volume_dense_fetch(int p_box, vec3 p_pos) {
+	vec4 o = uintBitsToFloat(rt_volume.level[2 * p_box]);
+	uvec4 d = rt_volume.level[2 * p_box + 1];
+	vec3 g = clamp((p_pos - o.xyz) / o.w, vec3(0.5), vec3(d.xyz) - 0.5);
+	vec3 size = vec3(textureSize(sampler3D(rt_volume_density, SAMPLER_LINEAR_CLAMP), 0));
+	return textureLod(sampler3D(rt_volume_density, SAMPLER_LINEAR_CLAMP), (g + vec3(0.0, 0.0, float(d.w))) / size, 0.0).r;
+}
+
+// The piece of a ray that starts at p_t: the box it lies in (-1: clear air; of two that overlap, the first) and the
+// distance to the next box's near or far side, where the piece ends (1e30: no box ahead). Rays cross the air
+// between boxes in one step, and each box is tracked against its own densest texel (local majorants: pbr-book 4ed
+// 11.4, "Majorant Grids"; docs/ideas/pt-gas-steps.md).
+int rt_volume_dense_piece(vec3 p_origin, vec3 p_inv_dir, float p_t, out float r_t_end) {
 	int count = int(rt_volume.emission.w + 0.5);
+	int box = -1;
+	r_t_end = 1e30;
 	for (int i = 0; i < count; i++) {
 		vec4 o = uintBitsToFloat(rt_volume.level[2 * i]);
-		uvec4 d = rt_volume.level[2 * i + 1];
-		vec3 g = (p_pos - o.xyz) / o.w;
-		if (any(lessThan(g, vec3(0.0))) || any(greaterThanEqual(g, vec3(d.xyz)))) {
-			continue;
+		vec3 a = (o.xyz - p_origin) * p_inv_dir;
+		vec3 b = (o.xyz + vec3(rt_volume.level[2 * i + 1].xyz) * o.w - p_origin) * p_inv_dir;
+		vec3 lo = min(a, b);
+		vec3 hi = max(a, b);
+		float near = max(max(lo.x, lo.y), lo.z);
+		float far = min(min(hi.x, hi.y), hi.z);
+		if (far <= max(near, p_t)) {
+			continue; // missed, or behind
 		}
-		vec3 size = vec3(textureSize(sampler3D(rt_volume_density, SAMPLER_LINEAR_CLAMP), 0));
-		vec3 uvw = (clamp(g, vec3(0.5), vec3(d.xyz) - 0.5) + vec3(0.0, 0.0, float(d.w))) / size;
-		r_temp_smoke = vec2(0.0, textureLod(sampler3D(rt_volume_density, SAMPLER_LINEAR_CLAMP), uvw, 0.0).r);
-		return true;
+		if (near > p_t) {
+			r_t_end = min(r_t_end, near);
+		} else {
+			r_t_end = min(r_t_end, far);
+			box = box < 0 ? i : box;
+		}
 	}
-	return false;
+	return box;
 }
 
 // Temperature (x) and smoke (y) at a point in simulation units; false where no block is allocated.
+// The sparse atlas only.
 bool rt_volume_fetch(vec3 p_pos_sim, inout RTVolumeAccessor a, out vec2 r_temp_smoke) {
-	if (rt_volume.emission.w > 0.5) {
-		return rt_volume_dense_fetch(p_pos_sim, r_temp_smoke);
-	}
 	vec3 cell = rt_volume.block_size.xyz / vec3(rt_volume.level[0].xyz + 1u);
 	vec3 vidxf = p_pos_sim / cell;
 	ivec4 loc = ivec4(ivec3(floor(vidxf)) >> ivec3(RTV_BLOCK_DIM_BITS), int(rt_volume.block_size.w));
@@ -187,6 +209,70 @@ vec3 rt_volume_emitted(float p_temperature) {
 	return c * rt_volume.emission.x;
 }
 
+// Delta tracking through the dense boxes: the distance of the first real collision, negative without one. The
+// exponential steps are memoryless, so a step that passes a piece's end starts again there with the next one's
+// majorant.
+float rt_volume_dense_free_flight(vec3 p_origin, vec3 p_dir, float p_t_max, inout uint rng_state) {
+	vec3 origin = p_origin + rt_origin.xyz;
+	vec3 inv = 1.0 / p_dir;
+	float t = 0.0;
+	float t_end = 0.0;
+	int box = -1;
+	float majorant = 0.0;
+	for (uint i = 0u; i < 1024u; i++) {
+		if (t >= t_end) {
+			box = rt_volume_dense_piece(origin, inv, t, t_end);
+			majorant = box < 0 ? 0.0 : rt_volume_sigma_t(rt_volume.heat_ramp[box].x);
+		}
+		t = majorant > 0.0 ? t - log(max(1.0 - rand(rng_state), 1e-7)) / majorant : t_end;
+		if (min(t, t_end) >= p_t_max) {
+			return -1.0;
+		}
+		if (t >= t_end) {
+			t = t_end;
+			continue;
+		}
+		if (rand(rng_state) * majorant < rt_volume_sigma_t(rt_volume_dense_fetch(box, origin + p_dir * t))) {
+			return t;
+		}
+	}
+	return -1.0;
+}
+
+// Ratio tracking transmittance through the dense boxes.
+float rt_volume_dense_transmittance(vec3 p_origin, vec3 p_dir, float p_t_max, inout uint rng_state) {
+	vec3 origin = p_origin + rt_origin.xyz;
+	vec3 inv = 1.0 / p_dir;
+	float tr = 1.0;
+	float t = 0.0;
+	float t_end = 0.0;
+	int box = -1;
+	float majorant = 0.0;
+	for (uint i = 0u; i < 256u; i++) {
+		if (t >= t_end) {
+			box = rt_volume_dense_piece(origin, inv, t, t_end);
+			majorant = box < 0 ? 0.0 : rt_volume_sigma_t(rt_volume.heat_ramp[box].x);
+		}
+		t = majorant > 0.0 ? t - log(max(1.0 - rand(rng_state), 1e-7)) / majorant : t_end;
+		if (min(t, t_end) >= p_t_max) {
+			break;
+		}
+		if (t >= t_end) {
+			t = t_end;
+			continue;
+		}
+		tr *= 1.0 - rt_volume_sigma_t(rt_volume_dense_fetch(box, origin + p_dir * t)) / majorant;
+		if (tr < 0.1) {
+			// Russian roulette, as rt_volume_transmittance().
+			if (rand(rng_state) > tr) {
+				return 0.0;
+			}
+			tr = 1.0;
+		}
+	}
+	return tr;
+}
+
 // Delta tracking from p_origin along p_dir up to p_t_max (meters). Returns the distance of the
 // first real collision, or a negative value when the ray leaves the volume (or reaches p_t_max)
 // without one. Emission met on the way is added to r_emitted (already weighted; multiply by the
@@ -197,6 +283,9 @@ float rt_volume_free_flight(vec3 p_origin, vec3 p_dir, float p_t_max, inout uint
 	float t1;
 	if (!rt_volume_enabled() || !rt_volume_span(p_origin, p_dir, p_t_max, t0, t1)) {
 		return -1.0;
+	}
+	if (rt_volume_is_dense()) {
+		return rt_volume_dense_free_flight(p_origin, p_dir, p_t_max, rng_state);
 	}
 	float upm = rt_volume.world_min.w;
 	float majorant = rt_volume.medium.x * rt_volume.medium.w;
@@ -270,6 +359,9 @@ float rt_volume_transmittance(vec3 p_origin, vec3 p_dir, float p_t_max, inout ui
 	float t1;
 	if (!rt_volume_enabled() || !rt_volume_span(p_origin, p_dir, p_t_max, t0, t1)) {
 		return 1.0;
+	}
+	if (rt_volume_is_dense()) {
+		return rt_volume_dense_transmittance(p_origin, p_dir, p_t_max, rng_state);
 	}
 	float upm = rt_volume.world_min.w;
 	float majorant = rt_volume.medium.x * rt_volume.medium.w;
@@ -381,7 +473,7 @@ vec3 rt_shimmer_eddy_grad(vec3 p_pos, float p_time) {
 // to the centroid the bent line stays within delta * distance of the straight one (millimetres), so gas behind a
 // surface does not move that surface.
 void rt_volume_bend(inout vec3 r_origin, inout vec3 r_dir, float p_t_max, inout uint rng_state) {
-	if (!rt_volume_enabled() || rt_volume.shimmer.x <= 0.0 || rt_volume.emission.w > 0.5) {
+	if (!rt_volume_enabled() || rt_volume.shimmer.x <= 0.0 || rt_volume_is_dense()) {
 		return;
 	}
 	float t0;

@@ -467,6 +467,7 @@ static void _publish_mists() {
 		b.cell = first->get_grid_cell();
 		b.size = first->get_grid_dims();
 		b.atlas_z = 0;
+		b.max_density = first->get_max_density();
 		dv.boxes.push_back(b);
 		atlas.unref();
 		RTVolumes::set_dense(dv);
@@ -489,6 +490,7 @@ static void _publish_mists() {
 		b.cell = m->get_grid_cell();
 		b.size = d;
 		b.atlas_z = z0;
+		b.max_density = m->get_max_density();
 		dv.boxes.push_back(b);
 		for (int z = 0; z <= d.z; z++) {
 			PackedByteArray bytes;
