@@ -135,7 +135,7 @@ nothing is. The mirror replacement walk moved there too.
 | Same, bounces | 27664 / 25398 (-8%) | 225 / 213 | 24576 / 21504 | 4872 / 4336 (-11%) |
 
 Guides compared on lavapipe with flat, curved and moving mirrors, a wet floor, glass and a moving camera, for each
-`path_core`: albedos, normals and roughness bit-identical, motion within 0.002 pixels (it is rebuilt from the camera
+`path_core`: albedos, normals and roughness bit-identical, motion within 0.001 pixels (it is rebuilt from the camera
 ray), final picture bit-identical. Not timed on hardware yet.
 
 On batch 6, with the flags of two real scenes (RADV compiles the traversal and every hit group into raygen at each trace,
@@ -167,3 +167,13 @@ velocity holds its largest curvature and the marker 4096. Raygen puts both alpha
 The parked values steer the result, so the guide images and the velocity are `coherent` and the hit ends its writes with
 a barrier: a reorder may continue the path on another shader core. A faint premultiplied layer that takes the motion
 over from a metal behind it writes its own velocity; left out, the marker (4096) reached the denoiser.
+
+The payload's normal is set only when the hit samples the path's next ray, which a half-clear layer does in a random share
+of the frames. So `shade_and_bounce()` writes the layer's own normal in the others too: without it, glass at 45 degrees
+took the normal of what stood behind it, in over 400 pixels of a test scene, wrong by up to 1 pixel, other pixels each frame.
+
+Known limit: hot air bends the camera's ray by millimetres (`rt_volume_bend()`), and raygen takes the unbent ray to the hit's
+distance. A mirror behind a fire differs from the hit's own lookup only along the outlines it reflects: about 45 pixels of
+480x270, by up to 1.7 pixels; everywhere else within 0.002. Following the bent ray again in raygen matches the hit but adds
+24000 instructions with the valley's flags. Keeping the distance to the surface's plane instead takes 7 more registers
+and changes nothing that can be seen.

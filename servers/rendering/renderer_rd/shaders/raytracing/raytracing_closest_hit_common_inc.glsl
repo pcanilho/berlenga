@@ -2620,6 +2620,10 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 
 	bool continued = sample_continuation && !ir_replay && sample_surface_continuation(h, m, N, V, ps);
+	if (!continued) {
+		// Only sampling sets it, and raygen reads the normal of a layer whose path goes no further too (ReflectionOwed).
+		ps.offset_normal = h.geometry_normal;
+	}
 
 #ifdef RT_SHADOW_RESOLVE_AT_END
 	// rendering/pathtracing/shadow_resolve_at_end: the queued shadow rays go last, once the surface, its material and
@@ -2643,7 +2647,6 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 
 	if (!continued) {
 		ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
-		ps.offset_normal = h.geometry_normal;
 	}
 	if ((RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u && (ir_x2 || ir_replay)) {
 		// ReSTIR PT, step 3b-2: x2's BSDF towards x3 for a hybrid shift (raytracing_restir_pt_inc.glsl).
