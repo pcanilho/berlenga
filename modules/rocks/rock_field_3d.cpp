@@ -12712,11 +12712,14 @@ void RockField3D::_kit_reset(bool p_notify) {
 	kit_generator = gen ? gen->get_instance_id() : ObjectID();
 	if (kit_base_gen != kit_generator) {
 		const Callable cb = callable_mp(this, &RockField3D::_on_kit_generator_changing);
-		if (Object *old = ObjectDB::get_instance(kit_base_gen); old && old->is_connected(SNAME("changing"), cb)) {
-			old->disconnect(SNAME("changing"), cb);
-		}
-		if (gen && !gen->is_connected(SNAME("changing"), cb)) {
-			gen->connect(SNAME("changing"), cb);
+		// When it leaves the tree as well: it may be on its way out alone, with no change to tell of.
+		for (const StringName &sig : { SNAME("changing"), SceneStringName(tree_exiting) }) {
+			if (Object *old = ObjectDB::get_instance(kit_base_gen); old && old->is_connected(sig, cb)) {
+				old->disconnect(sig, cb);
+			}
+			if (gen && !gen->is_connected(sig, cb)) {
+				gen->connect(sig, cb);
+			}
 		}
 		kit_base_gen = kit_generator;
 	}

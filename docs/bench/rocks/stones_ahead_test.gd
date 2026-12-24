@@ -118,5 +118,14 @@ func _initialize() -> void:
 	rocks.request_obstacles(Rect2(-512.0, 200.0, 1024.0, 300.0))
 	rocks.free() # with a request under way
 
+	# The ground alone goes, with a request under way.
+	rocks = field()
+	rocks.request_obstacles(Rect2(-512.0, -512.0, 1024.0, 300.0))
+	gen.free()
+	for i in 10:
+		await process_frame
+	check(is_instance_valid(rocks) and not is_instance_valid(gen), "the ground freed with a request under way")
+	rocks.free()
+
 	print("STONES_AHEAD_RESULT %s" % ("PASS" if fails == 0 else "FAIL"))
 	quit(0 if fails == 0 else 1)

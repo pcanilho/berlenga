@@ -347,13 +347,13 @@ void TerrainGenerator3D::_wait_ground_readers() {
 bool TerrainGenerator3D::generate() {
 	// Readers on other threads (Landscape3D streaming heights) finish before any grid is replaced.
 	_wait_ground_readers();
-	holes.clear();
 	touching_up = false;
 	last_touch_rect = Rect2(); // a new world: everything changed
 	touch_pending = Rect2();
 	touch_all = false;
 	_result_changed();
 	emit_signal(SNAME("changing"));
+	holes.clear(); // After those who read them on workers have stopped.
 	if (size.x <= 0.0 || size.y <= 0.0) {
 		clear_result();
 		return false;
@@ -3061,9 +3061,9 @@ bool TerrainGenerator3D::generate() {
 }
 
 void TerrainGenerator3D::clear_result() {
-	holes.clear();
 	_result_changed();
 	emit_signal(SNAME("changing"));
+	holes.clear(); // After those who read them on workers have stopped.
 	_clear_layers();
 	_result_changed();
 }
@@ -13973,7 +13973,6 @@ bool TerrainGenerator3D::apply_touch_ups() {
 	if (nx <= 0 || heights_generated.size() != uint32_t(nx * ny)) {
 		return false;
 	}
-	holes.clear();
 	// What changed: the brushes' and strokes' areas since the last pass, or everything when not known (a script's
 	// call, a brush added or removed without an area). _touch_up adds the water that moved.
 	last_touch_rect = touch_all ? Rect2() : touch_pending;
@@ -13982,6 +13981,7 @@ bool TerrainGenerator3D::apply_touch_ups() {
 	touching_up = true;
 	_result_changed();
 	emit_signal(SNAME("changing"));
+	holes.clear(); // After those who read them on workers have stopped.
 	_touch_up();
 	_bake_crest_weight();
 	_result_changed();
