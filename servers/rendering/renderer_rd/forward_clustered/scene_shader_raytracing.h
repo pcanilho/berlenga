@@ -883,6 +883,8 @@ public:
 	static bool wants_startup_precompile();
 	// Built, and no rebuild waits or runs for it: every material that has arrived is in its pipeline.
 	bool is_pipeline_bundle_complete(uint32_t p_rt_flags) const;
+	// The same, or its last rebuild failed and none is on its way: it won't hold more by waiting.
+	bool is_pipeline_bundle_settled(uint32_t p_rt_flags) const;
 	// The variant this frame is traced with: its rebuild goes first.
 	void set_traced_variant(uint32_t p_rt_flags);
 	// While the scene loads, keeps compiled in the features the last launch's scene used, so the variant it ends with
@@ -901,7 +903,9 @@ public:
 	bool is_pipeline_bundle_ready(uint32_t p_rt_flags) const;
 	// The variant to trace a frame that asks for p_rt_flags with: its own once that holds every material (p_own_ready: it
 	// is built), else another that draws the same picture, or as last time (p_last_flags). UINT32_MAX: none is built.
-	uint32_t find_variant_to_trace(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_own_ready) const;
+	// p_last_leaves_out: the last variant may also go on without a scene feature that has just come back. For light
+	// gathered off screen only: seen directly, the surface would show without it.
+	uint32_t find_variant_to_trace(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_own_ready, bool p_last_leaves_out = false) const;
 	// The variant to keep built beside the traced one, that leaves no scene feature out: p_full_flags, or a built one
 	// that does the same.
 	uint32_t find_standby_variant(uint32_t p_full_flags) const;

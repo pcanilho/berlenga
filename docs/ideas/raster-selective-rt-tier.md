@@ -288,5 +288,18 @@ traced. Two faults, both at rough and dark surfaces:
 What is left on a plain material is the diffuse model: the raster ambient is Lambert's, the path tracer's Burley's. With
 Lambert in both, undersides agree (3.9 and 3.9). The rough reflection taken from the L1 SH is still low under blocks
 (1.8 against 3.0 with a 0.5 specular).
-Seen, not changed: when the scene needs another pipeline variant (inline shadow rays switching on), the tier falls back
-to the raster ambient until that is built.
+
+**No flash while a shader variant builds (24 Dec, cloud, lavapipe).** The gather runs in the path tracer's pipeline
+variants, and a scene change can ask for another one: shadow rays going inline after the first traced frame, or a
+material that brings a feature none had (hair or skin, snow, mud). The tier then dropped to the raster ambient until
+that variant was built (seconds), which showed as a flash. Now the last variant goes on gathering until the new one
+holds every material, picked as the path tracer picks its stand-in. It may also go on without the feature that has just
+come back: for a few seconds the gathered light misses that alone. Epic names the same aim for Unreal ("keep rendering
+the previous material while the new one is compiling", "Game engines and shader stuttering", 2025). The very first
+gather waits until its variant holds every material: rays pass through surfaces whose hit group is missing.
+Test: `docs/bench/rt_gi_switch`, a closed room where a variant is built mid-run.
+
+| room's light, linear | before the switch | while the variant builds |
+|---|---|---|
+| raster ambient as fallback | 0.247 | 0.309 |
+| last variant kept | 0.247 | 0.247 to 0.248 |
