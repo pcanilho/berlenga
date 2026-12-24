@@ -139,7 +139,8 @@ The first two are unchanged code: their difference is the machine's noise.
   position is the same bit for bit over 1,500 steps, on both. Where fewer than a quarter of the points were clear, as in
   a cloth that lies flat, the runs rest for 15 steps, so it costs what it did. Runs of 8 and 32 gained about the same.
   Test: `docs/bench/cloth_touch`.
-- Left on the main thread: about 0.4 ms a curtain to rebuild its drawn mesh.
+- Its drawn mesh is written once a picture, after the last physics step before it (24 Dec), not after every step: at two
+  steps a frame a cloth of 1,000 points spends 0.07 ms a step on it instead of 0.11. Motion and picture are the same.
 - The caustics map of `PhysXWaterSurface3D` was 2048 pixels wide on phones too, 32 MB written a frame.
   `physics/physx_3d/water/caustics_map_size` is 512 there now, with a grid to match. Desktop keeps 2048.
 - The liquid grid's block pool stays under 128 MB a buffer on phones, the storage buffer range Vulkan promises.
