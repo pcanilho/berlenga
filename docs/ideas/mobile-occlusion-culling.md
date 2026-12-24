@@ -69,6 +69,12 @@ device addresses (99.9% of the Vulkan 1.2 devices reported for Android) and part
 drawn with their plant. The passes have a pipeline set of their own, as they too may read only 8 storage buffers.
 `rendering/gpu_driven/part_culling` turns it off, on both renderers.
 
+**Twigs outside the picture** need no depth, so no second round: every MultiMesh whose box crosses the edge of the view has
+its parts tested against it, in the one cull before the pass, whether anything is hidden or not. So this holds with MSAA,
+several views and a scene where occlusion rests, too. A plant close by is where most triangles are, and most of a tall one
+is above or beside the picture. A MultiMesh wholly in view has nothing to gain and is left out of it, blended ones keep
+their records' order and are drawn as before, and shadow views draw every part.
+
 The compute reads no more storage buffers than before (8, which is all some phones allow): phase one's counts, the hidden
 ones and the lists' lengths are further parts of the counters buffer.
 
@@ -90,6 +96,10 @@ With the leaves tested one by one, the `OCCLUSION mobile parts` line:
 
 So the second frame's camera draws 15.8 M triangles: 29.8 M without this, 23.3 M with plants tested whole. 421 MultiMeshes
 take part, as what their parts hide counts too.
+
+With the twigs outside the picture left out everywhere, not only in those 421, it is 14.4 M (667 MultiMeshes with parts,
+687,729 parts tested, 155,254 drawn). With occlusion off the view alone takes it from 29.8 M to 26.3 M. Between the bamboos
+of `docs/bench/phone_meadow` (3 m apart, 640x360), where little is hidden: 12.1 M to 6.3 M.
 
 The picture is the same to the last bit with plants tested whole, and with the leaves too but for two pixels, by at most 3 of
 255 (one of the two also changes between two runs). A hazel, a rowan and three bamboos (`docs/bench/mobile_parity

@@ -134,6 +134,7 @@ private:
 			bool counted = false; // this frame
 			uint32_t count_turn = 0;
 			uint64_t read_frame = 0;
+			uint64_t parts_read_frame = 0;
 			struct Member {
 				bool in = false;
 				uint64_t frame = 0; // of the last count
@@ -959,8 +960,8 @@ public:
 		bool two_phase = false; // this render's camera jobs keep what phase one hides; its commands have a phase two copy
 		bool two_phase_ran = false; // some job does: phase two must follow
 		bool two_phase_tested = false; // phase one had a pyramid to test against
-		uint32_t two_phase_jobs = 0; // the camera's jobs and commands
-		uint32_t two_phase_commands = 0;
+		uint32_t camera_jobs = 0; // the camera's jobs and commands
+		uint32_t camera_commands = 0;
 		// Mesh parts tested one by one, of the MultiMeshes in two phases (Forward+'s rendering/gpu_driven/part_culling): the
 		// parts' passes and the fill that draws their lists, with a set of their own. Without device addresses: none.
 		MultimeshCullShaderRD parts_shader;
@@ -1055,7 +1056,8 @@ public:
 	// 1 + the job that tests each of p_instance's parts, 0 where they are drawn with their record.
 	uint32_t _mm_cull_part_job(const GeometryInstanceForwardMobile *p_instance, const MultiMeshCullJobRD &p_job, float p_motion_margin, float p_room);
 	void _mm_parts_begin(bool p_remade);
-	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, RID p_occlusion_set);
+	bool _mm_cull_view_cuts(const AABB &p_box) const;
+	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, uint32_t p_commands, RID p_occlusion_set);
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer);
 	// Whether this render's opaque pass is drawn in two phases, before its jobs are made.
 	void _occlusion_begin(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, Ref<RenderBufferDataForwardMobile> p_data);
