@@ -30,8 +30,8 @@
 // a few frames later: the pages the view really shows, occluded and back-facing ones never asked for.
 // Forward+ writes it in every draw. On Mobile a pixel shader that writes a buffer costs a phone its hidden surface removal,
 // so a draw writes in one frame of TURNS (sc_page_feedback()) for one pixel of each 4 x 4 cell, and the buffer goes to
-// the consumer once each draw has had its turn. The renderers own it; null on the others and where the device has no buffer
-// writes in fragment shaders.
+// the consumer once each draw has had its turn. Such a draw is depth tested late, so the nearest pixel keeps the cell. The
+// renderers own it; null on the others and where the device has no buffer writes in fragment shaders.
 class PageFeedbackRD {
 public:
 	static constexpr uint32_t CELLS = 480 * 270; // PAGE_FEEDBACK_CELLS: 8 x 8 cells up to 3840 x 2160
@@ -52,6 +52,8 @@ private:
 	uint64_t swapped_frame = UINT64_MAX;
 	uint32_t turns = 1;
 
+	// The requests; where the draws take turns also each cell's nearest depth, which is not read back.
+	uint32_t _get_size() const { return CELLS * (turns > 1 ? 12 : 8); }
 	void _create(int p_index);
 	static void _handle_data(const Vector<uint8_t> &p_data, int p_index);
 

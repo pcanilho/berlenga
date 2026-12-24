@@ -861,7 +861,10 @@ tile ever drew with the page-only shader (0 of 64 in the landscape edit bench, a
   `BERLENGA_SCANS_MOBILE_FORMATS=1` picks the phone formats on a desktop GPU.
 - Pages by view: PageFeedbackRD in the Mobile colour pass. A fragment store costs a tile renderer hidden surface removal,
   so a draw writes in one frame of eight (is_turn()), one pixel of each 4 x 4 cell, and the buffer is read every eighth
-  frame. Needs fragmentStoresAndAtomics and 12 storage buffers a stage; without them the distance rule stays.
+  frame. Needs fragmentStoresAndAtomics and 12 storage buffers a stage; without them the distance rule stays. A draw that
+  writes is depth tested late, so the ground behind a ridge writes as well, and after it (draws go front to back): each
+  cell also keeps the nearest depth (atomicMax), and only a pixel as near as that writes. Without it two full-screen
+  sheets asked for the hidden one's page in 86% of the cells (`phone_ground --hidden`).
 - The page-only shader for whole tiles, compiled in the background as on Forward+. There is no per-pixel split and no
   pick pass: both need the depth prepass Mobile does not have.
 - The cache is 12, 14, 16 and 20 pages a side by quality level (67, 90, 118 and 185 MB), and 4 pages bake a frame.

@@ -7,6 +7,8 @@
 #   --frames=N       at most N frames until the pages are in (default 600)
 #   --walk=M         metres walked for the last still (default 12)
 #   --min-psnr=DB    pages against the blend (default 30)
+#   --hidden         only asks for pages, from two sheets across the view: the hidden one's page must not be asked for
+#                    (PAGE_FEEDBACK_DEBUG=1 prints the requests; tools/precheck.sh reads them)
 #   --cache=N        N x N pages held instead of the quality level's. SwiftShader (Android emulator) unpacks a whole atlas in
 #                    software after each page copied into it: --cache=8 there. Its times and memory then say nothing.
 # The log ends with "PHONE_SCENE ground PASS", FAIL or UNSUPPORTED and why.
@@ -161,6 +163,26 @@ func _finish(p_result: String) -> void:
 	get_tree().quit()
 
 
+# Two sheets across the view, the far one hidden, each asking for a page of its own that no ground has (keys 7 and 5).
+# PAGE_FEEDBACK_DEBUG=1 prints what a readback holds: the near one's 5 alone. They may discard, so nothing forces their
+# depth test early.
+func _hidden_sheets() -> void:
+	for sheet: Vector2 in [Vector2(3.0, 7), Vector2(1.5, 5)]:
+		var material := ShaderMaterial.new()
+		material.shader = Shader.new()
+		material.shader.code = "shader_type spatial;\nrender_mode unshaded;\nvoid fragment() {\n\tif (UV.x > 2.0) {\n\t\tdiscard;\n\t}\n\tALBEDO = vec3(0.5);\n\tPAGE_FEEDBACK = uvec2(0x8000000u, %du);\n}" % int(sheet.y)
+		var quad := QuadMesh.new()
+		quad.size = Vector2(30, 30)
+		var instance := MeshInstance3D.new()
+		instance.mesh = quad
+		instance.material_override = material
+		instance.position = Vector3(0, 0, -sheet.x)
+		_cam.add_child(instance)
+	for i in 48:
+		await _frame()
+	_finish("PASS" if _faults.is_empty() else "FAIL: " + "; ".join(_faults))
+
+
 func _run() -> void:
 	if RenderingServer.get_rendering_device() == null:
 		_finish("UNSUPPORTED: no RenderingDevice (Compatibility)")
@@ -183,6 +205,9 @@ func _run() -> void:
 	# Four times the memory. A run meant to test the phone formats must not pass on them.
 	if vt.get_page_format() == "RGBA8" and ProjectSettings.get_setting("rendering/terrain/virtual_texture/compression"):
 		_faults.append("the pages are uncompressed: the device samples neither BC nor ASTC and EAC")
+	if _args.has("hidden"):
+		await _hidden_sheets()
+		return
 	var pages := await _shot("pages")
 	# The same view with the blend per pixel, which the pages were baked from.
 	var reads := "rendering/terrain/virtual_texture/reads"
