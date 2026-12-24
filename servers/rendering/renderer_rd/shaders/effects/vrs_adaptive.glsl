@@ -13,7 +13,7 @@
 // linear luma of the tile's internal (render resolution) pixels. MODE_RATE runs in frame N+1 after the depth prepass:
 // one thread per tile, its depth reprojected into frame N with the camera matrices, writes the shading rate image.
 // MODE_MOVE runs before MODE_RATE where frame N+1 has no depth yet (a tiler without a prepass) and the camera moved:
-// frame N's tiles are carried forward by frame N's own depth, each into the four tiles around where it lands, the finest
+// frame N's tiles are carried forward by frame N's own depth (MODE_KEEP, at the end of frame N, five points a tile), each into the four tiles around where it lands, the finest
 // rate winning (the scatter with an atomic of FSR 2's "Reconstruct previous depth", which carries depth the same way).
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -124,6 +124,33 @@ void main() {
 
 #endif // MODE_ANALYSE
 
+// The tile's five samples: its centre and four inset corners.
+const vec2 TILE_SAMPLES[5] = vec2[](vec2(0.5, 0.5), vec2(0.2, 0.2), vec2(0.8, 0.2), vec2(0.2, 0.8), vec2(0.8, 0.8));
+
+#ifdef MODE_KEEP
+
+layout(set = 0, binding = 0) uniform sampler2D depth_buffer;
+layout(r32f, set = 0, binding = 1) uniform restrict writeonly image2D tile_depths; // five texels a tile, side by side
+
+layout(push_constant, std430) uniform Params {
+	ivec2 render_size; // The part of the internal-size buffers drawn this frame, at the origin (dynamic resolution).
+	ivec2 tile_size;
+}
+params;
+
+void main() {
+	ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(tile * params.tile_size, params.render_size))) {
+		return;
+	}
+	for (int i = 0; i < 5; i++) {
+		vec2 px = min((vec2(tile) + TILE_SAMPLES[i]) * vec2(params.tile_size), vec2(params.render_size) - 0.5);
+		imageStore(tile_depths, ivec2(tile.x * 5 + i, tile.y), vec4(texelFetch(depth_buffer, ivec2(px), 0).x));
+	}
+}
+
+#endif // MODE_KEEP
+
 #if defined(MODE_RATE) || defined(MODE_MOVE)
 
 #define FLAG_VALID 1u // frame N's analysis is there (else every tile shades at full rate)
@@ -134,11 +161,7 @@ void main() {
 #define FLAG_MOVED 32u // MODE_MOVE carried frame N's tiles to this frame: read them in place
 
 layout(set = 0, binding = 0) uniform sampler2D tile_stats;
-#ifdef DEPTH_MSAA
-layout(set = 0, binding = 1) uniform sampler2DMS depth_buffer;
-#else
-layout(set = 0, binding = 1) uniform sampler2D depth_buffer; // MODE_RATE: this frame's; MODE_MOVE: frame N's
-#endif
+layout(set = 0, binding = 1) uniform sampler2D depth_buffer; // MODE_RATE: this frame's; MODE_MOVE: MODE_KEEP's tile_depths of frame N
 // Per tile of this frame, the worst error ratio along x and along y of what landed there (float bits, 0: nothing did).
 layout(set = 0, binding = 4, std430) buffer restrict Moved {
 	uint data[];
@@ -166,9 +189,6 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
-// The tile's five samples: its centre and four inset corners.
-const vec2 TILE_SAMPLES[5] = vec2[](vec2(0.5, 0.5), vec2(0.2, 0.2), vec2(0.8, 0.2), vec2(0.2, 0.8), vec2(0.8, 0.8));
-
 #endif // MODE_RATE || MODE_MOVE
 
 #ifdef MODE_MOVE
@@ -185,7 +205,7 @@ void main() {
 	ivec2 drawn = min((params.render_size + params.tile_size - 1) / params.tile_size, params.tiles);
 	for (int i = 0; i < 5; i++) {
 		vec2 px = min((vec2(tile) + TILE_SAMPLES[i]) * vec2(params.tile_size), vec2(params.analysed_size) - 0.5);
-		float depth = max(texelFetch(depth_buffer, ivec2(px), 0).x, 1e-6); // the sky (0, reverse Z) as a far point
+		float depth = max(texelFetch(depth_buffer, ivec2(tile.x * 5 + i, tile.y), 0).x, 1e-6); // the sky (0, reverse Z) as a far point
 		vec4 clip = params.reprojection * vec4(px / vec2(params.analysed_size) * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
 		if (clip.w <= 0.0) {
 			continue; // now behind the camera

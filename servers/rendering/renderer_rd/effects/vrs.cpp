@@ -78,7 +78,7 @@ VRS::VRS() {
 		adaptive_modes.push_back("\n#define MODE_ANALYSE\n"); // ADAPTIVE_ANALYSE
 		adaptive_modes.push_back("\n#define MODE_RATE\n"); // ADAPTIVE_RATE
 		adaptive_modes.push_back("\n#define MODE_MOVE\n"); // ADAPTIVE_MOVE
-		adaptive_modes.push_back("\n#define MODE_MOVE\n#define DEPTH_MSAA\n"); // ADAPTIVE_MOVE_MSAA
+		adaptive_modes.push_back("\n#define MODE_KEEP\n"); // ADAPTIVE_KEEP
 		adaptive_shader.shader.initialize(adaptive_modes);
 		adaptive_shader.shader_version = adaptive_shader.shader.version_create();
 		for (int i = 0; i < ADAPTIVE_MAX; i++) {
@@ -155,7 +155,41 @@ void VRS::adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RI
 	p_render_buffers->set_vrs_adaptive_analysed(RD::get_singleton()->get_frames_drawn(), render_size);
 }
 
-void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate, bool p_assume_far, RID p_last_depth) {
+void VRS::adaptive_keep_depth(const Ref<RenderSceneBuffersRD> &p_render_buffers) {
+	if (!is_adaptive_available() || p_render_buffers.is_null() || !p_render_buffers->has_texture(RB_SCOPE_VRS, RB_VRS_ADAPTIVE_TILES)) {
+		return;
+	}
+	const Size2i render_size = p_render_buffers->get_render_size();
+	const Size2i texel = RD::get_singleton()->vrs_get_texel_size();
+	const Size2i tiles = get_vrs_texture_size(p_render_buffers->get_internal_size());
+	RID depths = p_render_buffers->create_texture(RB_SCOPE_VRS, RB_VRS_ADAPTIVE_DEPTHS, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, Size2i(tiles.x * 5, tiles.y));
+	ERR_FAIL_COND(depths.is_null());
+
+	AdaptiveKeepPushConstant push_constant = {};
+	push_constant.render_size[0] = render_size.x;
+	push_constant.render_size[1] = render_size.y;
+	push_constant.tile_size[0] = texel.x;
+	push_constant.tile_size[1] = texel.y;
+
+	RID nearest = MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest, p_render_buffers->get_depth_texture() }));
+	RD::Uniform u_depths(RD::UNIFORM_TYPE_IMAGE, 1, depths);
+	RID shader = adaptive_shader.shader.version_get_shader(adaptive_shader.shader_version, ADAPTIVE_KEEP);
+	ERR_FAIL_COND(shader.is_null());
+
+	RD::get_singleton()->draw_command_begin_label("VRS Adaptive Keep Depth");
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, adaptive_shader.pipelines[ADAPTIVE_KEEP]);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, UniformSetCacheRD::get_singleton()->get_cache(shader, 0, u_depth, u_depths), 0);
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(AdaptiveKeepPushConstant));
+	RD::get_singleton()->compute_list_dispatch(compute_list, (tiles.x + 7) / 8, (tiles.y + 7) / 8, 1);
+	RD::get_singleton()->compute_list_end();
+	RD::get_singleton()->draw_command_end_label();
+
+	p_render_buffers->set_vrs_adaptive_kept_frame(RD::get_singleton()->get_frames_drawn());
+}
+
+void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate, bool p_assume_far, bool p_moved) {
 	if (!is_adaptive_available() || p_render_buffers.is_null()) {
 		return;
 	}
@@ -193,7 +227,9 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	uint32_t flags = 0;
 	// Frame N's analysis must be the last frame's (a resize, a skipped frame or a first frame shades at full rate).
 	const uint64_t analysed = p_render_buffers->get_vrs_adaptive_analysed_frame();
-	if (!p_full_rate && analysed != UINT64_MAX && analysed + 1 == frame && p_render_buffers->get_view_count() == 1) {
+	const bool moved = p_moved && !p_depth.is_valid();
+	const bool kept = p_render_buffers->get_vrs_adaptive_kept_frame() == analysed && p_render_buffers->has_texture(RB_SCOPE_VRS, RB_VRS_ADAPTIVE_DEPTHS);
+	if (!p_full_rate && (!moved || kept) && analysed != UINT64_MAX && analysed + 1 == frame && p_render_buffers->get_view_count() == 1) {
 		flags |= ADAPTIVE_FLAG_VALID;
 	}
 	if (p_depth.is_valid()) {
@@ -201,8 +237,8 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 	} else if (p_assume_far) {
 		flags |= ADAPTIVE_FLAG_REPROJECT | ADAPTIVE_FLAG_FAR;
 	}
-	const bool moved = p_last_depth.is_valid() && !p_depth.is_valid() && (flags & ADAPTIVE_FLAG_VALID) && sensitivity > 0.0f;
-	if (moved) {
+	const bool carry = moved && (flags & ADAPTIVE_FLAG_VALID) && sensitivity > 0.0f;
+	if (carry) {
 		flags |= ADAPTIVE_FLAG_MOVED;
 	}
 	if (!(flags & ADAPTIVE_FLAG_FAR) && RD::get_singleton()->vrs_get_max_fragment_size().x >= 4 && RD::get_singleton()->vrs_get_max_fragment_size().y >= 4) {
@@ -256,17 +292,16 @@ void VRS::adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p
 		}
 	}
 
-	if (moved) {
-		const AdaptiveMode mode = RD::get_singleton()->texture_get_format(p_last_depth).samples != RD::TEXTURE_SAMPLES_1 ? ADAPTIVE_MOVE_MSAA : ADAPTIVE_MOVE;
-		RID move_shader = adaptive_shader.shader.version_get_shader(adaptive_shader.shader_version, mode);
+	if (carry) {
+		RID move_shader = adaptive_shader.shader.version_get_shader(adaptive_shader.shader_version, ADAPTIVE_MOVE);
 		ERR_FAIL_COND(move_shader.is_null());
-		RD::Uniform u_last_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ nearest, p_last_depth }));
+		RD::Uniform u_last_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ nearest, p_render_buffers->get_texture(RB_SCOPE_VRS, RB_VRS_ADAPTIVE_DEPTHS) }));
 		AdaptiveRatePushConstant move_push_constant = push_constant;
 		MaterialStorage::store_camera(p_reprojection.inverse(), move_push_constant.reprojection);
 		RD::get_singleton()->draw_command_begin_label("VRS Adaptive Move");
 		RD::get_singleton()->buffer_clear(adaptive_moved_buffer, 0, tile_count * 2 * sizeof(uint32_t));
 		RD::ComputeListID move_list = RD::get_singleton()->compute_list_begin();
-		RD::get_singleton()->compute_list_bind_compute_pipeline(move_list, adaptive_shader.pipelines[mode]);
+		RD::get_singleton()->compute_list_bind_compute_pipeline(move_list, adaptive_shader.pipelines[ADAPTIVE_MOVE]);
 		RD::get_singleton()->compute_list_bind_uniform_set(move_list, uniform_set_cache->get_cache(move_shader, 0, u_tiles, u_last_depth, u_moved), 0);
 		RD::get_singleton()->compute_list_set_push_constant(move_list, &move_push_constant, sizeof(AdaptiveRatePushConstant));
 		RD::get_singleton()->compute_list_dispatch(move_list, (tiles.x + 7) / 8, (tiles.y + 7) / 8, 1);

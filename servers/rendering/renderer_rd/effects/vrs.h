@@ -69,7 +69,7 @@ private:
 		ADAPTIVE_ANALYSE,
 		ADAPTIVE_RATE,
 		ADAPTIVE_MOVE,
-		ADAPTIVE_MOVE_MSAA,
+		ADAPTIVE_KEEP,
 		ADAPTIVE_MAX,
 	};
 
@@ -79,6 +79,11 @@ private:
 		float source_scale[2];
 		uint32_t decode_srgb;
 		uint32_t pad;
+	};
+
+	struct AdaptiveKeepPushConstant {
+		int32_t render_size[2];
+		int32_t tile_size[2];
 	};
 
 	struct AdaptiveRatePushConstant {
@@ -133,11 +138,15 @@ public:
 	// End of frame N: per rate tile, the estimated error of half-rate shading from the tonemapped image. p_source_size is
 	// the size, at the source's origin, over which it shows the part drawn this frame (get_render_size()).
 	void adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_source_texture, const Size2i &p_source_size, bool p_decode_srgb);
+	// After frame N's colour pass: keeps five depths a tile, for p_moved below. Reading the depth buffer in the frame that
+	// wrote it is also what makes the render graph store it from a tiler's memory.
+	void adaptive_keep_depth(const Ref<RenderSceneBuffersRD> &p_render_buffers);
 	// Frame N+1, before the colour pass: the shading rate image from frame N's analysis. p_depth (this frame's depth
 	// after the prepass) and p_reprojection (this frame's clip space to frame N's) reproject it; without a depth the
 	// tiles map one to one, or, with p_assume_far, turn with the camera as if every point were far (at most 2x2 then).
-	// p_last_depth, frame N's depth, carries the tiles forward instead: for a camera that moved.
-	void adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate = false, bool p_assume_far = false, RID p_last_depth = RID());
+	// p_moved: the camera moved and there is no depth. The tiles are carried forward by the depths adaptive_keep_depth()
+	// kept, or shade at full rate if it did not run in frame N.
+	void adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate = false, bool p_assume_far = false, bool p_moved = false);
 };
 
 } // namespace RendererRD

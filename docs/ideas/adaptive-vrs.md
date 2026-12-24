@@ -159,10 +159,15 @@ What Mobile does differently from Forward+:
 
 - **No depth before the colour pass.** With SSAO there is a prepass, and its depth is used as on Forward+. Otherwise:
   - A camera that only turned: the analysis turns with it as if every point were far, which is exact.
-  - A camera that moved: last frame's tiles are carried forward by last frame's own depth, which the buffer (multisampled
-    or not) still holds before the colour pass clears it. Five points of each tile go into the four tiles around where they
-    land, the finest rate winning, and a tile where nothing landed shades at full rate. It is the scatter with an atomic
-    maximum of FSR 2 and 3's "Reconstruct previous depth", which carries depth between frames the same way.
+  - A camera that moved: last frame's tiles are carried forward by last frame's own depth. Five points of each tile go into
+    the four tiles around where they land, the finest rate winning, and a tile where nothing landed shades at full rate. It is
+    the scatter with an atomic maximum of FSR 2 and 3's "Reconstruct previous depth", which carries depth between frames
+    the same way.
+  - That depth has to leave the tile memory: one full-size write a frame (at most 8 MB at 1080p, less compressed), which the
+    saved shading has to pay back; no phone has measured it. So a small pass keeps five depths a tile only in frames where
+    the camera moved (the render graph stores a depth buffer when something in the frame reads it). The first frame of a move
+    has none and shades at full rate. With MSAA the colour pass resolves the depth; where the device can't, a moving camera
+    shades at full rate.
   - The rate is 2x2 at most in both cases (Arm, above).
 - Measured with the shaders on six camera moves at 30 frames a second (1280x720, posts 1.1 to 9 m away, 8x8 tiles): the
   share of tiles coarser than their own new content allows. The first version took the finest rate of the 3x3 tiles
