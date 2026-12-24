@@ -326,6 +326,7 @@ private:
 			ROLE_ALL,
 			ROLE_RELIEF,
 			ROLE_PLAIN,
+			ROLE_SPRAYED, // A thin shoot inside its own needle sprays, whose image shows the twig too.
 		};
 		LocalVector<uint8_t> part_role;
 		uint8_t role = ROLE_ALL;
