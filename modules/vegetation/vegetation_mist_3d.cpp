@@ -185,16 +185,17 @@ float VegetationMist3D::weather_mist_level() const {
 int VegetationMist3D::_blocks_for(const Vector3 &p_centre) {
 	// NVIDIA Flow's grid is sparse: blocks of 32x16x16 cells are allocated where gas or its air is, from a pool of
 	// max_blocks fixed when the grid is made. Over flat ground the layer (mist_depth, with as much again drifting
-	// up and past) crosses two block rows, and three times that pool held it with the gas drifting past the
-	// cells' edge. Over a slope the layer follows the ground, so under each block footprint (32 cells long) it
-	// stacks over as many more block rows (16 cells tall) as the ground rises there.
+	// up and past) crosses two block rows, and three times that holds it with the gas drifting past the cells' edge.
+	// Where the ground rises, the gas draining down it stands in the block rows (16 cells tall) along the face as
+	// well, once: that margin is there already, and a cliff in the patch must not multiply the whole patch
+	// (docs/ideas/ground-mist.md, "The pool, measured").
 	const float span = 2.0f * mist_range + mist_cell;
 	const float block_long = 32.0f * flow_cell_size;
 	const float block_area = block_long * (16.0f * flow_cell_size);
 	const float block_h = 16.0f * flow_cell_size;
 	const Vector2i mid = mist_key(p_centre, mist_cell);
 	const int r = int(Math::ceil(mist_range / mist_cell));
-	double layers = 0.0;
+	double face = 0.0; // Block rows the ground's rise adds.
 	int n = 0;
 	for (int dz = -r; dz <= r; dz++) {
 		for (int dx = -r; dx <= r; dx++) {
@@ -209,12 +210,12 @@ int VegetationMist3D::_blocks_for(const Vector3 &p_centre) {
 					rise = MAX(rise, Math::abs(gn - g) / step * block_long);
 				}
 			}
-			layers += Math::ceil((rise + 2.0f * mist_depth) / block_h) + 1.0f;
+			face += rise / block_h;
 			n++;
 		}
 	}
-	const float mean_layers = n > 0 ? float(layers / n) : 2.0f;
-	return CLAMP(int(Math::ceil(span * span / block_area * 3.0f * MAX(mean_layers, 2.0f))), 64, 4096);
+	const double layer = MAX(Math::ceil(2.0f * mist_depth / block_h) + 1.0f, 2.0f);
+	return CLAMP(int(Math::ceil(span * span / block_area * (3.0 * layer + 1.5 * face / n))), 64, 4096);
 }
 
 void VegetationMist3D::_apply_flow_settings() {
@@ -323,12 +324,18 @@ void VegetationMist3D::_step(float p_delta) {
 	}
 	const Vector2i mid = mist_key(centre, mist_cell);
 	const int r = int(Math::ceil(mist_range / mist_cell));
-	if (MAX(Math::abs(mid.x - blocks_key.x), Math::abs(mid.y - blocks_key.y)) > r) {
-		// Moved a patch away: grow the pool if this ground needs a quarter more (a new pool restarts the grid, so
-		// only for steeper ground; it never shrinks).
+	// Sized again a patch away. A new pool restarts the grid, so where the walker's mist would blink it only grows, and
+	// only for ground that needs a quarter more. Where none of the gas in the grid is in this patch (the camera jumped,
+	// or there was no mist to see), a pool made for steeper ground goes back too.
+	const bool jumped = MAX(Math::abs(mid.x - last_key.x), Math::abs(mid.y - last_key.y)) > 2 * r;
+	const bool unseen = jumped || clearing <= 0.0f;
+	last_key = mid;
+	const int away = MAX(Math::abs(mid.x - blocks_key.x), Math::abs(mid.y - blocks_key.y));
+	if (away > r) {
 		blocks_key = mid;
 		const int need = _blocks_for(centre);
-		if (need > int(flow->get("max_blocks")) * 5 / 4) {
+		const int have = int(flow->get("max_blocks"));
+		if (need > have * 5 / 4 || (unseen && need < have * 4 / 5)) {
 			flow->set("max_blocks", need);
 		}
 	}
