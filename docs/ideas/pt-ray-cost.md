@@ -51,6 +51,13 @@ price `fragment()` and the lobes only.
 
 `GRASS_DIAG=bounce0` in the grass bench adds the first hit's lights to 3.
 
+**`--set=rendering/pathtracing/leave_out_for_timing:N`** on a shot of docs/bench/landscape: 1 compiles simulated gas out of the
+path tracer's shaders, 2 water and other media, 3 both, though the scene has them (the falls lose their mist, water its depth).
+The difference is what every pixel pays for carrying that code. Offline (RADV, navi31, a scene with plants, the hit groups
+compiled into raygen), raygen takes 234,700 instructions and 265 registers with both, 114,800 and 233 without gas, 31,700 and 191
+without either; the bamboo meadow, which has neither, runs the last one. The log says "left out for timing: gas yes, water yes",
+and `PT_DISPATCH`'s flags carry 0x200000 (gas out) and 0x400000 (media out).
+
 ## Reading it
 
 - "+Bounce 2 Light" near the path tracer's time: the structures are the cost. Then: fewer boxes and triangles a ray.

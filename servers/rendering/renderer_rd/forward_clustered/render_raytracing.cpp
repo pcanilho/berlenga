@@ -10968,8 +10968,34 @@ bool RenderRaytracing::_has_local_lights(const RenderDataRD *p_render_data) {
 	return false;
 }
 
+// rendering/pathtracing/leave_out_for_timing, a setting only benches have, timing only: 1 leaves simulated gas out of the
+// path tracer's shaders though the scene has some, 2 water and other media, 3 both. What the frame gains is what carrying
+// that code costs every pixel (docs/ideas/pt-ray-cost.md).
+static uint32_t _left_out_for_timing() {
+	static uint32_t read_version = 0;
+	static uint32_t flags = 0;
+	const uint32_t version = ProjectSettings::get_singleton()->get_version();
+	if (version == read_version) {
+		return flags;
+	}
+	read_version = version;
+	if (!ProjectSettings::get_singleton()->has_setting("rendering/pathtracing/leave_out_for_timing")) {
+		flags = 0;
+		return flags;
+	}
+	static int logged_bits = -1;
+	const int bits = int(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/leave_out_for_timing")) & 3;
+	flags = ((bits & 1) != 0 ? uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME) : 0u) |
+			((bits & 2) != 0 ? uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA) : 0u);
+	if (bits != logged_bits) {
+		logged_bits = bits;
+		print_line(vformat("Path tracing: left out for timing: gas %s, water %s.", (bits & 1) != 0 ? "yes" : "no", (bits & 2) != 0 ? "yes" : "no"));
+	}
+	return flags;
+}
+
 uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data) {
-	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags();
+	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags() | _left_out_for_timing();
 	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
 		return flags;
 	}
