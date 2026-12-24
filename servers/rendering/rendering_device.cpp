@@ -11251,17 +11251,14 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 				if (async_compute_queue) {
 					async_compute_queue_family = family;
 					if (family != main_queue_family) {
-						// Buffers are shared by both families without ownership transfers (none to lose: buffers
-						// have no compression). Images stay exclusive: async passes may not use them yet.
-						const RDD::CommandQueueFamilyID families[2] = { main_queue_family, family };
-						driver->buffer_set_sharing_queue_families(VectorView<RDD::CommandQueueFamilyID>(families, 2));
-						// Images too where sharing is free: NVIDIA ignores VkSharingMode ("Vulkan dos and don'ts"), so
+						// Buffers are shared below. Images too where sharing is free: NVIDIA ignores VkSharingMode ("Vulkan dos and don'ts"), so
 						// CONCURRENT costs nothing there. Elsewhere CONCURRENT may turn off compression, so images stay
 						// exclusive and passes that use images stay on the main queue (async-sky.md).
 						// RD_ASYNC_COMPUTE_IMAGES=1 shares them on any vendor, for testing.
 						const String images_env = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE_IMAGES");
 						const bool share_images = images_env.is_empty() ? device.vendor == RenderingContextDriver::Vendor::VENDOR_NVIDIA : images_env.to_int() != 0;
 						if (share_images) {
+							const RDD::CommandQueueFamilyID families[2] = { main_queue_family, family };
 							driver->texture_set_sharing_queue_families(VectorView<RDD::CommandQueueFamilyID>(families, 2));
 							async_compute_images_shared = true;
 						}
@@ -11270,6 +11267,13 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 					}
 				}
 			}
+		}
+		// Buffers are shared by every family that touches them, without ownership transfers (none to lose: buffers have no
+		// compression). The transfer family writes their first contents and reads them back (_read_buffers_aside()): were it
+		// left out, what it reads would be undefined on a card where it is a family of its own.
+		{
+			const RDD::CommandQueueFamilyID families[3] = { main_queue_family, transfer_queue_family, async_compute_queue ? async_compute_queue_family : main_queue_family };
+			driver->buffer_set_sharing_queue_families(VectorView<RDD::CommandQueueFamilyID>(families, 3));
 		}
 		if (async_compute_queue) {
 			// One queue per long-lived lane: the AS batch takes the first, the sky its own where there is one, the fog and the screen-space

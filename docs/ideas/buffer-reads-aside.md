@@ -26,7 +26,10 @@ sends new meshes and textures to the card that way (transfer workers, from Godot
   in place. Meshes that aren't skinned or edited all qualify.
 - **Contents still on their way**: a buffer made in this frame is waiting in a transfer worker's command buffer. That one is
   sent off and waited for first.
-- **Sharing**: buffers are made for both queue families (`VK_SHARING_MODE_CONCURRENT`), so none changes hands.
+- **Sharing**: buffers are made for every queue family that touches them (`VK_SHARING_MODE_CONCURRENT`), so none changes
+  hands. The transfer family was missing from that list, and with async compute off there was no list: on a card where it is
+  a family of its own (NVIDIA, AMD) what it reads would be undefined by Vulkan's rules. `RenderingDevice::initialize()` now
+  names it always. Lavapipe has one family, so no cloud test shows this.
 - **A card with one queue** (many phones): the copy is a submission of its own. It runs behind the frames already sent, but
   the frame being recorded stays whole.
 - **Direct3D 12 without enhanced barriers** keeps the old way: it moves a buffer between states to copy it, which a copy queue
