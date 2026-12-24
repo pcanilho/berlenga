@@ -6,6 +6,7 @@
 #   eye     sun, through a camera with an exposure of its own
 #   coat    the same balls with clear coat, painted dark: the coat's reflection
 #   fog     a far wall in depth fog that takes its color from the sky (fog_aerial_perspective)
+#   gold   gold of four roughnesses under a sun and an even sky: rough metal must not lose light
 #   probe   a closed white room with three lamps of 20, seen through a reflection probe that also gives the ambient light
 #   layer   a sky shader whose half resolution pass writes a ramp of alpha, as clouds write their opacity
 #   layer4  the same at quarter resolution
@@ -25,6 +26,7 @@ var _sky := Sky.new()
 var _cam := Camera3D.new()
 var _eye := CameraAttributesPractical.new()
 var _room := Node3D.new()
+var _sun := DirectionalLight3D.new()
 var _wall := MeshInstance3D.new()
 var _balls: Array[StandardMaterial3D] = []
 
@@ -35,7 +37,7 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var parts := a.trim_prefix("--").split("=", true, 1)
 		_args[parts[0]] = parts[1] if parts.size() > 1 else "1"
-	_shots = _arg("shots", "sun,soft,eye,coat,fog,probe,layer,layer4").split(",", false)
+	_shots = _arg("shots", "sun,soft,eye,coat,fog,gold,probe,layer,layer4").split(",", false)
 	_cam.position = Vector3(0, 0.6, 4.2)
 	_cam.fov = 50.0
 	add_child(_cam)
@@ -66,6 +68,8 @@ func _ready() -> void:
 	_wall.scale = Vector3(60, 12, 1)
 	_wall.position = Vector3(0, 0, -40)
 	add_child(_wall)
+	_sun.rotation_degrees = Vector3(-35, -40, 0)
+	add_child(_sun)
 	_add_room()
 	_next_shot()
 
@@ -139,18 +143,21 @@ func _next_shot() -> void:
 	var s := _shots[_shot]
 	if s.begins_with("layer"):
 		_sky.sky_material = _layer_sky(s == "layer4")
-	elif s in ["soft", "fog"]:
+	elif s in ["soft", "fog", "gold"]:
 		_sky.sky_material = _picture_sky(5.0, 4.0)
 	else:
 		_sky.sky_material = _picture_sky(2000.0, 0.6)
-	_env.background_energy_multiplier = 0.35 if s in ["soft", "fog"] else (0.25 if s == "sun" else 1.0)
+	_env.background_energy_multiplier = 0.35 if s in ["soft", "fog"] else 0.15 if s == "gold" else (0.25 if s == "sun" else 1.0)
 	_env.fog_enabled = s == "fog"
 	_cam.attributes = _eye if s == "eye" else null
 	_wall.visible = s == "fog"
 	_room.visible = s == "probe"
-	for mat in _balls:
+	_sun.visible = s == "gold"
+	for i in 4:
+		var mat := _balls[i]
 		mat.clearcoat_enabled = s == "coat"
-		mat.albedo_color = Color(0.02, 0.02, 0.02) if s == "coat" else Color.WHITE
+		mat.albedo_color = Color(0.02, 0.02, 0.02) if s == "coat" else (Color(1.0, 0.86, 0.57) if s == "gold" else Color.WHITE)
+		mat.metallic = 1.0 if i < 3 or s == "gold" else 0.0
 
 func _process(_delta: float) -> void:
 	if _shot >= _shots.size():

@@ -481,6 +481,33 @@ $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/sm
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/sky_light/project.godot ]; then
+	echo "== smoke: light from the sky and from reflection probes (Mobile against Forward+)"
+	BAD_L='SCRIPT ERROR|Error compiling|undeclared identifier|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer|octmap)'
+	bench_snapshot docs/bench/sky_light
+	l_fail=""
+	for method in mobile forward_plus; do
+		log="$OUT/smoke_sky_light_$method.log"
+		launch_watched 900 300 "$log" "$BAD_L" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/sky_light \
+			--rendering-driver vulkan --rendering-method $method --resolution 480x270 --fixed-fps 30 -- --out="$OUT/smoke_sky_light_$method"
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_L" "$log" || ! grep -q '^SKY_LIGHT done' "$log"; then
+			l_fail="$l_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/sky_light
+	# Every shot agrees at 41 dB or more. With 10-bit maps that end at 2: sun 23, eye 20, probe 12; a sky layer's alpha in two
+	# bits 22; fog and clear coat with half the sky's light 24 and 30; rough metal without its second bounce 31 to 35.
+	cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_sky_light_mobile" "$OUT/smoke_sky_light_forward_plus" sun soft eye coat fog gold probe layer layer4 --min-psnr 38)"
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' FAIL' && l_fail="$l_fail stills"
+	if [ -n "$l_fail" ]; then
+		result FAIL "smoke light from the sky and reflection probes:$l_fail (see $OUT/smoke_sky_light_*.log)"
+	else
+		result PASS "smoke light from the sky and reflection probes (9 stills against Forward+)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_parity/project.godot ]; then
 	echo "== smoke: hair, strands, HLOD impostors, see-through cards and weather haze, Mobile against Forward+ (lavapipe)"
 	bench_snapshot docs/bench/mobile_parity
