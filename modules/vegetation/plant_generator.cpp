@@ -7498,7 +7498,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 			inside[i] = margin >= 0.0f;
 		}
 	}
-	// Normal map from the height (tangent space, Godot's +Y up convention).
+	// Normal map from the height (tangent space, Godot's +Y up convention: up in the image, where V falls).
 	const float strength = 2.2f;
 	for (int y = 0; y < res; y++) {
 		for (int x = 0; x < res; x++) {
@@ -7506,7 +7506,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 			const float hr = height[y * res + MIN(x + 1, res - 1)];
 			const float hd = height[MAX(y - 1, 0) * res + x];
 			const float hu = height[MIN(y + 1, res - 1) * res + x];
-			const Vector3 n = Vector3((hl - hr) * strength, (hd - hu) * strength, 1.0f).normalized();
+			const Vector3 n = Vector3((hl - hr) * strength, (hu - hd) * strength, 1.0f).normalized();
 			const int i = y * res + x;
 			nw[i * 3 + 0] = uint8_t(CLAMP(int((n.x * 0.5f + 0.5f) * 255.0f), 0, 255));
 			nw[i * 3 + 1] = uint8_t(CLAMP(int((n.y * 0.5f + 0.5f) * 255.0f), 0, 255));
@@ -7612,7 +7612,7 @@ PlantGenerator::TextureSet PlantGenerator::_bake_moss_texture(uint32_t p_seed) c
 			const float hr = hgt[y * res + (x + 1) % res];
 			const float hd = hgt[((y + res - 1) % res) * res + x];
 			const float hu = hgt[((y + 1) % res) * res + x];
-			const Vector3 n = Vector3((hl - hr) * strength, (hd - hu) * strength, 1.0f).normalized();
+			const Vector3 n = Vector3((hl - hr) * strength, (hu - hd) * strength, 1.0f).normalized();
 			const int i = y * res + x;
 			nw[i * 3 + 0] = uint8_t(CLAMP(int((n.x * 0.5f + 0.5f) * 255.0f), 0, 255));
 			nw[i * 3 + 1] = uint8_t(CLAMP(int((n.y * 0.5f + 0.5f) * 255.0f), 0, 255));
@@ -10257,6 +10257,7 @@ Array PlantGenerator::make_climber_leaves(int p_climber, int p_variants) {
 		arrays[Mesh::ARRAY_TEX_UV2] = b.uv2s;
 		arrays[Mesh::ARRAY_COLOR] = b.colors;
 		arrays[Mesh::ARRAY_INDEX] = b.indices;
+		_texture_tangents(arrays);
 		Ref<ArrayMesh> m;
 		m.instantiate();
 		m->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
@@ -10265,6 +10266,78 @@ Array PlantGenerator::make_climber_leaves(int p_climber, int p_variants) {
 		out.push_back(m);
 	}
 	return out;
+}
+
+// Per-vertex tangents along U for a surface whose normal map follows its UVs (Lengyel 2001, "Computing tangent space
+// basis vectors for an arbitrary mesh", one per vertex as the surface shares them), W as SurfaceTool::generate_tangents()
+// sets it: cross(normal, tangent) * W points up in the texture, against V. Without them the engine makes up tangents from
+// the normals alone, and a leaf's veins are lit from any side. p_lods: vertices only a level uses are found there.
+void PlantGenerator::_texture_tangents(Array &r_arrays, const Dictionary &p_lods) {
+	const PackedVector3Array verts = r_arrays[Mesh::ARRAY_VERTEX];
+	const PackedVector3Array normals = r_arrays[Mesh::ARRAY_NORMAL];
+	const PackedVector2Array uvs = r_arrays[Mesh::ARRAY_TEX_UV];
+	const int count = verts.size();
+	if (count == 0 || normals.size() != count || uvs.size() != count) {
+		return;
+	}
+	LocalVector<Vector3> along_u, along_v;
+	LocalVector<bool> found;
+	along_u.resize_initialized(count);
+	along_v.resize_initialized(count);
+	found.resize_initialized(count);
+	auto add = [&](const PackedInt32Array &p_indices) {
+		LocalVector<int> touched;
+		for (int i = 0; i + 2 < p_indices.size(); i += 3) {
+			const int v[3] = { p_indices[i], p_indices[i + 1], p_indices[i + 2] };
+			const Vector3 e1 = verts[v[1]] - verts[v[0]];
+			const Vector3 e2 = verts[v[2]] - verts[v[0]];
+			const Vector2 d1 = uvs[v[1]] - uvs[v[0]];
+			const Vector2 d2 = uvs[v[2]] - uvs[v[0]];
+			const real_t det = d1.cross(d2);
+			if (Math::abs(det) < 1e-12) {
+				continue; // No area in the texture: it says nothing about U.
+			}
+			// Larger triangles count for more.
+			const real_t area = e1.cross(e2).length();
+			const Vector3 u = ((e1 * d2.y - e2 * d1.y) / det).normalized() * area;
+			const Vector3 w = ((e2 * d1.x - e1 * d2.x) / det).normalized() * area;
+			for (int k : v) {
+				if (!found[k]) {
+					along_u[k] += u;
+					along_v[k] += w;
+					touched.push_back(k);
+				}
+			}
+		}
+		for (int k : touched) {
+			found[k] = true;
+		}
+	};
+	add(r_arrays[Mesh::ARRAY_INDEX]);
+	for (const Variant &key : p_lods.get_key_list()) {
+		add(p_lods[key]);
+	}
+	PackedFloat32Array tangents;
+	tangents.resize(count * 4);
+	float *tw = tangents.ptrw();
+	for (int i = 0; i < count; i++) {
+		const Vector3 n = normals[i].normalized();
+		Vector3 t = along_u[i] - n * n.dot(along_u[i]);
+		if (t.length_squared() < 1e-20) {
+			t = n.get_any_perpendicular();
+		}
+		t.normalize();
+		tw[i * 4 + 0] = t.x;
+		tw[i * 4 + 1] = t.y;
+		tw[i * 4 + 2] = t.z;
+		tw[i * 4 + 3] = n.cross(t).dot(along_v[i]) > 0.0f ? -1.0f : 1.0f;
+	}
+	r_arrays[Mesh::ARRAY_TANGENT] = tangents;
+}
+
+bool PlantGenerator::_has_normal_map(const Ref<Material> &p_material) {
+	const Ref<ShaderMaterial> m = p_material;
+	return m.is_valid() && Ref<Texture2D>(m->get_shader_parameter("normal_tex")).is_valid();
 }
 
 // Transmittance over reflectance of a fresh leaf (PROSPECT, see _bake_leaf_texture()), linear.
@@ -12153,6 +12226,9 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		}
 		// Trample and snow (not the wind): stiffer the bigger and woodier, bramble canes and bracken stipes.
 		mat->set_shader_parameter("stiffness", _stiffness());
+		if (_has_normal_map(mat)) {
+			_texture_tangents(arrays);
+		}
 		im->add_surface(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), mat, names[s]);
 		surface_builder.push_back(s);
 	}
@@ -12182,6 +12258,9 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				const uint64_t flags = uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
 				Array arr = cs->arrays.duplicate();
 				Dictionary lod_map = cs->lods.duplicate();
+				if (_has_normal_map(im->get_surface_material(i))) {
+					_texture_tangents(arr, lod_map);
+				}
 				SurfaceTool::order_arrays_for_clusters(arr, lod_map);
 				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i), flags);
 			} else {
@@ -12199,6 +12278,9 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 				if (!card_surfaces.is_empty()) {
 					arr[Mesh::ARRAY_CUSTOM0] = Variant(); // A card surface that kept meshoptimizer's chain.
 					flags = 0;
+				}
+				if (_has_normal_map(im->get_surface_material(i))) {
+					_texture_tangents(arr, lod_map); // The levels may have added vertices.
 				}
 				SurfaceTool::order_arrays_for_clusters(arr, lod_map);
 				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i), flags);
@@ -13326,6 +13408,9 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 				arr[Mesh::ARRAY_CUSTOM0] = c0;
 			} else if (shaded) {
 				arr[Mesh::ARRAY_CUSTOM0] = c0_bytes;
+			}
+			if (_has_normal_map(part_mat)) {
+				_texture_tangents(arr);
 			}
 			out->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr, Array(), Dictionary(), has_c0 ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA_FLOAT) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : (shaded ? uint64_t(Mesh::ARRAY_CUSTOM_RGBA8_UNORM) << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT : 0));
 			if (r_arrays) {

@@ -340,6 +340,8 @@ private:
 	static int _card_row_lods(const CardBlades &p_blades, int p_indices, float p_until, const LocalVector<int> &p_flat, const LocalVector<int> &p_flat_start, const LocalVector<float> &p_flat_errors, CardSurface &r_cards);
 	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
 	static Dictionary _feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes, float p_lean);
+	static void _texture_tangents(Array &r_arrays, const Dictionary &p_lods = Dictionary());
+	static bool _has_normal_map(const Ref<Material> &p_material);
 	Vector2 _wind_bend() const;
 	float _stiffness() const;
 	float _level_lean() const;
