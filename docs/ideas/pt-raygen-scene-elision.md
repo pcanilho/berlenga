@@ -135,6 +135,9 @@ frame it lights is already traced with it. update_scene_ubo() leaves positional 
 while the traced variant has no code for them, so the weights always match the code. Ray-traced GI keeps the code in, as
 for gas and water. On CPU devices, which hold no second variant ready, a light that arrives builds one.
 
+The variants that run beside the trace stand by with it: the transparents' light grid and indirect reuse's passes. Without
+them a lamp, water or gas that came back left transparents with the raster lights until the grid's variant was built.
+
 One case differs: a glowing material loaded more than five minutes before anything wears it. In the one frame it is
 first drawn its light is found by bounce rays alone, as with emissive_lights off (0.6% darker in the test's one frame).
 
