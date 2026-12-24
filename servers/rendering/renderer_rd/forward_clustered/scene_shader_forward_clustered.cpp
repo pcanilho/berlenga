@@ -1723,6 +1723,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["IN_ANY_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_STOCHASTIC_FILTERING)";
 		actions.renames["STOCHASTIC_RANDOM"] = "stochastic_random()";
+		actions.renames["IN_RT_CAGE"] = "SHADER_IN_RT_CAGE"; // True only in the path tracer's cage corner captures (rt_capture_inc.glsl).
 		actions.renames["IN_RT_REST"] = "SHADER_IN_RT_REST"; // True only in the path tracer's rest captures (rt_capture_inc.glsl).
 		actions.renames["IN_CLUSTER_PAGES"] = "in_cluster_pages"; // True in the paged mesh variants (scene_forward_clustered_inc.glsl).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";

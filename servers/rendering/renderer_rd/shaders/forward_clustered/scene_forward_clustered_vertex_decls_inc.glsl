@@ -58,8 +58,10 @@ mat4 assembly_part_rows() {
 #endif
 #ifdef MODE_RT_CAPTURE
 #define SHADER_IN_RT_REST rt_capture_in_rest()
+#define SHADER_IN_RT_CAGE rt_capture_in_cage()
 #else
 #define SHADER_IN_RT_REST false
+#define SHADER_IN_RT_CAGE false
 #endif
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
 #ifdef MODE_RENDER_MATERIAL

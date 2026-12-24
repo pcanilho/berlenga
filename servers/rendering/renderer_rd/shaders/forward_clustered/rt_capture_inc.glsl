@@ -38,6 +38,9 @@ struct RTCaptureDraw {
 // The rest record pass: vertex 0 of each copy writes 16 words at position_offset + copy * 16, its RT_REST_TRANSFORM's
 // rows then RT_REST_VARIANT, and nothing else is written (render_raytracing.cpp, _collect_rest_records).
 #define RT_CAPTURE_FLAG_RECORDS (1u << 4)
+// IN_RT_CAGE is true in this draw: its points are the corners of a tetrahedral cage (docs/ideas/tetrahedral-cages.md),
+// off the mesh, each with the vertex() inputs of the mesh vertex nearest to it.
+#define RT_CAPTURE_FLAG_IN_CAGE (1u << 5)
 
 // Indexed by draw_call.instance_index so the push constant layout stays untouched.
 layout(set = RT_CAPTURE_UNIFORM_SET, binding = 0, std430) restrict readonly buffer RTCaptureParams {
@@ -91,6 +94,10 @@ vec2 rt_capture_tangent_to_oct(vec3 p_t, float p_sign) {
 
 bool rt_capture_in_rest() {
 	return bool(rt_capture_params.data[draw_call.instance_index].flags & RT_CAPTURE_FLAG_IN_REST);
+}
+
+bool rt_capture_in_cage() {
+	return bool(rt_capture_params.data[draw_call.instance_index].flags & RT_CAPTURE_FLAG_IN_CAGE);
 }
 
 bool rt_capture_records() {

@@ -82,6 +82,7 @@ void main() {
 #define SHADER_IN_PATH_TRACER false
 #endif
 #define SHADER_IN_RT_REST false
+#define SHADER_IN_RT_CAGE false
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..4 go to the attachments.
 #ifdef MODE_RENDER_MATERIAL
 #define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)

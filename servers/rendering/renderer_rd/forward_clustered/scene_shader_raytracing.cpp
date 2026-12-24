@@ -4549,6 +4549,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		// texture choice is one more dimension of it. Read once, when the shaders are built.
 		actions.renames["STOCHASTIC_FILTERING"] = bool(GLOBAL_GET("rendering/textures/stochastic_filtering")) ? "true" : "false";
 		actions.renames["STOCHASTIC_RANDOM"] = "rt_stochastic_random"; // raytracing_custom_globals_inc.glsl
+		actions.renames["IN_RT_CAGE"] = "false"; // A hit is on the mesh, never on a cage corner.
 		actions.renames["IN_RT_REST"] = "rt_in_rest"; // A rested copy's hit runs vertex() on its own record at rest.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
