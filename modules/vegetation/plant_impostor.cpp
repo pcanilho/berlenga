@@ -1490,20 +1490,18 @@ uniform bool hashed_cut = false; // cut by a stable hash, each pixel kept with t
 // Packed: a material has 32 varyings with the engine's own.
 varying vec4 v_quad_uv0; // xy: metres on the quad, in the plant's space; zw: the point in frame 0
 varying vec4 v_uv12; // the point in frames 1 and 2
-varying flat vec4 v_f01; // the three nearest frames
-varying flat vec2 v_f2;
+varying flat vec4 v_f01; // the three nearest frames, with v_d0.w and v_d1.w
 varying flat vec4 v_w; // the three frames' weights; w: vegetation_light_of()
-varying flat vec3 v_d0; // the frames' directions, turned as the plant is (world, unnormalised)
-varying flat vec3 v_d1;
+varying flat vec4 v_d0; // the frames' directions, turned as the plant is (world, unnormalised); w: the third frame's x
+varying flat vec4 v_d1; // w: its y
 varying flat vec3 v_d2;
 varying vec3 v_world;
 // The plant's own transform, from vertex(): in a MultiMesh the MODEL_MATRIX of fragment() is the node's alone, so read
 // there it lit every plant as if it had never been turned.
 varying flat vec4 v_root; // the root (world); w: metres to a metre of the plant's space, with its far scale
-varying flat vec3 v_nx; // the plant's normals to the world's (the inverse transpose, for a crown stretched to a surveyed one)
-varying flat vec3 v_ny;
-varying flat vec3 v_nz;
-varying flat vec3 v_tone;
+varying flat vec4 v_nx; // the plant's normals to the world's (the inverse transpose, for a crown stretched to a surveyed one); w: the crown's tone
+varying flat vec4 v_ny;
+varying flat vec4 v_nz;
 varying flat vec3 v_tint;
 #ifdef FILTERED_LIGHT
 varying float v_spread; // the length of the mean normal (fragment to light)
@@ -1581,15 +1579,16 @@ void vertex() {
 	vec2 g = (hemi_encode(view_d) * 0.5 + 0.5) * frames - 0.5;
 	vec2 base = clamp(floor(g), vec2(0.0), vec2(frames - 2.0));
 	vec2 f = clamp(g - base, 0.0, 1.0);
+	vec2 f2;
 	if (f.x + f.y <= 1.0) {
 		v_f01.xy = base;
 		v_f01.zw = base + vec2(1.0, 0.0);
-		v_f2 = base + vec2(0.0, 1.0);
+		f2 = base + vec2(0.0, 1.0);
 		v_w.xyz = vec3(1.0 - f.x - f.y, f.x, f.y);
 	} else {
 		v_f01.xy = base + vec2(1.0, 1.0);
 		v_f01.zw = base + vec2(1.0, 0.0);
-		v_f2 = base + vec2(0.0, 1.0);
+		f2 = base + vec2(0.0, 1.0);
 		v_w.xyz = vec3(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x);
 	}
 	vec3 d0;
@@ -1597,14 +1596,14 @@ void vertex() {
 	vec3 d2;
 	v_quad_uv0.zw = frame_uv(v_f01.xy, p, ray, d0);
 	v_uv12.xy = frame_uv(v_f01.zw, p, ray, d1);
-	v_uv12.zw = frame_uv(v_f2, p, ray, d2);
-	v_d0 = mat3(MODEL_MATRIX) * d0;
-	v_d1 = mat3(MODEL_MATRIX) * d1;
+	v_uv12.zw = frame_uv(f2, p, ray, d2);
+	v_d0 = vec4(mat3(MODEL_MATRIX) * d0, f2.x);
+	v_d1 = vec4(mat3(MODEL_MATRIX) * d1, f2.y);
 	v_d2 = mat3(MODEL_MATRIX) * d2;
 	mat3 to_normal = transpose(to_local);
-	v_nx = to_normal[0];
-	v_ny = to_normal[1];
-	v_nz = to_normal[2];
+	v_nx.xyz = to_normal[0];
+	v_ny.xyz = to_normal[1];
+	v_nz.xyz = to_normal[2];
 
 	// The plant's mean lean in the wind, as its mesh leans: the source's measured bend (PlantGenerator's plant_lean()),
 	// each point turned about the root by the lean times its share of the height, as the mesh's parts are.
@@ -1634,7 +1633,10 @@ void vertex() {
 	crown_h ^= crown_h >> 13u;
 	float crown_v = float(crown_h & 1023u) / 1023.0;
 	float crown_u = float((crown_h >> 10u) & 1023u) / 1023.0;
-	v_tone = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
+	vec3 crown = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
+	v_nx.w = crown.x;
+	v_ny.w = crown.y;
+	v_nz.w = crown.z;
 	v_tint = instance_tint ? COLOR.rgb : vec3(1.0);
 }
 
@@ -1678,6 +1680,7 @@ float hashed_threshold(vec2 q, float p_size, uint p_seed) {
 }
 
 void fragment() {
+	vec2 f2 = vec2(v_d0.w, v_d1.w);
 	// One set of derivatives for all three frames: they map the quad alike.
 	vec2 dx = dFdx(v_quad_uv0.zw);
 	vec2 dy = dFdy(v_quad_uv0.zw);
@@ -1687,13 +1690,13 @@ void fragment() {
 	STREAMING_UV = (v_f01.xy + v_quad_uv0.zw) / frames;
 	vec4 a0 = frame_tex(impostor_albedo, v_f01.xy, v_quad_uv0.zw, dx, dy, edge);
 	vec4 a1 = frame_tex(impostor_albedo, v_f01.zw, v_uv12.xy, dx, dy, edge);
-	vec4 a2 = frame_tex(impostor_albedo, v_f2, v_uv12.zw, dx, dy, edge);
+	vec4 a2 = frame_tex(impostor_albedo, f2, v_uv12.zw, dx, dy, edge);
 	vec3 cw = v_w.xyz * vec3(a0.a, a1.a, a2.a);
 	float cover = cw.x + cw.y + cw.z;
 	vec3 wn = cw / max(cover, 1e-4);
 	vec4 b0 = frame_tex(impostor_normal, v_f01.xy, v_quad_uv0.zw, dx, dy, edge);
 	vec4 b1 = frame_tex(impostor_normal, v_f01.zw, v_uv12.xy, dx, dy, edge);
-	vec4 b2 = frame_tex(impostor_normal, v_f2, v_uv12.zw, dx, dy, edge);
+	vec4 b2 = frame_tex(impostor_normal, f2, v_uv12.zw, dx, dy, edge);
 	vec3 albedo = a0.rgb * wn.x + a1.rgb * wn.y + a2.rgb * wn.z;
 	float sky_vis = 1.0;
 	float leaves_left = 1.0;
@@ -1701,7 +1704,7 @@ void fragment() {
 	if (has_shade) {
 		vec4 s0 = frame_tex(impostor_shade, v_f01.xy, v_quad_uv0.zw, dx, dy, edge);
 		vec4 s1 = frame_tex(impostor_shade, v_f01.zw, v_uv12.xy, dx, dy, edge);
-		vec4 s2 = frame_tex(impostor_shade, v_f2, v_uv12.zw, dx, dy, edge);
+		vec4 s2 = frame_tex(impostor_shade, f2, v_uv12.zw, dx, dy, edge);
 		vec2 shade_s = s0.rg * wn.x + s1.rg * wn.y + s2.rg * wn.z;
 		sky_vis = shade_s.x;
 		float tone = shade_s.y;
@@ -1716,7 +1719,7 @@ void fragment() {
 			leaves_left = left;
 			tone = share * left * leaf_tone;
 		}
-		albedo *= mix(vec3(1.0), v_tone, vec3(tone));
+		albedo *= mix(vec3(1.0), vec3(v_nx.w, v_ny.w, v_nz.w), vec3(tone));
 		spread = vec3(s0.b, s1.b, s2.b);
 	}
 	albedo = vegetation_light_tint(albedo * v_tint, v_w.w);
@@ -1728,9 +1731,9 @@ void fragment() {
 	v_sun = vec4(0.0);
 	v_facing = vec4(0.0);
 	if (has_sun) {
-		vec4 u = frame_tex(impostor_sun, v_f01.xy, v_quad_uv0.zw, dx, dy, edge) * wn.x + frame_tex(impostor_sun, v_f01.zw, v_uv12.xy, dx, dy, edge) * wn.y + frame_tex(impostor_sun, v_f2, v_uv12.zw, dx, dy, edge) * wn.z;
-		vec4 c = frame_tex(impostor_sun_facing, v_f01.xy, v_quad_uv0.zw, dx, dy, edge) * wn.x + frame_tex(impostor_sun_facing, v_f01.zw, v_uv12.xy, dx, dy, edge) * wn.y + frame_tex(impostor_sun_facing, v_f2, v_uv12.zw, dx, dy, edge) * wn.z;
-		mat3 to_view = mat3(VIEW_MATRIX) * mat3(v_nx, v_ny, v_nz) / length(v_nx);
+		vec4 u = frame_tex(impostor_sun, v_f01.xy, v_quad_uv0.zw, dx, dy, edge) * wn.x + frame_tex(impostor_sun, v_f01.zw, v_uv12.xy, dx, dy, edge) * wn.y + frame_tex(impostor_sun, f2, v_uv12.zw, dx, dy, edge) * wn.z;
+		vec4 c = frame_tex(impostor_sun_facing, v_f01.xy, v_quad_uv0.zw, dx, dy, edge) * wn.x + frame_tex(impostor_sun_facing, v_f01.zw, v_uv12.xy, dx, dy, edge) * wn.y + frame_tex(impostor_sun_facing, f2, v_uv12.zw, dx, dy, edge) * wn.z;
+		mat3 to_view = mat3(VIEW_MATRIX) * mat3(v_nx.xyz, v_ny.xyz, v_nz.xyz) / length(v_nx.xyz);
 		vec3 g = u.gba * 4.0 - 2.0;
 		v_sun = vec4(to_view * g, u.r - 0.5 * g.y);
 		g = c.gba * 4.0 - 2.0;
@@ -1751,14 +1754,14 @@ void fragment() {
 	}
 	bool ortho = PROJECTION_MATRIX[3][3] == 1.0;
 	vec3 ray = ortho ? vec3(0.0, 0.0, -1.0) : normalize(VERTEX);
-	vec3 d_view = normalize((VIEW_MATRIX * vec4(v_d0 * wn.x + v_d1 * wn.y + v_d2 * wn.z, 0.0)).xyz);
+	vec3 d_view = normalize((VIEW_MATRIX * vec4(v_d0.xyz * wn.x + v_d1.xyz * wn.y + v_d2 * wn.z, 0.0)).xyz);
 	float along = max(dot(-ray, d_view), 0.2);
 	vec3 surface = VERTEX - ray * depth_local / along;
 #ifdef FILTERED_LIGHT
 	if (IN_SHADOW_PASS && has_sun) {
 		// A crown's own shade is in impostor_sun: it casts from where the light leaves its box, so on the ground (the
 		// box's floor) and on what stands behind, never on itself.
-		mat3 to_plant = mat3(v_nx, v_ny, v_nz) / max(v_root.w * length(v_nx), 1e-6); // the far scale out too
+		mat3 to_plant = mat3(v_nx.xyz, v_ny.xyz, v_nz.xyz) / max(v_root.w * length(v_nx.xyz), 1e-6); // the far scale out too
 		vec3 q = ((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz - v_root.xyz) * to_plant - centre;
 		vec3 l = (mat3(INV_VIEW_MATRIX) * ray) * to_plant; // plant units a metre along the ray
 		l = mix(l, vec3(1e-6), lessThan(abs(l), vec3(1e-6)));
@@ -1772,7 +1775,7 @@ void fragment() {
 	// and would be in its own shadow).
 	LIGHT_VERTEX = depth_offset ? surface : VERTEX;
 
-	vec3 n_world = normalize(v_nx * n_local.x + v_ny * n_local.y + v_nz * n_local.z);
+	vec3 n_world = normalize(v_nx.xyz * n_local.x + v_ny.xyz * n_local.y + v_nz.xyz * n_local.z);
 	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
 	float rough = roughness;
 	float metallic = 0.0;
