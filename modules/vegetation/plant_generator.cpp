@@ -9414,6 +9414,7 @@ void instance_state() {
 		}
 	}
 	STATE_1 = vec4(grass_ground_opened(root.xz), snow_p);
+	STATE_1.z = clamp(STATE_1.z, -PLANT_LIFT, PLANT_SINK); // As far as the culling box allows for: the cull moves a part by it.
 	vec4 fire_v = fire_state_at(root.xz);
 	vec2 sway = plant_sway_envelope(ws, TIME);
 	if (one_organ) {
