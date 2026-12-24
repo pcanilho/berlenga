@@ -3485,13 +3485,6 @@ void Landscape3D::_touch(int p_chunk) {
 	}
 }
 
-// Picks a level and edge mask per drawn chunk (target_lod, target_mask), the quadtree tiles drawn (target_tiles),
-// and marks in need which unread chunks the view needs read in full. Returns true when every target mesh is built.
-//
-// The work follows the view, not the world: top-down through the quadtree, a tile whose worst chunk error at the
-// tile's nearest point is under the stricter threshold has every chunk at its coarsest level whatever it showed
-// before, so only the chunks in the other tiles are picked one by one ("active"). Per-chunk arrays hold their
-// defaults (coarsest level, no mask, unread or read) everywhere else and only the entries touched are reset.
 // lod_error at the quality level's geometry scale, the one every mesh's LOD threshold takes
 // (rendering/mesh_lod/lod_change/quality_scale: RenderingQuality's geometry level). Only upwards: Ultra's 0 means
 // "every mesh whole", which for ground to the horizon would be the full grid; lod_error is its finest. True when it
@@ -3503,6 +3496,13 @@ bool Landscape3D::_read_lod_quality() {
 	return changed;
 }
 
+// Picks a level and edge mask per drawn chunk (target_lod, target_mask), the quadtree tiles drawn (target_tiles),
+// and marks in need which unread chunks the view needs read in full. Returns true when every target mesh is built.
+//
+// The work follows the view, not the world: top-down through the quadtree, a tile whose worst chunk error at the
+// tile's nearest point is under the stricter threshold has every chunk at its coarsest level whatever it showed
+// before, so only the chunks in the other tiles are picked one by one ("active"). Per-chunk arrays hold their
+// defaults (coarsest level, no mask, unread or read) everywhere else and only the entries touched are reset.
 bool Landscape3D::_pick_lods(const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height) {
 	uint64_t pt = OS::get_singleton()->get_ticks_usec();
 	auto mark = [&](int p_part) { // pick_parts_usec: where a pick's time goes
