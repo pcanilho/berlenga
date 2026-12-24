@@ -94,6 +94,7 @@
 #include "render_forward_clustered_pt.h"
 
 #include "core/config/project_settings.h"
+#include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
@@ -105,6 +106,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_default.h" // IWYU pragma: keep. RENDER_TIMESTAMP macro uses RSG.
 
 #ifdef __GLIBC__
@@ -1894,7 +1896,7 @@ void RenderForwardClusteredPT::_rt_gi_ensure_images(RenderSceneBuffersRD *p_rend
 	if (p_render_buffers->has_texture(RB_SCOPE_RT_GI, names[0])) {
 		return;
 	}
-	const uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	const uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
 	for (const StringName &name : names) {
 		RID t = p_render_buffers->create_texture(RB_SCOPE_RT_GI, name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, p_block_size);
 		RD::get_singleton()->texture_clear(t, Color(0, 0, 0, 0), 0, 1, 0, 1);
@@ -1904,6 +1906,36 @@ void RenderForwardClusteredPT::_rt_gi_ensure_images(RenderSceneBuffersRD *p_rend
 		RID t = p_render_buffers->create_texture(RB_SCOPE_RT_GI, name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, Size2i(p_block_size.x, p_diffuse_rows));
 		RD::get_singleton()->texture_clear(t, Color(0, 0, 0, 0), 0, 1, 0, 1);
 	}
+}
+
+// How far the gather reaches, for the PERF_FEATURES line: the history length of every block (_rt_gi_denoise_and_resolve()).
+void RenderForwardClusteredPT::_rt_gi_history_read(const PackedByteArray &p_data, int64_t p_stride, const Size2i &p_blocks, int32_t p_spec_rows, int32_t p_max_frames) {
+	const uint16_t *half = reinterpret_cast<const uint16_t *>(p_data.ptr());
+	const int64_t rows = p_data.size() / (p_stride * 4 * int64_t(sizeof(uint16_t)));
+	int64_t lit = 0;
+	int64_t missing = 0;
+	int64_t converged = 0;
+	int64_t reflections = 0;
+	for (int64_t y = 0; y < rows; y++) {
+		const bool reflection = y >= p_spec_rows;
+		if ((reflection ? y - p_spec_rows : y) >= p_blocks.y) {
+			continue;
+		}
+		for (int64_t x = 0; x < p_blocks.x; x++) {
+			const float length = Math::half_to_float(half[(y * p_stride + x) * 4 + 3]);
+			if (reflection) {
+				reflections += length > 0.0f;
+				continue;
+			}
+			lit += length > 0.0f;
+			missing += length < 0.0f;
+			converged += length >= float(p_max_frames);
+		}
+	}
+	perf_feature_set(PERF_RT_GI_BLOCKS, lit);
+	perf_feature_set(PERF_RT_GI_MISSING, missing);
+	perf_feature_set(PERF_RT_GI_FULL_PERCENT, lit > 0 ? 100 * converged / lit : 0);
+	perf_feature_set(PERF_RT_GI_REFLECTION_BLOCKS, reflections);
 }
 
 bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, const Color &p_default_bg_color) {
@@ -2066,6 +2098,8 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
 		return false;
 	}
+	perf_feature_add(PERF_RT_GI_FRAMES, 1);
+	perf_feature_add(PERF_RT_GI_STAND_INS, stand_in != own_flags ? 1 : 0);
 	RD::get_singleton()->draw_command_end_label();
 	return true;
 }
@@ -2193,6 +2227,10 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	// The block passes cover the reflection half too (the shader keeps each pass to its own half).
 	const Size2i extent(p_blocks.x, p_blocks.y * (p_reflections ? 2 : 1));
 	run(Pass{ 0, 0, 1, 0 }, raw0, raw1, prev0, prev1, cur0, cur1, extent);
+	if (perf_feature_take_readback(PERF_READBACK_RT_GI)) {
+		const int64_t stride = rb->get_texture_slice_size(RB_SCOPE_RT_GI, RB_TEX_RT_GI_RAW_RADIANCE, 0).x;
+		rd->texture_get_data_async(cur0, 0, callable_mp_static(&RenderForwardClusteredPT::_rt_gi_history_read).bind(stride, p_blocks, p_spec_rows, int32_t(params.max_frames)));
+	}
 	RENDER_TIMESTAMP_MEASURED("RTGI Temporal");
 	// Anti-firefly into the raw images (read already), then spatial: horizontal into temp, vertical back into the raw
 	// images. The history stays unclamped and unblurred, so it keeps the samples' whole energy.

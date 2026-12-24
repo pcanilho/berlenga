@@ -30,6 +30,10 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |
+| `rt_gi_frames` against `rt_gi_fallbacks` (since the start) | fallbacks stop once the shaders are built | fallbacks go on: 3D MSAA, several views, or no ray tracing keep the raster ambient light |
+| `rt_gi_blocks` against `rt_gi_missing` | missing near 0 | many surfaces without gathered light |
+| `rt_gi_full_percent` | most blocks: those trace at `converged_ray_rate` | low in a still view: the history is lost every frame |
+| `rt_gi_reflection_blocks` | above 0 with polished surfaces or water | |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
 
