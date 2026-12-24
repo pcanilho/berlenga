@@ -2581,6 +2581,13 @@ private:
 		return index ? &cage_lods[*index] : nullptr;
 	}
 	CageLod *_add_cage_lod(uint64_t p_key);
+	// BERLENGA_TLAS_CPU_STATS: since the last RT_CAGE_CPU line.
+	struct CageStats {
+		uint32_t tables_written = 0;
+		uint32_t tables_compared = 0;
+		uint64_t levels_read = 0;
+		uint64_t level_lookups = 0;
+	} cage_stats;
 	// The keys of the last read-back in its order, and their indices: the next one's are nearly all the same, so few are
 	// looked up again. Emptied when a level is dropped.
 	struct CageLodSlot {
