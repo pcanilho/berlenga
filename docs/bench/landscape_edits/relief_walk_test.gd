@@ -34,6 +34,15 @@ func compare(what: String) -> void:
 	check(kept[3] == whole[3] and kept[4] == whole[4], "%s: cliff map and feet" % what)
 
 
+# Ridges about 60 degrees steep, p_period samples apart.
+func ridge_image(size: int, period: float) -> Image:
+	var ridges := Image.create_empty(size, size, false, Image.FORMAT_RF)
+	for y in size:
+		for x in size:
+			ridges.set_pixel(x, y, Color(30.0 * absf(fposmod(x * 0.9 + y * 0.35, period) / (period * 0.5) - 1.0) + 6.0 * sin(y * 0.11), 0, 0))
+	return ridges
+
+
 func _initialize() -> void:
 	var world := Node3D.new()
 	get_root().add_child(world)
@@ -59,11 +68,7 @@ func _initialize() -> void:
 	land.rebuild()
 	land.load_all_heights()
 	# Walls to hold relief: ridges about 60 degrees steep across the whole ground.
-	var ridges := Image.create_empty(480, 480, false, Image.FORMAT_RF)
-	for y in 480:
-		for x in 480:
-			ridges.set_pixel(x, y, Color(30.0 * absf(fposmod(x * 0.9 + y * 0.35, 48.0) / 24.0 - 1.0) + 6.0 * sin(y * 0.11), 0, 0))
-	land.edit_heights(Rect2(-480, -480, 960, 960), ridges)
+	land.edit_heights(Rect2(-480, -480, 960, 960), ridge_image(480, 48.0))
 	land.flush_edits()
 	cam = Camera3D.new()
 	world.add_child(cam)
@@ -92,5 +97,26 @@ func _initialize() -> void:
 	at += Vector2(16, 0)
 	cam.position = Vector3(at.x, 100, at.y)
 	await compare("a step and a crater")
+	land.queue_free()
+	await settle()
+
+	# Another ground on the same grid: nothing of the first one's maps may be left after a rebuild and a step.
+	land = Landscape3D.new()
+	land.spacing = 2.0
+	land.chunk_quads = 16
+	land.cliff_relief = 1.0
+	land.bank_relief = 0.4
+	land.material = StandardMaterial3D.new()
+	land.height_image = ridge_image(513, 48.0)
+	world.add_child(land)
+	cam.position = Vector3(0, 100, 0)
+	for period: float in [48.0, 31.0]:
+		land.height_image = ridge_image(513, period)
+		land.rebuild()
+		land.load_all_heights()
+		cam.position.x += 16
+		await settle()
+		if period != 48.0:
+			await compare("another ground, and a step")
 	print("RELIEF_WALK_RESULT %s" % ("PASS" if fails == 0 else "FAIL"))
 	quit(1 if fails else 0)

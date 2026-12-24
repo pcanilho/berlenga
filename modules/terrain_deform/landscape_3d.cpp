@@ -5640,6 +5640,8 @@ void Landscape3D::clear() {
 		gw = gh = 0;
 		_bump_height_gen();
 	}
+	_clear_relief_map(); // The next ground may have the same key: nothing of these is carried over to it.
+	_clear_cliff_map();
 	need.clear();
 	target_lod.clear();
 	target_mask.clear();
