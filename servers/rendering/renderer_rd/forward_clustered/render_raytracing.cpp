@@ -14939,7 +14939,7 @@ bool RTTlasBuilder::_add_rest_variant_records(const PendingMMSurface &p_pending,
 		geom.instance_data_layout = tile_slot;
 		geom.instance_data_primitive_divisor = blade_triangles;
 		const Vector3i origin = tile->patch_origin;
-		const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform.translated_local(Vector3(origin)), tile->patch_blas, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
+		const uint32_t facing_flags = _push_tlas_instance(p_pending.instance_transform.translated_local(Vector3(origin)), tile->patch_blas, p_pending.aabb, p_pending.key, p_pending.transparent, p_pending.raster_mirror);
 		geom.rest_byte_offset = rt.geometry_data.size() - rt.rest_variant_table[*first];
 		RT_ROW_SITE(13);
 		_push_tlas_entry(geom, sources, facing_flags, p_pending.mat_data, p_pending.material_flags, p_pending.layer_mask, p_pending.instance_uniforms_ofs, p_pending.instance_alpha, -1, p_pending.material_slot);
