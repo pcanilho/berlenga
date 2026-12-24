@@ -26,6 +26,7 @@
 #include "vegetation_fire.h"
 #include "vegetation_light.h"
 
+#include "core/crypto/crypto_core.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/marshalls.h"
@@ -7097,6 +7098,70 @@ PlantGenerator::LeafTexture PlantGenerator::_leaf_texture_spec(bool p_petal) con
 	return t;
 }
 
+// The baked leaf and moss textures in the process, by content (docs/ideas/texture-memory.md, decision 8): not owned, so
+// the last material that draws one frees it.
+static Mutex plant_textures_mutex;
+static HashMap<String, ObjectID> plant_textures;
+
+static Ref<ImageTexture> _plant_texture_live(const String &p_key) { // under plant_textures_mutex
+	const ObjectID *id = plant_textures.getptr(p_key);
+	return id ? ObjectDB::get_ref<ImageTexture>(*id) : Ref<ImageTexture>();
+}
+
+// Species of several sets bake the same leaf, and every colour of a leaf the same veins (its normal map): one texture
+// serves them all. Block compressed as the scans are (scan_texture_bc7.h): the colour in BC7 or ASTC 4x4, the normals
+// in BC5 or EAC, whose z every renderer rebuilds, and the light let through, one tint in shades, in BC1 or ETC2.
+Ref<ImageTexture> PlantGenerator::_shared_plant_texture(const Ref<Image> &p_image, PlantTexture p_kind) {
+	const Vector<uint8_t> data = p_image->get_data();
+	uint8_t digest[16];
+	CryptoCore::md5(data.ptr(), data.size(), digest);
+	const String key = String::hex_encode_buffer(digest, 16) + "_" + itos(p_kind) + "_" + itos(p_image->get_width());
+	{
+		MutexLock lock(plant_textures_mutex);
+		const Ref<ImageTexture> live = _plant_texture_live(key);
+		if (live.is_valid()) {
+			return live;
+		}
+	}
+	Ref<ImageTexture> made;
+	switch (p_kind) {
+		case PLANT_TEXTURE_ALBEDO:
+			made = scan_texture_create(p_image);
+			break;
+		case PLANT_TEXTURE_NORMAL:
+			made = scan_texture_create_normal(p_image);
+			break;
+		case PLANT_TEXTURE_BACKLIGHT:
+			made = scan_texture_create_tint(p_image);
+			break;
+	}
+	if (p_kind == PLANT_TEXTURE_ALBEDO) {
+		VegetationField3D::prime_texture_stats(made, p_image); // the field's far colour reads it from here, not the GPU
+	}
+	made->set_meta(SNAME("_plant_texture"), key);
+	MutexLock lock(plant_textures_mutex);
+	const Ref<ImageTexture> live = _plant_texture_live(key); // another worker's, baked meanwhile
+	if (live.is_valid()) {
+		return live;
+	}
+	plant_textures[key] = made->get_instance_id();
+	return made;
+}
+
+Ref<Texture2D> PlantGenerator::shared_texture_for_loaded(const Ref<Texture2D> &p_loaded) {
+	if (p_loaded.is_null() || !p_loaded->has_meta(SNAME("_plant_texture"))) {
+		return Ref<Texture2D>();
+	}
+	const String key = p_loaded->get_meta(SNAME("_plant_texture"));
+	MutexLock lock(plant_textures_mutex);
+	const Ref<ImageTexture> live = _plant_texture_live(key);
+	if (live.is_valid()) {
+		return live;
+	}
+	plant_textures[key] = p_loaded->get_instance_id();
+	return p_loaded;
+}
+
 PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture &p_spec, uint32_t p_seed) const {
 	const int res = texture_size;
 	RandomPCG r;
@@ -7424,10 +7489,9 @@ PlantGenerator::TextureSet PlantGenerator::_bake_leaf_texture(const LeafTexture 
 	ai->generate_mipmaps();
 	ni->generate_mipmaps(true);
 	bi->generate_mipmaps();
-	set.albedo = ImageTexture::create_from_image(ai);
-	VegetationField3D::prime_texture_stats(set.albedo, ai); // the field's far colour reads it from here, not the GPU
-	set.normal = ImageTexture::create_from_image(ni);
-	set.backlight = ImageTexture::create_from_image(bi);
+	set.albedo = _shared_plant_texture(ai, PLANT_TEXTURE_ALBEDO);
+	set.normal = _shared_plant_texture(ni, PLANT_TEXTURE_NORMAL);
+	set.backlight = _shared_plant_texture(bi, PLANT_TEXTURE_BACKLIGHT);
 	return set;
 }
 
@@ -7530,10 +7594,9 @@ PlantGenerator::TextureSet PlantGenerator::_bake_moss_texture(uint32_t p_seed) c
 	ai->generate_mipmaps();
 	ni->generate_mipmaps(true);
 	bi->generate_mipmaps();
-	set.albedo = ImageTexture::create_from_image(ai);
-	VegetationField3D::prime_texture_stats(set.albedo, ai); // the field's far colour reads it from here, not the GPU
-	set.normal = ImageTexture::create_from_image(ni);
-	set.backlight = ImageTexture::create_from_image(bi);
+	set.albedo = _shared_plant_texture(ai, PLANT_TEXTURE_ALBEDO);
+	set.normal = _shared_plant_texture(ni, PLANT_TEXTURE_NORMAL);
+	set.backlight = _shared_plant_texture(bi, PLANT_TEXTURE_BACKLIGHT);
 	return set;
 }
 
@@ -8766,11 +8829,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v62"; // v62: wind phases from an integer hash (v61 on its own branch); v61: impostors keep the plant, not a flat copy of it, and their atlases are block compressed; v60: a cage corner moves with the plant, not with one leaf; v59: a path traced hit does not pose the plant again; v58: needle trees' wood levels leave thin side shoots to their sprays (tree-shadow-levels.md); v57: v56 and two branches' v55 together, one of them with triangles in cluster order (shared-cluster-indices.md; v52 on its own branch); v56: far crowns take the crown's shade of the sky and the light through its leaves, flattened shoots keep theirs (trees.md 9b); v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v63"; // v63: leaf and moss textures block compressed and shared by content (texture-memory.md, decision 8); v62: wind phases from an integer hash (v61 on its own branch); v61: impostors keep the plant, not a flat copy of it, and their atlases are block compressed; v60: a cage corner moves with the plant, not with one leaf; v59: a path traced hit does not pose the plant again; v58: needle trees' wood levels leave thin side shoots to their sprays (tree-shadow-levels.md); v57: v56 and two branches' v55 together, one of them with triangles in cluster order (shared-cluster-indices.md; v52 on its own branch); v56: far crowns take the crown's shade of the sky and the light through its leaves, flattened shoots keep theirs (trees.md 9b); v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v59"; // v59: as sets v62; v58: as sets v61; v57: as sets v60; v56: as sets v59; v55: as sets v58; v54: as sets v57; v53: as sets v56; v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v60"; // v60: as sets v63; v59: as sets v62; v58: as sets v61; v57: as sets v60; v56: as sets v59; v55: as sets v58; v54: as sets v57; v53: as sets v56; v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -8785,7 +8848,8 @@ String set_cache_name(const StringName &p_method, const Array &p_args) {
 	WorldCacheKey key(SET_STAGE);
 	const CharString m = String(p_method).utf8();
 	key.array(m.get_data(), m.length());
-	key.value(int32_t(scan_texture_get_format())); // A set holds impostor atlases in this format.
+	key.value(int32_t(scan_texture_get_format())); // A set holds impostor atlases and leaf textures in this format.
+	key.value(uint8_t(PlantGenerator::wants_ray_proxies())); // Its trees come with or without them.
 	// Objects as their stored properties (a resource argument, such as make_bamboo_edge's grove, by what it holds, not
 	// by its instance id, which differs between launches and never matched).
 	int len = 0;
@@ -8931,7 +8995,10 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 					sm->get_shader()->get_shader_uniform_list(&uniforms);
 					for (const PropertyInfo &u : uniforms) {
 						const Ref<Texture2D> tex = sm->get_shader_parameter(u.name);
-						const Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(tex);
+						Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(tex);
+						if (live.is_null()) {
+							live = PlantGenerator::shared_texture_for_loaded(tex);
+						}
 						if (live.is_valid() && live != tex) {
 							sm->set_shader_parameter(u.name, live);
 						}
@@ -8945,7 +9012,10 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 					for (int t = 0; t < BaseMaterial3D::TEXTURE_MAX; t++) {
 						const BaseMaterial3D::TextureParam param = BaseMaterial3D::TextureParam(t);
 						const Ref<Texture2D> tex = bm->get_texture(param);
-						const Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(tex);
+						Ref<Texture2D> live = TreeGenerator::shared_texture_for_loaded(tex);
+						if (live.is_null()) {
+							live = PlantGenerator::shared_texture_for_loaded(tex);
+						}
 						if (live.is_valid() && live != tex) {
 							bm->set_texture(param, live);
 						}
@@ -13140,6 +13210,8 @@ TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
 		WorldCacheKey key(VARIANTS_STAGE);
 		if (key.object(this)) {
 			key.value(int32_t(p_count));
+			key.value(int32_t(scan_texture_get_format())); // As set_cache_name().
+			key.value(uint8_t(wants_ray_proxies()));
 			cache_name = key.finish();
 		}
 	}

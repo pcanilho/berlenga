@@ -47,6 +47,16 @@ Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image);
 // no betsy (GPU) encoder for BC5 or no etcpak encoder for EAC.
 Ref<ImageTexture> scan_texture_create_normal(const Ref<Image> &p_image);
 
+// Opaque shades of one tint (the light a leaf lets through): BC1, or ETC2 RGB on devices without BC, half a byte a texel,
+// encoded in a hundredth of BC7's or ASTC's time. Not for a map with several hues in a block, which these formats blend.
+Ref<ImageTexture> scan_texture_create_tint(const Ref<Image> &p_image);
+
+// The BC7 half of scan_texture_create() for a caller that keeps the image itself: the 8-bit image and its mipmaps to BC7
+// in place, by the quick run-time encoder where this build has it, else the importer's. False, the image untouched,
+// without either (scan_texture_have_bc7() says so beforehand).
+bool scan_texture_have_bc7();
+bool scan_image_compress_bc7(const Ref<Image> &r_image);
+
 // The format scan_texture_create() gives colour here (Image::Format), FORMAT_MAX where it leaves images as they are: for
 // the key of a cached piece that holds such textures.
 Image::Format scan_texture_get_format();
