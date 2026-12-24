@@ -13,7 +13,8 @@ Two faults show in the code:
 
 - **The mist's boxes shared one span.** A ray tracked through the box around all of them. Clear air was skipped a metre
   at a time, each step testing every box, at most 256 steps for a light ray and 1,024 for a path segment. Past the
-  limit the rest of the ray had no mist, so mist behind a kilometre of clear air was not drawn.
+  limit the rest of the ray had no mist. How far that reaches depends on the densest box, as every metre skipped was
+  followed by a step of its majorant: about a kilometre with heavy mist (several g/m^3), far beyond the view with thin.
 - **One majorant for all the gas.** Steps are as short as the densest gas anywhere asks for. For simulated gas it is
   a fixed smoke density of 2, whatever the gas holds, so thin haze takes the steps of thick smoke.
 
@@ -49,6 +50,12 @@ A CPU copy of both loops, five boxes spread over a kilometre, 24 random directio
 | between the falls | 56 | 1.2 | 56 | 1.2 |
 | inside the mist | 55 | 13.9 | 9 | 4.0 |
 | above them all | 0 | 1 | 0 | 1 |
+
+Five boxes on a plain (lavapipe, 320x180, 64 samples), old and new: at 1.3 g/m^3 both views match but for the noise. At
+65 g/m^3 the near view matches, and from 1.5 km the old build draws no mist where the new one draws all of it.
+
+The showcase valley's mist is thin (0.022 g/m^3 on 24 Dec): at that density the old loop took few steps too, so this
+change should not make the valley much faster.
 
 Transmittance matches a fine ray march in both loops (inside the mist 0.163, 0.164 and 0.163 exact).
 
