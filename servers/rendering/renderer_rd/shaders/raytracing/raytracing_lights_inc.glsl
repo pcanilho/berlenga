@@ -1830,7 +1830,9 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 // Nor under the light a leaf or a blade lets through (0.02 to 0.15): a share below that light makes the rays that do get
 // through count for more than 1 (rt_shadow_transmittance_goes_on()).
 #define RT_THIN_SHADOW_SHARE_LEAST 0.05
-float rt_thin_shadow_vertex_share(vec3 p_throughput) {
+// p_flags: the path's flags as it reached the vertex. The raygen divides the light of a thinned first bounce by its share only
+// after its shader (rendering/pathtracing/bounce_ray_rate), so that weight is added here.
+float rt_thin_shadow_vertex_share(vec3 p_throughput, uint p_flags) {
 	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
 	if (share >= 1.0 || !rt_material_feature(RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT) || (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u) {
 		return share;
@@ -1838,7 +1840,11 @@ float rt_thin_shadow_vertex_share(vec3 p_throughput) {
 	if (rt_orca_phase() == 1u || (rt_rc_enabled() && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy))) {
 		return share;
 	}
-	return max(share * clamp(max(p_throughput.r, max(p_throughput.g, p_throughput.b)), RT_THIN_SHADOW_SHARE_FLOOR, 1.0), min(share, RT_THIN_SHADOW_SHARE_LEAST));
+	float carried = max(p_throughput.r, max(p_throughput.g, p_throughput.b));
+	if (get_total_bounces(p_flags) == 1u && rt_ray_is_diffuse(p_flags)) {
+		carried /= get_rt_param(RT_PARAM_BOUNCE_RATE);
+	}
+	return max(share * clamp(carried, RT_THIN_SHADOW_SHARE_FLOOR, 1.0), min(share, RT_THIN_SHADOW_SHARE_LEAST));
 }
 
 #include "raytracing_indirect_reuse_inc.glsl"
