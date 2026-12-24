@@ -2624,6 +2624,8 @@ Here (`physics/physx_3d/water/rest_when_unseen`, on, Forward+ with per-frame ste
 - The waves are a function of the clock alone. `VisibleDraws` takes them as indirect dispatches: if a pixel of the
   view being drawn sees into the water's box, the transforms run in that frame, before the caustics map and
   the surface that read them. So the first frame back shows the waves it would have shown.
+  The box reaches from the surface to the bed and to the caustics' depth, and to the camera when it is
+  under water deeper than both: the light round a diver comes through these waves.
 - A box that was seen is reported back some frames later, only to wake the water. Probes and stereo views count
   all water in view as seen. A traced view (path tracing, or a raster view with ray-traced effects) counts all of the
   world's water as seen, since its rays leave the view, and gets the waves before its acceleration structure is built.
@@ -2632,6 +2634,8 @@ Here (`physics/physx_3d/water/rest_when_unseen`, on, Forward+ with per-frame ste
   the wall is the same bit for bit, plain, in a storm with three cascades, under water, with 4x MSAA and when path
   tracing starts in that frame; with foam 1.2% of the pixels differ. A floating box behind the wall moves the same.
   The swash of a beach at rest (`swash.gd`, 10 s) keeps its film within 1%, its reach within 1% and its wetness within 4%.
+  From 25 m down in 40 m of water (`--deep --shown=5`), looking at the floor, the water steps and the picture is the same
+  bit for bit.
   In the landscape valley's usual view the sea and its three lakes all rest. 4090 times pending.
 - Known limits: in the first frame back foam and wet sand can be seven frames old, and so can the water's own
   shadow map, which is drawn before the test.

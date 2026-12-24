@@ -9574,7 +9574,14 @@ AABB PhysXWaterSurface3D::_seen_box() const {
 		return AABB();
 	}
 	AABB box = mesh_instance->get_global_transform().xform(mesh_instance->get_custom_aabb());
-	const float under = caustics_enabled ? 8.0f * caustics_reference_depth : depth;
+	// Down to the bed and to where the caustics fade, and to the camera when it is under water deeper than both: the light
+	// that reaches everything round it comes through these waves (the underwater shader's surface_height_world).
+	float under = caustics_enabled ? MAX(8.0f * caustics_reference_depth, depth) : depth;
+	const Viewport *vp = get_viewport();
+	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
+	if (cam != nullptr) {
+		under = MAX(under, float(box.position.y - cam->get_global_position().y) + 1.0f);
+	}
 	box.position.y -= under;
 	box.size.y += under;
 	return caustics_enabled ? box.merge(_caustics_seen_box()) : box;

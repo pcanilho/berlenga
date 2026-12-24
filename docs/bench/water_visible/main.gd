@@ -13,6 +13,8 @@ extends Node3D
 #     --hidden=N   frames behind the wall (20)
 #     --shown=N    frames past it before the still (1)
 #     --out=FILE   still (water_visible.png); FILE.hidden.png is the last frame behind the wall
+#     --deep       as --under, 25 m down in 40 m of water, below the caustics' reach: with --shown=5 the light on the floor
+#                  has to keep moving
 #     --awake      physics/physx_3d/water/rest_when_unseen off: the water steps every frame. Give both runs --hidden=120
 #                  (or 121 .. 127, the frames since the last full step), so the other one rests behind the wall
 #     --cascades=N wave cascades (1); --storm: 15 m/s of wind over 30 km, with whitecaps
@@ -94,18 +96,19 @@ func _run() -> void:
 		we.environment.pathtracing_enabled = not args.has("pt-late")
 		we.environment.pathtracing_samples_per_pixel = 4
 	add_child(we)
-	_box(Vector3(400, 1, 400), Vector3(0, -2.5, 0), true) # the pool's floor and the ground round it
-	_box(Vector3(400, 60, 1), Vector3(0, 20, 90), false) # the wall
+	var bed := 40.0 if args.has("deep") else 2.0
+	_box(Vector3(400, 1, 400), Vector3(0, -bed - 0.5, 0), true) # the pool's floor and the ground round it
+	_box(Vector3(400, 60 + bed, 1), Vector3(0, 20 - bed * 0.5, 90), false) # the wall
 	var water := PhysXWaterSurface3D.new()
 	water.domain_size = Vector2(16, 16)
-	water.depth = 2.0
+	water.depth = bed
 	water.caustics_enabled = not args.has("off")
 	water.wave_cascades = int(args.get("cascades", "1"))
 	water.foam_enabled = not args.has("no-foam")
 	if args.has("storm"):
 		water.wind_speed = 15.0
 		water.fetch = 30000.0
-	water.underwater_caustic_shafts = args.has("under")
+	water.underwater_caustic_shafts = args.has("under") or args.has("deep")
 	add_child(water)
 	var cam := Camera3D.new()
 	add_child(cam)
@@ -129,9 +132,12 @@ func _run() -> void:
 		we.environment.pathtracing_enabled = true
 	if args.has("under"):
 		cam.look_at_from_position(Vector3(0, -1.2, 6), Vector3(0, -0.6, 0))
+	elif args.has("deep"):
+		cam.look_at_from_position(Vector3(0, -25, 6), Vector3(0, -36, 0))
 	else:
 		cam.look_at_from_position(Vector3(0, 12, 14), Vector3(0, -1, 0))
 	for i in int(args.get("shown", "1")) - 1:
 		await get_tree().process_frame
 	await _shoot(out)
+	print("[water_visible] at the end: ", "resting" if water.is_resting() else "awake (%s)" % water.get_awake_reason())
 	get_tree().quit()
