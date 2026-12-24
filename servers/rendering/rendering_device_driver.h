@@ -188,6 +188,8 @@ public:
 		BUFFER_USAGE_MICROMAP_STORAGE_BIT = (1 << 24),
 		// There are no Vulkan-equivalent. Try to use unused/unclaimed bits.
 		BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT = (1 << 31),
+		// Moved out of video memory last when it runs short. A hint: only Vulkan reads it.
+		BUFFER_USAGE_KEEP_RESIDENT_BIT = (1 << 30),
 	};
 
 	enum {
