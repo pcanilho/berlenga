@@ -363,6 +363,8 @@ protected:
 		int8_t multiply_filter = -1;
 		// -1 draws every element; 0 only those not drawn with motion vectors in the prepass, 1 only those (step 3h).
 		int8_t prepass_motion_filter = -1;
+		// -1 draws every element; 0 only those that don't write their motion vectors in the colour pass, 1 only those.
+		int8_t color_motion_filter = -1;
 		// Only surfaces whose material reads the screen (the two-layer refraction's peel passes, where every other
 		// surface discards each fragment).
 		bool screen_readers_only = false;
@@ -455,6 +457,10 @@ protected:
 		// Motion vectors written by the prepass (rendering/gpu_driven/prepass_motion_vectors, step 3h): moving surfaces
 		// draw in the opaque colour pass, and there is no motion pass.
 		bool prepass_motion = false;
+		// Those of MultiMeshes whose vertex() moves them write their motion vectors in the opaque colour pass instead
+		// (rendering/gpu_driven/color_pass_motion_vectors, step 3i), once the prepass has told which records show.
+		bool color_motion = false;
+		uint32_t motion_surfaces[2] = {}; // Written by the prepass, by the colour pass.
 		// This struct is loaded into Set 1 - Binding 1, populated at start of rendering a frame, must match with shader code
 		struct UBO {
 			uint32_t cluster_shift;
@@ -831,6 +837,7 @@ protected:
 		uint32_t surface_index = 0;
 		uint32_t color_pass_inclusion_mask = 0;
 		bool prepass_motion = false; // Moving: its prepass draw writes its motion vectors (step 3h), no motion pass.
+		bool color_motion = false; // Moving: its colour draw writes them, for the records that show only (step 3i).
 		// Single-pass lamps: its object in the merged pass being filled, while the stamp is that pass's (shadow_object_stamp).
 		uint64_t shadow_object_stamp = 0;
 		uint32_t shadow_object = 0;

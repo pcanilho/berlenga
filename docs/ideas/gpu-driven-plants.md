@@ -735,6 +735,21 @@ Implementation:
 Limits: one view, no MSAA, not with the VoxelGI prepass or MetalFX (its own velocity store). Setting
 `rendering/gpu_driven/prepass_motion_vectors` (on), bench `--no-prepass-motion`.
 
+### Step 3i: the colour pass writes the plants' motion vectors (built, 24 Dec)
+
+Unreal's `r.VelocityOutputPass 1` writes velocity in the base pass. Step 3h chose the prepass because the colour pass drew
+every plant again. Since step 5j the colour pass draws only the records a prepass pixel kept, so last frame's pose is
+worked out for those alone and the prepass has one pose a vertex instead of two.
+
+- MultiMeshes whose `vertex()` moves them only; everything else that moves stays in step 3h. The prepass draws them with
+  the still surfaces. After the opaque colour pass they draw their colour with the velocity attachment, at equal depth.
+- Off when something reads motion vectors before the colour pass: the ray-traced GI's denoiser, a compositor effect.
+- Meadow, 1280x720: the colour pass draws 5.0 of the depth pass's 12.0 million triangles (without the plants drawn by
+  clusters). A vertex with both poses is 2,145 (bamboo) and 1,948 (leaves) instructions, with one about 1,200.
+- Setting `rendering/gpu_driven/color_pass_motion_vectors` (on), bench `--no-color-motion`; counters `motion_in_prepass`
+  and `motion_in_color` (surfaces).
+- An FSR 2 picture with a moving camera is the same to the bit, on and off. No GPU time yet.
+
 ### Batched compute: one dispatch per pass (built, 9 Dec)
 
 The 4090 meadow profile showed about 1,110 Instance State dispatches and about 420 MultiMesh cull dispatches per pass,
