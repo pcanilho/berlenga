@@ -140,7 +140,7 @@ after the lights' shadow rays:
 - Shade has share 1 and keeps its ray. Bounces keep theirs: the 4090 shows nothing to win there.
 
 The sky's ray now goes after the queued light rays, with the setting on or off, so that whether the sun got through is
-known. Feature bit 8192 of the material features word; no new binding or parameter.
+known. Feature bit 32768 of the material features word (8192 and 16384 are the cheap camera hits and the diffuse hit groups); no new binding or parameter.
 
 Lavapipe, a synthetic gorge at 640x360, 1 sample a pixel, 2 bounces, undenoised, 60 frames each way in one launch:
 
