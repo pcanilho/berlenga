@@ -2685,10 +2685,15 @@ arguments of their indirect draws. Bounds that no pixel's segment from the near 
 empty draw in all five passes of that frame. Nothing is late, and the picture cannot change: every pixel of such a
 surface fails the depth test. The test first leaves out, for each group of 8 x 8 pixels, the boxes its frustum
 cannot meet, so more boxes cost little.
-- Always drawn: MultiMeshes, particles, materials without a depth test or that write their own depth, instances that
-  ignore culling, stereo views, probes and a multisampled depth that nothing resolved.
+- Always drawn: MultiMeshes, particles, materials without a depth test, that write their own depth or the stencil, or that
+  place themselves on the screen (`POSITION`, a camera-facing billboard, a matrix of their own), instances that ignore
+  culling, stereo views, probes and a multisampled depth that nothing resolved.
+- So a surface's bounds must hold what its `vertex()` draws; before, bounds too small only showed at the edge of the view.
+  The river's box now holds its standing waves and its live water (twice the highest the last readback holds, at least
+  1 m). The sea's box stood at the node, not at the water: it now follows `water_level` and the tide, and has room for the
+  wind sea's and the swell's crests (1.25 significant heights: one crest in 270,000 is higher, Longuet-Higgins 1952) and for the surf's highest wave.
 - `BERLENGA_HIDDEN_DRAWS_STATS=N` logs every N frames how many draws and triangles were left out.
-- Check: `docs/bench/water_visible`, with the setting on against off.
+- Checks: `docs/bench/water_visible`, with the setting on against off, and its `placed.gd` for the bounds.
 
 ## Live water on terrain (15 Nov, FluidNinja parity step 3, research)
 
