@@ -5007,8 +5007,9 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		}
 	}
 	if (p_page_shader) {
-		// Never the patch's material (get_page_material()): its ruts, prints and mud leave the shader. Only what the
-		// fragment calls: the vertex function stays word for word the ground's own.
+		// Ruts, prints and mud leave the shader: the landscape has none, and on the patch round a character the pick
+		// (tm_patch_touched()) keeps marked ground for the full shader. Only what the fragment calls: the vertex
+		// function stays word for word the ground's own.
 		c = c.replace("if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {", "if (true) {");
 	}
 	if (p_kind == GROUND_SHADER_PICK) {
@@ -5925,12 +5926,18 @@ void TerrainMaterial3D::set_vt_driven(bool p_driven) {
 	}
 }
 
+// The patch round a character shows ruts and prints, which no page holds: only with patch_pages does its shader know which of
+// its pixels are unmarked.
+bool TerrainMaterial3D::_page_material_allowed() const {
+	return !ground_patch || bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/patch_pages", true));
+}
+
 // The same material without the blend per pixel, for ground whose pages all serve it: a shader of its own, so its pixels
 // do not carry the blend's registers and code. Its parameters follow this one's.
 // p_flat: a diagnostic, the ground's own vertices with a plain grey surface: what the ground costs without its shader.
 RID TerrainMaterial3D::get_page_material(bool p_flat) {
-	if (bool(get_shader_parameter("ground_deform_patch"))) {
-		return RID(); // the patch round a character shows its ruts, which no page holds
+	if (!_page_material_allowed()) {
+		return RID();
 	}
 	if (p_flat) {
 		if (flat_material.is_null()) {
@@ -5968,7 +5975,7 @@ RID TerrainMaterial3D::get_page_material(bool p_flat) {
 // The pixels get_page_material() draws, by what this one leaves: it discards those whose page is not held or does not hold
 // what is there. For RenderingServer.instance_geometry_set_color_material().
 RID TerrainMaterial3D::get_page_pick_material() {
-	if (bool(get_shader_parameter("ground_deform_patch"))) {
+	if (!_page_material_allowed()) {
 		return RID();
 	}
 	if (pick_material.is_null()) {
@@ -6327,6 +6334,8 @@ void TerrainMaterial3D::_bind_methods() {
 	BIND_PROP(Variant::BOOL, grass_tint_enabled, is_grass_tint_enabled, PROPERTY_HINT_NONE, "")
 	ClassDB::bind_method(D_METHOD("set_vt_driven", "driven"), &TerrainMaterial3D::set_vt_driven);
 	ClassDB::bind_method(D_METHOD("is_vt_driven"), &TerrainMaterial3D::is_vt_driven);
+	ClassDB::bind_method(D_METHOD("set_page_draw", "mode"), &TerrainMaterial3D::set_page_draw);
+	ClassDB::bind_method(D_METHOD("get_page_draw"), &TerrainMaterial3D::get_page_draw);
 	ClassDB::bind_method(D_METHOD("get_page_material", "flat"), &TerrainMaterial3D::get_page_material, DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("get_page_pick_material"), &TerrainMaterial3D::get_page_pick_material);
 	BIND_PROP(Variant::BOOL, rock_detail_enabled, is_rock_detail_enabled, PROPERTY_HINT_NONE, "")
