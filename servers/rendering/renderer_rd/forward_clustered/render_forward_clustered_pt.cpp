@@ -1951,9 +1951,9 @@ void RenderForwardClusteredPT::_rt_gi_ensure_images(RenderSceneBuffersRD *p_rend
 		RID t = p_render_buffers->create_texture(RB_SCOPE_RT_GI, name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, p_block_size);
 		RD::get_singleton()->texture_clear(t, Color(0, 0, 0, 0), 0, 1, 0, 1);
 	}
-	// The reflection half gathers from the diffuse half's pixels and shares its normals.
+	// The reflection half gathers from the diffuse half's pixels and shares its surface (normal, distance).
 	for (const StringName &name : { RB_TEX_RT_GI_NORMAL_A, RB_TEX_RT_GI_NORMAL_B }) {
-		RID t = p_render_buffers->create_texture(RB_SCOPE_RT_GI, name, RD::DATA_FORMAT_R16G16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, Size2i(p_block_size.x, p_diffuse_rows));
+		RID t = p_render_buffers->create_texture(RB_SCOPE_RT_GI, name, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1, Size2i(p_block_size.x, p_diffuse_rows));
 		RD::get_singleton()->texture_clear(t, Color(0, 0, 0, 0), 0, 1, 0, 1);
 	}
 }
