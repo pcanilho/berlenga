@@ -116,23 +116,41 @@ colours mean other things) stay merged, which keeps their look exactly.
    each leaf weighed by its cosine to the sun, which is what a Lambert leaf reflects (`impostor_sun_facing`); the
    difference passes through the leaves. The crown is drawn into a depth map from each of 13 directions over the sky
    (`CrownLight`, which the path tracer's leaf planes already use), each sample is tested against them, and the 13
-   values are fitted by four coefficients linear in the direction, the usual size of a hemispherical basis (Habel and
-   Wimmer, "Efficient Irradiance Normal Mapping", I3D 2010). Coefficients are linear, so mips are coverage-weighted
-   means. Each of the atlas's views keeps the leaves seen from there, so a crown seen from the sun's side shows more lit
+   values are fitted by four coefficients, the usual size of a hemispherical basis (Habel and Wimmer, "Efficient
+   Irradiance Normal Mapping", I3D 2010). The texels hold them as they are, so mips are coverage-weighted means. Each of the atlas's views keeps the leaves seen from there, so a crown seen from the sun's side shows more lit
    leaves than one seen across it. Two more BC7 atlases and six samples a pixel. Solid kinds (rocks) have none.
    With the crown's shade baked, nothing else may draw it again: its shadow caster stands where the light leaves the
    crown's box (still casting on the ground and on what is behind), and render mode `screen_space_shadows_disabled`
    keeps the screen's sun shadow march off a surface that is a mean of leaves, not a relief (it drew blocks on it).
-   Checked against one path-traced spruce under the sun alone, 12 suns (elevation 15, 35, 60 degrees; 0, 60, 120, 180
-   degrees from behind the camera), mean light over the crown:
-   | | path traced | mesh, raster | impostor before | impostor now |
+   **What the four numbers stand for** (24 Dec). Plain x, y and z drew a spruce 1.5 to 2.4 times too bright with a low sun at
+   its side and a seventh as bright with the sun behind it. On the baked samples themselves (spruce, willow, birch; the
+   13 directions, true against fitted):
+   - A crown keeps its light until the sun stands high, then loses it fast: y^4 fits that, y does not (45 degrees: 0.84 to
+     0.90 of the truth with y, 0.97 to 1.00 with y^4).
+   - What leaves turn to the sun falls off with the angle between sun and camera as light does on flakes that face every
+     way: ((sin a + (pi - a) cos a) / pi, the diffuse phase function of Heitz et al., "The SGGX Microflake
+     Distribution", SIGGRAPH 2015). `impostor_sun_facing` holds the share over that curve, fitted for each of the
+     atlas's views. Low sun at the side: 1.32 to 1.93 times the truth before, 1.03 to 1.08 now.
+   **The glint** (24 Dec). Specular light came from the texel's mean normal, so it went out where the crown is
+   seen against the sun, which is where needles glint most. It is now one reflection off the same flakes, F D(h) G / (4
+   sigma), their matrix measured on the plant's triangles (`leaf_facing`: the leaves' area seen from the side and from
+   above) and widened by their roughness, with GGX's masking on the leaf, on the leaves in the sun.
+   The sun's depth maps hold 2048 x 2048 texels fitted to the plant's outline (8 mm on a 35 m spruce, 7 cm before).
+   No newer method was found that a phone can draw: neural prefiltering (Bako et al., "Deep Appearance Prefiltering",
+   ACM TOG 2022) runs a network per sample.
+   Checked against the path traced tree under the sun alone, 12 suns (elevation 15, 35, 60 degrees; 0, 60, 120, 180
+   degrees from behind the camera), mean green light over the picture:
+   | | spruce | willow | aspen | birch |
    | --- | --- | --- | --- | --- |
-   | sum of the 12 | 1 | 1.37 | 1.23 | 1.14 |
-   | sun behind the camera | 1 | 1.14 to 1.28 | 1.32 to 1.48 | 1.03 to 1.10 |
-   | sun 60 degrees aside | 1 | 1.39 to 1.54 | 1.11 to 1.17 | 1.24 to 1.45 |
-   | sun behind the tree | 1 | 1.60 to 1.82 | 0.65 to 0.78 | 0.18 to 0.56 |
-   With the sun behind the tree the crown is nearly black either way (a tenth of the light it has with the sun in
-   front); what is missing is the needles' glint at grazing angles, which four coefficients cannot hold.
+   | path traced | 1 | 1 | 1 | 1 |
+   | near mesh, raster | 1.35 | 1.15 | 1.27 | 1.14 |
+   | impostor before: mean of the 12 suns | 1.12 | 0.97 | 1.06 | 0.95 |
+   | impostor before: one sun | 0.14 to 2.36 | 0.76 to 1.08 | 0.92 to 1.27 | 0.86 to 1.18 |
+   | impostor now: mean of the 12 suns | 1.11 | 1.02 | 0.99 | 0.88 |
+   | impostor now: one sun | 1.01 to 2.16 | 0.76 to 1.10 | 0.80 to 1.05 | 0.74 to 0.95 |
+   The two worst of the spruce are the sun at 15 degrees behind the tree (2.16) and beside it (1.48), where the crown
+   is nearly black. Blue, most of it glint: willow 0.74 before, 1.14 now; aspen 0.90, 0.99. The near mesh in raster is the
+   brightest of all: its shadow map is coarser than its needles and leaves.
    A birch the same way (its near leaves turned the right way first, trees.md 8p), green light of the 12 suns: path traced
    1, mesh 0.84, impostor before 0.62, now 0.96; sun behind the camera 0.90 to 0.91, 60 degrees aside 0.97 to 1.07,
    behind the tree 0.86 to 0.98. Red over green with the sun behind the camera, 60 and 120 degrees aside: path traced
