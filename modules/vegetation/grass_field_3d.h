@@ -743,6 +743,7 @@ private:
 	static void _fill_run(void *p_job);
 	void _fill_near(TileFill &r_job) const;
 	void _fill_ring(TileFill &r_job) const;
+	void _fill_outdate(const Rect2 &p_area);
 	TileFill *_fill_find_near(const Vector2i &p_tile, int p_lod);
 	TileFill *_fill_find_ring(const Vector3i &p_key);
 	bool _fill_start(TileFill *p_job, bool p_at_once);
