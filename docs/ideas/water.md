@@ -4793,9 +4793,51 @@ noise is the old one to 2 in 255; over 60 m of foam the mean cover is 98.98 agai
 before and after): boat 13.1% and 10.7%, beach from above 20.6% and 14.2%, by the pier 45.8% and 26.0%. The water
 covers 41%, 59% and 54%.
 
-**Next.** The waves' shadows on the water (`wave_shadows`) look the whole surface up at six steps a pixel: about 60
-cycles in the demo, whose sea has one wave layer, and more with every layer. After them the clear water's look through
-the surface, about 70.
+**Next.** The water without its foam: "A pixel of surf works the wave out once" below.
+
+## A pixel of surf works the wave out once (phones, 24 Dec)
+
+**Problem.** The counts above left the surf out: the demo's surf shader is only built once its waves have been baked.
+With it, a water pixel without foam costs 414 cycles on a Mali-G68. Most of that is one function asked again and again:
+`shore_wave()` ran 11 or 12 times a pixel (once for the foam, four times for the normal's differences, once for each
+of the six steps toward the sun), and the still water's depth was looked up up to 11 times at one spot.
+
+**Method.** Split what changes slowly along a wave from what changes fast. Over a few metres only the phase moves; the
+height, the breaking stage and the shape of the front hardly do (the same split as in wave textures and other
+crest-following models: Jeschke and Wojtan 2017, "Water Wave Packets"; Jeschke et al. 2020, "Making Procedural Water
+Waves Boundary-aware"). A `ShoreTrain` holds the slow part for one spot, `shore_profile()` gives the wave at a phase.
+
+- **The march to the sun** reads the phase and the height anew at each step (one lookup for both trains) and takes the
+  rest from the pixel's own spot. Ripples and wakes are read as before. It ends where the ray stands above the
+  highest water it can meet, as a heightfield's maximum mipmaps end a ray (Tevs, Ihrke and Seidel 2008): the waves' and
+  ripples' highest point from the CPU's copies, the wakes' from theirs, and the surf's highest crest within 6.5 m, baked.
+- **The normal** takes three points round the pixel instead of four, 8 cm off, each with its own slow part. Moving only the
+  phase was cheaper still (206 cycles in all) but lost the glints where the wave dies against a pier: there the
+  height changes within a few centimetres, and the drawn surface with it. The phase comes from its gradient, not from
+  lookups, whose 8 bit filter weights are too coarse for differences this small.
+- **The depth** at the pixel's spot is looked up once. Water deeper than the edge can ever move skips the edge, swash and
+  wet sand (as the path tracer's any-hit does).
+
+**Counts.** Loops written out, surf, no foam, all six steps: 414 cycles before, 245 after. In the demo's harbour the surf
+reaches everywhere, so most rays still take five or six steps; without surf fewer are left.
+
+**Where it runs in the demo** (default settings, Mobile; share of the water that skips the shore's edge): boat 86%,
+beach from above 78%, by the pier 68%.
+
+**The look.** Without surf not one pixel changes (water bench, Mobile and Forward+). With surf, on one frozen moment of the
+demo, the march changes 0.3 to 1.1% of the pixels by more than 8 of 255 and the normal 1 to 4%, in the glints on steep faces.
+
+### The lip is the sea's water
+
+The breaking lip's sheet was painted in the water's flat tint while the sea round it showed the light and silt in the
+water, so breakers over a silty beach carried bright blue strips. In raster the lip is now a sheet of that same water:
+what lies behind shows through as much of it as the view crosses, and it scatters the light such a sheet does. The
+path tracer always did this. It also mirrored only sky, on both faces, where the sea beside it mirrors the beach: now
+only the face turned to the eye mirrors, and with the sea's own screen reflections. Where the sheet still rides the
+crest it is not drawn; it comes in as it parts from the wave.
+
+A pier's step no longer counts as the slope a wave breaks over. It made the waves plunge along the pier and end there as if
+cut; now the curl dies down over the last three metres before a wall.
 
 ## Caustic photons by need (path tracer, 24 Dec)
 

@@ -334,6 +334,10 @@ float PhysXWaterWake3D::sample_height(const Vector3 &p_world_pos) const {
 	return solver != nullptr ? solver->sample_height(Vector2(p_world_pos.x, p_world_pos.z)) : 0.0f;
 }
 
+float PhysXWaterWake3D::get_highest() const {
+	return solver != nullptr ? solver->get_highest() : 0.0f;
+}
+
 Vector2 PhysXWaterWake3D::get_grid_origin() const {
 	return solver != nullptr ? solver->get_origin() : Vector2();
 }
