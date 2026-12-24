@@ -10,6 +10,9 @@ extends Node3D
 #                   lands, while the second keeps its slots.
 #                   bare: the grove with custom data, whose copies share their cage's rows, and copies in view without
 #                   colours or custom data, written by the GPU record pass
+#                   near: a grove in view of which only the nearest plants are captured one by one (vertex_capture_triangle_budget)
+#                   and the others follow their cages. The camera walks along it, so other plants are the nearest, stands still, and
+#                   the material is edited: three stills side by side. While the same plants are captured the grove must keep its slot
 #                   parts: tiles of plants drawn as five parts of four materials under MultiMesh records (ArrayMesh.parts),
 #                   with levels of detail and far planes, half of them swaying. The camera goes from far to near and back, a leaf material is
 #                   edited: four stills side by side.
@@ -71,6 +74,7 @@ const LODS_SHOTS := [15, 25, 35, 44, 49, 54, 64]
 const REST_BLADES := 1200
 const STAINS := [34, 58, 130] # Frames the map the blades take their colour from is rewritten in place at (--keep).
 const WALK_SHOTS := [20, 150]
+const NEAR_SHOTS := [40, 80, 120] # Before the walk, after it, and after the edit.
 const WALK_FROM := 21
 const WALK_TO := 100
 const WALK_STEP := 0.05
@@ -143,7 +147,7 @@ func _init() -> void:
 		elif a.begins_with("--gpu-records="): ProjectSettings.set_setting("rendering/pathtracing/gpu_tlas_records", a.substr(14) != "off")
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--compare="): compare = a.substr(10)
-	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene in ["cages", "bare"])
+	ProjectSettings.set_setting("rendering/pathtracing/tet_cages", scene in ["cages", "bare", "near"])
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", false)
 	ProjectSettings.set_setting("rendering/pathtracing/radiance_cache", false) # Not repeatable to the bit.
 	# The automatic choice switches to inline shadow rays, a new pipeline variant, some frames in: when depends on how long
@@ -158,7 +162,9 @@ func _init() -> void:
 	if scene == "parts" and lod:
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod", true)
 		ProjectSettings.set_setting("rendering/pathtracing/mesh_lod_per_record", true)
-	if scene in ["cages", "bare", "rest"] or _follows_camera():
+	if scene == "near":
+		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_triangle_budget", 60000) # 14 of its 60 plants.
+	if scene in ["cages", "bare", "near", "rest"] or _follows_camera():
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 1.0)
 	if scene == "rest" or _follows_camera():
 		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", 1) # Rests tiles in view.
@@ -213,6 +219,11 @@ func _ready() -> void:
 		_add_grove()
 		if scene == "bare":
 			_add_bare()
+		return
+	if scene == "near":
+		sun.rotation_degrees = Vector3(-40, 30, 0)
+		camera.look_at_from_position(Vector3(-2.5, 1.8, 10), Vector3(-1, 0.8, 5))
+		_add_grove()
 		return
 	if scene == "parts":
 		sun.rotation_degrees = Vector3(-40, 30, 0)
@@ -294,11 +305,13 @@ func _add_grove() -> void:
 	sh.code = """shader_type spatial;
 render_mode rt_vertex_far_rest;
 uniform vec3 col : source_color = vec3(0.2, 0.6, 0.25);
+varying vec3 own;
 void vertex() {
 	float h = VERTEX.y + 1.0;
 	VERTEX.x += 0.2 * h * h * sin(TIME * 2.0 + NODE_POSITION_WORLD.x);
+	own = INSTANCE_CUSTOM.rgb;
 }
-void fragment() { ALBEDO = col; }"""
+void fragment() { ALBEDO = col + own; }"""
 	var mat := ShaderMaterial.new()
 	mat.shader = sh
 	var column := CylinderMesh.new()
@@ -314,7 +327,10 @@ void fragment() { ALBEDO = col; }"""
 		list.push_back(Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(rng.randf_range(-4, 4), 1.0, rng.randf_range(5.5, 8))))
 	grove_arrays = column.get_mesh_arrays()
 	grove_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, grove_arrays)
-	_add(grove_mesh, list, mat, scene == "bare")
+	_add(grove_mesh, list, mat, scene in ["bare", "near"])
+	if scene == "near": # A tint of its own for each plant: a hit must read its own plant's data.
+		for i in list.size():
+			(last as MultiMeshInstance3D).multimesh.set_instance_custom_data(i, Color(rng.randf() * 0.7, rng.randf() * 0.3, rng.randf() * 0.7))
 
 
 # Lumps on the ground in view: still, one entry a copy, no colours or custom data.
@@ -887,6 +903,15 @@ func _process(_delta: float) -> void:
 			shots.push_back(get_viewport().get_texture().get_image())
 			shots[-1].convert(Image.FORMAT_RGB8)
 		_walk_step()
+	if scene == "near":
+		if n in NEAR_SHOTS:
+			await RenderingServer.frame_post_draw
+			shots.push_back(get_viewport().get_texture().get_image())
+			shots[-1].convert(Image.FORMAT_RGB8)
+		if n >= NEAR_SHOTS[0] and n < NEAR_SHOTS[0] + 20:
+			camera.position.x += 0.25
+		elif n == NEAR_SHOTS[1]:
+			mats[0].set_shader_parameter("col", EDITED)
 	if scene == "cut":
 		mats[0].set_shader_parameter("band", Vector4(camera.position.x, camera.position.z, 13.0, 5.0))
 		if n in CUT_SHOTS:
@@ -921,7 +946,7 @@ func _process(_delta: float) -> void:
 			elif shots.size() == 3:
 				camera.position.z = PARTS_NEAR
 				mats[0].set_shader_parameter("col", EDITED)
-	if n == ({"cages": CAGES_STILL, "rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1, "cut": CUT_SHOTS[-1] + 1, "views": VIEWS_SHOT + 1}.get(scene, 65)):
+	if n == ({"cages": CAGES_STILL, "rest": REST_SHOTS[-1] + 1, "walk": WALK_SHOTS[-1] + 1, "cut": CUT_SHOTS[-1] + 1, "views": VIEWS_SHOT + 1, "near": NEAR_SHOTS[-1] + 1}.get(scene, 65)):
 		if velocity:
 			velocity.armed = true
 		await RenderingServer.frame_post_draw

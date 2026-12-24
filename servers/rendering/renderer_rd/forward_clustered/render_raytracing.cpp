@@ -5702,9 +5702,6 @@ bool RenderRaytracing::mesh_captures_rest(const void *p_inst, uint64_t &r_stamps
 bool RenderRaytracing::slot_captures_hold(const RTPersistentInstances &p_persistent, const void *p_inst, const LocalVector<RTCaptureRequest> &p_captures) {
 	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
 			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_inst);
-	if (copy_split(inst)) {
-		return false; // Its slot holds every copy.
-	}
 	const RTPersistentInstances::Slot &slot = p_persistent.slots[inst->rt_index];
 	if (inst->data->base_type == RSE::INSTANCE_MESH) {
 		uint64_t stamps = 0;
@@ -5724,6 +5721,12 @@ bool RenderRaytracing::slot_captures_hold(const RTPersistentInstances &p_persist
 		}
 		const RTCaptureState *capture = _peek_capture_state(*binding);
 		if (!capture || (capture->stamp == 0 && (binding->request == UINT32_MAX || !p_captures[binding->request].recorded))) {
+			return false;
+		}
+		// The same copies captured (vertex_capture_triangle_budget), the others on the same cages: those entries are the
+		// slot's too. As _commit_binding() leaves it: the set of the capture recorded this frame, or the one held.
+		const bool recorded = binding->request != UINT32_MAX && p_captures[binding->request].recorded;
+		if ((recorded ? binding->inputs.records : capture->records.hash) != info.split_hash || (info.split_hash != 0 && cage_captures.has(info.surf) != info.caged)) {
 			return false;
 		}
 	}
@@ -15477,6 +15480,11 @@ void RTTlasBuilder::_persistent_validate(const Instance &p_inst, const RTPersist
 		if (slot.parts.count > 0 && (fresh.flags & RT_GEOM_FLAG_ASSEMBLY)) {
 			fresh.instance_data_address = kept.instance_data_address; // Of this frame's records, compared below.
 		}
+		for (const RTPersistentInstances::MergedInfo &info : merged_infos) {
+			if (info.row == i && info.split_hash != 0) {
+				fresh.instance_data_address = kept.instance_data_address; // Of this frame's records too (_bake_kept_merged()).
+			}
+		}
 		if (memcmp(&kept, &fresh, sizeof(RT_GeometryData)) != 0) {
 			uint32_t word = 0;
 			while (word < sizeof(RT_GeometryData) / 4 && reinterpret_cast<const uint32_t *>(&kept)[word] == reinterpret_cast<const uint32_t *>(&fresh)[word]) {
@@ -16050,9 +16058,13 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 				for (const SurfaceCache *surf = surfaces.inst->surface_caches; surf && surf != fallback.mm_surf; surf = surf->next) {
 					ordinal++;
 				}
+				bool split_caged = false;
+				for (const RTPersistentInstances::MergedInfo &info : merged_infos) {
+					split_caged = split_caged || (info.surf == fallback.mm_surf && info.split_hash != 0 && info.caged);
+				}
 				if (ordinal < 32 && (surfaces.rest_mask & (1u << ordinal))) {
 					cage_mask |= 1u << ordinal;
-				} else {
+				} else if (!fallback.rested_records || !split_caged) { // Beside captured copies: slot_captures_hold().
 					cage_unheld = true; // Not a rested stand-in: nothing tells when its corners stop being captured.
 				}
 			}
@@ -16385,8 +16397,8 @@ bool RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		const bool copies_split = captured && !under_records && !uses_trails && !is_particles;
 		if (copies_split) {
 			split = rt.held_record_split(pending.capture_entry);
-			if (split) {
-				persistable = false;
+			if (split && split->owner != 0) {
+				persistable = false; // Its copies count their hits, by rows of this frame.
 				_refuse_mm(MM_CAPTURED);
 			}
 		}
@@ -17672,7 +17684,7 @@ void RTTlasBuilder::_merged_geometry(const PendingMMSurface &p_pending, const MM
 bool RTTlasBuilder::_keeps_merged(const PendingMMSurface &p_pending) const {
 	const RTInstanceSource &source = p_pending.source;
 	return persistent && !source.particles && source.prev_offset == source.current_offset && !p_pending.transparent && !p_pending.owner_records.is_valid() &&
-			p_pending.assembly_parts == 0 && !p_pending.record_split && !p_pending.aggregate && !p_pending.ray_planes && p_pending.bake.billboard_index == UINT32_MAX &&
+			p_pending.assembly_parts == 0 && (!p_pending.record_split || (_captures_some_copies(p_pending) && p_pending.record_split->owner == 0)) && !p_pending.aggregate && !p_pending.ray_planes && p_pending.bake.billboard_index == UINT32_MAX &&
 			!p_pending.mm_surf->owner->rt_rest_variant_source && !(p_pending.bake.captured && rt.has_dice_records(p_pending.mm_surf));
 }
 
@@ -17719,6 +17731,8 @@ void RTTlasBuilder::_push_deferred_merged(const DeferredMerged &p_deferred, cons
 	info.instance_alpha = pending.instance_alpha;
 	info.captured = pending.bake.captured;
 	info.owns_velocity = pending.bake.bake_motion;
+	info.split_hash = _captures_some_copies(pending) ? pending.record_split->hash : 0;
+	info.caged = rt.cage_captures.has(pending.mm_surf);
 	info.tlas = rt.tlas_instances.blass.size() - p_mark.tlas;
 	info.row = rt.geometry_data.size() - p_mark.rows;
 	info.geometry = p_deferred.geometry;
@@ -17894,6 +17908,8 @@ void RTTlasBuilder::_refresh_kept_merged(LocalVector<uint32_t> &r_infos) {
 				persistent->flags[inst->rt_index] |= RTPersistentInstances::SLOT_REWRITE;
 				break;
 			}
+			// Its captured copies' records are packed anew each frame (_push_split_records()).
+			pending.record_split = info.split_hash != 0 ? rt.held_record_split(pending.capture_entry) : nullptr;
 			pending.source = info.source;
 			pending.mm_surf = surf;
 			pending.mesh_surface = info.mesh_surface;
@@ -17924,7 +17940,11 @@ void RTTlasBuilder::_bake_kept_merged(const LocalVector<uint32_t> &p_infos, uint
 		const DirtyMark mark = _dirty_mark();
 		MMInstanceData instance_data;
 		RTSurfaceData baked;
-		if (!_resolve_instance_data(pending.source, instance_data) || !_bake_merged(pending, p_jobs[p_first_pending + k], p_compute_list, baked)) {
+		const bool resolved = _resolve_instance_data(pending.source, instance_data);
+		if (resolved && _captures_some_copies(pending)) {
+			_push_split_records(pending, instance_data);
+		}
+		if (!resolved || !_bake_merged(pending, p_jobs[p_first_pending + k], p_compute_list, baked)) {
 			persistent->disable_slot(owner); // No BLAS to trace: written again next frame.
 			persistent->flags[owner] |= RTPersistentInstances::SLOT_REWRITE;
 			continue;
