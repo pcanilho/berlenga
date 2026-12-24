@@ -1138,8 +1138,8 @@ and ranking changes no pixel once the pages are in.
 The 30 frames with the full budget are one steep stretch at the end of the walk; every other frame baked 3 at most. No stale page that a pixel asked for
 was left waiting. The sun's shadow in a page nobody looks at closely can lag a long walk by some seconds, since those share one bake a frame.
 
-**Pictures**, a walk of 14 m in 36 frames past a cliff (23 m/s, 480x270), 3 bakes a frame against a cache that has every page: at frames 5, 11, 17 and 23,
-30, 62, 33 and 102 of 129,600 pixels differ by more than 8 of 255, on a far cliff and at the picture's edge; the mean difference is 0.03 of 255 or less.
+**Pictures**, a walk of 14 m in 36 frames past a cliff (23 m/s, 480x270), 3 bakes a frame against a cache that has every page: in six stills
+24 to 102 of 129,600 pixels differ by more than 8 of 255, on a far cliff and at the picture's edge; the mean difference is 0.01 to 0.18 of 255.
 
 `get_perf_feature_counters` counts the bakes (`ground_pages_baked_total`) and the frames with the full budget (`ground_page_bursts_total`).
 
