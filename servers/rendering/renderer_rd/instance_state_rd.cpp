@@ -349,10 +349,19 @@ void InstanceStateRD::_gather_multimesh(RID p_multimesh, RID p_material, const T
 }
 
 void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t p_frame) {
+	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_STATS") == "1";
+	const auto print_held = [&](const String &p_jobs) {
+		uint32_t held = 0;
+		const uint64_t held_bytes = MeshStorage::get_singleton()->multimesh_get_instance_state_memory(held);
+		print_line(vformat("INSTANCE_STATE %s held=%d held_kb=%d", p_jobs, held, held_bytes / 1024));
+	};
 	if (dispatches.is_empty()) {
 		perf_feature_add_render(PERF_STATE_RECORDS, 0, p_frame);
 		perf_feature_add_render(PERF_STATE_RECORDS_WHOLE, 0, p_frame);
 		perf_feature_add_render(PERF_STATE_RECORDS_LEFT, records_left, p_frame);
+		if (stats) {
+			print_held("jobs=0");
+		}
 		return;
 	}
 
@@ -465,7 +474,6 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 			rd->compute_list_bind_uniform_set(compute_list, frame_set, SET_FRAME);
 		}
 	};
-	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_STATS") == "1";
 	// For tests: every job is skipped as if its material's uniforms were not uploaded yet. The pictures must not change.
 	static const bool skip_all = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_STATE_SKIP") == "1";
 	uint32_t stat_dispatches = 0;
@@ -546,9 +554,7 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 	perf_feature_add_render(PERF_STATE_RECORDS_WHOLE, records_whole, p_frame);
 	perf_feature_add_render(PERF_STATE_RECORDS_LEFT, records_left - records, p_frame);
 	if (stats) {
-		uint32_t held = 0;
-		const uint64_t held_bytes = mesh_storage->multimesh_get_instance_state_memory(held);
-		print_line(vformat("INSTANCE_STATE jobs=%d batched=%d dispatches=%d records=%d left=%d held=%d held_kb=%d", dispatches.size(), stat_batched, stat_dispatches, records, uint64_t(records_left) - records, held, held_bytes / 1024));
+		print_held(vformat("jobs=%d batched=%d dispatches=%d records=%d left=%d", dispatches.size(), stat_batched, stat_dispatches, records, uint64_t(records_left) - records));
 	}
 	rd->draw_command_end_label();
 }
