@@ -183,6 +183,8 @@ void PhysXWaterMist3D::_build_grid() {
 		}
 		shown.resize(n);
 		shown.fill(0.0f);
+		shown_half.resize(n * 2);
+		shown_half.fill(0);
 		texture.unref();
 		texture_rd = RID();
 	}
@@ -416,6 +418,7 @@ bool PhysXWaterMist3D::_join_steps(bool p_wait) {
 	stepped_ready = false;
 	if (stepped.size() == shown.size()) {
 		shown = stepped;
+		shown_half = stepped_half;
 		max_density = stepped_max;
 	}
 	return true;
@@ -485,6 +488,9 @@ static void _publish_mists() {
 	int z0 = 0;
 	for (PhysXWaterMist3D *m : used) {
 		const Vector3i d = m->get_grid_dims();
+		// The half floats the worker packed for the mist's own texture: a copy a row.
+		const PackedByteArray &half = m->get_density_half();
+		const bool packed = half.size() == d.x * d.y * d.z * 2;
 		RTDenseBox b;
 		b.origin = m->get_grid_min();
 		b.cell = m->get_grid_cell();
@@ -496,12 +502,10 @@ static void _publish_mists() {
 			PackedByteArray bytes;
 			bytes.resize(asize.x * asize.y * 2);
 			memset(bytes.ptrw(), 0, bytes.size());
-			if (z < d.z) {
-				uint16_t *w = (uint16_t *)bytes.ptrw();
+			if (z < d.z && packed) {
+				uint8_t *w = bytes.ptrw();
 				for (int y = 0; y < d.y; y++) {
-					for (int x = 0; x < d.x; x++) {
-						w[y * asize.x + x] = Math::make_half_float(m->get_cell_density(x, y, z));
-					}
+					memcpy(w + size_t(y) * asize.x * 2, half.ptr() + (size_t(z) * d.y + y) * d.x * 2, size_t(d.x) * 2);
 				}
 			}
 			slices.write[z0 + z] = Image::create_from_data(asize.x, asize.y, false, Image::FORMAT_RH, bytes);
