@@ -311,7 +311,7 @@ uint rt_bounce_rate_window() {
 // quadtree whose every level is shuffled (Owen scrambling of a Z order; Ahmed and Wonka, "Screen-Space Blue-Noise
 // Diffusion of Monte Carlo Sampling Error via Hierarchical Ordering of Pixels", SIGGRAPH Asia 2020), and a window over
 // the ranks moves on by its own length each frame. So a rate of 3/4 leaves out one pixel of every 2x2, 1/2 traces one of
-// its diagonals, and over 8 frames, after which the shuffle changes, every pixel is traced at the rate exactly.
+// its diagonals, and at a rate in eighths every pixel is traced at it exactly over 8 frames, after which the shuffle changes.
 bool rt_bounce_traced(uvec2 p_pixel, uint p_index, uint p_window) {
 	uint rank = 0u;
 	for (uint level = 0u; level < 3u; level++) {
@@ -2987,10 +2987,11 @@ void main() {
 			}
 
 			// rendering/pathtracing/bounce_ray_rate: only a share of the samples go on past the camera's hit, their light
-			// divided by it, and the others keep what the hit itself received. Not behind a mirror or clear glass, whose
-			// next surface is what the pixel shows, nor in the radiance cache's training pixels, which keep the light
-			// they find for others, nor with the indirect light reuse, which has a rate of its own (rt_ir_rate()).
-			if (camera_segment && !opaque_terminated && !ir_allowed && !is_singular_path(ps.packed_bounces_flags)) {
+			// divided by it, and the others keep what the hit itself received. Only where the ray left by the diffuse lobe:
+			// what mirrors, glass and wet or varnished surfaces show has detail of its own. Not skin and wax, whose direct
+			// light is found past here (rt_sss_exit_direct()), nor the radiance cache's training pixels, which keep the
+			// light they find for others, nor with the indirect light reuse, which has a rate of its own (rt_ir_rate()).
+			if (camera_segment && !opaque_terminated && !ir_allowed && (ps.packed_bounces_flags & (LAST_BOUNCE_DIFFUSE_FLAG | SSS_ENTER_FLAG)) == LAST_BOUNCE_DIFFUSE_FLAG) {
 				const uint window = rt_bounce_rate_window();
 				if (window < 64u && !(rt_rc_enabled() && rt_rc_is_training_pixel(pixel))) {
 					vr_stop = !rt_bounce_traced(pixel, frame_index * samples_per_pixel + sample_idx, window);
