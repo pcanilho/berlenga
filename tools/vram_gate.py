@@ -3,7 +3,7 @@
 """VRAM gate: read RD_MEMORY_REPORT blocks from an engine log and fail on unbounded growth or a projected
 total over budget on the target GPU.
 
-Usage: vram_gate.py LOG [--budget-mb 21000] [--pixel-scale K] [--as-factor F] [--fixed-mb M]
+Usage: vram_gate.py LOG [--scene meadow|valley] [--budget-mb 21000] [--pixel-scale K] [--as-factor F] [--fixed-mb M]
        [--settle-samples N] [--grow-samples 3] [--grow-min-mb 64]
 
 - Growth: a category (allocation kind + resource name) whose bytes rise in GROW_SAMPLES consecutive samples after the
@@ -14,6 +14,9 @@ Usage: vram_gate.py LOG [--budget-mb 21000] [--pixel-scale K] [--as-factor F] [-
 - Projection: render buffers x PIXEL_SCALE (target pixels / run pixels), acceleration structures x AS_FACTOR (target
   driver / this driver, calibrated from the same build on both), other memory x 1, plus FIXED_MB (upscaler, swapchain,
   driver). The peak projected sample over BUDGET_MB fails.
+- Scene: its category budgets, and for a log from the target card what the whole process may hold (process=, which has
+  the holes in the allocator's blocks and the driver's own memory in it). A walk through a streamed world holds what its
+  last views left behind, so the valley is judged on a launch that jumps through a dozen views.
 Exit 0 PASS, 1 FAIL, 2 no samples.
 """
 
@@ -37,6 +40,13 @@ CATEGORY_BUDGETS = {
 	"outside_allocator": 2048.0,
 	"unattributed": 102.0,
 }
+# The valley (landscape bench, streamed), path traced at 1440p, DLSS 0.75, with its plants (docs/ideas/vram-budget.md).
+VALLEY_BUDGETS = {
+	**CATEGORY_BUDGETS,
+	"mesh_multimesh": 2048.0,
+	"process": 10240.0,
+}
+SCENE_BUDGETS = {"meadow": CATEGORY_BUDGETS, "valley": VALLEY_BUDGETS}
 CATEGORY = re.compile(r"^\s+([\d.]+) MB\s+in (\d+) (buffers|textures|acceleration structures)(?: \([^)]*\))?\s+(.*?)\s*$")
 
 
@@ -94,6 +104,7 @@ def read_samples(path):
 def main():
 	ap = argparse.ArgumentParser()
 	ap.add_argument("log")
+	ap.add_argument("--scene", choices=sorted(SCENE_BUDGETS), default="meadow", help="whose category budgets")
 	ap.add_argument("--budget-mb", type=float, default=21000.0)
 	ap.add_argument("--pixel-scale", type=float, default=1.0)
 	ap.add_argument("--as-factor", type=float, default=1.0)
@@ -102,7 +113,7 @@ def main():
 	ap.add_argument("--grow-samples", type=int, default=3)
 	ap.add_argument("--grow-min-mb", type=float, default=64.0)
 	ap.add_argument("--category-budgets", choices=["off", "warn", "fail"], default="warn",
-			help="per-category meadow budget (12 GB card target): warn until the VRAM work reaches it, then fail")
+			help="the scene's per-category budget (12 GB card target): warn until the VRAM work reaches it, then fail")
 	a = ap.parse_args()
 
 	samples = read_samples(a.log)
@@ -131,7 +142,7 @@ def main():
 		for _, vals in cat_lines[a.settle_samples:] or cat_lines:
 			for k, v in vals.items():
 				peak_cat[k] = max(peak_cat.get(k, 0.0), v)
-		for k, budget in CATEGORY_BUDGETS.items():
+		for k, budget in SCENE_BUDGETS[a.scene].items():
 			if k in peak_cat and peak_cat[k] > budget:
 				level = "FAIL" if a.category_budgets == "fail" else "WARN"
 				print(f"VRAM_GATE {level} category {k}: peak {peak_cat[k]:.0f} MB over budget {budget:.0f} MB")

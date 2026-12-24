@@ -9,9 +9,13 @@
 "lighting#indirect-light-reuse": "YNNN",
 "lighting#inline-shadow-rays": "YNNN",
 "lighting#shadow-roulette": "YNNN",
+"lighting#thin-casters": "YNNN",
+"lighting#sky-rays-by-need": "YNNN",
+"lighting#light-on-transparents": "YNNN",
 "lighting#flickering-lights": "YYYY",
 "lighting#cached-far-sun-shadows": "NYYN",
 "lighting#cached-shadows-on-mobile": "NNYN",
+"lighting#contact-shadows-on-mobile": "NNYN",
 "lighting#single-pass-lamp-shadows": "NYNN",
 "lighting#soft-sun-shadows": "YYNN",
 "lighting#shadow-detail-by-texel": "NYYN",
@@ -25,6 +29,7 @@
 "materials#clearcoat": "YYYY",
 "materials#normal-maps-at-grazing-views": "YNNN",
 "materials#tessellated-displacement": "YYNN",
+"materials#cheaper-shaders-per-ray": "YNNN",
 "materials#glints-on-tiny-curved-surfaces": "YNNN",
 "materials#six-way-lit-smoke": "NYYN",
 "materials#subsurface-scattering": "YNNN",
@@ -36,6 +41,7 @@
 "exposure#local-exposure": "YYYN",
 "exposure#natural-vignetting": "YYYN",
 "exposure#hdr-output": "YYYN",
+"exposure#bright-colours-on-mobile": "NNYN",
 "dlss-ray-reconstruction#pixel-antialiasing": "YNNN",
 "dlss-ray-reconstruction#curved-mirror-motion": "YNNN",
 "dlss-ray-reconstruction#steadier-far-canopy": "YNNN",
@@ -130,6 +136,7 @@
 "ground#swash-marks": "YYYY",
 "ground#runoff-channels": "YYYY",
 "ground#street-decals": "YYYN",
+"ground#worn-roads": "YYYY",
 "ground#street-water": "YYYN",
 "rocks#rock-generator": "YYYY",
 "rocks#tafoni": "YYYY",
@@ -323,6 +330,8 @@
 "sky-and-clouds#clouds-that-never-repeat": "YYYY",
 "sky-and-clouds#evolving-clouds": "YYYY",
 "sky-and-clouds#cloud-reprojection": "YYYN",
+"sky-and-clouds#clouds-behind-the-ground": "YYNN",
+"sky-and-clouds#cloud-rays-by-turns": "YYYN",
 "sky-and-clouds#merged-cloud-march": "YYY?",
 "sky-and-clouds#specialized-sky-shaders": "YYYN",
 "sky-and-clouds#cloud-shadows": "YYYN",
@@ -338,6 +347,7 @@
 "water#river-colour": "YYYN",
 "water#caustics": "YYYN",
 "water#caustic-cascades": "YNNN",
+"water#water-rests-unseen": "YYNN",
 "water#clear-water": "YYYN",
 "water#path-traced-ocean": "YNNN",
 "water#ocean-swell": "YYYN",
@@ -352,7 +362,7 @@
 "water#ocean-detail": "YYYN",
 "water#lake-ripples": "YYYN",
 "water#impulse-waves": "YYYN",
-"water#oasis-springs": "YYYY",
+"water#oasis-springs": "YYYN",
 "water#sea-caves": "YYYN",
 "water#cave-pools": "YYYN",
 "water#underground-reflections": "YYYN",
@@ -432,7 +442,12 @@
 "open-worlds#cached-far-sun-shadows": "NYYN",
 "open-worlds#shadow-caster-culling": "NYYY",
 "open-worlds#plant-culling-on-mobile": "NYYN",
+"open-worlds#mesh-clusters-on-mobile": "NNYN",
+"open-worlds#shared-cluster-geometry": "NYYN",
 "open-worlds#heavy-groups-culled-per-instance": "NYNN",
+"open-worlds#finer-occlusion-tests": "NYNN",
+"open-worlds#plants-culled-by-their-poses": "NYYN",
+"open-worlds#plant-parts-culled-one-by-one": "NYNN",
 "open-worlds#leaves-dropped-with-distance": "NYNN",
 "open-worlds#effects-only-where-they-reach": "NYNN",
 "open-worlds#texture-streaming": "YYYN",
@@ -443,6 +458,7 @@
 "open-worlds#camera-relative-tracing": "YNNN",
 "open-worlds#persistent-instances": "YNNN",
 "open-worlds#off-screen-culling": "YNNN",
+"open-worlds#tiny-far-objects": "YNNN",
 "open-worlds#opacity-micromaps": "YNNN",
 "open-worlds#two-state-micromaps-for-sky-rays": "YNNN",
 "open-worlds#mesh-lod-in-the-path-tracer": "YNNN",
@@ -451,8 +467,10 @@
 "open-worlds#far-tree-groups": "YNNN",
 "open-worlds#grass-tiles-as-one": "YNNN",
 "open-worlds#rigged-plants-in-parts": "YNNN",
+"open-worlds#plants-as-one-structure": "YNNN",
 "open-worlds#hidden-plants-rest": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
+"open-worlds#structure-memory-by-frame": "YNNN",
 "open-worlds#cluster-ray-tracing": "YNNN",
 "open-worlds#partitioned-ray-tracing-structures": "YNNN",
 "open-worlds#path-traced-culling": "YNNN",
@@ -497,13 +515,20 @@
 "quality-and-performance#thermal-state": "YYYY",
 "quality-and-performance#thermal-quality-steps": "NNYN",
 "quality-and-performance#dynamic-resolution-on-mobile": "NNYN",
+"quality-and-performance#adaptive-shading-rate": "NYNN",
 "quality-and-performance#gsr-1-upscaling": "NYYN",
 "quality-and-performance#fsr-1-on-mobile": "NYYN",
 "quality-and-performance#phone-quality-rows": "NNYN",
 "quality-and-performance#shared-2d-shapes": "YYYN",
+"quality-and-performance#pipeline-list": "YNNN",
+"quality-and-performance#pipeline-cache-by-shader": "YYYN",
+"quality-and-performance#video-memory-by-size": "YYYN",
+"quality-and-performance#active-particles": "YYYN",
+"quality-and-performance#motion-of-rewritten-meshes": "YYNN",
 "quality-and-performance#reflection-probes-by-face": "NYNN",
 "quality-and-performance#cached-particle-height-fields": "YYYN",
 "quality-and-performance#leaner-plant-draws": "NYNN",
+"quality-and-performance#motion-vectors-in-the-colour-pass": "NYNN",
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "NYYN",
 "physics#smoke-on-the-ground": "YYYN",
@@ -622,6 +647,27 @@
 {
 "page": "lighting",
 "title": "Lighting",
+"name": "Thin casters",
+"id": "thin-casters",
+"r": "YNNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Sky rays by need",
+"id": "sky-rays-by-need",
+"r": "YNNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Light on transparents",
+"id": "light-on-transparents",
+"r": "YNNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
 "name": "Flickering lights",
 "id": "flickering-lights",
 "r": "YYYY"
@@ -638,6 +684,13 @@
 "title": "Lighting",
 "name": "Cached shadows on Mobile",
 "id": "cached-shadows-on-mobile",
+"r": "NNYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Contact shadows on Mobile",
+"id": "contact-shadows-on-mobile",
 "r": "NNYN"
 },
 {
@@ -734,6 +787,13 @@
 {
 "page": "materials",
 "title": "Materials",
+"name": "Cheaper shaders per ray",
+"id": "cheaper-shaders-per-ray",
+"r": "YNNN"
+},
+{
+"page": "materials",
+"title": "Materials",
 "name": "Glints on tiny curved surfaces",
 "id": "glints-on-tiny-curved-surfaces",
 "r": "YNNN"
@@ -807,6 +867,13 @@
 "name": "HDR output",
 "id": "hdr-output",
 "r": "YYYN"
+},
+{
+"page": "exposure",
+"title": "Exposure",
+"name": "Bright colours on Mobile",
+"id": "bright-colours-on-mobile",
+"r": "NNYN"
 },
 {
 "page": "dlss-ray-reconstruction",
@@ -1465,6 +1532,13 @@
 "name": "Street decals",
 "id": "street-decals",
 "r": "YYYN"
+},
+{
+"page": "ground",
+"title": "Prints, mud and sand",
+"name": "Worn roads",
+"id": "worn-roads",
+"r": "YYYY"
 },
 {
 "page": "ground",
@@ -2820,6 +2894,20 @@
 {
 "page": "sky-and-clouds",
 "title": "Sky and clouds",
+"name": "Clouds behind the ground",
+"id": "clouds-behind-the-ground",
+"r": "YYNN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
+"name": "Cloud rays by turns",
+"id": "cloud-rays-by-turns",
+"r": "YYYN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
 "name": "Merged cloud march",
 "id": "merged-cloud-march",
 "r": "YYY?"
@@ -2925,6 +3013,13 @@
 {
 "page": "water",
 "title": "Water",
+"name": "Water rests unseen",
+"id": "water-rests-unseen",
+"r": "YYNN"
+},
+{
+"page": "water",
+"title": "Water",
 "name": "Clear water",
 "id": "clear-water",
 "r": "YYYN"
@@ -3025,7 +3120,7 @@
 "title": "Water",
 "name": "Oasis springs",
 "id": "oasis-springs",
-"r": "YYYY"
+"r": "YYYN"
 },
 {
 "page": "water",
@@ -3583,8 +3678,43 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Mesh clusters on Mobile",
+"id": "mesh-clusters-on-mobile",
+"r": "NNYN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Shared cluster geometry",
+"id": "shared-cluster-geometry",
+"r": "NYYN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Heavy groups culled per instance",
 "id": "heavy-groups-culled-per-instance",
+"r": "NYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Finer occlusion tests",
+"id": "finer-occlusion-tests",
+"r": "NYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Plants culled by their poses",
+"id": "plants-culled-by-their-poses",
+"r": "NYYN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Plant parts culled one by one",
+"id": "plant-parts-culled-one-by-one",
 "r": "NYNN"
 },
 {
@@ -3660,6 +3790,13 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Tiny far objects",
+"id": "tiny-far-objects",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Opacity micromaps",
 "id": "opacity-micromaps",
 "r": "YNNN"
@@ -3716,6 +3853,13 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Plants as one structure",
+"id": "plants-as-one-structure",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Hidden plants rest",
 "id": "hidden-plants-rest",
 "r": "YNNN"
@@ -3725,6 +3869,13 @@
 "title": "Open worlds",
 "name": "Compacted ray tracing structures",
 "id": "compacted-ray-tracing-structures",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Structure memory by frame",
+"id": "structure-memory-by-frame",
 "r": "YNNN"
 },
 {
@@ -4038,6 +4189,13 @@
 {
 "page": "quality-and-performance",
 "title": "Quality and performance",
+"name": "Adaptive shading rate",
+"id": "adaptive-shading-rate",
+"r": "NYNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
 "name": "GSR 1 upscaling",
 "id": "gsr-1-upscaling",
 "r": "NYYN"
@@ -4066,6 +4224,41 @@
 {
 "page": "quality-and-performance",
 "title": "Quality and performance",
+"name": "Pipeline list",
+"id": "pipeline-list",
+"r": "YNNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Pipeline cache by shader",
+"id": "pipeline-cache-by-shader",
+"r": "YYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Video memory by size",
+"id": "video-memory-by-size",
+"r": "YYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Active particles",
+"id": "active-particles",
+"r": "YYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Motion of rewritten meshes",
+"id": "motion-of-rewritten-meshes",
+"r": "YYNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
 "name": "Reflection probes by face",
 "id": "reflection-probes-by-face",
 "r": "NYNN"
@@ -4082,6 +4275,13 @@
 "title": "Quality and performance",
 "name": "Leaner plant draws",
 "id": "leaner-plant-draws",
+"r": "NYNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Motion vectors in the colour pass",
+"id": "motion-vectors-in-the-colour-pass",
 "r": "NYNN"
 },
 {

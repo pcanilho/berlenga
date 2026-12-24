@@ -55,6 +55,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
 	PERF_PREPASS_TWO_PHASE,
 	PERF_VISIBLE_RECORD_FILTER,
+	PERF_MOTION_IN_PREPASS, // Moving surfaces whose motion vectors the depth prepass writes, for every record it draws.
+	PERF_MOTION_IN_COLOR, // Those the colour pass writes them for, for the records that show.
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
 	PERF_SHADOW_VIEWS_MASKED, // Of those, drawn without the casters nothing seen receives.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
@@ -118,6 +120,8 @@ inline Dictionary perf_features_get() {
 		"parts_uncut",
 		"prepass_two_phase",
 		"visible_record_filter",
+		"motion_in_prepass",
+		"motion_in_color",
 		"shadow_views",
 		"shadow_views_masked",
 		"sky_compute",

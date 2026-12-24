@@ -70,6 +70,7 @@ constexpr int FLOW_OFFSET_PARAMS_BYTES = 48; // 2 * vec4 + ivec4 -- see water_fl
 constexpr int SURFACE_WAVES_PARAMS_BYTES = 64; // 3 * vec4 + ivec4 -- see water_surface_waves.glsl's Params
 constexpr int SURFACE_WAVE_N = 512; // the surface waves' grid (a power of two, <= FFT_ROWS_MAX_N)
 constexpr int SURFACE_WAVE_LOG2N = 9;
+constexpr RD::DataFormat CAUSTICS_FORMAT = RD::DATA_FORMAT_R16G16_SFLOAT; // R caustics (irradiance ratio, unbounded), G water mask
 constexpr int CAUSTICS_PARAMS_BYTES = 112; // 7 * vec4, std140 -- see water_caustics_map.glsl's Params
 constexpr uint32_t GROUP = 8; // matches every water_*.glsl's local_size_x/y
 
@@ -156,17 +157,9 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 		ERR_FAIL_COND(shader_caustics.is_null());
 		rd->set_resource_name(shader_caustics, "WaterSolver caustics");
 
-		Vector<RD::VertexAttribute> attrs;
-		RD::VertexAttribute attr;
-		attr.location = 0;
-		attr.format = RD::DATA_FORMAT_R32G32_SFLOAT;
-		attr.stride = sizeof(float) * 2;
-		attrs.push_back(attr);
-		caustics_vertex_format = rd->vertex_format_create(attrs);
-
 		Vector<RD::AttachmentFormat> afs;
 		RD::AttachmentFormat af;
-		af.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT; // R caustics (irradiance ratio, unbounded), G water mask (4 channels: a 2-channel texture got sampled with a luminance-alpha swizzle)
+		af.format = CAUSTICS_FORMAT;
 		af.usage_flags = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 		afs.push_back(af);
 		RD::FramebufferFormatID fb_format = rd->framebuffer_format_create(afs);
@@ -181,14 +174,14 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 		blend_attachment.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
 		blend_attachment.alpha_blend_op = RD::BLEND_OP_ADD;
 		blend_state.attachments.push_back(blend_attachment);
-		pipeline_caustics = rd->render_pipeline_create(shader_caustics, fb_format, caustics_vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
+		pipeline_caustics = rd->render_pipeline_create(shader_caustics, fb_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
 		ERR_FAIL_COND(pipeline_caustics.is_null());
 
 		RD::PipelineSpecializationConstant clear_constant;
 		clear_constant.constant_id = 0;
 		clear_constant.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
 		clear_constant.bool_value = true;
-		pipeline_caustics_clear = rd->render_pipeline_create(shader_caustics, fb_format, caustics_vertex_format, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0, 0, { clear_constant });
+		pipeline_caustics_clear = rd->render_pipeline_create(shader_caustics, fb_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0, 0, { clear_constant });
 		ERR_FAIL_COND(pipeline_caustics_clear.is_null());
 
 		RD::SamplerState ss;
@@ -231,14 +224,14 @@ void WaterSolverGPU::_rt_free_buffers() {
 			*framebuffer = RID();
 		}
 	}
-	RID *arrays[] = { &caustics_vertex_array, &caustics_index_array };
+	RID *arrays[] = { &caustics_index_array };
 	for (RID *array : arrays) {
 		if (array->is_valid()) {
 			rd->free_rid(*array);
 			*array = RID();
 		}
 	}
-	RID *vertex_index_buffers[] = { &caustics_vertex_buffer, &caustics_index_buffer };
+	RID *vertex_index_buffers[] = { &caustics_index_buffer };
 	for (RID *buffer : vertex_index_buffers) {
 		if (buffer->is_valid()) {
 			rd->free_rid(*buffer);
@@ -810,56 +803,50 @@ void WaterSolverGPU::rt_reinit_spectrum(Ref<WaterSolverGPU> p_self, float p_wind
 }
 
 void WaterSolverGPU::_rt_build_caustics_grid() {
+	// A grid of n x n points, drawn as instances of one patch of quads (water_caustics_map.glsl makes the points). The
+	// patch's quads go down in columns narrower than the GPU's batches of vertices (Kerbl et al. 2018, "Revisiting The
+	// Vertex Cache"), so each point is refracted about once where whole rows of the grid did it twice.
 	caustics_map_size = CLAMP(int(GLOBAL_GET("physics/physx_3d/water/caustics_map_size")), 128, 4096);
 	// A smaller map takes a coarser grid too: at the full one, its triangles would be smaller than its texels.
 	const int full = MAX(ocean_grid_resolution * 4, CAUSTICS_GRID_MIN_RESOLUTION);
 	const int n = caustics_map_size >= CAUSTICS_MAP_SIZE ? full : MAX(full * caustics_map_size / CAUSTICS_MAP_SIZE, CAUSTICS_GRID_MIN_RESOLUTION / 2);
-	const int vertex_count = n * n;
-	Vector<float> vertices;
-	vertices.resize(vertex_count * 2);
-	for (int z = 0; z < n; z++) {
-		for (int x = 0; x < n; x++) {
-			const int i = (z * n + x) * 2;
-			vertices.write[i] = ((float)x / (n - 1) - 0.5f) * ocean_domain_size.x * CAUSTICS_TILE_MARGIN;
-			vertices.write[i + 1] = ((float)z / (n - 1) - 0.5f) * ocean_domain_size.y * CAUSTICS_TILE_MARGIN;
+	caustics_quads = n - 1;
+	caustics_patches = (caustics_quads + CAUSTICS_PATCH_QUADS - 1) / CAUSTICS_PATCH_QUADS;
+	Vector<uint16_t> indices;
+	indices.resize(CAUSTICS_PATCH_QUADS * CAUSTICS_PATCH_QUADS * 6);
+	uint16_t *index = indices.ptrw();
+	constexpr int COLUMN = 8;
+	for (int column = 0; column < CAUSTICS_PATCH_QUADS; column += COLUMN) {
+		for (int z = 0; z < CAUSTICS_PATCH_QUADS; z++) {
+			for (int x = column; x < column + COLUMN; x++) {
+				const uint16_t a = z * (CAUSTICS_PATCH_QUADS + 1) + x;
+				const uint16_t b = a + 1;
+				const uint16_t c = a + CAUSTICS_PATCH_QUADS + 1;
+				const uint16_t d = c + 1;
+				*index++ = a;
+				*index++ = c;
+				*index++ = b;
+				*index++ = b;
+				*index++ = c;
+				*index++ = d;
+			}
 		}
 	}
-	caustics_vertex_buffer = rd->vertex_buffer_create(vertices.size() * sizeof(float), vertices.span().reinterpret<uint8_t>());
-
-	caustics_index_count = (n - 1) * (n - 1) * 6;
-	Vector<uint32_t> indices;
-	indices.resize(caustics_index_count);
-	int index = 0;
-	for (int z = 0; z < n - 1; z++) {
-		for (int x = 0; x < n - 1; x++) {
-			const uint32_t a = z * n + x;
-			const uint32_t b = a + 1;
-			const uint32_t c = a + n;
-			const uint32_t d = c + 1;
-			indices.write[index++] = a;
-			indices.write[index++] = c;
-			indices.write[index++] = b;
-			indices.write[index++] = b;
-			indices.write[index++] = c;
-			indices.write[index++] = d;
-		}
-	}
-	caustics_index_buffer = rd->index_buffer_create(caustics_index_count, RD::INDEX_BUFFER_FORMAT_UINT32, indices.span().reinterpret<uint8_t>());
-	caustics_index_array = rd->index_array_create(caustics_index_buffer, 0, caustics_index_count);
-	Vector<RID> vertex_buffers;
-	vertex_buffers.push_back(caustics_vertex_buffer);
-	caustics_vertex_array = rd->vertex_array_create(vertex_count, caustics_vertex_format, vertex_buffers);
+	caustics_index_buffer = rd->index_buffer_create(indices.size(), RD::INDEX_BUFFER_FORMAT_UINT16, indices.span().reinterpret<uint8_t>());
+	rd->set_resource_name(caustics_index_buffer, "Water caustics patch");
+	caustics_index_array = rd->index_array_create(caustics_index_buffer, 0, indices.size());
 
 	RD::TextureFormat texture_format;
-	texture_format.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	texture_format.format = CAUSTICS_FORMAT;
 	texture_format.width = caustics_map_size;
 	texture_format.height = caustics_map_size;
 	texture_format.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 	tex_caustics = rd->texture_create(texture_format, RD::TextureView());
+	rd->set_resource_name(tex_caustics, "Water caustics map");
 
 	Vector<RD::AttachmentFormat> attachment_formats;
 	RD::AttachmentFormat attachment_format;
-	attachment_format.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	attachment_format.format = CAUSTICS_FORMAT;
 	attachment_format.usage_flags = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 	attachment_formats.push_back(attachment_format);
 	const RD::FramebufferFormatID framebuffer_format = rd->framebuffer_format_create(attachment_formats);
@@ -1765,10 +1752,11 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	put_f(80, caustics_map_size);
 	put_f(84, caustics_map_size);
 	put_f(88, caustics_foam_shade);
-	put_v3(96, p_origin, 0.0f);
+	put_f(92, caustics_patches);
+	put_v3(96, p_origin, caustics_quads);
 	rd->buffer_update(buf_caustics_params, 0, CAUSTICS_PARAMS_BYTES, params.ptr());
 
-	if (visible_draws != nullptr && visible_draws->request(this, callable_mp(this, &WaterSolverGPU::rt_draw_caustics_indirect), p_scenario, p_seen_box, caustics_index_count, 2)) {
+	if (visible_draws != nullptr && visible_draws->request(this, callable_mp(this, &WaterSolverGPU::rt_draw_caustics_indirect), p_scenario, p_seen_box, CAUSTICS_PATCH_QUADS * CAUSTICS_PATCH_QUADS * 6, caustics_patches * caustics_patches + 1)) {
 		return;
 	}
 	if (!local && RendererRD::VisibleDraws::get_singleton() != nullptr) {
@@ -1784,10 +1772,9 @@ void WaterSolverGPU::rt_render_caustics(Ref<WaterSolverGPU> p_self, Vector3 p_su
 	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, caustics_map_size, caustics_map_size));
 	rd->draw_list_bind_render_pipeline(draw_list, pipeline_caustics);
 	rd->draw_list_bind_uniform_set(draw_list, uset_caustics, 0);
-	rd->draw_list_bind_vertex_array(draw_list, caustics_vertex_array);
 	rd->draw_list_bind_index_array(draw_list, caustics_index_array);
-	// Instance 0: the refracted caustics (R); instance 1: the water mask (G).
-	rd->draw_list_draw(draw_list, true, 2);
+	// The refracted caustics (R), an instance for each patch; then the water mask (G).
+	rd->draw_list_draw(draw_list, true, caustics_patches * caustics_patches + 1);
 	rd->draw_list_end();
 	if (!local) {
 		RENDER_TIMESTAMP("< Water caustics");
@@ -1798,10 +1785,9 @@ void WaterSolverGPU::rt_draw_caustics_indirect(RID p_args, uint32_t p_clear_offs
 	ERR_FAIL_COND(uset_caustics.is_null() || caustics_framebuffer.is_null());
 	rd->capture_timestamp("Water caustics");
 	RD::DrawListID draw_list = rd->draw_list_begin(caustics_framebuffer);
-	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, CAUSTICS_MAP_SIZE, CAUSTICS_MAP_SIZE));
+	rd->draw_list_set_viewport(draw_list, Rect2(0, 0, caustics_map_size, caustics_map_size));
 	rd->draw_list_bind_render_pipeline(draw_list, pipeline_caustics_clear);
 	rd->draw_list_bind_uniform_set(draw_list, uset_caustics, 0);
-	rd->draw_list_bind_vertex_array(draw_list, caustics_vertex_array);
 	rd->draw_list_draw_indirect(draw_list, false, p_args, p_clear_offset);
 	rd->draw_list_bind_render_pipeline(draw_list, pipeline_caustics);
 	rd->draw_list_bind_uniform_set(draw_list, uset_caustics, 0);

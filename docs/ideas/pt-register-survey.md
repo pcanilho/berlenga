@@ -75,7 +75,7 @@ Compute passes (199 distinct compute shaders in the meadow run). All are light e
      the callable.
    - Neither discard can fire in the path tracer: IN_BAKE_PASS is renamed `false` there, and the raygen does the
      camera cut-out by starting camera rays past the cut.
-   - `SceneShaderRaytracing::_discards_only_raster_passes()` now accepts discards under an `if` whose condition is a
+   - `SceneShaderRaytracing::discards_only_raster_passes()` now accepts discards under an `if` whose condition is a
      conjunction with `IN_BAKE_PASS` or a `camera_cutout_discard(` call. Setting
      `rendering/pathtracing/ignore_raster_only_discards` (restart, on).
    - With it, the ground uses the base any-hit and callable (3 k and 2.4 k instructions), and its geometry is opaque,

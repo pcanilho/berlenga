@@ -10,8 +10,8 @@ extends Node3D
 #                   lands, while the second keeps its slots.
 #                   bare: the grove with custom data, whose copies share their cage's rows, and copies in view without
 #                   colours or custom data, written by the GPU record pass
-#                   parts: tiles of plants drawn as five parts under MultiMesh records (ArrayMesh.parts), with levels of
-#                   detail and far planes, half of them swaying. The camera goes from far to near and back, a leaf material is
+#                   parts: tiles of plants drawn as five parts of four materials under MultiMesh records (ArrayMesh.parts),
+#                   with levels of detail and far planes, half of them swaying. The camera goes from far to near and back, a leaf material is
 #                   edited: four stills side by side.
 #                   rest: tiles of blades with rest variants (rt_vertex_rest_variants), the far ones resting. One is walked
 #                   through (its blades drop over ten frames), one is hidden and shown, one is moved and one mirrored, the
@@ -354,7 +354,15 @@ void fragment() { ALBEDO = col * (0.5 + tint); }""" % [["rt_vertex_static", "rt_
 		var m := ShaderMaterial.new()
 		m.shader = sh
 		mats.push_back(m)
-		# Three kinds of leaf and two of twig: a plant's parts span one box, and its leaves share a material, as its twigs do.
+		# A leaf with holes: its hit runs its shader to know them, the others' do not.
+		var holes := ShaderMaterial.new()
+		holes.shader = Shader.new()
+		holes.shader.code = sh.code.replace("void fragment() {", "void fragment() { if (fract(UV.x * 6.0) < 0.5) { discard; }")
+		# Two-sided as the leaves are, so in one object with them; the bark is not.
+		var moss := bark.duplicate()
+		moss.albedo_color = Color(0.2, 0.3, 0.6)
+		moss.cull_mode = BaseMaterial3D.CULL_DISABLED
+		# Three kinds of leaf and two of twig, of four materials: a plant's parts span one box.
 		var plant_parts: Array[MultiMesh] = []
 		for part in 5:
 			var twig := part >= 3
@@ -362,7 +370,7 @@ void fragment() { ALBEDO = col * (0.5 + tint); }""" % [["rt_vertex_static", "rt_
 			leaves.transform_format = MultiMesh.TRANSFORM_3D
 			leaves.use_custom_data = true
 			var leaf_mesh: ArrayMesh = leaf.duplicate()
-			leaf_mesh.surface_set_material(0, bark if twig else m)
+			leaf_mesh.surface_set_material(0, [m, m, holes, bark, moss][part])
 			leaves.mesh = leaf_mesh
 			leaves.instance_count = 6 + part
 			for i in leaves.instance_count:

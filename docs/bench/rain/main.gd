@@ -23,6 +23,8 @@ extends Node3D
 #   --temp=C          the pond's air (default 12); --warm-nose=C a warm layer aloft (freezing rain under 0 C air:
 #                     the rings stay, snow would stop them)
 #   --drops=N         most falling drops drawn (default RainFall3D's 200000; fewer for a quick path traced still)
+#   --rates=A,B,..    then step the falling rain through these rates (mm/h), 45 frames each, a frame saved as <out>_N.png
+#                     after 1, 2 and 45 of them, with the particles simulated: a shower starting and ending
 #   --raster          raster only (default path traced)
 #   --out=path.png    save the frame and quit
 #   --spp=N --bounces=N  path tracing samples and bounces (default 16, 3)
@@ -45,6 +47,7 @@ var pond_temp := 12.0
 var warm_nose := 0.0
 var no_weather := false
 var glass := false
+var rates := PackedFloat64Array()
 var rain_hours := 0.5 # --hours=: rain before the frame (puddles need a few hours to gather)
 var fails := 0
 var weather: WeatherMap3D
@@ -61,6 +64,7 @@ func _ready() -> void:
 		elif a.begins_with("--pt-wait="): pt_wait = int(a.substr(10))
 		elif a.begins_with("--bounces="): bounces = int(a.substr(10))
 		elif a.begins_with("--rate="): rate = float(a.substr(7))
+		elif a.begins_with("--rates="): rates = a.substr(8).split_floats(",")
 		elif a.begins_with("--drops="): drops = int(a.substr(8))
 		elif a.begins_with("--temp="): pond_temp = float(a.substr(7))
 		elif a.begins_with("--warm-nose="): warm_nose = float(a.substr(12))
@@ -383,6 +387,15 @@ func _build_pond() -> void:
 	if not out.is_empty():
 		get_viewport().get_texture().get_image().save_png(out)
 		print("saved ", out)
+	var falling: GPUParticles3D = fall.get_children(true).filter(func(c): return c is GPUParticles3D)[0]
+	for r in rates.size():
+		fall.rainfall_rate_override = rates[r]
+		for i in 45:
+			await get_tree().process_frame
+			if not out.is_empty() and (i < 2 or i == 44):
+				await RenderingServer.frame_post_draw
+				get_viewport().get_texture().get_image().save_png("%s_%d_%02d.png" % [out.get_basename(), r, i])
+		print("rate %.2f mm/h: %d drops shown, %d of %d simulated" % [rates[r], fall.get_visible_drops(), falling.active_amount, falling.amount])
 	get_tree().quit()
 
 

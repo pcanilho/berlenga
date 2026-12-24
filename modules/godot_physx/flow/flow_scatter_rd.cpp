@@ -1351,12 +1351,12 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 		w++;
 	}
 	const bool sun = p_params.directional_count > 0 && p_params.directional_buffer.is_valid();
-	const bool sun_map = r_shadow != nullptr && r_shadow->enabled && _fit_shadow(p_source, *r_shadow, sun_slot);
+	const bool sun_map = r_shadow != nullptr && r_shadow->enabled && _fit_shadow(p_source, p_params, *r_shadow, sun_slot);
 	// The sky's map, for the ambient light: the gas above each point, looking straight down.
 	ShadowMap sky_shadow;
 	sky_shadow.to_light = Vector3(0, 1, 0);
 	sky_shadow.enabled = scatter && p_params.ambient && p_params.shadow_steps > 0;
-	const bool sky_map = sky_shadow.enabled && _fit_shadow(p_source, sky_shadow, sky_slot);
+	const bool sky_map = sky_shadow.enabled && _fit_shadow(p_source, p_params, sky_shadow, sky_slot);
 	const Projection to_view(p_params.world_to_view);
 	const Projection to_world(p_params.world_to_view.affine_inverse());
 	for (const Projection *m : { &to_view, &to_world }) {
@@ -1521,12 +1521,24 @@ RID FlowScatterRD::get_background_copy(RenderingDevice *p_rd, const Size2i &p_si
 // shadow maps; Unreal's heterogeneous volumes shadow the scene the same way). The box is the gas's bounds,
 // fit across and along the light. _fit_shadow places it (before the parameters go up, which carry it to the
 // scattering pass); _run_shadow marches it.
-bool FlowScatterRD::_fit_shadow(const FlowBackend::ScatterSource &p_source, ShadowMap &r_shadow, MapSlot &r_slot) {
+bool FlowScatterRD::_fit_shadow(const FlowBackend::ScatterSource &p_source, const Params &p_params, ShadowMap &r_shadow, MapSlot &r_slot) {
 	r_shadow.texture = RID();
 	const Vector3 to_light = r_shadow.to_light.normalized();
 	if (to_light.is_zero_approx()) {
 		return false;
 	}
+	// The gas hasn't stepped since this map was made: the same map, also for a sun that has crept on by up to a tenth of
+	// a degree (the next step, a fraction of a second away, takes its new place).
+	constexpr real_t SAME_SUN = 0.0017; // radians
+	r_slot.kept = p_params.gas != 0 && r_slot.gas == p_params.gas && r_slot.gas_steps == p_params.gas_steps && r_slot.sigma == p_params.sigma && r_slot.texture.is_valid() && r_slot.to_light.distance_squared_to(to_light) < SAME_SUN * SAME_SUN;
+	if (r_slot.kept) {
+		r_shadow.world_to_shadow = r_slot.world_to_shadow;
+		return true;
+	}
+	r_slot.gas = p_params.gas;
+	r_slot.gas_steps = p_params.gas_steps;
+	r_slot.sigma = p_params.sigma;
+	r_slot.to_light = to_light;
 	const Vector3 along = -to_light; // away from the sun
 	const Vector3 u_axis = (Math::abs(along.y) < 0.99f ? along.cross(Vector3(0, 1, 0)) : along.cross(Vector3(1, 0, 0))).normalized();
 	const Vector3 v_axis = along.cross(u_axis).normalized();
@@ -1573,10 +1585,15 @@ bool FlowScatterRD::_fit_shadow(const FlowBackend::ScatterSource &p_source, Shad
 	xf.basis.rows[2] = along / size.z;
 	xf.origin = Vector3(-mn.x / size.x, -mn.y / size.y, -mn.z / size.z);
 	r_shadow.world_to_shadow = xf;
+	r_slot.world_to_shadow = xf;
 	return true;
 }
 
 void FlowScatterRD::_run_shadow(RenderingDevice *p_rd, const LocalVector<RD::Uniform> &p_uniforms, ShadowMap &r_shadow, MapSlot &r_slot) {
+	if (r_slot.kept) {
+		r_shadow.texture = r_slot.texture;
+		return;
+	}
 	if (!r_slot.box_buffer.is_valid()) {
 		r_slot.box_buffer = p_rd->uniform_buffer_create(sizeof(r_slot.box_data));
 	}
@@ -1610,7 +1627,10 @@ void FlowScatterRD::_run_shadow(RenderingDevice *p_rd, const LocalVector<RD::Uni
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 10, r_slot.box_buffer));
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 11, r_slot.texture));
 	const RID set = p_rd->uniform_set_create(uniforms, shadow_shader, 0);
-	ERR_FAIL_COND(!set.is_valid());
+	if (!set.is_valid()) {
+		r_slot.gas = 0; // not made: nothing to keep
+		ERR_FAIL_MSG("PhysXFlow3D: the gas's shadow map has no uniform set.");
+	}
 	RD::ComputeListID list = p_rd->compute_list_begin();
 	p_rd->compute_list_bind_compute_pipeline(list, shadow_pipeline);
 	p_rd->compute_list_bind_uniform_set(list, set, 0);

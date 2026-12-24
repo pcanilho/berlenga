@@ -7229,9 +7229,17 @@ bool RendererSceneCull::free(RID p_rid) {
 	} else if (instance_owner.owns(p_rid)) {
 		// delete the instance
 
-		update_dirty_instances();
-
 		Instance *instance = instance_owner.get_or_null(p_rid);
+
+		// Only this instance is settled here, not every dirty instance, material and MultiMesh: with many instances
+		// freed in a frame (streamed tiles), what several systems publish in turn (a global texture) was applied after
+		// each of them and rebuilt every material that reads it. The rest is updated once, before it is drawn.
+		auto settle = [&]() {
+			while (instance->update_item.in_list()) {
+				_update_dirty_instance(instance);
+			}
+		};
+		settle();
 
 		// Out of the visibility tree both ways: a parent keeps raw pointers to its dependencies, so an instance freed
 		// while hung on one (or with instances hung on it) would leave a dangling pointer the next base change reads.
@@ -7254,7 +7262,7 @@ bool RendererSceneCull::free(RID p_rid) {
 
 		instance->instance_uniforms.free(instance->self);
 		smoke_shadow_instances.erase(instance);
-		update_dirty_instances(); //in case something changed this
+		settle(); //in case something changed this
 
 		instance_owner.free(p_rid);
 	} else {
