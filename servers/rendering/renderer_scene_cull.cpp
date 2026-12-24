@@ -6735,12 +6735,13 @@ bool RendererSceneCull::_heightfield_layer_serves(InstanceParticlesCollisionData
 	if (p_view.transform != p_collision->heightfield_view.transform || p_view.aabb != p_collision->heightfield_view.aabb) {
 		return false;
 	}
+	const uint64_t update = ++p_collision->heightfield_updates;
 	const uint32_t moving = heightfield_moving_instances.size();
 	uint32_t held = 0;
 	for (const Instance *instance : p_still) {
 		InstanceParticlesCollisionData::HeightfieldHeld *entry = p_collision->heightfield_held.getptr(instance->self);
 		if (entry && entry->version == instance->version) {
-			entry->seen = p_frame;
+			entry->seen = update;
 			held++;
 		} else {
 			heightfield_moving_instances.push_back(static_cast<const InstanceGeometryData *>(instance->base_data)->geometry_instance);
@@ -6751,7 +6752,7 @@ bool RendererSceneCull::_heightfield_layer_serves(InstanceParticlesCollisionData
 		serves = p_frame - p_collision->heightfield_layer_frame < HEIGHTFIELD_LAYER_FRAMES;
 		if (serves && held < p_collision->heightfield_held.size()) {
 			for (const KeyValue<RID, InstanceParticlesCollisionData::HeightfieldHeld> &kv : p_collision->heightfield_held) {
-				if (kv.value.seen != p_frame && !kv.value.tile) {
+				if (kv.value.seen != update && !kv.value.tile) {
 					serves = false;
 					break;
 				}
@@ -6846,7 +6847,7 @@ void RendererSceneCull::render_particle_colliders() {
 					collision->heightfield_layer_frame = frame;
 					collision->heightfield_held.clear();
 					for (const Instance *instance : still) {
-						collision->heightfield_held.insert(instance->self, { instance->version, frame, instance->base_type == RSE::INSTANCE_MULTIMESH });
+						collision->heightfield_held.insert(instance->self, { instance->version, collision->heightfield_updates, instance->base_type == RSE::INSTANCE_MULTIMESH });
 					}
 				}
 			}

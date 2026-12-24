@@ -794,11 +794,12 @@ public:
 		// What the still layer holds, by instance.
 		struct HeightfieldHeld {
 			uint64_t version = 0;
-			uint64_t seen = 0; // The last frame that met it as it is in the layer.
+			uint64_t seen = 0; // The last update (heightfield_updates) that met it as it is in the layer.
 			bool tile = false; // A MultiMesh: plants and stones, which come, go and refill as the camera walks.
 		};
 		HashMap<RID, HeightfieldHeld> heightfield_held;
 		uint64_t heightfield_layer_frame = 0; // When it was drawn.
+		uint64_t heightfield_updates = 0;
 	};
 
 	struct InstanceFogVolumeData : public InstanceBaseData {
