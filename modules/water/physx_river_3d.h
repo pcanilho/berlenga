@@ -368,6 +368,7 @@ private:
 	};
 	bool _locate_frame(LocateFrame &r_frame) const;
 	bool _locate_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
+	bool _locate_near(const ReadBuild &p_build, const Vector3 &p_world, const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const;
 	float _sample_height_in(const LocateFrame &p_frame, const Vector3 &p_world_pos) const;
 	bool _locate_compute(const ReadBuild &p_build, const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const;
 	bool _strip_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
@@ -568,6 +569,10 @@ public:
 	int64_t get_ground_edit_builds() const { return int64_t(ground_edit_builds); }
 	// Water surface height at a world position, -INF off the river or where it's dry.
 	float sample_height(const Vector3 &p_world_pos) const;
+	// The place lookups of every river over the run: asked, refused by the river's outline, answered from memory, found in
+	// the river. For the benches: a river without an outline refuses nothing.
+	static Dictionary get_lookup_counts();
+	bool has_lookup_outline() const;
 	// The water contract (WorldWater): this water's surface, -INF where it has none.
 	float contract_water_height_at(const Vector3 &p_position) const override;
 	// Height reads touch only the sections, the live grid (both changed on the main thread only), the transform and

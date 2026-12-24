@@ -11794,6 +11794,7 @@ func _time_realtime() -> void:
 		for i in mini(int(args["seeds-aloft"]), seed_down.max_seeds):
 			seed_down.release_at(cam.global_position + Vector3(srng.randf_range(-20, 20), srng.randf_range(0, 8), srng.randf_range(-20, 20)), i % 3, 1)
 		_log("SEEDS_ALOFT start aloft=%d" % seed_down.get_aloft_count())
+	var world_start := _world_step_counts(self)
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
 		if walk and i > 0:
@@ -11865,6 +11866,8 @@ func _time_realtime() -> void:
 		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d" % [walk_speed, walk_metres, sorted[-1], slow, ms.size()])
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
+	for line in _world_step_report(self, world_start, ms.size()):
+		_log(line)
 	_water_rest_report()
 
 
@@ -11933,6 +11936,43 @@ static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	for k in now:
 		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k in PERF_TOTALS else now[k]])
 	return " ".join(parts)
+
+# WORLD_STEP lines, after the timed frames: what the speed-ups of the leaves' and seeds' steps and of the rivers' place
+# lookups did over those frames. p_start is _world_step_counts() before them.
+#   moves near frames, physics_steps above it: moved once a frame, whatever the steps. together / groups near 4: the lanes
+#   are full. refused / asked: places a river turned away by its outline; searched is what still costs a curve search.
+static func _world_step_counts(root: Node) -> Dictionary:
+	var counts := {}
+	for kind in ["LeafFall3D", "SeedDown3D"]:
+		if ClassDB.class_exists(kind) and ClassDB.class_has_method(kind, "get_step_counts"):
+			for n in root.find_children("*", kind, true, false):
+				counts[n.get_instance_id()] = n.get_step_counts()
+	if ClassDB.class_exists("PhysXRiver3D") and ClassDB.class_has_method("PhysXRiver3D", "get_lookup_counts"):
+		counts["rivers"] = ClassDB.class_call_static("PhysXRiver3D", "get_lookup_counts")
+	return counts
+
+static func _world_step_report(root: Node, start: Dictionary, frames: int) -> PackedStringArray:
+	var lines := PackedStringArray()
+	var per := 1.0 / maxf(1.0, frames)
+	var now := _world_step_counts(root)
+	for id in now:
+		var d: Dictionary = now[id].duplicate()
+		for k in ["moves", "physics_steps", "usec", "aloft_moved", "flown_together", "flown_groups", "flown_alone", "asked", "refused", "remembered", "found"]:
+			if d.has(k):
+				d[k] -= start.get(id, {}).get(k, 0)
+		if id is String:
+			var rivers := root.find_children("*", "PhysXRiver3D", true, false)
+			var outlined := rivers.filter(func(r): return r.has_lookup_outline()).size()
+			lines.append("WORLD_STEP rivers=%d with_outline=%d lookups_per_frame=%.0f refused=%.0f (%.1f%%) remembered=%.0f searched=%.0f found=%.0f" % [rivers.size(), outlined,
+					d.asked * per, d.refused * per, 100.0 * d.refused / maxf(1.0, d.asked), d.remembered * per, (d.asked - d.refused - d.remembered) * per, d.found * per])
+			continue
+		var n := instance_from_id(id)
+		var line := "WORLD_STEP %s frames=%d moves=%d physics_steps=%d ms_per_frame=%.3f ms_per_move=%.3f moved_aloft_per_move=%.0f aloft=%d lying=%d" % [n.get_class(), frames, d.moves, d.physics_steps,
+				d.usec * per / 1000.0, d.usec / 1000.0 / maxf(1.0, d.moves), d.aloft_moved / maxf(1.0, d.moves), d.aloft, d.lying]
+		if d.has("lanes"):
+			line += " lanes=%s together=%d groups=%d alone=%d" % [d.lanes, d.flown_together, d.flown_groups, d.flown_alone]
+		lines.append(line)
+	return lines
 
 static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i = Vector2i()) -> String:
 	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)

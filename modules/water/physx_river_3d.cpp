@@ -40,6 +40,7 @@
 #include "core/object/class_db.h"
 #include "core/os/thread.h"
 #include "core/templates/hash_set.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/gpu_particles_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -1117,6 +1118,8 @@ void PhysXRiver3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("rebuild"), &PhysXRiver3D::rebuild);
 	ClassDB::bind_method(D_METHOD("get_ground_edit_builds"), &PhysXRiver3D::get_ground_edit_builds);
 	ClassDB::bind_method(D_METHOD("sample_height", "world_pos"), &PhysXRiver3D::sample_height);
+	ClassDB::bind_static_method("PhysXRiver3D", D_METHOD("get_lookup_counts"), &PhysXRiver3D::get_lookup_counts);
+	ClassDB::bind_method(D_METHOD("has_lookup_outline"), &PhysXRiver3D::has_lookup_outline);
 	ClassDB::bind_method(D_METHOD("sample_flow", "world_pos"), &PhysXRiver3D::sample_flow);
 	ClassDB::bind_method(D_METHOD("sample_depth", "world_pos"), &PhysXRiver3D::sample_depth);
 	ClassDB::bind_method(D_METHOD("sample_foam", "world_pos"), &PhysXRiver3D::sample_foam);
@@ -5055,6 +5058,46 @@ bool PhysXRiver3D::_locate_frame(LocateFrame &r_frame) const {
 	return true;
 }
 
+// What the rivers' place lookups come to, over the run (get_lookup_counts()). Lookups come from many threads at once and a
+// refused one takes a few nanoseconds, so each thread keeps its own counts and hands them over now and then.
+enum LookupCount {
+	LOOKUP_ASKED,
+	LOOKUP_REFUSED,
+	LOOKUP_REMEMBERED,
+	LOOKUP_FOUND,
+	LOOKUP_COUNT_MAX,
+};
+static constexpr const char *LOOKUP_COUNT_NAMES[LOOKUP_COUNT_MAX] = { "asked", "refused", "remembered", "found" };
+static SafeNumeric<uint64_t> lookup_counts[LOOKUP_COUNT_MAX];
+
+struct LookupTally {
+	static constexpr uint32_t HAND_OVER = 64;
+	uint32_t counts[LOOKUP_COUNT_MAX] = {};
+
+	void hand_over() {
+		for (int i = 0; i < LOOKUP_COUNT_MAX; i++) {
+			lookup_counts[i].add(counts[i]);
+			counts[i] = 0;
+		}
+	}
+	~LookupTally() { hand_over(); }
+};
+static thread_local LookupTally lookup_tally;
+
+Dictionary PhysXRiver3D::get_lookup_counts() {
+	lookup_tally.hand_over();
+	Dictionary counts;
+	for (int i = 0; i < LOOKUP_COUNT_MAX; i++) {
+		counts[LOOKUP_COUNT_NAMES[i]] = lookup_counts[i].get();
+	}
+	return counts;
+}
+
+bool PhysXRiver3D::has_lookup_outline() const {
+	LocateFrame frame;
+	return _locate_frame(frame) && !frame.build->reaches.is_empty() && Math::is_finite(frame.build->reach.base) && Math::is_finite(frame.build->reach.rise);
+}
+
 bool PhysXRiver3D::_locate(const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const {
 	LocateFrame frame;
 	return _locate_frame(frame) && _locate_in(frame, p_world, r_section, r_t, r_n);
@@ -5066,9 +5109,23 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 	}
 	const ReadBuild &rb = *p_frame.build;
 	const Vector3 local = p_frame.inv.xform(p_world);
+	LookupTally &tally = lookup_tally;
+	if (++tally.counts[LOOKUP_ASKED] >= LookupTally::HAND_OVER) {
+		tally.hand_over();
+	}
 	if (!_may_hold(rb, local)) {
+		tally.counts[LOOKUP_REFUSED]++;
 		return false; // most places are nowhere near this river
 	}
+	const bool found = _locate_near(rb, p_world, local, r_section, r_t, r_n);
+	tally.counts[LOOKUP_FOUND] += found ? 1 : 0;
+	return found;
+}
+
+// A place within the river's outline: the memo's answer, else a search of the curve.
+bool PhysXRiver3D::_locate_near(const ReadBuild &p_build, const Vector3 &p_world, const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const {
+	const ReadBuild &rb = p_build;
+	const Vector3 &local = p_local;
 	const uint64_t gen = rb.generation; // the memo holds one snapshot's answers (its sections, curve, margin, transform)
 	const float fx = (float)p_world.x, fy = (float)p_world.y, fz = (float)p_world.z;
 	if ((real_t)fx != p_world.x || (real_t)fy != p_world.y || (real_t)fz != p_world.z) {
@@ -5090,6 +5147,7 @@ bool PhysXRiver3D::_locate_in(const LocateFrame &p_frame, const Vector3 &p_world
 			shard.hits.clear();
 			shard.generation = gen;
 		} else if (const LocateHit *h = shard.hits.getptr(key)) {
+			lookup_tally.counts[LOOKUP_REMEMBERED]++;
 			if (h->section < 0) {
 				return false;
 			}
