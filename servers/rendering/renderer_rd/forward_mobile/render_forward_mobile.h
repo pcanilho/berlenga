@@ -502,6 +502,7 @@ protected:
 
 	virtual RD::DataFormat _render_buffers_get_preferred_color_format() override;
 	virtual RD::DataFormat _render_buffers_get_alpha_color_format() override;
+	virtual RD::DataFormat _render_buffers_get_map_color_format() override;
 	static RD::DataFormat _choose_color_format();
 	virtual bool _render_buffers_can_be_storage() override;
 
