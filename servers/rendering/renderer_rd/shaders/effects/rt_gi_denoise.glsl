@@ -347,7 +347,8 @@ void temporal(ivec2 b) {
 		len = h0.a;
 	}
 	if (skipped) {
-		imageStore(dst0, b, hw > 1e-3 ? vec4(h0.rgb, len) : vec4(0.0));
+		// -1: a surface without light, which the passes after this read as none; the performance counters count it.
+		imageStore(dst0, b, hw > 1e-3 ? vec4(h0.rgb, len) : vec4(0.0, 0.0, 0.0, -1.0));
 		imageStore(dst1, b, hw > 1e-3 ? vec4(h1.xyz, plane) : vec4(0.0));
 		return;
 	}

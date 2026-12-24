@@ -7839,7 +7839,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	if (using_rtgi) {
 		// Ray-traced GI tier: the gather, its denoise and the resolve into RB_TEX_AMBIENT, in place of SDFGI/VoxelGI.
 		RENDER_TIMESTAMP("Ray-Traced GI");
-		_render_rt_gi(p_render_data, samplers, depth_prepass_uniform_buffer_index, p_default_bg_color);
+		if (!_render_rt_gi(p_render_data, samplers, depth_prepass_uniform_buffer_index, p_default_bg_color)) {
+			perf_feature_add(PERF_RT_GI_FALLBACKS, 1);
+		}
 	}
 
 	if (current_cluster_builder) {

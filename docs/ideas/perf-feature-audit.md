@@ -95,6 +95,10 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `ground_pages_wanted`, `ground_requests` | thousands with a `Landscape3D` close by | `ground_requests` 0: the picture's own requests aren't read back |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap (always so with `--gpu-profile`) |
 | `async_kept` | near 0 | a pass meant for an async queue waits for another one: `RD_GRAPH_STATS=2` names both |
+| `rt_gi_frames` against `rt_gi_fallbacks` (since the start) | fallbacks stop once the shaders are built | fallbacks go on: 3D MSAA, several views, or no ray tracing keep the raster ambient light |
+| `rt_gi_blocks` against `rt_gi_missing` | missing near 0 | many surfaces without gathered light |
+| `rt_gi_full_percent` | most blocks: those trace at `converged_ray_rate` | low in a still view: the history is lost every frame |
+| `rt_gi_reflection_blocks` | above 0 with polished surfaces or water | |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
 
 Processor work has its own lines after the timed frames, `WORLD_STEP …`, with what the leaves', seeds' and river lookups'
