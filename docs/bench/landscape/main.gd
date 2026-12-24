@@ -1102,11 +1102,15 @@ func _ready() -> void:
 	# --min-settle=N: wait at least N frames here (A/B pictures: run godot with --fixed-fps so both sides draw at the
 	# same shader time whatever their streaming speed).
 	var min_settle := int(args.get("min-settle", "0"))
-	while cover != null and (not cover.is_stream_idle() or sw < min_settle) and sw < 1200:
+	# --settle-max=N: at most N (1200), as for the shots of --shots.
+	var settle_max := int(args.get("settle-max", "1200"))
+	while cover != null and (not cover.is_stream_idle() or sw < min_settle) and sw < settle_max:
 		await get_tree().process_frame
 		sw += 1
-		if sw % 10 == 0:
+		if sw % (10 if sw <= 1200 else 500) == 0:
 			_log("cover settle: %d frames, %d s, %s" % [sw, (Time.get_ticks_msec() - tw) / 1000, str(cover.get_stream_stats())])
+	if cover != null and not cover.is_stream_idle():
+		_log("cover NOT SETTLED after %d frames" % sw)
 	get_viewport().disable_3d = false
 	if args.has("grazing") and cover != null and cover.has_method("get_instances_near") and ClassDB.class_has_integer_constant("PlantGenerator", "PRESET_COW_PAT"):
 		# The dung the grazing set placed within --graze-count-r (20) m of the disc's centre (vegetation's check).
