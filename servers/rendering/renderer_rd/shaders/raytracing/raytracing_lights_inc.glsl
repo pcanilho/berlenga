@@ -775,7 +775,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	shadow_ps.throughput = vec3(1.0);
 	shadow_ps.packed_bounces_flags = to_sky ? set_shadow_ray(0u) | SKY_SHADOW_FLAG : set_shadow_ray(rt_shadow_input_flags);
 	shadow_ps.rng_state = rng_state;
-	shadow_ps.hit_t = 0.0;
+	shadow_ps.hit_t = rt_thin_shadow_share_decode(rt_thin_shadow_share_code(thin_filters)); // rt_thin_share_passed()
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, shadow_ps);
@@ -805,7 +805,7 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 	shadow_ps.throughput = vec3(1.0);
 	shadow_ps.packed_bounces_flags = to_sky ? set_shadow_ray(0u) | SKY_SHADOW_FLAG : set_shadow_ray(rt_shadow_input_flags);
 	shadow_ps.rng_state = rng_state;
-	shadow_ps.hit_t = 0.0;
+	shadow_ps.hit_t = rt_thin_shadow_share_decode(rt_thin_shadow_share_code(thin_filters)); // rt_thin_share_passed()
 	shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
 	shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
 	path_pack(payload, shadow_ps);
@@ -972,7 +972,7 @@ void rt_shadow_queue_sky(vec3 p_light, vec3 p_origin, vec3 p_direction) {
 	rt_shadow_req[0].origin = p_origin;
 	rt_shadow_req[0].max_dist = 10000.0;
 	rt_shadow_req[0].direction = p_direction;
-	rt_shadow_req[0].mask = RT_BOUNCE_MASK | RT_SHADOW_REQ_SKY;
+	rt_shadow_req[0].mask = RT_SKY_VISIBILITY_MASK | RT_SHADOW_REQ_SKY;
 	rt_shadow_req[0].weight = p_light;
 	rt_shadow_req[0].opacity = 1.0;
 	rt_shadow_req[0].vscale = vec3(1.0);
@@ -1827,7 +1827,12 @@ vec3 rt_shadow_resolve(inout uint rng_state) {
 // Paths whose light is stored without their throughput keep the full share, as their light counts in full there: those that
 // train the radiance cache or fill ORCA's map, and all of them with ReSTIR PT, which also replays paths from throughput 1.
 #define RT_THIN_SHADOW_SHARE_FLOOR 0.2
-float rt_thin_shadow_vertex_share(vec3 p_throughput) {
+// Nor under the light a leaf or a blade lets through (0.02 to 0.15): a share below that light makes the rays that do get
+// through count for more than 1 (rt_shadow_transmittance_goes_on()).
+#define RT_THIN_SHADOW_SHARE_LEAST 0.05
+// p_flags: the path's flags as it reached the vertex. The raygen divides the light of a thinned first bounce by its share only
+// after its shader (rendering/pathtracing/bounce_ray_rate), so that weight is added here.
+float rt_thin_shadow_vertex_share(vec3 p_throughput, uint p_flags) {
 	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
 	if (share >= 1.0 || !rt_material_feature(RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT) || (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) != 0u) {
 		return share;
@@ -1835,7 +1840,11 @@ float rt_thin_shadow_vertex_share(vec3 p_throughput) {
 	if (rt_orca_phase() == 1u || (rt_rc_enabled() && rt_rc_is_training_pixel(RT_LAUNCH_ID.xy))) {
 		return share;
 	}
-	return share * clamp(max(p_throughput.r, max(p_throughput.g, p_throughput.b)), RT_THIN_SHADOW_SHARE_FLOOR, 1.0);
+	float carried = max(p_throughput.r, max(p_throughput.g, p_throughput.b));
+	if (get_total_bounces(p_flags) == 1u && rt_ray_is_diffuse(p_flags)) {
+		carried /= get_rt_param(RT_PARAM_BOUNCE_RATE);
+	}
+	return max(share * clamp(carried, RT_THIN_SHADOW_SHARE_FLOOR, 1.0), min(share, RT_THIN_SHADOW_SHARE_LEAST));
 }
 
 #include "raytracing_indirect_reuse_inc.glsl"

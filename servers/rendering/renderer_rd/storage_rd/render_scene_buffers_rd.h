@@ -46,6 +46,8 @@
 
 #define RB_TEXTURE SNAME("texture")
 #define RB_VRS_ADAPTIVE_TILES SNAME("adaptive_tiles") // Berlenga: adaptive VRS analysis, one texel per rate tile.
+#define RB_VRS_ADAPTIVE_CARRIED SNAME("adaptive_carried") // Berlenga: the errors this frame's rates were chosen by, for its analysis.
+#define RB_VRS_ADAPTIVE_DEPTHS SNAME("adaptive_depths") // Berlenga: that frame's depth, five texels per rate tile.
 #define RB_TEX_COLOR SNAME("color")
 #define RB_TEX_COLOR_MSAA SNAME("color_msaa")
 #define RB_TEX_COLOR_UPSCALED SNAME("color_upscaled")
@@ -80,7 +82,9 @@ private:
 	RendererRD::VRS *vrs = nullptr;
 	uint64_t auto_exposure_version = 1;
 	RSE::ViewportVRSMode vrs_mode = RSE::VIEWPORT_VRS_DISABLED;
+	uint64_t vrs_adaptive_kept_frame = UINT64_MAX; // Berlenga: the RD frame whose depth RB_VRS_ADAPTIVE_DEPTHS holds.
 	uint64_t vrs_adaptive_analysed_frame = UINT64_MAX; // Berlenga: the RD frame whose image RB_VRS_ADAPTIVE_TILES holds.
+	uint64_t vrs_adaptive_rated_frame = UINT64_MAX; // Berlenga: the RD frame RB_VRS_ADAPTIVE_CARRIED was written in.
 	Size2i vrs_adaptive_analysed_size; // And the render size that frame drew.
 	Size2i vrs_render_size; // The render size the rate image is laid out for (dynamic resolution); zero until written, -1 when the image was remade since.
 
@@ -221,6 +225,10 @@ public:
 		vrs_adaptive_analysed_frame = p_frame;
 		vrs_adaptive_analysed_size = p_render_size;
 	}
+	void set_vrs_adaptive_kept_frame(uint64_t p_frame) { vrs_adaptive_kept_frame = p_frame; }
+	void set_vrs_adaptive_rated_frame(uint64_t p_frame) { vrs_adaptive_rated_frame = p_frame; }
+	uint64_t get_vrs_adaptive_rated_frame() const { return vrs_adaptive_rated_frame; }
+	uint64_t get_vrs_adaptive_kept_frame() const { return vrs_adaptive_kept_frame; }
 	uint64_t get_vrs_adaptive_analysed_frame() const { return vrs_adaptive_analysed_frame; }
 	Size2i get_vrs_adaptive_analysed_size() const { return vrs_adaptive_analysed_size; }
 	void set_vrs_render_size(const Size2i &p_size) { vrs_render_size = p_size; }

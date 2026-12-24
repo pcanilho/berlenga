@@ -136,11 +136,11 @@ void write_tri(vec3 p0, vec3 p1, vec3 p2, vec3 f0, vec3 f1, vec3 f2, vec3 cg[8])
 
 void main() {
 	uint bslot = gl_WorkGroupID.x;
-	if (bslot >= bcounts[0]) {
+	if (bslot >= BCOUNT) {
 		return;
 	}
 	uint lin = gl_LocalInvocationID.x;
-	ivec3 bc = unpack_block(bkey[bslot]);
+	ivec3 bc = unpack_block(BKEY(bslot));
 	ivec3 lc = ivec3(int(lin) & 3, (int(lin) >> 2) & 3, int(lin) >> 4);
 	ivec3 cell = bc * BLK + lc;
 	for (int i = int(lin); i < 729; i += BCELLS) {

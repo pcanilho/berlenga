@@ -177,6 +177,30 @@ void cull_list_resolve() {
 	global_shadow_texel = cull_list != 0u ? scene_data_block.data.shadow_texel : 0.0;
 }
 
+// INSTANCE_STATE_VALID, INSTANCE_STATE_n: this frame's state of the MultiMesh record drawn (instance_state.glsl).
+#ifdef MODE_RENDER_MOTION_VECTORS
+bool instance_state_current = true; // The previous call works its values out itself.
+#else
+const bool instance_state_current = true;
+#endif
+
+bool instance_state_valid() {
+#ifdef INSTANCE_STATE_SUPPORTED
+	return sc_instance_state_per() != 0u && instance_state_current;
+#else
+	return false;
+#endif
+}
+
+vec4 instance_state_read(uint p_index) {
+#ifdef INSTANCE_STATE_SUPPORTED
+	if (p_index < sc_instance_state_per() && instance_state_current) {
+		return instance_states.data[1u + uint(INSTANCE_INDEX) * sc_instance_state_per() + p_index];
+	}
+#endif
+	return vec4(0.0);
+}
+
 #if defined(MODE_RENDER_MOTION_VECTORS)
 layout(location = 12) out highp vec4 screen_position;
 layout(location = 13) out highp vec4 prev_screen_position;
@@ -504,6 +528,12 @@ void vertex_shader(in vec3 vertex,
 #ifdef RT_REST_TRANSFORM_USED
 	mat4 rt_rest_transform = mat4(1.0);
 #endif
+// RT_KEEP_0 to 2: only the path tracer's captures and rest records read them.
+#ifdef RT_KEEP_USED
+	uvec4 rt_keep_0 = uvec4(0u);
+	uvec4 rt_keep_1 = uvec4(0u);
+	uvec4 rt_keep_2 = uvec4(0u);
+#endif
 
 	float roughness_highp = 1.0;
 
@@ -802,6 +832,7 @@ void main() {
 #endif
 			prev_vertex);
 
+	instance_state_current = false;
 	vertex_shader(prev_vertex,
 #ifdef NORMAL_USED
 			prev_normal,
@@ -836,6 +867,7 @@ void main() {
 			scene_data_block.prev_data.viewport_size,
 			scene_data_block.prev_data.directional_light_count,
 			prev_screen_position);
+	instance_state_current = true;
 #else
 	// Unused output.
 	vec4 screen_position;
@@ -926,7 +958,7 @@ void main() {
 #else
 #define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
-uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
+uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
 bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 
 #ifdef USE_MULTIVIEW
@@ -948,30 +980,25 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 /* Varyings */
 
 #if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_UV_USED))
-// When texture streaming is enabled subgroupElect is needed to properly handle texture feedback.
+// When texture streaming is enabled subgroupMax is needed to properly handle texture feedback.
 #extension GL_KHR_shader_subgroup_basic : enable
 
 #extension GL_KHR_shader_subgroup_arithmetic : enable
 
-// Since material feedback writes to a ssbo buffer, early fragment tests likely get disabled by the
-// driver so unless we want bad performance, we need to force enable it again when we can.
-//
-// To Early-Z, or Not To Early-Z
-//  - https://therealmjp.github.io/posts/to-earlyz-or-not-to-earlyz/#uavsstorage-texturesstorage-buffers
-#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED)
-#define TEXTURE_STREAMING_MAY_DISCARD
-#endif
-
-#if defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED)
-#define TEXTURE_STREAMING_NO_DEPTH_WRITE
-#endif
-
-#if !defined(DEPTH_USED) && (!defined(TEXTURE_STREAMING_MAY_DISCARD) || (defined(TEXTURE_STREAMING_NO_DEPTH_WRITE) && !defined(STENCIL_WRITE_USED)))
-layout(early_fragment_tests) in;
-#define EARLY_Z_ON
-#endif // early fragment tests are safe
-
 #endif // TEXTURE_STREAMING
+
+#if !defined(MODE_RENDER_DEPTH) && defined(PAGE_FEEDBACK_USED) && defined(PAGE_FEEDBACK_SUPPORTED)
+#define PAGE_FEEDBACK_WRITES
+#endif
+
+// Early depth tests are forced only where the shader never writes depth. Forced on a draw that does, they would write the
+// depth of the pixels it discards, and any draw may discard: a MultiMesh's crossfade, the camera cut-out. Nor are they
+// needed: a draw writes its feedback in one frame of PAGE_FEEDBACK_TURNS, and out of its turn the write is compiled out
+// (sc_material_feedback(), sc_page_feedback()), as the discards that cannot reach it are, so the hardware tests early by
+// itself and a tile GPU keeps its hidden surface removal, which a write costs with forced early tests too.
+#if (defined(TEXTURE_STREAMING) || defined(PAGE_FEEDBACK_WRITES)) && !defined(MODE_RENDER_DEPTH) && !defined(DEPTH_USED) && (defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED)) && !defined(STENCIL_WRITE_USED)
+layout(early_fragment_tests) in;
+#endif
 
 // All interpolators are intentionally kept at full precision as storageInputOutput16 is not
 // checked for support. Devices with Adreno GPUs don't usually support this capability.
@@ -1161,6 +1188,8 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 /* clang-format on */
 #endif
 
+#include "../cloud_sky_inc.glsl"
+
 // sun_visibility(world_position) (spatial fragment and light): the first directional light's shadow,
 // with its projector (the cloud shadow), at any world position. One hardware PCF tap from the cascade
 // that covers the point; callers that march through a medium jitter their steps instead.
@@ -1191,16 +1220,7 @@ vec3 sun_visibility(vec3 p_world) {
 			shadow = mix(1.0, shadow, directional_lights.data[0].shadow_opacity);
 		}
 	}
-	vec3 projector = vec3(1.0);
-	vec4 rect = directional_lights.data[0].projector_rect;
-	if (rect != vec4(0.0)) {
-		vec2 uv = vec2(dot(vec4(vertex, 1.0), directional_lights.data[0].projector_u), dot(vec4(vertex, 1.0), directional_lights.data[0].projector_v));
-		if (all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
-			vec4 proj = textureLod(sampler2D(decal_atlas_srgb, light_projector_sampler), uv * rect.zw + rect.xy, 0.0);
-			projector = proj.rgb * proj.a;
-		}
-	}
-	return shadow * projector;
+	return shadow * directional_cloud_projector(0u, vertex);
 }
 
 // sun_direction() (spatial fragment and light): the first directional light's direction, toward the light, in
@@ -1245,14 +1265,7 @@ layout(location = 4) out float depth_output_buffer;
 
 #else // RENDER DEPTH
 
-#ifdef MODE_MULTIPLE_RENDER_TARGETS
-
-layout(location = 0) out vec4 diffuse_buffer; //diffuse (rgb) and roughness
-layout(location = 1) out vec4 specular_buffer; //specular and SSS (subsurface scatter)
-#else
-
 layout(location = 0) out vec4 frag_color;
-#endif // MODE_MULTIPLE_RENDER_TARGETS
 
 #endif // RENDER DEPTH
 
@@ -1427,7 +1440,7 @@ void main() {
 #endif
 	vec3 albedo_highp = vec3(1.0);
 	vec3 backlight_highp = vec3(0.0);
-	vec4 transmittance_color_highp = vec4(0.0);
+	vec4 transmittance_color_highp = vec4(0.0, 0.0, 0.0, 1.0);
 	float transmittance_depth_highp = 0.0;
 	float transmittance_boost_highp = 0.0;
 	float metallic_highp = 0.0;
@@ -1654,11 +1667,7 @@ void main() {
 #endif // NORMAL_USED
 
 #ifdef LIGHT_TRANSMITTANCE_USED
-#ifdef SSS_MODE_SKIN
-	transmittance_color.a = sss_strength;
-#else
 	transmittance_color.a *= sss_strength;
-#endif
 #endif
 
 #ifndef USE_SHADOW_TO_OPACITY
@@ -1677,42 +1686,69 @@ void main() {
 #endif // MODE_RENDER_MATERIAL
 #endif // ALPHA_SCISSOR_USED
 
+#ifdef PAGE_FEEDBACK_WRITES
+	// Page feedback, as Forward+'s: in this draw's turn one pixel of each cell stores the page it wanted, another one each
+	// turn. The pick's columns are odd and even by cell in a checkerboard: a material that asks for one thing in odd columns
+	// and another in even ones (TerrainMaterial3D) gets both each turn.
+	// Pixels a fragment covers: more than one at a coarse shading rate, where gl_FragCoord is its centre. Derivatives want
+	// no branch around them.
+	uvec2 fb_rate = uvec2(max(round(abs(vec2(dFdx(gl_FragCoord.x), dFdy(gl_FragCoord.y)))), vec2(1.0)));
+	if (sc_page_feedback() && page_feedback != uvec2(0u)) { // a helper pixel's write has no effect
+		uvec2 fb_px = uvec2(gl_FragCoord.xy);
+		uvec2 fb_size = uvec2(scene_data.viewport_size);
+		uint fb_shift = fb_size.x * fb_size.y > 1920u * 1080u ? 3u : 2u;
+		uint fb_mask = (1u << fb_shift) - 1u;
+		uvec2 fb_cell = fb_px >> fb_shift;
+		uint fb_pick = (scene_data.frame_number / PAGE_FEEDBACK_TURNS * 7u + fb_cell.x * 5u + fb_cell.y * 3u) & ((1u << (2u * fb_shift)) - 1u);
+		uvec2 fb_target = (fb_cell << fb_shift) + uvec2(fb_pick & fb_mask, fb_pick >> fb_shift);
+		if (all(equal(fb_target / fb_rate, fb_px / fb_rate))) { // the fragment that covers it
+			uint fb_i = fb_cell.y * ((fb_size.x + fb_mask) >> fb_shift) + fb_cell.x;
+			// A draw that writes here is depth tested after its shader ran, so ground behind a ridge gets here too, and later
+			// than the ridge: the nearest pixel (reverse Z) keeps the cell. Two draws at once may still mix, for one readback.
+			if (fb_i < PAGE_FEEDBACK_CELLS) {
+				uint fb_depth = floatBitsToUint(max(gl_FragCoord.z, 0.0));
+				if (atomicMax(page_feedback_buffer.data[2u * PAGE_FEEDBACK_CELLS + fb_i], fb_depth) <= fb_depth) {
+					page_feedback_buffer.data[2u * fb_i] = page_feedback.x;
+					page_feedback_buffer.data[2u * fb_i + 1u] = page_feedback.y;
+				}
+			}
+		}
+	}
+#endif
+
 #if defined(TEXTURE_STREAMING) && !defined(MODE_RENDER_DEPTH) && (defined(UV_USED) || defined(STREAMING_UV_USED))
 	if (sc_material_feedback()) {
 		// Instance has materials which require feedback.
 #if !defined(STREAMING_UV_USED)
 		vec2 streaming_uv = uv_interp;
 #endif
-		vec2 uv_dx = dFdx(streaming_uv);
-		vec2 uv_dy = dFdy(streaming_uv);
+		vec2 uv_dx = dFdxCoarse(streaming_uv);
+		vec2 uv_dy = dFdyCoarse(streaming_uv);
 
-		if (!gl_HelperInvocation) {
-			// Calculate the mip level needed for the current fragment based on UV derivatives.
-			float px_sq = dot(uv_dx, uv_dx);
-			float py_sq = dot(uv_dy, uv_dy);
-			float min_sq = min(px_sq, py_sq);
-			float max_sq = max(px_sq, py_sq);
+		// Calculate the mip level needed for the current fragment based on UV derivatives.
+		float px_sq = dot(uv_dx, uv_dx);
+		float py_sq = dot(uv_dy, uv_dy);
+		float min_sq = min(px_sq, py_sq);
+		float max_sq = max(px_sq, py_sq);
 
-			// Anisotropic filtering allows using the mip level of the minor axis (min_sq),
-			// but limited by the max anisotropy (usually 16x).
-			// If the anisotropy ratio exceeds 16, we are forced to use a lower res mip.
-			const float MAX_ANISOTROPY = 16.0;
-			float lod_sq = max(min_sq, max_sq / (MAX_ANISOTROPY * MAX_ANISOTROPY));
+		// Anisotropic filtering allows using the mip level of the minor axis (min_sq),
+		// but limited by the max anisotropy (usually 16x).
+		// If the anisotropy ratio exceeds 16, we are forced to use a lower res mip.
+		const float MAX_ANISOTROPY = 16.0;
+		float lod_sq = max(min_sq, max_sq / (MAX_ANISOTROPY * MAX_ANISOTROPY));
 
-			// Bitwise NOT inverts the ordering so that smaller lod_sq (higher quality)
-			// maps to larger uint values, allowing atomicMax with a 0-cleared buffer.
-			uint required_mip = ~floatBitsToUint(lod_sq);
+		// Bitwise NOT inverts the ordering so that smaller lod_sq (higher quality)
+		// maps to larger uint values, allowing atomicMax with a 0-cleared buffer.
+		uint required_mip = ~floatBitsToUint(lod_sq);
 
-			// Reduce atomic contention using subgroup operations.
-			// Find maximum inverted mip level across all invocations in the subgroup, then only
-			// one invocation performs the atomic write.
-			// Right now this assumes all invocations will have the same instance index.
-			// If that is not true then probably need a subgroupAllEqual check first + fallback.
-			uint subgroup_max_mip = subgroupMax(required_mip);
-			if (subgroupElect()) {
-				const uint material_feedback_index = instances.data[draw_call.instance_index].material_feedback_index;
-				atomicMax(material_feedback.data[material_feedback_index], subgroup_max_mip);
-			}
+		// The subgroup's largest value is written by the pixels that hold it (all of a quad: the derivatives are coarse), so
+		// one of them is no helper pixel, whose write has no effect. Asking which pixels are helpers would end the
+		// fragment prepass of Arm's GPUs for the rest of the tile (Mali-G725 on).
+		// Right now this assumes all invocations will have the same instance index.
+		// If that is not true then probably need a subgroupAllEqual check first + fallback.
+		if (subgroupMax(required_mip) == required_mip) {
+			const uint material_feedback_index = instances.data[draw_call.instance_index].material_feedback_index;
+			atomicMax(material_feedback.data[material_feedback_index], required_mip);
 		}
 	}
 #endif //TEXTURE_STREAMING
@@ -1980,13 +2016,17 @@ void main() {
 	hvec3 indirect_normal = normal;
 #endif
 
+	// The sky's light through the clouds over this point (cloud_sky_light()).
+	float sky_light_clouds = cloud_sky_light(vec3(dot(scene_data.inv_view_matrix[0], vec4(vertex, 1.0)), dot(scene_data.inv_view_matrix[1], vec4(vertex, 1.0)), dot(scene_data.inv_view_matrix[2], vec4(vertex, 1.0))),
+			vec3(scene_data.inv_view_matrix[0].w, scene_data.inv_view_matrix[1].w, scene_data.inv_view_matrix[2].w));
+
 	if (sc_scene_use_reflection_cubemap()) {
 #ifdef LIGHT_ANISOTROPY_USED
 		// https://google.github.io/filament/Filament.html#lighting/imagebasedlights/anisotropy
 		hvec3 anisotropic_direction = anisotropy >= 0.0 ? binormal : tangent;
 		hvec3 anisotropic_tangent = cross(anisotropic_direction, view);
 		hvec3 anisotropic_normal = cross(anisotropic_tangent, anisotropic_direction);
-		hvec3 bent_normal = normalize(mix(indirect_normal, anisotropic_normal, anisotropy * clamp(half(5.0) * roughness, half(0.0), half(1.0))));
+		hvec3 bent_normal = normalize(mix(indirect_normal, anisotropic_normal, abs(anisotropy) * clamp(half(5.0) * roughness, half(0.0), half(1.0))));
 		hvec3 ref_vec = reflect(-view, bent_normal);
 		ref_vec = mix(ref_vec, bent_normal, roughness * roughness);
 #else
@@ -2009,7 +2049,7 @@ void main() {
 		vec2 ref_uv = vec3_to_oct_with_border(ref_vec, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
 		vec3 sky_light = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ref_uv, lod).rgb;
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-		indirect_specular_light = half_map_light(sky_light * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a));
+		indirect_specular_light = half_map_light(sky_light * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a));
 		indirect_specular_light *= horizon * horizon;
 	}
 
@@ -2033,7 +2073,7 @@ void main() {
 			vec2 ambient_uv = vec3_to_oct_with_border(ambient_dir, vec2(scene_data_block.data.radiance_border_size, 1.0 - scene_data_block.data.radiance_border_size * 2.0));
 			vec3 octmap_ambient = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ambient_uv, roughness_lod).rgb;
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-			hvec3 sky_ambient = half_map_light(octmap_ambient * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a));
+			hvec3 sky_ambient = half_map_light(octmap_ambient * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a));
 			ambient_light = mix(ambient_light, sky_ambient, half(scene_data.ambient_color_sky_mix));
 		}
 	}
@@ -2048,7 +2088,7 @@ void main() {
 	six_way_n = normalize(vec3(normal));
 #ifndef USE_LIGHTMAP
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT)) {
-		ambient_light = hvec3(six_way_ambient(scene_data.ambient_light_color_energy.rgb, sc_scene_use_ambient_cubemap(), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix));
+		ambient_light = hvec3(six_way_ambient(scene_data.ambient_light_color_energy.rgb, sc_scene_use_ambient_cubemap(), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a, scene_data.ambient_color_sky_mix));
 	}
 #endif // !USE_LIGHTMAP
 #endif // SIX_WAY_USED
@@ -2077,7 +2117,7 @@ void main() {
 		vec3 clearcoat_light = textureLod(sampler2D(radiance_octmap, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), ref_uv, roughness_lod).rgb;
 
 #endif //USE_RADIANCE_OCTMAP_ARRAY
-		cc_specular_light += half_map_light(clearcoat_light * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * scene_data.ambient_light_color_energy.a));
+		cc_specular_light += half_map_light(clearcoat_light * (REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a));
 	}
 #endif // LIGHT_CLEARCOAT_USED
 #endif // !AMBIENT_LIGHT_DISABLED
@@ -2594,7 +2634,43 @@ void main() {
 				continue; // Statically baked light and object uses lightmap, skip.
 			}
 
-			// We're not doing light transmittence
+#ifdef LIGHT_TRANSMITTANCE_USED
+			// Thickness from the shadow map, as in Forward+ (Jimenez et al. 2010, "Real-Time Realistic Skin
+			// Translucency"): the way the light went between where it entered the surface and this point. No depth
+			// without a shadow map: the full transmittance_depth.
+			half transmittance_z = transmittance_depth;
+#ifndef SHADOWS_DISABLED
+			if (directional_lights.data[i].shadow_opacity > 0.001) {
+				float depth_z = -vertex.z;
+				mat4 trans_matrix;
+				float trans_bias;
+				float trans_z_range;
+
+				if (depth_z < directional_lights.data[i].shadow_split_offsets.x) {
+					trans_matrix = directional_lights.data[i].shadow_matrix1;
+					trans_bias = directional_lights.data[i].shadow_transmittance_bias.x;
+					trans_z_range = directional_lights.data[i].shadow_z_range.x;
+				} else if (depth_z < directional_lights.data[i].shadow_split_offsets.y) {
+					trans_matrix = directional_lights.data[i].shadow_matrix2;
+					trans_bias = directional_lights.data[i].shadow_transmittance_bias.y;
+					trans_z_range = directional_lights.data[i].shadow_z_range.y;
+				} else if (depth_z < directional_lights.data[i].shadow_split_offsets.z) {
+					trans_matrix = directional_lights.data[i].shadow_matrix3;
+					trans_bias = directional_lights.data[i].shadow_transmittance_bias.z;
+					trans_z_range = directional_lights.data[i].shadow_z_range.z;
+				} else {
+					trans_matrix = directional_lights.data[i].shadow_matrix4;
+					trans_bias = directional_lights.data[i].shadow_transmittance_bias.w;
+					trans_z_range = directional_lights.data[i].shadow_z_range.w;
+				}
+
+				vec4 trans_coord = trans_matrix * vec4(vertex - vec3(geo_normal) * trans_bias, 1.0);
+				trans_coord /= trans_coord.w;
+				float shadow_z = textureLod(sampler2D(directional_shadow_atlas, SAMPLER_LINEAR_CLAMP), trans_coord.xy, 0.0).r;
+				transmittance_z = half((trans_coord.z - shadow_z) * trans_z_range);
+			}
+#endif // !SHADOWS_DISABLED
+#endif // LIGHT_TRANSMITTANCE_USED
 
 			half shadow = half(1.0);
 #ifndef SHADOWS_DISABLED
@@ -2620,20 +2696,18 @@ void main() {
 			float size_A = sc_use_light_soft_shadows() ? directional_lights.data[i].size : 0.0;
 
 			light_compute(normal, hvec3(directional_lights.data[i].direction), view, saturateHalf(size_A),
-					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_projector_color(i, vec3(vertex)) * (directional_volume_shadow(i, vec3(vertex)) * directional_smoke_shadow(i, vec3(vertex)))),
+					hvec3(directional_lights.data[i].color * directional_lights.data[i].energy * tint * directional_cloud_projector(i, vec3(vertex)) * (directional_volume_shadow(i, vec3(vertex)) * directional_smoke_shadow(i, vec3(vertex)))),
 					true, shadow, f0, roughness, metallic, half(directional_lights.data[i].specular), albedo, alpha,
 					screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 					backlight,
 #endif
-/* not supported here
 #ifdef LIGHT_TRANSMITTANCE_USED
 					transmittance_color,
 					transmittance_depth,
 					transmittance_boost,
 					transmittance_z,
 #endif
-*/
 #ifdef LIGHT_RIM_USED
 					rim, rim_tint,
 #endif
@@ -2662,13 +2736,11 @@ void main() {
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
-/*
 #ifdef LIGHT_TRANSMITTANCE_USED
 				transmittance_color,
 				transmittance_depth,
 				transmittance_boost,
 #endif
-*/
 #ifdef LIGHT_RIM_USED
 				rim,
 				rim_tint,
@@ -2694,13 +2766,11 @@ void main() {
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
-/*
 #ifdef LIGHT_TRANSMITTANCE_USED
 				transmittance_color,
 				transmittance_depth,
 				transmittance_boost,
 #endif
-*/
 #ifdef LIGHT_RIM_USED
 				rim,
 				rim_tint,
@@ -2726,13 +2796,11 @@ void main() {
 #ifdef LIGHT_BACKLIGHT_USED
 				backlight,
 #endif
-/*
 #ifdef LIGHT_TRANSMITTANCE_USED
 				transmittance_color,
 				transmittance_depth,
 				transmittance_boost,
 #endif
-*/
 #ifdef LIGHT_RIM_USED
 				rim,
 				rim_tint,
@@ -2911,28 +2979,6 @@ void main() {
 	diffuse_light *= half(1.0) - metallic;
 	ambient_light *= half(1.0) - metallic;
 
-#ifdef MODE_MULTIPLE_RENDER_TARGETS
-
-#ifdef MODE_UNSHADED
-	diffuse_buffer = vec4(albedo.rgb, 0.0);
-	specular_buffer = vec4(0.0);
-
-#else // MODE_UNSHADED
-
-#ifdef SSS_MODE_SKIN
-	sss_strength = -sss_strength;
-#endif // SSS_MODE_SKIN
-	diffuse_buffer = vec4(emission + diffuse_light + ambient_light, sss_strength);
-	specular_buffer = vec4(direct_specular_light + indirect_specular_light, metallic);
-#endif // MODE_UNSHADED
-
-#ifndef FOG_DISABLED
-	diffuse_buffer.rgb = mix(diffuse_buffer.rgb, fog.rgb, fog.a);
-	specular_buffer.rgb = mix(specular_buffer.rgb, vec3(0.0), fog.a);
-#endif // !FOG_DISABLED
-
-#else //MODE_MULTIPLE_RENDER_TARGETS
-
 #ifdef MODE_UNSHADED
 	hvec4 out_color = hvec4(albedo, alpha);
 #else // MODE_UNSHADED
@@ -2943,6 +2989,25 @@ void main() {
 	// Draw "fixed" fog before volumetric fog to ensure volumetric fog can appear in front of the sky.
 	out_color.rgb = mix(out_color.rgb, fog.rgb, fog.a);
 #endif // !FOG_DISABLED
+
+#if defined(ENABLE_SSS) && !defined(MODE_UNSHADED)
+	// Split lighting, for the blur of the light under the surface (Forward+'s separate specular target): the two draws
+	// add up to the color above. The fog goes with the light, as on Forward+.
+	if (sc_sss_specular_only()) {
+		out_color.rgb = direct_specular_light + indirect_specular_light;
+#ifndef FOG_DISABLED
+		out_color.rgb *= half(1.0) - half(fog.a);
+#endif
+	} else if (sc_sss_diffuse_only()) {
+		out_color = hvec4(emission + ambient_light + diffuse_light, half(sss_strength));
+#ifdef SSS_MODE_SKIN
+		out_color.a = -out_color.a;
+#endif
+#ifndef FOG_DISABLED
+		out_color.rgb = mix(out_color.rgb, fog.rgb, fog.a);
+#endif
+	}
+#endif
 
 	// A UNORM buffer with 10bpp (transparent viewports, phones without a good float format) has a range from 0.0 - 1.0 resulting in HDR breaking
 	// We divide by sc_luminance_multiplier to support a range from 0.0 - 2.0 both increasing precision on bright and darker images
@@ -2976,8 +3041,6 @@ void main() {
 		// to 10-bit quantization.
 		frag_color.rgb += (dither.rgb - 0.5) / 1023.0;
 	}
-
-#endif //MODE_MULTIPLE_RENDER_TARGETS
 
 #endif //MODE_RENDER_DEPTH
 

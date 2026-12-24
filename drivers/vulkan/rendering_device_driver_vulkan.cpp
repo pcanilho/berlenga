@@ -40,6 +40,7 @@
 #include "core/templates/fixed_vector.h"
 #include "core/templates/safe_refcount.h"
 #include "drivers/vulkan/vulkan_hooks.h"
+#include "servers/rendering/rendering_server_enums.h"
 
 #include <thirdparty/misc/smolv.h>
 
@@ -1723,7 +1724,11 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 }
 
 void RenderingDeviceDriverVulkan::_choose_vrs_capabilities() {
-	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM;
+	// Adaptive rates (Viewport.VRS_ADAPTIVE) go by tile, as the shading rate attachment does; the density map is read
+	// per bin. So outside OpenXR (its hooks are set by now) a project in that mode takes the attachment on Qualcomm too.
+	// SceneTree defines the setting, off by default, after the device exists: until then only a project that sets it has it.
+	const bool adaptive = VulkanHooks::get_singleton() == nullptr && ProjectSettings::get_singleton()->has_setting("rendering/vrs/mode") && int(GLOBAL_GET("rendering/vrs/mode")) == RSE::VIEWPORT_VRS_ADAPTIVE;
+	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM && !adaptive;
 	if (fdm_capabilities.attachment_supported && (!fsr_capabilities.attachment_supported || prefer_fdm_on_qualcomm)) {
 		// If available, we prefer using fragment density maps on Qualcomm as they adjust tile distribution when using
 		// this technique. Performance as a result is higher than when using fragment shading rate.
@@ -5483,7 +5488,8 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	shader_info.name = p_shader_container->shader_name.get_data();
 
 	// Raster visibility is reflected as vertex + fragment for every raster stage (rendering_shader_container.cpp), so
-	// the vertex and mesh shading variants of a shader share set layouts; vertex visibility covers task and mesh.
+	// the vertex and mesh shading variants of a shader share set layouts; vertex visibility covers task and mesh, and in
+	// uniform sets compute too (SUPPORTS_RASTER_SETS_IN_COMPUTE).
 	VkShaderStageFlags vertex_visibility = VK_SHADER_STAGE_VERTEX_BIT;
 	if (mesh_shader_capabilities.supported) {
 		vertex_visibility |= VK_SHADER_STAGE_MESH_BIT_EXT;
@@ -5510,7 +5516,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 			layout_binding.descriptorCount = 1;
 			for (uint32_t k = 0; k < SHADER_STAGE_MAX; k++) {
 				if ((uniform.stages.has_flag(ShaderStage(1U << k)))) {
-					layout_binding.stageFlags |= k == SHADER_STAGE_VERTEX ? vertex_visibility : RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
+					layout_binding.stageFlags |= k == SHADER_STAGE_VERTEX ? (vertex_visibility | VK_SHADER_STAGE_COMPUTE_BIT) : RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
 				}
 			}
 
@@ -7801,6 +7807,17 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 			vk_pipeline_stages[i].module = shader_module;
 			respv_shader_modules.push_back(shader_module);
 		}
+	}
+
+	if (p_rasterization_state.discard_primitives) {
+		// Nothing is rasterized: a pipeline without fragment state may not have a fragment stage (VUID 06894).
+		uint32_t kept = 0;
+		for (uint32_t i = 0; i < pipeline_create_info.stageCount; i++) {
+			if (vk_pipeline_stages[i].stage != VK_SHADER_STAGE_FRAGMENT_BIT) {
+				vk_pipeline_stages[kept++] = vk_pipeline_stages[i];
+			}
+		}
+		pipeline_create_info.stageCount = kept;
 	}
 
 	const RenderPassInfo *render_pass = (const RenderPassInfo *)(p_render_pass.id);
@@ -11016,6 +11033,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return draw_indirect_count_support;
 		case SUPPORTS_BUFFER_INT64_ATOMICS:
 			return buffer_int64_atomics_support;
+		case SUPPORTS_RASTER_SETS_IN_COMPUTE:
+			return true;
 		case SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE:
 			return physical_device_features.drawIndirectFirstInstance;
 		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
@@ -11053,6 +11072,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return shader_capabilities.shader_device_clock_is_supported;
 		case SUPPORTS_VERTEX_PIPELINE_STORES:
 			return physical_device_features.vertexPipelineStoresAndAtomics;
+		case SUPPORTS_FRAGMENT_PIPELINE_STORES:
+			return physical_device_features.fragmentStoresAndAtomics;
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER:
 			return raytracing_capabilities.raytracing_pipeline_support && (raytracing_capabilities.invocation_reorder_support || raytracing_capabilities.invocation_reorder_nv_support);
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV:

@@ -26,6 +26,7 @@
 #                    (never culled) in front, one large patch behind (--blades=small: without it)
 #   --lifted         balls behind a wall that their shader lifts above it, with the room declared by their node
 #   --cases          a wall of dense balls instead, each with a material or a mesh a speed-up could get wrong
+#   --displaced      tiles raised by a texture with mipmaps read in vertex(), single meshes and a MultiMesh
 extends Node3D
 
 var _args := {}
@@ -80,6 +81,8 @@ func _ready() -> void:
 		get_viewport().scaling_3d_scale = 0.67
 	if _args.has("cases"):
 		_cases()
+	elif _args.has("displaced"):
+		_displaced()
 	elif _args.has("changes"):
 		# What TIME animates may wait for its cascade's turn: not what this looks at.
 		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/swaying_casters_kept_from", 3)
@@ -362,6 +365,47 @@ func _cases() -> void:
 	add_child(lamp)
 
 
+# Tiles raised by a texture with mipmaps that vertex() reads, straight and through a helper fragment() calls too: a speed-up
+# that runs vertex() for a pixel must read the level the vertex shader does, the largest one.
+func _displaced() -> void:
+	var heights := Image.create_empty(256, 256, false, Image.FORMAT_RF)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	for y in 256:
+		for x in 256:
+			heights.set_pixel(x, y, Color(rng.randf(), 0, 0))
+	heights.generate_mipmaps()
+	var raised := _shader("""uniform sampler2D height : filter_linear_mipmap, repeat_enable;
+varying vec3 tint;
+float height_at(vec2 uv) { return texture(height, uv).r; }
+void vertex() {
+	float a = texture(height, UV).r;
+	float b = height_at(UV * 0.5 + 0.13);
+	VERTEX.y += 0.35 * a + 0.25 * b;
+	NORMAL = normalize(vec3(a - height_at(UV + vec2(0.02, 0.0)), 0.3, a - height_at(UV + vec2(0.0, 0.02))));
+	tint = vec3(a, b, 1.0 - a);
+}
+void fragment() { ALBEDO = tint * (0.5 + 0.5 * height_at(UV * 4.0)); }""")
+	raised.set_shader_parameter("height", ImageTexture.create_from_image(heights))
+	var tile := PlaneMesh.new()
+	tile.size = Vector2(4, 4)
+	tile.subdivide_width = 60
+	tile.subdivide_depth = 60
+	for i in 4:
+		_add(tile, raised, Vector3(-6 + 4 * i, 0, 2)).extra_cull_margin = 1.0
+	var many := MultiMesh.new()
+	many.transform_format = MultiMesh.TRANSFORM_3D
+	many.mesh = tile
+	many.instance_count = 12
+	for i in 12:
+		many.set_instance_transform(i, Transform3D(Basis(), Vector3(-10 + 4 * (i % 6), 0, -2 - 4 * floorf(i / 6.0))))
+	var tiles := MultiMeshInstance3D.new()
+	tiles.multimesh = many
+	tiles.material_override = raised
+	tiles.extra_cull_margin = 1.0
+	add_child(tiles)
+
+
 func _shader(code: String) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = Shader.new()
@@ -610,6 +654,10 @@ func _place() -> void:
 	if _args.has("blades"):
 		_cam.position = Vector3(0, 4, 5)
 		_cam.rotation_degrees = Vector3(-42, 0, 0)
+		return
+	if _args.has("displaced"):
+		_cam.position = Vector3(0.07 * _frame, 2.6, 6)
+		_cam.rotation_degrees = Vector3(-16, 0, 0)
 		return
 	if _args.has("lifted"):
 		_cam.position = Vector3(0, 1, 6)

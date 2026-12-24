@@ -44,6 +44,7 @@
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
 #include "core/version.h"
+#include "servers/rendering/index_list_sort.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_compile_counters.h"
@@ -1324,13 +1325,10 @@ Error RenderingDevice::_tlas_write_keyed(AccelerationStructure *p_tlas, Span<Acc
 
 	// Stage the touched records still in use, coalesced into runs of positions.
 	const uint32_t count = keyed.keys.size();
-	keyed.touched.sort();
-	uint32_t staged = 0;
-	for (uint32_t i = 0; i < keyed.touched.size(); i++) {
-		const uint32_t position = keyed.touched[i];
-		if (position < count && (staged == 0 || keyed.touched[staged - 1] != position)) {
-			keyed.touched[staged++] = position;
-		}
+	sort_unique_indices(keyed.touched);
+	uint32_t staged = keyed.touched.size();
+	while (staged > 0 && keyed.touched[staged - 1] >= count) {
+		staged--; // Of records gone since.
 	}
 	keyed.touched.resize(staged);
 
@@ -5015,7 +5013,8 @@ void RenderingDevice::_vrs_detect_method() {
 	switch (vrs_method) {
 		case VRS_METHOD_FRAGMENT_SHADING_RATE:
 			vrs_format = DATA_FORMAT_R8_UINT;
-			vrs_texel_size = Vector2i(16, 16).clamp(fsr_capabilities.min_texel_size, fsr_capabilities.max_texel_size);
+			// Arm asks for 8x8 tiles, the finer grid being faster in the colour pass (Arm GPU Best Practices, 7.11).
+			vrs_texel_size = (device.vendor == RenderingContextDriver::Vendor::VENDOR_ARM ? Vector2i(8, 8) : Vector2i(16, 16)).clamp(fsr_capabilities.min_texel_size, fsr_capabilities.max_texel_size);
 			vrs_max_fragment_size = fsr_capabilities.max_fragment_size.max(Size2i(1, 1));
 			break;
 		case VRS_METHOD_FRAGMENT_DENSITY_MAP:
@@ -10487,6 +10486,9 @@ void RenderingDevice::_update_recording_settings() {
 	if (async_fill_settings_follow) {
 		draw_graph.set_async_fill(GLOBAL_GET("rendering/rendering_device/async_compute_fill"));
 	}
+	if (async_builds_settings_follow) {
+		draw_graph.set_async_builds_beside_draws(GLOBAL_GET("rendering/rendering_device/async_compute_builds_beside_draws"));
+	}
 	if (async_quiet_settings_follow) {
 		draw_graph.set_async_quiet(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue"));
 	}
@@ -11298,6 +11300,11 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		const String quiet_env = OS::get_singleton()->get_environment("RD_ASYNC_QUIET");
 		draw_graph.set_async_quiet(quiet_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_quiet_main_queue")) : quiet_env.to_int() != 0);
 		async_quiet_settings_follow = quiet_env.is_empty();
+		// Structure builds with no draw beside them on the main queue (frame-graph.md): RD_ASYNC_BUILDS_BESIDE_DRAWS=0/1
+		// overrides the setting.
+		const String builds_env = OS::get_singleton()->get_environment("RD_ASYNC_BUILDS_BESIDE_DRAWS");
+		draw_graph.set_async_builds_beside_draws(builds_env.is_empty() ? bool(GLOBAL_GET("rendering/rendering_device/async_compute_builds_beside_draws")) : builds_env.to_int() != 0);
+		async_builds_settings_follow = builds_env.is_empty();
 		// Async groups beside the previous frame's tail (async-frame-overlap.md): RD_FRAME_OVERLAP=0/1 overrides the setting.
 		// GPU markers on: name what is recorded outside every label (unlabelled compute and copies).
 		draw_graph.set_list_names(context->is_debug_utils_enabled());
@@ -11312,7 +11319,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		// between shots of one launch (two launches differ by more than the switch: the scene's own phases).
 		recording_settings_follow = parallel_recording_env.is_empty();
 		async_settings_follow = OS::get_singleton()->get_environment("RD_ASYNC_COMPUTE").is_empty();
-		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow || async_quiet_settings_follow || frame_overlap_settings_follow) && ProjectSettings::get_singleton()) {
+		if (is_main_instance && (recording_settings_follow || async_settings_follow || async_fill_settings_follow || async_quiet_settings_follow || async_builds_settings_follow || frame_overlap_settings_follow) && ProjectSettings::get_singleton()) {
 			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &RenderingDevice::_on_project_settings_changed));
 		}
 		draw_graph.set_profile_async(OS::get_singleton()->get_environment("RD_PROFILE_ASYNC").to_int() != 0);
@@ -12755,6 +12762,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV);
 	BIND_ENUM_CONSTANT(SUPPORTS_VERTEX_PIPELINE_STORES);
 	BIND_ENUM_CONSTANT(SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT);
+	BIND_ENUM_CONSTANT(SUPPORTS_FRAGMENT_PIPELINE_STORES);
 
 	BIND_ENUM_CONSTANT(LIMIT_MAX_BOUND_UNIFORM_SETS);
 	BIND_ENUM_CONSTANT(LIMIT_MAX_FRAMEBUFFER_COLOR_ATTACHMENTS);

@@ -26153,6 +26153,28 @@ static bool _engine_has_rt_opacity_albedo() {
 	return has;
 }
 
+// Whether this tree's leaves pass little enough light to be thin casters (render_mode rt_thin_caster,
+// docs/ideas/thin-shadow-casters.md): the path tracer then runs their shader for a share of the shadow rays instead of
+// all of them. The bound is a thin BaseMaterial3D's, a quarter of the light: dark and leathery leaves pass 0.05 to
+// 0.2, pale broad ones (beech 0.30) and gold autumn crowns more, and those keep filtering every ray. Cut-out leaves and
+// a backlight texture (which adds light) are left out, as there.
+bool TreeGenerator::_leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const {
+	if (p_base->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED || p_base->get_texture(BaseMaterial3D::TEXTURE_BACKLIGHT).is_valid()) {
+		return false;
+	}
+	const LeafSeason ls = _tree_leaf_season();
+	const Color tone = p_base->get_albedo().srgb_to_linear();
+	const Color back = p_base->get_backlight().srgb_to_linear();
+	const float dead_back[3] = { 0.82f, 0.47f, 0.71f }; // leaf_dead_back, below.
+	float most = 0.0f;
+	for (int i = 0; i < 3; i++) {
+		const float living = leaf_color[i] * (ls.out < 1.0f ? 1.6f : 1.0f); // Young leaves are paler (season_leaf).
+		const float turned = ls.autumn > 0.0f ? ls.color[i] * 1.15f * dead_back[i] : 0.0f;
+		most = MAX(most, MAX(living, turned) * tone[i] * back[i]);
+	}
+	return most <= 0.25f;
+}
+
 // The underside: paler and greyer than the top on nearly every broadleaf (a thinner cuticle,
 // spongy mesophyll and often hairs; rowan grey-green and downy, white willow silvery: Stace
 // 2019). Seen from below a crown is mostly undersides. The path tracer follows FRONT_FACING.
@@ -26264,8 +26286,9 @@ vec3 plant_wind(vec3 wp, float h) {
 		vec3 tone = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
 		crown_tone = mix(vec3(1.0), tone, crown_tint_variation);
 	}
-	{
-		// Leaf flutter (TreeGenerator::_flutter_material).
+	if (!IN_RAY_TRACING) {
+		// Leaf flutter (TreeGenerator::_flutter_material). Not at a hit: traced leaves keep their shape (below), and it
+		// put VERTEX off the triangle hit.
 		vec3 fw = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float fh = max(fw.y - tree_root.y, 1.0);
 		// The wind's speed once per tree per frame (instance_state() below), else worked out here. A shoot under
@@ -26483,6 +26506,9 @@ float tree_wind_speed(vec4 s, float h) {
 	const int rm = code.find("render_mode ");
 	if (rm >= 0) {
 		code = code.insert(rm + String("render_mode ").length(), rigged ? "rt_vertex_frozen, " : "rt_vertex_static, ");
+		if (_leaves_are_thin_casters(p_base)) {
+			code = code.insert(rm + String("render_mode ").length(), "rt_thin_caster, ");
+		}
 		// An alpha-cut leaf's cut-out is BaseMaterial3D's own (the albedo texture's alpha times the albedo's, at the UV1
 		// transform, against alpha_scissor_threshold): the path tracer may bake it into an opacity micromap, so rays
 		// skip the cut parts and accept the solid ones without the any-hit (cluster-opacity-micromaps.md). Only where
@@ -29657,7 +29683,7 @@ void TreeGenerator::_give_fire_code() {
 	MutexLock lock(shared_shader_mutex);
 	for (KeyValue<String, Ref<Shader>> &kv : shared_shaders) {
 		if (kv.key.contains("// fire{") && kv.value->get_code() != kv.key) {
-			kv.value->set_code(kv.key);
+			kv.value->set_code_when_ready(kv.key); // A fire starts during play: no frame waits for the compile.
 		}
 	}
 }

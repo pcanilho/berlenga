@@ -18,6 +18,7 @@
 #define MAX_COLLIDERS 32
 #define HASH_EMPTY 0xffffffffu
 #define PROBE_MAX 48u
+#define BLOCK_HEAD 16u // as in mpm_fluid_solver.h
 
 #define BLK 4 // block edge in cells
 #define BCELLS 64 // BLK^3
@@ -82,19 +83,12 @@ layout(set = 0, binding = 6, std430) restrict buffer MMData {
 layout(set = 0, binding = 7, std430) restrict buffer SurfaceField {
 	int surf_i[];
 };
-layout(set = 0, binding = 8, std430) restrict buffer BHashKey {
-	uint bhash[];
-}; // block key, HASH_EMPTY = free
-layout(set = 0, binding = 9, std430) restrict buffer BHashVal {
-	uint bhash_val[];
-}; // -> block-pool slot
-layout(set = 0, binding = 10, std430) restrict buffer BKey {
-	uint bkey[];
-}; // block key per pool slot
-layout(set = 0, binding = 11, std430) restrict buffer BCounts {
-	uint bcounts[];
-}; // [0] active blocks
-layout(set = 0, binding = 13, std430) restrict readonly buffer SDFVoxels {
+// What the blocks are kept in, one buffer: phones bind few to a shader. BLOCK_HEAD words of counts ([0] active blocks),
+// the block key of every pool slot, then the hash: its keys (HASH_EMPTY = free), then the pool slot of each.
+layout(set = 0, binding = 8, std430) restrict buffer Blocks {
+	uint blocks[];
+};
+layout(set = 0, binding = 9, std430) restrict readonly buffer SDFVoxels {
 	float sdf_voxels[];
 }; // every baked collider's grid (see collider_baked)
 
@@ -113,6 +107,10 @@ layout(set = 0, binding = 13, std430) restrict readonly buffer SDFVoxels {
 #define HASHN (uint(blockp.x))
 #define HMASK (uint(blockp.x) - 1u)
 #define MAXB (uint(blockp.y))
+#define BCOUNT blocks[0]
+#define BKEY(slot) blocks[BLOCK_HEAD + (slot)]
+#define BHASH(h) blocks[BLOCK_HEAD + MAXB + (h)]
+#define BHASH_VAL(h) blocks[BLOCK_HEAD + MAXB + HASHN + (h)]
 
 // --- quadratic B-spline transfer ---
 
@@ -154,20 +152,20 @@ uint hash_u32(uint k) {
 
 // Register a block, claiming a pool slot on first sight. Idempotent.
 void block_touch(ivec3 bc) {
-	if (bcounts[0] >= MAXB) {
+	if (BCOUNT >= MAXB) {
 		return; // pool full -- stop inserting (over-spread degrades locally, not a probe-walk cliff)
 	}
 	uint key = pack_block(bc);
 	uint h = hash_u32(key) & HMASK;
 	for (uint t = 0u; t < PROBE_MAX; t++) {
-		uint prev = atomicCompSwap(bhash[h], HASH_EMPTY, key);
+		uint prev = atomicCompSwap(BHASH(h), HASH_EMPTY, key);
 		if (prev == HASH_EMPTY) {
-			uint slot = atomicAdd(bcounts[0], 1u);
+			uint slot = atomicAdd(BCOUNT, 1u);
 			if (slot >= MAXB) {
 				slot = MAXB - 1u;
 			}
-			bkey[slot] = key;
-			bhash_val[h] = slot;
+			BKEY(slot) = key;
+			BHASH_VAL(h) = slot;
 			return;
 		}
 		if (prev == key) {
@@ -182,11 +180,11 @@ int block_lookup(ivec3 bc) {
 	uint key = pack_block(bc);
 	uint h = hash_u32(key) & HMASK;
 	for (uint t = 0u; t < PROBE_MAX; t++) {
-		uint k = bhash[h];
+		uint k = BHASH(h);
 		if (k == key) {
-			uint v = bhash_val[h];
+			uint v = BHASH_VAL(h);
 			for (int g = 0; v == HASH_EMPTY && g < 1024; g++) {
-				v = bhash_val[h];
+				v = BHASH_VAL(h);
 			}
 			return int(v);
 		}

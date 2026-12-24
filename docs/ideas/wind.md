@@ -150,6 +150,31 @@ vortices, Raupach, Finnigan and Brunet 1996).
   - Falling leaves use the quasi-steady fluttering and tumbling plate model of Andersen, Pesavento and
     Wang (2005, JFM 541). Broad leaves flutter and needles drop almost straight.
   - Litter lifts when the near-ground wind passes a threshold.
+  - In the air a leaf is drawn at least a pixel of the 3D render wide as the camera sees it (`min_pixels`): its outline on the
+    screen is widened along its narrow direction, its depth and its normal kept. As many fewer are drawn, so that together they
+    cover as much. Without it, at half render size a 1 cm leaf is under a pixel from 9 m on, falls between the pixels' centres and
+    is lost by the upscaler. TressFX, HairWorks and Unreal treat hair so ([hair.md](hair.md)); the DLSS guide (310.5.0, December
+    2025) names small particles and very thin objects among what it loses.
+    Measured with `docs/bench/blown_leaves` in raster at scale 0.5, bamboo leaves 4 to 40 m away, the picture shifted by parts of
+    a pixel between frames as an upscaler's jitter does (about 60 leaves in view, so a few percent of chance in each number):
+
+    | `min_pixels` | Seen in a frame | Cover against 16 renders at full size | Still there in the next frame |
+    |---|---|---|---|
+    | 0 (at their size) | 71 | 0.94 | 38% |
+    | 0.75 | 76 | 1.05 | 76% |
+    | 1 (default) | 72 | 1.15 | 86% |
+    | 1.5 | 50 | 1.04 | 97% |
+    | 2 | 25 | 0.88 | 100% |
+
+    Tried and left:
+    - Widening a leaf along its own axes: most are seen at a slant, and 45% stayed.
+    - The normal of the widened outline: it turns an edge-on leaf to the viewer, and its light fell by up to 27%.
+    - Leaving leaves out by how narrow each looks just now: exact cover, but a tumbling leaf crossed its limit about 3 times a
+      second. The share now comes from size and distance, averaged over every way a leaf can turn, so none blinks.
+
+    That average draws edge-on leaves a little too often. The light of all leaves against full size, green: 0.93 +- 0.03 with the
+    sun behind the camera and 1.00 +- 0.02 in front of it (raster, 12 seeds each); path traced 1.00 (2 seeds) and 1.03 (3 seeds).
+    The shine at the edge of a leaf grows most, blue by 18% in raster with the sun in front.
 
 ## The wind contract (for docs/ideas/world-contracts.md)
 
