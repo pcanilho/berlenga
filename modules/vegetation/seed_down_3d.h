@@ -55,6 +55,10 @@ private:
 		uint8_t kind = 0;
 		bool on_water = false;
 		bool alive = false;
+		bool small = false; // drawn as one a few pixels small
+		bool placed = false; // its place held it last upload
+		int place = -1; // in its draw's buffer
+		int left_place = -1; // the one it is still drawn at, among the others, as small changes
 	};
 	struct Source {
 		Vector3 p; // the head, world
@@ -71,6 +75,21 @@ private:
 	};
 	static constexpr uint32_t STEP_AHEAD_CHUNK = 64;
 
+	static constexpr int TILTS = 16;
+	struct Face {
+		Vector3 normal;
+		float area = 0.0f;
+	};
+	// A kind as the viewer sees it, for its seeds too small to draw as they are.
+	struct Look {
+		LocalVector<Face> faces;
+		float cover[TILTS] = {}; // m2, by how far its axis points at the viewer
+		float mean_cover = 0.0f;
+		float size = 0.0f; // m across
+		Color color;
+	};
+	static constexpr int DRAWS = KIND_MAX * 2; // each kind's seeds at their size, then its small ones
+
 	bool enabled = true;
 	bool still_shot = false; // Stills: hold the seeds where they are (drawn, not stepped).
 	int max_seeds = 1500;
@@ -84,7 +103,10 @@ private:
 	LocalVector<Vector3> flying_at;
 	LocalVector<float> flying_water;
 	bool upload_due = false; // drawn once a frame, however many steps it takes
-	int drawn[KIND_MAX] = {}; // seeds in each kind's buffer
+	float min_pixels = 1.0f; // a seed is drawn at least about this wide, and fewer of them for the same cover; 0: off
+	Look looks[KIND_MAX];
+	LocalVector<int> places[DRAWS]; // the seed drawn at each place, -1 where one is gone
+	Vector<float> upload_buffers[DRAWS];
 	int next_slot = 0;
 	LocalVector<Source> sources;
 	HashMap<int, float> seed_share; // preset -> share of its heads in seed today
@@ -92,9 +114,9 @@ private:
 	float source_timer = 0.0f;
 	int released = 0;
 	RandomPCG rng;
-	Ref<Mesh> meshes[KIND_MAX];
-	Ref<MultiMesh> multimeshes[KIND_MAX];
-	MultiMeshInstance3D *draws[KIND_MAX] = {};
+	Ref<Mesh> meshes[DRAWS];
+	Ref<MultiMesh> multimeshes[DRAWS];
+	MultiMeshInstance3D *draws[DRAWS] = {};
 
 	static float _fall_speed(int p_kind); // m/s in still air, dry pappus open
 	static int _kind_of(int p_preset); // -1: not a plumed seed
@@ -108,6 +130,10 @@ private:
 	void _ensure_draws();
 	void _upload();
 	Ref<Mesh> _make_mesh(int p_kind) const;
+	static Look _look_of(const Ref<Mesh> &p_mesh);
+	static Ref<Mesh> _make_small_mesh(const Ref<Mesh> &p_mesh, const Color &p_color);
+	float _drawn_scale(const Seed &p_seed) const;
+	bool _small_basis(uint32_t p_index, const Basis &p_lies, const Vector3 &p_eye, float p_least, Basis &r_basis) const;
 
 protected:
 	void _notification(int p_what);
@@ -122,6 +148,8 @@ public:
 	int get_max_seeds() const { return max_seeds; }
 	void set_range(float p_v) { range = MAX(p_v, 1.0f); }
 	float get_range() const { return range; }
+	void set_min_pixels(float p_v) { min_pixels = MAX(p_v, 0.0f); }
+	float get_min_pixels() const { return min_pixels; }
 	void set_release_rate(float p_v) { release_rate = MAX(p_v, 0.0f); }
 	float get_release_rate() const { return release_rate; }
 	void set_lie_time(float p_v) { lie_time = MAX(p_v, 1.0f); }
