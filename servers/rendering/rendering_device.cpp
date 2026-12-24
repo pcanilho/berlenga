@@ -2853,6 +2853,11 @@ Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_cal
 	ERR_FAIL_COND_V_MSG(p_size + p_offset > buffer->size, ERR_INVALID_PARAMETER, "Size is larger than the buffer.");
 	ERR_FAIL_COND_V_MSG(!p_callback.is_valid(), ERR_INVALID_PARAMETER, "Callback must be valid.");
 
+	if (downloads_landing) {
+		downloads_asked_landing.push_back({ p_buffer, p_callback, p_offset, p_size, false });
+		return OK;
+	}
+
 	_check_transfer_worker_buffer(buffer);
 
 	BufferGetDataRequest get_data_request;
@@ -4357,6 +4362,11 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 	ERR_FAIL_COND_V_MSG(tex->bound, ERR_INVALID_PARAMETER, "Texture can't be retrieved while a draw list that uses it as part of a framebuffer is being created. Ensure the draw list is finalized (and that the color/depth texture using it is not set to `RenderingDevice.FINAL_ACTION_CONTINUE`) to retrieve this texture.");
 	ERR_FAIL_COND_V_MSG(!(tex->usage_flags & TEXTURE_USAGE_CAN_COPY_FROM_BIT), ERR_INVALID_PARAMETER, "Texture requires the `RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT` to be set to be retrieved.");
 	ERR_FAIL_COND_V(p_layer >= tex->layers, ERR_INVALID_PARAMETER);
+
+	if (downloads_landing) {
+		downloads_asked_landing.push_back({ p_texture, p_callback, p_layer, 0, true });
+		return OK;
+	}
 
 	// Clear the texture if the driver requires it during its first use.
 	_texture_check_pending_clear(p_texture, tex);
@@ -10639,6 +10649,20 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	}
 	frames[frame].timestamp_count = 0;
 	frames[frame].index = Engine::get_singleton()->get_frames_drawn();
+
+	// Downloads that callbacks asked for while others landed. (Not where a full wait begins the frame again: a download may be
+	// halfway through its parts there.)
+	if (p_presented && !downloads_asked_landing.is_empty()) {
+		LocalVector<DownloadAskedLanding> asked = std::move(downloads_asked_landing);
+		downloads_asked_landing.clear();
+		for (const DownloadAskedLanding &download : asked) {
+			if (download.texture) {
+				texture_get_data_async(download.rid, download.offset_or_layer, download.callback);
+			} else {
+				buffer_get_data_async(download.rid, download.callback, download.offset_or_layer, download.size);
+			}
+		}
+	}
 }
 
 void RenderingDevice::_end_frame(bool p_frame_goes_on) {
@@ -10884,7 +10908,10 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 				if (request.callback.is_null()) {
 					download_landed = packed_byte_array; // A part: its request goes on with it.
 				} else {
+					const bool landing_already = downloads_landing; // A callback may itself wait for frames.
+					downloads_landing = true;
 					request.callback.call(packed_byte_array);
+					downloads_landing = landing_already;
 				}
 			}
 
@@ -10942,7 +10969,10 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 				if (request.callback.is_null()) {
 					download_landed = packed_byte_array; // A part: its request goes on with it.
 				} else {
+					const bool landing_already = downloads_landing; // A callback may itself wait for frames.
+					downloads_landing = true;
 					request.callback.call(packed_byte_array);
+					downloads_landing = landing_already;
 				}
 			}
 
