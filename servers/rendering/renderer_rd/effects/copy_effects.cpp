@@ -599,7 +599,7 @@ void CopyEffects::copy_depth_to_rect_and_linearize(RID p_source_rd_texture, RID 
 	RD::get_singleton()->compute_list_end();
 }
 
-void CopyEffects::copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_framebuffer, const Rect2i &p_rect, const Rect2 &p_src_section) {
+void CopyEffects::copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_framebuffer, const Rect2i &p_rect, const Rect2 &p_src_section, bool p_scaled, const Vector2 &p_jitter_uv) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -607,6 +607,11 @@ void CopyEffects::copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_fram
 
 	memset(&copy_to_fb.push_constant, 0, sizeof(CopyToFbPushConstant));
 	copy_to_fb.push_constant.luminance_multiplier = 1.0;
+	if (p_scaled) {
+		copy_to_fb.push_constant.flags |= COPY_TO_FB_FLAG_DEPTH_PLANES;
+		copy_to_fb.push_constant.set_color[0] = p_jitter_uv.x;
+		copy_to_fb.push_constant.set_color[1] = p_jitter_uv.y;
+	}
 	if (p_src_section.has_area() && p_src_section != Rect2(0, 0, 1, 1)) {
 		copy_to_fb.push_constant.flags |= COPY_TO_FB_FLAG_USE_SRC_SECTION;
 		copy_to_fb.push_constant.section[0] = p_src_section.position.x;

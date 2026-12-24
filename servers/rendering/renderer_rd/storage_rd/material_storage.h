@@ -76,6 +76,29 @@ public:
 		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> uniforms;
 		HashMap<StringName, HashMap<int, RID>> default_texture_params;
 
+		// Region gates (RenderingServer.shader_set_region_gate()): an effect whose regions, global shader parameters, do
+		// not reach a draw is compiled out of its pipeline (REGION_REACHn false).
+		enum RegionMode : uint8_t {
+			REGION_RECT, // vec4: corner x and z, size x and z in metres; none at size 0
+			REGION_SQUARE, // vec4: corner x and z, size in metres; none at size 0
+			REGION_SET, // everywhere while the parameter is set: a vec4 with z above 0, a texture, a number other than 0
+		};
+		struct Region {
+			StringName global;
+			RegionMode mode = REGION_RECT;
+			uint8_t gate = 0;
+		};
+		LocalVector<Region> regions;
+		uint32_t region_gates = 0; // bit n: gate n has regions
+		// This frame's: the gates open everywhere, and the rects of the others (region_off()).
+		uint64_t regions_frame = UINT64_MAX;
+		uint32_t regions_everywhere = 0;
+		LocalVector<Pair<uint32_t, Rect2>> region_rects;
+
+		void set_region_gate(int p_gate, const PackedStringArray &p_regions);
+		// Bit n: no region of gate n reaches the box (world space). Render thread only.
+		uint32_t region_off(const AABB &p_world_aabb);
+
 		virtual void set_path_hint(const String &p_hint);
 		virtual void set_default_texture_parameter(const StringName &p_name, RID p_texture, int p_index);
 		virtual Variant get_default_parameter(const StringName &p_parameter) const;
@@ -241,6 +264,9 @@ private:
 			// frame; _apply_global_textures() settles them once and only requeues materials if this one changed.
 			RID applied_texture;
 			bool texture_dirty = false;
+			// global_shader_parameter_set_region(): the world's XZ rectangle vertex() results depend on it in.
+			bool has_region = false;
+			Rect2 region;
 
 			RID get_texture() const {
 				const RID override_rid = override;
@@ -316,6 +342,7 @@ private:
 		String path_hint;
 		ShaderType type;
 		HashMap<StringName, HashMap<int, RID>> default_texture_parameter;
+		HashMap<int, PackedStringArray> region_gates;
 		HashSet<Material *> owners;
 		bool embedded = false;
 
@@ -365,7 +392,7 @@ private:
 	SelfList<Material>::List material_update_list;
 	Mutex material_update_list_mutex;
 
-	uint64_t material_rt_version = 0;
+	SafeNumeric<uint64_t> material_rt_version; // Materials are created on loading threads too.
 	void _material_rt_invalidate(Material *p_material);
 	// How many materials hold each bit of RTBaseMaterialState (BaseMaterial3D's packed switches), and the bits
 	// at least one holds: the path tracer compiles out the features none holds.
@@ -502,6 +529,7 @@ public:
 
 	virtual void global_shader_parameter_set(const StringName &p_name, const Variant &p_value) override;
 	virtual void global_shader_parameter_set_override(const StringName &p_name, const Variant &p_value) override;
+	virtual void global_shader_parameter_set_region(const StringName &p_name, const Rect2 &p_region) override;
 	virtual Variant global_shader_parameter_get(const StringName &p_name) const override;
 	virtual RSE::GlobalShaderParameterType global_shader_parameter_get_type(const StringName &p_name) const override;
 	RSE::GlobalShaderParameterType global_shader_parameter_get_type_internal(const StringName &p_name) const;
@@ -520,6 +548,8 @@ public:
 	RID global_shader_uniforms_get_storage_buffer() const;
 	// Returns the override (or value) RID for a global texture parameter, or RID() if not found.
 	RID global_shader_uniform_get_texture(const StringName &p_name) const;
+	// Null: no region set, the uniform reaches everything.
+	const Rect2 *global_shader_uniform_get_region(const StringName &p_name) const;
 	// Returns the buffer index for a scalar/vector global shader parameter, or -1 if not found.
 	int32_t global_shader_uniform_get_buffer_index(const StringName &p_name) const;
 
@@ -535,6 +565,7 @@ public:
 	virtual void shader_set_code_rt(RID p_shader, const String &p_code_rt) override;
 	virtual void shader_set_builtin_standard_3d(RID p_shader, bool p_enabled) override;
 	virtual void shader_set_path_hint(RID p_shader, const String &p_path) override;
+	virtual void shader_set_region_gate(RID p_shader, int p_gate, const PackedStringArray &p_regions) override;
 	virtual String shader_get_code(RID p_shader) const override;
 	virtual void get_shader_parameter_list(RID p_shader, List<PropertyInfo> *p_param_list) const override;
 
@@ -627,7 +658,7 @@ public:
 	}
 
 	// Advances whenever any material's rt_invalidation_counter changes.
-	uint64_t material_get_rt_version() const { return material_rt_version; }
+	uint64_t material_get_rt_version() const { return material_rt_version.get(); }
 	uint64_t material_get_rt_state_bits_in_use() const { return rt_state_bits_in_use; }
 
 	// CPU copy of the global uniform buffer, four floats per element; instance uniforms start at their shader_uniforms_offset.

@@ -153,4 +153,34 @@ inline bool bend_map_changed(const LocalVector<Vector2> &p_now, Vector2i p_origi
 	return any;
 }
 
+// The world rect (x, z origin, size) outside which every read of a bend map (trample) is exactly zero: the texels that
+// hold any bend, grown by the bilinear filter's reach and a texel for rounding. Size 0: nothing is bent. Texels at the
+// map's edge are read from the opposite one too (the global's sampler repeats), so an axis with one keeps its whole
+// extent. Plants outside it skip the map (plant_pose()).
+inline Vector4 bend_map_live_rect(const LocalVector<Vector2> &p_now, Vector2i p_origin, int p_res, float p_texel) {
+	int x0 = p_res, z0 = p_res, x1 = -1, z1 = -1;
+	for (int z = 0; z < p_res; z++) {
+		for (int x = 0; x < p_res; x++) {
+			if (p_now[z * p_res + x] != Vector2()) {
+				x0 = MIN(x0, x);
+				x1 = MAX(x1, x);
+				z0 = MIN(z0, z);
+				z1 = MAX(z1, z);
+			}
+		}
+	}
+	if (x1 < 0) {
+		return Vector4();
+	}
+	if (x0 == 0 || x1 == p_res - 1) {
+		x0 = 0;
+		x1 = p_res - 1;
+	}
+	if (z0 == 0 || z1 == p_res - 1) {
+		z0 = 0;
+		z1 = p_res - 1;
+	}
+	return Vector4((p_origin.x + x0 - 2) * p_texel, (p_origin.y + z0 - 2) * p_texel, (x1 - x0 + 5) * p_texel, (z1 - z0 + 5) * p_texel);
+}
+
 } // namespace VegetationMotionBound

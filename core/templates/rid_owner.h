@@ -171,6 +171,26 @@ class RID_Alloc : public RID_AllocBase {
 		return _make_from_id(id);
 	}
 
+	_FORCE_INLINE_ static uint32_t _load_validator(const Chunk &p_chunk) {
+		if constexpr (THREAD_SAFE) {
+			return ((const std::atomic<uint32_t> *)&p_chunk.validator)->load(std::memory_order_acquire);
+		} else {
+			return p_chunk.validator;
+		}
+	}
+
+	// After the data is constructed, so that no other thread finds the element before.
+	_FORCE_INLINE_ void _set_initialized(const RID &p_rid) {
+		const uint64_t id = p_rid.get_id();
+		const uint32_t idx = uint32_t(id & 0xFFFFFFFF);
+		uint32_t &validator = chunks[idx / elements_in_chunk][idx % elements_in_chunk].validator;
+		if constexpr (THREAD_SAFE) {
+			((std::atomic<uint32_t> *)&validator)->store(uint32_t(id >> 32), std::memory_order_release);
+		} else {
+			validator = uint32_t(id >> 32);
+		}
+	}
+
 public:
 	RID make_rid() {
 		RID rid = _allocate_rid();
@@ -240,10 +260,11 @@ public:
 				ERR_FAIL_V_MSG(nullptr, "Attempting to initialize the wrong RID");
 			}
 
-			c.validator &= 0x7FFFFFFF; //initialized
+			// Still marked uninitialized: _set_initialized() clears that once the data is there.
 
 		} else if (unlikely(c.validator != validator)) {
-			if ((c.validator & 0x80000000) && c.validator != 0xFFFFFFFF) {
+			// Only this very RID. An old one whose slot is being given to another is just not valid any more.
+			if (c.validator == (validator | 0x80000000) && c.validator != 0xFFFFFFFF) {
 				ERR_FAIL_V_MSG(nullptr, "Attempting to use an uninitialized RID");
 			}
 			return nullptr;
@@ -270,6 +291,7 @@ public:
 		}
 
 		memnew_placement(mem, T);
+		_set_initialized(p_rid);
 
 		if constexpr (THREAD_SAFE) {
 #ifdef TSAN_ENABLED
@@ -290,6 +312,7 @@ public:
 		}
 
 		memnew_placement(mem, T(p_value));
+		_set_initialized(p_rid);
 
 		if constexpr (THREAD_SAFE) {
 #ifdef TSAN_ENABLED
@@ -384,14 +407,15 @@ public:
 	_FORCE_INLINE_ uint32_t get_rid_count() const {
 		return alloc_count;
 	}
+	// Elements another thread is still making are left out, here and in fill_owned_buffer().
 	LocalVector<RID> get_owned_list() const {
 		LocalVector<RID> owned;
 		if constexpr (THREAD_SAFE) {
 			mutex.lock();
 		}
 		for (size_t i = 0; i < max_alloc; i++) {
-			uint64_t validator = chunks[i / elements_in_chunk][i % elements_in_chunk].validator;
-			if (validator != 0xFFFFFFFF) {
+			const uint64_t validator = _load_validator(chunks[i / elements_in_chunk][i % elements_in_chunk]);
+			if (!(validator & 0x80000000)) {
 				owned.push_back(_make_from_id((validator << 32) | i));
 			}
 		}
@@ -401,15 +425,16 @@ public:
 		return owned;
 	}
 
-	//used for fast iteration in the elements or RIDs
-	void fill_owned_buffer(RID *p_rid_buffer) const {
+	// For fast iteration in the elements or RIDs. Writes at most p_max (another thread can make more after the caller
+	// asked for the count) and returns how many it wrote.
+	uint32_t fill_owned_buffer(RID *p_rid_buffer, uint32_t p_max) const {
 		if constexpr (THREAD_SAFE) {
 			mutex.lock();
 		}
 		uint32_t idx = 0;
-		for (size_t i = 0; i < max_alloc; i++) {
-			uint64_t validator = chunks[i / elements_in_chunk][i % elements_in_chunk].validator;
-			if (validator != 0xFFFFFFFF) {
+		for (size_t i = 0; i < max_alloc && idx < p_max; i++) {
+			const uint64_t validator = _load_validator(chunks[i / elements_in_chunk][i % elements_in_chunk]);
+			if (!(validator & 0x80000000)) {
 				p_rid_buffer[idx] = _make_from_id((validator << 32) | i);
 				idx++;
 			}
@@ -418,6 +443,7 @@ public:
 		if constexpr (THREAD_SAFE) {
 			mutex.unlock();
 		}
+		return idx;
 	}
 
 	void set_description(const char *p_description) {
@@ -514,8 +540,8 @@ public:
 		return alloc.get_owned_list();
 	}
 
-	void fill_owned_buffer(RID *p_rid_buffer) const {
-		alloc.fill_owned_buffer(p_rid_buffer);
+	uint32_t fill_owned_buffer(RID *p_rid_buffer, uint32_t p_max) const {
+		return alloc.fill_owned_buffer(p_rid_buffer, p_max);
 	}
 
 	void set_description(const char *p_description) {
@@ -569,8 +595,8 @@ public:
 	_FORCE_INLINE_ LocalVector<RID> get_owned_list() const {
 		return alloc.get_owned_list();
 	}
-	void fill_owned_buffer(RID *p_rid_buffer) const {
-		alloc.fill_owned_buffer(p_rid_buffer);
+	uint32_t fill_owned_buffer(RID *p_rid_buffer, uint32_t p_max) const {
+		return alloc.fill_owned_buffer(p_rid_buffer, p_max);
 	}
 
 	void set_description(const char *p_description) {

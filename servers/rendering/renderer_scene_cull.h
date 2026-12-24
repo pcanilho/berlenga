@@ -395,6 +395,7 @@ public:
 	virtual void scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region);
 	virtual void scenario_bake_material_prepare(RID p_framebuffer);
 	virtual bool scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb);
+	virtual Vector3 scenario_get_sun_direction(RID p_scenario);
 	virtual void scenario_set_reflection_atlas_size(RID p_scenario, int p_reflection_size, int p_reflection_count);
 	virtual bool is_scenario(RID p_scenario) const;
 	virtual RID scenario_get_environment(RID p_scenario);
@@ -425,6 +426,8 @@ public:
 		RID skeleton;
 		RID material_override;
 		RID material_overlay;
+		RID color_material; // the colour pass's own
+		RID pick_material; // picks the pixels it draws
 
 		RID mesh_instance; //only used for meshes and when skeleton/blendshapes exist
 		// Internal instances drawing the base mesh's parts (mesh_set_parts), following this one's state.
@@ -460,6 +463,7 @@ public:
 		RSE::ShadowCastingSetting cast_shadows;
 		BitField<RSE::ShadowRenderer> shadow_renderers = RSE::SHADOW_RENDERER_ALL;
 		RSE::RTBlasUpdate rt_blas_update = RSE::RT_BLAS_UPDATE_AUTO;
+		double rt_travel = -1.0;
 		bool rt_rest_variant_source = false; // Linked as another instance's rest variant.
 		uint64_t rt_rest_variant_set = 0; // instance_set_rt_rest_variants(): key of its set in rt_rest_variant_sets.
 
@@ -533,8 +537,7 @@ public:
 		// A MultiMesh with instance bones (rigged trees): its record writes are poses. With a vertex_motion_bound they are
 		// sway within it, as a swaying material's (_pose_sway()), not a change.
 		bool pose_records = false;
-		// Queued by pose writes alone (_instance_queue_update()): the update moves no cached shadow.
-		bool update_pose_only = false;
+		uint32_t update_causes = 0; // UpdateCause: what queued its update
 		// The frame it entered a scenario.
 		uint64_t placed_frame = 0;
 
@@ -556,7 +559,7 @@ public:
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_AABB: {
 					// A MultiMesh's box follows its records: a pose's when they are sway.
-					singleton->_instance_queue_update(instance, true, false, singleton->_pose_sway(instance));
+					singleton->_instance_queue_update(instance, true, false, singleton->_pose_sway(instance) ? UPDATE_CAUSE_POSE : UPDATE_CAUSE_ANY);
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES:
 				case Dependency::DEPENDENCY_CHANGED_MATERIAL: {
@@ -566,7 +569,7 @@ public:
 					// Instance records written (with a custom AABB, nothing else tells): the instance changed,
 					// so cached shadows (still casters' layers and pages) see it move. Bone poses within the
 					// instance's vertex_motion_bound are sway instead (_shadow_caster_moving()).
-					singleton->_instance_queue_update(instance, false, false, singleton->_pose_sway(instance));
+					singleton->_instance_queue_update(instance, false, false, singleton->_pose_sway(instance) ? UPDATE_CAUSE_POSE : UPDATE_CAUSE_ANY);
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MESH_VERTICES: {
 					// Kept shadows only, as below; whatever the instance's vertex_motion_bound, for that is its material's motion.
@@ -617,6 +620,9 @@ public:
 				}
 				if (p_dependency == instance->material_overlay) {
 					singleton->instance_geometry_set_material_overlay(instance->self, RID());
+				}
+				if (p_dependency == instance->color_material || p_dependency == instance->pick_material) {
+					singleton->instance_geometry_set_color_material(instance->self, RID());
 				}
 				for (int i = 0; i < instance->materials.size(); i++) {
 					if (p_dependency == instance->materials[i]) {
@@ -695,7 +701,12 @@ public:
 	};
 
 	mutable SelfList<Instance>::List _instance_update_list;
-	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, bool p_pose = false) const;
+	enum UpdateCause {
+		UPDATE_CAUSE_ANY = 1,
+		UPDATE_CAUSE_POSE = 2, // bone poses alone: within the motion bound they move no cached shadow
+		UPDATE_CAUSE_COLOR_MATERIAL = 4, // instance_geometry_set_color_material(): no shadow draws it
+	};
+	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, UpdateCause p_cause = UPDATE_CAUSE_ANY) const;
 	_FORCE_INLINE_ static bool _pose_sway(const Instance *p_instance) { return p_instance->pose_records && p_instance->vertex_motion_bound >= 0.0f; }
 
 	struct InstanceGeometryData : public InstanceBaseData {
@@ -727,7 +738,9 @@ public:
 		SelfList<InstanceReflectionProbeData> update_list;
 
 		int render_step;
-		int slice_face = 0; // UPDATE_ALWAYS time-sliced: the next cubemap face to render.
+		uint32_t slice_turn = 0; // UPDATE_ALWAYS time-sliced: the next entry of slice_faces to render.
+		uint32_t slice_faces[6] = {}; // The faces of each turn, a bit each.
+		uint32_t face_objects[6] = {}; // What each face held when it was last rendered.
 		int slice_atlas_index = -1; // The atlas slot its faces were last rendered for (-1: render all six).
 		uint64_t slice_pass = 0; // render_probes() pass that last rendered it.
 
@@ -753,6 +766,21 @@ public:
 	struct InstanceParticlesCollisionData : public InstanceBaseData {
 		RID instance;
 		uint32_t cull_mask = 0xFFFFFFFF;
+
+		// A height field: what its last update saw, and whether its layer of still geometry holds that
+		// (render_particle_colliders()).
+		struct HeightfieldView {
+			Transform3D transform;
+			AABB aabb;
+			uint64_t still_signature = 0;
+
+			bool operator==(const HeightfieldView &p_other) const {
+				return transform == p_other.transform && aabb == p_other.aabb && still_signature == p_other.still_signature;
+			}
+		};
+		HeightfieldView heightfield_view;
+		bool heightfield_still_valid = false;
+		bool heightfield_had_moving = false; // The field holds more than the still layer.
 	};
 
 	struct InstanceFogVolumeData : public InstanceBaseData {
@@ -860,8 +888,15 @@ public:
 			Vector2 uv_scale;
 			uint64_t frame = 0;
 			Vector3 camera;
+			Basis camera_basis;
+			Projection camera_projection;
+			real_t turn = 0; // How far the camera may turn and the cascade still be kept.
+			bool masked = false; // Drawn without the casters its view's receivers don't need; another view may need them.
 			Vector3 direction;
 		} kept_cascades[4];
+		// The camera of the last frame that set up the cascades, whichever it drew.
+		uint64_t kept_view_frame = 0;
+		Basis kept_view_basis;
 		// A cascade kept in two parts (near_cascades_cached, far_cascades_cached; docs/ideas/shadow-caching.md): its
 		// still casters' layer as last drawn. The window moves by whole texels, so the layer scrolls with it and only
 		// the pages newly exposed or whose still casters changed are drawn again.
@@ -1069,6 +1104,7 @@ public:
 
 	PagedArray<Instance *> instance_cull_result;
 	PagedArray<Instance *> instance_shadow_cull_result;
+	PagedArray<RenderGeometryInstance *> heightfield_moving_instances;
 
 	// A caster into a directional cascade held back until the receiver mask is built (_cull_hidden_shadow_casters).
 	struct ShadowCasterCandidate {
@@ -1253,6 +1289,13 @@ public:
 	RendererSceneRender::RenderShadowData render_shadow_data[MAX_UPDATE_SHADOWS];
 	// How long a caster stays among a shadow's moving casters after it last changed.
 	static constexpr uint64_t SHADOW_MOVING_FRAMES = 90;
+	// How far (metres) and how much (radians) the camera may move and turn between the frame a cascade culled to its
+	// receivers is drawn for and the next, for which it is kept (far_cascades_every_other_frame). The turn is one degree,
+	// or while the camera turns KEPT_CASCADE_TURN_AHEAD times what it turned in the last frame, up to eight degrees.
+	static constexpr real_t KEPT_CASCADE_MOVE = 0.25;
+	static constexpr real_t KEPT_CASCADE_TURN = 0.0174533;
+	static constexpr real_t KEPT_CASCADE_TURN_MAX = 0.139626;
+	static constexpr real_t KEPT_CASCADE_TURN_AHEAD = 1.5;
 	// How long after entering a scenario an instance's updates are its placing, not moves.
 	static constexpr uint64_t SHADOW_PLACED_FRAMES = 10;
 	// Lamps nearer than this redraw their movers' shadow every frame; further, every 2nd to 4th.
@@ -1343,6 +1386,7 @@ public:
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers);
 	void _instance_update_shadow_casting(Instance *p_instance);
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update);
+	virtual void instance_geometry_set_rt_travel(RID p_instance, double p_metres);
 	virtual void instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants);
 	// Rest variant sets by key (hash of their RIDs), shared by every instance linked to the same variants.
 	struct RTRestVariantSet {
@@ -1355,6 +1399,7 @@ public:
 	void _rt_resolve_rest_variant_sets(PagedArray<RenderGeometryInstance *> &r_rt_instances);
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material);
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material);
+	virtual void instance_geometry_set_color_material(RID p_instance, RID p_material, RID p_pick_material = RID());
 
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode);
 
@@ -1449,12 +1494,14 @@ public:
 				real_t receiver_near = 0.0;
 				real_t receiver_far = 0.0;
 				real_t soft_expand = 0.0;
+				real_t receiver_grow = 0.0;
+				real_t receiver_move = 0.0;
 
 			} cascades[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES]; //max 4 cascades
 			uint32_t cascade_count;
-			// The cascades culled and drawn this frame: those past it keep last frame's (the
-			// far cascades on every other frame, `far_cascades_every_other_frame`).
-			uint32_t drawn_cascade_count;
+			// The cascades culled and drawn this frame, a bit each: the others keep last frame's (the far cascades take
+			// turns, `far_cascades_every_other_frame`).
+			uint32_t drawn_cascades;
 
 		} shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS];
 
@@ -1490,6 +1537,7 @@ public:
 		// The raster draw reads the culled geometry list beyond screen overlays (pathtracing_uses_raster_list): when false,
 		// the per-instance pairing is left for later (its dirty flags stay set) and the occlusion buffer goes unused.
 		bool raster_list_used = true;
+		uint32_t relief_signature = 0; // the displacement fade's settings: what a kept cascade's displaced casters were drawn with
 		bool motion_bound_still = true; // cached_motion_bound: material-swayed casters under half a texel are still
 		AABB rt_aabb;
 		// Off-screen instances whose bounding sphere spans less than this ratio of radius to distance
@@ -1553,7 +1601,8 @@ public:
 	bool _occlusion_culling_is_used(RID p_environment, RID p_viewport) const { return !scene_render->pathtracing_is_used(p_environment, p_viewport) || scene_render->pathtracing_uses_raster_list(); }
 	_FORCE_INLINE_ bool _visibility_parent_check(const CullData &p_cull_data, const InstanceData &p_instance_data);
 
-	bool _render_reflection_probe_step(Instance *p_instance, int p_step, int p_face_from = 0, int p_face_count = 6);
+	static void _share_probe_faces(InstanceReflectionProbeData &r_probe, uint32_t p_faces_per_turn);
+	bool _render_reflection_probe_step(Instance *p_instance, int p_step, uint32_t p_faces = 0x3F);
 	uint64_t probe_pass = 0;
 
 	// The shadow budget's order (_render_scene): positional lights by importance, most first.

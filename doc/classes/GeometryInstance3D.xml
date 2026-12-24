@@ -134,7 +134,7 @@
 			Only refits, never rebuilds periodically. Cheapest; suited to geometry that sways around its rest pose, such as foliage in the wind.
 		</constant>
 		<constant name="RT_BLAS_UPDATE_REBUILD" value="2" enum="RTBlasUpdate">
-			Only rebuilds, never refits. Suited to geometry whose primitives move far apart, such as particles, where refits degrade tracing performance quickly. Updates are held while the [member ProjectSettings.rendering/pathtracing/dynamic_blas_build_triangle_budget] is spent.
+			Only rebuilds, never refits. Suited to geometry whose primitives move far apart, such as particles, where refits degrade tracing performance quickly. Updates are held while the [member ProjectSettings.rendering/pathtracing/dynamic_blas_build_triangle_budget] is spent. Geometry larger than the whole budget is rebuilt, one object a frame, as soon as it could be a pixel behind on screen; too small or out of view for that, as often as the budget averages out to.
 		</constant>
 		<constant name="GI_MODE_DISABLED" value="0" enum="GIMode">
 			Disabled global illumination mode. Use for dynamic objects that do not contribute to global illumination (such as characters). When using [VoxelGI] and SDFGI, the geometry will [i]receive[/i] indirect lighting and reflections but the geometry will not be considered in GI baking.

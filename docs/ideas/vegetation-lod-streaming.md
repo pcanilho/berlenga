@@ -358,6 +358,77 @@ prepass, with the surface's own material and its own LODs (`rendering/mesh_lod/l
 on). The importer's position-only shadow meshes keep their old path. The cascade's texel floor
 (`shadow_texel_lod`) picks the level.
 
+## 8. One triangle a leaf, and stems that kept every triangle (23 Dec)
+
+Counted in the meadow bench's raster view (1280x720): 46,260 plant parts in the camera, 8.6 of its 12.7 M triangles. 94%
+of the parts' triangles were leaves at the four-triangle level (section 1), on parts more than 8 m away: a bamboo leaf is
+1 cm wide, about a pixel at 9 m, and no level lay between four triangles a leaf and dropping leaves. Culling each part to
+the view would save 8 to 11%, picking each part's own level by its own distance 7%.
+
+What others do:
+
+- **NVIDIA, HPG 2026** ("Real-time Path Tracing of Massive Dynamic Foliage"): contraction held under the size at which a
+  leaf would vanish, a one-pixel error for the change.
+- **Nanite** (UE 5.1 to 5.6 Preserve Area; UE 5.7 Nanite Foliage voxels): the area simplification takes is given back to
+  the triangles that stay, or the cluster becomes voxels where those have the lower error.
+- **Cook, Halstead, Planck and Ryu 2007**: aggregate detail keeps its look while its area does.
+
+`_card_triangle()` makes each leaf one triangle: base to tip along the leaf, its area at the wide end (base or tip,
+whichever the leaf's area lies nearer). Its three vertices are its own, with uv, colour and normal from a plane fitted over
+the leaf by area: on the blade's own edge vertices, whose normals are cupped, it shaded darker. The level's error is the
+farthest the two outlines lie apart, so it comes in where that is under a pixel. Closed pieces, and leaves whose outline
+would move by more than a quarter of the mean leaf length, keep their triangles. The levels that drop leaves by rank follow
+from there.
+
+Bamboo stems had no level at all: 35,584 triangles at any distance. The builder grows each twig, measures it and takes it
+back out, but left the twig's stem in the list `_feature_lods()` reads, so stems were counted twice and every level came
+out larger than the mesh. The list is now taken back too, the placed twigs and the culm are in it, and a stem that shares
+triangles with one already taken is skipped. A culm (14 or 12 sides) goes to half its sides once the error reaches how far
+their flats lie inside the round, and to three at half the radius, as before.
+
+| | Before | After |
+| --- | --- | --- |
+| Bamboo twig, leaves | 264, 132, then dropping leaves from 35 m | 264, 132 (0.8 mm), 33 (1.3 cm), then dropping leaves |
+| Bamboo stems | 35,584 | 35,584, 22,536 (1.3 mm), 16,146 (1 cm), 11,568 (3.4 cm) |
+
+Same meadow view after: the parts draw 0.9 M triangles (4.1 M before), all plants 3.9 M (8.2 M), in the same phase of
+the same frame. Bamboo crowns at 100% crop look the same; in a test scene they cover 1.9% less, since leaves of one branchlet share
+their wide ends, and are 1 to 3% brighter. Path traced pictures are bit for bit the same: the path tracer keeps the full
+mesh. The sun's shadows barely change (6.64 to 6.61 M): they take the shadow levels of section 7. No GPU time measured yet.
+
+## 9. Petals, seeds and thin stems (23 Dec)
+
+`_feature_lods()` simplified what is not a leaf as one connected surface. A flower head is hundreds of separate pieces of a
+few triangles each, which edge collapse can't join, so its levels ended where each piece was at its smallest: tufted
+hair-grass 39,984 petal triangles at any distance, meadow foxtail 16,688, meadowsweet 14,580.
+
+Built after the same work as section 8 (Cook et al. 2007 stochastic simplification; Nanite's Preserve Area): each
+connected piece, and each stem tube, becomes one triangle where that moves its outline by less than the level's error.
+Of the pieces no longer than the error, a share is kept by rank and grown by the square root of
+the area dropped, so the total holds.
+
+- A piece that faces many ways (a cup, a seed) shows from any side a quarter of a closed body's area on average (Cauchy).
+  Its triangle takes that area, and the facing and normal of one of the piece's own triangles, drawn by area: over a
+  plant's many pieces the share seen from the side and from above stays that of the full flower. With one facing fitted
+  to the piece, every meadowsweet cup faced up and vanished from the side.
+- Plants outside `VegetationField3D` were drawn through the cluster hierarchy (`rendering/gpu_driven/cluster_lod`), whose
+  edge collapse drops small pieces: hair-grass at 6 m kept 69 of 1,969 flower pixels. `PlantGenerator` meshes now opt out,
+  as `TreeGenerator`'s do, and use the levels above.
+
+Triangles over all 405 plant surfaces, one of each, by the level's error:
+
+| | 5 mm | 2 cm | 5 cm |
+| --- | --- | --- | --- |
+| Before | 754,000 | 533,000 | 454,000 |
+| After | 514,000 | 191,000 | 90,000 |
+
+Ten flowering species at 1.5 to 60 m, raster: the mean colour of each distance band is within 0.5% of the full flowers'; one
+species' lane (background included) is off by up to 2.3%.
+
+The meadow bench's view, on top of section 8, same frame: camera plant triangles 9.93 to 9.30 M, the sun's cascades 2 and
+3 33.5 to 31.0 M, 4 to 6 43.1 to 37.7 M. The full meshes, which the path tracer draws, are the same triangle by triangle
+for all 405 surfaces. No GPU time measured yet.
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).
