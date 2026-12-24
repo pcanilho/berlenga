@@ -4,7 +4,7 @@ name: Phone test (Android)
 on:
   push:
     branches: ["claude/phone-test-*"]
-    paths: [".github/workflows/phone-test-android.yml", "tools/phone_test.sh", "docs/bench/mobile_smoke/**", "misc/dist/phone_test/**"]
+    paths: [".github/workflows/phone-test-android.yml", "tools/phone_test.sh", "docs/bench/mobile_smoke/**", "servers/rendering/**", "misc/dist/phone_test/**"]
   workflow_dispatch:
 
 permissions:
