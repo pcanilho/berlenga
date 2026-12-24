@@ -100,6 +100,12 @@ func _run() -> void:
 		if mm.instance_count == 4 and mm.use_colors:
 			_check(mm.get_instance_color(0) == Color.WHITE and mm.get_instance_color(2) == Color.RED and mm.get_instance_color(3) == Color.GREEN, "each its source's colour")
 		_check(mm.mesh.surface_get_material(0).get_shader_parameter("instance_tint") == true, "the impostor takes the colour")
+	# A shader over the device's 32 varyings (the renderer takes 15) is not drawn at all, and says so only in the log.
+	var code: String = by_shadow.values()[0].multimesh.mesh.surface_get_material(0).shader.code
+	var varyings := 0
+	for line in code.split("\n"):
+		varyings += 1 if line.begins_with("varying ") else 0
+	_check(varyings > 0 and varyings <= 16, "the impostor shader's %d varyings fit beside the renderer's" % varyings)
 	print("HLOD_TEST %d checks, %d failed" % [_checks, _failed])
 	print("HLOD_RESULT ", "PASS" if _failed == 0 else "FAIL")
 	quit(1 if _failed else 0)
