@@ -24,7 +24,7 @@ Build `6c0fad95cd`, now on main, drawn at 1920x1080 for 2560x1440, clocks runnin
 - **Rain** draws one shelter map again in every frame, with 775 million triangles. The next build draws it every few metres.
 - **Plants are more than half of the path traced slope:** 67.6 ms with them, 30.4 without.
 - **A first launch after a build is no measurement.** The raster valley read 34.9 ms while its shaders compiled and 19.1 ms warm. The benches now wait for the shaders before a timed shot and print `TIMING_SHADERS`; rows should ask for that line.
-- **Plants coloured from the depth pass** (`visibility_resolve_multimesh`) cost 48 ms on the valley's floor, all of it in the depth pass, though they gain in the meadow together with the depth in compute. Both stay off by default.
+- **Plants coloured from the depth pass** (`visibility_resolve_multimesh`) cost 48 ms on the valley's floor, all of it in the depth pass, though they gain in the meadow together with the depth in compute. Likely cause: a scene without SSAO draws its depth pass without materials, and the setting makes it run them for the ground as well. Both stay off by default.
 - **The valley with its trees** takes 31.9 ms, 19.7 without. About 7 ms of that are the card's.
 - **The valley's floor towards the river** takes 42.6 ms with the profiler: colour pass 24.7, depth pass 4.8, water 3.4. A fifth of its ground pixels have no page and run the whole material.
 - **Clouds** that come into view of a resting camera are drawn in blocks for hundreds of frames. Open.
@@ -36,19 +36,18 @@ It holds two batches no graphics card has run, so the path traced scenes come fi
 | Launches | Question | Minutes |
 | --- | --- | --- |
 | Valley and meadow path traced, at default settings | Does the build live, and how far is it from 60 frames a second? | 16 |
+| Path traced slope, one lighting shader for all materials | Plants cost 33 ms of tracing there. Does this take 5 or more off? | 9 (guess) |
 | Meadow and valley, raster, as played | The same | 9 |
 | Valley floor on foot, dry; again with the profiler, ground from pages on and off by turns; in rain | What do the page change and the shelter change save? | 26 |
-| Valley floor standing, water no pixel sees left out, on and off | What does it save? | 7 (guess) |
-| Valley floor, plants' depth in compute with their colour from it, on and off | Is the pair a gain here too, or as slow as the second alone? | 5 (guess) |
-| Valley path traced, gas and water code left out of the shaders | What do pixels without gas or water pay for that code? | 14 (guess) |
-| Path traced slope without the plants' material code | Is it the materials or the light? | 8 (guess) |
+| Valley floor standing, water no pixel sees left out, on and off; plants' depth in compute with their colour from it, on and off | What does each save here? | 9 (guess) |
+| Valley path traced, gas and water code left out of the shaders | What do pixels without gas or water pay for that code? | 9 (guess) |
 | Meadow path traced, light cache read before the hit | Do 3 to 5 ms go? | 12 (guess) |
-| Meadow path traced, one lighting shader for all materials, on and off twice | Does it win 3 ms or more? | 10 (guess) |
+| Meadow path traced, its tracing split by leaving out bounces, sun and sky; then one lighting shader for all materials, twice | Where do 13.5 ms go, and does the shared shader win 3 or more? | 11 (guess) |
 | Meadow raster, async compute on and off without the profiler | Does it still pay? | 3 |
 | Meadow and valley raster with the profiler | Which passes changed? | 4 |
 | Meadow with ray traced light on the raster picture | At most 3 ms without reflections, 6 with? | 5 |
 
-About 2 hours. If time is left: the ray traced light in the valley, fewer rays for mirrors' motion, cluster tests by batch, levels of detail of plants, shadows of plant parts.
+About 2 hours. If time is left: the path traced slope without the plants' material code, the ray traced light in the valley, fewer rays for mirrors' motion, cluster tests by batch, levels of detail of plants, shadows of plant parts.
 
 ## Finding a loss without another build
 
@@ -61,6 +60,7 @@ About 2 hours. If time is left: the ray traced light in the valley, fewer rays f
 | Light through leaves from their material | `rendering/pathtracing/thin_shadow_light_by_material` |
 | Smaller cells of the light cache | `rendering/pathtracing/radiance_cache_fine_levels` (0 is off) |
 | Only the nearest plants reshaped | `rendering/pathtracing/vertex_capture_triangle_budget` (0 is off) |
+| One lighting shader for all materials (off by default) | `rendering/pathtracing/shared_hit_lighting` |
 | Vertex work beside the last pass's pixels | environment `RD_PASS_OVERLAP=0` |
 
 ## Open
