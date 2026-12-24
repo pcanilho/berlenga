@@ -542,10 +542,10 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/tet_cage_async_build": {
-		"uncounted": "waits for tet_cages, which is off"
+		"uncounted": "how long cages take to come: cages_queued under RT_MEM_STATS"
 	},
 	"rendering/pathtracing/tet_cage_lod": {
-		"uncounted": "waits for tet_cages, which is off"
+		"uncounted": "copies at each level: RT_CAGE_LOD_STATS"
 	},
 	"rendering/pathtracing/thin_shadow_share_by_throughput": {
 		"uncounted": "the ray cost view"
@@ -579,6 +579,11 @@
 		},
 		"valley_pt": {
 			"rt_reordering": 1
+		}
+	},
+	"rendering/pathtracing/vertex_capture_triangle_budget": {
+		"meadow_pt": {
+			"rt_plant_groups_caged/rt_plant_groups": 0.7
 		}
 	},
 	"rendering/pathtracing/volumetric_fog_shadows": {

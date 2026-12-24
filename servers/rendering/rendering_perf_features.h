@@ -117,6 +117,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_PLANT_PARTS_MERGED, // Of those, traced in it.
 	PERF_RT_PLANTS_MERGED, // The entries that stand for them.
 	PERF_RT_PARTS_SWAYED, // TLAS entries of resting parts the GPU moves by their plant's pose.
+	PERF_RT_PLANT_GROUPS, // MultiMeshes of near plants that vertex_capture_triangle_budget shares out copy by copy.
+	PERF_RT_PLANT_GROUPS_CAGED, // Of those, with their copies on cages, all or all but the nearest: the others wait for cages.
+	PERF_RT_PLANTS_CAPTURED, // The nearest copies, captured one by one.
 	PERF_SHADOW_CASCADES, // Sun cascades there are: shadow_views of them are drawn, the rest kept.
 	PERF_SHADOW_THINNED_RECORDS, // Records of the culling jobs that thin what a shadow texel can't tell apart.
 	PERF_GROUND_DRAWS, // The landscape's draws.
@@ -276,6 +279,9 @@ inline Dictionary perf_features_get() {
 		"rt_plant_parts_merged",
 		"rt_plants_merged",
 		"rt_parts_swayed",
+		"rt_plant_groups",
+		"rt_plant_groups_caged",
+		"rt_plants_captured",
 		"shadow_cascades",
 		"shadow_thinned_records",
 		"ground_draws",
