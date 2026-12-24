@@ -1197,6 +1197,14 @@ public:
 		r_range_count = 0;
 		r_largest_range = 0;
 	}
+	// Small buffers kept as ranges of larger shared ones: how many share how many, the bytes they use and the bytes the
+	// shared ones hold. 0 when the driver doesn't share.
+	virtual void get_shared_buffer_info(uint64_t &r_used_bytes, uint32_t &r_range_count, uint64_t &r_shared_bytes, uint32_t &r_shared_count) {
+		r_used_bytes = 0;
+		r_range_count = 0;
+		r_shared_bytes = 0;
+		r_shared_count = 0;
+	}
 	virtual uint64_t limit_get(Limit p_limit) = 0;
 	virtual uint64_t api_trait_get(ApiTrait p_trait);
 	virtual bool has_feature(Features p_feature) = 0;
