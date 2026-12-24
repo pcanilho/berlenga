@@ -21,6 +21,8 @@
 # A scene ends with "MOBILE_SMOKE done" or "PHONE_SCENE <name> PASS" (or FAIL or UNSUPPORTED, and why), saves user://<name>_<shot>.png and
 # user://<name>_report.json, and prints no errors. <name> is its folder's, without "phone_".
 # SCENE=phone_physx+phone_cloth: one app that plays them one after the other, for a lab that counts its tests.
+# --gpu-profile and --disable-vsync among the scene arguments go to the engine: the GPU's time by pass (tools/phone_test_report.py), and
+# a GPU that has no reason to clock down between frames.
 # No --verbose: it makes the engine name its Vulkan objects, and the Android 16 emulator's driver crashes on that
 # (github.com/google/gfxstream/issues/199).
 # The Mobile renderer through Metal, on an Apple Silicon Mac: tools/phone_test_mac.py.
@@ -83,6 +85,8 @@ do_project() {
 	python3 - "$work" "$platform" "$template" "$*" <<-'EOF'
 		import re, sys, zipfile
 		work, platform, template, arguments = sys.argv[1:]
+		for_engine = [a for a in arguments.split() if a in ("--gpu-profile", "--disable-vsync")]
+		arguments = " ".join(["--fixed-fps 30"] + for_engine + ["--"] + [a for a in arguments.split() if a not in for_engine])
 		project = open(work + "/project.godot").read()
 		project = project.replace("[application]\n", '[application]\n\nconfig/icon="res://icon.png"', 1)
 		if "[rendering]\n" not in project:
@@ -90,7 +94,7 @@ do_project() {
 		project = project.replace("[rendering]\n", "[rendering]\n\ntextures/vram_compression/import_etc2_astc=true\n", 1)
 		open(work + "/project.godot", "w").write(project)
 		options = {
-		    "Android": '\n[preset.0.options]\n\ncustom_template/debug="%s"\ncustom_template/release="%s"\ncommand_line/extra_args="--fixed-fps 30 -- %s"\n' % (template, template, arguments),
+		    "Android": '\n[preset.0.options]\n\ncustom_template/debug="%s"\ncustom_template/release="%s"\ncommand_line/extra_args="%s"\n' % (template, template, arguments),
 		    "iOS": '\n[preset.1.options]\n\ncustom_template/debug="%s"\n' % template,
 		}[platform]
 		header, options = options.strip("\n").split("\n\n", 1)
@@ -152,7 +156,8 @@ do_export_ios() {
 		import plistlib, sys
 		path = sys.argv[1]
 		info = plistlib.load(open(path, "rb"))
-		info["godot_cmdline"] = ["--fixed-fps", "30", "--"] + sys.argv[2:]
+		for_engine = [a for a in sys.argv[2:] if a in ("--gpu-profile", "--disable-vsync")]
+		info["godot_cmdline"] = ["--fixed-fps", "30"] + for_engine + ["--"] + [a for a in sys.argv[2:] if a not in for_engine]
 		plistlib.dump(info, open(path, "wb"))
 	EOF
 	echo "exported $dir/smoke.xcodeproj"

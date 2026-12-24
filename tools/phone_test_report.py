@@ -41,6 +41,35 @@ def features(p_shots):
     return table(["Shot", "GPU ms", "cost, ms", "CPU ms", "frame ms", "draws", "triangles", "video MB"], rows)
 
 
+# --gpu-profile: a table of passes a second. The first one after a shot begins holds frames of the shot before, unless it is the only one.
+def passes(p_dir):
+    shots, tables, reading = {}, [], None
+    for line in open(os.path.join(p_dir, "log.txt"), errors="replace"):
+        text = re.sub(r"^.*?/godot *\([ 0-9]+\): ?", "", line.rstrip("\n"))
+        if text.startswith("GPU PROFILE (total"):
+            reading = {}
+            tables.append(reading)
+        elif reading is not None and (found := re.match(r"\s*-(.+): ([0-9.]+)ms$", text)):
+            reading[found[1].strip()] = float(found[2])
+        else:
+            reading = None
+            if "MOBILE_SMOKE measured " in text:
+                row = json.loads(text.split("MOBILE_SMOKE measured ", 1)[1])
+                if row["timed"]:
+                    shots.setdefault(row["shot"], []).extend(tables[1:] or tables)
+                tables = []
+            elif found := re.match(r"PHONE_SCENE (\S+)", text):
+                shots.setdefault(found[1], []).extend(tables[1:] or tables)
+                tables = []
+    shots = {shot: found for shot, found in shots.items() if found}
+    if not shots:
+        return ""
+    mean = {shot: {name: sum(t.get(name, 0.0) for t in found) / len(found) for t in found for name in t} for shot, found in shots.items()}
+    names = sorted({name for shot in mean.values() for name in shot}, key=lambda n: -max(shot.get(n, 0.0) for shot in mean.values()))
+    rows = [[name] + ["%.2f" % shot[name] if shot.get(name, 0.0) >= 0.05 else "" for shot in mean.values()] for name in names]
+    return table(["GPU ms by pass"] + list(mean), [row for row in rows if any(row[1:])])
+
+
 def heat(p_shots, p_dir):
     text = []
     rows = [s for s in p_shots if s["shot"] == "heat"]
@@ -112,6 +141,8 @@ def phone_scenes(p_dir):
             verdicts.append([name, verdict])
         elif found:
             said.append(found[2].strip())
+    if not verdicts:
+        return ""
     text.append(table(["Scene", "Result"], verdicts))
     if said:
         text.append("\n".join("- " + line for line in said))
@@ -131,12 +162,10 @@ def main():
         print("### %s, %s\n" % (report["device"], report["gpu"]))
         print("%s, Vulkan %s, %d x %d, %s renderer\n" % (report["system"], report["driver"], report["width"], report["height"], report["renderer"]))
         print(features(report["shots"]) + "\n")
-        print(heat(report["shots"], folder) + "\n")
     else:
+        report = {"shots": []}
         print("### %s\n" % os.path.basename(os.path.abspath(folder)))
-        print(phone_scenes(folder) + "\n")
-        print(heat([], folder) + "\n")
-    for text in (driver(folder), said_wrong(folder)):
+    for text in (passes(folder), phone_scenes(folder), heat(report["shots"], folder), driver(folder), said_wrong(folder)):
         if text:
             print(text + "\n")
 
