@@ -34,7 +34,7 @@ def can_build(env, platform):
         if env["arch"] not in ("arm64", "x86_64"):
             return False
         sdk = _physx_sdk_path()
-        wanted = "ios-simulator" if env.get("ios_simulator", False) else platform
+        wanted = "ios-simulator" if env.get("simulator", False) else platform
         marker = os.path.join(sdk, "godot_platform.txt")
         built_for = open(marker).read().strip() if os.path.isfile(marker) else ""
         cpu = "aarch64" if env["arch"] == "arm64" else env["arch"]
