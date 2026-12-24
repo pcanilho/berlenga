@@ -7566,6 +7566,48 @@ static Vector3 _level_pose(const Vector3 &p_vertex, const Vector2 &p_uv2, int p_
 	return foot + (p_vertex - foot).rotated(axis, angle);
 }
 
+// A triangle with two of its corners in one place, in every pose: it covers no pixel and no ray meets it, but it costs its
+// share of every pass. A blade's rows meet in two of them at each pointed end (_add_leaf()), which was a sixth of all the
+// plants' triangles and half of a Yorkshire fog's florets.
+static bool _empty_triangle(const Vector3 *p_verts, const Vector2 *p_uv2s, int p_a, int p_b, int p_c) {
+	const int at[3] = { p_a, p_b, p_c };
+	float edges[3];
+	float longest = 0.0f;
+	for (int k = 0; k < 3; k++) {
+		edges[k] = p_verts[at[k]].distance_to(p_verts[at[(k + 1) % 3]]);
+		longest = MAX(longest, edges[k]);
+	}
+	for (int k = 0; k < 3; k++) {
+		if (edges[k] <= longest * 1e-4f && (!p_uv2s || p_uv2s[at[k]] == p_uv2s[at[(k + 1) % 3]])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static PackedInt32Array _without_empty_triangles(const PackedVector3Array &p_verts, const PackedVector2Array &p_uv2s, const PackedInt32Array &p_indices) {
+	const Vector3 *vr = p_verts.ptr();
+	const Vector2 *lean = p_uv2s.size() == p_verts.size() ? p_uv2s.ptr() : nullptr;
+	const int *ix = p_indices.ptr();
+	PackedInt32Array out;
+	out.resize(p_indices.size());
+	int *w = out.ptrw();
+	int n = 0;
+	for (int i = 0; i + 2 < p_indices.size(); i += 3) {
+		if (!_empty_triangle(vr, lean, ix[i], ix[i + 1], ix[i + 2])) {
+			w[n] = ix[i];
+			w[n + 1] = ix[i + 1];
+			w[n + 2] = ix[i + 2];
+			n += 3;
+		}
+	}
+	if (n == 0) {
+		return p_indices; // A surface keeps a triangle.
+	}
+	out.resize(n);
+	return out;
+}
+
 // One leaf card or petal as one triangle (_card_lods(), _feature_lods()): its three vertices appended to r_added, or
 // false when its outline would move by more than p_max_error. p_roll (0 to 1) picks which way
 // a cupped or closed piece's triangle faces; below 0 a closed piece is refused.
@@ -7845,6 +7887,9 @@ struct PlantGenerator::CardBlades {
 		const Blade &blade = blades[p_card];
 		if (blade.first < 0) {
 			for (int t : (*tris)[p_card]) {
+				if (_empty_triangle(vr, lean, ix[t], ix[t + 1], ix[t + 2])) {
+					continue;
+				}
 				r_out.push_back(ix[t]);
 				r_out.push_back(ix[t + 1]);
 				r_out.push_back(ix[t + 2]);
@@ -7863,9 +7908,15 @@ struct PlantGenerator::CardBlades {
 			}
 			const int v[2] = { blade.first + from * 3, blade.first + to * 3 };
 			for (int t = 0; t < 12; t += 3) {
+				int corner[3];
 				for (int k = 0; k < 3; k++) {
 					const int g = GAP[t + (blade.flipped && k > 0 ? 3 - k : k)];
-					r_out.push_back(v[g / 3] + g % 3);
+					corner[k] = v[g / 3] + g % 3;
+				}
+				if (!_empty_triangle(vr, lean, corner[0], corner[1], corner[2])) {
+					r_out.push_back(corner[0]);
+					r_out.push_back(corner[1]);
+					r_out.push_back(corner[2]);
 				}
 			}
 			from = to;
@@ -7911,7 +7962,7 @@ int PlantGenerator::_card_row_lods(const CardBlades &p_blades, int p_indices, fl
 				p_flat.draw(c, out);
 			}
 		}
-		if (int(out.size()) <= prev * 3 / 4) {
+		if (int(out.size()) <= prev * 4 / 5) {
 			PackedInt32Array lod;
 			lod.resize(out.size());
 			memcpy(lod.ptrw(), out.ptr(), sizeof(int32_t) * out.size());
@@ -7931,6 +7982,7 @@ int PlantGenerator::_card_row_lods(const CardBlades &p_blades, int p_indices, fl
 bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) const {
 	const int nv = p_builder.verts.size();
 	const int ni = p_builder.indices.size();
+	int full = 0; // The indices the surface keeps: generate() leaves its empty triangles out.
 	LocalVector<int> parent;
 	parent.resize(nv);
 	for (int i = 0; i < nv; i++) {
@@ -7950,6 +8002,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 		const int c = find(ix[i + 2]);
 		parent[b] = a;
 		parent[find(c)] = a;
+		full += _empty_triangle(p_builder.verts.ptr(), p_builder.uv2s.ptr(), ix[i], ix[i + 1], ix[i + 2]) ? 0 : 3;
 	}
 	// Cards in the order of their first vertex: the root of each island is its smallest index.
 	HashMap<int, int> card_of_root;
@@ -8018,6 +8071,15 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 	LocalVector<int> flat; // Indices of the flattened cards, card by card.
 	LocalVector<int> flat_start; // Each card's first index in flat.
 	flat_start.resize(cards + 1);
+	auto keep_whole = [&](const LocalVector<int> &p_tris) {
+		for (int t : p_tris) {
+			if (!_empty_triangle(vr, p_builder.uv2s.ptr(), ix[t], ix[t + 1], ix[t + 2])) {
+				flat.push_back(ix[t]);
+				flat.push_back(ix[t + 1]);
+				flat.push_back(ix[t + 2]);
+			}
+		}
+	};
 	float flat_error = 0.0f;
 	LocalVector<float> flat_errors; // Each card's own.
 	flat_errors.resize(cards);
@@ -8027,11 +8089,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 		const LocalVector<int> &tris = card_tris[c];
 		const LocalVector<int> &vs = card_verts[c];
 		if (tris.size() <= 2 || vs.size() < 4) {
-			for (int t : tris) {
-				flat.push_back(ix[t]);
-				flat.push_back(ix[t + 1]);
-				flat.push_back(ix[t + 2]);
-			}
+			keep_whole(tris);
 			continue;
 		}
 		const int pv = card_pivot[c];
@@ -8067,11 +8125,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 			}
 		}
 		if (lv == pv || rv == pv || lv == tip || rv == tip) {
-			for (int t : tris) {
-				flat.push_back(ix[t]);
-				flat.push_back(ix[t + 1]);
-				flat.push_back(ix[t + 2]);
-			}
+			keep_whole(tris);
 			continue;
 		}
 		// The midrib vertex of the widest row (nearest the middle of the two widest points) stays: the blade's
@@ -8084,11 +8138,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 			}
 		}
 		if (mid == pv || mid == tip || tris.size() <= 4) {
-			for (int t : tris) {
-				flat.push_back(ix[t]);
-				flat.push_back(ix[t + 1]);
-				flat.push_back(ix[t + 2]);
-			}
+			keep_whole(tris);
 			continue;
 		}
 		int tri[12] = { pv, lv, mid, lv, tip, mid, pv, mid, rv, mid, tip, rv };
@@ -8162,8 +8212,8 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 	flat_cards.start = flat_start;
 	flat_cards.errors = row_errors;
 	CardDrawings one_cards; // Each card's one triangle, where a level draws them.
-	int prev = ni;
-	if (int(flat.size()) <= ni * 4 / 5 && flat_error > 0.0f) {
+	int prev = full;
+	if (int(flat.size()) <= full * 4 / 5 && flat_error > 0.0f) {
 		PackedInt32Array lod;
 		lod.resize(flat.size());
 		for (uint32_t k = 0; k < flat.size(); k++) {
@@ -8235,7 +8285,7 @@ bool PlantGenerator::_card_lods(const Builder &p_builder, CardSurface &r_cards) 
 	}
 	const float kept_error = MAX(flat_error, one_error); // Of the cards the levels below keep.
 	const float first_drop = MAX(mean_len * 0.125f, kept_error * 2.0f); // The first of the levels below.
-	prev = MIN(prev, _card_row_lods(blades, ni, first_drop, flat_cards, flat_error, one_cards, r_cards));
+	prev = MIN(prev, _card_row_lods(blades, full, first_drop, flat_cards, flat_error, one_cards, r_cards));
 	// Then levels at errors from an eighth of a card up: each keeps the (flattened) cards the shader still draws
 	// there (a half of them at an error of one card length, an eighth at four). They are not run through
 	// meshoptimizer: it collapses any blade narrower than the error, so at an error of a card length every narrow
@@ -8789,11 +8839,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v56"; // v56: leaf levels that choose one triangle, flat or rows card by card; v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v57"; // v57: no triangles without area; v56: leaf levels that choose one triangle, flat or rows card by card; v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v53"; // v53: as sets v56; v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v54"; // v54: as sets v57; v53: as sets v56; v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -10039,7 +10089,7 @@ Array PlantGenerator::make_climber_leaves(int p_climber, int p_variants) {
 		arrays[Mesh::ARRAY_TEX_UV] = b.uvs;
 		arrays[Mesh::ARRAY_TEX_UV2] = b.uv2s;
 		arrays[Mesh::ARRAY_COLOR] = b.colors;
-		arrays[Mesh::ARRAY_INDEX] = b.indices;
+		arrays[Mesh::ARRAY_INDEX] = _without_empty_triangles(b.verts, b.uv2s, b.indices);
 		Ref<ArrayMesh> m;
 		m.instantiate();
 		m->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
@@ -11777,7 +11827,8 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 		arrays[Mesh::ARRAY_TEX_UV] = b.uvs;
 		arrays[Mesh::ARRAY_TEX_UV2] = b.uv2s;
 		arrays[Mesh::ARRAY_COLOR] = b.colors;
-		arrays[Mesh::ARRAY_INDEX] = b.indices;
+		// With levels the empty triangles go once those are made: a stem's or a blade's rows are found by its triangles.
+		arrays[Mesh::ARRAY_INDEX] = lods ? b.indices : _without_empty_triangles(b.verts, b.uv2s, b.indices);
 		static const char *names[SURFACE_MAX] = { "leaf", "stem", "petal", "centre" };
 		// Leaves as separate cards: their own LOD chain by card rank (_card_lods()),
 		// since edge-collapse simplification stalls on many small islands.
@@ -11804,6 +11855,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 					append(Mesh::ARRAY_TEX_UV2, b.uv2s, cs.added.uv2s);
 					append(Mesh::ARRAY_COLOR, b.colors, cs.added.colors);
 				}
+				arrays[Mesh::ARRAY_INDEX] = _without_empty_triangles(b.verts, b.uv2s, b.indices);
 				cs.surface = im->get_surface_count();
 				cs.arrays = arrays;
 				card_surfaces.push_back(cs);
@@ -11935,6 +11987,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 					arr[Mesh::ARRAY_CUSTOM0] = Variant(); // A card surface that kept meshoptimizer's chain.
 					flags = 0;
 				}
+				arr[Mesh::ARRAY_INDEX] = _without_empty_triangles(arr[Mesh::ARRAY_VERTEX], arr[Mesh::ARRAY_TEX_UV2], arr[Mesh::ARRAY_INDEX]);
 				out->add_surface(Mesh::PRIMITIVE_TRIANGLES, arr, TypedArray<Array>(), lod_map, im->get_surface_material(i), im->get_surface_name(i), flags);
 			}
 		}
@@ -12041,7 +12094,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_mesh(TypedArray<Array> *r_arrays) {
 //   or the importer's own simplification (meshoptimizer with the normals weighed, copies of a position welded where
 //   their normals are within 60 degrees) at the same error without pruning, where that keeps the area with fewer
 //   triangles. No level keeps under 95% of a piece's area.
-// Levels as the importer cuts them, absolute error in the mesh's units, each kept when it has at most three quarters
+// Levels as the importer cuts them, absolute error in the mesh's units, each kept when it has at most four fifths
 // of the triangles of the last.
 Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes, float p_lean) {
 	Dictionary lods;
@@ -12076,13 +12129,16 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 			tube_tri[i] = 1;
 		}
 	}
+	const PackedVector2Array uv2s = r_arrays[Mesh::ARRAY_TEX_UV2];
 	// The rest, simplified on its own (indices into the whole vertex buffer).
 	LocalVector<uint32_t> rest;
+	LocalVector<uint32_t> joins; // Its empty triangles: not drawn, but two glumes that meet in one are one piece.
 	for (int i = 0; i < full; i++) {
 		if (!tube_tri[i]) {
-			rest.push_back(uint32_t(indices[i * 3 + 0]));
-			rest.push_back(uint32_t(indices[i * 3 + 1]));
-			rest.push_back(uint32_t(indices[i * 3 + 2]));
+			LocalVector<uint32_t> &to = _empty_triangle(verts.ptr(), uv2s.size() == vcount ? uv2s.ptr() : nullptr, indices[i * 3], indices[i * 3 + 1], indices[i * 3 + 2]) ? joins : rest;
+			to.push_back(uint32_t(indices[i * 3 + 0]));
+			to.push_back(uint32_t(indices[i * 3 + 1]));
+			to.push_back(uint32_t(indices[i * 3 + 2]));
 		}
 	}
 	LocalVector<float> positions;
@@ -12097,7 +12153,6 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 	rest_out.resize(rest.size());
 
 	// Each stem's rings: centre, frame and radius, as _add_stem() laid them out.
-	const PackedVector2Array uv2s = r_arrays[Mesh::ARRAY_TEX_UV2];
 	struct Ring {
 		Vector3 c, x, y;
 		float r = 0.0f;
@@ -12229,7 +12284,7 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 		box.expand_to(v);
 	}
 	const float max_error = box.get_longest_axis_size(); // The importer's max_mesh_error 1 of its scale.
-	int last = full;
+	int last = _without_empty_triangles(verts, uv2s, indices).size() / 3; // What generate() keeps of the surface.
 	LocalVector<int> keep;
 	auto area_of = [&](const uint32_t *p_idx, size_t p_count) {
 		float area = 0.0f;
@@ -12242,11 +12297,11 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 	// importer does before it simplifies (ImporterMesh::generate_lods): split copies are seams it will not move.
 	LocalVector<uint32_t> rest_welded;
 	LocalVector<float> welded_normals;
+	LocalVector<uint32_t> weld; // Each vertex's own welded copy.
 	{
 		const PackedVector3Array nrm = r_arrays[Mesh::ARRAY_NORMAL];
 		const float merge = Math::cos(Math::deg_to_rad(60.0f));
 		HashMap<Vector3, LocalVector<int>> at;
-		LocalVector<uint32_t> weld;
 		weld.resize(vcount);
 		for (int v = 0; v < vcount; v++) {
 			weld[v] = uint32_t(v);
@@ -12322,6 +12377,13 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 		}
 		for (uint32_t i = 0; i < rest.size(); i++) {
 			parent[find(rest[i])] = find(rest_welded[i]);
+		}
+		for (uint32_t i = 0; i < joins.size(); i += 3) {
+			const int a = find(weld[joins[i]]);
+			for (uint32_t k = i; k < i + 3; k++) {
+				parent[find(weld[joins[k]])] = a;
+				parent[find(joins[k])] = a;
+			}
 		}
 		piece_of.resize(vcount);
 		for (int &p : piece_of) {
@@ -12542,7 +12604,7 @@ Dictionary PlantGenerator::_feature_lods(Array &r_arrays, const LocalVector<Buil
 			}
 		}
 		const int tris = level.size() / 3 + stay.size();
-		if (tris * 4 <= last * 3) {
+		if (tris * 5 <= last * 4) {
 			const float grow_small = stay_area > 0.0f ? Math::sqrt(all_area / stay_area) : 1.0f;
 			for (int p : stay) {
 				Piece &piece = pieces[p];

@@ -494,14 +494,28 @@ flat or by the rows it needs, whichever is fewer. In `_feature_lods()` each conn
 simplification left it with 95% of its own area, where one area for the whole surface let one piece hold back the rest. A
 third simplification lets outlines move within the error: with them locked, a dead leaf's lobes kept 15 triangles until the
 whole leaf became one. Choosing by the piece is what Nanite does by cluster (Karis et al. 2021) and NVIDIA's foliage
-simplifier by feature (HPG 2026). Levels are now tried at errors 1.25 apart, not 1.5; one is still kept only where it saves a
-quarter.
+simplifier by feature (HPG 2026). Levels are now tried at errors 1.25 apart, not 1.5; one is kept where it saves a
+fifth.
 
 Triangles over all 400 plant surfaces, one of each, by the level's error, as a share of what they were:
 
 | 1 mm | 1.5 mm | 2.3 mm | 3.5 mm | 5.4 mm | 8 mm | 1.2 cm | 1.9 cm | 2.9 cm | 4.4 cm | 6.6 cm | 10 cm |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0.90 | 0.85 | 0.97 | 0.96 | 0.91 | 0.89 | 0.81 | 0.79 | 0.92 | 0.93 | 0.90 | 0.96 |
+
+**Triangles without area.** A blade is laid in rows of three vertices, and where it ends in a point the last row's three lie in
+one place, so two of the four triangles before it have no area. A floret of two short rows, pointed at both ends, has as many
+of those as real ones. Over one of each plant that was 263,551 of 1,601,072 triangles (16%), and half of a Yorkshire fog's,
+meadow foxtail's or tufted hair-grass's florets, in the full mesh and in every level that kept a blade's rows. They cover no pixel
+and no ray meets them, but the vertex work, the primitive cull and the memory are paid. `_empty_triangle()` finds a triangle
+with two corners in one place and at one wind weight, which stays empty in every pose, and none is stored any more; the count is
+now 1,337,521. Pieces are still joined through them (two glumes that meet in a point stay one piece, and so become one triangle).
+
+Triangles over the same surfaces after this and with levels kept for a fifth, as a share of the table above's:
+
+| 1 mm | 1.5 mm | 2.3 mm | 3.5 mm | 5.4 mm | 8 mm | 1.2 cm | 1.9 cm | 2.9 cm | 4.4 cm | 6.6 cm | 10 cm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.88 | 0.89 | 0.90 | 0.91 | 0.92 | 0.89 | 0.89 | 0.91 | 0.91 | 0.93 | 0.93 | 0.94 |
 
 **A patch drew eight levels in a row.** A culled MultiMesh sorts its records into eight bands (gpu-driven-plants.md, step 3b),
 which were the nearest record's level and the seven after it. A patch the camera stands in starts at the full mesh, and a
