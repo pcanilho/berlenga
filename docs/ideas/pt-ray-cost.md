@@ -75,6 +75,8 @@ gives the reasons (pt-code-size.md). Random numbers are drawn in the same order,
 Proof: haze with four lamps and coloured glass, path traced on lavapipe: 0 of 57,600 pixels differ. A lamp over water
 and one in it, seen from under water, 64 samples a pixel with the scene held: 16 of 57,600 pixels differ, by one level of 255
 (products taken in another order). Before the scene is held it does not repeat: two runs of the old build differ in 15,034.
+Simulated gas does not repeat between launches, so for the proof both builds took its density from a fixed formula of the
+position: thick coloured gas under four lamps, 0 of 57,600 pixels differ.
 
 | Raygen, RADV navi31, offline (`tools/rt_shader_stats`) | Before | Now |
 |---|---|---|
@@ -88,6 +90,10 @@ and one in it, seen from under water, 64 samples a pixel with the scene held: 16
 A trap met on the way: with one place for all three, a compiler can't tell that a scene without water never scatters in it,
 and the first form kept the water's code in every variant (42,150 instructions with neither). So the tests for gas and water
 name the variant's constants too (`scatter_water`). Check the sizes of every variant, not only of the one being cured.
+
+Tried and left: the same loop with one way out and no jumps, as the gas walk itself has (a large scene once lost the device in
+that walk). The same picture, but registers before scheduling go from 197 to 262 (with gas and water 217 to 310) and the stack
+from 18,176 to 34,560 bytes. The first path traced run on a GPU should be a valley with waterfall mist.
 
 Not timed on a GPU. The row is an A/B of two builds, since the program has no switch: the gas and water code's cost with
 `leave_out_for_timing`, before against now.
