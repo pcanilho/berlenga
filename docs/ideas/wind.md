@@ -173,18 +173,29 @@ vortices, Raupach, Finnigan and Brunet 1996).
     - It covers what the leaf's whole curled surface would, times the same factor however it lies: its length gives what its
       width took (Cook et al., "Stochastic Simplification of Aggregate Detail", 2007).
 
+    - Raster dulls a surface whose normal turns from pixel to pixel (the screen-space roughness limiter, on by default: Tokuyoshi
+      and Kaplanyan 2019), as every curled leaf's does and a flat one's does not. So the small leaf's normal turns across its
+      chord as fast as the real one's would, up to what the limiter takes. In the path tracer, which has none, it stays flat.
+    - Needles stand along their mesh's y axis, so each kind is turned first: its longest side is the span. A bundle that laid
+      flat covers under a third of its outline (white pine's five) is one strip, as wide as what its needles show.
+
     Light of all leaves against full size at scale 0.5 (`docs/bench/blown_leaves`, `light.tscn`; raster 5 seeds, path traced 2;
     blue is nearly all shine):
 
-    | Sun | Raster green, blue | Widened only | Path traced green, blue | Widened only |
+    | Bamboo, sun | Raster green, blue | Widened only | Without the limiter | Path traced |
     |---|---|---|---|---|
-    | behind the camera | 1.00, 0.96 | 1.11, 1.46 | 1.04, 1.00 | 1.12, 1.14 |
-    | to the side | 1.00, 1.03 | 1.10, 1.59 | 1.01, 0.93 | 1.08, 1.08 |
-    | in front | 1.04, 1.15 | 1.10, 1.25 | 1.06, 1.12 | 1.14, 1.39 |
+    | behind the camera | 1.00, 1.05 | 1.03, 1.16 | 1.02, 1.04 | 1.05, 1.10 |
+    | to the side | 1.00, 1.06 | 1.07, 1.44 | 1.00, 1.02 | 1.01, 1.03 |
+    | in front | 1.04, 1.24 | 1.07, 1.45 | 1.03, 1.14 | 1.02, 1.05 |
 
-    The raster figures are without the screen-space roughness limiter. With it, the sun in front reads 1.11, 1.82 (widened only:
-    1.12, 1.38): it dims full-size leaves, whose normal changes from pixel to pixel, and not flat ones. The path tracer has none.
-    The upload of 13,000 leaves takes as long as before (0.7 ms).
+    | Raster, sun behind and in front | Green | Widened only |
+    |---|---|---|
+    | Oak | 1.02, 1.02 | 1.02, 1.04 |
+    | Scots pine (8 seeds, each +- 0.2) | 0.92, 0.96 | 0.12, 0.01 |
+    | White pine | 0.95, 0.98 | not measured |
+
+    A kind's small mesh takes about 0.5 ms to make, once. The upload of 13,000 leaves took 0.7 ms with and without the small ones
+    drawn flat; not timed again since their normals turn.
 
     Tried and left:
     - Widening a leaf along its own axes: most are seen at a slant, and 45% stayed.

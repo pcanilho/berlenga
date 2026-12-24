@@ -52,10 +52,13 @@ public:
 		float flutter = 1.0f; // 0: falls straight (needles), 1: a broad leaf's full lift and tumbling
 		int group_first = -1; // kinds made together (a species' variants): a crown picks among them
 		int group_count = 1;
-		Vector3 extents; // of the mesh, as drawn
+		// Its small leaves (LeafFall3D::_small_mesh()), as the mesh made for them lies: its chord along x, its span along z.
+		Basis turn; // from there to the mesh
+		Vector3 extents;
 		LocalVector<Vector3> facing; // where its surface looks, at points spread evenly over it
 		LocalVector<Vector3> lit; // and the normals it is lit with there
-		float curl = 1.0f; // its area over that of its outline laid flat
+		LocalVector<float> bend; // and how fast those turn there, squared, in radians a metre
+		float curl = 1.0f; // the area it shows over that of its outline laid flat
 		LocalVector<float> shares; // of the small ones drawn, by how small they look (LeafFall3D::_drawn_shares())
 	};
 
@@ -190,9 +193,11 @@ private:
 	LocalVector<LocalVector<int>> places;
 	float min_pixels = 1.0f; // a leaf is drawn at least this wide, and fewer of them for the same cover; 0: off
 	float _pixel_angle() const;
+	static Ref<Mesh> _small_mesh(Kind &r_kind);
 	static void _drawn_shares(Kind &r_kind);
+	float _smoothed_bend() const;
 	uint32_t _draw_of(const Leaf &p_leaf, bool p_small) const { return p_leaf.kind + (p_small ? kinds.size() : 0); }
-	bool _small_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const;
+	bool _small_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, float p_smoothed, Basis &r_basis) const;
 	bool upload_pending = false;
 	void _rebuild_draws();
 	struct UploadPass {
@@ -200,6 +205,7 @@ private:
 		uint32_t draw = 0; // the kind, or that and kinds.size() for its small ones
 		Transform3D camera;
 		float least = 0.0f;
+		float smoothed = 0.0f; // LeafFall3D::_smoothed_bend()
 		float *buffer = nullptr;
 	};
 	static constexpr uint32_t UPLOAD_CHUNK = 512;

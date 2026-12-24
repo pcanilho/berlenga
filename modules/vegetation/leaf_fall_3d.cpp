@@ -32,9 +32,11 @@
 #include "scene/3d/multimesh_instance_3d.h"
 #include "scene/main/viewport.h"
 #include "scene/main/window.h"
+#include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/rendering_server.h"
 
 #include "modules/weather/weather_map_3d.h"
+#include "modules/weather/weather_sky_material.h"
 #include "modules/world/wide_float.h"
 #include "modules/world/world_contracts.h"
 
@@ -970,62 +972,153 @@ void LeafFall3D::_kick_step(float p_delta, const Vector3 &p_cam) {
 // Where a kind's surface looks, for small leaves (LeafFall3D::Kind::facing).
 static constexpr int FACINGS = 32;
 
-// The kind's mesh for leaves a few pixels small: its outline laid flat, with one normal, so that an instance's y axis alone says
-// how it is lit however its outline is stretched. And r_facing: where the real surface looks, FACINGS of its points spread
-// evenly over its area, for each small leaf to take one.
-static Ref<Mesh> _flat_leaf(const Ref<Mesh> &p_mesh, LocalVector<Vector3> &r_facing, LocalVector<Vector3> &r_lit, float &r_curl) {
+// What a mesh covers as seen along p_view, and all its faces on their own: more, where one hides another.
+static void _add_shown(const Vector<Face3> &p_faces, const Vector3 &p_view, float &r_shown, float &r_faces) {
+	constexpr int CELLS = 48; // each way over its bounds
+	const Vector3 x = p_view.get_any_perpendicular();
+	const Vector3 y = p_view.cross(x);
+	LocalVector<Vector2> corners;
+	Rect2 bounds;
+	for (const Face3 &face : p_faces) {
+		for (const Vector3 &vertex : face.vertex) {
+			corners.push_back(Vector2(vertex.dot(x), vertex.dot(y)));
+			if (corners.size() == 1) {
+				bounds.position = corners[0];
+			}
+			bounds.expand_to(corners[corners.size() - 1]);
+		}
+	}
+	const Vector2 cell = bounds.size / CELLS;
+	if (cell.x <= 0.0f || cell.y <= 0.0f) {
+		return;
+	}
+	LocalVector<bool> covered;
+	covered.resize_initialized(CELLS * CELLS);
+	for (uint32_t i = 0; i < corners.size(); i += 3) {
+		Vector2 c[3];
+		for (int k = 0; k < 3; k++) {
+			c[k] = (corners[i + k] - bounds.position) / cell;
+		}
+		const Vector2 from = c[0].min(c[1]).min(c[2]);
+		const Vector2 to = c[0].max(c[1]).max(c[2]);
+		const float turned = (c[1] - c[0]).cross(c[2] - c[0]) < 0.0f ? -1.0f : 1.0f;
+		for (int row = int(from.y); row < MIN(int(to.y) + 1, CELLS); row++) {
+			for (int column = int(from.x); column < MIN(int(to.x) + 1, CELLS); column++) {
+				const Vector2 at(column + 0.5f, row + 0.5f);
+				if ((c[1] - c[0]).cross(at - c[0]) * turned > 0.0f && (c[2] - c[1]).cross(at - c[1]) * turned >= 0.0f && (c[0] - c[2]).cross(at - c[2]) * turned >= 0.0f) {
+					bool &hidden = covered[row * CELLS + column];
+					r_shown += hidden ? 0.0f : cell.x * cell.y;
+					r_faces += cell.x * cell.y;
+					hidden = true;
+				}
+			}
+		}
+	}
+}
+
+// A mesh that laid flat covers less than this share of its chord by its span is needles, not a blade: a white
+// pine's bundle of five covers 0.31, and an ash's leaf with its leaflets, the most open of the blades, 0.33.
+static constexpr float NEEDLE_FILL = 0.32f;
+
+// The kind's mesh for leaves a few pixels small: its outline laid flat, so that an instance's y axis alone says how it is lit
+// however its outline is stretched. A tuft of needles is one strip, as long as they are and as wide as all of them. And where
+// the real surface looks, FACINGS of its points spread evenly over its area, for each small leaf to take one.
+Ref<Mesh> LeafFall3D::_small_mesh(Kind &r_kind) {
 	struct Face {
 		Vector3 normal;
 		Vector3 lit[3]; // the normals its corners are lit with
+		float bend;
 		float area;
 	};
+	r_kind.extents = Vector3();
+	if (r_kind.mesh.is_null()) {
+		return Ref<Mesh>();
+	}
+	// The longest side is the span, and of the others the one that shows more of the surface is the normal: a needle stands along
+	// y in its mesh.
+	const AABB bounds = r_kind.mesh->get_aabb();
+	const int span = bounds.size.max_axis_index();
+	Vector3 shown;
+	const Vector<Face3> triangles = r_kind.mesh->get_faces();
+	for (const Face3 &face : triangles) {
+		shown += (face.vertex[1] - face.vertex[0]).cross(face.vertex[2] - face.vertex[0]).abs();
+	}
+	const int up = shown[(span + 2) % 3] >= shown[(span + 1) % 3] ? (span + 2) % 3 : (span + 1) % 3;
+	r_kind.turn = Basis();
+	if (span != Vector3::AXIS_Z || up != Vector3::AXIS_Y) {
+		Vector3 y;
+		Vector3 z;
+		y[up] = 1.0f;
+		z[span] = 1.0f;
+		r_kind.turn = Basis(y.cross(z), y, z);
+	}
+	const Vector3 centre = r_kind.turn.xform_inv(bounds.get_center());
+	r_kind.extents = r_kind.turn.xform_inv(bounds.size).abs();
+	const float outline = r_kind.extents.x * r_kind.extents.z;
+	if (outline <= 0.0f) {
+		return Ref<Mesh>();
+	}
 	LocalVector<Face> faces;
 	float total = 0.0f;
-	float laid = 0.0f; // of it as seen from above
 	Ref<ArrayMesh> flat;
 	flat.instantiate();
-	for (int surface = 0; surface < p_mesh->get_surface_count(); surface++) {
-		Array arrays = p_mesh->surface_get_arrays(surface);
-		if (p_mesh->surface_get_primitive_type(surface) != Mesh::PRIMITIVE_TRIANGLES || arrays.size() != Mesh::ARRAY_MAX) {
+	Color color(1, 1, 1);
+	for (int surface = 0; surface < r_kind.mesh->get_surface_count(); surface++) {
+		Array arrays = r_kind.mesh->surface_get_arrays(surface);
+		if (r_kind.mesh->surface_get_primitive_type(surface) != Mesh::PRIMITIVE_TRIANGLES || arrays.size() != Mesh::ARRAY_MAX) {
 			continue;
 		}
-		const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
-		const PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
+		PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+		PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
 		PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+		const PackedColorArray colors = arrays[Mesh::ARRAY_COLOR];
+		if (faces.is_empty() && !colors.is_empty()) {
+			color = colors[0];
+		}
+		for (Vector3 &vertex : vertices) {
+			vertex = r_kind.turn.xform_inv(vertex);
+		}
+		for (Vector3 &normal : normals) {
+			normal = r_kind.turn.xform_inv(normal);
+		}
 		if (indices.is_empty()) {
 			for (int i = 0; i < vertices.size(); i++) {
 				indices.push_back(i);
 			}
 		}
 		for (int i = 0; i + 2 < indices.size(); i += 3) {
-			const Vector3 &a = vertices[indices[i]];
-			Vector3 normal = (vertices[indices[i + 2]] - a).cross(vertices[indices[i + 1]] - a); // a front face is clockwise
+			const Vector3 a = vertices[indices[i]];
+			const Vector3 ab = vertices[indices[i + 1]] - a;
+			const Vector3 ac = vertices[indices[i + 2]] - a;
+			Vector3 normal = ac.cross(ab); // a front face is clockwise
 			const float area = normal.length();
 			if (area <= 0.0f) {
 				continue;
 			}
 			normal /= area;
-			Face face = { normal, { normal, normal, normal }, area };
+			Face face = { normal, { normal, normal, normal }, 0.0f, area };
 			for (int corner = 0; corner < 3 && normals.size() == vertices.size(); corner++) {
 				face.lit[corner] = normals[indices[i + corner]];
 			}
+			// The squared gradient of the normal over the face.
+			const Vector3 nb = face.lit[1] - face.lit[0];
+			const Vector3 nc = face.lit[2] - face.lit[0];
+			face.bend = MAX(float(ac.length_squared() * nb.length_squared() - 2.0f * ab.dot(ac) * nb.dot(nc) + ab.length_squared() * nc.length_squared()) / (area * area), 0.0f);
 			faces.push_back(face);
 			total += area;
-			laid += Math::abs(normal.y) * area;
 			if (normal.y < 0.0f) { // curled over: its front looks up in the flat one, as the others'
 				SWAP(indices.write[i + 1], indices.write[i + 2]);
 			}
 		}
-		PackedVector3Array flat_vertices = vertices;
+		// Across its chord the normal leans out, by as much as _small_basis() lets it.
 		PackedVector3Array flat_normals;
-		flat_normals.resize(vertices.size());
-		flat_normals.fill(Vector3(0, 1, 0));
-		for (Vector3 &vertex : flat_vertices) {
+		for (Vector3 &vertex : vertices) {
 			vertex.y = 0.0f;
+			flat_normals.push_back(Vector3(vertex.x - centre.x, 1, 0).normalized());
 		}
 		Array flat_arrays;
 		flat_arrays.resize(Mesh::ARRAY_MAX);
-		flat_arrays[Mesh::ARRAY_VERTEX] = flat_vertices;
+		flat_arrays[Mesh::ARRAY_VERTEX] = vertices;
 		flat_arrays[Mesh::ARRAY_NORMAL] = flat_normals;
 		for (const int kept : { int(Mesh::ARRAY_COLOR), int(Mesh::ARRAY_TEX_UV), int(Mesh::ARRAY_TEX_UV2) }) {
 			flat_arrays[kept] = arrays[kept];
@@ -1033,14 +1126,46 @@ static Ref<Mesh> _flat_leaf(const Ref<Mesh> &p_mesh, LocalVector<Vector3> &r_fac
 		flat_arrays[Mesh::ARRAY_INDEX] = indices;
 		const int added = flat->get_surface_count();
 		flat->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, flat_arrays);
-		flat->surface_set_material(added, p_mesh->surface_get_material(surface));
+		flat->surface_set_material(added, r_kind.mesh->surface_get_material(surface));
 	}
-	if (total <= 0.0f || laid <= 0.0f) {
+	if (total <= 0.0f) {
 		return Ref<Mesh>();
 	}
-	r_curl = total / laid;
-	r_facing.clear();
-	r_lit.clear();
+	// What it covers, its leaflets and needles hiding one another, over every way it can lie to the view (evenly over the half
+	// sphere, a Fibonacci lattice) and laid flat. A face's area above is of its parallelogram.
+	float shown_faces = 0.0f;
+	float all_faces = 0.0f;
+	constexpr int VIEWS = 24;
+	for (int i = 0; i < VIEWS; i++) {
+		const float height = (i + 0.5f) / VIEWS;
+		const float across = Math::sqrt(1.0f - height * height);
+		_add_shown(triangles, Vector3(across * Math::cos(i * 2.3999632f), height, across * Math::sin(i * 2.3999632f)), shown_faces, all_faces);
+	}
+	const float surface_shown = 0.5f * total * (all_faces > 0.0f ? shown_faces / all_faces : 1.0f);
+	float flat_shown = 0.0f;
+	float flat_faces = 0.0f;
+	_add_shown(triangles, r_kind.turn.get_column(1), flat_shown, flat_faces);
+	r_kind.curl = surface_shown / MAX(flat_shown, 1e-12f);
+	if (flat_shown < NEEDLE_FILL * outline) {
+		r_kind.extents.x = surface_shown / r_kind.extents.z;
+		r_kind.curl = 1.0f;
+		const float x = 0.5f * r_kind.extents.x;
+		const float z = 0.5f * r_kind.extents.z;
+		Array strip;
+		strip.resize(Mesh::ARRAY_MAX);
+		strip[Mesh::ARRAY_VERTEX] = PackedVector3Array({ Vector3(-x, 0, centre.z - z), Vector3(x, 0, centre.z - z), Vector3(x, 0, centre.z + z), Vector3(-x, 0, centre.z + z) });
+		strip[Mesh::ARRAY_NORMAL] = PackedVector3Array({ Vector3(-x, 1, 0).normalized(), Vector3(x, 1, 0).normalized(), Vector3(x, 1, 0).normalized(), Vector3(-x, 1, 0).normalized() });
+		strip[Mesh::ARRAY_TEX_UV] = PackedVector2Array({ Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0) });
+		strip[Mesh::ARRAY_COLOR] = PackedColorArray({ color, color, color, color });
+		strip[Mesh::ARRAY_INDEX] = PackedInt32Array({ 0, 1, 2, 0, 2, 3 });
+		const Ref<Material> material = flat->surface_get_material(0);
+		flat.instantiate();
+		flat->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, strip);
+		flat->surface_set_material(0, material);
+	}
+	r_kind.facing.clear();
+	r_kind.lit.clear();
+	r_kind.bend.clear();
 	uint32_t face = 0;
 	float before = 0.0f;
 	for (int i = 0; i < FACINGS; i++) {
@@ -1049,7 +1174,7 @@ static Ref<Mesh> _flat_leaf(const Ref<Mesh> &p_mesh, LocalVector<Vector3> &r_fac
 			before += faces[face].area;
 			face++;
 		}
-		r_facing.push_back(faces[face].normal);
+		r_kind.facing.push_back(faces[face].normal);
 		// Evenly over the face too (the R2 sequence, folded into it).
 		float u = Math::fract(0.5f + i * 0.7548777f);
 		float v = Math::fract(0.5f + i * 0.5698403f);
@@ -1058,7 +1183,8 @@ static Ref<Mesh> _flat_leaf(const Ref<Mesh> &p_mesh, LocalVector<Vector3> &r_fac
 			v = 1.0f - v;
 		}
 		const Vector3 lit = faces[face].lit[0] * (1.0f - u - v) + faces[face].lit[1] * u + faces[face].lit[2] * v;
-		r_lit.push_back(lit.length_squared() > 1e-6f ? lit.normalized() : faces[face].normal);
+		r_kind.lit.push_back(lit.length_squared() > 1e-6f ? lit.normalized() : faces[face].normal);
+		r_kind.bend.push_back(faces[face].bend);
 	}
 	return flat;
 }
@@ -1076,8 +1202,7 @@ void LeafFall3D::_rebuild_draws() {
 		Kind &kind = kinds[i % kinds.size()];
 		Ref<Mesh> mesh = kind.mesh;
 		if (i >= kinds.size()) {
-			kind.extents = kind.mesh.is_valid() ? kind.mesh->get_aabb().size : Vector3();
-			mesh = kind.extents.x > 0.0f && kind.extents.z > 0.0f ? _flat_leaf(kind.mesh, kind.facing, kind.lit, kind.curl) : Ref<Mesh>();
+			mesh = _small_mesh(kind);
 			kind.shares.clear();
 			if (mesh.is_valid()) {
 				_drawn_shares(kind);
@@ -1191,15 +1316,35 @@ static float _least_width(const Vector3 &p_position, const Transform3D &p_camera
 	return p_pixel * MAX(-(p_position - p_camera.origin).dot(p_camera.basis.get_column(2)), 0.0f); // It goes with the depth.
 }
 
+// How far a normal may turn from pixel to pixel (squared, both ways added) before raster's roughness limiter
+// (rendering/anti_aliasing/screen_space_roughness_limiter) dulls a surface no more; 0 where it is off, as in the path tracer.
+float LeafFall3D::_smoothed_bend() const {
+	const RendererSceneRenderRD *renderer = RendererSceneRenderRD::get_singleton();
+	if (!renderer || !renderer->screen_space_roughness_limiter_is_active() || renderer->screen_space_roughness_limiter_get_amount() <= 0.0f) {
+		return 0.0f;
+	}
+	const Viewport *viewport = is_inside_tree() ? get_viewport() : nullptr;
+	if (viewport && viewport->is_using_pathtracing()) {
+		const Ref<Environment> environment = WeatherSkyMaterial::find_environment(const_cast<LeafFall3D *>(this));
+		if (environment.is_valid() && environment->is_pathtracing_enabled()) {
+			return 0.0f;
+		}
+	}
+	// Twice what takes it to its limit: a normal turns slower, the farther it already leans.
+	return renderer->screen_space_roughness_limiter_get_limit() / renderer->screen_space_roughness_limiter_get_amount();
+}
+
 // How leaf p_index is drawn as a small one: false for one left out. At its size it would fall between the pixels' centres and
 // come and go. So it is drawn at least p_least wide, and as many fewer of them, that together they cover as much of the picture
 // (as TressFX and Unreal draw hair; Cook et al. 2007, "Stochastic Simplification of Aggregate Detail"). That alone favours the
 // leaves seen edge-on, whose cover it multiplies most, and with them the shine at a grazing angle; and stretching a curled leaf
 // turns its normals. So a small leaf stands for one point of its own surface: flat, lit as that point is, and covering what that
-// point's share of the surface would, its length giving what its width took.
-bool LeafFall3D::_small_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const {
+// point's share of the surface would, its length giving what its width took. Raster dulls a surface whose normal turns from pixel
+// to pixel, as a curled leaf's does (_smoothed_bend()): the small one's normal turns as fast across its chord.
+bool LeafFall3D::_small_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, float p_smoothed, Basis &r_basis) const {
 	const Leaf &l = leaves[p_index];
 	const Kind &kind = kinds[l.kind];
+	const Basis lies = l.b * kind.turn;
 	const float chord = kind.extents.x * l.scale;
 	const float span = kind.extents.z * l.scale;
 	// Whether it is among the leaves drawn: by its size and distance alone, so it goes once as it gets farther, not as it turns.
@@ -1214,8 +1359,8 @@ bool LeafFall3D::_small_basis(uint32_t p_index, const Transform3D &p_camera, flo
 	const Vector3 right = view.get_any_perpendicular();
 	const Vector3 up = view.cross(right);
 	const auto across_view = [&](const Vector3 &p_side) { return Vector2(p_side.dot(right), p_side.dot(up)); };
-	const Vector2 a = across_view(l.b.get_column(2)) * span;
-	const Vector2 b = across_view(l.b.get_column(0)) * chord;
+	const Vector2 a = across_view(lies.get_column(2)) * span;
+	const Vector2 b = across_view(lies.get_column(0)) * chord;
 	// The singular values of the two are the longest and the shortest its outline is.
 	const float turn = 0.5f * Math::atan2(2.0f * float(a.dot(b)), float(a.length_squared() - b.length_squared()));
 	const float c = Math::cos(turn);
@@ -1224,7 +1369,7 @@ bool LeafFall3D::_small_basis(uint32_t p_index, const Transform3D &p_camera, flo
 	const float longest = MAX(float(major.length()), 1e-9f);
 	// The point it stands for, picked by how much of it the viewer sees (as Heitz et al. 2015, "The SGGX Microflake
 	// Distribution", pick a visible normal). The same draw every frame, so it moves along the leaf as that turns.
-	const Vector3 toward = l.b.xform_inv(view);
+	const Vector3 toward = lies.xform_inv(view);
 	float seen[FACINGS];
 	float facing = 0.0f;
 	for (int f = 0; f < FACINGS; f++) {
@@ -1241,9 +1386,9 @@ bool LeafFall3D::_small_basis(uint32_t p_index, const Transform3D &p_camera, flo
 	const Vector2 size = _drawn_size(longest, Math::abs(turned) / longest, cover, p_least);
 	const Vector2 u = major / longest * size.x;
 	const Vector2 v = Vector2(-major.y, major.x) / longest * (turned < 0.0f ? -size.y : size.y);
-	Vector3 plane = l.b.xform(kind.facing[point]);
-	Vector3 normal = l.b.xform(kind.lit[point]);
-	if ((plane.dot(view) < 0.0f) != (l.b.get_column(1).dot(view) < 0.0f)) { // The outline shows the leaf's other side.
+	Vector3 plane = lies.xform(kind.facing[point]);
+	Vector3 normal = lies.xform(kind.lit[point]);
+	if ((plane.dot(view) < 0.0f) != (lies.get_column(1).dot(view) < 0.0f)) { // The outline shows the leaf's other side.
 		plane = -plane;
 		normal = -normal;
 	}
@@ -1257,8 +1402,21 @@ bool LeafFall3D::_small_basis(uint32_t p_index, const Transform3D &p_camera, flo
 	const float depth_z = -float(z.dot(across)) / steep;
 	const float deepest = MAX(Math::abs(depth_x) * kind.extents.x, Math::abs(depth_z) * kind.extents.z);
 	const float depth = deepest > span ? span / deepest : 1.0f;
-	r_basis.set_column(0, right * x.x + up * x.y + view * (depth_x * depth));
-	r_basis.set_column(1, normal * l.scale);
+	const Vector3 across_chord = right * x.x + up * x.y + view * (depth_x * depth);
+	// How much of the normal the y axis holds against what its mesh leans it out by: all but all, or as little as turns it from
+	// pixel to pixel by what the real leaf's would, seen as slanted.
+	const float leans = across_chord.length();
+	float upright = 100.0f * leans;
+	if (p_smoothed > 0.0f) {
+		const float pixel = p_least / min_pixels;
+		const float slant = MAX(Math::abs(float(kind.facing[point].dot(toward))), 0.05f);
+		const float bend = MIN(0.5f * kind.bend[point] / (l.scale * l.scale) * pixel * pixel * (1.0f + 1.0f / (slant * slant)), p_smoothed);
+		// Its chord's share changes over a pixel by the span's length over the area, as seen.
+		const float change = pixel * leans * kind.extents.x * float(z.length()) * kind.extents.z / MAX(size.x * size.y, 1e-12f);
+		upright = MIN(upright, change / Math::sqrt(MAX(bend, 1e-12f)));
+	}
+	r_basis.set_column(0, across_chord);
+	r_basis.set_column(1, normal * upright);
 	r_basis.set_column(2, right * z.x + up * z.y + view * (depth_z * depth));
 	return true;
 }
@@ -1274,7 +1432,7 @@ void LeafFall3D::_upload_places(uint32_t p_chunk, UploadPass *p_pass) {
 		Basis b;
 		bool drawn = l && (_draw_of(*l, l->small) == p_pass->draw ? l->placed : l->left_place >= 0);
 		if (drawn && p_pass->draw >= kinds.size()) {
-			drawn = _small_basis(at[i], p_pass->camera, MAX(_least_width(l->p, p_pass->camera, p_pass->least), 1e-6f), b);
+			drawn = _small_basis(at[i], p_pass->camera, MAX(_least_width(l->p, p_pass->camera, p_pass->least), 1e-6f), p_pass->smoothed, b);
 		} else if (drawn) {
 			b = l->b.scaled_local(Vector3(l->scale, l->scale, l->scale));
 		}
@@ -1344,6 +1502,7 @@ void LeafFall3D::_upload() {
 	const Camera3D *view_camera = is_inside_tree() ? get_viewport()->get_camera_3d() : nullptr;
 	const Transform3D camera = view_camera ? view_camera->get_global_transform().orthonormalized() : Transform3D();
 	const float pixel = min_pixels * _pixel_angle();
+	const float smoothed = _smoothed_bend();
 	for (uint32_t i = 0; i < leaves.size(); i++) {
 		Leaf &l = leaves[i];
 		if (!l.alive) {
@@ -1394,6 +1553,7 @@ void LeafFall3D::_upload() {
 		pass.draw = k;
 		pass.camera = camera;
 		pass.least = pixel;
+		pass.smoothed = smoothed;
 		pass.buffer = upload_buffers[k].ptrw();
 		const int chunks = Math::division_round_up(count, int(UPLOAD_CHUNK));
 		if (chunks > 1) {

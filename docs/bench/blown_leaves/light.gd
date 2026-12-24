@@ -3,11 +3,10 @@ extends "res://main.gd"
 # 13,000 leaves 10 to 40 m away under the sun alone, standing still. Prints the sum of the picture's light, blue (which is
 # nearly all shine) apart. Scale 0.5 without min_pixels is the control: it must read 1.00.
 #
-#   godot --path docs/bench/blown_leaves res://light.tscn --resolution 960x540 -- [--sun=DEGREES] [--seed=N] [--pt]
+#   godot --path docs/bench/blown_leaves res://light.tscn --resolution 960x540 -- [--sun=DEGREES] [--seed=N] [--pt] [--tree=N] [--no-limiter]
 #     --sun=0 is behind the camera, 90 to the side, 180 in front. Take the mean of 5 seeds: one is off by up to 5%, blue 10%.
-#
-# The roughness limiter is off (project setting): it dims the shine of a full-size curled leaf, whose normal changes from
-# pixel to pixel, and not that of one drawn flat.
+#     --tree=N: the leaves of a TreeGenerator preset (0 oak, 3 Scots pine, 24 white pine), not bamboo's.
+#     --no-limiter: without the roughness limiter, which dulls a leaf whose normal turns from pixel to pixel.
 
 
 func _ready() -> void:
@@ -21,7 +20,8 @@ func _ready() -> void:
 		elif a.begins_with("--sun="):
 			sun.rotation_degrees = Vector3(-50, float(a.substr(6)), 0)
 	add_child(sun)
-	RenderingServer.screen_space_roughness_limiter_set_active(false, 0.25, 0.18)
+	if args.has("--no-limiter"):
+		RenderingServer.screen_space_roughness_limiter_set_active(false, 0.25, 0.18)
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color.BLACK
@@ -40,7 +40,7 @@ func _ready() -> void:
 	fall.auto_crowns = false
 	fall.max_leaves = 14000
 	add_child(fall)
-	fall.add_plant_kinds(PlantGenerator.PRESET_BAMBOO, {}, 6)
+	_add_kinds()
 	for i in 13000:
 		var a := randf_range(-0.6, 0.6)
 		var d := randf_range(10.0, 40.0)
