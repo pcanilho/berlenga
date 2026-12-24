@@ -10888,7 +10888,7 @@ void VegetationField3D::_motion_bound_step(double p_delta) {
 		}
 		const float *offset = motion_offsets.getptr(mesh->get_instance_id());
 		if (!offset) {
-			// Crown hulls (TreeGenerator's hull_material, a StandardMaterial3D) never sway: bound 0. get_bend_bounds()
+			// Crown hulls (TreeGenerator::_crown_hull(), a StandardMaterial3D) never sway: bound 0. get_bend_bounds()
 			// would give them the defaults' bend (no ShaderMaterial to read), larger than needed but never too small.
 			// Impostor cells lean (VegetationMotionBound::mesh_offset()).
 			const bool still = name.begins_with("PlantsHull");
