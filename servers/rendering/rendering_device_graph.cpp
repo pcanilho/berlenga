@@ -569,9 +569,17 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		r_command->memory_barrier.dst_access = r_command->memory_barrier.dst_access | RDD::BARRIER_ACCESS_SHADER_READ_BIT;
 	}
 
-	for (uint32_t i = 0; i < p_resource_count; i++) {
+	// Whole resources come before slices, whatever order the list bound them in. When one list reads a texture and a slice
+	// of it, the texture's own transition then covers the slice. The other way round, the slice's transition would look
+	// like a write that the same command has to wait for.
+	for (uint32_t n = 0; n < p_resource_count * 2; n++) {
+		const bool slices = n >= p_resource_count;
+		const uint32_t i = slices ? n - p_resource_count : n;
 		ResourceTracker *resource_tracker = p_resource_trackers[i];
 		DEV_ASSERT(resource_tracker != nullptr);
+		if ((resource_tracker->parent != nullptr) != slices) {
+			continue;
+		}
 
 		resource_tracker->reset_if_outdated(tracking_frame);
 
