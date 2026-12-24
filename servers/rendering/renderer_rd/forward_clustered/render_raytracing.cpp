@@ -6712,6 +6712,14 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 		cage_record_table_buffer = rd->storage_buffer_create(uint64_t(cage_records_capacity) * 8 + uint64_t(cage_record_sources_capacity) * 8, {}, 0,
 				RD::BUFFER_CREATION_AS_STORAGE_BIT | RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		rd->set_resource_name(cage_record_table_buffer, "RT cage record table");
+		// BERLENGA_RT_FILL_RECORD_TABLE=1: every word a pass must write first reads as garbage, so a hit that reads one
+		// nobody wrote faults on any device (docs/bench/persistent_mm --scene=bare).
+		if (OS::get_singleton()->get_environment("BERLENGA_RT_FILL_RECORD_TABLE").to_int() != 0) {
+			Vector<uint8_t> fill;
+			fill.resize(uint64_t(cage_records_capacity) * 8 + uint64_t(cage_record_sources_capacity) * 8);
+			memset(fill.ptrw(), 0x7E, fill.size());
+			rd->buffer_update(cage_record_table_buffer, 0, fill.size(), fill.ptr());
+		}
 		cage_record_table_address = rd->buffer_get_device_address(cage_record_table_buffer);
 	}
 	if (!cage_record_sources.is_empty()) {
