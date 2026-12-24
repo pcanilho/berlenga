@@ -83,6 +83,14 @@ MaterialResult default_material_result(vec3 geometry_normal) {
 // - otherwise rt_tex_lod: log2 of the footprint in texture units, before the texture's own size.
 // Elsewhere (any-hit, shadow queries) they stay unset and the base level is read.
 const float RT_TEXTURE_LOD_BASE = -1e30;
+// Texture lookups read the cone's footprint one level finer (RTXPT 1.9 texLODBias, default -1.0, Sample.cpp/SampleUI.h).
+// Each path sample is jittered over its pixel (pixel antialiasing, and the upscaler's jitter over frames), so the pixel
+// already averages the samples' footprints: a full-pixel footprint per sample filters twice, a box of a pixel convolved
+// with a pixel-wide mip, and reads about one level blurrier than raster, which samples the pixel centre once. Halving
+// the gradients undoes that; the JCGT 2021 paper also calls for a Monte Carlo path tracer to underestimate the spread,
+// since stochastic supersampling antialiases anyway. Only texture lookups take it, not the footprint that filters
+// procedural detail or picks geometry and cache levels.
+const float RT_TEXTURE_CONE_SCALE = 0.5;
 float rt_tex_lod = RT_TEXTURE_LOD_BASE;
 vec2 rt_tex_dx = vec2(0.0);
 vec2 rt_tex_dy = vec2(0.0);
@@ -220,7 +228,7 @@ MaterialUV material_uv_compute(MaterialUVChannel ch, vec2 mesh_uv,
 	muv.cone_lod = ch.uv2 ? RT_TEXTURE_LOD_BASE : rt_cone_uv_lod + 0.5 * log2(max(abs(ch.scale.x * ch.scale.y), 1e-12));
 	if (ch.triplanar && !ch.uv2) {
 		float tex_per_world = (abs(ch.scale.x) + abs(ch.scale.y) + abs(ch.scale.z)) / 3.0;
-		muv.cone_lod = rt_cone_footprint_log2 + log2(max(tex_per_world, 1e-6));
+		muv.cone_lod = rt_cone_footprint_log2 + log2(max(tex_per_world, 1e-6) * RT_TEXTURE_CONE_SCALE);
 	}
 
 	if (muv.triplanar) {

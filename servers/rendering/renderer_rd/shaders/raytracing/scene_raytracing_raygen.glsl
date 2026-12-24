@@ -5183,6 +5183,17 @@ void main() {
 #ifdef RT_MEDIUM_PROBE_LIGHT
 	rt_in_any_hit = (payload.packed_bounces_flags & (CAUSTIC_PHOTON_FLAG | MEDIUM_PROBE_FLAG | PEEL_RAY_FLAG | SSS_PROBE_FLAG)) == (CAUSTIC_PHOTON_FLAG | MEDIUM_PROBE_FLAG);
 #endif
+	// The mesh UV footprint of the hit's ray cone (rt_texture_cone()), for the custom code's texture() calls: the
+	// ellipse's axes, or the isotropic level where the triangle gave no gradients. UV2 has no cone gradients yet and
+	// reads the base level, as StandardMaterial3D's UV2 does.
+	if (rt_cone_uv_grad) {
+		rt_uv_ddx = rt_cone_uv_dx;
+		rt_uv_ddy = rt_cone_uv_dy;
+	} else if (rt_cone_uv_lod > -1e29) {
+		float rt_cone_texel = exp2(rt_cone_uv_lod);
+		rt_uv_ddx = vec2(rt_cone_texel, 0.0);
+		rt_uv_ddy = vec2(0.0, rt_cone_texel);
+	}
 
 #include "raytracing_custom_fragment_inc.glsl"
 

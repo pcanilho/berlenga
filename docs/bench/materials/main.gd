@@ -58,6 +58,11 @@ extends Node3D
 #                     Hair; --hair=compare_shader: that HairMesh through a shader's HAIR outputs instead
 #                     mirrors: chrome spheres of three radii, a cylinder, a concave dish and a flat plate over
 #                     a checker floor (curved mirror motion vectors, rendering/pathtracing/curved_mirror_motion)
+#                     texture_lod: a fine tiled ground to the horizon, seen at eye height down the seam of
+#                     two strips: left a ShaderMaterial (texture() at fract(UV * scale)), right the same
+#                     texture in a StandardMaterial3D. With rendering/pathtracing/custom_shader_texture_lod
+#                     (read at startup, so --set it) the left strip picks the same mip levels as the right
+#                     (--debug=30 shows them); without it the left strip reads level 0 and aliases far away
 #   --orbit=DEG       the camera turns DEG degrees a frame around the scene's centre (moving reflections)
 #   --realtime[=S]    1 spp, DLSS upscaling from S of the output (default 0.5) so Ray Reconstruction runs
 #   --ab-setting=NAME  a boolean project setting flipped halfway through --frames, the orbit starting over:
@@ -244,6 +249,12 @@ func _ready() -> void:
 			ground_mat.uv1_scale = Vector3(20, 20, 1)
 			cam.look_at_from_position(Vector3(0, 2.6, 6.0), Vector3(0, 0.5, 0))
 			_mirrors()
+		"texture_lod":
+			ground.visible = false
+			sun.rotation_degrees = Vector3(-40, -150, 0)
+			cam.fov = 50
+			cam.look_at_from_position(Vector3(0, 1.7, 0), Vector3(0, 0.6, -20))
+			_texture_lod_ground()
 		_:
 			push_error("Unknown scene: " + scene)
 	bench_cam = cam
@@ -263,6 +274,45 @@ func _checker_texture() -> ImageTexture:
 
 # Polished metal of several curvatures (the thin mirror equation's magnification): spheres of 0.15, 0.3 and 0.6 m,
 # a cylinder (curved one way), a concave dish (magnifies, flips past its focus) and a flat plate (planar control).
+# Two 200 x 400 m strips meeting under the camera, 2 m tiles of a fine pattern: left a custom shader,
+# right a StandardMaterial3D, both with anisotropic mipmapped filtering.
+func _texture_lod_ground() -> void:
+	var tex := _fine_texture()
+	var tiles := Vector2(100, 200)
+	var sh := Shader.new()
+	sh.code = "shader_type spatial;\nuniform sampler2D tex : source_color, filter_linear_mipmap_anisotropic;\nuniform vec2 tiles;\nvoid fragment() { ALBEDO = texture(tex, fract(UV * tiles)).rgb; ROUGHNESS = 0.9; }"
+	var custom := ShaderMaterial.new()
+	custom.shader = sh
+	custom.set_shader_parameter("tex", tex)
+	custom.set_shader_parameter("tiles", tiles)
+	var standard := StandardMaterial3D.new()
+	standard.albedo_texture = tex
+	standard.uv1_scale = Vector3(tiles.x, tiles.y, 1)
+	standard.roughness = 0.9
+	standard.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	for side in [-1.0, 1.0]:
+		var strip := MeshInstance3D.new()
+		var plane := PlaneMesh.new()
+		plane.size = Vector2(200, 400)
+		strip.mesh = plane
+		strip.position = Vector3(side * 100.0, 0, 0)
+		strip.material_override = custom if side < 0.0 else standard
+		add_child(strip)
+
+
+# 256 px of detail every mip level must filter: a 4 px checker crossed by 1 px lines every 32 px.
+func _fine_texture() -> ImageTexture:
+	var img := Image.create(256, 256, true, Image.FORMAT_RGB8)
+	for y in 256:
+		for x in 256:
+			var c := 0.75 if ((x >> 2) + (y >> 2)) % 2 == 0 else 0.15
+			if x % 32 == 0 or y % 32 == 0:
+				c = 0.02
+			img.set_pixel(x, y, Color(c, c * 0.9, c * 0.8))
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
 func _mirrors() -> void:
 	var chrome := StandardMaterial3D.new()
 	chrome.albedo_color = Color(0.95, 0.95, 0.95)

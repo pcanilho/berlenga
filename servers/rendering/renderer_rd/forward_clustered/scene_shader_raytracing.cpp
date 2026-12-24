@@ -1736,6 +1736,16 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	actions.function_renames["dFdxFine"] = "rt_dfd";
 	actions.function_renames["dFdyCoarse"] = "rt_dfd";
 	actions.function_renames["dFdyFine"] = "rt_dfd";
+	// Texture level of detail by ray cones (raytracing_custom_texture_inc.glsl): texture() becomes textureGrad() with
+	// the hit's mesh UV footprint, scaled through the coordinate math (NVIDIA's ShaderCompiler texture footprints).
+	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/custom_shader_texture_lod")) {
+		actions.texture_gradients = { { "UV", "rt_uv_ddx", "rt_uv_ddy" }, { "UV2", "rt_uv2_ddx", "rt_uv2_ddy" } };
+		actions.texture_explicit_gradients = true;
+		actions.texture_gradients_pre_vertex = true; // UV is the mesh UV; vertex() reruns per hit.
+		// Coordinates that are not a known affine function of UV keep the base level: never blurrier than today.
+		actions.texture_unknown_base_level = true;
+		actions.texture_debug_macro = "RT_TEXTURE_DEBUG";
+	}
 	int blend_modei = RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
 	actions.render_mode_values["blend_add"] = Pair<int *, int>(&blend_modei, RendererRD::MaterialStorage::ShaderData::BLEND_MODE_ADD);
 	actions.render_mode_values["blend_mix"] = Pair<int *, int>(&blend_modei, RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX);

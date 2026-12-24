@@ -85,7 +85,7 @@ void rt_texture_cone(in GeometryData geom, vec3 world_normal, vec2 t0, vec2 t1, 
 	if (nn <= 1e-24 || uv_area <= 1e-14) {
 		return;
 	}
-	rt_cone_uv_lod = 0.5 * log2(uv_area / sqrt(nn)) + rt_cone_footprint_log2;
+	rt_cone_uv_lod = 0.5 * log2(uv_area / sqrt(nn)) + rt_cone_footprint_log2 + log2(RT_TEXTURE_CONE_SCALE);
 
 	// Anisotropic footprint (JCGT 2021, sec. 4.3 / 5): the cone meets the triangle's plane in an ellipse,
 	// its minor axis the width across the ray and its major axis width / cos along the ray's projection.
@@ -105,8 +105,8 @@ void rt_texture_cone(in GeometryData geom, vec3 world_normal, vec2 t0, vec2 t1, 
 	}
 	vec3 major_dir = cross(plane_n, minor_dir);
 	float cos_plane = max(abs(dot(plane_n, dir)), 0.05);
-	vec3 major_axis = major_dir * (width / cos_plane);
-	vec3 minor_axis = minor_dir * width;
+	vec3 major_axis = major_dir * (RT_TEXTURE_CONE_SCALE * width / cos_plane);
+	vec3 minor_axis = minor_dir * (RT_TEXTURE_CONE_SCALE * width);
 	rt_cone_uv_dx = vec2(dot(grad_u, major_axis), dot(grad_v, major_axis));
 	rt_cone_uv_dy = vec2(dot(grad_u, minor_axis), dot(grad_v, minor_axis));
 	vec4 grads = vec4(rt_cone_uv_dx, rt_cone_uv_dy);
@@ -146,8 +146,8 @@ void rt_streaming_report(uint p_geometry_idx) {
 	vec2 dy;
 	if ((mat.flags & RT_MAT_FLAG_TRIPLANAR) != 0u) {
 		// Triplanar UVs are scaled world positions: the footprint across the ray (the sharper axis).
-		dx = vec2(rt_cone_width * mat.uv1_scale.x, 0.0);
-		dy = vec2(0.0, rt_cone_width * mat.uv1_scale.y);
+		dx = vec2(RT_TEXTURE_CONE_SCALE * rt_cone_width * mat.uv1_scale.x, 0.0);
+		dy = vec2(0.0, RT_TEXTURE_CONE_SCALE * rt_cone_width * mat.uv1_scale.y);
 	} else if (rt_cone_uv_grad) {
 		dx = rt_cone_uv_dx * mat.uv1_scale.xy;
 		dy = rt_cone_uv_dy * mat.uv1_scale.xy;
@@ -743,6 +743,27 @@ float rt_debug_texture_mip_level(uint p_tex_idx, MaterialUV p_muv, uint p_mat_fl
 	}
 	return clamp(lod + get_rt_param(RT_PARAM_TEXTURE_MIPMAP_BIAS), 0.0, float(levels - 1));
 }
+
+// Custom shader texture() calls (raytracing_custom_texture_inc.glsl): the first of the highest rank wins, rank 2 for a
+// source_color sampler, 1 for any other 2D one. Returns 0 for the comma operator the compiler wraps it in.
+int rt_debug_texture_rank = 0;
+// p_aniso: the sampler filters anisotropically (filter_*_mipmap_anisotropic), read as rt_debug_texture_mip_level() does.
+float rt_debug_record_texture(ivec2 p_size, int p_levels, vec2 p_ddx, vec2 p_ddy, int p_rank, bool p_aniso) {
+	if (p_rank > rt_debug_texture_rank && int(get_rt_param(RT_PARAM_VIS_MODE)) == RT_VIS_TEXTURE_MIP) {
+		rt_debug_texture_rank = p_rank;
+		rt_debug_texture_mip = -1.0;
+		if (p_levels > 1) {
+			vec2 size = vec2(p_size);
+			float major = max(length(p_ddx * size), length(p_ddy * size));
+			float minor = min(length(p_ddx * size), length(p_ddy * size));
+			float aniso = p_aniso ? min(major / max(minor, 1e-20), RT_DEBUG_TEXTURE_MIP_MAX_ANISO) : 1.0;
+			float lod = log2(max(major / aniso, 1e-20)) + get_rt_param(RT_PARAM_TEXTURE_MIPMAP_BIAS);
+			rt_debug_texture_mip = clamp(lod, 0.0, float(p_levels - 1));
+		}
+	}
+	return 0.0;
+}
+#define RT_TEXTURE_MIP_RECORD
 
 // Red (mip 0), orange, yellow, green, cyan, blue, purple, magenta (7+), blended between levels, over the albedo's
 // luminance. Gray: no mip recorded.

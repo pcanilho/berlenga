@@ -212,6 +212,8 @@ vec4 rt_dfd(vec4 value) {
 	return vec4(0.0);
 }
 
+#include "raytracing_custom_texture_inc.glsl"
+
 /* RT_CUSTOM_TEXTURE_DEFINES */
 /* RT_CUSTOM_FRAGMENT_GLOBALS */
 
