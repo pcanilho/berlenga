@@ -3817,6 +3817,8 @@ tree modelling"), as real closed geometry so path-traced shadows and sky occlusi
     the mean is (1 + e^(-kL)) / 2, not the mean over every leaf, which drew dense pines half as bright as they are.
   - *Light through the leaves* (half of them turn their far side, at the leaf material's own transmission) and the *wood between
     them* are in the colour, by mean projected area (Cauchy: a leaf half its one-sided area, a round shoot a quarter of its surface).
+    An approximation: the light through a leaf leaves on the side away from the sun, so it is brightest against the sun, and the
+    colour adds it from every side.
   - Full light at the crown's top (it was 0.8), falling to 0.83 at its foot (the same ratio as before).
   - Every other column of lobes stands half a cell up, as bricks are laid (they stood in rows with sky between), and the stem
     goes on up to the crown where the bole forks under it (stone pine).

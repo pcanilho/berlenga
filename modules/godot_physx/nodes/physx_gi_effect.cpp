@@ -2332,7 +2332,7 @@ void PhysXGIEffect::_dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD
 	const RID set = p_rd->uniform_set_create(uniforms, walk_meshes ? mesh_walk_shaders[p_pass] : shaders[p_pass], 0);
 	ERR_FAIL_COND(!set.is_valid());
 	// GPU timestamps per pass (the visual profiler shows them).
-	p_rd->capture_timestamp(String("PXTGI ") + PASS_NAMES[p_pass]);
+	RENDER_TIMESTAMP(String("PXTGI ") + PASS_NAMES[p_pass]);
 	const RD::ComputeListID list = p_rd->compute_list_begin();
 	p_rd->compute_list_bind_compute_pipeline(list, walk_meshes ? mesh_walk_pipelines[p_pass] : pipelines[p_pass]);
 	p_rd->compute_list_bind_uniform_set(list, set, 0);
@@ -2693,7 +2693,7 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	int32_t out[4] = { out_size.x, out_size.y, v.reflect_size.x, v.reflect_size.y };
 	_dispatch(rd, PASS_RESOLVE, { sampled(0, nearest_sampler, light_in), sampled(1, nearest_sampler, v.accum_depth[v.current]), sampled(2, nearest_sampler, depth), sampled(3, nearest_sampler, normal), sampled(6, linear_sampler, color), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, ambient), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, reflection), sampled(7, nearest_sampler, reflections), sampled(8, nearest_sampler, v.reflect_depth[v.current]), sampled(12, mip_sampler, probe_atlas) }, out_size, out, sizeof(out));
 
-	rd->capture_timestamp("PXTGI end");
+	RENDER_TIMESTAMP("PXTGI end");
 	v.have_history = true;
 	v.prev_cam_transform = cam_transform;
 	v.prev_projection = projection;

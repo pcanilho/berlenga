@@ -77,6 +77,7 @@ private:
 	RendererRD::VRS *vrs = nullptr;
 	uint64_t auto_exposure_version = 1;
 	RSE::ViewportVRSMode vrs_mode = RSE::VIEWPORT_VRS_DISABLED;
+	Size2i vrs_render_size; // The render size the rate image is laid out for (dynamic resolution); zero until written, -1 when the image was remade since.
 
 	// Our render target represents our final destination that we display on screen.
 	RID render_target;
@@ -207,6 +208,8 @@ public:
 	float get_luminance_multiplier() const;
 	void set_vrs(RendererRD::VRS *p_vrs) { vrs = p_vrs; }
 	RSE::ViewportVRSMode get_vrs_mode() { return vrs_mode; }
+	void set_vrs_render_size(const Size2i &p_size) { vrs_render_size = p_size; }
+	Size2i get_vrs_render_size() const { return vrs_render_size; }
 
 	void cleanup();
 	virtual void configure(const RenderSceneBuffersConfiguration *p_config) override;

@@ -26,6 +26,12 @@
 #else
 #define SHADER_IN_BAKE_PASS false
 #endif
+// IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the depth prepass), as on Forward+.
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF)
+#define SHADER_IN_DEPTH_ONLY_PASS true
+#else
+#define SHADER_IN_DEPTH_ONLY_PASS false
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -183,7 +189,12 @@ ivec3 multiview_uv(ivec2 uv) {
 }
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// As the fragment stage's: a screen or depth texture read in vertex() too, with dynamic resolution.
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {
@@ -898,6 +909,12 @@ void main() {
 #else
 #define SHADER_IN_BAKE_PASS false
 #endif
+// IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the depth prepass), as on Forward+.
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF)
+#define SHADER_IN_DEPTH_ONLY_PASS true
+#else
+#define SHADER_IN_DEPTH_ONLY_PASS false
+#endif
 uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 
 #ifdef USE_MULTIVIEW
@@ -1059,7 +1076,13 @@ ivec3 multiview_uv(ivec2 uv) {
 }
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// A screen, depth or AO texture lookup's UV: the view's UV, scaled with dynamic resolution to the rendered part's
+// share of the buffers and kept half a texel inside it, as on Forward+. Here screen_pixel_size is the part's.
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv, 1.0 - 0.5 * scene_data_block.data.screen_pixel_size) * share;
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {
@@ -1074,6 +1097,15 @@ layout(location = 14) in vec2 point_coord_interp;
 // A GPU-culled MultiMesh record's visibility range fade (multimesh_cull.glsl, step 4): bit 7 fades in, bits 0-6 the
 // share faded, 0 none.
 layout(location = 10) flat in uint record_fade_interp;
+
+#ifdef USE_MULTIVIEW
+// The combined frustum's UV, as Forward+ reads the fog volume under multiview. Above the defines below: they rename
+// `projection_matrix`, the struct member included.
+vec2 multiview_combined_uv(vec3 p_vertex) {
+	vec4 combined_projected = scene_data_block.data.projection_matrix * vec4(p_vertex, 1.0);
+	return (combined_projected.xy / combined_projected.w) * 0.5 + 0.5;
+}
+#endif
 
 //defines to keep compatibility with vertex
 
@@ -1211,6 +1243,8 @@ layout(location = 0) out vec4 frag_color;
 #define SPECULAR_SCHLICK_GGX
 #endif
 
+// Mobile's viewport_size is already the rendered part with dynamic resolution.
+#define VIEWPORT_SIZE_IS_RENDERED_PART
 #include "../scene_forward_lights_inc.glsl"
 #include "../smoke_shadow_inc.glsl"
 
@@ -1766,9 +1800,7 @@ void main() {
 	// Not gated by sc_disable_fog(), which only says the environment's fixed fog is off.
 	if (sc_use_volumetric_fog()) {
 #ifdef USE_MULTIVIEW
-		// The combined frustum's UV, as Forward+ reads the volume under multiview.
-		vec4 combined_projected = scene_data.projection_matrix * vec4(vertex, 1.0);
-		vec2 fog_uv = (combined_projected.xy / combined_projected.w) * 0.5 + 0.5;
+		vec2 fog_uv = multiview_combined_uv(vertex);
 #else
 		vec2 fog_uv = screen_uv;
 #endif
@@ -2171,12 +2203,7 @@ void main() {
 	// Screen-space ambient occlusion from the depth prepass, combined as Forward+ does: it darkens ambient light, and
 	// direct light by ssao_light_affect.
 	if (sc_use_ssao()) {
-		vec2 ao_uv = screen_uv * vec2(scene_data.buffer_uv_scale_x, scene_data.buffer_uv_scale_y);
-#ifdef USE_MULTIVIEW
-		half ssao = half(texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(ao_uv, ViewIndex)).r);
-#else
-		half ssao = half(texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), ao_uv).r);
-#endif
+		half ssao = half(texture(multiviewSampler(ao_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(screen_uv)).r);
 		ao = min(ao, ssao);
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, half(scene_data.ssao_light_affect)), half(scene_data.ssao_ao_affect));
 	}

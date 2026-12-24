@@ -2214,14 +2214,16 @@ func _grazing_check() -> void:
 		var pre: int = sp.get_meta("plant_preset", -1)
 		var top: float = (sp.meshes[0] as Mesh).get_aabb().end.y
 		if pre == PlantGenerator.PRESET_COW_PAT:
-			# The pat's own surface: the rim's grass stands up through it, above it.
+			# The pat's own surface: the rim's grass stands up through it, above it. Only the vertices drawn up close: the
+			# distance levels add their own.
 			var m: Mesh = sp.meshes[0]
 			var low := INF
 			for si in m.get_surface_count():
-				var vs: PackedVector3Array = m.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+				var arrays := m.surface_get_arrays(si)
+				var vs: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 				var hi := -INF
-				for v in vs:
-					hi = maxf(hi, v.y)
+				for i: int in arrays[Mesh.ARRAY_INDEX]:
+					hi = maxf(hi, vs[i].y)
 				low = minf(low, hi)
 			pat_h[float(sp.get_meta("dung_age"))] = low
 		elif pre == PlantGenerator.PRESET_DUNG_ROUGH:

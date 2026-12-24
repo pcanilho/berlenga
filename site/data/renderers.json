@@ -21,6 +21,7 @@
 "materials#raster-refraction-through-solids": "NYYY",
 "materials#clearcoat": "YYYY",
 "materials#normal-maps-at-grazing-views": "YNNN",
+"materials#tessellated-displacement": "YYNN",
 "materials#glints-on-tiny-curved-surfaces": "YNNN",
 "materials#six-way-lit-smoke": "NYYN",
 "materials#subsurface-scattering": "YNNN",
@@ -34,6 +35,8 @@
 "exposure#hdr-output": "YYYN",
 "dlss-ray-reconstruction#pixel-antialiasing": "YNNN",
 "dlss-ray-reconstruction#curved-mirror-motion": "YNNN",
+"dlss-ray-reconstruction#steadier-far-canopy": "YNNN",
+"dlss-ray-reconstruction#frame-generation-driver-profile": "YYNN",
 "terrain#mountain-generation": "YYYY",
 "terrain#world-cache": "YYYY",
 "terrain#live-water-edits": "YYYY",
@@ -73,7 +76,7 @@
 "terrain#ground-material": "YYYY",
 "terrain#ground-material-on-compatibility": "NNNY",
 "terrain#ground-page-cache": "YYYN",
-"terrain#ground-pages-by-view": "NYNN",
+"terrain#ground-pages-by-view": "YYNN",
 "terrain#far-sun-shadows": "NYYY",
 "terrain#sky-occlusion": "NYYY",
 "terrain#rock-detail": "YYYY",
@@ -425,6 +428,8 @@
 "open-worlds#cached-far-sun-shadows": "NYYN",
 "open-worlds#shadow-caster-culling": "NYYY",
 "open-worlds#plant-culling-on-mobile": "NYYN",
+"open-worlds#heavy-groups-culled-per-instance": "NYNN",
+"open-worlds#leaves-dropped-with-distance": "NYNN",
 "open-worlds#texture-streaming": "YYYN",
 "open-worlds#physics-streaming": "YYYY",
 "open-worlds#geometry-streaming": "YYNN",
@@ -437,8 +442,13 @@
 "open-worlds#two-state-micromaps-for-sky-rays": "YNNN",
 "open-worlds#mesh-lod-in-the-path-tracer": "YNNN",
 "open-worlds#far-planes-for-placed-trees": "YNNN",
+"open-worlds#plant-ray-cards": "YNNN",
+"open-worlds#far-tree-groups": "YNNN",
+"open-worlds#rigged-plants-in-parts": "YNNN",
+"open-worlds#hidden-plants-rest": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
 "open-worlds#cluster-ray-tracing": "YNNN",
+"open-worlds#partitioned-ray-tracing-structures": "YNNN",
 "open-worlds#path-traced-culling": "YNNN",
 "level-design#editor-preview": "YYYY",
 "level-design#mask-painting": "YYYY",
@@ -487,6 +497,7 @@
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "NYYN",
 "physics#smoke-on-the-ground": "YYYN",
+"physics#gas-steps-by-need": "YYYN",
 "physics#gas-pushes-bodies": "YYYN",
 "physics#spreading-fire": "YYYN",
 "physics#fuel-moisture-from-the-weather": "YYYY",
@@ -516,7 +527,7 @@
 "hair#moving-strand-hair": "YYYN",
 "hair#swept-sphere-strands": "YNNN",
 "hair#raster-strands": "NYYN",
-"hair#distance-lod": "NYYN",
+"hair#level-of-detail": "NYYN",
 "hair#far-hair-for-crowds": "YYYN",
 "hair#motion-vectors-for-strands": "YYNN",
 "hair#wet-hair": "YYYN",
@@ -529,7 +540,7 @@
 "characters#gaze": "YYYY",
 "characters#foot-placement": "YYYY",
 "characters#resting-off-screen": "YYYY",
-"characters#animated-crowds": "YYYN",
+"characters#animated-crowds": "YYYY",
 "characters#spring-followers": "YYYY"
 },
 "rows": [
@@ -683,6 +694,13 @@
 {
 "page": "materials",
 "title": "Materials",
+"name": "Tessellated displacement",
+"id": "tessellated-displacement",
+"r": "YYNN"
+},
+{
+"page": "materials",
+"title": "Materials",
 "name": "Glints on tiny curved surfaces",
 "id": "glints-on-tiny-curved-surfaces",
 "r": "YNNN"
@@ -770,6 +788,20 @@
 "name": "Curved mirror motion",
 "id": "curved-mirror-motion",
 "r": "YNNN"
+},
+{
+"page": "dlss-ray-reconstruction",
+"title": "DLSS Ray Reconstruction",
+"name": "Steadier far canopy",
+"id": "steadier-far-canopy",
+"r": "YNNN"
+},
+{
+"page": "dlss-ray-reconstruction",
+"title": "DLSS Ray Reconstruction",
+"name": "Frame generation driver profile",
+"id": "frame-generation-driver-profile",
+"r": "YYNN"
 },
 {
 "page": "terrain",
@@ -1049,7 +1081,7 @@
 "title": "Terrain",
 "name": "Ground pages by view",
 "id": "ground-pages-by-view",
-"r": "NYNN"
+"r": "YYNN"
 },
 {
 "page": "terrain",
@@ -3504,6 +3536,20 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Heavy groups culled per instance",
+"id": "heavy-groups-culled-per-instance",
+"r": "NYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Leaves dropped with distance",
+"id": "leaves-dropped-with-distance",
+"r": "NYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Texture streaming",
 "id": "texture-streaming",
 "r": "YYYN"
@@ -3588,6 +3634,34 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Plant ray cards",
+"id": "plant-ray-cards",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Far tree groups",
+"id": "far-tree-groups",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Rigged plants in parts",
+"id": "rigged-plants-in-parts",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Hidden plants rest",
+"id": "hidden-plants-rest",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Compacted ray tracing structures",
 "id": "compacted-ray-tracing-structures",
 "r": "YNNN"
@@ -3597,6 +3671,13 @@
 "title": "Open worlds",
 "name": "Cluster ray tracing",
 "id": "cluster-ray-tracing",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Partitioned ray tracing structures",
+"id": "partitioned-ray-tracing-structures",
 "r": "YNNN"
 },
 {
@@ -3938,6 +4019,13 @@
 {
 "page": "physics",
 "title": "Physics (PhysX 5)",
+"name": "Gas steps by need",
+"id": "gas-steps-by-need",
+"r": "YYYN"
+},
+{
+"page": "physics",
+"title": "Physics (PhysX 5)",
 "name": "Gas pushes bodies",
 "id": "gas-pushes-bodies",
 "r": "YYYN"
@@ -4141,8 +4229,8 @@
 {
 "page": "hair",
 "title": "Hair",
-"name": "Distance LOD",
-"id": "distance-lod",
+"name": "Level of detail",
+"id": "level-of-detail",
 "r": "NYYN"
 },
 {
@@ -4234,7 +4322,7 @@
 "title": "Characters",
 "name": "Animated crowds",
 "id": "animated-crowds",
-"r": "YYYN"
+"r": "YYYY"
 },
 {
 "page": "characters",
