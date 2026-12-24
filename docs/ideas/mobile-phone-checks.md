@@ -54,7 +54,8 @@ hunting up and down.
 | Does the depth prepass cost tile memory twice? | `--shots=msaa,glass` in the GPU capture | no store and load of the MSAA depth between the prepass and the opaque pass beyond the resolve SSAO reads |
 | Do kept shadows stay in tile memory? | `docs/bench/shadow_cache` in the capture | the cascade's pass opens with DONT_CARE, not LOAD |
 | Do detail levels past the first draw? | `docs/bench/vegetation --far-trees --raster` with `BERLENGA_MM_CULL_STATS=1` | more than one band above 0 (Adreno 5xx has no `drawIndirectFirstInstance` and keeps one) |
-| Storage buffers per stage | any scene with `--verbose` on an Android 7 or 8 phone with a Vulkan 1.0 driver (Adreno 5xx, Mali-T8xx) | "MultiMesh culling is off", and every plant drawn |
+| What does wind worked out once per plant save? | `docs/bench/mobile_parity --subject=plants` and `--subject=field`, with and without `--no-state`, in the GPU capture | less vertex (non-fragment) time in the colour and shadow passes than the Instance State pass adds, the same picture |
+| Storage buffers per stage | any scene with `--verbose` on an Android 7 or 8 phone with a Vulkan 1.0 driver (Adreno 5xx, Mali-T8xx) | "MultiMesh culling is off" and "Instance state is off", and every plant drawn, in the wind |
 
 ## VR
 

@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/instance_state_rd.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_mobile/scene_forward_mobile.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -158,7 +159,8 @@ public:
 				uint32_t page_feedback : 1; // This draw's turn to ask for pages (PageFeedbackRD).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
 				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
-				uint32_t padding_3 : 19;
+				uint32_t instance_state_per : 3; // vec4s per record of the MultiMesh's instance state, written this frame; 0: none.
+				uint32_t padding_3 : 16;
 			};
 		};
 	};
@@ -280,6 +282,8 @@ public:
 		bool discard_only_camera_cutout = false;
 		bool has_camera_cutout = false; // it calls camera_cutout_discard()
 		bool uses_page_feedback = false;
+		// The shader's instance_state() (docs/ideas/mobile-instance-state.md), for instance_state_pass.
+		RendererRD::InstanceStateRD::Program instance_state;
 		bool uses_roughness = false;
 		bool uses_normal = false;
 		bool uses_tangent = false;
@@ -367,6 +371,8 @@ public:
 		virtual void set_render_priority(int p_priority);
 		virtual void set_next_pass(RID p_pass);
 		virtual bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty);
+		// The material's uniforms and textures for instance_state_pass, made on first use.
+		RID instance_state_uniform_set;
 		virtual ~MaterialData();
 	};
 
@@ -379,6 +385,9 @@ public:
 
 	SceneForwardMobileShaderRD shader;
 	ShaderCompiler compiler;
+	// Not initialized (so every vertex() works the values out itself) where the GPU allows too few storage buffers a stage.
+	RendererRD::InstanceStateRD instance_state_pass; // docs/ideas/mobile-instance-state.md
+	static RendererRD::InstanceStateRD::Material _instance_state_material(RID p_material);
 	bool use_fp16 = false;
 	bool emulate_point_size = false;
 

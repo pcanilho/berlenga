@@ -261,6 +261,11 @@ bool sc_region_off(uint p_gate) {
 	return ((sc_packed_3() >> (5U + p_gate)) & 1U) != 0;
 }
 
+// vec4s per record of the MultiMesh's instance state, written this frame (INSTANCE_STATE_VALID); 0: none.
+uint sc_instance_state_per() {
+	return (sc_packed_3() >> 13U) & 7U;
+}
+
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
 bool sc_use_volumetric_fog() {
 	return ((sc_packed_1() >> 31) & 1U) != 0;
@@ -547,5 +552,14 @@ layout(set = 2, binding = 0, std430) restrict readonly buffer Transforms {
 	vec4 data[];
 }
 transforms;
+
+#ifdef INSTANCE_STATE_SUPPORTED
+// Instance state (docs/ideas/mobile-instance-state.md): written by the material's instance_state() in compute once a
+// frame. data[0]: vec4s per record, records, time stamps; then the current half (records x vec4s), then the previous.
+layout(set = 2, binding = 1, std430) restrict readonly buffer InstanceStates {
+	highp vec4 data[];
+}
+instance_states;
+#endif
 
 /* Set 3 User Material */

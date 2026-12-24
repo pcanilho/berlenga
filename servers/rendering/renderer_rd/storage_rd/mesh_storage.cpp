@@ -3782,7 +3782,7 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	if (multimesh->instances) {
 		uint32_t buffer_size = multimesh->instances * multimesh->stride_cache * sizeof(float);
 		// Device addresses: ray tracing reads records through them, and the batched Instance State pass
-		// (render_forward_clustered.cpp, _update_instance_states()) reaches every MultiMesh in one dispatch.
+		// (InstanceStateRD) reaches every MultiMesh in one dispatch.
 		BitField<RD::BufferCreationBits> mm_flags = 0;
 		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
 			mm_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
@@ -3867,6 +3867,11 @@ void MeshStorage::multimesh_set_instance_state_written(RID p_multimesh, uint64_t
 bool MeshStorage::multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const {
 	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	return multimesh != nullptr && multimesh->state_written_frame == p_frame;
+}
+
+uint32_t MeshStorage::multimesh_get_instance_state_per(RID p_multimesh, uint64_t p_frame) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh != nullptr && multimesh->state_written_frame == p_frame ? multimesh->state_per : 0;
 }
 
 bool MeshStorage::multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout) {
