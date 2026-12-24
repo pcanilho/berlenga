@@ -1432,7 +1432,7 @@ static const struct {
 	{ "no_snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
 	{ "no_local_lights", SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS },
 	{ "no_ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
-	{ "no_mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
+	{ "no_blended_layers", SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS },
 	{ "no_canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
 	{ "no_moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "no_hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
@@ -2197,7 +2197,7 @@ static const struct {
 	{ "snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
 	{ "local_lights", SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS },
 	{ "ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
-	{ "mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
+	{ "blended_layers", SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS },
 	{ "canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
 	{ "moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
@@ -2410,13 +2410,10 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (!used.ground_deform_patch && !used.ground_deform_terrain) {
 		flags |= RT_FLAG_SCENE_NO_GROUND;
 	}
-	if (!used.mud) {
-		flags |= RT_FLAG_SCENE_NO_MUD;
-	}
 	if (!used.wetness_canopy) {
 		flags |= RT_FLAG_SCENE_NO_CANOPY_WET;
 	}
-	if (!used.wetness_moving && !used.wetness_body) {
+	if (!used.wetness_moving && !used.wetness_body && !used.mud) { // All on what moves: they share a bit.
 		flags |= RT_FLAG_SCENE_NO_MOVING_WET;
 	}
 	if (!used.hair) {

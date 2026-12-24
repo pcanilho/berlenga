@@ -260,6 +260,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_SKY_AFTER_TRACE, // The sky was drawn after the trace and composited.
 	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
 	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
+	PERF_RT_BLENDED_INSTANCES, // Instances with a blended surface in the last acceleration structure: 0 lets the path tracer leave their code out.
 	PERF_FEATURE_MAX,
 };
 
@@ -561,6 +562,7 @@ inline Dictionary perf_features_get() {
 		"rt_sky_after_trace",
 		"rt_capture_draws",
 		"rt_capture_calls",
+		"rt_blended_instances",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

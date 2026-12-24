@@ -2469,7 +2469,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	// A transparency peel layer and an opaque hit run the same two heavy steps, surface light and the next ray, so
 	// each is called once below for both: drivers inline every call, and a second call site would be a second copy
 	// of the whole lighting code in the compiled hit shader (docs/ideas/optimisation.md, "One call site").
-	bool peel = (ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u;
+	bool peel = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_BLENDED_LAYERS) && (ps.packed_bounces_flags & PEEL_RAY_FLAG) != 0u;
 	bool shade = true;
 	bool shade_indirect = false;
 	// Peel layer: shade like an opaque hit, apply its blend operation, no bounce.
