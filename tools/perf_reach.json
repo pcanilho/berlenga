@@ -96,7 +96,8 @@
 			"cluster_jobs": 10
 		},
 		"valley_raster": {
-			"cluster_jobs": 10
+			"cluster_jobs": 10,
+			"cluster_jobs_guessed/cluster_jobs": "<=0.05"
 		},
 		"valley_floor": {
 			"cluster_jobs": 40
