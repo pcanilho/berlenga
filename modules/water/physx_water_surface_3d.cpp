@@ -8714,6 +8714,7 @@ Ref<Texture2D> PhysXWaterSurface3D::get_caustics_texture() const {
 void PhysXWaterSurface3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_WORLD: {
+			add_to_group(SNAME("_water_bodies")); // for the nodes that look the waters up while the game runs
 			_origin_y(); // before the contract can hand this node to a worker
 			WorldContracts::register_water(this);
 			_connect_terrain();
