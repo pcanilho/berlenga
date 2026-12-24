@@ -779,7 +779,9 @@
 	},
 	"rendering/pathtracing/vertex_capture_triangle_budget": {
 		"meadow_pt": {
-			"rt_plant_groups_caged/rt_plant_groups": 0.7
+			"rt_plant_groups_caged/rt_plant_groups": 0.7,
+			"rt_cages_asked/rt_budget_instances": "<=0.3",
+			"rt_cages_captured": 200
 		}
 	},
 	"rendering/pathtracing/volumetric_fog_shadows": {
