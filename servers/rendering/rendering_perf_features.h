@@ -50,6 +50,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_RADIANCE_READY_PERCENT, // Of those, cells with samples enough for a path to end on.
 	// Copies of what vertex() moves (plants, grass), by what a hit on them has to work out. Counted when the counters were
 	// last asked for.
+	// Copies times surfaces: a plant of a stem and a leaf surface counts twice.
 	PERF_RT_MOVING_COPIES,
 	PERF_RT_MOVING_SHAPED, // Captured in their pose: the hit doesn't pose them again.
 	PERF_RT_MOVING_KEPT, // The hit reads what vertex() kept once a copy (RT_KEEP_0 to 2).
@@ -57,6 +58,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_MOVING_POSED_AGAIN, // The hit runs all of vertex() again.
 	PERF_RT_MOVING_STILL, // In view, traced as the mesh at rest.
 	PERF_RT_MOVING_OFF_VIEW, // Out of view, traced as the mesh at rest.
+	PERF_RT_MOVING_FAR, // Past the capture distance in a MultiMesh split by it, in view or not: at rest.
 	PERF_RT_MOVING_WAITING, // Not traced yet: their capture or hit shader is on its way.
 	PERF_RT_THIN_CASTER_COPIES, // Copies whose light only a share of the shadow rays filters.
 	PERF_RT_THIN_SHARE_PERCENT, // That share for light seen directly; after a bounce it is less.
@@ -202,6 +204,7 @@ inline Dictionary perf_features_get() {
 		"rt_moving_posed_again",
 		"rt_moving_still",
 		"rt_moving_off_view",
+		"rt_moving_far",
 		"rt_moving_waiting",
 		"rt_thin_caster_copies",
 		"rt_thin_share_percent",
