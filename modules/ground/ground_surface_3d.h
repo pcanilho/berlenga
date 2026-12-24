@@ -366,6 +366,9 @@ private:
 	bool mud_sliding = false; // round 10: some cell's mud layer is on ground steeper than it holds
 	bool water_seep = false; // some lattice cell's water table lies within a print's reach: seepage can fill one
 	float water_seen = 0.0f; // the deepest standing water at the last read back, m
+	float water_seen_main = 0.0f; // of the wide field and the near one
+	float water_seen_near = 0.0f;
+	int gpu_water_steps = 0; // steps that ran the standing water on the GPU, of either field
 	float _evaporation() const;
 	int _water_passes(const GroundDeformField &p_field, double p_delta) const;
 	int _morph_passes() const;
@@ -721,6 +724,7 @@ private:
 	void _gpu_submit(double p_delta, double p_age, bool p_readback, bool p_sync);
 	int _mud_wave_passes(const GroundDeformField &p_field, double p_delta) const;
 	void _gpu_submit_field(GroundDeformGPUHost &r_host, const GroundDeformField &p_field, bool &r_ground_dirty, bool &r_cells_dirty, double &r_slow_accum, int p_passes, float p_edge_margin, double p_delta, double p_age, bool p_readback, bool p_sync);
+	bool _seep_reaches(GroundDeformGPUHost &r_host, const GroundDeformField &p_field) const;
 	void _gpu_take();
 	void _gpu_release();
 	PackedByteArray _gpu_params(const GroundDeformField &p_field, float p_edge_margin, double p_delta, double p_age, double p_slow) const;
@@ -1555,6 +1559,7 @@ public:
 	float get_ripple_at(const Vector3 &p_position) const { return ripples.sample(p_position.x, p_position.z); }
 	bool is_ripples_ready() const { return wind_ripples && ripples.tmpl_ready; }
 	int get_ripple_steps() const { return ripple_steps; }
+	int get_gpu_water_steps() const { return gpu_water_steps; }
 	PackedFloat32Array get_ripple_heights() const;
 	Vector2 get_ripple_origin() const { return Vector2(ripples.origin) * ripples.cell; }
 	float get_ripple_cell() const { return ripples.cell; }
