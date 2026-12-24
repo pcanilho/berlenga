@@ -2,7 +2,7 @@
 # This file is part of Berlenga. Licensed under the Mozilla Public License 2.0 (see COPYRIGHT.txt).
 """Stills of docs/bench/mobile_vrs with adaptive shading rates against full-rate ones.
 
-vrs_compare.py ON_PREFIX OFF_PREFIX SHOT... [--sensitivity 0.025] [--slack 2]
+vrs_compare.py ON_PREFIX OFF_PREFIX SHOT... [--sensitivity 0.025] [--slack 2] [--scale 1]
 
 Prints the whole picture's PSNR and the worst 128 px block's, and saves ON_PREFIX_SHOT_diff.png (difference x 8).
 
@@ -10,7 +10,11 @@ What adaptive rates may cost follows from their sensitivity: the full-rate pictu
 detail asks for (vrs_adaptive.glsl's estimate, 2 x 2 at most) and the worst block of that is the bar. Fails when the drawn
 picture's worst block is more than --slack dB under it, which is what tiles that are too coarse for their content do.
 Under 45 dB (tools/perf_gate.py's bar for a change that must not show) a difference can be seen in a close crop: said, not
-failed, since the sensitivity decides it."""
+failed, since the sensitivity decides it.
+
+--scale is the drawn size over the picture's (BERLENGA_DYNRES_FORCE): fragments and tiles are that much larger on the
+screen, so the bar is worked out at the drawn size and what it loses there is enlarged as the upscalers do it (GSR 1 and
+FSR 1 take a Lanczos kernel; a bilinear one would hide a decibel or two of the loss)."""
 
 import argparse
 import sys
@@ -54,6 +58,20 @@ def averaged(picture, sensitivity):
     return np.round(255.0 * np.where(out <= 0.0031308, out * 12.92, 1.055 * out ** (1 / 2.4) - 0.055))
 
 
+def resized(picture, size, filter):
+    channels = [Image.fromarray(picture[..., i].astype(np.float32)).resize(size, filter) for i in range(3)]
+    return np.stack([np.asarray(c) for c in channels], axis=-1)
+
+
+def allowed(picture, sensitivity, scale):
+    """averaged() for a picture upscaled from scale times its size."""
+    if scale == 1.0:
+        return averaged(picture, sensitivity)
+    size = (picture.shape[1], picture.shape[0])
+    drawn = resized(picture, (round(size[0] * scale), round(size[1] * scale)), Image.BOX)
+    return np.clip(picture + resized(averaged(drawn, sensitivity) - drawn, size, Image.LANCZOS), 0, 255)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("on")
@@ -61,6 +79,7 @@ def main():
     parser.add_argument("shots", nargs="+")
     parser.add_argument("--sensitivity", type=float, default=0.025)
     parser.add_argument("--slack", type=float, default=2.0)
+    parser.add_argument("--scale", type=float, default=1.0)
     args = parser.parse_args()
     failed = False
     for shot in args.shots:
@@ -70,7 +89,7 @@ def main():
             failed = True
             continue
         worst, x, y = worst_block(on, off)
-        bar = worst_block(averaged(off, args.sensitivity), off)[0]
+        bar = worst_block(allowed(off, args.sensitivity, args.scale), off)[0]
         verdict = "FAIL, coarser than the content allows" if worst < bar - args.slack else "ok"
         failed |= verdict != "ok"
         shows = ", shows in a close crop" if worst < 45.0 else ""

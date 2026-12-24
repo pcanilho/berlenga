@@ -407,11 +407,12 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 	RD::PipelineRasterizationState raster_state;
 	raster_state.cull_mode = p_pipeline_key.cull_mode;
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
-	// Variable rate shading leaves these at 1x1, by Forward+'s rule (docs/ideas/adaptive-vrs.md): a coarse pixel's
-	// discard or DEPTH holds for all its pixels, and screen readers refract pixel by pixel. The ubershader stands in for
-	// a pipeline still compiling, without its specialization, so it takes no chance.
+	// Variable rate shading leaves these at 1x1 (docs/ideas/adaptive-vrs.md): a coarse pixel's discard or DEPTH holds for
+	// all its pixels. The ubershader stands in for a pipeline still compiling, without its specialization, so it takes no
+	// chance. Screen readers (water, glass) follow the image's rates, unlike in Forward+, which tests each of their pixels
+	// against the front layer's depth: here nothing drew them before, so a discard of theirs leaves no hole.
 	const bool discard_compiled_out = discard_only_bake_or_cutout && p_pipeline_key.shader_specialization.camera_cutout_off;
-	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !discard_compiled_out) || writes_depth || uses_screen_texture || p_pipeline_key.shader_specialization.record_fade || p_pipeline_key.ubershader;
+	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !discard_compiled_out && !uses_screen_texture) || writes_depth || p_pipeline_key.shader_specialization.record_fade || p_pipeline_key.ubershader;
 
 	RD::PipelineMultisampleState multisample_state;
 	multisample_state.sample_count = RD::get_singleton()->framebuffer_format_get_texture_samples(p_pipeline_key.framebuffer_format_id, 0);

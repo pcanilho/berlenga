@@ -1993,6 +1993,9 @@ void RendererSceneRenderRD::_create_volumetric_fog_noise_texture() {
 void RendererSceneRenderRD::set_time(double p_time, double p_step) {
 	time = p_time;
 	time_step = p_step;
+	if (vrs) {
+		vrs->update_rate_counters();
+	}
 }
 
 void RendererSceneRenderRD::screen_space_roughness_limiter_set_active(bool p_enable, float p_amount, float p_limit) {
@@ -2383,7 +2386,7 @@ void RendererSceneRenderRD::init() {
 	if (can_use_vrs) {
 		vrs = memnew(RendererRD::VRS);
 		// Berlenga: adaptive VRS writes the rate image from compute, on every renderer.
-		vrs->set_adaptive_available(RD::get_singleton()->texture_is_format_supported_for_usage(RenderSceneBuffersRD::get_vrs_format(), RenderSceneBuffersRD::get_vrs_usage_bits()));
+		vrs->set_adaptive_available(RendererRD::VRS::is_adaptive_supported());
 	}
 	// FSR 1 reads the tonemapped frame through a sampler and writes its own image and the render target, both made
 	// with storage use, so it runs on the Mobile renderer too (docs/ideas/mobile-thermal-scaling.md).
