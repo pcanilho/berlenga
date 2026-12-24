@@ -39,7 +39,7 @@ layout(local_size_x = WG, local_size_y = 1, local_size_z = 1) in;
 layout(push_constant, std430) uniform Push {
 	int mode;
 	int count; // stamps, or tile operations
-	int pad0;
+	int water_held; // 1 once the ground's water buffers are made (GroundDeformGPU::water_live), 0 while they are tokens
 	int pad1;
 }
 push;
@@ -141,6 +141,16 @@ layout(set = 0, binding = 15, std430) restrict buffer MudFlow {
 layout(set = 0, binding = 14, std430) restrict buffer Ledger {
 	uint ledger[4]; // add_water's discs, mm3 (cumulative): [0] takes could not find, [1] added, [2] taken
 };
+
+// A texel's water depth, clay and regrowth, zero while no water has ever reached the ground: its buffers are then
+// 16-byte tokens (GroundDeformGPU::_rt_hold_water()), so only the water's own passes, which never run before the
+// real ones are made, may index them without asking.
+float held_water(int p_i) {
+	return push.water_held != 0 ? water[p_i].w.x : 0.0;
+}
+vec4 held_load(int p_i) {
+	return push.water_held != 0 ? water[p_i].s : vec4(0.0);
+}
 
 const float SWE_MIN = 0.01;
 
@@ -458,7 +468,7 @@ void run_amount_stamp(Stamp s) {
 				// barely shows; 3 mm or more is fresh ground (GroundDeformField::add_amount()).
 				float f = min(a / 0.003, 1.0) * (s.c.z > 0.0 && s.c.z < 1.0 ? s.c.z : 1.0); // 0..1: a dig's tint scale
 				st.w = st.w >= 2.0 ? (f >= 1.0 ? 1.0 : st.w) : max(st.w, f);
-				if (f >= 0.5) {
+				if (f >= 0.5 && push.water_held != 0) {
 					water[i].s.z = 0.0; // dug again: what had grown back over it is gone (mud round 6)
 				}
 			}
@@ -769,7 +779,7 @@ void run_stamp(Stamp s) {
 		if (ground && st.w < 4.0) { // freshly turned, under a tracked-mud film that stays on top
 			st.w = 1.0;
 		}
-		if (ground) {
+		if (ground && push.water_held != 0) {
 			water[i].s.z = 0.0; // pressed again: what had grown back over it is gone (mud round 6)
 		}
 		state[i] = st;
@@ -834,7 +844,7 @@ void run_stamp(Stamp s) {
 			if (ground && st.w < 4.0) { // freshly turned, under a tracked-mud film that stays on top
 				st.w = 1.0;
 			}
-			if (ground) {
+			if (ground && push.water_held != 0) {
 				water[i].s.z = 0.0; // pressed again: what had grown back over it is gone (mud round 6)
 			}
 			state[i] = st;
@@ -1927,8 +1937,8 @@ void main() {
 		int sw = cache_stride();
 		cache[(o.z * TILE * TILE + k) * sw] = packHalf2x16(st.xy);
 		if (is_ground()) {
-			cache[(o.z * TILE * TILE + k) * sw + 1] = packHalf2x16(vec2(st.w, water[z * n + x].w.x));
-			cache[(o.z * TILE * TILE + k) * sw + 2] = packHalf2x16(water[z * n + x].s.xz);
+			cache[(o.z * TILE * TILE + k) * sw + 1] = packHalf2x16(vec2(st.w, held_water(z * n + x)));
+			cache[(o.z * TILE * TILE + k) * sw + 2] = packHalf2x16(held_load(z * n + x).xz);
 		}
 		return;
 	}
@@ -2043,13 +2053,14 @@ void main() {
 			float relief = params.water3.x > 0.5 ? runoff_rough(texel_world(x, z)) : 0.0;
 			// Muddy water (round 3): its clay in place of the turned ground's gloss, which the water's surface
 			// hides (A < 0: minus the concentration over 400 kg/m3).
-			float wd = water[i].w.x;
+			float wd = held_water(i);
+			vec4 wl = held_load(i);
 			// Runoff's sheet is drawn from its depth under a 1-2-1 filter: shallow flow down a slope carries a
 			// grid-scale wave of a few texels along it (the explicit scheme's short waves, under the scales it
 			// resolves, which spectral and finite-volume models filter out as a matter of course), which the
 			// water's gloss turned into a ladder of bright rungs on every rill. A quarter of a 3-texel wave is left,
 			// nine tenths of a rill's 10-texel width, and the rills' edges round off over a texel as a film's do.
-			if (params.water3.x > 0.5 && x >= 1 && z >= 1 && x < n - 1 && z < n - 1) {
+			if (push.water_held != 0 && params.water3.x > 0.5 && x >= 1 && z >= 1 && x < n - 1 && z < n - 1) {
 				float ws = 0.0;
 				for (int dz = -1; dz <= 1; dz++) {
 					for (int dx = -1; dx <= 1; dx++) {
@@ -2059,13 +2070,13 @@ void main() {
 				wd = ws / 16.0;
 			}
 			// The soil the runoff carries counts too (round 11), at 1600 kg of it a cubic metre of bed.
-			float cm = wd > 0.002 ? (water[i].s.x + 1600.0 * water[i].s.w) / wd : 0.0;
+			float cm = wd > 0.002 ? (wl.x + 1600.0 * wl.w) / wd : 0.0;
 			if (cm > 0.5) {
 				tint.y = -min(cm / 400.0, 1.0);
-			} else if (st.w < 0.05 && water[i].s.z > 0.0) {
+			} else if (st.w < 0.05 && wl.z > 0.0) {
 				// The sward grown back over an old rut (mud round 6), for the grass and the ground's look: A just
 				// over 1 (1.02 at most, a roughness factor too small to see), never reached otherwise.
-				tint.y = 1.0 + 0.02 * clamp(water[i].s.z, 0.0, 1.0);
+				tint.y = 1.0 + 0.02 * clamp(wl.z, 0.0, 1.0);
 			}
 			imageStore(out_tex, ivec2(x, z), vec4(st.x - st.y - relief, wd, tint));
 		} else {
@@ -2087,9 +2098,12 @@ void main() {
 			int ox = (o.y % nt) * TILE + lx;
 			int oz = (o.y / nt) * TILE + lz;
 			v = state[oz * n + ox];
-			wd = is_ground() ? water[oz * n + ox].w.x : 0.0;
-			ws = is_ground() ? water[oz * n + ox].s.x : 0.0;
-			rg = is_ground() ? water[oz * n + ox].s.z : 0.0;
+			if (is_ground()) {
+				vec4 wl = held_load(oz * n + ox);
+				wd = held_water(oz * n + ox);
+				ws = wl.x;
+				rg = wl.z;
+			}
 		} else if (o.x == 2) {
 			int sw = cache_stride();
 			int ci = (o.y * TILE * TILE + lz * TILE + lx) * sw;
@@ -2104,7 +2118,7 @@ void main() {
 			}
 		}
 		state_out[i] = v;
-		if (is_ground()) {
+		if (is_ground() && push.water_held != 0) {
 			water_tmp[i] = wd;
 			water_tmp[3 * n * n + i] = ws;
 			water_tmp[4 * n * n + i] = rg;
@@ -2115,8 +2129,10 @@ void main() {
 		packed[i * sw] = packHalf2x16(st.xy);
 		if (sw == 2) {
 			packed[i * 2 + 1] = packHalf2x16(vec2(st.w, st.z)); // fresh, slumping owed
-			packed[n * n * 2 + i] = packHalf2x16(vec2(water[i].w.x, water[i].w.z));
-			packed[n * n * 3 + i] = packHalf2x16(vec2(water[i].w.x > 1e-5 ? water[i].s.x / water[i].w.x : 0.0, water[i].s.z));
+			float wd = held_water(i);
+			vec4 wl = held_load(i);
+			packed[n * n * 2 + i] = packHalf2x16(push.water_held != 0 ? water[i].w.xz : vec2(0.0));
+			packed[n * n * 3 + i] = packHalf2x16(vec2(wd > 1e-5 ? wl.x / wd : 0.0, wl.z));
 			if (i == 0) {
 				packed[n * n * 4] = ledger[0];
 				packed[n * n * 4 + 1] = ledger[1];

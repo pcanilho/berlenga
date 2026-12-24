@@ -1836,6 +1836,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/staging_buffer/texture_upload_region_size_px", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/staging_buffer/texture_download_region_size_px", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb", PROPERTY_HINT_RANGE, "1,4095,1"), 256);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/acceleration_structure/submission_scratch_size_mb", PROPERTY_HINT_RANGE, "0,4095,1"), 32);
 	GLOBAL_DEF("rendering/rendering_device/acceleration_structure/compaction", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/acceleration_structure/dynamic_compaction", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/parallel_command_recording", true);
@@ -1853,6 +1854,10 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/rendering_device/pipeline_cache/max_size_mb", PROPERTY_HINT_RANGE, "1,2047,1"), 1024);
 	GLOBAL_DEF_RST("rendering/rendering_device/pipeline_cache/max_size_mb.mobile", 128);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/vulkan/max_descriptors_per_pool", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
+	// Read by the Vulkan driver as it creates the device: whether to ask for VK_EXT_memory_priority.
+	GLOBAL_DEF_RST("rendering/rendering_device/vulkan/memory_priorities", true);
+	// Read by the Vulkan driver: where a resource's memory comes from, by its size (docs/ideas/gpu-memory-holes.md).
+	GLOBAL_DEF_RST("rendering/rendering_device/vulkan/memory_by_size", true);
 
 	// Read by the Vulkan driver before the rendering server starts: whether to ask for VK_EXT_opacity_micromap.
 	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromaps", true);

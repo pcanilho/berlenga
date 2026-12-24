@@ -391,6 +391,27 @@ passes 0.36 ms each, against 0.14 ms for the colour pass that draws the same sur
 draw that writes the opaque depth into each one's target. Now the targets start empty and the shader compares its pixel
 with the depth copy before the material runs. `BERLENGA_PEEL_COPY=1` makes the copy again, for timing only.
 
+Round 5 (24 Dec 2026): shaded once. On a 4090 (raster valley from the lake's floor, 1920x1080, the lake over most of the
+picture) the front layer's colour took 1.59 ms and the transparent pass, which draws the same surface again, 1.86 ms.
+Unreal's Single Layer Water shades water once and composites it over the scene; the same now happens here:
+- The front layer draws into a cleared target of the scene colour's format and is then blended over the scene. Its alpha
+  is written as -(alpha + 0.75): one draw leaves -1.75 to -0.75 there, two or more always under -2, so a texel that two
+  sheets at the same depth wrote is known, and neither reuses it.
+- While it is shaded, each lookup of the screen or its depth also tests whether the transparent pass would read the
+  peeled copy there. If any does, the pixel is marked (negative colour). So the second layer's depth is now drawn first.
+- The transparent pass takes the stored shading for every pixel at the front depth that is not marked, and shades the
+  rest as before. Only whole 2x2 quads are reused, so the derivatives of the pixels that are shaded stay right. In the
+  front layer's draw, a pixel behind the front sheet leaves only after its material where its quad has pixels on that
+  sheet, for the same reason: leaving first drew thin lines along wave crests.
+- With MSAA, a scene colour other than RGBA16F, two views, a screen-reading surface that does not use Mix blending or
+  writes its depth, or two of them on one mesh surface (a next pass), all of it is shaded twice as before.
+  `BERLENGA_PEEL_SHADE_TWICE=1` does that always, to time and compare in one build.
+
+Checked on lavapipe, both ways in one build: `docs/bench/refraction_peel -- --rock` differs by 1 of 255 at most, two
+sheets of glass 5 mm apart or in one plane not at all, and `docs/bench/water_surface -- --raster --view=river` no more
+than two runs of the old way differ (about 350 pixels of 230,400 by more than 4). With reused pixels painted red, nearly
+all of the beach, sea and river is reused. 4090 times pending.
+
 ### MPM fluid: spray, foam and bubbles
 
 Technique: Ihmsen, Akinci, Akinci and Teschner 2012, "Unified spray, foam

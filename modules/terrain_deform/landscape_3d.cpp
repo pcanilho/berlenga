@@ -2131,7 +2131,7 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 	if (bl_segs.is_empty()) {
 		return;
 	}
-	LocalVector<float> best;
+	LocalVector<float> best, best_off;
 	for (const TerrainBreaklineMesh::Segment &s : bl_segs) {
 		const Vector2 lo = (Vector2(MIN(s.a.x, s.b.x), MIN(s.a.y, s.b.y)) - origin) / spacing - Vector2(1, 1);
 		const Vector2 hi = (Vector2(MAX(s.a.x, s.b.x), MAX(s.a.y, s.b.y)) - origin) / spacing + Vector2(1, 1);
@@ -2142,6 +2142,7 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 		}
 		if (best.is_empty()) {
 			best.resize(size_t(p_w) * p_h);
+			best_off.resize(size_t(p_w) * p_h);
 			for (float &b : best) {
 				b = 1e30f;
 			}
@@ -2152,11 +2153,17 @@ void Landscape3D::_stamp_breaklines(float *r_h, int p_stride, int p_x0, int p_z0
 				float t;
 				const float d = TerrainBreaklineMesh::distance(s, p, t);
 				float &b = best[size_t(j) * p_w + i];
-				if (d >= float(spacing) || d >= b) {
+				float &bo = best_off[size_t(j) * p_w + i];
+				const float side = s.side(p);
+				const float off = Math::abs(side) / MAX(float(s.a.distance_to(s.b)), 1e-6f);
+				// Beside a bend both segments are equally near: the one the point stands more squarely off has the
+				// right side (TerrainBreaklineMesh::nearest).
+				if (d >= float(spacing) || d > b + 1e-4f || (d >= b - 1e-4f && off <= bo)) {
 					continue;
 				}
 				b = d;
-				r_h[size_t(j) * p_stride + i] = s.side(p) >= 0.0f ? s.top(t) : s.bottom(t);
+				bo = off;
+				r_h[size_t(j) * p_stride + i] = side >= 0.0f ? s.top(t) : s.bottom(t);
 			}
 		}
 	}
@@ -2265,8 +2272,7 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 		const real_t area = (pb - pa).cross(pc - pa);
 		for (Piece &pc_ : pieces) {
 			snap(pc_, ls.ptr(), cand.ptr(), int(cand.size()));
-			bool top = false;
-			side_of(pc_, ls.ptr(), top);
+			const Vector2 mid = centre(pc_);
 			pv.clear();
 			for (const Vertex &v : pc_) {
 				if (v.seg < 0) {
@@ -2274,12 +2280,13 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 					continue;
 				}
 				const Segment &g = ls[v.seg];
-				float hh;
-				float ht = g.top(v.t), hb = g.bottom(v.t);
-				if (taper(v.p, hh)) {
-					ht = hb = hh;
-				}
-				hh = top ? ht : hb;
+				float edge_h = 0.0f;
+				const bool closed_here = taper(v.p, edge_h);
+				// The piece's side of this vertex's own line (another line may bound the piece too).
+				float nd, nt;
+				const int ns = nearest(ls.ptr(), int(ls.size()), mid, g.line, nd, nt);
+				const bool top = ns >= 0 && ls[ns].side(mid) > 0.0f;
+				const float hh = closed_here ? edge_h : (top ? g.top(v.t) : g.bottom(v.t));
 				pv.push_back(int(r_verts.size()));
 				r_verts.push_back(Vector3(v.p.x, hh, v.p.y));
 				if (p_norms) {
@@ -2288,16 +2295,42 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 					const real_t wc = 1.0 - wa - wb;
 					r_norms.push_back((p_norms[va] * wa + p_norms[vb] * wb + p_norms[vc] * wc).normalized());
 				}
-				wall_points.push_back({ v.seg, v.t, v.p, ht, hb });
+				// A wall point on every segment through here: at a bend both walls start from it.
+				for (int id : cand) {
+					float st;
+					if (id == v.seg) {
+						st = v.t;
+					} else if (distance(ls[id], v.p, st) > spacing * 1e-3) {
+						continue;
+					}
+					wall_points.push_back({ id, st, v.p, closed_here ? edge_h : ls[id].top(st), closed_here ? edge_h : ls[id].bottom(st) });
+				}
 			}
-			for (uint32_t k = 1; k + 1 < pv.size(); k++) {
-				const Vector2 a2(r_verts[pv[0]].x, r_verts[pv[0]].z), b2(r_verts[pv[k]].x, r_verts[pv[k]].z), c2(r_verts[pv[k + 1]].x, r_verts[pv[k + 1]].z);
-				if (Math::abs((b2 - a2).cross(c2 - a2)) < 1e-9) {
+			// Fanned from the vertex that leaves the fewest triangles without area: a vertex on a straight side must be
+			// a corner of one, or the piece beside it, which has it, stands off this one there.
+			const uint32_t np = pv.size();
+			auto flat = [&](uint32_t p_from, uint32_t p_k) {
+				const Vector3 &a = r_verts[pv[p_from]], &b = r_verts[pv[(p_from + p_k) % np]], &c = r_verts[pv[(p_from + p_k + 1) % np]];
+				return Math::abs(Vector2(b.x - a.x, b.z - a.z).cross(Vector2(c.x - a.x, c.z - a.z))) < 1e-9;
+			};
+			uint32_t from = 0, fewest = UINT32_MAX;
+			for (uint32_t f = 0; f < np && fewest > 0; f++) {
+				uint32_t n_flat = 0;
+				for (uint32_t k = 1; k + 1 < np; k++) {
+					n_flat += flat(f, k) ? 1 : 0;
+				}
+				if (n_flat < fewest) {
+					fewest = n_flat;
+					from = f;
+				}
+			}
+			for (uint32_t k = 1; k + 1 < np; k++) {
+				if (flat(from, k)) {
 					continue;
 				}
-				r_idx.push_back(pv[0]);
-				r_idx.push_back(pv[k]);
-				r_idx.push_back(pv[k + 1]);
+				r_idx.push_back(pv[from]);
+				r_idx.push_back(pv[(from + k) % np]);
+				r_idx.push_back(pv[(from + k + 1) % np]);
 			}
 		}
 	}

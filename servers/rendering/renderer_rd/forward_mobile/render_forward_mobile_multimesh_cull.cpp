@@ -128,7 +128,9 @@ void RenderForwardMobile::_mm_cull_begin() {
 			rd->free_rid(c.counter_buffer);
 		}
 		c.job_buffer = rd->storage_buffer_create(c.job_capacity * sizeof(MultiMeshCullJobRD));
+		rd->set_resource_name(c.job_buffer, "MM cull jobs");
 		c.counter_buffer = rd->storage_buffer_create(c.job_capacity * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		rd->set_resource_name(c.counter_buffer, "MM cull counters");
 		remade = true;
 	}
 	if (_mm_grow(c.list_needed, 1 << 16, c.list_capacity)) {
@@ -136,6 +138,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 			rd->free_rid(c.list_buffer);
 		}
 		c.list_buffer = rd->storage_buffer_create(c.list_capacity * sizeof(uint32_t));
+		rd->set_resource_name(c.list_buffer, "MM cull record lists");
 		remade = true;
 	}
 	if (_mm_grow(c.command_needed, 256, c.command_capacity)) {
@@ -145,7 +148,9 @@ void RenderForwardMobile::_mm_cull_begin() {
 			rd->free_rid(c.command_counter_buffer);
 		}
 		c.command_buffer = rd->storage_buffer_create(c.command_capacity * 5 * sizeof(uint32_t), Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		rd->set_resource_name(c.command_buffer, "MM cull commands");
 		c.command_counter_buffer = rd->storage_buffer_create(c.command_capacity * sizeof(uint32_t));
+		rd->set_resource_name(c.command_counter_buffer, "MM cull command counters");
 		remade = true;
 	}
 	if (remade || c.frame_set.is_null() || !rd->uniform_set_is_valid(c.frame_set)) {

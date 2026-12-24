@@ -111,17 +111,18 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			continue;
 		}
 		thin_passed = thin_passed || rt_is_thin_caster(entry_flags);
-		const uint sbt_record = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(rq, false);
+		// The hit record a traced ray would take.
+		const uint sbt_record = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(rq, false) + RT_SBT_STRIDE * uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false));
 		// A custom shader whose cut-out is the albedo's (render_mode rt_opacity_albedo) and that nothing else lets
 		// light through: hit group 0's alpha test below, against its own threshold, instead of its callable.
 		float scissor_threshold = 0.5;
 		bool albedo_opacity = false;
-		if (sbt_record != 0u && alpha_scissor && !transparent) {
+		if (sbt_record >= RT_SBT_DEFAULT_RECORDS && alpha_scissor && !transparent) {
 			const uint shadow_opacity = materials[geometries[geometry_idx].material_index & RT_MATERIAL_INDEX_MASK].shadow_opacity;
 			albedo_opacity = (shadow_opacity & RT_MAT_SHADOW_OPACITY_ALBEDO) != 0u;
 			scissor_threshold = albedo_opacity ? unpackHalf2x16(shadow_opacity).x : 0.5;
 		}
-		if (sbt_record != 0u && !albedo_opacity) {
+		if (sbt_record >= RT_SBT_DEFAULT_RECORDS && !albedo_opacity) {
 			// A custom shader's hit group: its any-hit runs the shader's fragment().
 #ifdef RT_INLINE_SHADOW_CALLABLES
 #ifdef RT_LSS
