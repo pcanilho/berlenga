@@ -1,0 +1,13 @@
+; The far sun cascades kept for a second frame and culled to what the camera sees (cull_hidden_casters_kept_cascades).
+config_version=5
+
+[application]
+
+config/name="Kept cascade cull bench"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+lights_and_shadows/directional_shadow/size=4096
+lights_and_shadows/directional_shadow/16_bits=false
+environment/defaults/default_clear_color=Color(0.5, 0.6, 0.7, 1)

@@ -37,6 +37,7 @@
 #include "core/os/os.h"
 #include "core/variant/typed_array.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/shader_language.h"
 #include "servers/rendering/shader_warnings.h"
@@ -2246,7 +2247,7 @@ void RenderingServer::fix_surface_compatibility(RenderingServerTypes::SurfaceDat
 void RenderingServer::get_argument_options(const StringName &p_function, int p_idx, List<String> *r_options) const {
 	const String pf = p_function;
 	if (p_idx == 0) {
-		if (pf == "global_shader_parameter_set" || pf == "global_shader_parameter_set_override" ||
+		if (pf == "global_shader_parameter_set" || pf == "global_shader_parameter_set_override" || pf == "global_shader_parameter_set_region" ||
 				pf == "global_shader_parameter_get" || pf == "global_shader_parameter_get_type" || pf == "global_shader_parameter_remove") {
 			for (const StringName &E : global_shader_parameter_get_list()) {
 				r_options->push_back(E.string().quote());
@@ -2260,6 +2261,10 @@ void RenderingServer::get_argument_options(const StringName &p_function, int p_i
 	Object::get_argument_options(p_function, p_idx, r_options);
 }
 #endif
+
+Dictionary RenderingServer::get_perf_feature_counters() const {
+	return perf_features_get();
+}
 
 void RenderingServer::_bind_methods() {
 	BIND_CONSTANT(RSE::NO_INDEX_ARRAY);
@@ -2339,6 +2344,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("shader_create"), &RenderingServer::shader_create);
 	ClassDB::bind_method(D_METHOD("shader_set_code", "shader", "code"), &RenderingServer::shader_set_code);
 	ClassDB::bind_method(D_METHOD("shader_set_path_hint", "shader", "path"), &RenderingServer::shader_set_path_hint);
+	ClassDB::bind_method(D_METHOD("shader_set_region_gate", "shader", "gate", "regions"), &RenderingServer::shader_set_region_gate);
 	ClassDB::bind_method(D_METHOD("shader_get_code", "shader"), &RenderingServer::shader_get_code);
 	ClassDB::bind_method(D_METHOD("get_shader_parameter_list", "shader"), &RenderingServer::_shader_get_shader_parameter_list);
 	ClassDB::bind_method(D_METHOD("shader_get_parameter_default", "shader", "name"), &RenderingServer::shader_get_parameter_default);
@@ -3343,6 +3349,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("instance_set_rt_rest_variants", "instance", "variants"), &RenderingServer::instance_set_rt_rest_variants);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_material_override", "instance", "material"), &RenderingServer::instance_geometry_set_material_override);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_material_overlay", "instance", "material"), &RenderingServer::instance_geometry_set_material_overlay);
+	ClassDB::bind_method(D_METHOD("instance_geometry_set_color_material", "instance", "material", "pick_material"), &RenderingServer::instance_geometry_set_color_material, DEFVAL(RID()));
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_visibility_range", "instance", "min", "max", "min_margin", "max_margin", "fade_mode"), &RenderingServer::instance_geometry_set_visibility_range);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_lightmap", "instance", "lightmap", "lightmap_uv_scale", "lightmap_slice"), &RenderingServer::instance_geometry_set_lightmap);
 	ClassDB::bind_method(D_METHOD("instance_geometry_set_lod_bias", "instance", "lod_bias"), &RenderingServer::instance_geometry_set_lod_bias);
@@ -3584,6 +3591,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("global_shader_parameter_get_list"), &RenderingServer::_global_shader_parameter_get_list);
 	ClassDB::bind_method(D_METHOD("global_shader_parameter_set", "name", "value"), &RenderingServer::global_shader_parameter_set);
 	ClassDB::bind_method(D_METHOD("global_shader_parameter_set_override", "name", "value"), &RenderingServer::global_shader_parameter_set_override);
+	ClassDB::bind_method(D_METHOD("global_shader_parameter_set_region", "name", "region"), &RenderingServer::global_shader_parameter_set_region);
 	ClassDB::bind_method(D_METHOD("global_shader_parameter_get", "name"), &RenderingServer::global_shader_parameter_get);
 	ClassDB::bind_method(D_METHOD("global_shader_parameter_get_type", "name"), &RenderingServer::global_shader_parameter_get_type);
 
@@ -3673,6 +3681,7 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::RENDERING_INFO_PIPELINE_COMPILES_FINISHED);
 
 	ClassDB::bind_method(D_METHOD("get_rendering_not_ready_reasons"), &RenderingServer::get_rendering_not_ready_reasons);
+	ClassDB::bind_method(D_METHOD("get_perf_feature_counters"), &RenderingServer::get_perf_feature_counters);
 	ClassDB::bind_method(D_METHOD("is_pathtracing_ready"), &RenderingServer::is_pathtracing_ready);
 	BIND_BITFIELD_FLAG(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
 	BIND_BITFIELD_FLAG(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION);
@@ -3818,11 +3827,13 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/smoke_shadows/size", PROPERTY_HINT_RANGE, "64,4096"), 512);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/smoke_shadows/max_distance", PROPERTY_HINT_RANGE, "1,1000,0.1,or_greater,suffix:m"), 32.0);
 	GLOBAL_DEF_RST("rendering/lights_and_shadows/directional_shadow/single_pass_cascades", true);
+	GLOBAL_DEF("rendering/lights_and_shadows/positional_shadow/single_pass_lamps", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/cached_sun_turn_spread_frames", PROPERTY_HINT_RANGE, "1,16,1"), 4);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/cached_depth_slack_steps", PROPERTY_HINT_RANGE, "1,8,1"), 5);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters", true);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_gpu_first_cascade", PROPERTY_HINT_RANGE, "0,3,1"), 1);
+	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_kept_cascades", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_transmittance_reach", PROPERTY_HINT_RANGE, "0,10,0.01,suffix:m"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality", PROPERTY_HINT_ENUM, "Hard (Fastest),Soft Very Low (Faster),Soft Low (Fast),Soft Medium (Average),Soft High (Slow),Soft Ultra (Slowest)"), 2);
 	GLOBAL_DEF("rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile", 0);
@@ -3849,6 +3860,7 @@ void RenderingServer::init() {
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/2d/shadow_atlas/size", PROPERTY_HINT_RANGE, "128,16384"), 2048);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/2d/batching/item_buffer_size", PROPERTY_HINT_RANGE, "128,1048576,1"), 16384);
+	GLOBAL_DEF("rendering/2d/batching/shared_polygon_buffers", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/2d/batching/uniform_set_cache_size", PROPERTY_HINT_RANGE, "256,1048576,1"), 4096);
 
 	// Number of commands that can be drawn per frame.
@@ -3876,6 +3888,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/reflections/reflection_atlas/reflection_size.mobile", PROPERTY_HINT_RANGE, "4,2048,1"), 128);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/reflections/reflection_atlas/reflection_count", PROPERTY_HINT_RANGE, "1,256,1"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/reflections/reflection_probes/update_always_faces_per_frame", PROPERTY_HINT_ENUM, "1:1,2:2,3:3,6 (Off):6"), 6);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/reflections/reflection_probes/no_depth_prepass_max_size", PROPERTY_HINT_RANGE, "0,4096,1,suffix:px"), 512);
 	GLOBAL_DEF_RST("rendering/reflections/specular_occlusion/enabled", true);
 
 	GLOBAL_DEF("rendering/global_illumination/gi/use_half_resolution", false);
@@ -3908,6 +3921,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/environment/sky/async_compute_pipelines", true);
 	GLOBAL_DEF("rendering/environment/sky/async_radiance_filter", true);
 	GLOBAL_DEF("rendering/lights_and_shadows/group_shadow_cache_copies", true);
+	GLOBAL_DEF("rendering/particles/cache_heightfield_colliders", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/march_segments", PROPERTY_HINT_RANGE, "1,8,1"), 1);
 	GLOBAL_DEF_RST("rendering/environment/sky/march_segments_share", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/compute_group", PROPERTY_HINT_ENUM, "8x8,8x4,4x4"), 2);
@@ -4031,9 +4045,11 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_foliage_coverage_error", PROPERTY_HINT_RANGE, "0,256,0.5,suffix:px²"), 16.0);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state", true);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state_batched", true);
+	GLOBAL_DEF("rendering/gpu_driven/instance_state_specialization", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_cull_batched", true);
 	GLOBAL_DEF("rendering/gpu_driven/shadow_thinning", true);
 	GLOBAL_DEF("rendering/gpu_driven/motion_previous_vertex", true);
+	GLOBAL_DEF("rendering/gpu_driven/motion_specialization", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gpu_driven/multimesh_culling_min_triangles", PROPERTY_HINT_RANGE, "0,1000000,1,or_greater"), 4096);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_culling_mobile", true);
@@ -4051,6 +4067,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/bounce_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/emissive_light_pool", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
 	GLOBAL_DEF("rendering/pathtracing/light_reuse", false);
 	GLOBAL_DEF("rendering/pathtracing/curved_mirror_motion", true);
@@ -4104,11 +4121,13 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/coverage_rest", true);
 	GLOBAL_DEF("rendering/pathtracing/bone_part_merge", true);
 	GLOBAL_DEF("rendering/pathtracing/gpu_tlas_records", true);
+	GLOBAL_DEF("rendering/pathtracing/grass_patches", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/rr_albedo_guide_flatten", PROPERTY_HINT_RANGE, "0,1,0.05"), 0.0);
 	// Defined here too so the renderers, created before the texture streaming module, read it (modules/texture_streaming).
 	GLOBAL_DEF_RST("rendering/textures/streaming/enabled", true);
 	// Visibility-range fades of opaque surfaces drawn dithered in the opaque passes (Forward+), not blended.
 	GLOBAL_DEF("rendering/visibility_range/dithered_fade", true);
+	GLOBAL_DEF("rendering/shading/region_gates", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);
 	GLOBAL_DEF("rendering/mesh_lod/lod_change/shader_dropped_triangles", true);
 	GLOBAL_DEF("rendering/pathtracing/persistent_instances", true);

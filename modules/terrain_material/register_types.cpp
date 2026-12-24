@@ -130,6 +130,7 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		{ "terrain_vt_levels", "sampler2D" },
 		{ "terrain_vt_params", "vec4" },
 		{ "terrain_vt_params2", "vec4" },
+		{ "terrain_vt_sun", "vec4" },
 	};
 	for (const auto &g : globals) {
 		if (ProjectSettings::get_singleton()->has_setting(String("shader_globals/") + g.name)) {

@@ -239,7 +239,7 @@ private:
 		float shadow_normal_bias[4];
 		float shadow_transmittance_bias[4];
 		float shadow_z_range[4];
-		float shadow_range_begin[4];
+		float shadow_soft_reach[4];
 		float shadow_split_offsets[4];
 		float shadow_matrices[4][16];
 		float uv_scale1[2];
@@ -549,6 +549,13 @@ private:
 
 	HashMap<int, ShadowCubemap> shadow_cubemaps;
 	ShadowCubemap *_get_shadow_cubemap(int p_size);
+
+	// Every cube's faces side by side, for the pass that draws them all (positional_shadow/single_pass_lamps).
+	struct LampFaces {
+		RID texture;
+		RID framebuffer;
+		Size2i size;
+	} lamp_faces;
 
 	/* PIPELINE HINTS */
 
@@ -1265,6 +1272,8 @@ public:
 		ERR_FAIL_NULL_V(atlas, -1);
 		return atlas->shadow_owners[p_light_instance];
 	}
+	// The side of the atlas square a light instance has, 0 without one.
+	int shadow_atlas_get_light_instance_size(RID p_atlas, RID p_light_instance);
 
 	// Makes (or remakes, at a new size or format) a light's still-casters cache; true when made.
 	// p_layers: that many layers (a directional light's cascades), when not a cube; p_pair: a pool of
@@ -1381,6 +1390,7 @@ public:
 
 	/* PIPELINE HINTS */
 
+	void get_lamp_faces(const Size2i &p_size, RID &r_texture, RID &r_framebuffer); // At least that large; grows, never shrinks.
 	bool get_shadow_cubemaps_used() const;
 	bool get_shadow_dual_paraboloid_used() const;
 };

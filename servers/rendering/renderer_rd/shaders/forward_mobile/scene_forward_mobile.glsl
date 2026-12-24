@@ -26,6 +26,12 @@
 #else
 #define SHADER_IN_BAKE_PASS false
 #endif
+// IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the depth prepass), as on Forward+.
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF)
+#define SHADER_IN_DEPTH_ONLY_PASS true
+#else
+#define SHADER_IN_DEPTH_ONLY_PASS false
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true
@@ -909,6 +915,12 @@ void main() {
 #define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
 #else
 #define SHADER_IN_BAKE_PASS false
+#endif
+// IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the depth prepass), as on Forward+.
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF)
+#define SHADER_IN_DEPTH_ONLY_PASS true
+#else
+#define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
 uvec2 page_feedback_unused; // PAGE_FEEDBACK: Forward+ only
 

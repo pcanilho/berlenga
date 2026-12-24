@@ -42,6 +42,11 @@ namespace VegetationMotionBound {
 // snowpack (it presses the plants without saying where). Defined in vegetation_motion_bound.cpp.
 float wind_speed_bound();
 
+// GrassField3D.wind_response over its default 0.12, as the grass publishes it to every plant's shader (grass_wind.z):
+// what the plants' lean is multiplied by, so what their bounds are too. 1 without a grass field.
+float wind_response();
+void set_wind_response(float p_response);
+
 // The most the plant shader of p_mesh moves a vertex from rest at p_speed (metres, at record scale 1): an impostor
 // quad's own lean when it is one (p_impostor, or p_mesh has the "impostor_of" meta), else
 // PlantGenerator.get_bend_bounds()'s offset. 0 for meshes that do not sway.
@@ -53,12 +58,22 @@ inline const StringName &pressable_group() {
 	return group;
 }
 
+// Everything that sways and declares its bound: grass tiles, plant cells, rigged trees and their far stand-ins. What
+// changes their shape other than by the wind and a press (a fire) redraws them through shape_changed_in().
+inline const StringName &swaying_group() {
+	static const StringName group("vegetation_swaying");
+	return group;
+}
+
 // Sets the bound (metres, -1: unknown, always redrawn) when it differs from the current one: setting it redraws the
 // caster's cached pages, so it changes with the wind, not every frame.
 inline void set_bound(GeometryInstance3D *p_instance, float p_metres) {
 	static const StringName prop("vertex_motion_bound");
 	if (!p_instance) {
 		return;
+	}
+	if (!p_instance->is_in_group(swaying_group())) {
+		p_instance->add_to_group(swaying_group());
 	}
 	bool valid = false;
 	const Variant current = p_instance->get(prop, &valid);
@@ -91,6 +106,9 @@ inline void bump_pressable_in(SceneTree *p_tree, const Rect2 &p_rect) {
 		}
 	}
 }
+
+// Every swaying caster whose box meets one of the ground rects (x, z).
+void shape_changed_in(SceneTree *p_tree, const LocalVector<Rect2> &p_rects);
 
 // Steps a bound up at once and down only once it has fallen by a fifth, so a gusting wind does not redraw the
 // pages on every small change: the bound only ever needs to be at least the motion.
@@ -133,6 +151,36 @@ inline bool bend_map_changed(const LocalVector<Vector2> &p_now, Vector2i p_origi
 	r_sent = p_now;
 	r_sent_origin = p_origin;
 	return any;
+}
+
+// The world rect (x, z origin, size) outside which every read of a bend map (trample) is exactly zero: the texels that
+// hold any bend, grown by the bilinear filter's reach and a texel for rounding. Size 0: nothing is bent. Texels at the
+// map's edge are read from the opposite one too (the global's sampler repeats), so an axis with one keeps its whole
+// extent. Plants outside it skip the map (plant_pose()).
+inline Vector4 bend_map_live_rect(const LocalVector<Vector2> &p_now, Vector2i p_origin, int p_res, float p_texel) {
+	int x0 = p_res, z0 = p_res, x1 = -1, z1 = -1;
+	for (int z = 0; z < p_res; z++) {
+		for (int x = 0; x < p_res; x++) {
+			if (p_now[z * p_res + x] != Vector2()) {
+				x0 = MIN(x0, x);
+				x1 = MAX(x1, x);
+				z0 = MIN(z0, z);
+				z1 = MAX(z1, z);
+			}
+		}
+	}
+	if (x1 < 0) {
+		return Vector4();
+	}
+	if (x0 == 0 || x1 == p_res - 1) {
+		x0 = 0;
+		x1 = p_res - 1;
+	}
+	if (z0 == 0 || z1 == p_res - 1) {
+		z0 = 0;
+		z1 = p_res - 1;
+	}
+	return Vector4((p_origin.x + x0 - 2) * p_texel, (p_origin.y + z0 - 2) * p_texel, (x1 - x0 + 5) * p_texel, (z1 - z0 + 5) * p_texel);
 }
 
 } // namespace VegetationMotionBound

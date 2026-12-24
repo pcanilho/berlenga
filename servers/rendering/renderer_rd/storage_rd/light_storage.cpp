@@ -84,6 +84,9 @@ LightStorage::~LightStorage() {
 	for (const KeyValue<int, ShadowCubemap> &E : shadow_cubemaps) {
 		RD::get_singleton()->free_rid(E.value.cubemap);
 	}
+	if (lamp_faces.texture.is_valid()) {
+		RD::get_singleton()->free_rid(lamp_faces.texture);
+	}
 
 	singleton = nullptr;
 }
@@ -1032,19 +1035,20 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 						? light->param[RSE::LIGHT_PARAM_SHADOW_OPACITY]
 						: 0.0;
 
-				float angular_diameter = light->param[RSE::LIGHT_PARAM_SIZE];
-				if (angular_diameter > 0.0) {
+				float sun_radius = light->param[RSE::LIGHT_PARAM_SIZE];
+				if (sun_radius > 0.0) {
 					// I know tan(0) is 0, but let's not risk it with numerical precision.
 					// technically this will keep expanding until reaching the sun, but all we care
 					// is expand until we reach the radius of the near plane (there can't be more occluders than that)
-					angular_diameter = Math::tan(Math::deg_to_rad(angular_diameter));
+					// The size is the disc's angular diameter: a blocker's shadow widens by the radius to either side.
+					sun_radius = Math::tan(Math::deg_to_rad(sun_radius * 0.5f));
 					if (light->has_shadow_in(RSE::SHADOW_RENDERER_RASTERIZER) && light->param[RSE::LIGHT_PARAM_SHADOW_BLUR] > 0.0) {
 						// Only enable PCSS-like soft shadows if blurring is enabled.
 						// Otherwise, performance would decrease with no visual difference.
 						r_directional_light_soft_shadows = true;
 					}
 				} else {
-					angular_diameter = 0.0;
+					sun_radius = 0.0;
 				}
 
 				light_data.bake_mode = light->bake_mode;
@@ -1126,9 +1130,9 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 					RSE::LightDirectionalShadowMode smode = light->directional_shadow_mode;
 
 					light_data.soft_shadow_scale = light->param[RSE::LIGHT_PARAM_SHADOW_BLUR];
-					light_data.softshadow_angle = angular_diameter;
+					light_data.softshadow_angle = sun_radius;
 
-					if (angular_diameter <= 0.0) {
+					if (sun_radius <= 0.0) {
 						light_data.soft_shadow_scale *= RendererSceneRenderRD::get_singleton()->directional_shadow_quality_radius_get(); // Only use quality radius for PCF
 					}
 
@@ -1155,7 +1159,7 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 						light_data.shadow_normal_bias[j] = light->param[RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS] * light_instance->shadow_transform[j].shadow_texel_size;
 						light_data.shadow_transmittance_bias[j] = light->param[RSE::LIGHT_PARAM_TRANSMITTANCE_BIAS] / 100.0 * bias_scale;
 						light_data.shadow_z_range[j] = light_instance->shadow_transform[j].farplane;
-						light_data.shadow_range_begin[j] = light_instance->shadow_transform[j].range_begin;
+						light_data.shadow_soft_reach[j] = light_instance->shadow_transform[j].bias_scale; // The window's depth, without a cached one's slack.
 						RendererRD::MaterialStorage::store_camera(shadow_mtx, light_data.shadow_matrices[j]);
 
 						Vector2 uv_scale = light_instance->shadow_transform[j].uv_scale;
@@ -3263,6 +3267,37 @@ RID LightStorage::get_cubemap_fb(int p_size, int p_pass) {
 	ShadowCubemap *cubemap = _get_shadow_cubemap(p_size);
 
 	return cubemap->side_fb[p_pass];
+}
+
+void LightStorage::get_lamp_faces(const Size2i &p_size, RID &r_texture, RID &r_framebuffer) {
+	const Size2i size = lamp_faces.size.max(p_size);
+	if (size != lamp_faces.size) {
+		if (lamp_faces.texture.is_valid()) {
+			RD::get_singleton()->free_rid(lamp_faces.texture); // And its framebuffer.
+		}
+		RD::TextureFormat tf;
+		tf.format = get_cubemap_depth_format();
+		tf.width = size.x;
+		tf.height = size.y;
+		tf.usage_bits = get_cubemap_depth_usage_bits();
+		lamp_faces.texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
+		RD::get_singleton()->set_resource_name(lamp_faces.texture, "Lamp Shadow Faces");
+		lamp_faces.framebuffer = RD::get_singleton()->framebuffer_create({ lamp_faces.texture });
+		lamp_faces.size = size;
+	}
+	r_texture = lamp_faces.texture;
+	r_framebuffer = lamp_faces.framebuffer;
+}
+
+int LightStorage::shadow_atlas_get_light_instance_size(RID p_atlas, RID p_light_instance) {
+	const ShadowAtlas *atlas = shadow_atlas_owner.get_or_null(p_atlas);
+	ERR_FAIL_NULL_V(atlas, 0);
+	const uint32_t *key = atlas->shadow_owners.getptr(p_light_instance);
+	if (!key) {
+		return 0;
+	}
+	const uint32_t quadrant = (*key >> QUADRANT_SHIFT) & 0x3;
+	return (atlas->size >> 1) / MAX(atlas->quadrants[quadrant].subdivision, 1u);
 }
 
 RD::DataFormat LightStorage::get_cubemap_depth_format() {

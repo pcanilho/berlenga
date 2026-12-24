@@ -12,7 +12,9 @@
    "name": "rendering/pathtracing/coverage_rest",
    "type": "bool",
    "default": "true",
-   "about": "If `true` and `rendering/pathtracing/mesh_lod` is on, each plant of a split MultiMesh (plants under records, or rigged plants) counts the camera rays that hit it, and a plant in view that took under two pixels of the last traced frame (hidden behind other plants or the ground) rests from its vertex capture until it takes four, as NVIDIA's RTX Mega Geometry forest demo stops animating hidden plants."
+   "about": "If `true` and `rendering/pathtracing/mesh_lod` is on, each plant of a split MultiMesh (plants under records, or rigged plants) counts the camera rays that hit it, and a plant in view that took under two pixels of the last traced frame (hidden behind other plants or the ground) rests from its vertex capture until it takes four, as NVIDIA's RTX Mega Geometry forest demo stops animating hidden plants.",
+   "page": "open-worlds",
+   "title": "Open worlds"
   },
   {
    "name": "rendering/pathtracing/curved_mirror_motion",
@@ -87,6 +89,14 @@
    "type": "float",
    "default": "1.5",
    "about": "With `rendering/rendering_device/acceleration_structure/dynamic_compaction` on, dynamic geometry under `rt_blas_update` Auto is refitted instead of rebuilt every `rendering/pathtracing/dynamic_rebuild_interval_frames` updates, and rebuilt only when its bounds' surface area exceeds this many times the area at its last rebuild (spreading particles, large deformations)."
+  },
+  {
+   "name": "rendering/pathtracing/emissive_light_pool",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the points on emissive surfaces that `rendering/pathtracing/emissive_lights` sends light rays to are drawn once per frame in a short pass before the trace, and each shaded point picks one of them.",
+   "page": "lighting",
+   "title": "Lighting"
   },
   {
    "name": "rendering/pathtracing/emissive_lights",
@@ -236,7 +246,9 @@
    "name": "rendering/pathtracing/bone_part_merge",
    "type": "bool",
    "default": "true",
-   "about": "If `true`, rigged plants traced as rigid bone parts (see `RenderingServer.mesh_set_rt_bone_parts`) merge their parts by the levels TreeWind3D gives (see `RenderingServer.multimesh_set_rt_bone_merges`): the bones whose sway moves the plant least ride their parents first, as NVIDIA's RTX Mega Geometry forest demo merges bones, and the parts posed by one bone are traced as one structure."
+   "about": "If `true`, rigged plants traced as rigid bone parts (see `RenderingServer.mesh_set_rt_bone_parts`) merge their parts by the levels TreeWind3D gives (see `RenderingServer.multimesh_set_rt_bone_merges`): the bones whose sway moves the plant least ride their parents first, as NVIDIA's RTX Mega Geometry forest demo merges bones, and the parts posed by one bone are traced as one structure.",
+   "page": "open-worlds",
+   "title": "Open worlds"
   },
   {
    "name": "rendering/pathtracing/bounce_hit_groups",
@@ -366,13 +378,17 @@
    "name": "rendering/pathtracing/mesh_lod_plane_aggregates",
    "type": "bool",
    "default": "true",
-   "about": "If `true` and `rendering/pathtracing/mesh_lod_ray_planes` is on, the far planes of a MultiMesh's plants are grouped by ground cells of 128 meters, and a whole group far enough for every plant in it to take its planes is traced as one merged acceleration structure instead of one instance per plant, as NVIDIA's RTX Mega Geometry forest demo does with its plant groups."
+   "about": "If `true` and `rendering/pathtracing/mesh_lod_ray_planes` is on, the far planes of a MultiMesh's plants are grouped by ground cells of 128 meters, and a whole group far enough for every plant in it to take its planes is traced as one merged acceleration structure instead of one instance per plant, as NVIDIA's RTX Mega Geometry forest demo does with its plant groups.",
+   "page": "open-worlds",
+   "title": "Open worlds"
   },
   {
    "name": "rendering/pathtracing/mesh_lod_ray_cards",
    "type": "bool",
    "default": "true",
-   "about": "If `true` and `rendering/pathtracing/mesh_lod` is on, instances of a MultiMesh whose mesh has `ArrayMesh.ray_cards` trace those cards in place of the mesh's parts where the cards' error passes its test and the planes' does not (see `RenderingServer.mesh_set_parts_ray_cards`)."
+   "about": "If `true` and `rendering/pathtracing/mesh_lod` is on, instances of a MultiMesh whose mesh has `ArrayMesh.ray_cards` trace those cards in place of the mesh's parts where the cards' error passes its test and the planes' does not (see `RenderingServer.mesh_set_parts_ray_cards`).",
+   "page": "open-worlds",
+   "title": "Open worlds"
   },
   {
    "name": "rendering/pathtracing/mesh_lod_ray_planes",
@@ -392,19 +408,25 @@
    "name": "rendering/pathtracing/partitioned_tlas",
    "type": "bool",
    "default": "false",
-   "about": "If `true`, every top-level acceleration structure is partitioned (Vulkan `VK_NV_partitioned_acceleration_structure`): it keeps its instances between frames, grouped into partitions by where they stand, and each frame sends only the instances that changed, so only the partitions they are in are rebuilt."
+   "about": "If `true`, every top-level acceleration structure is partitioned (Vulkan `VK_NV_partitioned_acceleration_structure`): it keeps its instances between frames, grouped into partitions by where they stand, and each frame sends only the instances that changed, so only the partitions they are in are rebuilt.",
+   "page": "open-worlds",
+   "title": "Open worlds"
   },
   {
    "name": "rendering/pathtracing/partitioned_tlas_partition_instances",
    "type": "int",
    "default": "1024",
-   "about": "How many instances a partition of a partitioned top-level acceleration structure should hold (see `rendering/pathtracing/partitioned_tlas`)."
+   "about": "How many instances a partition of a partitioned top-level acceleration structure should hold (see `rendering/pathtracing/partitioned_tlas`).",
+   "page": "open-worlds",
+   "title": "Open worlds"
   },
   {
    "name": "rendering/pathtracing/partitioned_tlas_zone_size",
    "type": "float",
    "default": "16.0",
-   "about": "Size in meters of the smallest square ground zone a partition of a partitioned top-level acceleration structure covers (see `rendering/pathtracing/partitioned_tlas`)."
+   "about": "Size in meters of the smallest square ground zone a partition of a partitioned top-level acceleration structure covers (see `rendering/pathtracing/partitioned_tlas`).",
+   "page": "open-worlds",
+   "title": "Open worlds"
   },
   {
    "name": "rendering/pathtracing/path_core",
@@ -514,7 +536,9 @@
    "name": "rendering/pathtracing/tessellated_displacement",
    "type": "bool",
    "default": "true",
-   "about": "If `true`, surfaces whose shader writes `DISPLACEMENT` in `vertex()` are traced finely tessellated: every frame their triangles are split to `rendering/pathtracing/displacement_dice_rate` on screen (the tessellation pattern of Karis, \"How to tessellate\", 2026) and the material's own `vertex()` displaces every generated point, so the path tracer sees the displaced relief rather than only the mesh's vertices."
+   "about": "If `true`, surfaces whose shader writes `DISPLACEMENT` in `vertex()` are traced finely tessellated: every frame their triangles are split to `rendering/pathtracing/displacement_dice_rate` on screen (the tessellation pattern of Karis, \"How to tessellate\", 2026) and the material's own `vertex()` displaces every generated point, so the path tracer sees the displaced relief rather than only the mesh's vertices.",
+   "page": "materials",
+   "title": "Materials"
   },
   {
    "name": "rendering/pathtracing/tet_cage_async_build",
@@ -610,7 +634,9 @@
    "name": "rendering/pathtracing/rr_albedo_guide_flatten",
    "type": "float",
    "default": "0.0",
-   "about": "How far DLSS Ray Reconstruction's diffuse albedo guide fades toward grey where one pixel covers more than a leaf, as NVIDIA's RTX Mega Geometry forest demo does (it uses `0.5`)."
+   "about": "How far DLSS Ray Reconstruction's diffuse albedo guide fades toward grey where one pixel covers more than a leaf, as NVIDIA's RTX Mega Geometry forest demo does (it uses `0.5`).",
+   "page": "dlss-ray-reconstruction",
+   "title": "DLSS Ray Reconstruction"
   },
   {
    "name": "rendering/pathtracing/relative_origin_grid",
@@ -697,6 +723,12 @@
    "type": "bool",
    "default": "true",
    "about": "The band of the sky's radiance map drawn each frame when the map is time-sliced (on the async compute queue) runs beside the path tracer's trace instead of before it: the trace never reads it, only the map's composition at the end of a cycle does."
+  },
+  {
+   "name": "rendering/pathtracing/sky_ray_at_end",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/shadow_resolve_at_end` is on, the ray that checks whether a point sees the sky (see `rendering/pathtracing/sky_light_sampling`) is traced at the very end of the closest hit shader with the lights' shadow rays, not in the middle of the shading."
   },
   {
    "name": "rendering/pathtracing/subsurface_scattering",
@@ -793,6 +825,14 @@
    "about": "If `true`, the instances of a MultiMesh traced with one top-level entry each (see `rendering/pathtracing/multimesh_merged_blas_max_triangles`) have their top-level records written on the GPU each frame from the MultiMesh's own buffer, with each instance's level of detail (`rendering/pathtracing/mesh_lod_per_record`) and off-screen culling (`RenderingServer.multimesh_set_rt_offscreen_cull`) picked there too, so the CPU adds one job per MultiMesh surface instead of one record per instance."
   },
   {
+   "name": "rendering/pathtracing/grass_patches",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, a MultiMesh whose material rests on shared variants (`render_mode rt_vertex_rest_variants`, see `RenderingServer.instance_set_rt_rest_variants`) is traced past the rest distance as one bottom-level acceleration structure of all its resting blades, and so as one top-level instance, instead of one instance per blade.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
    "name": "rendering/pathtracing/max_dispatch_time_ms",
    "type": "float",
    "default": "100.0",
@@ -848,19 +888,43 @@
    "name": "rendering/pathtracing/displacement_dice_rate",
    "type": "float",
    "default": "2.0",
-   "about": "Pixels each edge segment spans when the path tracer dices a displacing surface (see `rendering/pathtracing/tessellated_displacement`): an edge is split into its length on screen, at its nearer end's distance, over this rate, at most 11 segments a triangle."
+   "about": "Pixels each edge segment spans when the path tracer dices a displacing surface (see `rendering/pathtracing/tessellated_displacement`): an edge is split into its length on screen, at its nearer end's distance, over this rate, at most 11 segments a triangle.",
+   "page": "materials",
+   "title": "Materials"
+  },
+  {
+   "name": "rendering/pathtracing/displacement_fade_end_pixels",
+   "type": "float",
+   "default": "1.0",
+   "about": "The height on screen, in pixels, at which a tessellated surface's relief has faded out and it is no longer diced (see `rendering/pathtracing/displacement_fade_start_pixels`)."
+  },
+  {
+   "name": "rendering/pathtracing/displacement_fade_start_pixels",
+   "type": "float",
+   "default": "4.0",
+   "about": "A shader that writes `DISPLACEMENT` can declare the most it displaces by, in the mesh's units, with `uniform float displacement_max`."
   },
   {
    "name": "rendering/pathtracing/displacement_multimesh_copies",
    "type": "int",
    "default": "64",
-   "about": "The copies of a displacing MultiMesh surface the path tracer dices in a view (see `rendering/pathtracing/tessellated_displacement`): those whose triangles span the most pixels, once their edges would span more than `rendering/pathtracing/displacement_dice_rate`."
+   "about": "The copies of a displacing MultiMesh surface the path tracer dices in a view (see `rendering/pathtracing/tessellated_displacement`): those whose triangles span the most pixels, once their edges would span more than `rendering/pathtracing/displacement_dice_rate`.",
+   "page": "materials",
+   "title": "Materials"
+  },
+  {
+   "name": "rendering/pathtracing/displacement_off_view_scale",
+   "type": "float",
+   "default": "5.0",
+   "about": "How many times coarser than `rendering/pathtracing/displacement_dice_rate` a tessellated surface is split well outside the camera's view, where only its shadows and reflections show; it eases from the full rate over about 20 degrees past the view's sides."
   },
   {
    "name": "rendering/pathtracing/displacement_triangle_budget",
    "type": "int",
    "default": "4194304",
-   "about": "The triangles the dicing of all displacing surfaces in a view may add (see `rendering/pathtracing/tessellated_displacement`)."
+   "about": "The triangles the dicing of all displacing surfaces in a view may add (see `rendering/pathtracing/tessellated_displacement`).",
+   "page": "materials",
+   "title": "Materials"
   },
   {
    "name": "rendering/pathtracing/opacity_micromap_scale",
@@ -1024,7 +1088,9 @@
    "name": "rendering/streamline/frame_generation_driver_profile",
    "type": "bool",
    "default": "true",
-   "about": "If `true`, the engine gives its executable a profile of its own in the NVIDIA driver at startup, so that a driver setting made for all programs does not keep `rendering/streamline/frame_generation` from showing its frames: Smooth Motion (the driver's own frame generation, which competes for the same presents) is off for this executable, and a global frame generation mode of Off (or Dynamic, on Vulkan) no longer applies to it."
+   "about": "If `true`, the engine gives its executable a profile of its own in the NVIDIA driver at startup, so that a driver setting made for all programs does not keep `rendering/streamline/frame_generation` from showing its frames: Smooth Motion (the driver's own frame generation, which competes for the same presents) is off for this executable, and a global frame generation mode of Off (or Dynamic, on Vulkan) no longer applies to it.",
+   "page": "dlss-ray-reconstruction",
+   "title": "DLSS Ray Reconstruction"
   },
   {
    "name": "rendering/streamline/frame_generation_ui",
@@ -1110,10 +1176,11 @@
   {
    "name": "Emissive surfaces as lights",
    "settings": [
-    "rendering/pathtracing/emissive_lights"
+    "rendering/pathtracing/emissive_lights",
+    "emissive_light_pool"
    ],
    "note": "",
-   "what": "",
+   "what": "glowing meshes light the scene, their triangles picked by the light they send; the points light rays go to are drawn once a frame, before the trace.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1216,7 +1283,7 @@
     "far_cascades_every_other_frame"
    ],
    "note": "",
-   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; the far cascades redraw every other frame while the sun and camera hold still.",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; while the sun and camera hold nearly still, the far cascades take turns, each redrawn every other frame, so no frame draws them all.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1229,6 +1296,39 @@
    ],
    "note": "",
    "what": "the Mobile renderer keeps still casters of sun and lamp shadows in a cache, redrawn only where they change, and draws moving ones over it each frame; on tile-based GPUs the cache is restored inside the moving casters' shadow pass.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Single-pass lamp shadows",
+   "settings": [
+    "rendering/lights_and_shadows/positional_shadow/single_pass_lamps"
+   ],
+   "note": "",
+   "what": "on Forward+, what moves in the shadows of all spot and omni lights is drawn in one pass, and a mesh several lights see is one instanced draw.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Soft sun shadows",
+   "settings": [
+    "DirectionalLight3D.light_angular_distance"
+   ],
+   "note": "",
+   "what": "on Forward+, shadows blur as wide as a sun of that size makes them, matching path tracing.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Shadow detail by texel",
+   "settings": [
+    "rendering/mesh_lod/lod_change/shadow_texel_lod"
+   ],
+   "note": "",
+   "what": "lamps and suns draw each caster no finer than their shadow map can show. Generated trees and shrubs carry simpler shadow-only levels for it, with every leaf keeping its place and area.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1333,6 +1433,22 @@
    ],
    "note": "",
    "what": "normal-mapped grass, bark and rock keep their detail seen edge-on; the shading normal bends only where its reflection would dip below the surface.",
+   "page": "materials",
+   "title": "Materials",
+   "topic": ""
+  },
+  {
+   "name": "Tessellated displacement",
+   "settings": [
+    "rendering/pathtracing/tessellated_displacement",
+    "displacement_dice_rate",
+    "displacement_triangle_budget",
+    "displacement_multimesh_copies",
+    "DISPLACEMENT",
+    "displacement_max"
+   ],
+   "note": "",
+   "what": "surfaces whose shader writes `DISPLACEMENT` are split finely by their size on screen each frame, within a triangle budget, and the relief fades out before it spans a pixel; the same relief in Forward+ and path traced.",
    "page": "materials",
    "title": "Materials",
    "topic": ""
@@ -1481,6 +1597,28 @@
    ],
    "note": "",
    "what": "reflections in curved chrome, car bodies and panels move at the right speed instead of smearing.",
+   "page": "dlss-ray-reconstruction",
+   "title": "DLSS Ray Reconstruction",
+   "topic": ""
+  },
+  {
+   "name": "Steadier far canopy",
+   "settings": [
+    "rendering/pathtracing/rr_albedo_guide_flatten"
+   ],
+   "note": "",
+   "what": "the colour guide fades toward grey where one pixel covers more than a leaf, so distant leaves don't flicker into soft blotches.",
+   "page": "dlss-ray-reconstruction",
+   "title": "DLSS Ray Reconstruction",
+   "topic": ""
+  },
+  {
+   "name": "Frame generation driver profile",
+   "settings": [
+    "rendering/streamline/frame_generation_driver_profile"
+   ],
+   "note": "",
+   "what": "on Windows, the executable gets a driver profile of its own, so driver settings made for all programs, such as Smooth Motion, don't apply to it; the global settings stay as they are. A warning says when generated frames aren't shown.",
    "page": "dlss-ray-reconstruction",
    "title": "DLSS Ray Reconstruction",
    "topic": ""
@@ -1959,7 +2097,7 @@
     "rendering/terrain/virtual_texture/enabled"
    ],
    "note": "",
-   "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame.",
+   "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame. On Forward+, ground whose pages are all held draws with a smaller shader.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -1970,7 +2108,7 @@
     "rendering/terrain/virtual_texture/feedback"
    ],
    "note": "",
-   "what": "on Forward+, the pixels drawn each frame name the ground pages they read, and those pages load first.",
+   "what": "on Forward+ and path traced, the ground seen each frame names the pages it reads, and those pages load first; ground seen in a mirror or through water asks for its own.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -2571,6 +2709,20 @@
    ],
    "note": "",
    "what": "oil drips, cracks, kerb grime, patches, gum and drain covers placed where traffic and runoff leave them.",
+   "page": "ground",
+   "title": "Prints, mud and sand",
+   "topic": "Street marks"
+  },
+  {
+   "name": "Street water",
+   "settings": [
+    "StreetWater3D",
+    "follow_path",
+    "soak_rate",
+    "shift_frame()"
+   ],
+   "note": "",
+   "what": "rain runs off the road into ruts, hollows and gutters and stands as puddles; tyres and feet throw it aside and leave wakes, and damp marks stay where it dried.",
    "page": "ground",
    "title": "Prints, mud and sand",
    "topic": "Street marks"
@@ -4174,7 +4326,7 @@
     "far_thinning"
    ],
    "note": "",
-   "what": "far levels drop thin wood and thin out leaves, enlarging the rest so leaf area holds; leaves stay geometry at every level. Far broadleaf meshes use the lighter leaf level, with about 60% fewer leaf vertices and the same path traced look at 60 m. Past a species' range, distant trees swap to light crown hulls of lobes that keep the crown's cover and colour; trees whose crowns break the skyline are never thinned, so ridgelines keep their silhouette (species meta `far_skyline`).",
+   "what": "far levels drop thin wood and thin out leaves, enlarging the rest so leaf area holds; leaves stay geometry at every level. Near leaves, wood and buds carry levels of their own, with every leaf in place. Trees of a stand share large draws, and each one changes form at its own distance. Far broadleaf meshes use the lighter leaf level, with about 60% fewer leaf vertices and the same path traced look at 60 m. Past a species' range, distant trees swap to light crown hulls of lobes that keep the crown's cover and colour; trees whose crowns break the skyline are never thinned, so ridgelines keep their silhouette (species meta `far_skyline`).",
    "page": "trees",
    "title": "Trees",
    "topic": "Wood and leaves"
@@ -6192,7 +6344,8 @@
   {
    "name": "Shadow caster culling",
    "settings": [
-    "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters"
+    "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters",
+    "cull_hidden_casters_kept_cascades"
    ],
    "note": "",
    "what": "casters whose shadows fall only where nothing is seen are skipped.",
@@ -6206,7 +6359,43 @@
     "rendering/gpu_driven/multimesh_culling_mobile"
    ],
    "note": "",
-   "what": "the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, as Forward+ does.",
+   "what": "the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, in VR too, as Forward+ does.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Heavy groups culled per instance",
+   "settings": [
+    "rendering/gpu_driven/multimesh_culling_min_triangles"
+   ],
+   "note": "",
+   "what": "on Forward+, small MultiMeshes of heavy plants are culled, hidden and given their level of detail one instance at a time, as large ones are.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Leaves dropped with distance",
+   "settings": [
+    "rendering/mesh_lod/lod_change/shader_dropped_triangles"
+   ],
+   "note": "",
+   "what": "on Forward+, leaves the plant shader has shrunk to nothing leave the draw.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Effects only where they reach",
+   "settings": [
+    "rendering/shading/region_gates",
+    "RenderingServer.shader_set_region_gate()",
+    "REGION_REACH0",
+    "REGION_REACH7"
+   ],
+   "note": "",
+   "what": "on Forward+, effects such as snow, prints and crops are compiled out of the ground draws none of them reaches.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Rendering"
@@ -6352,6 +6541,64 @@
    "topic": "Path tracing"
   },
   {
+   "name": "Plant ray cards",
+   "settings": [
+    "rendering/pathtracing/mesh_lod_ray_cards",
+    "PlantGenerator.add_ray_cards()",
+    "ArrayMesh.ray_cards"
+   ],
+   "note": "",
+   "what": "between a plant's full parts and its far planes, rays meet a tree of small boxes, each with its leaves baked onto three crossed cards.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Far tree groups",
+   "settings": [
+    "rendering/pathtracing/mesh_lod_plane_aggregates"
+   ],
+   "note": "",
+   "what": "far trees on their crossed planes trace as one structure per ground cell instead of one entry per tree.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Grass tiles as one",
+   "settings": [
+    "rendering/pathtracing/grass_patches"
+   ],
+   "note": "",
+   "what": "a resting grass tile traces as one structure of all its blades, baked on the GPU and again only when a blade's place changes.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Rigged plants in parts",
+   "settings": [
+    "rendering/pathtracing/bone_part_merge",
+    "RenderingServer.mesh_set_rt_bone_parts()"
+   ],
+   "note": "",
+   "what": "trees trace as rigid parts posed at their bones, so they keep swaying without rebuilding their geometry; farther out, parts whose sway no longer shows merge, easing into each level.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Hidden plants rest",
+   "settings": [
+    "rendering/pathtracing/coverage_rest"
+   ],
+   "note": "",
+   "what": "plants almost wholly hidden behind others stop swaying until they show again.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
    "name": "Compacted ray tracing structures",
    "settings": [
     "rendering/rendering_device/acceleration_structure/compaction"
@@ -6372,6 +6619,19 @@
    ],
    "note": "",
    "what": "RTX Mega Geometry cluster structures; each copy traces a cut of its mesh's cluster hierarchy at its screen error.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Partitioned ray tracing structures",
+   "settings": [
+    "rendering/pathtracing/partitioned_tlas",
+    "partitioned_tlas_partition_instances",
+    "partitioned_tlas_zone_size"
+   ],
+   "note": "",
+   "what": "the scene's top-level structure is split by ground area, and each frame rebuilds only the parts whose instances changed.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Path tracing"
@@ -6861,7 +7121,7 @@
     "rendering/scaling_3d/dynamic_resolution"
    ],
    "note": "",
-   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers.",
+   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers, also with MSAA, glow, FXAA, bounced light and shaders that read the screen. SMAA, depth of field, compositor effects and VR hold it at full size.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -6896,6 +7156,52 @@
    ],
    "note": "",
    "what": "under the Mobile renderer, the quality ladder also sets the texture budget, sun shadow atlas, fog grid and SDFGI cascades.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Shared 2D shapes",
+   "settings": [
+    "rendering/2d/batching/shared_polygon_buffers"
+   ],
+   "note": "",
+   "what": "2D polygons, circles and lines share a few large buffers, so shapes redrawn every frame make none of their own.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Reflection probes by face",
+   "settings": [
+    "rendering/reflections/reflection_probes/no_depth_prepass_max_size",
+    "update_always_faces_per_frame"
+   ],
+   "note": "",
+   "what": "on Forward+, small probe faces record each solid object once, and faces updated a few a frame are shared out evenly.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Cached particle height fields",
+   "settings": [
+    "rendering/particles/cache_heightfield_colliders"
+   ],
+   "note": "",
+   "what": "rain and other particles that collide with roofs and cars keep what stands still and redraw only what moves.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Leaner plant draws",
+   "settings": [
+    "rendering/gpu_driven/instance_state_specialization",
+    "motion_specialization"
+   ],
+   "note": "",
+   "what": "on Forward+, plants whose wind is already worked out draw without the per-vertex wind code, with the same image.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -6937,6 +7243,18 @@
    ],
    "note": "",
    "what": "Flow gas rests on the terrain and slides downhill, and heavier-than-air smoke pools as dust or fog. In raster, smoke, dust and snow clouds shade themselves as under path tracing, darker in the body under bright tops.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
+   "name": "Gas steps by need",
+   "settings": [
+    "PhysXFlow3D.max_step",
+    "unseen_interval"
+   ],
+   "note": "",
+   "what": "slow frames take fewer, longer gas steps, and gas no view can see isn't drawn and steps less often.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""
@@ -7264,10 +7582,11 @@
   {
    "name": "Moving strand hair",
    "settings": [
-    "PhysXHair3D"
+    "PhysXHair3D",
+    "teleport_distance"
    ],
    "note": "",
-   "what": "AMD TressFX's simulation on GPU compute, guide and follow strands, velocity shock propagation, wind with gusts and turbulence, collision spheres.",
+   "what": "AMD TressFX's simulation on GPU compute, guide and follow strands, velocity shock propagation, wind with gusts and turbulence, collision spheres. A head put somewhere else in one frame starts over in its groomed pose there.",
    "page": "hair",
    "title": "Hair",
    "topic": "Strands"
@@ -7293,16 +7612,17 @@
    "topic": "Strands"
   },
   {
-   "name": "Distance LOD",
+   "name": "Level of detail",
    "settings": [
     "PhysXHair3D",
     "lod_enabled",
+    "lod_strands_per_pixel",
     "lod_start_distance",
     "lod_end_distance",
     "lod_strand_ratio"
    ],
    "note": "",
-   "what": "far away, fewer and wider strands with the same look; simulation and path tracing keep every strand. Straight hair is drawn through fewer points with the same look (`simplify_tolerance`).",
+   "what": "hair that is small on screen gets fewer and wider strands with the same look and the same movement. Raster only; path tracing keeps every strand. Straight hair is drawn through fewer points with the same look (`simplify_tolerance`).",
    "page": "hair",
    "title": "Hair",
    "topic": "Strands"
@@ -7457,10 +7777,12 @@
    "settings": [
     "MultiMesh.baked_animation",
     "set_animated_instance()",
-    "BakedBoneAnimation.bake()"
+    "apply_root_motion()",
+    "BakedBoneAnimation.bake()",
+    "crowd_animation/bake"
    ],
    "note": "",
-   "what": "a skinned mesh's animations are baked once, and one MultiMesh plays them on hundreds of figures, each with its own clip, rate, offset and blend to a second clip; figures are culled and change level of detail one by one.",
+   "what": "a skinned mesh's animations are baked once, from a script or on import, and one MultiMesh plays them on hundreds of figures, each with its own clip, rate, offset and blend to a second clip; root motion walks them, and figures are culled and change level of detail one by one.",
    "page": "characters",
    "title": "Characters",
    "topic": ""

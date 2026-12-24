@@ -2922,6 +2922,10 @@
 		<member name="rendering/2d/batching/item_buffer_size" type="int" setter="" getter="" default="16384">
 			Maximum number of canvas item commands that can be batched into a single draw call.
 		</member>
+		<member name="rendering/2d/batching/shared_polygon_buffers" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the polygons, circles, antialiased lines and triangle arrays that canvas items draw share a few large buffers, so items redrawn every frame make and free none. If [code]false[/code], each has buffers of its own. Polygons with more than 128 KB of vertices or 64 KB of indices always do.
+			[b]Note:[/b] Only effective in the Forward+ and Mobile renderers.
+		</member>
 		<member name="rendering/2d/batching/uniform_set_cache_size" type="int" setter="" getter="" default="4096">
 			Maximum number of uniform sets that will be cached by the 2D renderer when batching draw calls.
 			[b]Note:[/b] Increasing this value can improve performance if the project renders many unique sprite textures every frame.
@@ -3293,8 +3297,14 @@
 		<member name="rendering/gpu_driven/instance_state_batched" type="bool" setter="" getter="" default="true">
 			Where buffer device addresses are supported, runs the instance state pass as one compute dispatch per material over a job table, reaching each [MultiMesh]'s records and states by address, instead of one dispatch per [MultiMesh]. The results are identical. Read every frame.
 		</member>
+		<member name="rendering/gpu_driven/instance_state_specialization" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [MultiMesh] whose instance state was written this frame is drawn with a pipeline in which [code]INSTANCE_STATE_VALID[/code] is a constant (Forward+ only), so the fallback code in [code]vertex()[/code] is compiled out. The image is identical. When [code]false[/code], [code]vertex()[/code] tests it per vertex. Read every frame.
+		</member>
 		<member name="rendering/gpu_driven/motion_previous_vertex" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the motion vector pass runs [code]vertex()[/code] once, not twice, for materials that write [code]PREVIOUS_VERTEX[/code] (Forward+ only): their last frame's position comes from the same call. When [code]false[/code], [code]PREVIOUS_VERTEX_WANTED[/code] is [code]false[/code] and [code]vertex()[/code] runs a second time for last frame. Read every frame.
+		</member>
+		<member name="rendering/gpu_driven/motion_specialization" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the motion vector pass draws a [MultiMesh] that did not change since last frame with a pipeline that only holds the one [code]vertex()[/code] call of [member rendering/gpu_driven/motion_previous_vertex] (Forward+ only), instead of testing per vertex whether a second call is needed. The image is identical. Read every frame.
 		</member>
 		<member name="rendering/gpu_driven/multimesh_cull_batched" type="bool" setter="" getter="" default="true">
 			Where buffer device addresses are supported, runs each [MultiMesh] culling run (a view's first cull, the colour pass's re-cull, the two phases of the depth prepass, the shadow views) as one compute dispatch over a job table, reaching each [MultiMesh]'s records and states by address, instead of one dispatch per culled draw. The results are identical. Read every frame.
@@ -3429,13 +3439,16 @@
 			How far, in texels, a cached cascade lets a shadow move before it follows a turning light: the cascade keeps the light's direction it was drawn with until a shadow across its whole depth range would move this far, so a light turned a little each frame (a clock driving the sun) does not redraw every cascade every frame. Shading always takes the light's true direction. [code]0[/code] redraws on any turn.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/cull_hidden_casters" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a directional light's cascades leave out the casters whose shadows can only fall where the camera sees nothing: behind what the occlusion culling hid, or nearer or farther than the view depths the cascade covers (shadow caster culling, Bittner et al. 2011). The shadow is the same as drawing them. While the volumetric fog is on, only the GPU-culled [MultiMesh] instances are culled this way (see [member rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog]); not for the cascades kept between frames ([member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame]), and for a cached cascade only its moving casters.
+			If [code]true[/code], a directional light's cascades leave out the casters whose shadows can only fall where the camera sees nothing: behind what the occlusion culling hid, or nearer or farther than the view depths the cascade covers (shadow caster culling, Bittner et al. 2011). The shadow is the same as drawing them. While the volumetric fog is on, only the GPU-culled [MultiMesh] instances are culled this way (see [member rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog]); for the cascades kept between frames see [member rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_kept_cascades], and for a cached cascade only its moving casters.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_gpu_first_cascade" type="int" setter="" getter="" default="1">
 			The first directional cascade whose GPU-culled [MultiMesh] instances are culled to its receivers ([member rendering/gpu_driven/shadow_receiver_mask]). [code]0[/code] masks every cascade. The nearest cascade is left out by default: in a dense meadow, masking it still changed a few lit grass blade tips, for about a tenth of the triangles the masks save.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog" type="bool" setter="" getter="" default="true">
 			If [code]true[/code] (with [member rendering/lights_and_shadows/directional_shadow/cull_hidden_casters] and [member rendering/gpu_driven/shadow_receiver_mask] on), the receiver masks also work while the volumetric fog is on: the fog's froxels that the screen reads (in front of the depth, with a margin for the fog's filtering) count as receivers, so a caster stays whenever its shadow can fall in fog the camera sees. The image is the same as drawing every caster. Only for a perspective camera. If [code]false[/code], nothing is culled to receivers while the fog is on.
+		</member>
+		<member name="rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_kept_cascades" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the cascades kept for a second frame ([member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame]) also cull their GPU-culled [MultiMesh] instances to what the camera sees, with a margin for the camera moving 0.25 m and turning 1 degree until that frame, or 1.5 times as far as it turned in the last one, up to 8 degrees. When it moves or turns more, or zooms, they are drawn again instead of kept. If [code]false[/code], they draw every caster in range.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_transmittance_reach" type="float" setter="" getter="" default="1.0">
 			With [member rendering/lights_and_shadows/directional_shadow/cull_hidden_casters] on and a material using transmittance in view, how far behind each surface the camera sees (in meters, along the light) a caster still counts. Transmittance reads the distance to the nearest caster in the shadow map even when that caster is behind the surface, until its profile fades out at about 0.3 times the material's transmittance depth (0.8 times for skin). Raise it for materials with a transmittance depth over about 1.2 m.
@@ -3444,7 +3457,7 @@
 			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are kept in two parts, as cached positional shadows are: the casters that stand still are drawn into a layer of their own and kept, and those that move (moved lately, skinned, particles, or with a material whose vertices move with [code]TIME[/code]) are drawn over a copy of it each frame. The layer scrolls with the camera by whole texels; only its 128-texel pages that come into view or whose still casters changed are drawn again, and their casters take their mesh LOD from the cascade's texel size. Forward+, and Mobile with [member rendering/lights_and_shadows/mobile/cached_shadows].
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are culled and drawn on every other frame only, the last frame's kept between, while the light has not turned (by 0.03 degrees) and the camera has not moved more than 2 m since they were drawn. What moves in them lags a frame. Saves the far cascades' culling and drawing on half the frames.
+			If [code]true[/code], a directional light's cascades from [member rendering/lights_and_shadows/directional_shadow/far_cascades_from] on are culled and drawn on every other frame only, each taking its turn so that no frame draws them all, the last frame's kept between, while the light has not turned (by 0.03 degrees) and the camera has not moved more than 2 m since they were drawn. What moves in them lags a frame. Saves half of the far cascades' culling and drawing.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_cascades_from" type="int" setter="" getter="" default="2">
 			The first cascade (from 0) [member rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame] draws every other frame and [member rendering/lights_and_shadows/directional_shadow/far_cascades_cached] keeps in two parts: [code]2[/code] keeps the third and fourth of four splits.
@@ -3456,7 +3469,7 @@
 			Forward+ only. When [code]true[/code], each soft-shadow tap of the [DirectionalLight3D] shadow compares at the depth of the receiving surface's plane under that tap (receiver plane depth bias), so surfaces turned away from the light do not shadow themselves in a fine speckle. The plane is clamped to a 10:1 slope so faces edge-on to the light do not let light through nearby casters.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/screen_space_shadows" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], the first shadow-casting [DirectionalLight3D] also gets screen-space shadows in the Forward+ renderer: short rays marched towards the light through the depth pre-pass add the contact detail the shadow maps lose (small stones, creases). On by default: in grass it brings the near sward closer to the path-traced image, at the cost of some backlit leaves a high-resolution shadow map leaves lit. Not used with MSAA or multiview. Override with the [code]BERLENGA_SCREEN_SPACE_SHADOWS[/code] environment variable ([code]0[/code] or [code]1[/code]).
+			If [code]true[/code], the first shadow-casting [DirectionalLight3D] also gets screen-space shadows in the Forward+ renderer: short rays marched towards the light through the depth pre-pass add the contact detail the shadow maps lose (small stones, creases). On by default: in grass it brings the near sward closer to the path-traced image. Surfaces with backlight take none where the light reaches them from behind. Transparent surfaces take none, except where [constant BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS] draws them in the depth pre-pass. Not used with MSAA or multiview. Override with the [code]BERLENGA_SCREEN_SPACE_SHADOWS[/code] environment variable ([code]0[/code] or [code]1[/code]).
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness" type="float" setter="" getter="" default="0.005">
 			The depth each pixel is assumed to have when it casts a screen-space shadow, as a fraction of the non-linear depth between it and the far plane. Larger values join shadows across thin gaps; smaller values keep them off surfaces just behind a caster.
@@ -3517,6 +3530,9 @@
 		<member name="rendering/lights_and_shadows/positional_shadow/atlas_size.mobile" type="int" setter="" getter="" default="2048">
 			Lower-end override for [member rendering/lights_and_shadows/positional_shadow/atlas_size] on mobile devices, due to performance concerns or driver support.
 		</member>
+		<member name="rendering/lights_and_shadows/positional_shadow/single_pass_lamps" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], spot and omni (cube) lights draw what moves in their shadows in one pass over all of their faces instead of one pass per face: a mesh that several faces see is recorded once, as an instanced draw, and its data is written once. This saves processor time where many lamps light many objects. The shadows are the same. Forward+ only.
+		</member>
 		<member name="rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality" type="int" setter="" getter="" default="2">
 			Quality setting for shadows cast by [OmniLight3D]s and [SpotLight3D]s. Higher quality settings use more samples when reading from shadow maps and are thus slower. Low quality settings may result in shadows looking grainy.
 			[b]Note:[/b] The Soft Very Low setting will automatically multiply [i]constant[/i] shadow blur by 0.75x to reduce the amount of noise visible. This automatic blur change only affects the constant blur factor defined in [member Light3D.shadow_blur], not the variable blur performed by [DirectionalLight3D]s' [member Light3D.light_angular_distance].
@@ -3529,7 +3545,7 @@
 			How far from the camera, in metres, the smoke shadow map reaches: it covers twice this distance across, around the camera, along the first directional light with shadows.
 		</member>
 		<member name="rendering/lights_and_shadows/smoke_shadows/mode" type="int" setter="" getter="" default="0">
-			Soft shadows from particle smoke onto the scene and onto the smoke itself, from the instances with a [member GeometryInstance3D.transmittance_shadow_density], for the first directional light with shadows (Forward+ and Mobile). [b]One Layer[/b] stores the smoke's optical depth and its spread along the light per texel: cheap, and right for surfaces in front of or behind the smoke. [b]Fourier[/b] stores the optical depth along the light as a short Fourier series (Fourier opacity mapping) in a second texture: better for surfaces inside the smoke, including the smoke's own shading.
+			Soft shadows from particle smoke onto the scene and onto the smoke itself, from the instances with a [member GeometryInstance3D.transmittance_shadow_density], for the first directional light with shadows (Forward+ and Mobile). [b]One Layer[/b] stores the smoke's optical depth and where it starts and lies along the light per texel (a Beer shadow map): cheap, and right for surfaces in front of or behind the smoke. [b]Fourier[/b] stores the optical depth along the light as a short Fourier series (Fourier opacity mapping) in a second texture: better for surfaces inside the smoke, including the smoke's own shading.
 		</member>
 		<member name="rendering/lights_and_shadows/smoke_shadows/size" type="int" setter="" getter="" default="512">
 			The smoke shadow map's width and height in texels.
@@ -3579,8 +3595,8 @@
 			[b]Note:[/b] This property is only read when the project starts.
 		</member>
 		<member name="rendering/mesh_lod/lod_change/shadow_texel_lod" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], a mesh drawn into a [DirectionalLight3D]'s shadow cascade uses the coarser of the camera's LOD and the LOD whose error fits one texel of that cascade, since detail finer than a texel cannot show in the shadow. Far cascades then draw far fewer primitives with no visible change. Forward+ only.
-			[b]Note:[/b] This property is only read when the project starts.
+			If [code]true[/code], a mesh drawn into a shadow map uses the coarser of the camera's LOD and the LOD whose error fits that map's own texels, since detail finer than a texel cannot show in the shadow. For a [DirectionalLight3D] that is the texel of each cascade; for an [OmniLight3D] or a [SpotLight3D], the texel at the mesh's distance from the light (at most half a texel of error). It also holds where [member Viewport.mesh_lod_threshold] is [code]0[/code], so the camera draws full meshes while their shadows draw far fewer primitives with no visible change. Forward+ only.
+			[b]Note:[/b] Forward+ reads this setting every frame, but shadows kept from earlier frames keep the detail they were drawn with until something in them changes. Mobile reads it when the project starts.
 		</member>
 		<member name="rendering/mesh_lod/lod_change/shader_dropped_triangles" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a mesh whose shader shrinks some of its triangles to nothing with distance, such as a plant's leaf cards, stops sending them to the GPU from the distance they are gone (Forward+ raster and shadows only; see [method RenderingServer.mesh_surface_set_lod_drop_distances]). The image is the same with it off; only the vertex work changes. Read every frame.
@@ -3627,6 +3643,9 @@
 		<member name="rendering/oit/extinction_revealage" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], [code]render_mode blend_oit[/code] surfaces (weighted blended order-independent transparency, Forward+ without MSAA) sum their optical depth [code]-ln(1 - ALPHA)[/code] into a 16-bit float target with additive blending, and the resolve takes [code]exp(-sum)[/code] as the share of the background still seen. If [code]false[/code], they multiply [code]1 - ALPHA[/code] into an 8-bit target instead. Both give the same coverage; the sum keeps more precision under many layers, and both targets then use the same blend. Takes effect after a restart.
 		</member>
+		<member name="rendering/particles/cache_heightfield_colliders" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [GPUParticlesCollisionHeightField3D] that updates every frame keeps what stands still in a depth texture of its own and draws only what moves over a copy of it. The still part is drawn again when the collider or something in it changes. This costs as much video memory again as the height field; colliders above 2048 texels are always drawn whole. The collision is unchanged. Followed at run time. Forward+ and Mobile only.
+		</member>
 		<member name="rendering/pathtracing/async_shader_compilation" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], path tracing ray hit shaders are compiled asynchronously in the background. This avoids frame stalls when new shader variants are first encountered during rendering. While a shader is compiling, a fallback shader may be used, which can cause temporary visual artifacts. Disable this if you require fully deterministic rendering from the first frame at the cost of potential stalls on shader warm-up.
 		</member>
@@ -3670,6 +3689,9 @@
 		</member>
 		<member name="rendering/pathtracing/dynamic_refit_area_ratio" type="float" setter="" getter="" default="1.5">
 			With [member rendering/rendering_device/acceleration_structure/dynamic_compaction] on, dynamic geometry under [code]rt_blas_update[/code] Auto is refitted instead of rebuilt every [member rendering/pathtracing/dynamic_rebuild_interval_frames] updates, and rebuilt only when its bounds' surface area exceeds this many times the area at its last rebuild (spreading particles, large deformations). A rebuild takes the structure's full storage back, so geometry that sways around a rest pose (foliage in wind) stays compacted.
+		</member>
+		<member name="rendering/pathtracing/emissive_light_pool" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the points on emissive surfaces that [member rendering/pathtracing/emissive_lights] sends light rays to are drawn once per frame in a short pass before the trace, and each shaded point picks one of them. If [code]false[/code], each shaded point draws its own, which reads that surface's mesh, material and texture. The image's expectation is the same. Uses 2 MB. Changing this setting requires a restart.
 		</member>
 		<member name="rendering/pathtracing/emissive_lights" type="bool" setter="" getter="" default="true">
 			The path tracer samples emissive surfaces (opaque [StandardMaterial3D] with emission, up to 1024 a frame, the strongest at the camera) as lights: each shaded point gets a light sample on one of them, weighed against bounce rays by multiple importance sampling. Glowing signs, screens and windows light their surroundings with far less noise. When off, emissive surfaces only light the scene when a bounce ray happens to hit them, as in upstream Godot's path tracer.
@@ -3998,6 +4020,9 @@
 		<member name="rendering/pathtracing/gpu_tlas_records" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the instances of a [MultiMesh] traced with one top-level entry each (see [member rendering/pathtracing/multimesh_merged_blas_max_triangles]) have their top-level records written on the GPU each frame from the MultiMesh's own buffer, with each instance's level of detail ([member rendering/pathtracing/mesh_lod_per_record]) and off-screen culling ([method RenderingServer.multimesh_set_rt_offscreen_cull]) picked there too, so the CPU adds one job per MultiMesh surface instead of one record per instance. Instances that move this frame, transparent, billboard and emissive surfaces are written on the CPU as before. Read every frame.
 		</member>
+		<member name="rendering/pathtracing/grass_patches" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], a [MultiMesh] whose material rests on shared variants ([code]render_mode rt_vertex_rest_variants[/code], see [method RenderingServer.instance_set_rt_rest_variants]) is traced past the rest distance as one bottom-level acceleration structure of all its resting blades, and so as one top-level instance, instead of one instance per blade. Rays then cross one tree instead of many overlapping instances. Hits read the same blade, transform and colour either way, so the image is the same apart from rounding and noise. A MultiMesh whose blades changed is baked again on the GPU a few frames after they settle, a bounded number of triangles per frame, and is traced one blade per instance until then. It costs 12 bytes per vertex and one acceleration structure per MultiMesh, and saves the top-level records of its blades. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/max_dispatch_time_ms" type="float" setter="" getter="" default="100.0">
 			The time one path tracing dispatch may take. Each frame's dispatches are sized from the cost per sample the last frames measured (GPU timestamps), as Cycles sizes its kernel launches, so a frame that grows expensive (a dense volume, many samples a pixel) is split into more, shorter dispatches and never reaches the operating system's GPU watchdog (Windows TDR, 2 s by default). Until a cost is measured, and again for a few frames after the traced geometry jumps or the path tracing pipeline changes (a variant swap, or custom hit groups compiled in the background coming in), dispatches hold one sample for each invocation the GPU keeps in flight, or 16384 samples where the driver does not report that. Never more than [member rendering/pathtracing/max_samples_per_dispatch].
 		</member>
@@ -4208,8 +4233,12 @@
 		<member name="rendering/reflections/reflection_atlas/reflection_size.mobile" type="int" setter="" getter="" default="128">
 			Lower-end override for [member rendering/reflections/reflection_atlas/reflection_size] on mobile devices, due to performance concerns or driver support.
 		</member>
+		<member name="rendering/reflections/reflection_probes/no_depth_prepass_max_size" type="int" setter="" getter="" default="512">
+			[ReflectionProbe] faces up to this size (see [member rendering/reflections/reflection_atlas/reflection_size]) are drawn without a depth prepass, so each object is recorded once instead of twice. On so few pixels, shading some that end up hidden costs less than the second set of draws. Larger faces keep the prepass. Set to [code]0[/code] to always use the prepass. What cuts out or fades its pixels keeps it, and so does the whole face when an opaque material uses stencil.
+			[b]Note:[/b] This setting is only effective when using the Forward+ rendering method.
+		</member>
 		<member name="rendering/reflections/reflection_probes/update_always_faces_per_frame" type="int" setter="" getter="" default="6">
-			Number of cubemap faces re-rendered per frame for a [ReflectionProbe] using [constant ReflectionProbe.UPDATE_ALWAYS]. With [code]6[/code] (the default), every face is rendered every frame. Lower values render the faces round robin, so a full refresh takes [code]6 / value[/code] frames, while the radiance filter still runs every frame. This lowers the cost of a moving probe at the price of reflections lagging by a few frames. Only applies while a single [ReflectionProbe] is updated in a frame.
+			Number of cubemap faces re-rendered per frame for a [ReflectionProbe] using [constant ReflectionProbe.UPDATE_ALWAYS]. With [code]6[/code] (the default), every face is rendered every frame. Lower values render the faces in turns that draw about as many objects each, so a full refresh takes [code]6 / value[/code] frames, while the radiance filter still runs every frame. This lowers the cost of a moving probe at the price of reflections lagging by a few frames. Only applies while a single [ReflectionProbe] is updated in a frame.
 		</member>
 		<member name="rendering/reflections/sky_reflections/fast_filter_high_quality" type="bool" setter="" getter="" default="false">
 			Use a higher quality variant of the fast filtering algorithm. Significantly slower than using default quality, but results in smoother reflections. Should only be used when the scene is especially detailed.
@@ -4483,6 +4512,9 @@
 		<member name="rendering/shading/overrides/preserve_front_facing_when_mirrored" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], [code]FRONT_FACING[/code] follows the mesh winding on instances with a negative scale (or seen through a mirrored camera), in both the rasterizer and the path tracer. If [code]false[/code], it follows the on-screen winding, which flips the normals of double-sided and front-culled materials on mirrored instances.
 			[b]Note:[/b] This setting is only read on startup. Only supported by the Forward+ renderer.
+		</member>
+		<member name="rendering/shading/region_gates" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Forward+ renderer compiles an effect of a spatial shader out of a draw none of the effect's regions reaches (see [method RenderingServer.shader_set_region_gate]). The picture is the same; turn it off to compare the cost.
 		</member>
 		<member name="rendering/streaming/clas_pool_mb" type="int" setter="" getter="" default="0">
 			Size of the fixed video memory pool that the ray tracing structures of streamed geometry (cluster acceleration structures, one block per streamed group) are kept in, in megabytes. [code]0[/code] picks it from the video memory budget: one forty-eighth, between 256 MB and 2 GB. Created once at its full size, only on devices with cluster acceleration structures; a group is loaded only when its block is sure to fit. Read when the pool is created. See [code]docs/ideas/geometry-streaming-pool.md[/code].

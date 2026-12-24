@@ -458,6 +458,22 @@ void TreeWind3D::solve_pose(const Rig &p_rig, const Transform3D &p_world, uint32
 	Vector3 base_wind;
 	const bool has_broken = p_touch && p_touch->broken.size() == count;
 	const bool has_flat = p_touch && p_touch->flat.size() == count;
+	auto draw_broken = [&](uint32_t b) {
+		const Bone &bone = p_rig.bones[b];
+		if (has_flat && p_touch->flat[b]) {
+			// A stem segment snapped at its joint by a storm: its own wood is pressed flat onto the
+			// joint's plane (under the fracture cap), so the stem below keeps its full girth up to the
+			// break where its skin blends into this bone; collapsed to a point, it pinched to a cone.
+			const Vector3 d = bone.dir.normalized();
+			const Basis flat(Vector3(1.0f - d.x * d.x, -d.x * d.y, -d.x * d.z), Vector3(-d.y * d.x, 1.0f - d.y * d.y, -d.y * d.z), Vector3(-d.z * d.x, -d.z * d.y, 1.0f - d.z * d.z));
+			r_bones[b] = base_frame[b] * Transform3D(flat, d * d.dot(bone.pivot));
+			own_turn[b] = Vector3(); // its children ride the flattened frame whole (fork_frame: no turn)
+		} else if (has_broken && p_touch->broken[b]) {
+			// Snapped off: the bone's geometry collapses to its pivot (the piece is a rigid body now).
+			r_bones[b] = Transform3D(Basis(Vector3(), Vector3(), Vector3()), r_bones[b].xform(bone.pivot));
+			own_turn[b] = Vector3(); // its children collapse with it (fork_frame: no turn)
+		}
+	};
 	// Snow on the crown (section 5al): its weight per unit of carried leaf area, in tree space (N per m2 at scale 1).
 	// Each bone carries its area's share, the same cantilever as the wind's drag: theta = r x F / k.
 	const Vector3 snow_per_area = p_snow_kg > 0.0f && p_rig.leaf_area > 1e-6f ? to_local.xform(Vector3(0.0f, -9.81f * p_snow_kg / (p_rig.leaf_area * scale * scale), 0.0f)) : Vector3();
@@ -491,6 +507,7 @@ void TreeWind3D::solve_pose(const Rig &p_rig, const Transform3D &p_world, uint32
 				}
 			}
 			place(b, turn, local);
+			draw_broken(b); // However small: a twig snapped off is gone from far away too.
 			continue;
 		}
 		const float omega0 = MAX(bone.omega / scale * Math::sqrt(stiffness_scale), 1e-3f);
@@ -580,19 +597,7 @@ void TreeWind3D::solve_pose(const Rig &p_rig, const Transform3D &p_world, uint32
 			local = Transform3D(rot, bone.pivot - rot.xform(bone.pivot));
 		}
 		place(b, turn, local);
-		if (has_flat && p_touch->flat[b]) {
-			// A stem segment snapped at its joint by a storm: its own wood is pressed flat onto the
-			// joint's plane (under the fracture cap), so the stem below keeps its full girth up to the
-			// break where its skin blends into this bone; collapsed to a point, it pinched to a cone.
-			const Vector3 d = bone.dir.normalized();
-			const Basis flat(Vector3(1.0f - d.x * d.x, -d.x * d.y, -d.x * d.z), Vector3(-d.y * d.x, 1.0f - d.y * d.y, -d.y * d.z), Vector3(-d.z * d.x, -d.z * d.y, 1.0f - d.z * d.z));
-			r_bones[b] = base_frame[b] * Transform3D(flat, d * d.dot(bone.pivot));
-			own_turn[b] = Vector3(); // its children ride the flattened frame whole (fork_frame: no turn)
-		} else if (has_broken && p_touch->broken[b]) {
-			// Snapped off: the bone's geometry collapses to its pivot (the piece is a rigid body now).
-			r_bones[b] = Transform3D(Basis(Vector3(), Vector3(), Vector3()), r_bones[b].xform(bone.pivot));
-			own_turn[b] = Vector3(); // its children collapse with it (fork_frame: no turn)
-		}
+		draw_broken(b);
 	}
 	if (storm && p_rig.anchorage > 0.0f && !(has_broken && p_touch->broken[1])) {
 		// The overturning moment at the foot, 15% more for the crown's weight carried out over the
@@ -1417,8 +1422,28 @@ void TreeWind3D::update(double p_delta) {
 		}
 		for (uint32_t i = 0; i < t.placements.size(); i++) {
 			const Vector3 at = world.xform(t.placements[i].origin);
-			const bool touched = touch_enabled && _touch_instance(t, int(i), world * t.placements[i], p_delta);
+			bool touched = touch_enabled && _touch_instance(t, int(i), world * t.placements[i], p_delta);
 			const float dist = at.distance_to(eye);
+			Touch *tc = t.touch.getptr(int(i));
+			if (tc && tc->pose_stale) {
+				// Snapped off by touch: solved in full now, in any frame, as the piece is a body of its own already.
+				// (_storm_fail() writes its break's records itself, _collapse().)
+				tc->pose_stale = false;
+				touched = true;
+			}
+			if (tc && tc->uprooted) {
+				// A body now: its records are emptied once.
+				if (t.moving[i]) {
+					Job job;
+					job.target = &t;
+					job.instance = int(i);
+					job.world = world;
+					jobs.push_back(job);
+					t.moving[i] = 0;
+					any = true;
+				}
+				continue;
+			}
 			if (touched || dist <= wind_range) {
 				float min_length = 0.0f;
 				if (lod && !touched) {
@@ -1470,6 +1495,8 @@ void TreeWind3D::update(double p_delta) {
 				jobs.push_back(job);
 				t.moving[i] = 1;
 				any = true;
+			} else if (t.moving[i] && tc && tc->broken.size() > 0) {
+				t.moving[i] = 0; // Leaving the range with parts broken off: it holds its last pose, for at rest it is whole.
 			} else if (t.moving[i]) {
 				// Leaving the range: back to rest.
 				const Transform3D &r = t.placements[i];
@@ -1603,7 +1630,7 @@ void TreeWind3D::_gather_contacts(double p_delta) {
 // branch far snap it off.
 bool TreeWind3D::_touch_instance(Target &r_target, int p_instance, const Transform3D &p_tree, double p_delta) {
 	Touch *tc = r_target.touch.getptr(p_instance);
-	if (contacts.is_empty() && !tc) {
+	if ((contacts.is_empty() && !tc) || (tc && tc->uprooted)) {
 		return false;
 	}
 	const Rig &rig = *r_target.rig;
@@ -1625,6 +1652,9 @@ bool TreeWind3D::_touch_instance(Target &r_target, int p_instance, const Transfo
 			}
 		}
 		for (uint32_t b = 1; b < n; b++) {
+			if (tc && tc->broken.size() == n && tc->broken[b]) {
+				continue; // Nothing there to push.
+			}
 			const Bone &bone = rig.bones[b];
 			const Vector3 p = bone.pivot;
 			const float t = CLAMP((cl - p).dot(bone.dir), 0.0f, bone.length);
@@ -1690,6 +1720,7 @@ bool TreeWind3D::_touch_instance(Target &r_target, int p_instance, const Transfo
 	// Each bone's touch turn is a damped spring toward the pushed pose, at the bone's own
 	// frequency, stepped finely enough to stay stable for twigs.
 	float largest = 0.0f;
+	float changing = 0.0f;
 	bool broken = false;
 	for (uint32_t b = 1; b < n; b++) {
 		const Bone &bone = rig.bones[b];
@@ -1704,14 +1735,17 @@ bool TreeWind3D::_touch_instance(Target &r_target, int p_instance, const Transfo
 			tc->angle[b] += tc->rate[b] * h;
 		}
 		largest = MAX(largest, MAX(tc->angle[b].length(), tc->rate[b].length() * 0.1f));
+		changing = MAX(changing, MAX((tc->target[b] - tc->angle[b]).length(), tc->rate[b].length() * 0.1f));
 		broken = broken || tc->broken[b];
 	}
-	tc->active = contact || largest > 2e-3f || broken;
-	if (!tc->active) {
+	tc->active = contact || largest > 2e-3f;
+	if (!tc->active && !broken) {
 		r_target.touch.erase(p_instance);
 		return false;
 	}
-	return true;
+	// Parts broken off stay off, and a body at rest against a tree holds it bent; only one still bending needs its pose
+	// solved in full every frame.
+	return changing > 2e-3f;
 }
 
 // The bones on a snapped branch, as a mesh of their own (cut from the tree's surfaces once).
@@ -1918,6 +1952,7 @@ void TreeWind3D::_snap(Target &r_target, int p_instance, const Transform3D &p_tr
 			tc.broken[b] = 1;
 		}
 	}
+	tc.pose_stale = true;
 	if (!is_inside_tree()) {
 		return;
 	}

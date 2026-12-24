@@ -174,3 +174,7 @@ under DLSS), 34eb839d (two-layer refraction).
   mips of a part round down per axis (225 rows -> 112 hold 90 of the part), so mip >= 1 lookups land up to half a
   texel off, the same truncation native odd sizes have. Byte compares need cold shader caches on both sides: with a
   warm cache any edit to the scene shader text (a comment) moves about 6% of pixels by 1 on lavapipe.
+- **Another scene** (23 Dec, `docs/bench/raster_switches`, moving, `mesh_lod/lod_change/threshold_pixels=0`, a step from
+  0.6 to 0.8 on the way): inside the part the same but for SSAO (52 dB, 84 dB without it). The lamps missed the native
+  picture's or the part's last row where the internal size is just past a multiple of the light clusters' 32 pixels
+  (225): not dynamic resolution's fault, the cluster builder's own framebuffer was rounded down.

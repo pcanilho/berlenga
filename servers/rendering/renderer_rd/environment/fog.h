@@ -197,6 +197,9 @@ private:
 			uint32_t ground_ambient;
 			float pixel_reach;
 
+			float sky_radiance_scale; // SkyRD::sky_get_radiance_scale()
+			float pad[3];
+
 			float cam_rotation[12];
 			float to_prev_view[16];
 			float radiance_inverse_xform[12];

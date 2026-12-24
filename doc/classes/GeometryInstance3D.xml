@@ -13,7 +13,7 @@
 		<method name="bump_motion_version">
 			<return type="void" />
 			<description>
-				Tells cached shadows that this instance's shape changed in a way its own properties do not show, such as a state texture its material reads being rewritten. The cached shadow pages it covers redraw. See [member vertex_motion_bound].
+				Tells cached shadows that this instance's shape changed in a way its own properties do not show, such as a state texture its material reads being rewritten in place. Material and global shader parameters its material's shape depends on, and changes to its mesh's vertices, are seen without it, unless its material is animated and [member vertex_motion_bound] is set. The cached shadow pages it covers redraw. See [member vertex_motion_bound].
 			</description>
 		</method>
 		<method name="get_instance_shader_parameter" qualifiers="const">
@@ -88,7 +88,7 @@
 			[b]Note:[/b] Only supported when using the Forward+ rendering method. When using the Mobile or Compatibility rendering method, [member transparency] is ignored and is considered as always being [code]0.0[/code].
 		</member>
 		<member name="vertex_motion_bound" type="float" setter="set_vertex_motion_bound" getter="get_vertex_motion_bound" default="-1.0">
-			The most distance, in metres, that any vertex moves from rest through its material alone, such as wind sway. A negative value means unknown. With [member ProjectSettings.rendering/lights_and_shadows/directional_shadow/cached_motion_bound], a caster whose material animates it counts as still in a cached sun cascade whose texel is more than four times this distance, so that cascade keeps its shadow instead of redrawing it every frame. Setting it redraws the cached shadow pages it covers.
+			The most distance, in metres, that any vertex moves from rest through its material alone, such as wind sway. A negative value means unknown. With [member ProjectSettings.rendering/lights_and_shadows/directional_shadow/cached_motion_bound], a caster whose material animates it counts as still in a cached sun cascade whose texel is more than four times this distance, so that cascade keeps its shadow instead of redrawing it every frame. The bound is about the animation only: where the material also shapes the caster by its distance from the main camera (it reads [code]MAIN_CAM_INV_VIEW_MATRIX[/code]), the cached shadow redraws as the camera moves, every 2 meters near the instance and every tenth of the distance farther away. A bound of [code]0[/code] says that nothing moves it. The GPU culling also grows the instance's bounds by it.
 		</member>
 		<member name="visibility_range_begin" type="float" setter="set_visibility_range_begin" getter="get_visibility_range_begin" default="0.0" keywords="lod_begin, hlod_begin">
 			Starting distance from which the GeometryInstance3D will be visible, taking [member visibility_range_begin_margin] into account as well. The default value of 0 is used to disable the range check.
@@ -134,7 +134,7 @@
 			Only refits, never rebuilds periodically. Cheapest; suited to geometry that sways around its rest pose, such as foliage in the wind.
 		</constant>
 		<constant name="RT_BLAS_UPDATE_REBUILD" value="2" enum="RTBlasUpdate">
-			Only rebuilds, never refits. Suited to geometry whose primitives move far apart, such as particles, where refits degrade tracing performance quickly. Updates are held while the [member ProjectSettings.rendering/pathtracing/dynamic_blas_build_triangle_budget] is spent.
+			Only rebuilds, never refits. Suited to geometry whose primitives move far apart, such as particles, where refits degrade tracing performance quickly. Updates are held while the [member ProjectSettings.rendering/pathtracing/dynamic_blas_build_triangle_budget] is spent. Geometry larger than the whole budget is rebuilt, one object a frame, as soon as it could be a pixel behind on screen; too small or out of view for that, as often as the budget averages out to.
 		</constant>
 		<constant name="GI_MODE_DISABLED" value="0" enum="GIMode">
 			Disabled global illumination mode. Use for dynamic objects that do not contribute to global illumination (such as characters). When using [VoxelGI] and SDFGI, the geometry will [i]receive[/i] indirect lighting and reflections but the geometry will not be considered in GI baking.

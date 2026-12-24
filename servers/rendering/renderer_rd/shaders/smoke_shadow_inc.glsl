@@ -39,7 +39,9 @@ float directional_volume_shadow(uint p_index, vec3 p_vertex) {
 // Directional light p_index through the particle smoke in its smoke shadow map (LightStorage::SmokeShadow), at
 // view-space p_vertex. The map holds, per texel, the optical depth t of the smoke along the light and its spread
 // in depth z (0 at the nearest caster, 1 at the farthest):
-// - one layer: (t, t z, t z^2): one Gaussian per texel; a surface at z sees exp(-t Phi((z - mean) / sigma)).
+// - one layer: (t, t z, -, 1 - front): a Beer shadow map (Hillaire 2016): smoke of even density from its front depth
+//   to as far behind its mean depth. The front is kept by MAX blending, not worked out from a second moment: a variance
+//   is a small difference of two large 16-bit sums, and their rounding broke it into speckles.
 // - Fourier (Jansen and Bavoil 2010): a: (t, t cos 2pi z, t sin 2pi z, t cos 4pi z), b: (t sin 4pi z, t cos 6pi z,
 //   t sin 6pi z): the optical depth's density along z as a Fourier series, integrated up to the surface.
 float directional_smoke_shadow(uint p_index, vec3 p_vertex) {
@@ -61,10 +63,9 @@ float directional_smoke_shadow(uint p_index, vec3 p_vertex) {
 	float absorbed;
 	if (directional_lights.data[p_index].smoke_shadow_params.x < 1.5) {
 		float mean = a.y / t;
-		// The spread is at least a texel's worth of depth precision of the 16-bit sums.
-		float sigma = sqrt(max(a.z / t - mean * mean, 1e-5));
-		// Phi(x) ~ 1 / (1 + exp(-1.702 x)) (logistic approximation of the normal CDF, Bowling et al. 2009).
-		absorbed = t / (1.0 + exp(-1.702 * (z - mean) / sigma));
+		// Beside an empty texel the filtered front moves toward 1: never past the mean.
+		float front = min(1.0 - a.w, mean);
+		absorbed = t * clamp((z - front) / max(2.0 * (mean - front), 1e-3), 0.0, 1.0);
 	} else if (z >= 1.0) {
 		absorbed = t; // past every caster
 	} else {

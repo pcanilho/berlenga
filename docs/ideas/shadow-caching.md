@@ -265,6 +265,56 @@ What the newest sources do about non-cacheable casters:
   samples a hair differently once each cascade's projection is mapped into its rectangle of the region (the same
   to_rect the cached pages use); a large-mesh scene (shadow_cache bench) shows no such pixel.
 
+## Single-pass lamps: every lamp's moving casters in one pass (23 Dec)
+- Why: in a scene where everything near the lamps moves (a train car with a city sliding past, 40 lamps), the caching
+  above keeps little, and each lamp face redraws its movers. Counted in one such scene: 7,260 shadow draws a frame in
+  48 passes, but only about 1,340 different ones (mesh, detail level and material). The rest is the same mesh drawn
+  again for another face. On an RTX 4090 the frame waited for the processor, not for the GPU.
+- Technique: the single-pass cascades above, for lamps. Wicked Engine calls it
+  [shadow batching](https://www.patreon.com/wickedengine/posts/shadow-batching-169815403) (September 2026): lights
+  packed into one pass, one instanced draw per mesh for all the views that see it, up to 16 viewports at a time; the
+  gain it reports is recording time. We clip to a rectangle in the vertex shader instead of picking a viewport, so a
+  pass holds up to 128 faces. Unreal splits the recording over threads (parallel mesh draw passes), and Cyberpunk 2077
+  gives local shadows a fixed budget of updates a frame (Dybisz, SIGGRAPH 2021). Those spread or delay the same draws;
+  this removes the repeats first, and nothing is drawn late.
+- Setting `rendering/lights_and_shadows/positional_shadow/single_pass_lamps` (on, Forward+, can change while running).
+- What a pass holds: the moving casters of every spot face of one atlas, or of every cube face of the frame's omnis.
+  Kept layers are copied in first. Faces without one are cleared by a pass that draws nothing.
+- Each object's instance data is written once a pass. A draw's instances are records of 32 bits (binding 48): the
+  object's index in 24 bits, its face in 8. ShadowViews (binding 49) holds the faces' rectangles and scene data, so
+  bias, range and paraboloid flags stay each lamp's own.
+- Cube faces are drawn into one shared 2D depth texture, then copied to each lamp's cube. The step from cube to atlas
+  is unchanged.
+- The sort key's depth layer is left out of shadow lists (its place says whether the shadow is double-sided, which
+  must not join a one-sided copy; it did before, and the shadow flickered: bench kinds quad,double, 32 dB): a shadow map keeps the nearest depth in any order, and the layer
+  kept the same mesh from joining across faces. The sun gains too: 36.3 -> 12.6 draws a frame in the shadow_cache bench
+  (cached, sun turning 0.05 deg a frame, 150 frames), pictures byte-identical.
+- Meshes drawn by their clusters join too. Every copy keeps its own cull job (its transform, its face's planes and its
+  detail), so the triangles drawn are the same. The jobs of a joined draw follow each other and write into one command
+  range with one count: one cull dispatch over copies x clusters, one fill, one indirect draw. A command's first
+  instance is its copy's place in the draw, which leads to its record. This is Nanite's multi-view culling (Karis, SIGGRAPH
+  2021: all shadow views in one chain of dispatches) with our draw per mesh and material instead of one for all.
+- Drawn as before, per face but inside the same pass: MultiMeshes, particles, assembly parts and diced surfaces.
+  Streamed pages keep their own pass per face. Dual paraboloid omnis are not merged.
+- Counters: `BERLENGA_FRAME_CPU_STATS` prints FRAME_CPU_SHADOWS, with the time of listing, sorting, instance data,
+  uniform sets and recording, and the passes, elements and draws.
+
+| Same scene, cloud, draws not sent to the driver | One pass per face | One pass | Clusters joined too |
+|---|---|---|---|
+| Passes a frame | 45 | 9 | 9 |
+| Draws a frame | 6,970 | 2,960 | 2,430 |
+| List, sort, instance data, sets, record (ms) | 8.8 | 6.0 | 5.0 |
+
+- The first two columns share a launch; the third is a later one of the same scene.
+- The driver's own work per draw is not in that table, so the saving on a real GPU should be larger. Not timed there yet: watch
+  the GPU time of the shadow passes too, since the lists no longer go front to back.
+- Memory: the cubes' shared texture grows to what a frame needs, 64 MB at most, and does not shrink.
+- Picture: `docs/bench/lamp_passes` renders off, on, off, on in one launch with ten kinds of caster under spot, omni,
+  reversed-cull and moving lamps. Off and on each repeat byte
+  for byte. Between them at most 86 of 1.5 million colour values differ by more than 2 of 255 (75 dB, worst kind: many
+  small MultiMesh pieces): edges land on samples a hair differently once a face's projection is mapped into its
+  rectangle, as with the cascades. No Vulkan validation errors.
+
 ## Memory: a pool per light (14 Dec)
 
 The first version made three full-size textures for each of the light's four cascade slots the moment a sun was
@@ -295,3 +345,38 @@ redrawn on alternate frames while the sun and camera hold still) is on by defaul
 "Render Shadows" 4.53 / 4.53 ms on vs 4.91 / 4.91 ms off (-0.38 ms), MultiMesh shadow cull 0.146 vs 0.168 ms; frame
 medians 111.31 / 111.40 vs 111.71 / 111.62 ms. Stills: on vs off as close as on vs on (25.9 dB, wind moves the plants
 between shots); no doubled or lagging far shadow edges at 100% crop.
+
+### Taking turns (23 Dec)
+
+All far cascades were drawn on even frames and none on odd ones, so the saving fell on every second frame and the slower
+one set the 95th percentile. Each now keeps its own frame number, camera and matrices (`KeptCascade`) and is kept or
+redrawn by itself: the first, third.. from `far_cascades_from` on are drawn on even frames, the second, fourth.. on odd
+ones. The draws are the same over two frames. A single far cascade still alternates.
+
+`docs/bench/shadow_cache --cached=0`, objects drawn a frame: mean 2,300 before and 2,299 after, 95th percentile 4,374 and
+3,353. Pictures before and after: 75 to 94 dB uncached.
+
+## What else reshapes a kept caster (23 Dec 2026)
+
+A kept page redraws when a caster's version changes, and the version counted transforms and meshes only. These left the
+old shadow standing until the sun moved, and count now:
+
+- A material parameter, or a global one, that the caster's shape reads. The shader compiler lists what `vertex()` reads
+  when it moves vertices, and what `fragment()` reads when it cuts pixels out (`ShaderData::shadow_inputs`, through the
+  functions they call); setting one of those redraws its casters (`DEPENDENCY_CHANGED_SHADOW_SHAPE`). The camera
+  cut-out's globals do not count: a game sets them every frame, and the cut-out leaves shadows whole. An animated
+  material is left out: it redraws every frame, or its instance declares a bound and calls `bump_motion_version`.
+- Vertices written in place (`mesh_surface_update_vertex_region`; `DEPENDENCY_CHANGED_MESH_VERTICES`, whatever motion
+  bound the instance declares), new shader code, and `TIME` read by `vertex()` only
+  to cut pixels out in `fragment()`.
+- The main camera's distance. Far plants shrink, drop out and grow by it, which their declared sway does not say: a
+  shrub kept at 200 m, where most copies are thinned out, still had that shadow once the camera stood beside it. A
+  caster whose shape reads `MAIN_CAM_INV_VIEW_MATRIX` counts where the camera stands, in steps of 2 m near it and of up
+  to a tenth of the distance beyond 20 m (`_shadow_camera_signature()`): the position, not the distance, for the plants
+  of a block the camera stands in or walks along each have a distance of their own. Landscape3D's ground reads it for relief under a pixel and declares a bound of 0.
+- Fire. PhysXFireSpread3D redraws the plants over the cells whose burnt state moved
+  (`VegetationMotionBound::shape_changed_in()`).
+
+Not seen: a texture rewritten in place under a still material (`bump_motion_version` is for that).
+Test: `tools/raster_switches.py --only sun_cache -- --changes --shots=116,124,132,140,148,156,164,172,180,188`,
+and `--cutout --shots=100,130`, which fails when a kept shadow is drawn again while only the cut-out moves.

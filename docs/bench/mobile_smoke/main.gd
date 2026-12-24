@@ -25,6 +25,7 @@
 #          camera jumps to them, or away, once the lamps' shadow layers are kept, and only the form in range may cast,
 #          while a second camera at the other place draws the same lamps.
 #          near and farform are the pictures to match: the one form, without a range
+#   skyfog, skygi  volumetric fog, and SDFGI, lit by the sky alone
 #   smoke  the smoke shadow of particles in world coordinates, away from the origin; smokelocal the same particles in
 #          the emitter's, which must cast the same shadow
 # The log says how many pipelines were compiled at draw time in the ssao shot, where a new material arrives half way,
@@ -34,6 +35,7 @@
 # Arguments (after --):
 #   --shots=a,b,...  shots to draw (default lit,far,fog,mist,msaa,ssao,glass,screen; sdfgi wants GALLIVM_PERF=nopt on lavapipe)
 #   --frames=N       frames per shot before its still (default 24)
+#   --uncached       the lights keep no still part of their shadows (mobile/cached_shadows off), and nothing moves
 #   --out=PREFIX     stills PREFIX_<shot>.png (default user://mobile_smoke)
 extends Node3D
 
@@ -152,6 +154,7 @@ func _ready() -> void:
 	swaying.mesh = CylinderMesh.new()
 	swaying.material_override = sm
 	swaying.position = Vector3(2.0, 1.0, 1.0)
+	swaying.visible = not _args.has("uncached") # it has the lamps draw their shadows again every frame
 	add_child(swaying)
 
 	# A decal with a generated texture (no image files in the repository).
@@ -375,19 +378,25 @@ func _next_shot() -> void:
 	_shot += 1
 	_frame = 0
 	if _shot >= _shots.size():
+		# The sky read back, as water mirrors it and LightmapGI bakes with it: PREFIX_skybake.png
+		var sky := RenderingServer.sky_bake_panorama(_env.sky.get_rid(), 1.0, false, Vector2i(64, 32)) as Image
+		if sky:
+			sky.convert(Image.FORMAT_RGB8)
+			sky.save_png(_arg("out", "user://mobile_smoke") + "_skybake.png")
 		print("MOBILE_SMOKE done %s" % RenderingServer.get_current_rendering_method())
 		get_tree().quit()
 		return
 	var s := _shots[_shot]
 	_cam.look_at_from_position(Vector3(0, 2.0, 5.5), Vector3(0, 0.6, -1.0))
-	_env.volumetric_fog_enabled = s in ["fog", "mist"]
+	_env.volumetric_fog_enabled = s in ["fog", "mist", "skyfog"]
+	_env.volumetric_fog_ambient_inject = 1.0 if s == "skyfog" else 0.0
 	_env.volumetric_fog_density = 0.0 if s == "mist" else 0.03
 	# A low sun alone: casters in the near cascades, and the boxes' shadows in the far ones.
 	_sun.rotation_degrees.x = -20.0 if s == "far" else -50.0
 	_sun.directional_shadow_max_distance = 25.0 if s == "far" else 100.0
 	ProjectSettings.set_setting("rendering/lights_and_shadows/mobile/cached_shadows", s != "far" and not _args.has("uncached"))
-	_omni.visible = s != "far"
-	_spot.visible = s != "far"
+	_omni.visible = not s in ["far", "skyfog", "skygi"]
+	_spot.visible = _omni.visible
 	if _mist:
 		_mist.visible = s == "mist"
 	_glass.visible = s == "glass"
@@ -408,14 +417,14 @@ func _next_shot() -> void:
 	_env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE if s == "glow" else Environment.GLOW_BLEND_MODE_SCREEN
 	_env.glow_intensity = 2.5 if s == "glow" else 0.3
 	_env.background_energy_multiplier = 0.1 if s == "glow" else 1.0
-	_sun.visible = not (s in ["glow", "formsnear", "formsfar", "near", "farform"]) # The lamps' shadows alone.
+	_sun.visible = not (s in ["glow", "formsnear", "formsfar", "near", "farform", "skyfog", "skygi"]) # The lamps' shadows alone.
 	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if s == "fxaa" else (Viewport.SCREEN_SPACE_AA_SMAA if s == "smaa" else Viewport.SCREEN_SPACE_AA_DISABLED)
 	_attributes.dof_blur_near_enabled = s == "dof"
 	_attributes.dof_blur_far_enabled = s == "dof"
 	_cam.attributes = _attributes if s == "dof" else null
 	_cam.compositor = _compositor if s == "effect" else null
 	_env.ssao_enabled = s in ["ssao", "glass", "cutout", "wire"]
-	_env.sdfgi_enabled = s == "sdfgi"
+	_env.sdfgi_enabled = s in ["sdfgi", "skygi"]
 	get_viewport().msaa_3d = Viewport.MSAA_4X if s in ["msaa", "glass"] else Viewport.MSAA_DISABLED
 
 func _process(_delta: float) -> void:
