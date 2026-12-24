@@ -29,12 +29,15 @@ document.querySelector('.side a.on')?.scrollIntoView({ block: 'center' });
 const box = document.querySelector('[data-lightbox]');
 const boxImg = box.querySelector('img');
 const boxCap = box.querySelector('p');
+const boxVid = box.querySelector('video');
 function openBox(img) {
+  boxImg.hidden = false; boxVid.hidden = true;
   boxImg.src = img.dataset.full || img.currentSrc || img.src;
   boxImg.alt = img.alt;
   const host = img.closest('.pair') || img;
+  const shot = img.closest('.h-shot');
   const cap = host.closest('p')?.nextElementSibling || host.nextElementSibling;
-  boxCap.textContent = cap && cap.querySelector && cap.querySelector('em:only-child') ? cap.textContent : img.alt;
+  boxCap.textContent = shot ? shot.dataset.cap : cap && cap.querySelector && cap.querySelector('em:only-child') ? cap.textContent : img.alt;
   box.showModal();
 }
 document.querySelectorAll('.content img').forEach((img) => {
@@ -45,7 +48,17 @@ document.querySelectorAll('.content img').forEach((img) => {
   img.addEventListener('click', open);
   img.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
 });
-box.addEventListener('click', () => box.close());
+// The home hero's clips open larger too, from the moment that was tapped.
+document.querySelectorAll('.h-shot video').forEach((v) => v.addEventListener('click', () => {
+  boxImg.hidden = true; boxVid.hidden = false;
+  boxVid.poster = v.poster; boxVid.src = v.currentSrc || v.querySelector('source').src;
+  boxVid.currentTime = v.currentTime;
+  boxCap.textContent = v.closest('.h-shot').dataset.cap;
+  box.showModal();
+  boxVid.play().catch(() => {});
+}));
+box.addEventListener('click', (e) => { if (e.target !== boxVid) box.close(); });
+box.addEventListener('close', () => { boxVid.pause(); boxVid.removeAttribute('src'); boxVid.load(); });
 
 // Search (Pagefind, loaded on first use)
 const searchBox = document.querySelector('[data-searchbox]');
