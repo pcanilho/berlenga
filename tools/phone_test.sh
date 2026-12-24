@@ -236,7 +236,10 @@ do_run() {
 	[ -f "$out/memory.txt" ] && echo "most memory: $(grep -oE '[0-9]+' "$out/memory.txt" | sort -n | tail -1) KB"
 	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over $limit s"
 	! grep -q "PHONE_SCENE $name FAIL" "$out/log.txt" || die "the scene failed"
-	if grep -qE "E/godot *\([ 0-9]+\): ((SHADER|SCRIPT|USER) )?ERROR" "$out/log.txt"; then
+	# (A processor that plays the GPU can take over 10 s for a submission. The engine reports that as an error, with the
+	# passes it was at; here the scene has ended by itself since. A lost device stops the engine.)
+	if grep -E "E/godot *\([ 0-9]+\): ((SHADER|SCRIPT|USER) )?ERROR" "$out/log.txt" |
+			grep -qvE "ERROR: (GPU wait: .* and the device was not lost|.*[Bb]readcrumb)"; then
 		die "errors in the log"
 	fi
 	echo "finished in $SECONDS s"
