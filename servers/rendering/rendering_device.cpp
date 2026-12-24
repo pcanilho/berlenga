@@ -10423,7 +10423,7 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	frames[frame].index = Engine::get_singleton()->get_frames_drawn();
 }
 
-void RenderingDevice::_end_frame() {
+void RenderingDevice::_end_frame(bool p_frame_goes_on) {
 	if (draw_list.active) {
 		ERR_PRINT("Found open draw list at the end of the frame, this should never happen (further drawing will likely not work).");
 	}
@@ -10444,6 +10444,11 @@ void RenderingDevice::_end_frame() {
 	_submit_transfer_barriers(command_buffer);
 
 	GodotProfileZoneGrouped(_profile_zone, "draw_graph.end");
+	if (p_frame_goes_on) {
+		draw_graph.carry_discardable_attachments();
+	} else {
+		draw_graph.clear_carried_attachments();
+	}
 	// RD_FULL_BARRIERS=1: every level waits for all earlier work (a test for a missing dependency: frames that change
 	// with it point at one).
 	static const bool full_barriers_env = OS::get_singleton()->get_environment("RD_FULL_BARRIERS").to_int() != 0;
@@ -10716,7 +10721,7 @@ void RenderingDevice::_stall_for_previous_frames() {
 
 void RenderingDevice::_flush_and_stall_for_all_frames(bool p_begin_frame) {
 	_stall_for_previous_frames();
-	_end_frame();
+	_end_frame(p_begin_frame);
 	_execute_frame(false);
 
 	if (p_begin_frame) {
