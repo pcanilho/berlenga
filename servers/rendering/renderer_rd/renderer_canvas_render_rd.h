@@ -36,6 +36,7 @@
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/shaders/canvas.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/canvas_occlusion.glsl.gen.h"
+#include "servers/rendering/renderer_rd/storage_rd/canvas_geometry_pool.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -244,18 +245,34 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 	/**** POLYGONS ****/
 	/******************/
 
+	static constexpr uint32_t POLYGON_VERTEX_PAGE_BYTES = 256 * 1024;
+	static constexpr uint32_t POLYGON_INDEX_PAGE_BYTES = 128 * 1024;
+
+	// The arrays a polygon has; the others are a default value that does not repeat.
+	enum PolygonFormat {
+		POLYGON_FORMAT_COLORS = 1,
+		POLYGON_FORMAT_UVS = 2,
+		POLYGON_FORMAT_BONES = 4,
+		POLYGON_FORMAT_MAX = 8,
+	};
+
 	struct PolygonBuffers {
-		RD::VertexFormatID vertex_format_id;
-		RID vertex_buffer;
-		RID vertex_array;
-		RID index_buffer;
-		RID indices;
+		uint32_t format = 0; // PolygonFormat bits.
+		uint32_t vertex_count = 0;
 		uint32_t primitive_count = 0;
+		// A page of the pools below, or with no allocation the polygon's own.
+		RID vertex_buffer;
+		RID index_buffer;
+		CanvasGeometryPool::Allocation vertices;
+		CanvasGeometryPool::Allocation indices;
 	};
 
 	struct {
 		HashMap<PolygonID, PolygonBuffers> polygons;
 		PolygonID last_id;
+		RD::VertexFormatID formats[POLYGON_FORMAT_MAX];
+		CanvasGeometryPool vertex_pool;
+		CanvasGeometryPool index_pool;
 	} polygon_buffers;
 
 	/********************/

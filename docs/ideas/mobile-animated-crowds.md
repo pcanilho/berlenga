@@ -193,21 +193,22 @@ ones by LOD and `_upload_crowds()` streams the list:
 Match against skeletons, llvmpipe, 640x360: 9 figures 52.93 dB, 50% walk to run blend 42.81 dB, 256 figures 46.51 dB,
 from inside a 256-figure crowd 41.56 and 46.51 dB (two moments). Tightening the shadow cull changed no pixel.
 
-1,024 figures, every one animating, mean of the last 15 of 30 frames, two runs (llvmpipe does the vertex work on the CPU, so
-read the times as relative):
+1,024 figures, every one animating, median frame over 20 frames after a 2 s warm-up, two runs (llvmpipe does the vertex work
+on the CPU, so read the times as relative):
 
 | camera | mode | frame | GPU | triangles | draw calls |
 |---|---|---|---|---|---|
-| in front | animated MultiMesh | 175-193 ms | 129-144 ms | 0.73-0.77 M | 14 |
-| in front | Skeleton3D each | 260-288 ms | 137-148 ms | 0.71-0.75 M | 2,144-2,276 |
-| in front | unanimated MultiMesh | 309-347 ms | 246-263 ms | 2.43 M | 7 |
-| in the crowd (`--inside`) | animated MultiMesh | 189-201 ms | 148-161 ms | 1.08 M | 14 |
-| in the crowd | Skeleton3D each | 228-236 ms | 137-151 ms | 1.02-1.05 M | 1,127-1,166 |
-| in the crowd | unanimated MultiMesh | 467-485 ms | 360-372 ms | 6.52-6.75 M | 8 |
+| in front | animated MultiMesh | 160-178 ms | 142-157 ms | 0.75 M | 14 |
+| in front | Skeleton3D each | 205-267 ms | 135-156 ms | 0.73-0.74 M | 2,210 |
+| in front | unanimated MultiMesh | 309-326 ms | 284-287 ms | 2.49 M | 7 |
+| in the crowd (`--inside`) | animated MultiMesh | 181-199 ms | 173-176 ms | 1.10 M | 14 |
+| in the crowd (`--inside`) | Skeleton3D each | 201-221 ms | 148-158 ms | 1.03 M | 1,149 |
+| in the crowd (`--inside`) | unanimated MultiMesh | 493-544 ms | 460-490 ms | 6.64 M | 8 |
 
-GPU time is on par with separate skeletons; the frame gain is the draw calls and skeleton updates.
+GPU time is on par with separate skeletons here, a little above from inside the crowd; the frame gain is the draw calls and
+skeleton updates, and from inside it is small. On a graphics card the gap is far wider, below.
 
-A graphics card run has still to say where that lands on real hardware. Not run in a browser yet.
+Not run in a browser yet.
 
 ## Path tracing (23 Dec)
 
@@ -285,25 +286,54 @@ and 0.5 s), PSNR of the frame:
 - Per-instance cull on Mobile (`BERLENGA_MM_CULL_STATS=1`, 256 figures): 5 jobs, 1,268 of 1,280 instance-views drawn
   over three LOD bands, the same as the unanimated MultiMesh of the same figures.
 
-Cost, every figure animating, mean of the last 15 of 30 frames, one run (lavapipe runs the GPU work on the CPU, so read the
-times as relative):
+Cost, every figure animating, over 20 frames after a 2 s warm-up, one run (lavapipe runs the GPU work on the CPU, so read the
+times as relative). Frame is the median time from one frame to the next, with everything in it:
 
 | renderer | figures | mode | render CPU | GPU | frame | draw calls |
 |---|---|---|---|---|---|---|
-| Mobile | 256 | unanimated MultiMesh (floor) | 0.36 ms | 98 ms | 144 ms | 2 |
-| Mobile | 256 | animated MultiMesh | 0.39 ms | 106 ms | 155 ms | 2 |
-| Mobile | 256 | Skeleton3D each | 1.76 ms | 102 ms | 162 ms | 257 |
-| Mobile | 1,024 | unanimated MultiMesh (floor) | 0.37 ms | 116 ms | 172 ms | 2 |
-| Mobile | 1,024 | animated MultiMesh | 0.41 ms | 124 ms | 182 ms | 2 |
-| Mobile | 1,024 | Skeleton3D each | 8.46 ms | 202 ms | 291 ms | 1,023 |
-| Forward+ | 256 | unanimated MultiMesh (floor) | 0.57 ms | 147 ms | 189 ms | 2 |
-| Forward+ | 256 | animated MultiMesh | 0.58 ms | 166 ms | 208 ms | 2 |
-| Forward+ | 256 | Skeleton3D each | 2.82 ms | 151 ms | 210 ms | 257 |
-| Forward+ | 1,024 | unanimated MultiMesh (floor) | 0.58 ms | 158 ms | 220 ms | 2 |
-| Forward+ | 1,024 | animated MultiMesh | 0.63 ms | 172 ms | 239 ms | 2 |
-| Forward+ | 1,024 | Skeleton3D each | 8.40 ms | 252 ms | 340 ms | 1,023 |
+| Mobile | 256 | unanimated MultiMesh | 0.32 ms | 115 ms | 128 ms | 2 |
+| Mobile | 256 | animated MultiMesh | 0.36 ms | 131 ms | 134 ms | 2 |
+| Mobile | 256 | Skeleton3D each | 1.78 ms | 116 ms | 125 ms | 257 |
+| Mobile | 1,024 | unanimated MultiMesh | 0.32 ms | 129 ms | 115 ms | 2 |
+| Mobile | 1,024 | animated MultiMesh | 0.35 ms | 137 ms | 142 ms | 2 |
+| Mobile | 1,024 | Skeleton3D each | 6.67 ms | 203 ms | 226 ms | 1,023 |
+| Forward+ | 256 | unanimated MultiMesh | 0.67 ms | 174 ms | 192 ms | 2 |
+| Forward+ | 256 | animated MultiMesh | 0.78 ms | 176 ms | 202 ms | 2 |
+| Forward+ | 256 | Skeleton3D each | 2.27 ms | 168 ms | 195 ms | 257 |
+| Forward+ | 1,024 | unanimated MultiMesh | 0.61 ms | 178 ms | 199 ms | 2 |
+| Forward+ | 1,024 | animated MultiMesh | 0.67 ms | 183 ms | 192 ms | 2 |
+| Forward+ | 1,024 | Skeleton3D each | 7.24 ms | 276 ms | 325 ms | 1,023 |
 
-At 256 figures the crowd takes a little more GPU time than the skeletons; it pulls ahead at 1,024. The render CPU column leaves out the
-skeletons' main-thread updates, the frame column holds them.
+At 256 figures the crowd gains nothing here; it pulls ahead at 1,024. Runs of the same mode differ by up to a fifth.
+
+RTX 4090, 1,024 figures, 1920x1080 (23 Dec, tree 86980a23, mean over 150 frames):
+
+| renderer | mode | render CPU | GPU | draw calls |
+|---|---|---|---|---|
+| Mobile | unanimated MultiMesh | 0.130 ms | 0.213 ms | 2 |
+| Mobile | animated MultiMesh | 0.135 ms | 0.309 ms | 2 |
+| Mobile | Skeleton3D each | 2.644 ms | 0.746 ms | 1,023 |
+| Forward+ | unanimated MultiMesh | 0.206 ms | 0.565 ms | 2 |
+| Forward+ | animated MultiMesh | 0.226 ms | 0.670 ms | 2 |
+| Forward+ | Skeleton3D each | 3.509 ms | 1.060 ms | 1,023 |
+| Compatibility | unanimated MultiMesh | 0.292 ms | 0.400 ms | 7 |
+| Compatibility | animated MultiMesh | 0.498 ms | 0.385 ms | 9 |
+| Compatibility | Skeleton3D each | 16.455 ms | 15.000 ms | 2,210 |
+| Compatibility, in the crowd | animated MultiMesh | 0.484 ms | 0.234 ms | 8 |
+| Compatibility, in the crowd | Skeleton3D each | 7.555 ms | 6.772 ms | 1,146 |
+
+- Picture match there, 9 figures: 59.40 dB on Mobile, 57.35 dB on Forward+.
+- The GPU column is the viewport's timer. The pose pass runs ahead of it, so its cost is not in there yet; `gpu_all_ms` in the
+  bench now holds it.
+- Animating costs about 0.10 ms of GPU time over the unanimated crowd on Mobile and Forward+, before the pose pass. The
+  likely cause is skinning in the vertex shader, once for the camera and for each shadow. A launch with the clocks frozen
+  (`--time=0.4 --warmup=2`) will tell it from the rest.
+- That run has no usable frame time. The bench read `Performance.TIME_PROCESS`, the slowest frame of the last whole second:
+  its 300 frames were over so soon that it held a start-up hitch. The bench now times each frame after a warm-up.
+
+`docs/bench/crowds/states.tscn` (23 Dec, in the precheck) puts 25 changes through a crowd on screen (clip, blend, rate, count,
+materials, eight-weight meshes, lamp shadows and others) and compares each with skeletons or a fresh crowd, on all three
+renderers. It found eight-weight crowds invisible on Forward+ and Mobile (the vertex layout counted four weights) and
+lamps' shadows standing still on Compatibility (the bones were written without telling the lights).
 
 Phone timing (the issue's 500-1,000 figures at 60 fps on a mid-range phone) waits for a device run.

@@ -1268,6 +1268,7 @@ public:
 		// shaderStorageImageWriteWithoutFormat, Metal read-write texture tier 2): shaders written for desktop GPUs, such as
 		// PhysX Flow's, need it on phones.
 		SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT,
+		SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV, // Shader execution reordering through the NV extension (GL_NV_shader_invocation_reorder).
 	};
 
 	enum SubgroupOperations {

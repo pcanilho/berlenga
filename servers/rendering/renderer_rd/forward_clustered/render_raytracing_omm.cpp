@@ -31,6 +31,7 @@
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererSceneRenderImplementation;
@@ -413,6 +414,8 @@ void RenderRaytracing::_omm_process() {
 		omm_pyramids.erase(texture);
 	}
 
+	perf_feature_set(PERF_RT_OMM_SURFACES, omm_entries.size());
+	perf_feature_set(PERF_RT_OMM_KNOWN_PERCENT, omm_stats.known + omm_stats.unknown > 0 ? int64_t(100 * uint64_t(omm_stats.known) / (uint64_t(omm_stats.known) + uint64_t(omm_stats.unknown))) : 0);
 	if (OS::get_singleton()->is_stdout_verbose() && frames_drawn % 300 == 0 && !omm_entries.is_empty()) {
 		const double coverage = omm_stats.known + omm_stats.unknown > 0 ? double(omm_stats.known) / double(omm_stats.known + omm_stats.unknown) : 0.0;
 		print_line(vformat("RT: opacity micromaps: %d live, %d baked and %d failed over the run, %d queued, %d in flight; %d KB of micromaps (%d KB live, %d over budget), %d descriptors for %d primitives (%d special); %d BLASes made; micro-triangles %d known and %d unknown (coverage %.4f).", omm_entries.size(), omm_stats.baked, omm_stats.failed, omm_queue.size(), omm_pending.size(), omm_stats.micromap_bytes / 1024, omm_live_bytes / 1024, omm_stats.over_budget, omm_stats.descriptors, omm_stats.primitives, omm_stats.special_primitives, omm_stats.blases, omm_stats.known, omm_stats.unknown, coverage));

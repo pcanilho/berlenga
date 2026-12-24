@@ -37,7 +37,8 @@ class ScreenSpaceShadows {
 		float bilinear_threshold;
 		float shadow_contrast;
 		uint32_t ignore_edge_pixels;
-		uint32_t pad[2];
+		float orthogonal_depth_scale;
+		uint32_t pad;
 	};
 
 	ScreenSpaceShadowsShaderRD shader;

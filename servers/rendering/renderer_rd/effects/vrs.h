@@ -113,10 +113,12 @@ public:
 	VRS();
 	~VRS();
 
-	void copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multiview = false);
+	void copy_vrs(RID p_source_rd_texture, RID p_dest_framebuffer, bool p_multiview = false, const Rect2i &p_region = Rect2i());
 
 	Size2i get_vrs_texture_size(const Size2i p_base_size) const;
-	void update_vrs_texture(RID p_vrs_fb, RID p_render_target);
+	// p_region is the part of the rate image to lay the source over (empty: all of it), p_relayout repeats a copy that the
+	// update mode would skip. Returns true if the rate image was written.
+	bool update_vrs_texture(RID p_vrs_fb, RID p_render_target, const Rect2i &p_region = Rect2i(), bool p_relayout = false);
 
 	// Berlenga: Adaptive mode. Only renderers that run both passes every frame enable it (Forward+); elsewhere a
 	// viewport in Adaptive mode gets no rate attachment.

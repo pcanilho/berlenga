@@ -80,6 +80,7 @@ private:
 	RSE::ViewportVRSMode vrs_mode = RSE::VIEWPORT_VRS_DISABLED;
 	uint64_t vrs_adaptive_analysed_frame = UINT64_MAX; // Berlenga: the RD frame whose image RB_VRS_ADAPTIVE_TILES holds.
 	Size2i vrs_adaptive_analysed_size; // And the render size that frame drew.
+	Size2i vrs_render_size; // The render size the rate image is laid out for (dynamic resolution); zero until written, -1 when the image was remade since.
 
 	// Our render target represents our final destination that we display on screen.
 	RID render_target;
@@ -216,6 +217,8 @@ public:
 	}
 	uint64_t get_vrs_adaptive_analysed_frame() const { return vrs_adaptive_analysed_frame; }
 	Size2i get_vrs_adaptive_analysed_size() const { return vrs_adaptive_analysed_size; }
+	void set_vrs_render_size(const Size2i &p_size) { vrs_render_size = p_size; }
+	Size2i get_vrs_render_size() const { return vrs_render_size; }
 
 	void cleanup();
 	virtual void configure(const RenderSceneBuffersConfiguration *p_config) override;

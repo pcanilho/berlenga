@@ -12,6 +12,12 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="get_drawn_strand_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many of the groom's strands the last step placed and drew (see [member lod_strands_per_pixel]), or [code]0[/code] while the hair is drawn by thick strands alone (see [method is_drawing_cards]).
+			</description>
+		</method>
 		<method name="get_screen_size" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -26,7 +32,7 @@
 		</method>
 		<method name="reset_simulation">
 			<description>
-				Puts every strand back in its groomed pose on the head, at rest. Call it after teleporting the character.
+				Puts every strand back in its groomed pose on the head, at rest. Call it after moving the character by less than [member teleport_distance] in one go.
 			</description>
 		</method>
 	</methods>
@@ -111,7 +117,7 @@
 			How strongly each segment keeps its groomed angle to its parent, so bends, waves and curls stay in (TressFX's local shape constraint; halved and capped at 0.95 inside, as TressFX does). [code]0[/code] hangs like rope.
 		</member>
 		<member name="lod_enabled" type="bool" setter="set_lod_enabled" getter="is_lod_enabled" default="true">
-			Distance level of detail, as AMD TressFX: between [member lod_start_distance] and [member lod_end_distance] from the camera, the rasterizer draws a shrinking random share of the strands, down to [member lod_strand_ratio], and widens the rest so the hair keeps its opacity. Far away, strands are thinner than a pixel, so fewer, wider ones look the same for less fill. The simulation and the path tracer always keep every strand at its real width. Off, every strand is drawn at any distance.
+			Level of detail by size on screen and by distance. By size: only as many strands as the picture can show are placed, shadowed, sorted and drawn (see [member lod_strands_per_pixel]). By distance, as AMD TressFX: between [member lod_start_distance] and [member lod_end_distance] from the camera, the rasterizer draws a shrinking share of the strands, down to [member lod_strand_ratio]. The rasterizer uses the fewer of the two; the path tracer goes by size alone. The strands drawn are an even random subset, widened so the hair keeps its opacity. The guide strands, which carry the movement, always simulate in full, so the hair moves the same at any level. Off, every strand is drawn at any size and distance.
 		</member>
 		<member name="lod_end_distance" type="float" setter="set_lod_end_distance" getter="get_lod_end_distance" default="12.0">
 			The camera distance (metres, to this node) at and beyond which only [member lod_strand_ratio] of the strands are drawn.
@@ -121,6 +127,9 @@
 		</member>
 		<member name="lod_strand_ratio" type="float" setter="set_lod_strand_ratio" getter="get_lod_strand_ratio" default="0.25">
 			The share of the strands drawn at [member lod_end_distance] and beyond, each widened by its inverse.
+		</member>
+		<member name="lod_strands_per_pixel" type="float" setter="set_lod_strands_per_pixel" getter="get_lod_strands_per_pixel" default="16.0">
+			How many strands cross each pixel of the hair on average when it is small on screen, in the viewport that shows it largest. Beyond that, strands add cost and no detail, so the rest are left out and those drawn are widened (at least 1024 are kept). A close-up asks for more strands than the groom has and draws them all. The path tracer changes the count in a few large steps, one hair in the scene a frame, as each step builds a new acceleration structure. Hair with lying [member snow] or a [member render_material] with its own shader keeps every strand. [code]0[/code] turns this off. See also [method get_drawn_strand_count].
 		</member>
 		<member name="max_speed" type="float" setter="set_max_speed" getter="get_max_speed" default="12.0">
 			The fastest a point may move, in m/s, so a sudden jump of the head doesn't fling the hair.
@@ -147,7 +156,7 @@
 			Where a groomed strand runs straight, the strands are drawn (raster and path traced) through fewer of its points: Douglas-Peucker on the groomed strand, as Unreal Engine's groom decimation, keeping every point the strand would otherwise stray from by more than this share of [member root_width]. Below a strand's own width the drawn hair looks the same, with fewer triangles for the path tracer to refit and fewer vertices to shade. Every point still simulates. Wavy, curly and frizzy grooms keep most of their points. [code]0[/code]: every point is drawn.
 		</member>
 		<member name="simulating" type="bool" setter="set_simulating" getter="is_simulating" default="true">
-			When off, the strands hold their last pose relative to the head.
+			When off, the strands hold their last pose relative to the head, all of them drawn at any size and distance (see [member lod_enabled]).
 		</member>
 		<member name="snow" type="float" setter="set_snow" getter="get_snow" default="0.0">
 			How much snow lies on the hair: [code]0[/code] none, [code]1[/code] as much as [member snow_capacity] holds. It settles on the top layer, where no hair above shields it, and on the side the wind drives it at; each covered strand point carries a small white clump of crystals. Set by snowfall when [member weather_wetting] is on (snow is caught more slowly as the load fills), it melts above freezing and from the head's warmth, and the melt water wets the hair. Can be set directly.
@@ -170,6 +179,9 @@
 		<member name="sun_bleaching" type="float" setter="set_sun_bleaching" getter="get_sun_bleaching" default="0.0">
 			How much sunlight has lightened the hair, from [code]0[/code] (none) to [code]1[/code]. Light breaks the dark melanin (eumelanin) down faster than the red (pheomelanin), so the lengths that have grown out longest, toward the tips, turn lighter and warmer, from about a fifth of the way down.
 		</member>
+		<member name="teleport_distance" type="float" setter="set_teleport_distance" getter="get_teleport_distance" default="3.0">
+			How far the head may move in one frame at 60 FPS, in metres, before it counts as put somewhere else (up to three times as far in longer frames): the strands then start over in their groomed pose there, as with [method reset_simulation]. [code]0[/code] turns this off.
+		</member>
 		<member name="tip_width" type="float" setter="set_tip_width" getter="get_tip_width" default="0.0001">
 			The width of a strand at the tip, in metres.
 		</member>
@@ -183,13 +195,13 @@
 			Use the world's gravity (from the physics settings) instead of [member fixed_gravity].
 		</member>
 		<member name="volume_enabled" type="bool" setter="set_volume_enabled" getter="is_volume_enabled" default="true">
-			Strands push and drag on each other through a grid around the groom, as Petrovic, Henne and Anderson 2005 (Pixar): each frame the guide strands' density and velocity are gathered into 32 cells a side, and every point is pulled toward its neighbours' mean velocity ([member volume_friction]) and pushed out of hair packed denser than the groom ([member volume_stiffness]). The hair keeps its volume when it falls or blows instead of packing flat, and moves as a mass rather than as loose strands. Off: strands pass through each other, as before.
+			Strands push and drag on each other through a grid around the groom, as Petrovic, Henne and Anderson 2005 (Pixar): each substep the guide strands' density and velocity are gathered into 32 cells a side, and every point is pulled toward its neighbours' mean velocity ([member volume_friction]) and pushed out of hair packed denser than the groom ([member volume_stiffness]). The hair keeps its volume when it falls or blows instead of packing flat, and moves as a mass rather than as loose strands. Off: strands pass through each other, as before.
 		</member>
 		<member name="volume_friction" type="float" setter="set_volume_friction" getter="get_volume_friction" default="0.2">
 			How much each point takes up its neighbours' mean velocity, per 1/60 s. Higher makes the hair move more as one mass.
 		</member>
 		<member name="volume_stiffness" type="float" setter="set_volume_stiffness" getter="get_volume_stiffness" default="1.0">
-			How hard hair packed denser than the groom pushes apart, in m²/s² per unit of excess density. Higher keeps more volume.
+			How hard hair packed denser than the groom pushes apart, in m²/s² per unit of excess density. Higher keeps more volume, up to a bound that keeps the simulation stable: small grooms, few [member substeps] and a low frame rate lower it.
 		</member>
 		<member name="vsp_accel_threshold" type="float" setter="set_vsp_accel_threshold" getter="get_vsp_accel_threshold" default="50.0">
 			The root acceleration, in m/s², above which the hair is carried with the head entirely ([member vsp_coeff] taken as [code]1[/code]), so a very fast turn doesn't overstretch it.

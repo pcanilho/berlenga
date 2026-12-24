@@ -212,6 +212,9 @@ bool instance_state_valid_half(bool p_previous, float p_time) {
 	if (!sc_multimesh()) {
 		return false;
 	}
+	if (sc_instance_state_valid()) {
+		return true; // Known when the draw was recorded.
+	}
 	vec4 h = instance_states.data[0];
 	return h.y > 0.0 && float(INSTANCE_INDEX) < h.y && (p_previous ? h.z : h.w) == p_time;
 }
@@ -250,12 +253,10 @@ VS_OUT(9, float, dp_clip)
 #endif
 
 VS_OUT_FLAT(10, uint, instance_index_interp)
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+#ifdef SHADOW_VIEWS_USED
 // Single-pass cascades: the cascade this vertex is drawn into, and the clip planes of its rectangle of the atlas.
 VS_OUT_FLAT(13, uint, shadow_view_interp) // 13 is vertex lighting's, never in depth; 15 on are varyings
-#ifndef VS_IN_FRAGMENT
 out float gl_ClipDistance[4];
-#endif
 #endif
 
 #ifdef MODE_VISIBILITY_IDS
@@ -282,13 +283,32 @@ ivec3 multiview_uv(ivec2 uv) {
 VS_OUT(11, vec4, combined_projected)
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// As the fragment stage's: a screen or depth texture read in vertex() too, with dynamic resolution.
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv * share, share - 0.5 * scene_data_block.data.screen_pixel_size);
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {
 	return uv;
 }
 #endif //USE_MULTIVIEW
+
+#ifndef VS_IN_FRAGMENT
+// The shader compiler wraps every screen and depth texture lookup of a screen-reading material for two-layer refraction
+// (scene_forward_clustered.glsl), those in vertex() too: here they read the opaque copy.
+#if defined(MODE_RENDER_SDF) || defined(USE_MULTIVIEW)
+#define color_buffer_peel color_buffer
+#endif
+bool peel_screen_ok(vec2 uv) {
+	return false;
+}
+vec4 peel_depth_merge(vec2 uv, vec4 depth) {
+	return depth;
+}
+#endif // !VS_IN_FRAGMENT
 
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
 VS_OUT(12, vec4, diffuse_light_interp)
