@@ -185,7 +185,8 @@ func _place_camera(p_shot: String, p_frame: int) -> void:
 	var at := Vector3(0.4, 1.5, 3.2)
 	var yaw := 0.0
 	if p_shot == "turn":
-		yaw = 1.5 * p_frame # Degrees a frame: 90 a second at 60 Hz.
+		# Degrees a frame: 90 a second at 60 Hz. Counted back from the rates' frame, so the surfaces are in view in both pictures.
+		yaw = 1.5 * (p_frame - int(_arg("frames", "12")) - SETTLE + 11)
 	elif p_shot == "move":
 		at += Vector3(0.08, 0.0, -0.05) * p_frame # 5.7 m/s at 60 Hz.
 	_cam.position = at
@@ -211,6 +212,14 @@ func _process(_delta: float) -> void:
 		_judge(shot, get_viewport().get_texture().get_image())
 		_next_shot()
 
+# Kept surface two pixels up, down, left and right as well: an upscaler blends a surface's rim with what is beside it.
+func _inside(p_data: PackedByteArray, p_at: int, p_row: int) -> bool:
+	for step: int in [-2 * p_row, -6, 6, 2 * p_row]:
+		var i := p_at + step + 2
+		if i < 0 or i >= p_data.size() or p_data[i] < 204: # sRGB of 0.6.
+			return false
+	return true
+
 func _judge(p_shot: String, p_rates: Image) -> void:
 	p_rates.convert(Image.FORMAT_RGB8)
 	p_rates.save_png("%s_%s_rates.png" % [_arg("out", "user://mobile_vrs"), p_shot])
@@ -232,7 +241,7 @@ func _judge(p_shot: String, p_rates: Image) -> void:
 		count[key] = count.get(key, 0) + 1
 		if c.b > 0.3 and c.b < 0.5 and w * h > 1:
 			_cut_coarse = true
-		if c.b > 0.6:
+		if c.b > 0.6 and _inside(data, i, p_rates.get_width() * 3):
 			kept += 1
 			kept_coarse += 1 if w * h > 1 else 0
 	var line := "MOBILE_VRS %s" % p_shot

@@ -5,7 +5,7 @@ name: Shading rates (WARP)
 on:
   push:
     branches: ["claude/mobile-adaptive-vrs-*"]
-    paths: [".github/workflows/vrs-warp.yml", "docs/bench/mobile_vrs/**", "docs/bench/phone_ground/**", "tools/vrs_compare.py", "servers/**", "drivers/d3d12/**"]
+    paths: [".github/workflows/vrs-warp.yml", "docs/bench/mobile_vrs/**", "tools/vrs_compare.py", "servers/**", "drivers/d3d12/**"]
   workflow_dispatch:
 
 permissions:
@@ -69,24 +69,18 @@ jobs:
             local name=$1 method=$2 sensitivity=$3 shots=$4
             shift 4
             printf '[rendering]\n\nvrs/adaptive_sensitivity=%s\n' "$sensitivity" > $scene/override.cfg
-            timeout 1500 "$godot" --verbose --path $scene --rendering-driver d3d12 --rendering-method "$method" --audio-driver Dummy --resolution 960x540 --fixed-fps 60 \
+            timeout 1500 "$godot" --path $scene --rendering-driver d3d12 --rendering-method "$method" --audio-driver Dummy --resolution 960x540 --fixed-fps 60 \
               -- --shots="$shots" --no-depth-test --frames=60 --out="$(cygpath -m "$PWD")/out/$name" "$@" > "out/$name.log" 2>&1 || status=1
             grep -E "MOBILE_VRS|PHONE_SCENE|ERROR|DYNRES" "out/$name.log" | sort | uniq -c | sort -k2,2 -s | head -40 || true
           }
-          # Without a depth test: WARP stops in every draw that has one under a rate image (docs/bench/d3d12_rates).
-          # The debug layer first: what Direct3D itself says about the still.
-          for method in mobile forward_plus; do
-            timeout 900 "$godot" --verbose --gpu-validation --path $scene --rendering-driver d3d12 --rendering-method $method --audio-driver Dummy --resolution 960x540 --fixed-fps 60 \
-              -- --shots=still --frames=3 --no-depth-test --out="$(cygpath -m "$PWD")/out/debug_$method" > out/debug_$method.log 2>&1 || true
-            grep -vE "^Shader '|couldn't map|STATE_CREATION|Create ID3D12" out/debug_$method.log | cut -c1-400 | sort | uniq -c | sort -rn | head -30
-          done
+          # Without a depth test: WARP stops in every draw that has one under a rate image (#822).
           all=still,turn,msaa,glow,glass
           for method in mobile forward_plus; do
             draw ${method}_on $method 0.025 $all --expect-coarse
             draw ${method}_off $method 0 $all
             BERLENGA_DYNRES_FORCE=0.75 draw ${method}_on $method 0.025 part --expect-coarse
             BERLENGA_DYNRES_FORCE=0.75 draw ${method}_off $method 0 part
-            python tools/vrs_compare.py out/${method}_on out/${method}_off ${all//,/ } part || status=1
+            python tools/vrs_compare.py out/${method}_on out/${method}_off ${all//,/ } part --sensitivity 0.025 || status=1
           done
           exit $status
 
