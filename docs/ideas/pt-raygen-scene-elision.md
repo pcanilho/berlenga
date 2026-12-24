@@ -43,6 +43,10 @@ yet keeps the code in for as long as it is unknown, no longer.
 The hit shaders read the same RT_FLAGS (shadows through gas, refraction, photons), so each new variant compiles every
 material's hit groups again, not the raygen alone.
 
+A custom shader's text is searched for TRANSMISSION with IOR, and SSS_STRENGTH, when it is set
+(MaterialStorage::material_get_rt_named_features_in_use()): water with its own shader is known in the frame it arrives.
+Found only once its hit group was made, it was drawn opaque white for two frames.
+
 The caustics keep their state only while the traced variant holds the photons: a water material may be found after the
 frame picked its variant, and a map slot that turns without its photon pass is not cleared (seen as one frame 29% too
 bright). Ray-traced GI keeps gas and water compiled in: no complete variant stands by there.
