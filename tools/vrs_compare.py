@@ -13,7 +13,8 @@ Under 45 dB (tools/perf_gate.py's bar for a change that must not show) a differe
 failed, since the sensitivity decides it.
 
 --scale is the drawn size over the picture's (BERLENGA_DYNRES_FORCE): fragments and tiles are that much larger on the
-screen, so the bar is worked out at the drawn size and what it loses there is enlarged."""
+screen, so the bar is worked out at the drawn size and what it loses there is enlarged as the upscalers do it (GSR 1 and
+FSR 1 take a Lanczos kernel; a bilinear one would hide a decibel or two of the loss)."""
 
 import argparse
 import sys
@@ -68,7 +69,7 @@ def allowed(picture, sensitivity, scale):
         return averaged(picture, sensitivity)
     size = (picture.shape[1], picture.shape[0])
     drawn = resized(picture, (round(size[0] * scale), round(size[1] * scale)), Image.BOX)
-    return np.clip(picture + resized(averaged(drawn, sensitivity) - drawn, size, Image.BILINEAR), 0, 255)
+    return np.clip(picture + resized(averaged(drawn, sensitivity) - drawn, size, Image.LANCZOS), 0, 255)
 
 
 def main():

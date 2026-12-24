@@ -82,7 +82,9 @@ jobs:
             for scale in 0.75 0.5; do # 0.5: dynamic resolution's floor on a hot phone, where a tile covers most of the screen.
               BERLENGA_DYNRES_FORCE=$scale draw ${method}_${scale}_on $method 0.025 part --expect-coarse
               BERLENGA_DYNRES_FORCE=$scale draw ${method}_${scale}_off $method 0 part
-              python tools/vrs_compare.py out/${method}_${scale}_on out/${method}_${scale}_off part --sensitivity 0.025 --scale $scale || status=1
+              # Forward+ has no upscaler here: it shows the part as drawn, in the corner.
+              shown=1; [ $method = mobile ] && shown=$scale
+              python tools/vrs_compare.py out/${method}_${scale}_on out/${method}_${scale}_off part --sensitivity 0.025 --scale $shown || status=1
             done
           done
           exit $status
