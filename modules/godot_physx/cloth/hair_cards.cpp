@@ -380,7 +380,11 @@ CachedBake *find_or_start(const PackedVector3Array &p_points, const PackedInt32A
 		uint64_t oldest = 0;
 		uint64_t oldest_used = UINT64_MAX;
 		for (const KeyValue<uint64_t, CachedBake *> &E : cache) {
-			const CachedBake *b = E.value;
+			CachedBake *b = E.value;
+			if (b->task != WorkerThreadPool::INVALID_TASK_ID && WorkerThreadPool::get_singleton()->is_task_completed(b->task)) {
+				WorkerThreadPool::get_singleton()->wait_for_task_completion(b->task); // Its node left before it was done.
+				b->task = WorkerThreadPool::INVALID_TASK_ID;
+			}
 			if (b->task != WorkerThreadPool::INVALID_TASK_ID || (b->bake.is_valid() && b->bake->get_reference_count() > 1)) {
 				continue;
 			}

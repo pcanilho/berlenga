@@ -63,8 +63,9 @@ said. Lavapipe draws on the processor, so waits for the graphics card are longer
 | | before | after |
 |---|---|---|
 | aqueduct: water, sand | 721, 719 | 5 for both |
-| giant: hair (free frame rate) | 2416 (fixed) | 146 |
-| giant: cloak, mesh just loaded / older | 1132 | 9 / one wait for the frames under way |
+| giant: hair, free frame rate | 780 | 193 |
+| giant: hair, fixed frame rate (the bake is waited for) | 2416 | 357 |
+| giant: cloak | 1290 | 1280: still one wait for the frames under way (9 where its mesh was made in the last 4 frames) |
 | beacon: fire, second wake | 156 | 27 |
 | quay, cargo: floating bodies | 45 to 160 | under 25 |
 | fenders | 45 to 80 | 8 |
@@ -80,7 +81,7 @@ flow:         pipelines_built 20, pipelines_reused 20 (after the second wake)
 soft bodies:  bodies 9090, on_workers 9090, points 1490760, points_tested 1299870, colliders 10613 (one lap)
 ```
 
-30 of 30 passes are the scene's liquid, sand, liquid drawing, hair and cloak. The points not tested are pinned ones.
+30 of 30 passes are the scene's liquid, sand, liquid drawing, hair and cloak. The points not tested are pinned ones. The fenders' wake reads 18 meshes: `MESH_READS from_recent=18 waited=0`.
 
 What turns it off by itself: with GPU PhysX the liquids and sand do not use these passes, so none are compiled for
 them; soft bodies with fewer than 64 points together are solved on the main thread; at a fixed frame rate a pass that is

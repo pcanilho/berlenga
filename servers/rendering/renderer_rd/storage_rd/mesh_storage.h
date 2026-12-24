@@ -436,14 +436,14 @@ private:
 	static constexpr uint64_t RECENT_BYTES = 4 * 1024 * 1024; // all of them; a larger surface is not kept
 	LocalVector<RecentSurface> recent_surfaces; // oldest first
 	uint64_t recent_bytes = 0;
-	struct ReadStats {
-		int recent = 0; // surfaces read from the list above
-		int waited = 0; // surfaces read back from the graphics card
-	};
-	mutable ReadStats read_stats;
+	Mutex recent_mutex; // Loading threads add surfaces too (mesh_create_from_surfaces()).
+	mutable SafeNumeric<int> read_stats_recent; // surfaces read from the list above
+	mutable SafeNumeric<int> read_stats_waited; // surfaces read back from the graphics card
 	void _recent_add(const Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
 	void _recent_drop(const Mesh::Surface *p_surface);
 	void _recent_expire();
+	bool _recent_get(const Mesh::Surface *p_surface, RenderingServerTypes::SurfaceData &r_data) const;
+	void _recent_expire_locked();
 	uint64_t buffer_frame = 0; // update_buffer_residency()'s frame.
 	LocalVector<Mesh::Surface *> buffer_surfaces; // Surfaces with a host copy.
 	// The GPU buffers of those surfaces, by RID, and holds taken by RID (mesh_buffer_hold()): a holder that keeps only a

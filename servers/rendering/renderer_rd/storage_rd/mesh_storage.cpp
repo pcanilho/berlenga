@@ -2555,7 +2555,8 @@ void MeshStorage::_recent_add(const Mesh::Surface *p_surface, const RenderingSer
 	if (bytes > RECENT_BYTES) {
 		return;
 	}
-	_recent_expire(); // Here too: with no 3D view nothing calls it each frame.
+	MutexLock lock(recent_mutex);
+	_recent_expire_locked(); // Here too: with no 3D view nothing calls it each frame.
 	while (recent_bytes + bytes > RECENT_BYTES) {
 		recent_bytes -= recent_surfaces[0].bytes;
 		recent_surfaces.remove_at(0);
@@ -2569,7 +2570,19 @@ void MeshStorage::_recent_add(const Mesh::Surface *p_surface, const RenderingSer
 	recent_bytes += bytes;
 }
 
+bool MeshStorage::_recent_get(const Mesh::Surface *p_surface, RenderingServerTypes::SurfaceData &r_data) const {
+	MutexLock lock(recent_mutex);
+	for (const RecentSurface &r : recent_surfaces) {
+		if (r.surface == p_surface) {
+			r_data = r.data;
+			return true;
+		}
+	}
+	return false;
+}
+
 void MeshStorage::_recent_drop(const Mesh::Surface *p_surface) {
+	MutexLock lock(recent_mutex);
 	for (uint32_t i = 0; i < recent_surfaces.size(); i++) {
 		if (recent_surfaces[i].surface == p_surface) {
 			recent_bytes -= recent_surfaces[i].bytes;
@@ -2579,16 +2592,26 @@ void MeshStorage::_recent_drop(const Mesh::Surface *p_surface) {
 	}
 }
 
-void MeshStorage::_recent_expire() {
+void MeshStorage::_recent_expire_locked() {
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	while (!recent_surfaces.is_empty() && recent_surfaces[0].frame + RECENT_FRAMES < frame) {
 		recent_bytes -= recent_surfaces[0].bytes;
 		recent_surfaces.remove_at(0);
 	}
+}
+
+void MeshStorage::_recent_expire() {
+	{
+		MutexLock lock(recent_mutex);
+		_recent_expire_locked();
+	}
 	static const bool print_stats = OS::get_singleton()->has_environment("BERLENGA_FRAME_CPU_STATS");
-	if (print_stats && (read_stats.recent > 0 || read_stats.waited > 0)) {
-		print_line(vformat("MESH_READS frame=%d from_recent=%d waited=%d", frame, read_stats.recent, read_stats.waited));
-		read_stats = ReadStats();
+	const int recent = read_stats_recent.get();
+	const int waited = read_stats_waited.get();
+	if (print_stats && (recent > 0 || waited > 0)) {
+		print_line(vformat("MESH_READS frame=%d from_recent=%d waited=%d", RSG::rasterizer->get_frame_number(), recent, waited));
+		read_stats_recent.sub(recent);
+		read_stats_waited.sub(waited);
 	}
 }
 
@@ -2611,13 +2634,8 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	// Every buffer for one wait: a plant generator or a cut mesh reads hundreds of surfaces in a row.
 	LocalVector<RID> buffers;
 	LocalVector<Vector<uint8_t> *> targets;
-	const RenderingServerTypes::SurfaceData *recent = nullptr;
-	for (const RecentSurface &r : recent_surfaces) {
-		if (r.surface == &s) {
-			recent = &r.data;
-			break;
-		}
-	}
+	RenderingServerTypes::SurfaceData recent_data; // its arrays are shared with the list's
+	const RenderingServerTypes::SurfaceData *recent = _recent_get(&s, recent_data) ? &recent_data : nullptr;
 	const auto read = [&](const RID &p_buffer, Vector<uint8_t> &r_target, const Vector<uint8_t> *p_recent) {
 		if (p_recent != nullptr) {
 			r_target = *p_recent;
@@ -2648,10 +2666,10 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	read(s.blend_shape_buffer, sd.blend_shape_data, recent != nullptr ? &recent->blend_shape_data : nullptr);
 
 	if (recent != nullptr) {
-		read_stats.recent++;
+		read_stats_recent.increment();
 		return sd;
 	}
-	read_stats.waited++;
+	read_stats_waited.increment();
 
 	LocalVector<Vector<uint8_t>> data;
 	RD::get_singleton()->buffers_get_data(buffers, data);

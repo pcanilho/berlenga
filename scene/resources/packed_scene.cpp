@@ -239,7 +239,7 @@ Node *SceneState::instantiate(GenEditState p_edit_state) const {
 			p_name = _recover_node_path_index(ret_nodes[0], p_id & FLAG_MASK); \
 		} \
 	} else { \
-		ERR_FAIL_INDEX_V(p_id &FLAG_MASK, nc, nullptr); \
+		ERR_FAIL_INDEX_V(p_id & FLAG_MASK, nc, nullptr); \
 		p_name = ret_nodes[p_id & FLAG_MASK]; \
 	}
 
