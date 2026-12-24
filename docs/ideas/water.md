@@ -4659,3 +4659,33 @@ et al. 2005 for K_d, Lee et al. 2015 for the Secchi depth). Ratios, model over m
 - A river set by `clarity` (black disc, so beam attenuation) keeps its clarity: the wash load behind it falls by about
   half, and its backscattering per unit attenuation rises about 1.3 times. A flood's load in kg/m3 is now about twice
   as opaque, as measured (a few centimetres of visibility at a few hundred mg/L).
+
+## What a phone pays for a water pixel, and the foam's noise (24 Dec)
+
+Arm's offline compiler (cycles on a Mali-G68, the phone tests' slower GPU) over every pass the ship demo draws in a
+frame put the sea's surface shader first, well ahead of the smoke, the fluid and the waves' own compute passes. With
+the demo's settings a pixel without foam costs about 125 cycles; one with foam cost up to 580. The difference is
+`wf_structure()`: one call is a few hundred values of a hash (three layers of holes, each with four octave sums and
+nine cells of three values, then rafts, scum and grain), and a pixel can call it for the sea's foam and again for the
+shore's.
+
+**What others do.** Lattice noise reads its random numbers from a table (Perlin 1985; Olano 2005 for GPUs). Hashes
+took over in shaders to save a texture and to never repeat. Measured side by side, the table is still the faster one
+(Valdenegro-Toro and Pincheira 2019, "Implementing Noise with Hash Functions for Graphics Processing Units": 4.6 ms
+against 6.2 and 7.0 for the best hashes). No newer comparison on phone GPUs turned up.
+
+**Built.** `wf_lattice`, 256 x 256 cells of the same hash (red: the cell; green and blue: the two offsets the holes
+read), made once and shared by every water shader. A noise value is one gather of its four corners, blended in the
+shader with the same weights as before: the sampler's own filter has 8 bit weights, whose steps the foam's relief
+(the foam's screen derivatives) would show up close. Compatibility reads the four corners one by one. The pattern is
+the same as before within 256 cells of the origin and repeats past that, per octave; the octaves differ in size and
+angle, so their sum doesn't repeat with them.
+
+Parts multiplied by zero are skipped, which changes nothing: the bubble grain (past about 26 m from the camera), the
+rafts (18 m), the clumps (79 m), the strands and scum of thin foam, and the whole pattern where there is no foam yet.
+
+One call: about 225 cycles before, 80 after. The worst water pixel in the demo: 580 to 285.
+
+**Looked at and left.** The waves' shadows on the water (`wave_shadows`) march six steps a pixel over every wave
+layer: about 13 cycles in the demo, whose sea has one layer, but about 300 with all four. Not free on a phone with
+open sea; the next one to look at.
