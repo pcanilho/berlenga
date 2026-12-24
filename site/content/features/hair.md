@@ -53,7 +53,7 @@ summary: "Fibre shading, strand grooms, TressFX strand simulation with body coll
 
   *Raster strands: sorted and blended with no AA; each strand is drawn at its real width, so the groom stays sharp.*
 
-- **Level of detail** (`PhysXHair3D`: `lod_enabled`, `lod_strands_per_pixel`, `lod_start_distance`, `lod_end_distance`, `lod_strand_ratio`): hair that is small on screen gets fewer and wider strands with the same look and the same movement. Raster only; path tracing keeps every strand. Straight hair is drawn through fewer points with the same look (`simplify_tolerance`).
+- **Level of detail** (`PhysXHair3D`: `lod_enabled`, `lod_strands_per_pixel`, `lod_start_distance`, `lod_end_distance`, `lod_strand_ratio`; `physics/physx_3d/hair/strands_per_pixel_scale`): hair that is small on screen gets fewer and wider strands with the same look and the same movement. Raster only; path tracing keeps every strand. Phones draw half as many a pixel. Straight hair is drawn through fewer points with the same look (`simplify_tolerance`).
 
   ![Distant strand hair: all strands, then distance LOD](media/hair-lod.jpg)
 
