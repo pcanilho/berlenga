@@ -2570,6 +2570,7 @@ private:
 	bool recording_settings_follow = false;
 	bool async_settings_follow = false;
 	bool async_fill_settings_follow = false; // rendering/rendering_device/async_compute_fill unless RD_ASYNC_FILL is set.
+	bool async_builds_settings_follow = false; // rendering/rendering_device/async_compute_builds_beside_draws unless RD_ASYNC_BUILDS_BESIDE_DRAWS is set.
 	bool async_quiet_settings_follow = false; // rendering/rendering_device/async_compute_quiet_main_queue unless RD_ASYNC_QUIET is set.
 	bool engine_order_settings_follow = false; // rendering/rendering_device/engine_order unless RD_ENGINE_ORDER is set.
 	bool frame_overlap_settings_follow = false; // rendering/rendering_device/async_compute_frame_overlap unless RD_FRAME_OVERLAP is set.
