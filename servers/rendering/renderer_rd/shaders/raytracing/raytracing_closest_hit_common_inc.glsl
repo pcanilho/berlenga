@@ -510,10 +510,19 @@ vec3 rt_prev_triangle_object_pos(GeometryData geom, uint p_primitive_id, vec2 p_
 	return bary.x * p0 + bary.y * p1 + bary.z * p2;
 }
 
+// A plant's pose moves its parts and its cage's tets on the GPU (plant_poses.glsl), so their entries name the pose, as
+// -2 - pose: how it moved since last frame is a trace space matrix, counted from the motion transforms' end.
+vec3 rt_posed_prev_world_pos(int p_motion_idx, vec3 p_world_pos) {
+	return (decode_prev_object_to_world(motion_transforms.length() + p_motion_idx + 1) * vec4(p_world_pos, 1.0)).xyz;
+}
+
 // Previous model matrix: compact motion entry if the instance moved, current transform otherwise. Copies written on the
 // GPU share their entry (multimesh_tlas_records.glsl): it holds the node's, and the next one finds the copies' records.
 vec3 rt_prev_world_pos(uint p_geometry_idx, uint p_instance_id, vec3 p_prev_obj_pos, mat4 p_object_to_world) {
 	int mi = motion_indices[p_geometry_idx];
+	if (mi <= -2) {
+		return rt_posed_prev_world_pos(mi, (p_object_to_world * vec4(p_prev_obj_pos, 1.0)).xyz);
+	}
 	mat4 prev_model = (mi >= 0) ? decode_prev_object_to_world(mi) : p_object_to_world;
 	if (mi >= 0 && (geometries[p_geometry_idx].flags & FLAG_CAGE_RECORD) != 0u) {
 		uint64_t table = uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x);
@@ -536,7 +545,16 @@ vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	GeometryData geom = geometries[geom_idx];
 	// A still, undeformed instance was where it is now: exact, and no world-to-object round trip
 	// (lavapipe's gl_WorldToObjectEXT is centimetres off on some instances, breaking motion vectors).
-	if (motion_indices[geom_idx] < 0 && (geom.flags & (FLAG_PROCEDURAL | FLAG_DEFORMED)) == 0u) {
+	int mi = motion_indices[geom_idx];
+	if (mi == -1 && (geom.flags & FLAG_CAGE_RECORD) != 0u && rt_rest_tiles.z != 0u) {
+		// A tet shared by the copies of a plant: the hit's record names its copy's pose.
+		uint64_t row = uint64_t(rt_rest_tiles.z) + uint64_t(uint(RT_INSTANCE_ID) - rt_cage_records.z);
+		mi -= int(Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + row * 4ul).v[0]);
+	}
+	if (mi <= -2) {
+		return rt_posed_prev_world_pos(mi, hit_pos);
+	}
+	if (mi < 0 && (geom.flags & (FLAG_PROCEDURAL | FLAG_DEFORMED)) == 0u) {
 		return hit_pos;
 	}
 	vec3 prev_obj_pos = (mat4(gl_WorldToObjectEXT) * vec4(hit_pos, 1.0)).xyz;
@@ -682,9 +700,9 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 // Shadow-caster groups p_geometry_idx receives shadows from: only SELF_SHADOWING receivers keep the SELF_SHADOWING group.
 uint rt_receiver_shadow_mask(uint p_geometry_idx) {
 	if ((geometries[p_geometry_idx].flags & FLAG_SELF_SHADOWING) != 0u) {
-		return ~rt_tiny_bit() & 0xFFu;
+		return ~rt_tiny_bit() & RT_ANY_CASTER_MASK;
 	}
-	return ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
+	return ~(rt_self_shadow_bit() | rt_tiny_bit()) & RT_ANY_CASTER_MASK;
 }
 
 // ============================================================================
@@ -1316,6 +1334,7 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 
 // Whether a bounce ray from p_origin along p_dir would leave the scene (raytracing_sky_nee_inc.glsl): the bounce rays'
 // own mask and back-face culling, stopped by everything they would hit (SKY_SHADOW_FLAG), through cut-out holes,
+// filtered by the blended surfaces they peel (RT_SKY_VISIBILITY_MASK),
 // and through the simulated gas by its transmittance (ratio tracking), whose scattering the bounce ray would draw.
 vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 #ifdef RT_STAGE_SHADE
@@ -1335,19 +1354,19 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
 #ifdef USE_SER
 	hitObjectEXT hitObject;
-	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
-	bool blocked = hitObjectIsHitEXT(hitObject);
+	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
 	payload = saved_payload;
 #else
-	traceRayEXT(tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
-	// The miss shader copies the shadow ray's throughput (1) to its radiance; a hit leaves it 0.
-	bool blocked = path_unpack(payload).radiance.r <= 0.0;
+	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	// The miss shader copies the shadow ray's throughput to its radiance; a hit leaves it 0.
+	vec3 visibility = path_unpack(payload).radiance;
 	payload = saved_payload;
 #endif
-	if (blocked) {
+	if (all(lessThanEqual(visibility, vec3(0.0)))) {
 		return vec3(0.0);
 	}
-	return vec3(rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state));
+	return visibility * rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state);
 #endif
 }
 
@@ -1617,8 +1636,8 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 #endif
 			if (any(greaterThan(sky_light, vec3(0.0)))) {
 #ifdef RT_STAGE_SHADE
-				// rendering/pathtracing/path_core 2: the ray goes in the resume pass. rt_sky_visibility() is 0 blocked and
-				// 1 through (no simulated gas where the wavefront runs), so both sums are this one's.
+				// rendering/pathtracing/path_core 2: the ray goes in the resume pass. rt_sky_visibility() only scales
+				// the sky's sample, so the pass mixes between this sum and the one with all of it.
 				rt_sh_sky_pending = true;
 				rt_sh_sky_origin = sky_origin;
 				rt_sh_sky_dir = sky_dir;

@@ -26,6 +26,8 @@
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+#include "core/templates/hashfuncs.h"
+#include "core/templates/sort_array.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/multimesh_instance_3d.h"
 #include "scene/main/viewport.h"
@@ -208,6 +210,61 @@ int LeafFall3D::get_buried_count() const {
 	return n;
 }
 
+void LeafFall3D::_forget_give_up() {
+	longest_made = false;
+	farthest_made = false;
+}
+
+void LeafFall3D::_give_up_push(LocalVector<GiveUp> &r_heap, float p_key, int p_index) {
+	GiveUp entry;
+	entry.key = p_key;
+	entry.index = p_index;
+	r_heap.push_back(entry);
+	SortArray<GiveUp, GiveUpLater>().push_heap(0, r_heap.size() - 1, 0, entry, r_heap.ptr());
+}
+
+// Full: the leaf that has lain longest; with none lying (a gale keeps them all aloft), the one farthest from the camera
+// if it is farther than the new one, so leaves far off do not starve the near crowns of the budget (the visible leaves
+// are the near ones). It leaves its heap: the caller puts the new leaf in its slot.
+int LeafFall3D::_leaf_to_give_up(const Vector3 &p_p) {
+	SortArray<GiveUp, GiveUpLater> sorter;
+	if (!longest_made) {
+		longest_made = true;
+		longest_lying.clear();
+		for (uint32_t i = 0; i < leaves.size(); i++) {
+			if (leaves[i].lying >= 0.0f) {
+				longest_lying.push_back({ leaves[i].lying, int(i) });
+			}
+		}
+		sorter.make_heap(0, longest_lying.size(), longest_lying.ptr());
+	}
+	if (!longest_lying.is_empty()) {
+		const int index = longest_lying[0].index;
+		sorter.pop_heap(0, longest_lying.size(), longest_lying.ptr());
+		longest_lying.resize(longest_lying.size() - 1);
+		return index;
+	}
+	if (!farthest_made) {
+		farthest_made = true;
+		farthest.resize(leaves.size());
+		for (uint32_t i = 0; i < leaves.size(); i++) {
+			farthest[i] = { float(leaves[i].p.distance_squared_to(spawn_cam)), int(i) };
+		}
+		sorter.make_heap(0, farthest.size(), farthest.ptr());
+	}
+	const float new_d = p_p.distance_squared_to(spawn_cam);
+	while (!farthest.is_empty() && farthest[0].key > new_d) {
+		const GiveUp top = farthest[0];
+		sorter.pop_heap(0, farthest.size(), farthest.ptr());
+		farthest.resize(farthest.size() - 1);
+		if (float(leaves[top.index].p.distance_squared_to(spawn_cam)) == top.key) {
+			return top.index;
+		}
+		// Else its slot went to a new leaf by the first heap since, and that one has its own entry.
+	}
+	return -1;
+}
+
 int LeafFall3D::_spawn(const Vector3 &p_p, const Vector3 &p_v, int p_kind, bool p_lying) {
 	if (kinds.is_empty()) {
 		return -1;
@@ -220,27 +277,7 @@ int LeafFall3D::_spawn(const Vector3 &p_p, const Vector3 &p_v, int p_kind, bool 
 		slot = leaves.size();
 		leaves.push_back(Leaf());
 	} else {
-		// Full: take the leaf that has lain longest; with none lying (a gale keeps them all aloft), the one farthest
-		// from the camera if it is farther than the new one, so leaves far off do not starve the near crowns of the
-		// budget (the visible leaves are the near ones).
-		int best = -1;
-		float longest = -1.0f;
-		int farthest = -1;
-		float far_d = p_p.distance_squared_to(spawn_cam);
-		for (uint32_t i = 0; i < leaves.size(); i++) {
-			if (leaves[i].lying > longest) {
-				longest = leaves[i].lying;
-				best = i;
-			}
-			const float d = leaves[i].p.distance_squared_to(spawn_cam);
-			if (d > far_d) {
-				far_d = d;
-				farthest = i;
-			}
-		}
-		if (best < 0) {
-			best = farthest;
-		}
+		const int best = _leaf_to_give_up(p_p);
 		if (best < 0) {
 			return -1;
 		}
@@ -275,11 +312,19 @@ int LeafFall3D::_spawn(const Vector3 &p_p, const Vector3 &p_v, int p_kind, bool 
 		l.v = Vector3();
 	}
 	alive_count++;
+	if (longest_made && l.lying >= 0.0f) {
+		_give_up_push(longest_lying, l.lying, int(slot));
+	}
+	if (farthest_made) {
+		_give_up_push(farthest, l.p.distance_squared_to(spawn_cam), int(slot));
+	}
 	return int(slot);
 }
 
 void LeafFall3D::drop_leaf(const Vector3 &p_position, int p_kind) {
+	_forget_give_up();
 	_spawn(p_position, Vector3(), p_kind, false);
+	_forget_give_up();
 }
 
 // The part of a leaf's step that only reads the world and writes the leaf's own scratch, so leaves run on the worker
@@ -524,6 +569,7 @@ void LeafFall3D::_step(float p_delta) {
 	const WorldWeather *wm = WorldContracts::weather()->has_provider() ? WorldContracts::weather() : nullptr;
 	const Vector3 cam = _camera_position();
 	spawn_cam = cam;
+	_forget_give_up();
 	const float time_scale = wm ? wm->time_scale() : 1.0f;
 	if (auto_crowns) {
 		auto_timer -= p_delta;
@@ -651,6 +697,7 @@ void LeafFall3D::_step(float p_delta) {
 	}
 
 	_kick_step(p_delta, cam);
+	_forget_give_up();
 
 	// A script's weather (a stub) answers on the main thread only.
 	const bool ahead = wm && wm->get_script_instance() == nullptr && alive_count > 0;
@@ -731,6 +778,7 @@ void LeafFall3D::_kick_step(float p_delta, const Vector3 &p_cam) {
 					continue; // buried in snow, or floating (the body pushes through it)
 				}
 				l.lying = -1.0f;
+				_forget_give_up();
 				const float draw_1 = rng.randf();
 				const float draw_2 = rng.randf();
 				l.v = sv * Math::lerp(0.4f, 0.9f, draw_2) + Vector3(0, (0.3f + 0.15f * MIN(sspeed, 10.0f)) * Math::lerp(0.5f, 1.0f, draw_1), 0);
@@ -785,6 +833,7 @@ void LeafFall3D::_rebuild_draws() {
 		mm.instantiate();
 		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
 		mm->set_mesh(kinds[k].mesh);
+		kinds[k].extents = kinds[k].mesh.is_valid() ? kinds[k].mesh->get_aabb().size : Vector3();
 		mm->set_visible_instance_count(0);
 		MultiMeshInstance3D *mi = memnew(MultiMeshInstance3D);
 		mi->set_multimesh(mm);
@@ -798,6 +847,71 @@ void LeafFall3D::_rebuild_draws() {
 	}
 	upload_buffers.clear();
 	upload_buffers.resize(kinds.size());
+}
+
+// What one pixel of the 3D render covers a metre in front of the camera, in metres; 0 without a camera.
+float LeafFall3D::_pixel_angle() const {
+	const Viewport *viewport = is_inside_tree() ? get_viewport() : nullptr;
+	const Camera3D *camera = viewport ? viewport->get_camera_3d() : nullptr;
+	if (!camera || camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) {
+		return 0.0f;
+	}
+	const float height = viewport->get_visible_rect().size.y * viewport->get_stretch_transform().get_scale().y * viewport->get_scaling_3d_scale();
+	const float up = camera->get_camera_projection().columns[1][1];
+	return height > 0.0f && up > 0.0f ? 2.0f / (up * height) : 0.0f;
+}
+
+// How leaf p_index is drawn: false for one left out. A leaf that looks narrower than p_least from p_camera would fall between
+// the pixels' centres and come and go: it is drawn that wide, sheared across the view only, and as many fewer of them, so
+// that together they cover as much of the picture (as TressFX and Unreal draw hair).
+bool LeafFall3D::_drawn_basis(uint32_t p_index, const Vector3 &p_camera, float p_least, Basis &r_basis) const {
+	const Leaf &l = leaves[p_index];
+	r_basis = l.b.scaled_local(Vector3(l.scale, l.scale, l.scale));
+	const Vector3 &extents = kinds[l.kind].extents;
+	const int along = Vector3::AXIS_Z; // The span; the chord is x and the blade's normal y.
+	const int across = Vector3::AXIS_X;
+	const Vector3 to_leaf = l.p - p_camera;
+	const float distance = to_leaf.length();
+	if (l.lying >= 0.0f || p_least <= 0.0f || distance < 1e-3f || extents[along] <= 0.0f || extents[across] <= 0.0f) {
+		return true;
+	}
+	// The leaf's sides as seen, in a basis across the view.
+	const Vector3 view = to_leaf / distance;
+	const Vector3 right = view.get_any_perpendicular();
+	const Vector3 up = view.cross(right);
+	const Vector3 sides[2] = { r_basis.get_column(along) * extents[along], r_basis.get_column(across) * extents[across] };
+	const Vector2 a(sides[0].dot(right), sides[0].dot(up));
+	const Vector2 b(sides[1].dot(right), sides[1].dot(up));
+	// Its singular values are the longest and the shortest the outline is.
+	const float turn = 0.5f * Math::atan2(2.0f * float(a.dot(b)), float(a.length_squared() - b.length_squared()));
+	const float c = Math::cos(turn);
+	const float s = Math::sin(turn);
+	const Vector2 major = a * c + b * s;
+	const float longest = major.length();
+	const float area = a.cross(b);
+	if (longest < 1e-9f) {
+		return true;
+	}
+	const float shortest = Math::abs(area) / longest;
+	const float least = p_least * distance;
+	if (shortest >= least) {
+		return true;
+	}
+	const float drawn_longest = MAX(longest, least);
+	const float share = Math::abs(area) / (drawn_longest * least);
+	if (float(hash_murmur3_one_32(p_index)) >= share * float(UINT32_MAX)) {
+		return false;
+	}
+	const Vector2 u = major / longest;
+	const Vector2 v = (area < 0.0f ? -1.0f : 1.0f) * Vector2(-u.y, u.x);
+	const Vector2 drawn[2] = { u * (drawn_longest * c) - v * (least * s), u * (drawn_longest * s) + v * (least * c) };
+	const int axes[2] = { along, across };
+	for (int i = 0; i < 2; i++) {
+		const Vector3 side = view * sides[i].dot(view) + right * drawn[i].x + up * drawn[i].y;
+		r_basis.set_column(axes[i], side / extents[axes[i]]);
+	}
+	r_basis.set_column(Vector3::AXIS_Y, r_basis.get_column(along).cross(r_basis.get_column(across)).normalized() * l.scale);
+	return true;
 }
 
 void LeafFall3D::_upload() {
@@ -842,6 +956,7 @@ void LeafFall3D::_upload() {
 	for (uint32_t i = 0; i < leaves.size(); i++) {
 		Leaf &l = leaves[i];
 		if (!l.alive || l.place >= 0) {
+			l.placed = l.alive;
 			continue;
 		}
 		LocalVector<int> &gaps = free_places[l.kind];
@@ -854,6 +969,8 @@ void LeafFall3D::_upload() {
 			places[l.kind].push_back(i);
 		}
 	}
+	const Vector3 camera = _camera_position();
+	const float pixel = min_pixels * _pixel_angle();
 	for (uint32_t k = 0; k < kinds.size(); k++) {
 		const LocalVector<int> &at = places[k];
 		const int count = at.size();
@@ -867,27 +984,31 @@ void LeafFall3D::_upload() {
 		}
 		float *o = upload_buffers[k].ptrw();
 		for (int i = 0; i < count; i++, o += 12) {
-			if (at[i] < 0) {
-				// A gap: where the leaf died, too small to draw. Not zero, which a ray tracing instance cannot be.
+			// Drawn from its second upload on: the first gives its place somewhere to have moved from.
+			const Leaf *l = at[i] >= 0 ? &leaves[at[i]] : nullptr;
+			Basis b;
+			const bool drawn = l && l->placed && _drawn_basis(at[i], camera, pixel, b);
+			if (l) {
+				o[3] = l->p.x;
+				o[7] = l->p.y;
+				o[11] = l->p.z;
+			}
+			if (!drawn) {
+				// A gap, or a leaf left out: too small to draw. Not zero, which a ray tracing instance cannot be.
 				const float tiny = 1e-4f;
 				o[0] = o[5] = o[10] = tiny;
 				o[1] = o[2] = o[4] = o[6] = o[8] = o[9] = 0.0f;
 				continue;
 			}
-			const Leaf &l = leaves[at[i]];
-			const Basis b = l.b.scaled(Vector3(l.scale, l.scale, l.scale));
 			o[0] = b.rows[0][0];
 			o[1] = b.rows[0][1];
 			o[2] = b.rows[0][2];
-			o[3] = l.p.x;
 			o[4] = b.rows[1][0];
 			o[5] = b.rows[1][1];
 			o[6] = b.rows[1][2];
-			o[7] = l.p.y;
 			o[8] = b.rows[2][0];
 			o[9] = b.rows[2][1];
 			o[10] = b.rows[2][2];
-			o[11] = l.p.z;
 		}
 		if (count > 0) {
 			RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[k]->get_rid(), upload_buffers[k]);
@@ -1229,6 +1350,8 @@ void LeafFall3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_buried_count"), &LeafFall3D::get_buried_count);
 	ClassDB::bind_method(D_METHOD("set_leeway", "share"), &LeafFall3D::set_leeway);
 	ClassDB::bind_method(D_METHOD("get_leeway"), &LeafFall3D::get_leeway);
+	ClassDB::bind_method(D_METHOD("set_min_pixels", "pixels"), &LeafFall3D::set_min_pixels);
+	ClassDB::bind_method(D_METHOD("get_min_pixels"), &LeafFall3D::get_min_pixels);
 	ClassDB::bind_method(D_METHOD("get_step_time"), &LeafFall3D::get_step_time);
 	ClassDB::bind_method(D_METHOD("get_leaf_states"), &LeafFall3D::get_leaf_states);
 	ClassDB::bind_method(D_METHOD("get_leaf_velocities"), &LeafFall3D::get_leaf_velocities);
@@ -1249,5 +1372,6 @@ void LeafFall3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "litter_density", PROPERTY_HINT_RANGE, "0,500,0.1"), "set_litter_density", "get_litter_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lie_time", PROPERTY_HINT_RANGE, "0,3600,1,suffix:s"), "set_lie_time", "get_lie_time");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "leeway", PROPERTY_HINT_RANGE, "0,0.2,0.001"), "set_leeway", "get_leeway");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "min_pixels", PROPERTY_HINT_RANGE, "0,4,0.01"), "set_min_pixels", "get_min_pixels");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "weather_map", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "WeatherMap3D"), "set_weather_map", "get_weather_map");
 }

@@ -171,6 +171,7 @@ private:
 	mutable WeatherSeason::Climate season_heights_climate;
 	mutable float season_heights_anomaly = 0.0f;
 	WeatherSeason::State _season_state_at(float p_height, int p_day) const;
+	const WeatherSeason::State &_season_now(); // today's at ground_height, worked out once a day
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();

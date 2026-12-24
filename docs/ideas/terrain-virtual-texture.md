@@ -871,6 +871,60 @@ twice. So one pixel of every 8 x 8 cell tries the cheap group each frame and lea
 `rendering/pathtracing/cheap_camera_hits` (on), switchable at run time. `view.gd --page-ab=N` draws on, off, on, off in
 one launch.
 
+## The ground round a character (24 Dec)
+
+GroundSurface3D draws the ground round a character itself (32 m across), so that it can be pressed, dug and wetted. That patch
+never read a page: its prints change all the time and a page does not hold them. A player standing in the valley sees mostly
+patch, and all of it took the blend per pixel.
+
+Others: Call of Duty's terrain always has a page to fall back on and never blends layers at the pixel (Etienne, SIGGRAPH
+Advances 2023); Assassin's Creed Shadows shades its rays' terrain hits from a world-space atlas (SIGGRAPH Advances 2025); RTX
+Remix bakes the layers into one material for its rays (docs, current). Unreal projects lay tracks over the runtime virtual
+texture's result or write them into its pages. No newer talk (GDC and SIGGRAPH 2026 searched) says how a path tracer shades
+ground that deforms.
+
+Most of the patch is untouched, and there it draws the very ground the pages were baked from. So the choice is per pixel:
+`tm_patch_touched()` reads the deform field at the point (pressed or raised by over 6 mm, water, a tint) and asks for cracks,
+laid mud and sand with real ripples. Anything found takes the blend and the mud, print and water code as before; the rest
+reads its page. The bed's own fixed roughness (up to 3 mm) is in that field everywhere, so it does not count as a mark: its
+slope goes on top of the page's normal.
+
+Allowed to read pages, the patch still found almost none that matched ("another face's depth", the side debug view). The bake
+drew the landscape with the vertex code that sinks it under the patch, so every page baked near a character held ground lower
+than it lies, and kept it after the character had walked on. The bake leaves that code out now.
+
+The patch is also finer than the landscape its pages were baked from (a vertex every few cm against one every metre or so),
+so it has hairline ledges and creases the page lacks. Where the cliff relief's own normal is over 37 degrees from
+the page's, the pixel takes the blend. In raster its ledge shadows are marched, not
+read from the page's horizon; the path tracer traces them as before.
+
+Hairline cracks of the rock detail look fainter from a page than from the blend in a small picture. The blend is what errs
+there: it samples a crack a third of a pixel wide at one point and draws it black and a whole pixel wide. The same view at 16
+times the pixels, averaged down, shows the faint line the page gives.
+
+The path tracer's cheap camera hit then works on the patch too. A touched hit writes `NEEDS_FULL_HIT`, and since an untouched
+one has none of them, the cheap build leaves the mud, prints and water out. `RAY_CHEAP_HIT` is readable in functions for that.
+
+Setting: `rendering/terrain/virtual_texture/patch_pages` (on, read when the ground shader is built).
+
+`TERRAIN_VT_STATS=1` now splits "not held by pages" by cause.
+
+How much of a view it is (the landscape bench's valley, no plants, rays traced against the generator's own heights in the
+cloud; every bounce already reads pages only):
+
+| view | the camera's ground hits on the patch | median distance of a ground hit |
+|---|---|---|
+| floor | 45% | 57 m |
+| slope | 57% | 13 m |
+| cliff (0.7 m from the wall) | 70% | 0.8 m |
+
+The 4090's own count without plants (A34, 24 Dec), camera ground hits not held by pages: floor 45.7%, slope 52.2%, cliff 10.0%.
+So the count above was right for the floor and the slope and wrong for the cliff, whose wall is mostly served already.
+
+On the 4090 (A33, floor view with plants, which hide much of the near ground) 17 to 23% of the camera's ground hits were not
+held by pages, 0.1% waited for a page and 0.3 to 1.8% found one that holds another face. No face is too steep: max_slope is
+90 degrees since the side pages.
+
 ## Mobile renderer (22 Dec)
 
 Found by the Mobile outdoor work: Landscape3D baked and kept the whole cache on Mobile (160 pages in a 257 x 257 test

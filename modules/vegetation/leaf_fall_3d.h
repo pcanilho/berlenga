@@ -52,6 +52,7 @@ public:
 		float flutter = 1.0f; // 0: falls straight (needles), 1: a broad leaf's full lift and tumbling
 		int group_first = -1; // kinds made together (a species' variants): a crown picks among them
 		int group_count = 1;
+		Vector3 extents; // of the mesh, as drawn
 	};
 
 private:
@@ -68,6 +69,7 @@ private:
 		bool buried = false; // snow fell over it
 		bool alive = false;
 		int place = -1; // its instance in its kind's MultiMesh, kept while it lives; -1 until it is first drawn
+		bool placed = false; // its place held it last upload
 	};
 	enum {
 		SURFACE_GROUND,
@@ -81,6 +83,24 @@ private:
 	bool enabled = true;
 	int max_leaves = 3000;
 	Vector3 spawn_cam; // The camera this step, for _spawn's choice of a leaf to give up when full.
+	// The leaves in the order _spawn gives them up, as heaps made at a step's first spawn over the budget: a strong wind
+	// sheds hundreds of leaves a step, each of which went over every leaf.
+	struct GiveUp {
+		float key = 0.0f; // seconds lain, or squared distance to the camera
+		int index = 0;
+	};
+	struct GiveUpLater {
+		_FORCE_INLINE_ bool operator()(const GiveUp &p_a, const GiveUp &p_b) const {
+			return p_a.key != p_b.key ? p_a.key < p_b.key : p_a.index > p_b.index; // the most first, then the lowest index
+		}
+	};
+	LocalVector<GiveUp> longest_lying;
+	LocalVector<GiveUp> farthest;
+	bool longest_made = false;
+	bool farthest_made = false;
+	void _forget_give_up(); // the leaves moved, settled or lifted: the heaps are out of date
+	static void _give_up_push(LocalVector<GiveUp> &r_heap, float p_key, int p_index);
+	int _leaf_to_give_up(const Vector3 &p_p); // for a new leaf at p_p; -1: none
 	float range = 60.0f; // m from the camera that leaves are kept and crowns shed
 	float shed_rate = 0.002f; // share of a crown's leaves a day that the season alone sheds (autumn peak)
 	float wind_shed = 1.0f; // extra shedding at 10 m/s, as a multiple of the season's (grows with the wind squared)
@@ -156,6 +176,9 @@ private:
 	// The leaf drawn at each place of each kind (an index into leaves), -1 where one died: the leaves after it keep
 	// their places, so each is drawn with its own transform of the frame before.
 	LocalVector<LocalVector<int>> places;
+	float min_pixels = 1.0f; // a leaf is drawn at least this wide, and fewer of them for the same cover; 0: off
+	float _pixel_angle() const;
+	bool _drawn_basis(uint32_t p_index, const Vector3 &p_camera, float p_least, Basis &r_basis) const;
 	bool upload_pending = false;
 	void _rebuild_draws();
 	void _upload();
@@ -226,6 +249,8 @@ public:
 	int get_buried_count() const;
 	void set_leeway(float p_v) { leeway = MAX(p_v, 0.0f); }
 	float get_leeway() const { return leeway; }
+	void set_min_pixels(float p_v) { min_pixels = MAX(p_v, 0.0f); }
+	float get_min_pixels() const { return min_pixels; }
 	float get_step_time() const { return step_ms; }
 	// Per leaf, for checks: position, velocity, normal; lying flag in w of the position.
 	PackedVector4Array get_leaf_states() const;

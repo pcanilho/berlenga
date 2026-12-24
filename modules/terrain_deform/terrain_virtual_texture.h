@@ -271,7 +271,7 @@ private:
 	int feedback_cells = 0; // requests in the last readback
 	int feedback_cells_held = 0; // of those, the ones whose page was resident
 	HashMap<uint64_t, FeedbackEntry> feedback_keys;
-	int ground_needs[2][5] = {}; // Reports by renderer (raster, path traced) and need since the last statistics line.
+	int ground_needs[2][8] = {}; // Reports by renderer (raster, path traced) and need since the last statistics line.
 	LocalVector<uint64_t> ground_reports; // the last readback's reports on the shader the ground needs
 	void _feedback_take(int p_base);
 	bool side_dirty = true;

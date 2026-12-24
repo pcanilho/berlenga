@@ -135,9 +135,9 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 // kernel shaded (scene_raytracing_raygen.glsl #[closest_hit], RT_STAGE_SHADE) and traces what the closest hit would have
 // traced at its end and a compute shader cannot: the sky's visibility ray (rt_sky_visibility()), then the hit's queued
 // shadow rays (rt_shadow_resolve()), with the same rays, flags and random numbers. Only where the wavefront runs
-// (RenderRaytracing::path_wavefront_ok()): shadow rays through the pipeline, no simulated gas (so the sky's ray sees 0
-// or 1 and rt_volume_transmittance() is 1 without a random number), no indirect light reuse.
-bool rt_wf_sky_blocked(vec3 p_origin, vec3 p_dir, uint p_rng) {
+// (RenderRaytracing::path_wavefront_ok()): shadow rays through the pipeline, no simulated gas (so
+// rt_volume_transmittance() is 1 without a random number), no indirect light reuse.
+vec3 rt_wf_sky_visibility(vec3 p_origin, vec3 p_dir, uint p_rng) {
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -152,14 +152,14 @@ bool rt_wf_sky_blocked(vec3 p_origin, vec3 p_dir, uint p_rng) {
 	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
 #ifdef USE_SER
 	hitObjectEXT hitObject;
-	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
-	bool blocked = hitObjectIsHitEXT(hitObject);
+	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
 #else
-	traceRayEXT(tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
-	bool blocked = path_unpack(payload).radiance.r <= 0.0;
+	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	vec3 visibility = path_unpack(payload).radiance;
 #endif
 	payload = saved_payload;
-	return blocked;
+	return visibility;
 }
 
 void rt_wf_resume_hit(uint p_local) {
@@ -177,8 +177,10 @@ void rt_wf_resume_hit(uint p_local) {
 		return; // the hit ended before its light (an early return in the closest hit): nothing left to trace
 	}
 	vec3 radiance = rt_wf_load3(RT_WF_RADIANCE, p_local);
-	if ((tail & 4u) != 0u && !rt_wf_sky_blocked(rt_wf_load3(RT_WF_SKY_ORIGIN, p_local), rt_wf_load3(RT_WF_SKY_DIR, p_local), rt_wf_load(RT_WF_SKY_RNG, p_local))) {
-		radiance = rt_wf_load3(RT_WF_RADIANCE_OPEN, p_local); // the hit's light with the sky's sample through
+	if ((tail & 4u) != 0u) {
+		// Between the hit's light without the sky's sample and with all of it.
+		const vec3 visibility = rt_wf_sky_visibility(rt_wf_load3(RT_WF_SKY_ORIGIN, p_local), rt_wf_load3(RT_WF_SKY_DIR, p_local), rt_wf_load(RT_WF_SKY_RNG, p_local));
+		radiance = mix(radiance, rt_wf_load3(RT_WF_RADIANCE_OPEN, p_local), visibility);
 	}
 	// As rt_shadow_resolve(), from the queue the kernel stored; the closest hit's own shadow input flags (none).
 	uint rng = rt_wf_load(RT_WF_RNG, p_local);
@@ -2987,7 +2989,7 @@ void main() {
 					break;
 				}
 				uint layers = 0xFFFFFFFFu;
-				uint shadow_mask = ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
+				uint shadow_mask = ~(rt_self_shadow_bit() | rt_tiny_bit()) & RT_ANY_CASTER_MASK;
 				float exit_t = ps.hit_t;
 				if (walk == RT_SSS_THIN) {
 					exit_pos = hit_pos;
@@ -2996,7 +2998,7 @@ void main() {
 				} else {
 					layers = geometries[exit_geometry].layers;
 					if ((geometries[exit_geometry].flags & FLAG_SELF_SHADOWING) != 0u) {
-						shadow_mask = ~rt_tiny_bit() & 0xFFu;
+						shadow_mask = ~rt_tiny_bit() & RT_ANY_CASTER_MASK;
 					}
 					exit_t = max(exit_t, distance(hit_pos, exit_pos));
 				}

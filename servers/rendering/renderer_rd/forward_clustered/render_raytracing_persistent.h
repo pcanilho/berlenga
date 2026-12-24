@@ -252,6 +252,7 @@ struct RTPersistentInstances {
 		uint32_t record = 0;
 		uint32_t plant = UINT32_MAX; // In plants, while that traces the part: the entry's mask is then 0, and
 		uint8_t mask = 0; // this is its own.
+		uint32_t plants = 0; // As group, also for the far planes and cards, which join no other part.
 	};
 	// A plant whose kept parts trace as one BLAS (RenderRaytracing::PlantBlas): one TLAS entry after the slots', and a copy
 	// of its parts' rows, one after another. The parts keep their entries, out of the build, and their rows, whose changes
@@ -266,6 +267,11 @@ struct RTPersistentInstances {
 	LocalVector<uint32_t> free_plants;
 	LocalVector<uint32_t> row_mirrors; // By row: its copy in a plant's, UINT32_MAX for none.
 	HashSet<uint32_t> plant_groups; // Groups with parts written or plants undone since they were last merged.
+	// Of the kept parts' entries (and the plants'), those whose record the GPU writes with their plant's pose
+	// (RenderRaytracing::_gather_plant_poses()), and the rows that name a pose. Worked out again once poses_dirty.
+	LocalVector<uint32_t> posed_tlas;
+	LocalVector<uint32_t> posed_rows;
+	bool poses_dirty = true;
 	LocalVector<PartMerge> part_merges;
 	LocalVector<uint32_t> free_part_merges;
 	HashMap<uint64_t, uint32_t> part_merge_by_key;
@@ -343,7 +349,7 @@ struct RTPersistentInstances {
 	// layers, uniforms, material) isn't the bake's, so only the words of the bake that changed are written.
 	void patch_merged(MergedInfo &r_info, const RT_GeometryData &p_geometry, RID p_blas) {
 		RD::AccelerationStructureInstance &entry = tlas[r_info.tlas];
-		if (entry.blas != p_blas) {
+		if (entry.mask != 0 && entry.blas != p_blas) {
 			unref_blas(entry.blas);
 			ref_blas(p_blas);
 			entry.blas = p_blas;
@@ -547,6 +553,7 @@ struct RTPersistentInstances {
 	}
 
 	void disable_parts(const Range &p_range) {
+		poses_dirty = poses_dirty || p_range.count > 0;
 		for (uint32_t i = p_range.begin; i < p_range.begin + p_range.count; i++) {
 			if (parts[i].merge != UINT32_MAX) {
 				plant_groups.insert(parts[i].group);
@@ -562,6 +569,7 @@ struct RTPersistentInstances {
 		if (plant.parts.is_empty()) {
 			return;
 		}
+		poses_dirty = true;
 		for (uint32_t i : plant.parts) {
 			PartEntry &part = parts[i];
 			tlas[part.tlas].mask = part.mask;
@@ -616,6 +624,7 @@ struct RTPersistentInstances {
 			}
 		}
 		plants[index].parts = p_parts;
+		poses_dirty = true;
 		return index;
 	}
 
@@ -627,7 +636,7 @@ struct RTPersistentInstances {
 			const uint32_t copy = row < row_mirrors.size() ? row_mirrors[row] : UINT32_MAX;
 			if (copy != UINT32_MAX) {
 				rows[copy] = rows[row];
-				motion[copy] = motion[row];
+				motion[copy] = motion[copy] <= -2 ? motion[copy] : motion[row]; // A pose is the plant's own.
 				material_slots[copy] = material_slots[row];
 				dirty_rows.push_back(copy);
 			}
@@ -640,14 +649,14 @@ struct RTPersistentInstances {
 			undo_plant(p_entry.plant);
 		}
 		RD::AccelerationStructureInstance &entry = tlas[p_entry.tlas];
-		if (entry.mask == 0) {
-			return; // Its BLAS was lost: written again next frame.
-		}
-		if (entry.blas != p_blas) {
+		// Mask 0: its BLAS was lost (written again next frame), or no ray meets it here (traced_blas()) and the transparent
+		// TLAS still reads the row.
+		if (entry.mask != 0 && entry.blas != p_blas) {
 			unref_blas(entry.blas);
 			ref_blas(p_blas);
 			entry.blas = p_blas;
 			changed_tlas.push_back(p_entry.tlas);
+			poses_dirty = true;
 		}
 		RT_GeometryData &row = rows[p_entry.row];
 		const uint32_t entry_flags = row.flags & ~p_before.flags;
@@ -847,7 +856,13 @@ struct RTPersistentInstances {
 		}
 	}
 
-	// Mask 0 and no BLAS: RenderingDevice leaves the entry out of the build. Live entries never have mask 0.
+	// The BLAS an entry holds: none with mask 0, which a blended surface that casts no shadow has in the scene's TLAS (its
+	// entry in the transparent TLAS holds the BLAS). disable_entry() takes mask 0 as holding no reference.
+	static RID traced_blas(RID p_blas, uint32_t p_mask) {
+		return p_mask != 0 ? p_blas : RID();
+	}
+
+	// Mask 0 and no BLAS: RenderingDevice leaves the entry out of the build.
 	void disable_entry(RD::AccelerationStructureInstance &r_entry, bool p_transparent) {
 		if (r_entry.mask == 0) {
 			return;
@@ -857,6 +872,7 @@ struct RTPersistentInstances {
 			changed_transparent.push_back(uint32_t(&r_entry - transparent.ptr()));
 		} else {
 			changed_tlas.push_back(uint32_t(&r_entry - tlas.ptr()));
+			poses_dirty = true; // The GPU may hold its BLAS address, about to go.
 		}
 		unref_blas(r_entry.blas);
 		r_entry.blas = RID();
@@ -959,6 +975,9 @@ struct RTPersistentInstances {
 		free_plants.clear();
 		row_mirrors.clear();
 		plant_groups.clear();
+		posed_tlas.clear();
+		posed_rows.clear();
+		poses_dirty = true;
 		parts_end = 0;
 		copy_places.clear();
 		copy_places_end = 0;

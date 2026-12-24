@@ -972,7 +972,7 @@ void rt_shadow_queue_sky(vec3 p_light, vec3 p_origin, vec3 p_direction) {
 	rt_shadow_req[0].origin = p_origin;
 	rt_shadow_req[0].max_dist = 10000.0;
 	rt_shadow_req[0].direction = p_direction;
-	rt_shadow_req[0].mask = RT_BOUNCE_MASK | RT_SHADOW_REQ_SKY;
+	rt_shadow_req[0].mask = RT_SKY_VISIBILITY_MASK | RT_SHADOW_REQ_SKY;
 	rt_shadow_req[0].weight = p_light;
 	rt_shadow_req[0].opacity = 1.0;
 	rt_shadow_req[0].vscale = vec3(1.0);
