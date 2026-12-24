@@ -37,7 +37,7 @@ not used). The bounce directions come from the ray and not the surface, so they 
 do not land in the same places. `=2` also counts the triangles a ray would meet on its whole way (slow, for the cloud).
 A `PT_RAY_COST` line every 60 frames says how many rays of each kind hit, and how near.
 
-**`BERLENGA_PT_HIT_WORK=1..4`**: the path tracer's own closest hit cut short at compile time, so its registers go too.
+**`BERLENGA_PT_HIT_WORK=1..5`**: the path tracer's own closest hit cut short at compile time, so its registers go too.
 
 | Value | The hit does | Paths |
 |---|---|---|
@@ -45,6 +45,10 @@ A `PT_RAY_COST` line every 60 frames says how many rays of each kind hit, and ho
 | 2 | and its geometry (vertices, normal, UVs) | camera ray only |
 | 3 | and its material | camera ray only |
 | 4 | everything, over plain grey surfaces: no material code, no lobes past diffuse and specular | full paths |
+| 5 | as 4, but one closest hit shader serves every material's hit group (procedural ones keep theirs) | full paths |
+
+4 less 5 is what the copies of one and the same code cost: same rays, same work, same picture (within one step of 255 on
+lavapipe). Run both with `RT_REST_VARIANTS=0`. The log says how many hit groups share the one shader.
 
 Until 24 Dec 2026 mode 4 still ran every material's `vertex()`, for a normal that was handed on. Its older times therefore
 price `fragment()` and the lobes only.

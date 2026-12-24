@@ -3951,6 +3951,9 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	}
 
 	// Layout: [0] default [1..n-1] custom or empty [n] sentinel.
+	const bool one_closest_hit = OS::get_singleton()->get_environment("BERLENGA_PT_HIT_WORK").strip_edges() == "5"; // timing only
+	uint32_t own_closest_hits = 0;
+	uint32_t ready_groups = 0;
 	LocalVector<RD::HitGroup> hit_groups;
 	hit_groups.resize(n + 1);
 	hit_groups[0] = hg0_default;
@@ -3961,7 +3964,11 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		}
 		RD::PipelineShader custom_ps = { p_task->new_per_hg_shaders[i], base_hit_ps.specialization_constants };
 		RD::HitGroup hg;
-		hg.closest_hit_shader = custom_ps;
+		// A procedural slot's closest hit reads its own intersection's attributes.
+		const bool own_closest_hit = !one_closest_hit || p_task->slots[i].is_procedural;
+		hg.closest_hit_shader = own_closest_hit ? custom_ps : base_hit_ps;
+		own_closest_hits += own_closest_hit ? 1 : 0;
+		ready_groups++;
 		hg.any_hit_shader = p_task->slots[i].has_custom_any_hit ? custom_ps : base_hit_ps;
 		if (p_task->slots[i].is_procedural) {
 			hg.intersection_shader = custom_ps;
@@ -3974,6 +3981,9 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		hit_groups[i] = hg;
 	}
 	hit_groups[n] = empty_hg;
+	if (one_closest_hit) {
+		print_line(vformat("BERLENGA_PT_HIT_WORK=5: %d of %d material hit groups run the one closest hit, %d (procedural) keep their own.", ready_groups - own_closest_hits, ready_groups, own_closest_hits));
+	}
 
 	// Bounce hit groups (rendering/pathtracing/bounce_hit_groups): each hit group again, built with
 	// RT_BOUNCE_HIT_GROUP true, after the sentinel. Rays past the camera's hit take them (the raygen's
@@ -4384,10 +4394,12 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_RADIANCE_OPAQUE\n";
 		WARN_PRINT("BERLENGA_RT_RADIANCE_OPAQUE=1: camera and bounce rays run no any-hit; cut-outs are drawn solid (timing only).");
 	}
-	// BERLENGA_PT_HIT_WORK=1 to 4 (environment, read at startup), timing only: how much of a surface's work the closest
+	// BERLENGA_PT_HIT_WORK=1 to 5 (environment, read at startup), timing only: how much of a surface's work the closest
 	// hit does, to split its cost (docs/ideas/pt-ray-cost.md, raytracing_closest_hit_common_inc.glsl).
-	if (const int64_t hit_work = OS::get_singleton()->get_environment("BERLENGA_PT_HIT_WORK").strip_edges().to_int(); hit_work >= 1 && hit_work <= 4) {
-		defines += vformat("\n#define RT_HIT_WORK %d\n", hit_work);
+	// 5: as 4, with one closest hit shader for every material's hit group (_build_pipeline_worker()): the same work and picture
+	// as 4 from one copy of the code, so 4 less 5 is what the copies cost. Rest variants must be off (RT_REST_VARIANTS=0).
+	if (const int64_t hit_work = OS::get_singleton()->get_environment("BERLENGA_PT_HIT_WORK").strip_edges().to_int(); hit_work >= 1 && hit_work <= 5) {
+		defines += vformat("\n#define RT_HIT_WORK %d\n", MIN(hit_work, 4));
 		WARN_PRINT(vformat("BERLENGA_PT_HIT_WORK=%d: surfaces are shaded in part only (timing only).", hit_work));
 	}
 	// Shader execution reordering through NVIDIA's extension where the device has it (the SER variants only read it).
