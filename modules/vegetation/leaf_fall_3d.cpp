@@ -451,7 +451,7 @@ void LeafFall3D::_surfaces_ahead() {
 		a.surface = a.valid && !snow;
 		a.on = SURFACE_GROUND;
 		if (a.surface && wet) {
-			water_at.push_back(Vector3(leaves[i].p.x, a.ground, leaves[i].p.z));
+			water_at.push_back(Vector3(a.over.x, a.ground, a.over.z));
 		}
 	}
 	if (water_at.is_empty()) {
@@ -492,9 +492,11 @@ void LeafFall3D::_step_ahead(uint32_t p_chunk, StepAheadPass *p_pass) {
 		a.at = l.p;
 		if (l.lying >= 0.0f) {
 			a.air = p_pass->weather->wind_at(l.p, 0.1f);
+			a.over = l.p;
 			continue;
 		}
 		a.air = p_pass->weather->wind_at(l.p);
+		a.over = l.p;
 		if (!p_pass->fire) {
 			a.p = l.p;
 			a.v = l.v;
@@ -508,6 +510,17 @@ void LeafFall3D::_step_ahead(uint32_t p_chunk, StepAheadPass *p_pass) {
 	SortArray<Flight>().sort(flights, flying);
 	for (uint32_t i = 0; i < flying; i += 4) {
 		fly_plates(flights + i, MIN(flying - i, 4u), p_pass->delta, air_density);
+	}
+	if (p_pass->fire) {
+		return;
+	}
+	// A leaf low enough to land does so on the ground where its flight ends, not where it began.
+	for (uint32_t i = p_chunk * STEP_AHEAD_CHUNK; i < end; i++) {
+		StepAhead &a = step_ahead[i];
+		if (a.valid && leaves[i].lying < 0.0f && a.p.y - a.ground < 0.1f + 2.0f * Vector2(a.p.x - a.at.x, a.p.z - a.at.z).length()) {
+			a.over = a.p;
+			a.ground = p_pass->weather->ground_height_at(a.p);
+		}
 	}
 }
 
@@ -843,9 +856,6 @@ void LeafFall3D::_step(float p_delta) {
 			}
 		}
 	}
-
-	_kick_step(p_delta, cam);
-	_forget_give_up();
 
 	// A script's weather (a stub) answers on the main thread only.
 	const bool ahead = wm && wm->get_script_instance() == nullptr && alive_count > 0;
@@ -1725,8 +1735,19 @@ void LeafFall3D::_notification(int p_what) {
 			if (!enabled) {
 				return;
 			}
-			_step(float(get_physics_process_delta_time()));
-			upload_pending = true;
+			// A body kicks leaves at every physics step, so a fast one leaves no gaps. The leaves themselves are stepped
+			// once a frame, after its last physics step and over all of them: the wind and the ground are read once, and
+			// the flight takes its own small steps whatever the time it covers.
+			const float dt = float(get_physics_process_delta_time());
+			spawn_cam = _camera_position();
+			_forget_give_up();
+			_kick_step(dt, spawn_cam);
+			step_due += dt;
+			if (Engine::get_singleton()->is_last_physics_step()) {
+				_step(step_due);
+				step_due = 0.0f;
+				upload_pending = true;
+			}
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			// Once a drawn frame, however many physics steps it took.

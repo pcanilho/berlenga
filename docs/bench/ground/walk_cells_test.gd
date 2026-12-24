@@ -166,6 +166,26 @@ func _initialize() -> void:
 	check(ripples > 1000, "ripples under the walker: %d of %d points" % [ripples, walked.size()])
 	check(other == 0, "ripples walked onto: %d of %d points differ from a jump's" % [other, walked.size()])
 
+	# Over the tiles' corners at 10 frames a second: a frame crosses both edges at once, or one just before the other.
+	for i in 2:
+		at = Vector3(snappedf(at.x, 4.0) + 2.0, 0.0, snappedf(at.z, 4.0) + 2.0 + i * 0.3)
+		await step(at)
+		ready = ground._get_look_ready()
+		tiles_walked = 0
+		corner = ground.get_deform_rect().position
+		for k in 100:
+			at += Vector3(1, 0, 1).normalized() * 0.4
+			walker.position = at
+			for l in 6:
+				await physics_frame
+			await process_frame
+			tiles_walked += 1 if ground.get_deform_rect().position != corner else 0
+			corner = ground.get_deform_rect().position
+		ready = ground._get_look_ready() - ready
+		check(tiles_walked >= 7 and ready.x >= tiles_walked - 1 and ready.y >= tiles_walked - 2, "over corners, %d moves of the patch, %d had their heights ready and %d their ripples" % [tiles_walked, ready.x, ready.y])
+		compare("a walk over corners")
+		compare_heights("a walk over corners")
+
 	# Heights that arrive at their full resolution while a walk has the coarse ones foretold: what the patch comes onto
 	# must be the new ones.
 	for i in 20:

@@ -324,6 +324,33 @@ Cloud, grass bench with TAA (motion vectors on), 14 frames at fixed fps:
 Lavapipe shades on the CPU, so its timing says nothing about a vertex-bound pass. The 4090's Render Motion Pass time
 and pipeline statistics (vs invocations) decide it.
 
+**Built, 3h (24 Dec): what the fragment needs of a blade, once per blade too.** After 3f each vertex still called
+`grass_blade_pose()` a second time for the fragment's values (grazing, hay, cut, fairy ring, melt, flood, snow), and
+then the colour field's noise twice, salt, the regrowth's flush, wetness, frost and the ground's slope, though
+all of it is the same for every vertex of the blade. A profile of the grass scene on Mobile (lavapipe, 64x36,
+so vertices only) put about half of the blades' cost there.
+
+Research (newest first): no 2025 or 2026 talk on grass was found that goes further than per-blade data from compute.
+Thrive: Heavy Lies the Crown (Unity, June 2025) makes and culls every plant's record in one compute dispatch and draws it
+indirectly; AMD's mesh shader grass (GPUOpen 2024) and Ghost of Tsushima (Wohllaib, GDC 2021) keep all of a blade but
+its curve parameter in per-blade data. That is what this step finishes.
+
+- `grass_blade_shade()` works those values out, for `instance_state()` and for a `vertex()` without a state (the path
+  tracer, its rest records, a phone without the storage buffer). Only the compute pass's current half runs it.
+- STATE_3 and the pose's flags and hay shift hold them, packed: 30 bits a float, with the exponent's top bits held so
+  that no word is a NaN, an infinity or a denormal. The drift of the colour field is kept (14 bits), not the tint, so the
+  tint is worked out in full precision and does not band; it also stays right for a second camera, as nothing in the state
+  depends on one. Snow depth has 16 bits (0.12 mm), a cut blade's shift 15 bits an axis (0.08 mm).
+- Left per vertex: snow by the vertex's own height, the blade's half width, the easing of normal and tint with distance.
+- Memory: 128 bytes a blade in place of 96 (both halves; the previous half does not use its fourth vec4).
+
+Cloud, lavapipe, Mobile, 64x36, grass of radius 12 and density 300 with one shadowed sun, GPU time of a frame, medians
+of two launches each: 494 and 478 ms before, 400 and 438 after; with no blades drawn 231 to 298. Not measured on a phone
+or the 4090. Pictures, before against after: without a state byte-identical; plain grass 75.6 dB, no pixel off by more
+than 16/255; every map at once (grazed, four meadows mown, flood, regrowth, snow, wet, frost, salt; wide view) 43.4 dB on
+Mobile and 43.3 dB on Forward+, about 200 of 518,400 pixels off, all single pixels on the edges of cut hay, whose shift is
+rounded; path traced, a settled frame is byte-identical.
+
 ### Step 4: far forms chosen on the GPU
 
 The impostor, shell and HLOD switches move into step 2's pass: a record past its species' impostor distance goes to

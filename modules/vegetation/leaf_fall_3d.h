@@ -165,6 +165,7 @@ private:
 	// A leaf's step worked out ahead on the worker threads (_step_ahead).
 	struct StepAhead {
 		Vector3 at; // where air was sampled
+		Vector3 over; // where ground was read
 		float ground = 0.0f; // _surface_at() there, once surface is set
 		uint8_t on = 0;
 		bool surface = false;
@@ -199,6 +200,7 @@ private:
 	uint32_t _draw_of(const Leaf &p_leaf, bool p_small) const { return p_leaf.kind + (p_small ? kinds.size() : 0); }
 	bool _small_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, float p_smoothed, Basis &r_basis) const;
 	bool upload_pending = false;
+	float step_due = 0.0f; // s, the physics steps the leaves have not been moved over yet
 	void _rebuild_draws();
 	struct UploadPass {
 		const LocalVector<int> *at = nullptr; // the draw's places

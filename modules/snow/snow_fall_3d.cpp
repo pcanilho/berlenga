@@ -22,6 +22,7 @@
 
 #include "modules/weather/particle_share.h"
 #include "modules/weather/weather_map_3d.h"
+#include "modules/world/drawn_pixel.h"
 #include "modules/world/world_contracts.h"
 
 #include "core/config/engine.h"
@@ -552,8 +553,7 @@ void SnowFall3D::_update(double p_delta) {
 		const Camera3D *cam = get_viewport()->get_camera_3d();
 		if (cam) {
 			eye = cam->get_global_position();
-			const float h = MAX(get_viewport()->get_visible_rect().size.y, 1.0f);
-			pixel_angle = cam->get_projection() == Camera3D::PROJECTION_PERSPECTIVE ? 2.0f * Math::tan(Math::deg_to_rad(cam->get_fov()) * 0.5f) / h : cam->get_size() / h / MAX(eye.distance_to(center), 1.0f);
+			pixel_angle = drawn_pixel_angle(get_viewport(), cam, eye.distance_to(center));
 		}
 	}
 	ground_accum += p_delta;
