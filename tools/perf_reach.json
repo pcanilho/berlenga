@@ -287,7 +287,7 @@
 	},
 	"rendering/pathtracing/gpu_tlas_records": {
 		"meadow_pt": {
-			"rt_gpu_records": 200000
+			"rt_gpu_records": 10000
 		},
 		"none": {
 			"valley_pt": "three records: the valley's plants are captured or rest in grass tiles"
@@ -388,10 +388,12 @@
 	},
 	"rendering/pathtracing/persistent_instances": {
 		"meadow_pt": {
-			"rt_slots_kept": 20000
+			"rt_slots_kept": 20000,
+			"rt_slot_resets": "<=5"
 		},
 		"valley_pt": {
-			"rt_slots_kept": 1500
+			"rt_slots_kept": 1500,
+			"rt_slot_resets": "<=5"
 		}
 	},
 	"rendering/pathtracing/precompile/cache_links": {
