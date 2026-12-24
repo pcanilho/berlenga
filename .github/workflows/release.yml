@@ -880,6 +880,17 @@ jobs:
           key: release-android-gradle-${{ hashFiles('platform/android/java/**/*.gradle', 'platform/android/java/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: release-android-gradle-
 
+      # Maven Central answers hosted runners with 429 for up to half an hour at times. Google's copy of it is asked
+      # first; what the copy lacks still comes from Maven Central.
+      - name: Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
+          def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+          gradle.beforeSettings { it.pluginManagement.repositories { maven { url mirror } } }
+          gradle.allprojects { repositories { maven { url mirror } } }
+          EOF
+
       - name: Gradle (android_debug.apk, android_release.apk, android_source.zip)
         run: |
           find platform/android/java/lib/libs -name '*.so' | sort
