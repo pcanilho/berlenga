@@ -682,7 +682,7 @@ public:
 	// (rendering/pathtracing/thin_shadow_ray_share above 0 at start-up, with opaque shadow traversal).
 	static bool thin_casters_opaque();
 	static bool raster_only_discards_ignored();
-	static bool _discards_only_raster_passes(const String &p_code);
+	static bool discards_only_raster_passes(const String &p_code);
 
 	struct MaterialData : public RendererRD::MaterialStorage::MaterialData {
 		ShaderData *shader_data = nullptr;

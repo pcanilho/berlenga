@@ -35,6 +35,7 @@
 #include "core/math/math_defs.h"
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
+#include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -273,6 +274,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	}
 
 	discard_only_camera_cutout = uses_discard && RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code);
+	discard_only_bake_or_cutout = uses_discard && (discard_only_camera_cutout || SceneShaderRaytracing::discards_only_raster_passes(code));
 	has_camera_cutout = code.contains("bool camera_cutout_discard(");
 
 	if (version.is_null()) {
@@ -877,8 +879,9 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
 	// Berlenga: a draw that can discard shades at 1x1 under adaptive VRS (World of Warcraft 2024, NVIDIA Adaptive
 	// Shading 2019: a coarse pixel's discard drops all its pixels, and its coarser derivatives pick blurrier mips). The
-	// camera cut-out's discard compiles out where the cut cannot reach (CAMERA_CUTOUT_REACH false), so those keep VRS.
-	const bool cutout_discard_compiled_out = discard_only_camera_cutout && p_pipeline_key.shader_specialization.camera_cutout_off;
+	// camera cut-out's discard compiles out where the cut cannot reach (CAMERA_CUTOUT_REACH false), and a page bake's
+	// (IN_BAKE_PASS: the terrain's side pages) outside the bake, so those keep VRS: the ground is most of a landscape.
+	const bool cutout_discard_compiled_out = discard_only_bake_or_cutout && p_pipeline_key.shader_specialization.camera_cutout_off;
 	// The dithered visibility-range fade discards per pixel in the colour pass too (sc_dither_fade, not gated by
 	// color_after_prepass): a coarse discard there would drop pixels the prepass kept, leaving holes. The MultiMesh
 	// record crossfade skips its colour-pass discard after the prepass, so it keeps VRS. Screen-reading surfaces
