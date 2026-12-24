@@ -162,5 +162,19 @@ func _initialize() -> void:
 	check(ground.get_fine_tile_count() > 0, "the crater's wall: %d fine tiles for its ledges" % ground.get_fine_tile_count())
 	check_closed("crater wall")
 
+	# With wind ripples the fine grid follows their cells, 1.25 cm: five to a quad of the grid, so none at its centre.
+	walker.position = at
+	ground.ground_type = GroundSurface3D.GROUND_SAND
+	ground.wind_ripples = true
+	for i in 12:
+		await physics_frame
+	await frames(8)
+	print("dry sand with ripples: %d fine tiles" % ground.get_fine_tile_count())
+	check_closed("ripples")
+	ProjectSettings.set_setting(SETTING, false)
+	await frames(2)
+	check(ground.get_patch_triangle_count() > full, "ripples, setting off: %d triangles" % ground.get_patch_triangle_count())
+	ProjectSettings.set_setting(SETTING, true)
+
 	print("PATCH_TILES_RESULT %s" % ("PASS" if fails == 0 else "FAIL (%d)" % fails))
 	quit(0 if fails == 0 else 1)

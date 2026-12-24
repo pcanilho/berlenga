@@ -4343,7 +4343,7 @@ void GroundSurface3D::_build_mesh() {
 	// The triangles go by what the ground carries (_update_fine_tiles()); the ones round holes are chosen here, so a patch
 	// over an opening keeps them all.
 	fine_mesh = FineMesh();
-	const bool by_need = (fine_m == 0 || fine_k % 2 == 0) && !_hole_generator();
+	const bool by_need = (fine_m == 0 || fine_k > 1) && !_hole_generator();
 	if (fine_m > 0) {
 		verts.resize(fine_base + fine_m * fine_m);
 		normals.resize(fine_base + fine_m * fine_m);
@@ -4622,7 +4622,7 @@ int GroundSurface3D::_patch_mesh_triangles(int *r_indices) const {
 				}
 				continue;
 			}
-			// Two sides or more: only ever in the middle, where the quad's centre has a vertex.
+			// Two sides or more: only ever in the middle, where the quad has a fine vertex at its centre, or next to it.
 			const int centre = fine((x - m.lo) * m.k + m.k / 2, (z - m.lo) * m.k + m.k / 2);
 			for (int s = 0; s < 4; s++) {
 				if (!side[s]) {

@@ -203,7 +203,8 @@ Snow bench: `--view=strata --trench-yaw=11 --strata-texel=0.0625` (`--trench-pro
 
 ## Fine triangles where marked (24 Dec 2026)
 
-The middle 8 m of the patch is drawn at the near field's own texel, 1.56 cm: 524,288 of its 787,968 triangles. At a
+The middle 8 m of the patch is drawn at the near field's own texel, 1.56 cm, or the wind ripples' cells, 1.25 cm, when
+those are on (they are by default): 819,200 of its 1,083,392 triangles, 524,288 of 787,968 without ripples. At a
 player's eye height, at 1080p, half of those cover fewer than 4.5 pixels. A graphics card shades whole 2 x 2 quads, so
 each pixel shown there was shaded 2.1 times, against 1.3 for the landscape's own ground (lane counts on a software
 driver at 960 x 540, where the triangles are smaller still; no graphics card timed yet). They also go through every
@@ -241,8 +242,8 @@ pixel at 1.7 m at 1080p. Bare: nothing of the list above on it, in either print 
 and not in the rim, where the patch tucks under the landscape. A block next to anything finer is fanned from its centre to
 the vertices along its sides.
 
-On rolling ground over a 1 m landscape the patch went from 787,968 triangles to 168,328, with one print in the open to
-205,504; perfectly even ground would take about 20,000. What stays small there are the landscape's own creases.
+On rolling ground over a 1 m landscape the patch went from 1,083,392 triangles to 168,328, with one print in the open
+to 205,504 (counted without ripples); perfectly even ground would take about 20,000. What stays small there are the landscape's own creases.
 Choosing the triangles again takes the main thread 1 to 2.5 ms on the cloud machine, when a print reaches a new square
 metre or the patch moves; a frame with no change about 0.04 ms.
 

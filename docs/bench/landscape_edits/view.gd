@@ -312,16 +312,17 @@ func _initialize() -> void:
 		get_root().get_texture().get_image().save_png("%s/sun_moving_%s.png" % [out, tag])
 		await _settle("sun still")
 		get_root().get_texture().get_image().save_png("%s/sun_still_%s.png" % [out, tag])
-	# --ab=setting,...: per setting under rendering/ (or ground/, named whole), the still view's GPU time with it on and off by turns, in one launch,
+	# --ab=setting,...: per setting under rendering/ (or ground/, named whole; a+b: both at once), the still view's GPU time with it on and off by turns, in one launch,
 	# and the pictures of the first two turns (ab_<setting>_<on|off>.png).
 	if args.has("ab"):
 		var rid := get_root().get_viewport_rid()
 		RenderingServer.viewport_set_measure_render_time(rid, true)
 		for name in String(args["ab"]).split(","):
-			var setting: String = name if name.begins_with("ground/") else "rendering/" + name
+			var switched := Array(name.split("+")).map(func(s: String) -> String: return s if s.begins_with("ground/") else "rendering/" + s)
 			for turn in int(args.get("ab-turns", "4")):
 				var on := turn % 2 == 0
-				ProjectSettings.set_setting(setting, on)
+				for setting: String in switched:
+					ProjectSettings.set_setting(setting, on)
 				for i in int(args.get("ab-settle", "24")): # reports settle, then the timings are the new shader's
 					await RenderingServer.frame_post_draw
 				var times: Array[float] = []
@@ -335,7 +336,8 @@ func _initialize() -> void:
 					print("AB patch: %d triangles, %d fine tiles" % [prints.get_patch_triangle_count(), prints.get_fine_tile_count()])
 				if turn < 2:
 					get_root().get_texture().get_image().save_png("%s/ab_%s_%s.png" % [out, name.get_file(), "on" if on else "off"])
-			ProjectSettings.set_setting(setting, true)
+			for setting: String in switched:
+				ProjectSettings.set_setting(setting, true)
 	# --split-view: which pixels of the patch the page shader draws: grey in split_view.png, where its pick chooses them, and
 	# in split_flat.png, where it draws the whole patch (raster_flat_test).
 	if args.has("split-view") and prints:
