@@ -2048,9 +2048,11 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// ready the raster ambient stays.
 	SceneShaderRaytracing *rt_shader = raytracing->get_shader();
 	const uint32_t full_flags = _rt_gi_flags(p_render_data->environment);
-	// Gas, water and local lights stay compiled in: they come and go most, and the last variant would go on without their
-	// light until the next one is built.
-	uint32_t flags = full_flags | (raytracing->scene_elision_flags(p_render_data) & ~uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA | SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS));
+	// Gas, water, local lights and blended surfaces stay compiled in: they come and go most, and the last variant would
+	// go on without their light until the next one is built.
+	const uint32_t kept = SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA |
+			SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS | SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS;
+	uint32_t flags = full_flags | (raytracing->scene_elision_flags(p_render_data) & ~kept);
 	const uint32_t own_flags = flags;
 	const bool own_ready = rt_shader->request_pipeline_bundle(flags);
 	// While this frame's variant or its materials build, the best other one goes on, as a path traced frame does, the last

@@ -3030,7 +3030,7 @@ void main() {
 			uint layer_param = camera_segment			? RT_PARAM_MAX_TRANSPARENCY_LAYERS
 					: is_singular_path(flags_entry) ? RT_PARAM_MAX_TRANSPARENCY_LAYERS_REFLECTION
 													: RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT;
-			bool transparency_enabled = get_rt_param(RT_PARAM_TRANSPARENT_COUNT) > 0.0 &&
+			bool transparency_enabled = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_BLENDED_LAYERS) && get_rt_param(RT_PARAM_TRANSPARENT_COUNT) > 0.0 &&
 					get_rt_param(layer_param) > 0.0 &&
 					bounce <= uint(get_rt_param(RT_PARAM_TRANSPARENCY_MAX_BOUNCE));
 #ifdef RT_DEBUG_ENABLED
