@@ -945,6 +945,20 @@ shaders staying forward, kept only if the PC A/B of the colour pass shows the ga
 triangles is where it pays).
 
 
+## Path traced frames write only the states their captures read (24 Dec 2026)
+
+A traced frame ran `instance_state()` for every MultiMesh in the ray list: 1.25 million records a frame in the bamboo meadow. Only two
+things read a state there: the captures, which run `vertex()`, and what raster still draws over the traced view. Resting plants, cages and
+the hit shaders don't. The pass now runs after the capture plan, for the owners of its requests and of those draws alone
+(`RenderForwardClusteredPT::_update_captured_instance_states()`); a raster frame with ray traced lighting adds the captures its raster
+passes did not cover. This is what engines with GPU scenes do by uploading only what a pass asks for.
+
+- Meadow, walking, clocks running: 1,246,862 records a frame before, 135,988 after; `rt_captures_unposed` 0 of 2,107 captures. The pass and its
+  gather fell from 9.3% to 1.6% of the main thread (cloud machine; not timed on the 4090, whose own time for the pass falls as well).
+- A MultiMesh without a state works it out in `vertex()`, so a missed one would cost time, not a wrong picture.
+- `BERLENGA_INSTANCE_STATE_ALL=1` writes them all again, to compare.
+- Left: every MultiMesh still owns a state buffer (128 bytes a blade), also in a scene that is only path traced.
+
 ## Sources
 
 - Epic Games, "Nanite Foliage", Unreal Engine 5.7 documentation, dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage

@@ -167,6 +167,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CLOUD_BAKES, // Rounds of the clouds' shadow maps and light grid worked out on the processor, over the run,
 	PERF_CLOUD_BAKES_DRAWN, // those that drew each cloud once for the whole round (all but under a very low sun),
 	PERF_CLOUD_BAKE_US, // and the time the workers spent on them, in microseconds.
+	PERF_RT_CAPTURES_UNPOSED, // Captures of plants whose pose no compute pass wrote: vertex() works it out again.
 	PERF_FEATURE_MAX,
 };
 
@@ -372,6 +373,7 @@ inline Dictionary perf_features_get() {
 		"cloud_bakes",
 		"cloud_bakes_drawn",
 		"cloud_bake_us",
+		"rt_captures_unposed",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
