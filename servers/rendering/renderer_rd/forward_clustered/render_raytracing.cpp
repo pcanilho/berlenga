@@ -12173,7 +12173,7 @@ void RenderRaytracing::_persistent_open(RTViewportState *p_state, const RenderDa
 	}
 
 	// Ranges given up add up; past a quarter of the persistent entries, everything is written again, compactly.
-	const uint32_t live = p.tlas_end + p.transparent_end + p.rows_end + p.jobs_end + p.cage_jobs_end + p.merged_end + p.parts_end;
+	const uint32_t live = p.tlas_end + p.transparent_end + p.rows_end + p.jobs_end + p.cage_jobs_end + p.cage_runs_end + p.merged_end + p.parts_end;
 	if (p.garbage > 4096 && p.garbage * 4 > live) {
 		reset = true;
 		p.reset_causes[RTPersistentInstances::RESET_COMPACT]++;
@@ -13040,9 +13040,26 @@ void RenderRaytracing::_persistent_send_kept_cages(RTPersistentInstances &p) {
 		job.pose = info.drawn;
 		return job;
 	};
+	// BERLENGA_CAGE_JOBS_VALIDATE=1: what the GPU holds, against every job as it should be: first the buffer itself against
+	// what was sent up to the last frame, then that and this frame's against the jobs. Not under
+	// BERLENGA_PERSISTENT_VALIDATE, which writes every slot again each frame: nothing would be kept.
+	static const bool validate = OS::get_singleton()->get_environment("BERLENGA_CAGE_JOBS_VALIDATE").to_int() != 0;
+	if (validate && !p.cage_jobs_upload_all && !p.cage_jobs_sent.is_empty()) {
+		const uint32_t bytes = p.cage_jobs_sent.size() * sizeof(CageJob);
+		const Vector<uint8_t> held = rd->buffer_get_data(p.cage_job_buffer, 0, bytes);
+		if (uint32_t(held.size()) != bytes || memcmp(held.ptr(), p.cage_jobs_sent.ptr(), bytes) != 0) {
+			print_line(vformat("RT_PERSISTENT_MISMATCH kept cage jobs: the GPU's buffer is not what was sent (%d jobs)", p.cage_jobs_sent.size()));
+		}
+	}
 	thread_local LocalVector<CageJob> scratch;
 	const uint32_t count = p.cage_jobs_end;
 	uint32_t sent = 0;
+	const auto note_sent = [&](uint32_t p_begin) {
+		if (validate) {
+			p.cage_jobs_sent.resize(count);
+			memcpy(p.cage_jobs_sent.ptr() + p_begin, scratch.ptr(), scratch.size() * sizeof(CageJob));
+		}
+	};
 	if (p.cage_jobs_upload_all || count * sizeof(CageJob) > p.cage_job_capacity) {
 		scratch.resize(count);
 		for (uint32_t j = 0; j < count; j++) {
@@ -13050,6 +13067,7 @@ void RenderRaytracing::_persistent_send_kept_cages(RTPersistentInstances &p) {
 		}
 		_rt_update_or_grow_storage(p.cage_job_buffer, p.cage_job_capacity, scratch.ptr(), count * sizeof(CageJob), "RT kept cage jobs");
 		sent = count;
+		note_sent(0);
 	} else {
 		struct RangeLess {
 			bool operator()(const RTPersistentInstances::Range &p_a, const RTPersistentInstances::Range &p_b) const { return p_a.begin < p_b.begin; }
@@ -13072,24 +13090,10 @@ void RenderRaytracing::_persistent_send_kept_cages(RTPersistentInstances &p) {
 			}
 			rd->buffer_update(p.cage_job_buffer, begin * sizeof(CageJob), scratch.size() * sizeof(CageJob), scratch.ptr());
 			sent += scratch.size();
+			note_sent(begin);
 		}
 	}
-	// BERLENGA_CAGE_JOBS_VALIDATE=1: what the GPU holds, against every job as it should be. Not under
-	// BERLENGA_PERSISTENT_VALIDATE, which writes every slot again each frame: nothing would be kept.
-	static const bool validate = OS::get_singleton()->get_environment("BERLENGA_CAGE_JOBS_VALIDATE").to_int() != 0;
 	if (validate) {
-		p.cage_jobs_sent.resize(count);
-		if (sent == count) {
-			for (uint32_t j = 0; j < count; j++) {
-				p.cage_jobs_sent[j] = gpu_job(j);
-			}
-		} else {
-			for (const RTPersistentInstances::Range &range : p.cage_job_ranges) {
-				for (uint32_t j = range.begin; j < MIN(range.begin + range.count, count); j++) {
-					p.cage_jobs_sent[j] = gpu_job(j);
-				}
-			}
-		}
 		uint32_t wrong = 0;
 		for (uint32_t j = 0; j < count; j++) {
 			const CageJob &held = p.cage_jobs_sent[j];
