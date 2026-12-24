@@ -655,6 +655,10 @@ func _place() -> void:
 		_cam.position = Vector3(0, 4, 5)
 		_cam.rotation_degrees = Vector3(-42, 0, 0)
 		return
+	if _args.has("displaced"):
+		_cam.position = Vector3(0.07 * _frame, 2.6, 6)
+		_cam.rotation_degrees = Vector3(-16, 0, 0)
+		return
 	if _args.has("lifted"):
 		_cam.position = Vector3(0, 1, 6)
 		return
