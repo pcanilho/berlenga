@@ -532,7 +532,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi skygi --min-psnr 26)
 	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows
 	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22,
-	# fog with half the sky's light 21, the sky read back twice as bright 15, no lens falloff or night vision LENSDB,
+	# fog with half the sky's light 21, the sky read back twice as bright 15, no lens falloff 11, daylight colours at night 26,
 	# lamps' kept shadows of a plant's near and far forms together 23, depth of field softening what is in focus 33.
 	cmp_out="$cmp_out
 $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout ranges skyfog skybake dof lens night --min-psnr 38)
