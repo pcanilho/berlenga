@@ -90,32 +90,32 @@ void PerformanceHintsAndroid::_open_session(pid_t p_render_thread) {
 	APerformanceHintManager *manager = hint_get_manager();
 	if (manager != nullptr) {
 		const int32_t threads[2] = { main_thread, p_render_thread };
-		session = hint_create_session(manager, threads, p_render_thread != 0 && p_render_thread != main_thread ? 2 : 1, target_nsec);
+		session = hint_create_session(manager, threads, p_render_thread != 0 ? 2 : 1, target_nsec);
 	}
 	session_render_thread = p_render_thread;
 	supported = session != nullptr; // (A phone without the service has the functions all the same.)
 	print_verbose(vformat("Android performance hints: %s.", !supported ? "not on this device" : (work != nullptr ? "on, with the GPU's time" : "on")));
 }
 
+int64_t PerformanceHintsAndroid::_get_target() const {
+	return longest_nsec > 0 ? MIN(target.get(), longest_nsec) : target.get();
+}
+
 void PerformanceHintsAndroid::set_frame_rate(float p_frame_rate) {
-	const int64_t target = p_frame_rate > 0.0f ? int64_t(1000000000.0 / p_frame_rate) : 0;
-	if (target == target_nsec) {
+	const int64_t rate = p_frame_rate > 0.0f ? int64_t(1000000000.0 / p_frame_rate) : 0;
+	if (rate == rate_nsec) {
 		return;
 	}
-	target_nsec = target;
-	if (session == nullptr) {
-		return; // The next frame opens it.
-	}
-	if (target_nsec > 0) {
-		hint_update_target(session, target_nsec);
-	} else {
+	rate_nsec = rate;
+	target.reset(rate);
+	if (rate == 0 && session != nullptr) {
 		hint_close_session(session);
 		session = nullptr;
 	}
 }
 
 void PerformanceHintsAndroid::frame_begin() {
-	if (target_nsec == 0 || !_look_up()) {
+	if (rate_nsec == 0 || !_look_up()) {
 		frame_start_nsec = 0;
 		return;
 	}
@@ -126,7 +126,7 @@ void PerformanceHintsAndroid::frame_begin() {
 }
 
 void PerformanceHintsAndroid::frame_end() {
-	if (frame_start_nsec == 0 || target_nsec == 0) {
+	if (frame_start_nsec == 0 || rate_nsec == 0) {
 		return;
 	}
 	int64_t gpu = 0;
@@ -135,19 +135,33 @@ void PerformanceHintsAndroid::frame_end() {
 	{
 		MutexLock lock(mutex);
 		gpu = gpu_nsec;
+		gpu_nsec = 0; // A frame the GPU was not timed in reports none.
 		wait = wait_nsec;
-		thread = render_thread;
+		thread = render_thread != main_thread ? render_thread : 0;
 	}
+	const int64_t now = _now_nsec();
+	// With a separate render thread the main thread also waits for that one, which nothing here times: only the GPU's time then.
+	const int64_t cpu = thread == 0 ? MAX(now - frame_start_nsec - wait, int64_t(1)) : 0;
+	// The processor is on the next frame while the GPU draws this one, so each has the whole frame time, and the longer of the two
+	// decides whether the rate is held. Their sum would ask for the highest clocks from a project that holds it easily.
+	const int64_t total = MAX(cpu, gpu);
+	if (total == 0) {
+		return;
+	}
+
+	target.frame(now, total, paced);
+	const int64_t wanted = _get_target();
 	if (session == nullptr || thread != session_render_thread) {
+		target_nsec = wanted;
 		_open_session(thread);
 		if (session == nullptr) {
 			return;
 		}
+	} else if (wanted != target_nsec) {
+		target_nsec = wanted;
+		hint_update_target(session, target_nsec);
 	}
-	const int64_t cpu = MAX(_now_nsec() - frame_start_nsec - wait, int64_t(1));
-	// The processor is on the next frame while the GPU draws this one, so each has the whole frame time, and the longer of the two
-	// decides whether the rate is held. Their sum would ask for the highest clocks from a project that holds it easily.
-	const int64_t total = MAX(cpu, gpu);
+
 	if (work != nullptr) {
 		work_set_start(work, frame_start_nsec);
 		work_set_total(work, total);
@@ -195,5 +209,5 @@ void PerformanceHintsAndroid::close() {
 		work = nullptr;
 	}
 	frame_start_nsec = 0;
-	target_nsec = 0;
+	rate_nsec = 0;
 }
