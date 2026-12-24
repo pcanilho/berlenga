@@ -5480,8 +5480,16 @@ void RenderForwardClustered::_mm_cull_dispatch(bool p_shadows) {
 	}
 
 	// Two-phase prepass (step 5e): the reject counts and drawn bits start at 0.
-	for (uint32_t i = 0; i + 1 < c.reject_clears.size(); i += 2) {
-		rd->buffer_clear(c.list_buffer, c.reject_clears[i] * sizeof(uint32_t), c.reject_clears[i + 1] * sizeof(uint32_t));
+	// Regions near each other clear as one: what lies between belongs to lists this dispatch writes before anything reads
+	// them (they are handed out in order), and a meadow's 1,400 clears one by one took the GPU over a microsecond each.
+	const uint32_t clear_gap = 65536; // uints a fill covers in less time than another command takes
+	for (uint32_t i = 0; i + 1 < c.reject_clears.size();) {
+		const uint32_t from = c.reject_clears[i];
+		uint32_t to = from + c.reject_clears[i + 1];
+		for (i += 2; i + 1 < c.reject_clears.size() && c.reject_clears[i] >= to && c.reject_clears[i] - to <= clear_gap; i += 2) {
+			to = c.reject_clears[i] + c.reject_clears[i + 1];
+		}
+		rd->buffer_clear(c.list_buffer, from * sizeof(uint32_t), (to - from) * sizeof(uint32_t));
 	}
 	c.reject_clears.clear();
 	// The camera's opaque jobs (flags 8 and 4) cull against last frame's pyramid in a two-phase prepass, phase 1.
