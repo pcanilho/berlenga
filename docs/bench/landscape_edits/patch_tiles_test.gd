@@ -259,7 +259,7 @@ func _initialize() -> void:
 	# Far from the camera the patch is hidden, and the counts say so.
 	var eye := Camera3D.new()
 	world.add_child(eye)
-	eye.position = at + Vector3.UP * 2.0
+	eye.position = walker.position + Vector3.UP * 2.0 # the patch has followed the walker
 	eye.make_current()
 	for i in 30:
 		await physics_frame
