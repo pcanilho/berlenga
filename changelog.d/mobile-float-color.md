@@ -3,3 +3,4 @@
 
 ### Fixed
 - Mobile renderer with HDR 2D: colors that a sky shader draws at half or quarter resolution came out half as bright.
+- Mobile renderer with HDR 2D: a camera with attributes (exposure, depth of field, night vision) took twice the sky's light.
