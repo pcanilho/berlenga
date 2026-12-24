@@ -118,6 +118,43 @@ uvec2 rt_sh_pixel = uvec2(0u);
 #undef RT_INLINE_SHADOW_CALLABLES
 #endif
 
+#if defined(RT_REST_VARIANTS) && !defined(RT_STAGE_SHADE) && (defined(RT_STAGE_CLOSEST_HIT) || defined(RT_STAGE_ANY_HIT))
+// A material with rest variants (rt_vertex_rest_variants): the hit built-ins that raytracing_rest_patch_inc.glsl can turn
+// into a blade's are read into these first, by the hit's main().
+int rt_rh_custom_index;
+int rt_rh_geometry_index;
+int rt_rh_primitive;
+int rt_rh_instance;
+mat4x3 rt_rh_object_to_world;
+mat4x3 rt_rh_world_to_object;
+void rt_rest_load_hit() {
+	rt_rh_custom_index = gl_InstanceCustomIndexEXT;
+	rt_rh_geometry_index = gl_GeometryIndexEXT;
+	rt_rh_primitive = gl_PrimitiveID;
+	rt_rh_instance = gl_InstanceID;
+	rt_rh_object_to_world = gl_ObjectToWorldEXT;
+	rt_rh_world_to_object = gl_WorldToObjectEXT;
+}
+#define gl_InstanceCustomIndexEXT rt_rh_custom_index
+#define gl_GeometryIndexEXT rt_rh_geometry_index
+#define gl_PrimitiveID rt_rh_primitive
+#define gl_InstanceID rt_rh_instance
+#define gl_ObjectToWorldEXT rt_rh_object_to_world
+#define gl_WorldToObjectEXT rt_rh_world_to_object
+#endif
+
+#ifdef RT_REST_VARIANTS
+#ifdef RT_STAGE_CALLABLE
+#define RT_REST_HIT_PRIMITIVE rt_call_primitive
+#define RT_REST_PRIMITIVE_TYPE uint
+#define RT_REST_SET_ENTRY(m_entry) (rt_call_geometry_idx = (m_entry))
+#else
+#define RT_REST_HIT_PRIMITIVE gl_PrimitiveID
+#define RT_REST_PRIMITIVE_TYPE int
+#define RT_REST_SET_ENTRY(m_entry) (gl_InstanceCustomIndexEXT = int(m_entry) - gl_GeometryIndexEXT)
+#endif
+#endif
+
 #ifdef RT_STAGE_CALLABLE
 // The shadow callable (scene_raytracing_raygen.glsl #[callable]) runs a hit group's any-hit for a ray query candidate:
 // the hit's built-ins come from its callable data, copied into these by its main().
@@ -376,9 +413,15 @@ struct PathPayload {
 // at the ray's origin (texture level of detail), not a direction. Bit 14.
 const uint CONE_WIDTH_FLAG = (1u << 14);
 // The camera cut-out probe rides in the payload's hit_t (the flag bits are all taken): raygen sends
-// -(t_cut + CUTOUT_PROBE_BASE), a miss leaves it, and a surface that opens in the cut answers -(CUTOUT_REPORTED + t).
+// -(t_cut + CUTOUT_PROBE_BASE), a miss leaves it, and a surface that opens in the cut answers -(CUTOUT_REPORT_SCALE * t),
+// below -CUTOUT_REPORTED for every t past the ray's start. Scaled by a power of two, t comes back exact: added to 1e6 it
+// was rounded to 6 cm, so in bands the ray met the same surface again until its layers ran out, and in the bands between
+// it passed whatever lay just behind.
 const float CUTOUT_PROBE_BASE = 2.0;
 const float CUTOUT_REPORTED = 1.0e6;
+const float CUTOUT_REPORT_SCALE = 1099511627776.0; // 2^40
+// Surfaces a camera ray passes in the cut before it goes on from the cut's end, through everything short of it.
+const uint CUTOUT_MAX_LAYERS = 32u;
 // Set by path_pack_peel(), cleared by path_pack(): oct_next_dir holds the peel ray's SCENE_DEPTH, not a direction.
 const uint PEEL_SCENE_DEPTH_FLAG = (1u << 7);
 const uint PEEL_RAY_FLAG = (1u << 28);
@@ -696,6 +739,13 @@ const uint FLAG_REST_VARIANT = 4096u;
 const uint FLAG_STREAMED_HIERARCHY = 8192u; // RT_GEOM_FLAG_STREAMED_HIERARCHY.
 // A mesh part under MultiMesh records: instance_data_address is its RTAssemblyRecords (assembly_records()).
 const uint FLAG_ASSEMBLY = 16384u;
+// A dice mesh (raytracing_dice.glsl): its triangles are pieces of base triangles, triangle i of the one at i in the
+// uints at prev_vertex_address. Base triangle t's corners are vertices 3t, 3t + 1 and 3t + 2.
+const uint FLAG_DICED = 65536u; // RT_GEOM_FLAG_DICED.
+// A rested grass tile's patch, every live blade in one BLAS (raytracing_rest_patch_inc.glsl): instance_data_layout is the
+// tile's slot, instance_data_primitive_divisor the triangles of a blade, rest_byte_offset how many entries before this
+// one the tile's first variant entry is. The other fields describe the patch's own triangles, for ray queries.
+const uint FLAG_REST_PATCH = 32768u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

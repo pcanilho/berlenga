@@ -839,6 +839,23 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				function = nullptr;
 			}
 
+			// What each stage reads, its helper functions included.
+			for (const KeyValue<StringName, Stage> &E : p_actions.entry_point_stages) {
+				HashSet<StringName> visited;
+				HashSet<StringName> reads;
+				_add_function_reads(E.key, visited, reads);
+				if (E.value == STAGE_VERTEX) {
+					r_gen_code.uses_vertex_time = r_gen_code.uses_vertex_time || reads.has(time_name);
+				} else if (E.value == STAGE_FRAGMENT) {
+					r_gen_code.uses_fragment_time = r_gen_code.uses_fragment_time || reads.has(time_name);
+				}
+				if (E.key == SNAME("vertex")) {
+					r_gen_code.vertex_reads = reads;
+				} else if (E.key == SNAME("fragment")) {
+					r_gen_code.fragment_reads = reads;
+				}
+			}
+
 			//place functions in actual code
 
 			HashSet<StringName> added_funcs_per_stage[STAGE_MAX];
@@ -1050,13 +1067,8 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				}
 			}
 
-			if (vnode->name == time_name) {
-				if (p_actions.entry_point_stages.has(current_func_name) && p_actions.entry_point_stages[current_func_name] == STAGE_VERTEX) {
-					r_gen_code.uses_vertex_time = true;
-				}
-				if (p_actions.entry_point_stages.has(current_func_name) && p_actions.entry_point_stages[current_func_name] == STAGE_FRAGMENT) {
-					r_gen_code.uses_fragment_time = true;
-				}
+			if (vnode->name == time_name || vnode->name == main_camera_name || shader->uniforms.has(vnode->name)) {
+				function_reads[current_func_name].insert(vnode->name);
 			}
 
 		} break;
@@ -1170,13 +1182,8 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				code += _dump_node_code(anode->assign_expression, p_level, r_gen_code, p_actions, p_default_actions, true, false);
 			}
 
-			if (anode->name == time_name) {
-				if (p_actions.entry_point_stages.has(current_func_name) && p_actions.entry_point_stages[current_func_name] == STAGE_VERTEX) {
-					r_gen_code.uses_vertex_time = true;
-				}
-				if (p_actions.entry_point_stages.has(current_func_name) && p_actions.entry_point_stages[current_func_name] == STAGE_FRAGMENT) {
-					r_gen_code.uses_fragment_time = true;
-				}
+			if (anode->name == time_name || anode->name == main_camera_name || shader->uniforms.has(anode->name)) {
+				function_reads[current_func_name].insert(anode->name);
 			}
 
 		} break;
@@ -1630,6 +1637,25 @@ ShaderLanguage::DataType ShaderCompiler::_get_global_shader_uniform_type(const S
 	return (ShaderLanguage::DataType)RS::global_shader_uniform_type_get_shader_datatype(gvt);
 }
 
+void ShaderCompiler::_add_function_reads(const StringName &p_function, HashSet<StringName> &r_visited, HashSet<StringName> &r_reads) const {
+	if (r_visited.has(p_function)) {
+		return;
+	}
+	r_visited.insert(p_function);
+	if (const HashSet<StringName> *reads = function_reads.getptr(p_function)) {
+		for (const StringName &name : *reads) {
+			r_reads.insert(name);
+		}
+	}
+	for (const SL::ShaderNode::Function &f : shader->vfunctions) {
+		if (f.name == p_function) {
+			for (const StringName &callee : f.uses_function) {
+				_add_function_reads(callee, r_visited, r_reads);
+			}
+		}
+	}
+}
+
 Error ShaderCompiler::compile(RSE::ShaderMode p_mode, const String &p_code, IdentifierActions *p_actions, const String &p_path, GeneratedCode &r_gen_code) {
 	SL::ShaderCompileInfo info;
 	info.functions = ShaderTypes::get_singleton()->get_functions(p_mode);
@@ -1734,6 +1760,9 @@ Error ShaderCompiler::compile(RSE::ShaderMode p_mode, const String &p_code, Iden
 	r_gen_code.uses_depth_texture = false;
 	r_gen_code.uses_normal_roughness_texture = false;
 	r_gen_code.uses_vertex_varyings = false;
+	r_gen_code.vertex_reads.clear();
+	r_gen_code.fragment_reads.clear();
+	function_reads.clear();
 
 	used_name_defines.clear();
 	used_rmode_defines.clear();
@@ -1753,6 +1782,7 @@ void ShaderCompiler::initialize(DefaultIdentifierActions p_actions) {
 	actions = p_actions;
 
 	time_name = "TIME";
+	main_camera_name = "MAIN_CAM_INV_VIEW_MATRIX";
 
 	List<String> func_list;
 

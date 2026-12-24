@@ -96,6 +96,7 @@ void HLOD3D::_collect(Node *p_node, LocalVector<Source> &r_sources, int &r_skipp
 		}
 		Source s;
 		s.node = gi;
+		s.casts = gi->get_cast_shadows_setting() != GeometryInstance3D::SHADOW_CASTING_SETTING_OFF;
 		MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(c);
 		MultiMeshInstance3D *mmi = Object::cast_to<MultiMeshInstance3D>(c);
 		if (mi) {
@@ -118,6 +119,9 @@ void HLOD3D::_collect(Node *p_node, LocalVector<Source> &r_sources, int &r_skipp
 					continue; // No extent: an unused slot of a VegetationField3D draw block.
 				}
 				s.xforms.push_back(g * t);
+				if (mm->is_using_colors()) {
+					s.colors.push_back(mm->get_instance_color(k));
+				}
 			}
 			if (s.xforms.is_empty()) {
 				continue;
@@ -142,8 +146,11 @@ void HLOD3D::_collect(Node *p_node, LocalVector<Source> &r_sources, int &r_skipp
 	}
 }
 
-void HLOD3D::_append(Cell &r_cell, const Source &p_source, const Transform3D &p_xform, HashMap<Mesh *, LocalVector<Array>> &r_arrays) {
-	const Transform3D xf = Transform3D(Basis(), -r_cell.origin) * p_xform;
+void HLOD3D::_append(Cell &r_cell, const Source &p_source, uint32_t p_instance, HashMap<Mesh *, LocalVector<Array>> &r_arrays) {
+	const Transform3D xf = Transform3D(Basis(), -r_cell.origin) * p_source.xforms[p_instance];
+	// The instance's colour, which the renderer multiplies into the vertex colour.
+	const bool tinted = p_instance < p_source.colors.size();
+	const Color tint = tinted ? p_source.colors[p_instance] : Color(1, 1, 1, 1);
 	const Basis nb = xf.basis.inverse().transposed();
 	const bool flip = xf.basis.determinant() < 0.0;
 	// The mesh's surfaces as reduced for this level (_reduced_surfaces), once per mesh.
@@ -157,7 +164,8 @@ void HLOD3D::_append(Cell &r_cell, const Source &p_source, const Transform3D &p_
 		}
 		const Ref<Material> mat = _surface_material(p_source.node, p_source.mesh, s);
 		Material *key = mat.ptr();
-		HashMap<Material *, int> &part_of = p_source.cutout ? r_cell.cutout_part_of : r_cell.part_of;
+		const PartGroup group = _group_of(p_source);
+		HashMap<Material *, int> &part_of = group == PART_UNSHADOWED ? r_cell.unshadowed_part_of : (group == PART_CUTOUT ? r_cell.cutout_part_of : r_cell.part_of);
 		int pi;
 		if (part_of.has(key)) {
 			pi = part_of[key];
@@ -166,7 +174,7 @@ void HLOD3D::_append(Cell &r_cell, const Source &p_source, const Transform3D &p_
 			part_of.insert(key, pi);
 			r_cell.parts.push_back(Part());
 			r_cell.parts[pi].material = mat;
-			r_cell.parts[pi].cutout = p_source.cutout;
+			r_cell.parts[pi].group = group;
 		}
 		Part &p = r_cell.parts[pi];
 		const int base = p.vertices.size();
@@ -179,7 +187,7 @@ void HLOD3D::_append(Cell &r_cell, const Source &p_source, const Transform3D &p_
 		const int n = verts.size();
 		p.has_tangents = p.has_tangents && tangents.size() == n * 4;
 		p.has_uv2 = p.has_uv2 && uv2s.size() == n;
-		if (colors.size() == n && !p.has_color) {
+		if ((colors.size() == n || tinted) && !p.has_color) {
 			p.has_color = true;
 			for (int i = 0; i < base; i++) {
 				p.colors.push_back(Color(1, 1, 1, 1));
@@ -200,7 +208,7 @@ void HLOD3D::_append(Cell &r_cell, const Source &p_source, const Transform3D &p_
 				p.uv2s.push_back(uv2s[i]);
 			}
 			if (p.has_color) {
-				p.colors.push_back(colors.size() == n ? colors[i] : Color(1, 1, 1, 1));
+				p.colors.push_back((colors.size() == n ? colors[i] : Color(1, 1, 1, 1)) * tint);
 			}
 		}
 		p.has_uv = p.has_uv && uvs.size() == n;
@@ -408,11 +416,11 @@ Array HLOD3D::_simplify_part(const Part &p, real_t p_error, bool p_tangents) {
 	return arrays;
 }
 
-Ref<ArrayMesh> HLOD3D::_build(Cell &r_cell, bool p_cutout, real_t p_error, int64_t &r_triangles_in, int64_t &r_triangles_out, LocalVector<int> *r_made) {
+Ref<ArrayMesh> HLOD3D::_build(Cell &r_cell, PartGroup p_group, real_t p_error, int64_t &r_triangles_in, int64_t &r_triangles_out, LocalVector<int> *r_made) {
 	Ref<ArrayMesh> out;
 	for (uint32_t pi = 0; pi < r_cell.parts.size(); pi++) {
 		Part &p = r_cell.parts[pi];
-		if (p.cutout != p_cutout || p.indices.is_empty()) {
+		if (p.group != p_group || p.indices.is_empty()) {
 			continue;
 		}
 		r_triangles_in += p.indices.size() / 3;
@@ -433,13 +441,13 @@ Ref<ArrayMesh> HLOD3D::_build(Cell &r_cell, bool p_cutout, real_t p_error, int64
 	return out;
 }
 
-uint64_t HLOD3D::_parts_hash(const Cell &p_cell, bool p_cutout, real_t p_error) {
+uint64_t HLOD3D::_parts_hash(const Cell &p_cell, PartGroup p_group, real_t p_error) {
 	// The geometry and the error only: materials are set again on a loaded stand-in.
 	uint32_t h = hash_murmur3_one_float(p_error);
-	h = hash_murmur3_one_32(p_cutout ? 1 : 0, h);
+	h = hash_murmur3_one_32(p_group, h);
 	h = hash_murmur3_one_32(2, h); // the stand-in builder's version: bump when its output changes
 	for (const Part &p : p_cell.parts) {
-		if (p.cutout != p_cutout || p.indices.is_empty()) {
+		if (p.group != p_group || p.indices.is_empty()) {
 			continue;
 		}
 		h = hash_murmur3_buffer(p.vertices.ptr(), p.vertices.size() * sizeof(Vector3), h);
@@ -478,11 +486,11 @@ Ref<Resource> HLOD3D::_load(const String &p_file, uint64_t p_hash) {
 	return r;
 }
 
-Ref<ArrayMesh> HLOD3D::_stand_in(Cell &r_cell, bool p_cutout, real_t p_error, const String &p_file, int64_t &r_triangles_in, int64_t &r_triangles_out, int &r_cached) {
+Ref<ArrayMesh> HLOD3D::_stand_in(Cell &r_cell, PartGroup p_group, real_t p_error, const String &p_file, int64_t &r_triangles_in, int64_t &r_triangles_out, int &r_cached) {
 	if (bake_path.is_empty()) {
-		return _build(r_cell, p_cutout, p_error, r_triangles_in, r_triangles_out);
+		return _build(r_cell, p_group, p_error, r_triangles_in, r_triangles_out);
 	}
-	const uint64_t h = _parts_hash(r_cell, p_cutout, p_error);
+	const uint64_t h = _parts_hash(r_cell, p_group, p_error);
 	Ref<ArrayMesh> m = _load(p_file, h);
 	if (m.is_valid()) {
 		// Saved: the parts that made its surfaces, in order; their materials as they are now.
@@ -497,7 +505,7 @@ Ref<ArrayMesh> HLOD3D::_stand_in(Cell &r_cell, bool p_cutout, real_t p_error, co
 				r_triangles_out += m->surface_get_array_index_len(i) / 3;
 			}
 			for (const Part &p : r_cell.parts) {
-				if (p.cutout == p_cutout) {
+				if (p.group == p_group) {
 					r_triangles_in += p.indices.size() / 3;
 				}
 			}
@@ -506,7 +514,7 @@ Ref<ArrayMesh> HLOD3D::_stand_in(Cell &r_cell, bool p_cutout, real_t p_error, co
 		}
 	}
 	LocalVector<int> made;
-	m = _build(r_cell, p_cutout, p_error, r_triangles_in, r_triangles_out, &made);
+	m = _build(r_cell, p_group, p_error, r_triangles_in, r_triangles_out, &made);
 	if (m.is_valid()) {
 		PackedInt32Array mp;
 		for (const int i : made) {
@@ -715,7 +723,7 @@ bool HLOD3D::_impostor_candidate(const Source &p_source) const {
 uint64_t HLOD3D::_mesh_hash(const Ref<Mesh> &p_mesh, int p_frames, int p_size) {
 	uint32_t h = hash_murmur3_one_32(uint32_t(p_frames));
 	h = hash_murmur3_one_32(uint32_t(p_size), h);
-	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 18 : 17, h); // the impostor baker's version here: bump when its output changes
+	h = hash_murmur3_one_32(Image::_image_compress_bptc_func ? 20 : 19, h); // the impostor baker's version here: bump when its output changes
 	h = hash_murmur3_one_32(bool(GLOBAL_GET("rendering/textures/streaming/enabled")) ? 1 : 0, h); // streamed or resident atlases
 	for (int s = 0; s < p_mesh->get_surface_count(); s++) {
 		const Array a = p_mesh->surface_get_arrays(s);
@@ -905,8 +913,9 @@ void HLOD3D::_motion_bound_step(double p_delta) {
 	}
 	motion_bound_clock = 0.5;
 	const float speed = VegetationMotionBound::wind_speed_bound();
-	if (speed != motion_bound_speed) {
+	if (speed != motion_bound_speed || VegetationMotionBound::wind_response() != motion_bound_response) {
 		motion_bound_speed = speed;
+		motion_bound_response = VegetationMotionBound::wind_response();
 		motion_offsets.clear();
 	}
 	if (!motion_nodes_found) {
@@ -1081,6 +1090,7 @@ Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVect
 		Ref<MultiMesh> mm;
 		mm.instantiate();
 		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
+		mm->set_use_colors(!ic.colors.is_empty());
 		mm->set_mesh(traced ? kind.mesh : kind.impostor);
 		mm->set_instance_count(ic.xforms.size());
 		const Transform3D to_cell(Basis(), -ic.origin);
@@ -1090,10 +1100,13 @@ Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVect
 		for (uint32_t i = 0; i < ic.xforms.size(); i++) {
 			const Transform3D x = to_cell * ic.xforms[i];
 			mm->set_instance_transform(i, x);
+			if (!ic.colors.is_empty()) {
+				mm->set_instance_color(i, ic.colors[i]);
+			}
 			box = i == 0 ? x.xform(unit) : box.merge(x.xform(unit));
 		}
 		MultiMeshInstance3D *mmi = memnew(MultiMeshInstance3D);
-		mmi->set_name(vformat("L0_%d_%d_imp%d", kv.key.x, kv.key.y, kv.key.z));
+		mmi->set_name(vformat("L0_%d_%d_imp%d", kv.key.x, kv.key.y, ic.kind) + (ic.casts ? "" : "_unshadowed"));
 		mmi->set_multimesh(mm);
 		p_root->add_child(mmi);
 		if (p_owner) {
@@ -1101,7 +1114,7 @@ Dictionary HLOD3D::_make_impostor_nodes(Node3D *p_root, Node *p_owner, LocalVect
 		}
 		mmi->set_global_transform(Transform3D(Basis(), ic.origin));
 		mmi->set_custom_aabb(box);
-		mmi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
+		mmi->set_cast_shadows_setting(ic.casts ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 		// Godot measures the switch to the box's centre: every instance is past the kind's begin when it switches.
 		const real_t begin = kind.begin + box.size.length() * 0.5;
 		mmi->set_visibility_range_begin(begin);
@@ -1239,7 +1252,7 @@ Dictionary HLOD3D::bake() {
 	// from the previous), its cells twice as wide.
 	LocalVector<Source> level_sources(sources);
 	HashMap<Mesh *, Geometry3D::MeshData> hulls;
-	HashMap<Vector3i, ImpostorCell> impostor_cells; // (cell x, cell z, kind)
+	HashMap<Vector3i, ImpostorCell> impostor_cells; // (cell x, cell z, kind x 2, + 1 without a shadow)
 	for (int level = 0; level < levels; level++) {
 		const real_t size = cell_size * Math::pow(2.0, (double)level);
 		const real_t begin = distance * Math::pow((double)level_scale, (double)level);
@@ -1256,16 +1269,26 @@ Dictionary HLOD3D::bake() {
 			const Vector2i key(int(Math::floor(c.x / size)), int(Math::floor(c.z / size)));
 			if (level == 0 && s.kind >= 0) {
 				// Its kind's impostors in this cell: the whole source hangs on one node, as a merged source on its cell.
-				const Vector3i ik(key.x, key.y, s.kind);
+				const Vector3i ik(key.x, key.y, s.kind * 2 + (s.casts ? 0 : 1));
 				if (!impostor_cells.has(ik)) {
 					ImpostorCell ic;
 					ic.kind = s.kind;
+					ic.casts = s.casts;
 					ic.origin = Vector3((key.x + 0.5) * size, 0.0, (key.y + 0.5) * size);
 					impostor_cells.insert(ik, ic);
 				}
 				ImpostorCell &ic = impostor_cells[ik];
-				for (const Transform3D &x : s.xforms) {
-					ic.xforms.push_back(x);
+				if (!s.colors.is_empty()) {
+					while (ic.colors.size() < ic.xforms.size()) {
+						ic.colors.push_back(Color(1, 1, 1, 1)); // instances of sources without colours
+					}
+				}
+				const bool colored = !s.colors.is_empty() || !ic.colors.is_empty();
+				for (uint32_t i = 0; i < s.xforms.size(); i++) {
+					ic.xforms.push_back(s.xforms[i]);
+					if (colored) {
+						ic.colors.push_back(i < s.colors.size() ? s.colors[i] : Color(1, 1, 1, 1));
+					}
 				}
 				ic.children.push_back(s.node);
 				continue; // impostors are two triangles: they join no coarser level
@@ -1294,12 +1317,13 @@ Dictionary HLOD3D::bake() {
 				mesh_scale.insert(s.mesh.ptr(), 0.0);
 			}
 			tris_source += mesh_triangles[s.mesh.ptr()] * int64_t(s.xforms.size());
-			for (const Transform3D &x : s.xforms) {
+			for (uint32_t i = 0; i < s.xforms.size(); i++) {
+				const Transform3D &x = s.xforms[i];
 				const Vector3 sc = x.basis.get_scale_abs();
 				real_t &ms = mesh_scale[s.mesh.ptr()];
 				ms = MAX(ms, MAX(sc.x, MAX(sc.y, sc.z)));
-				cell.pending.push_back(Pair<const Source *, Transform3D>(&s, x));
-				if (s.original && hull_shadows && !s.cutout) {
+				cell.pending.push_back(Pair<const Source *, uint32_t>(&s, i));
+				if (s.original && hull_shadows && _group_of(s) == PART_OPAQUE) {
 					_append_hull(cell, s, x, hulls);
 				}
 			}
@@ -1319,7 +1343,7 @@ Dictionary HLOD3D::bake() {
 		for (KeyValue<Vector2i, Cell> &kv : cells) {
 			Cell &cell = kv.value;
 			const String name = vformat("L%d_%d_%d", level, kv.key.x, kv.key.y);
-			for (const Pair<const Source *, Transform3D> &e : cell.pending) {
+			for (const Pair<const Source *, uint32_t> &e : cell.pending) {
 				Mesh *mk = e.first->mesh.ptr();
 				if (!reduced.has(mk)) {
 					reduced.insert(mk, _reduced_surfaces(e.first->mesh, 0.5 * error / MAX(mesh_scale[mk], (real_t)1e-6)));
@@ -1327,12 +1351,14 @@ Dictionary HLOD3D::bake() {
 				_append(cell, *e.first, e.second, reduced);
 			}
 			cell.pending.reset();
-			const Ref<ArrayMesh> opaque = _stand_in(cell, false, 0.5 * error, name, tris_in, tris_out, cached);
-			const Ref<ArrayMesh> cutout = _stand_in(cell, true, 0.5 * error, name + "_cutout", tris_in, tris_out, cached);
+			const Ref<ArrayMesh> opaque = _stand_in(cell, PART_OPAQUE, 0.5 * error, name, tris_in, tris_out, cached);
+			const Ref<ArrayMesh> cutout = _stand_in(cell, PART_CUTOUT, 0.5 * error, name + "_cutout", tris_in, tris_out, cached);
+			const Ref<ArrayMesh> unshadowed = _stand_in(cell, PART_UNSHADOWED, 0.5 * error, name + "_unshadowed", tris_in, tris_out, cached);
 			// This cell's merged geometry is in its stand-ins now: free it before the next cell is appended.
 			cell.parts.reset();
 			cell.part_of.clear();
 			cell.cutout_part_of.clear();
+			cell.unshadowed_part_of.clear();
 			const bool hull = hull_level && !cell.hull_indices.is_empty();
 			// Hulls from inside this level (its successor starts past shadow_hull_distance): the stand-in casts until
 			// that distance through a shadow-only copy, the hulls after it, as the cell's own switch does.
@@ -1354,6 +1380,13 @@ Dictionary HLOD3D::bake() {
 			}
 			if (cutout.is_valid()) {
 				MeshInstance3D *mi = _cell_node(r, owner, name + "_cutout", cutout, cell.origin, cell.aabb, begin, margin, GeometryInstance3D::SHADOW_CASTING_SETTING_ON);
+				nodes.push_back(mi);
+				if (!primary) {
+					primary = mi;
+				}
+			}
+			if (unshadowed.is_valid()) {
+				MeshInstance3D *mi = _cell_node(r, owner, name + "_unshadowed", unshadowed, cell.origin, cell.aabb, begin, margin, GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 				nodes.push_back(mi);
 				if (!primary) {
 					primary = mi;
@@ -1395,6 +1428,7 @@ Dictionary HLOD3D::bake() {
 				s.xforms.push_back(mi->get_global_transform());
 				s.aabb = mi->get_global_transform().xform(cell.aabb);
 				s.cutout = cutout.is_valid() && mi->get_mesh() == cutout;
+				s.casts = unshadowed.is_null() || mi->get_mesh() != unshadowed; // the opaque one's node may leave its shadow to the hulls
 				s.hull_only = mi == hull_node || mi == shadow_node; // hung only
 				if (mi == primary) {
 					for (const Vector3 &v : cell.hull_vertices) {

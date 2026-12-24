@@ -170,8 +170,8 @@ everything further is card or shell hair, which is why stage 1 matters even when
   imported from Blender hair curves (Alembic or a glTF extras block); scalp binding by
   nearest triangle and barycentrics, as Unreal and TressFX do.
 - **Geometry**: DOTS triangles by default (works on every RTX card and on lavapipe), LSS when
-  the extension is present (RTX 50), same BCSDF with the true `h` from the hit. Refit per frame
-  like skinned meshes; strand LOD by screen size, falling back to the stage 1 card or shell.
+  the extension is present (RTX 50), same BCSDF with the true `h` from the hit. Rebuilt, not
+  refitted (stage 2 "Rebuilt BLAS" below); strand LOD by screen size, falling back to the stage 1 card or shell.
 - **Raster**: strands drawn as camera-facing ribbons with the stage 1 raster shading;
   a strand rasteriser (Frostbite, Unreal visibility buffer) only if measured necessary.
 - **Simulation**: guide strands on `SkinnedClothSolverGPU` with a chain topology, Muller 2012
@@ -407,8 +407,100 @@ ribbons at any distance, and that much wider ribbon hid the LOD's drop in strand
 the strands are sharp, a near frame renders about 3x faster on lavapipe, and LOD at 8 m matches
 drawing every strand (mean colour within 0.3/255) while the frame takes about a third less.
 
-Not done: dropping the vertex work too (the index buffer still covers every slot; a draw range
-over the sorted slots could do it), screen-size rather than distance, and cards at range.
+Cards at range came with stage 3, the vertex work and screen size with stage 2k.
+
+## Stage 2k: strands by size on screen, and fewer waits on the GPU
+
+An Nsight capture of the game's metro (4090, raster, 23 Dec 2026) put one character's five grooms at
+8.1 ms and his garments at 4.0 ms, with his head about 16 pixels across. Two causes:
+
+- Everything ran for every strand. The thick strands of stage 3 take over only once the widest clump is
+  2 pixels across, and one wide clump kept all 119,290 scalp strands going just short of it. Passes
+  that only touch guides were also dispatched over every strand and point.
+- 515 hair and 845 garment dispatches ran one after another, each with a barrier, most with a few
+  microseconds of work. The GPU waited more than it worked.
+
+What engines do:
+
+- Indiana Jones and the Great Circle ([SIGGRAPH 2025, Advances](https://www.advances.realtimerendering.com/s2025/content/Strand%20Hair%20in%20IJGC%20-%20Final%20Slides%20(Post-Conference).pdf)):
+  the strands are in random order, a level of detail is the first part of the buffer with the thickness
+  scaled up, and the budget is about half a segment a pixel.
+- Unreal's grooms ([docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/setting-up-level-of-detail-for-grooms-in-unreal-engine)):
+  Auto mode sets the curve count from the size on screen.
+- Dragon Age: The Veilguard ([EA](https://www.ea.com/technology/news/strand-hair-dragon-age-the-veilguard)):
+  strands thinned out for shadows, hair not simulated off screen.
+- Unreal's Niagara runs the same simulation stage of many emitters side by side between barriers.
+
+Ours:
+
+- **Strands** (`lod_strands_per_pixel` 16): the strands kept cross each pixel of the hair 16 times on
+  average, 1024 at least. One fixed random order (hair cards' strands, guides, followers) makes the
+  first N an even subset; only those are placed, kept off the body, put in the opacity maps, sorted and
+  written. The guides always solve in full and a follower's place comes from its guides alone, so the
+  motion is the same at any count and a returning strand is where it would have been. A returning
+  strand has no motion vector for one frame.
+  The size is that of the viewport that shows the hair largest, in the pixels it is shown at (the window's content
+  scale included); hair beside or behind the camera counts as if at the view's corner. With `simulating` off no more
+  steps follow the cameras, so the last one draws every strand (`docs/bench/hair_lod --rules` checks all of this).
+- **Opacity maps**: no more cells across than the hair has pixels (32 to 256).
+- **Render mesh**: also made with a quarter of the slots, a sixteenth and so on, and the smallest that
+  holds the strands is drawn. The path tracer takes its strand count from these meshes, so its
+  acceleration structure is remade only at those steps, with a fifth of hysteresis. The new structure is
+  built in the frame of the change, outside the build budgets, so one hair in the scene changes a frame:
+  after a camera cut the others keep their mesh and its strands until their turn, those that need more
+  strands first. The size goes by distance there, not by depth in the view, so it stays when the camera
+  turns away: rays still meet hair behind it. Ray traced GI traces the same meshes, so with it on the full mesh stays.
+- **Sort**: 1024 strands at a time in one thread group's shared memory (`MODE_SORT_BLOCK`), and the
+  strides longer than that up to three a pass (`MODE_SORT_STEP`, a thread sorting the 8 strands they tie
+  together, as a radix 8 FFT does), so 131,072 slots take 21 dispatches instead of 153 and a distant
+  head's 1024 take 2. The path tracer doesn't blend, so there it isn't sorted.
+- **Waits** (`SolverPassBatch`): every cloth's and hair's passes are collected and run just before the
+  frame is drawn. Each pass has a stage, one past the last pass whose data it reads, and a stage's passes
+  run side by side, then one barrier: the dependency levels of a frame graph
+  ([O'Donnell, GDC 2017](https://www.gdcvault.com/play/1024612/FrameGraph-Extensible-Rendering-Architecture-in)).
+  In one groom the body's distance field is built beside the steps, the opacity maps beside each other and
+  beside the sort. With 131,072 slots, 4 maps and 4 substeps that is 32 rounds instead of 78, 13 instead of 36 for a
+  distant head (counted
+  with the volume grid made once a frame; made each substep, up to two more for every substep past the first), and other grooms fit in the same rounds. The picture is the same to the last bit
+  (`docs/bench/solver_batch --apart`, 900 to 70,000 strands a head). Cloth
+  runs before hair, so hair resting on a cloth now meets this frame's cloth, not last frame's.
+  `BERLENGA_SOLVERS_ONE_BY_ONE=1` runs them apart, for timing.
+
+Measured on lavapipe with a real groom (119,290 strands) beside every strand drawn, in the same
+frames (`docs/bench/hair_lod`), raster:
+
+| hair on screen | strands drawn | against every strand | average colour |
+|---|---|---|---|
+| 18 px | 1,955 | 47.9 dB | within 0.1 levels |
+| 24 px | 2,606 | 43.2 dB | within 0.1 |
+| 48 px | 5,213 | 37.2 dB (distance LOD alone, 30,000 strands: 38.4) | within 0.2 |
+| back at 96 px after being 20 px | all | 42.3 dB | |
+
+Two copies that both draw every strand differ by 42.4 dB in the same scene: strand collision is not
+repeatable from run to run. Three times the strands (48 a pixel) at 48 px gave the same 37.2 dB, so 16 is
+where more strands stop helping. Growing from 10 to 96 px over 60 frames, no frame changed the picture more than
+0.9 levels RMS beyond what the hair with every strand changed.
+
+Path traced (`--pt`, 64 samples a pixel), in the same frames:
+
+| hair on screen | strands traced | against every strand | average colour |
+|---|---|---|---|
+| 24 px | 6,495 | 33.3 dB | within 0.2 levels |
+| 48 px | 6,495 | 32.5 dB | within 0.8 |
+| 120 px | 29,054 | 33.0 dB | within 0.2 |
+
+Measured with `rendering/pathtracing/dynamic_blas_build_triangle_budget` lifted. Every strand of this groom is
+far over the default budget of 500,000 triangles a frame, so its structure could be some frames old while
+the smaller one kept up, and the two showed different poses (3 dB lower). Such hair is now rebuilt outside the
+budget once it could be a pixel behind; with fewer strands it fits the budget again.
+
+Bench: `docs/bench/hair_lod` (`--sweep` for pops and the pictures where a count changes, `--back` for the return to full detail,
+`--cut --heads=4` for a camera cut with several heads),
+`docs/bench/solver_batch`.
+
+On an RTX 4090 the path traced game went from 31.4 to 19.9 ms a frame on the train and from 28.0 to 18.8 ms on the roof with
+fewer strands (86980a23, 1080p, DLSS Quality, two launches each way within half a millisecond). The acceleration structure
+builds, vertex capture and solving are what shrink; tracing costs the same.
 
 Bench: `--scene=strands_sim --raster --hair=wind_wavy_far[_nolod]`.
 
@@ -457,11 +549,20 @@ costs O(n^2) and is noisy; production and engines use a grid instead:
 Ours (PhysXHair3D `volume_enabled`, on; `volume_friction` 0.2, `volume_stiffness` 1.0):
 Petrovic's scheme. The grid is 32 cells a side in groom space (it moves with the head), covering
 the groom grown by half its longest strand. At build the CPU splats the groom's own guide points
-into it (the rest density); each frame MODE_VOL_SPLAT splats the guide points' density and
+into it (the rest density); each substep MODE_VOL_SPLAT splats the guide points' density and
 velocity (trilinear, fixed point atomics) and in MODE_STEP every point takes `volume_friction` of
 the gap to its neighbours' mean velocity and is pushed down the gradient of the density above
 the rest one (never below half the groom's mean, so blown hair can gather a little before it
 pushes). Only guides take part (follow strands ride them). Off: as before.
+
+The pressure is explicit, so its strength has a bound: a pressure wave (its speed squared is `volume_stiffness` times the
+density in means of the groom's) may cross 0.4 of a cell in a step, as in weakly compressible SPH (Monaghan 1992; Becker
+and Teschner 2007). On a head's grid of 6 mm cells the default 1.0 was 40 times past it at 60 fps, with one grid a frame:
+hair at rest jumped 4 mm a frame (the median point) and never settled. The grid is now made anew each substep, and the
+strength nears the bound smoothly, by the density at each point (0.28 for 1.0 on that head at the mean density): 0.04 mm
+a frame at rest, and the hair as full as before.
+The bound goes by the square of the substep, so under a low frame rate the same `volume_stiffness` pushes less (about 0.09
+at 30 fps with the same substeps) and the hair settles a little flatter; more `substeps` give it back.
 
 Bench: `--scene=strands_sim --raster --hair=wavy` against `--hair=wavy_novolume`.
 
@@ -556,6 +657,40 @@ tree. On the way it found two path tracer bugs, fixed: a material writing BENT_N
 to compile its hit shader (the object vanished), and the dynamic BLAS scheduler never refit an item
 larger than the whole refit budget (1.5 M triangles), so a 30k-strand groom stayed where it was
 first built while the raster hair moved.
+
+## Rebuilt BLAS, and a new start after a jump
+
+A refit keeps the tree of the last build and only grows its boxes. Hair is thousands of strands thinner than the way
+they swing: once each has moved by more than its own width in its own direction, the boxes overlap all through the hair,
+while the bounds of the whole groom hardly change. So the bounds test of dynamic-blas-compaction.md never asks for a
+rebuild, and a few rays visit a large part of the groom.
+
+- Kulikov (MachineGames), Choi (NVIDIA). Path-Traced Hair Rendering in Indiana Jones and the Great Circle. Vulkanised
+  2026: "No Refits", "No BLAS compaction"; at most 2 million segments a frame for all models together; the BLAS builds
+  of a frame take 1.07 ms without hair and 2.03 ms with it as triangles (155 MB of hair BLAS) on an RTX 5080.
+- NVIDIA. Best Practices for Using NVIDIA RTX Ray Tracing (updated): "Consider using only rebuilds with unpredictable
+  deformations"; "Rebuild BLASes after large deformations".
+- Unreal Engine, `HairSimulationSetup`: `teleport_distance`, "Teleport distance threshold to reset the simulation".
+
+What the fork does: `PhysXHair3D` sets `rt_blas_update` to rebuild on grooms with strands over 2 cm; shorter ones (brows,
+lashes, stubble) move with the skin and are refitted. A rebuild-only BLAS is made without ALLOW_UPDATE and is not
+compacted. A groom larger than the build triangle budget is rebuilt as soon as it could be a pixel behind on screen,
+one such groom a frame; with several due, the one farthest behind goes first. How far it is behind comes from the solver
+(`RenderingServer.instance_geometry_set_rt_travel()`, C++ only): the bound roots' motion at once, the simulated points'
+read back two or three frames later, as a histogram of a sample of them. The distance is taken from an anchor pose, set
+anew past 1 mm, so a tremble around one pose doesn't add up, and 1 point in 50 may be farther. Hair at rest is left
+alone; out of view it is rebuilt every (triangles / budget) frames while it moves. A groom with no structure for its mesh
+yet is built in the same frame whatever the budgets hold, as its mesh without the solver's positions is no stand-in.
+Other rebuild-only objects report no travel: they are taken to turn at 180 degrees a second. The pixel, the turn, the
+anchor's reach and the 2 cm are chosen here, not published.
+`BERLENGA_PT_REBUILD_LAG_PIXELS` sets the pixels, for timing (0: every frame; a large value: the budget's pace only).
+
+`teleport_distance` (3 m at 60 fps, up to three times that in longer steps): when the head moves farther than this in
+one step, the strands start over in their groomed
+pose at the new place, before anything draws or traces them. Dragged along, they would span the whole way for some frames.
+
+Measured on an RTX 4090 (1281x721, 6.26 million triangle points in the largest groom, in-launch A/B): refitted 225 ms of
+GPU time a frame, rebuilt 41 ms, hair hidden 37 ms.
 
 ## Stage 2k: deep shadows from omni and spot lights
 
@@ -1252,6 +1387,9 @@ Built (PhysXHair3D.binding_mesh, binding_surface):
   vertices are deformed on the CPU as the renderer does (skeleton.glsl: relative blend shapes add
   offsets at their weights, normalized ones take what weight is left; then skeleton * bone pose *
   bind pose, weighted) and sent to the solver with last frame's.
+- The bones are taken while the skeleton sends `skeleton_updated`, the only time its modifiers' pose (look at, IK, spring
+  bones) can be read, and the hair steps after every skeleton has. Read in the process step they were the clip's, so the
+  hair of a head that looks at someone stayed where the clip had it. `docs/bench/hair_binding --check`, "looking".
 - On the GPU each strand's groom space -> world is its triangle's frame now (blended through the
   substeps) times the inverse of its frame at rest (origin the root, x the first edge, z the
   normal): the pinned points, the global shape target, the local shape and the follow strands
@@ -1309,6 +1447,8 @@ groom to test with.
 - Huang, Hullin, Hanika. A Microfacet-based Hair Scattering Model. CGF (EGSR) 2022.
 - Zinke, Yuksel, Weber, Keyser. Dual Scattering Approximation for Fast Multiple Scattering in Hair. SIGGRAPH 2008.
 - Karis. Physically Based Hair Shading in Unreal. SIGGRAPH 2016 course.
+- Monaghan. Smoothed Particle Hydrodynamics. Annual Review of Astronomy and Astrophysics 30, 1992.
+- Becker, Teschner. Weakly compressible SPH for free surface flows. SCA 2007.
 - Petrovic, Henne, Anderson. Volumetric Methods for Simulation and Rendering of Hair. Pixar Technical Memo 06-08, 2005.
 - McAdams, Selle, Ward, Sifakis, Teran. Detail Preserving Continuum Simulation of Straight Hair. SIGGRAPH 2009.
 - Muller, Kim, Chentanez. Fast Simulation of Inextensible Hair and Fur. VRIPHYS 2012.
