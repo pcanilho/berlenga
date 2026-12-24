@@ -52,6 +52,8 @@ public:
 		float flutter = 1.0f; // 0: falls straight (needles), 1: a broad leaf's full lift and tumbling
 		int group_first = -1; // kinds made together (a species' variants): a crown picks among them
 		int group_count = 1;
+		Vector3 extents; // of the mesh, as drawn
+		LocalVector<float> shares; // of them drawn, by how small they look (LeafFall3D::_drawn_shares())
 	};
 
 private:
@@ -68,6 +70,7 @@ private:
 		bool buried = false; // snow fell over it
 		bool alive = false;
 		int place = -1; // its instance in its kind's MultiMesh, kept while it lives; -1 until it is first drawn
+		bool placed = false; // its place held it last upload
 	};
 	enum {
 		SURFACE_GROUND,
@@ -174,6 +177,10 @@ private:
 	// The leaf drawn at each place of each kind (an index into leaves), -1 where one died: the leaves after it keep
 	// their places, so each is drawn with its own transform of the frame before.
 	LocalVector<LocalVector<int>> places;
+	float min_pixels = 1.0f; // a leaf is drawn at least this wide, and fewer of them for the same cover; 0: off
+	float _pixel_angle() const;
+	static void _drawn_shares(float p_aspect, LocalVector<float> &r_shares);
+	bool _drawn_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const;
 	bool upload_pending = false;
 	void _rebuild_draws();
 	void _upload();
@@ -244,6 +251,8 @@ public:
 	int get_buried_count() const;
 	void set_leeway(float p_v) { leeway = MAX(p_v, 0.0f); }
 	float get_leeway() const { return leeway; }
+	void set_min_pixels(float p_v) { min_pixels = MAX(p_v, 0.0f); }
+	float get_min_pixels() const { return min_pixels; }
 	float get_step_time() const { return step_ms; }
 	// Per leaf, for checks: position, velocity, normal; lying flag in w of the position.
 	PackedVector4Array get_leaf_states() const;

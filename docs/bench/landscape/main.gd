@@ -31,6 +31,10 @@ extends Node3D
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
 #                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg[=N] adds DLSS frame generation
 #                     at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --time-walk=S     with --realtime: the camera walks S m/s through the timed frames, level and at its own height over the
+#                     ground, then goes back for the still. What streams and follows it is timed too, which a camera
+#                     standing still never shows. REALTIME_WALK: metres, the longest frame, frames over twice the median;
+#                     BERLENGA_FRAME_CPU_LONG_MS=N names what each frame over N ms did
 #   --falls-ab=KIND[,N]  with --realtime: in the timed frames, the waterfalls' KIND (column: the broken columns'
 #                     streaks; sheet: the contact sheets' mesh; effects: spray, puffs, mist and veil; all: the whole
 #                     PhysXWaterfalls3D) shown and hidden in turn every N frames (16), the first 3 after each switch
@@ -11398,10 +11402,11 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand", "hide-veg", "settle-max", "walk"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "time-walk"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
+# --time-walk=S walks that shot's timed frames at S m/s.
 # DLSS scale and presets are per-frame options, so A/Bs of scale or model share one launch, one world and one settle.
 var _shot_now := {}
 var _realtime_scale0 := 0.5
@@ -11759,15 +11764,20 @@ func _time_realtime() -> void:
 				if pick and ch is Node3D:
 					ab_nodes.append(ch)
 		_log("FALLS_AB kind=%s nodes=%d block=%d" % [ab_kind, ab_nodes.size(), ab_block])
-	# --walk=M: by the frame, not by the clock, so two builds walk the same ground whatever their speed.
-	var walk := float(args.get("walk", "0"))
-	var walk_home := cam.position
-	var walk_ahead := Vector3(-cam.global_basis.z.x, 0.0, -cam.global_basis.z.z).normalized()
+	# --walk=M: M metres a frame, so two builds walk the same ground whatever their speed. --time-walk=S: S metres a
+	# second, as a player would.
+	var walk_step := float(args.get("walk", "0"))
+	var walk := float(args.get("time-walk", "0"))
+	var walk_cam := get_viewport().get_camera_3d()
+	var walk_from := walk_cam.global_position
+	var walk_eye := walk_from
+	var walk_dir := (-walk_cam.global_basis.z * Vector3(1, 0, 1)).normalized()
+	var walk_up: float = walk_eye.y - landscape.get_height(walk_eye) if walk > 0.0 or walk_step > 0.0 else 0.0
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
-		if walk > 0.0:
-			var wp := walk_home + walk_ahead * walk * i
-			cam.position = Vector3(wp.x, walk_home.y + height_at(wp.x, wp.z) - height_at(walk_home.x, walk_home.z), wp.z)
+		if (walk > 0.0 or walk_step > 0.0) and i > 0:
+			walk_eye += walk_dir * (walk_step if walk_step > 0.0 else walk * get_process_delta_time())
+			walk_cam.global_position = Vector3(walk_eye.x, landscape.get_height(walk_eye) + walk_up, walk_eye.z)
 		var ab_on := true
 		if not ab_nodes.is_empty():
 			ab_on = (i / ab_block) % 2 == 0
@@ -11789,9 +11799,6 @@ func _time_realtime() -> void:
 		if not args.has("time-frames") and _timing_settled(ms, float(args.get("time-ci", "0"))):
 			_log("REALTIME time-ci settled at %d frames (tol %s)" % [ms.size(), args["time-ci"]])
 			break
-	if walk > 0.0:
-		_log("WALK %.3f m a frame, %.1f m in %d frames" % [walk, walk * (ms.size() - 1), ms.size()])
-		cam.position = walk_home
 	var parts := PackedStringArray()
 	for k in split:
 		var v: PackedFloat64Array = split[k].duplicate()
@@ -11819,6 +11826,14 @@ func _time_realtime() -> void:
 	_log_page_cache()
 	_log("REALTIME frames=%d scale=%.2f out=%dx%d fg=%s raster=%s mean_ms=%.2f median_ms=%.2f p95_ms=%.2f dynamic_updated=%d dynamic_held=%d budget_limited=%d" % [ms.size(), vp.scaling_3d_scale, size.x, size.y, args.has("fg"), args.has("raster"), mean, sorted[sorted.size() / 2], sorted[mini(sorted.size() - 1, int(sorted.size() * 0.95))],
 			vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_UPDATED), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_HELD), vp.get_render_info(Viewport.RENDER_INFO_TYPE_VISIBLE, Viewport.RENDER_INFO_RT_DYNAMIC_BUDGET_LIMITED)])
+	if walk > 0.0 or walk_step > 0.0:
+		var slow := 0
+		for v in ms:
+			slow += 1 if v > 2.0 * sorted[sorted.size() / 2] else 0
+		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d" % [walk, Vector2(walk_eye.x - walk_from.x, walk_eye.z - walk_from.z).length(), sorted[-1], slow, ms.size()])
+		if walk_step > 0.0:
+			_log("WALK %.3f m a frame, %.1f m in %d frames" % [walk_step, walk_step * (ms.size() - 1), ms.size()])
+		walk_cam.global_position = walk_from
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
 	_water_rest_report()
