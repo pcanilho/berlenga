@@ -11670,8 +11670,10 @@ func _shot_capture() -> void:
 			_log("near tree meshes: waited %d frames" % nb)
 	if _shot_now.has("time-frames") and args.has("realtime"):
 		await _time_realtime()
-	elif ProjectSettings.get_setting("rendering/raytraced_gi/enabled", false):
+	elif not env.pathtracing_enabled and ProjectSettings.get_setting("rendering/raytraced_gi/enabled", false):
 		# Ray-traced GI shows the raster ambient light until its shaders and surfaces are built, then fills its history.
+		# The world's clock (wind, clouds) stands still meanwhile: the picture is of the moment one without it shows.
+		Engine.time_scale = 0.0
 		var gi_waited := 0
 		while gi_waited < 400 and not RenderingServer.call("is_pathtracing_ready"):
 			await get_tree().process_frame
@@ -11686,6 +11688,7 @@ func _shot_capture() -> void:
 	await RenderingServer.frame_post_draw
 	var out: String = args["out"]
 	get_viewport().get_texture().get_image().save_png(out)
+	Engine.time_scale = 1.0
 	_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
 
 
