@@ -358,6 +358,7 @@ private:
 		LocalVector<ResourceTracker *> command_trackers;
 		LocalVector<ResourceUsage> command_tracker_usages;
 		BitField<RDD::PipelineStageBits> stages = {};
+		BitField<RDD::BarrierAccessBits> second_access = {}; // Reads of buffers the list also uses another way (join_buffer_usages()).
 		int32_t index = 0;
 
 		void clear() {
@@ -365,6 +366,7 @@ private:
 			command_trackers.clear();
 			command_tracker_usages.clear();
 			stages.clear();
+			second_access.clear();
 		}
 	};
 
@@ -1094,6 +1096,8 @@ private:
 
 	static String _usage_to_string(ResourceUsage p_usage);
 	static bool _is_write_usage(ResourceUsage p_usage);
+	static void _add_list_second_usage(InstructionList &r_list, ResourceTracker *p_tracker, ResourceUsage &r_list_usage, ResourceUsage p_usage);
+	static void _add_list_second_access(const InstructionList &p_list, RecordedCommand *r_command);
 	static RDD::TextureLayout _usage_to_image_layout(ResourceUsage p_usage);
 	static RDD::BarrierAccessBits _usage_to_access_bits(ResourceUsage p_usage);
 	bool _check_command_intersection(ResourceTracker *p_resource_tracker, int32_t p_previous_command_index, int32_t p_command_index) const;
@@ -1242,6 +1246,10 @@ public:
 	void add_raytracing_list_set_push_constant(RDD::ShaderID p_shader, const void *p_data, uint32_t p_data_size);
 	void add_raytracing_list_trace_rays(const RDD::ShaderBindingTable &p_raygen_sbt, const RDD::ShaderBindingTable &p_miss_sbt, const RDD::ShaderBindingTable &p_hit_sbt, const RDD::ShaderBindingTable &p_callable_sbt, uint32_t p_width, uint32_t p_height, uint32_t p_depth);
 	void add_raytracing_list_uniform_set_prepare_for_use(RDD::ShaderID p_shader, RDD::UniformSetID p_uniform_set, uint32_t set_index);
+	// A buffer used two ways in one list, as a storage buffer that also holds the list's indirect arguments: r_usage is
+	// the one tracked (the write, if either writes), and the other's access is added to r_second_access, which the
+	// list's barrier makes the earlier writes visible to. Returns whether p_usage takes p_held's place.
+	static bool join_buffer_usages(ResourceUsage p_held, ResourceUsage p_usage, ResourceUsage &r_usage, BitField<RDD::BarrierAccessBits> &r_second_access);
 	void add_raytracing_list_usage(ResourceTracker *p_tracker, ResourceUsage p_usage);
 	void add_raytracing_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages);
 	void add_raytracing_list_end();

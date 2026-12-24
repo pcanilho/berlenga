@@ -53,6 +53,8 @@ vec4 position = vec4(0.0);
 vec4 instance_custom = vec4(0.0); // Filled by hit setup only when the material uses INSTANCE_CUSTOM.
 // ASSEMBLY_MATRIX: the hit instance's object-to-world, without a merged record's transform (RenderingServer.mesh_set_parts).
 mat4 assembly_matrix = mat4(1.0);
+// ASSEMBLY_PART_MATRIX: the merged record's own transform in that space (a part's in its owner's).
+mat4 assembly_part_matrix = mat4(1.0);
 // ASSEMBLY_CUSTOM: the owner record's custom data (FLAG_ASSEMBLY), else the MultiMesh record's; filled by hit setup
 // only when the material uses INSTANCE_CUSTOM or ASSEMBLY_CUSTOM.
 vec4 assembly_custom = vec4(0.0);

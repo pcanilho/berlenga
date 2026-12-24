@@ -104,227 +104,137 @@ void RendererCanvasRenderRD::_update_transform_to_mat4(const Transform3D &p_tran
 }
 
 RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Vector<int> &p_indices, const Vector<Point2> &p_points, const Vector<Color> &p_colors, const Vector<Point2> &p_uvs, const Vector<int> &p_bones, const Vector<float> &p_weights, int p_count) {
-	// Care must be taken to generate array formats
-	// in ways where they could be reused, so we will
-	// put single-occurring elements first, and repeated
-	// elements later. This way the generated formats are
-	// the same no matter the length of the arrays.
-	// This dramatically reduces the amount of pipeline objects
-	// that need to be created for these formats.
+	const uint32_t vertex_count = p_points.size();
+	ERR_FAIL_COND_V(vertex_count == 0, 0);
+	const bool has_colors = (uint32_t)p_colors.size() == vertex_count || p_colors.size() == 1;
+	const bool has_uvs = (uint32_t)p_uvs.size() == vertex_count;
+	const bool has_bones = (uint32_t)p_bones.size() == vertex_count * 4 && (uint32_t)p_weights.size() == vertex_count * 4;
 
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-
-	uint32_t vertex_count = p_points.size();
-	uint32_t stride = 2; //vertices always repeat
-	if ((uint32_t)p_colors.size() == vertex_count || p_colors.size() == 1) {
-		stride += 4;
-	}
-	if ((uint32_t)p_uvs.size() == vertex_count) {
-		stride += 2;
-	}
-	if ((uint32_t)p_bones.size() == vertex_count * 4 && (uint32_t)p_weights.size() == vertex_count * 4) {
-		stride += 4;
-	}
-
-	uint32_t buffer_size = stride * p_points.size();
-
-	Vector<uint8_t> polygon_buffer;
-	polygon_buffer.resize(buffer_size * sizeof(float));
-	Vector<RD::VertexAttribute> descriptions;
-	descriptions.resize(5);
-	Vector<RID> buffers;
-	buffers.resize(5);
-
-	{
-		uint8_t *r = polygon_buffer.ptrw();
-		float *fptr = reinterpret_cast<float *>(r);
-		uint32_t *uptr = reinterpret_cast<uint32_t *>(r);
-		uint32_t base_offset = 0;
-		{ //vertices
-			RD::VertexAttribute vd;
-			vd.format = RD::DATA_FORMAT_R32G32_SFLOAT;
-			vd.offset = base_offset * sizeof(float);
-			vd.location = RSE::ARRAY_VERTEX;
-			vd.stride = stride * sizeof(float);
-
-			descriptions.write[0] = vd;
-
-			const Vector2 *points_ptr = p_points.ptr();
-
-			for (uint32_t i = 0; i < vertex_count; i++) {
-				fptr[base_offset + i * stride + 0] = points_ptr[i].x;
-				fptr[base_offset + i * stride + 1] = points_ptr[i].y;
-			}
-
-			base_offset += 2;
-		}
-
-		//colors
-		if ((uint32_t)p_colors.size() == vertex_count || p_colors.size() == 1) {
-			RD::VertexAttribute vd;
-			vd.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT;
-			vd.offset = base_offset * sizeof(float);
-			vd.location = RSE::ARRAY_COLOR;
-			vd.stride = stride * sizeof(float);
-
-			descriptions.write[1] = vd;
-
-			if (p_colors.size() == 1) {
-				Color color = p_colors[0];
-				for (uint32_t i = 0; i < vertex_count; i++) {
-					fptr[base_offset + i * stride + 0] = color.r;
-					fptr[base_offset + i * stride + 1] = color.g;
-					fptr[base_offset + i * stride + 2] = color.b;
-					fptr[base_offset + i * stride + 3] = color.a;
-				}
-			} else {
-				const Color *color_ptr = p_colors.ptr();
-
-				for (uint32_t i = 0; i < vertex_count; i++) {
-					fptr[base_offset + i * stride + 0] = color_ptr[i].r;
-					fptr[base_offset + i * stride + 1] = color_ptr[i].g;
-					fptr[base_offset + i * stride + 2] = color_ptr[i].b;
-					fptr[base_offset + i * stride + 3] = color_ptr[i].a;
-				}
-			}
-			base_offset += 4;
-		} else {
-			RD::VertexAttribute vd;
-			vd.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT;
-			vd.offset = 0;
-			vd.location = RSE::ARRAY_COLOR;
-			vd.stride = 0;
-
-			descriptions.write[1] = vd;
-			buffers.write[1] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_COLOR);
-		}
-
-		//uvs
-		if ((uint32_t)p_uvs.size() == vertex_count) {
-			RD::VertexAttribute vd;
-			vd.format = RD::DATA_FORMAT_R32G32_SFLOAT;
-			vd.offset = base_offset * sizeof(float);
-			vd.location = RSE::ARRAY_TEX_UV;
-			vd.stride = stride * sizeof(float);
-
-			descriptions.write[2] = vd;
-
-			const Vector2 *uv_ptr = p_uvs.ptr();
-
-			for (uint32_t i = 0; i < vertex_count; i++) {
-				fptr[base_offset + i * stride + 0] = uv_ptr[i].x;
-				fptr[base_offset + i * stride + 1] = uv_ptr[i].y;
-			}
-			base_offset += 2;
-		} else {
-			RD::VertexAttribute vd;
-			vd.format = RD::DATA_FORMAT_R32G32_SFLOAT;
-			vd.offset = 0;
-			vd.location = RSE::ARRAY_TEX_UV;
-			vd.stride = 0;
-
-			descriptions.write[2] = vd;
-			buffers.write[2] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_TEX_UV);
-		}
-
-		//bones
-		if ((uint32_t)p_indices.size() == vertex_count * 4 && (uint32_t)p_weights.size() == vertex_count * 4) {
-			RD::VertexAttribute vd;
-			vd.format = RD::DATA_FORMAT_R16G16B16A16_UINT;
-			vd.offset = base_offset * sizeof(float);
-			vd.location = RSE::ARRAY_BONES;
-			vd.stride = stride * sizeof(float);
-
-			descriptions.write[3] = vd;
-
-			const int *bone_ptr = p_bones.ptr();
-
-			for (uint32_t i = 0; i < vertex_count; i++) {
-				uint16_t *bone16w = (uint16_t *)&uptr[base_offset + i * stride];
-
-				bone16w[0] = bone_ptr[i * 4 + 0];
-				bone16w[1] = bone_ptr[i * 4 + 1];
-				bone16w[2] = bone_ptr[i * 4 + 2];
-				bone16w[3] = bone_ptr[i * 4 + 3];
-			}
-
-			base_offset += 2;
-		} else {
-			RD::VertexAttribute vd;
-			vd.format = RD::DATA_FORMAT_R32G32B32A32_UINT;
-			vd.offset = 0;
-			vd.location = RSE::ARRAY_BONES;
-			vd.stride = 0;
-
-			descriptions.write[3] = vd;
-			buffers.write[3] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_BONES);
-		}
-
-		//weights
-		if ((uint32_t)p_weights.size() == vertex_count * 4) {
-			RD::VertexAttribute vd;
-			vd.format = RD::DATA_FORMAT_R16G16B16A16_UNORM;
-			vd.offset = base_offset * sizeof(float);
-			vd.location = RSE::ARRAY_WEIGHTS;
-			vd.stride = stride * sizeof(float);
-
-			descriptions.write[4] = vd;
-
-			const float *weight_ptr = p_weights.ptr();
-
-			for (uint32_t i = 0; i < vertex_count; i++) {
-				uint16_t *weight16w = (uint16_t *)&uptr[base_offset + i * stride];
-
-				weight16w[0] = CLAMP(weight_ptr[i * 4 + 0] * 65535, 0, 65535);
-				weight16w[1] = CLAMP(weight_ptr[i * 4 + 1] * 65535, 0, 65535);
-				weight16w[2] = CLAMP(weight_ptr[i * 4 + 2] * 65535, 0, 65535);
-				weight16w[3] = CLAMP(weight_ptr[i * 4 + 3] * 65535, 0, 65535);
-			}
-
-			base_offset += 2;
-		} else {
-			RD::VertexAttribute vd;
-			vd.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT;
-			vd.offset = 0;
-			vd.location = RSE::ARRAY_WEIGHTS;
-			vd.stride = 0;
-
-			descriptions.write[4] = vd;
-			buffers.write[4] = mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_WEIGHTS);
-		}
-
-		//check that everything is as it should be
-		ERR_FAIL_COND_V(base_offset != stride, 0); //bug
-	}
-
-	RD::VertexFormatID vertex_id = RD::get_singleton()->vertex_format_create(descriptions);
-	ERR_FAIL_COND_V(vertex_id == RD::INVALID_ID, 0);
+	// Floats from one vertex to the next, and where each array starts in the first.
+	uint32_t stride = 2; // Vertices always repeat.
+	const uint32_t color_offset = stride;
+	stride += has_colors ? 4 : 0;
+	const uint32_t uv_offset = stride;
+	stride += has_uvs ? 2 : 0;
+	const uint32_t bone_offset = stride;
+	stride += has_bones ? 2 : 0;
+	const uint32_t weight_offset = stride;
+	stride += has_bones ? 2 : 0;
 
 	PolygonBuffers pb;
-	pb.vertex_buffer = RD::get_singleton()->vertex_buffer_create(polygon_buffer.size(), polygon_buffer);
-	for (int i = 0; i < descriptions.size(); i++) {
-		if (buffers[i] == RID()) { //if put in vertex, use as vertex
-			buffers.write[i] = pb.vertex_buffer;
-		}
-	}
-
-	pb.vertex_array = RD::get_singleton()->vertex_array_create(p_points.size(), vertex_id, buffers);
+	pb.format = (has_colors ? POLYGON_FORMAT_COLORS : 0) | (has_uvs ? POLYGON_FORMAT_UVS : 0) | (has_bones ? POLYGON_FORMAT_BONES : 0);
+	pb.vertex_count = vertex_count;
 	pb.primitive_count = vertex_count;
 
-	if (p_indices.size()) {
-		//create indices, as indices were requested
-		Vector<uint8_t> index_buffer;
-		index_buffer.resize(p_count * sizeof(int32_t));
-		{
-			uint8_t *w = index_buffer.ptrw();
-			memcpy(w, p_indices.ptr(), sizeof(int32_t) * p_indices.size());
-		}
-		pb.index_buffer = RD::get_singleton()->index_buffer_create(p_count, RD::INDEX_BUFFER_FORMAT_UINT32, index_buffer);
-		pb.indices = RD::get_singleton()->index_array_create(pb.index_buffer, 0, p_count);
-		pb.primitive_count = p_count;
+	RD::VertexFormatID &vertex_format = polygon_buffers.formats[pb.format];
+	if (vertex_format == RD::INVALID_ID) {
+		// Care must be taken to generate array formats
+		// in ways where they could be reused, so we will
+		// put single-occurring elements first, and repeated
+		// elements later. This way the generated formats are
+		// the same no matter the length of the arrays.
+		// This dramatically reduces the amount of pipeline objects
+		// that need to be created for these formats.
+		Vector<RD::VertexAttribute> descriptions;
+		const auto add_attribute = [&](uint32_t p_location, RD::DataFormat p_format, uint32_t p_offset, bool p_repeats) {
+			RD::VertexAttribute vd;
+			vd.format = p_format;
+			vd.offset = p_repeats ? p_offset * sizeof(float) : 0;
+			vd.location = p_location;
+			vd.stride = p_repeats ? stride * sizeof(float) : 0;
+			descriptions.push_back(vd);
+		};
+		add_attribute(RSE::ARRAY_VERTEX, RD::DATA_FORMAT_R32G32_SFLOAT, 0, true);
+		add_attribute(RSE::ARRAY_COLOR, RD::DATA_FORMAT_R32G32B32A32_SFLOAT, color_offset, has_colors);
+		add_attribute(RSE::ARRAY_TEX_UV, RD::DATA_FORMAT_R32G32_SFLOAT, uv_offset, has_uvs);
+		add_attribute(RSE::ARRAY_BONES, has_bones ? RD::DATA_FORMAT_R16G16B16A16_UINT : RD::DATA_FORMAT_R32G32B32A32_UINT, bone_offset, has_bones);
+		add_attribute(RSE::ARRAY_WEIGHTS, has_bones ? RD::DATA_FORMAT_R16G16B16A16_UNORM : RD::DATA_FORMAT_R32G32B32A32_SFLOAT, weight_offset, has_bones);
+		vertex_format = RD::get_singleton()->vertex_format_create(descriptions);
+		ERR_FAIL_COND_V(vertex_format == RD::INVALID_ID, 0);
 	}
 
-	pb.vertex_format_id = vertex_id;
+	// Pooled unless large, or an index points past the vertices (in a buffer of its own it reads no other polygon's).
+	const uint32_t index_count = p_indices.is_empty() ? 0 : p_count;
+	bool pooled = GLOBAL_GET_CACHED(bool, "rendering/2d/batching/shared_polygon_buffers");
+	for (uint32_t i = 0; pooled && i < index_count; i++) {
+		pooled = (uint32_t)p_indices[i] < vertex_count;
+	}
+	const uint32_t vertex_bytes = vertex_count * stride * sizeof(float);
+	const uint32_t index_bytes = index_count * sizeof(uint32_t);
+	if (pooled) {
+		pb.vertices = polygon_buffers.vertex_pool.allocate(vertex_bytes);
+		if (pb.vertices.is_valid() && index_count > 0) {
+			pb.indices = polygon_buffers.index_pool.allocate(index_bytes);
+			if (!pb.indices.is_valid()) {
+				polygon_buffers.vertex_pool.free(pb.vertices);
+				pb.vertices = CanvasGeometryPool::Allocation();
+			}
+		}
+		pooled = pb.vertices.is_valid();
+	}
+
+	Vector<uint8_t> own_vertices;
+	if (!pooled) {
+		own_vertices.resize(vertex_bytes);
+	}
+	{
+		uint8_t *w = pooled ? polygon_buffers.vertex_pool.write(pb.vertices) : own_vertices.ptrw();
+		float *fptr = reinterpret_cast<float *>(w);
+
+		const Vector2 *points_ptr = p_points.ptr();
+		for (uint32_t i = 0; i < vertex_count; i++) {
+			fptr[i * stride + 0] = points_ptr[i].x;
+			fptr[i * stride + 1] = points_ptr[i].y;
+		}
+		if (has_colors) {
+			const Color *color_ptr = p_colors.ptr();
+			const uint32_t color_step = p_colors.size() == 1 ? 0 : 1;
+			for (uint32_t i = 0; i < vertex_count; i++) {
+				const Color &color = color_ptr[i * color_step];
+				fptr[color_offset + i * stride + 0] = color.r;
+				fptr[color_offset + i * stride + 1] = color.g;
+				fptr[color_offset + i * stride + 2] = color.b;
+				fptr[color_offset + i * stride + 3] = color.a;
+			}
+		}
+		if (has_uvs) {
+			const Vector2 *uv_ptr = p_uvs.ptr();
+			for (uint32_t i = 0; i < vertex_count; i++) {
+				fptr[uv_offset + i * stride + 0] = uv_ptr[i].x;
+				fptr[uv_offset + i * stride + 1] = uv_ptr[i].y;
+			}
+		}
+		if (has_bones) {
+			const int *bone_ptr = p_bones.ptr();
+			const float *weight_ptr = p_weights.ptr();
+			for (uint32_t i = 0; i < vertex_count; i++) {
+				uint16_t *bone16w = reinterpret_cast<uint16_t *>(&fptr[bone_offset + i * stride]);
+				uint16_t *weight16w = reinterpret_cast<uint16_t *>(&fptr[weight_offset + i * stride]);
+				for (uint32_t c = 0; c < 4; c++) {
+					bone16w[c] = bone_ptr[i * 4 + c];
+					weight16w[c] = CLAMP(weight_ptr[i * 4 + c] * 65535, 0, 65535);
+				}
+			}
+		}
+	}
+
+	if (pooled) {
+		pb.vertex_buffer = polygon_buffers.vertex_pool.get_buffer(pb.vertices);
+	} else {
+		pb.vertex_buffer = RD::get_singleton()->vertex_buffer_create(own_vertices.size(), own_vertices);
+		ERR_FAIL_COND_V(pb.vertex_buffer.is_null(), 0);
+	}
+
+	if (index_count > 0) {
+		// Create indices, as indices were requested.
+		pb.primitive_count = index_count;
+		if (pooled) {
+			memcpy(polygon_buffers.index_pool.write(pb.indices), p_indices.ptr(), index_bytes);
+			pb.index_buffer = polygon_buffers.index_pool.get_buffer(pb.indices);
+		} else {
+			pb.index_buffer = RD::get_singleton()->index_buffer_create(index_count, RD::INDEX_BUFFER_FORMAT_UINT32, Span<uint8_t>(reinterpret_cast<const uint8_t *>(p_indices.ptr()), index_bytes));
+		}
+	}
 
 	PolygonID id = polygon_buffers.last_id++;
 
@@ -334,20 +244,18 @@ RendererCanvasRender::PolygonID RendererCanvasRenderRD::request_polygon(const Ve
 }
 
 void RendererCanvasRenderRD::free_polygon(PolygonID p_polygon) {
-	PolygonBuffers *pb_ptr = polygon_buffers.polygons.getptr(p_polygon);
-	ERR_FAIL_NULL(pb_ptr);
+	PolygonBuffers *pb = polygon_buffers.polygons.getptr(p_polygon);
+	ERR_FAIL_NULL(pb);
 
-	PolygonBuffers &pb = *pb_ptr;
-
-	if (pb.indices.is_valid()) {
-		RD::get_singleton()->free_rid(pb.indices);
+	if (pb->vertices.is_valid()) {
+		polygon_buffers.vertex_pool.free(pb->vertices);
+		polygon_buffers.index_pool.free(pb->indices);
+	} else {
+		if (pb->index_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(pb->index_buffer);
+		}
+		RD::get_singleton()->free_rid(pb->vertex_buffer);
 	}
-	if (pb.index_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(pb.index_buffer);
-	}
-
-	RD::get_singleton()->free_rid(pb.vertex_array);
-	RD::get_singleton()->free_rid(pb.vertex_buffer);
 
 	polygon_buffers.polygons.erase(p_polygon);
 }
@@ -559,6 +467,9 @@ RID RendererCanvasRenderRD::_get_pipeline_specialization_or_ubershader(CanvasSha
 }
 
 void RendererCanvasRenderRD::canvas_render_items(RID p_to_render_target, Item *p_item_list, const Color &p_modulate, Light *p_light_list, Light *p_directional_light_list, const Transform2D &p_canvas_transform, RSE::CanvasItemTextureFilter p_default_filter, RSE::CanvasItemTextureRepeat p_default_repeat, bool p_snap_2d_vertices_to_pixel, bool &r_sdf_used, RenderingServerTypes::RenderInfo *r_render_info) {
+	polygon_buffers.vertex_pool.flush();
+	polygon_buffers.index_pool.flush();
+
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -1789,6 +1700,8 @@ void RendererCanvasRenderRD::set_time(double p_time) {
 }
 
 void RendererCanvasRenderRD::update() {
+	polygon_buffers.vertex_pool.trim();
+	polygon_buffers.index_pool.trim();
 }
 
 RendererCanvasRenderRD::RendererCanvasRenderRD() {
@@ -2004,6 +1917,11 @@ RendererCanvasRenderRD::RendererCanvasRenderRD() {
 	{
 		//polygon buffers
 		polygon_buffers.last_id = 1;
+		for (RD::VertexFormatID &format : polygon_buffers.formats) {
+			format = RD::INVALID_ID;
+		}
+		polygon_buffers.vertex_pool.initialize(POLYGON_VERTEX_PAGE_BYTES, false);
+		polygon_buffers.index_pool.initialize(POLYGON_INDEX_PAGE_BYTES, true);
 	}
 
 	{ // default index buffer
@@ -3182,17 +3100,35 @@ void RendererCanvasRenderRD::_render_batch(RD::DrawListID p_draw_list, CanvasSha
 			PolygonBuffers *pb = polygon_buffers.polygons.getptr(polygon->polygon.polygon_id);
 			ERR_FAIL_NULL(pb);
 
-			pipeline_key.vertex_format_id = pb->vertex_format_id;
+			const RD::VertexFormatID vertex_format = polygon_buffers.formats[pb->format];
+			pipeline_key.vertex_format_id = vertex_format;
 			pipeline = _get_pipeline_specialization_or_ubershader(p_shader_data, pipeline_key, push_constant);
 			RD::get_singleton()->draw_list_bind_render_pipeline(p_draw_list, pipeline);
 
 			RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &push_constant, sizeof(push_constant));
-			RD::get_singleton()->draw_list_bind_vertex_array(p_draw_list, pb->vertex_array);
-			if (pb->indices.is_valid()) {
-				RD::get_singleton()->draw_list_bind_index_array(p_draw_list, pb->indices);
+			RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+			const bool has_bones = pb->format & POLYGON_FORMAT_BONES;
+			const FixedVector<RID, 5> vb = {
+				pb->vertex_buffer,
+				(pb->format & POLYGON_FORMAT_COLORS) ? pb->vertex_buffer : mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_COLOR),
+				(pb->format & POLYGON_FORMAT_UVS) ? pb->vertex_buffer : mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_TEX_UV),
+				has_bones ? pb->vertex_buffer : mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_BONES),
+				has_bones ? pb->vertex_buffer : mesh_storage->mesh_get_default_rd_buffer(RendererRD::MeshStorage::DEFAULT_RD_BUFFER_WEIGHTS),
+			};
+			const uint64_t offset = pb->vertices.offset;
+			const FixedVector<uint64_t, 5> vo = {
+				offset,
+				(pb->format & POLYGON_FORMAT_COLORS) ? offset : uint64_t(0),
+				(pb->format & POLYGON_FORMAT_UVS) ? offset : uint64_t(0),
+				has_bones ? offset : uint64_t(0),
+				has_bones ? offset : uint64_t(0),
+			};
+			RD::get_singleton()->draw_list_bind_vertex_buffers_format(p_draw_list, vertex_format, pb->vertex_count, vb, vo);
+			if (pb->index_buffer.is_valid()) {
+				RD::get_singleton()->draw_list_bind_index_buffer(p_draw_list, pb->index_buffer, pb->indices.offset / sizeof(uint32_t), pb->primitive_count);
 			}
 
-			RD::get_singleton()->draw_list_draw(p_draw_list, pb->indices.is_valid());
+			RD::get_singleton()->draw_list_draw(p_draw_list, pb->index_buffer.is_valid());
 			if (r_render_info) {
 				r_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME]++;
 				r_render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_CANVAS][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += _indices_to_primitives(polygon->primitive, pb->primitive_count);
@@ -3450,6 +3386,9 @@ void RendererCanvasRenderRD::_prepare_batch_texture_info(RID p_texture, TextureS
 RendererCanvasRenderRD::~RendererCanvasRenderRD() {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+
+	polygon_buffers.vertex_pool.finalize();
+	polygon_buffers.index_pool.finalize();
 
 	//canvas state
 

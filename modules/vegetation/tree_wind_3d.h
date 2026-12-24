@@ -118,6 +118,7 @@ public:
 		LocalVector<uint8_t> flat; // Stem segments snapped by a storm: drawn flattened onto their joint.
 		LocalVector<ObjectID> parts; // Bodies broken off this instance.
 		bool uprooted = false; // Thrown by a storm: the whole instance is a body now.
+		bool pose_stale = false; // A part snapped off since its last pose: solved this frame.
 		bool active = false;
 	};
 	struct Contact {

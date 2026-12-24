@@ -302,7 +302,7 @@
 			The rock layer on faces past about 45 degrees: a face scan (beds and joints) instead of the ground scan seen from above.
 		</member>
 		<member name="cliff_self_shadow" type="bool" setter="set_cliff_self_shadow" getter="is_cliff_self_shadow" default="true">
-			If [code]true[/code], ledges of a [Landscape3D]'s [member Landscape3D.cliff_relief] shadow each other per pixel under the first directional light: a short march toward the sun through the same relief that bends the faces' normals. The shadow map holds the ledges only near the camera and too coarsely for half-metre steps; the march keeps their shadow lines sharp at any distance where the relief is wider than a pixel. Forward+ and Mobile; the path tracer traces the real shadows instead.
+			If [code]true[/code], ledges of a [Landscape3D]'s [member Landscape3D.cliff_relief] shadow each other per pixel under the first directional light: a short march toward the sun through the same relief that bends the faces' normals. The shadow map holds the ledges only near the camera and too coarsely for half-metre steps; the march keeps their shadow lines sharp at any distance where the relief is wider than a pixel. Ground read from the page cache ([TerrainVirtualTexture]) has the march baked in for the sun's direction and baked again as the sun turns. Forward+ and Mobile; the path tracer traces the real shadows instead.
 		</member>
 		<member name="geology_enabled" type="bool" setter="set_geology_enabled" getter="is_geology_enabled" default="true">
 			Follow the generator's geology maps when they are set. Off, the layers go by slope, but sand still follows the generator's beaches (the beach mask the plants read) when it has a result.

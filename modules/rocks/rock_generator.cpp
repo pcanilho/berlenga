@@ -4042,6 +4042,8 @@ void fragment() {
 
 Ref<ShaderMaterial> RockGenerator::get_material(RockType p_type) {
 	const int key = CLAMP(int(p_type), 0, int(ROCK_MAX) - 1);
+	static Mutex mutex; // Workers that build rocks ask too.
+	MutexLock lock(mutex);
 	if (Ref<ShaderMaterial> *m = material_cache.getptr(key)) {
 		return *m;
 	}

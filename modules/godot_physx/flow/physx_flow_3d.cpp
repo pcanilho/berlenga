@@ -410,7 +410,7 @@ void PhysXFlow3D::_fill_scatter_ambient(FlowScatterRD::Params &r_params, const R
 	r_params.sky_border[0] = border;
 	r_params.sky_border[1] = 1.0f - border * 2.0f;
 	r_params.sky_contribution = source == RSE::ENV_AMBIENT_SOURCE_SKY ? 1.0f : scene->environment_get_ambient_sky_contribution(p_environment);
-	r_params.sky_energy = energy;
+	r_params.sky_energy = energy * sky_rd->sky_get_radiance_scale(sky);
 	r_params.sky_inverse = scene->environment_get_sky_orientation(p_environment).inverse();
 }
 
