@@ -216,6 +216,13 @@ PackedFloat32Array custom0_red(const Ref<Mesh> &p_mesh, int p_surface, const Arr
 	return out;
 }
 
+// Where a part stands in its plant (ArrayMesh.parts): one MultiMesh record.
+struct BakeRecord {
+	Transform3D transform;
+	Vector3 lean; // The way a tree's shoot leans its leaves' normals out, or zero.
+	float occlusion = 0.0f; // Its crown's shade of the sky.
+};
+
 struct BakeSurface {
 	PackedVector3Array verts;
 	PackedVector3Array normals;
@@ -242,7 +249,49 @@ struct BakeSurface {
 	Vector3 under = Vector3(1, 1, 1); // Its leaf_under: a measured lower face's albedo over the upper's (then no leaf_underside).
 	float underside = 0.0f; // The tree leaf shader's leaf_underside: a leaf's back is paler (the BACK of the card).
 	float tint = 0.0f; // The tree leaf shader's crown_tint_variation: how much of each tree's hashed crown tone this surface takes.
+	float specular = 0.5f;
+	float occlusion_on = 0.0f; // The tree leaf shader's crown_occlusion_on.
+	Vector<BakeRecord> records; // A part's surface: once at each (for_each_posed()). Empty: as it is.
+	int first_index = 0; // Of the record's triangles, counted on through all of them.
 };
+
+// Each surface as it stands in the plant: a part's once at every record, posed in a copy of its own. Laid out as one mesh
+// (PlantGenerator::flatten_parts()) a 35 m spruce is twelve million triangles, several gigabytes while it is baked.
+template <typename F>
+void for_each_posed(const LocalVector<BakeSurface> &p_surfaces, F p_function) {
+	for (const BakeSurface &s : p_surfaces) {
+		if (s.records.is_empty()) {
+			p_function(s);
+			continue;
+		}
+		BakeSurface posed = s;
+		posed.records.clear();
+		const int count = s.verts.size();
+		posed.normals.resize(count);
+		const Vector3 *v = s.verts.ptr();
+		const Vector3 *n = s.normals.size() == count ? s.normals.ptr() : nullptr;
+		Vector3 *pv = posed.verts.ptrw();
+		Vector3 *pn = posed.normals.ptrw();
+		float *po = posed.occlusion.size() ? posed.occlusion.ptrw() : nullptr;
+		for (const BakeRecord &record : s.records) {
+			const bool leans = record.lean.length_squared() > 0.25f;
+			const Vector3 out = leans ? record.lean.normalized() : Vector3();
+			for (int i = 0; i < count; i++) {
+				pv[i] = record.transform.xform(v[i]);
+				Vector3 local = n ? n[i] : Vector3(0, 1, 0);
+				if (leans) {
+					local = local.lerp(local.dot(out) < 0.0f ? -out : out, 0.55f);
+				}
+				pn[i] = n ? record.transform.basis.xform(local).normalized() : local;
+				if (po) {
+					po[i] = record.occlusion;
+				}
+			}
+			p_function(posed);
+			posed.first_index += s.indices.size();
+		}
+	}
+}
 
 // The ray planes' and cards' back light (light through over the albedo) as their texture holds it: over this. A thin leaf
 // passes more red than its upper face reflects (aspen 2.4 times), and the crown's shade can raise it further.
@@ -450,6 +499,7 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 			// underside is paler, and each tree's crown takes a tone hashed from its position, which the impostor
 			// shader hashes alike from the instance's (the bake keeps where it applies).
 			const float occ_on = shader_declares(mat, "crown_occlusion_on") ? param_float(mat, SNAME("crown_occlusion_on"), 0.0f) : 0.0f;
+			s.occlusion_on = occ_on;
 			if (occ_on > 0.0f) {
 				s.occlusion = custom0_red(p_mesh, i, arrays);
 				for (float &o : s.occlusion) {
@@ -475,8 +525,62 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 		if (s.backlight.is_null()) {
 			s.backlight = param_image(mat, SNAME("backlight_tex"));
 		}
+		s.specular = std_mat.is_valid() ? float(std_mat->get_specular()) : param_float(mat, SNAME("specular"), 0.5f);
 		r_surfaces.push_back(s);
 	}
+}
+
+// The surfaces of a tree's instanced shoots (ArrayMesh.parts), each with the records it stands at. False for parts the
+// plant shader draws, whose records and pivots say more than where a part stands: flatten_parts() lays those out.
+bool gather_part_surfaces(const Ref<ArrayMesh> &p_mesh, LocalVector<BakeSurface> &r_surfaces) {
+	const TypedArray<MultiMesh> parts = p_mesh->get_parts();
+	LocalVector<BakeSurface> found;
+	for (int k = 0; k < parts.size(); k++) {
+		const Ref<MultiMesh> mm = parts[k];
+		const Ref<ArrayMesh> part = mm.is_valid() ? Ref<ArrayMesh>(mm->get_mesh()) : Ref<ArrayMesh>();
+		if (part.is_null() || mm->get_transform_format() != MultiMesh::TRANSFORM_3D) {
+			return false;
+		}
+		const PackedFloat32Array buffer = RS::get_singleton()->multimesh_get_buffer(mm->get_rid());
+		const int stride = 12 + (mm->is_using_colors() ? 4 : 0) + (mm->is_using_custom_data() ? 4 : 0);
+		const float *b = buffer.ptr();
+		for (int i = 0; i < part->get_surface_count(); i++) {
+			const Ref<ShaderMaterial> mat = part->surface_get_material(i);
+			if ((part->surface_get_format(i) & Mesh::ARRAY_FORMAT_CUSTOM0) || (mat.is_valid() && mat->get_shader().is_valid() && int(mat->get_shader()->get_meta(SNAME("_plant_shader_key"), -1)) >= 0)) {
+				return false;
+			}
+		}
+		LocalVector<BakeSurface> surfaces;
+		gather_bake_surfaces(part, surfaces);
+		if (int(surfaces.size()) != part->get_surface_count()) {
+			return false;
+		}
+		for (uint32_t i = 0; i < surfaces.size(); i++) {
+			BakeSurface &s = surfaces[i];
+			// A tree's shoots carry per record their crown's shade of the sky (w) and the way they lean (rgb).
+			const bool shaded = mm->is_using_custom_data() && param_float(part->surface_get_material(i), SNAME("shoot_parts"), 0.0f) > 0.5f;
+			s.records.resize(buffer.size() / stride);
+			BakeRecord *records = s.records.ptrw();
+			for (int n = 0; n < s.records.size(); n++) {
+				const float *f = b + int64_t(n) * stride;
+				records[n].transform = Transform3D(f[0], f[1], f[2], f[4], f[5], f[6], f[8], f[9], f[10], f[3], f[7], f[11]);
+				if (shaded) {
+					records[n].lean = Vector3(f[stride - 4], f[stride - 3], f[stride - 2]);
+					records[n].occlusion = CLAMP(f[stride - 1], 0.0f, 1.0f) * s.occlusion_on;
+				}
+			}
+			if (shaded && s.occlusion_on > 0.0f) {
+				s.occlusion.resize(s.verts.size());
+			}
+			if (s.records.size()) {
+				found.push_back(s);
+			}
+		}
+	}
+	for (const BakeSurface &s : found) {
+		r_surfaces.push_back(s);
+	}
+	return true;
 }
 
 // Mips of the normal atlas for filtered light: each texel the coverage-weighted mean of its four children's mean
@@ -719,7 +823,7 @@ struct CrownLight {
 			for (int i = 0; i < w * h; i++) {
 				depth[i] = -1e30f;
 			}
-			for (const BakeSurface &s : p_surfaces) {
+			for_each_posed(p_surfaces, [&](const BakeSurface &s) {
 				for (int t = 0; t + 2 < s.indices.size(); t += 3) {
 					const int i0 = s.indices[t];
 					const int i1 = s.indices[t + 1];
@@ -753,14 +857,14 @@ struct CrownLight {
 							const float ign = 0.06711056f * px + 0.00583715f * py;
 							const float ign2 = 52.9829189f * (ign - Math::floor(ign));
 							BakeSample unused;
-							if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, dirs[p_d], layer_dither(ign2, t), unused)) {
+							if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, dirs[p_d], layer_dither(ign2, s.first_index + t), unused)) {
 								continue;
 							}
 							out = z;
 						}
 					}
 				}
-			}
+			});
 		};
 		WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(&call_frame<decltype(draw_shadow)>, &draw_shadow, DIRS, -1, true, p_task);
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
@@ -845,34 +949,22 @@ struct LeafGloss {
 	float specular = 0.5f;
 };
 
-LeafGloss leaf_gloss(const Ref<Mesh> &p_mesh, const LocalVector<BakeSurface> &p_surfaces) {
+LeafGloss leaf_gloss(const LocalVector<BakeSurface> &p_surfaces) {
 	double area = 0.0, side = 0.0, above = 0.0, specular = 0.0;
-	uint32_t next = 0;
-	for (int i = 0; i < p_mesh->get_surface_count(); i++) {
-		if (Array(p_mesh->surface_get_arrays(i))[Mesh::ARRAY_VERTEX].operator PackedVector3Array().is_empty() || next >= p_surfaces.size()) {
-			continue; // gather_bake_surfaces() left it out
-		}
-		const BakeSurface &s = p_surfaces[next++];
-		float spec = 0.5f;
-		const Ref<BaseMaterial3D> std_mat = p_mesh->surface_get_material(i);
-		if (std_mat.is_valid()) {
-			spec = std_mat->get_specular();
-		} else {
-			const Variant v = param_value(p_mesh->surface_get_material(i), SNAME("specular"));
-			spec = v.get_type() == Variant::FLOAT ? float(v) : spec;
-		}
+	for_each_posed(p_surfaces, [&](const BakeSurface &s) {
 		for (int t = 0; t + 2 < s.indices.size(); t += 3) {
 			const int i0 = s.indices[t];
 			const int i1 = s.indices[t + 1];
 			const int i2 = s.indices[t + 2];
-			const double a = (s.verts[i1] - s.verts[i0]).cross(s.verts[i2] - s.verts[i0]).length();
-			const Vector3 n = s.normals.size() ? (s.normals[i0] + s.normals[i1] + s.normals[i2]).normalized() : (s.verts[i1] - s.verts[i0]).cross(s.verts[i2] - s.verts[i0]).normalized();
+			const Vector3 cross = (s.verts[i1] - s.verts[i0]).cross(s.verts[i2] - s.verts[i0]);
+			const double a = cross.length();
+			const Vector3 n = (s.normals.size() ? s.normals[i0] + s.normals[i1] + s.normals[i2] : cross).normalized();
 			area += a;
 			side += a * 0.5 * (Math::abs(n.x) + Math::abs(n.z));
 			above += a * Math::abs(n.y);
-			specular += a * spec;
+			specular += a * s.specular;
 		}
-	}
+	});
 	LeafGloss g;
 	if (area > 0.0) {
 		g.facing = Vector2(side / area, above / area);
@@ -911,9 +1003,12 @@ Ref<ArrayMesh> PlantGenerator::make_impostor(const Ref<Mesh> &p_mesh, int p_fram
 
 Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light, bool p_compressed) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), Ref<ArrayMesh>());
+	LocalVector<BakeSurface> part_surfaces;
+	bool parts_posed = false;
 	if (Ref<ArrayMesh>(p_mesh).is_valid() && !Ref<ArrayMesh>(p_mesh)->get_parts().is_empty()) {
 		// Instanced parts (ArrayMesh.parts): baked as the plant draws them, each part's leaves at every record.
-		const Ref<ArrayMesh> flat = flatten_parts(p_mesh);
+		parts_posed = p_mesh->get_surface_count() > 0 && gather_part_surfaces(p_mesh, part_surfaces);
+		const Ref<ArrayMesh> flat = parts_posed ? Ref<ArrayMesh>() : flatten_parts(p_mesh);
 		if (flat.is_valid() && flat != p_mesh) {
 			const Ref<ArrayMesh> impostor = make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light, p_compressed);
 			if (impostor.is_valid()) {
@@ -931,6 +1026,9 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 
 	LocalVector<BakeSurface> surfaces;
 	gather_bake_surfaces(p_mesh, surfaces);
+	for (const BakeSurface &s : part_surfaces) {
+		surfaces.push_back(s);
+	}
 	ERR_FAIL_COND_V(surfaces.is_empty(), Ref<ArrayMesh>());
 	// Coverage raised by half only for the plant shader, whose leaf cards grow with distance to keep their area; a
 	// mesh drawn as it is (a tree's far mesh, a rock) keeps its true coverage, or its far crowns read fuller and darker,
@@ -946,7 +1044,18 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		}
 	}
 
-	const AABB box = p_mesh->get_aabb();
+	AABB box = p_mesh->get_aabb();
+	if (parts_posed) {
+		Vector3 lo(1e30f, 1e30f, 1e30f);
+		Vector3 hi_v = -lo;
+		for_each_posed(surfaces, [&](const BakeSurface &s) {
+			for (const Vector3 &v : s.verts) {
+				lo = lo.min(v);
+				hi_v = hi_v.max(v);
+			}
+		});
+		box = AABB(lo, hi_v - lo);
+	}
 	const Vector3 centre = box.get_center();
 	const float radius = MAX(box.size.length() * 0.5f, 0.01f);
 
@@ -1033,14 +1142,14 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		// margin), so a low wide plant fills its side views.
 		Vector2 lo(1e30f, 1e30f);
 		Vector2 hi_b(-1e30f, -1e30f);
-		for (const BakeSurface &s : surfaces) {
+		for_each_posed(surfaces, [&](const BakeSurface &s) {
 			for (int k = 0; k < s.verts.size(); k++) {
 				const Vector3 q = s.verts[k] - centre;
 				const Vector2 e(q.dot(right), q.dot(up));
 				lo = lo.min(e);
 				hi_b = hi_b.max(e);
 			}
-		}
+		});
 		Vector2 half = (hi_b - lo) * 0.5f;
 		half = half.max(Vector2(radius, radius) * 0.02f) * (1.0f + 2.0f / size);
 		const Vector2 mid = (hi_b + lo) * 0.5f;
@@ -1049,7 +1158,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 			const Vector3 q = p_v - centre;
 			return Vector3(((q.dot(right) - mid.x) / half.x * 0.5f + 0.5f) * hi, (0.5f - (q.dot(up) - mid.y) / half.y * 0.5f) * hi, q.dot(d));
 		};
-		for (const BakeSurface &s : surfaces) {
+		for_each_posed(surfaces, [&](const BakeSurface &s) {
 			for (int t = 0; t + 2 < s.indices.size(); t += 3) {
 				const int i0 = s.indices[t];
 				const int i1 = s.indices[t + 1];
@@ -1084,7 +1193,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 						// An ordered dither per sample (interleaved gradient noise, Jimenez 2014) for alpha-hashed cut-outs.
 						const float ign = 0.06711056f * px + 0.00583715f * py;
 						const float ign2 = 52.9829189f * (ign - Math::floor(ign));
-						const float dither = layer_dither(ign2, t);
+						const float dither = layer_dither(ign2, s.first_index + t);
 						if (!shade(s, Vector3(w0, w1, w2), i0, i1, i2, d, dither, hit)) {
 							continue; // cut out: what lies behind shows through
 						}
@@ -1093,7 +1202,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 					}
 				}
 			}
-		}
+		});
 		// Down to the frame's texels: coverage, and the mean of the covered samples.
 		for (int y = 0; y < size; y++) {
 			for (int x = 0; x < size; x++) {
@@ -1333,7 +1442,7 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		mat->set_shader_parameter("impostor_sun_facing", ImageTexture::create_from_image(sun_img[1]));
 		mat->set_shader_parameter("has_sun", true);
 		mat->set_shader_parameter("half_size", box.size * 0.5f);
-		const LeafGloss gloss = leaf_gloss(p_mesh, surfaces);
+		const LeafGloss gloss = leaf_gloss(surfaces);
 		mat->set_shader_parameter("leaf_facing", gloss.facing);
 		mat->set_shader_parameter("leaf_specular", gloss.specular);
 	}
