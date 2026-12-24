@@ -189,7 +189,7 @@ struct VegetationObstacles {
 // The obstacles over one rect, indexed on a dense grid of small cells, for many point tests in it (a grass tile's
 // candidate blades): no hashing per point, and each cell lists only the discs that can reach into it. blocks()
 // answers exactly as VegetationObstacles::blocks() with the same margin (the same distance, in the same float steps),
-// and asks the whole grid for a point outside the rect.
+// and asks the whole grid for a point outside the rect (never on a worker).
 struct VegetationObstaclePatch {
 	const VegetationObstacles *source = nullptr;
 	Vector2 origin;
@@ -198,7 +198,7 @@ struct VegetationObstaclePatch {
 	int nx = 0;
 	int nz = 0;
 	LocalVector<uint32_t> start; // nx * nz + 1 offsets into refs
-	LocalVector<uint32_t> refs; // indices into source->items
+	LocalVector<Vector4> discs; // the source's, a copy for each cell: a worker reads them while the source grows
 
 	void build(const VegetationObstacles &p_source, const Rect2 &p_rect, float p_margin, float p_cell = 1.0f) {
 		source = &p_source;
@@ -212,7 +212,7 @@ struct VegetationObstaclePatch {
 		for (uint32_t &v : start) {
 			v = 0;
 		}
-		refs.clear();
+		discs.clear();
 		const float reach = p_source.max_radius + p_margin;
 		const Vector2i b0(int(Math::floor((p_rect.position.x - reach) / VegetationObstacles::CELL)), int(Math::floor((p_rect.position.y - reach) / VegetationObstacles::CELL)));
 		const Vector2i b1(int(Math::floor((p_rect.position.x + p_rect.size.x + reach) / VegetationObstacles::CELL)), int(Math::floor((p_rect.position.y + p_rect.size.y + reach) / VegetationObstacles::CELL)));
@@ -237,7 +237,7 @@ struct VegetationObstaclePatch {
 								if (pass == 0) {
 									start[cz * nx + cx + 1]++; // counts, shifted by one for the prefix sum
 								} else {
-									refs[start[cz * nx + cx]++] = i; // start[] runs as each cell's write cursor
+									discs[start[cz * nx + cx]++] = o; // start[] runs as each cell's write cursor
 								}
 							}
 						}
@@ -248,7 +248,7 @@ struct VegetationObstaclePatch {
 				for (int c = 0; c < nx * nz; c++) {
 					start[c + 1] += start[c];
 				}
-				refs.resize(start[nx * nz]);
+				discs.resize(start[nx * nz]);
 			} else {
 				// The cursors ended at each cell's end, the next cell's start: shift back by one.
 				for (int c = nx * nz; c > 0; c--) {
@@ -267,7 +267,7 @@ struct VegetationObstaclePatch {
 		}
 		const int c = cz * nx + cx;
 		for (uint32_t k = start[c]; k < start[c + 1]; k++) {
-			const Vector4 &o = source->items[refs[k]];
+			const Vector4 &o = discs[k];
 			const Vector2 to(p_xz.x - float(o.x), p_xz.y - float(o.z));
 			const float d = to.length() - float(o.w); // as clearance(): a float, then compared
 			if (d < margin) {

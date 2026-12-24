@@ -91,6 +91,8 @@ private:
 		PipelineCacheRD raster_pipelines[BOKEH_MAX];
 	} bokeh;
 
+	void _set_line_steps(RSE::DOFBlurQuality p_quality);
+
 public:
 	struct BokehBuffers {
 		// bokeh buffers

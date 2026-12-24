@@ -374,6 +374,10 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		if (ground_cells > 0) {
 			perf_feature_set(PERF_GROUND_SERVED_PERCENT, 100 * ground_served / ground_cells);
 		}
+		if (cells > 0) {
+			perf_feature_set(PERF_GROUND_PAGES_HELD_PERCENT, 100 * cells_held / cells);
+			perf_feature_set(PERF_GROUND_PAGES_COARSER_PERCENT, 100 * cells_next / cells);
+		}
 		requests.clear();
 		// A frame of ground reports alone (every other one) asked for no page: it neither fades the counts nor empties
 		// the share.

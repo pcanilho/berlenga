@@ -46,13 +46,15 @@
 #include "core/math/geometry_3d.h"
 #include "core/math/math_defs.h"
 #include "core/object/object.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
 #include "core/os/thread.h"
-#include "modules/world/streaming_source_3d.h"
-#include "modules/world/world_contracts.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/window.h"
+
+#include "modules/world/streaming_source_3d.h"
+#include "modules/world/world_contracts.h"
 
 #include <PxPhysicsAPI.h>
 
@@ -680,6 +682,10 @@ real_t GodotPhysXSpace3D::get_param(PhysicsServer3D::SpaceParameter p_param) con
 	}
 }
 
+void GodotPhysXSpace3D::_solve_soft_body(uint32_t p_index, void *) {
+	soft_solves[p_index]->solve(soft_solve_step, gravity);
+}
+
 void GodotPhysXSpace3D::step(real_t p_step) {
 	ERR_FAIL_NULL(px_scene);
 	if (p_step <= 0.0) {
@@ -707,6 +713,28 @@ void GodotPhysXSpace3D::step(real_t p_step) {
 
 	_apply_area_overrides();
 	_detect_area_overlaps();
+
+	// A soft body on the CPU solves its own constraints without looking at the scene, so workers do that while the
+	// rigid step runs. Its collision pass follows below, against this step's poses.
+	soft_solves.clear();
+	int soft_points = 0;
+	for (GodotPhysXSoftBody3D *sb : soft_bodies) {
+		if (sb->can_step()) {
+			soft_solves.push_back(sb);
+			soft_points += sb->get_point_count();
+		}
+	}
+	WorkerThreadPool::GroupID soft_group = WorkerThreadPool::INVALID_TASK_ID;
+	constexpr int SOFT_POINTS_MIN = 64; // less is not worth waking a worker for
+	soft_solve_step = p_step;
+	if (soft_points >= SOFT_POINTS_MIN) {
+		soft_group = WorkerThreadPool::get_singleton()->add_template_group_task(this, &GodotPhysXSpace3D::_solve_soft_body, (void *)nullptr, soft_solves.size(), -1, true, SNAME("PhysXSoftBodies"));
+		GodotPhysXSoftBody3D::step_counts.on_workers += soft_solves.size();
+	} else {
+		for (uint32_t i = 0; i < soft_solves.size(); i++) {
+			_solve_soft_body(i, nullptr);
+		}
+	}
 
 	flush_material_releases(); // (see defer_material_release: removals reach this scene's sync below)
 	px_scene->simulate((PxReal)p_step);
@@ -757,13 +785,15 @@ void GodotPhysXSpace3D::step(real_t p_step) {
 	for (GodotPhysXCloth3D *cloth : cloths) {
 		cloth->read_back();
 	}
-	// GPU soft bodies (PxDeformableVolume) simulated inside px_scene -- pull
-	// their deformed state off the device. CPU soft bodies advance here, after
-	// the rigid solve, so their per-vertex world query sees this step's final
-	// rigid poses.
+	// GPU soft bodies (PxDeformableVolume) simulated inside px_scene: pull their deformed state off the device.
 	for (GodotPhysXSoftBody3D *sb : soft_bodies) {
 		sb->read_back();
-		sb->step(p_step, gravity);
+	}
+	if (soft_group != WorkerThreadPool::INVALID_TASK_ID) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(soft_group);
+	}
+	for (GodotPhysXSoftBody3D *sb : soft_solves) {
+		sb->finish_step();
 	}
 
 	for (GodotPhysXBody3D *body : awake_bodies) {

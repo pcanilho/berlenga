@@ -672,20 +672,23 @@ MeshInstance3D *PhysXSkinnedCloth3D::get_source_mesh_instance() const {
 }
 
 PackedFloat32Array PhysXSkinnedCloth3D::compute_height_ramp() const {
-	PackedFloat32Array out;
 	MeshInstance3D *source = get_source_mesh_instance();
 	if (source == nullptr || source->get_mesh().is_null() || surface >= source->get_mesh()->get_surface_count()) {
-		return out;
+		return PackedFloat32Array();
 	}
-	const PackedVector3Array verts = source->get_mesh()->surface_get_arrays(surface)[Mesh::ARRAY_VERTEX];
+	return _height_ramp(source->get_mesh()->surface_get_arrays(surface)[Mesh::ARRAY_VERTEX]);
+}
+
+PackedFloat32Array PhysXSkinnedCloth3D::_height_ramp(const PackedVector3Array &p_verts) const {
+	PackedFloat32Array out;
 	float min_y = 1e30f;
-	for (const Vector3 &v : verts) {
+	for (const Vector3 &v : p_verts) {
 		min_y = MIN(min_y, v.y);
 	}
 	const float span = MAX(pin_height - min_y, 1e-3f);
-	out.resize(verts.size());
-	for (int i = 0; i < verts.size(); i++) {
-		out.set(i, CLAMP((pin_height - verts[i].y) / span, 0.0f, 1.0f) * max_distance);
+	out.resize(p_verts.size());
+	for (int i = 0; i < p_verts.size(); i++) {
+		out.set(i, CLAMP((pin_height - p_verts[i].y) / span, 0.0f, 1.0f) * max_distance);
 	}
 	return out;
 }
@@ -695,8 +698,12 @@ PackedFloat32Array PhysXSkinnedCloth3D::get_effective_max_distances() const {
 	if (source == nullptr || source->get_mesh().is_null() || surface >= source->get_mesh()->get_surface_count()) {
 		return PackedFloat32Array();
 	}
-	const Array arrays = source->get_mesh()->surface_get_arrays(surface);
-	const int vcount = PackedVector3Array(arrays[Mesh::ARRAY_VERTEX]).size();
+	return _effective_max_distances(source->get_mesh()->surface_get_arrays(surface));
+}
+
+PackedFloat32Array PhysXSkinnedCloth3D::_effective_max_distances(const Array &p_arrays) const {
+	const PackedVector3Array verts = p_arrays[Mesh::ARRAY_VERTEX];
+	const int vcount = verts.size();
 	if (max_distances.size() == vcount) {
 		PackedFloat32Array out = max_distances;
 		for (int i = 0; i < vcount; i++) {
@@ -704,7 +711,7 @@ PackedFloat32Array PhysXSkinnedCloth3D::get_effective_max_distances() const {
 		}
 		return out;
 	}
-	const PackedColorArray colors = arrays[Mesh::ARRAY_COLOR];
+	const PackedColorArray colors = p_arrays[Mesh::ARRAY_COLOR];
 	if (use_vertex_color && colors.size() == vcount) {
 		PackedFloat32Array out;
 		out.resize(vcount);
@@ -713,7 +720,7 @@ PackedFloat32Array PhysXSkinnedCloth3D::get_effective_max_distances() const {
 		}
 		return out;
 	}
-	return compute_height_ramp();
+	return _height_ramp(verts);
 }
 
 void PhysXSkinnedCloth3D::_try_build() {
@@ -756,7 +763,7 @@ void PhysXSkinnedCloth3D::_try_build() {
 	}
 
 	// Max distance per render vertex: painted, vertex colour, or height ramp.
-	const PackedFloat32Array vertex_max = get_effective_max_distances();
+	const PackedFloat32Array vertex_max = _effective_max_distances(arrays);
 	ERR_FAIL_COND_MSG(vertex_max.size() != vcount, "PhysXSkinnedCloth3D: couldn't work out the max distances.");
 
 	// Weld split vertices (UV/normal seams) into particles.

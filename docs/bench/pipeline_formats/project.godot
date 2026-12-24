@@ -1,0 +1,7 @@
+; Mobile: a world's surfaces build pipelines only for the formats its own views draw with.
+config_version=5
+
+[application]
+
+config/name="pipeline_formats"
+run/main_scene="res://main.tscn"

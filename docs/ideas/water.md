@@ -1127,6 +1127,26 @@ waterline. No wave turned toward the beach, grew, or broke.
   the shore waves through `shore_signal()`. There is no reflection off steep
   shores, and no wave-current interaction.
 
+### Fronts that cross behind a pier (24 Dec)
+
+A swell that runs along a pier wraps round its end from both sides. The eikonal equation keeps only the front that
+arrives first, so the direction of travel flipped from one cell to the next where the two met: a hard line down the lee,
+with the reflections cut along it.
+
+Real waves diffract there. Coastal models that carry rays rather than waves put that back by smoothing the wave field
+over a fraction of a wavelength: Holthuijsen, Herman and Booij, [Phase-decoupled refraction-diffraction for spectral wave
+models](https://repository.tudelft.nl/record/uuid:20b470ad-388c-47fa-9d5f-fcfe34b47369) (2003), used by
+[SWAN](https://swanmodel.sourceforge.io/online_doc/swantech/node29.html), about 1/5 to 2/5 of a wavelength wide. No newer
+method for a baked field was found; newer work in graphics carries the waves themselves, which costs a grid of
+amplitudes a frame.
+
+`_shore_diffract()` gives the phase one implicit diffusion step along each axis (a fifth of the local wavelength) before
+its gradient is taken. The phase's second difference is zero where the wave runs straight, so an open beach is unchanged
+and only turns are rounded. Beside land the step isn't taken. It is part of the bake: nothing more is done a frame.
+
+Not modelled: the lower waves right in the lee of a wide obstacle, and the crossing pattern where two fronts of equal
+height pass through each other.
+
 ### The living waterline (9 Nov)
 
 Paulo asked for a waterline that is not a ruler-straight line. What each
