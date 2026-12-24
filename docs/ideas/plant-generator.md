@@ -127,6 +127,11 @@ How the generator builds them (`textures`, `texture_size`, default 256):
   veins (reddish for dandelion), dry yellowed margins that vary along the edge, a few spots,
   white clover's pale chevron, and a warmer base on petals.
 - **Normal map** from a height field: veins sunk, the blade raised between them.
+  Its tangents follow the UVs (Lengyel 2001), with green pointing up in the image as everywhere in the engine
+  (MikkTSpace's sign, `SurfaceTool.generate_tangents()`). Until 24 Dec 2026 the meshes had none: the engine made some up
+  from the normals alone, which seldom followed the texture (mean cosine between a tangent and its U direction over
+  the 128 presets: 0.09, now 0.97; `docs/bench/plants -- --test` checks each), and green pointed down, so veins could look
+  raised as well as sunk. One set of tangents a vertex, shared by every distance level.
 - **Translucency** into the material's back light texture: the blade glows and the veins block
   it (Sousa, "Vegetation procedural animation and shading in Crysis", GPU Gems 3 ch. 16). The
   path tracer reads the same texture.
