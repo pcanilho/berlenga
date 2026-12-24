@@ -481,11 +481,46 @@ falls between samples counts too, so some 4 px are there at rest):
 It costs triangles: 18 common meadow plants together 87,000 to 101,000 at 5 mm, 26,000 to 31,000 at 2 cm. In the wind only
 would be 97,000 and 28,000.
 
+## 11. Every leaf at its own error, and the eight bands (24 Dec)
+
+Counted in the valley, standing on its slope (1920x1080, every plant inside the view, hidden ones too): 9.4 M plant
+triangles in 159,000 copies. No one plant leads: Yorkshire fog 28%, leaf litter 14%, false oat grass 11%, bell heather 7%.
+Two faults of the levels showed in the count.
+
+**A level waited for its worst leaf.** Section 8's one triangle a leaf, and section 4's flat leaf before it, came in where the
+last leaf of the plant lay within the error. Dry grass went from 288 triangles (1.7 cm) to 110 (4.2 cm), leaf litter from 308
+(0.9 mm) to 75 (1.6 cm). `_card_row_lods()` now draws each leaf as its one triangle where that leaf's own error allows, else
+flat or by the rows it needs, whichever is fewer. In `_feature_lods()` each connected piece takes the fewest triangles any
+simplification left it with 95% of its own area, where one area for the whole surface let one piece hold back the rest. A
+third simplification lets outlines move within the error: with them locked, a dead leaf's lobes kept 15 triangles until the
+whole leaf became one. Choosing by the piece is what Nanite does by cluster (Karis et al. 2021) and NVIDIA's foliage
+simplifier by feature (HPG 2026). Levels are now tried at errors 1.25 apart, not 1.5; one is still kept only where it saves a
+quarter.
+
+Triangles over all 400 plant surfaces, one of each, by the level's error, as a share of what they were:
+
+| 1 mm | 1.5 mm | 2.3 mm | 3.5 mm | 5.4 mm | 8 mm | 1.2 cm | 1.9 cm | 2.9 cm | 4.4 cm | 6.6 cm | 10 cm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.90 | 0.85 | 0.97 | 0.96 | 0.91 | 0.89 | 0.81 | 0.79 | 0.92 | 0.93 | 0.90 | 0.96 |
+
+**A patch drew eight levels in a row.** A culled MultiMesh sorts its records into eight bands (gpu-driven-plants.md, step 3b),
+which were the nearest record's level and the seven after it. A patch the camera stands in starts at the full mesh, and a
+grass has 13 to 16 levels, so its records past the eighth all drew that one: Yorkshire fog's stems 258 triangles at 50
+to 90 m where 100 to 149 would do. `MultiMeshBandLevels` picks the seven levels after the first that save the most: a level is worth the triangles it
+saves over the one before, times the ground its records lie on, and the least worth is left out until eight bands remain. A
+record whose level is left out draws the next finer one, so no error grows. The same choice serves Forward+, Mobile and the
+sun's cascades in one job, which before fell back to a job a cascade past eight levels.
+
+Four patches of 4,000 plants with the camera inside (Yorkshire fog, false oat, bramble, leaf litter; 1920x1080): 1.00 M
+triangles before, 0.74 M with the first change, 0.66 M with both. 1.2% of the pixels differ by more than 16 of 255, the mean
+colour by 0.02 of 255. The sun's cascades barely change, 14.9 M to 14.3 M. No GPU time measured yet.
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).
 - SpeedTree documentation, "Level of detail" (leaf reduction and scaling).
 - Epic Games, Nanite foliage and "Preserve Area", Unreal Engine 5 documentation.
+- Karis, Stubbe and Wihlidal, "Nanite: A Deep Dive", SIGGRAPH 2021 Advances in Real-Time Rendering.
 - Brucks, "Octahedral Impostors", 2018.
 - Govaerts and Verstraete, "Raytran: a Monte Carlo ray-tracing model to compute light scattering in three-dimensional heterogeneous media", IEEE TGRS 36, 1998.
 - Roujean, Leroy and Deschamps, "A bidirectional reflectance model of the Earth's surface for the correction of remote sensing data", JGR 97, 1992.

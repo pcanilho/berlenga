@@ -224,13 +224,12 @@ bool RenderForwardMobile::_mm_cull_record_ranges(const GeometryInstanceForwardMo
 	return mm_cull.record_ranges && (p_instance->fade_near || p_instance->fade_far) && (p_instance->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(p_instance->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && p_instance->mesh_instance.is_null() && p_instance->instance_count >= MM_CULL_MIN_INSTANCES;
 }
 
-// The LOD a culled draw's band b draws: band 0 the instance's own, then one level per band, past the shadow-only
-// levels a camera view at full detail skips (_mm_cull_element()).
-uint32_t RenderForwardMobile::_mm_band_lod(uint32_t p_lod_index, uint32_t p_skip, uint32_t p_band) {
-	return p_band == 0 ? p_lod_index : p_lod_index + p_skip + p_band;
+// The LOD a culled draw's band b draws: band 0 the instance's own, then the levels its job chose (_mm_cull_element()).
+uint32_t RenderForwardMobile::_mm_band_lod(uint32_t p_lod_index, uint32_t p_levels, uint32_t p_band) {
+	return multimesh_band_lod(p_lod_index, p_levels, p_band);
 }
 
-uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_skip) {
+uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_levels) {
 	MultiMeshCull &c = mm_cull;
 	if (!c.view_valid) {
 		return 0;
@@ -261,7 +260,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	// span the LODs up to that of its farthest point. Each record goes to the band of its own distance. A band past
 	// the first starts past instance 0 of its indirect draw, which some drivers cannot do (Adreno 5xx).
 	uint32_t bands = 1;
-	uint32_t band_skip = 0;
+	uint32_t band_levels = 0; // The levels of the bands after the first (MultiMeshBandLevels).
 	float band_edge[MM_CULL_MAX_BANDS - 1] = {};
 	if (c.first_instance && c.view_lod_threshold > 0.0f && mesh_storage->mesh_surface_has_lod(draw_surface)) {
 		const AABB &box = inst->transformed_aabb;
@@ -288,20 +287,33 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 			}
 			far_lod = l;
 		}
+		uint32_t band_skip = 0;
 		if (!c.view_shadow_lod && p_lod_index == 0) {
-			while (band_skip < lod_count && band_skip < 15 && mesh_storage->mesh_surface_get_lod_edge_length(draw_surface, band_skip + 1) < 0.0f) {
+			while (band_skip < lod_count && mesh_storage->mesh_surface_get_lod_edge_length(draw_surface, band_skip + 1) < 0.0f) {
 				band_skip++;
 			}
 		}
+		far_lod = MIN(far_lod, MultiMeshBandLevels::MAX_LEVEL);
 		if (far_lod > p_lod_index + band_skip) {
-			bands = MIN(far_lod - p_lod_index - band_skip + 1, MM_CULL_MAX_BANDS);
-			for (uint32_t b = 1; b < bands; b++) {
-				// LOD l is taken when |edge_length| x scale / distance <= threshold.
-				// Or where the shader draws none of what the level drops, if that is nearer.
-				band_edge[b - 1] = mesh_storage->mesh_surface_get_lod_start(draw_surface, _mm_band_lod(p_lod_index, band_skip, b), scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor);
+			MultiMeshBandLevels levels;
+			levels.first = p_lod_index;
+			levels.last = far_lod;
+			levels.triangles[p_lod_index] = index_count;
+			for (uint32_t l = p_lod_index + band_skip + 1; l <= levels.last; l++) {
+				levels.usable[l] = true;
+				levels.triangles[l] = mesh_storage->mesh_surface_get_index_count(draw_surface, l);
 			}
-		} else {
-			band_skip = 0;
+			// LOD l is taken when |edge_length| x scale / distance <= threshold.
+			// Or where the shader draws none of what the level drops, if that is nearer.
+			auto level_start = [&](uint32_t p_level) {
+				return mesh_storage->mesh_surface_get_lod_start(draw_surface, p_level, scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor);
+			};
+			levels.add_view(p_lod_index, levels.last, far_distance, level_start);
+			band_levels = levels.pick(MM_CULL_MAX_BANDS);
+			bands = multimesh_band_count(band_levels);
+			for (uint32_t b = 1; b < bands; b++) {
+				band_edge[b - 1] = level_start(_mm_band_lod(p_lod_index, band_levels, b));
+			}
 		}
 	}
 
@@ -380,7 +392,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 			job.shadow_thin[2] = c.view_shadow_texel;
 		}
 		job.assembly[1] = p_lod_index;
-		job.assembly[2] = bands > 1 ? band_skip : 0;
+		job.assembly[2] = band_levels;
 		c.list_used += uint32_t(entries);
 		job_index = c.jobs.size();
 		c.jobs.push_back(job);
@@ -406,7 +418,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	}
 	r_list_offset = job.list_offset;
 	r_bands = bands;
-	r_band_skip = job.assembly[2];
+	r_band_levels = job.assembly[2];
 	return command + 1;
 }
 
