@@ -711,7 +711,7 @@ void RainFall3D::_update_ground(Vector3 p_center) {
 	// or live water's surface where it has water.
 	LocalVector<Node3D *> seas;
 	LocalVector<Node3D *> flows;
-	const AABB grid_box(Vector3(o.x, p_center.y, o.y), Vector3(size, 0.0f, size)); // a river with no water in it is not asked 4,096 times
+	const AABB grid_box(Vector3(o.x, p_center.y, o.y), Vector3(size, 0.0f, size)); // flat, as every place below is asked at this height; a river with no water in it is not asked 4,096 times
 	for (const ObjectID &id : found_water) {
 		Node3D *n = Object::cast_to<Node3D>(ObjectDB::get_instance(id));
 		if (!n || !n->is_inside_tree() || !n->is_visible_in_tree()) {
