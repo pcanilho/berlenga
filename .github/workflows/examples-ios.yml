@@ -19,7 +19,7 @@ on:
         default: "17671845649"
       template:
         description: "Artifact number of an iOS export template"
-        default: "17790631644"
+        default: "17793493512"
 
 permissions:
   actions: read
@@ -36,7 +36,7 @@ jobs:
     env:
       EXAMPLE: ${{ inputs.example || 'ship_harbour' }}
       EDITOR: ${{ inputs.editor || '17671845649' }}
-      TEMPLATE: ${{ inputs.template || '17790631644' }}
+      TEMPLATE: ${{ inputs.template || '17793493512' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
