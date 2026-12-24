@@ -7,7 +7,8 @@
 #
 # Free by construction: the project has no billing account, and the job stops if it finds one. The plan allows 5 tests on
 # real phones a day; one phone is one test, and what this workflow started in the last 24 hours counts.
-# Repository variables: PHONE_TEST_PROVIDER, PHONE_TEST_ACCOUNT, PHONE_TEST_PROJECT.
+# Repository secrets: PHONE_TEST_PROVIDER, PHONE_TEST_ACCOUNT, PHONE_TEST_PROJECT. Names, not keys: secrets only so that the
+# public log masks them.
 name: Phone test (real phones)
 run-name: "Phone test (real phones): ${{ inputs.scene }} from ${{ inputs.ref }}"
 on:
@@ -197,27 +198,22 @@ jobs:
           echo "started in the last 24 hours: $used, asked for now: $asked, the free plan's limit: 5"
           [ $((used + asked)) -le 5 ] || { echo "::error::The free plan has $((5 - used)) of 5 tests left; this run needs $asked."; exit 1; }
 
-      - name: Hide the account's names
+      - name: The account's names are set
         env:
-          ACCOUNT: ${{ vars.PHONE_TEST_ACCOUNT }}
-          PROJECT: ${{ vars.PHONE_TEST_PROJECT }}
-          PROVIDER: ${{ vars.PHONE_TEST_PROVIDER }}
+          SET: ${{ secrets.PHONE_TEST_ACCOUNT != '' && secrets.PHONE_TEST_PROJECT != '' && secrets.PHONE_TEST_PROVIDER != '' }}
         run: |
-          [ -n "$ACCOUNT" ] && [ -n "$PROJECT" ] && [ -n "$PROVIDER" ] || { echo "::error::The repository variables PHONE_TEST_* are not set."; exit 1; }
-          echo "::add-mask::$ACCOUNT"
-          echo "::add-mask::$PROVIDER"
-          echo "::add-mask::$PROJECT"
+          [ "$SET" = true ] || { echo "::error::The repository secrets PHONE_TEST_ACCOUNT, _PROJECT and _PROVIDER are not all set."; exit 1; }
 
       - name: Sign in, without a key
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
-          workload_identity_provider: ${{ vars.PHONE_TEST_PROVIDER }}
-          service_account: ${{ vars.PHONE_TEST_ACCOUNT }}
-          project_id: ${{ vars.PHONE_TEST_PROJECT }}
+          workload_identity_provider: ${{ secrets.PHONE_TEST_PROVIDER }}
+          service_account: ${{ secrets.PHONE_TEST_ACCOUNT }}
+          project_id: ${{ secrets.PHONE_TEST_PROJECT }}
 
       - name: The project must have no billing
         env:
-          PROJECT: ${{ vars.PHONE_TEST_PROJECT }}
+          PROJECT: ${{ secrets.PHONE_TEST_PROJECT }}
         run: |
           gcloud config set project "$PROJECT" 2> /dev/null
           billing=$(gcloud billing projects describe "$PROJECT" --format='value(billingEnabled)') || { echo "::error::Can't read whether the project has billing; nothing was started."; exit 1; }
@@ -271,7 +267,7 @@ jobs:
           bucket=$(grep -oE 'test-lab-[a-z0-9-]+' run.log | head -1 || true)
           [ -n "$bucket" ] || { echo "::error::No results: the tests did not start."; exit 1; }
           mkdir results
-          gcloud storage cp -r "gs://$bucket/$DIR/*" results/ 2> /dev/null
+          gcloud storage cp -r "gs://$bucket/$DIR/*" results/
           rm -f results/*.apk
           find results -type f | head -100
 
