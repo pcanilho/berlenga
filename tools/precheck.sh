@@ -587,23 +587,33 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# "walked" no tile may, and patches must be baked anew.
 	# 24 Dec (4090, the valley at a player's height): copies without colours or custom data read a word of the record
 	# table nobody writes, once a tet cage was animated in the same frame (bare). The table is filled with garbage first.
+	# fall: copies that move every frame, as falling leaves, entered by the GPU record pass (on) against one by one (off).
+	# Picture and motion vectors must be the same to the bit, and none may be left to the CPU.
 	# A launch each, the scenes at once.
 	BAD_PMM="^ERROR:|SCRIPT ERROR|SHADER ERROR|RT_PERSISTENT_MISMATCH|$FATAL_RE"
 	bench_snapshot docs/bench/persistent_mm
 	timeout 600 xvfb-run -a "$GODOT" --headless --path docs/bench/persistent_mm --import > "$OUT/smoke_persistent_import.log" 2>&1
+	pmm_args() { # scene, off or on
+		case $1 in
+			rest | walk | cut | views) echo "--scene=$1 --patches=$2" ;;
+			parts) echo "--scene=parts --slots=$2 --plants=$2" ;;
+			fall) echo "--scene=moving --fall --motion --groups=16 --gpu-records=$2" ;;
+			*) echo "--scene=$1 --slots=$2" ;;
+		esac
+	}
 	p_fail=""
 	for slots in off on; do
 		pids=""
-		for scene in mixed cages bare parts moving rest walk cut views; do
+		for scene in mixed cages bare parts moving fall rest walk cut views; do
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
 			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
-				--scene=$scene $([[ $scene =~ ^(rest|walk|cut|views)$ ]] && echo --patches=$slots || echo --slots=$slots) $([ $scene = parts ] && echo --plants=$slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
+				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
 			pids="$pids $!"
 		done
 		wait $pids
 	done
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages bare parts moving rest walk cut views; do
+	for scene in mixed cages bare parts moving fall rest walk cut views; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"
@@ -621,6 +631,9 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		if [ $scene = parts ] && ! grep -qE '^RT_PLANT_BLAS a frame: [1-9][0-9]* entries \([1-9]' "$OUT/smoke_persistent_parts_on.log"; then
 			p_fail="$p_fail parts:no plant as one BLAS"
 		fi
+		if [ $scene = fall ] && ! grep '^RT_TLAS_ROWS' "$OUT/smoke_persistent_fall_on.log" | tail -1 | grep -qE 'cpu_copies_by_reason other=0 .*moving=0 '; then
+			p_fail="$p_fail fall:copies entered by the CPU"
+		fi
 		if [[ $scene =~ ^(rest|walk|cut|views)$ ]]; then
 			px=$(echo "$line" | grep -oE '[0-9]+$')
 			[ -n "$px" ] && [ "$px" -le 16 ] && grep -qE '^RT_GRASS_PATCHES a frame: tiles [1-9]' "$OUT/smoke_persistent_${scene}_on.log" && continue
@@ -630,7 +643,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
 	else
-		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, copies without instance data, mesh parts, moved instances and BLASes: slots on = off, 0 px; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, copies without instance data, mesh parts, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
 	fi
 fi
 
