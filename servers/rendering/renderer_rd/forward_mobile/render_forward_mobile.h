@@ -869,7 +869,8 @@ public:
 	static constexpr uint32_t MM_CULL_MIN_INSTANCES = 64;
 	static constexpr uint32_t MM_CULL_MAX_BANDS = 8; // multimesh_cull.glsl's lod_edge holds 7 band edges
 	static constexpr uint32_t MM_CULL_MAX_COMMANDS = (1u << 19) - 1; // RenderElementInfo::cull_command
-	static constexpr uint32_t MM_CULL_STORAGE_BUFFERS = 8; // MODE_CULL: set 0's six, the records and their states
+	// MODE_CULL: set 0's six, the records and their states. Many phones allow exactly 8 a stage: one more here turns the culling off there.
+	static constexpr uint32_t MM_CULL_STORAGE_BUFFERS = 8;
 
 	struct MultiMeshCull {
 		MultimeshCullShaderRD shader;

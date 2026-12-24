@@ -66,6 +66,10 @@ turns, as they should, whatever sways in them. One exception: a new `GrassField3
 its own for its first frames (66 in the parity bench), which draws into the same atlas, so for those frames all four are
 drawn each time. The meadow's numbers above are from such a frame.
 
+**What it does not see.** Something that appears while a cascade is kept (a streamed tile, a spawned mesh) was not among the
+receivers marked, so it can miss a caster's shadow until that cascade's next turn, at most three frames later. Forward+'s
+masks have the same gap.
+
 **Off by itself:** in reflection probes, on headsets (two eyes), under path tracing, with an orthographic camera in fog,
 and below 8 storage buffers a stage, where Mobile culls no records (`--verbose` says so). `shadow_views_masked` in
 `RenderingServer.get_perf_feature_counters()` counts the cascades masked.
