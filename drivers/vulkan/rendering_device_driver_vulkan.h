@@ -660,14 +660,21 @@ public:
 	/**** SHADER ****/
 	/****************/
 private:
+	struct PackedStage {
+		Vector<uint8_t> code;
+		uint32_t flags = 0; // RenderingShaderContainer's
+		uint32_t decompressed_size = 0; // 0: not compressed
+	};
+
 	struct ShaderInfo {
 		String name;
 		VkShaderStageFlags vk_push_constant_stages = 0;
 		TightLocalVector<VkPipelineShaderStageCreateInfo> vk_stages_create_info;
 		TightLocalVector<VkDescriptorSetLayout> vk_descriptor_set_layouts;
-		// Each stage's SPIR-V for re-spirv, parsed again when a pipeline is made: a parsed respv::Shader is many times
-		// its SPIR-V, and keeping one per shader held gigabytes in scenes with many materials. Empty: no re-spirv.
-		TightLocalVector<Vector<uint8_t>> respv_stage_spirv;
+		// Each stage's SPIR-V (compute has none) for re-spirv, parsed again when a pipeline is made: a parsed respv::Shader is many
+		// times its SPIR-V, and keeping one per shader held gigabytes in scenes with many materials. As the shader
+		// container packs it (SMOL-V and Zstandard), about a tenth of the SPIR-V. Empty: no re-spirv.
+		TightLocalVector<PackedStage> respv_stages;
 		uint64_t respv_serial = 0; // tells the pipeline threads' parse caches apart from a freed shader's
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
@@ -681,7 +688,9 @@ private:
 	bool rt_library_log_enabled = false; // BERLENGA_RT_LIBRARY_LOG
 	// The constant's value with only the bits the shader's stage reads.
 	static PipelineSpecializationConstant _rt_read_constant(const PipelineShader &p_shader, const PipelineSpecializationConstant &p_constant);
-	static std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage);
+	static bool _unpack_stage(const PackedStage &p_stage, Vector<uint8_t> &r_spirv);
+	bool _unpack_respv_stage(const PackedStage &p_stage, Vector<uint8_t> &r_spirv) const; // as shader_create_from_container() leaves it
+	std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage) const;
 	static void _respv_parse_cache_release_idle();
 
 public:
