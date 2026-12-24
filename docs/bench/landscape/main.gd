@@ -12052,7 +12052,7 @@ static func _world_step_report(root: Node, start: Dictionary, frames: int) -> Pa
 	var now := _world_step_counts(root)
 	for id in now:
 		var d: Dictionary = now[id].duplicate()
-		for k in ["moves", "physics_steps", "usec", "aloft_moved", "flown_together", "flown_groups", "flown_alone", "asked", "refused", "remembered", "found"]:
+		for k in ["moves", "physics_steps", "usec", "aloft_moved", "flown_together", "flown_groups", "flown_alone", "asked", "refused", "remembered", "found", "flood_asked", "flood_refused"]:
 			if d.has(k):
 				d[k] -= start.get(id, {}).get(k, 0)
 		if id is String:
@@ -12060,6 +12060,9 @@ static func _world_step_report(root: Node, start: Dictionary, frames: int) -> Pa
 			var outlined := rivers.filter(func(r): return r.has_lookup_outline()).size()
 			lines.append("WORLD_STEP rivers=%d with_outline=%d lookups_per_frame=%.0f refused=%.0f (%.1f%%) remembered=%.0f searched=%.0f found=%.0f" % [rivers.size(), outlined,
 					d.asked * per, d.refused * per, 100.0 * d.refused / maxf(1.0, d.asked), d.remembered * per, (d.asked - d.refused - d.remembered) * per, d.found * per])
+			if d.has("flood_asked"):
+				lines.append("WORLD_STEP rivers flood_lookups_per_frame=%.0f refused=%.0f (%.1f%%) total=%d total_refused=%d" % [d.flood_asked * per, d.flood_refused * per, 100.0 * d.flood_refused / maxf(1.0, d.flood_asked),
+						now[id].flood_asked, now[id].flood_refused])
 			continue
 		var n := instance_from_id(id)
 		var line := "WORLD_STEP %s frames=%d moves=%d physics_steps=%d ms_per_frame=%.3f ms_per_move=%.3f moved_aloft_per_move=%.0f aloft=%d lying=%d" % [n.get_class(), frames, d.moves, d.physics_steps,
