@@ -232,6 +232,7 @@ void WaterWakeSolverGPU::rt_build(Ref<WaterWakeSolverGPU> p_self, int p_n, bool 
 	{
 		MutexLock lock(cache_mtx);
 		height_cache.clear();
+		height_top = 0.0f;
 	}
 	built.set();
 }
@@ -297,11 +298,14 @@ void WaterWakeSolverGPU::rt_on_readback(const PackedByteArray &p_data, Ref<Water
 	h.resize(count);
 	const float *src = (const float *)p_data.ptr();
 	float *dst = h.ptrw();
+	float top = 0.0f;
 	for (int i = 0; i < count; i++) {
 		dst[i] = src[i * 4];
+		top = MAX(top, dst[i]);
 	}
 	MutexLock lock(cache_mtx);
 	height_cache = h;
+	height_top = top;
 	cache_origin = p_origin;
 }
 
@@ -454,6 +458,14 @@ void WaterWakeSolver::step(double p_delta, const Vector2 &p_center, const Vector
 
 RID WaterWakeSolver::get_height_texture_rd_rid() const {
 	return gpu.is_valid() ? gpu->tex_height : RID();
+}
+
+float WaterWakeSolver::get_highest() const {
+	if (gpu.is_null()) {
+		return 0.0f;
+	}
+	MutexLock lock(gpu->cache_mtx);
+	return gpu->height_top;
 }
 
 float WaterWakeSolver::sample_height(const Vector2 &p_world_xz) const {

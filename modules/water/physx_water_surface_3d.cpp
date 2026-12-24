@@ -451,6 +451,7 @@ varying float v_lip;
 // xy: where the water at this point of the lip left the crest (world), zw: the way it was thrown, its length 1 at the
 // crest to 2 at the jet's edge.
 varying vec4 v_lip_sheet;
+varying float v_lip_thick; // the sheet's thickness (m)
 #endif
 varying float v_roller; // the roller's raise at the vertex, as a share of its cap (0 off it)
 
@@ -512,6 +513,11 @@ uniform float caustics_grid_half = 1e6;
 // (Beer-Lambert over the length inside). Heightfield self-shadowing, as relief mapping's (Policarpo and
 // Oliveira 2006; Tatarchuk 2006).
 uniform bool wave_shadows = true;
+// No higher than this (m over the surface's origin) stand the waves and ripples now, measured on the CPU, and no more than
+// wake_top do the wakes add to it: a ray to the sun above them has left the water (_update_surface_top()). What shore
+// waves add near a spot is baked (shore_wave_tex_c.w).
+uniform float surface_top = 1e6;
+uniform float wake_top = 0.0;
 varying float v_wave_through;
 // Crest glow (raster; the path tracer scatters through the crests itself): sunlight entering a wave's back and
 // leaving through its thin crest toward the viewer, turquoise against a low sun (Atlas, GDC 2019: k H <L,-V>^4
@@ -527,7 +533,7 @@ varying float v_crest;
 // (the green, lit face under the lip) as the chop's crests do.
 varying float v_shore_crest;
 varying vec3 wr_crest;
-#if !defined(RT) && !defined(UNDERWATER_FOG) && !defined(UNDERWATER_SURFACE) && !defined(BREAKER_LIP)
+#if !defined(RT) && !defined(UNDERWATER_FOG) && !defined(UNDERWATER_SURFACE)
 uniform sampler2D clear_screen : hint_screen_texture, filter_linear, repeat_disable;
 uniform sampler2D clear_depth : hint_depth_texture, filter_nearest, repeat_disable;
 
@@ -1033,9 +1039,20 @@ float depth_r(vec2 world_xz, vec2 cuv_r) {
 vec2 wake_sample(vec2 world_xz) {
 	vec2 w = wake_one(wake_height_0, wake_rect_0, world_xz) + wake_one(wake_height_1, wake_rect_1, world_xz)
 			+ wake_one(wake_height_2, wake_rect_2, world_xz) + wake_one(wake_height_3, wake_rect_3, world_xz);
+	if (w == vec2(0.0)) {
+		return w; // no wake here: the depth isn't needed (the normal asks four times a pixel)
+	}
 	// Not over dry sand: the wake dies out over the last 30 cm of depth.
 	vec2 cuv_r = clamp((world_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 	return w * smoothstep(0.0, 0.3, depth_r(world_xz, cuv_r));
+}
+
+bool in_wake_rect(vec4 rect, vec2 world_xz) {
+	return rect.z > 0.0 && all(greaterThan(world_xz, rect.xy)) && all(lessThan(world_xz, rect.xy + rect.z));
+}
+
+bool in_wake(vec2 world_xz) {
+	return in_wake_rect(wake_rect_0, world_xz) || in_wake_rect(wake_rect_1, world_xz) || in_wake_rect(wake_rect_2, world_xz) || in_wake_rect(wake_rect_3, world_xz);
 }
 
 float wake_height(vec2 world_xz) {
@@ -1047,9 +1064,7 @@ float wake_foam(vec2 world_xz) {
 	return min(wake_sample(world_xz).y, 1.0);
 }
 
-// Shore waves at the water resting at world_xz: returns (dx, eta, dz); r_slope
-// = (d eta/dx, d eta/dz), r_white = white water of breaking crests. Each train
-// is a trochoid riding its refracted phase; where its height reaches the
+// Shore waves (shore_wave() below). Each train is a trochoid riding its refracted phase; where its height reaches the
 // breaker limit (0.78 of the depth) the front steepens (the profile is skewed
 // shoreward) and the crest and the water behind it turn white. Heights vary
 // slowly along the crests, so the waves come in sets with calmer gaps.
@@ -1095,118 +1110,221 @@ void shore_per_wave(float r, inout float height, inout float stage) {
 	}
 }
 
-vec3 shore_wave(vec2 world_xz, out vec2 r_slope, out float r_white) {
-	r_slope = vec2(0.0);
-	r_white = 0.0;
-	if (!WF_SHORE_WAVES_ENABLED) {
-		return vec3(0.0);
-	}
+// One train of shore waves round a spot: all that changes slowly along the wave (its height, how far it is past its
+// break point, the shape of its front). Only the phase th changes over a few metres, so what looks at the wave in several
+// places near one spot (the normal's differences, the foam's, the march to the sun) works this out once
+// (shore_trains()) and reads the wave at each phase (shore_profile()).
+struct ShoreTrain {
+	float th; // the phase at the spot
+	float height; // the train's own height there, before this wave's share of its set
+	float amp; // 0: no wave
+	float k;
+	vec2 g; // the phase's gradient
+	float brk;
+	float vary;
+	float steep;
+	float drop_w;
+	float skew;
+	float front;
+	float q;
+	float hor;
+};
+
+ShoreTrain shore_train(int i, vec2 world_xz, vec4 a, vec4 b, vec4 c, float depth, float vary, float inside) {
+	ShoreTrain t;
+	t.height = i == 0 ? a.y : a.w;
+	t.g = i == 0 ? b.xy : b.zw;
+	float om = i == 0 ? shore_wave_omega.x : shore_wave_omega.y;
+	t.th = (i == 0 ? a.x : a.z) - om * water_time;
+	t.k = max(length(t.g), 1e-5);
+	t.vary = vary;
+	// This wave's height: bigger ones break further out, smaller ones later.
+	float r = shore_wave_set(t.th, float(i));
+	float height = t.height;
+	float stage_raw = i == 0 ? c.x : c.y;
+	shore_per_wave(r, height, stage_raw);
+	// Plunging or spilling, from the surf similarity number (Battjes 1974):
+	// spilling below about 0.5, plunging up to about 3.3, surging beyond.
+	// A bigger wave is steeper offshore, so it plunges less (xi goes as 1 / sqrt(H0)).
+	float xi = c.z * inversesqrt(max(r, 0.05));
+	float plunging = smoothstep(0.35, 0.6, xi) * (1.0 - smoothstep(2.6, 3.3, xi)) * shore_curl;
+	t.brk = smoothstep(0.8, 0.98, height / max(BREAKER * depth, 1e-3));
+	t.amp = t.height <= 1e-4 || t.k <= 1e-5 ? 0.0 : 0.5 * height * vary * inside;
+	// The plunging breaker through the surf zone (the stage is how far the
+	// wave is past its break point): the face steepens while the lip is
+	// thrown (a separate sheet, built on the CPU along the crests), the
+	// water ahead drops where it lands, and the wave runs on as a bore.
+	float stage = clamp((stage_raw - 0.95) / 1.0, 0.0, 1.0);
+	float throw_w = plunging * vary * smoothstep(0.0, 0.45, stage) * (1.0 - smoothstep(0.7, 1.0, stage));
+	t.drop_w = plunging * vary * smoothstep(0.3, 0.75, stage) * (1.0 - smoothstep(0.8, 1.0, stage));
+	t.skew = min(0.6 * t.brk + 0.3 * throw_w, 0.92);
+	// Plunging: the face steepens to about 1.5 wave heights wide (half
+	// that steep again as a bore), so the lip has room to curl over it.
+	t.steep = plunging * vary * smoothstep(0.0, 0.3, stage) * (1.0 - 0.5 * smoothstep(0.8, 1.0, stage));
+	t.front = mix(0.5, clamp(t.k * 3.0 * t.amp / 6.28318530718, 0.02, 0.5), clamp(t.steep, 0.0, 1.0));
+	// Breaking waves in shallow water have sharp crests and long, flat
+	// troughs (as cnoidal waves): ((1 + cos) / 2)^q, kept zero-mean
+	// (1 / sqrt(pi (q + 1/4)) is the mean to within half a percent).
+	t.q = 1.0 + 1.5 * t.brk;
+	t.hor = min(t.amp, 0.8 / t.k) * 0.8;
+	return t;
+}
+
+// The wave at phase th: its height (x) and how far the water sways ahead along it (y).
+vec2 shore_profile(ShoreTrain t, float th) {
+	float dps;
+	float ps = shore_front_warp(th - t.skew * cos(th), 1.0 - t.front, dps);
+	float base = max(0.5 + 0.5 * cos(ps), 0.0);
+	float eta = t.amp * 2.0 * (pow(base, t.q) - inversesqrt(3.14159265359 * (t.q + 0.25)));
+	// Phase from the crest, -pi..pi, positive on the shoreward face.
+	float pc = ps - 6.28318530718 * floor((ps + 3.14159265359) / 6.28318530718);
+	// x * x, not pow(x, 2.0): GLSL leaves pow undefined for a negative base
+	// (NaN on some drivers, which the BLAS turns into fans of long triangles).
+	float drop_x = (pc - 0.35) / 0.35;
+	eta -= 1.6 * t.amp * t.drop_w * exp(-drop_x * drop_x);
+	return vec2(eta, -t.hor * sin(ps));
+}
+
+// The white water of train i at world_xz, where its phase is th.
+float shore_train_white(ShoreTrain t, int i, vec2 world_xz, float th) {
+	float brk = t.brk;
+	float skew = t.skew;
+	float front = t.front;
+	float steep = t.steep;
+	vec2 dir = t.g / t.k;
+	float dps;
+	float ps = shore_front_warp(th - skew * cos(th), 1.0 - front, dps);
+	float pc = ps - 6.28318530718 * floor((ps + 3.14159265359) / 6.28318530718);
+	float lip_x = (pc - 0.2) / 0.45;
+	float lip = exp(-lip_x * lip_x);
+	float r_white = 0.0;
+	// White water: the breaking crest, and the bore's foam trailing behind it.
+	// Counted back from the crest, which a steep front puts well ahead of the phase's zero: counted from there, the
+	// foam began in a hard line half a wave behind the bore, with clear water between.
+	float crest_u = 3.14159265359 * (1.0 - 2.0 * front);
+	float behind = fract((crest_u - (th - skew * cos(th))) / 6.28318530718);
+	// A breaker spills in sections along its crest (each a few metres to tens of metres, from where the crest
+	// first peaks), not as one even white line down the beach; the bore's foam behind thins in patches, so it
+	// opens into lace rather than trailing as a smooth band.
+	float sect = flow_value_noise(world_xz * 0.09 + vec2(float(i) * 7.3, 0.0)) * 0.65 + flow_value_noise(world_xz * 0.31 - vec2(0.0, float(i) * 3.1)) * 0.35;
+	float spill = mix(0.3, 1.0, smoothstep(0.3, 0.62, sect));
+	float trail = 0.7 * exp(-behind * mix(5.0, 3.0, clamp(steep, 0.0, 1.0))) * mix(0.45, 1.0, smoothstep(0.3, 0.65, wf_fbm(world_xz * 0.45 + 2.7)));
+	// The roller on the crest is torn too: its turbulence leaves dark streaks of clear water running with the
+	// wave (a metre or so across, several long), so even fresh white water opens in places rather than
+	// reading as an even white band from a few tens of metres.
+	// Only in patches along the crest. Each streak is a blob of noise drawn out along the wave, summed from value
+	// noise on three lattices turned against each other and warped at the scale of the streaks, so its outline
+	// wanders and no edge runs along a lattice: one lattice's threshold tore the band into blocks with edges along
+	// and across the wave (a comb of short parallel bars), and contour lines of it into an even hatching.
+	vec2 rq = vec2(dot(world_xz, dir) * 0.25, dot(world_xz, vec2(-dir.y, dir.x)) * 0.7);
+	rq += 2.4 * (vec2(wf_fbm(world_xz * 0.09 + vec2(2.3, float(i) * 4.7)), wf_fbm(world_xz * 0.09 - vec2(float(i) * 3.3, 7.9))) - 0.5);
+	rq += vec2(float(i) * 5.1, 1.3);
+	float rn = 0.36 * wf_noise(rq) + 0.36 * wf_noise(wf_rot(rq) * 1.17 + 5.3) + 0.28 * wf_noise(wf_rot(wf_rot(rq)) * 2.6 - 2.1);
+	float torn = smoothstep(0.35, 0.65, wf_fbm(world_xz * 0.07 + vec2(float(i) * 9.1, 6.2)));
+	// Only past about 15 m from the camera (as foam_at_with's view_dist): nearer, the foam's own holes and
+	// lace are resolved, and streaks cut in its amount meet the crisp edge as hard straight bars.
+	vec2 rel_c = world_xz - grid_center;
+	float rip_far = smoothstep(12.0, 25.0, length(mesh_open ? rel_c - mesh_offset : rel_c));
+	float rip = 1.0 - 0.6 * rip_far * torn * smoothstep(0.58, 0.68, rn);
+	r_white = max(r_white, brk * t.vary * spill * max(rip * smoothstep(0.35, 0.95, cos(ps)), trail));
+	// The lip turns white as it falls, and the plunge throws up a splash.
+	r_white = max(r_white, t.drop_w * lip);
+	return r_white;
+}
+
+// Both trains round world_xz; false where there are no shore waves (and the trains are flat).
+bool shore_trains(vec2 world_xz, out ShoreTrain r_first, out ShoreTrain r_second) {
+	r_first.th = 0.0;
+	r_first.height = 0.0;
+	r_first.amp = 0.0;
+	r_first.k = 1.0;
+	r_first.g = vec2(1.0, 0.0);
+	r_first.brk = 0.0;
+	r_first.vary = 0.0;
+	r_first.steep = 0.0;
+	r_first.drop_w = 0.0;
+	r_first.skew = 0.0;
+	r_first.front = 0.5;
+	r_first.q = 1.0;
+	r_first.hor = 0.0;
+	r_second = r_first;
 #ifdef WATER_HAS_SHORE_WAVES
+	if (!WF_SHORE_WAVES_ENABLED) {
+		return false;
+	}
 	vec2 rel = world_xz - grid_center;
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 	vec2 a_c = abs(rel / ripple_domain_size);
 	float inside = 1.0 - smoothstep(0.46, 0.5, max(a_c.x, a_c.y));
 	if (inside <= 0.0) {
-		return vec3(0.0);
+		return false;
 	}
 	// Smooth (cubic B-spline) across the grid's cells: bilinear, every threshold on them (where a wave breaks, its
 	// stage, its white water) turned at the cell borders, so the surf's foam showed the grid as rows of short
 	// straight bars along both axes.
 	vec4 a = grid_bspline(shore_wave_tex_a, cuv_r);
+	if (max(a.y, a.w) <= 1e-4) {
+		return false; // neither train below adds anything
+	}
 	vec4 b = grid_bspline(shore_wave_tex_b, cuv_r);
 	vec4 c = grid_bspline(shore_wave_tex_c, cuv_r);
 	float depth = max(depth_r(world_xz, cuv_r), 0.0);
 	float vary = 0.55 + 0.45 * flow_value_noise(world_xz * 0.04 + vec2(water_time * 0.03, 0.0));
-	// Plunging or spilling, from the surf similarity number (Battjes 1974):
-	// spilling below about 0.5, plunging up to about 3.3, surging beyond.
-	vec3 off = vec3(0.0);
-	for (int i = 0; i < 2; i++) {
-		float phi = i == 0 ? a.x : a.z;
-		float height = i == 0 ? a.y : a.w;
-		vec2 g = i == 0 ? b.xy : b.zw;
-		float om = i == 0 ? shore_wave_omega.x : shore_wave_omega.y;
-		float k = length(g);
-		if (height <= 1e-4 || k <= 1e-5) {
-			continue;
-		}
-		vec2 dir = g / k;
-		float th = phi - om * water_time;
-		// This wave's height: bigger ones break further out, smaller ones later.
-		float r = shore_wave_set(th, float(i));
-		float stage_raw = i == 0 ? c.x : c.y;
-		shore_per_wave(r, height, stage_raw);
-		// A bigger wave is steeper offshore, so it plunges less (xi goes as 1 / sqrt(H0)).
-		float xi = c.z * inversesqrt(max(r, 0.05));
-		float plunging = smoothstep(0.35, 0.6, xi) * (1.0 - smoothstep(2.6, 3.3, xi)) * shore_curl;
-		float brk = smoothstep(0.8, 0.98, height / max(BREAKER * depth, 1e-3));
-		float amp = 0.5 * height * vary * inside;
-		// The plunging breaker through the surf zone (the stage is how far the
-		// wave is past its break point): the face steepens while the lip is
-		// thrown (a separate sheet, built on the CPU along the crests), the
-		// water ahead drops where it lands, and the wave runs on as a bore.
-		float stage = clamp((stage_raw - 0.95) / 1.0, 0.0, 1.0);
-		float throw_w = plunging * vary * smoothstep(0.0, 0.45, stage) * (1.0 - smoothstep(0.7, 1.0, stage));
-		float drop_w = plunging * vary * smoothstep(0.3, 0.75, stage) * (1.0 - smoothstep(0.8, 1.0, stage));
-		float skew = min(0.6 * brk + 0.3 * throw_w, 0.92);
-		// Plunging: the face steepens to about 1.5 wave heights wide (half
-		// that steep again as a bore), so the lip has room to curl over it.
-		float steep = plunging * vary * smoothstep(0.0, 0.3, stage) * (1.0 - 0.5 * smoothstep(0.8, 1.0, stage));
-		float front = mix(0.5, clamp(k * 3.0 * amp / 6.28318530718, 0.02, 0.5), clamp(steep, 0.0, 1.0));
-		float dps;
-		float ps = shore_front_warp(th - skew * cos(th), 1.0 - front, dps);
-		// Breaking waves in shallow water have sharp crests and long, flat
-		// troughs (as cnoidal waves): ((1 + cos) / 2)^q, kept zero-mean
-		// (1 / sqrt(pi (q + 1/4)) is the mean to within half a percent).
-		float q = 1.0 + 1.5 * brk;
-		float base = max(0.5 + 0.5 * cos(ps), 0.0);
-		off.y += amp * 2.0 * (pow(base, q) - inversesqrt(3.14159265359 * (q + 0.25)));
-		r_slope += -amp * q * pow(max(base, 1e-4), q - 1.0) * sin(ps) * dps * (1.0 + skew * sin(th)) * g;
-		float hor = min(amp, 0.8 / k) * 0.8;
-		off.xz += -dir * hor * sin(ps);
-		// Phase from the crest, -pi..pi, positive on the shoreward face.
-		float pc = ps - 6.28318530718 * floor((ps + 3.14159265359) / 6.28318530718);
-		// x * x, not pow(x, 2.0): GLSL leaves pow undefined for a negative base
-		// (NaN on some drivers, which the BLAS turns into fans of long triangles).
-		float lip_x = (pc - 0.2) / 0.45;
-		float lip = exp(-lip_x * lip_x);
-		float drop_x = (pc - 0.35) / 0.35;
-		off.y -= 1.6 * amp * drop_w * exp(-drop_x * drop_x);
-		// White water: the breaking crest, and the bore's foam trailing behind it.
-		// Counted back from the crest, which a steep front puts well ahead of the phase's zero: counted from there, the
-		// foam began in a hard line half a wave behind the bore, with clear water between.
-		float crest_u = 3.14159265359 * (1.0 - 2.0 * front);
-		float behind = fract((crest_u - (th - skew * cos(th))) / 6.28318530718);
-		// A breaker spills in sections along its crest (each a few metres to tens of metres, from where the crest
-		// first peaks), not as one even white line down the beach; the bore's foam behind thins in patches, so it
-		// opens into lace rather than trailing as a smooth band.
-		float sect = flow_value_noise(world_xz * 0.09 + vec2(float(i) * 7.3, 0.0)) * 0.65 + flow_value_noise(world_xz * 0.31 - vec2(0.0, float(i) * 3.1)) * 0.35;
-		float spill = mix(0.3, 1.0, smoothstep(0.3, 0.62, sect));
-		float trail = 0.7 * exp(-behind * mix(5.0, 3.0, clamp(steep, 0.0, 1.0))) * mix(0.45, 1.0, smoothstep(0.3, 0.65, wf_fbm(world_xz * 0.45 + 2.7)));
-		// The roller on the crest is torn too: its turbulence leaves dark streaks of clear water running with the
-		// wave (a metre or so across, several long), so even fresh white water opens in places rather than
-		// reading as an even white band from a few tens of metres.
-		// Only in patches along the crest. Each streak is a blob of noise drawn out along the wave, summed from value
-		// noise on three lattices turned against each other and warped at the scale of the streaks, so its outline
-		// wanders and no edge runs along a lattice: one lattice's threshold tore the band into blocks with edges along
-		// and across the wave (a comb of short parallel bars), and contour lines of it into an even hatching.
-		vec2 rq = vec2(dot(world_xz, dir) * 0.25, dot(world_xz, vec2(-dir.y, dir.x)) * 0.7);
-		rq += 2.4 * (vec2(wf_fbm(world_xz * 0.09 + vec2(2.3, float(i) * 4.7)), wf_fbm(world_xz * 0.09 - vec2(float(i) * 3.3, 7.9))) - 0.5);
-		rq += vec2(float(i) * 5.1, 1.3);
-		float rn = 0.36 * wf_noise(rq) + 0.36 * wf_noise(wf_rot(rq) * 1.17 + 5.3) + 0.28 * wf_noise(wf_rot(wf_rot(rq)) * 2.6 - 2.1);
-		float torn = smoothstep(0.35, 0.65, wf_fbm(world_xz * 0.07 + vec2(float(i) * 9.1, 6.2)));
-		// Only past about 15 m from the camera (as foam_at_with's view_dist): nearer, the foam's own holes and
-		// lace are resolved, and streaks cut in its amount meet the crisp edge as hard straight bars.
-		vec2 rel_c = world_xz - grid_center;
-		float rip_far = smoothstep(12.0, 25.0, length(mesh_open ? rel_c - mesh_offset : rel_c));
-		float rip = 1.0 - 0.6 * rip_far * torn * smoothstep(0.58, 0.68, rn);
-		r_white = max(r_white, brk * vary * spill * max(rip * smoothstep(0.35, 0.95, cos(ps)), trail));
-		// The lip turns white as it falls, and the plunge throws up a splash.
-		r_white = max(r_white, drop_w * lip);
-	}
-	return off;
+	r_first = shore_train(0, world_xz, a, b, c, depth, vary, inside);
+	r_second = shore_train(1, world_xz, a, b, c, depth, vary, inside);
+	return true;
 #else
-	return vec3(0.0);
+	return false;
 #endif
+}
+
+// The breaking crests' white water at world_xz + off, a small step from where the trains were taken.
+float shore_trains_white(ShoreTrain first, ShoreTrain second, vec2 world_xz, vec2 off) {
+	float white = 0.0;
+	for (int i = 0; i < 2; i++) {
+		ShoreTrain t = i == 0 ? first : second;
+		if (t.amp > 0.0 && (t.brk > 0.0 || t.drop_w > 0.0)) {
+			white = max(white, shore_train_white(t, i, world_xz + off, t.th + dot(t.g, off)));
+		}
+	}
+	return white;
+}
+
+// (dx, eta, dz) of both trains at the phases given.
+vec3 shore_offset(ShoreTrain first, ShoreTrain second, float th_first, float th_second) {
+	vec2 w0 = shore_profile(first, th_first);
+	vec2 w1 = shore_profile(second, th_second);
+	vec2 sway = first.g / first.k * w0.y + second.g / second.k * w1.y;
+	return vec3(sway.x, w0.x + w1.x, sway.y);
+}
+
+// Shore waves at the water resting at world_xz: returns (dx, eta, dz).
+vec3 shore_wave(vec2 world_xz) {
+	ShoreTrain first;
+	ShoreTrain second;
+	if (!shore_trains(world_xz, first, second)) {
+		return vec3(0.0);
+	}
+	return shore_offset(first, second, first.th, second.th);
+}
+
+// The waves' height at world_xz, a short way from the spot whose fade and shore trains are given: for the march to the sun.
+// Of the shore waves only the phase and the height are read anew. sway: how far the water at that spot is drawn from
+// where it rests, for the wakes. The film on dry sand is left out (the ground's own shadow covers it).
+float wave_height_near(vec2 world_xz, vec2 sway, float fade, bool shore_here, ShoreTrain first, ShoreTrain second) {
+	vec2 rel = world_xz - grid_center;
+	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
+	vec2 from_center = abs(rel / ripple_domain_size);
+	float inside = 1.0 - smoothstep(0.46, 0.5, max(from_center.x, from_center.y));
+	float h = mix(water_level, texture(ripple_height_tex, cuv_r).r, inside) + ocean_height_all(world_xz).r * fade;
+#ifdef WATER_HAS_SHORE_WAVES
+	if (shore_here) {
+		vec4 a = texture(shore_wave_tex_a, cuv_r);
+		h += shore_profile(first, a.x - shore_wave_omega.x * water_time).x * min(a.y / max(first.height, 1e-4), 2.0);
+		h += shore_profile(second, a.z - shore_wave_omega.y * water_time).x * min(a.w / max(second.height, 1e-4), 2.0);
+	}
+#endif
+	return h + wake_height(world_xz + sway);
 }
 
 vec3 surface_offset(vec2 world_xz) {
@@ -1221,9 +1339,7 @@ vec3 surface_offset(vec2 world_xz) {
 	float inside = 1.0 - smoothstep(0.46, 0.5, max(from_center.x, from_center.y));
 	float ripple = mix(water_level, texture(ripple_height_tex, cuv_r).r, inside);
 	float h = ripple + ocean_height_all(world_xz).r * fade;
-	vec2 shore_slope;
-	float shore_white;
-	vec3 shore = shore_wave(world_xz, shore_slope, shore_white);
+	vec3 shore = shore_wave(world_xz);
 	h += shore.y;
 	d += shore.xz;
 	// The wake grid is laid out where the water is now, not where it rests
@@ -1256,11 +1372,11 @@ vec3 surface_offset(vec2 world_xz) {
 // tangents of P(x0) = x0 + s D(x0) + h(x0) from the FFT's own derivatives. The ripple layer has no FFT, so its slope
 // is a small central difference.
 // der and disp: ocean_deriv_all() and ocean_disp_all() at world_xz (the
-// fragment reads them once for the normal and the foam).
-vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp) {
+// fragment reads them once for the normal and the foam); fade and depth: fade_r() and depth_r() there; first and
+// second: shore_trains() there.
+vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float depth, ShoreTrain first, ShoreTrain second) {
 	vec2 rel = world_xz - grid_center;
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	float fade = fade_r(world_xz, cuv_r);
 	float s = -choppiness * fade;
 	float dxz = disp.b;
 	const float e = 0.2;
@@ -1270,7 +1386,7 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp) {
 	// The ripple layer steps at the waterline (dry cells report their wet
 	// neighbours' mean), which the sun picked out as bright streaks along the
 	// shore; over the sand the swash film just follows the ground.
-	float wet_w = smoothstep(0.0, 0.15, depth_r(world_xz, cuv_r));
+	float wet_w = smoothstep(0.0, 0.15, depth);
 	rx *= wet_w;
 	rz *= wet_w;
 	// Wake slopes (zero over the shore grid), at the displaced position as
@@ -1281,18 +1397,21 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp) {
 	rz += (wake_height(wake_xz + vec2(0.0, ew)) - wake_height(wake_xz - vec2(0.0, ew))) / (2.0 * ew);
 	vec3 tx = vec3(1.0 + s * der.z, der.x * fade + rx, s * dxz);
 	vec3 tz = vec3(s * dxz, der.y * fade + rz, 1.0 + s * der.w);
-	vec4 shore_a = texture(shore_wave_tex_a, cuv_r);
 #ifdef WATER_HAS_SHORE_WAVES
-	if (WF_SHORE_WAVES_ENABLED && max(shore_a.y, shore_a.w) > 1e-4) {
-		// The shore waves move points sideways as well as up (and fold the
-		// surface over in a plunging lip): their tangents by differences.
-		vec2 sl;
-		float sw;
+	// The shore waves move points sideways as well as up (and fold the surface over in a plunging lip): their tangents by
+	// differences between three points 8 cm round this one (the fewest whose error falls with the square of the distance).
+	// The phase comes from its gradient, not from three lookups: a filter's 8 bits of position are too coarse for it.
+	if (max(first.amp, second.amp) > 0.0) {
 		const float es = 0.08;
-		vec3 sx = (shore_wave(world_xz + vec2(es, 0.0), sl, sw) - shore_wave(world_xz - vec2(es, 0.0), sl, sw)) / (2.0 * es);
-		vec3 sz = (shore_wave(world_xz + vec2(0.0, es), sl, sw) - shore_wave(world_xz - vec2(0.0, es), sl, sw)) / (2.0 * es);
-		tx += vec3(sx.x, sx.y, sx.z);
-		tz += vec3(sz.x, sz.y, sz.z);
+		for (int i = 0; i < 3; i++) {
+			vec2 way = i == 0 ? vec2(1.0, 0.0) : vec2(-0.5, i == 1 ? 0.8660254 : -0.8660254);
+			ShoreTrain a;
+			ShoreTrain b;
+			shore_trains(world_xz + es * way, a, b);
+			vec3 at = shore_offset(a, b, first.th + dot(first.g, es * way), second.th + dot(second.g, es * way)) / (1.5 * es);
+			tx += at * way.x;
+			tz += at * way.y;
+		}
 	}
 #endif
 	return normalize(cross(tz, tx));
@@ -1305,11 +1424,7 @@ float foam_hash(vec2 p) {
 }
 
 float foam_value_noise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	vec2 u = f * f * (3.0 - 2.0 * f);
-	return mix(mix(foam_hash(i), foam_hash(i + vec2(1.0, 0.0)), u.x),
-			mix(foam_hash(i + vec2(0.0, 1.0)), foam_hash(i + vec2(1.0, 1.0)), u.x), u.y);
+	return wf_noise(p);
 }
 
 float foam_fbm(vec2 p) {
@@ -1345,10 +1460,9 @@ vec3 foam_bubble_normal(vec2 p, float footprint) {
 
 // Visible foam for the water resting at world_xz: the persistent foam amount, drawn as foam
 // (foam_structure: solid when fresh, draining into a lace of borders as it fades).
-float foam_at_with(vec2 world_xz, vec4 der, vec3 disp) {
+// fade: fade_r() there; shore_white: shore_trains_white() there.
+float foam_at_with(vec2 world_xz, vec4 der, vec3 disp, float fade, float shore_white) {
 	vec2 rel = world_xz - grid_center;
-	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	float fade = fade_r(world_xz, cuv_r);
 	// The distance from the camera, for the foam's pixel footprint: the open sea's mesh sits under the camera
 	// (mesh_offset from the grid's centre); a following square is centred on it. A world's sea is centred on the
 	// world, so its distance from the grid's centre drew full-detail chips a kilometre out (single bright pixels
@@ -1406,12 +1520,7 @@ float foam_at_with(vec2 world_xz, vec4 der, vec3 disp) {
 		amount = max(amount, texture(flow_tex, cuv_r).b * (1.0 - smoothstep(0.44, 0.5, max(a.x, a.y))));
 	}
 #endif
-	{
-		vec2 shore_slope;
-		float shore_white;
-		shore_wave(world_xz, shore_slope, shore_white);
-		amount = max(amount, shore_white);
-	}
+	amount = max(amount, shore_white);
 	// Wake foam at the displaced position, as surface_offset() reads the wake.
 	amount = max(amount, wake_foam(world_xz - choppiness * fade * disp.rg));
 	if (amount < 1e-3) {
@@ -1466,11 +1575,8 @@ vec2 foam_noise_grad(vec2 p) {
 	vec2 f = fract(p);
 	vec2 du = 6.0 * f * (1.0 - f);
 	vec2 u = f * f * (3.0 - 2.0 * f);
-	float a = foam_hash(i);
-	float b = foam_hash(i + vec2(1.0, 0.0));
-	float c = foam_hash(i + vec2(0.0, 1.0));
-	float d = foam_hash(i + vec2(1.0, 1.0));
-	return du * (vec2(b - a, c - a) + (a - b - c + d) * u.yx);
+	vec4 c = wf_corners(i);
+	return du * (vec2(c.y - c.x, c.z - c.x) + (c.x - c.y - c.z + c.w) * u.yx);
 }
 
 // The height of a breaking crest above its local mean, for its roller. A whitecap on the chop rides wherever
@@ -1544,7 +1650,11 @@ float roller_height_grad(vec2 world_xz, out vec2 r_grad, out float r_fold) {
 }
 
 float foam_at(vec2 world_xz) {
-	return foam_at_with(world_xz, ocean_deriv_all(world_xz), ocean_disp_all(world_xz).rgb);
+	vec2 cuv_r = clamp((world_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
+	ShoreTrain first;
+	ShoreTrain second;
+	shore_trains(world_xz, first, second);
+	return foam_at_with(world_xz, ocean_deriv_all(world_xz), ocean_disp_all(world_xz).rgb, fade_r(world_xz, cuv_r), shore_trains_white(first, second, world_xz, vec2(0.0)));
 }
 
 // Visible shore foam at world_xz: finer, heavier lace at partial strength.
@@ -1655,14 +1765,10 @@ float contact_foam_at(vec2 world_xz, float footprint) {
 // Water depth (m) above the moving waterline: the still-water depth minus an
 // offset in [0, swash_reach] -- small under an arriving crest (the edge
 // reaches in), large between crests, jittered by slow noise. <= 0 is past
-// the visible edge.
-float shore_signal(vec2 world_xz, float time) {
-	vec2 rel = world_xz - grid_center;
-	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	float depth = depth_r(world_xz, cuv_r);
-	vec2 shore_slope;
-	float shore_white;
-	float eta = ocean_height_all(world_xz).r + shore_wave(world_xz, shore_slope, shore_white).y; // unfaded: the waves arriving here
+// the visible edge. depth: depth_r() there; swash: the swash film's height there (swash_tex's red);
+// shore_eta: the shore waves' height there.
+float shore_signal(vec2 world_xz, float time, float depth, float swash, float shore_eta) {
+	float eta = ocean_height_all(world_xz).r + shore_eta; // unfaded: the waves arriving here
 	// Lobes a few meters across (like real swash), drifting, with the waves
 	// pushing the whole edge in and out over time.
 	vec2 p = world_xz * 0.45;
@@ -1674,7 +1780,7 @@ float shore_signal(vec2 world_xz, float time) {
 	float offset = swash_reach * shore_wave_activity * clamp(0.5 + (n - 0.5) * 1.6 - 0.35 * wave, 0.0, 1.0);
 	vec2 q = world_xz * shore_detail_scale;
 	float eb = 0.5 * foam_value_noise(q * 2.3 + vec2(time * 0.25, 0.0)) + 0.3 * foam_value_noise(q * 6.1 + vec2(3.0, time * 0.4)) + 0.2 * foam_value_noise(q * 15.0 - 7.0);
-	float run_up = grid_bspline(swash_tex, shore_pattern_uv(world_xz)).r * (1.0 - beyond_w(world_xz));
+	float run_up = swash * (1.0 - beyond_w(world_xz));
 	float jitter = (eb - 0.5) * 2.0 * swash_edge_breakup * shore_wave_activity;
 	// On dry sand the jitter may only pull the edge back, never add water
 	// past what the swash covers -- or it left a permanent fringe of rim
@@ -1977,6 +2083,7 @@ void vertex() {
 		vec3 p = crest;
 		vec3 n = up;
 		float white = 0.0;
+		float sheet_th = 0.0;
 		vec3 dir = vec3(r1.x, 0.0, r1.y);
 		int k = max(lip_samples, 1);
 		bool splash = lip_splash && idx >= 2 * (k + 1);
@@ -1997,6 +2104,7 @@ void vertex() {
 			float w0 = g * tau_hit;
 			float span = min(r3.z, 2.0 * w0 / g);
 			float th = r3.w * (1.0 - 0.5 * f);
+			sheet_th = th;
 			if (r0.w > 0.5 && span > 0.0 && th > 0.005) {
 				float a = span * f;
 				float v = 0.6 * u;
@@ -2024,6 +2132,7 @@ void vertex() {
 			float hc = r2.x;
 			float sink = r2.y;
 			float th = max(r2.z * (1.0 - 0.75 * f), 0.02);
+			sheet_th = th;
 			float grow = r2.w;
 			white = clamp(0.05 + 0.75 * f * f * f * grow + sink, 0.0, 1.0);
 			n = normalize(dir * (g * tau) + up * u);
@@ -2047,7 +2156,7 @@ void vertex() {
 		NORMAL = normalize((inv_model * vec4(n, 0.0)).xyz);
 		TANGENT = normalize((inv_model * vec4(t, 0.0)).xyz);
 		BINORMAL = cross(NORMAL, TANGENT);
-		UV = vec2(white, 0.0);
+		UV = vec2(white, sheet_th);
 		// Thrown tau_v seconds ago, from where the crest stood then (r0.w - 1 is its speed): so the foam is carried
 		// with the water of the sheet, and the crest leaves it behind.
 		float out_v = splash || r0.w < 0.5 ? 0.0 : float(idx <= k ? idx : 2 * k + 1 - idx) / float(k);
@@ -2057,7 +2166,8 @@ void vertex() {
 	v_lip_sheet = vec4((MODEL_MATRIX * vec4(VERTEX, 1.0)).xz, 1.0, 0.0);
 #endif
 #if defined(BREAKER_LIP)
-	// UV.x is the lip's white water (UV.y unused); the vertex is where it is drawn.
+	// UV: the lip's white water and its thickness; the vertex is where it is drawn.
+	v_lip_thick = UV.y;
 	v_lip = 1.0;
 	v_rest_xz = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
 	v_drawn_xz = v_rest_xz;
@@ -2129,9 +2239,11 @@ void vertex() {
 	v_shore_crest = 0.0;
 #ifdef WATER_HAS_SHORE_WAVES
 	if (WF_SHORE_WAVES_ENABLED) {
-		vec2 s_slope;
-		float s_white;
-		float s_eta = shore_wave(world_pos.xz, s_slope, s_white).y;
+		ShoreTrain s_first;
+		ShoreTrain s_second;
+		shore_trains(world_pos.xz, s_first, s_second);
+		float s_eta = shore_profile(s_first, s_first.th).x + shore_profile(s_second, s_second.th).x;
+		float s_white = shore_trains_white(s_first, s_second, world_pos.xz, vec2(0.0));
 		vec4 s_a = texture(shore_wave_tex_a, clamp((world_pos.xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0)));
 		float s_h = max(s_a.y, s_a.w);
 		v_shore_crest = s_h > 0.05 ? clamp(s_eta / (0.5 * s_h), 0.0, 1.5) * (1.0 - smoothstep(0.2, 0.6, s_white)) : 0.0;
@@ -2270,7 +2382,7 @@ void fragment() {
 			} else
 #endif
 			{
-				ah_shore = shore_signal(v_rest_xz, water_time);
+				ah_shore = shore_signal(v_rest_xz, water_time, ah_depth, grid_bspline(swash_tex, shore_pattern_uv(v_rest_xz)).r, shore_wave(v_rest_xz).y);
 			}
 		}
 		float ah_soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, ah_depth));
@@ -2307,6 +2419,13 @@ void fragment() {
 		float nl = length(v_world_normal);
 		world_normal = nl > 1e-3 ? v_world_normal / nl : vec3(0.0, 1.0, 0.0);
 	}
+	// The still water's depth and how open the sea is where this water rests, read once: most of what follows asks.
+	vec2 rest_uv = clamp((v_rest_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
+	float rest_depth = depth_r(v_rest_xz, rest_uv);
+	float rest_fade = fade_r(v_rest_xz, rest_uv);
+	ShoreTrain shore_first;
+	ShoreTrain shore_second;
+	bool shore_here = shore_trains(v_rest_xz, shore_first, shore_second);
 	// The pixel's size on the water where it is drawn (the path tracer has no derivatives: full detail there).
 	vec2 fw_drawn = fwidth(v_drawn_xz);
 	float contact_footprint = max(max(fw_drawn.x, fw_drawn.y), 1e-4);
@@ -2334,6 +2453,12 @@ void fragment() {
 		float reach = mix(0.5, 1.05, smoothstep(0.28, 0.72, wf_fbm(vec2(side * 1.9, run * 0.6))));
 		float past = length(v_lip_sheet.zw) - 1.0 - reach;
 		lip_shown = (1.0 - smoothstep(-0.03, 0.05, past)) * mix(1.0, foam, smoothstep(-0.3, 0.0, past));
+#if defined(BREAKER_LIP_GPU) && !defined(RT)
+		// Where it leaves the crest the sheet still rides the sea's own surface, which is drawn under it: it comes in as
+		// it parts from there (white water, which the crest throws, from the start). Seen from behind, its root stood on the
+		// crest as a strip of sky.
+		lip_shown *= mix(smoothstep(0.05, 0.4, length(v_lip_sheet.zw) - 1.0), 1.0, smoothstep(0.3, 0.8, v_foam));
+#endif
 		vec3 across = vec3(-thrown.y, 0.0, thrown.x);
 		vec3 down = cross(across, world_normal);
 		vec2 bump = wf_bubble_slope(v_lip_sheet.xy, sheet_px) * foam;
@@ -2352,7 +2477,7 @@ void fragment() {
 		// The normal takes the bands the pixel shows; the foam reads the whole surface (its crests break as they are).
 		vec4 der_n = ocean_deriv_filtered(v_rest_xz, footprint_px, der, hidden_var);
 		vec3 disp = ocean_disp_all(v_rest_xz).rgb;
-		foam = max(foam_at_with(v_rest_xz, der, disp), solid_foam);
+		foam = max(foam_at_with(v_rest_xz, der, disp, rest_fade, shore_trains_white(shore_first, shore_second, v_rest_xz, vec2(0.0))), solid_foam);
 		der = der_n;
 		{
 			float a = pathtraced_roughness * pathtraced_roughness;
@@ -2378,7 +2503,7 @@ void fragment() {
 			water_roughness = sqrt(sqrt(a * a + hidden_var + detail_variance * paw * (1.0 - shown)));
 		}
 #endif
-		world_normal = surface_normal_pixel(v_rest_xz, der, disp);
+		world_normal = surface_normal_pixel(v_rest_xz, der, disp, rest_fade, rest_depth, shore_first, shore_second);
 		// Wherever the band rises (the vertices' share, interpolated), not only under foam: an aged lace hole
 		// lifted onto the band's face showed as a dark notch with a hard rim.
 		if (roller_strength > 0.0 && (foam > 0.05 || v_roller > 0.005)) {
@@ -2438,7 +2563,7 @@ void fragment() {
 			float f_mz = 0.0;
 			for (int k = 0; k < 4; k++) {
 				vec2 q = k == 0 ? v_rest_xz + vec2(fe, 0.0) : (k == 1 ? v_rest_xz - vec2(fe, 0.0) : (k == 2 ? v_rest_xz + vec2(0.0, fe) : v_rest_xz - vec2(0.0, fe)));
-				float f = foam_at_with(q, der, disp);
+				float f = foam_at_with(q, der, disp, fade_r(q, clamp((q - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0))), shore_trains_white(shore_first, shore_second, v_rest_xz, q - v_rest_xz));
 				if (k == 0) {
 					f_px = f;
 				} else if (k == 1) {
@@ -2584,29 +2709,37 @@ void fragment() {
 	// never itself become a source of overexposure.
 	float ndotl = clamp(dot(n, vec3(0.3, 0.85, 0.4)), 0.0, 1.0);
 	// A breaking lip stands clear of the shore's film: none of the waterline's foam, rim or cut-out.
-	float shore = v_lip > 0.5 ? 1.0 : shore_signal(v_rest_xz, water_time);
+	// Everything that reads shore has reached its deep value by 0.6 m or four times the edge's softness, and the edge is
+	// pulled back by no more than the swash's reach and jitter: past that depth the waves, noise and swash that shape
+	// the edge change nothing, and are skipped (as the path tracer's any-hit does).
+	bool shallow_here = rest_depth < shore_wave_activity * (swash_reach + swash_edge_breakup) + max(0.6, 4.0 * max(shore_edge_softness, 1e-3));
+	bool at_edge = shallow_here && v_lip <= 0.5;
+	vec4 swash = shallow_here ? grid_bspline(swash_tex, shore_pattern_uv(v_rest_xz)) : vec4(0.0);
+	float shore = v_lip > 0.5 ? 1.0 : (at_edge ? shore_signal(v_rest_xz, water_time, rest_depth, swash.r, shore_profile(shore_first, shore_first.th).x + shore_profile(shore_second, shore_second.th).x) : rest_depth);
 	// Shore foam belongs to the moving edge: full at it, thinning over the
 	// next ~0.6 m of depth, so the white sheet scallops with the edge instead
 	// of filling the band. (Whitecaps are left alone.)
-	foam = max(foam, shore_foam_at(v_rest_xz, contact_footprint) * (1.0 - smoothstep(0.02, 0.6, shore)));
+	if (at_edge) {
+		foam = max(foam, shore_foam_at(v_rest_xz, contact_footprint) * (1.0 - smoothstep(0.02, 0.6, shore)));
+	}
 	// Bright rim right behind the moving edge, broken into lace.
 	// Over dry sand the swash film is only as thick as the run-up's excess
 	// over the sand -- a few cm -- so it fades in over a fifth of the
 	// softness there, or the uprush would barely show.
-	vec2 cuv_here = clamp((v_rest_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	float soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, depth_r(v_rest_xz, cuv_here)));
+	float soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, rest_depth));
 	// The last few cm of the film drape over the sand grains and ripple marks instead of lying flat over them: its
 	// reflection roughens toward the wet sand's sheen as it thins (a mirror cut off at the waterline otherwise, a hard
 	// edge under the path tracer, whose film ends at a cut-out).
 	float edge_rough = mix(max(water_roughness, 0.32), water_roughness, smoothstep(soft * 0.5, soft * 4.0, shore));
-	float rim = smoothstep(0.0, soft * 0.5, shore) * (1.0 - smoothstep(soft * 0.6, soft * 2.2, shore));
-	rim *= shore_rim_strength * shore_wave_activity * (0.55 + 0.45 * foam_value_noise(v_rest_xz * 6.0 * shore_detail_scale));
-	// The bore's white front belongs to the uprush (swash a: climbing); the backwash drains as a clear film, which
-	// the rim drawn over every thin film turned into an opaque grey sheet.
-	rim *= grid_bspline(swash_tex, shore_pattern_uv(v_rest_xz)).a;
-	foam = max(foam, rim * (1.0 - v_lip));
-	vec2 cuv_fade = clamp((v_rest_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
-	float shallow = (1.0 - fade_r(v_rest_xz, cuv_fade)) * shallow_tint;
+	if (at_edge) {
+		float rim = smoothstep(0.0, soft * 0.5, shore) * (1.0 - smoothstep(soft * 0.6, soft * 2.2, shore));
+		rim *= shore_rim_strength * shore_wave_activity * (0.55 + 0.45 * foam_value_noise(v_rest_xz * 6.0 * shore_detail_scale));
+		// The bore's white front belongs to the uprush (swash a: climbing); the backwash drains as a clear film, which
+		// the rim drawn over every thin film turned into an opaque grey sheet.
+		rim *= swash.a;
+		foam = max(foam, rim * (1.0 - v_lip));
+	}
+	float shallow = (1.0 - rest_fade) * shallow_tint;
 	vec3 base_rgb = mix(water_color.rgb, shallow_color.rgb, shallow) * mix(0.75, 1.15, ndotl);
 	vec3 unlit_rgb = base_rgb;
 #if !defined(RT)
@@ -2625,7 +2758,7 @@ void fragment() {
 		vec3 p_w = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float mu = max(abs(normalize(p_w - CAMERA_POSITION_WORLD).y), 0.05);
 		float sigma = dot((pathtraced_absorption + sediment_absorption), vec3(1.0 / 3.0));
-		float bed = max(depth_r(v_rest_xz, cuv_fade), 0.0);
+		float bed = max(rest_depth, 0.0);
 		base_a = mix(1.0, base_a, exp(-sigma * bed * (1.0 + 1.0 / mu)));
 	}
 #endif
@@ -2635,7 +2768,7 @@ void fragment() {
 	clear = clear_water && camera_above && v_lip < 0.5;
 	if (clear) {
 		vec3 p_s = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		float bed_d = depth_r(v_rest_xz, cuv_fade);
+		float bed_d = rest_depth;
 		float z_bed = bed_d < 999.0 ? max(bed_d + p_s.y - (MODEL_MATRIX[3].y + water_level), 0.0) : -1.0;
 		vec3 seen;
 		vec3 bed_p;
@@ -2681,11 +2814,25 @@ void fragment() {
 		base_a = 1.0;
 	}
 #endif
+#if !defined(RT) && defined(BREAKER_LIP)
+	if (clear_water && camera_above) {
+		// The lip is a sheet of the same water, not a painted ribbon: what lies behind shows through as much of it as the
+		// view crosses, each of its two faces standing for half. Its flat tint read as bright blue strips over silty surf.
+		vec3 p_s = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+		vec3 v_in = normalize(p_s - CAMERA_POSITION_WORLD);
+		float cos_in = sqrt(1.0 - (1.0 - pow(dot(v_in, world_normal), 2.0)) / (1.333 * 1.333)); // refracted
+		float through;
+		vec3 light_in = water_sheet_light(pathtraced_absorption + sediment_absorption, water_medium_scattering(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy), water_medium_g(pathtraced_scattering, sediment_scattering, pathtraced_scattering_anisotropy), v_in, underwater_sun_direction, underwater_sun_irradiance * sun_visibility(p_s), underwater_sky_radiance, 0.5 * v_lip_thick / cos_in, through);
+		base_a = max(1.0 - through, 1e-3);
+		base_rgb = light_in / base_a;
+		unlit_rgb = vec3(0.0); // its sun is already in it
+	}
+#endif
 	// The bubble plume under whitecaps, glowing through the water above it.
 	float bubbles = 0.0;
 	if (bubble_strength > 0.0 && v_lip < 0.5 && CAMERA_POSITION_WORLD.y > MODEL_MATRIX[3].y + water_level) {
 		vec3 p_b = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-		bubbles = bubbles_under(v_rest_xz, normalize(p_b - CAMERA_POSITION_WORLD), world_normal) * fade_r(v_rest_xz, cuv_fade);
+		bubbles = bubbles_under(v_rest_xz, normalize(p_b - CAMERA_POSITION_WORLD), world_normal) * rest_fade;
 #if !defined(RT)
 		// Both the sky's part (base_rgb) and the sun's, which light() adds from unlit_rgb (zero for clear water,
 		// whose sun is already in base_rgb).
@@ -2701,13 +2848,16 @@ void fragment() {
 	// Noise eats into the wet edge, so it dries back ragged rather than
 	// along a clean line.
 	vec2 wp = v_rest_xz * shore_detail_scale;
-	float wn = 0.6 * foam_value_noise(wp * 1.7) + 0.4 * foam_value_noise(wp * 5.3 + 7.0);
-	float wet = clamp((grid_bspline(swash_tex, shore_pattern_uv(v_rest_xz)).g - 0.35 * wn) / 0.65, 0.0, 1.0);
+	float wet = 0.0;
+	if (rest_depth < 0.35) {
+		float wn = 0.6 * foam_value_noise(wp * 1.7) + 0.4 * foam_value_noise(wp * 5.3 + 7.0);
+		wet = clamp((swash.g - 0.35 * wn) / 0.65, 0.0, 1.0);
+	}
 	// Only where sand is near the surface: under deeper water the "wet" flag
 	// is meaningless, and blending it there tinted and roughened all deep
 	// water -- which showed as a seam past the simulated square, where the
 	// mirrored patterns bring dry beach (not wet) out over the open sea.
-	wet *= (1.0 - smoothstep(0.05, 0.35, depth_r(v_rest_xz, cuv_fade))) * (1.0 - v_lip);
+	wet *= (1.0 - smoothstep(0.05, 0.35, rest_depth)) * (1.0 - v_lip);
 	float wet_a = wet * wet * (3.0 - 2.0 * wet) * wet_sand_color.a * (1.0 - water_a);
 #if defined(RT)
 	// Both faces bound the water: the top enters it, the underside leaves it
@@ -2805,8 +2955,12 @@ void fragment() {
 		// Open water reflects; foam and dry sand are rough.
 		vec3 sky_part;
 		float sky_f;
-		refl = water_raster_reflect_ex(open_rgb, a0, world_normal, (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, CAMERA_POSITION_WORLD, smoothstep(0.0, soft, shore) * (1.0 - foam), edge_rough, open_unlit, sun_body, sun_glint, sun_a2, sky_part, sky_f);
-#if !defined(BREAKER_LIP)
+		float mirror = smoothstep(0.0, soft, shore) * (1.0 - foam);
+#if defined(BREAKER_LIP)
+		// Only the face turned to the eye mirrors the sky; the sheet's other face is seen from within.
+		mirror *= smoothstep(-0.02, 0.05, dot(world_normal, normalize(CAMERA_POSITION_WORLD - (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz)));
+#endif
+		refl = water_raster_reflect_ex(open_rgb, a0, world_normal, (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, CAMERA_POSITION_WORLD, mirror, edge_rough, open_unlit, sun_body, sun_glint, sun_a2, sky_part, sky_f);
 		if (screen_reflections) {
 			if (raster_reflections) {
 				// The scene in the mirror where the screen holds it (a stack, a cliff, a hull, the far shore), the sky
@@ -2814,10 +2968,9 @@ void fragment() {
 				// river's: the sea's mirror holds headlands hundreds of metres off.
 				refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 240.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 			} else {
-				refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, smoothstep(0.0, soft, shore) * (1.0 - foam), water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
+				refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, mirror, water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 			}
 		}
-#endif
 	}
 	wr_sun_body = sun_body;
 	v_wave_through = 1.0;
@@ -2832,14 +2985,29 @@ void fragment() {
 			// Steps placed on a square law (dense by the pixel, where the nearby ripples shade it, sparse far out)
 			// at fixed midpoints: smooth in position, so a still frame shows no per-pixel jitter pattern.
 			float inside = 0.0;
+			// The ray only climbs: past the highest water it can meet, the steps left add nothing (as a heightfield's
+			// maximum mipmaps end a ray, Tevs et al. 2008). Never closer than the ripples beside the pixel, so
+			// the film running up a beach, over all of that, still shades itself.
+			float top = surface_top + (in_wake(p0.xz) || in_wake(p0.xz + to_sun.xz * reach) ? wake_top : 0.0);
+#ifdef WATER_HAS_SHORE_WAVES
+			if (WF_SHORE_WAVES_ENABLED) {
+				// Each reading holds for 6.5 m round it: the two cover the whole march.
+				vec2 at_a = (p0.xz + to_sun.xz * reach * 0.25 - grid_center) / ripple_domain_size + 0.5;
+				vec2 at_b = (p0.xz + to_sun.xz * reach * 0.75 - grid_center) / ripple_domain_size + 0.5;
+				top += max(texture(shore_wave_tex_c, clamp(at_a, vec2(0.0), vec2(1.0))).w, texture(shore_wave_tex_c, clamp(at_b, vec2(0.0), vec2(1.0))).w);
+			}
+#endif
+			top = base_y + max(top, p0.y - base_y + 0.2);
 			for (int i = 0; i < WS; i++) {
 				float u0 = float(i) / float(WS);
 				float u1 = float(i + 1) / float(WS);
 				float dt = reach * (u1 * u1 - u0 * u0);
 				float um = (u0 + u1) * 0.5;
 				vec3 q = p0 + to_sun * (reach * um * um + 0.05);
-				// The height resting at q (the crest's sideways sway left out: one lookup per step, not four).
-				float h = base_y + surface_offset(q.xz).y;
+				if (q.y >= top) {
+					break;
+				}
+				float h = base_y + wave_height_near(q.xz, p0.xz - v_rest_xz, rest_fade, shore_here, shore_first, shore_second);
 				inside += clamp((h - q.y) / max(to_sun.y * dt, 1e-3), 0.0, 1.0) * dt;
 			}
 			float sig = dot(uw_sigma_t(), vec3(1.0 / 3.0));
@@ -4399,11 +4567,50 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 			const float d = dw[CLAMP(z, 0, n - 1) * n + CLAMP(x, 0, n - 1)];
 			return d < WaterSolver::WALL_DEPTH * 0.5f ? 0.0f : CLAMP(d, -1.0f, 50.0f);
 		};
+		// A wall (a quay, a pier, a rock) is no beach: its step is left out of the slope the waves break over, which made
+		// them curl up along it and end there as if cut. How far each cell is from the nearest one, for the curl below.
+		LocalVector<float> wall_dist;
+		wall_dist.resize(n * n);
+		auto is_step = [](float p_drop, float p_cell) { return p_drop > MAX(0.4f, 1.5f * p_cell); };
 		for (int z = 0; z < n; z++) {
 			for (int x = 0; x < n; x++) {
-				const float sx = (dep(x + 1, z) - dep(x - 1, z)) / (2.0f * cell.x);
-				const float sz = (dep(x, z + 1) - dep(x, z - 1)) / (2.0f * cell.y);
+				const float here = dep(x, z);
+				bool wall = false;
+				auto side = [&](int p_x, int p_z, float p_cell) {
+					const float there = dep(p_x, p_z);
+					wall = wall || (here > 0.0f && there <= 0.0f && is_step(here - there, p_cell));
+					return is_step(Math::abs(here - there), p_cell) ? here : there;
+				};
+				const float sx = (side(x + 1, z, cell.x) - side(x - 1, z, cell.x)) / (2.0f * cell.x);
+				const float sz = (side(x, z + 1, cell.y) - side(x, z - 1, cell.y)) / (2.0f * cell.y);
 				slope[z * n + x] = Math::sqrt(sx * sx + sz * sz);
+				wall_dist[z * n + x] = wall ? 0.0f : 1e6f;
+			}
+		}
+		// Two sweeps of the distance over the grid (Rosenfeld and Pfaltz 1966).
+		const float across = Math::sqrt(cell.x * cell.x + cell.y * cell.y);
+		for (int pass = 0; pass < 2; pass++) {
+			const int by = pass == 0 ? 1 : -1;
+			for (int k = 0; k < n * n; k++) {
+				const int i = pass == 0 ? k : n * n - 1 - k;
+				const int x = i % n;
+				const int z = i / n;
+				float d = wall_dist[i];
+				const bool has_x = x - by >= 0 && x - by < n;
+				const bool has_back = x + by >= 0 && x + by < n;
+				if (has_x) {
+					d = MIN(d, wall_dist[i - by] + (float)cell.x);
+				}
+				if (z - by >= 0 && z - by < n) {
+					d = MIN(d, wall_dist[i - by * n] + (float)cell.y);
+					if (has_x) {
+						d = MIN(d, wall_dist[i - by * n - by] + across);
+					}
+					if (has_back) {
+						d = MIN(d, wall_dist[i - by * n + by] + across);
+					}
+				}
+				wall_dist[i] = d;
 			}
 		}
 		shore_iribarren.resize(n * n);
@@ -4421,12 +4628,71 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 						}
 					}
 				}
-				xw[z * n + x] = (sum / MAX(used, 1)) / steep;
+				float xi = (sum / MAX(used, 1)) / steep;
+				// The curl dies down over the last metres before a wall (it plunges from 0.35 up to 0.6).
+				const float from_wall = wall_dist[z * n + x] / 3.0f;
+				if (from_wall < 1.0f) {
+					xi = MIN(xi, Math::lerp(0.35f, 0.6f, from_wall));
+				}
+				xw[z * n + x] = xi;
 			}
 		}
 	}
 	_update_shore_material();
 	_update_cull_box();
+}
+
+// The material's shore_per_wave().
+static void _shore_per_wave(float p_r, float &r_height, float &r_stage) {
+	const float sb = r_stage;
+	if (sb < 2.99f) {
+		r_height *= MIN(p_r * sb, 1.0f) / MAX(MIN(sb, 1.0f), 1e-3f);
+		r_stage = p_r * sb;
+	}
+}
+
+// The highest crest shore waves reach within p_reach metres of each cell: a set's largest wave (shore_per_wave() at the
+// largest group factor), whose breaking crest stands two thirds over the mean level, both trains on top of each other.
+Vector<float> PhysXWaterSurface3D::_shore_crest_near(float p_reach) const {
+	const int n = grid_resolution;
+	const float r_max = MAX(Math::lerp(1.0f, 2.2360680f, shore_wave_groups), 1.0f);
+	Vector<float> crest;
+	crest.resize_initialized(n * n);
+	float *cw = crest.ptrw();
+	for (int t = 0; t < SHORE_TRAINS; t++) {
+		if (shore_height[t].size() != n * n || shore_stage[t].size() != n * n) {
+			continue;
+		}
+		for (int i = 0; i < n * n; i++) {
+			float height = shore_height[t][i];
+			float stage = shore_stage[t][i];
+			_shore_per_wave(r_max, height, stage);
+			cw[i] += 0.7f * height;
+		}
+	}
+	// The largest value in a square window, along x and then z, by doubling the window (one cell more than the reach: the
+	// texture is read between cells).
+	Vector<float> line;
+	line.resize(n);
+	float *lw = line.ptrw();
+	for (int axis = 0; axis < 2; axis++) {
+		const float cell = (axis == 0 ? active_domain_size.x : active_domain_size.y) / n;
+		const int radius = MIN((int)Math::ceil(p_reach / MAX(cell, 1e-3f)) + 1, n);
+		const int step = axis == 0 ? 1 : n;
+		const int next = axis == 0 ? n : 1;
+		for (int k = 0; k < n; k++) {
+			float *row = cw + k * next;
+			for (int done = 0, by = 1; done < radius; done += by, by = MIN(by * 2, radius - done)) {
+				for (int i = 0; i < n; i++) {
+					lw[i] = MAX(row[i * step], MAX(row[MAX(i - by, 0) * step], row[MIN(i + by, n - 1) * step]));
+				}
+				for (int i = 0; i < n; i++) {
+					row[i * step] = lw[i];
+				}
+			}
+		}
+	}
+	return crest;
 }
 
 void PhysXWaterSurface3D::_update_shore_material() {
@@ -4450,6 +4716,8 @@ void PhysXWaterSurface3D::_update_shore_material() {
 	float *a = (float *)a_bytes.ptrw();
 	float *b = (float *)b_bytes.ptrw();
 	float *cc = (float *)c_bytes.ptrw();
+	const Vector<float> crest_near = _shore_crest_near(6.5f);
+	const float *crest = crest_near.ptr();
 	for (int i = 0; i < n * n; i++) {
 		a[i * 4 + 0] = shore_phase[0][i];
 		a[i * 4 + 1] = shore_height[0][i];
@@ -4462,7 +4730,7 @@ void PhysXWaterSurface3D::_update_shore_material() {
 		cc[i * 4 + 0] = shore_stage[0][i];
 		cc[i * 4 + 1] = shore_stage[1][i];
 		cc[i * 4 + 2] = shore_iribarren[i];
-		cc[i * 4 + 3] = 0.0f;
+		cc[i * 4 + 3] = crest[i];
 	}
 	Ref<Image> ia = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, a_bytes);
 	Ref<Image> ib = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, b_bytes);
@@ -4552,15 +4820,6 @@ float PhysXWaterSurface3D::_shore_wave_set(float p_theta, int p_train) const {
 		im += Math::sin(a);
 	}
 	return Math::lerp(1.0f, Math::sqrt(re * re + im * im) * 0.4472136f, shore_wave_groups);
-}
-
-// The material's shore_per_wave().
-static void _shore_per_wave(float p_r, float &r_height, float &r_stage) {
-	const float sb = r_stage;
-	if (sb < 2.99f) {
-		r_height *= MIN(p_r * sb, 1.0f) / MAX(MIN(sb, 1.0f), 1e-3f);
-		r_stage = p_r * sb;
-	}
 }
 
 float PhysXWaterSurface3D::_shore_eta_at(float p_x, float p_z, float *r_rate) const {
@@ -5081,7 +5340,7 @@ void PhysXWaterSurface3D::_breakers_compute() {
 			o.verts.push_back(to_local.xform(outer[j]));
 			push_normal(to_local.basis.xform(nrm[j]).normalized());
 			o.colors.push_back(Color(white[j], 0, 0, 0));
-			o.uvs.push_back(Vector2(white[j], 0.0f));
+			o.uvs.push_back(Vector2(white[j], th[j]));
 		}
 		for (int j = K; o.rings == nullptr && j >= 0; j--) {
 			Vector3 inner = outer[j] - nrm[j] * th[j];
@@ -5089,7 +5348,7 @@ void PhysXWaterSurface3D::_breakers_compute() {
 			o.verts.push_back(to_local.xform(inner));
 			push_normal(to_local.basis.xform(-nrm[j]).normalized());
 			o.colors.push_back(Color(white[j], 0, 0, 0));
-			o.uvs.push_back(Vector2(white[j], 0.0f));
+			o.uvs.push_back(Vector2(white[j], th[j]));
 		}
 		// Spray (Ihmsen et al. 2012): kinetic energy per unit mass of the lip, times the wave-crest potential at
 		// its edge (curvature 1 / thickness times its speed) and the trapped-air potential where it lands.
@@ -10041,6 +10300,56 @@ void PhysXWaterSurface3D::_bind_textures() {
 	_update_shore_material();
 }
 
+// The highest the waves and ripples stand, for the shader's wave shadows: the sum of each layer's highest point in the
+// CPU's copies, or five times the whole sea's rms height where that is less (the layers' crests hardly ever meet; one
+// point in three million stands higher). The copies are a few frames old and a splash can grow in between, so a quarter
+// and 5 cm are added.
+void PhysXWaterSurface3D::_update_surface_top() {
+	if (water_material.is_null()) {
+		return;
+	}
+	float crests = 0.0f;
+	double variance = 0.0;
+	const auto add = [&](const Vector<float> &p_heights) {
+		const int count = p_heights.size();
+		const float *r = p_heights.ptr();
+		float top = 0.0f;
+		double sum2 = 0.0;
+		for (int i = 0; i < count; i++) {
+			top = MAX(top, r[i]);
+			sum2 += r[i] * r[i];
+		}
+		crests += top;
+		variance += sum2 / MAX(count, 1);
+	};
+	bool known = !cached_ripple_height.is_empty() && !cached_ocean_height.is_empty(); // Else no bound yet.
+	add(cached_ocean_height);
+	for (const WaveCascade *c : extra_cascades) {
+		known = known && !c->height.is_empty();
+		add(c->height);
+	}
+	// A cliff throws part of the waves back.
+	const float waves = MIN(1.25f * crests, 5.0f * Math::sqrt((float)variance)) * (1.0f + wave_reflection);
+	float ripples = 0.0f;
+	for (const float h : cached_ripple_height) {
+		ripples = MAX(ripples, h - _level());
+	}
+	float wakes_top = 0.0f;
+	for (int i = 0; i < MAX_WAKES; i++) {
+		const PhysXWaterWake3D *wake = ObjectDB::get_instance<PhysXWaterWake3D>(wakes[i]);
+		wakes_top += wake != nullptr ? 1.25f * wake->get_highest() + 0.05f : 0.0f;
+	}
+	// In steps of 5 cm, rounded up, so a calm sea doesn't send a new value every frame.
+	const auto send = [this](const StringName &p_name, float p_top) {
+		const float top = Math::ceil(p_top * 20.0f) / 20.0f;
+		if (float(water_material->get_shader_parameter(p_name)) != top) {
+			water_material->set_shader_parameter(p_name, top);
+		}
+	};
+	send(SNAME("surface_top"), known ? _level() + waves + 1.25f * ripples + 0.05f : 1e6f);
+	send(SNAME("wake_top"), wakes_top);
+}
+
 void PhysXWaterSurface3D::_refresh_cpu_cache() {
 	_breakers_join(); // (the lips' build reads it)
 	// CPU-side cache for sample_height() only -- rendering doesn't touch
@@ -10090,6 +10399,7 @@ void PhysXWaterSurface3D::_refresh_cpu_cache() {
 		c->dx = dx;
 		c->solver.get_ocean_dz_grid(c->dz);
 	}
+	_update_surface_top();
 	// The chop's rms height as simulated (the two shortest cascades, as v_crest; separate bands, so their
 	// variances add), for the crest glow. Measured, not taken from the spectrum's formula: the grids hold what the swell, spreading and the
 	// resolved bands actually made. A few times a second is plenty for a sea that changes over minutes.
