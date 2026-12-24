@@ -1913,10 +1913,13 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	RD *rd = RD::get_singleton();
 	const Size2i full = rb->get_internal_size();
 
-	if (!_setup_rt() || rb_data.is_null() || !rb_data->has_normal_roughness() || rb->get_view_count() != 1 ||
-			rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
+	if (!_setup_rt() || rb_data.is_null() || rb->get_view_count() != 1 || rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
 		WARN_PRINT_ONCE("Ray-traced GI needs one view without 3D MSAA and a ray tracing device; the raster ambient light is kept.");
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
+		return false;
+	}
+	if (!rb_data->has_normal_roughness()) {
+		_rt_gi_ensure_gi_buffers(rb.ptr(), true); // No depth prepass: nothing drawn, as in a scene's first frame.
 		return false;
 	}
 	// The ray tracing shader still compiling at start-up passes: the raster ambient stays meanwhile, without a warning.
@@ -1929,20 +1932,38 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// ready the raster ambient stays.
 	SceneShaderRaytracing *rt_shader = raytracing->get_shader();
 	const uint32_t full_flags = _rt_gi_flags(p_render_data->environment);
-	// Gas, water and local lights stay compiled in: no variant stands by here, so any of them arriving would leave the raster ambient on
-	// screen until its variant is built.
+	// Gas, water and local lights stay compiled in: they come and go most, and the last variant would go on without their
+	// light until the next one is built.
 	uint32_t flags = full_flags | (raytracing->scene_elision_flags(p_render_data) & ~uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA | SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS));
-	if (rt_shader->request_pipeline_bundle(flags)) {
-		if (!rt_shader->is_pipeline_bundle_complete(flags) && full_flags != flags && rt_shader->is_pipeline_bundle_complete(full_flags)) {
-			flags = full_flags;
-		}
-	} else if (full_flags != flags && rt_shader->is_pipeline_bundle_ready(full_flags)) {
-		flags = full_flags;
-	} else {
+	const uint32_t own_flags = flags;
+	const bool own_ready = rt_shader->request_pipeline_bundle(flags);
+	// While this frame's variant or its materials build, the best other one goes on, as a path traced frame does, the last
+	// one even without a scene feature that has just come back (its light is only missing that until the build lands): the
+	// shadow rays going inline a moment after the first traced frame used to put the raster ambient back on screen until
+	// their variant was built.
+	const uint32_t stand_in = rt_shader->find_variant_to_trace(flags, last_rt_gi_flags, own_ready, true);
+	if (stand_in == UINT32_MAX) {
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
 		return false;
 	}
+	flags = stand_in;
+	last_rt_gi_flags = flags;
 	rt_shader->set_traced_variant(flags);
+	// The first frames gather without showing it: rays pass through surfaces whose hit group is missing, and would light
+	// the scene with the sky behind them. They must gather all the same, since that is what registers the materials and
+	// starts their build. Shown once every material seen so far is in, or after 10 s where new ones never stop coming.
+	const uint64_t now_msec = OS::get_singleton()->get_ticks_msec();
+	bool shown = rt_gi_warm_up_frames == UINT32_MAX;
+	if (!shown) {
+		rt_gi_warm_up_start = rt_gi_warm_up_frames == 0 ? now_msec : rt_gi_warm_up_start;
+		if (rt_gi_warm_up_frames >= 3 && ((flags == own_flags && rt_shader->is_pipeline_bundle_settled(flags)) || now_msec - rt_gi_warm_up_start > 10000)) {
+			rt_gi_warm_up_frames = UINT32_MAX;
+			rt_gi_history.clear(); // what the frames before gathered
+			shown = true;
+		} else {
+			rt_gi_warm_up_frames++;
+		}
+	}
 
 	const int resolution = CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/resolution"), 0, 2);
 	const uint32_t block = 1u << resolution;
@@ -2040,6 +2061,11 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	rd->untracked_barrier();
 
 	_rt_gi_denoise_and_resolve(p_render_data, full, render, capacity.y, blocks, block, frame, reflections, trace_cutoff);
+	if (!shown) {
+		RD::get_singleton()->draw_command_end_label();
+		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
+		return false;
+	}
 	RD::get_singleton()->draw_command_end_label();
 	return true;
 }
