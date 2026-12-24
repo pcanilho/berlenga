@@ -391,6 +391,23 @@ passes 0.36 ms each, against 0.14 ms for the colour pass that draws the same sur
 draw that writes the opaque depth into each one's target. Now the targets start empty and the shader compares its pixel
 with the depth copy before the material runs. `BERLENGA_PEEL_COPY=1` makes the copy again, for timing only.
 
+Round 5 (24 Dec 2026): shaded once. On a 4090 (raster valley from the lake's floor, 1920x1080, the lake over most of the
+picture) the front layer's colour took 1.59 ms and the transparent pass, which draws the same surface again, 1.86 ms.
+Unreal's Single Layer Water shades water once and composites it over the scene; the same now happens here:
+- The front layer draws into a cleared target of the scene colour's format, which leaves colour times alpha and alpha,
+  and is then blended over the scene.
+- While it is shaded, each lookup of the screen or its depth also tests whether the transparent pass would read the
+  peeled copy there. If any does, the pixel is marked (negative alpha). So the second layer's depth is now drawn first.
+- The transparent pass takes the stored shading for every pixel at the front depth that is not marked, and shades the
+  marked ones, which do see a second sheet, as before. Only whole 2x2 quads are reused, so the derivatives of the
+  pixels that are shaded stay right.
+- With MSAA, a scene colour other than RGBA16F, two views or a screen-reading surface that does not use Mix blending, all
+  of it is shaded twice as before. `BERLENGA_PEEL_SHADE_TWICE=1` does that always, to time and compare in one build.
+
+Checked on lavapipe at 640x360, both ways in one build: `docs/bench/refraction_peel` with `--rock` and `--clip --rock`
+differs by 1 of 255 at most. With reused pixels painted red, `docs/bench/water_surface` reuses nearly all of its
+beach, sea and river, and the stream is shaded again only where the pool shows through it. 4090 times pending.
+
 ### MPM fluid: spray, foam and bubbles
 
 Technique: Ihmsen, Akinci, Akinci and Teschner 2012, "Unified spray, foam

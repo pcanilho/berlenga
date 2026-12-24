@@ -508,13 +508,10 @@ bool peel_gap(vec4 layer, vec4 opaque, float nearest) {
 	return any(lessThan(mix(opaque, vec4(nearest), greaterThan(layer, vec4(0.0))), vec4(nearest)));
 }
 // The depth (reverse Z) of the layer color_buffer_peel shows at uv when this surface may refract it, else 0.
-float peel_layer_depth(vec2 uv) {
+float peel_find_layer_depth(vec2 uv) {
 #if defined(MODE_RENDER_SDF) || defined(USE_MULTIVIEW)
 	return 0.0;
 #else
-	if (!bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_ACTIVE)) {
-		return 0.0;
-	}
 	// The 2x2 texels a filtered colour lookup at uv blends: all must agree, judged by the nearest of them, so the
 	// edge of a layer never lets in a pixel of this surface's own image.
 	// uv is the view's; the peel depths are read in the buffers' UVs (dynamic resolution, multiview_uv()).
@@ -577,6 +574,20 @@ float peel_layer_depth(vec2 uv) {
 	}
 	return 0.0;
 #endif
+}
+// The front layer's own draw (PEEL_FRONT_COLOR with PEEL_ACTIVE) reads the opaque copy only, and notes here whether any of
+// its lookups would have seen the peeled one: where none does, the transparent pass reuses what it shaded.
+bool peel_layer_seen = false;
+float peel_layer_depth(vec2 uv) {
+	if (peel_layer_seen || !bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_ACTIVE)) {
+		return 0.0;
+	}
+	float depth = peel_find_layer_depth(uv);
+	if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) {
+		peel_layer_seen = depth > 0.0;
+		return 0.0;
+	}
+	return depth;
 }
 bool peel_screen_ok(vec2 uv) {
 	return peel_layer_depth(uv) > 0.0;
@@ -3233,6 +3244,9 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_VISIBILITY_RESOLVE
 #include "visibility_resolve_inc.glsl"
 #else
+#if defined(SCREEN_TEXTURE_USED) && !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_SDF) && !defined(MODE_SEPARATE_SPECULAR) && !defined(MODE_OIT) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW)
+#define PEEL_REUSES_SHADING
+#endif
 void main() {
 #ifdef SHADOW_VIEWS_USED
 	fs_frag_coord = gl_FragCoord;
@@ -3282,6 +3296,21 @@ void main() {
 		}
 #endif
 	}
+#ifdef PEEL_REUSES_SHADING
+	if ((scene_data_block.data.flags & (SCENE_DATA_FLAGS_PEEL_ACTIVE | SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) == SCENE_DATA_FLAGS_PEEL_ACTIVE) {
+		// The front layer was shaded in full a moment ago, with the same inputs (peel_layer_seen): not again. Whole quads
+		// only, or the neighbours that go on would take derivatives from a pixel that has left.
+		float front = texelFetch(sampler2D(peel_depth, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0).r;
+		vec4 shaded = texelFetch(sampler2D(peel_front_shade, SAMPLER_NEAREST_CLAMP), ivec2(FS_FRAG_COORD.xy), 0);
+		bool reuse = shaded.a > 0.0 && abs(FS_FRAG_COORD.z - front) <= front * 1.0e-5;
+		float row = reuse || gl_HelperInvocation ? 0.0 : 1.0;
+		row = max(row, abs(dFdxFine(row)));
+		if (max(row, abs(dFdyFine(row))) == 0.0) {
+			frag_color = vec4(shaded.rgb / max(shaded.a, 1.0e-6), shaded.a);
+			return;
+		}
+	}
+#endif
 #endif
 #ifdef SHADOW_VIEWS_USED
 	if (sc_shadow_views()) {
@@ -3291,5 +3320,12 @@ void main() {
 	{
 		fragment_shader(scene_data_block.data);
 	}
+#ifdef PEEL_REUSES_SHADING
+	if (peel_layer_seen && bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_PEEL_FRONT_COLOR)) {
+		// Not reusable: a negative alpha, which the blend over the cleared target turns into colour and alpha both negated
+		// (CopyEffects::blend_layer_over() turns them back).
+		frag_color.a = -frag_color.a;
+	}
+#endif
 }
 #endif // !MODE_VISIBILITY_RESOLVE

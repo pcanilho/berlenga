@@ -705,6 +705,7 @@ protected:
 	// second-layer pass draws (RID(): a black default).
 	RID peel_depth_bound;
 	RID peel_depth_second_bound; // the second layer's depth, set 1 binding 41, for the transparent pass
+	RID peel_front_shade_bound; // the front layer as shaded, set 1 binding 56, for the transparent pass to reuse
 	RID peel_screen_bound; // the screen copy with the second layer, set 1 binding 40 (RID(): the plain screen copy)
 	bool peel_front_pass = false; // the front-depth pass draws with each surface's own material
 
