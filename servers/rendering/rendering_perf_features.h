@@ -50,6 +50,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_RADIANCE_READY_PERCENT, // Of those, cells with samples enough for a path to end on.
 	// Copies of what vertex() moves (plants, grass), by what a hit on them has to work out. Counted when the counters were
 	// last asked for.
+	// Copies times surfaces (a plant of a stem and a leaf surface counts twice), not hits.
 	PERF_RT_MOVING_COPIES,
 	PERF_RT_MOVING_SHAPED, // Captured in their pose: the hit doesn't pose them again.
 	PERF_RT_MOVING_KEPT, // The hit reads what vertex() kept once a copy (RT_KEEP_0 to 2).
@@ -57,9 +58,16 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_MOVING_POSED_AGAIN, // The hit runs all of vertex() again.
 	PERF_RT_MOVING_STILL, // In view, traced as the mesh at rest.
 	PERF_RT_MOVING_OFF_VIEW, // Out of view, traced as the mesh at rest.
+	PERF_RT_MOVING_FAR, // Past the capture distance in a MultiMesh split by it, in view or not: at rest.
 	PERF_RT_MOVING_WAITING, // Not traced yet: their capture or hit shader is on its way.
 	PERF_RT_THIN_CASTER_COPIES, // Copies whose light only a share of the shadow rays filters.
 	PERF_RT_THIN_SHARE_PERCENT, // That share for light seen directly; after a bounce it is less.
+	PERF_RT_BOUNCE_HITS, // First bounces that hit a surface since the last read, counted in one pixel of 64.
+	PERF_RT_BOUNCE_BEFORE_HIT_PERCENT, // Of those: ended in the radiance cache before a hit program ran.
+	PERF_RT_BOUNCE_IN_HIT_PERCENT, // Ended in it by the hit program.
+	PERF_RT_BOUNCE_UNLIT_PERCENT, // Left out by bounce_ray_rate.
+	PERF_RT_BOUNCE_SHORT_PERCENT, // Shaded, for a hit too near for the cache's smallest cells.
+	PERF_RT_BOUNCE_TRAINING_PERCENT, // Shaded, for the cache to learn from. The rest met cells with too little light yet.
 	// Rasterizer.
 	PERF_CULL_RECORDS, // MultiMesh records tested on the GPU, all views.
 	PERF_CULL_RECORDS_DRAWN, // Read back when the counters were last asked for.
@@ -71,6 +79,10 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_STATE_RECORDS_WHOLE, // Of them, those that keep all four vec4s: a grass blade's whole pose and colour.
 	PERF_STATE_RECORDS_LEFT, // Those whose vertices worked it out: a buffer or a material not ready, parts of two shaders.
 	PERF_CLUSTER_JOBS,
+	PERF_CLUSTER_JOBS_TESTED, // Cluster jobs over all the frame's runs, so one tested before and after the prepass counts twice.
+	PERF_CLUSTER_JOBS_BATCHED, // Of those, in a run's one dispatch (cluster_culling_batched); the others take one each.
+	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, over the frame's batched runs.
+	PERF_CLUSTER_PAIRS_TESTED, // Of those, given a thread: the copies the instance cull kept. Read back, in 64s.
 	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
 	PERF_PARTS_DRAWN, // Of those, drawn.
 	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
@@ -79,23 +91,40 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_MOTION_IN_PREPASS, // Moving surfaces whose motion vectors the depth prepass writes, for every record it draws.
 	PERF_MOTION_IN_COLOR, // Those the colour pass writes them for, for the records that show.
 	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
+	PERF_RESOLVE_OFFERED, // Of these: the camera's MultiMesh surfaces, while visibility_resolve_multimesh is on.
+	PERF_RESOLVE_LEFT_SURFACE, // Those left to the forward draw, by reason (VisibilityResolve::LeftOut).
+	PERF_RESOLVE_LEFT_INSTANCE,
+	PERF_RESOLVE_LEFT_MATERIAL,
+	PERF_RESOLVE_LEFT_WAITING,
+	PERF_RESOLVE_LEFT_BUFFERS,
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
 	PERF_SHADOW_VIEWS_MASKED, // Of those, drawn without the casters nothing seen receives.
+	PERF_COMPUTE_SHADOW_KTRIS, // Thousand triangles of the sun's cascades drawn in compute, of the records the GPU kept.
+	PERF_COMPUTE_SHADOW_ALL_KTRIS, // All of the cascades': --verbose tells why the others were not (COMPUTE_RASTER_REACH).
+	PERF_COMPUTE_CAMERA_KTRIS, // The same of the camera's depth prepass.
+	PERF_COMPUTE_CAMERA_ALL_KTRIS,
 	PERF_GROUND_SEARCHES_WORKER, // Searches for the ground pages a view needs, over the run: on a worker,
 	PERF_GROUND_SEARCHES_KEPT, // the last frame's kept, for a view that stands still,
 	PERF_GROUND_SEARCHES_UPDATE, // and in the node's update (the first, and after a jump).
 	PERF_GROUND_PAGES_WANTED, // What the last search found.
 	PERF_GROUND_REQUESTS, // Page requests the picture sent back, counted on that worker.
+	PERF_GROUND_TILES_UPDATES, // Updates of the player's patch of ground (which tiles are fine), over the run,
+	PERF_GROUND_TILES_HIDDEN, // those left out while the patch is hidden,
+	PERF_GROUND_LEDGE_SEARCHES, // and those that searched the ground for ledges again.
+	PERF_WATER_LIGHT_SENT, // Light values (sun, sky, lamps) the water nodes set on their materials, over the run,
+	PERF_WATER_LIGHT_KEPT, // and those the materials held already.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
 	PERF_STOCHASTIC_FILTERING,
 	PERF_HEIGHT_FIELD_DRAWS, // Particle height fields (the rain's and the snow's shelter) drawn from the scene, over the run.
+	PERF_HEIGHT_FIELD_WHOLE, // Of those, with all that stands still in it, not only what moves over a kept layer.
 	PERF_HEIGHT_FIELD_KTRIS, // Thousands of triangles sent for them, over the run.
 	PERF_SHELTER_IDLE, // Updates of RainFall3D and SnowFall3D that left theirs alone, nothing falling, over the run.
 	// Both.
 	PERF_ASYNC_GROUPS, // Pass groups run on an async compute queue, over the run.
 	PERF_ASYNC_BESIDE, // Main queue commands recorded beside them, over the run: none means no overlap.
 	PERF_ASYNC_EARLY, // Groups started beside the last frame's tail, over the run.
+	PERF_ASYNC_KEPT, // Groups meant for an async queue that ran on the main one, over the run: something they wait for is on another queue.
 	PERF_TEXTURES_STREAMED,
 	PERF_TEXTURES_MB, // What the streamed textures hold now.
 	PERF_TEXTURES_FULL_MB, // What they would hold with every mip.
@@ -117,12 +146,24 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_PLANT_PARTS_MERGED, // Of those, traced in it.
 	PERF_RT_PLANTS_MERGED, // The entries that stand for them.
 	PERF_RT_PARTS_SWAYED, // TLAS entries of resting parts the GPU moves by their plant's pose.
+	PERF_RT_PLANT_GROUPS, // MultiMeshes of near plants that vertex_capture_triangle_budget shares out copy by copy.
+	PERF_RT_PLANT_GROUPS_CAGED, // Of those, with their copies on cages, all or all but the nearest: the others wait for cages.
+	PERF_RT_PLANTS_CAPTURED, // The nearest copies, captured one by one.
 	PERF_SHADOW_CASCADES, // Sun cascades there are: shadow_views of them are drawn, the rest kept.
 	PERF_SHADOW_THINNED_RECORDS, // Records of the culling jobs that thin what a shadow texel can't tell apart.
 	PERF_GROUND_DRAWS, // The landscape's draws.
 	PERF_GROUND_DRAWS_PAGE, // Of those, drawn whole with the page shader.
 	PERF_GROUND_DRAWS_SPLIT, // Of those, drawn with both, each on its own pixels.
 	PERF_GROUND_SERVED_PERCENT, // Of the sampled ground pixels, those a baked page serves, on either renderer.
+	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
+	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
+	PERF_FAR_SHELL_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_GRASS_TILES, // Tiles of blades built, near and far (GrassField3D).
+	PERF_GRASS_TILES_WORKER, // Of those, filled on a worker.
+	PERF_GRASS_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_CLOUD_BAKES, // Rounds of the clouds' shadow maps and light grid worked out on the processor, over the run,
+	PERF_CLOUD_BAKES_DRAWN, // those that drew each cloud once for the whole round (all but under a very low sun),
+	PERF_CLOUD_BAKE_US, // and the time the workers spent on them, in microseconds.
 	PERF_FEATURE_MAX,
 };
 
@@ -134,6 +175,8 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_PARTS = 4,
 	PERF_READBACK_PLANTS = 8, // Counted on the processor, but over every part.
 	PERF_READBACK_RT_MOVING = 16,
+	PERF_READBACK_CLUSTERS = 32,
+	PERF_READBACK_COMPUTE_RASTER = 64,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -220,9 +263,16 @@ inline Dictionary perf_features_get() {
 		"rt_moving_posed_again",
 		"rt_moving_still",
 		"rt_moving_off_view",
+		"rt_moving_far",
 		"rt_moving_waiting",
 		"rt_thin_caster_copies",
 		"rt_thin_share_percent",
+		"rt_bounce_hits",
+		"rt_bounce_before_hit_percent",
+		"rt_bounce_in_hit_percent",
+		"rt_bounce_unlit_percent",
+		"rt_bounce_short_percent",
+		"rt_bounce_training_percent",
 		"cull_records",
 		"cull_records_drawn",
 		"cull_jobs",
@@ -233,6 +283,10 @@ inline Dictionary perf_features_get() {
 		"state_records_whole",
 		"state_records_left",
 		"cluster_jobs",
+		"cluster_jobs_tested",
+		"cluster_jobs_batched",
+		"cluster_pairs",
+		"cluster_pairs_tested",
 		"parts_tested",
 		"parts_drawn",
 		"parts_uncut",
@@ -241,22 +295,39 @@ inline Dictionary perf_features_get() {
 		"motion_in_prepass",
 		"motion_in_color",
 		"resolved_multimeshes",
+		"resolve_offered",
+		"resolve_left_surface",
+		"resolve_left_instance",
+		"resolve_left_material",
+		"resolve_left_waiting",
+		"resolve_left_buffers",
 		"shadow_views",
 		"shadow_views_masked",
+		"compute_shadow_ktris",
+		"compute_shadow_all_ktris",
+		"compute_camera_ktris",
+		"compute_camera_all_ktris",
 		"ground_searches_worker",
 		"ground_searches_kept",
 		"ground_searches_update",
 		"ground_pages_wanted",
 		"ground_requests",
+		"ground_tiles_updates",
+		"ground_tiles_hidden",
+		"ground_ledge_searches",
+		"water_light_sent",
+		"water_light_kept",
 		"sky_compute",
 		"sky_specialized",
 		"stochastic_filtering",
 		"height_field_draws",
+		"height_field_whole",
 		"height_field_ktris",
 		"shelter_idle",
 		"async_groups",
 		"async_beside",
 		"async_early",
+		"async_kept",
 		"textures_streamed",
 		"textures_mb",
 		"textures_full_mb",
@@ -276,18 +347,30 @@ inline Dictionary perf_features_get() {
 		"rt_plant_parts_merged",
 		"rt_plants_merged",
 		"rt_parts_swayed",
+		"rt_plant_groups",
+		"rt_plant_groups_caged",
+		"rt_plants_captured",
 		"shadow_cascades",
 		"shadow_thinned_records",
 		"ground_draws",
 		"ground_draws_page",
 		"ground_draws_split",
 		"ground_served_percent",
+		"far_shell_tiles",
+		"far_shell_tiles_worker",
+		"far_shell_tiles_waited",
+		"grass_tiles",
+		"grass_tiles_worker",
+		"grass_tiles_waited",
+		"cloud_bakes",
+		"cloud_bakes_drawn",
+		"cloud_bake_us",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER, std::memory_order_relaxed);
 	return counters;
 }

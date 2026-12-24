@@ -276,6 +276,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE 4096u // rendering/pathtracing/opacity_micromap_2state_sky_visibility (RT_SKY_VISIBILITY_RAY_FLAGS)
 #define RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS 8192u // rendering/pathtracing/cheap_camera_hits
 #define RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS 16384u // rendering/pathtracing/diffuse_hit_groups
+#define RT_MATERIAL_FEATURE_CACHE_BEFORE_HIT 524288u // rendering/pathtracing/radiance_cache_before_hit (raytracing_hit_object_inc.glsl)
 #define RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT 65536u // rendering/pathtracing/ser_thin_shadow_hint (rt_thin_shadow_vertex_filters())
 #define RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT 131072u // rendering/pathtracing/thin_shadow_share_by_throughput (rt_thin_shadow_vertex_share())
 
@@ -295,7 +296,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_PLIGHT_BOUNCE 28 // one sky / bounce ray a block of this many cells across (1, 2, 4); 0: none
 #define RT_PARAM_PLIGHT_TILE 29 // pixels a cell across (8, more at large sizes)
 #define RT_PARAM_LIGHT_VISIBILITY 30 // 1: light selection reads and feeds the light visibility memory (raytracing_lights_inc.glsl)
-#define RT_PARAM_RADIANCE_CACHE 31 // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce) (raytracing_radiance_cache_inc.glsl)
+#define RT_PARAM_RADIANCE_CACHE 31 // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce), plus radiance_cache_fine_levels (raytracing_radiance_cache_inc.glsl)
 #define RT_PARAM_BG_COLOR_R 32 // camera-ray background for color environments (linear, energy applied)
 #define RT_PARAM_BG_COLOR_G 33
 #define RT_PARAM_BG_COLOR_B 34

@@ -3300,8 +3300,9 @@ func _checks() -> void:
 	# Rocks (GrassField3D.obstacles): no blade roots inside a boulder, blades right up to its foot.
 	var rock := Vector4(c.x + 2.0, 0.0, c.y + 1.0, 0.7)
 	grass.obstacles = PackedVector4Array([rock])
-	for i in 3:
+	for i in 40: # The new tiles are filled on workers: the old ones stay until then.
 		grass.update_at(cam.global_position)
+		await get_tree().process_frame
 	var r_in := 0
 	var r_by := 0
 	for ch in grass.get_children(true):
@@ -5419,7 +5420,7 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "ground_searches_worker", "ground_searches_kept", "ground_searches_update"]
+const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept", "ground_searches_worker", "ground_searches_kept", "ground_searches_update", "ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept", "far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited", "grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()
@@ -5506,8 +5507,8 @@ func _time_raster() -> void:
 	var gpu := PackedFloat64Array()
 	var wall := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
-	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
 	var features_start := RenderingServer.get_perf_feature_counters()
+	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
 	for i in raster_time:
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()

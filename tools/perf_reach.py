@@ -50,6 +50,7 @@ GROUPS = (
 )
 WORDS = ("none", "known", "as_played", "uncounted", "picture")
 DEFINED = re.compile(r'GLOBAL_DEF\w*\(\s*(?:PropertyInfo\(\s*Variant::BOOL,\s*)?"(rendering/[^"]+)"[^;]*?,\s*(true|false)\s*\)\s*;')
+NUMBER = re.compile(r'GLOBAL_DEF\w*\(\s*PropertyInfo\(\s*Variant::(?:INT|FLOAT),\s*"(rendering/[^"]+)"[^;]*?,\s*(-?[\d.]+)f?\s*\)\s*;')
 KEY_VALUE = re.compile(r"(\w+)=(-?\d+)")
 
 
@@ -59,8 +60,9 @@ def load():
 
 
 def switches(root):
-    """Each boolean setting of GROUPS and whether it is on by default."""
+    """Each boolean setting of GROUPS and whether it is on by default, and each number of them and whether it isn't 0."""
     out = {}
+    numbers = {}
     for top in ("servers", "modules", "scene", "drivers", "core"):
         for directory, _dirs, files in os.walk(os.path.join(root, top)):
             for name in files:
@@ -73,7 +75,10 @@ def switches(root):
                 for m in DEFINED.finditer(text):
                     if m.group(1).startswith(GROUPS):
                         out[m.group(1)] = m.group(2) == "true"
-    return out
+                for m in NUMBER.finditer(text):
+                    if m.group(1).startswith(GROUPS):
+                        numbers[m.group(1)] = float(m.group(2)) != 0.0
+    return out, numbers
 
 
 def engine_counters(root):
@@ -84,16 +89,16 @@ def engine_counters(root):
 
 def check_static(root):
     features = load()
-    on = switches(root)
+    on, numbers = switches(root)
     have = engine_counters(root)
     problems = []
     for setting, default in sorted(on.items()):
         if default and setting not in features:
             problems.append("%s is on by default and has no entry: name its counter, or say why there is none" % setting)
-    for setting, entry in features.items():
-        if setting not in on:
+    for setting, entry in features.items():  # A number (a budget) may have an entry; it isn't asked for one.
+        if setting not in on and setting not in numbers:
             problems.append("%s: no such setting" % setting)
-        elif not on[setting]:
+        elif not on.get(setting, numbers.get(setting)):
             problems.append("%s is off by default: take its entry out" % setting)
         for word in entry:
             if word not in WORDS and word not in SCENES:

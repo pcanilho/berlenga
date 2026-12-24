@@ -41,7 +41,8 @@
 #                       matches dense ones, and far relief is neither drawn nor diced (tools/dice_fade_gate.py); then
 #                       docs/bench/leaf_cover: the depth prepass and the colour passes cover the same leaves; then
 #                       docs/bench/material_switches on the three renderers: every StandardMaterial3D switch flipped,
-#                       failing on any shader error; then docs/bench/pairing: moving objects are paired with the lights, probes
+#                       failing on any shader error; then docs/bench/copy_levels: small copies of a big mesh draw the
+#                       levels their size calls for (tools/copy_levels.py); then docs/bench/pairing: moving objects are paired with the lights, probes
 #                       and decals brute force finds; then docs/bench/pending_hit_groups: a hand-written shader's surface
 #                       keeps its look while its path tracing hit group compiles; then docs/bench/pipeline_precompile: a
 #                       first launch builds the project's pipeline list at start-up; then docs/bench/grass headless with
@@ -389,6 +390,26 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			result PASS "smoke MultiMesh shadows ${shot%%|*} (appends remapped)"
 		fi
 	done
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/shadow_receivers/project.godot ]; then
+	echo "== smoke: sun shadow casters nobody sees the shadow of, left out on both renderers (lavapipe)"
+	# The same frames with them and without, the camera walking and turning: past the 0.25 m that a kept cascade allows for at
+	# least, and in fog, which reads the shadows in the air.
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|Error compiling|^FAIL'
+	bench_snapshot docs/bench/shadow_receivers
+	for shot in "mobile|--speed=0.4 --turn=3" "mobile|--fog --sun=12" "forward_plus|--turn=1"; do
+		args=${shot#*|}; name=smoke_shadow_receivers_${shot%%|*}$(echo "$args" | tr -dc 'a-z')
+		launch_watched 600 300 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path docs/bench/shadow_receivers --rendering-driver vulkan \
+			--rendering-method ${shot%%|*} --resolution 320x180 --fixed-fps 30 -- --frames=24 $args
+		rc=$?
+		if [ $rc -ne 0 ] || ! grep -q '^PASS' "$OUT/$name.log"; then
+			grep -E "$BAD|SHADOW_RECEIVERS" "$OUT/$name.log" | head -8; result FAIL "smoke shadow receivers $shot (rc=$rc; see $OUT/$name.log)"
+		else
+			result PASS "smoke shadow receivers $shot"
+		fi
+	done
+	bench_restore docs/bench/shadow_receivers
 fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/project.godot ]; then
@@ -885,17 +906,16 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/plant_pose/project.godot ]; then
-	echo "== smoke: plants in wind, raster against path traced (lavapipe)"
-	# 24 Dec: past the capture memory budget a bamboo's culms bent and its leaf sprays stood still beside them.
+	echo "== smoke: a plant that changes from its capture to its cage (lavapipe)"
+	# 24 Dec: a bamboo 8 m away jumped by 5 px on the frame it changed over.
 	bench_snapshot docs/bench/plant_pose
-	timeout 1500 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/plant_pose --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 -- --out="$OUT" > "$OUT/smoke_plant_pose.log" 2>&1
-	timeout 600 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/plant_pose --audio-driver Dummy --rendering-driver vulkan --resolution 320x180 --fixed-fps 30 -- --many=5 >> "$OUT/smoke_plant_pose.log" 2>&1
+	timeout 900 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/plant_pose --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 -- --changeover=picture --frames=8 > "$OUT/smoke_plant_changeover.log" 2>&1
 	bench_restore docs/bench/plant_pose
-	grep '^POSE pt' "$OUT/smoke_plant_pose.log"
-	if grep -q '^POSE PASS' "$OUT/smoke_plant_pose.log" && grep -q '^POSE MANY done' "$OUT/smoke_plant_pose.log" && ! grep -qE "^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE" "$OUT/smoke_plant_pose.log"; then
-		result PASS "smoke plants in wind (culms and leaf sprays where raster has them, captured and caged, with and without slots)"
+	grep '^POSE changeover' "$OUT/smoke_plant_changeover.log"
+	if grep -q '^POSE PASS' "$OUT/smoke_plant_changeover.log" && ! grep -qE "^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE" "$OUT/smoke_plant_changeover.log"; then
+		result PASS "smoke plant changeover (it eases onto its cage in even steps)"
 	else
-		result FAIL "smoke plants in wind (see $OUT/smoke_plant_pose.log and pt_*.png there)"
+		result FAIL "smoke plant changeover (see $OUT/smoke_plant_changeover.log)"
 	fi
 fi
 
@@ -1035,6 +1055,26 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke material switches:$s_fail (see $OUT/smoke_switches_*.log)"
 	else
 		result PASS "smoke material switches ($(grep -o 'switches=[0-9]*' "$OUT/smoke_switches_forward_plus.log") on 3 renderers)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/copy_levels/project.godot ]; then
+	echo "== smoke: small copies of a big mesh take their own levels of detail (lavapipe)"
+	bench_snapshot docs/bench/copy_levels
+	c_fail=""
+	for size in built scaled; do
+		log="$OUT/smoke_copy_levels_$size.log"
+		launch_watched 600 300 "$log" "^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD BERLENGA_MM_CULL_STATS=1 xvfb-run -a "$GODOT" \
+			--path docs/bench/copy_levels --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 640x360 -- --$size
+		rc=$?
+		{ [ $rc -eq 0 ] && grep -q '^COPY_LEVELS done' "$log"; } || c_fail="$c_fail $size(rc=$rc)"
+	done
+	bench_restore docs/bench/copy_levels
+	[ -z "$c_fail" ] && { python3 tools/copy_levels.py "$OUT/smoke_copy_levels_built.log" "$OUT/smoke_copy_levels_scaled.log" || c_fail=" more triangles"; }
+	if [ -n "$c_fail" ]; then
+		result FAIL "smoke copy levels:$c_fail (see $OUT/smoke_copy_levels_*.log)"
+	else
+		result PASS "smoke copy levels (small copies of a big mesh draw what the same stones built small do)"
 	fi
 fi
 
@@ -1249,6 +1289,9 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
 	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1
 	run_suite vegetation VEG docs/bench/vegetation 1
+	# Surveyed trees are drawn once where the streamed ones pass to the far ones, whoever moves (24 Dec).
+	BENCH_TEST="--forest --test --res=160x90" run_suite survey_forest SURVEY_FOREST docs/bench/survey_terrain 1
+	BENCH_TEST="--forest --test --no-tail --res=160x90" run_suite survey_forest_no_tail SURVEY_FOREST docs/bench/survey_terrain 1
 	run_suite grass GRASS docs/bench/grass 0
 	run_suite mist MIST docs/bench/mist 0
 	# Trees under snow, ice and avalanches: a change to the branches' stiffness on 1 December left them nearly rigid under

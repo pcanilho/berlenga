@@ -301,6 +301,22 @@ triangles are too large and 54 whose meshlets were still being built stay with t
 
 No GPU time is known yet.
 
+### What it reaches in the meadow
+
+Counted with `COMPUTE_RASTER_REACH` ([perf-feature-audit.md](perf-feature-audit.md)) in the bamboo meadow, 640x360 on
+lavapipe, thousand triangles of the records the GPU's cull kept:
+
+| | shadows, in compute | of all | depth prepass, in compute | of all |
+|---|---|---|---|---|
+| as first built | 31,686 | 37,078 (85%) | 11,983 | 13,898 (86%) |
+| coarser levels of the heaviest meshes too | 33,311 | 37,078 (90%) | 12,328 | 13,890 (89%) |
+| levels up to 262,144 triangles | 35,691 | 37,453 (95%) | 13,854 | 14,041 (99%) |
+
+Five tree meshes of 77,000 to 259,000 triangles had been left out whole: a mesh over 65,536 got no meshlets at all, though
+most of its levels are lighter. The largest tree's take an estimated 4 MB with all its levels, 6 MB with what the depth
+prepass needs. What stays with the hardware is mostly triangles over the size limit (1,393 of the shadows'), which it
+draws faster. The second row's still differs from the first's in one pixel of 230,400, by 8 of 255.
+
 ### Sources
 
 - Wihlidal, "Nanite GPU-Driven Materials", GDC 2024 (bins; read through the notes at scthe.github.io).

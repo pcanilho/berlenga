@@ -45,6 +45,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_shader_container.h"
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 
@@ -788,8 +789,8 @@ RID shader_from_spirv_cached(Context *c, const Vector<uint8_t> &p_spirv) {
 }
 
 // SHARED PIPELINES: every grid's context asks for the same ~120 pipelines. Built once a process (on the render
-// thread, by SPIR-V hash) and kept while any Flow node holds the library (FlowBackend::release_library frees them),
-// so a second grid, or a grid made again after PhysXFlow3D.idle_release, starts without building them: on the
+// thread, by SPIR-V hash) and kept until the engine closes, so a second grid, a grid made again after
+// PhysXFlow3D.idle_release, or a scene with fire that is freed and loaded again starts without building them: on the
 // cloud's software Vulkan that first step took over a second.
 struct SharedPipeline {
 	RID shader;
@@ -797,6 +798,8 @@ struct SharedPipeline {
 };
 HashMap<uint64_t, SharedPipeline> shared_pipelines;
 RenderingDevice *shared_rd = nullptr;
+std::atomic<int> shared_built = 0;
+std::atomic<int> shared_reused = 0;
 
 NvFlowComputePipeline *NV_FLOW_ABI createComputePipeline(NvFlowContext *p_context, const NvFlowComputePipelineDesc *p_desc) {
 	Context *c = ctx(p_context);
@@ -845,6 +848,7 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 			p->shader = found->shader;
 			p->pipeline = found->pipeline;
 			p->shared = true;
+			shared_reused++;
 		} else {
 			p->shader = shader_from_spirv_cached(c, p->spirv);
 			if (p->shader.is_valid()) {
@@ -853,6 +857,7 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 			if (share && p->pipeline.is_valid()) {
 				shared_rd = c->rd;
 				shared_pipelines.insert(key, { p->shader, p->pipeline });
+				shared_built++;
 				p->shared = true;
 			}
 		}
@@ -1295,6 +1300,11 @@ void free_shared_pipelines() {
 	}
 	shared_pipelines.clear();
 	shared_rd = nullptr;
+}
+
+void get_shared_counts(int &r_built, int &r_reused) {
+	r_built = shared_built;
+	r_reused = shared_reused;
 }
 
 Stats get_stats(Context *p_context) {

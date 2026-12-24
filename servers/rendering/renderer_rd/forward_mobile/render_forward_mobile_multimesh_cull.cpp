@@ -62,6 +62,9 @@ void RenderForwardMobile::_mm_cull_init() {
 	c.pipeline_order = rd->compute_pipeline_create(c.shader.version_get_shader(c.shader_version, 2));
 	c.first_instance = rd->has_feature(RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE);
 
+	c.receiver_buffer = rd->storage_buffer_create(sizeof(MultiMeshCull::ReceiverMask) * MultiMeshCull::RECEIVER_MASK_MAX);
+	rd->set_resource_name(c.receiver_buffer, "MM cull shadow receivers");
+
 	// Set 2 (_mm_cull_dispatch()): no depth pyramid (Job.flags never asks for it), the UBO's enabled 0.
 	c.occlusion_buffer = rd->uniform_buffer_create(80, zero);
 }
@@ -69,7 +72,7 @@ void RenderForwardMobile::_mm_cull_init() {
 void RenderForwardMobile::_mm_cull_free() {
 	MultiMeshCull &c = mm_cull;
 	RD *rd = RD::get_singleton();
-	const RID owned[] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.occlusion_buffer, c.no_list_buffer };
+	const RID owned[] = { c.job_buffer, c.list_buffer, c.counter_buffer, c.command_buffer, c.command_counter_buffer, c.receiver_buffer, c.occlusion_buffer, c.no_list_buffer };
 	for (const RID &r : owned) {
 		if (r.is_valid()) {
 			rd->free_rid(r);
@@ -113,10 +116,18 @@ void RenderForwardMobile::_mm_cull_begin() {
 			bands += (b ? "," : "") + itos(per_band[b]);
 		}
 		uint64_t triangles[2] = {}; // the camera's, the shadow views'
+		LocalVector<uint64_t> view_triangles;
+		view_triangles.resize_initialized(c.stat_views.size() + 1);
 		for (uint32_t i = 0; i < c.commands_dispatched; i++) {
-			triangles[c.command_shadow[i]] += uint64_t(c.commands[i * 5] / 3) * kept[c.command_counters[i]] * c.command_parts[i];
+			const uint64_t count = uint64_t(c.commands[i * 5] / 3) * kept[c.command_counters[i]] * c.command_parts[i];
+			triangles[c.command_shadow[i] ? 1 : 0] += count;
+			view_triangles[c.command_shadow[i]] += count;
 		}
-		print_line(vformat("MM_CULL mobile jobs=%d commands=%d instances=%d drawn=%d bands=%s camera_triangles=%d shadow_triangles=%d", c.jobs_dispatched, c.commands_dispatched, total, drawn, bands, triangles[0], triangles[1]));
+		String views;
+		for (uint32_t v = 0; v < c.stat_views.size(); v++) {
+			views += vformat("%s%s%s:%d", v ? "," : "", c.stat_views[v].x > 0.0 ? vformat("%.0fm", c.stat_views[v].x) : String("lamp"), c.stat_views[v].y > 0.0 ? "/kept" : "", view_triangles[v + 1]);
+		}
+		print_line(vformat("MM_CULL mobile jobs=%d commands=%d instances=%d drawn=%d bands=%s camera_triangles=%d shadow_triangles=%d shadow_views=%s", c.jobs_dispatched, c.commands_dispatched, total, drawn, bands, triangles[0], triangles[1], views));
 	}
 	if (c.perf_counted) {
 		multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws);
@@ -173,6 +184,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 			u.append_id(own[i]);
 			uniforms.push_back(u);
 		}
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 8, c.receiver_buffer));
 		c.frame_set = rd->uniform_set_create(uniforms, c.shader.version_get_shader(c.shader_version, 0), 0);
 	}
 	c.job_needed = 0;
@@ -185,6 +197,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 	c.commands.clear();
 	c.command_counters.clear();
 	c.command_shadow.clear();
+	c.stat_views.clear();
 	c.command_parts.clear();
 	c.job_of.clear();
 	c.list_used = 0;
@@ -234,6 +247,46 @@ void RenderForwardMobile::_mm_cull_set_view(const Projection &p_projection, cons
 	c.view_shadow_texel = (p_shadow && p_scene_data) ? p_scene_data->shadow_texel : 0.0f;
 	c.view_id++;
 	c.view_valid = true;
+	if (p_shadow) {
+		c.stat_views.push_back(Vector2(orthogonal ? 2.0 / p_projection.columns[0][0] : 0.0, c.view_camera_free ? 1.0 : 0.0));
+	}
+}
+
+bool RenderForwardMobile::shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const {
+	return _mm_cull_enabled() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_receiver_mask");
+}
+
+// The sun cascades' receiver grids for this frame's shadow views: a record whose shadow lands on nothing the camera sees
+// is not drawn (Bittner et al. 2011). Forward+ marks its grids from the depth prepass (_mm_receiver_masks_build()); here the
+// culling marks them from the boxes of what it kept (RendererSceneCull::_cull_hidden_shadow_casters()).
+void RenderForwardMobile::_mm_receiver_masks_upload(const RenderDataRD *p_render_data) {
+	MultiMeshCull &c = mm_cull;
+	c.receiver_mask_owner.clear();
+	if (c.receiver_buffer.is_null()) {
+		return;
+	}
+	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
+	for (const int &index : p_render_data->directional_shadows) {
+		const RenderShadowData &rsd = p_render_data->render_shadows[index];
+		if (!rsd.receiver_masked || rsd.receiver_grid == nullptr || c.receiver_mask_owner.size() == MultiMeshCull::RECEIVER_MASK_MAX) {
+			continue;
+		}
+		const Projection projection = light_storage->light_instance_get_shadow_camera(rsd.light, rsd.pass);
+		MultiMeshCull::ReceiverMask mask;
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(light_storage->light_instance_get_shadow_transform(rsd.light, rsd.pass).affine_inverse(), mask.to_light);
+		mask.extent[0] = 1.0 / projection.columns[0][0];
+		mask.extent[1] = 1.0 / projection.columns[1][1];
+		mask.extent[2] = 0.0f; // (The receivers are grown already.)
+		mask.extent[3] = 0.0f;
+		memcpy(mask.grid, rsd.receiver_grid, sizeof(mask.grid));
+		RD::get_singleton()->buffer_update(c.receiver_buffer, c.receiver_mask_owner.size() * sizeof(mask), sizeof(mask), &mask);
+		c.receiver_mask_owner.push_back(&rsd);
+	}
+}
+
+uint32_t RenderForwardMobile::_mm_receiver_mask_of(const RenderShadowData *p_shadow_data) const {
+	const int64_t mask = p_shadow_data ? mm_cull.receiver_mask_owner.find(p_shadow_data) : -1;
+	return mask < 0 ? 0xFFFFFFFF : uint32_t(mask);
 }
 
 bool RenderForwardMobile::_mm_cull_record_ranges(const GeometryInstanceForwardMobile *p_instance) const {
@@ -302,6 +355,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		}
 		const float scale = inst->lod_model_scale * inst->lod_bias;
 		const float drop_scale = _lod_drop_scale(inst);
+		const float record_scale = inst->lod_far_record_scale();
 		// mesh_surface_get_lod()'s pick at the farthest point. A level with a negative edge length is shadow-only:
 		// shadow views take it, camera views skip it, as _fill_render_list() does.
 		const float far_distance = MAX(float(c.view_eye.distance_to(far_point)) * c.view_lod_multiplier, c.view_lod_floor);
@@ -312,7 +366,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 			if (edge < 0.0f && !c.view_shadow_lod) {
 				continue;
 			}
-			if (mesh_storage->mesh_surface_get_lod_start(draw_surface, l, scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor) > far_distance) {
+			if (mesh_storage->mesh_surface_get_lod_start(draw_surface, l, scale * record_scale, c.view_lod_threshold, drop_scale * record_scale, c.view_lod_multiplier, c.view_lod_floor) > far_distance) {
 				break;
 			}
 			far_lod = l;
@@ -431,7 +485,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		}
 		job.lod_edge[MM_CULL_MAX_BANDS - 1] = c.view_lod_floor;
 		job.reject_offset = 0xFFFFFFFF;
-		job.receiver_mask = 0xFFFFFFFF;
+		job.receiver_mask = c.view_shadow ? c.view_receiver_mask : 0xFFFFFFFF;
 		job.visible_base = 0xFFFFFFFF;
 		job.views = 0;
 		if (c.view_shadow_texel > 0.0f && layout.shadow_thin_width > 0.0f) {
@@ -467,7 +521,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		c.commands.push_back(0);
 		c.commands.push_back(b * job.count * MAX(part_count, 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
-		c.command_shadow.push_back(c.view_shadow ? 1 : 0);
+		c.command_shadow.push_back(c.view_shadow ? c.stat_views.size() : 0);
 		c.command_parts.push_back(part_count ? RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], job.assembly[2], b), job.assembly[3]) : 1);
 	}
 	r_list_offset = job.list_offset;

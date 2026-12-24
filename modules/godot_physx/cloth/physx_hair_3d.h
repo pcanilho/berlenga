@@ -252,6 +252,8 @@ class PhysXHair3D : public Node3D {
 	void _groom_changed();
 	void _queue_build();
 	void _build();
+	int _card_samples(const PackedInt32Array &p_counts) const; // points a card, 0 without cards
+	bool _cards_ready() const;
 	void _clear();
 	void _make_material();
 	void _step(double p_delta);

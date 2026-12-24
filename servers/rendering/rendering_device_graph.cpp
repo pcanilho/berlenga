@@ -2016,6 +2016,11 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 	}
 	// Each group's fork (the level after its last main queue producer) and join (the level of its first main queue
 	// reader), and whether it depends on another group.
+	int32_t producer_by_group[ASYNC_GROUP_MAX][2] = {}; // The last edge into it from another group, for the stats.
+	int32_t fork_by[ASYNC_GROUP_MAX] = {};
+	int32_t join_by[ASYNC_GROUP_MAX] = {};
+	// The stats' details, for two frames in a row: some passes take turns by even and odd frames.
+	const bool stats_details_frame = stats_overlap_details && (stats_frames + 1) % stats_interval <= 1;
 	const auto find_forks_and_joins = [&](bool *r_group_valid) {
 		for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
 			group_fork[g] = 0;
@@ -2032,10 +2037,18 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 				if (from_group != to_group) {
 					if (from_group >= 0 && to_group >= 0) {
 						r_group_valid[to_group] = false;
+						producer_by_group[to_group][0] = i;
+						producer_by_group[to_group][1] = node.command_index;
 					} else if (to_group >= 0) {
-						group_fork[to_group] = MAX(group_fork[to_group], command_levels[i] + 1);
+						if (command_levels[i] + 1 > group_fork[to_group]) {
+							group_fork[to_group] = command_levels[i] + 1;
+							fork_by[to_group] = i;
+						}
 					} else {
-						group_join[from_group] = MIN(group_join[from_group], command_levels[node.command_index]);
+						if (command_levels[node.command_index] < group_join[from_group]) {
+							group_join[from_group] = command_levels[node.command_index];
+							join_by[from_group] = node.command_index;
+						}
 					}
 				}
 				adjacency_list_index = node.next_list_index;
@@ -2055,6 +2068,18 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 				if (group_used[g] && (!group_valid[g] || group_fork[g] > group_join[g])) {
 					group_used[g] = false;
 					changed = true;
+					perf_feature_add(PERF_ASYNC_KEPT, 1);
+					if (stats_details_frame) {
+						const auto label_of = [&](int32_t p_index) -> String {
+							const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[p_index]]);
+							return vformat("%s (command %d, type %d, level %d, group %d)", command->label_index >= 0 ? String::utf8(&command_label_chars[command_label_offsets[command->label_index]]) : String("?"), p_index, command->type, command_levels[p_index], command_groups[p_index]);
+						};
+						if (!group_valid[g]) {
+							print_line(vformat("Render graph async group %d kept on the main queue: %s waits for %s, on another async queue.", g, label_of(producer_by_group[g][1]), label_of(producer_by_group[g][0])));
+						} else {
+							print_line(vformat("Render graph async group %d kept on the main queue: it waits for %s, after %s waits for it.", g, label_of(fork_by[g]), label_of(join_by[g])));
+						}
+					}
 					for (uint32_t i = 0; i < command_count; i++) {
 						if (command_groups[i] == int8_t(g)) {
 							command_groups[i] = -1;
@@ -2725,14 +2750,14 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 		stats_async_frames += any_group ? 1 : 0;
 		stats_async_scope_frames += group_used[ASYNC_GROUP_SCOPE] ? 1 : 0;
 		stats_lighting_frames += group_used[ASYNC_GROUP_SCOPE_FOG] || group_used[ASYNC_GROUP_SCOPE_SCREEN] ? 1 : 0;
-		if (stats_overlap_details && (stats_frames + 1) % 120 == 0 && frame_overlap) {
+		if (stats_details_frame && frame_overlap) {
 			String forks;
 			for (uint32_t g = 0; g < ASYNC_GROUP_MAX; g++) {
 				forks += group_used[g] ? vformat(" %d:%d%s", g, group_fork[g], (early_mask & (1u << g)) ? String("e") : (early_reason[g] ? String::chr(early_reason[g]) : String())) : String();
 			}
 			print_line(vformat("Render graph frame overlap: tail mark %d, tail cut %d of %d levels, previous tail %s, late groups %x, group forks (e = early, else why not: p/l producer not a leading copy, c producer or t group touches the previous tail, digit: that previous late group)%s", frame_tail_command_index, tail_cut == UINT32_MAX ? -1 : int64_t(tail_cut), level_count, previous_tail_valid ? "valid" : "none", late_groups, forks));
 		}
-		if (stats_overlap_details && (stats_frames + 1) % 120 == 0) {
+		if (stats_details_frame) {
 			// The labels of the async scope's commands, and of the main queue commands its fork and join enclose.
 			const auto label_of = [&](uint32_t p_command_index) -> String {
 				const RecordedCommand *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[p_command_index]]);
@@ -4677,7 +4702,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 					_census_print();
 				}
 			}
-			if (stats_logging && ++stats_frames % 120 == 0) {
+			if (stats_logging && ++stats_frames % stats_interval == 0) {
 				print_line(vformat("Render graph: %d frames, %d planned (%.1f segments each, %d with async compute, %d with the async scope beside %.1f of %.1f main queue levels, %d with the scope kept on the main queue, %d with fog or screen-space groups, %d commands moved beside groups, forks moved past %d copy or dispatch levels, %d frames with the structure builds kept on the main queue, %d groups started beside the previous frame's tail, %d leading copies moved before them), %d KB recorded per planned frame, recording %.3f ms per frame (segments busy %.3f ms).",
 						stats_frames, stats_planned_frames, stats_planned_frames ? double(stats_segments) / stats_planned_frames : 0.0, stats_async_frames, stats_async_scope_frames,
 						stats_async_scope_frames ? double(stats_async_scope_levels) / stats_async_scope_frames : 0.0, stats_async_scope_frames ? double(stats_levels) / stats_async_scope_frames : 0.0, stats_async_scope_missed, stats_lighting_frames, stats_fill_moved, stats_quiet_levels, stats_builds_kept, stats_early_groups, stats_hoisted_commands,

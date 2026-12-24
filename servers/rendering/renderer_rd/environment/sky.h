@@ -277,6 +277,12 @@ public:
 		LocalVector<RD::Uniform> ring_uniforms[2];
 		RID ring_uniform_buffer[2];
 		uint32_t ring_index = 0;
+		// The reprojected screen passes' own set and copy of the UBO, a pair per ring entry: they need values the frame's other
+		// sky passes do not. Written into the shared buffer, those values had to wait for the radiance map's band, which
+		// reads it on another async queue, and the frame graph took the screen passes off theirs.
+		RID ring_screen_uniform_set[2];
+		LocalVector<RD::Uniform> ring_screen_uniforms[2];
+		RID ring_screen_uniform_buffer[2];
 		RID fog_uniform_set;
 		RID fog_texture; // fog_uniform_set's texture (or the default one), for the compute variants.
 		RID default_fog_uniform_set;

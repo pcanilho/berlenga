@@ -1248,9 +1248,12 @@ private:
 	BarkSet moss_set;
 	// The bark and moss sets depend on the bark kind alone: built once in the process and shared by
 	// every generator (each new generator rebuilt them, about half a second a kind).
-	static BarkSet shared_bark_sets[BARK_MAX + 1]; // BARK_MAX: the moss set.
+	static constexpr int SHARED_MOSS = BARK_MAX; // The slots after the barks'.
+	static constexpr int SHARED_LICHEN = BARK_MAX + 1; // One texture, as its albedo.
+	static constexpr int SHARED_SLOTS = BARK_MAX + 2;
+	static BarkSet shared_bark_sets[SHARED_SLOTS];
 	static Mutex shared_bark_mutex;
-	static Ref<Texture2D> loaded_bark_textures[(BARK_MAX + 1) * 3]; // Copies from loaded sets, by _tree_bark_texture.
+	static Ref<Texture2D> loaded_bark_textures[SHARED_SLOTS * 3]; // Copies from loaded sets, by _tree_bark_texture.
 	static bool _shared_bark_get(int p_slot, BarkSet &r_set);
 	static void _shared_bark_put(int p_slot, BarkSet &r_set);
 	const BarkSet &_moss_set();

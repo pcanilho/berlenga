@@ -51,6 +51,15 @@
 			"cluster_jobs": 100
 		}
 	},
+	"rendering/gpu_driven/cluster_culling_batched": {
+		"meadow_raster": {
+			"cluster_jobs_batched/cluster_jobs_tested": 1,
+			"cluster_pairs/cluster_pairs_tested": 20
+		},
+		"valley_raster": {
+			"cluster_jobs_batched/cluster_jobs_tested": 1
+		}
+	},
 	"rendering/gpu_driven/cluster_culling_mobile": {
 		"uncounted": "Mobile: the same cull_*, mesh_parts and state_* counters, but no sentinel launch runs on Mobile yet"
 	},
@@ -149,7 +158,9 @@
 		}
 	},
 	"rendering/gpu_driven/shadow_compute_raster": {
-		"uncounted": "draws taken of draws"
+		"meadow_raster": {
+			"compute_shadow_ktris/compute_shadow_all_ktris": 0.85
+		}
 	},
 	"rendering/gpu_driven/shadow_receiver_mask": {
 		"meadow_raster": {
@@ -542,13 +553,15 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/tet_cage_async_build": {
-		"uncounted": "waits for tet_cages, which is off"
+		"uncounted": "how long cages take to come: cages_queued under RT_MEM_STATS"
 	},
 	"rendering/pathtracing/tet_cage_lod": {
-		"uncounted": "waits for tet_cages, which is off"
+		"uncounted": "copies at each level: RT_CAGE_LOD_STATS"
 	},
 	"rendering/pathtracing/thin_shadow_share_by_throughput": {
-		"uncounted": "the ray cost view"
+		"meadow_pt": {
+			"rt_thin_caster_copies": 100000
+		}
 	},
 	"rendering/pathtracing/tiny_far_cull": {
 		"meadow_pt": {
@@ -579,6 +592,11 @@
 		},
 		"valley_pt": {
 			"rt_reordering": 1
+		}
+	},
+	"rendering/pathtracing/vertex_capture_triangle_budget": {
+		"meadow_pt": {
+			"rt_plant_groups_caged/rt_plant_groups": 0.7
 		}
 	},
 	"rendering/pathtracing/volumetric_fog_shadows": {
