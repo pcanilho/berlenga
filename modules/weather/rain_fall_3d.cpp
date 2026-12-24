@@ -128,7 +128,7 @@ vec3 rain_splash_box(vec4 p_state, float p_margin) {
 	if (right <= left || top <= 0.0) {
 		return vec3(0.0); // All of it has landed.
 	}
-	return vec3(max(left - p_margin, -0.5 * sh.y), min(right + p_margin, 0.5 * sh.y), min(top + p_margin, sh.z));
+	return vec3(max(left - p_margin, -0.5 * sh.y), min(right + p_margin, 0.5 * sh.y), water ? top + p_margin : min(top + p_margin, sh.z)); // a jet's round tip stands over its height
 }
 )";
 
@@ -332,7 +332,9 @@ void start() {
 	uint s = rain_hash(INDEX * 7919u + RANDOM_SEED);
 	// Shown while its share of the drops is within ratio: in order, so the drops shown are the first ones and the rest
 	// can sleep (GPUParticles3D.active_amount).
-	vec4 c = vec4(0.0, -0.5, rain_rand(s + 9u), (float(INDEX) + 0.5) / slots);
+	// One of 1024 throws: exact in a half float, which Compatibility hands the material (another seed is another splash than
+	// the one the quad was made for).
+	vec4 c = vec4(0.0, -0.5, (floor(rain_rand(s + 9u) * 1024.0) + 0.5) / 1024.0, (float(INDEX) + 0.5) / slots);
 	vec3 p;
 	vec3 v;
 	rain_spawn(c, p, v, s, false);
