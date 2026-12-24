@@ -1844,6 +1844,14 @@ bool MeshStorage::_cluster_build_read(ClusterBuild *p_build) {
 	}
 	ERR_FAIL_COND_V(int64_t(s->lod_count) != p_build->data.lods.size(), false);
 	p_build->arrays = ClusterBuild::ARRAYS_READING;
+	// Counted before the first is asked for: a request that finds no staging memory waits for the device, and earlier
+	// parts land inside that call.
+	for (const RID &buffer : buffers) {
+		p_build->reads_pending += buffer.is_valid() ? 1 : 0;
+	}
+	if (p_build->reads_pending == 0) {
+		return false;
+	}
 	for (uint32_t part = 0; part < buffers.size(); part++) {
 		if (buffers[part].is_null()) {
 			continue;
@@ -1853,9 +1861,8 @@ bool MeshStorage::_cluster_build_read(ClusterBuild *p_build) {
 			s->cluster_build = 0;
 			return false;
 		}
-		p_build->reads_pending++;
 	}
-	return p_build->reads_pending > 0;
+	return true;
 }
 
 void MeshStorage::_cluster_build_read_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part) {
@@ -2925,13 +2932,14 @@ void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
 		if (!s->cluster_dag && !s->cluster_build) {
 			continue;
 		}
-		// A build still queued gives its arrays; one a worker has may be dropping them, so its surface is read back.
+		// A build still queued gives its arrays if it holds them; else, or when a worker has it and may be dropping them,
+		// the surface is read back.
 		bool hierarchy = s->cluster_dag;
 		const ClusterBuild *queued = nullptr;
 		if (!hierarchy) {
 			for (const ClusterBuild *build : cluster_build_queue) {
 				if (build->id == s->cluster_build && build->lod) {
-					queued = build;
+					queued = build->arrays == ClusterBuild::ARRAYS_HELD ? build : nullptr;
 					hierarchy = true;
 				}
 			}
@@ -3125,6 +3133,15 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 			buffers.push_back(s.lods[l].index_buffer);
 		}
 	}
+	// Counted before the first is asked for, as in _cluster_build_read().
+	for (const RID &buffer : buffers) {
+		r.pending += buffer.is_valid() ? 1 : 0;
+	}
+	if (r.pending == 0) {
+		foliage_readbacks.erase(id);
+		waits_for = 0;
+		return;
+	}
 	for (int part = 0; part < int(buffers.size()); part++) {
 		if (buffers[part].is_null()) {
 			continue;
@@ -3133,16 +3150,9 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 			// Nothing will land for it: no foliage hierarchy (pages keep none for this surface).
 			ERR_PRINT("Clusters: reading the surface back failed; it draws without them.");
 			waits_for = 0;
-			if (r.pending == 0) {
-				foliage_readbacks.erase(id);
-			}
+			foliage_readbacks.erase(id); // Parts still under way find nobody.
 			return;
 		}
-		r.pending++;
-	}
-	if (r.pending == 0) {
-		foliage_readbacks.erase(id);
-		waits_for = 0;
 	}
 }
 
