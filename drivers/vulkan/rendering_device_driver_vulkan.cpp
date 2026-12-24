@@ -4933,8 +4933,14 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 		SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, static_cast<OS_Android *>(OS::get_singleton())->get_native_window());
 		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, _swappy_get_swap_interval(swap_chain));
 
+		// V-Sync off: frames as fast as they come, which is also how a benchmark sees what one takes.
+		const bool paced = present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR;
+		SwappyVk_enableFramePacing(swap_chain->vk_swapchain, paced);
+		SwappyVk_enableBlockingWait(swap_chain->vk_swapchain, paced);
+
 		bool swappy_enabled = false;
-		static_cast<OS_Android *>(OS::get_singleton())->set_frame_pacer_asks_frame_rate(SwappyVk_isEnabled(swap_chain->vk_swapchain, &swappy_enabled) && swappy_enabled);
+		SwappyVk_isEnabled(swap_chain->vk_swapchain, &swappy_enabled);
+		static_cast<OS_Android *>(OS::get_singleton())->set_frame_pacer_asks_frame_rate(swappy_enabled && paced);
 
 		enum SwappyModes {
 			PIPELINE_FORCED_ON,
