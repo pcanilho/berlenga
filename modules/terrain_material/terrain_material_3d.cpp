@@ -3208,13 +3208,11 @@ void fragment() {
 	// pixels whose projection looks most along it (as below, where the pages are read). The bake pass draws both sides
 	// of every face, so without this the camera's first face in the slab was as often a back face, the far wall of a
 	// gully or another fold, and the faces that read the page found another face's depth.
-	if (IN_BAKE_PASS && mod(terrain_vt_params2.w, 2.0) > 0.5 && INV_VIEW_MATRIX[2].y < 0.5) {
-		// A guard band of faces that look nearly as much along it (an atlas's gutter): the filter's footprint of a pixel
-		// at the edge of its side's faces finds them baked.
-		float bk_along = dot(tm_pn, INV_VIEW_MATRIX[2].xyz);
-		if (bk_along < 0.8 * max(max(abs(tm_pn.x), abs(tm_pn.z)), tm_pn.y)) {
-			discard;
-		}
+	float bk_along = IN_BAKE_PASS ? dot(tm_pn, INV_VIEW_MATRIX[2].xyz) : 1.0;
+	// A guard band of faces that look nearly as much along it (an atlas's gutter): the filter's footprint of a pixel at
+	// the edge of its side's faces finds them baked.
+	if (IN_BAKE_PASS && mod(terrain_vt_params2.w, 2.0) > 0.5 && INV_VIEW_MATRIX[2].y < 0.5 && bk_along < 0.8 * max(max(abs(tm_pn.x), abs(tm_pn.z)), tm_pn.y)) {
+		discard;
 	}
 	// Biplanar projection from 35 degrees (cos 0.82), not the cliff slope (50): below that both of Quilez's weights
 	// fall on the top axis anyway (the second axis's weight is zero under 35 degrees, so gentle ground costs no second

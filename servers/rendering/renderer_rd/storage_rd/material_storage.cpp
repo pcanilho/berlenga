@@ -2753,7 +2753,69 @@ void MaterialStorage::_material_queue_update(Material *material, bool p_uniform,
 	material_update_list.add(&material->update_element);
 }
 
+bool MaterialStorage::shader_discards_only_for_camera_cutout_or_bake(const String &p_code) {
+	if (!p_code.contains("global uniform vec4 camera_cutout;")) {
+		return false; // a camera_cutout of the shader's own: nobody says when it opens
+	}
+	String code; // without its comments
+	for (int at = 0; at < p_code.length();) {
+		const int line = p_code.find("//", at);
+		const int block = p_code.find("/*", at);
+		const int from = line < 0 ? block : (block < 0 ? line : MIN(line, block));
+		if (from < 0) {
+			code += p_code.substr(at);
+			break;
+		}
+		code += p_code.substr(at, from - at);
+		const int to = from == line ? p_code.find("\n", from) : p_code.find("*/", from + 2);
+		if (to < 0) {
+			break;
+		}
+		at = from == line ? to : to + 2;
+	}
+	bool any = false;
+	for (int at = code.find("discard;"); at >= 0; at = code.find("discard;", at + 1)) {
+		const int guard = code.rfind("if (", at);
+		if (guard < 0) {
+			return false;
+		}
+		const String condition = code.substr(guard + 4, at - guard - 4);
+		// The guard's own block, with nothing before the discard: a second statement could be the discard's real reason.
+		if (condition.get_slice_count("{") != 2 || !condition.get_slicec('{', 1).strip_edges().is_empty() || condition.contains("||")) {
+			return false;
+		}
+		if (!condition.begins_with("IN_BAKE_PASS && ") && !condition.contains("camera_cutout.w > 0.0 && camera_cutout_discard(")) {
+			return false;
+		}
+		any = true;
+	}
+	return any;
+}
+
+void MaterialStorage::_open_camera_cutout() {
+	static const StringName cutout_name = "camera_cutout";
+	if (!camera_cutout_opened.is_set()) {
+		const Variant cutout = global_shader_parameter_get_internal(cutout_name);
+		if (cutout.get_type() != Variant::VECTOR4 || !(Vector4(cutout).w > 0.0)) {
+			return;
+		}
+		camera_cutout_opened.set();
+	}
+	// Set again by a shader that was compiling on another thread as the cut-out opened.
+	if (!camera_cutout_left_out.is_set()) {
+		return;
+	}
+	camera_cutout_left_out.clear();
+	for (const RID &rid : shader_owner.get_owned_list()) {
+		Shader *shader = shader_owner.get_or_null(rid);
+		if (shader && shader->data && shader->data->leaves_camera_cutout_out()) {
+			shader_set_code(rid, String(shader->code));
+		}
+	}
+}
+
 void MaterialStorage::_update_queued_materials() {
+	_open_camera_cutout();
 	_apply_global_textures();
 
 	SelfList<Material>::List copy;

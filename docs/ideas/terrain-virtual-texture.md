@@ -839,6 +839,14 @@ tile ever drew with the page-only shader (0 of 64 in the landscape edit bench, a
   row and a column more off the page grid, that was up to 81 of the Low level's 144 pages, and a cache of 8 pages a side
   could never start. It takes a fifth of the cache at most now; from 22 pages a side nothing changes.
 
+- Hidden ground is depth tested before it is shaded. Mobile's colour pass writes the depth, so a shader that may discard
+  cannot ask for early tests, and one that also writes a buffer (page feedback, texture streaming) is then tested after
+  it ran. The only discard most materials have is the camera cut-out's, which few games open. The renderer compiles it
+  out until `camera_cutout` first has a radius, then compiles those shaders again before that frame draws. A game that
+  opens a cut-out sets a radius in the project's default for it, so that nothing is compiled twice.
+  `tools/early_depth_gate.py` reads the compiled shaders: 40 of 40 that write a buffer were tested late, now the 20 left
+  are ubershaders, which cull faces by discarding and draw only until a material's own pipeline is ready.
+
 `docs/bench/phone_ground` checks all of it and runs on a phone through tools/phone_test.sh.
 
 ### Page feedback on by default (RTX 4090, 22 Dec)

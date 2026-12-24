@@ -14,6 +14,8 @@
 #   cutout SSAO with a surface that cuts itself by SCREEN_UV, and a box that writes the stencil behind another: the
 #          depth prepass before the AO must cut the first the same, and write no stencil where the box is hidden (a
 #          disc drawn over everything shows where the stencil is written)
+#   hole   the camera cut-out (camera_cutout global), opened half way: the Mobile renderer leaves its discard out of the
+#          shaders until then, and must have it back in the frame it opens
 #   wire   SSAO in the wireframe debug view
 #   ranges a MultiMesh ending at 12 m, whose lamps' and sun's shadow layers are kept while the camera is 14 m further
 #          off, then the camera comes to it: the kept layers must not lack what was out of range from there
@@ -425,6 +427,7 @@ func _process(_delta: float) -> void:
 		second.look_at_from_position(Vector3(0, 6.0, 24.0) if close else Vector3(0, 2.5, 5.5), Vector3(0, 0.6, 0.0))
 	else:
 		_cam.fov = 75.0
+	RenderingServer.global_shader_parameter_set("camera_cutout", Vector4(0, 0.2, -1.0, 0.9 if shot == "hole" and _frame >= 12 else 0.0))
 	if shot == "ssao" and _frame == 12:
 		_late_from = _draw_time_pipelines()
 		_add_late()

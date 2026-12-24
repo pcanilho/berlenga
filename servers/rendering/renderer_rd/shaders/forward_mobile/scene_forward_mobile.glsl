@@ -950,7 +950,7 @@ uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 no
 //
 // To Early-Z, or Not To Early-Z
 //  - https://therealmjp.github.io/posts/to-earlyz-or-not-to-earlyz/#uavsstorage-texturesstorage-buffers
-#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED)
+#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || (defined(DISCARD_USED) && !defined(CAMERA_CUTOUT_LEFT_OUT))
 #define TEXTURE_STREAMING_MAY_DISCARD
 #endif
 
