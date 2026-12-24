@@ -7,6 +7,9 @@ extends Node3D
 #   --lone          the short field alone
 #   --off=N         the tall field is hidden and stops processing at frame N, so the short one's print, unchanged by then,
 #                   takes its place in the plants: with --low --stand the still must be that of --lone
+#   --probe         in raster, no plants and no blades: the ground shows the prints that plants would read. Quick, and the test
+#                   of who publishes them; path traced plants past 1 m keep their rest pose here and show none
+#   --unfelt        with --press, the ball presses nothing: with --probe the still must differ, or the others prove nothing
 #   --stand         the camera stands where the walk ends from the start (the reference still of a walk)
 #   --out=FILE      save the still after the walk
 #   --compare=FILE  print how many pixels differ from an earlier still
@@ -21,6 +24,8 @@ const STILL := 80
 
 var press := false
 var low := false
+var probe := false
+var unfelt := false
 var swap := false
 var lone := false
 var off := -1
@@ -37,6 +42,8 @@ func _init() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a == "--press": press = true
 		elif a == "--low": low = true
+		elif a == "--probe": probe = true
+		elif a == "--unfelt": unfelt = true
 		elif a == "--swap": swap = true
 		elif a == "--lone": lone = true
 		elif a.begins_with("--off="): off = int(a.substr(6))
@@ -55,7 +62,7 @@ func _ready() -> void:
 	env.background_color = Color(0.4, 0.5, 0.7)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color.WHITE
-	env.pathtracing_enabled = true
+	env.pathtracing_enabled = not probe
 	env.pathtracing_samples_per_pixel = 2
 	var world := WorldEnvironment.new()
 	world.environment = env
@@ -72,6 +79,8 @@ func _ready() -> void:
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(60, 60)
 	ground.mesh = plane
+	if probe:
+		ground.material_override = _probe_material()
 	add_child(ground)
 
 	# Two fields over one ground, as a meadow with an undercoat, each with its trample map: the ball presses the tall one's
@@ -83,14 +92,14 @@ func _ready() -> void:
 		grass.far_shell = false
 		grass.density = 60.0
 		grass.blade_height = [Vector2(0.4, 0.6), Vector2(0.05, 0.1)][i]
-		grass.visible = i == 1 or off < 0
+		grass.visible = not probe and (i == 1 or off < 0)
 		add_child(grass)
 		fields.append(grass)
 
 	var species: PlantSpecies = PlantGenerator.make_heath(PlantGenerator.HEATH_DRY, 1, false)[0]
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 3
-	for t in PLANTS * PLANTS:
+	for t in 0 if probe else PLANTS * PLANTS:
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.use_custom_data = true
@@ -107,9 +116,32 @@ func _ready() -> void:
 	if press:
 		var ball := MeshInstance3D.new()
 		ball.mesh = SphereMesh.new()
+		if probe:
+			ball.layers = 0 # Its print lies under it.
 		ball.position = Vector3(0.6, 0.45 if low else 0.7, 0)
-		ball.add_to_group("grass_trample")
+		if not unfelt:
+			ball.add_to_group("grass_trample")
 		add_child(ball)
+
+
+func _probe_material() -> ShaderMaterial:
+	var shader := Shader.new()
+	shader.code = """shader_type spatial;
+render_mode unshaded;
+global uniform sampler2D grass_trample_map : repeat_enable, filter_nearest;
+global uniform vec4 grass_trample_rect;
+global uniform vec4 grass_trample_live;
+varying vec2 at;
+void vertex() { at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz; }
+void fragment() {
+	vec2 live = at - grass_trample_live.xy;
+	bool on = all(greaterThanEqual(live, vec2(0.0))) && all(lessThan(live, grass_trample_live.zw));
+	vec2 bend = on ? texture(grass_trample_map, (at - grass_trample_rect.xy) / grass_trample_rect.zw).rg : vec2(0.0);
+	ALBEDO = vec3(0.5 + 0.5 * bend, on ? 0.6 : 0.3);
+}"""
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	return material
 
 
 func _walk(p_step: int) -> void:
