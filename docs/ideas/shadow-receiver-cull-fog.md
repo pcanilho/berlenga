@@ -128,3 +128,10 @@ At 3 and 5 degrees a frame (a look around at 30 fps or less) no shadow is missin
 frame where the turn starts and the cascades are drawn again. Shadow triangles sent at 3 degrees a frame, before the GPU's
 culling: 19.0 M with a fixed limit of 1 degree, which drew both far cascades every frame, 14.3 M with the limit that follows
 the turn, the same as with the cull off.
+
+Both of those pictures keep the cascades, whose casters are cut to the view they were drawn for, mask or not. So `--kept`
+compares with far cascades drawn every frame. At 5 degrees a frame, either way round, 4 to 15 pixels a frame differ and none by
+more than 1/255: nothing is missing at the edge the camera turns towards.
+
+A cascade drawn for one view and kept for another (a reflection probe with shadows beside the camera, a second viewport
+without masks) holds to the limits by how it was drawn, not by whether the second view has masks.

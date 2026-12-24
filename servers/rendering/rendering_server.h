@@ -1078,8 +1078,8 @@ public:
 	// Why the last drawn frame may differ from a fully converged one; empty when output is final.
 	virtual BitField<RSE::RenderingNotReadyReason> get_rendering_not_ready_reasons() = 0;
 	// Kept for projects written against the fork before the NVIDIA base had get_rendering_not_ready_reasons().
-	Dictionary get_perf_feature_counters() const;
 	bool is_pathtracing_ready() { return get_rendering_not_ready_reasons().is_empty(); }
+	Dictionary get_perf_feature_counters() const;
 
 	virtual String get_video_adapter_name() const = 0;
 	virtual String get_video_adapter_vendor() const = 0;

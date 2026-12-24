@@ -436,6 +436,7 @@ scene_data_block;
 layout(set = 1, binding = 49, std140) restrict readonly buffer ShadowViews {
 	uvec4 records;
 	vec4 rect[128];
+	vec4 origin[128]; // xy: the target's pixel its fragment coordinates count from
 	SceneData data[];
 }
 shadow_views;

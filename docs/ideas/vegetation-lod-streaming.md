@@ -396,6 +396,39 @@ the same frame. Bamboo crowns at 100% crop look the same; in a test scene they c
 their wide ends, and are 1 to 3% brighter. Path traced pictures are bit for bit the same: the path tracer keeps the full
 mesh. The sun's shadows barely change (6.64 to 6.61 M): they take the shadow levels of section 7. No GPU time measured yet.
 
+## 9. Petals, seeds and thin stems (23 Dec)
+
+`_feature_lods()` simplified what is not a leaf as one connected surface. A flower head is hundreds of separate pieces of a
+few triangles each, which edge collapse can't join, so its levels ended where each piece was at its smallest: tufted
+hair-grass 39,984 petal triangles at any distance, meadow foxtail 16,688, meadowsweet 14,580.
+
+Built after the same work as section 8 (Cook et al. 2007 stochastic simplification; Nanite's Preserve Area): each
+connected piece, and each stem tube, becomes one triangle where that moves its outline by less than the level's error.
+Of the pieces no longer than the error, a share is kept by rank and grown by the square root of
+the area dropped, so the total holds.
+
+- A piece that faces many ways (a cup, a seed) shows from any side a quarter of a closed body's area on average (Cauchy).
+  Its triangle takes that area, and the facing and normal of one of the piece's own triangles, drawn by area: over a
+  plant's many pieces the share seen from the side and from above stays that of the full flower. With one facing fitted
+  to the piece, every meadowsweet cup faced up and vanished from the side.
+- Plants outside `VegetationField3D` were drawn through the cluster hierarchy (`rendering/gpu_driven/cluster_lod`), whose
+  edge collapse drops small pieces: hair-grass at 6 m kept 69 of 1,969 flower pixels. `PlantGenerator` meshes now opt out,
+  as `TreeGenerator`'s do, and use the levels above.
+
+Triangles over all 405 plant surfaces, one of each, by the level's error:
+
+| | 5 mm | 2 cm | 5 cm |
+| --- | --- | --- | --- |
+| Before | 754,000 | 533,000 | 454,000 |
+| After | 514,000 | 191,000 | 90,000 |
+
+Ten flowering species at 1.5 to 60 m, raster: the mean colour of each distance band is within 0.5% of the full flowers'; one
+species' lane (background included) is off by up to 2.3%.
+
+The meadow bench's view, on top of section 8, same frame: camera plant triangles 9.93 to 9.30 M, the sun's cascades 2 and
+3 33.5 to 31.0 M, 4 to 6 43.1 to 37.7 M. The full meshes, which the path tracer draws, are the same triangle by triangle
+for all 405 surfaces. No GPU time measured yet.
+
 ## References
 
 - Epic Games, "Instanced Static Mesh Component", Unreal Engine documentation (hierarchical instanced static meshes).

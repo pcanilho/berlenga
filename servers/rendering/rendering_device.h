@@ -1728,7 +1728,9 @@ public:
 		Geometry geometry;
 	};
 
-	RID blas_create(Span<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags);
+	// p_compact: false for a structure replaced soon, which compacting (acceleration_structure_get_relocation_serial())
+	// would only cost.
+	RID blas_create(Span<AccelerationStructureGeometry> p_geometries, BitField<AccelerationStructureFlagBits> p_flags, bool p_compact = true);
 	RID tlas_create(uint32_t p_max_instance_count, BitField<AccelerationStructureFlagBits> p_flags);
 	bool acceleration_structure_is_valid(RID p_acceleration_structure);
 
