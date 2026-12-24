@@ -9,7 +9,8 @@ extends "res://phone_scene.gd"
 #              say where the second pass starts to pay, which is what that setting's default should be.
 #   movers     rendering/lights_and_shadows/directional_shadow/kept_cascades_draw_movers
 # First it stands still and compares the pictures with each of the first two switches off and on: they must be the same.
-# --quick is for software drivers (fewer plants, nearer shadows, each switch once each way), --look saves one still and ends.
+# Twigs are tested only where the driver has buffer device addresses: elsewhere that switch must do nothing.
+# --quick is for software drivers (fewer plants, nearer shadows, shorter waits, each switch once each way), --look saves one still and ends.
 
 const OCCLUSION := "rendering/gpu_driven/occlusion_culling_mobile"
 const OCCLUSION_MIN := "rendering/gpu_driven/occlusion_culling_mobile_min_hidden"
@@ -20,6 +21,7 @@ const SETTLE := 4.0
 const LAP := 8.0 # Seconds of the camera's path: a block is whole laps.
 const LAPS := 2
 const QUICK_FRAMES := 6
+const QUICK_SETTLE_FRAMES := 12
 const STILL_FRAMES := 24 # Counts are read back some frames later, and the second one decides who takes part.
 # Preset, metres between two plants of the kind.
 const PLANTS := [
@@ -32,6 +34,7 @@ const PLANTS := [
 ]
 
 var _quick := false
+var _leaves := RenderingServer.get_rendering_device().has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS)
 var _rounds := 2 # How often a switch goes off and on.
 var _eye := 0.9
 var _walkers: Array[MeshInstance3D] = []
@@ -74,6 +77,8 @@ func _ready() -> void:
 		await shot("look")
 		finish()
 		return
+	number("leaves_supported", _leaves)
+	print("  twigs one by one: ", "yes" if _leaves else "not on this driver")
 	await _block("warm_up", SETTLE)
 	ProjectSettings.set_setting(OCCLUSION_MIN, 0.0)
 	await _same_pictures()
@@ -83,9 +88,10 @@ func _ready() -> void:
 	check(report["occlusion_off%d_split_frames" % _rounds] == 0, "off, it doesn't run")
 	await shot("between")
 
-	await _pairs("leaves", LEAVES)
-	check(report["leaves_on%d_parts_tested" % _rounds] > 0, "twigs are tested one by one")
-	check(report["leaves_off%d_parts_tested" % _rounds] == 0, "off, they aren't")
+	if _leaves:
+		await _pairs("leaves", LEAVES)
+		check(report["leaves_on%d_parts_tested" % _rounds] > 0, "twigs are tested one by one")
+		check(report["leaves_off%d_parts_tested" % _rounds] == 0, "off, they aren't")
 
 	_eye = 6.0
 	await _pairs("thin", OCCLUSION)
@@ -110,7 +116,7 @@ func _same_pictures() -> void:
 		await _wait(0.0, STILL_FRAMES)
 		stills.append(await shot(step[0]))
 		var counters := RenderingServer.get_perf_feature_counters()
-		check((counters.mobile_occlusion > 0) == step[1] and (counters.parts_tested > 0) == step[2], "the still \"%s\" is drawn that way" % step[0])
+		check((counters.mobile_occlusion > 0) == step[1] and (counters.parts_tested > 0) == (step[2] and _leaves), "the still \"%s\" is drawn that way" % step[0])
 	for i in [1, 2]:
 		var share := changed(stills[0], stills[i])
 		number("still_changed_" + ["", "plants", "leaves"][i], share)
@@ -136,7 +142,7 @@ func _wait(p_seconds: float, p_frames: int) -> void:
 
 
 func _block(p_key: String, p_seconds: float) -> void:
-	await _wait(SETTLE, STILL_FRAMES)
+	await _wait(SETTLE, QUICK_SETTLE_FRAMES if _quick else STILL_FRAMES)
 	var viewport := get_viewport().get_viewport_rid()
 	var gpu := []
 	var frame := []
