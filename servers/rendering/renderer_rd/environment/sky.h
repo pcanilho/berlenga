@@ -85,7 +85,10 @@ public:
 	};
 
 private:
-	RD::DataFormat texture_format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	RD::DataFormat texture_format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT; // The radiance map: light only, no alpha on Mobile.
+	// What a sky shader draws at half or quarter resolution keeps its alpha: the opacity of clouds, which the full
+	// resolution pass lays over the rest. The 32-bit formats have 2 bits for it, or none.
+	static constexpr RD::DataFormat LAYER_FORMAT = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 
 	enum SkyTextureSetVersion {
 		SKY_TEXTURE_SET_BACKGROUND,

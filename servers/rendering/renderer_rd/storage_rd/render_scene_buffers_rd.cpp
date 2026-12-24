@@ -242,7 +242,7 @@ void RenderSceneBuffersRD::configure_for_reflections(const Size2i p_reflection_s
 	render_size = p_reflection_size;
 	prev_render_size = p_reflection_size;
 	render_target = RID();
-	needs_alpha = true; // Drawn into the probe atlas, in get_reflection_probe_color_format().
+	needs_alpha = false; // Drawn into the probe atlas, in get_reflection_probe_color_format().
 	scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
 	fsr_sharpness = 0.0;
 	msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;

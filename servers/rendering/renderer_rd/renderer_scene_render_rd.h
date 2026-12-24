@@ -262,7 +262,8 @@ public:
 
 	/* render buffers */
 	virtual RD::DataFormat _render_buffers_get_preferred_color_format();
-	virtual RD::DataFormat _render_buffers_get_alpha_color_format(); // Transparent viewports, reflections, display-encoded colors.
+	virtual RD::DataFormat _render_buffers_get_alpha_color_format(); // Transparent viewports, display-encoded colors.
+	virtual RD::DataFormat _render_buffers_get_map_color_format(); // The sky's radiance map and the reflection probes: light, no alpha.
 	virtual bool _render_buffers_can_be_storage();
 	virtual Ref<RenderSceneBuffers> render_buffers_create() override;
 	virtual void gi_set_use_half_resolution(bool p_enable) override;
