@@ -2050,7 +2050,15 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 		while (surf) {
 			if (surf->color_material && !surf->color_ready && p_render_list == RENDER_LIST_OPAQUE) {
-				surf->color_ready = !surf->color_material->shader_data->pipeline_hash_map.has_compilations_pending() && (!surf->pick_material || (!surf->pick_material->shader_data->pipeline_hash_map.has_compilations_pending() && !surf->shader->pipeline_hash_map.has_compilations_pending()));
+				// What its draws can't do without: the ubershaders, and of the surface's own shader those of the pixels left over
+				// from a split. Any other pipeline still compiling (a specialised one, another pass's) must not hold it up: a large
+				// ground shader's kept the split off for the first minutes of a launch.
+				using PipelineKey = SceneShaderForwardClustered::ShaderData::PipelineKey;
+				const auto general = [](const PipelineKey &p_key) { return p_key.ubershader != 0; };
+				const auto rest = [](const PipelineKey &p_key) { return p_key.ubershader != 0 && p_key.color_split == SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_REST; };
+				SceneShaderForwardClustered::ShaderData *color_shader = surf->color_material->shader_data;
+				surf->color_ready = !color_shader->pipeline_hash_map.has_compilations_pending(general) && (!surf->pick_material || (!surf->pick_material->shader_data->pipeline_hash_map.has_compilations_pending(general) && !surf->shader->pipeline_hash_map.has_compilations_pending(rest)));
+				color_shader->log_color_ready(surf->color_ready, surf->pick_material != nullptr);
 			}
 			if (p_render_list == RENDER_LIST_OPAQUE) {
 				surf->region_off = region_gates && surf->shader ? surf->shader->region_off(inst->transformed_aabb) : 0;

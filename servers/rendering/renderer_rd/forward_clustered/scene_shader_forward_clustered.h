@@ -308,6 +308,12 @@ public:
 		void _create_pipeline(PipelineKey p_pipeline_key);
 		PipelineHashMapRD<PipelineKey, ShaderData, void (ShaderData::*)(PipelineKey)> pipeline_hash_map;
 
+		// instance_geometry_set_color_material(): one log line when a shader first draws in place of a surface's own, with how
+		// long that waited for its pipelines. Timings taken before it are of the slower shader.
+		uint64_t color_wait_from = 0;
+		bool color_ready_logged = false;
+		void log_color_ready(bool p_ready, bool p_split);
+
 		RID version;
 
 		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_PAGES_MAX;
