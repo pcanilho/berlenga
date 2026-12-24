@@ -276,6 +276,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE 4096u // rendering/pathtracing/opacity_micromap_2state_sky_visibility (RT_SKY_VISIBILITY_RAY_FLAGS)
 #define RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS 8192u // rendering/pathtracing/cheap_camera_hits
 #define RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS 16384u // rendering/pathtracing/diffuse_hit_groups
+#define RT_MATERIAL_FEATURE_CACHE_BEFORE_HIT 524288u // rendering/pathtracing/radiance_cache_before_hit (raytracing_hit_object_inc.glsl)
 #define RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT 65536u // rendering/pathtracing/ser_thin_shadow_hint (rt_thin_shadow_vertex_filters())
 #define RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT 131072u // rendering/pathtracing/thin_shadow_share_by_throughput (rt_thin_shadow_vertex_share())
 

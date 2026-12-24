@@ -4143,6 +4143,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/raytraced_gi/specular_occlusion", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/converged_ray_rate", PROPERTY_HINT_RANGE, "0.25,1,0.05"), 0.5);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
+	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_hit", false);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/radiance_cache_fine_levels", PROPERTY_HINT_RANGE, "0,4,1"), 3);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_per_frame", false);

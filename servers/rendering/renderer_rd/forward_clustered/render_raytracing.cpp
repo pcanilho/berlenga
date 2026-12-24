@@ -6391,6 +6391,29 @@ void RenderRaytracing::_radiance_cache_sample_read(const PackedByteArray &p_data
 	perf_feature_set(PERF_RT_RADIANCE_READY_PERCENT, used > 0 ? 100 * ready / used : 0);
 }
 
+// Where the first bounces' hits ended since the last read (raygen's rt_bounce_count()): in the radiance cache before or in
+// the hit program, not lit by bounce_ray_rate, or shaded. The words only grow.
+void RenderRaytracing::_bounce_count_read(const PackedByteArray &p_data) {
+	static uint32_t last[RT_BOUNCE_COUNT_UINTS] = {};
+	const uint32_t *words = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	if (p_data.size() < int64_t(sizeof(last))) {
+		return;
+	}
+	uint32_t since[RT_BOUNCE_COUNT_UINTS];
+	const bool restarted = words[0] < last[0]; // Another viewport's buffer, or a new one.
+	for (uint32_t i = 0; i < RT_BOUNCE_COUNT_UINTS; i++) {
+		since[i] = words[i] - (restarted ? 0 : last[i]);
+		last[i] = words[i];
+	}
+	const uint32_t hits = MAX(since[0], 1u);
+	perf_feature_set(PERF_RT_BOUNCE_HITS, since[0]);
+	perf_feature_set(PERF_RT_BOUNCE_BEFORE_HIT_PERCENT, 100 * uint64_t(since[1]) / hits);
+	perf_feature_set(PERF_RT_BOUNCE_IN_HIT_PERCENT, 100 * uint64_t(since[2]) / hits);
+	perf_feature_set(PERF_RT_BOUNCE_UNLIT_PERCENT, 100 * uint64_t(since[3]) / hits);
+	perf_feature_set(PERF_RT_BOUNCE_SHORT_PERCENT, 100 * uint64_t(since[4]) / hits);
+	perf_feature_set(PERF_RT_BOUNCE_TRAINING_PERCENT, 100 * uint64_t(since[5]) / hits);
+}
+
 #ifdef DEBUG_ENABLED
 // BERLENGA_PT_CHECK_ADDRESSES=1 (all builds but release templates): every device address this frame's trace can read, in the
 // kept rows as in the frame's own, must lie in a live buffer with room for what the row says is there. Strict validation
@@ -19183,6 +19206,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
 				(thin_shadow_hint ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_share_by_throughput") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_before_hit") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CACHE_BEFORE_HIT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/clearcoat") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CLEARCOAT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/back_lighting") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_BACK_LIGHTING : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/transmission") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_TRANSMISSION : 0u) |
@@ -19982,7 +20006,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		if (!p_state->radiance_cache_buffer.is_valid()) {
 			p_state->radiance_cache_has_orca = orca;
 			Vector<uint8_t> zeros;
-			zeros.resize((RT_RADIANCE_CACHE_UINTS + (orca ? RT_ORCA_UINTS : 0)) * sizeof(uint32_t));
+			zeros.resize((RT_RADIANCE_CACHE_UINTS + (orca ? RT_ORCA_UINTS : 0) + RT_BOUNCE_COUNT_UINTS) * sizeof(uint32_t));
 			zeros.fill(0);
 			p_state->radiance_cache_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
 			RD::get_singleton()->set_resource_name(p_state->radiance_cache_buffer, "RT Radiance Cache");
@@ -19990,6 +20014,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		if (perf_feature_take_readback(PERF_READBACK_RADIANCE)) {
 			// A sample is enough: cells are hashed all over the table.
 			RD::get_singleton()->buffer_get_data_async(p_state->radiance_cache_buffer, callable_mp_static(&RenderRaytracing::_radiance_cache_sample_read), 0, 4096 * 16 * sizeof(uint32_t));
+			const uint32_t count_bytes = RT_BOUNCE_COUNT_UINTS * sizeof(uint32_t);
+			RD::get_singleton()->buffer_get_data_async(p_state->radiance_cache_buffer, callable_mp_static(&RenderRaytracing::_bounce_count_read), (RT_RADIANCE_CACHE_UINTS + (p_state->radiance_cache_has_orca ? RT_ORCA_UINTS : 0)) * sizeof(uint32_t), count_bytes);
 		}
 		RD::Uniform u;
 		u.binding = 45;
