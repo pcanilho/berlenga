@@ -86,6 +86,28 @@ and off, and a variant change compiles. The training records are next. RADV's co
 of 9 Dec, gas and caustics only, traced the meadow in 32.7 ms against 34.0 without it on a 4090 (two launches,
 indicative).
 
+## The training records, out of the registers
+
+Pixels that train the radiance cache (one in 16 with every bounce, `RT_RC_TRAIN_EVERY_ALL`) keep up to four records,
+24 bytes each, until their path ends. As arrays in the raygen they were live across every trace of every path. Now a
+path writes them to memory as it makes them, and reads them once at its end. The path core's variants use the path's own
+planes in the queue. The trace's own variant uses a ring of 65,536 slots (8 MB) in the same buffer, binding 60, and
+takes a slot with its first record. NVIDIA's SHaRC trains in an
+update pass of its own over 4% of the pixels (its integration guide); ours trains inside the drawn paths, so the state
+is moved instead of the paths.
+
+The buffer is coherent with a barrier after each record: a reorder may move the thread to another core, whose cache does
+not hold what it wrote (HLSL proposal 0027).
+
+| meadow's flags | instr | preVGPR | spilled VGPRs | scratch B | stack B |
+|---|---|---|---|---|---|
+| records in registers | 28k | 247 | 0.5k | 33536 | 496 |
+| records in memory | 26k | 193 | 0.2k | 17920 | 384 |
+| everything compiled in, registers | 301k | 413 | 18.4k | 73984 | 1008 |
+| everything compiled in, memory | 206k | 265 | 5.0k | 35584 | 688 |
+
+Images: the same nine materials scenes, byte-identical. The closest hit (214-223) is the largest program now.
+
 ## Check
 
 - Offline RADV: the numbers above, from the engine source with the new gates (bits clear = identical).

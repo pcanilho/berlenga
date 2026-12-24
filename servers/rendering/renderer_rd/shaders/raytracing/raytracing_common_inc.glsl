@@ -122,9 +122,12 @@ bool rt_prev_inside(ivec2 p_pixel) {
 // rendering/pathtracing/path_core 1 and 2 (RT_PASS_PATH_*): each pixel's path between its dispatches, one 32-bit word a
 // field, field-major so a warp's loads and stores coalesce (rt_pq()). It holds a pool of whole rows (the path core runs
 // a pool through every pass, then the next; RenderRaytracing::path_pool_paths()), its planes' size in every path pass's
-// word 7 (rt_pq_capacity()). A 16-byte stand-in while the queue is unused. The closest hits read and write it only in
+// word 7 (rt_pq_capacity()). While the queue is unused the trace
+// keeps its radiance cache training records here (rt_rcr_store()). The closest hits read and write it only in
 // the wavefront passes (rt_wf_record(), the shade kernels).
-layout(set = 0, binding = 60, std430) restrict buffer PathQueueBuffer {
+// Coherent: a thread that reorderThreadNV() moved to another core sees what it wrote before the move only with this and
+// a barrier (HLSL proposal 0027, shader execution reordering).
+layout(set = 0, binding = 60, std430) restrict coherent buffer PathQueueBuffer {
 	uint data[];
 }
 rt_path_queue;
