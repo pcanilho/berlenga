@@ -41,7 +41,8 @@
 #                       matches dense ones, and far relief is neither drawn nor diced (tools/dice_fade_gate.py); then
 #                       docs/bench/leaf_cover: the depth prepass and the colour passes cover the same leaves; then
 #                       docs/bench/material_switches on the three renderers: every StandardMaterial3D switch flipped,
-#                       failing on any shader error; then docs/bench/pairing: moving objects are paired with the lights, probes
+#                       failing on any shader error; then docs/bench/copy_levels: small copies of a big mesh draw the
+#                       levels their size calls for (tools/copy_levels.py); then docs/bench/pairing: moving objects are paired with the lights, probes
 #                       and decals brute force finds; then docs/bench/pending_hit_groups: a hand-written shader's surface
 #                       keeps its look while its path tracing hit group compiles; then docs/bench/pipeline_precompile: a
 #                       first launch builds the project's pipeline list at start-up; then docs/bench/grass headless with
@@ -1034,6 +1035,26 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke material switches:$s_fail (see $OUT/smoke_switches_*.log)"
 	else
 		result PASS "smoke material switches ($(grep -o 'switches=[0-9]*' "$OUT/smoke_switches_forward_plus.log") on 3 renderers)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/copy_levels/project.godot ]; then
+	echo "== smoke: small copies of a big mesh take their own levels of detail (lavapipe)"
+	bench_snapshot docs/bench/copy_levels
+	c_fail=""
+	for size in built scaled; do
+		log="$OUT/smoke_copy_levels_$size.log"
+		launch_watched 600 300 "$log" "^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD BERLENGA_MM_CULL_STATS=1 xvfb-run -a "$GODOT" \
+			--path docs/bench/copy_levels --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 640x360 -- --$size
+		rc=$?
+		{ [ $rc -eq 0 ] && grep -q '^COPY_LEVELS done' "$log"; } || c_fail="$c_fail $size(rc=$rc)"
+	done
+	bench_restore docs/bench/copy_levels
+	[ -z "$c_fail" ] && { python3 tools/copy_levels.py "$OUT/smoke_copy_levels_built.log" "$OUT/smoke_copy_levels_scaled.log" || c_fail=" more triangles"; }
+	if [ -n "$c_fail" ]; then
+		result FAIL "smoke copy levels:$c_fail (see $OUT/smoke_copy_levels_*.log)"
+	else
+		result PASS "smoke copy levels (small copies of a big mesh draw what the same stones built small do)"
 	fi
 fi
 
