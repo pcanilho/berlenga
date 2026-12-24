@@ -331,16 +331,19 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_FLAG_SCENE_NO_MEDIA (1u << 22)
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
-// Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
-// lane, bits 2-7 = shadow-caster groups.
+// Scene TLAS masks: bit 0 = opaque camera lane, bit 1 = bounce lane (opaque surfaces the camera sees or that cast
+// shadows), bits 2-7 = shadow-caster groups. The transparent TLAS holds the blended surfaces the camera sees, on bit 1.
 // rendering/pathtracing/tiny_far_cull takes the last group's bit as a camera-only lane (rt_tiny_bit(), 0 when off): tiny far
 // instances sit on it alone, so camera rays meet them and shadow and bounce rays do not.
 #define RT_VIS_MASK (0x01u | rt_tiny_bit())
 #define RT_TMASK_TRANSPARENT 0x02u
 #define RT_SHADOW_GROUPS_MASK 0xFCu
 // Bounce rays also meet shadow-only instances (hidden from the camera, as in raster), so
-// a hidden wall or ceiling still bounces light back into the room.
-#define RT_BOUNCE_MASK ((0x01u | RT_SHADOW_GROUPS_MASK) & ~rt_tiny_bit())
+// a hidden wall or ceiling still bounces light back into the room. They pass blended surfaces, whether these cast
+// shadows or not: raygen peels those from the transparent TLAS (max_transparency_layers_indirect and _reflection).
+#define RT_BOUNCE_MASK 0x02u
+// Every opaque surface and every caster but those of the self-shadowing or tiny lanes the caller takes out.
+#define RT_ANY_CASTER_MASK (0x01u | RT_SHADOW_GROUPS_MASK)
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
 // Ray generation only: hit stages are specialized with these bits cleared (RT_HIT_STAGE_FLAGS_MASK in
@@ -378,11 +381,14 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_INDIRECT_RAY_FLAGS RT_RAY_FLAGS
 #endif
 
-// The sky's visibility ray (rt_sky_visibility(), rt_wf_sky_blocked()) asks whether the bounce ray from the same point
+// The sky's visibility ray (rt_sky_visibility(), rt_wf_sky_visibility()) asks whether the bounce ray from the same point
 // would leave the scene, and the sky's sample is weighed by MIS against that bounce finding the sky. With
 // rendering/pathtracing/opacity_micromap_2state_sky_visibility it reads the micromaps as that bounce ray does
 // (two-state: no any-hit on micromapped cut-outs, the same leaves for both estimators); off, the four-state form and
 // the exact alpha test. docs/ideas/pt-light-ray-cost.md.
+// Where bounces peel blended surfaces it also meets the ones that cast shadows and keeps the light they let through,
+// as the peeled bounce does; where they don't, both pass them.
+#define RT_SKY_VISIBILITY_MASK (get_rt_param(RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT) > 0.0 && get_rt_param(RT_PARAM_TRANSPARENT_COUNT) > 0.0 ? RT_BOUNCE_MASK | (RT_SHADOW_GROUPS_MASK & ~rt_tiny_bit()) : RT_BOUNCE_MASK)
 #ifdef RT_OMM_2STATE_INDIRECT
 #define RT_SKY_VISIBILITY_RAY_FLAGS (rt_material_feature(RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE) ? RT_INDIRECT_RAY_FLAGS : RT_RAY_FLAGS)
 #else

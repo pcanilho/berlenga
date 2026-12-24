@@ -12,14 +12,16 @@
 	uint entry_flags = rt_entry_material_flags(geometry_idx);
 	bool transparent = (entry_flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
 	bool alpha_scissor = (entry_flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u;
-	// The sky's visibility ray (SKY_SHADOW_FLAG) passes nothing a bounce ray would stop at: no light through glass,
-	// back-lit leaves or blended surfaces, which the bounce finds the sky past as vertices of their own.
+	// The sky's visibility ray (SKY_SHADOW_FLAG) passes nothing a bounce ray would stop at: no light through glass or
+	// back-lit leaves, which the bounce finds the sky past as vertices of their own. Blended surfaces filter it by
+	// their coverage, as the layers a bounce ray peels do (it meets them only when bounces peel: RT_SKY_VISIBILITY_MASK).
 	bool light_shadow = is_shadow_ray(payload.packed_bounces_flags) && (payload.packed_bounces_flags & SKY_SHADOW_FLAG) == 0u;
+	bool filters_light = light_shadow || (transparent && is_shadow_ray(payload.packed_bounces_flags));
 #ifdef RT_OPAQUE_SHADOW_TRAVERSAL
 	// Blended, faded, glass and back-lit surfaces lose the opaque geometry flag only so light shadow rays filter
 	// through them (_rt_geometry_opaque()); every other ray, the sky's visibility ray included, accepts them as the
 	// flag did.
-	if (!alpha_scissor && !light_shadow) {
+	if (!alpha_scissor && !filters_light) {
 		return;
 	}
 #endif
@@ -216,11 +218,21 @@
 	// (1 - alpha) of it, tinted, in the throughput payload, the expected value of a
 	// coverage coin flip without its noise. Clear glass casts an even, light shadow.
 	// Geometries are built without duplicate any-hit calls, so each surface counts once.
-	if (transparent && light_shadow) {
+	if (transparent && filters_light) {
 		float shadow_alpha = clamp(hit_alpha, 0.0, 1.0);
+		vec3 shadow_tint = mix(vec3(1.0), hit_tint, shadow_alpha);
+		if (!light_shadow) {
+			// The sky's ray: what the peeled layer lets through (peel_alpha in the closest hit), as its MIS partner sees it.
+			shadow_tint = vec3(1.0);
+			if (blend_class == RT_BLEND_CLASS_MUL) {
+				shadow_alpha = clamp(1.0 - dot(hit_tint, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+			} else if (blend_class == RT_BLEND_CLASS_ADD || blend_class == RT_BLEND_CLASS_SUB) {
+				shadow_alpha = 0.0;
+			}
+		}
 		if (shadow_alpha < 0.999) {
 			PathState shadow_ps = path_unpack(payload);
-			shadow_ps.throughput *= (1.0 - shadow_alpha) * mix(vec3(1.0), hit_tint, shadow_alpha);
+			shadow_ps.throughput *= (1.0 - shadow_alpha) * shadow_tint;
 			const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID));
 			path_pack(payload, shadow_ps);
 			if (goes_on) {
