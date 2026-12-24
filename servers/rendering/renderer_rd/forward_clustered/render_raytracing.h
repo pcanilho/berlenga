@@ -2468,6 +2468,7 @@ private:
 		LocalVector<uint32_t> tet_corners;
 		LocalVector<float> tet_rest_inverse;
 		uint32_t table_first = 0; // First tet in the shared tet table (cage_tet_buffer).
+		uint64_t table_serial = 0; // The serial it was written to the shared tables with.
 		uint32_t rid_version = 0;
 		uint32_t surface_counter = 0;
 		uint64_t serial = 0; // Of the build it holds, unique: rows kept from an earlier one never match (CageEntryKey).
@@ -2678,7 +2679,7 @@ private:
 	LocalVector<uint64_t> cage_record_sources;
 	HashMap<uint64_t, uint32_t> cage_record_source_slots;
 	uint32_t cage_record_sources_capacity = 0;
-	LocalVector<uint32_t> cage_table_corners; // Scratch for the shared tet table.
+	LocalVector<uint32_t> cage_table_corners; // The shared tet table; a cage that goes leaves a hole (_update_cage_table()).
 	LocalVector<float> cage_table_rest;
 	LocalVector<uint32_t> cage_table_blas; // Per table tet, its BLAS address as the record holds it (two words).
 	LocalVector<uint32_t> cage_table_levels; // Per level: first table tet, tet count, first tet within its cage, first interpolation.
@@ -2698,7 +2699,29 @@ private:
 		uint8_t level = 0;
 		uint32_t frame = 0;
 	};
-	HashMap<uint64_t, CageLod> cage_lod_levels;
+	// Side by side, as every copy's is read once a frame (_apply_cage_lod_readbacks()): the map gives a key's index.
+	LocalVector<CageLod> cage_lods;
+	LocalVector<uint32_t> cage_lods_free;
+	HashMap<uint64_t, uint32_t> cage_lod_levels;
+	CageLod *_find_cage_lod(uint64_t p_key) {
+		const uint32_t *index = cage_lod_levels.getptr(p_key);
+		return index ? &cage_lods[*index] : nullptr;
+	}
+	CageLod *_add_cage_lod(uint64_t p_key);
+	// BERLENGA_TLAS_CPU_STATS: since the last RT_CAGE_CPU line.
+	struct CageStats {
+		uint32_t tables_written = 0;
+		uint32_t cages_added = 0;
+		uint64_t levels_read = 0;
+		uint64_t level_lookups = 0;
+	} cage_stats;
+	// The keys of the last read-back in its order, and their indices: the next one's are nearly all the same, so few are
+	// looked up again. Emptied when a level is dropped.
+	struct CageLodSlot {
+		uint64_t key = 0;
+		uint32_t index = UINT32_MAX;
+	};
+	LocalVector<CageLodSlot> cage_lod_order;
 	// Keys whose level this frame's read-backs changed, for the jobs kept in persistent slots (stage C4); base: the
 	// changes cleared before (RTPersistentInstances::cage_lod_cursor counts the ones a view has taken).
 	LocalVector<uint64_t> cage_lod_changed;

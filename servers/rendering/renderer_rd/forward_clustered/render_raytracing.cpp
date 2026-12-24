@@ -680,6 +680,17 @@ static void _rt_update_or_grow_storage(RID &r_buffer, uint32_t &r_capacity, cons
 	RD::get_singleton()->buffer_update(r_buffer, 0, p_size, p_data);
 }
 
+// Sends words [p_from, p_to) of a table that keeps its earlier ones; all of it when the buffer has to grow.
+template <typename T>
+static void _rt_update_storage_range(RID &r_buffer, uint32_t &r_capacity, const LocalVector<T> &p_table, uint32_t p_from, uint32_t p_to, const char *p_name) {
+	static_assert(sizeof(T) == sizeof(uint32_t));
+	if (p_table.size() * sizeof(T) > r_capacity) {
+		_rt_update_or_grow_storage(r_buffer, r_capacity, p_table.ptr(), p_table.size() * sizeof(T), p_name);
+	} else if (p_to > p_from) {
+		RD::get_singleton()->buffer_update(r_buffer, p_from * sizeof(T), (p_to - p_from) * sizeof(T), p_table.ptr() + p_from);
+	}
+}
+
 // Whether _push_tlas_entry makes the entry a light for next event estimation (an opaque StandardMaterial3D that emits).
 static bool _rt_entry_emits(const RTMaterialData *p_mat_data, uint32_t p_material_flags) {
 	if (!p_mat_data || p_mat_data->is_custom_shader || ((p_material_flags | p_mat_data->data.flags) & (RT_MAT_FLAG_TRANSPARENT | RT_MAT_FLAG_UNSHADED)) != 0) {
@@ -5547,6 +5558,7 @@ RenderRaytracing::RTCageSurface *RenderRaytracing::get_cage_surface(const void *
 		return cage->built ? cage : nullptr;
 	}
 	if (cage) {
+		cage_version += cage->built ? 1 : 0; // Its tets leave the table (_update_cage_table()).
 		_free_cage_surface(*cage);
 		cage->tried = false;
 		cage->building = false; // A build still running for the old mesh is dropped when it ends.
@@ -7395,6 +7407,19 @@ void RenderRaytracing::ease_captures(const LocalVector<RTCaptureRequest> &p_requ
 	rd->draw_command_end_label();
 }
 
+RenderRaytracing::CageLod *RenderRaytracing::_add_cage_lod(uint64_t p_key) {
+	uint32_t index = cage_lods.size();
+	if (cage_lods_free.is_empty()) {
+		cage_lods.push_back(CageLod());
+	} else {
+		index = cage_lods_free[cage_lods_free.size() - 1];
+		cage_lods_free.resize(cage_lods_free.size() - 1);
+		cage_lods[index] = CageLod();
+	}
+	cage_lod_levels.insert(p_key, index);
+	return &cage_lods[index];
+}
+
 RenderRaytracing::CageLevelPick RenderRaytracing::pick_cage_level(const void *p_surf, const RTCageSurface &p_cage, uint32_t p_drawn_instance, const AABB &p_world_box) {
 	// A copy neither in view nor shadowing it is seen only by bounce rays, whose footprints are far wider than a
 	// pixel: it picks its level as if this much farther (NVIDIA's forest demo, outOfFrustumDistanceMultiplier).
@@ -7408,9 +7433,9 @@ RenderRaytracing::CageLevelPick RenderRaytracing::pick_cage_level(const void *p_
 		level = uint32_t(cage_lod_mode);
 	} else if (cage_lod_mode == -2) {
 		const uint64_t key = hash_murmur3_one_64(uint64_t(p_surf), p_drawn_instance);
-		CageLod *lod = cage_lod_levels.getptr(key);
+		CageLod *lod = _find_cage_lod(key);
 		if (!lod) {
-			lod = &cage_lod_levels.insert(key, CageLod())->value;
+			lod = _add_cage_lod(key);
 			lod->level = pick.off_view ? uint8_t(MIN(p_cage.level_count() - 1, 3u)) : 0;
 		}
 		lod->frame = RSG::rasterizer->get_frame_number();
@@ -7499,23 +7524,79 @@ void RenderRaytracing::_update_cage_table() {
 	if (cage_table_version == cage_version && cage_table_relocation == relocation) {
 		return;
 	}
+	// A cage that lands is added at the end of the tables and one that goes leaves a hole, so each costs its own size and
+	// not everyone's: plants land one after another while the camera walks. Everything is written again once a third of
+	// the tables is holes, or after they were freed.
+	const bool cages_changed = cage_table_version != cage_version;
+	const bool blas_moved = cage_table_relocation != relocation;
+	bool rewrite = cage_table_version == UINT64_MAX;
 	cage_table_version = cage_version;
 	cage_table_relocation = relocation;
-	cage_table_corners.clear();
-	cage_table_rest.clear();
-	cage_table_blas.clear();
-	cage_table_levels.clear();
-	cage_table_interp.clear();
+	if (cages_changed && !rewrite) {
+		uint32_t live = 0;
+		uint32_t landing = 0;
+		for (const KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
+			const RTCageSurface &cage = *kv.value;
+			if (cage.built) {
+				(cage.table_serial == cage.serial ? live : landing) += cage.tet_blas.size();
+			}
+		}
+		rewrite = cage_table_corners.size() / 4 - live > (live + landing) / 2;
+	}
+	if (rewrite) {
+		cage_table_corners.clear();
+		cage_table_rest.clear();
+		cage_table_blas.clear();
+		cage_table_levels.clear();
+		cage_table_interp.clear();
+		cage_stats.tables_written++;
+	}
+	const uint32_t old_corners = cage_table_corners.size();
+	const uint32_t old_rest = cage_table_rest.size();
+	const uint32_t old_blas = cage_table_blas.size();
+	const uint32_t old_levels = cage_table_levels.size();
+	const uint32_t old_interp = cage_table_interp.size();
+
 	RD::AccelerationStructureInstance instance;
 	instance.hit_sbt_range = RD::HitShaderBindingTableRange(1ULL << 32);
 	// Both layouts end with the BLAS reference.
 	uint32_t words[32] = {};
 	const uint32_t address_word = MIN(record_size, uint32_t(sizeof(words))) / 4 - 2;
+	const auto encode_blas = [&](const RID &p_blas) {
+		instance.blas = p_blas;
+		words[address_word] = words[address_word + 1] = 0;
+		if (cage_gpu_records) {
+			rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
+		}
+	};
+	// The part of the addresses that changed.
+	uint32_t blas_from = old_blas;
+	uint32_t blas_to = old_blas;
 	for (KeyValue<uint32_t, RTCageSurface *> &kv : cage_surfaces) {
 		RTCageSurface &cage = *kv.value;
 		if (!cage.built) {
 			continue;
 		}
+		if (!rewrite && cage.table_serial == cage.serial) {
+			if (!blas_moved) {
+				continue;
+			}
+			// Compaction moved some of the scene's BLASes, maybe its own.
+			uint32_t at = cage.table_first * 2;
+			for (const RID &tet_blas : cage.tet_blas) {
+				encode_blas(tet_blas);
+				if (cage_table_blas[at] != words[address_word] || cage_table_blas[at + 1] != words[address_word + 1]) {
+					cage_table_blas[at] = words[address_word];
+					cage_table_blas[at + 1] = words[address_word + 1];
+					blas_from = MIN(blas_from, at);
+					blas_to = MAX(blas_to, at + 2);
+				}
+				at += 2;
+			}
+			continue;
+		}
+		cage_stats.cages_added++;
+		cage.table_serial = cage.serial;
 		cage.table_first = cage_table_corners.size() / 4;
 		cage.level_table_first = cage_table_levels.size() / 4;
 		cage.interp_table_first = cage_table_interp.size() / 8;
@@ -7542,23 +7623,20 @@ void RenderRaytracing::_update_cage_table() {
 			cage_table_rest.push_back(f);
 		}
 		for (const RID &tet_blas : cage.tet_blas) {
-			instance.blas = tet_blas;
-			words[address_word] = words[address_word + 1] = 0;
-			if (cage_gpu_records) {
-				rd->acceleration_structure_instance_encode(instance, reinterpret_cast<uint8_t *>(words));
-			}
+			encode_blas(tet_blas);
 			cage_table_blas.push_back(words[address_word]);
 			cage_table_blas.push_back(words[address_word + 1]);
 		}
 	}
-	_rt_update_or_grow_storage(cage_tet_buffer, cage_tet_capacity, cage_table_corners.ptr(), cage_table_corners.size() * sizeof(uint32_t), "RT cage tets");
-	_rt_update_or_grow_storage(cage_rest_buffer, cage_rest_capacity, cage_table_rest.ptr(), cage_table_rest.size() * sizeof(float), "RT cage rest inverses");
-	_rt_update_or_grow_storage(cage_blas_buffer, cage_blas_capacity, cage_table_blas.ptr(), cage_table_blas.size() * sizeof(uint32_t), "RT cage BLAS addresses");
 	if (cage_table_interp.is_empty()) {
 		cage_table_interp.resize_initialized(8); // Bound even when no cage has a coarser level.
 	}
-	_rt_update_or_grow_storage(cage_level_buffer, cage_level_capacity, cage_table_levels.ptr(), cage_table_levels.size() * sizeof(uint32_t), "RT cage levels");
-	_rt_update_or_grow_storage(cage_interp_buffer, cage_interp_capacity, cage_table_interp.ptr(), cage_table_interp.size() * sizeof(uint32_t), "RT cage level interpolation");
+	blas_to = cage_table_blas.size() > old_blas ? cage_table_blas.size() : blas_to;
+	_rt_update_storage_range(cage_tet_buffer, cage_tet_capacity, cage_table_corners, old_corners, cage_table_corners.size(), "RT cage tets");
+	_rt_update_storage_range(cage_rest_buffer, cage_rest_capacity, cage_table_rest, old_rest, cage_table_rest.size(), "RT cage rest inverses");
+	_rt_update_storage_range(cage_blas_buffer, cage_blas_capacity, cage_table_blas, blas_from, blas_to, "RT cage BLAS addresses");
+	_rt_update_storage_range(cage_level_buffer, cage_level_capacity, cage_table_levels, old_levels, cage_table_levels.size(), "RT cage levels");
+	_rt_update_storage_range(cage_interp_buffer, cage_interp_capacity, cage_table_interp, old_interp, cage_table_interp.size(), "RT cage level interpolation");
 }
 
 // Pairing tables for paired spatial reuse (ReSTIR PT Enhanced, Lin, Kettunen and Wyman, I3D 2026, section 3.1): each
@@ -7985,11 +8063,22 @@ void RenderRaytracing::_apply_cage_lod_readbacks() {
 		}
 		const float *errors = reinterpret_cast<const float *>(readback.data.ptr());
 		const uint32_t jobs = MIN(pending->keys.size(), uint32_t(readback.data.size() / 16));
+		if (cage_lod_order.size() < jobs) {
+			cage_lod_order.resize_initialized(jobs);
+		}
+		cage_stats.levels_read += jobs;
 		for (uint32_t j = 0; j < jobs; j++) {
-			CageLod *lod = cage_lod_levels.getptr(pending->keys[j]);
-			if (!lod) {
+			CageLodSlot &slot = cage_lod_order[j];
+			if (slot.index == UINT32_MAX || slot.key != pending->keys[j]) {
+				cage_stats.level_lookups++;
+				const uint32_t *index = cage_lod_levels.getptr(pending->keys[j]);
+				slot.key = pending->keys[j];
+				slot.index = index ? *index : UINT32_MAX;
+			}
+			if (slot.index == UINT32_MAX) {
 				continue;
 			}
+			CageLod *lod = &cage_lods[slot.index];
 			const float *e = errors + j * 4;
 			const float tolerance = pending->tolerance * e[3] * (j < pending->scales.size() ? pending->scales[j] : 1.0f);
 			uint8_t level = 0;
@@ -8022,9 +8111,10 @@ void RenderRaytracing::_apply_cage_lod_readbacks() {
 	static const int stats_every = OS::get_singleton()->get_environment("RT_CAGE_LOD_STATS").to_int();
 	if (stats_every > 0 && frame % uint32_t(stats_every) == 0) {
 		uint32_t count[4] = {};
-		for (const KeyValue<uint64_t, CageLod> &kv : cage_lod_levels) {
-			if (frame - kv.value.frame <= 2) {
-				count[MIN(kv.value.level, uint8_t(3))]++;
+		for (const KeyValue<uint64_t, uint32_t> &kv : cage_lod_levels) {
+			const CageLod &lod = cage_lods[kv.value];
+			if (frame - lod.frame <= 2) {
+				count[MIN(lod.level, uint8_t(3))]++;
 			}
 		}
 		// The tet records the cage pass wrote last: TLAS instances the cages add.
@@ -8039,13 +8129,17 @@ void RenderRaytracing::_apply_cage_lod_readbacks() {
 	}
 	if (frame % 64 == 0) {
 		stale.clear();
-		for (const KeyValue<uint64_t, CageLod> &kv : cage_lod_levels) {
-			if (frame - kv.value.frame > 120) {
+		for (const KeyValue<uint64_t, uint32_t> &kv : cage_lod_levels) {
+			if (frame - cage_lods[kv.value].frame > 120) {
 				stale.push_back(kv.key);
+				cage_lods_free.push_back(kv.value);
 			}
 		}
 		for (uint64_t key : stale) {
 			cage_lod_levels.erase(key);
+		}
+		if (!stale.is_empty()) {
+			cage_lod_order.clear(); // Their indices go to other keys.
 		}
 	}
 }
@@ -12086,7 +12180,7 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 		if (cage_lod_mode >= 0) {
 			level = uint32_t(cage_lod_mode);
 		} else if (cage_lod_mode == -2) {
-			const CageLod *lod = cage_lod_levels.getptr(p.cage_infos[p_index].key);
+			const CageLod *lod = _find_cage_lod(p.cage_infos[p_index].key);
 			if (!lod) {
 				return;
 			}
@@ -12131,6 +12225,8 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 	const bool touch = lod_stats || frame % 32 == 0;
 	const void *last_surf = nullptr;
 	const CageCapture *capture = nullptr;
+	uint64_t last_records = 0;
+	uint32_t last_source = 0;
 	for (uint32_t j = 0; j < p.cage_jobs_end; j++) {
 		RTPersistentInstances::CageJobInfo &info = p.cage_infos[j];
 		if (!info.live || !(p.flags[info.owner] & RTPersistentInstances::SLOT_ENABLED)) {
@@ -12150,9 +12246,9 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 			info.scale = off_view ? cage_lod_off_view_scale : 1.0f;
 		}
 		if (touch && cage_lod_mode == -2) {
-			CageLod *lod = cage_lod_levels.getptr(info.key);
+			CageLod *lod = _find_cage_lod(info.key);
 			if (!lod) {
-				lod = &cage_lod_levels.insert(info.key, CageLod())->value;
+				lod = _add_cage_lod(info.key);
 				lod->level = uint8_t(p.cage_jobs[j].level);
 			}
 			lod->frame = frame;
@@ -12163,7 +12259,11 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 		job.record_first = cage_record_count;
 		job.entry_base -= p.rows_end;
 		if (info.record_address != 0) {
-			job.mm_source = _cage_record_source(info.record_address); // The sources last one frame.
+			if (info.record_address != last_records) { // The copies of a MultiMesh follow each other.
+				last_records = info.record_address;
+				last_source = _cage_record_source(info.record_address); // The sources last one frame.
+			}
+			job.mm_source = last_source;
 		}
 		job.pose = capture->pose != UINT32_MAX ? capture->pose + info.drawn + 1 : 0;
 		const uint32_t level = MIN(job.level, 3u);
@@ -18686,6 +18786,10 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 			const auto ms = [&](int i) { return double(sums[i]) / 1000.0 / n; };
 			print_line(vformat("RT_TLAS_CPU frames=%d total_ms=%.3f cages_ms=%.3f gather_ms=%.3f multimesh_ms=%.3f finish_ms=%.3f as_build_ms=%.3f finalize_ms=%.3f instances=%d per_frame_instances=%d slot_kept=%d slot_moved=%d slot_written=%d frame_rows=%d captures=%d cage_captures=%d",
 					frames, ms(0) + ms(1) + ms(2) + ms(3) + ms(4) + ms(5), ms(0), ms(1), ms(2), ms(3), ms(4), ms(5), int(instances_sum / frames), int(frame_sum / frames), int(kept_sum / frames), int(moved_sum / frames), int(written_sum / frames), int(rows_sum / frames), int(captures_sum / frames), int(cage_captures_sum / frames)));
+			// The cages' tables: written whole, and cages added to them; copies whose level was read back, and
+			// how many of them had to be looked up.
+			print_line(vformat("RT_CAGE_CPU frames=%d tables_rewritten=%d cages_added=%d levels_read=%d level_lookups=%d", frames, cage_stats.tables_written, cage_stats.cages_added, cage_stats.levels_read, cage_stats.level_lookups));
+			cage_stats = CageStats();
 			if (state->persistent) {
 				RTPersistentInstances &q = *state->persistent;
 				String causes;
