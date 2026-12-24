@@ -56,6 +56,7 @@
 #                       docs/bench/mist --test headless (when the ground mist forms and clears),
 #                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
 #                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit),
+#                       docs/bench/snow/recess_test.gd headless (snow keeps up with the cliff kit),
 #                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
 #                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
 #                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
@@ -894,6 +895,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite mist MIST docs/bench/mist 0
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
 	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
+	# Snow keeps the cliff kit's recess and hears of its changes: one it misses stays wrong for good.
+	run_suite snow_recess SNOW_RECESS docs/bench/snow 0 recess_test.gd
 	run_suite hlod HLOD docs/bench/hlod 0 test.gd
 	# Trees a storm broke grew whole again past the wind's range (23 Dec).
 	run_suite storm STORM docs/bench/trees 0 "" --storm

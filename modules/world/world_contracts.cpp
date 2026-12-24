@@ -2092,6 +2092,20 @@ bool WorldGround::has_recess() const {
 	return list && !list->is_empty();
 }
 
+bool WorldGround::is_recess_settled() const {
+	if (GDVIRTUAL_IS_OVERRIDDEN(_recess_at)) {
+		return false;
+	}
+	if (const LocalVector<WorldRecessProvider *> *list = WorldContracts::recess_providers_list()) {
+		for (const WorldRecessProvider *p : *list) {
+			if (!p->contract_recess_ready()) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 Vector2 WorldGround::recess_at(const Vector3 &p_position) const {
 	Vector2 r;
 	if (GDVIRTUAL_CALL(_recess_at, p_position, r)) {
