@@ -3282,7 +3282,9 @@ TM_SC_VT			}
 	}
 	// Every other frame a pixel asks for no page and reports whether the page shader serves it (Landscape3D draws a tile
 	// with that shader once all its pixels say so).
-	if (!IN_BAKE_PASS && !IN_RAY_TRACING && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > 1.5 && (uint(FRAGCOORD.x) & 1u) == 1u) {
+	// Odd columns of fragments, not of pixels: at a coarse shading rate every fragment's centre falls in an odd one.
+	uint tm_vt_column = uint(FRAGCOORD.x / max(round(abs(dFdx(FRAGCOORD.x))), 1.0));
+	if (!IN_BAKE_PASS && !IN_RAY_TRACING && terrain_vt_params.w > 0.5 && terrain_vt_params2.w > 1.5 && (tm_vt_column & 1u) == 1u) {
 		PAGE_FEEDBACK = tm_vt_report(!tm_vt_may || tm_vt_why > 1.5 ? 2 : (tm_vt_why != 0.0 ? 1 : 0), wp);
 	}
 	// Without a blend to fall back on (TM_VT_ANY) the blend is left out: in the bounce hit group (RAY_IS_PRIMARY false)
