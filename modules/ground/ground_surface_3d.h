@@ -647,6 +647,18 @@ private:
 	LocalVector<float> ahead_ground;
 	LocalVector<Vector2> ahead_relief;
 	LocalVector<uint8_t> ahead_have;
+	// The points of this step (_ahead_start()): read on a worker while the step goes on, all there when it ends.
+	enum : uint32_t { AHEAD_IDLE, AHEAD_WAITING, AHEAD_RUNNING };
+	LocalVector<int> ahead_batch;
+	std::atomic<uint32_t> ahead_batch_next = 0;
+	std::atomic<uint32_t> ahead_state = AHEAD_IDLE;
+	GroundHeightQuery ahead_query;
+	bool ahead_open = false;
+	WorkerThreadPool::TaskID ahead_task = WorkerThreadPool::INVALID_TASK_ID;
+	void _ahead_start();
+	void _ahead_finish();
+	int _ahead_heights(const GroundHeightQuery &p_query);
+	static void _ahead_run(void *p_self);
 	GroundRipples ripple_ahead; // the ripple window's place there, and a copy of the template it is filled from
 	WorkerThreadPool::TaskID ripple_ahead_task = WorkerThreadPool::INVALID_TASK_ID;
 	uint32_t ripple_tmpl_gen = 0;
@@ -781,6 +793,9 @@ private:
 	void _ruts_save_field(const GroundDeformField &p_field, GroundRutStore &r_store, const LocalVector<Vector2i> &p_pending);
 	void _publish_near();
 	PackedByteArray _gpu_cells() const;
+	PackedByteArray gpu_cells_bytes; // what _gpu_cells() packed in this submit, for both fields
+	uint32_t gpu_cells_hash = 0;
+	bool gpu_cells_packed = false;
 	// Hidden stones for the GPU's slumping and mud waves (round 16.1): after the cells, a header (count) and per stone
 	// two vec4s (a xyz radius, b xyz 0), the GPU_STONES nearest the followed point.
 	static constexpr int GPU_STONES = 64;
@@ -874,6 +889,8 @@ private:
 	static int _disc_texels(const GroundDeformField &p_field, const Vector3 &p_position, float p_radius);
 	LocalVector<float> water_table; // m from the surface down to the water table a sea or lake left (runoff_channels)
 	double water_accum = 0.0;
+	double water_from = 0.0; // water_accum when the patch last moved: its water is sampled over half a second from there
+	Vector2i water_sweep_origin;
 	// The half-second jobs start apart, so that they never all fall on one physics step.
 	double puddle_accum = -0.07;
 	float water_usec = 0.0f;
@@ -906,6 +923,7 @@ private:
 	Vector<uint8_t> wet_data;
 	Ref<ImageTexture> wet_texture;
 	bool wet_published = false;
+	bool plant_mud_published = false; // the global ground_plant_mud
 	bool sand_glints = true;
 	double wet_publish_accum = -0.18; // see puddle_accum
 	void _wet_publish(bool p_on);

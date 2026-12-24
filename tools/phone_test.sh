@@ -52,7 +52,7 @@ do_project() {
 	cp "$root/misc/dist/phone_test/export_presets.cfg" "$work"
 	cp "$root/main/app_icon.png" "$work/icon.png"
 	python3 - "$work" "$platform" "$template" "$*" <<-'EOF'
-		import sys
+		import re, sys, zipfile
 		work, platform, template, arguments = sys.argv[1:]
 		project = open(work + "/project.godot").read()
 		project = project.replace("[application]\n", '[application]\n\nconfig/icon="res://icon.png"', 1)
@@ -63,6 +63,9 @@ do_project() {
 		}[platform]
 		header, options = options.strip("\n").split("\n\n", 1)
 		presets = open(work + "/export_presets.cfg").read()
+		if platform == "Android": # Only what the template has an engine for.
+		    engines = [f.split("/")[1] for f in zipfile.ZipFile(template).namelist() if f.endswith("/libgodot_android.so")]
+		    presets = re.sub(r"(?m)^architectures/(\S+)=true$", lambda m: "architectures/%s=%s" % (m[1], "true" if m[1] in engines else "false"), presets)
 		open(work + "/export_presets.cfg", "w").write(presets.replace(header + "\n", header + "\n\n" + options, 1))
 	EOF
 	"$GODOT" --headless --path "$work" --export-debug "$platform" "$file" > "$file.log" 2>&1 || true

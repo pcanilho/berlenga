@@ -63,6 +63,8 @@ GodotIOJavaWrapper::GodotIOJavaWrapper(JNIEnv *p_env, jobject p_godot_io_instanc
 		_get_screen_DPI = p_env->GetMethodID(cls, "getScreenDPI", "()I");
 		_get_scaled_density = p_env->GetMethodID(cls, "getScaledDensity", "()F");
 		_get_screen_refresh_rate = p_env->GetMethodID(cls, "getScreenRefreshRate", "(D)D");
+		_get_screen_max_refresh_rate = p_env->GetMethodID(cls, "getScreenMaxRefreshRate", "(D)D");
+		_set_preferred_frame_rate = p_env->GetMethodID(cls, "setPreferredFrameRate", "(D)V");
 		_get_unique_id = p_env->GetMethodID(cls, "getUniqueID", "()Ljava/lang/String;");
 		_show_keyboard = p_env->GetMethodID(cls, "showKeyboard", "(Ljava/lang/String;IIII)V");
 		_hide_keyboard = p_env->GetMethodID(cls, "hideKeyboard", "()V");
@@ -185,6 +187,20 @@ float GodotIOJavaWrapper::get_screen_refresh_rate(float fallback) {
 	}
 	ERR_PRINT("An error occurred while trying to get the screen refresh rate.");
 	return fallback;
+}
+
+float GodotIOJavaWrapper::get_screen_max_refresh_rate(float p_fallback) {
+	ERR_FAIL_NULL_V(_get_screen_max_refresh_rate, p_fallback);
+	JNIEnv *env = get_jni_env();
+	ERR_FAIL_NULL_V(env, p_fallback);
+	return (float)env->CallDoubleMethod(godot_io_instance, _get_screen_max_refresh_rate, (double)p_fallback);
+}
+
+void GodotIOJavaWrapper::set_preferred_frame_rate(float p_frame_rate) {
+	ERR_FAIL_NULL(_set_preferred_frame_rate);
+	JNIEnv *env = get_jni_env();
+	ERR_FAIL_NULL(env);
+	env->CallVoidMethod(godot_io_instance, _set_preferred_frame_rate, (double)p_frame_rate);
 }
 
 TypedArray<Rect2> GodotIOJavaWrapper::get_display_cutouts() {

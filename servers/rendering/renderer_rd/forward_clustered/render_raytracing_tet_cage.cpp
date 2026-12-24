@@ -156,8 +156,21 @@ RTTetCage rt_build_tet_cage(const Vector3 *p_positions, uint32_t p_vertex_count,
 	LocalVector<LocalVector<uint32_t>> tet_triangles; // Piece triangles (3 piece vertex indices each) per kept tet.
 	LocalVector<LocalVector<uint32_t>> tet_sources;
 	HashMap<uint64_t, uint32_t> cage_vertex_of;
-	// Piece vertices are keyed by their source triangle, so only the current triangle's can match: a short list,
-	// searched in order, gives the ids a map over the whole mesh did.
+	// A piece vertex on a mesh vertex is that vertex, and one on a mesh edge is shared by the triangles of that edge:
+	// every attribute there comes from the edge's two vertices alone. One inside a triangle can only match another of the
+	// same triangle: a short list, searched in order.
+	LocalVector<uint32_t> piece_of_vertex; // Per mesh vertex, its piece vertex.
+	piece_of_vertex.resize(p_vertex_count);
+	for (uint32_t &id : piece_of_vertex) {
+		id = UINT32_MAX;
+	}
+	struct EdgeKey {
+		uint32_t a = 0, b = 0; // Mesh vertices, a < b.
+		int64_t at = 0; // Weight of b.
+		bool operator==(const EdgeKey &p_o) const { return a == p_o.a && b == p_o.b && at == p_o.at; }
+		uint32_t hash() const { return hash_fmix32(hash_murmur3_one_64(uint64_t(at), hash_murmur3_one_32(b, hash_murmur3_one_32(a)))); }
+	};
+	HashMap<EdgeKey, uint32_t> piece_on_edge;
 	struct LocalVertex {
 		int64_t q[3];
 		uint32_t id;
@@ -205,19 +218,45 @@ RTTetCage rt_build_tet_cage(const Vector3 *p_positions, uint32_t p_vertex_count,
 				int64_t(Math::round(p_poly[f].bary.y / BARY_QUANTUM)),
 				int64_t(Math::round(p_poly[f].bary.z / BARY_QUANTUM)),
 			};
+			const int zeros = (q[0] == 0 ? 1 : 0) + (q[1] == 0 ? 1 : 0) + (q[2] == 0 ? 1 : 0);
 			uint32_t id = UINT32_MAX;
-			for (const LocalVertex &lv : triangle_vertices) {
-				if (lv.q[0] == q[0] && lv.q[1] == q[1] && lv.q[2] == q[2]) {
-					id = lv.id;
-					break;
+			uint32_t *shared = nullptr;
+			EdgeKey edge;
+			if (zeros == 2) {
+				shared = &piece_of_vertex[corner(p_t, q[0] != 0 ? 0 : (q[1] != 0 ? 1 : 2))];
+				id = *shared;
+			} else if (zeros == 1) {
+				const int ka = q[0] != 0 ? 0 : 1, kb = q[2] != 0 ? 2 : 1;
+				edge.a = corner(p_t, ka);
+				edge.b = corner(p_t, kb);
+				edge.at = q[kb];
+				if (edge.a > edge.b) {
+					SWAP(edge.a, edge.b);
+					edge.at = q[ka];
+				}
+				const uint32_t *found = piece_on_edge.getptr(edge);
+				id = found ? *found : UINT32_MAX;
+			} else {
+				for (const LocalVertex &lv : triangle_vertices) {
+					if (lv.q[0] == q[0] && lv.q[1] == q[1] && lv.q[2] == q[2]) {
+						id = lv.id;
+						break;
+					}
 				}
 			}
 			if (id == UINT32_MAX) {
 				id = cage.positions.size();
-				triangle_vertices.push_back({ { q[0], q[1], q[2] }, id });
-				cage.positions.push_back(p_poly[f].pos.v());
+				if (shared) {
+					*shared = id;
+				} else if (zeros == 1) {
+					piece_on_edge.insert(edge, id);
+				} else {
+					triangle_vertices.push_back({ { q[0], q[1], q[2] }, id });
+				}
+				// On a mesh vertex: that vertex exactly, whichever triangle came first.
+				cage.positions.push_back(shared ? p_positions[corner(p_t, q[0] != 0 ? 0 : (q[1] != 0 ? 1 : 2))] : p_poly[f].pos.v());
 				cage.vertex_source_triangle.push_back(p_t);
-				cage.vertex_barycentric.push_back(p_poly[f].bary.v());
+				cage.vertex_barycentric.push_back(shared ? Vector3(q[0] != 0, q[1] != 0, q[2] != 0) : p_poly[f].bary.v());
 			}
 			ids[f] = id;
 		}

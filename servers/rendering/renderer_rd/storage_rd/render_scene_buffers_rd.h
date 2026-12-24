@@ -45,6 +45,7 @@
 #define RB_SCOPE_VRS SNAME("VRS")
 
 #define RB_TEXTURE SNAME("texture")
+#define RB_VRS_DRAWN SNAME("drawn") // Berlenga: the rates drawn, where the rate image itself can't be drawn to.
 #define RB_VRS_ADAPTIVE_TILES SNAME("adaptive_tiles") // Berlenga: adaptive VRS analysis, one texel per rate tile.
 #define RB_VRS_ADAPTIVE_CARRIED SNAME("adaptive_carried") // Berlenga: the errors this frame's rates were chosen by, for its analysis.
 #define RB_VRS_ADAPTIVE_DEPTHS SNAME("adaptive_depths") // Berlenga: that frame's depth, five texels per rate tile.

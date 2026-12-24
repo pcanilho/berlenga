@@ -58,6 +58,11 @@ GroundHeightQuery GroundHeightQuery::make(const Node3D *p_from, const NodePath &
 	return q;
 }
 
+bool GroundHeightQuery::is_thread_safe() const {
+	const WorldGround *wg = WorldContracts::ground();
+	return !deformer && !getter && (data_map || generator) && !(wg && wg->get_script_instance());
+}
+
 float GroundHeightQuery::height(Vector3 p_position, Vector2 *r_relief) const {
 	if (r_relief) {
 		*r_relief = Vector2();

@@ -176,6 +176,9 @@ private:
 	void _draw_points();
 	void _draw_if_due();
 	bool draw_due = false; // points kept by a physics step that was not its frame's last
+	void _draw_cuts();
+	bool cutting = false; // tear() is running
+	bool cuts_due = false; // _draw_cuts() is queued
 	void _draw_mesh(const Array &p_arrays);
 	void _clear_mesh();
 	bool _fill_uvs(int p_count);

@@ -1271,6 +1271,7 @@ float WorldGround::plant_share_at(const Vector3 &p_position) const {
 		return r;
 	}
 	if (const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list()) {
+		RWLockRead guard(*WorldContracts::ground_color_list_lock()); // A worker may ask while a ground comes or goes.
 		for (const WorldGroundColorProvider *g : *list) {
 			const float v = g->contract_ground_plant_share_at(p_position);
 			if (v >= 0.0f) {
@@ -1287,6 +1288,7 @@ int WorldGround::surface_class_at(const Vector3 &p_position) const {
 		return r;
 	}
 	if (const LocalVector<WorldGroundColorProvider *> *list = WorldContracts::ground_color_providers_list()) {
+		RWLockRead guard(*WorldContracts::ground_color_list_lock()); // A worker may ask while a ground comes or goes.
 		for (const WorldGroundColorProvider *g : *list) {
 			const int v = g->contract_ground_surface_class_at(p_position);
 			if (v >= 0) {
@@ -1999,13 +2001,17 @@ vec4 wc_cliff_varnish(vec3 p, vec3 n, float fp, float k, float shade, float wall
 
 void WorldContracts::register_ground_color(WorldGroundColorProvider *p_provider) {
 	if (singleton && p_provider && singleton->ground_color_providers.find(p_provider) < 0) {
+		RWLockWrite guard(singleton->ground_color_lock);
 		singleton->ground_color_providers.push_back(p_provider);
+		ground_color_changed();
 	}
 }
 
 void WorldContracts::unregister_ground_color(WorldGroundColorProvider *p_provider) {
 	if (singleton) {
+		RWLockWrite guard(singleton->ground_color_lock);
 		singleton->ground_color_providers.erase(p_provider);
+		ground_color_changed();
 	}
 }
 

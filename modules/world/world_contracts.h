@@ -28,6 +28,7 @@
 #include "core/object/ref_counted.h"
 #include "core/math/vector2.h"
 #include "core/math/vector3.h"
+#include "core/os/rw_lock.h"
 #include "core/variant/dictionary.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/hash_map.h"
@@ -1127,6 +1128,8 @@ class WorldContracts : public Object {
 	WorldRunoffProvider *runoff_provider = nullptr;
 	LocalVector<WorldCoverProvider *> cover_providers;
 	LocalVector<WorldGroundColorProvider *> ground_color_providers;
+	static inline uint32_t ground_color_version = 1;
+	RWLock ground_color_lock; // Written by the main thread; the plants' workers read what grows at a point.
 	LocalVector<WorldReliefProvider *> relief_providers;
 	LocalVector<WorldRecessProvider *> recess_providers;
 	LocalVector<WorldFrostSortedProvider *> frost_sorted_providers;
@@ -1303,6 +1306,10 @@ public:
 	static String terracette_shader_code();
 	static void register_ground_color(WorldGroundColorProvider *p_provider); // any number: the first that knows the point answers
 	static void unregister_ground_color(WorldGroundColorProvider *p_provider);
+	// Counts the changes to the ground's colours (a provider come or gone, its colours set anew), for whoever keeps a
+	// copy (TerrainGenerator3D's ground albedo per sky node). Main thread.
+	static void ground_color_changed() { ground_color_version++; }
+	static uint32_t get_ground_color_version() { return ground_color_version; }
 	static void register_relief(WorldReliefProvider *p_provider); // any number: the first that knows the point answers
 	static void unregister_relief(WorldReliefProvider *p_provider);
 	static const LocalVector<WorldReliefProvider *> *relief_providers_list() { return singleton ? &singleton->relief_providers : nullptr; }
@@ -1312,6 +1319,7 @@ public:
 	static void register_frost_sorted(WorldFrostSortedProvider *p_provider); // any number: the strongest answers
 	static void unregister_frost_sorted(WorldFrostSortedProvider *p_provider);
 	static const LocalVector<WorldFrostSortedProvider *> *frost_sorted_providers_list() { return singleton ? &singleton->frost_sorted_providers : nullptr; }
+	static RWLock *ground_color_list_lock() { return singleton ? &singleton->ground_color_lock : nullptr; }
 	static const LocalVector<WorldGroundColorProvider *> *ground_color_providers_list() { return singleton ? &singleton->ground_color_providers : nullptr; }
 	static void register_plant_color(WorldPlantColorProvider *p_provider); // any number: each lays its cover over the ground in turn
 	static void unregister_plant_color(WorldPlantColorProvider *p_provider);

@@ -247,4 +247,6 @@ Counted in the cloud, no GPU time yet. Meadow: 1,849 of 2,000 opaque elements re
 1280x720 against the setting off: 21, 191 and 277 pixels of 921,600 differ by more than 4 levels of 255. Filling the table takes
 about 2 ms of processor time a frame on the cloud machine, whose cores all draw meanwhile; some 1,800 draws are no longer
 recorded for it. Looking each mesh up once a frame instead of once per MultiMesh changed nothing. `BERLENGA_VIS_STATS=1` prints a
-`VIS_RESOLVE` line; the performance counter is `resolved_multimeshes`. The ceiling is the opaque pass, 2.9 ms on the 4090 (1920x1080).
+`VIS_RESOLVE` line; the performance counters are `resolved_multimeshes` of `resolve_offered`, and `resolve_left_*` by reason. The ceiling is the opaque pass, 2.9 ms on the 4090 (1920x1080).
+Counted again on batch 6 with those counters (640x360): 1,947 of 1,956 MultiMesh surfaces. While the meadow still fills in,
+138 more were left out because they fade in (`dither_fade`).

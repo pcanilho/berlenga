@@ -48,6 +48,9 @@ struct GroundHeightQuery {
 	// edits' part of the relief (WorldGround.edit_at) is not added again. Other sources get it either way.
 	bool edited_source = false;
 
+	// Whether height() may be asked off the main thread, while nothing changes what it reads: engine sources only, and no ray
+	// (space must be null there).
+	bool is_thread_safe() const;
 	bool has_source() const { return deformer || data_map || generator || getter; }
 	// The ground height, NaN where nothing answers. r_relief: the drawn relief there, as relief_at gives it: its height,
 	// run-time edits included, and the cliffs' share (0: no ledge moves the ground there; the banks' slumps may).
