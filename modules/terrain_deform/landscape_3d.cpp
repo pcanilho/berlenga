@@ -2966,6 +2966,7 @@ void Landscape3D::_collision_tile(int p_chunk, bool p_relief) {
 	d["min_height"] = lo;
 	d["max_height"] = MAX(hi, lo + 0.001f);
 	d["fan_blocks"] = true;
+	d["keep_heights"] = false;
 	c.shape = ps->heightmap_shape_create();
 	ps->shape_set_data(c.shape, d);
 	c.body = ps->body_create();
