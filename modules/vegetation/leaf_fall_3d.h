@@ -53,6 +53,7 @@ public:
 		int group_first = -1; // kinds made together (a species' variants): a crown picks among them
 		int group_count = 1;
 		Vector3 extents; // of the mesh, as drawn
+		LocalVector<float> shares; // of them drawn, by how small they look (LeafFall3D::_drawn_shares())
 	};
 
 private:
@@ -160,7 +161,8 @@ private:
 	LocalVector<LocalVector<int>> places;
 	float min_pixels = 1.0f; // a leaf is drawn at least this wide, and fewer of them for the same cover; 0: off
 	float _pixel_angle() const;
-	bool _drawn_basis(uint32_t p_index, const Vector3 &p_camera, float p_least, Basis &r_basis) const;
+	static void _drawn_shares(float p_aspect, LocalVector<float> &r_shares);
+	bool _drawn_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const;
 	bool upload_pending = false;
 	void _rebuild_draws();
 	void _upload();

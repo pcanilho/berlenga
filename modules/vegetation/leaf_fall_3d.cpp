@@ -787,6 +787,7 @@ void LeafFall3D::_rebuild_draws() {
 		mm->set_transform_format(MultiMesh::TRANSFORM_3D);
 		mm->set_mesh(kinds[k].mesh);
 		kinds[k].extents = kinds[k].mesh.is_valid() ? kinds[k].mesh->get_aabb().size : Vector3();
+		_drawn_shares(kinds[k].extents.z / MAX(kinds[k].extents.x, 1e-6f), kinds[k].shares);
 		mm->set_visible_instance_count(0);
 		MultiMeshInstance3D *mi = memnew(MultiMeshInstance3D);
 		mi->set_multimesh(mm);
@@ -814,19 +815,63 @@ float LeafFall3D::_pixel_angle() const {
 	return height > 0.0f && up > 0.0f ? 2.0f / (up * height) : 0.0f;
 }
 
+// The sizes a kind's shares are worked out for: the least width drawn over the chord, in quarter octaves from a 64th on.
+static constexpr int DRAWN_SHARE_SIZES = 61;
+static constexpr float DRAWN_SHARE_FIRST = -6.0f;
+static constexpr float DRAWN_SHARE_STEPS = 4.0f;
+
+// The share of a kind's leaves that covers as much widened as all of them do at their size, over every way a leaf can lie to
+// the view (p_aspect: span over chord). Not from how one leaf lies just now: it would come and go as it tumbles.
+void LeafFall3D::_drawn_shares(float p_aspect, LocalVector<float> &r_shares) {
+	constexpr int TILTS = 16;
+	constexpr int TURNS = 8;
+	r_shares.resize(DRAWN_SHARE_SIZES);
+	for (int i = 0; i < DRAWN_SHARE_SIZES; i++) {
+		const float least = Math::pow(2.0f, DRAWN_SHARE_FIRST + i / DRAWN_SHARE_STEPS);
+		float covered = 0.0f;
+		float drawn = 0.0f;
+		for (int tilt = 0; tilt < TILTS; tilt++) {
+			const float squash = (tilt + 0.5f) / TILTS; // Evenly over the sphere of normals.
+			for (int turn = 0; turn < TURNS; turn++) {
+				const float angle = (turn + 0.5f) / TURNS * float(Math::PI);
+				const Vector2 a = Vector2(Math::cos(angle), Math::sin(angle) * squash) * p_aspect;
+				const Vector2 b = Vector2(-Math::sin(angle), Math::cos(angle) * squash);
+				const float area = Math::abs(a.cross(b));
+				const float squares = a.length_squared() + b.length_squared();
+				const float longest = Math::sqrt(0.5f * (squares + Math::sqrt(MAX(squares * squares - 4.0f * area * area, 0.0f))));
+				covered += area;
+				drawn += MAX(longest, least) * MAX(area / MAX(longest, 1e-9f), least);
+			}
+		}
+		r_shares[i] = covered / drawn;
+	}
+}
+
 // How leaf p_index is drawn: false for one left out. A leaf that looks narrower than p_least from p_camera would fall between
 // the pixels' centres and come and go: it is drawn that wide, sheared across the view only, and as many fewer of them, so
 // that together they cover as much of the picture (as TressFX and Unreal draw hair).
-bool LeafFall3D::_drawn_basis(uint32_t p_index, const Vector3 &p_camera, float p_least, Basis &r_basis) const {
+bool LeafFall3D::_drawn_basis(uint32_t p_index, const Transform3D &p_camera, float p_least, Basis &r_basis) const {
 	const Leaf &l = leaves[p_index];
 	r_basis = l.b.scaled_local(Vector3(l.scale, l.scale, l.scale));
 	const Vector3 &extents = kinds[l.kind].extents;
 	const int along = Vector3::AXIS_Z; // The span; the chord is x and the blade's normal y.
 	const int across = Vector3::AXIS_X;
-	const Vector3 to_leaf = l.p - p_camera;
+	const Vector3 to_leaf = l.p - p_camera.origin;
 	const float distance = to_leaf.length();
 	if (l.lying >= 0.0f || p_least <= 0.0f || distance < 1e-3f || extents[along] <= 0.0f || extents[across] <= 0.0f) {
 		return true;
+	}
+	// Whether it is among the leaves drawn: by its size and distance alone, so it goes once as it gets farther, not as it turns.
+	const float least = p_least * MAX(-to_leaf.dot(p_camera.basis.get_column(2)), 0.0f); // A pixel's width goes with the depth.
+	if (least <= 0.0f) {
+		return true;
+	}
+	const LocalVector<float> &shares = kinds[l.kind].shares;
+	const float size = (Math::log2(least / MAX(extents[across] * l.scale, 1e-9f)) - DRAWN_SHARE_FIRST) * DRAWN_SHARE_STEPS;
+	const float at = CLAMP(size, 0.0f, float(DRAWN_SHARE_SIZES - 1));
+	const int below = MIN(int(at), DRAWN_SHARE_SIZES - 2);
+	if (float(hash_murmur3_one_32(p_index)) >= Math::lerp(shares[below], shares[below + 1], at - below) * float(UINT32_MAX)) {
+		return false;
 	}
 	// The leaf's sides as seen, in a basis across the view.
 	const Vector3 view = to_leaf / distance;
@@ -846,15 +891,10 @@ bool LeafFall3D::_drawn_basis(uint32_t p_index, const Vector3 &p_camera, float p
 		return true;
 	}
 	const float shortest = Math::abs(area) / longest;
-	const float least = p_least * distance;
 	if (shortest >= least) {
 		return true;
 	}
 	const float drawn_longest = MAX(longest, least);
-	const float share = Math::abs(area) / (drawn_longest * least);
-	if (float(hash_murmur3_one_32(p_index)) >= share * float(UINT32_MAX)) {
-		return false;
-	}
 	const Vector2 u = major / longest;
 	const Vector2 v = (area < 0.0f ? -1.0f : 1.0f) * Vector2(-u.y, u.x);
 	const Vector2 drawn[2] = { u * (drawn_longest * c) - v * (least * s), u * (drawn_longest * s) + v * (least * c) };
@@ -863,7 +903,7 @@ bool LeafFall3D::_drawn_basis(uint32_t p_index, const Vector3 &p_camera, float p
 		const Vector3 side = view * sides[i].dot(view) + right * drawn[i].x + up * drawn[i].y;
 		r_basis.set_column(axes[i], side / extents[axes[i]]);
 	}
-	r_basis.set_column(Vector3::AXIS_Y, r_basis.get_column(along).cross(r_basis.get_column(across)).normalized() * l.scale);
+	// Its normal stays its own, so it is lit as it lies.
 	return true;
 }
 
@@ -922,7 +962,8 @@ void LeafFall3D::_upload() {
 			places[l.kind].push_back(i);
 		}
 	}
-	const Vector3 camera = _camera_position();
+	const Camera3D *view_camera = is_inside_tree() ? get_viewport()->get_camera_3d() : nullptr;
+	const Transform3D camera = view_camera ? view_camera->get_global_transform().orthonormalized() : Transform3D();
 	const float pixel = min_pixels * _pixel_angle();
 	for (uint32_t k = 0; k < kinds.size(); k++) {
 		const LocalVector<int> &at = places[k];
