@@ -1,0 +1,287 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://buggy/buggy.gd" id="1_r5qjc"]
+[ext_resource type="Material" path="res://buggy/paint.tres" id="2_8em44"]
+[ext_resource type="Script" path="res://buggy/body_mesh.gd" id="3_wypuh"]
+[ext_resource type="Material" path="res://buggy/glass.tres" id="4_1plup"]
+[ext_resource type="Script" path="res://buggy/suspension.gd" id="5_8s1q2"]
+[ext_resource type="Material" path="res://buggy/steel.tres" id="6_bjyos"]
+[ext_resource type="Script" path="res://buggy/spring_mesh.gd" id="7_3xv10"]
+[ext_resource type="Material" path="res://buggy/headlamp.tres" id="8_u76oc"]
+[ext_resource type="Material" path="res://buggy/tail_lamp.tres" id="9_u4m7w"]
+[ext_resource type="Material" path="res://buggy/wheel.tres" id="10_g7g8q"]
+[ext_resource type="Script" path="res://buggy/wheel_mesh.gd" id="11_oc5ps"]
+
+[sub_resource type="Curve" id="Curve_mjr8r"]
+_data = [Vector2(0, 0.8), 0.0, 0.0, 0, 0, Vector2(0.61, 1), 0.0, 0.0, 0, 0, Vector2(0.87, 0.83), 0.0, 0.0, 0, 0, Vector2(1, 0.6), 0.0, 0.0, 0, 0]
+point_count = 4
+
+[sub_resource type="PrimitiveMesh" id="PrimitiveMesh_tr724"]
+resource_local_to_scene = false
+resource_name = ""
+lightmap_size_hint = Vector2i(0, 0)
+material = ExtResource("2_8em44")
+custom_aabb = AABB(0, 0, 0, 0, 0, 0)
+flip_faces = false
+add_uv2 = false
+uv2_padding = 2.0
+script = ExtResource("3_wypuh")
+
+[sub_resource type="PrimitiveMesh" id="PrimitiveMesh_cr865"]
+resource_local_to_scene = false
+resource_name = ""
+lightmap_size_hint = Vector2i(0, 0)
+material = ExtResource("4_1plup")
+custom_aabb = AABB(0, 0, 0, 0, 0, 0)
+flip_faces = false
+add_uv2 = false
+uv2_padding = 2.0
+script = ExtResource("3_wypuh")
+part = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_we8p3"]
+material = ExtResource("6_bjyos")
+top_radius = 1.0
+bottom_radius = 1.0
+height = 1.0
+radial_segments = 8
+rings = 0
+
+[sub_resource type="MultiMesh" id="MultiMesh_atkdp"]
+transform_format = 1
+mesh = SubResource("CylinderMesh_we8p3")
+
+[sub_resource type="PrimitiveMesh" id="PrimitiveMesh_ob03w"]
+resource_local_to_scene = false
+resource_name = ""
+lightmap_size_hint = Vector2i(0, 0)
+material = ExtResource("2_8em44")
+custom_aabb = AABB(0, 0, 0, 0, 0, 0)
+flip_faces = false
+add_uv2 = false
+uv2_padding = 2.0
+script = ExtResource("7_3xv10")
+
+[sub_resource type="MultiMesh" id="MultiMesh_rdwjd"]
+transform_format = 1
+mesh = SubResource("PrimitiveMesh_ob03w")
+
+[sub_resource type="PrimitiveMesh" id="PrimitiveMesh_yxp3m"]
+resource_local_to_scene = false
+resource_name = ""
+lightmap_size_hint = Vector2i(0, 0)
+material = ExtResource("8_u76oc")
+custom_aabb = AABB(0, 0, 0, 0, 0, 0)
+flip_faces = false
+add_uv2 = false
+uv2_padding = 2.0
+script = ExtResource("3_wypuh")
+part = 2
+
+[sub_resource type="PrimitiveMesh" id="PrimitiveMesh_ibh7n"]
+resource_local_to_scene = false
+resource_name = ""
+lightmap_size_hint = Vector2i(0, 0)
+material = ExtResource("9_u4m7w")
+custom_aabb = AABB(0, 0, 0, 0, 0, 0)
+flip_faces = false
+add_uv2 = false
+uv2_padding = 2.0
+script = ExtResource("3_wypuh")
+part = 3
+
+[sub_resource type="PrimitiveMesh" id="PrimitiveMesh_im2wt"]
+resource_local_to_scene = false
+resource_name = ""
+lightmap_size_hint = Vector2i(0, 0)
+material = ExtResource("2_8em44")
+custom_aabb = AABB(0, 0, 0, 0, 0, 0)
+flip_faces = false
+add_uv2 = false
+uv2_padding = 2.0
+script = ExtResource("3_wypuh")
+part = 4
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_vle17"]
+size = Vector3(1.16, 0.62, 2.7)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_jsprt"]
+size = Vector3(1, 0.45, 0.85)
+
+[sub_resource type="PrimitiveMesh" id="PrimitiveMesh_ijtpk"]
+resource_local_to_scene = false
+resource_name = ""
+lightmap_size_hint = Vector2i(0, 0)
+material = ExtResource("10_g7g8q")
+custom_aabb = AABB(0, 0, 0, 0, 0, 0)
+flip_faces = false
+add_uv2 = false
+uv2_padding = 2.0
+script = ExtResource("11_oc5ps")
+radius = 0.3146
+width = 0.21
+rim_radius = 0.18
+
+[sub_resource type="PrimitiveMesh" id="PrimitiveMesh_w6oyi"]
+resource_local_to_scene = false
+resource_name = ""
+lightmap_size_hint = Vector2i(0, 0)
+material = ExtResource("10_g7g8q")
+custom_aabb = AABB(0, 0, 0, 0, 0, 0)
+flip_faces = false
+add_uv2 = false
+uv2_padding = 2.0
+script = ExtResource("11_oc5ps")
+radius = 0.3876
+width = 0.3
+blocks = 20
+block_height = 0.024
+
+[node name="Buggy" type="PhysXVehicle3D" unique_id=1073876800 node_paths=PackedStringArray("built")]
+mass = 870.0
+moment_of_inertia = Vector3(700, 760, 230)
+center_of_mass_mode = 1
+center_of_mass = Vector3(0, 0.5, -0.35)
+can_sleep = false
+drivetrain = 1
+max_brake_torque = 1400.0
+engine_peak_torque = 106.0
+engine_max_rpm = 4600.0
+engine_idle_rpm = 850.0
+engine_torque_curve = SubResource("Curve_mjr8r")
+engine_moment_of_inertia = 0.33
+gear_ratios = PackedFloat32Array(3.8, 2.06, 1.26, 0.89)
+reverse_gear_ratio = 3.88
+final_drive_ratio = 4.125
+autobox_up_ratio = 0.87
+autobox_down_ratio = 0.4
+differential = 2
+front_anti_roll_stiffness = 3000.0
+script = ExtResource("1_r5qjc")
+built = NodePath("Built")
+
+[node name="Built" type="Node3D" parent="." unique_id=1739473724]
+
+[node name="Body" type="MeshInstance3D" parent="Built" unique_id=1616345039]
+mesh = SubResource("PrimitiveMesh_tr724")
+
+[node name="Windscreen" type="MeshInstance3D" parent="Built" unique_id=1004617798]
+cast_shadow = 0
+mesh = SubResource("PrimitiveMesh_cr865")
+
+[node name="Suspension" type="Node3D" parent="Built" unique_id=930963672 node_paths=PackedStringArray("rods", "springs", "wheels")]
+script = ExtResource("5_8s1q2")
+rods = NodePath("Rods")
+springs = NodePath("Springs")
+wheels = [NodePath("../../WheelFL"), NodePath("../../WheelFR"), NodePath("../../WheelRL"), NodePath("../../WheelRR")]
+
+[node name="Rods" type="MultiMeshInstance3D" parent="Built/Suspension" unique_id=1027376911]
+custom_aabb = AABB(-1, 0, -1.6, 2, 1.2, 3.2)
+multimesh = SubResource("MultiMesh_atkdp")
+
+[node name="Springs" type="MultiMeshInstance3D" parent="Built/Suspension" unique_id=1004324701]
+custom_aabb = AABB(-1, 0, -1.6, 2, 1.2, 3.2)
+multimesh = SubResource("MultiMesh_rdwjd")
+
+[node name="Headlamps" type="MeshInstance3D" parent="." unique_id=233140098]
+cast_shadow = 0
+mesh = SubResource("PrimitiveMesh_yxp3m")
+
+[node name="TailLamps" type="MeshInstance3D" parent="." unique_id=1027938371]
+cast_shadow = 0
+mesh = SubResource("PrimitiveMesh_ibh7n")
+
+[node name="Driver" type="MeshInstance3D" parent="." unique_id=900725963]
+cast_shadow = 0
+mesh = SubResource("PrimitiveMesh_im2wt")
+
+[node name="Tub" type="CollisionShape3D" parent="." unique_id=399932530]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.72, -0.03)
+shape = SubResource("BoxShape3D_vle17")
+
+[node name="Cage" type="CollisionShape3D" parent="." unique_id=748692124]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.26, -0.12)
+shape = SubResource("BoxShape3D_jsprt")
+
+[node name="WheelFL" type="PhysXVehicleWheel3D" parent="." unique_id=2114846576]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.735, 0.33, 1.17)
+radius = 0.3146
+half_width = 0.097
+suspension_travel = 0.25
+suspension_stiffness = 15100.0
+suspension_damping = 1400.0
+tire_pressure = 60.0
+tread = 2
+use_as_steering = true
+
+[node name="Tyre" type="MeshInstance3D" parent="WheelFL" unique_id=1400602880]
+mesh = SubResource("PrimitiveMesh_ijtpk")
+
+[node name="WheelFR" type="PhysXVehicleWheel3D" parent="." unique_id=2075613153]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.735, 0.33, 1.17)
+radius = 0.3146
+half_width = 0.097
+suspension_travel = 0.25
+suspension_stiffness = 15100.0
+suspension_damping = 1400.0
+tire_pressure = 60.0
+tread = 2
+use_as_steering = true
+
+[node name="Tyre" type="MeshInstance3D" parent="WheelFR" unique_id=1645513364]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0, 0, 0)
+mesh = SubResource("PrimitiveMesh_ijtpk")
+
+[node name="WheelRL" type="PhysXVehicleWheel3D" parent="." unique_id=16567725]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.8, 0.42, -1.145)
+radius = 0.3876
+half_width = 0.143
+suspension_travel = 0.25
+suspension_stiffness = 29000.0
+suspension_damping = 2800.0
+tire_pressure = 45.0
+tread = 2
+
+[node name="Tyre" type="MeshInstance3D" parent="WheelRL" unique_id=283355610]
+mesh = SubResource("PrimitiveMesh_w6oyi")
+
+[node name="WheelRR" type="PhysXVehicleWheel3D" parent="." unique_id=1042060759]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.8, 0.42, -1.145)
+radius = 0.3876
+half_width = 0.143
+suspension_travel = 0.25
+suspension_stiffness = 29000.0
+suspension_damping = 2800.0
+tire_pressure = 45.0
+tread = 2
+
+[node name="Tyre" type="MeshInstance3D" parent="WheelRR" unique_id=1040001143]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0, 0, 0)
+mesh = SubResource("PrimitiveMesh_w6oyi")
+
+[node name="HeadlampL" type="SpotLight3D" parent="." unique_id=2116575174]
+transform = Transform3D(-0.99875027, 0.0034956883, -0.04985681, 0, 0.997551, 0.06994285, 0.04997921, 0.06985544, -0.99630433, 0.4, 0.8, 1.36)
+light_color = Color(1, 0.94, 0.82, 1)
+light_energy = 14.0
+light_volumetric_fog_energy = 2.2
+shadow_enabled = true
+spot_range = 42.0
+spot_angle = 24.0
+spot_angle_attenuation = 1.6
+
+[node name="HeadlampR" type="SpotLight3D" parent="." unique_id=39204529]
+transform = Transform3D(-0.99875027, -0.0034956927, 0.049856875, 0, 0.997551, 0.06994285, -0.049979273, 0.06985544, -0.99630433, -0.4, 0.8, 1.36)
+light_color = Color(1, 0.94, 0.82, 1)
+light_energy = 14.0
+light_volumetric_fog_energy = 2.2
+shadow_enabled = true
+spot_range = 42.0
+spot_angle = 24.0
+spot_angle_attenuation = 1.6
+
+[node name="TailGlow" type="OmniLight3D" parent="." unique_id=925823222]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, -1.75)
+light_color = Color(1, 0.08, 0.03, 1)
+light_energy = 0.5
+light_volumetric_fog_energy = 2.0
+omni_range = 4.0
