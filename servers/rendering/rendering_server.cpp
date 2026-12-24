@@ -4080,6 +4080,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_motion_vectors", true);
 	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gpu_driven/occlusion_footprint_texels", PROPERTY_HINT_RANGE, "2,16,1"), 8);
+	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling_mobile", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/occlusion_culling_mobile_min_hidden", PROPERTY_HINT_RANGE, "0,8,0.01,or_greater"), 1.0);
 	GLOBAL_DEF("rendering/gpu_driven/part_culling", true);
 	GLOBAL_DEF("rendering/gpu_driven/prepass_occlusion", true);
 	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
