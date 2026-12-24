@@ -1089,8 +1089,8 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			edited = edited || slot.asked == frame;
 		} else if (slot.stale) {
 			// After every page that is missing, coarse to fine as the rest: the old page reads meanwhile.
-			// The coarsest level's own priority, below zero, would put it first.
-			missing.push_back({ slot.key, MAX(priority, 0.0f) + 1e8f });
+			// Those asked for (under 1) first. The coarsest level's own priority, below zero, would put all of it before them.
+			missing.push_back({ slot.key, (priority < 0.0f ? 1.0f : priority) + 1e8f });
 			stale_wanted++;
 		}
 	}
