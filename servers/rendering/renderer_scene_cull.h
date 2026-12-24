@@ -1545,6 +1545,7 @@ public:
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes);
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level);
+	virtual void mesh_set_part_thinning_error(RID p_mesh, float p_error);
 	virtual void mesh_set_parts_ray_planes(RID p_mesh, RID p_planes, float p_error);
 	virtual void mesh_set_parts_ray_cards(RID p_mesh, RID p_cards, float p_error);
 	virtual void mesh_parts_free(RID p_mesh);

@@ -52,17 +52,50 @@ void multimesh_cull_job_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, const AABB 
 	r_job.near_position[3] = declared && !p_camera_free ? declared->near_distance : 0.0f;
 }
 
-void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_part, uint32_t p_assembly, uint32_t p_deepest_lod, uint32_t p_shadow_only_levels, bool p_poses_declared, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free) {
+uint32_t MultiMeshBandLevels::pick(uint32_t p_bands) {
+	uint32_t levels = 0;
+	uint32_t bands = 1;
+	for (uint32_t l = first + 1; l <= last; l++) {
+		if (usable[l]) {
+			levels |= 1u << l;
+			bands++;
+		}
+	}
+	while (bands > p_bands) {
+		uint32_t least = 0;
+		uint32_t least_before = 0;
+		double least_cost = 0.0;
+		uint32_t before = first;
+		for (uint32_t l = first + 1; l <= last; l++) {
+			if (!(levels & (1u << l))) {
+				continue;
+			}
+			const double cost = (triangles[before] - triangles[l]) * ground[l];
+			if (least == 0 || cost < least_cost) {
+				least = l;
+				least_before = before;
+				least_cost = cost;
+			}
+			before = l;
+		}
+		levels &= ~(1u << least);
+		ground[least_before] += ground[least];
+		bands--;
+	}
+	return levels;
+}
+
+void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_part, uint32_t p_assembly, uint32_t p_deepest_lod, uint32_t p_whole_levels, bool p_poses_declared, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free) {
 	typedef RendererRD::MeshStorage MeshStorage;
 	MeshStorage *mesh_storage = MeshStorage::get_singleton();
-	const AABB box = mesh_storage->multimesh_get_thinned_aabb(p_part, p_assembly >> MeshStorage::ASSEMBLY_THIN_SHIFT, MeshStorage::parts_thin_level(p_deepest_lod, p_shadow_only_levels));
+	const AABB box = mesh_storage->multimesh_get_thinned_aabb(p_part, p_assembly >> MeshStorage::ASSEMBLY_THIN_SHIFT, MeshStorage::parts_thin_level(p_deepest_lod, p_whole_levels));
 	multimesh_cull_job_boxes(r_job, p_mesh, &box, p_motion_bound, p_room, p_motion_margin, p_camera_free);
 	const float displacement = p_poses_declared ? mesh_storage->multimesh_get_part_displacement(p_part) : -1.0f;
 	if (displacement < 0.0f) {
 		return;
 	}
 	const uint32_t parts = p_assembly & MeshStorage::ASSEMBLY_PART_COUNT_MASK;
-	const float grown = displacement * Math::sqrt(float(parts) / float(MAX(MeshStorage::assembly_thin_parts(p_assembly, p_deepest_lod, p_shadow_only_levels), 1u)));
+	const float grown = displacement * Math::sqrt(float(parts) / float(MAX(MeshStorage::assembly_thin_parts(p_assembly, p_deepest_lod, p_whole_levels), 1u)));
 	for (int i = 0; i < 3; i++) {
 		r_job.aabb_position[i] -= grown;
 		r_job.aabb_size[i] += 2.0f * grown;
@@ -89,16 +122,25 @@ void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_
 	int64_t records = 0;
 	int64_t thinned = 0;
 	int64_t parts = 0;
+	int64_t shadow_parts = 0;
+	int64_t shadow_parts_tested = 0;
 	for (uint32_t i = 0; i < p_job_count; i++) {
 		records += p_jobs[i].count;
 		thinned += p_jobs[i].shadow_thin[0] > 0.0f ? p_jobs[i].count : 0;
-		parts += int64_t(p_jobs[i].count) * (p_jobs[i].assembly[0] & MeshStorage::ASSEMBLY_PART_COUNT_MASK);
+		const int64_t job_parts = int64_t(p_jobs[i].count) * (p_jobs[i].assembly[0] & MeshStorage::ASSEMBLY_PART_COUNT_MASK);
+		parts += job_parts;
+		if (p_jobs[i].flags & 32) {
+			shadow_parts += job_parts;
+			shadow_parts_tested += (p_jobs[i].assembly[3] >> 8) ? job_parts : 0;
+		}
 	}
 	perf_feature_set(PERF_CULL_RECORDS, records);
 	perf_feature_set(PERF_SHADOW_THINNED_RECORDS, thinned);
 	perf_feature_set(PERF_CULL_JOBS, p_job_count);
 	perf_feature_set(PERF_CULL_UNCUT, p_uncut_draws);
 	perf_feature_set(PERF_MESH_PARTS, parts);
+	perf_feature_set(PERF_SHADOW_PARTS, shadow_parts);
+	perf_feature_set(PERF_SHADOW_PARTS_TESTED, shadow_parts_tested);
 	if (p_job_count == 0 || !perf_feature_take_readback(PERF_READBACK_CULL)) {
 		return;
 	}
@@ -111,7 +153,7 @@ void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_
 			continue;
 		}
 		for (uint32_t b = 0; b < MIN(job.lod_bands, p_max_bands); b++) {
-			const uint32_t lod = b == 0 ? job.assembly[1] : job.assembly[1] + job.assembly[2] + b;
+			const uint32_t lod = multimesh_band_lod(job.assembly[1], job.assembly[2], b);
 			w[i * p_max_bands + b] = MeshStorage::assembly_thin_parts(job.assembly[0], lod, job.assembly[3] & 0xFF);
 		}
 	}

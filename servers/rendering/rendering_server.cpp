@@ -2405,6 +2405,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_foliage_cards", "mesh", "reach", "min_rank"), &RenderingServer::mesh_set_cluster_foliage_cards);
 	ClassDB::bind_method(D_METHOD("mesh_set_motion_bounds", "mesh", "near_aabb", "near_distance", "displacement", "lift"), &RenderingServer::mesh_set_motion_bounds, DEFVAL(Vector2()));
 	ClassDB::bind_method(D_METHOD("mesh_set_part_lean", "mesh", "max_angle", "card_length"), &RenderingServer::mesh_set_part_lean);
+	ClassDB::bind_method(D_METHOD("mesh_set_lod_aabb", "mesh", "aabb"), &RenderingServer::mesh_set_lod_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_surface_set_lod_drop_distances", "mesh", "surface", "levels"), &RenderingServer::mesh_surface_set_lod_drop_distances);
 	ClassDB::bind_method(D_METHOD("mesh_get_custom_aabb", "mesh"), &RenderingServer::mesh_get_custom_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_surface_remove", "mesh", "surface"), &RenderingServer::mesh_surface_remove);
@@ -2424,6 +2425,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_set_shadow_mesh", "mesh", "shadow_mesh"), &RenderingServer::mesh_set_shadow_mesh);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts", "mesh", "multimeshes"), &RenderingServer::mesh_set_parts);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts_thinning", "mesh", "keep_per_level"), &RenderingServer::mesh_set_parts_thinning);
+	ClassDB::bind_method(D_METHOD("mesh_set_part_thinning_error", "mesh", "error"), &RenderingServer::mesh_set_part_thinning_error);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts_ray_planes", "mesh", "planes", "error"), &RenderingServer::mesh_set_parts_ray_planes);
 	ClassDB::bind_method(D_METHOD("mesh_set_parts_ray_cards", "mesh", "cards", "error"), &RenderingServer::mesh_set_parts_ray_cards);
 	ClassDB::bind_method(D_METHOD("mesh_set_rt_bone_parts", "mesh", "enable"), &RenderingServer::mesh_set_rt_bone_parts);
@@ -4082,6 +4084,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/occlusion_culling", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/gpu_driven/occlusion_footprint_texels", PROPERTY_HINT_RANGE, "2,16,1"), 8);
 	GLOBAL_DEF("rendering/gpu_driven/part_culling", true);
+	GLOBAL_DEF("rendering/gpu_driven/part_culling_shadows", true);
 	GLOBAL_DEF("rendering/gpu_driven/prepass_occlusion", true);
 	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
 	GLOBAL_DEF("rendering/gpu_driven/visible_record_filter", true);

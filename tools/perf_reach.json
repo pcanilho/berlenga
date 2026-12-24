@@ -185,7 +185,16 @@
 	},
 	"rendering/gpu_driven/part_culling": {
 		"meadow_raster": {
-			"parts_tested": 300000
+			"parts_tested": 300000,
+			"parts_uncut": "<=0"
+		},
+		"none": {
+			"valley_raster": "the valley launches draw no trees (--trees=none) and no plant of theirs holds instanced parts"
+		}
+	},
+	"rendering/gpu_driven/part_culling_shadows": {
+		"meadow_raster": {
+			"shadow_parts_tested/shadow_parts": 0.9
 		},
 		"none": {
 			"valley_raster": "the valley launches draw no trees (--trees=none) and no plant of theirs holds instanced parts"
