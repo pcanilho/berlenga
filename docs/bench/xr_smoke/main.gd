@@ -4,7 +4,7 @@
 # two MultiMeshes culled and faded per record (Mobile), and the final blit of a layered target. Run it with --rendering-method forward_plus and mobile. Any uniform set or texture type
 # error in the log fails the smoke. Arguments (after --):
 #   --frames=N     frames per shot (default 8)
-#   --out=PREFIX   stills PREFIX_<shot>.png, shots noglow glow ssao fog glass smaa dof (default user://xr_smoke)
+#   --out=PREFIX   stills PREFIX_<shot>.png, shots noglow glow ssao fog glass smaa dof skin (default user://xr_smoke)
 # Dynamic resolution (Mobile): --part=S draws the render size's part of each view, S of it, with BERLENGA_DYNRES_FORCE=S
 # set; --native=S is what it must agree with (tools/mobile_smoke_compare.py). Without an upscaler the part is what the
 # headset shows, and the still is cut to it: run --native=S in a window S times the size, whose views are that size. With
@@ -128,6 +128,22 @@ void fragment() {
 	card.position = Vector3(0, 1.2, 1.5)
 	add_child(card)
 
+# A chequered ball whose light spreads under its surface (subsurface scattering).
+func _add_skin() -> void:
+	var checks := Image.create(16, 8, false, Image.FORMAT_RGB8)
+	for i in 128:
+		checks.set_pixel(i % 16, i / 16, Color(0.9, 0.7, 0.6) if (i + i / 16) % 2 == 0 else Color(0.3, 0.05, 0.05))
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = ImageTexture.create_from_image(checks)
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	mat.subsurf_scatter_enabled = true
+	mat.subsurf_scatter_strength = 1.0
+	var ball := MeshInstance3D.new()
+	ball.mesh = SphereMesh.new()
+	ball.material_override = mat
+	ball.position = Vector3(-0.8, 1.4, 2.2)
+	add_child(ball)
+
 func _run() -> void:
 	await _shot("noglow")
 	_env.glow_enabled = true
@@ -148,5 +164,8 @@ func _run() -> void:
 	_attributes.dof_blur_far_enabled = true
 	_eye.attributes = _attributes
 	await _shot("dof")
+	_attributes.dof_blur_far_enabled = false
+	_add_skin()
+	await _shot("skin")
 	print("XR_SMOKE done")
 	get_tree().quit()

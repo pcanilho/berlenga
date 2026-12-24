@@ -22,6 +22,7 @@
 #          draws it cannot reach, and must have it in the frame it opens
 #   fading a MultiMesh whose boxes fade out from 2 m to 12 m, and a floor drawn after them: the pixels a fade leaves out
 #          must not write the depth, or the floor behind them is lost
+#   skin   a chequered box whose light spreads under its surface (subsurface scattering), across the picture's right edge
 #   wire   SSAO in the wireframe debug view
 #   ranges a MultiMesh ending at 12 m, whose lamps' and sun's shadow layers are kept while the camera is 14 m further
 #          off, then the camera comes to it: the kept layers must not lack what was out of range from there
@@ -64,6 +65,7 @@ var _eye := CameraAttributesPractical.new()
 var _cut: Node3D
 var _ranged: MultiMeshInstance3D
 var _fading: Node3D
+var _skin: MeshInstance3D
 var _near_form: MultiMeshInstance3D
 var _far_form: MultiMeshInstance3D
 var _second_view: SubViewport
@@ -157,6 +159,22 @@ func _ready() -> void:
 	ball.material_override = _lamp
 	ball.position = Vector3(0, 1.0, 1.5)
 	add_child(ball)
+
+	var checks := Image.create(8, 8, false, Image.FORMAT_RGB8)
+	for i in 64:
+		checks.set_pixel(i % 8, i / 8, Color(0.9, 0.7, 0.6) if (i + i / 8) % 2 == 0 else Color(0.3, 0.05, 0.05))
+	var skin := StandardMaterial3D.new()
+	skin.albedo_texture = ImageTexture.create_from_image(checks)
+	skin.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	skin.roughness = 0.4
+	skin.subsurf_scatter_enabled = true
+	skin.subsurf_scatter_strength = 1.0
+	_skin = MeshInstance3D.new()
+	_skin.mesh = BoxMesh.new()
+	_skin.mesh.size = Vector3(4.0, 1.6, 1.0)
+	_skin.material_override = skin
+	_skin.position = Vector3(3.0, 1.2, 2.2)
+	add_child(_skin)
 
 	# A vertex() that reads PREV_TIME, as the grass and plant shaders do (failed to compile on Mobile before #614).
 	var sh := Shader.new()
@@ -463,6 +481,7 @@ func _next_shot() -> void:
 	_cut.visible = s == "cutout"
 	_ranged.visible = s == "ranges"
 	_fading.visible = s == "fading"
+	_skin.visible = s == "skin"
 	# (near and far alone have no range: the picture the two forms must give)
 	_near_form.visible = s in ["formsnear", "formsfar", "near"]
 	_far_form.visible = s in ["formsnear", "formsfar", "farform"]
