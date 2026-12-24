@@ -51,8 +51,9 @@
 #   --times=N        with --measure, once the stills are drawn: every shot again between two plain ones, N frames each and
 #                    without a still, whose times are steady enough to compare on a phone (rows marked timed)
 #   --heat=SECONDS   then the costly shot below for that long, one line of the report every 10 s
-#   --hints=SECONDS  then a plain shot and the costly one (rows hints_lit and hints_heat), each on, off, off, on for that
-#                    long with Android's performance hints (rows' hints), the first quarter of each not counted
+#   --hints=SECONDS  then a plain shot, the costly one and that under dynamic resolution towards 30 fps (rows hints_lit,
+#                    hints_heat, hints_heat_scaled), each on, off, off, on for that long with Android's performance hints
+#                    (rows' hints), the first quarter of each not counted
 # tools/phone_test.sh exports this scene to a phone or an emulator and reads both back.
 extends Node3D
 
@@ -113,7 +114,8 @@ func _ready() -> void:
 	if _args.has("heat"):
 		_shots.append("heat")
 	if _args.has("hints"):
-		_shots.append_array(["hints_lit", "hints_lit", "hints_lit", "hints_lit", "hints_heat", "hints_heat", "hints_heat", "hints_heat"])
+		_shots.append_array(["hints_lit", "hints_lit", "hints_lit", "hints_lit", "hints_heat", "hints_heat", "hints_heat", "hints_heat",
+				"hints_heat_scaled", "hints_heat_scaled", "hints_heat_scaled", "hints_heat_scaled"])
 
 	var scaled := _arg("part", _arg("native", ""))
 	if not scaled.is_empty():
@@ -501,7 +503,11 @@ func _next_shot() -> void:
 		_hints = (_shots.size() - _shot) % 4 in [0, 1]
 		ProjectSettings.set_setting("display/window/frame_pacing/android/performance_hints", _hints)
 		Engine.max_fps = 1000 if Engine.max_fps == 0 else 0 # The setting is read when this changes; both mean the screen's rate.
-		s = s.trim_prefix("hints_")
+		var by_time := s.ends_with("_scaled")
+		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution_target_fps", 30.0)
+		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", by_time)
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_GSR if by_time else Viewport.SCALING_3D_MODE_BILINEAR
+		s = s.trim_prefix("hints_").trim_suffix("_scaled")
 	_cam.look_at_from_position(Vector3(0, 2.0, 5.5), Vector3(0, 0.6, -1.0))
 	_env.volumetric_fog_enabled = s in ["fog", "mist", "skyfog", "heat"]
 	_env.volumetric_fog_ambient_inject = 1.0 if s == "skyfog" else 0.0
