@@ -373,6 +373,16 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 				specular_merge.pipelines[i].setup(specular_merge.shader.version_get_shader(specular_merge.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
 			}
 		}
+
+		ba.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+		RD::PipelineColorBlendState blend_add;
+		blend_add.attachments.push_back(ba);
+		for (int i = 0; i < 2; i++) {
+			const int mode = i == 0 ? SPECULAR_MERGE_ADDITIVE_ADD : SPECULAR_MERGE_ADDITIVE_ADD_MULTIVIEW;
+			if (specular_merge.shader.is_variant_enabled(mode)) {
+				specular_merge.add_pipelines[i].setup(specular_merge.shader.version_get_shader(specular_merge.shader_version, mode), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_add, 0);
+			}
+		}
 	}
 }
 
@@ -1576,6 +1586,29 @@ void CopyEffects::octmap_roughness_raster(RID p_source_rd_texture, RID p_dest_fr
 
 	RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 3u);
 	RD::get_singleton()->draw_list_end();
+}
+
+void CopyEffects::add_to_drawlist(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_source, uint32_t p_view_count, const Size2i &p_size, const Rect2i &p_rect, const Rect2i &p_draw_region) {
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	const int mode = p_view_count > 1 ? SPECULAR_MERGE_ADDITIVE_ADD_MULTIVIEW : SPECULAR_MERGE_ADDITIVE_ADD;
+	RID shader = specular_merge.shader.version_get_shader(specular_merge.shader_version, mode);
+	ERR_FAIL_COND(shader.is_null());
+
+	// The triangle over the whole target, as its UVs are the whole buffers', cut to the part.
+	RD::get_singleton()->draw_list_set_viewport(p_draw_list, Rect2(Point2(), p_size));
+	RD::get_singleton()->draw_list_enable_scissor(p_draw_list, p_rect);
+	RID nearest_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ nearest_sampler, p_source }));
+	RD::get_singleton()->draw_list_bind_render_pipeline(p_draw_list, specular_merge.add_pipelines[p_view_count > 1 ? 1 : 0].get_render_pipeline(RD::INVALID_ID, p_fb_format));
+	RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, uniform_set_cache->get_cache(shader, 0, u_source), 0);
+	RD::get_singleton()->draw_list_draw(p_draw_list, false, 1u, 3u);
+	const Rect2i draw_region = p_draw_region == Rect2i() ? Rect2i(Point2i(), p_size) : p_draw_region;
+	RD::get_singleton()->draw_list_set_viewport(p_draw_list, draw_region);
+	RD::get_singleton()->draw_list_enable_scissor(p_draw_list, draw_region);
 }
 
 void CopyEffects::merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_base, RID p_reflection, uint32_t p_view_count, const Rect2i &p_region) {
