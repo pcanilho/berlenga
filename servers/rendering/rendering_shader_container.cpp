@@ -1118,7 +1118,7 @@ bool RenderingShaderContainer::compress_code(const uint8_t *p_decompressed_bytes
 	return true;
 }
 
-bool RenderingShaderContainer::decompress_code(const uint8_t *p_compressed_bytes, uint32_t p_compressed_size, uint32_t p_compressed_flags, uint8_t *p_decompressed_bytes, uint32_t p_decompressed_size) const {
+bool RenderingShaderContainer::decompress_code(const uint8_t *p_compressed_bytes, uint32_t p_compressed_size, uint32_t p_compressed_flags, uint8_t *p_decompressed_bytes, uint32_t p_decompressed_size) {
 	DEV_ASSERT(p_compressed_bytes != nullptr);
 	DEV_ASSERT(p_compressed_size > 0);
 	DEV_ASSERT(p_decompressed_bytes != nullptr);
