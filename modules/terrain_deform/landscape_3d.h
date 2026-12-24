@@ -479,6 +479,17 @@ private:
 	uint64_t relief_gens = 0;
 	uint64_t relief_dirty_gens = 0;
 	Vector<uint8_t> relief_data; // RG16F texels, kept for the redraws
+	// The rows and columns of the next step, drawn over many frames while the map of the last step stays in use: their
+	// texels in the order of relief_next_areas. Good for relief_next_key alone.
+	static constexpr real_t RELIEF_STEP = 16.0;
+	static constexpr int RELIEF_FRAME_TEXELS = 256;
+	Vector2 relief_next_origin = Vector2(1e30, 1e30);
+	uint64_t relief_next_key = 0;
+	LocalVector<Rect2i> relief_next_areas;
+	LocalVector<uint16_t> relief_next;
+	int relief_next_done = 0;
+	void _relief_texel(const Vector2 &p_origin, int p_x, int p_z, uint16_t *r_texel) const;
+	bool _relief_step(const Vector2 &p_origin, const Vector2i &p_move, uint64_t p_key, const Vector2 &p_camera);
 	Vector<uint8_t> cliff_data; // R8 texels
 	Vector<float> cliff_foot;
 	Vector2 cliff_org = Vector2(1e30, 1e30);
