@@ -199,7 +199,8 @@ vortices, Raupach, Finnigan and Brunet 1996).
     | in front | 1.00, 1.04 | 1.07, 1.45 | 0.99, 1.01 |
 
     With the sun in front, raster blue was 1.29 without the corrections for hidden parts, edge-on leaves and the level chord, 1.17
-    with the first two and 1.04 with all; path traced it was 1.21 (4 seeds).
+    with the first two and 1.04 with all; path traced it was 1.21 (4 seeds). Mobile
+    (24 seeds, blue): 1.05 behind, 1.06 to the side, 1.10 in front, where it was 1.36.
 
     | Raster, sun behind and in front | Green | Blue |
     |---|---|---|
@@ -209,8 +210,8 @@ vortices, Raupach, Finnigan and Brunet 1996).
     | White pine (8 seeds, each +- 0.2) | 1.06, 1.04 | 1.08, 1.06 |
 
     A kind's small mesh takes about 0.5 ms to make, once, and its hidden points 0.3 ms (white pine) to 3.5 ms (rowan) on one thread,
-    spread over the worker threads. The upload of 13,000 leaves took 0.7 ms with and without the small ones drawn flat; not timed
-    again since.
+    spread over the worker threads. The upload of 13,000 leaves takes 1.4 to 1.5 ms at their size and
+    1.6 to 1.9 ms with small ones on four cloud cores, the same before and after the three corrections.
 
     Tried and left:
     - Widening a leaf along its own axes: most are seen at a slant, and 45% stayed.
