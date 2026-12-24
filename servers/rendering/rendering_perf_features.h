@@ -79,6 +79,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CONTACT_MAPS_WORKER, // Of those, on a worker.
 	PERF_CONTACT_MAPS_WAITED, // Of those, not ready when they were due: the frame waited.
 	PERF_CONTACT_MAPS_FAR, // Not built: moves of the camera with the water nowhere near.
+	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
+	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
+	PERF_FAR_SHELL_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
 	PERF_FEATURE_MAX,
 };
 
@@ -152,6 +155,9 @@ inline Dictionary perf_features_get() {
 		"contact_maps_worker",
 		"contact_maps_waited",
 		"contact_maps_far",
+		"far_shell_tiles",
+		"far_shell_tiles_worker",
+		"far_shell_tiles_waited",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

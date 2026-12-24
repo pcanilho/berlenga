@@ -11928,7 +11928,8 @@ static func _frame_gen_totals() -> Vector2i:
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
 const PERF_TOTALS := ["rt_slot_resets", "async_groups", "async_beside", "async_early",
 		"ground_moves", "ground_moves_ahead", "relief_moves", "relief_moves_spread",
-		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far"]
+		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
+		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()
