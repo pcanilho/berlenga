@@ -970,6 +970,10 @@ The valley's floor looking up a slope at default settings (`docs/bench/landscape
 
 No cluster job there guesses its margin (0 of 184), and `tools/perf_reach.json` fails the valley past 5%.
 
+Mobile, the cliff scene: camera 83 to 60 thousand triangles, the sun's in the usual frame 124 to 113, the same picture to the bit.
+On a machine with four cores the default pool has one low-priority worker, and a long shader compile kept the clusters from
+being built for minutes: count with `threading/worker_pool/low_priority_thread_ratio=0.8` and more threads in override.cfg.
+
 In the cliff scene the picture is the same to the bit. A view that covers its blocks whole gains nothing, and two grew by one or two thousand:
 the blocks' boxes now hold the eased relief, so a few more blocks pass the coarse test.
 
