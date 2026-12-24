@@ -263,6 +263,8 @@ public:
 
 	bool version_is_valid(RID p_version);
 	bool version_is_group_compiled(RID p_version, int p_group);
+	// Whether every enabled group's compiles are over (well or not), so nothing waits for them any more. Never waits.
+	bool version_is_compile_finished(RID p_version);
 
 	bool version_free(RID p_version);
 

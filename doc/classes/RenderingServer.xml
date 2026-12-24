@@ -4155,6 +4155,16 @@
 				Returns the default value for the specified shader uniform. This is usually the value written in the shader source code.
 			</description>
 		</method>
+		<method name="shader_prepare_replacement">
+			<return type="void" />
+			<param index="0" name="shader" type="RID" />
+			<param index="1" name="replaced_shader" type="RID" />
+			<param index="2" name="callback" type="Callable" />
+			<description>
+				Compiles what is needed to draw everything now drawn with [param replaced_shader] with [param shader] instead, without blocking. Calls [param callback], without arguments and on the main thread, once the change can be made without waiting. Nothing is changed by itself: call [method material_set_shader] on the materials then.
+				Used by [method ShaderMaterial.set_shader_when_ready] and [method Shader.set_code_when_ready], which also compile the shader itself on a worker thread. With the Compatibility renderer, the callback is called right away.
+			</description>
+		</method>
 		<method name="shader_set_code">
 			<return type="void" />
 			<param index="0" name="shader" type="RID" />

@@ -1896,6 +1896,25 @@ void RendererSceneRenderRD::set_debug_draw_mode(RSE::ViewportDebugDraw p_debug_d
 void RendererSceneRenderRD::update() {
 	sky.update_dirty_skys();
 	_sync_volumetric_fog_sampling_setting();
+	_update_shader_replacements();
+}
+
+void RendererSceneRenderRD::shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) {
+	shader_replacements.push_back({ p_shader, p_replaced_shader, p_callback });
+}
+
+void RendererSceneRenderRD::_update_shader_replacements() {
+	for (uint32_t i = 0; i < shader_replacements.size();) {
+		const PendingReplacement &replacement = shader_replacements[i];
+		if (!replacement.callback.is_valid()) {
+			shader_replacements.remove_at_unordered(i); // Whoever asked is gone.
+		} else if (_shader_replacement_ready(replacement.shader, replacement.replaced_shader)) {
+			MessageQueue::get_main_singleton()->push_callable(replacement.callback);
+			shader_replacements.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
 }
 
 // The project setting wins whenever it changes; environment_set_volumetric_fog_sampling() overrides it until then.
@@ -2139,7 +2158,7 @@ bool RendererSceneRenderRD::is_vrs_supported() const {
 
 BitField<RSE::RenderingNotReadyReason> RendererSceneRenderRD::get_not_ready_reasons() {
 	BitField<RSE::RenderingNotReadyReason> reasons = 0;
-	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0) {
+	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0 || rendering_shader_replacements_pending.get() > 0) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
 	}
 	if (RendererRD::MeshStorage::get_singleton()->get_cluster_builds_pending() > 0) {

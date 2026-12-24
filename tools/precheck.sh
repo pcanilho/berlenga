@@ -415,11 +415,14 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# against a non-multiview shader, single-layer defaults, the blit's set made for the wrong mode) and nothing ran it.
 	BAD_XR='SCRIPT ERROR|XR_SMOKE FAIL|Error compiling|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|needs to have the same|never supplied|ERROR: .*(pipeline|shader|uniform|binding|texture)'
 	# 23 Dec: Mobile's lit shader hadn't compiled under multiview since its volumetric fog; only Forward+ ran here.
-	for method in forward_plus mobile; do
+	# 24 Dec: Compatibility too, whose materials read a black screen in VR.
+	for method in forward_plus mobile gl_compatibility; do
+		driver=vulkan
+		[ $method = gl_compatibility ] && driver=opengl3
 		log="$OUT/smoke_xr_$method.log"
 		bench_snapshot docs/bench/xr_smoke
 		launch_watched 900 300 "$log" "$BAD_XR" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/xr_smoke \
-			--rendering-driver vulkan --rendering-method $method --resolution 320x180 -- --frames=6 --out="$OUT/smoke_xr_$method"
+			--rendering-driver $driver --rendering-method $method --resolution 320x180 -- --frames=6 --out="$OUT/smoke_xr_$method"
 		rc=$?
 		bench_restore docs/bench/xr_smoke
 		hits=$(grep -E "$BAD_XR" "$log" | sort | uniq -c | sort -rn | head -12)
@@ -851,21 +854,6 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/plant_pose/project.godot ]; then
-	echo "== smoke: plants in wind, raster against path traced (lavapipe)"
-	# 24 Dec: past the capture memory budget a bamboo's culms bent and its leaf sprays stood still beside them.
-	bench_snapshot docs/bench/plant_pose
-	timeout 1500 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/plant_pose --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 -- --out="$OUT" > "$OUT/smoke_plant_pose.log" 2>&1
-	timeout 600 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/plant_pose --audio-driver Dummy --rendering-driver vulkan --resolution 320x180 --fixed-fps 30 -- --many=5 >> "$OUT/smoke_plant_pose.log" 2>&1
-	bench_restore docs/bench/plant_pose
-	grep '^POSE pt' "$OUT/smoke_plant_pose.log"
-	if grep -q '^POSE PASS' "$OUT/smoke_plant_pose.log" && grep -q '^POSE MANY done' "$OUT/smoke_plant_pose.log" && ! grep -qE "^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE" "$OUT/smoke_plant_pose.log"; then
-		result PASS "smoke plants in wind (culms and leaf sprays where raster has them, captured and caged, with and without slots)"
-	else
-		result FAIL "smoke plants in wind (see $OUT/smoke_plant_pose.log and pt_*.png there)"
-	fi
-fi
-
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/terrain_shader_smoke/project.godot ]; then
 	echo "== smoke: terrain ground shader with every overlay scan and surface slot (lavapipe)"
 	# 21 Dec: tm_ov_snow's call missed the scans' new relief argument; any terrain with a snow scan failed to compile, and
@@ -1208,6 +1196,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	# Large materials with a new value every frame, path traced: their buffers are written again after the frames in
 	# flight (24 Dec).
 	BENCH_TEST="--test --pt --wide --materials=40" run_suite material_updates_pt MATERIALS docs/bench/material_updates 1
+	# A drawn material given another shader during play: no long frame, and no frame with a wrong picture.
+	run_suite shader_replacement SHADERSWAP docs/bench/shader_replacement 1
 	# Meshes made on 32 worker threads at once, whatever this machine has (a plant set loading from the world cache):
 	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
 	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1

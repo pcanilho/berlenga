@@ -4,7 +4,7 @@ mode_default =
 
 #[specializations]
 
-USE_MULTIVIEW = false
+USE_SOURCE_ARRAY = false
 USE_GLOW = false
 USE_LUMINANCE_MULTIPLIER = false
 USE_BCS = false
@@ -37,11 +37,11 @@ void main() {
 
 #include "../tonemap_inc.glsl"
 
-#ifdef USE_MULTIVIEW
+#ifdef USE_SOURCE_ARRAY
 uniform sampler2DArray source_color; // texunit:0
 #else
 uniform sampler2D source_color; // texunit:0
-#endif // USE_MULTIVIEW
+#endif // USE_SOURCE_ARRAY
 
 uniform float view;
 uniform float luminance_multiplier;
@@ -96,7 +96,7 @@ vec3 apply_color_correction(vec3 color) {
 uniform float ssao_intensity;
 uniform float ssao_radius_frac;
 uniform vec2 ssao_prn_UV;
-#ifdef USE_MULTIVIEW
+#ifdef USE_SOURCE_ARRAY
 // VR will have 2 depth buffers.
 uniform sampler2DArray depth_buffer_array; // texunit:3
 #else
@@ -119,7 +119,7 @@ in vec2 uv_interp;
 layout(location = 0) out vec4 frag_color;
 
 void main() {
-#ifdef USE_MULTIVIEW
+#ifdef USE_SOURCE_ARRAY
 	vec4 color = texture(source_color, vec3(uv_interp, view));
 #else
 	vec4 color = texture(source_color, uv_interp);

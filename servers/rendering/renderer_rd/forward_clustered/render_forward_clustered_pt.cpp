@@ -1590,6 +1590,15 @@ void RenderForwardClusteredPT::_update_rt_capture_preloads() {
 	}
 }
 
+// Both ask on every call, so the hit group builds while the raster pipelines do.
+bool RenderForwardClusteredPT::_shader_replacement_ready(RID p_shader, RID p_replaced_shader) {
+	const bool raster_ready = RenderForwardClustered::_shader_replacement_ready(p_shader, p_replaced_shader);
+	if (!raytracing || !RendererRD::MaterialStorage::get_singleton()->shader_uses_custom_rt_hit_group(p_shader)) {
+		return raster_ready;
+	}
+	return SceneShaderRaytracing::get_singleton()->prepare_hit_group(p_shader) && raster_ready;
+}
+
 void RenderForwardClusteredPT::_mesh_generate_extra_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache) {
 	if (rt_capture_preload_version != 0) {
 		_preload_rt_capture_pipeline(p_surface_cache, RenderRaytracing::read_capture_mode());

@@ -4960,7 +4960,7 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 	}
 }
 
-void RenderForwardMobile::_mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global) {
+RenderForwardMobile::SurfacePipelineData RenderForwardMobile::_surface_pipeline_data(const GeometryInstanceSurfaceDataCache *p_surface_cache) const {
 	bool uses_alpha_pass = (p_surface_cache->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA) != 0;
 	SurfacePipelineData surface;
 	surface.mesh_surface = p_surface_cache->surface;
@@ -4972,6 +4972,22 @@ void RenderForwardMobile::_mesh_generate_all_pipelines_for_surface_cache(Geometr
 	surface.uses_transparent = uses_alpha_pass;
 	surface.uses_depth = (p_surface_cache->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE | GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW)) != 0;
 	surface.can_use_lightmap = p_surface_cache->owner->lightmap_instance.is_valid() || p_surface_cache->owner->lightmap_sh;
+	return surface;
+}
+
+void RenderForwardMobile::_mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global) {
+	SurfacePipelineData surface = _surface_pipeline_data(p_surface_cache);
+	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+}
+
+void RenderForwardMobile::_mesh_generate_replacement_pipelines(const GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global, SceneShaderForwardMobile::ShaderData *p_from, SceneShaderForwardMobile::ShaderData *p_to) {
+	SurfacePipelineData surface = _surface_pipeline_data(p_surface_cache);
+	if (surface.shader == p_from) {
+		surface.shader = p_to;
+	}
+	if (surface.shader_shadow == p_from) {
+		surface.shader_shadow = p_to;
+	}
 	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
 	if (p_surface_cache->color_material) {
 		surface.shader = p_surface_cache->color_material->shader_data;
@@ -4979,6 +4995,61 @@ void RenderForwardMobile::_mesh_generate_all_pipelines_for_surface_cache(Geometr
 		surface.uses_depth = false;
 		_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
 	}
+}
+
+// A shader may take a drawn one's place once everything drawn with the old one has its pipelines for the new one:
+// those its surfaces are precompiled with, and those the old one was drawn with (the specialised ones, or the first
+// frames after the switch would draw with the slower ubershader). Until then the old one stays on screen, as Unreal
+// keeps a primitive's old proxy while the pipelines of its new material precache.
+bool RenderForwardMobile::_shader_replacement_ready(RID p_shader, RID p_replaced_shader) {
+	using ShaderData = SceneShaderForwardMobile::ShaderData;
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	RendererRD::MaterialStorage::ShaderType from_type = RendererRD::MaterialStorage::SHADER_TYPE_MAX;
+	RendererRD::MaterialStorage::ShaderData *from_data = material_storage->shader_get_data(p_replaced_shader, &from_type);
+	RendererRD::MaterialStorage::ShaderType to_type = RendererRD::MaterialStorage::SHADER_TYPE_MAX;
+	RendererRD::MaterialStorage::ShaderData *to_data = material_storage->shader_get_data(p_shader, &to_type);
+	if (!from_data || !to_data) {
+		return true;
+	}
+	const Pair<ShaderRD *, RID> compiled = to_data->get_native_shader_and_version();
+	if (compiled.first && compiled.second.is_valid() && !compiled.first->version_is_compile_finished(compiled.second)) {
+		return false;
+	}
+	if (from_type != RendererRD::MaterialStorage::SHADER_TYPE_3D || to_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
+		return true; // Skies, fog and particles hold no pipelines per surface.
+	}
+	ShaderData *from = static_cast<ShaderData *>(from_data);
+	ShaderData *to = static_cast<ShaderData *>(to_data);
+	if (from == to || from->version.is_null() || to->version.is_null()) {
+		return true;
+	}
+	if (!scene_shader.shader.version_is_compile_finished(from->version)) {
+		return false;
+	}
+	if (!from->is_valid() || !to->is_valid()) {
+		return true; // It failed to compile and said so: nothing will get better by waiting.
+	}
+	// The old one's too: freeing it waits for them.
+	if (from->pipeline_hash_map.is_compiling() || to->pipeline_hash_map.is_compiling()) {
+		return false;
+	}
+
+	LocalVector<ShaderData::PipelineKey> keys;
+	from->pipeline_hash_map.get_submitted_keys(keys);
+	for (const ShaderData::PipelineKey &key : keys) {
+		// A vertex format follows the inputs the shader reads: with other inputs, the surfaces below work out theirs.
+		if (key.vertex_format_id != RD::INVALID_ID && from->get_vertex_input_mask(key.version, key.ubershader) != to->get_vertex_input_mask(key.version, key.ubershader)) {
+			continue;
+		}
+		to->pipeline_hash_map.compile_pipeline(key, key.hash(), RSE::PIPELINE_SOURCE_SURFACE, false);
+	}
+	for (SelfList<GeometryInstanceSurfaceDataCache> *element = geometry_surface_compilation_all_list.first(); element; element = element->next()) {
+		const GeometryInstanceSurfaceDataCache *surface_cache = element->self();
+		if (surface_cache->shader == from || surface_cache->shader_shadow == from) {
+			_mesh_generate_replacement_pipelines(surface_cache, global_pipeline_data_required, from, to);
+		}
+	}
+	return !to->pipeline_hash_map.is_compiling();
 }
 
 void RenderForwardMobile::_update_dirty_geometry_instances() {

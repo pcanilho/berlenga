@@ -264,7 +264,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 
 	Error err = OK;
 	{
-		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+		MutexLock lock(SceneShaderForwardClustered::compiler_mutex);
 		err = SceneShaderForwardClustered::singleton->compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen_code);
 	}
 
@@ -459,7 +459,7 @@ void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_r
 	ShaderCompiler::GeneratedCode rt_gen_code;
 	Error err = OK;
 	{
-		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+		MutexLock lock(SceneShaderForwardClustered::compiler_mutex);
 		err = SceneShaderForwardClustered::singleton->compiler.compile(RSE::SHADER_SPATIAL, p_code_rt, &actions, path, rt_gen_code);
 	}
 
@@ -1120,7 +1120,7 @@ RID SceneShaderForwardClustered::ShaderData::_compute_raster_compile(bool p_visi
 		actions.uniforms = &raster_uniforms;
 		Error err;
 		{
-			MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+			MutexLock lock(SceneShaderForwardClustered::compiler_mutex);
 			err = ss->compute_raster_compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen);
 		}
 		if (err != OK) {
@@ -1238,7 +1238,7 @@ bool SceneShaderForwardClustered::ShaderData::visibility_resolve_compile(bool p_
 
 	Error err;
 	{
-		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+		MutexLock lock(SceneShaderForwardClustered::compiler_mutex);
 		err = ss->visibility_resolve_compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen);
 	}
 	if (err != OK) {
@@ -1522,6 +1522,7 @@ RendererRD::MaterialStorage::MaterialData *SceneShaderForwardClustered::_create_
 
 SceneShaderForwardClustered *SceneShaderForwardClustered::singleton = nullptr;
 Mutex SceneShaderForwardClustered::singleton_mutex;
+Mutex SceneShaderForwardClustered::compiler_mutex;
 
 uint32_t SceneShaderForwardClustered::material_debug_mode_from_environment(int p_pathtracing_debug_mode) {
 	// Must match material_debug_is_material_mode() in material_inputs_inc.glsl.

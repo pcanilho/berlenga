@@ -45,6 +45,9 @@ class SceneShaderForwardClustered {
 private:
 	static SceneShaderForwardClustered *singleton;
 	static Mutex singleton_mutex;
+	// The compilers', apart from the one above: a worker can hold it for as long as a big shader takes to translate,
+	// and frames take the other one.
+	static Mutex compiler_mutex;
 
 public:
 	enum ShaderGroup {
