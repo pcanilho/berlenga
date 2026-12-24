@@ -174,15 +174,15 @@ bool rt_volume_fetch(vec3 p_pos_sim, inout RTVolumeAccessor a, out vec2 r_temp_s
 }
 
 // The distance to just past the far side of the current block along the ray (meters). The step past it grows with the
-// coordinates, whose rounding would leave a ray far out on the same side.
-float rt_volume_block_exit(vec3 p_pos_sim, vec3 p_dir, float p_upm) {
+// coordinates and with the distance along the ray (p_t), whose rounding would leave a ray far out on the same side.
+float rt_volume_block_exit(vec3 p_pos_sim, vec3 p_dir, float p_t, float p_upm) {
 	vec3 bs = rt_volume.block_size.xyz;
 	vec3 lo = floor(p_pos_sim / bs) * bs;
 	vec3 hi = lo + bs;
 	vec3 inv = 1.0 / p_dir;
 	vec3 t = max((lo - p_pos_sim) * inv, (hi - p_pos_sim) * inv);
 	vec3 a = abs(p_pos_sim);
-	return (max(min(min(t.x, t.y), t.z), 0.0) + max(max(a.x, a.y), a.z) * 5e-7) / p_upm + 1e-4;
+	return (max(min(min(t.x, t.y), t.z), 0.0) + max(max(max(a.x, a.y), a.z), p_t * p_upm) * 5e-7) / p_upm + 1e-4;
 }
 
 // The ray's span inside the volume's bounds (meters); false when it misses them.
@@ -232,7 +232,7 @@ float rt_volume_piece(vec3 p_origin, vec3 p_dir, vec3 p_inv_dir, float p_t, out 
 		float upm = rt_volume.world_min.w;
 		vec3 p = (p_origin + p_dir * p_t) * upm;
 		ivec4 loc = ivec4(ivec3(floor(p / rt_volume.block_size.xyz)), int(rt_volume.block_size.w));
-		r_t_end = p_t + rt_volume_block_exit(p, p_dir, upm);
+		r_t_end = p_t + rt_volume_block_exit(p, p_dir, p_t, upm);
 		uint b = rt_volume_location_to_block(loc);
 		if (b != RTV_NO_BLOCK && rt_volume_block_offset(b, loc.xyz, r_cell)) {
 			smoke = rt_volume_block_max[b];
@@ -471,7 +471,7 @@ void rt_volume_bend(inout vec3 r_origin, inout vec3 r_dir, float p_t_max, inout 
 		vec3 p = (r_origin + rt_origin.xyz + r_dir * t) * upm;
 		vec2 ts;
 		if (!rt_volume_fetch(p, acc, ts)) {
-			t += rt_volume_block_exit(p, r_dir, upm);
+			t += rt_volume_block_exit(p, r_dir, t, upm);
 			continue;
 		}
 		float excess = max(ts.x, 0.0) * kelvin;
