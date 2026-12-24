@@ -469,9 +469,9 @@ LocalVector<VegetationField3D *> LeafFall3D::_find_fields() const {
 			fields.push_back(f);
 		}
 	} else if (is_inside_tree()) {
-		const TypedArray<Node> found = get_tree()->get_root()->find_children("*", "VegetationField3D", true, false);
+		const Vector<Node *> found = get_tree()->get_nodes_in_group(SNAME("_vegetation_fields"));
 		for (int i = 0; i < found.size(); i++) {
-			VegetationField3D *f = Object::cast_to<VegetationField3D>(found[i].operator Object *());
+			VegetationField3D *f = Object::cast_to<VegetationField3D>(found[i]);
 			if (f) {
 				fields.push_back(f);
 			}

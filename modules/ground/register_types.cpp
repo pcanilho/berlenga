@@ -51,7 +51,7 @@ void initialize_ground_module(ModuleInitializationLevel p_level) {
 	// Where the wind ripples' steps run (GroundSurface3D): on the main thread (exact, the default), on a worker over
 	// a copy (the same steps a tick or more later), or as a compute pass (GroundRipplesGPU; the same rules, sums in
 	// another order). Read when a GroundSurface3D enters the tree.
-	GLOBAL_DEF(PropertyInfo(Variant::INT, "ground/ripples/step_mode", PROPERTY_HINT_ENUM, "Main Thread,Worker,GPU Compute"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "ground/ripples/step_mode", PROPERTY_HINT_ENUM, "Main Thread,Worker,GPU Compute"), 1);
 }
 
 void uninitialize_ground_module(ModuleInitializationLevel p_level) {

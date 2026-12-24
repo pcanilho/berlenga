@@ -5031,7 +5031,7 @@ void GroundSurface3D::_ripple_job_collect(bool p_wait) {
 	for (int i = 0; i < nn; i++) {
 		ripples.h[i] = r[i] * ripple_job_factor[i];
 	}
-	ripple_dirty = true;
+	ripple_heights_dirty = true;
 }
 
 void GroundSurface3D::_ripple_job_launch(const LocalVector<float> &p_q, Vector2 p_wind) {
@@ -7266,7 +7266,7 @@ void GroundSurface3D::_ripples_update(double p_delta) {
 					}
 				}
 			}
-			ripple_dirty = true;
+			ripple_heights_dirty = true;
 		}
 	}
 	// Saltation drives the ripples.
@@ -7282,7 +7282,7 @@ void GroundSurface3D::_ripples_update(double p_delta) {
 				ripple_q_accum -= q;
 				ripple_steps++;
 				steps++;
-				ripple_dirty = true;
+				ripple_heights_dirty = true;
 			}
 		} else if (!ripple_job_live && ripples.valid) {
 			// The same steps, run off the main thread on a copy: they land on a later update.
@@ -7304,119 +7304,138 @@ void GroundSurface3D::_ripples_update(double p_delta) {
 			ripple_q_accum = MIN(ripple_q_accum, (double)ripples.q_ref); // past the budget: time slows, no backlog
 		}
 	}
-	if (ripple_dirty) {
-		ripple_dirty = false;
-		// Rows 0..n-1: the window (height, sand share) and the grown field's slope at world cell mod n; rows
-		// n..n+S-1: the sand share over the patch; the last row: the window's rect and cell, the sand rect and
-		// the tile's size, and whether far ripples are on.
-		const int n = ripples.n;
-		const int nn = n * n;
-		const int sn = RIPPLE_SAND_N;
-		const int w = MAX(MAX(n, sn), (int)RIPPLE_DEPTH_N);
-		const int dn = RIPPLE_DEPTH_N;
-		const int hgt = n + sn + n + dn + 1;
-		Vector<uint8_t> data;
-		data.resize(w * hgt * 16);
-		memset(data.ptrw(), 0, data.size());
-		float *d = (float *)data.ptrw();
-		const bool tile = (int)ripple_tile_slope.size() == nn * 2;
-		for (int z = 0; z < n; z++) {
-			for (int x = 0; x < n; x++) {
-				const int i = z * n + x;
-				float *o = d + (z * w + x) * 4;
-				o[0] = ripples.h[i];
-				o[1] = (int)ripple_show.size() == nn ? ripple_show[i] : 0.0f;
-				o[2] = tile ? ripple_tile_slope[i * 2 + 0] : 0.0f;
-				o[3] = tile ? ripple_tile_slope[i * 2 + 1] : 0.0f;
-			}
-		}
-		const bool sand = (int)ripple_sand.size() == sn * sn;
-		if (sand) {
-			for (int z = 0; z < sn; z++) {
-				for (int x = 0; x < sn; x++) {
-					d[((n + z) * w + x) * 4] = ripple_sand[z * sn + x];
-					d[((n + z) * w + x) * 4 + 1] = (int)ripple_sand_depth.size() == sn * sn ? ripple_sand_depth[z * sn + x] : -1.0f;
-					d[((n + z) * w + x) * 4 + 2] = (int)ripple_sand_share.size() == sn * sn ? ripple_sand_share[z * sn + x] : 0.0f;
-					d[((n + z) * w + x) * 4 + 3] = (int)ripple_sand_blown.size() == sn * sn ? ripple_sand_blown[z * sn + x] : 0.0f;
-				}
-			}
-		}
-		// Rows n+S..n+S+n-1: the grown field's own height (R), for the grain sorting on the far ripples.
-		if ((int)ripple_tile_norm.size() == nn) {
-			for (int z = 0; z < n; z++) {
-				for (int x = 0; x < n; x++) {
-					d[((n + sn + z) * w + x) * 4] = ripple_tile_norm[z * n + x];
-				}
-			}
-		}
-		// Rows n+S..n+S+S-1 (G, over the sand block's rect, as its rows): the share dust devils swept, for their
-		// tracks' tone (the tile rows leave G free; the window is wider than the sand block).
-		if (sand && ripple_sand_scoured && n >= sn && (int)ripple_sand_scour.size() == sn * sn) {
-			for (int z = 0; z < sn; z++) {
-				for (int x = 0; x < sn; x++) {
-					d[((n + sn + z) * w + x) * 4 + 1] = ripple_sand_scour[z * sn + x];
-				}
-			}
-		}
-		// Rows n+S+n..n+S+n+D-1: the generator's interdune floors round the patch (R), for the dune tone past it.
-		if ((int)ripple_far_depth.size() == dn * dn) {
-			for (int z = 0; z < dn; z++) {
-				for (int x = 0; x < dn; x++) {
-					d[((n + sn + n + z) * w + x) * 4] = ripple_far_depth[z * dn + x];
-				}
-			}
-		}
-		float *meta = d + (n + sn + n + dn) * w * 4;
-		meta[0] = (ripples.origin.x - 0.5f) * ripples.cell;
-		meta[1] = (ripples.origin.y - 0.5f) * ripples.cell;
-		meta[2] = n * ripples.cell;
-		meta[3] = ripples.cell;
-		meta[4] = ripple_sand_rect.position.x;
-		meta[5] = ripple_sand_rect.position.y;
-		meta[6] = ripple_sand_rect.size.x;
-		meta[7] = n * ripples.cell;
-		meta[8] = tile && sand ? 1.0f : 0.0f;
-		meta[9] = (float)n;
-		meta[10] = (float)sn;
-		// The dune field past the patch (far_ripples): on, and the ground's own sand share there (all sand for a
-		// sand ground with no type map; the terrain material gives its own).
-		meta[11] = far_ripples && tile ? 1.0f : 0.0f;
-		meta[14] = ground_type == GROUND_SAND && type_map.is_null() ? 1.0f : 0.0f;
-		// The grown field's height spread (m), to read the window's heights in the same units; 0 with the
-		// grain sorting off.
-		meta[15] = ripple_sorting ? ripple_tile_sd : 0.0f;
-		meta[16] = dune_tone ? 1.0f : 0.0f; // the dune tone (sand rows G, B)
-		meta[17] = ripple_far_depth_rect.position.x; // and the depth rows' rect
-		meta[18] = ripple_far_depth_rect.position.y;
-		meta[19] = ripple_far_depth_rect.size.x;
-		meta[20] = ripple_sand_wind.x; // the dune-building wind, for the granule ripples
-		meta[21] = ripple_sand_wind.y;
-		meta[22] = granule_ripples ? 1.0f : 0.0f;
-		meta[23] = sand && ripple_sand_scoured && n >= sn ? 1.0f : 0.0f; // dust devil tracks in the sand block's G rows
-		meta[24] = get_rain_pit_cover(); // the rain's marks (_rain_marks())
-		meta[25] = get_rain_crust();
-		meta[26] = rain_pit_seed;
-		rain_published[0] = meta[24];
-		rain_published[1] = meta[25];
-		meta[28] = adhesion_wind.x; // the adhesion warts (_adhesion())
-		meta[29] = adhesion_wind.y;
-		meta[30] = get_adhesion_growth();
-		adhesion_published = meta[30];
-		meta[12] = ripples.tmpl_k.x; // the template's wave vector, for the shaders' dislocations
-		meta[13] = ripples.tmpl_k.y;
-		if (ripple_image.is_valid() && ripple_image->get_width() == w && ripple_image->get_height() == hgt && ripple_texture.is_valid()) {
-			ripple_image->set_data(w, hgt, false, Image::FORMAT_RGBAF, data);
-			ripple_texture->update(ripple_image);
-		} else {
-			ripple_image = Image::create_from_data(w, hgt, false, Image::FORMAT_RGBAF, data);
-			ripple_texture = ImageTexture::create_from_image(ripple_image);
-			ripple_published = false;
-		}
-		_ripples_publish();
-	}
 	if (mesh_dirty) {
 		_build_mesh();
 	}
+}
+
+// The ripples' map: made and sent once a drawn frame, after its physics steps. A frame that owes three steps would
+// show only the last of the three maps (Fiedler, "Fix Your Timestep!": the state is drawn once a frame).
+void GroundSurface3D::_ripples_upload() {
+	if (!wind_ripples || !field.valid || !ripples.valid) {
+		return;
+	}
+	// A step of the wind or a planed print moves the heights only: the rest of the map stays as it was built.
+	bool all = ripple_dirty;
+	ripple_dirty = false;
+	ripple_heights_dirty = false;
+	// Rows 0..n-1: the window (height, sand share) and the grown field's slope at world cell mod n; rows
+	// n..n+S-1: the sand share over the patch; the last row: the window's rect and cell, the sand rect and
+	// the tile's size, and whether far ripples are on.
+	const int n = ripples.n;
+	const int nn = n * n;
+	const int sn = RIPPLE_SAND_N;
+	const int w = MAX(MAX(n, sn), (int)RIPPLE_DEPTH_N);
+	const int dn = RIPPLE_DEPTH_N;
+	const int hgt = n + sn + n + dn + 1;
+	if (ripple_map.size() != w * hgt * 16) {
+		ripple_map.resize(w * hgt * 16);
+		all = true;
+	}
+	float *d = (float *)ripple_map.ptrw();
+	if (all) {
+		memset(d, 0, ripple_map.size());
+	}
+	for (int z = 0; z < n; z++) {
+		const float *h = &ripples.h[z * n];
+		float *o = d + z * w * 4;
+		for (int x = 0; x < n; x++) {
+			o[x * 4] = h[x];
+		}
+	}
+	const bool tile = (int)ripple_tile_slope.size() == nn * 2;
+	for (int z = 0; z < (all ? n : 0); z++) {
+		for (int x = 0; x < n; x++) {
+			const int i = z * n + x;
+			float *o = d + (z * w + x) * 4;
+			o[1] = (int)ripple_show.size() == nn ? ripple_show[i] : 0.0f;
+			o[2] = tile ? ripple_tile_slope[i * 2 + 0] : 0.0f;
+			o[3] = tile ? ripple_tile_slope[i * 2 + 1] : 0.0f;
+		}
+	}
+	const bool sand = (int)ripple_sand.size() == sn * sn;
+	if (all && sand) {
+		for (int z = 0; z < sn; z++) {
+			for (int x = 0; x < sn; x++) {
+				d[((n + z) * w + x) * 4] = ripple_sand[z * sn + x];
+				d[((n + z) * w + x) * 4 + 1] = (int)ripple_sand_depth.size() == sn * sn ? ripple_sand_depth[z * sn + x] : -1.0f;
+				d[((n + z) * w + x) * 4 + 2] = (int)ripple_sand_share.size() == sn * sn ? ripple_sand_share[z * sn + x] : 0.0f;
+				d[((n + z) * w + x) * 4 + 3] = (int)ripple_sand_blown.size() == sn * sn ? ripple_sand_blown[z * sn + x] : 0.0f;
+			}
+		}
+	}
+	// Rows n+S..n+S+n-1: the grown field's own height (R), for the grain sorting on the far ripples.
+	if (all && (int)ripple_tile_norm.size() == nn) {
+		for (int z = 0; z < n; z++) {
+			for (int x = 0; x < n; x++) {
+				d[((n + sn + z) * w + x) * 4] = ripple_tile_norm[z * n + x];
+			}
+		}
+	}
+	// Rows n+S..n+S+S-1 (G, over the sand block's rect, as its rows): the share dust devils swept, for their
+	// tracks' tone (the tile rows leave G free; the window is wider than the sand block).
+	if (all && sand && ripple_sand_scoured && n >= sn && (int)ripple_sand_scour.size() == sn * sn) {
+		for (int z = 0; z < sn; z++) {
+			for (int x = 0; x < sn; x++) {
+				d[((n + sn + z) * w + x) * 4 + 1] = ripple_sand_scour[z * sn + x];
+			}
+		}
+	}
+	// Rows n+S+n..n+S+n+D-1: the generator's interdune floors round the patch (R), for the dune tone past it.
+	if (all && (int)ripple_far_depth.size() == dn * dn) {
+		for (int z = 0; z < dn; z++) {
+			for (int x = 0; x < dn; x++) {
+				d[((n + sn + n + z) * w + x) * 4] = ripple_far_depth[z * dn + x];
+			}
+		}
+	}
+	float *meta = d + (n + sn + n + dn) * w * 4;
+	meta[0] = (ripples.origin.x - 0.5f) * ripples.cell;
+	meta[1] = (ripples.origin.y - 0.5f) * ripples.cell;
+	meta[2] = n * ripples.cell;
+	meta[3] = ripples.cell;
+	meta[4] = ripple_sand_rect.position.x;
+	meta[5] = ripple_sand_rect.position.y;
+	meta[6] = ripple_sand_rect.size.x;
+	meta[7] = n * ripples.cell;
+	meta[8] = tile && sand ? 1.0f : 0.0f;
+	meta[9] = (float)n;
+	meta[10] = (float)sn;
+	// The dune field past the patch (far_ripples): on, and the ground's own sand share there (all sand for a
+	// sand ground with no type map; the terrain material gives its own).
+	meta[11] = far_ripples && tile ? 1.0f : 0.0f;
+	meta[14] = ground_type == GROUND_SAND && type_map.is_null() ? 1.0f : 0.0f;
+	// The grown field's height spread (m), to read the window's heights in the same units; 0 with the
+	// grain sorting off.
+	meta[15] = ripple_sorting ? ripple_tile_sd : 0.0f;
+	meta[16] = dune_tone ? 1.0f : 0.0f; // the dune tone (sand rows G, B)
+	meta[17] = ripple_far_depth_rect.position.x; // and the depth rows' rect
+	meta[18] = ripple_far_depth_rect.position.y;
+	meta[19] = ripple_far_depth_rect.size.x;
+	meta[20] = ripple_sand_wind.x; // the dune-building wind, for the granule ripples
+	meta[21] = ripple_sand_wind.y;
+	meta[22] = granule_ripples ? 1.0f : 0.0f;
+	meta[23] = sand && ripple_sand_scoured && n >= sn ? 1.0f : 0.0f; // dust devil tracks in the sand block's G rows
+	meta[24] = get_rain_pit_cover(); // the rain's marks (_rain_marks())
+	meta[25] = get_rain_crust();
+	meta[26] = rain_pit_seed;
+	rain_published[0] = meta[24];
+	rain_published[1] = meta[25];
+	meta[28] = adhesion_wind.x; // the adhesion warts (_adhesion())
+	meta[29] = adhesion_wind.y;
+	meta[30] = get_adhesion_growth();
+	adhesion_published = meta[30];
+	meta[12] = ripples.tmpl_k.x; // the template's wave vector, for the shaders' dislocations
+	meta[13] = ripples.tmpl_k.y;
+	// The image shares the map's memory and is let go here, so the next frame writes the map in place.
+	const Ref<Image> image = Image::create_from_data(w, hgt, false, Image::FORMAT_RGBAF, ripple_map);
+	if (ripple_texture.is_valid() && ripple_texture->get_width() == w && ripple_texture->get_height() == hgt) {
+		ripple_texture->update(image);
+	} else {
+		ripple_texture = ImageTexture::create_from_image(image);
+		ripple_published = false;
+	}
+	_ripples_publish();
 }
 
 // The grown field's slope at each cell (it is periodic, so the differences wrap), for the far ripples: in
@@ -7781,6 +7800,7 @@ void GroundSurface3D::_notification(int p_what) {
 			_ensure_children();
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				set_physics_process_internal(true);
+				set_process_internal(true);
 			}
 			if (WorldGround *g = WorldContracts::ground()) {
 				const Callable cb = callable_mp(this, &GroundSurface3D::_on_ground_edited);
@@ -7804,6 +7824,7 @@ void GroundSurface3D::_notification(int p_what) {
 			WorldContracts::unregister_water(this);
 			WorldContracts::unregister_ground(this);
 			set_physics_process_internal(false);
+			set_process_internal(false);
 			if (_ruts_on()) {
 				save_ruts();
 			}
@@ -7835,6 +7856,11 @@ void GroundSurface3D::_notification(int p_what) {
 				active = nullptr;
 			}
 			globals_published = false;
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			if (ripple_dirty || ripple_heights_dirty) {
+				_ripples_upload();
+			}
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
 			const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
@@ -10805,16 +10831,13 @@ void GroundSurface3D::_gpu_take() {
 	// Slumping goes on while any texel still owes some (neighbours of a texel that moved are marked again,
 	// as on the CPU).
 	float owed = 0.0f;
-	const bool took = gpu_host.take_field(field, 2, &owed);
+	// The deepest standing water (the near field holds no water the main one lacks for long).
+	float deepest = 0.0f;
+	const bool took = gpu_host.take_field(field, 2, &owed, &deepest);
 	if (took && owed > 0.0f) {
 		gpu_host.slump_until = MAX(gpu_host.slump_until, gpu_host.time + owed + 0.1);
 	}
 	if (took) {
-		// The deepest standing water (the near field holds no water the main one lacks for long).
-		float deepest = 0.0f;
-		for (float w : field.water) {
-			deepest = MAX(deepest, w);
-		}
 		water_seen = deepest;
 	}
 	if (is_near_active() && near_host.gpu.is_valid()) {
