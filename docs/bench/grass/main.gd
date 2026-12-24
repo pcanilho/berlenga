@@ -5331,6 +5331,20 @@ static func _timing_settled(p_ms: PackedFloat64Array, p_tol: float) -> bool:
 	return (hi - lo) * 0.5 < p_tol * m and absf(a[a.size() / 2] - b[b.size() / 2]) < 2.0 * p_tol * m
 
 
+# The grass draws its far colour in views of its own for its first 145 frames or so. They share the sun's shadow map with
+# the camera, so the far cascades are drawn anew each frame: 3.6 ms more a frame in the raster meadow (RTX 4090). Not
+# waited for where a path traced frame takes seconds (BERLENGA_SKIP_GPU=2).
+func _far_bake_wait() -> void:
+	if OS.get_environment("BERLENGA_SKIP_GPU") == "2":
+		return
+	var waited := 0
+	for field: GrassField3D in [grass, under, turf]:
+		while field and field.get_children(true).any(func(n: Node) -> bool: return n.name.begins_with("FarColourBake")) and waited < 300:
+			await RenderingServer.frame_post_draw
+			waited += 1
+	print("GRASS_FAR_BAKE_READY waited=%d" % waited)
+
+
 func _time_realtime() -> void:
 	if _go:
 		Engine.time_scale = 1.0
@@ -5338,6 +5352,7 @@ func _time_realtime() -> void:
 		await _sky_shader_wait()
 		_sky_switched = false
 		_sky_settled = false
+	await _far_bake_wait()
 	# The weather sky's bakes first (WeatherMap3D.get_sky_not_ready_reasons(): without them the clouds cost about twice
 	# as much, which put a warm-up into the first ~20 s of every timed window), then 64 frames for its reprojection
 	# (16 at the 4x4 block, 64 at 8x8) and the radiance map's 16 bands to fill.
@@ -5427,7 +5442,8 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "ground_searches_worker", "ground_searches_kept", "ground_searches_update", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us"]
+const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept", "ground_searches_worker", "ground_searches_kept", "ground_searches_update", "ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept", "far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited", "grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
+		"shadow_views_total", "shadow_cascades_total", "shadow_layers_total", "shadow_layers_kept_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_skipped"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()
@@ -5455,7 +5471,7 @@ static func _world_step_report(root: Node, start: Dictionary, frames: int) -> Pa
 	var now := _world_step_counts(root)
 	for id in now:
 		var d: Dictionary = now[id].duplicate()
-		for k in ["moves", "physics_steps", "usec", "aloft_moved", "flown_together", "flown_groups", "flown_alone", "asked", "refused", "remembered", "found"]:
+		for k in ["moves", "physics_steps", "usec", "aloft_moved", "flown_together", "flown_groups", "flown_alone", "asked", "refused", "remembered", "found", "flood_asked", "flood_refused"]:
 			if d.has(k):
 				d[k] -= start.get(id, {}).get(k, 0)
 		if id is String:
@@ -5463,6 +5479,9 @@ static func _world_step_report(root: Node, start: Dictionary, frames: int) -> Pa
 			var outlined := rivers.filter(func(r): return r.has_lookup_outline()).size()
 			lines.append("WORLD_STEP rivers=%d with_outline=%d lookups_per_frame=%.0f refused=%.0f (%.1f%%) remembered=%.0f searched=%.0f found=%.0f" % [rivers.size(), outlined,
 					d.asked * per, d.refused * per, 100.0 * d.refused / maxf(1.0, d.asked), d.remembered * per, (d.asked - d.refused - d.remembered) * per, d.found * per])
+			if d.has("flood_asked"):
+				lines.append("WORLD_STEP rivers flood_lookups_per_frame=%.0f refused=%.0f (%.1f%%) total=%d total_refused=%d" % [d.flood_asked * per, d.flood_refused * per, 100.0 * d.flood_refused / maxf(1.0, d.flood_asked),
+						now[id].flood_asked, now[id].flood_refused])
 			continue
 		var n := instance_from_id(id)
 		var line := "WORLD_STEP %s frames=%d moves=%d physics_steps=%d ms_per_frame=%.3f ms_per_move=%.3f moved_aloft_per_move=%.0f aloft=%d lying=%d" % [n.get_class(), frames, d.moves, d.physics_steps,
@@ -5514,8 +5533,8 @@ func _time_raster() -> void:
 	var gpu := PackedFloat64Array()
 	var wall := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
-	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
 	var features_start := RenderingServer.get_perf_feature_counters()
+	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
 	for i in raster_time:
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()

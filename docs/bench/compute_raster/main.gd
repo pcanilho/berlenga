@@ -235,8 +235,12 @@ func _process(_delta: float) -> void:
 		light.light_energy = 4.0
 		light.area_range = 12.0
 		add_child(light)
+	if n == frames - 8:
+		RenderingServer.get_perf_feature_counters() # Asks for the counts read below.
 	if n == frames:
 		await RenderingServer.frame_post_draw
+		var reach := RenderingServer.get_perf_feature_counters()
+		print("COMPUTE_RASTER_BENCH thousand triangles in compute: shadows %d of %d, camera %d of %d" % [reach.compute_shadow_ktris, reach.compute_shadow_all_ktris, reach.compute_camera_ktris, reach.compute_camera_all_ktris])
 		if out != "":
 			get_viewport().get_texture().get_image().save_png(out)
 			if motion:

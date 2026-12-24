@@ -16,7 +16,7 @@ layout(push_constant, std430) uniform Params {
 	float brightness_multiplier;
 	float res_luminance_multiplier;
 	bool float_color_dither;
-	vec2 pad2;
+	vec2 half_res_jitter;
 }
 params;
 
@@ -57,7 +57,7 @@ layout(push_constant, std430) uniform Params {
 	float brightness_multiplier;
 	float res_luminance_multiplier;
 	bool float_color_dither;
-	vec2 pad2;
+	vec2 half_res_jitter; // uv; not 0: the reprojected half resolution pass is kept unjittered, and read at the TAA jitter here
 }
 params;
 
@@ -140,6 +140,12 @@ layout(set = 2, binding = 2) uniform texture2DArray quarter_res;
 #else
 layout(set = 2, binding = 1) uniform texture2D half_res;
 layout(set = 2, binding = 2) uniform texture2D quarter_res;
+#endif
+
+#if defined(USES_HALF_RES_COLOR) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW) && !defined(USE_HALF_RES_PASS) && !defined(USE_QUARTER_RES_PASS)
+#define READS_SKY_RESOLVE
+#define SKY_RESOLVE_SAMPLER sampler2D(half_res, SAMPLER_LINEAR_CLAMP)
+#include "sky_resolve_inc.glsl"
 #endif
 
 // The far panorama (sky.cpp, rendering/environment/sky/far_panorama): what a sky's half resolution pass drew with
@@ -470,7 +476,14 @@ void main() {
 #ifdef USE_MULTIVIEW
 	half_res_color = textureLod(sampler2DArray(half_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0);
 #else
-	half_res_color = textureLod(sampler2D(half_res, SAMPLER_LINEAR_CLAMP), uv, 0.0);
+#ifdef READS_SKY_RESOLVE
+	if (params.half_res_jitter != vec2(0.0)) {
+		half_res_color = sky_resolve_sample(uv + params.half_res_jitter, textureSize(SKY_RESOLVE_SAMPLER, 0));
+	} else
+#endif
+	{
+		half_res_color = textureLod(sampler2D(half_res, SAMPLER_LINEAR_CLAMP), uv, 0.0);
+	}
 #endif // USE_MULTIVIEW
 #endif // USES_HALF_RES_COLOR
 
