@@ -11333,6 +11333,9 @@ void PlantGenerator::_join_wind() {
 	for (int sf = 0; sf < SURFACE_MAX; sf++) {
 		Builder &b = builders[sf];
 		const int nv = b.verts.size();
+		if (nv == 0) {
+			continue;
+		}
 		LocalVector<int> parent;
 		parent.resize(nv);
 		for (int i = 0; i < nv; i++) {

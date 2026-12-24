@@ -9,6 +9,10 @@
 #   falls     PhysXWaterfalls3D: a sheet over a rock face and a free fall beside it, their spray
 #   grass     GrassField3D in the wind, round the camera
 #   plants    PlantGenerator's plants in MultiMesh rows, in the wind, and a TreeGenerator tree
+#   planted   a shrub, a tree and a bamboo with instanced leaves (Mesh.parts), planted by VegetationField3D: under a
+#             MultiMesh the renderer has to draw each plant's parts itself. The shrub is near,
+#             the tree far. --far=M metres further away
+#   focus     the planted ones before a sky out of focus: far blur must leave the leaves in front of it sharp
 #   field     VegetationField3D: thousands of bushes on a slope, near and far forms
 #   snow      SnowCover3D and SnowSurface3D over bumps and a box, flakes falling (SnowFall3D)
 #   rain      RainFall3D over a wet floor and a pane of glass, with WeatherMap3D
@@ -20,9 +24,11 @@
 #   sky       WeatherSkyMaterial: broken clouds, their shadows on the ground, haze
 # godot --path docs/bench/mobile_parity --rendering-driver vulkan --rendering-method mobile --fixed-fps 30 -- [options]
 #   --subject=NAME   one of the above (default hair)
-#   --frames=N       frames before the still (default 20)
+#   --frames=N       frames before the still (default 20, planted and focus 8)
 #   --night          an omni and a spot light instead of the sun
 #   --no-state       rendering/gpu_driven/instance_state off: the wind worked out in every vertex
+#   --path-traced    Forward+: path traced, 4 samples, without what does not repeat to the bit; grass is sparser
+#   --no-blade-state  GrassField3D.blade_state off: each blade vertex works out its pose and colour itself
 #   --out=FILE.png   the still
 extends Node3D
 
@@ -54,6 +60,12 @@ func _ready() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.4
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	if _args.has("path-traced"):
+		ProjectSettings.set_setting("rendering/pathtracing/radiance_cache", false)
+		ProjectSettings.set_setting("rendering/pathtracing/inline_shadow_rays_auto", false)
+		ProjectSettings.set_setting("rendering/pathtracing/shadow_transmittance_roulette", 0.0)
+		env.pathtracing_enabled = true
+		env.pathtracing_samples_per_pixel = 4
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
@@ -97,6 +109,18 @@ func _ready() -> void:
 		"plants":
 			cam.look_at_from_position(Vector3(0, 1.5, 6), Vector3(0, 0.8, 0))
 			_plants()
+		"planted":
+			cam.look_at_from_position(Vector3(0, 2.0, 8.0 + float(_arg("far", "0"))), Vector3(0, 2.8, 0))
+			_planted()
+		"focus":
+			cam.look_at_from_position(Vector3(0, 2.0, 8.0), Vector3(0, 2.8, 0))
+			_planted()
+			var attributes := CameraAttributesPractical.new()
+			attributes.dof_blur_far_enabled = true
+			attributes.dof_blur_far_distance = 40.0
+			attributes.dof_blur_far_transition = 40.0
+			attributes.dof_blur_amount = 0.08
+			cam.attributes = attributes
 		"field":
 			cam.look_at_from_position(Vector3(0, 1.0, 9), Vector3(0, -0.2, 0))
 			_field()
@@ -395,8 +419,9 @@ func _grass() -> void:
 	_ground(24.0, 24, func(x: float, z: float) -> float: return 0.1 * sin(x) * cos(z), _earth())
 	var grass := GrassField3D.new()
 	grass.fallback_wind = Vector2(3, 1)
-	grass.radius = 12.0
-	grass.density = 300.0
+	grass.radius = 6.0 if _args.has("path-traced") else 12.0
+	grass.density = 80.0 if _args.has("path-traced") else 300.0
+	grass.blade_state = not _args.has("no-blade-state")
 	add_child(grass)
 
 
@@ -420,6 +445,77 @@ func _plants() -> void:
 	var tree := TreeGenerator.new()
 	tree.preset = 1
 	_mesh(tree.generate(), null, Vector3(-1, 0, -14))
+
+
+# A tree or shrub species' far mesh, and its near one with instanced shoots, built at once here: a field asks for it in the
+# background, which would finish at another frame every launch.
+func _planted_woody(one: PlantSpecies, made: PlantSpecies) -> void:
+	one.meshes = made.meshes
+	var source: TreeGenerator = made.near_mesh_source
+	var near: Mesh = null
+	while near == null:
+		near = source.request_near_mesh(made.near_mesh_key, 0)
+		RenderingServer.force_sync() # The build asks it for shaders from its own thread.
+		OS.delay_msec(5)
+	one.near_meshes = [near]
+	one.near_range = 11.0
+
+
+func _planted() -> void:
+	_ground(24.0, 12, func(_x: float, _z: float) -> float: return 0.0, _earth())
+	var map := TerrainDataMap3D.new()
+	map.name = "Map"
+	map.size = 24.0
+	map.resolution = 24
+	map.bake_on_ready = false
+	add_child(map)
+	map.height_source = NodePath("../Ground")
+	map.bake()
+	var species: Array[PlantSpecies] = []
+	for name: String in ["shrub", "tree", "bamboo"]:
+		var one := PlantSpecies.new()
+		match name:
+			"shrub":
+				_planted_woody(one, TreeGenerator.make_shrub_species(TreeGenerator.PRESET_HAZEL, TreeGenerator.SHRUB_MATURE, 1))
+			"tree":
+				var tree := TreeGenerator.new()
+				tree.preset = TreeGenerator.PRESET_ROWAN
+				_planted_woody(one, tree.make_species(false, 1))
+			"bamboo":
+				var gen := PlantGenerator.new()
+				gen.preset = PlantGenerator.PRESET_BAMBOO
+				gen.apply_preset_colors()
+				one.meshes = [gen.generate()]
+		var records := PackedInt32Array()
+		for mesh: ArrayMesh in one.meshes + one.near_meshes:
+			var count := 0
+			for part: MultiMesh in mesh.parts:
+				count += part.instance_count
+			records.push_back(count)
+		print("PLANTED %s part records=%s" % [name, records])
+		if records[-1] == 0:
+			push_error("MOBILE_PARITY planted: %s has no instanced parts" % name)
+			_failed = true
+		one.density = 0.02
+		species.push_back(one)
+	var biome := Biome.new()
+	biome.species = species
+	var field := VegetationField3D.new()
+	field.far_volume = false
+	field.populate_on_ready = false
+	field.biome = biome
+	field.seed = 20 # One shrub, one tree and a few bamboos, spread over the view.
+	add_child(field)
+	field.data_map = NodePath("../Map")
+	field.populate()
+	RenderingServer.global_shader_parameter_set("grass_wind", Vector4(5.0, 1.5, 0.12, 0.0))
+	var placed := PackedInt32Array()
+	for i in species.size():
+		placed.push_back(field.get_placements(i).size())
+	print("PLANTED shrubs, trees, bamboos %s" % placed)
+	if placed.has(0):
+		push_error("MOBILE_PARITY planted: a species was not planted")
+		_failed = true
 
 
 func _field_height(x: float, z: float) -> float:
@@ -603,7 +699,7 @@ func _process(_delta: float) -> void:
 	if _frame == 3 and _hlod:
 		_hlod.bake()
 		print("HLOD ", _hlod.get_stats())
-	if _frame < int(_arg("frames", "20")):
+	if _frame < int(_arg("frames", "8" if _arg("subject", "hair") in ["planted", "focus"] else "20")):
 		return
 	if _lightning:
 		if _lightning.get_strike_count() == 0:

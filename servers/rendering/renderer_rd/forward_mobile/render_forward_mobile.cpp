@@ -3845,6 +3845,11 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			continue;
 		}
 
+		push_constant.assembly = inst->assembly;
+		push_constant.assembly_band_base = 0;
+		push_constant.assembly_band_parts = inst->get_part_count() ? RendererRD::MeshStorage::assembly_thin_parts(inst->assembly, element_info.lod_index, mesh_storage->mesh_surface_get_shadow_only_lod_count(mesh_surface)) : 0;
+		pipeline_specialization.assembly = inst->assembly != 0;
+
 		// Out of the camera cut-out's reach its discard compiles out and the hardware's hidden surface removal stays. Shadow
 		// passes never cut.
 		pipeline_specialization.camera_cutout_off = shader->has_camera_cutout && (shadow_pass || !inst->in_camera_cutout);
@@ -4032,6 +4037,15 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
 				instance_count /= surf->owner->trail_steps;
 			}
+			if (inst->get_part_count()) {
+				// Each record draws the part records its level of detail keeps. Instance indices are 32-bit.
+				const uint32_t per = MAX(push_constant.assembly_band_parts, 1u);
+				if (instance_count > UINT32_MAX / per) {
+					ERR_PRINT_ONCE(vformat("Mesh parts: %d records x %d part records pass 2^32 instances.", instance_count, per));
+					instance_count = UINT32_MAX / per;
+				}
+				instance_count *= per;
+			}
 
 			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
 
@@ -4039,12 +4053,20 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				// Culled per record (docs/ideas/mobile-multimesh-culling.md): an indirect draw per LOD band, its instance
 				// count from the band's survivors, its first instance where the band's list starts.
 				const uint32_t first = element_info.cull_command - 1;
-				const uint32_t band_skip = mm_cull.jobs[mm_cull.command_counters[first] / MM_CULL_MAX_BANDS].assembly[2];
+				const MultiMeshCullJobRD &job = mm_cull.jobs[mm_cull.command_counters[first] / MM_CULL_MAX_BANDS];
+				const uint32_t band_skip = job.assembly[2];
 				for (uint32_t b = 0; b < element_info.cull_bands; b++) {
 					if (b > 0) {
 						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, band_skip, b));
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
+					}
+					if (inst->get_part_count()) {
+						// The band's records start at band x the job's count, each drawing the parts the band's level keeps, by
+						// the job's levels, which its commands were filled by (multimesh_cull.glsl).
+						push_constant.assembly_band_base = b * job.count;
+						push_constant.assembly_band_parts = RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], band_skip, b), job.assembly[3]);
+						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
 					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), 1, 0);
 				}
@@ -4508,9 +4530,25 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 		} break;
 
 		case RSE::INSTANCE_MULTIMESH: {
-			RID mesh = mesh_storage->multimesh_get_mesh(ginstance->data->base);
+			// A mesh part under the records draws the part MultiMesh's mesh with that mesh's materials; a part that can't be
+			// drawn so (multimesh_get_assembly_word()) draws nothing. The records' instance state is the owner's.
+			const bool part = ginstance->assembly_part.is_valid();
+			ginstance->assembly = part ? mesh_storage->multimesh_get_assembly_word(ginstance->assembly_part) : (ginstance->assembly_single_owner ? RendererRD::MeshStorage::ASSEMBLY_SINGLE_OWNER : 0);
+			if (ginstance->get_part_count()) {
+				// The owner mesh's thinning of its parts per level of detail (mesh_set_parts_thinning()).
+				ginstance->assembly |= mesh_storage->mesh_get_parts_thin_step(mesh_storage->multimesh_get_mesh(ginstance->data->base)) << RendererRD::MeshStorage::ASSEMBLY_THIN_SHIFT;
+			}
+			const RID mesh = !part || ginstance->get_part_count() ? mesh_storage->multimesh_get_mesh(part ? ginstance->assembly_part : ginstance->data->base) : RID();
 			ginstance->instance_state_material = RID();
-			if (mesh.is_valid()) {
+			ginstance->instance_state_refused = false;
+			if (mesh.is_valid() && part) {
+				uint32_t surface_count;
+				const RID *materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
+				for (uint32_t j = 0; materials && j < surface_count; j++) {
+					_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
+				}
+				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
+			} else if (mesh.is_valid()) {
 				const RID *materials = nullptr;
 				uint32_t surface_count;
 				RendererRD::InstanceStateRD::Choice state;
@@ -4522,13 +4560,19 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 						scene_shader.instance_state_pass.choose(state, ginstance->data->material_override.is_valid() ? ginstance->data->material_override : materials[j]);
 					}
 				}
+				scene_shader.instance_state_pass.choose_from_parts(state, mesh); // The mesh's parts read their owner record's state.
 				ginstance->instance_state_material = state.material;
+				ginstance->instance_state_refused = state.refused;
 				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
 			// Instance bones: a particle_trails material skins each instance against its consecutive records.
 			ginstance->trail_steps = mesh_storage->multimesh_bones_per_instance(ginstance->data->base);
+			if (part && ginstance->data->dirty_dependencies) {
+				RSG::utilities->base_update_dependency(ginstance->data->base, &ginstance->data->dependency_tracker);
+				RSG::utilities->base_update_dependency(ginstance->assembly_part, &ginstance->data->dependency_tracker);
+			}
 
 		} break;
 #if 0
@@ -4592,7 +4636,7 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 			ginstance->base_flags |= (ginstance->trail_steps << INSTANCE_DATA_FLAGS_PARTICLE_TRAIL_SHIFT);
 		}
 
-		ginstance->transforms_uniform_set = mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+		ginstance->transforms_uniform_set = ginstance->get_part_count() ? mesh_storage->multimesh_get_3d_assembly_uniform_set(ginstance->data->base, ginstance->assembly_part, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
 
 	} else if (ginstance->data->base_type == RSE::INSTANCE_PARTICLES) {
 		ginstance->base_flags |= INSTANCE_DATA_FLAG_PARTICLES;
@@ -5170,6 +5214,23 @@ uint32_t RenderForwardMobile::get_max_elements() const {
 
 RenderForwardMobile *RenderForwardMobile::singleton = nullptr;
 
+void RenderForwardMobile::GeometryInstanceForwardMobile::set_assembly_part(RID p_part_multimesh) {
+	if (assembly_part == p_part_multimesh) {
+		return;
+	}
+	assembly_part = p_part_multimesh;
+	data->dirty_dependencies = true;
+	_mark_dirty();
+}
+
+void RenderForwardMobile::GeometryInstanceForwardMobile::set_assembly_single_owner(bool p_enable) {
+	if (assembly_single_owner == p_enable) {
+		return;
+	}
+	assembly_single_owner = p_enable;
+	_mark_dirty();
+}
+
 void RenderForwardMobile::_update_shader_quality_settings() {
 	SceneShaderForwardMobile::ShaderSpecialization specialization = {};
 	specialization.soft_shadow_samples = soft_shadow_samples_get();
@@ -5233,6 +5294,15 @@ RenderForwardMobile::RenderForwardMobile() {
 		defines += "\n#define INSTANCE_STATE_SUPPORTED\n";
 	} else {
 		print_verbose(vformat("Instance state is off: it needs 12 storage buffers per shader stage, this GPU allows %d.", max_storage_buffers));
+	}
+
+	// Mesh parts under MultiMesh records (docs/ideas/plant-assemblies.md): their records are one more in the vertex stage,
+	// which page feedback's is not.
+	assembly_parts = max_storage_buffers >= 13;
+	if (assembly_parts) {
+		defines += "\n#define ASSEMBLY_PARTS_SUPPORTED\n";
+	} else {
+		print_verbose(vformat("Mesh parts under MultiMeshes are not drawn: they need 13 storage buffers per shader stage, this GPU allows %d.", max_storage_buffers));
 	}
 
 	// Page feedback needs buffer writes in the fragment stage too.

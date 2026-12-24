@@ -7839,6 +7839,97 @@ bool RenderRaytracing::_peek_captured(const void *p_surf, const LocalVector<RTCa
 	return capture && ((binding.request != UINT32_MAX && p_captures[binding.request].recorded) || capture->stamp != 0);
 }
 
+// For the PERF_FEATURES line: how a hit gets the shape of each copy that vertex() moves, by the rules of
+// _plan_capture_instance() and the TLAS builder. Walks every instance, so only when the counters are asked for.
+void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, const RenderDataRD *p_render_data, const LocalVector<RTCaptureRequest> &p_captures) const {
+	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->rt_instances;
+	const RTVertexCapture::Mode mode = read_capture_mode();
+	int64_t moving = 0;
+	int64_t shaped = 0;
+	int64_t kept = 0;
+	int64_t caged = 0;
+	int64_t posed_again = 0;
+	int64_t still = 0;
+	int64_t off_view = 0;
+	int64_t waiting = 0;
+	int64_t thin = 0;
+	for (uint32_t i = 0; i < uint32_t(instances.size()); i++) {
+		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
+		if (!inst || !inst->data || inst->rt_rest_variant_source || Math::is_zero_approx(inst->transform.basis.determinant())) {
+			continue; // A rest variant's source is no copy of its own: its tiles are counted.
+		}
+		const bool merged = inst->data->base_type != RSE::INSTANCE_MESH;
+		RTInstanceSource source;
+		if (merged && !_rt_instance_source(inst->data->base_type, inst->data->base, source)) {
+			continue;
+		}
+		const int64_t parts = MAX(inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK, 1u);
+		const bool is_part = (inst->assembly & RenderForwardClustered::ASSEMBLY_PART_COUNT_MASK) != 0;
+		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			if (!surf->rt_base_pass || !surf->shader) {
+				continue;
+			}
+			const bool trails = surf->flags & RenderForwardClustered::GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS;
+			int64_t copies = merged ? _rt_drawn_instances(source, trails).count * parts : 1;
+			const RTVertexCapture::ShaderTraits &traits = surf->shader->rt_capture;
+			const bool capture_surface = is_capture_surface(surf, mode);
+			const RestTile *tile = capture_surface && !traits.far_rest && is_rest_surface(surf, true) ? rest_tiles.getptr(surf) : nullptr;
+			if (tile) {
+				copies = tile->live;
+			}
+			if (surf->shader->rt_thin_caster) {
+				thin += copies;
+			}
+			if (!capture_surface) {
+				continue;
+			}
+			moving += copies;
+			if (tile) {
+				(tile->keeps ? kept : posed_again) += copies;
+				continue;
+			}
+			if (is_rest_surface(surf, true) || (is_part && inst->rt_motion_rest_frame == capture_budget.frame && _rests_far(surf))) {
+				const CageCapture *cage = cage_captures.getptr(surf);
+				const bool follows = is_part ? p_state->plant_poses.by_assembly.has(inst->assembly_group) : cage != nullptr;
+				(follows ? caged : (_rest_view_sees(inst->transformed_aabb) ? still : off_view)) += copies;
+				continue;
+			}
+			const RecordSplit *split = merged && ((is_part && _rests_far(surf)) || (!is_part && trails)) ? record_split(inst->data->base) : nullptr;
+			if (split) {
+				const int64_t captured = MIN(int64_t(split->captured.size()) * parts, copies);
+				still += copies - captured;
+				copies = captured;
+			}
+			if (!_peek_captured(surf, p_captures)) {
+				waiting += copies;
+				continue;
+			}
+			switch (RTVertexCapture::needed_rest_block(traits)) {
+				case RTVertexCapture::REST_KEPT:
+					kept += copies;
+					break;
+				case RTVertexCapture::REST_INPUTS:
+					posed_again += copies;
+					break;
+				default:
+					shaped += copies;
+					break;
+			}
+		}
+	}
+	perf_feature_set(PERF_RT_MOVING_COPIES, moving);
+	perf_feature_set(PERF_RT_MOVING_SHAPED, shaped);
+	perf_feature_set(PERF_RT_MOVING_KEPT, kept);
+	perf_feature_set(PERF_RT_MOVING_CAGED, caged);
+	perf_feature_set(PERF_RT_MOVING_POSED_AGAIN, posed_again);
+	perf_feature_set(PERF_RT_MOVING_STILL, still);
+	perf_feature_set(PERF_RT_MOVING_OFF_VIEW, off_view);
+	perf_feature_set(PERF_RT_MOVING_WAITING, waiting);
+	perf_feature_set(PERF_RT_THIN_CASTER_COPIES, thin);
+	perf_feature_set(PERF_RT_THIN_SHARE_PERCENT, SceneShaderRaytracing::thin_casters_opaque() ? int64_t(Math::round(100.0 * double(GLOBAL_GET_CACHED(float, "rendering/pathtracing/thin_shadow_ray_share")))) : 100);
+}
+
 RTPlanContext RenderRaytracing::_make_plan_context(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const LocalVector<RTCaptureRequest> *p_captures) const {
 	RTPlanContext ctx;
 	ctx.mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -18325,6 +18416,9 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 		perf_feature_set(PERF_RT_SLOTS_KEPT, p ? int64_t(p->enabled_instances) - int64_t(p->written_instances) : 0);
 		perf_feature_set(PERF_RT_SLOTS_WRITTEN, p ? p->written_instances : 0);
 		perf_feature_set(PERF_RT_ENTRIES_PER_FRAME, frame_instances);
+		if (perf_feature_take_readback(PERF_READBACK_RT_MOVING)) {
+			_count_moving_copies(state, p_render_data, r_captures);
+		}
 	}
 	if (cpu_stats_interval > 0) {
 		cpu_t[6] = OS::get_singleton()->get_ticks_usec();
@@ -19602,6 +19696,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/cheap_camera_hits") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_ray_by_share") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/diffuse_hit_groups") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS : 0u));
+		p_state->traced_features = uint32_t(rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES]);
+		p_state->traced_thin_share = rt_ubo.params[SceneShaderRaytracing::RT_PARAM_THIN_SHADOW_SHARE];
 		// Light reuse (ReSTIR DI, raytracing_lights_inc.glsl): two frames of per-pixel reservoirs,
 		// the slot written turning every frame, and a table renumbering last frame's lights.
 		if (light_reuse) {

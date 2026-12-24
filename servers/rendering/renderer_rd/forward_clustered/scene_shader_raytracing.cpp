@@ -4416,6 +4416,13 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_INLINE_SHADOWS_ONLY\n";
 		WARN_PRINT("BERLENGA_RT_INLINE_SHADOWS_ONLY=1: shadow rays never use the pipeline; custom shaders' shadows are approximate.");
 	}
+	// BERLENGA_PT_GAS_WALK=1..4 (environment, read at startup), a debug aid: how shadow and sky rays walk through simulated
+	// gas (rt_volume_transmittance(), raytracing_volume_inc.glsl).
+	const int64_t gas_walk = OS::get_singleton()->get_environment("BERLENGA_PT_GAS_WALK").strip_edges().to_int();
+	if (gas_walk >= 1 && gas_walk <= 4) {
+		defines += vformat("\n#define RT_GAS_WALK %d\n", gas_walk);
+	}
+	print_line(vformat("Path tracing: shadow rays walk through gas in form %d (BERLENGA_PT_GAS_WALK).", gas_walk >= 1 && gas_walk <= 4 ? gas_walk : 0));
 	// BERLENGA_RT_RADIANCE_OPAQUE=1 (environment, read at startup), timing only: camera and bounce rays take every
 	// candidate as opaque (no any-hit for them; cut-outs drawn solid), shadow rays unchanged. Measures what an opaque
 	// open sea for those rays could save (docs/ideas/water.md, "An opaque open sea per ray type").
