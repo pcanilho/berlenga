@@ -448,6 +448,20 @@ What stays on the CPU per tile: the candidate list, the rules grid and the Multi
 Moving candidates to the GPU would need compaction and a count the CPU does not have; not worth
 it until the PC shows the remaining cost matters. GPU time per tile needs the PC.
 
+### Tiles filled on workers (24 Dec 2026)
+
+What stays on the CPU per tile was still done in the frame that asked for the tile: about 2,900 near and far tiles in
+100 m of the valley. A tile is now a job: the main thread copies what the scene knows (stones, wear, the undergrowth's shade), a
+worker works out the candidates and the rules grid, and the main thread makes the MultiMesh and starts the GPU fill. The
+old tile is drawn until its successor takes its place, four updates after its start. When the workers are behind, a tile
+comes when it is ready (after 60 updates more the frame does wait): in the first version every late tile held its frame
+up, 725 of 2,939 on a walk with four busy cores; now none did of 2,940.
+
+Still filled at once: a field's first tiles, `still_shot`, the editor, `max_tiles_per_frame` 0, and tiles that a hole, a
+crop field or a keep-out area cuts, whose shapes only the main thread may read. `docs/bench/grass/tile_fill_test.gd` holds
+the two ways against each other blade for blade. PERF_FEATURES counts `grass_tiles`, `grass_tiles_worker` and
+`grass_tiles_waited`.
+
 ### GPU grass per frame, checked again (6 Dec 2026)
 
 Asked whether to switch to Ghost of Tsushima's scheme (no stored blades, regenerated every frame). Newest sources:
