@@ -722,7 +722,7 @@ private:
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 	};
 	static constexpr uint32_t FAR_SHELL_JOBS = 4;
-	static constexpr uint64_t FAR_SHELL_DUE = 12; // Updates from a tile's start to its place, always as many, so a run repeats.
+	static constexpr uint64_t FAR_SHELL_DUE = 12; // Updates from a tile's start to its place, however fast the workers are; later only when an update's time is spent.
 	uint64_t far_shell_clock = 0;
 	LocalVector<FarShellJob *> far_shell_jobs;
 	void _far_shell_kinds(LocalVector<FarShellKind> &r_kinds) const;
