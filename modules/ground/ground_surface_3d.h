@@ -1047,7 +1047,10 @@ private:
 		int blocks = 0; // blocks a side
 		bool index_16 = false;
 		bool written = false; // the index buffer holds this struct's order
-		bool even_dirty = true;
+		bool ground_dirty = true; // the ground changed since even and ledges were found
+		bool even_found = false;
+		bool ledges_found = false;
+		bool ledges_merge = false; // ledge_free was found too
 		int count = 0; // indices drawn
 		int capacity = 0; // in the buffer: every tile fine and no block merged
 		Vector2 center;
@@ -1056,7 +1059,9 @@ private:
 		LocalVector<double> until; // per tile: fine until then (s)
 		LocalVector<uint8_t> merged; // per block: two triangles
 		LocalVector<uint8_t> even; // per block: even ground (_find_even_blocks())
-		Vector4 cliff; // the landscape's relief it was found for
+		LocalVector<uint8_t> ledges; // per tile: steep enough for the landscape's ledges
+		LocalVector<uint8_t> ledge_free; // per block: none reach it
+		Vector4 cliff; // the landscape's relief they were found for
 		Vector4 bank;
 	};
 	FineMesh fine_mesh;

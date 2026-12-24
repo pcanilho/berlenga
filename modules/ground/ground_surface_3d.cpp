@@ -675,7 +675,7 @@ void GroundSurface3D::_ground_changed() {
 		height_texture->update(height_image);
 	}
 	_update_land_normals();
-	fine_mesh.even_dirty = true;
+	fine_mesh.ground_dirty = true;
 }
 
 // The landscape's ENO and central-difference normals (Landscape3D::_normal_at, _normal_central_at) at its grid nodes
@@ -4563,6 +4563,7 @@ void GroundSurface3D::_build_mesh() {
 			m.until[i] = 0.0;
 		}
 		m.blocks = (n - 1) / FineMesh::BLOCK_QUADS;
+		m.ground_dirty = true; // other tiles and blocks
 		m.merged.resize(m.blocks * m.blocks);
 		memset(m.merged.ptr(), 0, m.merged.size());
 		m.index_16 = verts.size() <= 65536;
@@ -4852,13 +4853,23 @@ void GroundSurface3D::_update_fine_tiles() {
 	if (m.n == 0 || mesh.is_null() || mesh->get_surface_count() == 0) {
 		return;
 	}
+	if (mesh_instance && !mesh_instance->is_visible()) {
+		perf_feature_add(PERF_GROUND_TILES_HIDDEN, 1);
+		return; // hidden in the physics step, and shown there again (_update_far()): this frame's process works them out
+	}
+	perf_feature_add(PERF_GROUND_TILES_UPDATES, 1);
 	const bool merge = GLOBAL_GET_CACHED(bool, "ground/patch/large_triangles_where_even");
 	const Vector4 cliff = Landscape3D::get_last_cliff_relief();
 	const Vector4 bank = Landscape3D::get_last_bank_relief();
-	if (merge && (m.even_dirty || center != m.center || cliff != m.cliff || bank.x != m.bank.x || bank.y != m.bank.y)) {
-		m.even_dirty = false;
+	if (m.ground_dirty || center != m.center || cliff != m.cliff || bank.x != m.bank.x || bank.y != m.bank.y) {
+		m.ground_dirty = false;
 		m.cliff = cliff;
 		m.bank = bank;
+		m.even_found = false;
+		m.ledges_found = false;
+	}
+	if (merge && !m.even_found) {
+		m.even_found = true;
 		_find_even_blocks();
 	}
 	LocalVector<uint8_t> merged;
@@ -4893,6 +4904,9 @@ void GroundSurface3D::_update_fine_tiles() {
 		}
 		return lo;
 	};
+	// What mark() writes: a tile that needs its fine triangles, a block that keeps its small ones.
+	uint8_t *mark_fine = want.ptr();
+	uint8_t *mark_merged = merged.ptr();
 	auto mark = [&](const Rect2 &p_rect, bool p_grid_only = false) {
 		const Rect2 r(p_rect.position - center, p_rect.size);
 		if (merge && r.position.x < -m.coords[0] && r.position.y < -m.coords[0] && r.get_end().x > m.coords[0] && r.get_end().y > m.coords[0]) {
@@ -4900,7 +4914,7 @@ void GroundSurface3D::_update_fine_tiles() {
 			const int b1 = block_at(r.get_end().x);
 			const int c1 = block_at(r.get_end().y);
 			for (int z = block_at(r.position.y); z <= c1; z++) {
-				memset(&merged[z * m.blocks + b0], 0, b1 - b0 + 1);
+				memset(&mark_merged[z * m.blocks + b0], 0, b1 - b0 + 1);
 			}
 		}
 		if (p_grid_only) {
@@ -4912,8 +4926,8 @@ void GroundSurface3D::_update_fine_tiles() {
 		const int z1 = MIN((int)Math::floor((p_rect.position.y + p_rect.size.y - origin.y) / size), m.tiles - 1);
 		for (int z = z0; z <= z1; z++) {
 			for (int x = x0; x <= x1; x++) {
-				uint8_t &w = want[z * m.tiles + x];
-				if (!w) {
+				uint8_t &w = mark_fine[z * m.tiles + x];
+				if (!w && mark_fine == want.ptr()) {
 					cause[z * m.tiles + x] = marking;
 				}
 				w = 1;
@@ -4984,24 +4998,46 @@ void GroundSurface3D::_update_fine_tiles() {
 		}
 	}
 	if (!all && m.tiles > 0 && ground_valid && (cliff.x > 0.0f || bank.x > 0.0f)) {
-		// Ledges start at a normal's y of 0.766 (tm_cl_weights()), filtered over 5.25 times their depth: from 0.8 on here.
-		marking = FINE_LEDGES;
-		const float reach = MAX(5.25f * MAX(cliff.x, bank.x), MAX(ground_spacing, cliff.y)); // and the landscape's grid
-		const float steepest = (1.0f / (0.8f * 0.8f) - 1.0f) * ground_spacing * ground_spacing;
-		const float width = size * m.tiles + 2.0f * reach;
-		const int x0 = MAX((int)Math::floor((origin.x - reach) / ground_spacing) - ground_origin.x, 0);
-		const int z0 = MAX((int)Math::floor((origin.y - reach) / ground_spacing) - ground_origin.y, 0);
-		const int x1 = MIN((int)Math::ceil((origin.x - reach + width) / ground_spacing) - ground_origin.x, ground_n - 2);
-		const int z1 = MIN((int)Math::ceil((origin.y - reach + width) / ground_spacing) - ground_origin.y, ground_n - 2);
-		for (int z = z0; z <= z1; z++) {
-			for (int x = x0; x <= x1; x++) {
-				const float *h = &ground[z * ground_n + x];
-				const float dx = MAX(Math::abs(h[1] - h[0]), Math::abs(h[ground_n + 1] - h[ground_n]));
-				const float dz = MAX(Math::abs(h[ground_n] - h[0]), Math::abs(h[ground_n + 1] - h[1]));
-				if (dx * dx + dz * dz > steepest) {
-					mark(Rect2(Vector2(ground_origin.x + x, ground_origin.y + z) * ground_spacing, Vector2(ground_spacing, ground_spacing)).grow(reach));
+		// The ledges go by the ground alone: found again when it, the patch's place or the relief changes, kept otherwise.
+		if (!m.ledges_found || m.ledges_merge != merge) {
+			m.ledges_found = true;
+			m.ledges_merge = merge;
+			m.ledges.resize(count);
+			memset(m.ledges.ptr(), 0, count);
+			m.ledge_free.resize(m.blocks * m.blocks);
+			memset(m.ledge_free.ptr(), 1, m.ledge_free.size());
+			mark_fine = m.ledges.ptr();
+			mark_merged = m.ledge_free.ptr();
+			perf_feature_add(PERF_GROUND_LEDGE_SEARCHES, 1);
+			// Ledges start at a normal's y of 0.766 (tm_cl_weights()), filtered over 5.25 times their depth: from 0.8 on here.
+			const float reach = MAX(5.25f * MAX(cliff.x, bank.x), MAX(ground_spacing, cliff.y)); // and the landscape's grid
+			const float steepest = (1.0f / (0.8f * 0.8f) - 1.0f) * ground_spacing * ground_spacing;
+			const float width = size * m.tiles + 2.0f * reach;
+			const int x0 = MAX((int)Math::floor((origin.x - reach) / ground_spacing) - ground_origin.x, 0);
+			const int z0 = MAX((int)Math::floor((origin.y - reach) / ground_spacing) - ground_origin.y, 0);
+			const int x1 = MIN((int)Math::ceil((origin.x - reach + width) / ground_spacing) - ground_origin.x, ground_n - 2);
+			const int z1 = MIN((int)Math::ceil((origin.y - reach + width) / ground_spacing) - ground_origin.y, ground_n - 2);
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					const float *h = &ground[z * ground_n + x];
+					const float dx = MAX(Math::abs(h[1] - h[0]), Math::abs(h[ground_n + 1] - h[ground_n]));
+					const float dz = MAX(Math::abs(h[ground_n] - h[0]), Math::abs(h[ground_n + 1] - h[1]));
+					if (dx * dx + dz * dz > steepest) {
+						mark(Rect2(Vector2(ground_origin.x + x, ground_origin.y + z) * ground_spacing, Vector2(ground_spacing, ground_spacing)).grow(reach));
+					}
 				}
 			}
+			mark_fine = want.ptr();
+			mark_merged = merged.ptr();
+		}
+		for (int i = 0; i < count; i++) {
+			if (m.ledges[i] && !want[i]) {
+				want[i] = 1;
+				cause[i] = FINE_LEDGES;
+			}
+		}
+		for (uint32_t i = 0; i < merged.size(); i++) {
+			merged[i] &= m.ledge_free[i];
 		}
 	}
 	if (center != m.center) {
