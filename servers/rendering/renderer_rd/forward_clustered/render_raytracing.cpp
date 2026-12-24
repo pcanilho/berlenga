@@ -13692,13 +13692,9 @@ bool RTTlasBuilder::_persistable(const Instance &p_inst, const RTPlanArena &p_ar
 		if (surface.deformed_kind != RT_PLAN_DEFORMED_NONE) {
 			return false;
 		}
-		// Mesh LOD levels follow the camera.
 		const SurfaceCache *surf = static_cast<const SurfaceCache *>(surface.surf);
 		// An animated cage moves every frame.
 		if (surf && rt.is_cage_animated_surface(surf, ctx.capture_mode)) {
-			return false;
-		}
-		if (lod_threshold > 0.0f && surf && mesh_storage->mesh_surface_has_lod(surf->surface)) {
 			return false;
 		}
 	}
@@ -15671,6 +15667,16 @@ uint32_t RTTlasBuilder::_surface_lod(const Instance &p_inst, const RTPlanSurface
 		const Vector3 aabb_min = p_inst.transformed_aabb.position;
 		const Vector3 aabb_max = aabb_min + p_inst.transformed_aabb.size;
 		distance = Vector3().max(aabb_min - lod_camera).max(lod_camera - aabb_max).length();
+		// As with the cached cluster levels above: a persistent slot keeps the level while the camera is nearer to where it
+		// stood than the gap to the closest switch distance (_gather_margin() for the float slack).
+		const float to_distance = p_inst.lod_instance_scale() / (lod_threshold * lod_distance_multiplier);
+		const uint32_t lod_count = mesh_storage->mesh_surface_get_lod_count(surf->surface);
+		for (uint32_t l = 1; l <= lod_count; l++) {
+			const float edge_length = mesh_storage->mesh_surface_get_lod_edge_length(surf->surface, l);
+			if (edge_length >= 0.0f) { // Negative: a level for shadow maps only.
+				record_lod_margin = MIN(record_lod_margin, MAX(Math::abs(distance - edge_length * to_distance) * 0.999f - 1e-4f, 0.0f));
+			}
+		}
 	}
 	uint32_t indices = 0;
 	return mesh_storage->mesh_surface_get_lod(surf->surface, p_inst.lod_instance_scale(), distance * lod_distance_multiplier, lod_threshold, indices);
