@@ -264,10 +264,12 @@ func _initialize() -> void:
 	for i in 30:
 		await physics_frame
 	check(ground.get_patch_stats()["shown"] == 1, "near the camera: shown")
+	eye.position.y += 20.0 # out of the patch's own box, and back before anything is worked out again
 	eye.look_at(walker.position, Vector3.FORWARD)
 	check(ground.get_patch_stats()["in_view"] == 1, "looking down: in view")
 	eye.look_at(eye.position + Vector3.UP, Vector3.FORWARD)
 	check(ground.get_patch_stats()["in_view"] == 0, "looking up: not in view")
+	eye.position.y -= 20.0
 	ground.press(walker.position + Vector3(0.5, 0, 0.5), 0.13, land.get_height(walker.position) - 0.06)
 	await create_timer(0.5).timeout
 	await frames(4)
