@@ -570,6 +570,11 @@ public:
 
 	virtual void shader_set_code(RID p_shader, const String &p_code) override;
 	virtual void shader_set_code_rt(RID p_shader, const String &p_code_rt) override;
+	virtual void shader_take_code(RID p_shader, RID p_from) override;
+	ShaderData *shader_get_data(RID p_shader, ShaderType *r_type = nullptr);
+	// The source its path traced hit group is built from, and that source's 128-bit identity.
+	String shader_get_code_rt(RID p_shader, uint64_t &r_hash, uint64_t &r_hash_b) const;
+	bool shader_uses_custom_rt_hit_group(RID p_shader) const;
 	virtual void shader_set_builtin_standard_3d(RID p_shader, bool p_enabled) override;
 	virtual void shader_set_path_hint(RID p_shader, const String &p_path) override;
 	virtual void shader_set_region_gate(RID p_shader, int p_gate, const PackedStringArray &p_regions) override;

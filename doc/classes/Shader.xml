@@ -41,6 +41,14 @@
 				Only available when running in the editor. Opens a popup that visualizes the generated shader code, including all variants and internal shader code. See also [method Material.inspect_native_shader_code].
 			</description>
 		</method>
+		<method name="set_code_when_ready">
+			<return type="void" />
+			<param index="0" name="code" type="String" />
+			<description>
+				Sets [member code] once everything drawn with this shader can be drawn with the new code without waiting for a compilation. Until then, materials keep drawing with the current code and [member code] still returns it. The new code compiles on worker threads, so changing a shader during gameplay causes no stutter.
+				If called again before the change happened, the last call wins. Setting [member code] calls a pending change off. While movie writing is enabled, and when nothing uses this shader yet, the code is set immediately.
+			</description>
+		</method>
 		<method name="set_default_texture_parameter">
 			<return type="void" />
 			<param index="0" name="name" type="StringName" />

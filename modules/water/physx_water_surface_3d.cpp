@@ -77,6 +77,7 @@
 #include "scene/resources/mesh.h"
 #include "scene/resources/particle_process_material.h"
 #include "scene/resources/shader.h"
+#include "scene/resources/shader_replacement.h"
 #include "scene/resources/texture_rd.h"
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
@@ -10617,8 +10618,8 @@ void PhysXWaterSurface3D::_seed_shader_features() {
 #endif
 }
 
-String PhysXWaterSurface3D::_water_src() const {
-	return _water_rt_debug_defines() + water_variant_defines(shader_features) + water_shader_src();
+String PhysXWaterSurface3D::_water_src(uint32_t p_features) const {
+	return _water_rt_debug_defines() + water_variant_defines(p_features) + water_shader_src();
 }
 
 bool PhysXWaterSurface3D::_water_shader_is_own() const {
@@ -10637,29 +10638,95 @@ bool PhysXWaterSurface3D::_water_shader_is_own() const {
 // A feature the node turns on joins its shader's variant (and the lips' and underwater passes' built from it). It
 // stays in once in, so a feature switched on and off again costs one compile, not one each time.
 void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
-	if (!p_on || (shader_features & p_feature) || water_material.is_null()) {
+	if (!p_on || ((shader_features | shader_features_pending) & p_feature) || water_material.is_null()) {
 		return;
 	}
-	const bool ours = _water_shader_is_own();
-	shader_features |= p_feature;
 	print_verbose(vformat("PhysXWaterSurface3D: shader feature %d joins its variant (process frame %d).", p_feature, (int64_t)Engine::get_singleton()->get_process_frames()));
 #ifdef MODULE_TERRAIN_DEFORM_ENABLED
 	if (!features_cache_name.is_empty()) {
-		const uint32_t f = shader_features;
+		const uint32_t f = shader_features | shader_features_pending | p_feature;
 		WorldCache::store(FEATURES_STAGE, features_cache_name, reinterpret_cast<const uint8_t *>(&f), sizeof(f));
 	}
 #endif
-	if (!ours) {
+	if (!_water_shader_is_own()) {
+		shader_features |= p_feature;
 		return; // a shader of the user's own
 	}
-	water_material->set_shader(water_shared_shader(_water_src()));
+	if (features_settling == 0 && ShaderReplacement::is_wanted()) {
+		shader_features_pending |= p_feature;
+		_prepare_variant();
+		return;
+	}
+	// Not drawn yet, or every frame counts: at once.
+	shader_features |= p_feature;
+	LocalVector<VariantMaterial> materials;
+	_variant_materials(materials);
+	for (VariantMaterial &m : materials) {
+		m.material->set_shader(water_shared_shader(m.defines + _water_src()));
+	}
+}
+
+// The materials built from the water shader: the surface, the breakers' lips and the two underwater passes.
+void PhysXWaterSurface3D::_variant_materials(LocalVector<VariantMaterial> &r_materials) const {
+	r_materials.push_back({ water_material, String() });
 	if (breaker_material.is_valid()) {
-		breaker_material->set_shader(water_shared_shader(_breaker_defines() + _water_src()));
+		r_materials.push_back({ breaker_material, _breaker_defines() });
 	}
 	if (underwater_fog_material.is_valid()) {
-		underwater_fog_material->set_shader(water_shared_shader(String("#define UNDERWATER_FOG\n") + _water_src()));
+		r_materials.push_back({ underwater_fog_material, String("#define UNDERWATER_FOG\n") });
 	}
 	if (underwater_surface_material.is_valid()) {
-		underwater_surface_material->set_shader(water_shared_shader(String("#define UNDERWATER_SURFACE\n") + _water_src()));
+		r_materials.push_back({ underwater_surface_material, String("#define UNDERWATER_SURFACE\n") });
+	}
+}
+
+void PhysXWaterSurface3D::_prepare_variant() {
+	if (variant_replacement.is_valid()) {
+		variant_replacement->cancel();
+	}
+	variant_replacement.instantiate();
+	variant_replacement_defines.clear();
+	LocalVector<VariantMaterial> materials;
+	_variant_materials(materials);
+	const String src = _water_src(shader_features | shader_features_pending);
+	for (const VariantMaterial &m : materials) {
+		const String code = m.defines + src;
+		Ref<Shader> shader = water_shared_shader_find(code);
+		const bool compiled = shader.is_valid();
+		if (!compiled) {
+			shader.instantiate();
+		}
+		variant_replacement->add(shader, m.material->get_shader()->get_rid(), compiled ? String() : code);
+		variant_replacement_defines.push_back(m.defines);
+	}
+	variant_replacement->start(callable_mp(this, &PhysXWaterSurface3D::_variant_ready));
+}
+
+void PhysXWaterSurface3D::_variant_ready() {
+	const Ref<ShaderReplacement> prepared = variant_replacement;
+	variant_replacement.unref();
+	if (!_water_shader_is_own()) {
+		shader_features |= shader_features_pending;
+		shader_features_pending = 0;
+		return; // The user gave it a shader of their own meanwhile.
+	}
+	LocalVector<VariantMaterial> materials;
+	_variant_materials(materials);
+	bool same = materials.size() == variant_replacement_defines.size();
+	for (uint32_t i = 0; same && i < materials.size(); i++) {
+		same = materials[i].defines == variant_replacement_defines[i];
+	}
+	if (!same) {
+		// A breaker or a dive added a material. Those compiled so far are shared, so they are found again.
+		for (uint32_t i = 0; i < variant_replacement_defines.size(); i++) {
+			water_shared_shader_add(prepared->get_shader(i));
+		}
+		_prepare_variant();
+		return;
+	}
+	shader_features |= shader_features_pending;
+	shader_features_pending = 0;
+	for (uint32_t i = 0; i < materials.size(); i++) {
+		materials[i].material->set_shader(water_shared_shader_add(prepared->get_shader(i)));
 	}
 }

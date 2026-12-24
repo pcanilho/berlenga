@@ -29436,7 +29436,7 @@ void TreeGenerator::_give_fire_code() {
 	MutexLock lock(shared_shader_mutex);
 	for (KeyValue<String, Ref<Shader>> &kv : shared_shaders) {
 		if (kv.key.contains("// fire{") && kv.value->get_code() != kv.key) {
-			kv.value->set_code(kv.key);
+			kv.value->set_code_when_ready(kv.key); // A fire starts during play: no frame waits for the compile.
 		}
 	}
 }
