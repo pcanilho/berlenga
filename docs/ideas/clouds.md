@@ -2368,8 +2368,10 @@ Built (rendering/environment/sky/skip_hidden, on; RD_SKY_SKIP_HIDDEN=0 off):
 Measured on lavapipe, on against off:
 - Sky that shows, with the ridge or board in front: 0 px differ in a compute pass with a frozen sky, at most 3 of 255 in the
   weather sky.
-- Two thirds of the view uncovered in one frame (weather bench --sky-hidden=330, clouds drifting): 46.5 dB in the first frame,
-  47.9 dB 16 frames later. 8 x 8 against itself one revisit later is 42.3 dB.
+- Two thirds of the view uncovered in one frame (weather bench --sky-hidden=630, clouds drifting, the sun moving 0.05 degrees a
+  second, with the drift fix below and alternate frames): 42.2 dB in the first frame, 42.6 dB 16 frames later, 44.5 dB after 64.
+  8 x 8 against itself one revisit later is 42.3 dB. The far clouds are whole at once; the edge of the nearest cloud is a pixel or two
+  harder for about a second. With each 21st frame drawn it was 34.7 dB and the edges were jagged.
 - The same after 400 frames of a 12 degree a second turn (async_sky bench --wall --reveal): 42.2 dB.
 - The path tracer (async_sky bench --pt --wall --reveal, a see-through pane in front of the sky): 56.3 dB with the ridge in
   front, 46.8 dB in the frame it goes, noise included.
@@ -2392,8 +2394,11 @@ free of noise themselves):
 
 | blocks | before | after |
 |---|---|---|
-| 8x8 (default) | 35.5 dB, worst tile 23.6 | 45.1 dB, worst tile 38.7 |
-| 4x4 | 44.9 dB, worst tile 36.6 | 47.5 dB, worst tile 39.5 |
+| 8x8 (default) | 35.5 dB, worst tile 23.6 | 45.6 dB, worst tile 38.8 |
+| 4x4 | 44.9 dB, worst tile 36.6 | 47.6 dB, worst tile 39.5 |
+
+A distance is cleared when a sample meets no cloud. Kept, as before, the clear sky a cloud had left went on moving with it, and with the
+drift in fractions of a pixel a frame it showed as a darker patch behind the cloud (700 frames).
 
 Tried and left out: carrying the distances to a random one of the nearest pixels, so that they move a fraction of a pixel a frame on
-average. Same picture (45.5 dB both ways); the dilation covers it.
+average. It did not cure the patch, and left the cloud's trailing edge ragged.

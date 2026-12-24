@@ -232,10 +232,10 @@ void main() {
 		vec4 fresh = texelFetch(new_samples, q, 0);
 		float w = 1.0 / float(min(max(params.drawn, 1u), 12u));
 		imageStore(dest, px, seen ? mix(prev, fresh, w) : fresh);
-		// A drawn pixel's distance: its own, settling as its colour does; where this sample met no cloud (an edge's
-		// jitter), the distance it had.
+		// A drawn pixel's distance: its own, settling as its colour does. A sample that met no cloud clears it, or the sky a
+		// cloud has left would go on moving with it; at a fuzzy edge the neighbours' distances stand in (reproject()).
 		float fd = texelFetch(new_depth, q, 0).r;
-		imageStore(depth_dest, px, vec4(fd > 0.0 ? (seen && prev_depth > 0.0 ? mix(prev_depth, fd, w) : fd) : (seen ? prev_depth : 0.0)));
+		imageStore(depth_dest, px, vec4(fd > 0.0 && seen && prev_depth > 0.0 ? mix(prev_depth, fd, w) : fd));
 		return;
 	}
 	if (seen) {
