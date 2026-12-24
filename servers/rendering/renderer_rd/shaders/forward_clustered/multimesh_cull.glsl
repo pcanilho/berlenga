@@ -537,7 +537,7 @@ layout(push_constant, std430) uniform Params {
 	uint job;
 	uint command_count;
 	uint run;
-	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start
+	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start. MODE_CULL in RUN_RECULL: 1 + where in counters to count what the depth hides, and next to it what has no mark (0: not counted)
 	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
 	uint group_base; // MM_CULL_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries)
 	uint group_clusters; // MODE_CLUSTER, MODE_CLUSTER_FILL: command_count lone jobs from job on share a table of this many (0: one job)
@@ -730,6 +730,9 @@ void main() {
 		bool opaque_run = (j.flags & 8u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || j.reject_offset != 0xFFFFFFFFu);
 		if (visible && ((j.flags & 1u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, extent)) {
 			visible = false;
+			if (params.run == RUN_RECULL && params.phase_two_commands != 0u) {
+				atomicAdd(counters.data[params.phase_two_commands - 1u], 1u);
+			}
 			if (params.run == RUN_PHASE_1 && (j.flags & 8u) != 0u && j.reject_offset != 0xFFFFFFFFu) {
 				uint r = atomicAdd(lists.data[j.reject_offset], 1u);
 				lists.data[j.reject_offset + 1u + r] = index;
@@ -769,6 +772,9 @@ void main() {
 			if (params.visible_filter != 0u && j.visible_base != 0xFFFFFFFFu && ((j.flags & 1u) != 0u || params.run == RUN_RECULL)) {
 				uint key = j.visible_base + index;
 				kept = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
+				if (!kept && params.run == RUN_RECULL && params.phase_two_commands != 0u) {
+					atomicAdd(counters.data[params.phase_two_commands], 1u);
+				}
 			}
 #endif
 			if (kept && (j.flags & MM_JOB_ORDERED) != 0u) {

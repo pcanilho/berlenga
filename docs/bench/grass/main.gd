@@ -5435,7 +5435,7 @@ static func _frame_gen_totals() -> Vector2i:
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
 const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "ground_searches_worker", "ground_searches_kept", "ground_searches_update",
-		"shadow_views_total", "shadow_cascades_total", "shadow_layers_total", "shadow_layers_kept_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_skipped"]
+		"shadow_views_total", "shadow_cascades_total", "shadow_near_layers_total", "shadow_near_layers_kept_total", "shadow_far_layers_total", "shadow_far_layers_kept_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_due", "sky_frames_hidden_skipped"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()

@@ -22,15 +22,19 @@
 	"rendering/environment/sky/async_compute": {
 		"as_played": true,
 		"meadow_raster": {
+			"sky_compute": 1,
 			"async_groups": 1
 		},
 		"meadow_pt": {
+			"sky_compute": 1,
 			"async_groups": 1
 		},
 		"valley_raster": {
+			"sky_compute": 1,
 			"async_groups": 1
 		},
 		"valley_pt": {
+			"sky_compute": 1,
 			"async_groups": 1
 		}
 	},
@@ -45,17 +49,18 @@
 	},
 	"rendering/environment/sky/skip_hidden": {
 		"meadow_raster": {
-			"sky_frames_hidden_skipped/sky_frames_total": 0.4
+			"sky_frames_hidden_skipped/sky_frames_hidden_due": 0.9
 		},
 		"valley_raster": {
-			"sky_frames_hidden_skipped/sky_frames_total": 0.4
+			"sky_frames_hidden_skipped/sky_frames_hidden_due": 0.9
 		},
 		"meadow_pt": {
-			"sky_frames_hidden_skipped/sky_frames_total": 0.4
+			"sky_frames_hidden_skipped/sky_frames_hidden_due": 0.9
 		},
 		"valley_pt": {
-			"sky_frames_hidden_skipped/sky_frames_total": 0.4
-		}
+			"sky_frames_hidden_skipped/sky_frames_hidden_due": 0.9
+		},
+		"by_turns": "64 of every 320 frames draw the hidden part too"
 	},
 	"rendering/environment/sky/specialized_compute": {
 		"meadow_raster": {
@@ -95,7 +100,7 @@
 	},
 	"rendering/gpu_driven/color_pass_occlusion": {
 		"meadow_raster": {
-			"cull_records_drawn/cull_records_prepass": "<=0.8"
+			"cull_records_occluded/cull_records_prepass": 0.01
 		}
 	},
 	"rendering/gpu_driven/color_pass_skip_cutout": {
@@ -136,10 +141,10 @@
 	},
 	"rendering/gpu_driven/multimesh_cull_batched": {
 		"meadow_raster": {
-			"cull_jobs": 500
+			"cull_dispatches/cull_jobs_run": "<=0.5"
 		},
 		"valley_raster": {
-			"cull_jobs": 10
+			"cull_dispatches/cull_jobs_run": "<=0.5"
 		}
 	},
 	"rendering/gpu_driven/multimesh_culling": {
@@ -219,10 +224,10 @@
 	},
 	"rendering/gpu_driven/visible_record_filter": {
 		"meadow_raster": {
-			"visible_record_filter": 1
+			"cull_records_unmarked/cull_records_prepass": 0.05
 		},
 		"valley_raster": {
-			"visible_record_filter": 1
+			"cull_records_unmarked/cull_records_prepass": 0.05
 		}
 	},
 	"rendering/lights_and_shadows/directional_shadow/16_bits": {
@@ -250,10 +255,10 @@
 	},
 	"rendering/lights_and_shadows/directional_shadow/far_cascades_cached": {
 		"meadow_raster": {
-			"shadow_layers_total": 20
+			"shadow_far_layers_kept_total/shadow_far_layers_total": 0.9
 		},
 		"valley_raster": {
-			"shadow_layers_total": 20
+			"shadow_far_layers_kept_total/shadow_far_layers_total": 0.9
 		}
 	},
 	"rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame": {
@@ -281,10 +286,10 @@
 	},
 	"rendering/lights_and_shadows/directional_shadow/near_cascades_cached": {
 		"meadow_raster": {
-			"shadow_layers_kept_total/shadow_layers_total": 0.9
+			"shadow_near_layers_kept_total/shadow_near_layers_total": 0.9
 		},
 		"valley_raster": {
-			"shadow_layers_kept_total/shadow_layers_total": 0.9
+			"shadow_near_layers_kept_total/shadow_near_layers_total": 0.9
 		}
 	},
 	"rendering/lights_and_shadows/directional_shadow/screen_space_shadows": {
@@ -303,14 +308,17 @@
 	},
 	"rendering/lights_and_shadows/mobile/cached_shadows": {
 		"meadow_mobile": {
-			"shadow_layers_kept_total/shadow_layers_total": 0.9
+			"shadow_near_layers_kept_total/shadow_near_layers_total": 0.9,
+			"shadow_far_layers_kept_total/shadow_far_layers_total": 0.9
 		},
 		"phone_test": {
-			"shadow_layers_kept_total/shadow_layers_total": 0.9,
+			"shadow_near_layers_kept_total/shadow_near_layers_total": 0.9,
+			"shadow_far_layers_kept_total/shadow_far_layers_total": 0.9,
 			"lamp_layers_kept_total/lamp_layers_total": 0.8
 		},
 		"valley_mobile": {
-			"shadow_layers_kept_total/shadow_layers_total": 0.9
+			"shadow_near_layers_kept_total/shadow_near_layers_total": 0.9,
+			"shadow_far_layers_kept_total/shadow_far_layers_total": 0.9
 		}
 	},
 	"rendering/lights_and_shadows/positional_shadow/atlas_16_bits": {

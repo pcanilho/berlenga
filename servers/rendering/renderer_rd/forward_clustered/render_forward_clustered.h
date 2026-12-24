@@ -1429,7 +1429,7 @@ protected:
 		uint32_t batch_needed = 0;
 		uint32_t batch_used = 0;
 		LocalVector<BatchEntry> batch_entries;
-		uint32_t stat_cull_jobs = 0; // BERLENGA_MM_CULL_STATS=1: MM_CULL_DISPATCH line
+		uint32_t stat_cull_jobs = 0; // The PERF_FEATURES line and BERLENGA_MM_CULL_STATS=1's MM_CULL_DISPATCH
 		uint32_t stat_cull_dispatches = 0;
 		uint32_t uncut_draws = 0; // MultiMesh draws too light for a job (_mm_cull_worth_job()).
 		// One run's jobs: those batched (entries first_entry onwards, groups workgroups) and those dispatched alone.
@@ -1563,6 +1563,7 @@ protected:
 		// (every element drawing from it is in the prepass and draws it whole), and the prepass job its marks come from.
 		bool visible_filter_view = false; // the camera's lists of this frame are being filled with the filter on
 		uint32_t shared_jobs = 0; // serve several sun cascades with one draw
+		bool perf_reculled = false; // and their colour pass culled them again
 		bool perf_counted = false; // the jobs below are of the render the counters stand for (perf_render_counted())
 		bool visible_filter_jobs = false; // some job takes the filter this frame (the prepass then writes IDs)
 		bool marks_written = false; // this frame's marks exist (the prepass wrote IDs and MODE_MARK ran)
@@ -1699,6 +1700,7 @@ protected:
 	void _mm_cull_begin(const RenderDataRD *p_render_data);
 	void _mm_cull_perf_features();
 	static void _mm_cull_prepass_read(const Vector<uint8_t> &p_data);
+	static void _mm_cull_tally_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_parts_read(const Vector<uint8_t> &p_data);
 	// Tests each part of the kept records on its own after a record cull (MultiMeshCull::PartJob): the commands in
 	// [p_from, p_to) for p_run (multimesh_cull.glsl's RUN_*). _mm_parts_reset() starts a prepass's or a re-cull's lists.
@@ -1802,7 +1804,7 @@ protected:
 	// batched ones, their table uploaded, and those dispatched alone; _mm_cull_run_dispatch() records them in p_list
 	// (sets 0 and 2 bound again after the pipeline switch), with push run and visible_filter.
 	void _mm_cull_run_prepare(const LocalVector<uint32_t> &p_jobs, MultiMeshCull::CullRun &r_run);
-	void _mm_cull_run_dispatch(RD::ComputeListID p_list, const MultiMeshCull::CullRun &p_run, uint32_t p_run_mode, uint32_t p_visible_filter, RID p_occlusion_set);
+	void _mm_cull_run_dispatch(RD::ComputeListID p_list, const MultiMeshCull::CullRun &p_run, uint32_t p_run_mode, uint32_t p_visible_filter, RID p_occlusion_set, uint32_t p_tally = 0);
 
 	// Visibility buffer, phase 1 (docs/ideas/visibility-buffer.md): with BERLENGA_VIS_STATS=1 the camera's prepass
 	// writes triangle IDs and a compute pass measures quad efficiency, printed at the next render (VIS_STATS line).

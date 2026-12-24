@@ -38,6 +38,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_omm_surfaces`, `rt_omm_known_percent` | above 0 with cut-out foliage | 0 |
 | `rt_light_memory` | 1 with lamps | 0 in a lamp-lit scene |
 | `cull_records` against `cull_records_drawn` | drawn well below | equal, or 0 records with MultiMeshes on screen |
+| `cull_dispatches` against `cull_jobs_run` | a few for all of them | about equal: a dispatch for every MultiMesh |
 | `cull_uncut` | few | most MultiMesh draws |
 | `mesh_parts` against `mesh_parts_drawn` | drawn well below | 0 with planted trees, shrubs or bamboo in view: bare plants (Mobile, until 24 Dec) |
 | `state_records` against `state_records_left` | left is 0 after the first frames | most are left, or 0 records with grass or plants in view |
@@ -46,12 +47,14 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `shadow_views_masked` against `shadow_views` | equal | below |
 | `shadow_views` against `shadow_cascades` | below: the rest of the sun's cascades are kept from earlier frames | equal in every frame with a still camera |
 | `shadow_views_total` of `shadow_cascades_total` (over the timed frames) | half to three quarters: the far cascades take turns | equal: another view with a sun of its own draws into the shared shadow atlas every frame, and the kept cascades go (grass does while it bakes its far colour) |
-| `shadow_layers_kept_total` of `shadow_layers_total`, `lamp_layers_kept_total` of `lamp_layers_total` (over the timed frames) | nearly all: only what moves is drawn | far below: the still casters are drawn again |
+| `shadow_near_layers_kept_total` of `shadow_near_layers_total`, `shadow_far_layers_kept_total` of `shadow_far_layers_total`, `lamp_layers_kept_total` of `lamp_layers_total` (over the timed frames) | nearly all: only what moves is drawn | far below: the still casters are drawn again |
 | `shadow_shared_jobs` | above 0 with plants in several cascades | 0 |
 | `cutout_surfaces_skipped` of `cutout_surfaces` | equal, but for materials with soft cut-out edges (alpha antialiasing), which test again | 0: the colour pass tests every leaf's holes a second time |
-| `cull_records_drawn` against `cull_records_prepass` | below: the colour pass leaves out what the depth prepass hid | equal in a scene with plants behind plants |
+| `cull_records_drawn` against `cull_records_prepass` | below: the colour pass leaves out what the depth prepass hid | equal in a scene with plants behind plants, or `cull_records_prepass` 0: not culled again |
+| `cull_records_occluded`, `cull_records_unmarked` of `cull_records_prepass` | what the colour pass leaves out, by the depth over a plant's box and by the prepass's pixels (the visible-record filter). A run that skips drawing has no depth: 0, and marks that mean nothing | 0 |
 | `gated_surfaces_off` of `gated_surfaces` | most, where wet, snowy or shored ground is in part of the view only | 0 |
-| `sky_frames_rested`, `sky_frames_hidden_skipped` of `sky_frames_total` (over the timed frames) | half each | 0 |
+| `sky_frames_rested` of `sky_frames_total` (over the timed frames) | half | 0 |
+| `sky_frames_hidden_skipped` of `sky_frames_hidden_due` (over the timed frames) | all. Both can be 0 in a short run: 64 of every 320 frames draw the hidden sky too | 0 of some |
 | `rt_materials_cheap`, `rt_materials_diffuse` of `rt_materials` | above 0 with `TerrainMaterial3D` ground (only materials that read `RAY_CHEAP_HIT` or `RAY_IS_DIFFUSE` have them) | 0 there |
 | `rt_features_left_out` | above 0: the scene has no hair, water or glass, for instance | 0 |
 | `ground_pages_held_percent`, `ground_pages_coarser_percent` | together above 90 | low: the ground runs its full shader |

@@ -3605,7 +3605,8 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	for (int i = 0; i < splits; i++) {
 		InstanceLightData::KeptCascade &k = light->kept_cascades[i];
 		Cull::Shadow::Cascade &cascade = cull.shadows[p_shadow_index].cascades[i];
-		cascade.cached = i >= from ? far_cached : near_cached;
+		cascade.cached_far = i >= from;
+		cascade.cached = cascade.cached_far ? far_cached : near_cached;
 		// A cascade kept for the next frame serves receivers that frame's camera may not see: only what is drawn
 		// for this frame alone is culled to its receivers (a cached cascade's moving casters, not its still layer).
 		cascade.masked = cull.receiver_mask && !(every_other && i >= kept_from);
@@ -5933,8 +5934,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		uint32_t shadow_views = 0;
 		uint32_t shadow_views_masked = 0;
 		uint32_t shadow_cascades = 0;
-		uint32_t shadow_layers = 0;
-		uint32_t shadow_layers_kept = 0;
+		uint32_t shadow_layers[2] = {}; // Near and far ones.
+		uint32_t shadow_layers_kept[2] = {};
 		for (uint32_t i = 0; i < cull.shadow_count; i++) {
 			InstanceLightData *light = cull.shadows[i].light_data;
 			bool cached_drawn = false;
@@ -5994,8 +5995,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 					_plan_cached_cascade(light, j, c, cull.shadows[i].light_instance, cull.shadows[i].light_base, scene_cull_result.directional_shadows[i].cascade_still_casters[j], rsd);
 					rsd.dynamic_instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_dynamic_instances[j]);
 					cached_drawn = true;
-					shadow_layers++;
-					shadow_layers_kept += !rsd.static_redraw;
+					shadow_layers[c.cached_far]++;
+					shadow_layers_kept[c.cached_far] += !rsd.static_redraw;
 					if (movers_apart && movers.size() > 0) {
 						InstanceLightData::KeptCascade &k = light->kept_cascades[j];
 						rsd.mover_save = true;
@@ -6018,8 +6019,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			if (!cull.rt_enabled) {
 				perf_feature_add(PERF_SHADOW_VIEWS_TOTAL, shadow_views);
 				perf_feature_add(PERF_SHADOW_CASCADES_TOTAL, shadow_cascades);
-				perf_feature_add(PERF_SHADOW_LAYERS_TOTAL, shadow_layers);
-				perf_feature_add(PERF_SHADOW_LAYERS_KEPT_TOTAL, shadow_layers_kept);
+				perf_feature_add(PERF_SHADOW_NEAR_LAYERS_TOTAL, shadow_layers[0]);
+				perf_feature_add(PERF_SHADOW_NEAR_LAYERS_KEPT_TOTAL, shadow_layers_kept[0]);
+				perf_feature_add(PERF_SHADOW_FAR_LAYERS_TOTAL, shadow_layers[1]);
+				perf_feature_add(PERF_SHADOW_FAR_LAYERS_KEPT_TOTAL, shadow_layers_kept[1]);
 			}
 		}
 

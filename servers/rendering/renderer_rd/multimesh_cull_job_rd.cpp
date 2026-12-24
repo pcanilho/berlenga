@@ -99,6 +99,10 @@ void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_
 	perf_feature_set(PERF_CULL_JOBS, p_job_count);
 	perf_feature_set(PERF_CULL_UNCUT, p_uncut_draws);
 	perf_feature_set(PERF_MESH_PARTS, parts);
+	if (p_job_count == 0) { // Nothing to read back: not the last frame's counts.
+		perf_feature_set(PERF_CULL_RECORDS_DRAWN, 0);
+		perf_feature_set(PERF_MESH_PARTS_DRAWN, 0);
+	}
 	if (p_job_count == 0 || !perf_feature_take_readback(PERF_READBACK_CULL)) {
 		return;
 	}
