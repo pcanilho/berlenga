@@ -3083,7 +3083,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	const uint64_t frame = Engine::get_singleton()->get_frames_drawn(); // As the casters' shadow_moved_frame.
 	// Whose turn it is goes by the renderer's own counter, as the sky's alternate_frames: the engine's stands still over an
 	// extra draw.
-	const uint64_t turn_frame = RSG::rasterizer->get_frame_number();
+	const uint64_t drawn_frame = RSG::rasterizer->get_frame_number();
 	const bool movers_apart = from > 0 && far_cached && near_cached && scene_render->supports_kept_cascade_movers() && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/kept_cascades_draw_movers");
 	const int kept_from = movers_apart ? MIN(from, MAX(GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/directional_shadow/swaying_casters_kept_from"), 1)) : from;
 	const int far_frames = movers_apart && GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/directional_shadow/far_cascades_kept_frames") >= 4 && Engine::get_singleton()->get_process_step() * 4.0 <= KEPT_CASCADE_TIME ? 4 : 2;
@@ -3470,7 +3470,7 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 		const int turn = i - kept_from;
 		const int frames = draw_interval(i);
 		const int phase = !movers_apart ? (turn & 1) : (turn == 0 ? 0 : (frames == 4 ? (turn * 2 - 1) & 3 : 1));
-		if (int(turn_frame % frames) == phase) {
+		if (int(drawn_frame % frames) == phase) {
 			continue;
 		}
 		const InstanceLightData::KeptCascade &k = light->kept_cascades[i];
