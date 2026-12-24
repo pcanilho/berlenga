@@ -16,9 +16,10 @@ One kind has to be late and passes, counted apart: a shader that discards while 
 write the depth of the pixels it discards. Discarding alone is no excuse on Forward+: the ground discards (camera
 cutout) and its colour pass writes no depth, the prepass did.
 
-The Mobile renderer has no prepass: its colour pass writes the depth, so there an alpha test, a discard of the shader's
-own and the ubershader (which culls faces by discarding, until its own pipeline is compiled) have to be late too. The
-camera cut-out does not: the renderer leaves it out until one opens.
+The Mobile renderer is judged the other way round. It has no prepass: its colour pass writes the depth, any draw may
+discard (a MultiMesh's crossfade, the camera cut-out), and forced early tests would write the depth of the pixels it
+discards: holes in what is drawn later. Its feedback writes are compiled out but in a draw's turn (one frame in 8), so
+the hardware tests early by itself. There a module fails when it forces early tests, discards and may write depth.
 """
 
 import os
@@ -87,6 +88,7 @@ def main():
     folder = sys.argv[1]
     judged = needed = 0
     late = []
+    holes = []
     for line in open(os.path.join(folder, "index.tsv"), encoding="utf-8", errors="replace"):
         cells = line.rstrip("\n").split("\t")
         name = next((c for c in cells if c.endswith(".spv")), "")
@@ -100,22 +102,26 @@ def main():
         if not colours or not writes or depth:
             continue
         judged += 1
+        states = set(cells[2].split()) if len(cells) > 2 else set()
+        if "SceneForwardMobile" in line:
+            if early and discards and ("no_depth_write" not in states or "stencil_write" in states):
+                holes.append(line.strip()[:200])
+            continue
         if early:
             continue
-        excuses = {"depth_draw_always", "stencil_write"}
-        if "SceneForwardMobile" in line:
-            excuses |= {"alpha_test", "own_discard", "ubershader"}
-        if discards and len(cells) > 2 and set(cells[2].split()) & excuses:
+        if discards and states & {"depth_draw_always", "stencil_write"}:
             needed += 1
         else:
             late.append(line.strip()[:200])
     for line in late[:12]:
         print("EARLY_DEPTH late:", line)
+    for line in holes[:12]:
+        print("EARLY_DEPTH forced on a shader that discards and writes depth:", line)
     print(
-        "EARLY_DEPTH_GATE: %s, %d pixel shaders write storage, %d of them depth tested late without need, %d late because they discard and write depth or stencil"
-        % ("FAIL" if late else "PASS", judged, len(late), needed)
+        "EARLY_DEPTH_GATE: %s, %d pixel shaders write storage, %d of them depth tested late without need, %d late because they discard and write depth or stencil, %d on Mobile forced early that may leave holes"
+        % ("FAIL" if late or holes else "PASS", judged, len(late), needed, len(holes))
     )
-    sys.exit(1 if late else 0)
+    sys.exit(1 if late or holes else 0)
 
 
 if __name__ == "__main__":

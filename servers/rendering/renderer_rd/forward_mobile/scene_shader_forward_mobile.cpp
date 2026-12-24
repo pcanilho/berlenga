@@ -205,13 +205,6 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	has_camera_cutout = code.contains("bool camera_cutout_discard(");
 	discard_only_camera_cutout = uses_discard && RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code);
 
-	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
-	camera_cutout_left_out = uses_discard && has_camera_cutout && !material_storage->camera_cutout_opened.is_set() && RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout_or_bake(code);
-	if (camera_cutout_left_out) {
-		gen_code.defines.push_back("#define CAMERA_CUTOUT_LEFT_OUT\n");
-		material_storage->camera_cutout_left_out.set();
-	}
-
 	if (version.is_null()) {
 		version = SceneShaderForwardMobile::singleton->shader.version_create(false);
 	}

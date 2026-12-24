@@ -158,7 +158,6 @@ private:
 		uint32_t element_offset = 0;
 		uint32_t subpass = 0;
 		bool use_material_feedback = false;
-		uint64_t feedback_frame = UINT64_MAX; // the frame whose draws ask for pages in turn; UINT64_MAX: none does
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, RID p_render_pass_uniform_set, SceneShaderForwardMobile::ShaderSpecialization p_base_specialization, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -625,6 +624,10 @@ protected:
 		SceneShaderForwardMobile::MaterialData *get_color_material() const { return color_ready ? color_material : material; }
 		SceneShaderForwardMobile::ShaderData *get_color_shader() const { return color_ready ? color_material->shader_data : shader; }
 		RID get_color_uniform_set() const { return color_ready ? color_material->uniform_set : material_uniform_set; }
+
+		// The camera's lists: this draw's turn to write texture streaming and page feedback (PageFeedbackRD::is_turn()).
+		bool feedback_turn = false;
+		uint64_t feedback_frame = UINT64_MAX - 1; // the last frame it was in view
 
 		uint8_t color_region_off = 0; // The camera's list: bit n, no region of gate n of the colour shader reaches it.
 

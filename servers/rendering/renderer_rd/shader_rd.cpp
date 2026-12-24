@@ -1701,16 +1701,8 @@ int ShaderRD::check_all_variants(const String &p_dump_dir) {
 				if (ss.source.contains("#define STENCIL_WRITE_USED\n")) {
 					writes += " stencil_write";
 				}
-				// Why it may discard, for the Mobile renderer, whose colour pass writes the depth. Not the camera cut-out:
-				// that one is left out until it opens (CAMERA_CUTOUT_LEFT_OUT).
-				if (ss.source.contains("#define UBERSHADER\n")) {
-					writes += " ubershader";
-				}
-				if (ss.source.contains("#define ALPHA_SCISSOR_USED\n") || ss.source.contains("#define ALPHA_HASH_USED\n")) {
-					writes += " alpha_test";
-				}
-				if (ss.source.contains("#define DISCARD_USED\n") && !ss.source.contains("camera_cutout_discard(")) {
-					writes += " own_discard";
+				if (ss.source.contains("#define DEPTH_TEST_DISABLED_USED\n") || ss.source.contains("#define DEPTH_DRAW_NEVER_USED\n")) {
+					writes += " no_depth_write";
 				}
 				index->store_line(file + "\t" + jobs[ss.first_job].label + "\t" + writes.strip_edges());
 			}

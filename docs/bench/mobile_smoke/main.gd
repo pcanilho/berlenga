@@ -18,8 +18,10 @@
 #   cutout SSAO with a surface that cuts itself by SCREEN_UV, and a box that writes the stencil behind another: the
 #          depth prepass before the AO must cut the first the same, and write no stencil where the box is hidden (a
 #          disc drawn over everything shows where the stencil is written)
-#   hole   the camera cut-out (camera_cutout global), opened half way: the Mobile renderer leaves its discard out of the
-#          shaders until then, and must have it back in the frame it opens
+#   hole   the camera cut-out (camera_cutout global), opened half way: the Mobile renderer compiles its discard out of the
+#          draws it cannot reach, and must have it in the frame it opens
+#   fading a MultiMesh whose boxes fade out from 2 m to 12 m, and a floor drawn after them: the pixels a fade leaves out
+#          must not write the depth, or the floor behind them is lost
 #   wire   SSAO in the wireframe debug view
 #   ranges a MultiMesh ending at 12 m, whose lamps' and sun's shadow layers are kept while the camera is 14 m further
 #          off, then the camera comes to it: the kept layers must not lack what was out of range from there
@@ -61,6 +63,7 @@ var _cam: Camera3D
 var _eye := CameraAttributesPractical.new()
 var _cut: Node3D
 var _ranged: MultiMeshInstance3D
+var _fading: Node3D
 var _near_form: MultiMeshInstance3D
 var _far_form: MultiMeshInstance3D
 var _second_view: SubViewport
@@ -204,6 +207,7 @@ func _ready() -> void:
 	_add_lens()
 	_add_cutout()
 	_add_ranged()
+	_add_fading()
 	_near_form = _add_form(Vector3(0.2, 1.0, 0.2))
 	_far_form = _add_form(Vector3(0.45, 0.6, 0.45))
 	# A second camera, far off when the first is close and close when it is far: the lamps keep one layer for both.
@@ -352,6 +356,24 @@ func _add_ranged() -> void:
 	_ranged.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	add_child(_ranged)
 
+func _add_fading() -> void:
+	_fading = Node3D.new()
+	var boxes := _ranged.duplicate() as MultiMeshInstance3D
+	boxes.visibility_range_end_margin = 10.0
+	boxes.visible = true
+	_fading.add_child(boxes)
+	var floor_material := StandardMaterial3D.new()
+	floor_material.albedo_color = Color(0.9, 0.5, 0.1)
+	floor_material.render_priority = 1
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(30, 24)
+	plane.material = floor_material
+	var late_floor := MeshInstance3D.new()
+	late_floor.mesh = plane
+	late_floor.position = Vector3(0, 0.02, -6)
+	_fading.add_child(late_floor)
+	add_child(_fading)
+
 # One of a plant's two forms, at the same places round the lamps.
 func _add_form(size: Vector3) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
@@ -440,6 +462,7 @@ func _next_shot() -> void:
 	_lens.visible = s == "screen"
 	_cut.visible = s == "cutout"
 	_ranged.visible = s == "ranges"
+	_fading.visible = s == "fading"
 	# (near and far alone have no range: the picture the two forms must give)
 	_near_form.visible = s in ["formsnear", "formsfar", "near"]
 	_far_form.visible = s in ["formsnear", "formsfar", "farform"]
