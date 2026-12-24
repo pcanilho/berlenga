@@ -16,6 +16,9 @@
 #   --shots=a,b,...    still,turn,move,msaa,ssao,glow,glass,part,part_smaa,part_dof (default all; part* want BERLENGA_DYNRES_FORCE=S)
 #   --frames=N         frames per shot before its still (default 12)
 #   --expect-coarse    fail when nothing was shaded coarsely, or no cut-out surface the cut can't reach
+#   --no-depth-test    draws back to front without a depth test or a sky: WARP, Microsoft's software Direct3D 12 device, stops in
+#                      every draw that tests depth under a rate image (#822). Nothing writes depth then, so
+#                      `move` and `ssao` say nothing.
 #   --out=PREFIX       PREFIX_<shot>.png and PREFIX_<shot>_rates.png (default user://mobile_vrs)
 # The full-rate picture to compare with: the same launch with rendering/vrs/adaptive_sensitivity = 0 (override.cfg).
 extends Node3D
@@ -45,12 +48,15 @@ var _probing := false
 var _failed: PackedStringArray
 var _coarse := false
 var _cut_coarse := false
+var _added := 0
 
 func _arg(p_name: String, p_fallback: String) -> String:
 	return _args.get(p_name, p_fallback)
 
 # A lit surface; p_body sets ALBEDO, p_keep marks (blue) a surface that has to stay at 1x1, p_cut (half blue) one with the cut-out.
 func _material(p_body: String, p_keep := false, p_modes := "", p_uniforms := "", p_cut := false) -> ShaderMaterial:
+	if _args.has("no-depth-test"):
+		p_modes += (", " if p_modes else "") + "depth_test_disabled, depth_draw_never"
 	var shader := Shader.new()
 	shader.code = "shader_type spatial;\n" + ("render_mode %s;\n" % p_modes if p_modes else "") + RATE + p_uniforms + (CUT_UNIFORMS if p_cut else "") + """
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -79,6 +85,9 @@ func _add(p_mesh: Mesh, p_at: Vector3, p_material: Material) -> MeshInstance3D:
 	node.mesh = p_mesh
 	node.position = p_at
 	node.material_override = p_material
+	if _args.has("no-depth-test"):
+		p_material.render_priority = _added # Added back to front.
+		_added += 1
 	add_child(node)
 	return node
 
@@ -93,7 +102,7 @@ func _ready() -> void:
 	_cam.fov = 65.0
 	add_child(_cam)
 	_env = Environment.new()
-	_env.background_mode = Environment.BG_SKY
+	_env.background_mode = Environment.BG_COLOR if _args.has("no-depth-test") else Environment.BG_SKY
 	var sky := Sky.new()
 	var sky_shader := Shader.new()
 	sky_shader.code = "shader_type sky;\n" + RATE + "void sky() {\n\tCOLOR = mix(vec3(0.5, 0.65, 0.8), vec3(0.12, 0.25, 0.55), clamp(EYEDIR.y, 0.0, 1.0));\n\tif (vrs_probe && !AT_CUBEMAP_PASS) {\n\t\tCOLOR = rate(FRAGCOORD.xy);\n\t}\n}\n"
