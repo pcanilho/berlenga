@@ -93,6 +93,7 @@ public:
 	static const char *get_shafts_glsl();
 	// Sets the cloud uniforms straight on the material (not saved with it).
 	void set_cloud_state(const WeatherClouds::State &p_state);
+	void set_cloud_motion(const WeatherClouds::State &p_state);
 
 	// Clouds drawn a sixteenth of the pixels a frame at full resolution, the rest reprojected
 	// (render_mode half_res_reprojection); off: every half resolution pixel every frame.

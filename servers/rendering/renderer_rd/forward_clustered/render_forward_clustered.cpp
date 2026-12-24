@@ -7218,6 +7218,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 
+	if (draw_sky && !is_reflection_probe && rb.is_valid() && (!use_msaa || scene_state.used_depth_texture || scene_state.used_normal_texture || using_separate_specular || ce_needs_normal_roughness || ce_pre_transparent_resolved_depth)) {
+		// Where no sky shows, for the next frame's sky passes (with MSAA, when the depth was resolved above).
+		sky.update_hidden_mask(rb, rb->get_depth_texture());
+	}
+
 	{
 		RENDER_TIMESTAMP("Process Post Sky Compositor Effects");
 		// Don't need to check for depth or color resolve here, we've already triggered it.

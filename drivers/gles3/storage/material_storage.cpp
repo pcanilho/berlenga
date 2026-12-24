@@ -1639,6 +1639,7 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["AT_HALF_RES_PASS"] = "AT_HALF_RES_PASS";
 		actions.renames["REPROJECTION_FRAME"] = "0u"; // no half_res_reprojection here
 		actions.renames["REPROJECTION_BLOCK"] = "4u";
+		actions.renames["REPROJECTION_BLOCK_HEIGHT"] = "4u";
 		actions.renames["REPROJECTION_PERIOD"] = "16u";
 		actions.renames["REPROJECTION_SEGMENT"] = "0u"; // the whole ray in one invocation
 		actions.renames["REPROJECTION_SEGMENTS"] = "1u";

@@ -118,6 +118,7 @@ public:
 			uint32_t over_budget_frames = 0;
 			uint32_t skip = 0; // samples still to drop after a change
 			float last_ms = 0.0f;
+			float pair_ms = 0.0f; // the mean of the last two frames'
 			float scale = 1.0f; // of the internal size, per axis
 			bool active = false;
 		} dynres;

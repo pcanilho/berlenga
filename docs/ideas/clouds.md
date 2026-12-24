@@ -2338,3 +2338,111 @@ band:
 So 2 is the default since 23 Dec; the 4090 still has to time it. The panorama with the camera flying sideways at 60 m/s (--fly=60,0,0, 640x360, 240 frames):
 47.8 dB against the march, worst 60-row band 41.6 dB, the clouds in place; one far edge a little rougher at 7 times
 enlargement. Its speed is what is left to measure.
+
+## Hidden sky: clouds behind the ground are not marched (23 Dec 2026)
+
+Valley raster on the RTX 4090 (1920x1080 to 1440p): the screen's cloud pass costs 3.1 ms, and about 3% of the picture is
+sky. The pass runs beside the opaque pass on the async compute queue, before the frame's depth is known, so it drew the
+clouds behind the mountains too.
+
+What others do: Unreal's volumetric cloud and Smolder (Mueller, SIGGRAPH Advances 2026: "we just stop the raymarch when
+we reach the pixel's depth") trace after the opaque pass and end each ray at its depth. Nubis (Schneider 2015 to 2023)
+keeps its pixels over 16 frames, as here. Waiting for the depth would cost this pass its place beside the opaque pass,
+and a pixel that is never drawn has no history to show when what hid it moves aside. Nothing newer on either was found.
+
+Built (rendering/environment/sky/skip_hidden, on; RD_SKY_SKIP_HIDDEN=0 off):
+- After the sky draw, sky_hidden_mask.glsl marks each 8 x 8 block of the screen that has sky within 32 pixels of it, and
+  carries how long the block's direction has been on screen. The path tracer hands it the mask of its after-trace sky.
+  The mask is laid over the screen as the sky's own passes are; under dynamic resolution the frame fills only the top left
+  of the depth, and each block reads its share of that part.
+- Next frame's half resolution pass looks its pixels up there through last frame's camera, and keeps the history where no
+  sky is near and the direction has been on screen for 192 frames (all the samples a pixel's mean holds).
+- The hidden part is drawn as well for 64 frames in a row, one 8x8 block's worth, then kept for 256: a hidden pixel is at most
+  320 frames old (5 s at 60 fps), the same while the camera turns. In a row, so that neighbours are of one age, as where the sky
+  shows. First each 21st frame drew it, which left neighbouring pixels up to 1,344 frames apart. The clouds had moved and changed in
+  between, and an uncovered cloud had a jagged edge for a second. All of the part in a frame: the pass lasts as long as its longest
+  ray (above, "what bounds the 4090 passes"), so a share of the hidden rays each frame would cost as much as all of them.
+- The quarter resolution pass (0.5 ms, the air) leaves out the same parts. It has no history: they keep the last full
+  frame's colour, at most 20 frames old, 4 in a turn. It is drawn whole while the exposure moves.
+
+Measured on lavapipe, on against off:
+- Sky that shows, with the ridge or board in front: 0 px differ in a compute pass with a frozen sky, at most 3 of 255 in the
+  weather sky.
+- Two thirds of the view uncovered in one frame (weather bench --sky-hidden=630, clouds drifting, the sun moving 0.05 degrees a
+  second, with the drift fix below and alternate frames): 42.2 dB in the first frame, 42.6 dB 16 frames later, 44.5 dB after 64.
+  8 x 8 against itself one revisit later is 42.3 dB. The far clouds are whole at once; the edge of the nearest cloud is a pixel or two
+  harder for about a second. With each 21st frame drawn it was 34.7 dB and the edges were jagged.
+- The same after 400 frames of a 12 degree a second turn (async_sky bench --wall --reveal): 42.2 dB.
+- The path tracer (async_sky bench --pt --wall --reveal, a see-through pane in front of the sky): 56.3 dB with the ridge in
+  front, 46.8 dB in the frame it goes, noise included.
+- The cloud pass with the board in front: about 125 ms to 50 ms, the air pass about halved, with a third of the view
+  still sky.
+
+## Two frames' rays together, every second frame (23 Dec 2026)
+
+RTX 4090, 1920x1080 to 1440p, the tree of 22 Dec: the screen's cloud pass costs 2.7 to 3.1 ms in the meadow and the valley, raster and
+path traced, the air pass 0.5 ms and the radiance map's band 0.4 to 1.8 ms.
+
+Research, newest first: Smolder (Mueller, SIGGRAPH Advances 2026) traces every pixel every frame and lowers the lighting rate behind
+dense smoke, which is in (6 Dec). Muth's thesis (TU Wien 2026) marches at half resolution with at most 32 samples a ray: 2.25 ms at
+worst for 1280x720 rays on a 5070 Ti, far cheaper a ray than ours, because its clouds are baked weather data read from textures and end
+in a fog; ours are evaluated, change shape and keep edges at 15 m (6 Dec, why a baked clipmap was not built). The Unreal 5.8 notes have nothing on clouds. Unreal's real-time sky
+capture spreads its steps, clouds among them, over frames, one kind of work in each. No cheaper march was found; what is left
+is when the rays run.
+
+The pass lasts as long as its longest ray ("what bounds the 4090 passes"), with most of the GPU idle: four times the rays through four
+times the groups cost 1.85 times as much, four times the radiance map's rows 1.5 times. So rays are cheaper by the batch.
+
+Built (rendering/environment/sky/alternate_frames, on; RD_SKY_ALTERNATE=0 off; 8x8 blocks only):
+- Odd frames draw two pixels of each 8x8 block, four rows apart. That is one regular grid of 8x4 blocks, so the pass stays one
+  dispatch. Each pixel keeps its 64 frame period, its jitter and its place in the running mean. A sky shader reads the rows'
+  spacing as REPROJECTION_BLOCK_HEIGHT.
+- Even frames draw no rays for the screen. The resolve moves the history along; the few pixels a slow turn reveals show the history's
+  edge for that frame, marked by a negative distance so that the next samples replace them.
+- Even frames draw two bands of the time-sliced radiance map, so the two batches do not meet in one frame. The first far shadow
+  cascade is drawn in even frames too, by the same counter (the renderer's; the engine's stands still over an extra draw).
+- A view whose edge moves by more than a block (8 pixels) a frame draws every frame, as before, as does a new projection or a camera
+  that moves the layer that far (a cut, a flight close to it). A view not drawn
+  in the last frame does not wait for its turn.
+- The resolve's clamp takes five rows instead of three, so its box is as tall as before.
+
+Found on the way: black dots along sunlit rims with 8x8 blocks, on and off alike, none with 4x4. The Catmull-Rom read of the history
+rings below zero beside a rim many times brighter than the sky, and was cut to black there. The read is now held to the range of its
+nearest four pixels (the deringing in AMD's FSR 2).
+
+Measured on lavapipe (compute passes, 640x360, 200 frames), PSNR against 4x4 blocks and against each other:
+
+| view | off, against 4x4 | on, against 4x4 | on against off |
+|---|---|---|---|
+| clouds drifting | 43.5 dB | 43.3 dB | 46.3 dB |
+| frozen | 42.8 dB | 42.3 dB | 45.7 dB |
+| turning 3 degrees a second | 43.6 dB | 43.7 dB | 45.7 dB |
+| sharp horizon, low sun (deringed) | 34.7 dB | 34.3 dB | 40.6 dB |
+
+At 100% on the horizon view the thin lit rims are kept better with it on, since a box sees twice the rows. The bench's test sky, thin
+stripes toward the horizon, comes closer to 4x4 too (32.6 dB off, 33.4 on). The 4090 has not timed it.
+
+## Clouds on the wind under the reprojection (24 Dec 2026)
+
+A near cumulus drifting on the wind smeared and kept a dotted fringe, however long the camera stood still. Three causes:
+- Clear sky has no distance, so beside a cloud it stood still while the cloud moved into it: the leading edge advanced only at
+  the pixels just drawn, as a grid of dots. A pixel without a distance now takes the nearest one of the 3x3 round it (velocity
+  dilation, Karis, "High Quality Temporal Supersampling", SIGGRAPH 2014). This was nearly all of it.
+- The drift reached the sky with the rest of the weather's state, four times a second (WeatherMap3D.update_rate): a cloud
+  overhead stepped 1.3 pixels at 360 lines, and each step left a grid in the half-filled blocks. What moves on the wind now goes out
+  every frame (set_cloud_motion); the clouds' growth stays at the state's rate, with the cover map that blends by it.
+- 4x4 blocks kept the sky at infinity: no drift and no parallax. They carry distances now, as 8x8 and 16x16 do.
+
+Measured on lavapipe, a cumulus overhead, 640x360, still camera, 210 frames, against the clouds with every pixel drawn (which are not
+free of noise themselves):
+
+| blocks | before | after |
+|---|---|---|
+| 8x8 (default) | 35.5 dB, worst tile 23.6 | 45.6 dB, worst tile 38.8 |
+| 4x4 | 44.9 dB, worst tile 36.6 | 47.6 dB, worst tile 39.5 |
+
+A distance is cleared when a sample meets no cloud. Kept, as before, the clear sky a cloud had left went on moving with it, and with the
+drift in fractions of a pixel a frame it showed as a darker patch behind the cloud (700 frames).
+
+Tried and left out: carrying the distances to a random one of the nearest pixels, so that they move a fraction of a pixel a frame on
+average. It did not cure the patch, and left the cloud's trailing edge ragged.

@@ -2906,7 +2906,7 @@ void sky() {
 			// quarter of the derivative. Read at four pixels' footprint, the noise lost its detail (smooth, cotton-ball
 			// clouds) and edges were the pass's blocks.
 			dir_dx /= float(REPROJECTION_BLOCK);
-			dir_dy /= float(REPROJECTION_BLOCK);
+			dir_dy /= float(REPROJECTION_BLOCK_HEIGHT);
 			// Each revisit's ray lands somewhere else inside the pixel (an R2 sequence; Roberts 2018), so the resolve's
 			// running mean is the pixel's coverage: an antialiased edge, where a ray through the pixel's centre every
 			// time drew a cloud's hard edge (lenses, turrets) as a staircase.
@@ -3032,7 +3032,7 @@ void sky() {
 		if (!AT_CUBEMAP_PASS && !AT_PANORAMA_PASS) {
 			// As the scattering sky's branch: a screen pixel is a quarter of the pass's derivative; rays spread in it.
 			dir_dx /= float(REPROJECTION_BLOCK);
-			dir_dy /= float(REPROJECTION_BLOCK);
+			dir_dy /= float(REPROJECTION_BLOCK_HEIGHT);
 			float k = float((REPROJECTION_FRAME / REPROJECTION_PERIOD) & 1023u);
 			vec2 sub = fract(vec2(0.5) + k * vec2(0.7548777, 0.5698403)) - 0.5;
 			rd = normalize(EYEDIR + sub.x * dir_dx + sub.y * dir_dy);
@@ -3102,9 +3102,34 @@ void WeatherSkyMaterial::_get_property_list(List<PropertyInfo> *p_list) const {
 	}
 }
 
+// What moves with the wind, sent every frame: moved a few times a second with the rest of the state, a near cloud stepped
+// by a pixel or more, and the sky's reprojection, whose blocks fill over many frames, showed each step as a grid of dots.
+void WeatherSkyMaterial::set_cloud_motion(const WeatherClouds::State &p_state) {
+	RenderingServer *rs = RS::get_singleton();
+	const RID m = get_rid();
+	rs->material_set_param(m, "cloud_drift", p_state.drift);
+	rs->material_set_param(m, "cloud_high_drift", p_state.high_drift);
+	rs->material_set_param(m, "cloud_mid_drift", p_state.mid_drift);
+	rs->material_set_param(m, "cloud_churn", Vector3(p_state.shift.x, p_state.shift.y, p_state.rise_detail));
+	PackedVector4Array storms;
+	storms.resize(WeatherClouds::MAX_STORMS);
+	for (int i = 0; i < WeatherClouds::MAX_STORMS; i++) {
+		storms.write[i] = Vector4(p_state.storms[i][0], p_state.storms[i][1], MAX(p_state.storms[i][2], 1.0f), p_state.storms[i][3]);
+	}
+	rs->material_set_param(m, "cloud_storms", storms);
+	PackedVector4Array effectors;
+	effectors.resize(WeatherClouds::MAX_CLOUD_EFFECTORS);
+	for (int i = 0; i < WeatherClouds::MAX_CLOUD_EFFECTORS; i++) {
+		const float *f = p_state.effectors[i];
+		effectors.write[i] = i < p_state.effector_count ? Vector4(f[0], f[1], f[2], MAX(f[3], 1.0f)) : Vector4(0, 0, 0, 1);
+	}
+	rs->material_set_param(m, "cloud_effectors", effectors);
+}
+
 void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
+	set_cloud_motion(p_state);
 	rs->material_set_param(m, "cloud_base_height", p_state.base_height);
 	rs->material_set_param(m, "cloud_thickness", p_state.thickness);
 	rs->material_set_param(m, "cloud_top_max", p_state.top_max);
@@ -3114,23 +3139,15 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	rs->material_set_param(m, "cloud_variation", p_state.variation);
 	rs->material_set_param(m, "cloud_cover_scale", p_state.cover_scale);
 	rs->material_set_param(m, "cloud_shape_scale", p_state.shape_scale);
-	rs->material_set_param(m, "cloud_drift", p_state.drift);
 	rs->material_set_param(m, "cloud_shear", p_state.shear);
 	rs->material_set_param(m, "cloud_size_mix", p_state.size_mix);
 	rs->material_set_param(m, "cloud_evolve", p_state.evolve);
-	rs->material_set_param(m, "cloud_churn", Vector3(p_state.shift.x, p_state.shift.y, p_state.rise_detail));
 	rs->material_set_param(m, "cloud_storm_count", p_state.storm_count);
 	bool deep_storms = false; // cloud_storm_deep_count: more than showers (WeatherClouds' GLSL)
 	for (int i = 0; i < p_state.storm_count; i++) {
 		deep_storms = deep_storms || p_state.storm_deep[i] > 0.0f || p_state.storm_outflow[i] > 0.0f;
 	}
 	rs->material_set_param(m, "cloud_storm_deep_count", deep_storms ? p_state.storm_count : 0);
-	PackedVector4Array storms;
-	storms.resize(WeatherClouds::MAX_STORMS);
-	for (int i = 0; i < WeatherClouds::MAX_STORMS; i++) {
-		storms.write[i] = Vector4(p_state.storms[i][0], p_state.storms[i][1], MAX(p_state.storms[i][2], 1.0f), p_state.storms[i][3]);
-	}
-	rs->material_set_param(m, "cloud_storms", storms);
 	PackedFloat32Array bases;
 	bases.resize(WeatherClouds::MAX_STORMS);
 	for (int i = 0; i < WeatherClouds::MAX_STORMS; i++) {
@@ -3166,18 +3183,12 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	}
 	rs->material_set_param(m, "cloud_base_min", p_state.base_min);
 	{
-		PackedVector4Array eff;
-		eff.resize(WeatherClouds::MAX_CLOUD_EFFECTORS);
 		PackedFloat32Array strength;
 		strength.resize(WeatherClouds::MAX_CLOUD_EFFECTORS);
 		for (int i = 0; i < WeatherClouds::MAX_CLOUD_EFFECTORS; i++) {
-			const float *f = p_state.effectors[i];
-			const bool on = i < p_state.effector_count;
-			eff.write[i] = on ? Vector4(f[0], f[1], f[2], MAX(f[3], 1.0f)) : Vector4(0, 0, 0, 1);
-			strength.write[i] = on ? f[4] : 0.0f;
+			strength.write[i] = i < p_state.effector_count ? p_state.effectors[i][4] : 0.0f;
 		}
 		rs->material_set_param(m, "cloud_effector_count", p_state.effector_count);
-		rs->material_set_param(m, "cloud_effectors", eff);
 		rs->material_set_param(m, "cloud_effector_strength", strength);
 		PackedVector4Array lights;
 		lights.resize(WeatherClouds::MAX_CLOUD_LIGHTS);
@@ -3222,7 +3233,6 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	rs->material_set_param(m, "cloud_high_height", p_state.high_height);
 	rs->material_set_param(m, "cloud_high_tau", p_state.high_tau);
 	rs->material_set_param(m, "cloud_high_scale", p_state.high_scale);
-	rs->material_set_param(m, "cloud_high_drift", p_state.high_drift);
 	rs->material_set_param(m, "cloud_contrail_wind", p_state.contrail_wind);
 	rs->material_set_param(m, "cloud_clock", p_state.clock);
 	rs->material_set_param(m, "cloud_high_dir", p_state.high_dir);
@@ -3234,7 +3244,6 @@ void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	rs->material_set_param(m, "cloud_mid_thickness", p_state.mid_thickness);
 	rs->material_set_param(m, "cloud_mid_tau", p_state.mid_tau);
 	rs->material_set_param(m, "cloud_mid_scale", p_state.mid_scale);
-	rs->material_set_param(m, "cloud_mid_drift", p_state.mid_drift);
 	rs->material_set_param(m, "cloud_mid_dir", p_state.mid_dir);
 }
 

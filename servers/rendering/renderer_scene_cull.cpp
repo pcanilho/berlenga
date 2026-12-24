@@ -3430,7 +3430,8 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	// light has not turned, the camera is near where it was drawn from and nothing else (another
 	// viewport) drew this light since. They take turns, the first, third.. on even frames and the second,
 	// fourth.. on odd ones, so no frame draws them all and the frame time stays level.
-	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+	// (The renderer's own counter, as the sky's alternate_frames: the engine's stands still over an extra draw.)
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	const Vector3 direction = light_transform.basis.get_column(2);
 	const bool kept_masked = cull.receiver_mask_gpu && GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_kept_cascades");
 	const bool every_other = GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame") && from > 0;

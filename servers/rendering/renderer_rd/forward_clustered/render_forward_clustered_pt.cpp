@@ -1052,6 +1052,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				sky.draw_sky(sky_draw_list, rb, p_render_data->environment, sky_fb, time, sky_luminance_multiplier, sky_brightness_multiplier);
 				RD::get_singleton()->draw_list_end();
 				RD::get_singleton()->draw_command_end_label();
+				// Where no camera ray reached the sky, for the next frame's sky passes.
+				sky.update_hidden_mask(rb, raytracing->rt_get_sky_mask_source(rb.ptr()));
 			}
 			RENDER_TIMESTAMP("PT Sky Composite");
 			raytracing->sky_after_trace_composite(rb.ptr());

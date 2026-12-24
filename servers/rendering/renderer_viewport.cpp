@@ -564,8 +564,12 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_h
 			d.gpu_ms[d.next] = ms;
 			d.next = (d.next + 1) % Viewport::DynamicResolution::HISTORY;
 			d.samples = MIN(d.samples + 1, Viewport::DynamicResolution::HISTORY);
-			d.over_budget_frames = ms > budget_ms * PANIC_MARGIN ? d.over_budget_frames + 1 : 0;
+			// Two frames together: work done every second frame (the clouds' rays, the far shadow cascades) must not hide a
+			// view that is over its budget.
+			const float pair_ms = d.samples > 1 ? 0.5f * (ms + d.last_ms) : ms;
+			d.over_budget_frames = pair_ms > budget_ms * PANIC_MARGIN ? d.over_budget_frames + 1 : 0;
 			panic = d.over_budget_frames >= PANIC_FRAMES;
+			d.pair_ms = pair_ms;
 			d.last_ms = ms;
 		}
 	}
@@ -588,7 +592,7 @@ void RendererViewport::_update_dynamic_resolution(Viewport *p_viewport, bool p_h
 			mean += d.gpu_ms[i];
 		}
 		mean /= float(d.samples);
-		const float ms = panic ? d.last_ms : mean;
+		const float ms = panic ? d.pair_ms : mean;
 		const float wanted_scale = CLAMP(d.scale * Math::sqrt(budget_ms / MAX(ms, 0.001f)), min_scale, max_scale);
 		if (Math::abs(wanted_scale - d.scale) > CHANGE_THRESHOLD * d.scale || (wanted_scale == max_scale && d.scale < max_scale) || (wanted_scale == min_scale && d.scale > min_scale)) {
 			if (OS::get_singleton()->get_environment("BERLENGA_DYNRES_LOG") == "1" || OS::get_singleton()->is_stdout_verbose()) {
