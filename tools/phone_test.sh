@@ -18,6 +18,7 @@
 #
 # Environment: GODOT (the editor), ANDROID_TEMPLATE (android_debug.apk; for export-device android_release.apk), ANDROID_HOME (platform-tools,
 # build-tools; emulator and IMAGE for "emulator"), JAVA_HOME.
+# BAKE=1: the app carries its shaders, as a game should; needs a Vulkan driver (lavapipe does) and, without a screen, xvfb-run.
 # A scene ends with "MOBILE_SMOKE done" or "PHONE_SCENE <name> PASS" (or FAIL or UNSUPPORTED, and why), saves user://<name>_<shot>.png and
 # user://<name>_report.json, and prints no errors. <name> is its folder's, without "phone_".
 # SCENE=phone_physx+phone_cloth: one app that plays them one after the other, for a lab that counts its tests.
@@ -132,8 +133,22 @@ do_project() {
 		    presets = re.sub(r"(?m)^architectures/(\S+)=true$", lambda m: "architectures/%s=%s" % (m[1], "true" if m[1] in engines else "false"), presets)
 		open(work + "/export_presets.cfg", "w").write(presets.replace(header + "\n", header + "\n\n" + options, 1))
 	EOF
+	local godot=("$GODOT" --headless)
+	if [ -n "${BAKE:-}" ]; then
+		# A headless editor bakes no shaders, and every shader a phone compiles makes its first launch slower. First each
+		# scene plays for some frames, for the shaders that nodes and scripts write (--record-shaders).
+		godot=("$GODOT" --audio-driver Dummy --rendering-driver vulkan --rendering-method mobile)
+		[ -n "${DISPLAY:-}" ] || godot=(xvfb-run -a "${godot[@]}")
+		"${godot[@]}" --path "$work" --import > "$file.record.log" 2>&1 || true
+		local s
+		for s in "${scenes[@]}"; do
+			[ ${#scenes[@]} != 1 ] && [ "$s" != "$example" ] && s=res://$s/main.tscn || s=res://main.tscn
+			timeout 600 "${godot[@]}" --path "$work" --resolution 320x180 --record-shaders --quit-after "${RECORD_FRAMES:-12}" "$s" >> "$file.record.log" 2>&1 || true
+		done
+		grep -E "^(Recorded|--record-shaders)" "$file.record.log" || echo "no shaders recorded: $file.record.log" >&2
+	fi
 	GODOT_ANDROID_KEYSTORE_RELEASE_PATH=${KEYSTORE:-} GODOT_ANDROID_KEYSTORE_RELEASE_USER=phone_test GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=phone_test \
-		"$GODOT" --headless --path "$work" "--export-$([ -n "${KEYSTORE:-}" ] && echo release || echo debug)" "$platform" "$file" > "$file.log" 2>&1 || true
+		"${godot[@]}" --path "$work" "--export-$([ -n "${KEYSTORE:-}" ] && echo release || echo debug)" "$platform" "$file" > "$file.log" 2>&1 || true
 	rm -rf "$work"
 }
 
