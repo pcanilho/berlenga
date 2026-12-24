@@ -30,7 +30,6 @@
 
 #include "water_wake_solver.h"
 
-#include "water_fft_rows.glsl.gen.h"
 #include "water_wake.glsl.gen.h"
 #include "water_wake_modes.glsl.gen.h"
 
@@ -47,7 +46,6 @@ namespace {
 constexpr int PARAMS_BYTES = 128; // ivec4 grid, vec4 wave, cell, foam, track, spread, prof_a, prof_b (std140)
 constexpr int READBACK_EVERY = 3; // physics ticks between height readbacks
 constexpr int MODES_PC_BYTES = 32; // water_wake_modes.glsl: ivec4 grid, vec4 step
-constexpr int FFT_ROWS_MAX_N = 1024; // water_fft_rows.glsl's MAX_N
 
 RID storage(RenderingDevice *p_rd, int p_bytes) {
 	Vector<uint8_t> zeros;
@@ -71,21 +69,17 @@ void WaterWakeSolverGPU::rt_compile(Ref<WaterWakeSolverGPU> p_self) {
 	ERR_FAIL_COND(shader.is_null());
 	pipeline = rd->compute_pipeline_create(shader);
 
-	// The dispersive step's two shaders. Without them the wake falls back to the wave equation.
-	const char *srcs[2] = { water_fft_rows_shader_glsl, water_wake_modes_shader_glsl };
-	RID *shaders[2] = { &shader_fft, &shader_modes };
-	RID *pipelines[2] = { &pipeline_fft, &pipeline_modes };
-	for (int i = 0; i < 2; i++) {
-		Ref<RDShaderFile> f;
-		f.instantiate();
-		if (f->parse_versions_from_text(srcs[i]) != OK) {
-			ERR_PRINT("WaterWakeSolver: a dispersive wake shader failed to compile.");
-			continue;
-		}
-		*shaders[i] = rd->shader_create_from_spirv(f->get_spirv_stages());
-		if (shaders[i]->is_valid()) {
-			*pipelines[i] = rd->compute_pipeline_create(*shaders[i]);
-		}
+	// The dispersive step's own shader (its FFT is built with the grid). Without it the wake falls back to the wave
+	// equation.
+	Ref<RDShaderFile> modes;
+	modes.instantiate();
+	if (modes->parse_versions_from_text(water_wake_modes_shader_glsl) != OK) {
+		ERR_PRINT("WaterWakeSolver: the dispersive wake shader failed to compile.");
+		return;
+	}
+	shader_modes = rd->shader_create_from_spirv(modes->get_spirv_stages());
+	if (shader_modes.is_valid()) {
+		pipeline_modes = rd->compute_pipeline_create(shader_modes);
 	}
 }
 
@@ -113,12 +107,13 @@ void WaterWakeSolverGPU::rt_free(Ref<WaterWakeSolverGPU> p_self) {
 	if (rd == nullptr) {
 		return;
 	}
-	for (RID *r : { &pipeline, &pipeline_fft, &pipeline_modes, &shader, &shader_fft, &shader_modes }) {
+	for (RID *r : { &pipeline, &pipeline_modes, &shader, &shader_modes }) {
 		if (r->is_valid()) {
 			rd->free_rid(*r);
 			*r = RID();
 		}
 	}
+	fft_rows.free(rd);
 }
 
 void WaterWakeSolverGPU::rt_build(Ref<WaterWakeSolverGPU> p_self, int p_n, bool p_dispersive) {
@@ -127,7 +122,7 @@ void WaterWakeSolverGPU::rt_build(Ref<WaterWakeSolverGPU> p_self, int p_n, bool 
 	}
 	rt_free_buffers();
 	n = p_n;
-	dispersive = p_dispersive && pipeline_fft.is_valid() && pipeline_modes.is_valid() && n <= FFT_ROWS_MAX_N && (n & (n - 1)) == 0;
+	dispersive = p_dispersive && pipeline_modes.is_valid() && WaterFFTRows::fits(n) && fft_rows.build(rd, n, "WaterWakeSolver fft_rows");
 	buf_params = rd->uniform_buffer_create(PARAMS_BYTES);
 	buf_state_a = storage(rd, n * n * 16);
 	buf_state_b = storage(rd, n * n * 16);
@@ -210,7 +205,7 @@ void WaterWakeSolverGPU::rt_build(Ref<WaterWakeSolverGPU> p_self, int p_n, bool 
 				s.append_id(i == 0 ? p_in : (i == 4 ? p_out : (i < 4 ? buf_dummy_in : buf_dummy_out)));
 				u.push_back(s);
 			}
-			return rd->uniform_set_create(u, shader_fft, 0);
+			return rd->uniform_set_create(u, fft_rows.get_shader(), 0);
 		};
 		uset_rows = make_fft(buf_fft_rows_params, buf_spec_a, buf_spec_b);
 		uset_cols = make_fft(buf_fft_cols_params, buf_spec_b, buf_spec_c);
@@ -266,8 +261,8 @@ void WaterWakeSolverGPU::rt_step(Ref<WaterWakeSolverGPU> p_self, PackedByteArray
 		pass[0] = 1;
 		run(pipeline, uset_atob, pass, sizeof(pass), groups, groups);
 		for (int round = 0; round < 2; round++) {
-			run(pipeline_fft, uset_rows, nullptr, 0, 1, n);
-			run(pipeline_fft, uset_cols, nullptr, 0, 1, n);
+			run(fft_rows.get_pipeline(), uset_rows, nullptr, 0, 1, fft_rows.groups());
+			run(fft_rows.get_pipeline(), uset_cols, nullptr, 0, 1, fft_rows.groups());
 			if (round == 0) {
 				run(pipeline_modes, uset_modes, p_modes.ptr(), MODES_PC_BYTES, groups, groups);
 			}
@@ -361,7 +356,7 @@ void WaterWakeSolver::build(int p_cells, float p_size, bool p_dispersive) {
 	dispersive = p_dispersive && gpu.is_valid();
 	if (dispersive) {
 		// The FFT wants a power of two: round up, keeping the cell size.
-		const int n2 = MIN((int)Math::next_power_of_2((uint32_t)n), FFT_ROWS_MAX_N);
+		const int n2 = MIN((int)Math::next_power_of_2((uint32_t)n), WaterFFTRows::MAX_N);
 		size *= (float)n2 / (float)n;
 		n = n2;
 	}

@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "water_fft_rows.h"
+
 #include "core/math/vector2.h"
 #include "core/object/ref_counted.h"
 #include "core/os/mutex.h"
@@ -62,7 +64,8 @@ public:
 	// Dispersive mode (eWave): the field goes through a complex FFT (the
 	// ocean's shared-memory row FFT), the mode step, and back.
 	bool dispersive = false;
-	RID shader_fft, pipeline_fft, shader_modes, pipeline_modes;
+	RID shader_modes, pipeline_modes;
+	WaterFFTRows fft_rows;
 	RID buf_spec_a, buf_spec_b, buf_spec_c, buf_fft_rows_params, buf_fft_cols_params, buf_dummy_in, buf_dummy_out;
 	RID uset_post, uset_rows, uset_cols, uset_modes;
 
