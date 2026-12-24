@@ -31,6 +31,7 @@
 #pragma once
 
 #include "audio_driver_opensl.h"
+#include "performance_hints_android.h"
 
 #include "core/input/haptics.h"
 #include "core/os/main_loop.h"
@@ -64,6 +65,9 @@ private:
 	bool frame_rate_asked_low_processor = false;
 	bool frame_pacer_asks_frame_rate = false;
 	void _update_preferred_frame_rate();
+
+	PerformanceHintsAndroid performance_hints;
+	bool performance_hints_wanted = false;
 
 	mutable String data_dir_cache;
 	mutable String cache_dir_cache;
@@ -194,6 +198,11 @@ public:
 			frame_rate_asked = false;
 		}
 	}
+
+	virtual void add_frame_delay(bool p_can_draw, bool p_wake_for_events) override;
+	virtual bool wants_frame_gpu_time() const override { return performance_hints_wanted; }
+	virtual void add_frame_gpu_time(uint64_t p_nsec) override { performance_hints.add_gpu_time(p_nsec); }
+	virtual void add_frame_wait(uint64_t p_usec) override { performance_hints.add_wait(p_usec); }
 
 	virtual Error shell_open(const String &p_uri) override;
 
