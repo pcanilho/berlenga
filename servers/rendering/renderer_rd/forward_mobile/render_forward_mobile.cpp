@@ -2465,6 +2465,32 @@ void RenderForwardMobile::_render_shadow_begin() {
 	_update_render_base_uniform_set();
 
 	render_list[RENDER_LIST_SECONDARY].clear();
+	secondary_list_frame = RD::get_singleton()->get_frames_drawn();
+}
+
+// As RenderForwardClustered::_fill_secondary_list(): a pass that draws by itself (a ground page's bake, a collider's height
+// map, a voxelisation) adds its elements to those the frame has already sent and draws from there. Each would otherwise
+// take a whole instance buffer, and a ground's first frame bakes hundreds of pages.
+uint32_t RenderForwardMobile::_fill_secondary_list(const RenderDataRD &p_render_data, PassMode p_pass_mode) {
+	RenderList &rl = render_list[RENDER_LIST_SECONDARY];
+	const uint64_t frame = RD::get_singleton()->get_frames_drawn();
+	if (secondary_list_frame != frame) {
+		rl.clear();
+		secondary_list_frame = frame;
+	}
+	const uint32_t from = rl.elements.size();
+	_fill_render_list(RENDER_LIST_SECONDARY, &p_render_data, p_pass_mode, true);
+	const uint32_t count = rl.elements.size() - from;
+	rl.sort_by_key_range(from, count);
+	_fill_instance_data(RENDER_LIST_SECONDARY, from, count);
+	return from;
+}
+
+RenderForwardMobile::RenderListParameters RenderForwardMobile::_secondary_list_parameters(uint32_t p_from, bool p_reverse_cull, PassMode p_pass_mode, RID p_render_pass_uniform_set) {
+	RenderList &rl = render_list[RENDER_LIST_SECONDARY];
+	RenderListParameters params(rl.elements.ptr() + p_from, rl.element_info.ptr() + p_from, rl.elements.size() - p_from, p_reverse_cull, p_pass_mode, p_render_pass_uniform_set, scene_shader.default_specialization);
+	params.element_offset = p_from;
+	return params;
 }
 
 void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier, float p_screen_mesh_lod_threshold, const Rect2i &p_rect, bool p_flip_y, bool p_clear_region, bool p_begin, bool p_end, RenderingServerTypes::RenderInfo *p_render_info, const Transform3D &p_main_cam_transform, const Size2i &p_viewport_size) {
@@ -2759,14 +2785,12 @@ void RenderForwardMobile::_render_material(const Transform3D &p_cam_transform, c
 	_setup_environment(&render_data, true, screen_size, viewport_size, Color());
 
 	PassMode pass_mode = PASS_MODE_DEPTH_MATERIAL;
-	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode);
-	render_list[RENDER_LIST_SECONDARY].sort_by_key();
-	_fill_instance_data(RENDER_LIST_SECONDARY);
+	const uint32_t list_from = _fill_secondary_list(render_data, pass_mode);
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default());
 
 	{
-		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), true, pass_mode, rp_uniform_set, scene_shader.default_specialization);
+		RenderListParameters render_list_params = _secondary_list_parameters(list_from, true, pass_mode, rp_uniform_set);
 		//regular forward for now
 		Vector<Color> clear = {
 			Color(0, 0, 0, 0),
@@ -2807,16 +2831,14 @@ void RenderForwardMobile::_render_uv2(const PagedArray<RenderGeometryInstance *>
 	_setup_environment(&render_data, true, screen_size, viewport_size, Color());
 
 	PassMode pass_mode = PASS_MODE_DEPTH_MATERIAL;
-	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode);
-	render_list[RENDER_LIST_SECONDARY].sort_by_key();
-	_fill_instance_data(RENDER_LIST_SECONDARY);
+	const uint32_t list_from = _fill_secondary_list(render_data, pass_mode);
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default());
 
 	RENDER_TIMESTAMP("Render 3D Material");
 
 	{
-		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), true, pass_mode, rp_uniform_set, scene_shader.default_specialization, false);
+		RenderListParameters render_list_params = _secondary_list_parameters(list_from, true, pass_mode, rp_uniform_set);
 		//regular forward for now
 		Vector<Color> clear = {
 			Color(0, 0, 0, 0),
@@ -2877,9 +2899,7 @@ void RenderForwardMobile::_render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffe
 	render_data.instances = &p_instances;
 
 	PassMode pass_mode = PASS_MODE_SDF;
-	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode);
-	render_list[RENDER_LIST_SECONDARY].sort_by_key();
-	_fill_instance_data(RENDER_LIST_SECONDARY);
+	const uint32_t list_from = _fill_secondary_list(render_data, pass_mode);
 
 	if (sdfgi_region_ubo.is_null()) {
 		sdfgi_region_ubo = RD::get_singleton()->uniform_buffer_create(sizeof(SDFGIRegionUBO));
@@ -2929,7 +2949,7 @@ void RenderForwardMobile::_render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffe
 			E = sdfgi_framebuffer_size_cache.insert(fb_size, fb);
 		}
 
-		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), true, pass_mode, rp_uniform_set, scene_shader.default_specialization, false);
+		RenderListParameters render_list_params = _secondary_list_parameters(list_from, true, pass_mode, rp_uniform_set);
 		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(E->value, RD::DRAW_DEFAULT_ALL);
 		_render_list(draw_list, RD::get_singleton()->framebuffer_get_format(E->value), &render_list_params, 0, render_list_params.element_count);
 		RD::get_singleton()->draw_list_end();
@@ -3020,9 +3040,7 @@ bool RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const 
 
 	PassMode pass_mode = PASS_MODE_SHADOW;
 
-	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode);
-	render_list[RENDER_LIST_SECONDARY].sort_by_key();
-	_fill_instance_data(RENDER_LIST_SECONDARY);
+	const uint32_t list_from = _fill_secondary_list(render_data, pass_mode);
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default());
 
@@ -3030,7 +3048,7 @@ bool RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const 
 
 	{
 		//regular forward for now
-		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), false, pass_mode, rp_uniform_set, scene_shader.default_specialization);
+		RenderListParameters render_list_params = _secondary_list_parameters(list_from, false, pass_mode, rp_uniform_set);
 		_render_list_with_draw_list(&render_list_params, p_fb, p_clear ? RD::DRAW_CLEAR_ALL : RD::DRAW_DEFAULT_ALL);
 	}
 	perf_feature_add(PERF_HEIGHT_FIELD_DRAWS, 1);
@@ -3253,8 +3271,10 @@ RID RenderForwardMobile::_render_buffers_get_velocity_texture(Ref<RenderSceneBuf
 }
 
 void RenderForwardMobile::SceneState::grow_instance_buffer(RenderListType p_render_list, uint32_t p_req_element_count, bool p_append) {
+	// BERLENGA_INSTANCE_APPEND_REMAP=1 (tests): every append maps a new buffer, as in Forward+.
+	static const bool append_remap = OS::get_singleton()->get_environment("BERLENGA_INSTANCE_APPEND_REMAP") == "1";
 	if (p_req_element_count > 0) {
-		if (instance_buffer[p_render_list].get_size(0u) < p_req_element_count * sizeof(SceneState::InstanceData)) {
+		if (instance_buffer[p_render_list].get_size(0u) < p_req_element_count * sizeof(SceneState::InstanceData) || (append_remap && p_append)) {
 			instance_buffer[p_render_list].uninit();
 			uint32_t new_size = Math::nearest_power_of_2_templated(MAX(uint64_t(INSTANCE_DATA_BUFFER_MIN_SIZE), p_req_element_count));
 			instance_buffer[p_render_list].set_storage_size(0u, new_size * sizeof(SceneState::InstanceData));
@@ -3276,12 +3296,21 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 
 	uint64_t frame = RSG::rasterizer->get_frame_number();
 
+	DEV_ASSERT(p_offset == 0u || p_render_list == RENDER_LIST_SECONDARY); // Only this list is filled in parts.
 	scene_state.grow_instance_buffer(p_render_list, p_offset + element_total, p_offset != 0u);
-	if (!scene_state.curr_gpu_ptr[p_render_list] && element_total > 0u) {
-		// The old buffer was replaced for another larger one. We must start copying from scratch.
-		element_total += p_offset;
-		p_offset = 0u;
+	SceneState::InstanceData *mirror = nullptr;
+	if (p_render_list == RENDER_LIST_SECONDARY) {
+		scene_state.secondary_mirror.resize(p_offset + element_total);
+		mirror = scene_state.secondary_mirror.ptr();
+	}
+	if (!scene_state.curr_gpu_ptr[p_render_list] && p_offset + element_total > 0u) {
+		// A new buffer was mapped (a larger one, or the next in the ring): the elements before this fill come back as they
+		// were filled, for the view they were filled for. Their instances may be gone since. An append of none maps too: the
+		// draws before it read this buffer.
 		scene_state.curr_gpu_ptr[p_render_list] = reinterpret_cast<SceneState::InstanceData *>(scene_state.instance_buffer[p_render_list].map_raw_for_upload(0u));
+		if (mirror && p_offset > 0u) {
+			memcpy(scene_state.curr_gpu_ptr[p_render_list], mirror, p_offset * sizeof(SceneState::InstanceData));
+		}
 	}
 	for (uint32_t i = 0; i < element_total; i++) {
 		GeometryInstanceSurfaceDataCache *surface = rl->elements[i + p_offset];
@@ -3368,6 +3397,9 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 		memcpy(&instance_data.compressed_aabb_position[3], &list_word, sizeof(uint32_t));
 
 		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
+		if (mirror) {
+			mirror[i + p_offset] = instance_data;
+		}
 	}
 
 	if (p_update_buffer && element_total > 0u) {
