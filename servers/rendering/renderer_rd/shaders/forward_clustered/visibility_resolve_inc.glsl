@@ -7,8 +7,9 @@
 //
 // Derivatives: a 2x2 quad shades each distinct triangle of this material it covers once, all four lanes evaluating
 // that triangle's plane (so helper lanes extrapolate it as raster's helpers do); each lane keeps its own triangle's
-// result. A quad inside one triangle shades once. Lanes of other materials or of no geometry take part as helpers would
-// and discard at the end, once every derivative is taken.
+// result. The lanes share the vertex work too: each runs vertex() for one corner and the quad exchanges the outputs
+// (quad broadcasts), so a triangle costs a lane one run in place of three. A quad inside one triangle shades once. Lanes
+// of other materials or of no geometry take part as helpers would and discard at the end, once every derivative is taken.
 //
 // A MultiMesh's pixel names its record, LOD band and triangle; what its draw bound and pushed is reached by address, so
 // one draw shades every MultiMesh of a material (as Nanite's shading bins do; Wihlidal, "Nanite GPU Driven Materials",
@@ -183,6 +184,13 @@ uint visibility_resolve_vertex_index(VisibilityResolveElement p_element, uint p_
 #define projection_matrix scene_data.projection_matrix
 #define inv_projection_matrix scene_data.inv_projection_matrix
 
+// The corner this lane works out for its quad: its lane's number, the fourth lane the last corner again.
+uint visibility_resolve_corner;
+#define VISIBILITY_RESOLVE_SHARE(m_corners, m_value) \
+	m_corners[0] = subgroupQuadBroadcast(m_value, 0u); \
+	m_corners[1] = subgroupQuadBroadcast(m_value, 1u); \
+	m_corners[2] = subgroupQuadBroadcast(m_value, 2u);
+
 // Runs the vertex stage on the three corners of the triangle p_id names and sets the fragment stage's inputs at this pixel.
 // p_own: it is the pixel's own, which covers its centre; else a quad neighbour's, extrapolated.
 void visibility_resolve_triangle(uvec2 p_id, vec2 p_frag_xy, bool p_own) {
@@ -242,73 +250,69 @@ void visibility_resolve_triangle(uvec2 p_id, vec2 p_frag_xy, bool p_own) {
 	vec4 c_screen[3];
 	vec4 c_prev_screen[3];
 #endif
-	uint c_instance = 0u;
-	SHADER_LOOP_DONT_UNROLL for (uint c = 0u; c < 3u; c++) { // one copy of vertex() in the code, not three
-		uint vertex = visibility_resolve_vertex_index(element, p_primitive, c);
-		vs_vertex_index = int(vertex);
-		vertex_angle_attrib = visibility_resolve_fetch(element, 0u, vertex);
+	// Every lane of the quad is on this triangle: each works out one corner, and the quad shares them.
+	uint vertex = visibility_resolve_vertex_index(element, p_primitive, visibility_resolve_corner);
+	vs_vertex_index = int(vertex);
+	vertex_angle_attrib = visibility_resolve_fetch(element, 0u, vertex);
 #if defined(NORMAL_USED) || defined(TANGENT_USED)
-		axis_tangent_attrib = visibility_resolve_fetch(element, 1u, vertex);
+	axis_tangent_attrib = visibility_resolve_fetch(element, 1u, vertex);
 #endif
 #ifdef MOTION_VECTORS
-		// Resolved surfaces are never skinned or blended: the previous vertex is the same one (as the raster vertex
-		// format binds it).
-		previous_vertex_attrib = vertex_angle_attrib;
+	// Resolved surfaces are never skinned or blended: the previous vertex is the same one (as the raster vertex
+	// format binds it).
+	previous_vertex_attrib = vertex_angle_attrib;
 #if defined(NORMAL_USED) || defined(TANGENT_USED)
-		previous_normal_attrib = axis_tangent_attrib;
+	previous_normal_attrib = axis_tangent_attrib;
 #endif
 #endif
 #if defined(COLOR_USED)
-		color_attrib = visibility_resolve_fetch(element, 3u, vertex);
+	color_attrib = visibility_resolve_fetch(element, 3u, vertex);
 #endif
 #ifdef UV_USED
-		uv_attrib = visibility_resolve_fetch(element, 4u, vertex).xy;
+	uv_attrib = visibility_resolve_fetch(element, 4u, vertex).xy;
 #endif
 #if defined(UV2_USED) || defined(USE_LIGHTMAP) || defined(MODE_RENDER_MATERIAL)
-		uv2_attrib = visibility_resolve_fetch(element, 5u, vertex).xy;
+	uv2_attrib = visibility_resolve_fetch(element, 5u, vertex).xy;
 #endif
 #if defined(CUSTOM0_USED)
-		custom0_attrib = visibility_resolve_fetch(element, 6u, vertex);
+	custom0_attrib = visibility_resolve_fetch(element, 6u, vertex);
 #endif
 #if defined(CUSTOM1_USED)
-		custom1_attrib = visibility_resolve_fetch(element, 7u, vertex);
+	custom1_attrib = visibility_resolve_fetch(element, 7u, vertex);
 #endif
 #if defined(CUSTOM2_USED)
-		custom2_attrib = visibility_resolve_fetch(element, 8u, vertex);
+	custom2_attrib = visibility_resolve_fetch(element, 8u, vertex);
 #endif
 #if defined(CUSTOM3_USED)
-		custom3_attrib = visibility_resolve_fetch(element, 9u, vertex);
+	custom3_attrib = visibility_resolve_fetch(element, 9u, vertex);
 #endif
-		vertex_stage_main();
-		clip[c] = vs_position;
-		c_vertex[c] = vertex_interp;
+	vertex_stage_main();
+	VISIBILITY_RESOLVE_SHARE(clip, vs_position)
+	VISIBILITY_RESOLVE_SHARE(c_vertex, vertex_interp)
 #ifdef NORMAL_USED
-		c_normal[c] = normal_interp;
+	VISIBILITY_RESOLVE_SHARE(c_normal, normal_interp)
 #endif
 #if defined(COLOR_USED)
-		c_color[c] = color_interp;
+	VISIBILITY_RESOLVE_SHARE(c_color, color_interp)
 #endif
 #ifdef UV_USED
-		c_uv[c] = uv_interp;
+	VISIBILITY_RESOLVE_SHARE(c_uv, uv_interp)
 #endif
 #if defined(UV2_USED) || defined(USE_LIGHTMAP)
-		c_uv2[c] = uv2_interp;
+	VISIBILITY_RESOLVE_SHARE(c_uv2, uv2_interp)
 #endif
 #ifdef TANGENT_USED
-		c_tangent[c] = tangent_interp;
-		c_binormal[c] = binormal_interp;
+	VISIBILITY_RESOLVE_SHARE(c_tangent, tangent_interp)
+	VISIBILITY_RESOLVE_SHARE(c_binormal, binormal_interp)
 #endif
 #ifdef MOTION_VECTORS
-		c_screen[c] = screen_position;
-		c_prev_screen[c] = prev_screen_position;
+	VISIBILITY_RESOLVE_SHARE(c_screen, screen_position)
+	VISIBILITY_RESOLVE_SHARE(c_prev_screen, prev_screen_position)
 #endif
-		if (c == 0u) {
-			c_instance = instance_index_interp; // flat: the provoking (first) vertex's
-		}
-#ifdef VISIBILITY_RESOLVE_VARYINGS_SAVE
-		VISIBILITY_RESOLVE_VARYINGS_SAVE(c)
+	const uint c_instance = subgroupQuadBroadcast(instance_index_interp, 0u); // flat: the provoking (first) vertex's
+#ifdef VISIBILITY_RESOLVE_VARYINGS_SHARE
+	VISIBILITY_RESOLVE_VARYINGS_SHARE()
 #endif
-	}
 
 	// Perspective-correct barycentrics of the pixel centre from the corners' clip positions (homogeneous 2D
 	// rasterization, Olano and Greer 1997): solve sum(b_i * (x_i, y_i, w_i)) ~ (ndc.x, ndc.y, 1). Valid when a corner
@@ -396,6 +400,9 @@ void main() {
 #ifdef MOTION_VECTORS
 	vec4 own_motion = vec4(0.0);
 #endif
+	// Which lane this is, by whose pixel the quad's lanes hold: no order of theirs is taken for granted.
+	uint pixel_key = uint(pixel.x & 1) | (uint(pixel.y & 1) << 1u);
+	visibility_resolve_corner = pixel_key == subgroupQuadBroadcast(pixel_key, 0u) ? 0u : (pixel_key == subgroupQuadBroadcast(pixel_key, 1u) ? 1u : 2u);
 	SHADER_LOOP_DONT_UNROLL for (uint q = 0u; q < 4u; q++) { // one copy of fragment() in the code, not four
 		uvec2 k = quad_keys[q];
 		bool skip = k.x == 0u;

@@ -749,8 +749,16 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						const String dims = varying.array_size > 0 ? "[" + itos(varying.array_size) + "]" : String();
 						r_gen_code.stage_globals[STAGE_FRAGMENT] += type_str + " " + keep + "[3]" + dims + ";";
 						r_gen_code.stage_globals[STAGE_FRAGMENT] += "\n";
-						resolve_save += " " + keep + "[VR_CORNER_] = " + name_str + ";";
 						const bool smooth = ShaderLanguage::is_float_type(varying.type) && varying.interpolation != SL::INTERPOLATION_FLAT;
+						// A subgroup operation takes a scalar or a vector: matrices by column, arrays by element.
+						const int columns = varying.type == SL::TYPE_MAT2 ? 2 : (varying.type == SL::TYPE_MAT3 ? 3 : (varying.type == SL::TYPE_MAT4 ? 4 : 0));
+						for (int e = 0; e < MAX(varying.array_size, 1) * MAX(columns, 1); e++) {
+							String at = varying.array_size > 0 ? "[" + itos(e / MAX(columns, 1)) + "]" : String();
+							at += columns > 0 ? "[" + itos(e % columns) + "]" : String();
+							for (int c = 0; c < (smooth ? 3 : 1); c++) {
+								resolve_save += " " + keep + "[" + itos(c) + "]" + at + " = subgroupQuadBroadcast(" + name_str + at + ", " + itos(c) + "u);";
+							}
+						}
 						if (!smooth) {
 							resolve_interpolate += " " + name_str + " = " + keep + "[0];";
 						} else if (varying.array_size > 0) {
@@ -785,7 +793,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			}
 
 			if (p_default_actions.emit_varying_resolve_macros && p_default_actions.suppress_varying_io && !resolve_save.is_empty()) {
-				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_SAVE(VR_CORNER_)" + resolve_save + "\n");
+				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_SHARE()" + resolve_save + "\n");
 				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(VR_BARY_)" + resolve_interpolate + "\n");
 			}
 

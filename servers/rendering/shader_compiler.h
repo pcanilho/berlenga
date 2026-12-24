@@ -113,9 +113,10 @@ public:
 		String instance_uniform_index_variable;
 		uint32_t base_varying_index = 0;
 		bool suppress_varying_io = false;
-		// With suppress_varying_io: also defines VISIBILITY_RESOLVE_VARYINGS_SAVE(corner) and
-		// VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(barycentrics), which keep each corner's vertex-stage varyings and
-		// interpolate them like the rasterizer (smooth: perspective barycentrics; flat: the first corner's).
+		// With suppress_varying_io: also defines VISIBILITY_RESOLVE_VARYINGS_SHARE() and
+		// VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(barycentrics), which take each corner's vertex-stage varyings from the
+		// lane of the pixel quad that worked them out (lane = corner) and interpolate them like the rasterizer (smooth:
+		// perspective barycentrics; flat: the first corner's).
 		bool emit_varying_resolve_macros = false;
 		bool apply_luminance_multiplier = false;
 		bool check_multiview_samplers = false;
