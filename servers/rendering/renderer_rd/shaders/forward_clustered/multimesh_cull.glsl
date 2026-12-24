@@ -1198,6 +1198,11 @@ void main() {
 		if (visible && known && ((flags & 1u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, extent)) {
 			visible = false;
 			hide = params.run == RUN_PHASE_1 && two_phase;
+#ifdef MM_CULL_BASIC
+			if (params.run == RUN_PHASE_2) {
+				atomicAdd(part_hidden, 1u); // Only counted: nothing tests it again.
+			}
+#endif
 		}
 	}
 	uint slot = 0u;
@@ -1214,7 +1219,7 @@ void main() {
 		atomicAdd(part_ranges.kept, part_visible);
 #ifdef MM_CULL_BASIC
 		if (params.run == RUN_PHASE_2) {
-			atomicAdd(HIDDEN_PART_COUNT(command_counters.data[at - params.phase_two_commands]), min(r.items - item, 64u) - part_visible);
+			atomicAdd(HIDDEN_PART_COUNT(command_counters.data[at - params.phase_two_commands]), part_hidden);
 		}
 #endif
 	}

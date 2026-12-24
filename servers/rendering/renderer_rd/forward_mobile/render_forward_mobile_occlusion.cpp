@@ -317,11 +317,13 @@ void RenderForwardMobile::_occlusion_phase_two(const RenderDataRD *p_render_data
 		read.every = !o.paying;
 		read.triangles.resize_initialized(c.two_phase_jobs * MM_CULL_MAX_BANDS);
 		read.part_triangles.resize_initialized(c.two_phase_jobs * MM_CULL_MAX_BANDS);
+		read.part_counts.resize_initialized(c.two_phase_jobs * MM_CULL_MAX_BANDS);
 		LocalVector<uint32_t> commands;
 		commands.resize_initialized(c.two_phase_jobs);
 		for (uint32_t i = 0; i < c.two_phase_commands; i++) {
 			read.triangles[c.command_counters[i]] += c.commands[i * 5] / 3 * c.command_parts[i];
 			read.part_triangles[c.command_counters[i]] += c.commands[i * 5] / 3;
+			read.part_counts[c.command_counters[i]]++;
 			commands[c.command_counters[i] / MM_CULL_MAX_BANDS]++;
 		}
 		for (uint32_t i = 0; i < c.two_phase_jobs; i++) {
@@ -366,7 +368,7 @@ void RenderForwardMobile::RenderBufferDataForwardMobile::occlusion_read(const Ve
 		for (const Occlusion::Read::Job &job : read->jobs) {
 			uint64_t job_hidden = 0;
 			for (uint32_t k = job.first_counter; k < job.first_counter + MM_CULL_MAX_BANDS; k++) {
-				job_hidden += uint64_t(read->triangles[k]) * counts[k] + uint64_t(read->part_triangles[k]) * counts[read->parts_from + k];
+				job_hidden += uint64_t(read->triangles[k]) * counts[k] + uint64_t(read->part_triangles[k]) * counts[read->parts_from + k] / MAX(read->part_counts[k], 1u);
 			}
 			Occlusion::Member &member = o.members[job.key];
 			// One that is in stays in down to half, here and for the whole below: no going back and forth at the line.

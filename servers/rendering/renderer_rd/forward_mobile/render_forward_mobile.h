@@ -147,7 +147,8 @@ private:
 				};
 				LocalVector<Job> jobs;
 				LocalVector<uint32_t> triangles; // per counter, of one record
-				LocalVector<uint32_t> part_triangles; // of one of its parts
+				LocalVector<uint32_t> part_triangles; // of one of its parts, over the surfaces
+				LocalVector<uint32_t> part_counts; // the surfaces that counted each hidden part
 				uint32_t parts_from = 0; // where the parts' counters start
 				uint64_t enough = 0;
 				bool every = false; // every MultiMesh took part

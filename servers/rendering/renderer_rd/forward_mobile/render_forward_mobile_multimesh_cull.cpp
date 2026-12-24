@@ -173,11 +173,16 @@ void RenderForwardMobile::_mm_cull_begin() {
 			uint64_t hidden_triangles = 0;
 			uint64_t hidden_part_triangles = 0;
 			uint64_t phase_two_triangles = 0;
+			LocalVector<uint32_t> surfaces; // that share a counter: each counted the same hidden parts
+			surfaces.resize_initialized(c.two_phase_jobs * MM_CULL_MAX_BANDS);
+			for (uint32_t i = 0; i < c.two_phase_commands; i++) {
+				surfaces[c.command_counters[i]]++;
+			}
 			for (uint32_t i = 0; i < c.two_phase_commands; i++) {
 				const uint32_t k = c.command_counters[i];
 				const uint64_t each = uint64_t(c.commands[i * 5] / 3) * c.command_parts[i];
 				hidden_triangles += each * counters[MM_CULL_HIDDEN_PART * part + k];
-				hidden_part_triangles += uint64_t(c.commands[i * 5] / 3) * counters[MM_CULL_HIDDEN_PARTS_PART * part + k];
+				hidden_part_triangles += uint64_t(c.commands[i * 5] / 3) * counters[MM_CULL_HIDDEN_PARTS_PART * part + k] / surfaces[k];
 				phase_two_triangles += each * (counters[k] - counters[part + k]);
 			}
 			if (!c.part_jobs.is_empty()) {
