@@ -38,7 +38,7 @@ mat4x3 rt_ho_world_to_object = mat4x3(1.0);
 #include "raytracing_rest_patch_inc.glsl"
 
 #ifdef USE_SER
-#ifdef RT_CLUSTERS
+#if defined(RT_CLUSTERS) && defined(RT_SER_NV) // GLSL has no such call for an EXT hit object.
 #define RT_HIT_OBJECT_PRIMITIVE(m_hit) uint(hitObjectGetPrimitiveIndexEXT(m_hit) + max(hitObjectGetClusterIdNV(m_hit), 0))
 #else
 #define RT_HIT_OBJECT_PRIMITIVE(m_hit) uint(hitObjectGetPrimitiveIndexEXT(m_hit))
@@ -52,13 +52,19 @@ layout(location = 1) hitObjectAttributeEXT vec2 rt_ho_attribs;
 		rt_ho_primitive = RT_HIT_OBJECT_PRIMITIVE(m_hit);                                                      \
 		rt_ho_instance = int(hitObjectGetInstanceIdEXT(m_hit));                                                \
 		rt_ho_object_to_world = hitObjectGetObjectToWorldEXT(m_hit);                                           \
-		hitObjectGetAttributesEXT(m_hit, 1);                                                                   \
-		rt_ho_bary = rt_ho_attribs;                                                                            \
+		if (rt_ho_kind == gl_HitKindFrontFacingTriangleEXT || rt_ho_kind == gl_HitKindBackFacingTriangleEXT) { \
+			/* A procedural hit's attributes are of another size. */                                           \
+			hitObjectGetAttributesEXT(m_hit, 1);                                                               \
+			rt_ho_bary = rt_ho_attribs;                                                                        \
+		}                                                                                                      \
 	}
 #endif
 
 // Whether the bounce about to be met could end in the cache at all: what is known before the hit is looked at.
 bool rt_rc_may_end_before_hit(uint p_flags) {
+#if defined(RT_CLUSTERS) && defined(USE_SER) && !defined(RT_SER_NV)
+	return false; // A cluster hit's triangle cannot be told from an EXT hit object.
+#endif
 	return rt_material_feature(RT_MATERIAL_FEATURE_CACHE_BEFORE_HIT) && rt_rc_enabled() && get_total_bounces(p_flags) > 0u &&
 			(rt_rc_every_bounce() || get_total_bounces(p_flags) == 1u) && rt_orca_phase() == 0u && (RT_FLAGS & RT_FLAG_INDIRECT_REUSE_ENABLED) == 0u &&
 			(p_flags & (PEEL_RAY_FLAG | CAUSTIC_PHOTON_FLAG | GUIDE_RAY_FLAG | SSS_PROBE_FLAG | RT_IR_DIFFUSE_FLAG)) == 0u && !is_singular_path(p_flags) &&
