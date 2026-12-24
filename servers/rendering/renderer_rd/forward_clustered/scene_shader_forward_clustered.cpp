@@ -54,6 +54,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 
 	// First: a pipeline of the old code may still be compiling in the background, from the version and the modes set below.
 	pipeline_hash_map.clear_pipelines();
+	_free_compute_raster(); // Its workers read the code; compiled again on the next draw that asks.
 
 	code = p_code;
 	ubo_size = 0;
@@ -1153,6 +1154,7 @@ SceneShaderForwardClustered::ShaderData::ShaderData() :
 		shader_list_element(this) {
 	pipeline_hash_map.set_creation_object_and_function(this, &ShaderData::_create_pipeline);
 	pipeline_hash_map.set_compilations(SceneShaderForwardClustered::singleton->pipeline_compilations, &SceneShaderForwardClustered::singleton_mutex);
+	compute_raster_pipelines.set_creation_object_and_function(this, &ShaderData::_create_compute_raster_pipeline);
 }
 
 SceneShaderForwardClustered::ShaderData::~ShaderData() {
@@ -1164,6 +1166,7 @@ SceneShaderForwardClustered::ShaderData::~ShaderData() {
 	}
 	_free_instance_state();
 	_free_visibility_resolve();
+	_free_compute_raster();
 
 	if (version.is_valid()) {
 		ERR_FAIL_NULL(SceneShaderForwardClustered::singleton);
@@ -1174,6 +1177,100 @@ SceneShaderForwardClustered::ShaderData::~ShaderData() {
 		memdelete(rt);
 		rt = nullptr;
 	}
+}
+
+void SceneShaderForwardClustered::ShaderData::_free_compute_raster() {
+	compute_raster_pipelines.clear_pipelines();
+	if (compute_raster.version.is_valid() && SceneShaderForwardClustered::singleton) {
+		SceneShaderForwardClustered::singleton->compute_raster_shader.version_free(compute_raster.version);
+	}
+	compute_raster.version = RID();
+	compute_raster.tried = false;
+}
+
+// On a worker. The uniforms keep the order and offsets of the raster compile, so the material's own set is bound.
+RID SceneShaderForwardClustered::ShaderData::_compute_raster_compile() {
+	MutexLock compile_lock(compute_raster.mutex);
+	SceneShaderForwardClustered *ss = SceneShaderForwardClustered::singleton;
+	ERR_FAIL_NULL_V(ss, RID());
+	if (!compute_raster.tried) {
+		compute_raster.tried = true;
+		ShaderCompiler::GeneratedCode gen;
+		ShaderCompiler::IdentifierActions actions;
+		actions.entry_point_stages["vertex"] = ShaderCompiler::STAGE_VERTEX;
+		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> raster_uniforms;
+		actions.uniforms = &raster_uniforms;
+		Error err;
+		{
+			MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
+			err = ss->compute_raster_compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen);
+		}
+		if (err != OK) {
+			return RID();
+		}
+		if (gen.uniform_total_size != ubo_size || gen.texture_uniforms.size() != texture_uniforms.size()) {
+			ERR_PRINT("Compute raster: the compute compile's uniform layout differs from the raster one; drawn in hardware.");
+			return RID();
+		}
+		if (gen.uses_screen_texture) {
+			gen.defines.push_back("#define SCREEN_TEXTURE_USED\n");
+		}
+		_add_displacement_defines(gen.defines);
+		HashMap<String, String> code_map;
+		code_map["VERTEX"] = gen.code["vertex"];
+		// The compiler puts a vertex function without varying outputs in the fragment stage's globals.
+		const RID raster_version = ss->compute_raster_shader.version_create(false);
+		ss->compute_raster_shader.version_set_compute_code(raster_version, code_map, gen.uniforms, gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen.defines);
+		if (!ss->compute_raster_shader.version_is_valid(raster_version)) {
+			ss->compute_raster_shader.version_free(raster_version);
+			return RID();
+		}
+		compute_raster.version = raster_version;
+	}
+	return compute_raster.version.is_valid() ? ss->compute_raster_shader.version_get_shader(compute_raster.version, 0) : RID();
+}
+
+void SceneShaderForwardClustered::ShaderData::_create_compute_raster_pipeline(ComputeRasterKey p_key) {
+	RID pipeline;
+	const RID shader_rid = _compute_raster_compile();
+	if (shader_rid.is_valid()) {
+		Vector<RD::PipelineSpecializationConstant> specialization_constants;
+		RD::PipelineSpecializationConstant sc;
+		sc.constant_id = 0;
+		sc.int_value = p_key.specialization.packed_0;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_INT;
+		specialization_constants.push_back(sc);
+		sc.constant_id = 1;
+		sc.int_value = p_key.specialization.packed_1;
+		specialization_constants.push_back(sc);
+		sc = {};
+		sc.constant_id = 2;
+		sc.bool_value = false;
+		sc.type = RD::PIPELINE_SPECIALIZATION_CONSTANT_TYPE_BOOL;
+		specialization_constants.push_back(sc);
+		pipeline = RD::get_singleton()->compute_pipeline_create(shader_rid, specialization_constants);
+	}
+	compute_raster_pipelines.add_compiled_pipeline(p_key.hash(), pipeline); // Null when it failed: not asked for again.
+}
+
+bool SceneShaderForwardClustered::compute_raster_initialize() {
+	if (compute_raster_initialized) {
+		return compute_raster_supported;
+	}
+	compute_raster_initialized = true;
+	RD *rd = RD::get_singleton();
+	// 64-bit integers (SUPPORTS_BUFFER_INT64_ATOMICS holds them) for the triangles past 32-bit edge functions.
+	if (!rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) || !rd->has_feature(RD::SUPPORTS_BUFFER_INT64_ATOMICS) || !rd->has_feature(RD::SUPPORTS_RASTER_SETS_IN_COMPUTE)) {
+		return false;
+	}
+	Vector<String> versions;
+	versions.push_back("\n#define MODE_RENDER_DEPTH\n");
+	Vector<uint64_t> dynamic_buffers;
+	dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
+	compute_raster_shader.set_raster_set_layouts(true);
+	compute_raster_shader.initialize(versions, visibility_resolve_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
+	compute_raster_supported = true;
+	return true;
 }
 
 void SceneShaderForwardClustered::ShaderData::_free_visibility_resolve() {
@@ -1965,6 +2062,11 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		resolve_actions.renames["FRAGCOORD"] = "vs_frag_coord";
 		resolve_actions.renames["FRONT_FACING"] = "vs_front_facing";
 		visibility_resolve_compiler.initialize(resolve_actions);
+
+		// The compute rasterizer's: vertex() alone, its outputs plain globals.
+		ShaderCompiler::DefaultIdentifierActions raster_actions = actions;
+		raster_actions.suppress_varying_io = true;
+		compute_raster_compiler.initialize(raster_actions);
 	}
 
 	{

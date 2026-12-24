@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/scene_compute_raster.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/instance_state.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -481,6 +482,29 @@ public:
 		// The normal-roughness target alone: the prepass's outputs for the pixels the software rasterizer drew.
 		RID get_visibility_resolve_normal_roughness_pipeline(RD::FramebufferFormatID p_framebuffer_format, const ShaderSpecialization &p_specialization);
 
+		// The compute rasterizer (docs/ideas/software-raster.md, "Moving plants"): the same code compiled once more with
+		// vertex() alone, into scene_compute_raster.glsl. The compile and its pipelines run on workers, from the first
+		// draw that asks; the hardware draws the material until they are done, or for good when they fail.
+		struct ComputeRasterKey {
+			ShaderSpecialization specialization = {};
+			uint32_t hash() const {
+				return hash_fmix32(hash_murmur3_one_32(specialization.packed_1, hash_murmur3_one_32(specialization.packed_0)));
+			}
+		};
+		struct ComputeRaster {
+			Mutex mutex; // The version, between the workers that ask for its first pipelines.
+			bool tried = false;
+			RID version;
+		} compute_raster;
+		PipelineHashMapRD<ComputeRasterKey, ShaderData, void (ShaderData::*)(ComputeRasterKey)> compute_raster_pipelines;
+		RID _compute_raster_compile();
+		void _create_compute_raster_pipeline(ComputeRasterKey p_key);
+		void _free_compute_raster();
+		// Depth-only draws whose every covered pixel is written at the vertices' own depth.
+		bool compute_raster_ok() const {
+			return !uses_alpha && !uses_alpha_clip && !uses_alpha_antialiasing && !uses_depth_prepass_alpha && (!uses_discard || discard_only_camera_cutout) && !writes_depth && !uses_point_size && !uses_particle_trails && !wireframe && !uses_position && depth_draw != DEPTH_DRAW_DISABLED && depth_test == DEPTH_TEST_ENABLED;
+		}
+
 		enum RTBlendClass {
 			RT_BLEND_OPAQUE,
 			RT_BLEND_MIX,
@@ -657,6 +681,13 @@ public:
 	String visibility_resolve_defines;
 	RID visibility_resolve_default_shader_rd; // the default material's resolve version: the render pass set's layout
 	bool visibility_resolve_supported() const;
+
+	// The compute rasterizer's versions (ShaderData::compute_raster).
+	SceneComputeRasterShaderRD compute_raster_shader;
+	ShaderCompiler compute_raster_compiler;
+	bool compute_raster_initialized = false;
+	bool compute_raster_supported = false;
+	bool compute_raster_initialize(); // false: unsupported; call on the render thread.
 	bool visibility_resolve_initialize(); // false: unsupported or failed; call on the render thread.
 
 	// Instance state pass (docs/ideas/gpu-driven-plants.md).
