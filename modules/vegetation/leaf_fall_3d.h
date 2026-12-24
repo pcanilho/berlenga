@@ -81,6 +81,24 @@ private:
 	bool enabled = true;
 	int max_leaves = 3000;
 	Vector3 spawn_cam; // The camera this step, for _spawn's choice of a leaf to give up when full.
+	// The leaves in the order _spawn gives them up, as heaps made at a step's first spawn over the budget: a strong wind
+	// sheds hundreds of leaves a step, each of which went over every leaf.
+	struct GiveUp {
+		float key = 0.0f; // seconds lain, or squared distance to the camera
+		int index = 0;
+	};
+	struct GiveUpLater {
+		_FORCE_INLINE_ bool operator()(const GiveUp &p_a, const GiveUp &p_b) const {
+			return p_a.key != p_b.key ? p_a.key < p_b.key : p_a.index > p_b.index; // the most first, then the lowest index
+		}
+	};
+	LocalVector<GiveUp> longest_lying;
+	LocalVector<GiveUp> farthest;
+	bool longest_made = false;
+	bool farthest_made = false;
+	void _forget_give_up(); // the leaves moved, settled or lifted: the heaps are out of date
+	static void _give_up_push(LocalVector<GiveUp> &r_heap, float p_key, int p_index);
+	int _leaf_to_give_up(const Vector3 &p_p); // for a new leaf at p_p; -1: none
 	float range = 60.0f; // m from the camera that leaves are kept and crowns shed
 	float shed_rate = 0.002f; // share of a crown's leaves a day that the season alone sheds (autumn peak)
 	float wind_shed = 1.0f; // extra shedding at 10 m/s, as a multiple of the season's (grows with the wind squared)
