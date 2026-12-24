@@ -352,15 +352,19 @@ var t_frames := 0
 # Its samples a frame stop at HOLD_SPP_MAX and the rest become more frames, which Ray Reconstruction gathers: a held
 # frame of 32 samples at 2560x1440 is seconds of GPU work, and Windows resets a GPU that does not answer for 2 s.
 const HOLD_SPP_MAX := 8
+# --go: the clock, which stops at a still, runs again for this shot, so one launch can take several moments in motion.
+# --leaf-pixels=N: LeafFall3D.min_pixels for this shot. It works in a held shot too: the same leaves, drawn another way.
 var _time_shot := 0 # the shot whose TIME this one uses: its own, or with --hold the last one without
 # --eye=H:PITCH:AHEAD (with --shots): the camera H m over the ground, AHEAD m on from its place, looking PITCH degrees down along its
 # heading (PITCH and AHEAD 0 when left out). --eye=1.65:15:4 is a player looking over the sward: grass fills the frame,
 # where --bamboo-shot's own eye sits at 0.5 m and has about half sky. Prints GRASS_EYE with the height over the ground.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold", "walk", "eye"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold", "go", "leaf-pixels", "walk", "eye"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _sky_switched := false # a shot switched the sky's shader: wait for its pipelines, then for the sky to settle
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
 var _shot_sky_saved := {}
+var _leaf_pixels := -1.0 # --leaf-pixels of this shot; -1: the leaves' own min_pixels
+var _leaf_pixels_own := -1.0
 var _sky_settled := false # the weather sky's first settle done (_time_realtime)
 var _shot_cover_saved := -1.0 # the weather map's cloud_cover before a shot's sky-params cloud_cover
 var _shot_set_saved := {} # setting path -> the launch's value, while a shot overrides it
@@ -1015,6 +1019,7 @@ func _ready() -> void:
 				lf.max_leaves = 12000
 			add_child(lf)
 			lf.vegetation_field = lf.get_path_to(cover)
+			_shot_leaf_pixels()
 		if far_cover:
 			# The terrain's far cover map from the sward's layers (tall patches over the undercoat).
 			cover.cover_map_enabled = true
@@ -4961,6 +4966,15 @@ func _follow_vrs_mode() -> void:
 		print("GRASS_VRS mode %d" % m)
 
 
+func _shot_leaf_pixels() -> void:
+	var falling := find_child("LeafFall", true, false)
+	if falling == null or falling.get("min_pixels") == null:
+		return # Not made yet, no falling leaves in the scene, or an engine without min_pixels.
+	if _leaf_pixels_own < 0.0:
+		_leaf_pixels_own = falling.get("min_pixels")
+	falling.set("min_pixels", _leaf_pixels if _leaf_pixels >= 0.0 else _leaf_pixels_own)
+
+
 # A shot's render arguments over the command line's. p_from: the frame the shot's --frames count from.
 func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	# Each shot's TIME from its index: its frames count the same however long earlier shots waited for the sky.
@@ -4968,6 +4982,10 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 	if not p_shot.has("hold"):
 		_time_shot = _shot_i
 		_bench_time(100.0 * _shot_i)
+	if p_shot.has("go"):
+		Engine.time_scale = 1.0
+	_leaf_pixels = float(p_shot.get("leaf-pixels", -1.0))
+	_shot_leaf_pixels()
 	raster = p_shot.has("raster") or bool(_shot_cmd["raster"])
 	get_viewport().use_taa = p_shot.has("taa") or bool(_shot_cmd["taa"])
 	spp = 1 if realtime > 0.0 else int(p_shot.get("spp", _shot_cmd["spp"]))
@@ -4988,6 +5006,7 @@ func _apply_shot(p_shot: Dictionary, p_from: int) -> void:
 		if String(sv[0]).ends_with("sky/specialized_compute"):
 			_sky_switched = true # it compiles on first use
 	_follow_vrs_mode()
+	get_viewport().texture_mipmap_bias = ProjectSettings.get_setting("rendering/textures/default_filters/texture_mipmap_bias") # The window reads it only once.
 	_shot_hide(String(p_shot.get("hide", "")))
 	_shot_parts_thin(float(p_shot.get("parts-thin", "-1")), p_shot.has("parts-off"))
 	_shot_plant_shader(String(p_shot.get("plant-shader", "")))
