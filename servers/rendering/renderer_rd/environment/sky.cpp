@@ -2594,6 +2594,25 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		state->size = size;
 		state->block = mode;
 	}
+	// How far, in screen pixels, the layer at its nearest, straight up or down, moved by the camera's move and the drift.
+	real_t moved = 0.0;
+	if (state->valid) {
+		const Vector3 move = (sky_scene_state.cam_transform.origin - state->prev_origin) - (p_sky->reprojection_drift - state->prev_drift);
+		const bool jump = move.length() > 50.0; // m, as for the radiance map
+		if (p_sky->reprojection_height != 0.0f) {
+			const real_t layer_distance = MAX(Math::abs(p_sky->reprojection_height - sky_scene_state.cam_transform.origin.y), real_t(1.0));
+			moved = move.length() / layer_distance * Math::abs(unjittered.columns[1][1]) * 0.5 * size.y;
+		} else if (jump) {
+			moved = size.x; // no layer to measure by
+		}
+		// A cut or a respawn: last frame's clouds are another place's, and bent to this one's view they would stand in it for a
+		// second with torn edges. Not a fast flight's slow frame, whose clouds the reprojection follows.
+		// The clouds' own drift counts too: carried 200 m a frame by a fast weather clock, a history that followed them was torn
+		// (29 dB from the settled sky), and one frame's pixels, interpolated, are soft but right (39 dB).
+		if (jump && moved > size.y / 16) {
+			state->valid = false;
+		}
+	}
 
 	// The pass's targets: drawn into, or stored into by the compute variant.
 	const uint32_t pass_target_usage = RD::TEXTURE_USAGE_SAMPLING_BIT | (p_mode == SKY_RES_RASTER ? RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT : RD::TEXTURE_USAGE_STORAGE_BIT);
@@ -2636,16 +2655,8 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	// How far the view turned since last frame, in screen pixels.
 	real_t turned = 0.0;
 	real_t turned_edge = 0.0; // at the screen's edge, which moves the fastest
-	real_t moved = 0.0; // and how far the layer at its nearest, straight up or down, by the camera's move and the drift
 	bool same_projection = false;
 	if (state->valid) {
-		const Vector3 move = (sky_scene_state.cam_transform.origin - state->prev_origin) - (p_sky->reprojection_drift - state->prev_drift);
-		if (p_sky->reprojection_height != 0.0f) {
-			const real_t layer_distance = MAX(Math::abs(p_sky->reprojection_height - sky_scene_state.cam_transform.origin.y), real_t(1.0));
-			moved = move.length() / layer_distance * Math::abs(unjittered.columns[1][1]) * 0.5 * size.y;
-		} else if (move.length() > 50.0) {
-			moved = size.x; // no layer to measure by: a jump, as for the radiance map
-		}
 		const Basis turn = state->prev_orientation.inverse() * p_orientation;
 		const real_t pixels = turn.get_column(2).distance_to(Vector3(0, 0, 1)) * p_projection.columns[1][1] * 0.5 * size.y;
 		const real_t roll = turn.get_column(0).distance_to(Vector3(1, 0, 0)) * 0.5 * size.x;
@@ -2710,7 +2721,9 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	const bool hidden_drawn = state->frame % (HIDDEN_DRAWN + HIDDEN_KEPT) < HIDDEN_DRAWN;
 	const bool turning = turned > 0.1;
 	const bool mask_on = !tiled && _skip_hidden_enabled() && sky_hidden_mask.pipeline.is_valid();
-	const bool skip_hidden = mask_on && !hidden_drawn && state->valid && state->mask_frame != 0 && state->mask_frame + 1 == state->frame && p_render_buffers->has_texture(RB_SCOPE_SKY, state->mask_index ? RB_HIDDEN_MASK_1 : RB_HIDDEN_MASK_0);
+	// The mask is read where the pixel's direction was, the history where its cloud was (sky_reproject.glsl). They part by what the
+	// layer moved: past a block of the mask, a pixel left out could have its history off the screen, and nothing to show.
+	const bool skip_hidden = mask_on && !hidden_drawn && state->valid && moved * divisor <= HIDDEN_MASK_BLOCK && state->mask_frame != 0 && state->mask_frame + 1 == state->frame && p_render_buffers->has_texture(RB_SCOPE_SKY, state->mask_index ? RB_HIDDEN_MASK_1 : RB_HIDDEN_MASK_0);
 	perf_feature_add(PERF_SKY_FRAMES_HIDDEN_DUE, draws && !tiled && !hidden_drawn);
 	perf_feature_add(PERF_SKY_FRAMES_HIDDEN_SKIPPED, draws && skip_hidden);
 	const bool gaps = tiled || skip_hidden; // some of the pass's pixels are not drawn
