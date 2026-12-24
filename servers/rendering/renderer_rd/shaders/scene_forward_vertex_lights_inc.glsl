@@ -28,10 +28,12 @@ void light_compute_vertex(hvec3 N, hvec3 L, hvec3 V, hvec3 light_color, bool is_
 #if !defined(SPECULAR_DISABLED)
 	half specular_brdf_NL = half(0.0);
 	// Normalized blinn always unless disabled.
-	hvec3 H = normalize(V + L);
-	half cNdotH = clamp(dot(N, H), half(0.0), half(1.0));
+	// The power takes the cosine in full precision, of a normal of length 1 in full precision: near 1 a 16-bit float steps
+	// by 1/2048, and to a power of up to 5,000 one step is the whole highlight.
+	vec3 H = normalize(vec3(V) + vec3(L));
+	float cNdotH = clamp(dot(normalize(vec3(N)), H), 0.0, 1.0);
 	half shininess = roughness_to_shininess(roughness);
-	half blinn = pow(cNdotH, shininess);
+	half blinn = half(pow(cNdotH, float(shininess)));
 	blinn *= (shininess + half(2.0)) * half(1.0 / (8.0 * M_PI)) * cNdotL;
 	specular_brdf_NL = blinn;
 	specular_light += specular_brdf_NL * light_color;

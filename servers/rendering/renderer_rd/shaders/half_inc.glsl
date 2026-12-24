@@ -40,4 +40,7 @@
 
 #endif
 
+// Light from the sky's and the reflection probes' maps, scaled: held where several such terms still add up in 16 bits.
+#define half_map_light(m_light) hvec3(min(m_light, vec3(HALF_FLT_MAX) * 0.125))
+
 #endif // HALF_INC_H

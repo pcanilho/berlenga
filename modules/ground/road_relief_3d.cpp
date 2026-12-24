@@ -23,6 +23,7 @@
 #include "core/object/class_db.h"
 #include "scene/3d/physics/collision_shape_3d.h"
 #include "scene/3d/physics/static_body_3d.h"
+#include "scene/main/scene_tree.h"
 #include "scene/resources/3d/concave_polygon_shape_3d.h"
 #include "scene/resources/mesh.h"
 
@@ -116,7 +117,7 @@ float RoadRelief3D::_features(float p_wx, float p_wz, const Basis &p_to_road) co
 	float h = 0.0f;
 	// Birdbaths: one candidate per 5 m world cell (a jittered grid), kept by the density; an ellipse of cosine-squared
 	// profile, 0.5 to 1.6 m across its half axes.
-	{
+	if (depression_density > 0.0f) {
 		const float c = 5.0f;
 		const float keep = depression_density * c * c / 100.0f;
 		const int32_t cx = int32_t(Math::floor(p_wx / c));
@@ -153,7 +154,7 @@ float RoadRelief3D::_features(float p_wx, float p_wz, const Basis &p_to_road) co
 	}
 	// Utility patches: one candidate per 12 m cell, a rectangle laid along the road, 1 to 3 m by 0.8 to 2 m, its
 	// surface a few mm proud or sunk with a stepped edge and a slight sag.
-	{
+	if (patch_density > 0.0f) {
 		const float c = 12.0f;
 		const float keep = patch_density * c * c / 100.0f;
 		const int32_t cx = int32_t(Math::floor(p_wx / c));
@@ -187,7 +188,7 @@ float RoadRelief3D::_features(float p_wx, float p_wz, const Basis &p_to_road) co
 		}
 	}
 	// Potholes: one candidate per 15 m cell, 0.15 to 0.45 m across with a ragged rim, steep walls and a flat floor.
-	{
+	if (pothole_density > 0.0f) {
 		const float c = 15.0f;
 		const float keep = pothole_density * c * c / 100.0f;
 		const int32_t cx = int32_t(Math::floor(p_wx / c));
@@ -231,6 +232,11 @@ float RoadRelief3D::_features(float p_wx, float p_wz, const Basis &p_to_road) co
 }
 
 float RoadRelief3D::local_height(float p_x, float p_z) const {
+	const Transform3D xf = _relief_xform();
+	return _local_height(xf, xf.basis.inverse(), p_x, p_z);
+}
+
+float RoadRelief3D::_local_height(const Transform3D &p_xf, const Basis &p_to_road, float p_x, float p_z) const {
 	const float half = 0.5f * width;
 	const float z = CLAMP(p_z, -half, half);
 	const float x = CLAMP(p_x, 0.0f, length);
@@ -241,8 +247,7 @@ float RoadRelief3D::local_height(float p_x, float p_z) const {
 		const float g = CLAMP(into_gutter / gutter_width, 0.0f, 1.0f);
 		h -= gutter_drop * rr_smooth(g);
 	}
-	const Transform3D xf = _relief_xform();
-	const Vector3 wp = xf.xform(Vector3(x, 0.0f, z));
+	const Vector3 wp = p_xf.xform(Vector3(x, 0.0f, z));
 	const float wx = float(wp.x);
 	const float wz = float(wp.z);
 	// Ruts: two wheel paths per lane, each a dip with low shoulders of displaced asphalt (the W of shear rutting),
@@ -269,8 +274,10 @@ float RoadRelief3D::local_height(float p_x, float p_z) const {
 	for (const Wave &w : waves) {
 		h += w.amp * Math::cos(w.kx * wx + w.kz * wz + w.phase);
 	}
-	h += _sag(wx, wz);
-	h += _features(wx, wz, xf.basis.inverse());
+	if (sag_depth > 0.0f) {
+		h += _sag(wx, wz);
+	}
+	h += _features(wx, wz, p_to_road);
 	h -= _inlet_dip(x, z);
 	h += _height_map_at(x, z);
 	return h;
@@ -292,6 +299,7 @@ float RoadRelief3D::_height_map_at(float p_x, float p_z) const {
 }
 
 void RoadRelief3D::set_height_map(const Ref<Image> &p_v) {
+	_finish_task();
 	height_map = p_v;
 	hm.clear();
 	hm_w = 0;
@@ -358,6 +366,7 @@ Transform3D RoadRelief3D::_relief_xform() const {
 }
 
 void RoadRelief3D::set_relief_frame(const NodePath &p_v) {
+	_finish_task();
 	relief_frame = p_v;
 	_queue_build();
 }
@@ -418,12 +427,12 @@ float RoadRelief3D::_inlet_dip(float p_x, float p_z) const {
 
 // Priority-Flood (Barnes, Lehman and Mulla 2014): from the outlets inward in order of height, each cell raised to the
 // lowest spill level that reaches it; the water a full relief holds is that level less the bed.
-void RoadRelief3D::_flood(const LocalVector<float> &p_h, int p_nx, int p_nz, float p_dx, float p_dz) {
+void RoadRelief3D::_flood(const LocalVector<float> &p_h, int p_nx, int p_nz, float p_dx, float p_dz, LocalVector<float> &r_pond, LocalVector<uint8_t> &r_inlet_mask) const {
 	const int n = p_nx * p_nz;
-	pond.resize(n);
-	inlet_mask.resize(n);
+	r_pond.resize(n);
+	r_inlet_mask.resize(n);
 	for (int k = 0; k < n; k++) {
-		inlet_mask[k] = 0;
+		r_inlet_mask[k] = 0;
 	}
 	const float half = 0.5f * width;
 	for (const Vector2 &in : inlet_at) {
@@ -434,7 +443,7 @@ void RoadRelief3D::_flood(const LocalVector<float> &p_h, int p_nx, int p_nz, flo
 			const bool in_pan = in.y > 0.0f ? z >= half - gutter_width : z <= -half + gutter_width;
 			if (in_pan) {
 				for (int i = i0; i <= i1; i++) {
-					inlet_mask[j * p_nx + i] = 1;
+					r_inlet_mask[j * p_nx + i] = 1;
 				}
 			}
 		}
@@ -488,7 +497,7 @@ void RoadRelief3D::_flood(const LocalVector<float> &p_h, int p_nx, int p_nz, flo
 	for (int k = 0; k < n; k++) {
 		const int i = k % p_nx;
 		done[k] = 0;
-		if (i == 0 || i == p_nx - 1 || inlet_mask[k]) {
+		if (i == 0 || i == p_nx - 1 || r_inlet_mask[k]) {
 			done[k] = 1;
 			fill[k] = p_h[k];
 			push(k, p_h[k]);
@@ -513,7 +522,7 @@ void RoadRelief3D::_flood(const LocalVector<float> &p_h, int p_nx, int p_nz, flo
 		}
 	}
 	for (int k = 0; k < n; k++) {
-		pond[k] = fill[k] - p_h[k];
+		r_pond[k] = fill[k] - p_h[k];
 	}
 }
 
@@ -659,45 +668,83 @@ void RoadRelief3D::_queue_build() {
 	}
 	dirty = true;
 	if (is_inside_tree()) {
-		callable_mp(this, &RoadRelief3D::_build).call_deferred();
+		callable_mp(this, &RoadRelief3D::_build).call_deferred(background_build);
 	}
 }
 
 void RoadRelief3D::rebuild() {
+	_finish_task();
 	dirty = true;
-	_build();
+	_build(false);
 }
 
-void RoadRelief3D::_build() {
+void RoadRelief3D::_build(bool p_background) {
 	if (!dirty || !is_inside_tree()) {
 		return;
 	}
+	_finish_task();
 	dirty = false;
 	built_xform = _relief_xform();
 	_build_waves();
 	_resolve_inlets();
-	const int nx = MAX(int(Math::ceil(length / cell)), 1) + 1;
-	const int nz = MAX(int(Math::ceil(width / cell)), 1) + 1;
+	built.nx = MAX(int(Math::ceil(length / cell)), 1) + 1;
+	built.nz = MAX(int(Math::ceil(width / cell)), 1) + 1;
+	if (p_background) {
+		task = WorkerThreadPool::get_singleton()->add_template_task(this, &RoadRelief3D::_build_task, 0, false, SNAME("RoadRelief"));
+		get_tree()->connect(SNAME("process_frame"), callable_mp(this, &RoadRelief3D::_poll_task));
+	} else {
+		_build_surface(built);
+		_apply_built();
+	}
+}
+
+void RoadRelief3D::_build_task(int) {
+	_build_surface(built);
+}
+
+void RoadRelief3D::_poll_task() {
+	if (task != WorkerThreadPool::INVALID_TASK_ID && WorkerThreadPool::get_singleton()->is_task_completed(task)) {
+		_finish_task();
+	}
+}
+
+void RoadRelief3D::_finish_task(bool p_apply) {
+	if (task == WorkerThreadPool::INVALID_TASK_ID) {
+		return;
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
+	task = WorkerThreadPool::INVALID_TASK_ID;
+	const Callable poll = callable_mp(this, &RoadRelief3D::_poll_task);
+	if (SceneTree::get_singleton() && SceneTree::get_singleton()->is_connected(SNAME("process_frame"), poll)) {
+		SceneTree::get_singleton()->disconnect(SNAME("process_frame"), poll);
+	}
+	if (p_apply) {
+		_apply_built();
+	} else {
+		built = Built();
+		dirty = true;
+	}
+}
+
+// Reads the road's settings, writes r_built alone: on any thread, while no setting changes (the setters wait for it).
+void RoadRelief3D::_build_surface(Built &r_built) const {
+	const int nx = r_built.nx;
+	const int nz = r_built.nz;
 	const float dx = length / float(nx - 1);
 	const float dz = width / float(nz - 1);
-	LocalVector<float> hs;
-	hs.resize(nx * nz);
+	const Basis to_road = built_xform.basis.inverse();
+	r_built.grid.resize(nx * nz);
 	for (int j = 0; j < nz; j++) {
 		for (int i = 0; i < nx; i++) {
-			hs[j * nx + i] = local_height(i * dx, -0.5f * width + j * dz);
+			r_built.grid[j * nx + i] = _local_height(built_xform, to_road, i * dx, -0.5f * width + j * dz);
 		}
 	}
-	_flood(hs, nx, nz, dx, dz);
-	grid = hs;
-	grid_nx = nx;
-	grid_nz = nz;
-	grid_dx = dx;
-	grid_dz = dz;
-	PackedVector3Array verts;
+	_flood(r_built.grid, nx, nz, dx, dz, r_built.pond, r_built.inlet_mask);
+	PackedVector3Array &verts = r_built.verts;
 	PackedVector3Array normals;
 	PackedFloat32Array tangents;
 	PackedVector2Array uvs;
-	PackedInt32Array idx;
+	PackedInt32Array &idx = r_built.indices;
 	verts.resize(nx * nz);
 	normals.resize(nx * nz);
 	tangents.resize(nx * nz * 4);
@@ -705,11 +752,11 @@ void RoadRelief3D::_build() {
 	for (int j = 0; j < nz; j++) {
 		for (int i = 0; i < nx; i++) {
 			const int k = j * nx + i;
-			const float h = hs[k];
-			const float hxm = hs[j * nx + MAX(i - 1, 0)];
-			const float hxp = hs[j * nx + MIN(i + 1, nx - 1)];
-			const float hzm = hs[MAX(j - 1, 0) * nx + i];
-			const float hzp = hs[MIN(j + 1, nz - 1) * nx + i];
+			const float h = r_built.grid[k];
+			const float hxm = r_built.grid[j * nx + MAX(i - 1, 0)];
+			const float hxp = r_built.grid[j * nx + MIN(i + 1, nx - 1)];
+			const float hzm = r_built.grid[MAX(j - 1, 0) * nx + i];
+			const float hzp = r_built.grid[MIN(j + 1, nz - 1) * nx + i];
 			const float gx = (hxp - hxm) / (dx * float(MIN(i + 1, nx - 1) - MAX(i - 1, 0)));
 			const float gz = (hzp - hzm) / (dz * float(MIN(j + 1, nz - 1) - MAX(j - 1, 0)));
 			verts.write[k] = Vector3(i * dx, h, -0.5f * width + j * dz);
@@ -747,10 +794,22 @@ void RoadRelief3D::_build() {
 	arr[Mesh::ARRAY_TEX_UV] = uvs;
 	arr[Mesh::ARRAY_TEX_UV2] = uvs;
 	arr[Mesh::ARRAY_INDEX] = idx;
-	Ref<ArrayMesh> road_mesh;
-	road_mesh.instantiate();
-	road_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr);
-	set_mesh(road_mesh);
+	r_built.mesh.instantiate();
+	r_built.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arr);
+}
+
+void RoadRelief3D::_apply_built() {
+	grid_nx = built.nx;
+	grid_nz = built.nz;
+	grid_dx = length / float(grid_nx - 1);
+	grid_dz = width / float(grid_nz - 1);
+	SWAP(grid, built.grid);
+	SWAP(pond, built.pond);
+	SWAP(inlet_mask, built.inlet_mask);
+	set_mesh(built.mesh);
+	const PackedVector3Array verts = built.verts;
+	const PackedInt32Array idx = built.indices;
+	built = Built();
 
 	if (collision) {
 		if (body == nullptr) {
@@ -773,6 +832,7 @@ void RoadRelief3D::_build() {
 		body->queue_free();
 		body = nullptr;
 	}
+	emit_signal(SNAME("built"));
 }
 
 void RoadRelief3D::_notification(int p_what) {
@@ -780,7 +840,10 @@ void RoadRelief3D::_notification(int p_what) {
 		case NOTIFICATION_ENTER_TREE: {
 			set_notify_transform(true);
 			dirty = true;
-			_build();
+			_build(background_build);
+		} break;
+		case NOTIFICATION_EXIT_TREE: {
+			_finish_task(false); // built again when it comes back
 		} break;
 		case NOTIFICATION_TRANSFORM_CHANGED: {
 			// The relief follows the world (or relief_frame): a moved road is a different stretch of street. One
@@ -794,6 +857,7 @@ void RoadRelief3D::_notification(int p_what) {
 
 #define RR_SETTER(m_name, m_member, m_expr) \
 	void RoadRelief3D::set_##m_name(float p_v) { \
+		_finish_task(); \
 		m_member = (m_expr); \
 		_queue_build(); \
 	}
@@ -816,6 +880,7 @@ RR_SETTER(cell, cell, CLAMP(p_v, 0.02f, 1.0f))
 RR_SETTER(inlet_spacing, inlet_spacing, CLAMP(p_v, 0.0f, 500.0f))
 
 void RoadRelief3D::set_inlets(const PackedVector2Array &p_v) {
+	_finish_task();
 	inlets = p_v;
 	_queue_build();
 }
@@ -823,28 +888,37 @@ void RoadRelief3D::set_inlets(const PackedVector2Array &p_v) {
 #undef RR_SETTER
 
 void RoadRelief3D::set_lanes(int p_v) {
+	_finish_task();
 	lanes = CLAMP(p_v, 0, 8);
 	_queue_build();
 }
 
 void RoadRelief3D::set_one_way(bool p_v) {
+	_finish_task();
 	one_way = p_v;
 	_queue_build();
 }
 
 void RoadRelief3D::set_roughness_class(RoughnessClass p_v) {
+	_finish_task();
 	roughness_class = p_v;
 	_queue_build();
 }
 
 void RoadRelief3D::set_seed(int p_v) {
+	_finish_task();
 	seed = p_v;
 	_queue_build();
 }
 
 void RoadRelief3D::set_collision(bool p_v) {
+	_finish_task();
 	collision = p_v;
 	_queue_build();
+}
+
+void RoadRelief3D::set_background_build(bool p_v) {
+	background_build = p_v;
 }
 
 void RoadRelief3D::set_collision_layer(uint32_t p_v) {
@@ -868,6 +942,8 @@ void RoadRelief3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_inlet_at", "world_position"), &RoadRelief3D::is_inlet_at);
 	ClassDB::bind_method(D_METHOD("contains", "world_position"), &RoadRelief3D::contains);
 	ClassDB::bind_method(D_METHOD("rebuild"), &RoadRelief3D::rebuild);
+	ClassDB::bind_method(D_METHOD("is_building"), &RoadRelief3D::is_building);
+	ADD_SIGNAL(MethodInfo("built"));
 	ClassDB::bind_method(D_METHOD("set_height_map", "image"), &RoadRelief3D::set_height_map);
 	ClassDB::bind_method(D_METHOD("get_height_map"), &RoadRelief3D::get_height_map);
 
@@ -902,6 +978,7 @@ void RoadRelief3D::_bind_methods() {
 	RR_BIND(inlets, get_inlets, PACKED_VECTOR2_ARRAY, PROPERTY_HINT_NONE, "")
 	ADD_GROUP("Mesh", "");
 	RR_BIND(cell, get_cell, FLOAT, PROPERTY_HINT_RANGE, "0.02,1,0.01,suffix:m")
+	RR_BIND(background_build, is_background_build, BOOL, PROPERTY_HINT_NONE, "")
 	RR_BIND(collision, has_collision, BOOL, PROPERTY_HINT_NONE, "")
 	RR_BIND(collision_layer, get_collision_layer, INT, PROPERTY_HINT_LAYERS_3D_PHYSICS, "")
 

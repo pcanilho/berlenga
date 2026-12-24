@@ -98,21 +98,6 @@ hvec3 f0_Clear_Coat_To_Surface(hvec3 f0) {
 	return clamp(f0 * (f0 * (half(0.941892) - half(0.263008) * f0) + half(0.346479)) - half(0.0285998), half(0.0), half(1.0));
 }
 
-// A directional light's projector at the view-space point p_vertex: projected along the light
-// over a rect in its plane (light_storage.cpp), white outside it.
-vec3 directional_projector_color(uint p_index, vec3 p_vertex) {
-	vec4 rect = directional_lights.data[p_index].projector_rect;
-	if (rect == vec4(0.0)) {
-		return vec3(1.0);
-	}
-	vec2 uv = vec2(dot(vec4(p_vertex, 1.0), directional_lights.data[p_index].projector_u), dot(vec4(p_vertex, 1.0), directional_lights.data[p_index].projector_v));
-	if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-		return vec3(1.0);
-	}
-	vec4 proj = textureLod(sampler2D(decal_atlas_srgb, light_projector_sampler), uv * rect.zw + rect.xy, 0.0);
-	return proj.rgb * proj.a;
-}
-
 void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is_directional, half attenuation, hvec3 f0, half roughness, half metallic, half specular_amount, hvec3 albedo, inout half alpha, vec2 screen_uv, hvec3 energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 		hvec3 backlight,
@@ -1486,11 +1471,9 @@ void reflection_process(uint ref_index, vec3 vertex, hvec3 ref_vec, hvec3 normal
 
 		float roughness_lod = sqrt(roughness) * MAX_ROUGHNESS_LOD;
 		vec2 reflection_uv = vec3_to_oct_with_border(local_ref_vec, border_size);
-		reflection.rgb = hvec3(textureLod(sampler2DArray(reflection_atlas, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(reflection_uv, reflections.data[ref_index].index), roughness_lod).rgb) * REFLECTION_MULTIPLIER;
-		reflection.rgb *= half(reflections.data[ref_index].exposure_normalization);
+		reflection.rgb = half_map_light(textureLod(sampler2DArray(reflection_atlas, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(reflection_uv, reflections.data[ref_index].index), roughness_lod).rgb * (REFLECTION_MULTIPLIER * reflections.data[ref_index].exposure_normalization * reflections.data[ref_index].intensity));
 		reflection.a = reflection_blend;
 
-		reflection.rgb *= half(reflections.data[ref_index].intensity);
 		reflection.rgb *= reflection.a;
 
 		reflection_accum += reflection;
@@ -1518,11 +1501,9 @@ void reflection_process(uint ref_index, vec3 vertex, hvec3 ref_vec, hvec3 normal
 
 		float cc_roughness_lod = sqrt(cc_roughness) * MAX_ROUGHNESS_LOD;
 		vec2 cc_reflection_uv = vec3_to_oct_with_border(local_cc_ref_vec, border_size);
-		cc_reflection.rgb = hvec3(textureLod(sampler2DArray(reflection_atlas, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(cc_reflection_uv, reflections.data[ref_index].index), cc_roughness_lod).rgb) * REFLECTION_MULTIPLIER;
-		cc_reflection.rgb *= half(reflections.data[ref_index].exposure_normalization);
+		cc_reflection.rgb = half_map_light(textureLod(sampler2DArray(reflection_atlas, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(cc_reflection_uv, reflections.data[ref_index].index), cc_roughness_lod).rgb * (REFLECTION_MULTIPLIER * reflections.data[ref_index].exposure_normalization * reflections.data[ref_index].intensity));
 		cc_reflection.a = cc_reflection_blend;
 
-		cc_reflection.rgb *= half(reflections.data[ref_index].intensity);
 		cc_reflection.rgb *= cc_reflection.a;
 
 		cc_reflection_accum += cc_reflection;
@@ -1544,8 +1525,7 @@ void reflection_process(uint ref_index, vec3 vertex, hvec3 ref_vec, hvec3 normal
 
 			float roughness_lod = MAX_ROUGHNESS_LOD;
 			vec2 ambient_uv = vec3_to_oct_with_border(local_amb_vec, border_size);
-			ambient_out.rgb = hvec3(textureLod(sampler2DArray(reflection_atlas, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ambient_uv, reflections.data[ref_index].index), roughness_lod).rgb);
-			ambient_out.rgb *= half(reflections.data[ref_index].exposure_normalization);
+			ambient_out.rgb = half_map_light(textureLod(sampler2DArray(reflection_atlas, DEFAULT_SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(ambient_uv, reflections.data[ref_index].index), roughness_lod).rgb * (REFLECTION_MULTIPLIER * reflections.data[ref_index].exposure_normalization));
 			ambient_out.a = ambient_blend;
 			ambient_out.rgb *= ambient_out.a;
 			ambient_accum += ambient_out;

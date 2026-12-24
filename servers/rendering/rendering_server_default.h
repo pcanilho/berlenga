@@ -34,10 +34,10 @@
 #include "core/os/thread.h"
 #include "core/templates/command_queue_mt.h"
 #include "core/templates/hash_map.h"
+#include "servers/rendering/material_param_mirror.h"
 #include "servers/rendering/renderer_canvas_cull.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_viewport.h"
-#include "servers/rendering/material_param_mirror.h"
 #include "servers/rendering/rendering_method.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_enums.h"
@@ -83,6 +83,11 @@ class RenderingServerDefault : public RenderingServer {
 	HashMap<String, float> print_gpu_profile_task_time;
 	uint64_t print_frame_profile_ticks_from = 0;
 	uint32_t print_frame_profile_frame_count = 0;
+	// The second's longest frame, pass by pass, and the sums of its even and odd frames: a mean hides both.
+	HashMap<String, float> print_gpu_profile_longest_task_time;
+	double print_gpu_profile_longest = 0.0;
+	double print_gpu_profile_parity_time[2] = {};
+	uint32_t print_gpu_profile_parity_count[2] = {};
 
 	mutable CommandQueueMT command_queue;
 
@@ -91,6 +96,11 @@ class RenderingServerDefault : public RenderingServer {
 	bool exit = false;
 	bool create_thread = false;
 	mutable MaterialParamMirror material_param_mirror;
+	// get_rendering_not_ready_reasons() off the render thread: the last answer (0: ready, or never asked), and whether
+	// a new one is on its way.
+	std::atomic<uint32_t> not_ready_answer{ 0 };
+	std::atomic<bool> not_ready_asked{ false };
+	void _answer_not_ready();
 
 	void _assign_mt_ids(WorkerThreadPool::TaskID p_pump_task_id);
 	void _thread_exit();
@@ -327,7 +337,7 @@ public:
 		return ret;
 	}
 
-	virtual RID shader_create_from_code(const String &p_code, const String &p_path_hint = String()) override {
+	virtual RID shader_create_from_code(const String &p_code, const String &p_path_hint = String(), const String &p_code_rt = String()) override {
 		RID shader = RSG::material_storage->shader_allocate();
 		bool using_server_thread = Thread::get_caller_id() == server_thread;
 		if (using_server_thread || RSG::rasterizer->can_create_resources_async()) {
@@ -338,10 +348,18 @@ public:
 			RSG::material_storage->shader_initialize(shader, false);
 			RSG::material_storage->shader_set_path_hint(shader, p_path_hint);
 			RSG::material_storage->shader_set_code(shader, p_code);
+			// Here, not in a call of its own: from a loading thread that one would wait for the render thread, which
+			// then compiled the code a second time in the middle of a frame.
+			if (!p_code_rt.is_empty()) {
+				RSG::material_storage->shader_set_code_rt(shader, p_code_rt);
+			}
 		} else {
 			command_queue.push(RSG::material_storage, &RendererMaterialStorage::shader_initialize, shader, false);
 			command_queue.push(RSG::material_storage, &RendererMaterialStorage::shader_set_code, shader, p_code);
 			command_queue.push(RSG::material_storage, &RendererMaterialStorage::shader_set_path_hint, shader, p_path_hint);
+			if (!p_code_rt.is_empty()) {
+				command_queue.push(RSG::material_storage, &RendererMaterialStorage::shader_set_code_rt, shader, p_code_rt);
+			}
 		}
 
 		return shader;
@@ -349,6 +367,7 @@ public:
 
 	FUNC2(shader_set_code, RID, const String &)
 	FUNC2(shader_set_code_rt, RID, const String &)
+	FUNC2(shader_take_code, RID, RID)
 	FUNC2(shader_set_builtin_standard_3d, RID, bool)
 	FUNC2(shader_set_path_hint, RID, const String &)
 	FUNC3(shader_set_region_gate, RID, int, const PackedStringArray &)
@@ -397,7 +416,7 @@ public:
 			material_param_mirror.set(p_material, p_param, p_value);
 		}
 		if (ASYNC_COND_PUSH) {
-			command_queue.push(RSG::material_storage, &RendererMaterialStorage::material_set_param, p_material, p_param, p_value);
+			command_queue.push_lazy(RSG::material_storage, &RendererMaterialStorage::material_set_param, p_material, p_param, p_value);
 		} else {
 			command_queue.flush_if_pending();
 			RSG::material_storage->material_set_param(p_material, p_param, p_value);
@@ -479,6 +498,7 @@ public:
 	FUNC4(mesh_surface_update_attribute_region, RID, int, int, const Vector<uint8_t> &)
 	FUNC4(mesh_surface_update_skin_region, RID, int, int, const Vector<uint8_t> &)
 	FUNC4(mesh_surface_update_index_region, RID, int, int, const Vector<uint8_t> &)
+	FUNC3(mesh_surface_set_index_count, RID, int, int)
 
 	FUNC3(mesh_surface_set_material, RID, int, RID)
 	FUNC2RC(RID, mesh_surface_get_material, RID, int)
@@ -492,6 +512,8 @@ public:
 	FUNC2(mesh_set_rt_bone_parts, RID, bool)
 	FUNC2(mesh_set_cluster_foliage, RID, bool)
 	FUNC3(mesh_set_cluster_foliage_cards, RID, float, float)
+	FUNC5(mesh_set_motion_bounds, RID, const AABB &, float, float, const Vector2 &)
+	FUNC3(mesh_set_part_lean, RID, float, float)
 	FUNC3(mesh_surface_set_lod_drop_distances, RID, int, const Vector<Vector3> &)
 	FUNC2R(PackedStringArray, mesh_bake_geometry_pages, RID, const String &)
 	FUNC1RC(AABB, mesh_get_custom_aabb, RID)
@@ -519,10 +541,17 @@ public:
 	FUNC1RC(int, multimesh_get_instance_count, RID)
 
 	FUNC2(multimesh_set_mesh, RID, RID)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC3(multimesh_instance_set_transform, RID, int, const Transform3D &)
 	FUNC3(multimesh_instance_set_transform_2d, RID, int, const Transform2D &)
 	FUNC3(multimesh_instance_set_color, RID, int, const Color &)
 	FUNC3(multimesh_instance_set_custom_data, RID, int, const Color &)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
 
 	FUNC2(multimesh_set_custom_aabb, RID, const AABB &)
 	FUNC1RC(AABB, multimesh_get_custom_aabb, RID)
@@ -546,6 +575,7 @@ public:
 	FUNC2(multimesh_set_animation_time, RID, double)
 	FUNC1RC(double, multimesh_get_animation_time, RID)
 	FUNC2(multimesh_set_animation_speed, RID, float)
+	FUNC1RC(int, multimesh_get_animation_posed_count, RID)
 	FUNC2(multimesh_set_bones_per_instance, RID, int)
 	FUNC1RC(int, multimesh_get_bones_per_instance, RID)
 	FUNC2(multimesh_set_rt_instanced, RID, bool)
@@ -564,7 +594,14 @@ public:
 	FUNC2(multimesh_instance_reset_physics_interpolation, RID, int)
 	FUNC1(multimesh_instances_reset_physics_interpolation, RID)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(multimesh_set_visible_instances, RID, int)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
+
 	FUNC1RC(int, multimesh_get_visible_instances, RID)
 
 	/* SKELETON API */
@@ -572,11 +609,19 @@ public:
 	FUNCRIDSPLIT(skeleton)
 	FUNC3(skeleton_allocate_data, RID, int, bool)
 	FUNC1RC(int, skeleton_get_bone_count, RID)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC3(skeleton_bone_set_transform, RID, int, const Transform3D &)
+	FUNC2(skeleton_set_bone_transforms, RID, const Vector<float> &)
 	FUNC2RC(Transform3D, skeleton_bone_get_transform, RID, int)
 	FUNC3(skeleton_bone_set_transform_2d, RID, int, const Transform2D &)
 	FUNC2RC(Transform2D, skeleton_bone_get_transform_2d, RID, int)
 	FUNC2(skeleton_set_base_transform_2d, RID, const Transform2D &)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
 
 	/* Light API */
 #undef ServerName
@@ -589,6 +634,9 @@ public:
 	FUNCRIDSPLIT(omni_light)
 	FUNCRIDSPLIT(spot_light)
 	FUNCRIDSPLIT(area_light)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
 
 	FUNC2(light_set_color, RID, const Color &)
 	FUNC3(light_set_param, RID, RSE::LightParam, float)
@@ -613,6 +661,9 @@ public:
 	FUNC2(light_area_set_size, RID, const Vector2 &)
 	FUNC2(light_area_set_normalize_energy, RID, bool)
 	FUNC2(light_area_set_texture, RID, RID)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
 
 	/* PROBE API */
 
@@ -723,11 +774,15 @@ public:
 
 	FUNCRIDSPLIT(particles)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(particles_set_mode, RID, RSE::ParticlesMode)
 	FUNC2(particles_set_emitting, RID, bool)
 	FUNC1R(bool, particles_get_emitting, RID)
 	FUNC2(particles_set_amount, RID, int)
 	FUNC2(particles_set_amount_ratio, RID, float)
+	FUNC2(particles_set_active_amount, RID, int)
 	FUNC2(particles_set_lifetime, RID, double)
 	FUNC2(particles_set_one_shot, RID, bool)
 	FUNC2(particles_set_pre_process_time, RID, double)
@@ -765,6 +820,9 @@ public:
 	FUNC2(particles_set_emission_transform, RID, const Transform3D &)
 	FUNC2(particles_set_emitter_velocity, RID, const Vector3 &)
 	FUNC2(particles_set_interp_to_end, RID, float)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
 
 	/* PARTICLES COLLISION */
 
@@ -818,6 +876,10 @@ public:
 	/* CAMERA API */
 
 	FUNCRIDSPLIT(camera)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC4(camera_set_perspective, RID, float, float, float)
 	FUNC4(camera_set_orthogonal, RID, float, float, float)
 	FUNC5(camera_set_frustum, RID, float, Vector2, float, float)
@@ -827,6 +889,9 @@ public:
 	FUNC2(camera_set_camera_attributes, RID, RID)
 	FUNC2(camera_set_compositor, RID, RID)
 	FUNC2(camera_set_use_vertical_aspect, RID, bool)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
 
 	/* OCCLUDER */
 	FUNCRIDSPLIT(occluder)
@@ -863,7 +928,14 @@ public:
 	FUNC2(viewport_set_texture_mipmap_bias, RID, float)
 	FUNC2(viewport_set_anisotropic_filtering_level, RID, RSE::ViewportAnisotropicFiltering)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(viewport_set_update_mode, RID, RSE::ViewportUpdateMode)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
+
 	FUNC1RC(RSE::ViewportUpdateMode, viewport_get_update_mode, RID)
 
 	FUNC1RC(RID, viewport_get_render_target, RID)
@@ -954,6 +1026,8 @@ public:
 	FUNC3(sky_set_reprojection_layer, RID, const Vector3 &, float)
 	FUNC4R(Ref<Image>, sky_bake_panorama, RID, float, bool, const Size2i &)
 	FUNC5(sky_bake_panorama_async, RID, float, bool, const Size2i &, const Callable &)
+	FUNC3(shader_prepare_replacement, RID, RID, const Callable &)
+	FUNC4(shader_prepare_for_mesh, RID, RID, bool, const Callable &)
 
 	/* ENVIRONMENT */
 
@@ -1065,6 +1139,9 @@ public:
 	FUNC3(mesh_set_parts_ray_planes, RID, RID, float)
 	FUNC3(mesh_set_parts_ray_cards, RID, RID, float)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(instance_set_base, RID, RID)
 	FUNC2(instance_set_scenario, RID, RID)
 	FUNC2(instance_set_layer_mask, RID, uint32_t)
@@ -1117,6 +1194,9 @@ public:
 	FUNC2RC(Variant, instance_geometry_get_shader_parameter_default_value, RID, const StringName &)
 	FUNC2C(instance_geometry_get_shader_parameter_list, RID, List<PropertyInfo> *)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
+
 	FUNC3R(TypedArray<Image>, bake_render_uv2, RID, const TypedArray<RID> &, const Size2i &)
 	FUNC4R(PackedByteArray, bake_render_area_light_atlas, const TypedArray<RID> &, const TypedArray<Rect2> &, const Size2i &, int)
 
@@ -1129,6 +1209,9 @@ public:
 #define server_name RSG::canvas
 
 	/* CANVAS (2D) */
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
 
 	FUNCRIDSPLIT(canvas)
 	FUNC3(canvas_set_item_mirroring, RID, RID, const Point2 &)
@@ -1268,6 +1351,9 @@ public:
 
 	FUNC1R(Rect2, _debug_canvas_item_get_rect, RID)
 
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
+
 	/* GLOBAL SHADER UNIFORMS */
 
 #undef server_name
@@ -1279,7 +1365,15 @@ public:
 	FUNC3(global_shader_parameter_add, const StringName &, RSE::GlobalShaderParameterType, const Variant &)
 	FUNC1(global_shader_parameter_remove, const StringName &)
 	FUNC0RC(Vector<StringName>, global_shader_parameter_get_list)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push_lazy
+
 	FUNC2(global_shader_parameter_set, const StringName &, const Variant &)
+
+#undef SERVER_COMMAND_PUSH
+#define SERVER_COMMAND_PUSH push
+
 	FUNC2(global_shader_parameter_set_override, const StringName &, const Variant &)
 	FUNC2(global_shader_parameter_set_region, const StringName &, const Rect2 &)
 	FUNC1RC(RSE::GlobalShaderParameterType, global_shader_parameter_get_type, const StringName &)

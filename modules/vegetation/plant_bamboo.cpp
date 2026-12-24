@@ -294,6 +294,8 @@ void PlantGenerator::_build_bamboo() {
 			// The branches bow under their leaves, so the sprays hang (drawn from photographs).
 			const float droop = _rand(1.0f, 1.6f);
 			const LocalVector<Transform3D> bf = _stem_frames(bb, blen, droop, 6);
+			// The branch, its twigs and their leaves move as the culm does at their node.
+			wind_joint = CLAMP(nf.origin.y / height, 0.0f, 1.0f);
 			(void)_add_stem(bb, blen, r0 * (bi == 0 ? 0.17f : 0.12f), r0 * 0.05f, droop, 6, 0.3f);
 			// Phyllostachys branches rebranch densely: a branchlet at every few centimetres, many forking again.
 			const int twigs = MAX(3, int(la_gain * blen / _rand(0.02f, 0.03f)));
@@ -327,6 +329,7 @@ void PlantGenerator::_build_bamboo() {
 				tw.branch_y = at.basis.get_column(1);
 				tw.tl = tl;
 				tw.u = u;
+				tw.wind = wind_joint;
 				tw.area = _builder_area(builders[SURFACE_LEAF], mark[SURFACE_LEAF][1]);
 				twig_sites.push_back(tw);
 				for (int sf = 0; sf < SURFACE_MAX; sf++) {
@@ -344,14 +347,17 @@ void PlantGenerator::_build_bamboo() {
 		}
 	}
 	if (bamboo_parts) {
+		wind_joint = 1.0f; // The prototypes': each record scales it by its own node's weight.
 		_bamboo_parts(twig_sites);
 	}
 	// The culm's own tip: a last spray of leaves.
 	const Transform3D &top = rings[rings.size() - 1];
+	wind_joint = CLAMP(top.origin.y / height, 0.0f, 1.0f);
 	Vector3 to = top.basis.get_column(2);
 	to.y = 0.0f;
 	leaf_fan(top, to.length_squared() > 1e-6f ? to.normalized() : lean_dir, 0.8f);
 	leaf_fan(top, -(to.length_squared() > 1e-6f ? to.normalized() : lean_dir).rotated(Vector3(0, 1, 0), 0.8f), 0.7f);
+	wind_joint = -1.0f;
 	// Branches and branchlets stay green, the culm's stem colour being its pale powdery grey-green.
 	PackedColorArray &bc = builders[SURFACE_STEM].colors;
 	Color *w = bc.ptrw();
@@ -443,6 +449,9 @@ void PlantGenerator::_bamboo_parts(const LocalVector<BambooTwig> &p_twigs) {
 	const RandomPCG saved_rng = rng;
 	const uint32_t saved_serial = leaf_serial;
 	const float saved_height = plant_height;
+	LocalVector<Vector3> saved_bases;
+	saved_bases = organ_bases;
+	const int saved_organ = organ;
 	for (int pi = 0; pi < NP; pi++) {
 		Band &b = bands[pi];
 		if (b.count == 0) {
@@ -480,6 +489,12 @@ void PlantGenerator::_bamboo_parts(const LocalVector<BambooTwig> &p_twigs) {
 					b.stem = builders[SURFACE_STEM];
 				});
 		b.keep = best_area > 0.0f ? MIN(1.0f, target / best_area) : 0.0f;
+		// Grown about the origin, a twig's low leaves were taken for organs of their own on the ground (_begin_organ),
+		// with their own foot to turn about and their own sway phase: they hang on the culm, and move about its foot.
+		b.leaves.organs.resize(b.leaves.verts.size());
+		b.leaves.organs.fill(0);
+		b.stem.organs.resize(b.stem.verts.size());
+		b.stem.organs.fill(0);
 	}
 	for (int sf = 0; sf < SURFACE_MAX; sf++) {
 		builders[sf] = saved[sf];
@@ -487,6 +502,8 @@ void PlantGenerator::_bamboo_parts(const LocalVector<BambooTwig> &p_twigs) {
 	rng = saved_rng;
 	leaf_serial = saved_serial;
 	plant_height = saved_height;
+	organ_bases = saved_bases;
+	organ = saved_organ;
 	// Place them: each twig's stem from its prototype's into the plant's stems, its leaves as a record.
 	int slot[NP];
 	for (int pi = 0; pi < NP; pi++) {
@@ -516,7 +533,9 @@ void PlantGenerator::_bamboo_parts(const LocalVector<BambooTwig> &p_twigs) {
 			stems.verts.push_back(t.xform(b.stem.verts[v]));
 		}
 		stems.uvs.append_array(b.stem.uvs);
-		stems.uv2s.append_array(b.stem.uv2s);
+		for (const Vector2 &w : b.stem.uv2s) {
+			stems.uv2s.push_back(Vector2(w.x * p_twigs[k].wind, w.y));
+		}
 		stems.colors.append_array(b.stem.colors);
 		stems.organs.append_array(b.stem.organs);
 		for (Builder::Tube tube : b.stem.tubes) {
@@ -528,6 +547,7 @@ void PlantGenerator::_bamboo_parts(const LocalVector<BambooTwig> &p_twigs) {
 			stems.indices.push_back(b.stem.indices[q] + first);
 		}
 		part_protos[slot[pi]].xforms.push_back(t);
+		part_protos[slot[pi]].customs.push_back(Color(p_twigs[k].wind, 0.0f, 0.0f, 0.0f));
 	}
 }
 

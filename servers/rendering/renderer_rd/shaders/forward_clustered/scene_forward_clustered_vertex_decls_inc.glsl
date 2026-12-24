@@ -10,11 +10,11 @@ layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
 }
 cull_lists;
 
-// The view of each entry of a multi-view job's list, at the same index (single-pass shadow cascades: the cascade).
-layout(set = 1, binding = 48, std430) restrict readonly buffer CullListViews {
+// Single-pass lamps: the instance data each element's faces draw, and the face in the top byte (shadow_views.records).
+layout(set = 1, binding = 48, std430) restrict readonly buffer ShadowRecordList {
 	uint data[];
 }
-cull_list_views;
+shadow_record_list;
 
 #ifdef POINT_SIZE_USED
 #define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (VS_VERTEX_INDEX / 6) : VS_INSTANCE_INDEX)
@@ -40,7 +40,7 @@ mat4 assembly_part_rows() {
 }
 #undef INSTANCE_INDEX
 #define INSTANCE_INDEX vertex_instance_index
-#ifdef VS_IN_FRAGMENT
+#if defined(VS_IN_FRAGMENT) || defined(VS_IN_COMPUTE)
 #undef VERTEX_INDEX
 #define VERTEX_INDEX VS_VERTEX_INDEX
 #endif
@@ -58,8 +58,10 @@ mat4 assembly_part_rows() {
 #endif
 #ifdef MODE_RT_CAPTURE
 #define SHADER_IN_RT_REST rt_capture_in_rest()
+#define SHADER_IN_RT_CAGE rt_capture_in_cage()
 #else
 #define SHADER_IN_RT_REST false
+#define SHADER_IN_RT_CAGE false
 #endif
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
 #ifdef MODE_RENDER_MATERIAL
@@ -256,7 +258,11 @@ VS_OUT_FLAT(10, uint, instance_index_interp)
 #ifdef SHADOW_VIEWS_USED
 // Single-pass cascades: the cascade this vertex is drawn into, and the clip planes of its rectangle of the atlas.
 VS_OUT_FLAT(13, uint, shadow_view_interp) // 13 is vertex lighting's, never in depth; 15 on are varyings
+#ifdef VS_IN_COMPUTE
+float vs_clip_distance[4];
+#else
 out float gl_ClipDistance[4];
+#endif
 #endif
 
 #ifdef MODE_VISIBILITY_IDS

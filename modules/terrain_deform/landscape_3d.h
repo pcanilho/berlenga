@@ -248,6 +248,7 @@ private:
 	int chunk_quads = 64;
 	int lod_levels = 5;
 	real_t lod_error = 1.0;
+	real_t lod_error_now = 1.0; // lod_error at the quality level's scale (_read_lod_quality())
 	real_t cliff_relief = 0.6; // m, rock ledges built into faces steeper than about 50 degrees at the finest level (0 = off)
 	real_t terracette_relief = 1.0; // share of the grazing terracettes' steps drawn (WorldContracts::terracette_at; 0 = off)
 	real_t bank_relief = 0.8; // m, slump scarps and lobes on banks of about 40 to 55 degrees at the finest level (0 = off)
@@ -256,6 +257,10 @@ private:
 	// scene owns it (the first that draws a TerrainMaterial3D).
 	Ref<TerrainVirtualTexture> virtual_texture;
 	uint64_t vt_heights_frame = 0;
+	bool vt_heights_dirty = true; // a chunk's height range may have changed since the pages last read them
+	Vector2 vt_heights_lift; // the node's height and the relief they were read with
+	Vector2 vt_ranges_lift; // the same, for vt_ranges_stale
+	bool vt_ranges_stale = true; // the same, for the ranges the pages keep of the heights under them
 	Vector3 vt_grid_origin; // the grid's first point in world xz, and the node's y
 	static void _vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo, float &r_hi, float *r_side_lo, float *r_side_hi, uint8_t &r_face);
 	Ref<Material> vt_material; // the material the pages were baked with
@@ -468,11 +473,23 @@ private:
 	Vector2 relief_origin = Vector2(1e30, 1e30);
 	uint64_t relief_key = 0;
 	// A touch-up (_refresh_area) redraws only its area of both maps: relief_dirty (landscape space) covers the chunk
-	// generations relief_dirty_gens, from the maps built at relief_gens. Any other change redraws them whole.
+	// generations relief_dirty_gens, from the maps built at relief_gens. A step of the camera draws only the rows and
+	// columns the maps come onto. Any other change redraws them whole.
 	Rect2 relief_dirty;
 	uint64_t relief_gens = 0;
 	uint64_t relief_dirty_gens = 0;
 	Vector<uint8_t> relief_data; // RG16F texels, kept for the redraws
+	// The rows and columns of the next step, drawn over many frames while the map of the last step stays in use: their
+	// texels in the order of relief_next_areas. Good for relief_next_key alone.
+	static constexpr real_t RELIEF_STEP = 16.0;
+	static constexpr int RELIEF_FRAME_TEXELS = 256;
+	Vector2 relief_next_origin = Vector2(1e30, 1e30);
+	uint64_t relief_next_key = 0;
+	LocalVector<Rect2i> relief_next_areas;
+	LocalVector<uint16_t> relief_next;
+	int relief_next_done = 0;
+	void _relief_texel(const Vector2 &p_origin, int p_x, int p_z, uint16_t *r_texel) const;
+	bool _relief_step(const Vector2 &p_origin, const Vector2i &p_move, uint64_t p_key, const Vector2 &p_camera);
 	Vector<uint8_t> cliff_data; // R8 texels
 	Vector<float> cliff_foot;
 	Vector2 cliff_org = Vector2(1e30, 1e30);
@@ -481,6 +498,7 @@ private:
 	bool relief_published = false;
 	bool relief_registered = false;
 	void _update_relief_map(const Vector3 &p_camera);
+	void _unpublish_relief_map();
 	void _clear_relief_map();
 	// p_steps: the terracettes' too. r_drawn: the drawn face point the relief pushes out to (landscape space) and its
 	// metres up per metre out (tan slope), for the recess; r_drawn_tan 0 where no relief reaches.
@@ -493,8 +511,11 @@ private:
 	Ref<ImageTexture> cliff_map_texture;
 	Ref<ImageTexture> cliff_foot_texture; // terrain_cliff_foot_map: the foot's height under each cliff texel
 	bool cliff_map_published = false;
-	void _update_cliff_map(const Vector2 &p_center, const Rect2 &p_dirty = Rect2()); // p_dirty: only there (landscape space)
+	// p_keep: the ground changed only in p_dirty (landscape space, empty for nowhere) since the map was drawn.
+	void _update_cliff_map(const Vector2 &p_center, bool p_keep, const Rect2 &p_dirty);
+	void _unpublish_cliff_map();
 	void _clear_cliff_map();
+	Array _get_relief_maps() const; // both maps' origins and texels, for tests
 	void _clear_stand_map();
 	// cliff_relief and the grid for meshes drawn over the landscape with the terrain material that carry no relief
 	// data of their own (GroundSurface3D's patch): global terrain_cliff_relief = (metres, grid spacing, grid origin),
@@ -740,6 +761,8 @@ private:
 	void _apply_material();
 	void _evict(bool p_all);
 	Camera3D *_camera() const;
+	bool _read_lod_quality();
+	int _triangles_in_view() const;
 	bool _pick_lods(const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height);
 	void _set_chunk_mesh(int p_chunk, int p_level, int p_mask);
 	void _measure_task(uint32_t p_index, void *p_userdata);

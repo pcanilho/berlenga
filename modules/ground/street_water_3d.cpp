@@ -86,7 +86,7 @@ void StreetWater3D::set_resolution(int p_v) {
 	if (v != resolution) {
 		resolution = v;
 		placed = false;
-		shifted_cells = Vector2i();
+		_forget_readback();
 	}
 }
 
@@ -95,7 +95,7 @@ void StreetWater3D::set_cell(float p_v) {
 	if (v != cell) {
 		cell = v;
 		placed = false;
-		shifted_cells = Vector2i();
+		_forget_readback();
 	}
 }
 
@@ -203,8 +203,19 @@ float StreetWater3D::get_depth_at(const Vector3 &p_world_position) const {
 	return MAX(Math::half_to_float(h), 0.0f);
 }
 
-void StreetWater3D::_rt_on_readback(const PackedByteArray &p_data, int p_n, Vector2i p_origin, float p_cell) {
+// The window is laid out anew: the map read back, and any still on its way, no longer says where its cells lie.
+void StreetWater3D::_forget_readback() {
 	MutexLock lock(readback_mutex);
+	shifted_cells = Vector2i();
+	rb_layout++;
+	rb_n = 0;
+}
+
+void StreetWater3D::_rt_on_readback(const PackedByteArray &p_data, int p_n, Vector2i p_origin, float p_cell, int p_layout) {
+	MutexLock lock(readback_mutex);
+	if (p_layout != rb_layout) {
+		return;
+	}
 	rb_data = p_data;
 	rb_n = p_n;
 	rb_origin = p_origin;
@@ -488,10 +499,12 @@ void StreetWater3D::_frame(double p_delta) {
 	if (readback) {
 		last_readback = clock;
 	}
-	rs->call_on_render_thread(callable_mp(this, &StreetWater3D::_rt_frame).bind(n, records, items, loads, readback ? 1 : 0, origin + shifted_cells, cell));
+	rs->call_on_render_thread(callable_mp(this, &StreetWater3D::_rt_frame).bind(n, records, items, loads, readback ? 1 : 0, origin + shifted_cells, cell, rb_layout));
 
-	if (map->get_texture_rd_rid() != tex_map && tex_map.is_valid()) {
-		map->set_texture_rd_rid(tex_map);
+	const RID newest = tex_map;
+	if (map->get_texture_rd_rid() != newest && newest.is_valid()) {
+		map->set_texture_rd_rid(newest);
+		rs->call_on_render_thread(callable_mp(this, &StreetWater3D::_rt_free_old_maps).bind(newest));
 	}
 	const Vector4 window = get_water_window();
 	const Transform3D node_inv = _frame_node_xform().affine_inverse();
@@ -509,7 +522,7 @@ void StreetWater3D::_frame(double p_delta) {
 }
 
 // Render thread.
-void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const PackedFloat32Array &p_items, const PackedFloat32Array &p_loads, int p_readback, Vector2i p_origin, float p_cell) {
+void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const PackedFloat32Array &p_items, const PackedFloat32Array &p_loads, int p_readback, Vector2i p_origin, float p_cell, int p_layout) {
 	RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
 	if (!rd || rt_failed) {
 		return;
@@ -533,11 +546,14 @@ void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const P
 	}
 	bool remake = false;
 	if (p_n != rt_n) {
-		for (RID *r : { &buf_state, &buf_flux, &tex_map }) {
+		for (RID *r : { &buf_state, &buf_flux }) {
 			if (r->is_valid()) {
 				rd->free_rid(*r);
 				*r = RID();
 			}
+		}
+		if (tex_map.is_valid()) {
+			old_maps.push_back(tex_map); // map still shows it: _rt_free_old_maps().
 		}
 		buf_state = rd->storage_buffer_create(p_n * p_n * 16);
 		buf_flux = rd->storage_buffer_create(p_n * p_n * 16);
@@ -597,9 +613,27 @@ void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const P
 	}
 	rd->compute_list_end();
 	if (p_readback) {
-		rd->texture_get_data_async(tex_map, 0, callable_mp(this, &StreetWater3D::_rt_on_readback).bind(p_n, p_origin, p_cell));
+		rd->texture_get_data_async(tex_map, 0, callable_mp(this, &StreetWater3D::_rt_on_readback).bind(p_n, p_origin, p_cell, p_layout));
 	}
 	RENDER_TIMESTAMP("< Street water");
+}
+
+// Frees the maps older than p_shown once map shows that one: freed earlier, they would take its texture with them. A newer
+// one stays, as the main thread may be about to show it.
+void StreetWater3D::_rt_free_old_maps(RID p_shown) {
+	RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
+	const int64_t at = old_maps.find(p_shown);
+	if (!rd || (at < 0 && p_shown != tex_map)) {
+		return;
+	}
+	const uint32_t older = at < 0 ? old_maps.size() : uint32_t(at);
+	for (uint32_t i = 0; i < older; i++) {
+		rd->free_rid(old_maps[i]);
+	}
+	for (uint32_t i = older; i < old_maps.size(); i++) {
+		old_maps[i - older] = old_maps[i];
+	}
+	old_maps.resize(old_maps.size() - older);
 }
 
 void StreetWater3D::_rt_free() {
@@ -607,6 +641,7 @@ void StreetWater3D::_rt_free() {
 	if (!rd) {
 		return;
 	}
+	_rt_free_old_maps(tex_map);
 	for (RID *r : { &buf_state, &buf_flux, &tex_map, &buf_items, &buf_load }) {
 		if (r->is_valid()) {
 			rd->free_rid(*r);
@@ -634,6 +669,7 @@ void StreetWater3D::_release() {
 	}
 	placed = false;
 	MutexLock lock(readback_mutex);
+	rb_layout++; // One still being read back is not of the water the node comes back with.
 	rb_n = 0;
 	rb_data.clear();
 }

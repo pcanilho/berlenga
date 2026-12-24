@@ -58,7 +58,10 @@ GroundHeightQuery GroundHeightQuery::make(const Node3D *p_from, const NodePath &
 	return q;
 }
 
-float GroundHeightQuery::height(Vector3 p_position) const {
+float GroundHeightQuery::height(Vector3 p_position, float *r_relief) const {
+	if (r_relief) {
+		*r_relief = 0.0f;
+	}
 	const Vector3 p(p_position.x, y0, p_position.z);
 	float h = Math::NaN;
 	bool edited = edited_source;
@@ -86,7 +89,11 @@ float GroundHeightQuery::height(Vector3 p_position) const {
 		if (const WorldGround *wg = WorldContracts::ground()) {
 			// relief_at's x carries the run-time edits (Landscape3D.edit_heights) over the generated heightfield.
 			if (relief) {
-				h += (float)wg->relief_at(p).x - (edited ? wg->edit_at(p) : 0.0f);
+				const float rl = (float)wg->relief_at(p).x;
+				h += rl - (edited ? wg->edit_at(p) : 0.0f);
+				if (r_relief) {
+					*r_relief = rl;
+				}
 			} else if (!edited) {
 				h += wg->edit_at(p);
 			}

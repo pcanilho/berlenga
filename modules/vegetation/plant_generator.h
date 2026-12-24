@@ -46,7 +46,7 @@ public:
 	static bool can_make_impostor(const Ref<Mesh> &p_mesh);
 	// make_impostor() whose light is filtered over the leaves' spread of normals (a crown far off, seen as many
 	// leaves to a pixel), for HLOD's tree impostors; the plain one keeps the vegetation fields' look.
-	static Ref<ArrayMesh> make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light);
+	static Ref<ArrayMesh> make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light, bool p_compressed = false);
 	// Bakes the mesh's parts onto three crossed opacity-micromap planes, the path tracer's last level of the plant, and
 	// sets them on the mesh (ArrayMesh.ray_planes, ray_planes_error). False when it has no parts or they can't be read.
 	static bool add_ray_planes(const Ref<ArrayMesh> &p_mesh, int p_size = 256);
@@ -55,8 +55,24 @@ public:
 	// across, are each baked onto three crossed planes; sets ArrayMesh.ray_cards and ray_cards_error. False when it has
 	// no parts, they can't be read, or the cards would not trace under half of the parts' triangles.
 	static bool add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, int p_atlas_size = 0);
+	// Whether this run can path trace, and so whether add_ray_planes() and add_ray_cards() are worth their bake: Forward+
+	// on a device that traces rays, or with no device at all (a headless bake for another computer).
+	static bool wants_ray_proxies();
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
+	static constexpr float LEAN_MAX = 1.3f; // plant_pose(): the most a part turns about its foot (rad)
+	static float get_part_lean(const Ref<Mesh> &p_part);
+	// Works out what both bounds need of the mesh and keeps it as its metadata, so they never read the mesh back from
+	// the GPU: from its surfaces' arrays while the caller still has them, else from one read here.
+	static void prime_sway(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
+	// The boxes get_pose_aabb() answers from, from its surfaces' arrays (prime_sway() calls it) or its shadow mesh's, added
+	// to what the mesh has.
+	static void prime_pose_boxes(const Ref<Mesh> &p_mesh, const TypedArray<Array> &p_arrays);
+	static AABB get_pose_aabb(const Ref<Mesh> &p_mesh, float p_distance = -1.0f);
+	// How far the plant shader follows heaved and dented ground, in metres (plant_pose()): GroundSurface3D's deepest mud,
+	// and a higher rim than a wheel or a dig throws up. The culling boxes allow for the same.
+	static constexpr float GROUND_LIFT = 0.5f;
+	static constexpr float GROUND_SINK = 3.0f;
 	// Streamed pages for a plant mesh (geometry streaming on): its foliage hierarchy, with the leaf cards kept out of
 	// the simplification and dropped by the card reduction's own rule while the material runs it.
 	static void set_cluster_foliage(const Ref<Mesh> &p_mesh);
@@ -284,6 +300,7 @@ private:
 		PackedVector3Array normals;
 		PackedVector2Array uvs;
 		PackedVector2Array uv2s; // x: wind weight (0 at the root, 1 at the tips), y: the organ's base, packed (generate()).
+		float lean = 0.0f; // _level_lean(), for the levels of detail.
 		PackedInt32Array organs; // Per vertex: the basal organ it belongs to (0: the plant as a whole).
 		PackedColorArray colors; // Ambient occlusion guess, multiplies the albedo.
 		PackedInt32Array indices;
@@ -317,8 +334,13 @@ private:
 	};
 	static bool _card_triangle(const Builder &p_builder, const LocalVector<int> &p_tris, const LocalVector<int> &p_verts, int p_pivot, float p_max_error, float p_roll, CardSurface::Added &r_added, float &r_error);
 	bool _card_lods(const Builder &p_builder, CardSurface &r_cards) const;
+	struct CardBlades;
+	static int _card_row_lods(const CardBlades &p_blades, int p_indices, float p_until, const LocalVector<int> &p_flat, const LocalVector<int> &p_flat_start, const LocalVector<float> &p_flat_errors, CardSurface &r_cards);
 	static Ref<ArrayMesh> _ray_proxy(const Ref<ImporterMesh> &p_mesh, float &r_feature_size);
-	static Dictionary _feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes);
+	static Dictionary _feature_lods(Array &r_arrays, const LocalVector<Builder::Tube> &p_tubes, float p_lean);
+	Vector2 _wind_bend() const;
+	float _stiffness() const;
+	float _level_lean() const;
 	// Shadow-only levels for the mesh's shadow mesh (leaves and stems merged sideways to the shadow texel).
 	static Ref<ArrayMesh> _shadow_texel_mesh(const Ref<ImporterMesh> &p_im, const Ref<ArrayMesh> &p_mesh);
 		enum Surface {
@@ -359,6 +381,14 @@ private:
 	Transform3D _frame_at(const LocalVector<Transform3D> &p_frames, float p_s) const;
 	void _add_stem_along(const LocalVector<Transform3D> &p_frames, float p_r0, float p_r1, float p_wind_base, Surface p_surface = SURFACE_STEM);
 	void _add_grass_tuft(int p_blades, float p_length_min, float p_length_max, float p_width_min, float p_width_max, float p_spread);
+	// A part hung on a stem takes the stem's weight where it attaches, all of it (-1: its own, from its base weight to 1
+	// at its tip): the main bend turns every vertex about the organ's foot by lean times weight, so a part whose
+	// weight differs from its stem's at the joint comes off it, and one whose weight rises along it is drawn out. A
+	// child takes its parent's motion at the joint (Pivot Painter 2, SpeedTree); its own flutter comes on top.
+	float wind_joint = -1.0f;
+	float _wind_weight(float p_base, float p_t) const {
+		return wind_joint >= 0.0f ? wind_joint : MIN(1.0f, p_base + (1.0f - p_base) * p_t);
+	}
 	Transform3D _add_stem(const Transform3D &p_base, float p_length, float p_r0, float p_r1, float p_bend, int p_segments, float p_wind_base, Surface p_surface = SURFACE_STEM);
 	void _add_head(Surface p_surface, const Transform3D &p_base, float p_radius, float p_height, const Color &p_tint = Color(1, 1, 1), int p_rings = 4, int p_sectors = 10);
 	void _add_ray_flower(const Transform3D &p_top, float p_radius, int p_rays, const Leaf &p_petal);
@@ -620,6 +650,7 @@ private:
 		float old_share = 0.0f; // Last year's dead fronds still lying there, as a share of the fronds.
 		float old_lodge = 1.0f;
 	};
+	void _join_wind(); // Every part takes the wind weight of the stem it hangs on, where it hangs (wind_joint).
 	void _drought_cure(); // Summer drought: the open-ground herbs cure (vertex alpha) by the season's soil water.
 	// Instanced parts (docs/ideas/instanced-parts-grass-bamboo.md): a plant's repeated leafy sub-parts grown once as
 	// prototypes (leaves, plant space unscaled) and placed by transform, set by a builder (_build_bamboo) and assembled
@@ -627,6 +658,7 @@ private:
 	struct PartProto {
 		Builder leaves;
 		LocalVector<Transform3D> xforms;
+		LocalVector<Color> customs; // r: the wind weight of the stem where the record's twig hangs (wind_joint).
 	};
 	LocalVector<PartProto> part_protos;
 	bool bamboo_parts = true;
@@ -634,12 +666,14 @@ private:
 		Transform3D tb; // Its base frame (z along it).
 		Vector3 side, branch_y;
 		float tl = 0.0f, u = 0.0f;
+		float wind = 0.0f; // The culm's wind weight at the node its branch leaves (wind_joint).
 		float area = 0.0f; // Its grown leaves' area (plant space, unscaled).
 	};
 	void _bamboo_parts(const LocalVector<BambooTwig> &p_twigs);
 	static float _builder_area(const Builder &p_b, int p_from_index = 0); // Its triangles' area from that index on.
 	Ref<ArrayMesh> _assemble_mesh(TypedArray<Array> *r_arrays);
 	Ref<ArrayMesh> _assemble_with_parts();
+	void _mark_one_organ(const Ref<ArrayMesh> &p_mesh, const TypedArray<Array> &p_arrays);
 	FrondSeason _frond_season(float p_emerge, float p_unroll, float p_onset, float p_span) const;
 	// A flowering stem's stage. Without a season the builder's own draw decides (in seed or in flower).
 	// r_dead: how far a stem in seed has died back (0 green, 1 a standing dead stalk).
@@ -656,6 +690,12 @@ private:
 	HashMap<uint64_t, TextureSet> texture_cache;
 	LeafTexture _leaf_texture_spec(bool p_petal) const;
 	TextureSet _bake_leaf_texture(const LeafTexture &p_spec, uint32_t p_seed) const;
+	enum PlantTexture {
+		PLANT_TEXTURE_ALBEDO,
+		PLANT_TEXTURE_NORMAL,
+		PLANT_TEXTURE_BACKLIGHT,
+	};
+	static Ref<ImageTexture> _shared_plant_texture(const Ref<Image> &p_image, PlantTexture p_kind);
 	TextureSet _bake_moss_texture(uint32_t p_seed) const;
 
 protected:
@@ -717,6 +757,8 @@ public:
 	// Whether the mesh is a generated plant (its first surface drawn with the plant shader).
 	static bool is_plant_mesh(const Ref<Mesh> &p_mesh);
 	static Ref<Shader> shared_parts_shader(const Ref<Shader> &p_loaded); // The live parts shader for a loaded one's code.
+	// The live copy of a baked leaf or moss texture that came with a loaded set; null for any other texture.
+	static Ref<Texture2D> shared_texture_for_loaded(const Ref<Texture2D> &p_loaded);
 	static Ref<ArrayMesh> flatten_parts(const Ref<Mesh> &p_mesh); // Its instanced parts laid out as plain surfaces.
 	// Each part's first records only, area kept; r_arrays (optional) gets each surface's arrays as built, so a caller can
 	// read them without a read-back from the rendering server.

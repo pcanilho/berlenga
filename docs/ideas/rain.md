@@ -77,6 +77,21 @@ K = We Oh^-0.4 is over 2,100, a Worthington jet on water, otherwise nothing. The
 the air: extinction from the same drop sizes (geometric optics, Q = 2), about 1.5 per km at
 10 mm/h, set on the weather's haze.
 
+What falls is what costs (24 Dec 2026). The box holds the most drops ever drawn (200,000), and every one used to be
+simulated, drawn and, path traced, rebuilt into the ray structures each frame, hidden or not. GPU particle systems
+elsewhere run their live count only: Niagara keeps a GPU instance count for its dispatches and draws
+([FNiagaraGPUInstanceCountManager](https://dev.epicgames.com/documentation/unreal-engine/API/Plugins/Niagara/FNiagaraGPUInstanceCountManager)),
+and NVIDIA's ray tracing advice is to rebuild a particle BLAS each frame with the live count rather than carry dead
+particles as degenerate triangles
+([best practices](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/)). Here the
+processor already knows the count, from the rain rate, so nothing is read back or sorted: the drops are numbered in
+the order they show, and `GPUParticles3D.active_amount` cuts the simulation, the draw and the BLAS to the first ones
+(`particle_share.h`, in 64 steps). With no rain that is one drop. It
+grows with the rate only in the faintest drizzle, since above about 0.04 mm/h every drop shows and only their size and
+speed change; snow's flakes follow its rate throughout (0.3 mm/h draws 9,375 of 120,000). SnowFall3D's flakes and blowing snow do the same; drips sleep when nothing drips. A
+drop that wakes starts anew, spread between the ground and the top of the box, so a sudden downpour does not land all
+at once. One hidden particle always runs, which keeps the shaders, buffers and hit groups ready for the first drop.
+
 ## Step 3: rivers and lakes rise
 
 PhysXRiver3D `rain_response` (on): every 10 s it reads WeatherRunoff3D's discharge at its upstream
@@ -98,6 +113,19 @@ Built: the weather map keeps C per cell (`get_canopy_*`). RainFall3D drips from 
 their drip rate and from eaves it finds by casting down a grid round the camera (roofs with open sky
 above and drop below), the eaves draining a roof store over `roof_drain_time`. The drips keep falling
 after the rain stops, as under real trees.
+
+## The shelter while nothing falls (24 Dec)
+
+The shelter height field is the scene under it drawn from above. While its camera stands still the renderer keeps what
+does not move; a camera that walks sees another field every frame, so every plant under the 32 m of the rain's and the
+16 m of the snow's was drawn whole again, twice a frame, in dry weather too. OpenMW's precipitation occlusion map is drawn
+only while a weather particle system is active (its merge request 1328), and so is this one now: with nothing in the air
+the field stays where it was, hidden from other particles, and moves to the camera and is drawn before the particles of the
+first frame that has any. `docs/bench/rain/shelter_test.gd` starts rain and snow after a dry walk to a roof the field never
+saw. PERF_FEATURES counts `height_field_draws`, `height_field_ktris` and `shelter_idle`.
+
+Next, for a walk in rain: scroll the field and draw only the strip that comes in, as Unreal's virtual shadow map clipmaps
+render only the pages the camera's move reveals, with the plants' lighter levels.
 
 ## Step 4b: rain and drips on moving bodies (built 23 Nov; Paulo: PhysX for rain)
 

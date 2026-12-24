@@ -32,8 +32,11 @@ if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
 	Uint32Buffer rt_cage_table = Uint32Buffer(rt_cage_base + uint64_t(rt_cage_row) * 4ul);
 	rt_instance_record = rt_cage_table.v[0];
 	// Tet entries shared across MultiMeshes hold no record address: the copy's MultiMesh comes from its source slot,
-	// whose address follows the per-record sources.
-	if (rt_geom.instance_data_address == 0ul && rt_cage_records.w != 0u) {
+	// whose address follows the per-record sources. Only the cage pass writes those slots, and every such entry's layout
+	// names a colour or INSTANCE_CUSTOM. An entry of the MultiMesh record pass has no address when its MultiMesh has
+	// neither: its slot was never written, and the address read through it lay up to 32 GB past the table.
+	bool rt_cage_fields = (rt_geom.instance_data_layout & 0xFFFF00u) != 0xFFFF00u;
+	if (rt_geom.instance_data_address == 0ul && rt_cage_fields && rt_cage_records.w != 0u) {
 		uint rt_cage_source = Uint32Buffer(rt_cage_base + (uint64_t(rt_cage_records.w) + uint64_t(rt_cage_row)) * 4ul).v[0];
 		Uint32Buffer rt_cage_address = Uint32Buffer(rt_cage_base + (uint64_t(rt_cage_records.w) * 2ul + uint64_t(rt_cage_source) * 2ul) * 4ul);
 		rt_geom.instance_data_address = uint64_t(rt_cage_address.v[1]) << 32ul | uint64_t(rt_cage_address.v[0]);
@@ -43,6 +46,14 @@ if ((rt_geom.flags & FLAG_CAGE_RECORD) != 0u) {
 // from its tile's slot. vertex() then runs on that record at rest (IN_RT_REST), with MODEL_MATRIX = node x record as
 // raster has it: the traced instance is node x record x RT_REST_TRANSFORM.
 mat4 rt_rest_shape_inverse = mat4(1.0);
+#ifdef RT_KEEP_USED
+// The values this copy keeps (RT_KEEP_0 to 2): in its capture's second block, or in its tile's rest records.
+uint64_t rt_keep_address = 0ul;
+if ((rt_geom.flags & (FLAG_CAPTURED | FLAG_REST)) == (FLAG_CAPTURED | FLAG_REST)) {
+	uint rt_keep_copy = instance_record(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
+	rt_keep_address = rt_geom.vertex_address + uint64_t(rt_geom.rest_byte_offset) + uint64_t(rt_keep_copy) * 48ul;
+}
+#endif
 #ifdef RT_REST_VARIANTS
 if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 	// The row's record names its tile's slot; its place among the tile's rows (from the slot's first record) indexes
@@ -65,8 +76,20 @@ if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 			uintBitsToFloat(uvec4(rt_rest_shape.v[4], rt_rest_shape.v[5], rt_rest_shape.v[6], rt_rest_shape.v[7])),
 			uintBitsToFloat(uvec4(rt_rest_shape.v[8], rt_rest_shape.v[9], rt_rest_shape.v[10], rt_rest_shape.v[11])), vec4(0.0, 0.0, 0.0, 1.0)));
 	rt_rest_shape_inverse = inverse(rt_shape);
+#ifdef RT_KEEP_USED
+	// After the records (16 words a copy) and the live list (one).
+	rt_keep_address = rt_rest_records + (uint64_t(rt_rest_tile.v[6] / 16u) * 17ul + uint64_t(rt_instance_record) * 12ul) * 4ul;
+#endif
 	rt_geom.flags &= ~FLAG_INSTANCE_XFORM;
 	rt_in_rest = true;
+}
+#endif
+#ifdef RT_KEEP_USED
+if (rt_keep_address != 0ul) {
+	Uint32Buffer rt_kept = Uint32Buffer(rt_keep_address);
+	rt_keep_0 = uvec4(rt_kept.v[0], rt_kept.v[1], rt_kept.v[2], rt_kept.v[3]);
+	rt_keep_1 = uvec4(rt_kept.v[4], rt_kept.v[5], rt_kept.v[6], rt_kept.v[7]);
+	rt_keep_2 = uvec4(rt_kept.v[8], rt_kept.v[9], rt_kept.v[10], rt_kept.v[11]);
 }
 #endif
 // ASSEMBLY_CUSTOM as raster gives it: a mesh part's owner record's (FLAG_ASSEMBLY), else the MultiMesh record's own.
@@ -121,8 +144,14 @@ uv2_interp = rt_uv2;
 #if defined(RT_USES_CUSTOM_ATTRIBS) && defined(RT_HIT_ATTRIBS_DECLARED)
 // CUSTOM0-3 for vertex() (raster reads them per vertex; here they are interpolated at the hit).
 {
+#ifdef RT_STAGE_CLOSEST_HIT
+	uint rt_ci0 = rt_hit_indices.x;
+	uint rt_ci1 = rt_hit_indices.y;
+	uint rt_ci2 = rt_hit_indices.z;
+#else
 	uint rt_ci0, rt_ci1, rt_ci2;
 	get_triangle_indices(rt_geom, rt_ci0, rt_ci1, rt_ci2);
+#endif
 	vec3 rt_cbary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
 	custom0_attrib = fetch_custom_attrib(rt_geom, 0u, rt_ci0, rt_ci1, rt_ci2, rt_cbary);
 	custom1_attrib = fetch_custom_attrib(rt_geom, 1u, rt_ci0, rt_ci1, rt_ci2, rt_cbary);
@@ -195,6 +224,7 @@ if ((rt_geom.flags & FLAG_REST_VARIANT) != 0u) {
 
 // Captured geometry already went through vertex(); re-running it must only produce the varyings.
 bool rt_captured = (rt_geom.flags & FLAG_CAPTURED) != 0u;
+rt_shaped_hit = rt_captured && (rt_geom.flags & FLAG_REST_VARIANT) == 0u;
 // A rested grass copy whose variant kept its vertex() inputs: the shading frame is vertex()'s own, run on the copy's
 // record at rest, as raster's rest pose has it (with its distance softening of the normal). The variant's frame mapped
 // through RT_REST_TRANSFORM would not be: that map is not orthogonal (width, view-facing shear), and the variant was
@@ -204,6 +234,12 @@ vec3 rt_captured_vertex = vertex;
 #ifdef RT_HIT_ATTRIBS_DECLARED
 // The hit point is already displaced: give vertex() the rest pose raster gives it, when the capture kept it
 // (shaders whose varyings, UV, UV2 or COLOR outlive vertex()). Otherwise vertex() sees the displaced point.
+#ifdef RT_KEEP_USED
+// No inputs were kept: vertex() has the values above instead.
+#if defined(RT_REST_VARIANTS) && !(defined(RT_HIT_WORK) && RT_HIT_WORK == 4)
+rt_rest_frame = rt_captured && (rt_geom.flags & FLAG_REST_VARIANT) != 0u;
+#endif
+#else
 if (rt_captured) {
 	vec3 rt_rest_vertex;
 	TBNResult rt_rest_tbn;
@@ -221,9 +257,14 @@ if (rt_captured) {
 			tangent = normalize(rt_ixf_inv3 * tangent);
 			binormal = normalize(rt_ixf_inv3 * binormal);
 		}
+#if defined(RT_REST_VARIANTS) && !(defined(RT_HIT_WORK) && RT_HIT_WORK == 4)
+		// Compiled in only where it can be true: it hands vertex()'s normal on, which keeps the whole of a vertex() in
+		// every hit shader that has it (BERLENGA_PT_HIT_WORK 4 times a hit without the material).
 		rt_rest_frame = (rt_geom.flags & FLAG_REST_VARIANT) != 0u;
+#endif
 	}
 }
+#endif // RT_KEEP_USED
 #endif
 
 // Run vertex shader (computes varyings, may modify built-ins).
@@ -269,6 +310,15 @@ light_vertex = vertex;
 
 // A call so that `discard` (rewritten to `return`) only exits the fragment code.
 rt_run_fragment_shader();
+
+#ifdef RT_STAGE_CLOSEST_HIT
+// The cheap build of the material cannot shade this hit: the raygen traces it again with the whole shader. Nothing has
+// been written yet but the guides the whole shader writes again, and the payload is as it came but for hit_t.
+if (RT_CHEAP_HIT_GROUP && needs_full_hit) {
+	payload.hit_t = -FULL_HIT_SCALE * gl_HitTEXT;
+	return;
+}
+#endif
 
 #if defined(PAGE_FEEDBACK_USED) && defined(RT_STAGE_CLOSEST_HIT)
 // Page feedback, as the raster colour pass writes it (scene_forward_clustered.glsl): one pixel of each 8 x 8 cell, a

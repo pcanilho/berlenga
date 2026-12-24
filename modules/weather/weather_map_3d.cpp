@@ -42,6 +42,8 @@
 #include "servers/physics_3d/physics_server_3d.h"
 #include "servers/rendering/rendering_server.h"
 
+#include "modules/world/wide_float.h"
+
 #include <cmath>
 
 WeatherMap3D *WeatherMap3D::active = nullptr;
@@ -106,6 +108,7 @@ void WeatherMap3D::_build_gusts(bool p_keep_phases) {
 			}
 		}
 	}
+	_fill_gust_lanes();
 }
 
 float WeatherMap3D::get_sigma_u(float p_wind10) const {
@@ -122,6 +125,15 @@ float WeatherMap3D::get_eddy_share() const {
 	return Math::sqrt(v / 3.0f);
 }
 
+void WeatherMap3D::_fill_gust_lanes() {
+	for (int i = 0; i < GUST_COUNT; i++) {
+		gust_lanes.along[i] = gusts[i].k.x;
+		gust_lanes.across[i] = gusts[i].k.y;
+		gust_lanes.amplitude[i] = gusts[i].amplitude;
+		gust_lanes.phase[i] = float(gusts[i].phase);
+	}
+}
+
 Vector3 WeatherMap3D::_gust_at(Vector3 p_position, Vector2 p_mean) const {
 	const float speed = p_mean.length();
 	if (speed < 1e-3f || gust_intensity <= 0.0f) {
@@ -135,10 +147,20 @@ Vector3 WeatherMap3D::_gust_at(Vector3 p_position, Vector2 p_mean) const {
 	const Vector2 p(p_position.x, p_position.z);
 	const float a = p.dot(ea);
 	const float c = p.dot(ec);
-	float g[3] = { 0, 0, 0 };
-	for (int i = 0; i < GUST_COUNT; i++) {
-		const Gust &gu = gusts[i];
-		g[i / GUSTS_PER_AXIS] += gu.amplitude * Math::cos(gu.k.x * a + gu.k.y * c + float(gu.phase));
+	float g[3];
+	static_assert(GUSTS_PER_AXIS == 8);
+	for (int axis = 0; axis < 3; axis++) {
+		// An axis's eight waves, four at a time.
+		WideFloat sum[2];
+		for (int half = 0; half < 2; half++) {
+			const int i = axis * GUSTS_PER_AXIS + half * 4;
+			WideFloat sine, cosine;
+			(WideFloat::load(gust_lanes.along + i) * a + WideFloat::load(gust_lanes.across + i) * c + WideFloat::load(gust_lanes.phase + i)).sincos(sine, cosine);
+			sum[half] = WideFloat::load(gust_lanes.amplitude + i) * cosine;
+		}
+		float w[4];
+		(sum[0] + sum[1]).store(w);
+		g[axis] = (w[0] + w[2]) + (w[1] + w[3]);
 	}
 	const Vector2 along = p_mean / speed;
 	const Vector2 across(-along.y, along.x);
@@ -169,35 +191,49 @@ float WeatherMap3D::_patch_at(Vector2 p_xz, float p_height) const {
 // and its lattice scrolls up through itself once per turnover time, size over sigma_u, so the eddies form and fade.
 namespace {
 
-uint32_t eddy_hash(int p_x, int p_y, int p_z) {
-	const uint32_t m = WeatherMap3D::EDDY_PERIOD - 1;
-	uint32_t h = (uint32_t(p_x) & m) * 73856093u ^ (uint32_t(p_y) & m) * 19349663u ^ (uint32_t(p_z) & m) * 83492791u;
-	h ^= h >> 16u;
-	h *= 0x7feb352du;
-	h ^= h >> 15u;
-	h *= 0x846ca68bu;
-	h ^= h >> 16u;
-	return h;
+// The lattice hashed at one corner of a cell, for the three noises (and one lane over): the seeds are the lanes.
+_FORCE_INLINE_ WideFloat eddy_corner(const WideInt &p_x, const WideInt &p_y, const WideInt &p_z) {
+	WideInt h = p_x ^ p_y ^ p_z;
+	h = h ^ h.shift_right<16>();
+	h = h * WideInt::all(0x7feb352du);
+	h = h ^ h.shift_right<15>();
+	h = h * WideInt::all(0x846ca68bu);
+	h = h ^ h.shift_right<16>();
+	return WideFloat::from_int(h & WideInt::all(0xffffffu)) / 16777216.0f;
 }
 
-// Value noise with its gradient (quintic fade, Quilez's analytic derivatives), centred on 0.
-float eddy_noise(const Vector3 &p_x, int p_seed, Vector3 &r_gradient) {
-	const float fx = Math::floor(p_x.x);
-	const float fy = Math::floor(p_x.y);
-	const float fz = Math::floor(p_x.z);
-	const int ix = int(fx) + p_seed * 31;
-	const int iy = int(fy) + p_seed * 57;
-	const int iz = int(fz) + p_seed * 113;
-	const Vector3 f(p_x.x - fx, p_x.y - fy, p_x.z - fz);
+// Three value noises at one point with their gradients (quintic fade, Quilez's analytic derivatives), centred on 0.
+void eddy_noises(const Vector3 &p_x, float r_value[4], Vector3 r_gradient[3]) {
+	typedef WideFloat F;
+	const float floor_x = Math::floor(p_x.x);
+	const float floor_y = Math::floor(p_x.y);
+	const float floor_z = Math::floor(p_x.z);
+	const uint32_t ix = uint32_t(int(floor_x)), iy = uint32_t(int(floor_y)), iz = uint32_t(int(floor_z));
+	const Vector3 f(p_x.x - floor_x, p_x.y - floor_y, p_x.z - floor_z);
 	const Vector3 u = f * f * f * (f * (f * 6.0f - Vector3(15, 15, 15)) + Vector3(10, 10, 10));
 	const Vector3 du = f * f * 30.0f * (f * (f - Vector3(2, 2, 2)) + Vector3(1, 1, 1));
-	auto v = [&](int dx, int dy, int dz) { return float(eddy_hash(ix + dx, iy + dy, iz + dz) & 0xffffffu) / 16777216.0f; };
-	const float a = v(0, 0, 0), b = v(1, 0, 0), c = v(0, 1, 0), d = v(1, 1, 0);
-	const float e = v(0, 0, 1), g = v(1, 0, 1), h = v(0, 1, 1), k = v(1, 1, 1);
-	const float k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + h, k6 = a - b - e + g;
-	const float k7 = -a + b + c - d + e - g - h + k;
-	r_gradient = du * Vector3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z, k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x, k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
-	return a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z - 0.5f;
+	const WideInt mask = WideInt::all(WeatherMap3D::EDDY_PERIOD - 1);
+	const WideInt x = WideInt::all(ix) + WideInt::of(0, 31, 62, 93);
+	const WideInt y = WideInt::all(iy) + WideInt::of(0, 57, 114, 171);
+	const WideInt z = WideInt::all(iz) + WideInt::of(0, 113, 226, 339);
+	const WideInt one = WideInt::all(1);
+	const WideInt px = WideInt::all(73856093u), py = WideInt::all(19349663u), pz = WideInt::all(83492791u);
+	const WideInt x0 = (x & mask) * px, x1 = ((x + one) & mask) * px;
+	const WideInt y0 = (y & mask) * py, y1 = ((y + one) & mask) * py;
+	const WideInt z0 = (z & mask) * pz, z1 = ((z + one) & mask) * pz;
+	const F a = eddy_corner(x0, y0, z0), b = eddy_corner(x1, y0, z0), c = eddy_corner(x0, y1, z0), d = eddy_corner(x1, y1, z0);
+	const F e = eddy_corner(x0, y0, z1), g = eddy_corner(x1, y0, z1), h = eddy_corner(x0, y1, z1), k = eddy_corner(x1, y1, z1);
+	const F k1 = b - a, k2 = c - a, k3 = e - a, k4 = a - b - c + d, k5 = a - c - e + h, k6 = a - b - e + g;
+	const F k7 = b - a + c - d + e - g - h + k;
+	const F ux = F::all(u.x), uy = F::all(u.y), uz = F::all(u.z);
+	float gradient[3][4];
+	((k1 + k4 * uy + k6 * uz + k7 * uy * uz) * float(du.x)).store(gradient[0]);
+	((k2 + k5 * uz + k4 * ux + k7 * uz * ux) * float(du.y)).store(gradient[1]);
+	((k3 + k6 * ux + k5 * uy + k7 * ux * uy) * float(du.z)).store(gradient[2]);
+	for (int i = 0; i < 3; i++) {
+		r_gradient[i] = Vector3(gradient[0][i], gradient[1][i], gradient[2][i]);
+	}
+	(a + k1 * ux + k2 * uy + k3 * uz + k4 * ux * uy + k5 * uy * uz + k6 * uz * ux + k7 * ux * uy * uz - 0.5f).store(r_value);
 }
 
 // The lattice turned off the axes (an orthonormal turn, Quilez's): value noise's gradient vanishes across its lattice
@@ -205,17 +241,15 @@ float eddy_noise(const Vector3 &p_x, int p_seed, Vector3 &r_gradient) {
 const Basis EDDY_TURN(0.0f, 0.8f, 0.6f, -0.8f, 0.36f, -0.48f, -0.6f, -0.48f, 0.64f);
 
 Vector3 eddy_raw_curl(const Vector3 &p_q, float p_ramp, float p_ramp_slope) {
-	Vector3 g0, g1, g2;
-	const Vector3 t = EDDY_TURN.xform(p_q);
-	const float n0 = eddy_noise(t, 0, g0);
-	eddy_noise(t, 1, g1);
-	const float n2 = eddy_noise(t, 2, g2);
-	g0 = EDDY_TURN.xform_inv(g0);
-	g1 = EDDY_TURN.xform_inv(g1);
-	g2 = EDDY_TURN.xform_inv(g2);
+	float n[4];
+	Vector3 g[3];
+	eddy_noises(EDDY_TURN.xform(p_q), n, g);
+	const Vector3 g0 = EDDY_TURN.xform_inv(g[0]);
+	const Vector3 g1 = EDDY_TURN.xform_inv(g[1]);
+	const Vector3 g2 = EDDY_TURN.xform_inv(g[2]);
 	// curl(r psi) = r curl(psi) + grad(r) x psi, grad(r) = (0, r', 0).
 	const Vector3 curl(g2.y - g1.z, g0.z - g2.x, g1.x - g0.y);
-	return curl * p_ramp + Vector3(p_ramp_slope * n2, 0.0f, -p_ramp_slope * n0);
+	return curl * p_ramp + Vector3(p_ramp_slope * n[2], 0.0f, -p_ramp_slope * n[0]);
 }
 
 // The raw curl's spread per horizontal component, measured once over the field.
@@ -943,13 +977,25 @@ float WeatherMap3D::get_air_temperature_at(Vector3 p_position) const {
 }
 
 float WeatherMap3D::get_air_humidity_at(Vector3 p_position) const {
+	float ta;
+	float ha;
+	_air_at(p_position, get_air_dew_point(), ta, ha);
+	return ha;
+}
+
+// get_air_temperature_at() and get_air_humidity_at() together, the foehn and the cold pool read once for both.
+void WeatherMap3D::_air_at(const Vector3 &p_position, float p_dew_point, float &r_temperature, float &r_humidity) const {
 	const float dz = p_position.y - ground_height;
 	const Vector3 fo = foehn_winds ? _foehn_at(Vector2(p_position.x, p_position.z)) : Vector3();
-	if (Math::abs(dz) < 0.5f && _cold_pool_at(p_position) <= 0.0f && fo.x == 0.0f && fo.y == 0.0f) {
-		return cur_air_humidity;
+	const float pool = _cold_pool_at(p_position);
+	const float foehn = fo.x;
+	r_temperature = cur_air_temperature - 0.0065f * (p_position.y - ground_height) - pool + foehn;
+	if (Math::abs(dz) < 0.5f && pool <= 0.0f && fo.x == 0.0f && fo.y == 0.0f) {
+		r_humidity = cur_air_humidity;
+		return;
 	}
-	const float td = get_air_dew_point() - 0.0018f * dz + fo.y;
-	return CLAMP(saturation_vapour_pressure(td) / saturation_vapour_pressure(get_air_temperature_at(p_position)), 0.0f, 1.0f);
+	const float td = p_dew_point - 0.0018f * dz + fo.y;
+	r_humidity = CLAMP(saturation_vapour_pressure(td) / saturation_vapour_pressure(r_temperature), 0.0f, 1.0f);
 }
 
 float WeatherMap3D::get_air_dew_point() const {
@@ -1171,6 +1217,7 @@ void WeatherMap3D::_update_cells(double p_weather_dt) {
 	c.rain_fraction = rain_fraction(cur_air_temperature, cur_air_humidity);
 	c.air_temperature = cur_air_temperature;
 	c.air_humidity = cur_air_humidity;
+	c.dew_point = get_air_dew_point();
 	// The sun on the wet surfaces: FAO-56's clear-sky shortwave, Rso = 0.75 Ra, here on level ground with the
 	// sun's elevation (Allen et al. 1998, eq. 37).
 	// Without a sun light or a clock nothing says how much sun there is: the drying stays the air's alone.
@@ -1384,10 +1431,13 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 			r *= c.oro[i];
 		}
 		// Rain or snow by the air at the cell's own terrain height: the snow line follows the ground.
+		// Only where rain falls on the surface itself: the share is of nothing in dry weather and under a snowpack.
 		float rain_share = c.rain_fraction;
-		if (c.height && Math::is_finite(c.height[i])) {
-			const Vector3 at(p.x, c.height[i], p.y);
-			rain_share = rain_fraction(get_air_temperature_at(at), get_air_humidity_at(at));
+		if (r > 0.0f && c.dt_h > 0.0f && c.inflow[i] < 0.0f && c.height && Math::is_finite(c.height[i])) {
+			float ta;
+			float ha;
+			_air_at(Vector3(p.x, c.height[i], p.y), c.dew_point, ta, ha);
+			rain_share = rain_fraction(ta, ha);
 		}
 
 		c.wind[i * 2 + 0] = w.x;
@@ -1408,7 +1458,8 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 			const float u2 = w.length() * c.to_2m;
 			const bool radiation = c.sun || c.dew;
 			const float rn = radiation ? _net_radiation(c, Vector3(p.x, ground_height, p.y), cover) : 0.0f;
-			float evap = MAX(penman_evaporation(rn, u2, ta, rh, cur_roughness), 0.0f) * c.dt_h;
+			const float net = penman_evaporation(rn, u2, ta, rh, cur_roughness); // mm/h, < 0 condenses
+			float evap = MAX(net, 0.0f) * c.dt_h;
 			// A fire over the cell boils the surface water off: a share of its heat release (a tenth here)
 			// reaches the ground, 681 W/m2 a millimetre an hour.
 			if (c.fire && c.dt_h > 0.0f) {
@@ -1428,7 +1479,6 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 				const float ts = ta + rn / exchange;
 				c.cooling[i] = ts - ta;
 				if (c.dew && rn < 0.0f && r <= 0.01f) {
-					const float net = penman_evaporation(rn, u2, ta, rh, cur_roughness); // mm/h, < 0 condenses
 					if (net < 0.0f) {
 						const float cond = -net * c.dt_h;
 						if (ts < 0.0f) {
@@ -1552,6 +1602,7 @@ void WeatherMap3D::_advance(double p_weather_dt, double p_real_dt) {
 		Gust &g = gusts[i];
 		g.phase = Math::fmod(g.phase - double(g.k.x) * cur_wind_speed * p_real_dt, Math::TAU);
 	}
+	_fill_gust_lanes();
 }
 
 void WeatherMap3D::advance(float p_seconds) {
@@ -1783,7 +1834,7 @@ int WeatherMap3D::get_day_of_year() const {
 // moisture and z its day's mean temperature at the ground (the cured share, WorldContracts::cured_share_for_season), w
 // 1 while published. Set again when the day (or the live anomaly) moves the season.
 void WeatherMap3D::_publish_season_global() {
-	const Dictionary s = get_season();
+	const WeatherSeason::State &s = _season_now();
 	const WeatherSeason::Climate cl = _season_climate();
 	// weather_climate_july: the July mean at the reference height and the July lapse rate, for the cold summer's bare
 	// share (WorldContracts::bare_share_for_july, wc_climate_july).
@@ -1792,7 +1843,7 @@ void WeatherMap3D::_publish_season_global() {
 		july_published = jul;
 		_set_global("weather_climate_july", jul, RSE::GLOBAL_VAR_TYPE_VEC4);
 	}
-	const Vector4 v(cl.precipitation, float(s.get("soil_moisture", 1.0f)), float(s.get("temperature", 10.0f)), 1.0f);
+	const Vector4 v(cl.precipitation, float(s.soil_moisture), float(s.temperature), 1.0f);
 	if (v.is_equal_approx(climate_published)) {
 		return;
 	}
@@ -1800,7 +1851,7 @@ void WeatherMap3D::_publish_season_global() {
 	_set_global("weather_climate", v, RSE::GLOBAL_VAR_TYPE_VEC4);
 }
 
-Dictionary WeatherMap3D::get_season() {
+const WeatherSeason::State &WeatherMap3D::_season_now() {
 	const int day = get_day_of_year();
 	if (!season_cached || day != season_cache_day || Math::abs(season_anomaly - season_cache_anomaly) > 0.25f) {
 		season_cache = WeatherSeason::compute(_season_climate(), ground_height, day, season_anomaly);
@@ -1808,7 +1859,40 @@ Dictionary WeatherMap3D::get_season() {
 		season_cache_anomaly = season_anomaly;
 		season_cached = true;
 	}
-	return WeatherSeason::to_dictionary(season_cache);
+	return season_cache;
+}
+
+Dictionary WeatherMap3D::get_season() {
+	return WeatherSeason::to_dictionary(_season_now());
+}
+
+// The season's state at a height. compute() walks the year day by day (some 0.1 ms) and trees, falling seeds and leaves
+// ask again and again for the same places, so the answers are kept by day and whole metre of height (within 0.004 K)
+// until the climate changes or the live anomaly drifts as far as get_season() allows.
+WeatherSeason::State WeatherMap3D::_season_state_at(float p_height, int p_day) const {
+	const WeatherSeason::Climate c = _season_climate();
+	const int metre = int(Math::round(CLAMP(p_height, -20000.0f, 20000.0f)));
+	const Vector2i key(metre, p_day);
+	float anomaly;
+	{
+		MutexLock lock(season_heights_mutex); // Plants ask from their placing jobs too.
+		if (!(c == season_heights_climate) || Math::abs(season_anomaly - season_heights_anomaly) > 0.25f || season_heights.size() >= 4096) {
+			season_heights.clear();
+			season_heights_climate = c;
+			season_heights_anomaly = season_anomaly;
+		}
+		if (const WeatherSeason::State *known = season_heights.getptr(key)) {
+			return *known;
+		}
+		anomaly = season_heights_anomaly;
+	}
+	// Without the lock: the jobs of a first load ask for many heights at once. Two may work out the same one.
+	const WeatherSeason::State s = WeatherSeason::compute(c, float(metre), p_day, anomaly);
+	MutexLock lock(season_heights_mutex);
+	if (c == season_heights_climate && anomaly == season_heights_anomaly) {
+		season_heights.insert(key, s);
+	}
+	return s;
 }
 
 Dictionary WeatherMap3D::get_season_at_height(float p_height) const {
@@ -1822,7 +1906,7 @@ Dictionary WeatherMap3D::contract_season_at(const Vector3 &p_position, int p_day
 	if (day == get_day_of_year() && Math::abs(p_position.y - ground_height) < 25.0f) {
 		d = const_cast<WeatherMap3D *>(this)->get_season();
 	} else {
-		d = WeatherSeason::to_dictionary(WeatherSeason::compute(_season_climate(), p_position.y, day, season_anomaly));
+		d = WeatherSeason::to_dictionary(_season_state_at(p_position.y, day));
 	}
 	// The place's worst recent late frost (late_frost), for the leaves out that night.
 	if (day == get_day_of_year()) {
@@ -2011,7 +2095,10 @@ void WeatherMap3D::_notification(int p_what) {
 				_publish_season_global(); // the season's soil moisture and warmth for the ground shaders (cached by day)
 			}
 			update_accum += wdt;
-			const double period = time_scale / MAX(update_rate, 0.01f);
+			// Paced in real time, so that weather held still (time_scale 0) keeps update_rate instead of a whole
+			// update every physics step.
+			update_clock += dt;
+			const double period = 1.0 / MAX(update_rate, 0.01f);
 			WEATHER_TIMED("follow", _follow(_follow_position()));
 			{
 				const Vector3 c = _follow_position();
@@ -2024,6 +2111,8 @@ void WeatherMap3D::_notification(int p_what) {
 					WEATHER_TIMED("bake_shelter", _bake_shelter());
 				}
 			}
+			// What only the picture reads, written in the last physics step before a drawn frame.
+			const bool drawn_next = Engine::get_singleton()->is_last_physics_step();
 			WEATHER_TIMED("update_terrain_wind", _update_terrain_wind());
 			WEATHER_TIMED("update_mountain_waves", _update_mountain_waves(float(dt)));
 			WEATHER_TIMED("update_lake_effect", _update_lake_effect(float(dt)));
@@ -2034,14 +2123,18 @@ void WeatherMap3D::_notification(int p_what) {
 			} else if (shadow_task == WorkerThreadPool::INVALID_TASK_ID && shadow_timer >= cloud_shadow_interval) {
 				WEATHER_TIMED("start_shadow_bake", _start_shadow_bake());
 			}
-			WEATHER_TIMED("apply_shadow", _apply_shadow());
+			if (drawn_next) {
+				WEATHER_TIMED("apply_shadow", _apply_shadow());
+			}
 			sky_shadow_timer += dt;
 			if (sky_shadow_task != WorkerThreadPool::INVALID_TASK_ID && WorkerThreadPool::get_singleton()->is_group_task_completed(sky_shadow_task)) {
 				WEATHER_TIMED("finish_sky_shadow_bake", _finish_sky_shadow_bake(false));
 			} else if (sky_shadow_task == WorkerThreadPool::INVALID_TASK_ID && sky_shadow_timer >= 2.0 * cloud_shadow_interval) {
 				WEATHER_TIMED("start_sky_shadow_bake", _start_sky_shadow_bake());
 			}
-			WEATHER_TIMED("apply_sky_shadow", _apply_sky_shadow());
+			if (drawn_next) {
+				WEATHER_TIMED("apply_sky_shadow", _apply_sky_shadow());
+			}
 			light_grid_timer += dt;
 			light_grid_fade = MAX(light_grid_fade - float(dt) / kLightGridFade, 0.0f);
 			if (light_grid_task != WorkerThreadPool::INVALID_TASK_ID) {
@@ -2049,23 +2142,31 @@ void WeatherMap3D::_notification(int p_what) {
 			} else if (light_grid_timer >= 4.0 * cloud_shadow_interval) {
 				WEATHER_TIMED("start_light_grid_bake", _start_light_grid_bake());
 			}
-			WEATHER_TIMED("apply_light_grid", _apply_light_grid());
+			if (drawn_next) {
+				WEATHER_TIMED("apply_light_grid", _apply_light_grid());
+			}
 			WEATHER_TIMED("step_cover_map", _step_cover_map());
 			WEATHER_TIMED("apply_near_ground", _apply_near_ground(float(dt)));
-			WEATHER_TIMED("apply_haze", _apply_haze());
-			WEATHER_TIMED("update_shafts", _update_shafts());
-			WEATHER_TIMED("update_sky_view_table", _update_sky_view_table());
-			WEATHER_TIMED("update_sky_reprojection_layer", _update_sky_reprojection_layer());
-			WEATHER_TIMED("update_cloud_cell_mask", _update_cloud_cell_mask());
-			WEATHER_TIMED("update_cloud_sky_vis", _update_cloud_sky_vis(dt));
+			sky_vis_timer += dt;
+			haze_due += float(dt);
+			if (drawn_next) {
+				WEATHER_TIMED("apply_haze", _apply_haze());
+				// Before the others: it moves the sky's clouds to this step, and they copy them from the sky.
+				WEATHER_TIMED("update_sky_reprojection_layer", _update_sky_reprojection_layer());
+				WEATHER_TIMED("update_shafts", _update_shafts());
+				WEATHER_TIMED("update_sky_view_table", _update_sky_view_table());
+				WEATHER_TIMED("update_cloud_cell_mask", _update_cloud_cell_mask());
+				WEATHER_TIMED("update_cloud_sky_vis", _update_cloud_sky_vis());
+			}
 			WEATHER_TIMED("update_contact", _update_contact(wdt));
 			WEATHER_TIMED("tracks_step", _tracks_step(float(dt)));
-			if (update_accum >= period) {
+			if (update_clock >= period) {
 				WEATHER_TIMED("update_cells", _update_cells(update_accum));
 				update_accum = 0.0;
+				update_clock = 0.0;
 				WEATHER_TIMED("upload", _upload());
 				WEATHER_TIMED("push_sky", _push_sky());
-			} else if (gust_texture.is_valid()) {
+			} else if (gust_texture.is_valid() && drawn_next) {
 				// The gust phases move every tick; the cells only at update_rate.
 				WEATHER_TIMED("fill_gust_image", _fill_gust_image());
 				gust_texture->update(gust_image);
@@ -4277,8 +4378,12 @@ void WeatherMap3D::set_shelter_resolution(int p_resolution) {
 }
 
 void WeatherMap3D::set_canopy_map(const Ref<Texture2D> &p_map) {
+	set_canopy_map_image(p_map, p_map.is_valid() ? p_map->get_image() : Ref<Image>());
+}
+
+void WeatherMap3D::set_canopy_map_image(const Ref<Texture2D> &p_map, const Ref<Image> &p_image) {
 	canopy_map = p_map;
-	shelter.canopy_image = p_map.is_valid() ? p_map->get_image() : Ref<Image>();
+	shelter.canopy_image = p_image;
 	if (shelter.canopy_image.is_valid() && shelter.canopy_image->is_compressed()) {
 		shelter.canopy_image = shelter.canopy_image->duplicate();
 		shelter.canopy_image->decompress();
@@ -4961,6 +5066,7 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 		o[1] = s.position.y;
 		o[2] = s.radius;
 		o[3] = s.cloud_cover * env;
+		st.storm_id[st.storm_count - 1] = s.id;
 		st.storm_base[st.storm_count - 1] = s.cloud_base;
 		st.storm_rain[st.storm_count - 1] = s.rain_rate * env;
 		st.storm_outflow[st.storm_count - 1] = s.fire ? 0.0f : s.outflow;
@@ -5796,51 +5902,68 @@ void WeatherMap3D::LightGridBake::build_sky() {
 
 void WeatherMap3D::_apply_near_ground(float p_dt) {
 	near_ground_timer += p_dt;
-	if (near_ground_timer < 1.0f || active != this) {
+	if (active != this) {
+		near_ground_point = -1; // A reading left half way starts again round the camera of then.
 		return;
 	}
-	const float waited = near_ground_timer;
-	near_ground_timer = 0.0f;
-	Ref<WeatherSkyMaterial> sky_material = WeatherSkyMaterial::find_for(this);
+	if (near_ground_point < 0 && near_ground_timer < 1.0f) {
+		return;
+	}
 	const WorldGround *wg = WorldContracts::ground();
+	if (near_ground_point < 0) {
+		near_ground_waited = near_ground_timer;
+		near_ground_timer = 0.0f;
+	}
+	Ref<WeatherSkyMaterial> sky_material = WeatherSkyMaterial::find_for(this);
 	if (sky_material.is_null() || !wg) {
+		near_ground_point = -1;
 		return;
 	}
-	// The sky is drawn from the camera, not the map's follow target (a world anchor in some scenes).
-	Vector3 c = _follow_position();
-	if (is_inside_tree() && get_viewport()) {
-		const Camera3D *cam = get_viewport()->get_camera_3d();
-		if (cam && cam->get_global_position().is_finite()) {
-			c = cam->get_global_position();
+	if (near_ground_point < 0) {
+		// The sky is drawn from the camera, not the map's follow target (a world anchor in some scenes).
+		near_ground_centre = _follow_position();
+		if (is_inside_tree() && get_viewport()) {
+			const Camera3D *cam = get_viewport()->get_camera_3d();
+			if (cam && cam->get_global_position().is_finite()) {
+				near_ground_centre = cam->get_global_position();
+			}
 		}
+		near_ground_sum = Color(0.0f, 0.0f, 0.0f, 0.0f);
+		near_ground_point = 0;
 	}
 	// What a point near the ground sees below the horizon, weighted as a cosine lobe weights it: the near ground most,
-	// then rings at 10, 40 and 150 m. Only points whose colour some producer knows count.
-	float sr = 0.0f, sg = 0.0f, sb = 0.0f, sw = 0.0f;
-	auto take = [&](const Vector3 &p_p, float p_w) {
-		const Color a = wg->albedo_at(p_p);
-		if (a.a > 0.0f) {
-			const float w = p_w * MIN(a.a, 1.0f);
-			sr += a.r * w;
-			sg += a.g * w;
-			sb += a.b * w;
-			sw += w;
-		}
-	};
-	take(c, 2.0f);
+	// then rings at 10, 40 and 150 m. Only points whose colour some producer knows count. A read can cost 0.2 ms, so a
+	// step takes one point (all of them the first time): the colour eases over 3 s anyway.
+	constexpr int RING = 8;
+	constexpr int POINTS = 1 + 3 * RING;
 	const float radii[3] = { 10.0f, 40.0f, 150.0f };
 	const float weights[3] = { 1.0f, 0.6f, 0.3f };
-	for (int k = 0; k < 3; k++) {
-		for (int j = 0; j < 8; j++) {
-			const float a = float(Math::TAU) * (j + 0.5f * k) / 8.0f;
-			take(c + Vector3(Math::cos(a), 0.0f, Math::sin(a)) * radii[k], weights[k]);
+	do {
+		Vector3 at = near_ground_centre;
+		float w = 2.0f;
+		if (near_ground_point > 0) {
+			const int ring = (near_ground_point - 1) / RING;
+			const float a = float(Math::TAU) * ((near_ground_point - 1) % RING + 0.5f * ring) / float(RING);
+			at += Vector3(Math::cos(a), 0.0f, Math::sin(a)) * radii[ring];
+			w = weights[ring];
 		}
+		const Color c = wg->albedo_at(at);
+		if (c.a > 0.0f) {
+			w *= MIN(c.a, 1.0f);
+			near_ground_sum += Color(c.r * w, c.g * w, c.b * w, w);
+		}
+		near_ground_point++;
+	} while (!near_ground_valid && near_ground_point < POINTS);
+	if (near_ground_point < POINTS) {
+		return;
 	}
+	near_ground_point = -1;
+	const float sw = near_ground_sum.a;
 	if (sw <= 0.0f) {
 		return;
 	}
-	const Color now(sr / sw, sg / sw, sb / sw);
-	const float k = near_ground_valid ? 1.0f - Math::exp(-waited / 3.0f) : 1.0f;
+	const Color now(near_ground_sum.r / sw, near_ground_sum.g / sw, near_ground_sum.b / sw);
+	const float k = near_ground_valid ? 1.0f - Math::exp(-near_ground_waited / 3.0f) : 1.0f;
 	near_ground_albedo = near_ground_albedo.lerp(now, k);
 	near_ground_valid = true;
 	sky_material->set_near_ground(near_ground_albedo, 3000.0f);

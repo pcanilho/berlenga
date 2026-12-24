@@ -329,10 +329,10 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 					RDC::SHADER_STAGE_MISS_BIT |
 					RDC::SHADER_STAGE_INTERSECTION_BIT |
 					RDC::SHADER_STAGE_CALLABLE_BIT;
-		} else if (stage == RDC::SHADER_STAGE_VERTEX || stage == RDC::SHADER_STAGE_FRAGMENT || stage == RDC::SHADER_STAGE_TASK || stage == RDC::SHADER_STAGE_MESH) {
+		} else if (stage == RDC::SHADER_STAGE_VERTEX || stage == RDC::SHADER_STAGE_FRAGMENT || stage == RDC::SHADER_STAGE_TASK || stage == RDC::SHADER_STAGE_MESH || p_spirv[i].raster_set_layouts) {
 			// Raster uniforms are visible to the vertex and fragment stages whichever uses them, so that the vertex and
 			// mesh shading variants of a shader share uniform set formats; the Vulkan driver makes vertex visibility
-			// cover the task and mesh stages where mesh shading is enabled.
+			// cover the task and mesh stages where mesh shading is enabled, and the compute stage (raster_set_layouts).
 			uniform_stage_flags = RDC::SHADER_STAGE_VERTEX_BIT | RDC::SHADER_STAGE_FRAGMENT_BIT;
 		} else {
 			uniform_stage_flags = stage_flag;
@@ -540,7 +540,7 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 						}
 					}
 
-					if (pipeline_type == RDC::PIPELINE_TYPE_RASTERIZATION) {
+					if (pipeline_type == RDC::PIPELINE_TYPE_RASTERIZATION || p_spirv[i].raster_set_layouts) {
 						// Exactly vertex + fragment, also when the task or mesh stage declares it first.
 						uniform.stages = uniform_stage_flags;
 					} else {
@@ -704,7 +704,7 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 						"Reflection of SPIR-V shader stage '" + String(RDC::SHADER_STAGE_NAMES[p_spirv[i].shader_stage]) + "': Push constant block must be the same across shader stages.");
 
 				reflection.push_constant_size = pconstants[0]->size;
-				reflection.push_constant_stages.set_flag(uniform_stage_flags);
+				reflection.push_constant_stages.set_flag(p_spirv[i].raster_set_layouts ? BitField<RDC::ShaderStage>(stage_flag) : uniform_stage_flags);
 
 				//print_line("Stage: " + String(RDC::SHADER_STAGE_NAMES[stage]) + " push constant of size=" + itos(push_constant.push_constant_size));
 			}

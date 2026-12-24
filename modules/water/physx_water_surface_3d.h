@@ -45,6 +45,7 @@
 #include "scene/3d/node_3d.h"
 #include "scene/resources/material.h" // ShaderMaterial: get_water_material() returns it by Ref inline
 #include "scene/resources/mesh.h" // Mesh: get_surface_mesh() returns it by Ref inline
+#include "scene/resources/shader_replacement.h"
 #include "servers/rendering/rendering_server_types.h"
 
 #include "modules/world/world_contracts.h"
@@ -139,6 +140,9 @@ public:
 	void set_ripple_rest_threshold(float p_threshold);
 	float get_ripple_rest_threshold() const { return ripple_rest_threshold; }
 	bool is_ripple_resting() const { return solver.is_ripple_resting(); }
+	// physics/physx_3d/water/rest_when_unseen: true while the water rests, and what keeps it awake otherwise.
+	bool is_resting() const { return awake_reason == nullptr; }
+	String get_awake_reason() const { return awake_reason != nullptr ? String(awake_reason) : String(); }
 
 	void set_domain_size(Vector2 p_size);
 	Vector2 get_domain_size() const { return domain_size; }
@@ -384,10 +388,11 @@ public:
 	float get_contact_foam_extent() const { return contact_foam_extent; }
 	void remeasure_contact_foam();
 	// Cells of the last map with a contact ring on the water, and the rays it took (benches, tests).
-	int get_contact_foam_cells() const { return contact_map.get_contact_cells(); }
-	int get_contact_foam_rays() const { return contact_map.get_last_ray_count(); }
-	// True once the map is measured, including the second measure after the start (benches wait for it).
-	bool is_contact_foam_ready() const { return contact_shown && contact_settle_ticks == 0 && !contact_dirty && !contact_map.is_busy(); }
+	int get_contact_foam_cells() const { return contact_map.get_map().contact_cells; }
+	int get_contact_foam_rays() const { return contact_map.get_map().rays; }
+	// True once the map is measured, including the second measure after the start (benches wait for it), or the water
+	// lies too far from the camera to need one.
+	bool is_contact_foam_ready() const { return contact_settle_ticks == 0 && !contact_map.is_busy() && (contact_away || (contact_shown && !contact_dirty)); }
 	void set_open_sea_beyond(bool p_open);
 	// Wind / direction / height / fetch at once — ONE in-place spectrum update (no rebuild once built).
 	void set_sea_state(float p_wind_speed, Vector2 p_wind_direction, float p_wave_amplitude, float p_fetch);
@@ -737,8 +742,19 @@ private:
 	float breaker_stat_spray_rate = 0.0f;
 	float breaker_stat_ms = 0.0f;
 	RandomPCG breaker_rng;
+	// The passes drawn for the first time during play (the underwater ones, the breakers' lips) are held back until
+	// their shaders are compiled.
+	struct FirstUse {
+		Ref<ShaderReplacement> replacement;
+		uint32_t features = 0;
+		String defines;
+	};
 	Ref<ShaderMaterial> breaker_material;
 	LocalVector<StringName> breaker_params;
+	FirstUse breaker_first_use;
+	bool _breaker_ready();
+	void _breaker_prepared();
+	void _make_breaker_material(const Ref<Shader> &p_shader);
 	Ref<Material> _breaker_material();
 	void _update_breakers();
 	// The lips' build on its own thread (physics/physx_3d/water/breakers_thread, read every frame): see _update_breakers().
@@ -796,6 +812,10 @@ private:
 	void _breakers_stop_thread();
 	static void _breakers_thread_main(void *p_self);
 	float _sample_height_at(Vector3 p_world_pos, ObjectID p_wake, float p_origin_y) const;
+	// The node's own reads, which don't keep the water awake (see _why_awake()).
+	float _own_height(const Vector3 &p_world_pos) const { return _sample_height_at(p_world_pos, ObjectID(), _origin_y()); }
+	float _own_vertical_speed(const Vector3 &p_world_pos) const;
+	Vector3 _own_flow(const Vector3 &p_world_pos) const;
 	void _hide_breakers();
 	void _update_breaker_spray(const LocalVector<Vector3> &p_points, const LocalVector<Vector3> &p_dirs, const LocalVector<float> &p_weights, float p_rate, float p_speed);
 	static Ref<Mesh> _spray_droplet_mesh();
@@ -806,24 +826,15 @@ private:
 	int impact_spray_amount = 8000;
 	float impact_spray_rate = 0.0f;
 	uint32_t impact_spray_tick = 0;
-	struct ImpactSite {
-		Vector2 xz; // world, at the face's foot on the water side
-		Vector2 away; // horizontal, out of the face into the water
-	};
-	LocalVector<ImpactSite> impact_sites;
 	// Waves meeting cliffs and stacks (docs/ideas/water.md "Waves reflected off cliffs, sheltered behind stacks"): the
-	// contact map's pixels with the lee's wave-height factor in alpha (the CPU twin of contact_foam_tex), for the
-	// direction and wavelength it was built for.
+	// last whole contact map (the CPU twin of contact_foam_tex).
 	float wave_reflection = 0.8f;
 	bool wave_shelter = true;
 	Vector<uint8_t> obstacle_pixels;
 	int obstacle_res = 0;
 	Vector2 obstacle_center;
 	float obstacle_extent = 0.0f;
-	Vector2 obstacle_travel;
-	float obstacle_lambda = 0.0f;
 	Vector2 _wave_travel(float *r_lambda) const;
-	void _build_wave_obstacles();
 	bool _obstacle_texel(float p_wx, float p_wz, Color &r_c) const;
 	float _obstacle_lee_at(float p_wx, float p_wz) const;
 	float _obstacle_reflect_at(float p_wx, float p_wz, Vector2 &r_mirror) const;
@@ -834,7 +845,6 @@ private:
 	Ref<ParticleProcessMaterial> impact_cloud_material;
 	Ref<ImageTexture> impact_points_tex;
 	Ref<ImageTexture> impact_normals_tex;
-	void _build_impact_sites();
 	void _update_impact_spray();
 	void _impact_spray_off();
 	bool crest_spray = true;
@@ -967,7 +977,10 @@ private:
 	WaterContactMap contact_map;
 	Ref<ImageTexture> contact_texture;
 	bool contact_shown = false;
-	bool contact_any = false; // the contact map holds a rock face, wash or lee (_build_wave_obstacles())
+	bool contact_away = false; // the surface lies outside the map's square: nothing measured
+	Vector2 contact_away_at = Vector2(1e30f, 1e30f); // where the square lay then
+	bool contact_spread = false; // was away once: the first map comes over a few ticks
+	bool _drawn_within(const Vector2 &p_center, float p_half) const;
 	bool contact_dirty = true; // measure again at the next tick
 	int contact_settle_ticks = 30; // one more measure this many physics ticks after the start (bodies built late)
 	void _update_contact_foam();
@@ -1057,11 +1070,16 @@ private:
 		SHADER_FEATURE_FLOW = 8,
 		SHADER_FEATURE_SHORE_GROUND = 16,
 	};
+	// Kept beside them in the world cache: the camera went under this water, so the next run compiles for it at load.
+	static constexpr uint32_t SEEN_UNDERWATER = 1 << 16;
+	bool seen_underwater = false;
 	uint32_t shader_features = 0;
 	int features_settling = 0; // frames the surface still waits, undrawn, for its first step to settle its features
 	String features_cache_name; // this surface's piece of the world cache holding the features its last run ended with
 	void _seed_shader_features();
-	String _water_src() const;
+	void _store_shader_features() const;
+	String _water_src() const { return _water_src(shader_features); }
+	String _water_src(uint32_t p_features) const;
 	// Whether water_material still draws with this node's own shader. Asked every frame: the sources (hundreds of
 	// kilobytes) are put together and compared again only when the material's code or the variant changed.
 	bool _water_shader_is_own() const;
@@ -1069,6 +1087,19 @@ private:
 	mutable uint32_t own_shader_features = 0;
 	mutable bool own_shader = false;
 	void _set_shader_feature(uint32_t p_feature, bool p_on);
+	// A feature that joins while the surface is drawn waits for its variant to compile on the workers, with the old
+	// variant on screen (ShaderReplacement).
+	struct VariantMaterial {
+		Ref<ShaderMaterial> material;
+		String defines;
+	};
+	void _variant_materials(LocalVector<VariantMaterial> &r_materials) const;
+	Ref<ShaderReplacement> variant_replacement;
+	LocalVector<String> variant_replacement_defines; // of the materials it was started for, in order
+	uint32_t shader_features_pending = 0;
+	void _prepare_variant();
+	void _variant_ready();
+	void _first_use_add(FirstUse &r_use, const String &p_defines, const Ref<Mesh> &p_mesh, bool p_traced) const;
 	Vector2 current;
 	float flow_period = 2.0f;
 	// Solved flow per ripple cell (x, z m/s), empty = the uniform current.
@@ -1166,6 +1197,8 @@ private:
 	Ref<Texture2DRD> shore_foam_tex;
 	Ref<Texture2DRD> swash_tex;
 	Ref<Texture2DRD> caustics_texture;
+	mutable bool caustics_texture_shared = false; // get_caustics_texture() handed it out
+	mutable bool flow_texture_shared = false; // get_live_flow_texture() did
 	bool textures_bound = false; // set once, after the solver's RD textures actually exist (see _update())
 	// Unhooks every Texture2DRD above from the solver's RD textures, before
 	// they're freed: the materials holding them (the water's, and caustics
@@ -1186,6 +1219,11 @@ private:
 	MeshInstance3D *underwater_fog_instance = nullptr;
 	Ref<ShaderMaterial> underwater_fog_material;
 	Ref<ShaderMaterial> underwater_surface_material;
+	Ref<Mesh> underwater_quad;
+	FirstUse underwater_first_use;
+	bool _underwater_ready();
+	void _underwater_prepared();
+	void _make_underwater_materials(const Ref<Shader> &p_fog, const Ref<Shader> &p_surface);
 	LocalVector<StringName> underwater_shared_params; // uniforms the passes copy from water_material
 	// Lamps under the water (docs/ideas/water.md "Lamp beams under water"): the nearest omni and spot lights
 	// below the surface, found every half second while the camera is under, scattered into beams.
@@ -1210,6 +1248,7 @@ private:
 	// Water clip capsules from the "water_clippers" group (each has get_water_clip_capsules()), polled.
 	double water_clip_poll = 0.0;
 	PackedFloat32Array water_clip_last;
+	Vector2 water_clip_eye; // where the camera was when they were last picked
 	Ref<ImageTexture> water_clip_texture; // 32 x 2 RGBA float: the capsules (see the shader's water_clip_tex)
 	void _update_water_clips(double p_delta);
 	bool caustics_enabled = true; // a draw pass every frame (the desktop measures and trims it)
@@ -1264,8 +1303,25 @@ private:
 	void _refresh_cpu_cache();
 	void _update(double p_delta); // one physics tick
 	void _frame_update(); // per-frame mode: the frame's ticks in one step
+	// Rest (_frame_update()): water that no view has seen for a while, that nobody outside has read and nothing has
+	// stirred takes one full step in WaterSolver::REST_REFRESH_STEPS; the waves of a frame that does see it are worked
+	// out in that frame.
+	static constexpr int REST_UNSEEN_FRAMES = 30; // more than the readback's few, so turning round doesn't flip it
+	static constexpr int REST_UNREAD_FRAMES = 60;
+	static constexpr int REST_STEADY_FRAMES = 4; // two reads this close are one reader that goes on reading
+	mutable SafeFlag read_outside; // sample_height() and its kind were called from outside
+	int unseen_frames = 0;
+	int unread_frames = 0;
+	int last_read_frames = REST_UNREAD_FRAMES;
+	int rest_frame = 0;
+	float rest_hold = 0.0f; // seconds the ripples still need to run
+	const char *awake_reason = "starting";
+	const char *_why_awake(); // null: it may rest
+	bool _lips_near_camera() const;
+	AABB _seen_box() const;
 	void _after_step();
 	void _render_caustics();
+	AABB _caustics_seen_box() const;
 	// p_repeat: wrap around instead of clamping at the edge (the FFT ocean is
 	// periodic).
 	float _bilinear_sample(const Vector<float> &p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z, bool p_repeat = false) const;

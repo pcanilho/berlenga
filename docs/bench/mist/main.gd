@@ -8,6 +8,12 @@ extends Node3D
 #                    the species' data, no fluid (the Precheck's part)
 #   --mist[=off]     dawn view across the hollow, a walker crossing the mist
 #   --pollen         close view of a walker brushing flowering cocksfoot and timothy
+#   --pool           the grid's block pool over flat ground, a 45 degree slope and a cliff, the camera jumping from
+#                    one to the next: blocks used against blocks held, and the pool back to size on flat ground
+#   --cliff=H        with --pool: the cliff's height in m (60)
+#   --places=a,b     with --pool: these grounds only (flat, slope, cliff)
+#   --blocks=N       with --pool: this pool in place of the node's, to see what the gas takes with room to spare
+#   --wind=V         with --pool: a wind of V m/s (default 0), which carries the gas past the cells
 #   --out=path.png   save the view after --frames drawn frames (default 480; Flow steps once a frame)
 #   --raster         raster (default); --spp=N path traced instead
 
@@ -19,6 +25,10 @@ var out := ""
 var raster := true
 var spp := 8
 var frames := 480
+var wind := 0.0
+var blocks := 0 # --blocks=N
+var places: PackedStringArray = ["flat", "slope", "cliff", "flat"] # --places=a,b
+static var cliff := 60.0
 var fails := 0
 var dm: TerrainDataMap3D
 var field: VegetationField3D
@@ -40,6 +50,14 @@ static func height(x: float, z: float) -> float:
 	var crest := 1.8 * exp(-((x - CREST.x) * (x - CREST.x) + (z - CREST.y) * (z - CREST.y)) / 60.0)
 	return hollow + crest + 0.15 * sin(x * 0.21) * sin(z * 0.17)
 
+# The --pool grounds, each 150 m wide along x: flat, a 45 degree slope, a cliff over 6 m.
+const POOL_PLACES := {"flat": -150.0, "slope": 0.0, "cliff": 150.0}
+static func pool_height(x: float, _z: float) -> float:
+	if x < -75.0: return 0.0
+	if x < 75.0: return clampf(x + 30.0, 0.0, 60.0)
+	if x < 110.0: return clampf(60.0 - (x - 75.0) * 2.0, 0.0, 60.0)
+	return clampf((x - 147.0) / 6.0, 0.0, 1.0) * cliff
+
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a == "--test": test = true
@@ -48,12 +66,22 @@ func _ready() -> void:
 			view = "mist"
 			mist_off = true
 		elif a == "--pollen": view = "pollen"
+		elif a == "--pool": view = "pool"
 		elif a == "--raster": raster = true
 		elif a.begins_with("--spp="):
 			spp = int(a.substr(6))
 			raster = false
 		elif a.begins_with("--out="): out = a.substr(6)
+		elif a.begins_with("--cliff="): cliff = float(a.substr(8))
+		elif a.begins_with("--places="): places = a.substr(9).split(",")
+		elif a.begins_with("--blocks="): blocks = int(a.substr(9))
+		elif a.begins_with("--wind="): wind = float(a.substr(7))
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
+	if view == "pool":
+		_pool_terrain()
+		_env()
+		_pool.call_deferred()
+		return
 	_terrain()
 	_walker()
 	_env()
@@ -104,6 +132,56 @@ func _terrain() -> void:
 	dm.resolution = 128
 	dm.bake_on_ready = false
 	add_child(dm)
+
+func _pool_terrain() -> void:
+	var shape := HeightMapShape3D.new()
+	shape.map_width = 451
+	shape.map_depth = 121
+	var data := PackedFloat32Array()
+	for z in 121:
+		for x in 451:
+			data.append(pool_height(x - 225.0, z - 60.0))
+	shape.map_data = data
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	body.add_child(cs)
+	add_child(body)
+
+func _pool() -> void:
+	mist = _mist_node(1.0)
+	mist.mist_range = 24.0 # The node's own.
+	if wind > 0.0:
+		var wm := WeatherMap3D.new()
+		wm.name = "Weather"
+		wm.wind_speed = wind
+		wm.cloud_cover = 0.0
+		wm.sun_light = NodePath("../Sun")
+		add_child(wm)
+		wm.snap_to_settings()
+		mist.weather_map = NodePath("../Weather")
+	var held := {}
+	for place: String in places:
+		var x: float = POOL_PLACES[place]
+		cam.global_position = Vector3(x, pool_height(x, 0) + 1.7, 0)
+		cam.look_at(cam.global_position + Vector3(0, -0.2, -1))
+		await _frames(3)
+		if blocks > 0:
+			mist.get_flow().set("max_blocks", blocks)
+		var pool := int(mist.get_flow().get("max_blocks"))
+		var peak := 0
+		var bytes := 0
+		for i in frames:
+			await RenderingServer.frame_post_draw
+			var st: Dictionary = mist.get_flow().get_stats()
+			peak = maxi(peak, int(st.get("active_blocks", 0)))
+			bytes = maxi(bytes, int(st.get("gpu_bytes", 0)))
+		print("MIST_POOL %s: holds %d blocks (%.0f MB), used %d at most (%.0f%%)" % [place, pool, bytes / 1048576.0, peak, 100.0 * peak / pool])
+		_check("mist: the pool holds all the gas, %s" % place, peak > 0 and peak < pool, [peak, pool])
+		if held.has(place):
+			_check("mist: a jump back to flat ground gives the cliff's pool back", pool == held[place], [pool, held])
+		held[place] = pool
+	_finish()
 
 func _species(preset: int, spacing: float, density: float, textures: bool) -> PlantSpecies:
 	var gen := PlantGenerator.new()
@@ -363,6 +441,17 @@ func _checks() -> void:
 	await _frames(300)
 	var cleared: float = flow.sample_smoke(at_h)
 	_check("mist: clears when the level drops", cleared < sh * 0.5, [cleared, sh])
+	# Then nothing is left to simulate: the emitters go off, the blocks free and the grid idles; mist makes it again.
+	for i in 40:
+		await _frames(30)
+		if bool(flow.get_stats().get("idle", false)):
+			break
+	st = flow.get_stats()
+	_check("mist: the grid idles once the mist has cleared", bool(st.get("idle", false)) and int(st.get("active_blocks", -1)) == 0, [st.get("idle"), st.get("active_blocks")])
+	mist.mist_amount = 1.0
+	await _frames(300)
+	var again: float = flow.sample_smoke(at_h)
+	_check("mist: comes back as thick as before", absf(again - sh) < sh * 0.25, [again, sh])
 	mist.queue_free()
 	await _wait(0.5)
 

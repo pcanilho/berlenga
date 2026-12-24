@@ -1,9 +1,9 @@
 name: Build the PhysX SDKs
-description: Builds (or restores from cache) the PhysX 5, Blast and Flow SDKs for modules/godot_physx and exports PHYSX_SCONS_ARGS for scons.
+description: Builds (or restores from cache) the PhysX 5, Blast and Flow SDKs for modules/godot_physx and exports PHYSX_SCONS_ARGS (PHYSX_SIMULATOR_SCONS_ARGS for ios-simulator) for scons.
 
 inputs:
   platform:
-    description: "Target platform: host (Windows/Linux, the default), android, ios (arm64) or macos (arm64 + x86_64); the last three are CPU only."
+    description: "Target platform: host (Windows/Linux, the default), android (arm64 + x86_64), ios (arm64 devices), ios-simulator or macos (arm64 + x86_64); all but host are CPU only."
     required: false
     default: host
   flow-generated:
@@ -12,20 +12,23 @@ inputs:
     default: ""
 
 # The SDK revision and the build presets/patches are pinned in modules/godot_physx/misc,
-# so the cache key is the hash of that directory and this file plus the runner OS and arch.
+# so the cache key is the hash of that directory and this file plus the runner's image and arch. The image counts
+# because libraries built on Ubuntu 24.04 need its newer glibc and don't link on the 22.04 the releases build on.
 
 runs:
   using: composite
   steps:
     # The SDKs are built next to the checkout. actions/cache rejects a path with ".." in it with only a warning,
     # and saves nothing, so it gets the folder's real path (with a drive letter on Windows).
-    - name: Find the SDK folder
+    - name: Find the SDK folder and the runner's image
       id: root
       shell: bash
       run: |
         cd "$GITHUB_WORKSPACE/.."
         if [ "$RUNNER_OS" = "Windows" ]; then dir=$(pwd -W); else dir=$(pwd); fi
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        # Hosted runners name their image in ImageOS (ubuntu22, ubuntu24, win25); a self-hosted one has none.
+        echo "image=${ImageOS:-self-hosted}" >> "$GITHUB_OUTPUT"
 
     - name: Restore PhysX SDK cache
       id: cache
@@ -37,7 +40,7 @@ runs:
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/include
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/_build/*/release
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/_generated/*/release
-        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}', runner.os, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
+        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}-{2}', runner.os, steps.root.outputs.image, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
 
     - uses: ./.github/actions/apt-update
       if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
@@ -103,7 +106,7 @@ runs:
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/include
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/_build/*/release
           ${{ steps.root.outputs.dir }}/physx-sdk/flow/_generated/*/release
-        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}', runner.os, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
+        key: physx-sdk|${{ inputs.platform == 'host' && format('{0}-{1}-{2}', runner.os, steps.root.outputs.image, runner.arch) || inputs.platform }}${{ inputs.flow-generated != '' && '-flow' || '' }}|${{ hashFiles('modules/godot_physx/misc/**', '.github/actions/physx-sdk/action.yml') }}
       continue-on-error: true
 
     - name: Export scons arguments
@@ -118,15 +121,19 @@ runs:
           if [ -d "$d/include" ]; then blast="$d"; break; fi
         done
         if [ "${{ inputs.platform }}" != host ]; then
-          # build_physx.py's layout: <platform>-arm64 for phones, macos (both CPUs) for macOS.
-          if [ "${{ inputs.platform }}" = macos ]; then out=macos; preset=macos-godot; else out="${{ inputs.platform }}-arm64"; preset="$out-godot"; fi
+          # build_physx.py's layout: a folder per CPU for android and ios (SCsub finds x86_64's beside arm64's),
+          # one with both CPUs for macos and ios-simulator.
+          preset="${{ inputs.platform }}-godot"
+          case "${{ inputs.platform }}" in android|ios) out="${{ inputs.platform }}-arm64" ;; *) out="${{ inputs.platform }}" ;; esac
           physx="$root/physx/install/$preset/PhysX"
           blast="$root/blast/_build/$out/release/blast-sdk"
           args="physx_sdk=$physx"
           if [ -d "$blast/include" ]; then args="$args blast_sdk=$blast"; fi
           if [ -f "$root/flow/_build/$out/release/libnvflow_static.a" ]; then args="$args flow_sdk=$root/flow"; fi
           echo "PhysX scons arguments: $args"
-          echo "PHYSX_SCONS_ARGS=$args" >> "$GITHUB_ENV"
+          # The simulator's go beside the device's, for jobs that build both.
+          if [ "${{ inputs.platform }}" = ios-simulator ]; then name=PHYSX_SIMULATOR_SCONS_ARGS; else name=PHYSX_SCONS_ARGS; fi
+          echo "$name=$args" >> "$GITHUB_ENV"
           exit 0
         fi
         args="physx_sdk=$physx flow_sdk=$root/flow"

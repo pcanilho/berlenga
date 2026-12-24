@@ -33,6 +33,17 @@ struct HitData {
 
 #include "raytracing_emissive_inc.glsl"
 
+// The hit triangle, read once by compute_hit_data() and used by everything that needs its corners: the texture cone,
+// the terminator's lift, the curvature and CUSTOM0-3. Object space; rt_hit_has_normals is false without vertex normals.
+uvec3 rt_hit_indices = uvec3(0u);
+vec3 rt_hit_p0 = vec3(0.0);
+vec3 rt_hit_p1 = vec3(0.0);
+vec3 rt_hit_p2 = vec3(0.0);
+vec3 rt_hit_n0 = vec3(0.0);
+vec3 rt_hit_n1 = vec3(0.0);
+vec3 rt_hit_n2 = vec3(0.0);
+bool rt_hit_has_normals = false;
+
 // Ray cones (Akenine-Moller et al., "Texture Level of Detail Strategies for Real-Time Ray Tracing",
 // Ray Tracing Gems 2019, ch. 20; "Improved Shader and Texture Level of Detail Using Ray Cones", JCGT 2021).
 // Ray tracing stages have no screen-space derivatives, so without this every texture reads its base level
@@ -42,7 +53,7 @@ struct HitData {
 // - rt_cone_footprint_log2: log2 of the footprint on the surface in world units (triplanar, scaled UVs).
 // - rt_cone_uv_lod: the isotropic level in UV units, 0.5 * log2(uv area / world area) + footprint.
 // - rt_cone_uv_dx/dy: the footprint ellipse's axes mapped into UV space, the derivatives raster would see.
-void rt_texture_cone(in GeometryData geom, vec3 world_normal) {
+void rt_texture_cone(in GeometryData geom, vec3 world_normal, vec2 t0, vec2 t1, vec2 t2) {
 	rt_cone_uv_lod = RT_TEXTURE_LOD_BASE;
 	rt_cone_footprint_log2 = RT_TEXTURE_LOD_BASE;
 	rt_cone_width = 0.0;
@@ -63,17 +74,9 @@ void rt_texture_cone(in GeometryData geom, vec3 world_normal) {
 	if (geom.uv_byte_offset == OFFSET_NONE || geom.attribute_address == 0ul || geom.vertex_address == 0ul) {
 		return;
 	}
-	uint i0, i1, i2;
-	get_triangle_indices(geom, i0, i1, i2);
-	mat4x3 o2w = gl_ObjectToWorldEXT;
-	vec3 p0 = o2w * vec4(fetch_object_position(geom, i0), 1.0);
-	vec3 p1 = o2w * vec4(fetch_object_position(geom, i1), 1.0);
-	vec3 p2 = o2w * vec4(fetch_object_position(geom, i2), 1.0);
-	vec2 t0 = fetch_uv(geom, i0, i1, i2, vec3(1.0, 0.0, 0.0));
-	vec2 t1 = fetch_uv(geom, i0, i1, i2, vec3(0.0, 1.0, 0.0));
-	vec2 t2 = fetch_uv(geom, i0, i1, i2, vec3(0.0, 0.0, 1.0));
-	vec3 dp1 = p1 - p0;
-	vec3 dp2 = p2 - p0;
+	mat3 o2w = mat3(gl_ObjectToWorldEXT);
+	vec3 dp1 = o2w * (rt_hit_p1 - rt_hit_p0);
+	vec3 dp2 = o2w * (rt_hit_p2 - rt_hit_p0);
 	vec3 tri_n = cross(dp1, dp2);
 	float nn = dot(tri_n, tri_n);
 	vec2 e1 = t1 - t0;
@@ -329,17 +332,42 @@ HitData compute_hit_data() {
 	GeometryData geom = geometries[h.geometry_idx];
 	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
 
-	// Custom hit groups may reference vertex color in their fragment code, so
-	// pull all attributes; default HGs can skip color for perf.
+	uint i0, i1, i2;
+	get_triangle_indices(geom, i0, i1, i2);
+	rt_hit_indices = uvec3(i0, i1, i2);
+	vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
+	if (geom.vertex_address != 0ul) {
+		rt_hit_p0 = fetch_object_position(geom, i0);
+		rt_hit_p1 = fetch_object_position(geom, i1);
+		rt_hit_p2 = fetch_object_position(geom, i2);
+	}
+	TBNResult t0, t1, t2;
+	rt_hit_has_normals = fetch_tbn_vertices(geom, i0, i1, i2, t0, t1, t2);
+	rt_hit_n0 = t0.normal;
+	rt_hit_n1 = t1.normal;
+	rt_hit_n2 = t2.normal;
+	TBNResult attrs = interpolate_tbn(t0, t1, t2, bary);
+
+	vec2 uv0 = vec2(0.0);
+	vec2 uv1 = vec2(0.0);
+	vec2 uv2 = vec2(0.0);
+	if (geom.uv_byte_offset != OFFSET_NONE && geom.attribute_address != 0ul) {
+		uv0 = fetch_uv_vertex(geom, geom.uv_byte_offset, geom.uv_scale_packed, i0);
+		uv1 = fetch_uv_vertex(geom, geom.uv_byte_offset, geom.uv_scale_packed, i1);
+		uv2 = fetch_uv_vertex(geom, geom.uv_byte_offset, geom.uv_scale_packed, i2);
+	}
+	h.uv = bary.x * uv0 + bary.y * uv1 + bary.z * uv2;
+	h.uv2 = vec2(0.0);
+	h.color = vec4(1.0);
+	// Custom hit groups may read UV2 and the vertex color in their fragment code; the others only an emission on UV2.
 #ifdef RT_CUSTOM_HIT_GROUP
-	VertexAttributes attrs = fetch_vertex_attributes(geom, attribs, FETCH_ALL);
+	h.uv2 = fetch_uv2(geom, i0, i1, i2, bary);
+	h.color = fetch_color(geom, i0, i1, i2, bary);
 #else
-	uint uv2_fetch = (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_EMISSION_UV2) != 0u ? FETCH_UV2 : 0u;
-	VertexAttributes attrs = fetch_vertex_attributes(geom, attribs, FETCH_UV | FETCH_TBN | uv2_fetch);
+	if ((rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_EMISSION_UV2) != 0u) {
+		h.uv2 = fetch_uv2(geom, i0, i1, i2, bary);
+	}
 #endif
-	h.uv = attrs.uv;
-	h.uv2 = attrs.uv2;
-	h.color = attrs.color;
 
 	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
 	mat3 normal_matrix = mat3(
@@ -364,8 +392,6 @@ HitData compute_hit_data() {
 	} else
 #endif
 	{
-		// Triangle hit: reuse `attrs` from the top-level fetch (already has
-		// UV / TBN from FETCH_UV | FETCH_TBN or FETCH_ALL).
 		h.geometry_normal = normalize(normal_matrix * attrs.normal);
 		h.tangent = normalize(normal_matrix * attrs.tangent);
 		h.bitangent = cross(h.geometry_normal, h.tangent) * attrs.bitangent_sign;
@@ -387,12 +413,18 @@ HitData compute_hit_data() {
 	if ((geom.flags & FLAG_PROCEDURAL) == 0u)
 #endif
 	{
-		rt_texture_cone(geom, h.geometry_normal);
+		rt_texture_cone(geom, h.geometry_normal, uv0, uv1, uv2);
+#if defined(RT_OMM_2STATE_INDIRECT) || defined(RT_OMM_2STATE_EMULATE)
+		// The cone keeps the eye's spread over bounces, right for a mirror; a diffuse bounce's sample stands for far more.
+		rt_omm_shadow_footprint = get_total_bounces(payload.packed_bounces_flags) > 0u && rt_ray_is_diffuse(payload.packed_bounces_flags) ? 1e9 : rt_cone_width;
+#endif
 #ifdef RT_TEXTURE_STREAMING
-		rt_streaming_report(h.geometry_idx);
+		if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u) {
+			rt_streaming_report(h.geometry_idx);
+		}
 #endif
 #ifdef RT_GEOMETRY_HIT_STREAMING
-		if ((geom.flags & FLAG_STREAMED_HIERARCHY) != 0u && rt_cone_width > 0.0 && get_total_bounces(payload.packed_bounces_flags) <= RT_GEOMETRY_HIT_DEPTH &&
+		if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u && (geom.flags & FLAG_STREAMED_HIERARCHY) != 0u && rt_cone_width > 0.0 && get_total_bounces(payload.packed_bounces_flags) <= RT_GEOMETRY_HIT_DEPTH &&
 				(payload.packed_bounces_flags & CAUSTIC_PHOTON_FLAG) == 0u) {
 			rt_geometry_hit_report(geom, uint(RT_HIT_PRIMITIVE_ID), rt_cone_width);
 		}
@@ -478,10 +510,32 @@ vec3 rt_prev_triangle_object_pos(GeometryData geom, uint p_primitive_id, vec2 p_
 	return bary.x * p0 + bary.y * p1 + bary.z * p2;
 }
 
-// Previous model matrix: compact motion entry if the instance moved, current transform otherwise.
-vec3 rt_prev_world_pos(uint p_geometry_idx, vec3 p_prev_obj_pos, mat4 p_object_to_world) {
+// A plant's pose moves its parts and its cage's tets on the GPU (plant_poses.glsl), so their entries name the pose, as
+// -2 - pose: how it moved since last frame is a trace space matrix, counted from the motion transforms' end.
+vec3 rt_posed_prev_world_pos(int p_motion_idx, vec3 p_world_pos) {
+	return (decode_prev_object_to_world(motion_transforms.length() + p_motion_idx + 1) * vec4(p_world_pos, 1.0)).xyz;
+}
+
+// Previous model matrix: compact motion entry if the instance moved, current transform otherwise. Copies written on the
+// GPU share their entry (multimesh_tlas_records.glsl): it holds the node's, and the next one finds the copies' records.
+vec3 rt_prev_world_pos(uint p_geometry_idx, uint p_instance_id, vec3 p_prev_obj_pos, mat4 p_object_to_world) {
 	int mi = motion_indices[p_geometry_idx];
+	if (mi <= -2) {
+		return rt_posed_prev_world_pos(mi, (p_object_to_world * vec4(p_prev_obj_pos, 1.0)).xyz);
+	}
 	mat4 prev_model = (mi >= 0) ? decode_prev_object_to_world(mi) : p_object_to_world;
+	if (mi >= 0 && (geometries[p_geometry_idx].flags & FLAG_CAGE_RECORD) != 0u) {
+		uint64_t table = uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x);
+		uint copy = Uint32Buffer(table + uint64_t(p_instance_id - rt_cage_records.z) * 4ul).v[0];
+		InstanceMotionData records = motion_transforms[mi + 1];
+		// The first record's address in three parts of 24 bits, then the floats a record.
+		uint64_t first = uint64_t(uint(records.prev_xform[0])) | uint64_t(uint(records.prev_xform[1])) << 24ul | uint64_t(uint(records.prev_xform[2])) << 48ul;
+		FloatBuffer record = FloatBuffer(first + uint64_t(copy) * uint64_t(uint(records.prev_xform[3])) * 4ul);
+		prev_model = prev_model * transpose(mat4(vec4(record.v[0], record.v[1], record.v[2], record.v[3]),
+										  vec4(record.v[4], record.v[5], record.v[6], record.v[7]),
+										  vec4(record.v[8], record.v[9], record.v[10], record.v[11]),
+										  vec4(0.0, 0.0, 0.0, 1.0)));
+	}
 	return (prev_model * vec4(p_prev_obj_pos, 1.0)).xyz;
 }
 
@@ -491,7 +545,16 @@ vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	GeometryData geom = geometries[geom_idx];
 	// A still, undeformed instance was where it is now: exact, and no world-to-object round trip
 	// (lavapipe's gl_WorldToObjectEXT is centimetres off on some instances, breaking motion vectors).
-	if (motion_indices[geom_idx] < 0 && (geom.flags & (FLAG_PROCEDURAL | FLAG_DEFORMED)) == 0u) {
+	int mi = motion_indices[geom_idx];
+	if (mi == -1 && (geom.flags & FLAG_CAGE_RECORD) != 0u && rt_rest_tiles.z != 0u) {
+		// A tet shared by the copies of a plant: the hit's record names its copy's pose.
+		uint64_t row = uint64_t(rt_rest_tiles.z) + uint64_t(uint(RT_INSTANCE_ID) - rt_cage_records.z);
+		mi -= int(Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + row * 4ul).v[0]);
+	}
+	if (mi <= -2) {
+		return rt_posed_prev_world_pos(mi, hit_pos);
+	}
+	if (mi < 0 && (geom.flags & (FLAG_PROCEDURAL | FLAG_DEFORMED)) == 0u) {
 		return hit_pos;
 	}
 	vec3 prev_obj_pos = (mat4(gl_WorldToObjectEXT) * vec4(hit_pos, 1.0)).xyz;
@@ -505,7 +568,7 @@ vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	prev_obj_pos = rt_prev_triangle_object_pos(geom, RT_HIT_PRIMITIVE_ID, attribs, prev_obj_pos);
 #endif
 
-	return rt_prev_world_pos(geom_idx, prev_obj_pos, mat4(gl_ObjectToWorldEXT));
+	return rt_prev_world_pos(geom_idx, uint(RT_INSTANCE_ID), prev_obj_pos, mat4(gl_ObjectToWorldEXT));
 }
 
 void rt_store_velocity(vec3 hit_pos) {
@@ -637,9 +700,9 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 // Shadow-caster groups p_geometry_idx receives shadows from: only SELF_SHADOWING receivers keep the SELF_SHADOWING group.
 uint rt_receiver_shadow_mask(uint p_geometry_idx) {
 	if ((geometries[p_geometry_idx].flags & FLAG_SELF_SHADOWING) != 0u) {
-		return ~rt_tiny_bit() & 0xFFu;
+		return ~rt_tiny_bit() & RT_ANY_CASTER_MASK;
 	}
-	return ~(rt_self_shadow_bit() | rt_tiny_bit()) & 0xFFu;
+	return ~(rt_self_shadow_bit() | rt_tiny_bit()) & RT_ANY_CASTER_MASK;
 }
 
 // ============================================================================
@@ -1180,29 +1243,17 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 	}
 #ifdef RT_EMISSIVE_POOL
 	// One of the points drawn for the whole frame before the trace (emissive_pool.glsl), each as likely as the draw below.
-	uint r = rt_light_grid[10] + min(uint(rand(rng_state) * float(RT_EMISSIVE_POOL_RECORDS)), RT_EMISSIVE_POOL_RECORDS - 1u) * RT_EMISSIVE_POOL_UINTS;
-	float pdf_area = uintBitsToFloat(rt_light_grid[r + 3u]);
-	if (!(pdf_area > 0.0)) {
-		return vec3(0.0); // The point emits nothing.
-	}
-	vec3 to_light = vec3(uintBitsToFloat(rt_light_grid[r]), uintBitsToFloat(rt_light_grid[r + 1u]), uintBitsToFloat(rt_light_grid[r + 2u])) - p_origin;
-	float dist = length(to_light);
-	if (!(dist > 1e-4)) {
+	RTEmissiveSample light;
+	if (!rt_emissive_pool_sample(rt_emissive_pool_place(rand(rng_state), RT_EMISSIVE_POOL_RECORDS), p_origin, light)) {
 		return vec3(0.0);
 	}
-	vec3 L = to_light / dist;
+	vec3 L = light.direction;
 	if (dot(N, L) <= 0.0 && !godotShadesBackfacingLight(material)) {
 		return vec3(0.0);
 	}
-	uint color = rt_light_grid[r + 4u];
-	if (!rt_emissive_faces(color >> 30u, oct_to_vec3(unpackSnorm2x16(rt_light_grid[r + 7u])), L)) {
-		return vec3(0.0);
-	}
-	float pdf_l = rt_emissive_solid_angle_pdf(pdf_area, oct_to_vec3(unpackSnorm2x16(rt_light_grid[r + 6u])), to_light);
-	if (!(pdf_l > 0.0) || isinf(pdf_l)) {
-		return vec3(0.0);
-	}
-	vec3 Le = vec3(color & 1023u, (color >> 10u) & 1023u, (color >> 20u) & 1023u) * (uintBitsToFloat(rt_light_grid[r + 5u]) / 1023.0) * scene_data_block.data.emissive_exposure_normalization;
+	float dist = light.dist;
+	float pdf_l = light.pdf;
+	vec3 Le = light.radiance;
 #else
 	RTEmissivePick pick;
 	if (!rt_emissive_pick(rand(rng_state), pick)) {
@@ -1283,6 +1334,7 @@ vec3 lights_emissive_sample(vec3 p_origin, vec3 N, vec3 V, MaterialProperties ma
 
 // Whether a bounce ray from p_origin along p_dir would leave the scene (raytracing_sky_nee_inc.glsl): the bounce rays'
 // own mask and back-face culling, stopped by everything they would hit (SKY_SHADOW_FLAG), through cut-out holes,
+// filtered by the blended surfaces they peel (RT_SKY_VISIBILITY_MASK),
 // and through the simulated gas by its transmittance (ratio tracking), whose scattering the bounce ray would draw.
 vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 #ifdef RT_STAGE_SHADE
@@ -1302,20 +1354,29 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	uint flags = RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
 #ifdef USE_SER
 	hitObjectEXT hitObject;
-	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
-	bool blocked = hitObjectIsHitEXT(hitObject);
+	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
 	payload = saved_payload;
 #else
-	traceRayEXT(tlas, flags, RT_BOUNCE_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), 0, 0, p_origin, 0.001, p_dir, 10000.0, 0);
-	// The miss shader copies the shadow ray's throughput (1) to its radiance; a hit leaves it 0.
-	bool blocked = path_unpack(payload).radiance.r <= 0.0;
+	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
+	// The miss shader copies the shadow ray's throughput to its radiance; a hit leaves it 0.
+	vec3 visibility = path_unpack(payload).radiance;
 	payload = saved_payload;
 #endif
-	if (blocked) {
+	if (all(lessThanEqual(visibility, vec3(0.0)))) {
 		return vec3(0.0);
 	}
-	return vec3(rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state));
+	return visibility * rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state);
 #endif
+}
+
+// rendering/pathtracing/sky_light_sampling_by_need: whether a hit after p_total_bounces bounces leaves the sky to its
+// bounce ray, which then counts it in full (rt_sky_pdf_counts_whole(), the miss shader). Only the camera's hits: a
+// path's last one has no bounce ray. Not surfaces whose light samples follow another model than their bounce ray does
+// (back light, toon, wrap, hair cards, a coat) or whose bounce walks under the skin: leaving the sample out would change their
+// brightness.
+bool rt_sky_left_to_bounce(uint p_total_bounces, MaterialProperties material) {
+	return p_total_bounces == 0u && rt_sky_is_even() && !godotShadesBackfacingLight(material) && material.clearcoat <= 0.0 && material.subsurface <= 0.5;
 }
 
 // One next event estimation sample of the sky at a shaded point (raytracing_sky_nee_inc.glsl): a direction drawn
@@ -1375,62 +1436,59 @@ float rt_emissive_hit_weight(uint p_geometry_idx, uint p_prim, vec3 p_from, vec3
 // Terminator", Ray Tracing Gems II (2021), ch. 4: lift the shadow ray's origin onto the curved surface
 // the vertex normals imply, by projecting the hit onto each vertex's tangent plane where it lies below
 // it and blending those by the barycentrics. Points already above every tangent plane do not move.
-// r_flat: rt_shadow_flat for rt_shadow_origin(): the triangle's flat normal on the shaded side times its size, and how
-// hollow the surface is over it; 0 where it is not, or where the vertex normals lean over 25 degrees from the triangle
+// Taken before the material runs, while the triangle is at hand: rt_hit_lift is what to subtract from the hit, and
+// rt_hit_flat is rt_shadow_flat for rt_shadow_origin(): the triangle's flat normal on the shaded side times its size, and
+// how hollow the surface is over it; 0 where it is not, or where the vertex normals lean over 25 degrees from the triangle
 // (bent on purpose, as on foliage cards).
 // A dice mesh's triangles are small flat pieces of a base triangle: the bend over each is close to none, but the surface
 // is as faceted as its base mesh, so both lifts are the base triangle's, at the hit's place on it.
-vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
-	r_flat = vec4(0.0);
+vec3 rt_hit_lift = vec3(0.0);
+vec4 rt_hit_flat = vec4(0.0);
+void rt_terminator_lift(HitData h) {
+	rt_hit_lift = vec3(0.0);
+	rt_hit_flat = vec4(0.0);
 #ifdef ENABLE_INTERSECTION_SHADERS
 	if ((geometries[h.geometry_idx].flags & FLAG_PROCEDURAL) != 0u) {
-		return h.hit_pos;
+		return;
 	}
 #endif
 #ifdef RT_LSS
 	if (rt_lss_hit) {
-		return h.hit_pos;
+		return;
 	}
 #endif
-	GeometryData geom = geometries[h.geometry_idx];
-	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
-	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul) {
-		return h.hit_pos;
-	}
-	const bool diced = (geom.flags & FLAG_DICED) != 0u;
-	uint i0, i1, i2;
-	if (diced) {
-		i0 = Uint32Buffer(packUint2x32(uvec2(geom.prev_vertex_address_lo, geom.prev_vertex_address_hi))).v[uint(RT_HIT_PRIMITIVE_ID)] * 3u;
-		i1 = i0 + 1u;
-		i2 = i0 + 2u;
-	} else {
-		get_triangle_indices(geom, i0, i1, i2);
+	if (!rt_hit_has_normals) {
+		return;
 	}
 	vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
 	mat4x3 o2w = gl_ObjectToWorldEXT;
 	mat3 nm = mat3(normalize(o2w[0]), normalize(o2w[1]), normalize(o2w[2]));
-	vec3 p0 = o2w * vec4(fetch_object_position(geom, i0), 1.0);
-	vec3 p1 = o2w * vec4(fetch_object_position(geom, i1), 1.0);
-	vec3 p2 = o2w * vec4(fetch_object_position(geom, i2), 1.0);
-	TBNResult t0, t1, t2;
-	if ((geom.flags & FLAG_COMPRESSED) != 0u) {
-		t0 = fetch_tbn_compressed_vertex(geom, i0);
-		t1 = fetch_tbn_compressed_vertex(geom, i1);
-		t2 = fetch_tbn_compressed_vertex(geom, i2);
-	} else {
-		t0 = fetch_tbn_uncompressed_vertex(geom, i0);
-		t1 = fetch_tbn_uncompressed_vertex(geom, i1);
-		t2 = fetch_tbn_uncompressed_vertex(geom, i2);
+	vec3 o0 = rt_hit_p0, o1 = rt_hit_p1, o2 = rt_hit_p2;
+	vec3 m0 = rt_hit_n0, m1 = rt_hit_n1, m2 = rt_hit_n2;
+	GeometryData geom = geometries[h.geometry_idx];
+	const bool diced = (geom.flags & FLAG_DICED) != 0u;
+	if (diced) {
+		// Dice meshes are never compressed or streamed.
+		uint i0 = Uint32Buffer(packUint2x32(uvec2(geom.prev_vertex_address_lo, geom.prev_vertex_address_hi))).v[uint(RT_HIT_PRIMITIVE_ID)] * 3u;
+		o0 = fetch_object_position(geom, i0);
+		o1 = fetch_object_position(geom, i0 + 1u);
+		o2 = fetch_object_position(geom, i0 + 2u);
+		m0 = fetch_tbn_uncompressed_vertex(geom, i0).normal;
+		m1 = fetch_tbn_uncompressed_vertex(geom, i0 + 1u).normal;
+		m2 = fetch_tbn_uncompressed_vertex(geom, i0 + 2u).normal;
 	}
-	vec3 n0 = normalize(nm * t0.normal);
-	vec3 n1 = normalize(nm * t1.normal);
-	vec3 n2 = normalize(nm * t2.normal);
+	vec3 p0 = o2w * vec4(o0, 1.0);
+	vec3 p1 = o2w * vec4(o1, 1.0);
+	vec3 p2 = o2w * vec4(o2, 1.0);
+	vec3 n0 = normalize(nm * m0);
+	vec3 n1 = normalize(nm * m1);
+	vec3 n2 = normalize(nm * m2);
 	vec3 p = h.hit_pos;
 	if (diced) {
 		vec3 base_cross = cross(p1 - p0, p2 - p0);
 		float base_cross2 = dot(base_cross, base_cross);
 		if (!(base_cross2 > 0.0)) {
-			return p;
+			return;
 		}
 		bary.y = clamp(dot(cross(p - p0, p2 - p0), base_cross) / base_cross2, 0.0, 1.0);
 		bary.z = clamp(dot(cross(p1 - p0, p - p0), base_cross) / base_cross2, 0.0, 1.0 - bary.y);
@@ -1464,14 +1522,14 @@ vec3 rt_terminator_shadow_point(HitData h, out vec4 r_flat) {
 		float area = length(flat_normal);
 		float facing = dot(flat_normal, h.geometry_normal);
 		if (area > 0.0 && abs(facing) > 0.9 * area) {
-			r_flat = vec4(flat_normal * ((facing < 0.0 ? -size : size) / area), hollow);
+			rt_hit_flat = vec4(flat_normal * ((facing < 0.0 ? -size : size) / area), hollow);
 		}
 	}
 	float len = length(lift);
 	if (len > 0.25 * size) {
 		lift *= 0.25 * size / len;
 	}
-	return p - lift;
+	rt_hit_lift = lift;
 }
 
 // p_is_indirect: the path made a diffuse bounce, scaling lights by indirect_energy and emission by emission_indirect.
@@ -1494,14 +1552,27 @@ vec3 rt_sh_radiance_open = vec3(0.0);
 #endif
 
 #ifdef RT_SKY_RESOLVE_AT_END
+// Chance of the sky's ray per share of the light: 1 is the least that keeps the sum positive, more trades rays for noise.
+#define RT_SKY_RAY_SHARE_SCALE 2.0
+
 // rendering/pathtracing/sky_ray_at_end: the sky sample's visibility ray waits for the end of the hit, with the queued
 // shadow rays. rt_sky_req_light is the light it brings if nothing is in the way; 0 when there is no ray to trace.
 vec3 rt_sky_req_light = vec3(0.0);
 vec3 rt_sky_req_origin = vec3(0.0);
 vec3 rt_sky_req_dir = vec3(0.0, 0.0, 1.0);
+
+// rendering/pathtracing/sky_ray_by_share: the chance that the sky's visibility ray is traced at the camera's hit, from
+// the share of the point's light the ray decides on. The visibility's control variate is 1, open sky (Clarberg and
+// Akenine-Moller, "Exploiting Visibility Correlation in Direct Illumination", 2008): without the ray the sky's light
+// counts in full, with it what is blocked comes off, divided by the chance, so the mean is exact. A chance no smaller
+// than the share of every channel keeps the sum from going below 0.
+float rt_sky_ray_chance(vec3 p_sky_light, vec3 p_other_light) {
+	vec3 share = p_sky_light / max(p_sky_light + max(p_other_light, vec3(0.0)), vec3(1e-20));
+	return min(RT_SKY_RAY_SHARE_SCALE * max(share.r, max(share.g, share.b)), 1.0);
+}
 #endif
 
-vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, float p_bsdf_pdf, inout uint rng_state) {
+vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, uint p_total_bounces, float p_bsdf_pdf, inout uint rng_state) {
 	float emission_weight = p_is_indirect ? m.emission_indirect : 1.0;
 	if (surface_is_unshaded(h.geometry_idx)) {
 		return (m.albedo + m.emissive) * emission_weight;
@@ -1513,10 +1584,9 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	vec3 lit = m.emissive * emission_weight;
 	MaterialProperties material = material_properties_from_result(h, m, N, V);
 	uint light_count = uint(get_rt_param(RT_PARAM_LIGHT_COUNT));
-	vec4 terminator_flat;
-	vec3 hit_pos_offset = offset_ray_origin(rt_terminator_shadow_point(h, terminator_flat), h.geometry_normal, gl_HitTEXT);
+	vec3 hit_pos_offset = offset_ray_origin(h.hit_pos - rt_hit_lift, h.geometry_normal, gl_HitTEXT);
 	rt_set_shadow_origins(hit_pos_offset, offset_ray_origin(h.hit_pos, -h.geometry_normal, gl_HitTEXT), h.geometry_normal);
-	rt_shadow_flat = terminator_flat;
+	rt_shadow_flat = rt_hit_flat;
 	uint layers = geometries[h.geometry_idx].layers;
 	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
 #ifdef RT_SHADOW_DEFER_NEE
@@ -1543,8 +1613,9 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	if (rt_emissive_count() > 0u) {
 		lit += lights_emissive_sample(hit_pos_offset, N, V, material, shadow_mask, rng_state);
 	}
-	// Under bounces only: every vertex that bounces sampled the sky here, which the miss shader's weight relies on.
-	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active()) {
+	// Under bounces only: every vertex that bounces sampled the sky here, or left it to its bounce
+	// (rt_sky_left_to_bounce()), which the miss shader's weight relies on.
+	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active() && !rt_sky_left_to_bounce(p_total_bounces, material)) {
 		vec3 sky_origin;
 		vec3 sky_dir;
 		vec3 sky_light = rt_sky_light_candidate(hit_pos_offset, N, V, material, rng_state, sky_origin, sky_dir);
@@ -1552,14 +1623,21 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 #ifdef RT_SHADOW_DEFER_NEE
 			// rendering/pathtracing/bounce_light_selection: past a diffuse bounce, one ray for the lights' and the
 			// sky's samples together (rt_shadow_select_sky()). The camera's hit and points seen in mirrors keep both.
-			if (p_is_indirect && light_req == 0u && rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION)) {
-				sky_light *= rt_shadow_select_sky(sky_light, rng_state);
+			if (p_is_indirect && rt_material_feature(RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION)) {
+				if (light_req == 0u) {
+					sky_light *= rt_shadow_select_sky(sky_light, sky_origin, sky_dir, rng_state);
+#ifndef RT_STAGE_SHADE
+				} else if (rt_shadow_req_count == 0u) {
+					rt_shadow_queue_sky(sky_light, sky_origin, sky_dir); // no light to choose from: the same place still
+					sky_light = vec3(0.0);
+#endif
+				}
 			}
 #endif
 			if (any(greaterThan(sky_light, vec3(0.0)))) {
 #ifdef RT_STAGE_SHADE
-				// rendering/pathtracing/path_core 2: the ray goes in the resume pass. rt_sky_visibility() is 0 blocked and
-				// 1 through (no simulated gas where the wavefront runs), so both sums are this one's.
+				// rendering/pathtracing/path_core 2: the ray goes in the resume pass. rt_sky_visibility() only scales
+				// the sky's sample, so the pass mixes between this sum and the one with all of it.
 				rt_sh_sky_pending = true;
 				rt_sh_sky_origin = sky_origin;
 				rt_sh_sky_dir = sky_dir;
@@ -1630,28 +1708,21 @@ bool sample_subsurface_entry(HitData h, MaterialResult m, MaterialProperties mat
 
 // A subsurface probe ray's hit (SSS_PROBE_FLAG): distance, facing, interpolated normal and TLAS entry,
 // without evaluating the material.
-void rt_sss_probe_hit() {
-	uint geometry_idx = RT_HIT_GEOMETRY_IDX;
-	GeometryData geom = geometries[geometry_idx];
-	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
-	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
-	mat3 normal_matrix = mat3(normalize(model_rotation[0]), normalize(model_rotation[1]), normalize(model_rotation[2]));
-	vec3 n;
-	bool front;
+void rt_sss_probe_hit(HitData h) {
+	bool front = h.is_front_face;
+	vec3 n = h.geometry_normal;
+	// The mesh's own normal: the back faces' flip taken back out.
 #ifdef ENABLE_INTERSECTION_SHADERS
-	if ((geom.flags & FLAG_PROCEDURAL) != 0u) {
-		n = normalize(normal_matrix * normalize(unpackSnorm4x8(hit_attribs.packed_normal).xyz));
-		front = dot(n, gl_WorldRayDirectionEXT) < 0.0;
+	if ((geometries[h.geometry_idx].flags & FLAG_PROCEDURAL) != 0u) {
+		n = front ? n : -n;
 	} else
 #endif
 	{
-		VertexAttributes attrs = fetch_vertex_attributes(geom, attribs, FETCH_TBN);
-		n = normalize(normal_matrix * attrs.normal);
-		front = rt_triangle_front_facing(geom);
+		n = rt_side_checked_normal(geometries[h.geometry_idx], n, front);
 	}
 	payload.hit_t = gl_HitTEXT;
 	payload.oct_offset_nrm = packUnorm2x16(vec3_to_oct(n));
-	payload.oct_next_dir = geometry_idx;
+	payload.oct_next_dir = h.geometry_idx;
 	payload.packed_bounces_flags = SSS_PROBE_FLAG | (front ? 0u : SSS_PROBE_BACK_FACE_FLAG);
 }
 
@@ -1710,7 +1781,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 		if (rand(ps.rng_state) < p_trans) {
 			vec3 trans_dir;
 			vec3 trans_weight;
-			bool volume = m.ior >= 1.0 && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && (ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u;
+			bool volume = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA) && m.ior >= 1.0 && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && (ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u;
 			bool refracted = true;
 			if (volume) {
 				// Into the medium through a front face, out of it through a back face (raygen tracks it).
@@ -1801,7 +1872,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 		}
 	}
 
-	if (brdf_type == DIFFUSE_TYPE && material.subsurface > 0.5) {
+	if (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR) && brdf_type == DIFFUSE_TYPE && material.subsurface > 0.5) {
 		return sample_subsurface_entry(h, m, material, N, ps);
 	}
 	// ReSTIR PT may shade this bounce from the reservoirs instead (raytracing_restir_pt_inc.glsl).
@@ -1836,6 +1907,7 @@ bool sample_surface_lobe(HitData h, MaterialResult m, vec3 N, vec3 V, inout Path
 bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, inout PathState ps) {
 	MaterialProperties material;
 	bool continuation_pdf;
+	uint total_bounces = rt_hit_bounces(ps.packed_bounces_flags); // Before this bounce.
 	rt_pt_lobe_begin(ps);
 	bool continued;
 	// ReSTIR PG (raytracing_restir_pt_inc.glsl): a guided camera hit may follow its cell's mixture instead.
@@ -1849,10 +1921,11 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 	if (continued && continuation_pdf) {
 		// The density for weighing emission or sky this ray finds against the emissive or sky light sample
 		// shade_local_surface() took here (rt_emissive_hit_weight(), the miss shader).
-		bool nee_weighs = rt_emissive_count() > 0u || rt_sky_nee_active();
+		bool sky_left = rt_sky_left_to_bounce(total_bounces, material);
+		bool nee_weighs = rt_emissive_count() > 0u || (rt_sky_nee_active() && !sky_left);
 		float pdf = (nee_weighs || rt_pt_lobe_armed) ? rt_pt_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
 		rt_pt_guide_weight(N, h.geometry_normal, V, material, pdf, ps);
-		ps.bsdf_pdf = nee_weighs ? pdf : 0.0;
+		ps.bsdf_pdf = nee_weighs ? rt_sky_mark_pdf(pdf, sky_left) : 0.0;
 		rt_pt_x1_pdf(pdf);
 	}
 	return continued;
@@ -1883,32 +1956,23 @@ bool dlss_rr_curved_mirrors() {
 // "Estimating Curvatures and Their Derivatives on Triangle Meshes", 3DPVT 2004), so a long thin triangle (a
 // cylinder's strip) keeps the curvature across it instead of averaging in the zero along it, as a per-edge mean
 // (NVIDIA's 964ff0ecba) does. vec2(0) for flat or normal-less meshes and procedural hits. Closest hits only.
-vec2 rt_hit_curvature(HitData h) {
-	GeometryData geom = geometries[h.geometry_idx];
-	rt_resolve_streamed(geom, uint(RT_HIT_PRIMITIVE_ID));
-	if (geom.normal_byte_offset == OFFSET_NONE || geom.vertex_address == 0ul
+vec2 rt_triangle_curvature(HitData h) {
+	if (!rt_hit_has_normals
 #ifdef ENABLE_INTERSECTION_SHADERS
-			|| (geom.flags & FLAG_PROCEDURAL) != 0u
+			|| (geometries[h.geometry_idx].flags & FLAG_PROCEDURAL) != 0u
 #endif
 	) {
 		return vec2(0.0);
 	}
-	uint i0, i1, i2;
-	get_triangle_indices(geom, i0, i1, i2);
-	bool compressed = (geom.flags & FLAG_COMPRESSED) != 0u;
-	vec3 n0 = compressed ? fetch_tbn_compressed_vertex(geom, i0).normal : fetch_tbn_uncompressed_vertex(geom, i0).normal;
-	vec3 n1 = compressed ? fetch_tbn_compressed_vertex(geom, i1).normal : fetch_tbn_uncompressed_vertex(geom, i1).normal;
-	vec3 n2 = compressed ? fetch_tbn_compressed_vertex(geom, i2).normal : fetch_tbn_uncompressed_vertex(geom, i2).normal;
-	vec3 p0 = fetch_object_position(geom, i0);
 	mat3 o2w = mat3(RT_OBJECT_TO_WORLD);
 	mat3 normal_matrix = mat3(normalize(o2w[0]), normalize(o2w[1]), normalize(o2w[2]));
 	vec3 e[3];
-	e[0] = o2w * (fetch_object_position(geom, i1) - p0);
-	e[1] = o2w * (fetch_object_position(geom, i2) - p0);
+	e[0] = o2w * (rt_hit_p1 - rt_hit_p0);
+	e[1] = o2w * (rt_hit_p2 - rt_hit_p0);
 	e[2] = e[1] - e[0];
 	vec3 dn[3];
-	dn[0] = normal_matrix * (n1 - n0);
-	dn[1] = normal_matrix * (n2 - n0);
+	dn[0] = normal_matrix * (rt_hit_n1 - rt_hit_n0);
+	dn[1] = normal_matrix * (rt_hit_n2 - rt_hit_n0);
 	dn[2] = dn[1] - dn[0];
 	const float min_sq = RT_CURVATURE_NORMAL_DELTA_MIN * RT_CURVATURE_NORMAL_DELTA_MIN;
 	if (max(dot(dn[0], dn[0]), max(dot(dn[1], dn[1]), dot(dn[2], dn[2]))) <= min_sq) {
@@ -1943,16 +2007,27 @@ vec2 rt_hit_curvature(HitData h) {
 	float mean = 0.5 * (abc.x + abc.z);
 	float spread = sqrt(0.25 * (abc.x - abc.z) * (abc.x - abc.z) + abc.y * abc.y);
 	// A side-checked back face is seen from inside: convex flips to concave.
-	vec3 mesh_n = normal_matrix * normalize(n0 + n1 + n2);
+	vec3 mesh_n = normal_matrix * normalize(rt_hit_n0 + rt_hit_n1 + rt_hit_n2);
 	float side = dot(mesh_n, h.geometry_normal) < 0.0 ? -1.0 : 1.0;
 	return vec2(side * mean, abs(mean) + spread);
 }
 
+// What the shading needs of the hit triangle's shape, taken once before the material runs.
+vec2 rt_hit_curvature = vec2(0.0); // rt_triangle_curvature() where a feature reads it.
+void rt_triangle_shape(HitData h) {
+	rt_terminator_lift(h);
+	bool curvature = rt_material_feature(RT_MATERIAL_FEATURE_SPECULAR_FILTERING) && rt_cone_width > 0.0;
 #if defined(DLSS_RR_ENABLED) || defined(RT_DEBUG_ENABLED)
-// The curvature the specular motion takes: rt_hit_curvature() where curved mirrors are on and the reflection is sharp
+	curvature = curvature || dlss_rr_curved_mirrors();
+#endif
+	rt_hit_curvature = curvature ? rt_triangle_curvature(h) : vec2(0.0);
+}
+
+#if defined(DLSS_RR_ENABLED) || defined(RT_DEBUG_ENABLED)
+// The curvature the specular motion takes: rt_hit_curvature where curved mirrors are on and the reflection is sharp
 // enough to have its own motion (dlss_rr_specular_motion_vector() uses the surface's past the threshold).
 vec2 dlss_rr_mirror_curvature(HitData h, float p_roughness) {
-	return dlss_rr_curved_mirrors() && p_roughness < MAX_DENOISER_SPECULAR_HIT_THRESHOLD ? rt_hit_curvature(h) : vec2(0.0);
+	return dlss_rr_curved_mirrors() && p_roughness < MAX_DENOISER_SPECULAR_HIT_THRESHOLD ? rt_hit_curvature : vec2(0.0);
 }
 
 // Primary surface replacement maps hits through the mirror plane: only where the mirror is flat over the reflection.
@@ -1961,7 +2036,7 @@ bool dlss_rr_reflection_is_planar(vec2 p_curvature, float p_spec_t) {
 }
 
 // Specular motion vector guide (rt_velocity_image convention). Treats the reflector as a thin mirror of
-// p_curvature (rt_hit_curvature(), 0 = plane): the virtual image sits on the view ray at the mirror equation's
+// p_curvature (rt_hit_curvature, 0 = plane): the virtual image sits on the view ray at the mirror equation's
 // depth, moved by the reflector's motion plus the reflected point's motion mirrored through the tangent plane and
 // scaled by the magnification. r_spec_t: the reflection distance (10000 for the sky), 0 when the surface motion is
 // used.
@@ -2002,7 +2077,7 @@ vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_
 			uint(RT_RQ_PRIMITIVE(spec_rq, true)),
 			RT_RQ_BARYCENTRICS(spec_rq, true),
 			(mat4(rayQueryGetIntersectionWorldToObjectEXT(spec_rq, true)) * vec4(reflected_pos, 1.0)).xyz);
-	vec3 reflected_prev_pos = rt_prev_world_pos(reflected_geom_idx, reflected_obj_pos,
+	vec3 reflected_prev_pos = rt_prev_world_pos(reflected_geom_idx, uint(rayQueryGetIntersectionInstanceIdEXT(spec_rq, true)), reflected_obj_pos,
 			mat4(rayQueryGetIntersectionObjectToWorldEXT(spec_rq, true)));
 
 	r_spec_t = spec_t;
@@ -2100,11 +2175,11 @@ void dlss_rr_guide_hit(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV,
 
 // Composites a peel layer's RR guides over the ones stored for this pixel. p_cover is
 // how much of what is behind the layer it hides. A premultiplied layer adds its albedos
-// unscaled and takes over normal and roughness by its share of the
+// scaled by PREMUL_ALPHA_FACTOR alone and takes over normal and roughness by its share of the
 // specular albedo, so its guides stay continuous at any alpha.
 void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV, float p_cover, bool p_premultiplied) {
 	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
-	float source_weight = p_premultiplied ? 1.0 : p_cover;
+	float source_weight = p_premultiplied ? rt_premul_factor : p_cover;
 	float behind = 1.0 - p_cover;
 
 	vec3 diffuse = imageLoad(dlss_rr_diffuse_albedo, pixel).rgb * behind +
@@ -2156,6 +2231,11 @@ bool rt_rc_end_before_material_lookup(HitData h, uint flags) {
 	}
 	if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u && (rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_FOG_DISABLED) != 0u) {
 		return false; // under fog, a fog-disabled surface neither reads nor trains (as in shade_and_bounce())
+	}
+	// A cell holds its surface's emission as training paths weigh it, beside the light sample they drew. A ray that comes
+	// with no such sample must find it in full: shade the glowing surface itself.
+	if (!(payload.bsdf_pdf > 0.0) && rt_emissive_entry_of(h.geometry_idx) != 0u) {
+		return false;
 	}
 	uint bounces = rt_hit_bounces(flags);
 	bool every = rt_rc_every_bounce();
@@ -2229,7 +2309,7 @@ bool rt_rc_end_before_material(HitData h) {
 // Projected-Space NDF Filtering", JCGT 2021): alpha^2 += min(2 sigma^2 (|dn/du|^2 + |dn/dv|^2), kappa), sigma^2 =
 // 1 / (2 pi) a pixel's filter variance, kappa 0.18. Raster has no ray cones but takes the same filter from screen
 // derivatives (screen_space_roughness_limiter). Here a footprint is the ray cone's width (rt_texture_cone()), and
-// the normal's change across it is the triangle's largest principal curvature (rt_hit_curvature()) times that width,
+// the normal's change across it is the triangle's largest principal curvature (rt_hit_curvature) times that width,
 // stretched by 1 / cos along the slant. A mirror sphere far smaller than its footprint (an air bubble, a dew drop)
 // otherwise only reflects the sun where a sample meets the one normal that faces it: a spike no sample count finds,
 // so the sun's share of its average was missing (a filtered lobe keeps that energy, spread over the sphere as the
@@ -2242,7 +2322,7 @@ float rt_specular_filtered_roughness(HitData h, float p_roughness) {
 	if (!rt_material_feature(RT_MATERIAL_FEATURE_SPECULAR_FILTERING) || rt_cone_width <= 0.0 || p_roughness >= RT_SPECULAR_FILTER_ROUGHNESS_MAX) {
 		return p_roughness;
 	}
-	float k = rt_hit_curvature(h).y;
+	float k = rt_hit_curvature.y;
 	if (k <= 0.0) {
 		return p_roughness;
 	}
@@ -2255,7 +2335,28 @@ float rt_specular_filtered_roughness(HitData h, float p_roughness) {
 	return sqrt(sqrt(a2));
 }
 
+#ifdef RT_HIT_WORK
+// BERLENGA_PT_HIT_WORK (environment, read at startup), timing only: the closest hit cut short, so that the difference
+// between two launches is the cost of the part between them, registers included, as everything after is compiled out.
+// 1: the hit's distance, 2: and its geometry, 3: and its material; each ends the path, so only camera rays are traced.
+// 4: a full path over plain grey surfaces, the material's code and lobes gone.
+void rt_hit_work_end(vec3 p_shown) {
+	PathState ps = path_unpack(payload);
+	ps.hit_t = gl_HitTEXT;
+	ps.radiance += ps.throughput * max(p_shown, vec3(0.0));
+	ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
+	path_pack(payload, ps);
+}
+#endif
+
 void shade_and_bounce(HitData h, MaterialResult m) {
+#if defined(RT_HIT_WORK) && RT_HIT_WORK == 3
+	rt_hit_work_end((m.albedo + m.emissive + m.backlight) * (0.6 + 0.4 * m.normal.y) + vec3(m.roughness + m.metalness + m.specular) * 0.01);
+	return;
+#elif defined(RT_HIT_WORK) && RT_HIT_WORK == 4
+	m = default_material_result(h.geometry_normal);
+	m.albedo = vec3(0.4);
+#endif
 	// Any-hit already rejected alpha-scissored texels.
 	m.alpha = rt_entry_alpha(rt_entry_material(h.geometry_idx), m.alpha, 0.0);
 #ifdef RT_DEBUG_ENABLED
@@ -2266,6 +2367,8 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 #endif
 	PathState ps = path_unpack(payload);
+	rt_thin_shadow_choice_share = rt_thin_shadow_vertex_share(ps.throughput, ps.packed_bounces_flags);
+	rt_thin_shadow_choice = rt_thin_shadow_vertex_filters(ps.rng_state, rt_thin_shadow_choice_share) ? 2u : 1u;
 	float ir_t_in = ps.hit_t; // a ReSTIR PT replay's distance to x3 (rt_pt_x2_eval())
 	// Every surface bounds this ray segment, even if it cannot continue the path.
 	ps.hit_t = gl_HitTEXT;
@@ -2466,7 +2569,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 		rt_pt_guide_prepare(h.hit_pos, N, material_properties_from_result(h, m, N, V));
 	}
 	if (shade) {
-		lit = shade_local_surface(h, m, N, V, shade_indirect, ps.bsdf_pdf, ps.rng_state);
+		lit = shade_local_surface(h, m, N, V, shade_indirect, rt_hit_bounces(ps.packed_bounces_flags), ps.bsdf_pdf, ps.rng_state);
 	}
 #ifdef RT_SHADOW_RESOLVE_AT_END
 	// What this surface's light is multiplied by on its way into ps.radiance: the light the queued shadow rays let
@@ -2477,7 +2580,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	bool sample_continuation = true;
 	if (peel) {
 		if (shade) {
-			float source_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
+			float source_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? rt_premul_factor : material_alpha;
 			vec3 contribution = ps.throughput * source_alpha * lit;
 #ifdef RT_STAGE_SHADE
 			if (rt_sh_sky_pending) {
@@ -2496,8 +2599,8 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			// Add/Sub don't attenuate the destination (peel_alpha above), but they
 			// still need a chance at their own indirect bounce so they can pick up
 			// GI/sky ambient like every other blend class does. Premult adds its
-			// direct light unscaled by alpha, so its bounce must be unscaled too.
-			continuation_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
+			// direct light scaled by its factor alone, so its bounce takes the same.
+			continuation_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? rt_premul_factor : material_alpha;
 			if (bclass != RT_BLEND_CLASS_ADD && bclass != RT_BLEND_CLASS_SUB) {
 				ps.radiance += branch_fog * material_alpha;
 #ifdef RT_STAGE_SHADE
@@ -2508,7 +2611,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			// Dominant surface: the first peel layer on the primary segment
 			// with alpha >= the dominant layer alpha owns depth/velocity and
 			// blends into RR guides. depth_draw_always owns depth regardless of its alpha.
-			// Premult reflects at full strength at any alpha, so it always
+			// Premult reflects by its factor (1 unless set) at any alpha, so it always
 			// composites into the RR guides.
 			float dominant_alpha = get_rt_param(RT_PARAM_TRANSPARENCY_DOMINANT_LAYER_ALPHA);
 			bool primary_first_layer = rt_hit_bounces(ps.packed_bounces_flags) == 0u && is_sample_zero(ps.packed_bounces_flags) &&
@@ -2654,15 +2757,24 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 #else
 	vec3 resolved_radiance = ps.radiance;
 	uint resolve_rng = ps.rng_state;
-#ifdef RT_SKY_RESOLVE_AT_END
-	// Before the queue: its light, scaled, is all that stays of the sky's sample.
-	if (any(greaterThan(rt_sky_req_light, vec3(0.0)))) {
-		vec3 sky_scale = shadow_light_scale * rt_sky_req_light;
-		resolved_radiance += sky_scale * rt_sky_visibility(rt_sky_req_origin, rt_sky_req_dir, resolve_rng);
-	}
-#endif
 	resolved_radiance += shadow_light_scale * rt_shadow_resolve(resolve_rng);
 	rt_pt_x1_light_resolved();
+#ifdef RT_SKY_RESOLVE_AT_END
+	// After the queue: whether the sun reached the point decides if the sky's ray is worth tracing.
+	if (any(greaterThan(rt_sky_req_light, vec3(0.0)))) {
+		vec3 sky_light = shadow_light_scale * rt_sky_req_light;
+		float trace_chance = 1.0;
+		if (total_bounces == 0u && !peel && rt_material_feature(RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE)) {
+			// Without the lamp's sample ReSTIR PT holds, which raygen takes back out of this radiance (rt_ir_take_light()).
+			trace_chance = rt_sky_ray_chance(sky_light, resolved_radiance - shadow_light_scale * rt_pt_cap_added);
+		}
+		if (trace_chance >= 1.0 || rand(resolve_rng) < trace_chance) {
+			vec3 visibility = rt_sky_visibility(rt_sky_req_origin, rt_sky_req_dir, resolve_rng);
+			sky_light *= trace_chance >= 1.0 ? visibility : vec3(1.0) - (vec3(1.0) - visibility) / trace_chance;
+		}
+		resolved_radiance += sky_light;
+	}
+#endif
 	payload_set_radiance(payload, resolved_radiance);
 	if (!peel) {
 		payload.rng_state = resolve_rng;

@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include "core/math/aabb.h"
+#include "core/templates/rid.h"
 #include "core/typedefs.h"
 
 // One MultiMesh's cull in one view, as multimesh_cull.glsl reads it (std430): shared by the Forward+ and Mobile
@@ -25,7 +27,11 @@
 struct MultiMeshCullJobRD {
 	float node[12];
 	float aabb_position[4];
-	float aabb_size[4];
+	float aabb_size[4]; // w: how far above its place a copy may sit, in world units.
+	float lod_position[4]; // The box the records' level of detail is measured to: the mesh's own, without its motion.
+	float lod_size[4];
+	float near_position[4]; // The box a record nearer to lod_eye than w is culled by, 0: always aabb_position's.
+	float near_size[4]; // w: how far below it.
 	float planes[6][4];
 	uint32_t count;
 	uint32_t stride;
@@ -52,8 +58,8 @@ struct MultiMeshCullJobRD {
 	uint32_t visible_base;
 	// Several views in one job (single-pass shadow cascades, docs/ideas/shadow-caching.md): 0, the job's own
 	// view; else bits 0-23 the first JobView (job_views, _mm_cull_job_views_add()), bits 24-27 how many (2-4).
-	// Its lists then hold lod_bands x count x views entries, band b at list_offset + b * count * views, each
-	// entry's view beside it in list_views at the same index; each band's counter is the total over views.
+	// Each band's list then has room for the records times the views that reach the band (assembly[1], 4 bits a band),
+	// each entry's view in its bits 22-23; each band's counter is the total over views.
 	uint32_t views;
 	// Coverage-preserving shadow thinning (Cook et al. 2007, stochastic simplification; grass blades): x the
 	// MultiMesh's blade width (multimesh_set_shadow_thinning(), 0: none), y its least keep fraction, z the shadow
@@ -61,11 +67,26 @@ struct MultiMeshCullJobRD {
 	// when its hash < p = clamp(x / z, y, 1); its material widens what is kept by 1 / p (SHADOW_TEXEL).
 	float shadow_thin[4];
 	// A mesh part's job (RenderingServer.mesh_set_parts): [0] the assembly word (part records, thinning step in
-	// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] the
-	// surface's shadow-only levels: band b's records each draw assembly_thin_parts([0], its level, [3]) part records.
+	// bits 30-31; 0: none), [1] band 0's level of detail, [2] the levels band 1 skips (_mm_band_lod()), [3] bits 0-7 the
+	// surface's shadow-only levels, bits 8-31 one more than its part job when each part is tested on its own
+	// (MultiMeshCull::PartJob): band b's records each draw assembly_thin_parts([0], its level, [3] & 0xFF) part records.
 	uint32_t assembly[4];
 	// A lamp's shadow view: xyz the lamp, w its texel LOD multiplier (RenderSceneDataRD::shadow_lod_multiplier). A record's
 	// LOD distance is at least its distance from here times w. w 0: none.
 	float lod_light[4];
 };
-static_assert(sizeof(MultiMeshCullJobRD) == 352); // multimesh_cull.glsl Job, std430
+static_assert(sizeof(MultiMeshCullJobRD) == 416); // multimesh_cull.glsl Job, std430
+
+// A job's boxes for culling and for the level of detail (multimesh_cull_job_rd.cpp). p_parts: a mesh part's records' box.
+// p_room: what the node leaves past the MultiMesh's own box, part of p_motion_bound too.
+void multimesh_cull_job_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, const AABB *p_parts, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free);
+
+// The same for a mesh part's job (MeshStorage::multimesh_get_assembly_word()): the box of p_part's records in the
+// owner's record, grown by the scale its thinning gives them at p_deepest_lod, the coarsest level the job draws. A
+// part's materials that declare how far they move it (p_poses_declared: no override) need no margin that fits any shader.
+void multimesh_cull_job_part_boxes(MultiMeshCullJobRD &r_job, RID p_mesh, RID p_part, uint32_t p_assembly, uint32_t p_deepest_lod, uint32_t p_shadow_only_levels, bool p_poses_declared, float p_motion_bound, float p_room, float p_motion_margin, bool p_camera_free);
+
+// The last render's jobs for RenderingServer.get_perf_feature_counters(), if perf_render_counted() said so of it. How many records and
+// parts the GPU kept is copied back only for the frame after the counters were read, without a stall. p_counters: a
+// count a job and band. p_uncut_draws: MultiMesh draws without a job.
+void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_t p_job_count, RID p_counters, uint32_t p_max_bands, uint32_t p_uncut_draws);

@@ -30,6 +30,7 @@
 
 #include "mpm_fluid_solver.h"
 
+#include "../godot_physx_compute_needs.h"
 #include "mpm_bs_bdispatch.glsl.gen.h"
 #include "mpm_bs_binsert.glsl.gen.h"
 #include "mpm_bs_clear.glsl.gen.h"
@@ -336,7 +337,7 @@ void MPMFluidSolverGPU::_rt_free_buffers() {
 			uset[i] = RID();
 		}
 	}
-	RID *bufs[] = { &buf_params, &buf_particles, &buf_grid_i, &buf_grid_v, &buf_colliders, &buf_cimp, &buf_mm, &buf_surf, &buf_mverts, &buf_mnorms, &buf_mcount, &buf_bhash, &buf_bhash_val, &buf_bkey, &buf_bcounts, &buf_bargs, &buf_sdf, &buf_diffuse, &buf_dhead, &buf_dout };
+	RID *bufs[] = { &buf_params, &buf_particles, &buf_grid_i, &buf_grid_v, &buf_colliders, &buf_cimp, &buf_mm, &buf_surf, &buf_mverts, &buf_mnorms, &buf_mcount, &buf_blocks, &buf_bargs, &buf_sdf, &buf_diffuse, &buf_dhead, &buf_dout };
 	for (RID *b : bufs) {
 		if (b->is_valid()) {
 			rd->free_rid(*b);
@@ -358,16 +359,16 @@ void MPMFluidSolverGPU::_rt_rebuild_uniform_sets() {
 	}
 
 	// Only the passes for this build's path get a uniform set. Dense passes bind
-	// mpm_fluid_inc.glsl's 8 bindings; block-sparse passes bind mpm_block_inc's 12,
+	// mpm_fluid_inc.glsl's 8 bindings; block-sparse passes bind mpm_block_inc's 10,
 	// and PASS_BS_BDISPATCH also the indirect args (see buf_bargs).
-	const RID by_binding[13] = { buf_params, buf_particles, buf_grid_i, buf_grid_v, buf_colliders, buf_cimp, buf_mm, buf_surf, buf_bhash, buf_bhash_val, buf_bkey, buf_bcounts, buf_bargs };
+	const RID by_binding[9] = { buf_params, buf_particles, buf_grid_i, buf_grid_v, buf_colliders, buf_cimp, buf_mm, buf_surf, buf_blocks };
 	const int lo = block_sparse ? (int)PASS_BS_CLEAR : (int)PASS_CLEAR;
 	const int hi = block_sparse ? (int)PASS_COUNT : (int)PASS_BS_CLEAR;
 	for (int p = lo; p < hi; p++) {
 		if (p == PASS_BS_MARCH && !shader[p].is_valid()) {
 			continue; // lazily compiled on first surface_mesh request; see _ensure_bs_march_pipeline()
 		}
-		const int nbind = !block_sparse ? 8 : (p == PASS_BS_BDISPATCH ? 13 : 12);
+		const int nbind = block_sparse ? 9 : 8;
 		Vector<RD::Uniform> uniforms;
 		for (int bnd = 0; bnd < nbind; bnd++) {
 			RD::Uniform u;
@@ -379,8 +380,15 @@ void MPMFluidSolverGPU::_rt_rebuild_uniform_sets() {
 		{
 			RD::Uniform u;
 			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-			u.binding = block_sparse ? 13 : 8; // after each path's own (see the includes)
+			u.binding = nbind; // after each path's own (see the includes)
 			u.append_id(buf_sdf);
+			uniforms.push_back(u);
+		}
+		if (p == PASS_BS_BDISPATCH) {
+			RD::Uniform u;
+			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			u.binding = 10;
+			u.append_id(buf_bargs);
 			uniforms.push_back(u);
 		}
 		if (p == PASS_BS_DIFFUSE_ADVECT || p == PASS_BS_DIFFUSE_SPAWN) {
@@ -388,7 +396,7 @@ void MPMFluidSolverGPU::_rt_rebuild_uniform_sets() {
 			for (int d = 0; d < 3; d++) {
 				RD::Uniform u;
 				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-				u.binding = 14 + d; // see mpm_bs_diffuse_inc.glsl
+				u.binding = 10 + d; // see mpm_bs_diffuse_inc.glsl
 				u.append_id(diffuse_bufs[d]);
 				uniforms.push_back(u);
 			}
@@ -464,10 +472,7 @@ void MPMFluidSolverGPU::rt_build(Ref<MPMFluidSolverGPU> p_self, PackedByteArray 
 		buf_grid_i = rd->storage_buffer_create(cells * 4 * sizeof(int32_t));
 		buf_grid_v = rd->storage_buffer_create(cells * 4 * sizeof(float));
 		buf_surf = rd->storage_buffer_create(cells * sizeof(int32_t)); // block-indexed density scatter (isosurface)
-		buf_bhash = rd->storage_buffer_create(hash_slots * sizeof(uint32_t));
-		buf_bhash_val = rd->storage_buffer_create(hash_slots * sizeof(uint32_t));
-		buf_bkey = rd->storage_buffer_create(max_blocks * sizeof(uint32_t));
-		buf_bcounts = rd->storage_buffer_create(4 * sizeof(uint32_t));
+		buf_blocks = rd->storage_buffer_create((BLOCK_HEAD + max_blocks + 2 * hash_slots) * sizeof(uint32_t));
 		buf_bargs = rd->storage_buffer_create(4 * sizeof(uint32_t), Span<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 		// Diffuse particles. One slot even when off, so every set stays complete.
 		const int dslots = MAX(diffuse_capacity, 1);
@@ -503,7 +508,7 @@ void MPMFluidSolverGPU::rt_build(Ref<MPMFluidSolverGPU> p_self, PackedByteArray 
 	rd->buffer_clear(buf_grid_v, 0, nodes * 4 * sizeof(float));
 	rd->buffer_clear(buf_surf, 0, nodes * sizeof(int32_t));
 	if (block_sparse) {
-		rd->buffer_clear(buf_bcounts, 0, 4 * sizeof(uint32_t));
+		rd->buffer_clear(buf_blocks, 0, BLOCK_HEAD * sizeof(uint32_t));
 		rd->buffer_clear(buf_bargs, 0, 4 * sizeof(uint32_t));
 		const int dslots = MAX(diffuse_capacity, 1);
 		rd->buffer_clear(buf_diffuse, 0, dslots * 8 * sizeof(float)); // life 0: every slot free
@@ -971,15 +976,26 @@ MPMFluidSolver::MPMFluidSolver() {
 		// synchronously on this thread (the old path -- fine for automated tests,
 		// where nothing is being rendered anyway).
 		if (!DisplayServer::can_create_rendering_device()) {
+			missing = godot_physx_missing_for_compute(nullptr, String());
 			gpu.unref();
 			return;
 		}
 		gpu->rd = rs->create_local_rendering_device();
 		if (gpu->rd == nullptr) {
+			missing = godot_physx_missing_for_compute(nullptr, String());
 			gpu.unref();
 			return;
 		}
 		gpu->local = true;
+	}
+	missing = godot_physx_missing_for_compute(gpu->rd, String(mpm_bs_diffuse_spawn_shader_glsl));
+	if (!missing.is_empty()) {
+		if (gpu->local) {
+			memdelete(gpu->rd);
+		}
+		gpu->rd = nullptr;
+		gpu.unref();
+		return;
 	}
 	_dispatch(callable_mp(gpu.ptr(), &MPMFluidSolverGPU::rt_compile).bind(gpu));
 }
@@ -1039,7 +1055,14 @@ void MPMFluidSolver::_compute_scales() {
 		// undersized that case. 2x + a much bigger floor, still nowhere near
 		// the 2^21 hard ceiling.
 		const int64_t want = (int64_t)MAX(settings.particle_target, 1) * 2 + 16384;
-		max_blocks = (int)CLAMP(want, (int64_t)4096, (int64_t)(1 << 21));
+#if defined(ANDROID_ENABLED) || defined(IOS_ENABLED)
+		// A shader may see 128 MB of a storage buffer (Vulkan's guarantee, and what the Android Vulkan Profile 2025
+		// still asks for): the grid's largest, 16 bytes a cell and 64 cells a block, stays within it.
+		const int64_t most = (int64_t)1 << 17;
+#else
+		const int64_t most = (int64_t)1 << 21;
+#endif
+		max_blocks = (int)CLAMP(want, (int64_t)4096, most);
 		hash_slots = (int)next_pow2((uint32_t)MAX(max_blocks * 3, 1024));
 	} else {
 		max_blocks = 0;

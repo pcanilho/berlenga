@@ -272,7 +272,7 @@ Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks) {
 	}
 	const char *missing = nullptr;
 	if (!FlowContextRD::device_supported(p_rd, &missing)) {
-		// Phones mostly: the Flow nodes stay in the scene and simulate nothing.
+		// Phones mostly: PhysXFlow3D draws puffs instead (flow_puffs.h).
 		static bool warned = false;
 		if (!warned) {
 			warned = true;
@@ -358,14 +358,7 @@ bool grid_prepare_rd(Grid *p_grid, ScatterSource *r_source) {
 	if (!lock.owns_lock() || p_grid == nullptr || p_grid->rd_context == nullptr || r_source == nullptr) {
 		return false;
 	}
-	NvFlowGridParamsInterface &params_if = p_grid->loader->gridParamsInterface;
-	NvFlowGridParamsSnapshot *params_snapshot = params_if.getParamsSnapshot(p_grid->params, p_grid->last_time, 0llu);
-	NvFlowGridParamsDesc desc = {};
-	if (!params_if.mapParamsDesc(p_grid->params, params_snapshot, &desc)) {
-		return false;
-	}
-	p_grid->loader->gridInterface.offscreen(p_grid->context, p_grid->grid, &desc);
-	params_if.unmapParamsDesc(p_grid->params, params_snapshot);
+	// The path tracer reads the density alone: Flow's own lighting pass (its self-shadow) isn't run.
 	fill_source(p_grid, r_source);
 	return r_source->valid;
 }
@@ -406,7 +399,7 @@ uint32_t grid_active_blocks(Grid *p_grid) {
 	return p_grid->loader->gridInterface.getActiveBlockCount(p_grid->grid);
 }
 
-bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_frame, uint64_t &r_completed) {
+bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int &r_passes, int &r_buffers, int &r_textures, uint64_t &r_bytes, uint64_t &r_traffic, uint64_t &r_frame, uint64_t &r_completed) {
 	if (p_grid == nullptr) {
 		return false;
 	}
@@ -417,6 +410,7 @@ bool grid_rd_stats(Grid *p_grid, int &r_pipelines, int &r_pipeline_failures, int
 	r_buffers = st.buffers;
 	r_textures = st.textures;
 	r_bytes = st.bytes;
+	r_traffic = st.traffic_bytes;
 	r_frame = st.current_frame;
 	r_completed = st.last_completed_frame;
 	return true;
@@ -450,6 +444,7 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 	} else {
 		sim.maxStepsPerSimulate = 8u;
 	}
+	// The heat's lift and cooling don't hang on this switch: patch 0017-flow-heat-without-combustion.
 	sim.advection.combustionEnabled = p_settings.combustion ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.advection.gravity = { p_settings.gravity[0] * s, p_settings.gravity[1] * s, p_settings.gravity[2] * s };
 	sim.advection.buoyancyPerTemp = p_settings.buoyancy;
@@ -474,7 +469,9 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 	// until they do, carrying the gas over; after 120 frames with room to spare it tries the finer cells again. Off,
 	// the gas runs at the cap with new blocks dropped every step.
 	sim.autoCellSize = p_settings.auto_cell_size ? NV_FLOW_TRUE : NV_FLOW_FALSE;
-	sim.nanoVdbExport.enabled = NV_FLOW_TRUE;
+	// Only for a CPU copy: written every step whether anything read it or not, it was a seventh of a step's memory
+	// traffic, and its buffers.
+	sim.nanoVdbExport.enabled = p_settings.export_fields ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.nanoVdbExport.readbackEnabled = p_settings.readback ? NV_FLOW_TRUE : NV_FLOW_FALSE;
 	sim.nanoVdbExport.temperatureEnabled = NV_FLOW_TRUE;
 	sim.nanoVdbExport.smokeEnabled = NV_FLOW_TRUE;
@@ -499,6 +496,15 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 		p_grid->colormap_x[i] = (float)i / (float)(Settings::COLORMAP_POINTS - 1);
 		p_grid->colormap_rgba[i] = { p_settings.colormap_rgb[i][0], p_settings.colormap_rgb[i][1], p_settings.colormap_rgb[i][2], 1.0f };
 		p_grid->colormap_scale[i] = 1.0f;
+	}
+	// Flow dims the gas's colour by its self-shadow (a march toward the sun from every cell). Where the scattering pass
+	// carries the sun and the gas doesn't glow that colour is black, and no other pass reads the shadow.
+	bool own_colour = false;
+	for (int i = 0; i < Settings::COLORMAP_POINTS; i++) {
+		own_colour = own_colour || p_settings.colormap_rgb[i][0] > 0.0f || p_settings.colormap_rgb[i][1] > 0.0f || p_settings.colormap_rgb[i][2] > 0.0f;
+	}
+	if (!own_colour) {
+		shadow.enabled = NV_FLOW_FALSE;
 	}
 	NvFlowRayMarchColormapParams &colormap = p_grid->offscreen.colormap;
 	colormap.xPoints = p_grid->colormap_x;

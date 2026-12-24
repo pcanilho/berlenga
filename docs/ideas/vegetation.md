@@ -304,6 +304,29 @@ Neyret (1998) volumetric textures; Bako et al. (2023), "Deep Appearance Prefilte
   single far colour); shells in the cover map's far band. PC: GPU cost against the far colour
   alone, and a denoised PT pair, before it can default on.
 
+### Leaves instead of boxes (24 Dec)
+
+Solid 0.3 m voxels stood in the valley's walking slope as dark flat cards: the shell begins at 85% of a species' own
+range, 10 to 20 m for meadow herbs, where a voxel's side is 20 to 40 pixels at 1440 lines. Nanite Foliage only takes
+voxels where one is about a pixel (Epic, "Nanite Foliage", UE 5.7), which 0.3 m reaches past 300 m.
+
+A streaming field drew them on top of the plants themselves: its plants go on, thinned, to three times their range
+(`far_reach`), and a tile lets a species go there, so the boxes ended there too (tiles counted: a 20 m species' to 71 m,
+a 25 m one's to 81 m, never the 150 m of `far_volume_range`). It no longer builds any. Past the reach nothing changes:
+the ground's far colour, and the far shell for the species it takes (0.5 m and taller, none bound to shade, coast, dunes
+or water).
+
+Open: inside the reach the thinned plants, grown up to 1.6 times, hold their cover to about 0.8 of the range and lose it
+from there (16% at twice the range, none at the reach); the ground's far colour carries the rest, flat. These leaves for the plants the
+tail has dropped, and only those, would hold the height too.
+
+In a populated field each plant past its range is now a few leaf-like triangles of the same leaf cover: the stochastic
+simplification of aggregate detail (Cook, Halstead, Planck and Ryu, "Stochastic Simplification of Aggregate Detail",
+SIGGRAPH 2007), fewer and larger elements of the same area. An element is 4 pixels wide at 1080 lines where it begins
+(6 cm at 17 m), a quarter of them stay at twice the size for each doubling of the distance, and their density over the
+plant's ellipsoid gives the extinction the voxels had (1.5 per metre at a full plant's middle; leaves that face every
+way hide half their area). One mesh a species, an instance a plant.
+
 ## Dune grass that traps sand (built 16 Nov)
 
 Picked by Paulo on 16 Nov (third of the round). Sources: Maun (1998), "Adaptations of plants to
@@ -1830,6 +1853,9 @@ kind, so the path tracer sees them. still_shot holds them for stills.
   11:e81962 (the pappus closes when damp, 60-90 degrees, and then falls two to three times faster; at 9.8 m/s 24% of
   dry and 50% of wet seeds stayed on the head, so release favours dry wind). Thistle and willowherb falling speeds
   (0.3 and 0.25 m/s) and the release rate are estimates: no measured values found.
+- Small in the picture (`min_pixels`): the hairs are 0.3 mm wide, under a pixel from half a metre on. A seed under two
+  pixels across is a square of about one and a half, and as many fewer are drawn, as LeafFall3D's small leaves
+  ([thin-things-at-half-size.md](thin-things-at-half-size.md)).
 - Not yet: the drift correction for turbulence changing with height (Thomson 1987); seeds held up by updrafts over
   sun-warmed ground (the shared wind has no thermals); scenes add the node (it is not made by the fields).
 - Bench: vegetation --test checks the fall speed, the damp fall, drift and loft in wind, and release only in wind;
@@ -1884,8 +1910,11 @@ Built: PollenCloud3D (pollen_cloud_3d.*), the landscape scale beside VegetationP
   the air round a camera in a June meadow with a sepia cast (landscape, 23 Nov).
 - Drawn: one PhysXFlow3D of its own, 0.5 m cells, smoke density 0.35, a little heavy (-0.03), slow fade (0.05),
   sulphur yellow, scattering albedo 0.85 (estimate), the weather's wind; sphere emitters with the wind's velocity.
+- What nobody sees isn't simulated (min_optical_depth 0.05): the sward's puffs reach 0.04 at a full release. Six of
+  them round a camera on dark ground against the sun moved the picture by 3 levels of 255 at most, while in a July
+  landscape the grid took milliseconds of GPU time. Conifer clouds (about 1.7 at a full release) are drawn as before.
 - Check: vegetation --test "pollen clouds" (10 crowns shed in dry wind, none damp, calm or in winter; nearest first).
-  Grass bench --pollen-cloud --day=165 sheds from 6 sward points with Flow running; the Flow gas is too slow on the
+  Grass bench --pollen-cloud --day=165 sheds from 6 sward points (min_optical_depth 0 there); the Flow gas is too slow on the
   cloud's software renderer to judge the look (50 frames at 640x360 take ten minutes): look shot on the PC queue.
 
 ## Turf overhangs on cut banks (round 7, third pick)

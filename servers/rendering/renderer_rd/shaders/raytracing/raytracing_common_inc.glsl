@@ -57,6 +57,11 @@ rt_launch_band;
 // pass (the raygen traces the shaded point's queued shadow and sky rays and takes the path on as a bounce pass would).
 #define RT_PASS_PATH_EXTEND 8u
 #define RT_PASS_PATH_RESUME 9u
+// The light grid of the transparents (rendering/pathtracing/transparent_lighting, plight_update()) after the trace, in
+// its own variant (RT_LIGHT_GRID_VARIANT): how far each tile sees, the blocks' sky and bounce rays, then the cells.
+#define RT_PASS_GRID_REACH 10u
+#define RT_PASS_GRID_BOUNCE 11u
+#define RT_PASS_GRID_CELLS 12u
 // Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
 // (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
 #define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
@@ -117,12 +122,25 @@ bool rt_prev_inside(ivec2 p_pixel) {
 // rendering/pathtracing/path_core 1 and 2 (RT_PASS_PATH_*): each pixel's path between its dispatches, one 32-bit word a
 // field, field-major so a warp's loads and stores coalesce (rt_pq()). It holds a pool of whole rows (the path core runs
 // a pool through every pass, then the next; RenderRaytracing::path_pool_paths()), its planes' size in every path pass's
-// word 7 (rt_pq_capacity()). A 16-byte stand-in while the queue is unused. The closest hits read and write it only in
+// word 7 (rt_pq_capacity()). While the queue is unused the trace
+// keeps its radiance cache training records here (rt_rcr_store()). The closest hits read and write it only in
 // the wavefront passes (rt_wf_record(), the shade kernels).
-layout(set = 0, binding = 60, std430) restrict buffer PathQueueBuffer {
+// Coherent: a thread that reorderThreadNV() moved to another core sees what it wrote before the move only with this and
+// a barrier (HLSL proposal 0027, shader execution reordering).
+layout(set = 0, binding = 60, std430) restrict coherent buffer PathQueueBuffer {
 	uint data[];
 }
 rt_path_queue;
+
+// Cheap hit groups (rendering/pathtracing/cheap_camera_hits): per 8 x 8 pixel cell, up to 3840 x 2160, whether the cheap
+// build could not shade the cell's last tested pixel. The camera segment goes straight to the whole shader there, so ground
+// that needs it throughout (under snow, a cliff its pages do not hold) is not traced twice. A different pixel of the cell
+// tries the cheap build each frame, so the answer follows the view. Either way the picture is the same.
+#define RT_CHEAP_REFUSED_CELLS (480u * 270u)
+layout(set = 0, binding = 64, std430) restrict buffer RTCheapRefused {
+	uint data[RT_CHEAP_REFUSED_CELLS];
+}
+rt_cheap_refused;
 
 // The path queue (binding 60, rendering/pathtracing/path_core 1): field p_field of path p_path, field-major. A path holds
 // RT_PQ_BASE_WORDS words and RT_PQ_RECORD_WORDS per radiance cache training record it may keep (RenderRaytracing sizes
@@ -276,12 +294,14 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // Scene-feature elision (SceneShaderRaytracing::compute_scene_elision_flags()): set while no material holds the
 // BaseMaterial3D feature, so its accessor in raytracing_data_inc.glsl folds to off and its code leaves the hit shaders.
 #define RT_FLAG_SCENE_NO_SNOW (1u << 11)
-#define RT_FLAG_SCENE_NO_GLAZE (1u << 12)
+// No omni, spot or area light and no emissive surface sampled as one: the light buffer holds directional lights only and
+// the light grid no emissive section (RenderRaytracing::update_scene_ubo()), so choosing among them folds away.
+#define RT_FLAG_SCENE_NO_LOCAL_LIGHTS (1u << 12)
 #define RT_FLAG_SCENE_NO_GROUND (1u << 13)
 #define RT_FLAG_SCENE_NO_MUD (1u << 14)
 #define RT_FLAG_SCENE_NO_CANOPY_WET (1u << 15)
 #define RT_FLAG_SCENE_NO_MOVING_WET (1u << 16)
-#define RT_FLAG_SCENE_NO_HAIR (1u << 17)
+#define RT_FLAG_SCENE_NO_HAIR (1u << 17) // Neither Hair nor subsurface scattering: rt_sss_walk() folds away as well.
 // rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
 #define RT_FLAG_SKY_NEE_ENABLED (1u << 18)
 // The reuse passes' own variant (render_forward_clustered_pt.cpp): the trace's variant (this bit clear) folds the passes
@@ -302,19 +322,28 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // bounce in an extend and a resume pass around the material shade kernels). One comparison: the mode plus one has bit 1
 // set for modes 1 and 2 only, times the path core bit.
 #define RT_PATH_BOUNCE_VARIANT (((((RT_FLAGS >> 26u) + 1u) & 2u) * ((RT_FLAGS >> 25u) & 1u)) != 0u)
+// Sample mode 3: the transparents' light grid (RT_PASS_GRID_*), with any path core or none.
+#define RT_LIGHT_GRID_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (3u << 26)))
 #define RT_PATH_WAVEFRONT_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (2u << 26)))
+#define RT_FLAG_SCENE_NO_VOLUME (1u << 21) // No gas volume published lately: rt_volume_enabled() folds to false.
+// No material bounds a medium (or refraction is off): a path never travels in water, and caustics find nothing to refract
+// into. The medium segments, their light and rt_caustics_enabled() fold away.
+#define RT_FLAG_SCENE_NO_MEDIA (1u << 22)
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
-// Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera
-// lane, bits 2-7 = shadow-caster groups.
+// Scene TLAS masks: bit 0 = opaque camera lane, bit 1 = bounce lane (opaque surfaces the camera sees or that cast
+// shadows), bits 2-7 = shadow-caster groups. The transparent TLAS holds the blended surfaces the camera sees, on bit 1.
 // rendering/pathtracing/tiny_far_cull takes the last group's bit as a camera-only lane (rt_tiny_bit(), 0 when off): tiny far
 // instances sit on it alone, so camera rays meet them and shadow and bounce rays do not.
 #define RT_VIS_MASK (0x01u | rt_tiny_bit())
 #define RT_TMASK_TRANSPARENT 0x02u
 #define RT_SHADOW_GROUPS_MASK 0xFCu
 // Bounce rays also meet shadow-only instances (hidden from the camera, as in raster), so
-// a hidden wall or ceiling still bounces light back into the room.
-#define RT_BOUNCE_MASK ((0x01u | RT_SHADOW_GROUPS_MASK) & ~rt_tiny_bit())
+// a hidden wall or ceiling still bounces light back into the room. They pass blended surfaces, whether these cast
+// shadows or not: raygen peels those from the transparent TLAS (max_transparency_layers_indirect and _reflection).
+#define RT_BOUNCE_MASK 0x02u
+// Every opaque surface and every caster but those of the self-shadowing or tiny lanes the caller takes out.
+#define RT_ANY_CASTER_MASK (0x01u | RT_SHADOW_GROUPS_MASK)
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
 // Ray generation only: hit stages are specialized with these bits cleared (RT_HIT_STAGE_FLAGS_MASK in
@@ -352,15 +381,36 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_INDIRECT_RAY_FLAGS RT_RAY_FLAGS
 #endif
 
-// The sky's visibility ray (rt_sky_visibility(), rt_wf_sky_blocked()) asks whether the bounce ray from the same point
+// The sky's visibility ray (rt_sky_visibility(), rt_wf_sky_visibility()) asks whether the bounce ray from the same point
 // would leave the scene, and the sky's sample is weighed by MIS against that bounce finding the sky. With
 // rendering/pathtracing/opacity_micromap_2state_sky_visibility it reads the micromaps as that bounce ray does
 // (two-state: no any-hit on micromapped cut-outs, the same leaves for both estimators); off, the four-state form and
 // the exact alpha test. docs/ideas/pt-light-ray-cost.md.
+// Where bounces peel blended surfaces it also meets the ones that cast shadows and keeps the light they let through,
+// as the peeled bounce does; where they don't, both pass them.
+#define RT_SKY_VISIBILITY_MASK (get_rt_param(RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT) > 0.0 && get_rt_param(RT_PARAM_TRANSPARENT_COUNT) > 0.0 ? RT_BOUNCE_MASK | (RT_SHADOW_GROUPS_MASK & ~rt_tiny_bit()) : RT_BOUNCE_MASK)
 #ifdef RT_OMM_2STATE_INDIRECT
 #define RT_SKY_VISIBILITY_RAY_FLAGS (rt_material_feature(RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE) ? RT_INDIRECT_RAY_FLAGS : RT_RAY_FLAGS)
 #else
 #define RT_SKY_VISIBILITY_RAY_FLAGS RT_RAY_FLAGS
+#endif
+
+// Light shadow rays (sun, lamps, emitters) read the micromaps in their two-state form where nobody can tell: the
+// two-state cut-out strays from the exact one by less than a micro-triangle (its state is the texture's at its centre),
+// so where the pixel's footprint at the shaded point is at least rendering/pathtracing/opacity_micromap_2state_shadow_footprint
+// (RT_PARAM_OMM_SHADOW_FOOTPRINT, m; 0 = off) the shadow's edge moves by less than a pixel, and what a diffuse bounce
+// finds is spread over far more than one. Nearer, the four-state form and the exact alpha test. The closest hit sets
+// rt_omm_shadow_footprint; a stage that does not keeps the exact form. docs/ideas/leaf-shadow-rays.md.
+#if defined(RT_OMM_2STATE_INDIRECT) || defined(RT_OMM_2STATE_EMULATE)
+float rt_omm_shadow_footprint = 0.0;
+#ifdef RT_OMM_2STATE_EMULATE
+#define RT_RAY_FLAG_OMM_2STATE 0x400u // gl_RayFlagsForceOpacityMicromap2StateEXT, where the extension is missing.
+#else
+#define RT_RAY_FLAG_OMM_2STATE gl_RayFlagsForceOpacityMicromap2StateEXT
+#endif
+#define rt_shadow_omm_flags() ((get_rt_param(RT_PARAM_OMM_SHADOW_FOOTPRINT) > 0.0 && rt_omm_shadow_footprint >= get_rt_param(RT_PARAM_OMM_SHADOW_FOOTPRINT)) ? RT_RAY_FLAG_OMM_2STATE : 0u)
+#else
+#define rt_shadow_omm_flags() 0u
 #endif
 
 layout(set = 0, binding = 2, std140) uniform SceneDataBlock {
@@ -397,7 +447,8 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 	uvec4 rt_cage_records;
 	// The rest tile table's address (x low, y high): per slot 8 words, the tile's instance data address (2), its
 	// layout, its rest records' address (2), the cage record table index of its first row and its live list's first
-	// word in the rest records. FLAG_REST_VARIANT entries read it.
+	// word in the rest records. FLAG_REST_VARIANT entries read it. z: the word of the cage record table where each record's
+	// plant pose starts (plant_poses.glsl; plus one, 0: none), 0 without a table.
 	uvec4 rt_rest_tiles;
 };
 
@@ -422,10 +473,17 @@ vec3 rt_shadow_payload_round(vec3 p_transmittance) {
 // hardware). The draw hashes the ray and the candidate (instance, geometry, primitive), never a running state, so the
 // any-hit, its shadow callable and the inline query decide each candidate alike in any traversal order, and a frame
 // repeats exactly. Off: filtered down to 1e-3, as before.
-bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, vec3 p_direction, uint p_instance, uint p_geometry, uint p_primitive) {
-	const float threshold = get_rt_param(RT_PARAM_SHADOW_ROULETTE);
+// p_thin_share: above 0 once the ray has passed a thin caster, the share of the rays that filter through those. Its light
+// will be divided by that share (rt_thin_shadow_weight()), so the share is the threshold too: light T under it then
+// arrives as share / share = 1 with chance share * T / share = T, whatever the share, and fewer rays can filter without
+// more noise (docs/ideas/thin-shadow-casters.md, "One roulette, not two").
+bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, vec3 p_direction, uint p_instance, uint p_geometry, uint p_primitive, float p_thin_share) {
+	float threshold = get_rt_param(RT_PARAM_SHADOW_ROULETTE);
 	if (!(threshold > 0.0)) {
 		return max(r_transmittance.r, max(r_transmittance.g, r_transmittance.b)) > 1e-3;
+	}
+	if (p_thin_share > 0.0) {
+		threshold = min(threshold, p_thin_share);
 	}
 	r_transmittance = rt_shadow_payload_round(r_transmittance);
 	const float light = max(r_transmittance.r, max(r_transmittance.g, r_transmittance.b));
@@ -445,6 +503,65 @@ bool rt_shadow_transmittance_goes_on(inout vec3 r_transmittance, vec3 p_origin, 
 	}
 	r_transmittance = rt_shadow_payload_round(r_transmittance / keep);
 	return true;
+}
+
+// Thin casters (RT_BLEND_CLASS_THIN: grass blades, herb leaves) let a few percent of the light through. They carry the
+// opaque geometry flag, so every ray meets them in hardware, with no any-hit. Only this share of the light's shadow
+// rays (rendering/pathtracing/thin_shadow_ray_share, RT_PARAM_THIN_SHADOW_SHARE) traces with NoOpaque and filters
+// through them, and what it finds past one is divided by the share (rt_thin_shadow_weight()); the rest stop at the
+// first blade. A ray that meets no thin caster answers alike either way, so the mean is exact and only the light let
+// through is sampled: Russian roulette (Arvo and Kirk 1990) played before the ray, on the one term that needs a shader.
+// docs/ideas/thin-shadow-casters.md. The draw hashes the ray and p_rng without advancing it: a traced ray and its
+// inline query decide alike, and the other random numbers do not move.
+// Set around a shadow ray that only asks whether the segment is clear (a ReSTIR reconnection): thin casters are solid.
+bool rt_shadow_clear_only = false;
+
+// One draw for all the shadow rays of a path vertex, from the random state its hit receives (p_rng). The ray generation
+// shader makes the same draw before it reorders the threads (rendering/pathtracing/ser_thin_shadow_hint), so that the
+// rays that run a shader at every blade share their groups, and a group of rays that need none never waits for one.
+// p_share: rt_thin_shadow_vertex_share().
+bool rt_thin_shadow_vertex_filters(uint p_rng, float p_share) {
+	return float(pcg_hash(pcg_hash(p_rng ^ 0x7468696eu)) >> 8u) * (1.0 / 16777216.0) < p_share;
+}
+
+// The closest hit's draw: 1 its shadow rays stop at thin casters, 2 they filter through them, 0 each ray draws its own.
+uint rt_thin_shadow_choice = 0u;
+// The share that draw was made with. Read only where the choice is 1 or 2.
+float rt_thin_shadow_choice_share = 1.0;
+
+// The share the ray at hand is drawn with.
+float rt_thin_shadow_share() {
+	return rt_thin_shadow_choice != 0u ? rt_thin_shadow_choice_share : get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
+}
+
+// The share a ray carries to its any-hits and shadow callables, for rt_shadow_transmittance_goes_on(): 0 for a ray that
+// does not filter. In 16 bits, which is what a callable has room for, so that a traced ray and its inline query compare
+// against one value.
+uint rt_thin_shadow_share_code(bool p_filters) {
+	return p_filters ? clamp(uint(rt_thin_shadow_share() * 65535.0 + 0.5), 1u, 65535u) : 0u;
+}
+float rt_thin_shadow_share_decode(uint p_code) {
+	return float(p_code) * (1.0 / 65535.0);
+}
+
+bool rt_thin_shadow_filters(vec3 p_origin, vec3 p_direction, uint p_rng) {
+	const float share = get_rt_param(RT_PARAM_THIN_SHADOW_SHARE);
+	if (rt_shadow_clear_only || !(share > 0.0)) {
+		return false; // Off: thin casters are not flagged opaque, and every ray filters through them.
+	}
+	if (rt_thin_shadow_choice != 0u) {
+		return rt_thin_shadow_choice == 2u;
+	}
+	const uvec3 o = floatBitsToUint(p_origin);
+	const uvec3 d = floatBitsToUint(p_direction);
+	uint h = pcg_hash(o.x ^ pcg_hash(o.y ^ pcg_hash(o.z ^ pcg_hash(d.x ^ pcg_hash(d.y ^ pcg_hash(d.z ^ uint(get_rt_param(RT_PARAM_FRAME_INDEX))))))));
+	h = pcg_hash(h ^ pcg_hash(p_rng ^ 0x7468696eu));
+	return float(h >> 8u) * (1.0 / 16777216.0) < share;
+}
+
+// The weight of the light a ray that rt_thin_shadow_filters() chose found, p_passed: past at least one thin caster.
+float rt_thin_shadow_weight(bool p_filters, bool p_passed) {
+	return p_filters && p_passed ? 1.0 / rt_thin_shadow_share() : 1.0;
 }
 
 // RT_PARAM_SELF_SHADOW_MASK: low byte = the SELF_SHADOWING group bit, next byte = the tiny far lane's bit.

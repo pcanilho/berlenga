@@ -28,6 +28,8 @@ GPU = "gpu_driven/"
 # Name: the settings to flip, as (setting under rendering/, value).
 SWITCHES = {
     "visibility_resolve": [("forward_clustered/visibility_resolve", "true")],
+    "visibility_resolve_multimesh": [("forward_clustered/visibility_resolve", "true"), ("forward_clustered/visibility_resolve_multimesh", "true")],
+    "prepass_compute_raster": [("forward_clustered/visibility_resolve", "true"), ("forward_clustered/visibility_resolve_multimesh", "true"), (GPU + "prepass_compute_raster", "true")],
     "software_raster": [(GPU + "software_raster", "true")],
     "resolve_and_software": [("forward_clustered/visibility_resolve", "true"), (GPU + "software_raster", "true")],
     "clusters": [(GPU + "cluster_culling", "false")],
@@ -38,6 +40,7 @@ SWITCHES = {
     "record_filter": [(GPU + "visible_record_filter", "false")],
     "instance_state": [(GPU + "instance_state", "false")],
     "prepass_motion": [(GPU + "prepass_motion_vectors", "false")],
+    "color_motion": [(GPU + "color_pass_motion_vectors", "false")],
     "receiver_mask": [(GPU + "shadow_receiver_mask", "false")],
     "shadow_thinning": [(GPU + "shadow_thinning", "false")],
     "sun_cache": [(SUN + "near_cascades_cached", "false"), (SUN + "far_cascades_cached", "false")],
@@ -49,6 +52,8 @@ SWITCHES = {
     "lamp_rate": [(LAMP + "moving_caster_update", "0")],
     "rigid_reuse": [(LAMP + "rigid_motion_reuse", "false")],
 }
+# What a switch needs in its launch's environment: a CPU device rasterizes in compute only when told to.
+ENVIRONMENT = {"prepass_compute_raster": {"BERLENGA_COMPUTE_RASTER": "2"}}
 NOISE = re.compile(r"ALSA|audio|leaked|still in use at exit", re.IGNORECASE)
 
 
@@ -63,7 +68,7 @@ def launch(name, settings, args):
     command += [*args.bench, "--out=" + os.path.join(args.out, name)]
     if not os.environ.get("DISPLAY"):
         command = ["xvfb-run", "-a", *command]
-    env = dict(os.environ, XDG_DATA_HOME=os.path.join(args.out, "data", name))
+    env = dict(os.environ, XDG_DATA_HOME=os.path.join(args.out, "data", name), **ENVIRONMENT.get(name, {}))
     log_path = os.path.join(args.out, name + ".log")
     with open(log_path, "wb") as f:
         # A session of its own: past the time limit the bench goes too, not only the xvfb-run around it.

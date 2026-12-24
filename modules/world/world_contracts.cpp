@@ -1813,12 +1813,18 @@ float wc_vn_hash(vec3 p) {
 	h ^= h >> 16u;
 	return float(h >> 8u) * (1.0 / 16777216.0);
 }
+// One copy of the hash in a kept loop: inlined at every call, its size is paid each time (docs/ideas/pt-code-size.md).
 float wc_vn(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(mix(wc_vn_hash(i), wc_vn_hash(i + vec3(1, 0, 0)), f.x), mix(wc_vn_hash(i + vec3(0, 1, 0)), wc_vn_hash(i + vec3(1, 1, 0)), f.x), f.y),
-			mix(mix(wc_vn_hash(i + vec3(0, 0, 1)), wc_vn_hash(i + vec3(1, 0, 1)), f.x), mix(wc_vn_hash(i + vec3(0, 1, 1)), wc_vn_hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+	float r = 0.0;
+	[[dont_unroll]] for (int k = 0; k < 8; k++) {
+		vec3 o = vec3(ivec3(k, k >> 1, k >> 2) & ivec3(1));
+		vec3 w = mix(1.0 - f, f, o);
+		r += wc_vn_hash(i + o) * (w.x * w.y * w.z);
+	}
+	return r;
 }
 // The year's precipitation at p, mm: TerrainDataMap3D's climate map (g, m a year) where it reaches, else the weather's
 // season climate (x mm a year, w 1 when set); -1 with neither.
@@ -2090,6 +2096,20 @@ bool WorldGround::has_recess() const {
 	}
 	const LocalVector<WorldRecessProvider *> *list = WorldContracts::recess_providers_list();
 	return list && !list->is_empty();
+}
+
+bool WorldGround::is_recess_settled() const {
+	if (GDVIRTUAL_IS_OVERRIDDEN(_recess_at)) {
+		return false;
+	}
+	if (const LocalVector<WorldRecessProvider *> *list = WorldContracts::recess_providers_list()) {
+		for (const WorldRecessProvider *p : *list) {
+			if (!p->contract_recess_ready()) {
+				return false;
+			}
+		}
+	}
+	return true;
 }
 
 Vector2 WorldGround::recess_at(const Vector3 &p_position) const {

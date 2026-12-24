@@ -11,7 +11,7 @@ layout(local_size_x = BCELLS) in;
 // from falling forever (demos add explicit floor/wall colliders).
 void main() {
 	uint bslot = gl_WorkGroupID.x;
-	if (bslot >= bcounts[0]) {
+	if (bslot >= BCOUNT) {
 		return;
 	}
 	uint lin = gl_LocalInvocationID.x;
@@ -29,7 +29,7 @@ void main() {
 	vec3 mom = vec3(grid_i[b + 1], grid_i[b + 2], grid_i[b + 3]) / FIXED * PMASS;
 	vec3 vel = mom / m + DT * GRAV;
 
-	ivec3 bc = unpack_block(bkey[bslot]);
+	ivec3 bc = unpack_block(BKEY(bslot));
 	ivec3 lc = ivec3(int(lin) & 3, (int(lin) >> 2) & 3, int(lin) >> 4);
 	ivec3 c = bc * BLK + lc;
 

@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/math/math_defs.h"
+#include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -44,6 +45,10 @@ using namespace RendererSceneRenderImplementation;
 
 void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	//compile
+
+	// First: a pipeline of the old code may still be compiling in the background, from the version and the modes set below, and
+	// it takes singleton_mutex. (Waited for with the lock held, neither went on.)
+	pipeline_hash_map.clear_pipelines();
 
 	code = p_code;
 	ubo_size = 0;
@@ -69,6 +74,8 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_blend_alpha = false;
 	uses_depth_prepass_alpha = false;
 	uses_discard = false;
+	writes_depth = false;
+	uses_page_feedback = false;
 	uses_roughness = false;
 	uses_normal = false;
 	uses_tangent = false;
@@ -79,6 +86,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 
 	unshaded = false;
 	uses_vertex = false;
+	uses_vertex_id = false;
 	uses_position = false;
 	uses_sss = false;
 	uses_transmittance = false;
@@ -142,6 +150,8 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["SSS_TRANSMITTANCE_DEPTH"] = &uses_transmittance;
 
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
+	actions.usage_flag_pointers["DEPTH"] = &writes_depth;
+	actions.write_flag_pointers["PAGE_FEEDBACK"] = &uses_page_feedback;
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
 	actions.usage_flag_pointers["ROUGHNESS"] = &uses_roughness;
@@ -154,6 +164,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["ANISOTROPY"] = &uses_tangent;
 	actions.usage_flag_pointers["ANISOTROPY_FLOW"] = &uses_tangent;
 
+	actions.usage_flag_pointers["VERTEX_ID"] = &uses_vertex_id;
 	actions.usage_flag_pointers["POINT_SIZE"] = &uses_point_size;
 	actions.usage_flag_pointers["POINT_COORD"] = &uses_point_size;
 
@@ -182,8 +193,11 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 
 	actions.uniforms = &uniforms;
 
-	MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
-	Error err = SceneShaderForwardMobile::singleton->compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen_code);
+	Error err = OK;
+	{
+		MutexLock lock(SceneShaderForwardMobile::compiler_mutex);
+		err = SceneShaderForwardMobile::singleton->compiler.compile(RSE::SHADER_SPATIAL, code, &actions, path, gen_code);
+	}
 
 	if (err != OK) {
 		if (version.is_valid()) {
@@ -193,7 +207,9 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 		ERR_FAIL_MSG("Shader compilation failed.");
 	}
 
+	has_camera_cutout = code.contains("bool camera_cutout_discard(");
 	discard_only_camera_cutout = uses_discard && RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(code);
+	discard_only_bake_or_cutout = uses_discard && (discard_only_camera_cutout || SceneShaderRaytracing::discards_only_raster_passes(code));
 
 	if (version.is_null()) {
 		version = SceneShaderForwardMobile::singleton->shader.version_create(false);
@@ -225,16 +241,6 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	stencil_compare = StencilCompare(stencil_comparei);
 	stencil_reference = stencil_referencei;
 
-#ifdef DEBUG_ENABLED
-	if (uses_sss) {
-		WARN_PRINT_ONCE_ED("Subsurface scattering is only available when using the Forward+ renderer.");
-	}
-
-	if (uses_transmittance) {
-		WARN_PRINT_ONCE_ED("Transmittance is only available when using the Forward+ renderer.");
-	}
-#endif
-
 #if 0
 	print_line("**compiling shader:");
 	print_line("**defines:\n");
@@ -259,19 +265,20 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	ubo_offsets = gen_code.uniform_offsets;
 	texture_uniforms = gen_code.texture_uniforms;
 
-	pipeline_hash_map.clear_pipelines();
-
 	// If any form of Alpha Antialiasing is enabled, set the blend mode to alpha to coverage.
 	if (alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF) {
 		blend_mode = BLEND_MODE_ALPHA_TO_COVERAGE;
 	}
 
 	uses_blend_alpha = blend_mode_uses_blend_alpha(BlendMode(blend_mode));
+
+	SceneShaderForwardMobile::singleton->instance_state_pass.compile(instance_state, code, path, ubo_size, texture_uniforms.size());
 }
 
 bool SceneShaderForwardMobile::ShaderData::is_animated() const {
 	// A cut-out moves with TIME read in vertex() too, through a varying. The camera cut-out cuts no shadow.
-	return ((uses_fragment_time || uses_vertex_time) && ((uses_discard && !discard_only_camera_cutout) || uses_alpha_clip)) || (uses_vertex_time && (uses_vertex || uses_position || writes_modelview_or_projection)) || shadow_follows_main_camera();
+	// An instance_state() writes a state vertex() reads every frame, from TIME or not (cached shadows redraw it).
+	return ((uses_fragment_time || uses_vertex_time) && ((uses_discard && !discard_only_camera_cutout) || uses_alpha_clip)) || (uses_vertex_time && (uses_vertex || uses_position || writes_modelview_or_projection)) || shadow_follows_main_camera() || instance_state.valid;
 }
 
 bool SceneShaderForwardMobile::ShaderData::casts_shadows() const {
@@ -403,6 +410,11 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 	RD::PipelineRasterizationState raster_state;
 	raster_state.cull_mode = p_pipeline_key.cull_mode;
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
+	// Variable rate shading leaves these at 1x1, by Forward+'s rule (docs/ideas/adaptive-vrs.md): a coarse pixel's
+	// discard or DEPTH holds for all its pixels, and screen readers refract pixel by pixel. The ubershader stands in for
+	// a pipeline still compiling, without its specialization, so it takes no chance.
+	const bool discard_compiled_out = discard_only_bake_or_cutout && p_pipeline_key.shader_specialization.camera_cutout_off;
+	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !discard_compiled_out) || writes_depth || uses_screen_texture || p_pipeline_key.shader_specialization.record_fade || p_pipeline_key.ubershader;
 
 	RD::PipelineMultisampleState multisample_state;
 	multisample_state.sample_count = RD::get_singleton()->framebuffer_format_get_texture_samples(p_pipeline_key.framebuffer_format_id, 0);
@@ -560,6 +572,7 @@ SceneShaderForwardMobile::ShaderData::~ShaderData() {
 		ERR_FAIL_NULL(SceneShaderForwardMobile::singleton);
 		SceneShaderForwardMobile::singleton->shader.version_free(version);
 	}
+	SceneShaderForwardMobile::singleton->instance_state_pass.free_program(instance_state);
 }
 
 RendererRD::MaterialStorage::ShaderData *SceneShaderForwardMobile::_create_shader_func() {
@@ -581,7 +594,12 @@ bool SceneShaderForwardMobile::MaterialData::update_parameters(const HashMap<Str
 	if (shader_data->version.is_valid()) {
 		RID base_shader = SceneShaderForwardMobile::singleton->shader.version_get_shader(shader_data->version, (SceneShaderForwardMobile::singleton->use_fp16 ? SHADER_VERSION_MAX * 2 : 0));
 		MutexLock lock(SceneShaderForwardMobile::singleton_mutex);
-		return update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, base_shader, RenderForwardMobile::MATERIAL_UNIFORM_SET, true, true);
+		const RID old_set = uniform_set;
+		const bool changed = update_parameters_uniform_set(p_parameters, p_uniform_dirty, p_textures_dirty, shader_data->uniforms, shader_data->ubo_offsets.ptr(), shader_data->texture_uniforms, shader_data->default_texture_params, shader_data->ubo_size, uniform_set, base_shader, RenderForwardMobile::MATERIAL_UNIFORM_SET, true, true);
+		if (changed || uniform_set != old_set) {
+			RendererRD::InstanceStateRD::free_material_set(instance_state_uniform_set); // Made again from the new textures on next use.
+		}
+		return changed;
 	} else {
 		return false;
 	}
@@ -589,6 +607,18 @@ bool SceneShaderForwardMobile::MaterialData::update_parameters(const HashMap<Str
 
 SceneShaderForwardMobile::MaterialData::~MaterialData() {
 	free_parameters_uniform_set(uniform_set);
+	RendererRD::InstanceStateRD::free_material_set(instance_state_uniform_set);
+}
+
+RendererRD::InstanceStateRD::Material SceneShaderForwardMobile::_instance_state_material(RID p_material) {
+	RendererRD::InstanceStateRD::Material r;
+	MaterialData *md = static_cast<MaterialData *>(RendererRD::MaterialStorage::get_singleton()->material_get_data(p_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+	if (md && md->shader_data && md->shader_data->instance_state.valid) {
+		r.data = md;
+		r.program = &md->shader_data->instance_state;
+		r.uniform_set = &md->instance_state_uniform_set;
+	}
+	return r;
 }
 
 RendererRD::MaterialStorage::MaterialData *SceneShaderForwardMobile::_create_material_func(ShaderData *p_shader) {
@@ -602,6 +632,7 @@ RendererRD::MaterialStorage::MaterialData *SceneShaderForwardMobile::_create_mat
 
 SceneShaderForwardMobile *SceneShaderForwardMobile::singleton = nullptr;
 Mutex SceneShaderForwardMobile::singleton_mutex;
+Mutex SceneShaderForwardMobile::compiler_mutex;
 
 SceneShaderForwardMobile::SceneShaderForwardMobile() {
 	// there should be only one of these, contained within our RenderForwardMobile singleton.
@@ -710,6 +741,9 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["Z_CLIP_SCALE"] = "z_clip_scale";
 		actions.renames["RT_REST_VARIANT"] = "rt_rest_variant";
 		actions.renames["RT_REST_TRANSFORM"] = "rt_rest_transform";
+		actions.renames["RT_KEEP_0"] = "rt_keep_0";
+		actions.renames["RT_KEEP_1"] = "rt_keep_1";
+		actions.renames["RT_KEEP_2"] = "rt_keep_2";
 
 		actions.renames["ALPHA_SCISSOR_THRESHOLD"] = "alpha_scissor_threshold_highp";
 		actions.renames["ALPHA_HASH_SCALE"] = "alpha_hash_scale_highp";
@@ -728,13 +762,12 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["OUTPUT_IS_SRGB"] = "SHADER_IS_SRGB";
 		actions.renames["CLIP_SPACE_FAR"] = "SHADER_SPACE_FAR";
 		actions.renames["IN_SHADOW_PASS"] = "IN_SHADOW_PASS";
-		actions.renames["SHADOW_TEXEL"] = "0.0"; // No per-texel caster thinning on Mobile.
+		actions.renames["SHADOW_TEXEL"] = "global_shadow_texel"; // scene_forward_mobile.glsl
 		actions.renames["PREVIOUS_FRAME"] = "false";
-		// No instance state here (docs/ideas/gpu-driven-plants.md): vertex() works the values out itself.
 		for (int i = 0; i < 4; i++) {
-			actions.renames["INSTANCE_STATE_" + itos(i)] = "vec4(0.0)";
+			actions.renames["INSTANCE_STATE_" + itos(i)] = "instance_state_read(" + itos(i) + "u)";
 		}
-		actions.renames["INSTANCE_STATE_VALID"] = "false";
+		actions.renames["INSTANCE_STATE_VALID"] = "instance_state_valid()";
 		// No one-call motion vectors here (step 3g): PREVIOUS_VERTEX goes to a dummy.
 		actions.renames["PREVIOUS_VERTEX"] = "previous_vertex_unused";
 		actions.renames["PREVIOUS_VERTEX_WANTED"] = "false";
@@ -752,14 +785,17 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["BAKE_OUTPUT2"] = "bake_output2";
 		actions.renames["BAKE_OUTPUT3"] = "bake_output3";
 		actions.renames["BAKE_OUTPUT4"] = "bake_output4";
-		actions.renames["PAGE_FEEDBACK"] = "page_feedback_unused";
-		actions.renames["CAMERA_CUTOUT_REACH"] = "true";
+		actions.renames["PAGE_FEEDBACK"] = "page_feedback";
+		actions.renames["NEEDS_FULL_HIT"] = "needs_full_hit_unused";
+		actions.renames["CAMERA_CUTOUT_REACH"] = "(!sc_camera_cutout_off())";
 		for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
-			actions.renames["REGION_REACH" + itos(i)] = "true";
+			actions.renames["REGION_REACH" + itos(i)] = "(!sc_region_off(" + itos(i) + "u))";
 		}
 		actions.renames["IN_ANY_HIT"] = "false";
+		actions.renames["IN_SHAPED_HIT"] = "false";
 		actions.renames["STOCHASTIC_FILTERING"] = "false"; // No temporal resolve here to average the choices.
 		actions.renames["STOCHASTIC_RANDOM"] = "0.5";
+		actions.renames["IN_RT_CAGE"] = "false"; // Set only by the path tracer's cage corner captures.
 		actions.renames["IN_RT_REST"] = "false"; // Set only by the path tracer's rest variant capture.
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
@@ -801,10 +837,9 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["HAIR_ROUGHNESS"] = "hair_roughness";
 		actions.renames["POINT_COORD"] = "point_coord";
 		actions.renames["INSTANCE_CUSTOM"] = "instance_custom";
-		// No mesh parts under MultiMesh records here: a part's assembly is its own instance.
-		actions.renames["ASSEMBLY_MATRIX"] = "read_model_matrix";
-		actions.renames["ASSEMBLY_PART_MATRIX"] = "mat4(1.0)"; // ASSEMBLY_MATRIX is MODEL_MATRIX here.
-		actions.renames["ASSEMBLY_CUSTOM"] = "instance_custom";
+		actions.renames["ASSEMBLY_MATRIX"] = "assembly_matrix";
+		actions.renames["ASSEMBLY_PART_MATRIX"] = "assembly_part_matrix";
+		actions.renames["ASSEMBLY_CUSTOM"] = "assembly_custom";
 		actions.renames["SCREEN_UV"] = "screen_uv";
 		actions.renames["SCENE_DEPTH"] = "scene_depth_fetch()";
 		actions.renames["DEPTH"] = "gl_FragDepth";
@@ -885,6 +920,9 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.usage_defines["Z_CLIP_SCALE"] = "#define Z_CLIP_SCALE_USED\n";
 		actions.usage_defines["RT_REST_VARIANT"] = "#define RT_REST_VARIANT_USED\n";
 		actions.usage_defines["RT_REST_TRANSFORM"] = "#define RT_REST_TRANSFORM_USED\n";
+		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
+		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.usage_defines["LIGHT_AREA_DIFFUSE_MULTIPLIER"] = "#define AREA_LIGHT_CODE_USED\n";
 		actions.usage_defines["LIGHT_AREA_SPECULAR_MULTIPLIER"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
 		actions.usage_defines["LIGHT_IS_AREA"] = "@LIGHT_AREA_DIFFUSE_MULTIPLIER";
@@ -914,6 +952,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.usage_defines["POINT_COORD"] = "#define POINT_COORD_USED\n";
 
 		actions.usage_defines["DISCARD"] = "#define DISCARD_USED\n";
+		actions.usage_defines["PAGE_FEEDBACK"] = "#define PAGE_FEEDBACK_USED\n";
 		actions.usage_defines["DEPTH"] = "#define DEPTH_USED\n";
 
 		actions.render_mode_defines["skip_vertex_transform"] = "#define SKIP_TRANSFORM_USED\n";
@@ -935,10 +974,9 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.render_mode_defines["billboard_keep_scale"] = "#define BILLBOARD_KEEP_SCALE\n";
 		actions.render_mode_defines["fixed_size"] = "#define FIXED_SIZE_USED\n";
 
-		bool force_lambert = GLOBAL_GET("rendering/shading/overrides/force_lambert_over_burley");
-		if (!force_lambert) {
-			actions.render_mode_defines["diffuse_burley"] = "#define DIFFUSE_BURLEY\n";
-		}
+		actions.render_mode_defines["diffuse_burley"] = ShaderRD::setting_define("rendering/shading/overrides/force_lambert_over_burley", [](const Variant &p_value) {
+			return bool(p_value) ? String() : String("#define DIFFUSE_BURLEY");
+		});
 
 		actions.render_mode_defines["diffuse_lambert_wrap"] = "#define DIFFUSE_LAMBERT_WRAP\n";
 		actions.render_mode_defines["diffuse_toon"] = "#define DIFFUSE_TOON\n";
@@ -954,11 +992,8 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.render_mode_defines["shadow_to_opacity"] = "#define USE_SHADOW_TO_OPACITY\n";
 		actions.render_mode_defines["unshaded"] = "#define MODE_UNSHADED\n";
 
-		bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
-		if (!force_vertex_shading) {
-			// If forcing vertex shading, this will be defined already.
-			actions.render_mode_defines["vertex_lighting"] = "#define USE_VERTEX_LIGHTING\n";
-		}
+		// Forcing vertex shading defines it for every shader; the same define again is fine.
+		actions.render_mode_defines["vertex_lighting"] = "#define USE_VERTEX_LIGHTING\n";
 
 		actions.render_mode_defines["debug_shadow_splits"] = "#define DEBUG_DRAW_PSSM_SPLITS\n";
 		actions.render_mode_defines["fog_disabled"] = "#define FOG_DISABLED\n";
@@ -1074,6 +1109,11 @@ void fragment() {
 		us.binding = 1;
 		us.append_id(RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer());
 		uniforms.push_back(us);
+		RD::Uniform ua;
+		ua.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		ua.binding = 2; // Mesh parts' records (MeshStorage::multimesh_get_3d_assembly_uniform_set()).
+		ua.append_id(RendererRD::MeshStorage::get_singleton()->get_instance_state_dummy_buffer());
+		uniforms.push_back(ua);
 
 		default_vec4_xform_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, default_shader_rd, RenderForwardMobile::TRANSFORMS_UNIFORM_SET);
 	}
@@ -1157,6 +1197,7 @@ SceneShaderForwardMobile::~SceneShaderForwardMobile() {
 	RD::get_singleton()->free_rid(default_vec4_xform_buffer);
 	RD::get_singleton()->free_rid(default_material_feedback_buffer);
 	RD::get_singleton()->free_rid(shadow_sampler);
+	instance_state_pass.free();
 
 	material_storage->shader_free(overdraw_material_shader);
 	material_storage->shader_free(default_shader);

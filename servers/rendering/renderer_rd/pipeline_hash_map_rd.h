@@ -35,7 +35,6 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rb_map.h"
-#include "core/templates/rb_set.h"
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
 #include "servers/rendering/rendering_compile_counters.h"
@@ -63,8 +62,12 @@ private:
 	RBMap<uint32_t, RID> hash_map;
 	LocalVector<Pair<uint32_t, RID>> compiled_queue;
 	Mutex compiled_queue_mutex;
-	RBSet<uint32_t> compilation_set;
-	HashMap<uint32_t, WorkerThreadPool::TaskID> compilation_tasks;
+	RBMap<uint32_t, Key> compilation_set; // every pipeline asked for, with its key
+	struct CompilationTask {
+		WorkerThreadPool::TaskID id = WorkerThreadPool::INVALID_TASK_ID;
+		Key key;
+	};
+	HashMap<uint32_t, CompilationTask> compilation_tasks;
 	Mutex local_mutex;
 
 	bool _add_new_pipelines_to_map() {
@@ -84,7 +87,7 @@ private:
 		{
 			MutexLock local_lock(local_mutex);
 			for (uint32_t hash : hashes_added) {
-				HashMap<uint32_t, WorkerThreadPool::TaskID>::Iterator task_it = compilation_tasks.find(hash);
+				typename HashMap<uint32_t, CompilationTask>::Iterator task_it = compilation_tasks.find(hash);
 				if (task_it != compilation_tasks.end()) {
 					compilation_tasks.remove(task_it);
 				}
@@ -99,8 +102,8 @@ private:
 		tasks_to_wait.clear();
 		{
 			MutexLock local_lock(local_mutex);
-			for (KeyValue<uint32_t, WorkerThreadPool::TaskID> key_value : compilation_tasks) {
-				tasks_to_wait.push_back(key_value.value);
+			for (const KeyValue<uint32_t, CompilationTask> &key_value : compilation_tasks) {
+				tasks_to_wait.push_back(key_value.value.id);
 			}
 		}
 
@@ -127,7 +130,7 @@ public:
 		}
 
 		// Record the pipeline as submitted, a task can't be started for it again.
-		compilation_set.insert(p_key_hash);
+		compilation_set.insert(p_key_hash, p_key);
 
 		if (compilations_mutex != nullptr) {
 			MutexLock compilations_lock(*compilations_mutex);
@@ -160,7 +163,7 @@ public:
 		// Queue a background compilation task.
 		pipeline_hash_map_rd_compilations_in_flight.increment();
 		WorkerThreadPool::TaskID task_id = WorkerThreadPool::get_singleton()->add_template_task(this, &PipelineHashMapRD::_compile_task, p_key, p_high_priority, "PipelineCompilation");
-		compilation_tasks.insert(p_key_hash, task_id);
+		compilation_tasks.insert(p_key_hash, { task_id, p_key });
 	}
 
 	// Whether a compilation of this pipeline was ever started (precompiled or requested by an earlier draw). A draw that
@@ -180,10 +183,10 @@ public:
 				return;
 			}
 
-			HashMap<uint32_t, WorkerThreadPool::TaskID>::Iterator task_it = compilation_tasks.find(p_key_hash);
+			typename HashMap<uint32_t, CompilationTask>::Iterator task_it = compilation_tasks.find(p_key_hash);
 			if (task_it != compilation_tasks.end()) {
 				// Wait for and remove the compilation task if it exists.
-				task_id_to_wait = task_it->value;
+				task_id_to_wait = task_it->value.id;
 				compilation_tasks.remove(task_it);
 			}
 		}
@@ -206,11 +209,44 @@ public:
 		return false;
 	}
 
+	// The keys of every pipeline asked for so far, compiled or not.
+	void get_submitted_keys(LocalVector<Key> &r_keys) {
+		MutexLock local_lock(local_mutex);
+		r_keys.clear();
+		for (const KeyValue<uint32_t, Key> &E : compilation_set) {
+			r_keys.push_back(E.value);
+		}
+	}
+
+	// Whether a compilation still runs or waits for a worker. Unlike has_compilations_pending(), a failed one is over.
+	bool is_compiling() {
+		MutexLock local_lock(local_mutex);
+		for (const KeyValue<uint32_t, CompilationTask> &E : compilation_tasks) {
+			if (!WorkerThreadPool::get_singleton()->is_task_completed(E.value.id)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	// Whether any pipeline of this map is still compiling.
 	bool has_compilations_pending() {
 		_add_new_pipelines_to_map();
 		MutexLock local_lock(local_mutex);
 		return !compilation_tasks.is_empty();
+	}
+
+	// The same for the pipelines p_which(key) names.
+	template <typename Which>
+	bool has_compilations_pending(Which p_which) {
+		_add_new_pipelines_to_map();
+		MutexLock local_lock(local_mutex);
+		for (const KeyValue<uint32_t, CompilationTask> &task : compilation_tasks) {
+			if (p_which(task.value.key)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	// Retrieve a pipeline. It'll return an empty pipeline if it's not available yet, but it'll be guaranteed to succeed if 'wait for compilation' is true and stall as necessary. Source is just an optional number to aid debugging.
@@ -254,7 +290,9 @@ public:
 		_add_new_pipelines_to_map();
 
 		for (KeyValue<uint32_t, RID> entry : hash_map) {
-			RD::get_singleton()->free_rid(entry.value);
+			if (entry.value.is_valid()) { // Null: it could not be compiled.
+				RD::get_singleton()->free_rid(entry.value);
+			}
 		}
 
 		hash_map.clear();

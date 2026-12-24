@@ -113,9 +113,10 @@ public:
 		String instance_uniform_index_variable;
 		uint32_t base_varying_index = 0;
 		bool suppress_varying_io = false;
-		// With suppress_varying_io: also defines VISIBILITY_RESOLVE_VARYINGS_SAVE(corner) and
-		// VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(barycentrics), which keep each corner's vertex-stage varyings and
-		// interpolate them like the rasterizer (smooth: perspective barycentrics; flat: the first corner's).
+		// With suppress_varying_io: also defines VISIBILITY_RESOLVE_VARYINGS_SHARE() and
+		// VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(barycentrics), which take each corner's vertex-stage varyings from the
+		// lane of the pixel quad that worked them out (lane = corner) and interpolate them like the rasterizer (smooth:
+		// perspective barycentrics; flat: the first corner's).
 		bool emit_varying_resolve_macros = false;
 		bool apply_luminance_multiplier = false;
 		bool check_multiview_samplers = false;
@@ -138,6 +139,8 @@ private:
 	const ShaderLanguage::FunctionNode *function = nullptr;
 	HashMap<StringName, HashSet<StringName>> function_reads; // Uniforms, TIME and the main camera by the function that names them.
 	StringName current_func_name;
+	bool vertex_in_fragment = false; // vertex() is being written for the resolve's fragment stage
+	String function_prefix; // of the helper functions written then
 	StringName time_name;
 	StringName main_camera_name;
 	void _add_function_reads(const StringName &p_function, HashSet<StringName> &r_visited, HashSet<StringName> &r_reads) const;
@@ -159,6 +162,9 @@ public:
 	// (the sky's specialized compute passes).
 	String get_uniform_code_name(const StringName &p_uniform) const;
 	static String get_constant_code(ShaderLanguage::DataType p_type, const Vector<ShaderLanguage::Scalar> &p_values);
+
+	// Whether the code compiles here (its global uniforms exist, ...), without printing why not.
+	static bool is_code_valid(RSE::ShaderMode p_mode, const String &p_code);
 
 	Error compile(RSE::ShaderMode p_mode, const String &p_code, IdentifierActions *p_actions, const String &p_path, GeneratedCode &r_gen_code);
 

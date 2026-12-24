@@ -366,6 +366,9 @@ private:
 	bool mud_sliding = false; // round 10: some cell's mud layer is on ground steeper than it holds
 	bool water_seep = false; // some lattice cell's water table lies within a print's reach: seepage can fill one
 	float water_seen = 0.0f; // the deepest standing water at the last read back, m
+	float water_seen_main = 0.0f; // of the wide field and the near one
+	float water_seen_near = 0.0f;
+	int gpu_water_steps = 0; // steps that ran the standing water on the GPU, of either field
 	float _evaporation() const;
 	int _water_passes(const GroundDeformField &p_field, double p_delta) const;
 	int _morph_passes() const;
@@ -375,6 +378,9 @@ private:
 	static constexpr int CRACK_FLOATS = 3;
 	bool desiccation_cracks = true;
 	LocalVector<float> crack_state;
+	// The lattice's points whose cracks the wet map shows open, and that lattice's origin; empty with none.
+	LocalVector<uint8_t> crack_shown;
+	Vector2i crack_shown_origin;
 	void _crack_update(double p_delta);
 	float _crack_layer(int p_i) const; // the drying layer's thickness, m
 	Vector4 _crack_at_cell(int p_i, float *r_damp = nullptr) const; // opening 0..1, plate size m, regularity 0..1, crust 0..1
@@ -580,9 +586,13 @@ private:
 	LocalVector<GroundDeformField::WaterImpact> water_impact_events;
 	void _water_impacts_update(double p_delta);
 	double ripple_q_accum = 0.0;
-	bool ripple_dirty = false;
+	bool ripple_dirty = false; // the ripple map is built and uploaded again, once a drawn frame
+	bool ripple_heights_dirty = false; // only its heights changed
 	bool ripple_published = false;
 	double ripple_mask_accum = 1e9;
+	static constexpr int RIPPLE_BLOCK = 16; // cells
+	int ripple_blocks_n = 0;
+	LocalVector<uint8_t> ripple_blocks; // per block of the window: ripples show there
 	LocalVector<float> ripple_show; // sand share the ripples show on (the texture's second channel)
 	// Far ripples: past the window the grown field (periodic) shades the rest of the patch as a normal. The
 	// ripple map carries, under the window's rows, the sand share over the patch and a row of numbers, so the
@@ -615,15 +625,46 @@ private:
 	int ripple_seen_resolution = 0;
 	bool ripple_seen_valid = false;
 	LocalVector<float> ripple_change; // its change this update (scratch)
-	Ref<Image> ripple_image;
+	Vector<uint8_t> ripple_map; // the ripple texture as last uploaded (RGBA32F), kept for the next frame's heights
 	Ref<ImageTexture> ripple_texture;
 	WorkerThreadPool::TaskID ripple_task = WorkerThreadPool::INVALID_TASK_ID;
+	// Looking ahead of the followed point: it walks onto a new tile about once a second, and the ground heights and
+	// ripples of what the patch then comes onto, taken in that one step, made it tens of ms long. They are worked out on
+	// the way there: heights a few a step (the sources answer on the main thread), ripples on a worker. What is not
+	// ready is worked out at the step, as before.
+	Vector2 look_from; // the followed point a step ago
+	Vector2 look_velocity; // m/s, smoothed
+	bool look_valid = false;
+	Vector2i look_tile; // the tile it comes onto next, less the one it is on (0 when it stands)
+	bool look_corner = false; // the edge after it comes at almost the same time
+	bool ahead_valid = false;
+	Vector2i ahead_origin; // a square of the ground lattice that holds the patch now and there
+	int ahead_n = 0; // its points across
+	Vector2i ahead_way; // the tiles it is for, less the one it is on (both edges near a corner)
+	Vector2i ahead_from; // the lattice's place as it was laid out
+	int ahead_next = 0; // the next lattice point to look at
+	int ahead_left = 0; // points still to take
+	LocalVector<float> ahead_ground;
+	LocalVector<float> ahead_relief;
+	LocalVector<uint8_t> ahead_have;
+	GroundRipples ripple_ahead; // the ripple window's place there, and a copy of the template it is filled from
+	WorkerThreadPool::TaskID ripple_ahead_task = WorkerThreadPool::INVALID_TASK_ID;
+	uint32_t ripple_tmpl_gen = 0;
+	uint32_t ripple_ahead_gen = 0;
+	int ripple_ahead_n = 0; // cells across of what ripple_ahead.h holds (more than a window near a corner)
+	bool _ripples_foretold(const Vector2i &p_origin) const;
+	Vector2i look_ready; // tiles walked onto with the ground heights (x) and the ripples (y) ready, for tests
+	void _look_ahead(const Vector3 &p_at, float p_delta);
+	void _ripples_ahead();
+	Vector2i _ripple_origin_at(const Vector2 &p_center) const;
+	Vector2i _lattice_origin_at(const Vector2 &p_corner) const;
+	static void _ripple_ahead_fill(void *p_self);
 	LocalVector<float> ripple_grown;
 	Vector2 ripple_grown_k;
 	Vector2 ripple_grow_wind;
 	int ripple_steps = 0;
 	static void _ripple_grow_task(void *p_self);
-	// ground/ripples/step_mode: 0 the steps on the main thread (default), 1 on a worker over a copy, 2 on the GPU
+	// ground/ripples/step_mode: 0 the steps on the main thread, 1 on a worker over a copy (default), 2 on the GPU
 	// (GroundRipplesGPU). In 1 and 2 a step lands a tick or more after it is owed; plane-offs made meanwhile are
 	// carried into the result (ripple_job_factor), and a window that moves meanwhile drops it.
 	int ripple_step_mode = 0;
@@ -645,6 +686,7 @@ private:
 	void _ripple_job_launch(const LocalVector<float> &p_q, Vector2 p_wind);
 	void _ripple_job_drop();
 	void _ripples_update(double p_delta);
+	void _ripples_upload();
 	void _ripples_publish();
 	Vector2 _wind_10m() const;
 
@@ -688,6 +730,7 @@ private:
 	void _gpu_submit(double p_delta, double p_age, bool p_readback, bool p_sync);
 	int _mud_wave_passes(const GroundDeformField &p_field, double p_delta) const;
 	void _gpu_submit_field(GroundDeformGPUHost &r_host, const GroundDeformField &p_field, bool &r_ground_dirty, bool &r_cells_dirty, double &r_slow_accum, int p_passes, float p_edge_margin, double p_delta, double p_age, bool p_readback, bool p_sync);
+	bool _seep_reaches(GroundDeformGPUHost &r_host, const GroundDeformField &p_field) const;
 	void _gpu_take();
 	void _gpu_release();
 	PackedByteArray _gpu_params(const GroundDeformField &p_field, float p_edge_margin, double p_delta, double p_age, double p_slow) const;
@@ -830,9 +873,16 @@ private:
 	static int _disc_texels(const GroundDeformField &p_field, const Vector3 &p_position, float p_radius);
 	LocalVector<float> water_table; // m from the surface down to the water table a sea or lake left (runoff_channels)
 	double water_accum = 0.0;
-	double puddle_accum = 0.0;
+	// The half-second jobs start apart, so that they never all fall on one physics step.
+	double puddle_accum = -0.07;
 	float water_usec = 0.0f;
 	void _water_update(double p_delta);
+	void _water_source_nodes(LocalVector<Node *> &r_nodes) const;
+	void _water_sample(float p_share);
+	LocalVector<float> water_g_depth, water_g_speed, water_g_contact; // the lattice _water_sample() fills
+	Vector2i water_g_origin;
+	int water_row = 0; // its next row
+	int water_silt_row = 0; // rows before it have laid this period's flood silt (a move started the lattice again)
 	// The far pore water (docs/ideas/mud.md, stage 0): the same balance on a lattice FAR_STEP times coarser with as
 	// many cells, centred on the patch, so wet ground carries on past it over the terrain with no edge. A
 	// FAR_PHASES-th of its rows is sampled each water step; inside the fine lattice it copies the fine one.
@@ -856,7 +906,7 @@ private:
 	Ref<ImageTexture> wet_texture;
 	bool wet_published = false;
 	bool sand_glints = true;
-	double wet_publish_accum = 0.0;
+	double wet_publish_accum = -0.18; // see puddle_accum
 	void _wet_publish(bool p_on);
 	// Vegetation sheltering the sand (dune grass, docs/ideas/sand.md): plants take a share of the wind's stress
 	// (Raupach 1993 drag partition), the saltation flux falls among them and the sand it carried lands there.
@@ -873,11 +923,12 @@ private:
 	float _deposit_smooth_at(float p_x, float p_z, float *r_coloured = nullptr) const; // r_coloured: the share with a colour
 	bool _apply_deposits();
 	void _ground_changed();
+	void _update_patch_bounds();
 	LocalVector<float> sand_dep_pending; // m owed, written in 2 mm steps
 	LocalVector<int> wind_order; // the cells in downwind order
 	Vector2 wind_order_dir;
 	Vector2 sand_flux_dir;
-	double wind_accum = 0.0;
+	double wind_accum = -0.31; // see puddle_accum
 	float wind_usec = 0.0f;
 	void _wind_update(double p_delta);
 	// Runoff channels (docs/ideas/sand.md): water seeping out of soaked sand and rain the ground cannot take run
@@ -890,7 +941,7 @@ private:
 	LocalVector<float> runoff_speed; // m/s
 	LocalVector<float> runoff_pending; // m owed to the ground, + cut, - laid down, written in 1 mm steps
 	LocalVector<float> runoff_cut; // m cut (+) or laid down (-) since the cell came in
-	double runoff_accum = 0.0;
+	double runoff_accum = -0.42; // see puddle_accum
 	float runoff_usec = 0.0f;
 	void _runoff_update(double p_delta);
 	// Swash marks (docs/ideas/sand.md): each swash leaves a thin ridge of fine sand at its uprush limit. Tracked on
@@ -957,6 +1008,7 @@ private:
 	Ref<ArrayMesh> mesh;
 	Ref<Material> patch_material;
 	Ref<Shader> patch_source_shader; // the source material's shader when the patch copy was made
+	String patch_source_code; // and its code: a terrain material's copy has a shader of its own, which follows by a new copy
 	bool patch_params_stale = false;
 	Vector3 patch_uv_offset;
 	Vector2 center;
@@ -976,6 +1028,60 @@ private:
 	// bounds are its undisplaced ones, and relief leans its vertices sideways.
 	static constexpr float GLOBAL_REACH_MARGIN = 2.0f;
 	void _bump_deform_serial();
+	RID patch_page; // what the colour pass draws the patch with besides patch_material (_update_patch_page_shader)
+	RID patch_pick;
+	void _update_patch_page_shader();
+	// The patch's triangles by what the ground carries: the fine ones in its middle a tile at a time where something needs
+	// them, and two to a block of the grid's quads where the ground lies even.
+	struct FineMesh {
+		static constexpr float TILE_SIZE = 1.0f; // m, as the near field's own tiles
+		static constexpr int BLOCK_QUADS = 4; // the grid's quads a side of a block: the height lattice's spacing
+		int n = 0; // the grid's vertices a side; 0: every triangle is drawn
+		int lo = 0; // the grid's lines round the fine part
+		int hi = 0;
+		int k = 0; // fine quads to a grid quad
+		int m = 0; // the fine part's vertices a side
+		int base = 0; // its first vertex
+		int tile_quads = 0; // the grid's quads to a tile
+		int tiles = 0; // tiles a side
+		int blocks = 0; // blocks a side
+		bool index_16 = false;
+		bool written = false; // the index buffer holds this struct's order
+		bool even_dirty = true;
+		int count = 0; // indices drawn
+		int capacity = 0; // in the buffer: every tile fine and no block merged
+		Vector2 center;
+		LocalVector<float> coords;
+		LocalVector<uint8_t> fine; // per tile
+		LocalVector<double> until; // per tile: fine until then (s)
+		LocalVector<uint8_t> merged; // per block: two triangles
+		LocalVector<uint8_t> even; // per block: even ground (_find_even_blocks())
+		Vector4 cliff; // the landscape's relief it was found for
+		Vector4 bank;
+	};
+	FineMesh fine_mesh;
+	int patch_triangles = 0;
+	enum FineCause {
+		FINE_PRINTS,
+		FINE_RIPPLES,
+		FINE_CRACKS,
+		FINE_LEDGES,
+		FINE_SETTLING,
+		FINE_CAUSES,
+	};
+	int fine_causes[FINE_CAUSES] = {}; // the fine tiles by what asked for them, for get_patch_stats()
+	enum WaterCause {
+		WATER_RUNOFF,
+		WATER_RAIN,
+		WATER_STANDING,
+		WATER_SEEPING,
+		WATER_CAUSES,
+	};
+	int gpu_steps = 0; // the fields' steps in which water could have run
+	int gpu_water_causes[WATER_CAUSES] = {}; // gpu_water_steps by what kept the water running
+	int _patch_mesh_triangles(int *r_indices) const; // the indices written
+	void _find_even_blocks();
+	void _update_fine_tiles();
 	double cells_accum = 0.0;
 	double age_accum = 0.0;
 	double step_msec = 0.0;
@@ -993,8 +1099,16 @@ private:
 	// Run-time ground edits (WorldGround.ground_edited; docs/ideas/landscape-runtime-edits.md, "Snow and water over
 	// edits"): the lattice points under the edit are read again, the rest of the state kept.
 	void _on_ground_edited(const Rect2 &p_area);
+	void _on_relief_changed(const Rect2 &p_area);
 	uint64_t ground_edit_points = 0;
 	void _update_cells();
+	// The refresh every two seconds goes over the rows in this time, so no step takes the whole patch.
+	static constexpr double REFRESH_SECONDS = 0.5; // a sweep: 30 steps at 60 a second
+	void _update_cells_begin();
+	void _update_cells_rows(int p_rows);
+	void _update_cells_in(int p_row_from, int p_row_to, const LocalVector<uint8_t> *p_only); // p_only: the cells to do, all when null
+	bool _shift_cells(Vector2i p_move, const LocalVector<uint8_t> &p_new);
+	int cells_row = -1; // the sweep's next row; -1 with none running
 	void _age(double p_delta);
 	void _drift_prints(const Vector2 &p_wind, float p_drift, float p_dt);
 	float _ripple_calm_at(float p_x, float p_z) const;
@@ -1231,6 +1345,9 @@ public:
 	}
 	bool is_lee_calm_ripples() const { return lee_calm_ripples; }
 	float get_ripple_show_at(const Vector3 &p_position) const;
+	int get_fine_tile_count() const;
+	int get_patch_triangle_count() const;
+	Dictionary get_patch_stats() const;
 	// A dust devil's foot sweeps the ripples off a disc (Reiss et al. 2011): p_amount of the ripples gone at its middle,
 	// fading over its outer 30%. Saltation rebuilds them over some ten minutes of a 10 m/s wind.
 	void add_scour(const Vector3 &p_position, float p_radius, float p_amount);
@@ -1468,6 +1585,8 @@ public:
 	float get_ripple_at(const Vector3 &p_position) const { return ripples.sample(p_position.x, p_position.z); }
 	bool is_ripples_ready() const { return wind_ripples && ripples.tmpl_ready; }
 	int get_ripple_steps() const { return ripple_steps; }
+	int get_gpu_water_steps() const { return gpu_water_steps; }
+	Dictionary get_gpu_water_stats() const;
 	PackedFloat32Array get_ripple_heights() const;
 	Vector2 get_ripple_origin() const { return Vector2(ripples.origin) * ripples.cell; }
 	float get_ripple_cell() const { return ripples.cell; }
@@ -1507,6 +1626,7 @@ public:
 	Rect2 get_deform_rect() const;
 	int get_cached_tile_count() const { return _gpu_on() ? gpu_host.cache.size() : field.cached_tile_count(); }
 	double get_step_time_msec() const { return step_msec; }
+	Vector2i _get_look_ready() const { return look_ready; }
 	Ref<Material> get_patch_material() const { return patch_material; }
 	PackedStringArray get_configuration_warnings() const override;
 

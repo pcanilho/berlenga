@@ -12,14 +12,18 @@ extends Node3D
 #   --cam=E,N,H    camera position in LV95 metres and metres above the lake, or +H above the ground (default: on the
 #                  lakeside promenade at eye height)
 #   --look=E,N,H   the point it looks at
+#   --date=M-D --time=H   the sun's date and local summer time (default 7-1 and 9.5); --clouds=0..1 cumulus cover
+#                  (default 0.3); --weather=0 a plain sky
 #   --fov=DEG      vertical field of view (default 50)
-#   --variants=N   shapes grown per tree species and form (default 3; 1 for software-renderer previews)
+#   --variants=N   shapes grown per tree species and form (default 3, 1 in --test; 1 for software-renderer previews)
 #   --tree-range=M draw range of whole trees (default: each species' own)
 #   --stream=M     radius trees are placed whole in (default 300; 0 places them all); far trees stand past it
 #   --msaa=0       one sample a pixel (default 8, raster)
 #   --buildings=0  leave out the buildings (swisstopo_buildings.py)
 #   --backdrop=0   leave out the far ground (swisstopo_backdrop.py); --far-trees=0 its trees
 #   --trees=0      leave the surveyed trees out; --lines=0 the breaklines; --paint=0 the road paint (for timing)
+
+const SETTLE := "24" # raster frames before a shot
 
 var kv := {}
 var fails := 0
@@ -60,6 +64,51 @@ func ground_at(xz: Vector2) -> float:
 	var j := clampi(int(round((xz.y + 0.5 * (float(bb[3]) - float(bb[1]))) / sp)), 0, heights.get_height() - 1)
 	return heights.get_pixel(i, j).r
 
+# The place's own light: the sun of its latitude, longitude, date and hour (SkyClock), under fair-weather cumulus
+# (WeatherMap3D) in the scattering sky. The map puts the cloud base at the air's own condensation level, 125 m for each
+# degree between its temperature and its dew point (Espy; Lawrence 2005, Bull. Am. Meteorol. Soc. 86:225).
+func _light() -> void:
+	var sun := DirectionalLight3D.new()
+	sun.shadow_enabled = true
+	add_child(sun)
+	var clock := SkyClock.new()
+	add_child(clock)
+	# LV95 to WGS84 by swisstopo's approximate formulas (good to a few metres).
+	var y := (centre.x - 2600000.0) / 1000000.0
+	var x := (centre.y - 1200000.0) / 1000000.0
+	clock.longitude = (2.6779094 + 4.728982 * y + 0.791484 * y * x + 0.1306 * y * x * x - 0.0436 * y * y * y) / 0.36
+	clock.latitude = (16.9023892 + 3.238272 * x - 0.270978 * y * y - 0.002528 * x * x - 0.0447 * y * y * x - 0.0140 * x * x * x) / 0.36
+	clock.utc_offset = 2.0
+	clock.metered = true # exposed for the light on the ground, as a camera's incident meter does
+	var date: PackedStringArray = String(kv.get("date", "7-1")).split("-")
+	clock.month = int(date[0])
+	clock.day = int(date[1])
+	clock.time_of_day = float(kv.get("time", "9.5"))
+	clock.sun_light = clock.get_path_to(sun)
+	var e: Dictionary = clock.get_ephemeris()
+	print("REAL_PLACE sun at %.3f N %.3f E: %.1f degrees up, azimuth %.1f" % [clock.latitude, clock.longitude, e["sun_alt"], e["sun_az"]])
+	var sky := Sky.new()
+	env.sky = sky
+	if kv.get("weather", "1") == "0" or kv.has("test"):
+		sky.sky_material = ProceduralSkyMaterial.new()
+		return
+	var weather := WeatherMap3D.new()
+	weather.extent = 8192.0
+	weather.temperature = 17.0
+	weather.humidity = 0.6
+	weather.cloud_cover = float(kv.get("clouds", "0.3")) # 2 to 3 oktas
+	add_child(weather)
+	weather.sky_clock = weather.get_path_to(clock)
+	weather.sun_light = weather.get_path_to(sun)
+	print("REAL_PLACE cloud base %.0f m above the lake" % weather.get_cloud_base_now())
+	var mat_sky := WeatherSkyMaterial.new()
+	# Every cloud pixel drawn each frame. Drawn in turns, with the rest reprojected, near cumulus drifting on the wind
+	# smeared into the clear sky beside them and kept a dotted fringe however long the shot settled (fixed in #807).
+	mat_sky.cloud_reprojection = false
+	sky.sky_material = mat_sky
+	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var p: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
@@ -80,19 +129,12 @@ func _ready() -> void:
 
 	env = Environment.new()
 	env.background_mode = Environment.BG_SKY
-	var sky := Sky.new()
-	sky.sky_material = ProceduralSkyMaterial.new()
-	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
-	# The sun of a clear June morning at Lausanne (46.51 N): about 40 degrees up in the east-south-east.
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-40, 115, 0)
-	sun.shadow_enabled = true
-	add_child(sun)
+	_light()
 
 	# Heights (metres above the lake), the class map, markings and breaklines.
 	var smp: Array = place["samples"]
@@ -368,7 +410,7 @@ func _grown_form(key: String) -> PlantSpecies:
 		var g := TreeGenerator.new()
 		g.seed = 7 + PRESETS.keys().find(parts[0]) * 2 + int(parts[1] == "stand")
 		g.set_preset(PRESETS[parts[0]])
-		grown[key] = g.make_species(parts[1] == "stand", int(kv.get("variants", "3")))
+		grown[key] = g.make_species(parts[1] == "stand", int(kv.get("variants", "1" if kv.has("test") else "3")))
 	return grown[key]
 
 func _form_width(key: String) -> float:
@@ -381,6 +423,15 @@ func _form_width(key: String) -> float:
 		form_widths[key] = sum / meshes.size()
 	return form_widths[key]
 
+func _breakline_distance(p: Vector2) -> float:
+	var best := INF
+	for L in place["breaklines"]:
+		for k in L.size() - 1:
+			var a := to_xz(float(L[k]["x"]), float(L[k]["y"]))
+			var b := to_xz(float(L[k + 1]["x"]), float(L[k + 1]["y"]))
+			best = minf(best, p.distance_to(Geometry2D.get_closest_point_to_segment(p, a, b)))
+	return best
+
 func _test() -> void:
 	for f in 4:
 		await get_tree().physics_frame
@@ -388,14 +439,20 @@ func _test() -> void:
 	var bb: Array = place["bbox"]
 	var sp := float(place["spacing"])
 	var worst := 0.0
+	var beside := 0
 	for k in 200:
 		var i := (k * 37) % (heights.get_width() - 1)
 		var j := (k * 53) % (heights.get_height() - 1)
 		var want := heights.get_pixel(i, j).r
 		var x := -0.5 * (float(bb[2]) - float(bb[0])) + i * sp
 		var z := -0.5 * (float(bb[3]) - float(bb[1])) + j * sp
+		# Within a grid step of a breakline the ground takes the line's own heights: a step, where the grid has a slope.
+		if _breakline_distance(Vector2(x, z)) < sp:
+			beside += 1
+			continue
 		worst = maxf(worst, absf(land.get_height(Vector3(x, 0, z)) - want))
-	check(worst < 0.05, "ground at 200 survey samples within 5 cm (worst %.3f m)" % worst)
+	check(worst < 0.05, "ground at %d survey samples within 5 cm (worst %.3f m; %d beside a breakline left out)" % [200 - beside, worst, beside])
+	check(beside < 20, "few samples left out: %d" % beside)
 	check(place["trees"].size() > 50, "surveyed trees: %d" % place["trees"].size())
 	check(place["markings"].size() > 20, "road paint traced: %d" % place["markings"].size())
 	check(place["breaklines"].size() > 0, "breaklines: %d" % place["breaklines"].size())
@@ -432,7 +489,7 @@ func _shots(out: String) -> void:
 		while n < 2 or ((int(RenderingServer.get_rendering_not_ready_reasons()) & mask) != 0 and Time.get_ticks_msec() - start < 900000):
 			await RenderingServer.frame_post_draw
 			n += 1
-		for f in (4 if mode == "pt" else int(kv.get("settle", "24"))):
+		for f in (4 if mode == "pt" else int(kv.get("settle", SETTLE))):
 			await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		var path: String = out.get_basename() + "_" + mode + ".png"

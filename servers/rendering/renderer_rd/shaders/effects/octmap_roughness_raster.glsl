@@ -37,6 +37,9 @@ void main() {
 #VERSION_DEFINES
 
 #include "../oct_inc.glsl"
+#ifdef ROUND_R11G11B10
+#include "../float_color_dither_inc.glsl"
+#endif
 #include "octmap_roughness_inc.glsl"
 
 layout(location = 0) in vec2 uv_interp;
@@ -86,5 +89,8 @@ void main() {
 		}
 
 		frag_color = vec4(sum.rgb / sum.a, 1.0);
+#ifdef ROUND_R11G11B10
+		frag_color.rgb = float_color_dither(frag_color.rgb, vec3(0.5)); // To the nearest: a GPU may round down, and the levels are made from each other.
+#endif
 	}
 }

@@ -45,6 +45,7 @@
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
+
 #include "modules/modules_enabled.gen.h" // MODULE_TERRAIN_DEFORM_ENABLED
 #ifdef MODULE_TERRAIN_DEFORM_ENABLED
 #include "modules/terrain_deform/world_cache.h"
@@ -76,8 +77,10 @@
 #include "scene/resources/mesh.h"
 #include "scene/resources/particle_process_material.h"
 #include "scene/resources/shader.h"
+#include "scene/resources/shader_replacement.h"
 #include "scene/resources/texture_rd.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 namespace {
@@ -427,6 +430,7 @@ uniform float shore_wave_activity : hint_range(0.0, 1.0) = 1.0;
 // The capsules are a 32 x 2 texture (row 0 the axes, row 1 the radii and weights): the path tracer's materials take
 // textures but not uniform arrays.
 uniform int water_clip_count = 0;
+uniform vec4 water_clip_bounds = vec4(0.0); // min xz, max xz round every capsule
 uniform sampler2D water_clip_tex : filter_nearest, repeat_disable;
 
 varying vec3 v_world_normal;
@@ -2166,6 +2170,10 @@ void vertex() {
 // How much another surface owns the water at the point (0: the sea's own), from the water clip capsules.
 float water_clip_weight(vec2 p) {
 	float w = 0.0;
+	// Nearly all of a sea lies away from the capsules: no lookups there, in any of the passes that draw it.
+	if (any(lessThan(p, water_clip_bounds.xy)) || any(greaterThan(p, water_clip_bounds.zw))) {
+		return w;
+	}
 	for (int i = 0; i < water_clip_count; i++) {
 		float cu = (float(i) + 0.5) / 32.0;
 		vec4 sg = texture(water_clip_tex, vec2(cu, 0.25));
@@ -3228,6 +3236,8 @@ void PhysXWaterSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_ripple_rest_threshold", "threshold"), &PhysXWaterSurface3D::set_ripple_rest_threshold);
 	ClassDB::bind_method(D_METHOD("get_ripple_rest_threshold"), &PhysXWaterSurface3D::get_ripple_rest_threshold);
 	ClassDB::bind_method(D_METHOD("is_ripple_resting"), &PhysXWaterSurface3D::is_ripple_resting);
+	ClassDB::bind_method(D_METHOD("is_resting"), &PhysXWaterSurface3D::is_resting);
+	ClassDB::bind_method(D_METHOD("get_awake_reason"), &PhysXWaterSurface3D::get_awake_reason);
 	BIND_ENUM_CONSTANT(STEP_MODE_PER_TICK);
 	BIND_ENUM_CONSTANT(STEP_MODE_PER_FRAME);
 
@@ -3363,6 +3373,7 @@ void PhysXWaterSurface3D::set_step_mode(StepMode p_mode) {
 	if (step_mode == STEP_MODE_PER_TICK && solver.has_queued_ticks()) {
 		_frame_update(); // the ticks recorded so far still run
 	}
+	awake_reason = "off"; // _frame_update() decides from here on
 }
 
 void PhysXWaterSurface3D::set_ripple_rest_threshold(float p_threshold) {
@@ -3772,13 +3783,14 @@ float PhysXWaterSurface3D::contract_water_height_at(const Vector3 &p_position) c
 	// surface is at rest, as sample_depth() takes it: a NaN here dropped the body from the water contract, so its
 	// depth, flow and load read as no water at all.
 	const float rest_y = _origin_y() + _level();
-	float h = sample_height(p_position);
+	float h = _own_height(p_position);
 	if (!Math::is_finite(h)) {
 		h = rest_y;
 	}
 	if (_rest_depth_at(p_position.x - grid_center.x, p_position.z - grid_center.y) + (h - rest_y) <= 0.0f) {
-		return -Math::INF;
+		return -Math::INF; // the world asks every body of water about every place: only an answer is a read
 	}
+	read_outside.set();
 	return h;
 }
 
@@ -4470,20 +4482,47 @@ String PhysXWaterSurface3D::_breaker_defines() const {
 	return breaker_gpu_on ? String("#define BREAKER_LIP\n#define BREAKER_LIP_GPU\n") : String("#define BREAKER_LIP\n");
 }
 
+void PhysXWaterSurface3D::_make_breaker_material(const Ref<Shader> &p_shader) {
+	breaker_material.instantiate();
+	breaker_material->set_shader(p_shader);
+	List<PropertyInfo> uniforms;
+	water_material->get_shader()->get_shader_uniform_list(&uniforms);
+	breaker_params.clear();
+	for (const PropertyInfo &pi : uniforms) {
+		breaker_params.push_back(pi.name);
+	}
+}
+
+// Whether the lips' mesh, which must hold its surface by now, can be drawn without waiting for a compile.
+bool PhysXWaterSurface3D::_breaker_ready() {
+	if (breaker_material.is_valid() || !_water_shader_is_own() || !ShaderReplacement::is_wanted()) {
+		return true;
+	}
+	if (breaker_first_use.replacement.is_null()) {
+		breaker_first_use.replacement.instantiate();
+		breaker_first_use.features = shader_features | shader_features_pending;
+		breaker_first_use.defines = _breaker_defines();
+		_first_use_add(breaker_first_use, breaker_first_use.defines, breaker_mesh, true);
+		breaker_first_use.replacement->start(callable_mp(this, &PhysXWaterSurface3D::_breaker_prepared));
+	}
+	return false;
+}
+
+void PhysXWaterSurface3D::_breaker_prepared() {
+	const Ref<Shader> shader = water_shared_shader_add(breaker_first_use.replacement->get_shader(0));
+	breaker_first_use.replacement.unref();
+	// Made for less than the water draws by now: asked for again by the next lips.
+	if (breaker_material.is_null() && _water_shader_is_own() && (shader_features & ~breaker_first_use.features) == 0 && breaker_first_use.defines == _breaker_defines()) {
+		_make_breaker_material(shader);
+	}
+}
+
 Ref<Material> PhysXWaterSurface3D::_breaker_material() {
 	if (!_water_shader_is_own()) {
 		return water_material;
 	}
 	if (breaker_material.is_null()) {
-		Ref<Shader> shader = water_shared_shader(_breaker_defines() + _water_src());
-		breaker_material.instantiate();
-		breaker_material->set_shader(shader);
-		List<PropertyInfo> uniforms;
-		water_material->get_shader()->get_shader_uniform_list(&uniforms);
-		breaker_params.clear();
-		for (const PropertyInfo &pi : uniforms) {
-			breaker_params.push_back(pi.name);
-		}
+		_make_breaker_material(water_shared_shader(_breaker_defines() + _water_src()));
 	}
 	for (const StringName &name : breaker_params) {
 		const Variant v = water_material->get_shader_parameter(name);
@@ -5256,8 +5295,11 @@ void PhysXWaterSurface3D::_breakers_apply() {
 		if (j.has_mesh) {
 			const RenderingServerTypes::SurfaceData &sd = j.surface;
 			breaker_mesh->add_surface(sd.format, Mesh::PrimitiveType(sd.primitive), sd.vertex_data, sd.attribute_data, sd.skin_data, sd.vertex_count, sd.index_data, sd.index_count, sd.aabb, sd.blend_shape_data, sd.bone_aabbs, sd.lods, sd.uv_scale);
-			breaker_instance->set_material_override(_breaker_material());
-			breaker_instance->set_visible(true);
+			const bool ready = _breaker_ready();
+			if (ready) {
+				breaker_instance->set_material_override(_breaker_material());
+			}
+			breaker_instance->set_visible(ready);
 		} else {
 			breaker_instance->set_visible(false);
 		}
@@ -5341,6 +5383,10 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 		const Vector2 half = active_domain_size * 0.5f;
 		breaker_instance->set_custom_aabb(AABB(Vector3(-half.x, -20.0f, -half.y), Vector3(half.x * 2.0f, 40.0f, half.y * 2.0f)));
 	}
+	if (!_breaker_ready() || (!p_visible && breaker_rings_tex.is_valid())) {
+		breaker_instance->set_visible(false); // Nothing breaks: no records to send, no material to keep in step.
+		return;
+	}
 	// The records, padded to the mesh's slots with empty ones (the slots past this tick's rings drop out).
 	const int rows = (breaker_gpu_capacity + 255) / 256;
 	Vector<uint8_t> bytes;
@@ -5370,6 +5416,13 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 	breaker_instance->set_visible(p_visible);
 }
 
+// A turn about the vertical for each droplet, so that a crowd of them shows its few-sided shapes from every side.
+static void _spray_droplet_turn(const Ref<ParticleProcessMaterial> &p_material) {
+	p_material->set_particle_flag(ParticleProcessMaterial::PARTICLE_FLAG_ROTATE_Y, true);
+	p_material->set_param_min(ParticleProcessMaterial::PARAM_ANGLE, 0.0f);
+	p_material->set_param_max(ParticleProcessMaterial::PARAM_ANGLE, 360.0f);
+}
+
 // The spray: one GPUParticles3D emitting from up to 512 points a tick, drawn from the lip's emitters in
 // proportion to their rates (systematic resampling), at a total rate that follows theirs.
 void PhysXWaterSurface3D::_update_breaker_spray(const LocalVector<Vector3> &p_points, const LocalVector<Vector3> &p_dirs, const LocalVector<float> &p_weights, float p_rate, float p_speed) {
@@ -5395,6 +5448,7 @@ void PhysXWaterSurface3D::_update_breaker_spray(const LocalVector<Vector3> &p_po
 		breaker_spray_material->set_param_max(ParticleProcessMaterial::PARAM_DAMPING, 0.8f);
 		breaker_spray_material->set_param_min(ParticleProcessMaterial::PARAM_SCALE, 0.015f);
 		breaker_spray_material->set_param_max(ParticleProcessMaterial::PARAM_SCALE, 0.045f);
+		_spray_droplet_turn(breaker_spray_material);
 		breaker_spray->set_process_material(breaker_spray_material);
 		breaker_spray->set_draw_pass_mesh(0, _spray_droplet_mesh());
 		add_child(breaker_spray, false, INTERNAL_MODE_BACK);
@@ -5480,8 +5534,56 @@ Ref<Mesh> PhysXWaterSurface3D::_spray_droplet_mesh() {
 	// Droplets pass most light on (back lighting, also under path tracing), so spray against the sun glows.
 	dm->set_feature(BaseMaterial3D::FEATURE_BACKLIGHT, true);
 	dm->set_backlight(Color(0.8f, 0.85f, 0.85f));
-	drop->set_material(dm);
-	return drop;
+
+	// Far off, an octahedron: 8 triangles in place of 48. A level is picked by its error in the mesh's own units, which
+	// knows nothing of a particle's scale, so the error is given at the largest droplet's (the materials' PARAM_SCALE).
+	// It starts where that whole droplet is under two pixels at the default threshold.
+	static constexpr float LARGEST = 0.05f;
+	Array arrays = drop->get_mesh_arrays();
+	PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+	PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
+	PackedFloat32Array tangents = arrays[Mesh::ARRAY_TANGENT];
+	PackedVector2Array uvs = arrays[Mesh::ARRAY_TEX_UV];
+	const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+	// A convex body's mean silhouette is a quarter of its surface (Cauchy), so with equal surfaces the spray keeps its
+	// density.
+	float surface = 0.0f;
+	for (int i = 0; i < indices.size(); i += 3) {
+		surface += 0.5f * (vertices[indices[i + 1]] - vertices[indices[i]]).cross(vertices[indices[i + 2]] - vertices[indices[i]]).length();
+	}
+	const float radius = Math::sqrt(surface / (4.0f * Math::sqrt(3.0f)));
+	const int first = vertices.size();
+	// Its silhouette still varies with the side seen, by a fifth. Each droplet has its own turn (_spray_droplet_turn()),
+	// and this tilt keeps the mean over the turns within 4% of the sphere's from any height.
+	const Basis tilt = Basis(Vector3(1, 0, 0), Math::deg_to_rad(24.0f)) * Basis(Vector3(0, 0, 1), Math::deg_to_rad(27.0f));
+	const Vector3 corners[6] = { Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 1, 0), Vector3(0, -1, 0), Vector3(0, 0, 1), Vector3(0, 0, -1) };
+	for (int i = 0; i < 6; i++) {
+		const Vector3 corner = tilt.xform(corners[i]);
+		vertices.push_back(corner * radius);
+		normals.push_back(corner);
+		const Vector3 tangent = tilt.xform(corners[(i + 2) % 6]);
+		tangents.append_array({ float(tangent.x), float(tangent.y), float(tangent.z), 1.0f });
+		uvs.push_back(Vector2(0.5f, 0.5f));
+	}
+	PackedInt32Array far_indices;
+	for (int i = 0; i < 8; i++) {
+		const int x = first + (i & 1);
+		const int y = first + 2 + ((i >> 1) & 1);
+		const int z = first + 4 + ((i >> 2) & 1);
+		const bool flip = ((i & 1) + ((i >> 1) & 1) + ((i >> 2) & 1)) % 2 == 1;
+		far_indices.append_array({ x, flip ? y : z, flip ? z : y }); // Clockwise from outside.
+	}
+	arrays[Mesh::ARRAY_VERTEX] = vertices;
+	arrays[Mesh::ARRAY_NORMAL] = normals;
+	arrays[Mesh::ARRAY_TANGENT] = tangents;
+	arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	Dictionary lods;
+	lods[0.5f * LARGEST] = far_indices;
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods);
+	mesh->surface_set_material(0, dm);
+	return mesh;
 }
 
 void PhysXWaterSurface3D::set_crest_spray(bool p_enabled) {
@@ -5616,7 +5718,7 @@ void PhysXWaterSurface3D::_update_crest_sheets(float p_dt) {
 		// Only while its root is on a crest: where the crest has run on or dropped from under the lip, the sheet
 		// is gone within a few frames (never a fan hanging in the air with nothing beneath it).
 		const Vector3 lip = sh.root + wind3 * (0.35f * wind_speed * MIN(sh.age, sh.feed));
-		const float lip_y = sample_height(lip);
+		const float lip_y = _own_height(lip);
 		if (Math::is_finite(lip_y) && (sh.root.y - lip_y > 0.35f || lip_y - sh.root.y > 0.6f)) {
 			sh.life = MIN(sh.life, sh.age + 0.12f);
 		}
@@ -5676,7 +5778,7 @@ void PhysXWaterSurface3D::_update_crest_sheets(float p_dt) {
 			CrestSheet sh;
 			sh.root = p + Vector3(0.0f, origin.y, 0.0f);
 			// On the rendered surface (every cascade, not only the one the fold test reads).
-			const float sy = sample_height(sh.root);
+			const float sy = _own_height(sh.root);
 			if (!Math::is_finite(sy) || sy < origin.y + 0.3f) {
 				continue; // a fold below the mean sea is no crest the wind can tear
 			}
@@ -5855,42 +5957,6 @@ float PhysXWaterSurface3D::_ocean_jacobian_at(float p_x, float p_z, float p_fade
 // downwind. Spume appears once the wind passes about 9 m/s (Monahan et al. 1986; Andreas 1998's spray
 // generation function rises steeply above that), so its rate eases in between 9 and 20 m/s. Candidates fall
 // denser near the camera (radius drawn uniformly, not by area), where droplets show.
-// Wave impact spray (docs/ideas/water.md "Wave impact spray on rocks and cliffs"): the sites are the rock contact map's
-// cells at the foot of a steep face, on the water side, with the horizontal direction out of the face.
-void PhysXWaterSurface3D::_build_impact_sites() {
-	impact_sites.clear();
-	const int n = contact_map.get_resolution();
-	const Vector<uint8_t> &px = contact_map.get_pixels();
-	if (n <= 2 || px.size() < n * n * 4) {
-		return;
-	}
-	const float extent = contact_map.get_extent();
-	const Vector2 corner = contact_map.get_center() - Vector2(extent, extent) * 0.5f;
-	const float cell = extent / n;
-	const uint8_t *p = px.ptr();
-	auto dist = [&](int x, int y) { return float(p[(CLAMP(y, 0, n - 1) * n + CLAMP(x, 0, n - 1)) * 4]) / 255.0f * WaterContactMap::RANGE; };
-	for (int y = 1; y < n - 1; y++) {
-		for (int x = 1; x < n - 1; x++) {
-			const uint8_t *c = p + (y * n + x) * 4;
-			const float d = float(c[0]) / 255.0f * WaterContactMap::RANGE;
-			const float steep = float(c[1]) / 255.0f;
-			// The water at the face's foot (not the rock's own top, where the distance is nil), on steep faces only:
-			// a beach's gentle slope spills its waves (the shore breakers), it does not throw them up.
-			if (d < 0.1f || d > 0.6f || steep < 0.5f) {
-				continue;
-			}
-			Vector2 g(dist(x + 1, y) - dist(x - 1, y), dist(x, y + 1) - dist(x, y - 1));
-			if (g.length_squared() < 1e-8f) {
-				continue;
-			}
-			ImpactSite s;
-			s.xz = corner + (Vector2(x, y) + Vector2(0.5f, 0.5f)) * cell;
-			s.away = g.normalized();
-			impact_sites.push_back(s);
-		}
-	}
-}
-
 void PhysXWaterSurface3D::_impact_spray_off() {
 	impact_spray_rate = 0.0f;
 	if (impact_spray_node != nullptr) {
@@ -5909,11 +5975,12 @@ void PhysXWaterSurface3D::_impact_spray_off() {
 void PhysXWaterSurface3D::_update_impact_spray() {
 	const Viewport *vp = get_viewport();
 	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
-	if (!impact_spray || !contact_foam || !contact_shown || impact_sites.is_empty() || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean_height.is_empty()) {
+	if (!impact_spray || !contact_foam || !contact_shown || contact_map.get_map().sites.is_empty() || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean_height.is_empty()) {
 		_impact_spray_off();
 		return;
 	}
-	if (impact_spray_node != nullptr && impact_spray_node->is_emitting() && (impact_spray_tick++ & 3) != 0) {
+	// Every fourth frame, spray or not: a calm lake would otherwise search its whole shore for a crest every frame.
+	if ((impact_spray_tick++ & 3) != 0) {
 		return;
 	}
 	constexpr int CANDIDATES = 384;
@@ -5942,19 +6009,20 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 	float total = 0.0f;
 	float speed_sum = 0.0f;
 	float height_sum = 0.0f;
+	const LocalVector<WaterContactMap::Site> &impact_sites = contact_map.get_map().sites;
 	const int count = impact_sites.size();
 	for (int i = 0; i < CANDIDATES; i++) {
-		const ImpactSite &s = impact_sites[impact_rng.rand() % count];
+		const WaterContactMap::Site &s = impact_sites[impact_rng.rand() % count];
 		if (Vector2(s.xz.x - cam_pos.x, s.xz.y - cam_pos.z).length_squared() > RADIUS * RADIUS) {
 			continue;
 		}
 		const Vector3 at(s.xz.x, level, s.xz.y);
-		const float surface = sample_height(at);
+		const float surface = _own_height(at);
 		if (!Math::is_finite(surface)) {
 			continue;
 		}
 		const float eta = surface - level;
-		const float rise = sample_vertical_speed(at);
+		const float rise = _own_vertical_speed(at);
 		// A crest arriving: the water up by a good part of the crest height and still rising.
 		const float arrival = Math::smoothstep(0.15f, 0.6f, eta / (0.5f * hs)) * Math::smoothstep(0.0f, 0.4f, rise);
 		if (arrival <= 0.0f) {
@@ -6004,6 +6072,7 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 		impact_spray_material->set_param_max(ParticleProcessMaterial::PARAM_DAMPING, 0.8f);
 		impact_spray_material->set_param_min(ParticleProcessMaterial::PARAM_SCALE, 0.015f);
 		impact_spray_material->set_param_max(ParticleProcessMaterial::PARAM_SCALE, 0.05f);
+		_spray_droplet_turn(impact_spray_material);
 		impact_spray_node->set_process_material(impact_spray_material);
 		impact_spray_node->set_draw_pass_mesh(0, _spray_droplet_mesh());
 		add_child(impact_spray_node, false, INTERNAL_MODE_BACK);
@@ -6114,7 +6183,7 @@ void PhysXWaterSurface3D::_update_crest_spray() {
 	// The emitters are refreshed every fourth tick (the crests move a few metres in that time; the points stay
 	// valid between), from 384 candidates: about 0.1 ms a tick on the cloud CPU, against 1.8 ms for 1024 every
 	// tick.
-	if (crest_spray_node != nullptr && crest_spray_node->is_emitting() && (crest_spray_tick++ & 3) != 0) {
+	if ((crest_spray_tick++ & 3) != 0) {
 		return;
 	}
 	constexpr int CANDIDATES = 384;
@@ -6175,6 +6244,7 @@ void PhysXWaterSurface3D::_update_crest_spray() {
 		crest_spray_material->set_param_max(ParticleProcessMaterial::PARAM_DAMPING, 0.4f);
 		crest_spray_material->set_param_min(ParticleProcessMaterial::PARAM_SCALE, 0.015f);
 		crest_spray_material->set_param_max(ParticleProcessMaterial::PARAM_SCALE, 0.04f);
+		_spray_droplet_turn(crest_spray_material);
 		crest_spray_node->set_process_material(crest_spray_material);
 		crest_spray_node->set_draw_pass_mesh(0, _spray_droplet_mesh());
 		add_child(crest_spray_node, false, INTERNAL_MODE_BACK);
@@ -6582,6 +6652,7 @@ void PhysXWaterSurface3D::set_wall_friction(float p_friction) {
 }
 
 Ref<Texture2D> PhysXWaterSurface3D::get_live_flow_texture() const {
+	flow_texture_shared = true; // others read it now, so the flow runs whether or not the water shows
 	if (!live_flow || !solver.has_base_flux() || live_flow_texture.is_null() || !live_flow_texture->get_texture_rd_rid().is_valid()) {
 		return Ref<Texture2D>();
 	}
@@ -7600,6 +7671,13 @@ Vector2 PhysXWaterSurface3D::_ocean_flow_sample2(const float *p_a, const float *
 }
 
 Vector3 PhysXWaterSurface3D::sample_flow(Vector3 p_world_pos) const {
+	if (live_flow && is_wet(p_world_pos)) {
+		read_outside.set();
+	}
+	return _own_flow(p_world_pos);
+}
+
+Vector3 PhysXWaterSurface3D::_own_flow(const Vector3 &p_world_pos) const {
 	if (!is_wet(p_world_pos)) {
 		return Vector3();
 	}
@@ -7828,104 +7906,6 @@ float PhysXWaterSurface3D::_obstacle_reflect_at(float p_wx, float p_wz, Vector2 
 	return wave_reflection * Math::smoothstep(0.5f, 0.9f, c.g) * (1.0f - Math::smoothstep(0.5f * WaterContactMap::RANGE, WaterContactMap::RANGE, d)) * inside;
 }
 
-// The lee behind cliffs and stacks: from each cell, up the waves' travel to the first rock standing out of the water;
-// in its shadow the waves arrive only round its edges, each edge a Sommerfeld half-plane (Penney and Price 1952),
-// whose amplitude past the shadow line is the knife-edge diffraction loss of the Fresnel parameter
-// v = e sqrt(2 / (lambda s)) (e how far into the shadow, s the distance behind the edge; ITU-R P.526's fit
-// J(v) = 6.9 + 20 log10(sqrt((v - 0.1)^2 + 1) + v - 0.1) dB, 0.5 at the shadow line). The two edges' waves add,
-// up to the open sea's. Measured on 1 m cells and spread to the map's pixels (alpha).
-void PhysXWaterSurface3D::_build_wave_obstacles() {
-	_breakers_join(); // (the lips' build reads it)
-	const int n = contact_map.get_resolution();
-	obstacle_pixels = contact_map.get_pixels();
-	obstacle_res = n;
-	obstacle_center = contact_map.get_center();
-	obstacle_extent = contact_map.get_extent();
-	obstacle_travel = _wave_travel(&obstacle_lambda);
-	contact_any = false;
-	if (n <= 2 || obstacle_pixels.size() < n * n * 4) {
-		return;
-	}
-	uint8_t *px = obstacle_pixels.ptrw();
-	const float cell = obstacle_extent / n;
-	const Vector2 corner = obstacle_center - Vector2(obstacle_extent, obstacle_extent) * 0.5f;
-	// Rock standing out of the water: distance nil and a steep face (a beach's dry sand is not a breakwater either,
-	// but its waves are the shore breakers' already).
-	auto land = [&](const Vector2 &w) -> bool {
-		const int x = int((w.x - corner.x) / cell);
-		const int y = int((w.y - corner.y) / cell);
-		if (x < 0 || y < 0 || x >= n || y >= n) {
-			return false;
-		}
-		const uint8_t *c = px + (y * n + x) * 4;
-		return c[0] == 0 && c[1] > 64;
-	};
-	const Vector2 t = obstacle_travel;
-	const Vector2 side(-t.y, t.x);
-	const float lambda = obstacle_lambda;
-	auto edge_amp = [](float v) -> float {
-		if (v <= -0.78f) {
-			return 1.0f;
-		}
-		const float j = 6.9f + 8.685889638f * Math::log(Math::sqrt((v - 0.1f) * (v - 0.1f) + 1.0f) + v - 0.1f); // 20 log10(x) dB
-		return MIN(Math::pow(10.0f, -j / 20.0f), 1.0f);
-	};
-	const int cn = MAX(n / 4, 2); // 1 m cells on the 0.25 m map
-	const float cc = obstacle_extent / cn;
-	LocalVector<float> lee;
-	lee.resize(cn * cn);
-	const float reach = MIN(obstacle_extent, 8.0f * lambda);
-	for (int cy = 0; cy < cn; cy++) {
-		for (int cx = 0; cx < cn; cx++) {
-			const Vector2 p = corner + (Vector2(cx, cy) + Vector2(0.5f, 0.5f)) * cc;
-			float k = 1.0f;
-			if (wave_shelter && !land(p)) {
-				// Up the waves' travel, in half-metre steps, to the first rock.
-				float s = -1.0f;
-				for (float r = 0.5f; r < reach; r += 0.5f) {
-					if (land(p - t * r)) {
-						s = r;
-						break;
-					}
-				}
-				if (s > 0.0f) {
-					// The rock's two edges across the travel, at that distance (up to 40 m out).
-					const Vector2 q = p - t * s;
-					float el = 0.0f, er = 0.0f;
-					while (el < 40.0f && land(q + side * (el + 0.25f))) {
-						el += 0.25f;
-					}
-					while (er < 40.0f && land(q - side * (er + 0.25f))) {
-						er += 0.25f;
-					}
-					const float f = Math::sqrt(2.0f / (lambda * s));
-					k = MIN(edge_amp(el * f) + edge_amp(er * f), 1.0f);
-				}
-			}
-			lee[cy * cn + cx] = k;
-		}
-	}
-	// Bilinear onto the map's pixels.
-	for (int y = 0; y < n; y++) {
-		const float fy = CLAMP(((y + 0.5f) * cell) / cc - 0.5f, 0.0f, float(cn - 1));
-		const int y0 = MIN(int(fy), cn - 2);
-		const float ty = fy - y0;
-		for (int x = 0; x < n; x++) {
-			const float fx = CLAMP(((x + 0.5f) * cell) / cc - 0.5f, 0.0f, float(cn - 1));
-			const int x0 = MIN(int(fx), cn - 2);
-			const float tx = fx - x0;
-			const float a = Math::lerp(lee[y0 * cn + x0], lee[y0 * cn + x0 + 1], tx);
-			const float b = Math::lerp(lee[(y0 + 1) * cn + x0], lee[(y0 + 1) * cn + x0 + 1], tx);
-			px[(y * n + x) * 4 + 3] = uint8_t(CLAMP(Math::lerp(a, b, ty), 0.0f, 1.0f) * 255.0f + 0.5f);
-		}
-	}
-	// Anything for the shader to draw: a face (g), wash over a rock (b) or a lee (alpha under 1). Without, its contact
-	// foam, reflection and lee all read the open sea, so the feature stays out of the shader (_push_contact_foam()).
-	for (int i = 0; i < n * n && !contact_any; i++) {
-		contact_any = px[i * 4 + 1] != 0 || px[i * 4 + 2] != 0 || px[i * 4 + 3] != 255;
-	}
-}
-
 void PhysXWaterSurface3D::set_wave_reflection(float p_coefficient) {
 	wave_reflection = CLAMP(p_coefficient, 0.0f, 1.0f);
 	if (water_material.is_valid()) {
@@ -7946,14 +7926,14 @@ void PhysXWaterSurface3D::_push_contact_foam() {
 		return;
 	}
 	const bool on = contact_foam && contact_shown && contact_texture.is_valid();
-	_set_shader_feature(SHADER_FEATURE_CONTACT_FOAM, on && contact_any);
+	_set_shader_feature(SHADER_FEATURE_CONTACT_FOAM, on && contact_map.get_map().any);
 	water_material->set_shader_parameter("contact_foam_on", on);
 	if (!on) {
 		return;
 	}
 	water_material->set_shader_parameter("contact_foam_tex", contact_texture);
-	water_material->set_shader_parameter("contact_center", contact_map.get_center());
-	water_material->set_shader_parameter("contact_extent", contact_map.get_extent());
+	water_material->set_shader_parameter("contact_center", obstacle_center);
+	water_material->set_shader_parameter("contact_extent", obstacle_extent);
 	water_material->set_shader_parameter("contact_foam_width", contact_foam_width);
 	water_material->set_shader_parameter("contact_foam_strength", contact_foam_strength);
 	// The sea's significant height: fully developed (Pierson-Moskowitz, 0.21 U^2 / g) or fetch limited (JONSWAP,
@@ -7972,18 +7952,9 @@ void PhysXWaterSurface3D::_update_contact_foam() {
 	if (!contact_foam || !is_inside_tree()) {
 		return;
 	}
-	// The lee follows the waves: rebuilt when they turn or lengthen (a weather change), from the last finished map.
-	if (contact_shown && contact_texture.is_valid() && obstacle_res > 0 && !contact_map.is_busy()) {
-		float lambda = 0.0f;
-		const Vector2 t = _wave_travel(&lambda);
-		if (t.dot(obstacle_travel) < 0.996f || Math::abs(lambda - obstacle_lambda) > 0.15f * obstacle_lambda) {
-			_build_wave_obstacles();
-			const int n = obstacle_res;
-			if (contact_texture->get_width() == n && contact_texture->get_height() == n) {
-				contact_texture->update(Image::create_from_data(n, n, false, Image::FORMAT_RGBA8, obstacle_pixels));
-			}
-		}
-	}
+	WaterContactMap::Waves waves;
+	waves.travel = _wave_travel(&waves.lambda);
+	waves.shelter = wave_shelter;
 	Viewport *vp = get_viewport();
 	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
 	if (cam == nullptr) {
@@ -8002,7 +7973,21 @@ void PhysXWaterSurface3D::_update_contact_foam() {
 		contact_dirty = true;
 	}
 	if (!contact_map.is_busy()) {
-		if (!contact_dirty && contact_shown && c == contact_map.get_center()) {
+		// Water that lies nowhere in the square (a lake in the next valley) has nothing to draw from it.
+		contact_away = !_drawn_within(c, contact_foam_extent * 0.5f + snap);
+		if (contact_away) {
+			perf_feature_add(PERF_CONTACT_MAPS_FAR, c != contact_away_at);
+			contact_away_at = c;
+			contact_spread = true;
+			return;
+		}
+		const WaterContactMap::Map &last = contact_map.get_map();
+		if (!contact_dirty && contact_shown && c == last.center) {
+			// The lee follows the waves: worked out again when they turn or lengthen (a weather change).
+			if (waves.travel.dot(last.waves.travel) >= 0.996f && Math::abs(waves.lambda - last.waves.lambda) <= 0.15f * last.waves.lambda) {
+				return;
+			}
+			contact_map.rebuild_lee(waves);
 			return;
 		}
 		contact_dirty = false;
@@ -8011,21 +7996,45 @@ void PhysXWaterSurface3D::_update_contact_foam() {
 		contact_map.begin(c, contact_foam_extent, res, level, contact_foam_depth, contact_foam_mask);
 	}
 	PhysicsDirectSpaceState3D *space = get_world_3d().is_valid() ? get_world_3d()->get_direct_space_state() : nullptr;
-	// A few thousand short rays a tick: a move never stalls a frame (the old map holds meanwhile).
-	if (!contact_map.step(space, contact_shown ? 4096 : 1 << 20)) {
+	// Some short rays a tick, then a worker: a move never stalls a frame (the old map holds meanwhile). One water casts
+	// at a time, as all of them move their square at the same places. A camera that has left the square being measured
+	// again already is fast: more rays then. Only water the scene starts at has its first map at once.
+	const bool now = !contact_shown && !contact_spread;
+	if (contact_map.is_casting() && !now) {
+		static uint64_t cast_tick = UINT64_MAX;
+		const uint64_t tick = Engine::get_singleton()->get_physics_frames();
+		if (cast_tick == tick) {
+			return;
+		}
+		cast_tick = tick;
+	}
+	if (!contact_map.step(space, c == contact_map.get_measured_center() ? 1024 : 4096, waves, now)) {
 		return;
 	}
-	const int n = contact_map.get_resolution();
-	_build_wave_obstacles();
-	Ref<Image> img = Image::create_from_data(n, n, false, Image::FORMAT_RGBA8, obstacle_pixels);
-	if (contact_texture.is_valid() && contact_texture->get_width() == n && contact_texture->get_height() == n) {
+	const WaterContactMap::Map &map = contact_map.get_map();
+	_breakers_join(); // (the lips' build reads it)
+	obstacle_pixels = map.pixels;
+	obstacle_res = map.resolution;
+	obstacle_center = map.center;
+	obstacle_extent = map.extent;
+	Ref<Image> img = Image::create_from_data(obstacle_res, obstacle_res, false, Image::FORMAT_RGBA8, obstacle_pixels);
+	if (contact_texture.is_valid() && contact_texture->get_width() == obstacle_res && contact_texture->get_height() == obstacle_res) {
 		contact_texture->update(img);
 	} else {
 		contact_texture = ImageTexture::create_from_image(img);
 	}
 	contact_shown = true;
-	_build_impact_sites();
 	_push_contact_foam();
+}
+
+// Whether the drawn surface reaches into the square of p_half metres round p_center (world xz).
+bool PhysXWaterSurface3D::_drawn_within(const Vector2 &p_center, float p_half) const {
+	if (surface_mesh.is_null() && render_extent > MAX(ocean_domain_size.x, ocean_domain_size.y)) {
+		return true; // the open sea's mesh goes with the camera
+	}
+	const Vector2 drawn = surface_mesh.is_null() ? ocean_domain_size : active_domain_size; // (as _build() sizes the mesh)
+	const Vector2 gap = (p_center - grid_center).abs() - drawn * 0.5f;
+	return MAX(gap.x, gap.y) < p_half;
 }
 
 void PhysXWaterSurface3D::set_shore_foam_band(float p_depth) {
@@ -8336,37 +8345,75 @@ void PhysXWaterSurface3D::set_underwater_caustic_shafts(bool p_enabled) {
 	underwater_caustic_shafts = p_enabled;
 }
 
+// The same source as the surface, built twice more (see WATER_SHADER_SRC's head).
+static constexpr const char *UNDERWATER_FOG_DEFINES = "#define UNDERWATER_FOG\n";
+static constexpr const char *UNDERWATER_SURFACE_DEFINES = "#define UNDERWATER_SURFACE\n";
+
+void PhysXWaterSurface3D::_make_underwater_materials(const Ref<Shader> &p_fog, const Ref<Shader> &p_surface) {
+	underwater_fog_material.instantiate();
+	underwater_fog_material->set_shader(p_fog);
+	// Before the surface's underside among the transparent draws, which then covers it.
+	underwater_fog_material->set_render_priority(-1);
+	underwater_surface_material.instantiate();
+	underwater_surface_material->set_shader(p_surface);
+	List<PropertyInfo> uniforms;
+	p_fog->get_shader_uniform_list(&uniforms);
+	underwater_shared_params.clear();
+	for (const PropertyInfo &pi : uniforms) {
+		if (!pi.name.begins_with("underwater_")) {
+			underwater_shared_params.push_back(pi.name);
+		}
+	}
+}
+
+// Whether the underwater passes can be drawn without waiting for a compile; starts the compiles when not.
+bool PhysXWaterSurface3D::_underwater_ready() {
+	if (underwater_quad.is_null()) {
+		Ref<QuadMesh> quad;
+		quad.instantiate();
+		// 2 mm across: the vertex shader stretches it over the screen (POSITION); the path tracer sees a speck.
+		quad->set_size(Vector2(0.002, 0.002));
+		underwater_quad = quad;
+	}
+	if (underwater_fog_material.is_valid() || !ShaderReplacement::is_wanted()) {
+		return true;
+	}
+	if (underwater_first_use.replacement.is_null()) {
+		underwater_first_use.replacement.instantiate();
+		underwater_first_use.features = shader_features | shader_features_pending;
+		// Neither is traced: the path tracer has the real surface, and the fog is drawn over its frame.
+		_first_use_add(underwater_first_use, UNDERWATER_FOG_DEFINES, underwater_quad, false);
+		_first_use_add(underwater_first_use, UNDERWATER_SURFACE_DEFINES, water_mesh, false);
+		underwater_first_use.replacement->start(callable_mp(this, &PhysXWaterSurface3D::_underwater_prepared));
+	}
+	return false;
+}
+
+void PhysXWaterSurface3D::_underwater_prepared() {
+	const Ref<Shader> fog = water_shared_shader_add(underwater_first_use.replacement->get_shader(0));
+	const Ref<Shader> surface = water_shared_shader_add(underwater_first_use.replacement->get_shader(1));
+	underwater_first_use.replacement.unref();
+	// Made for less than the water draws by now: asked for again next frame.
+	if (underwater_fog_material.is_null() && (shader_features & ~underwater_first_use.features) == 0) {
+		_make_underwater_materials(fog, surface);
+	}
+}
+
 void PhysXWaterSurface3D::_set_underwater_shown(bool p_shown) {
 	if (p_shown == underwater_shown) {
 		return;
 	}
 	underwater_shown = p_shown;
 	if (p_shown && underwater_fog_material.is_null()) {
-		// The same source as the surface, built twice more (see WATER_SHADER_SRC's head).
-		Ref<Shader> fog_shader = water_shared_shader(String("#define UNDERWATER_FOG\n") + _water_src());
-		underwater_fog_material.instantiate();
-		underwater_fog_material->set_shader(fog_shader);
-		// Before the surface's underside among the transparent draws, which then covers it.
-		underwater_fog_material->set_render_priority(-1);
-		Ref<Shader> surface_shader = water_shared_shader(String("#define UNDERWATER_SURFACE\n") + _water_src());
-		underwater_surface_material.instantiate();
-		underwater_surface_material->set_shader(surface_shader);
-		List<PropertyInfo> uniforms;
-		fog_shader->get_shader_uniform_list(&uniforms);
-		underwater_shared_params.clear();
-		for (const PropertyInfo &pi : uniforms) {
-			if (!pi.name.begins_with("underwater_")) {
-				underwater_shared_params.push_back(pi.name);
-			}
-		}
+		_make_underwater_materials(water_shared_shader(UNDERWATER_FOG_DEFINES + _water_src()), water_shared_shader(UNDERWATER_SURFACE_DEFINES + _water_src()));
+	}
+	if (p_shown && !seen_underwater) {
+		seen_underwater = true;
+		_store_shader_features();
 	}
 	if (p_shown && underwater_fog_instance == nullptr) {
 		underwater_fog_instance = memnew(MeshInstance3D);
-		Ref<QuadMesh> quad;
-		quad.instantiate();
-		// 2 mm across: the vertex shader stretches it over the screen (POSITION); the path tracer sees a speck.
-		quad->set_size(Vector2(0.002, 0.002));
-		underwater_fog_instance->set_mesh(quad);
+		underwater_fog_instance->set_mesh(underwater_quad);
 		underwater_fog_instance->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 		underwater_fog_instance->set_extra_cull_margin(16384.0);
 		underwater_fog_instance->set_material_override(underwater_fog_material);
@@ -8422,14 +8469,25 @@ void PhysXWaterSurface3D::_update_underwater() {
 	const float level = get_global_position().y + _level();
 	// The waves reach a few amplitudes up; the near plane a little further.
 	const float reach = MAX(wave_amplitude * 4.0f, 2.0f) + (float)cam->get_near() * 2.0f;
+	// Compiled before the camera gets there: from the start where an earlier run went under, else once it comes close.
 	const bool wet_here = is_wet(cp);
-	if (!wet_here || cp.y > level + reach) {
+	bool ready = underwater_fog_material.is_valid();
+	if (!ready && features_settling == 0 && water_mesh.is_valid()) {
+		constexpr float CLOSE = 15.0f; // m: a few seconds' walk
+		const Vector2 drawn = _open_beyond() ? Vector2(render_extent, render_extent) : active_domain_size;
+		const Vector2 from_edge = (Vector2(cp.x, cp.z) - grid_center).abs() - drawn * 0.5f;
+		const bool close = cp.y < level + reach + CLOSE && MAX(from_edge.x, from_edge.y) < CLOSE;
+		if (seen_underwater || close || (wet_here && cp.y <= level + reach)) {
+			ready = _underwater_ready();
+		}
+	}
+	if (!ready || !wet_here || cp.y > level + reach) {
 		_set_underwater_shown(false);
 		return;
 	}
 	_set_underwater_shown(true);
 
-	float h = sample_height(cp);
+	float h = _own_height(cp);
 	if (!Math::is_finite(h)) {
 		h = level;
 	}
@@ -8646,6 +8704,7 @@ Ref<Texture2D> PhysXWaterSurface3D::get_caustics_texture() const {
 	if (!caustics_enabled || !solver.is_available() || caustics_texture.is_null()) {
 		return Ref<Texture2D>();
 	}
+	caustics_texture_shared = true; // others read it now, so it is drawn whether or not the water shows
 	return caustics_texture;
 }
 
@@ -8709,9 +8768,9 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				body_contacts.update(
 						get_tree(), get_physics_process_delta_time(),
-						[this](const Vector3 &p) { return sample_height(p); },
-						[this](const Vector3 &p) { return live_flow ? sample_flow(p) : Vector3(); },
-						[this](const Vector3 &p) { return sample_vertical_speed(p); },
+						[this](const Vector3 &p) { return _own_height(p); },
+						[this](const Vector3 &p) { return live_flow ? _own_flow(p) : Vector3(); },
+						[this](const Vector3 &p) { return _own_vertical_speed(p); },
 						[this](int o, const Vector3 &p, float r, float s) { submit_sphere(o, p, r, s); },
 						[this](int o) { clear_sphere(o); },
 						[this](const Vector3 &p, float r, float s) { submit_impulse(p, r, s); },
@@ -8785,12 +8844,14 @@ void PhysXWaterSurface3D::_update_water_clips(double p_delta) {
 			all.append_array(PackedFloat32Array(n->call(SNAME("get_water_clip_capsules"))));
 		}
 	}
-	if (all == water_clip_last) {
+	const int count = all.size() / 8;
+	// Which 32 are the nearest changes as the camera moves, once there are more.
+	if (all == water_clip_last && (count <= 32 || eye.distance_squared_to(water_clip_eye) < 1.0)) {
 		return;
 	}
 	water_clip_last = all;
+	water_clip_eye = eye;
 	LocalVector<Clip> clips;
-	const int count = all.size() / 8;
 	for (int i = 0; i < count; i++) {
 		const float *v = all.ptr() + i * 8;
 		Clip c;
@@ -8805,9 +8866,12 @@ void PhysXWaterSurface3D::_update_water_clips(double p_delta) {
 	clips.sort_custom<ClipNearer>();
 	const int shown = MIN(int(clips.size()), 32);
 	Ref<Image> img = Image::create_empty(32, 2, false, Image::FORMAT_RGBAF);
+	Rect2 bounds;
 	for (int i = 0; i < shown; i++) {
 		const Vector4 &a = clips[i].seg;
 		const Vector4 &b = clips[i].radius;
+		const Rect2 capsule = Rect2(Vector2(a.x, a.y), Size2()).expand(Vector2(a.z, a.w)).grow(MAX(Math::abs(b.x), Math::abs(b.y)) + 0.01f);
+		bounds = i == 0 ? capsule : bounds.merge(capsule);
 		img->set_pixel(i, 0, Color(a.x, a.y, a.z, a.w));
 		img->set_pixel(i, 1, Color(b.x, b.y, b.z, b.w));
 	}
@@ -8817,6 +8881,7 @@ void PhysXWaterSurface3D::_update_water_clips(double p_delta) {
 		water_clip_texture->update(img);
 	}
 	water_material->set_shader_parameter(SNAME("water_clip_count"), shown);
+	water_material->set_shader_parameter(SNAME("water_clip_bounds"), Vector4(bounds.position.x, bounds.position.y, bounds.get_end().x, bounds.get_end().y));
 	water_material->set_shader_parameter(SNAME("water_clip_tex"), water_clip_texture);
 }
 
@@ -9452,14 +9517,140 @@ void PhysXWaterSurface3D::_frame_update() {
 		}
 		return; // no physics tick since the last frame: nothing moved
 	}
-	solver.flush_ticks();
-	for (WaveCascade *c : extra_cascades) {
-		c->solver.flush_ticks();
+	const Ref<World3D> world = is_inside_tree() ? get_world_3d() : Ref<World3D>();
+	const RID scenario = world.is_valid() ? world->get_scenario() : RID();
+	const AABB box = scenario.is_valid() && solver.can_rest() && GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/rest_when_unseen") ? _seen_box() : AABB();
+	const bool was_resting = awake_reason == nullptr;
+	awake_reason = box.has_volume() ? _why_awake() : "off";
+	auto each_solver = [&](auto &&p_do) {
+		p_do(solver);
+		for (WaveCascade *c : extra_cascades) {
+			p_do(c->solver);
+		}
+		if (detail_cascade != nullptr) {
+			p_do(detail_cascade->solver);
+		}
+	};
+	if (awake_reason == nullptr) {
+		const bool refresh = ++rest_frame >= WaterSolver::REST_REFRESH_STEPS;
+		each_solver([&](WaterSolver &r_solver) { r_solver.flush_rest(refresh, scenario, box); });
+		if (!refresh) {
+			_render_caustics(); // asked for with the waves, for the same views
+			return;
+		}
+		rest_frame = 0;
+	} else {
+		// Several bodies of water that fall asleep together still take their full steps in different frames.
+		rest_frame = int(uint64_t(get_instance_id()) % WaterSolver::REST_REFRESH_STEPS);
+		each_solver([&](WaterSolver &r_solver) { r_solver.flush_ticks(); });
 	}
-	if (detail_cascade != nullptr) {
-		detail_cascade->solver.flush_ticks();
-	}
+	each_solver([&](WaterSolver &r_solver) {
+		if (&r_solver == &solver) {
+			r_solver.watch(scenario, box); // this one tells for all of them
+		} else if (was_resting) {
+			r_solver.watch(scenario, AABB()); // what it asked for is done
+		}
+	});
 	_after_step();
+}
+
+// Whether the breaking lips are so near that heights as old as a resting surface's would show: a crest rises about 1 m/s,
+// and until the water is awake again its lips stand up to a rest's steps and a readback behind. Farther off that is
+// less than a pixel.
+bool PhysXWaterSurface3D::_lips_near_camera() const {
+	const Viewport *vp = get_viewport();
+	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
+	if (breaker_stat_points <= 0 || breaker_instance == nullptr || cam == nullptr) {
+		return false;
+	}
+	const float height = MAX((float)vp->get_visible_rect().size.y, 1.0f);
+	const float lag = float(WaterSolver::REST_REFRESH_STEPS + 3) * MIN((float)get_process_delta_time(), 0.1f);
+	const float reach = cam->get_projection() == Camera3D::PROJECTION_ORTHOGONAL ? INFINITY : lag * height / (2.0f * Math::tan(Math::deg_to_rad((float)cam->get_fov()) * 0.5f));
+	const AABB placed = breaker_instance->get_custom_aabb(); // the lips shaped on the GPU
+	const AABB lips = breaker_instance->get_global_transform().xform(placed.has_volume() ? placed : breaker_instance->get_aabb());
+	const Vector3 eye = cam->get_global_position();
+	return eye.distance_to(eye.clamp(lips.position, lips.get_end())) < reach;
+}
+
+// What keeps the water from resting, or null.
+const char *PhysXWaterSurface3D::_why_awake() {
+	const double delta = get_process_delta_time();
+	unseen_frames = solver.take_seen() ? 0 : MIN(unseen_frames + 1, REST_UNSEEN_FRAMES);
+	// A body reads every tick. A single look (a map that scans the ground now and then) takes the heights as they are,
+	// a few frames older than usual.
+	unread_frames = MIN(unread_frames + 1, REST_UNREAD_FRAMES);
+	last_read_frames = MIN(last_read_frames + 1, REST_UNREAD_FRAMES);
+	if (read_outside.is_set()) {
+		read_outside.clear();
+		if (last_read_frames <= REST_STEADY_FRAMES) {
+			unread_frames = 0;
+		}
+		last_read_frames = 0;
+	}
+	rest_hold = MAX(rest_hold - float(delta), 0.0f);
+	if (solver.take_changed()) {
+		rest_hold = MAX(rest_hold, 1.0f); // a new level or bed reaches the ripple grid
+	}
+	if (solver.take_stirred()) {
+		// The live velocities fade by exp(-damping t) (water_ripple.glsl): until 95% of what a body stirred is gone.
+		rest_hold = MAX(rest_hold, CLAMP(3.0f / MAX(solver.get_damping(), 0.01f), 1.0f, 60.0f));
+	}
+	if (!textures_bound || features_settling > 0) {
+		return "starting";
+	}
+	if (caustics_texture_shared || flow_texture_shared) {
+		return "textures shared";
+	}
+	if (unseen_frames < REST_UNSEEN_FRAMES) {
+		return "seen";
+	}
+	if (unread_frames < REST_UNREAD_FRAMES) {
+		return "read";
+	}
+	if (rest_hold > 0.0f) {
+		return "stirred";
+	}
+	// Drawn or thrown from the heights read back, near the camera: they need this frame's. (Sheets and spray only are
+	// near it.)
+	if (_lips_near_camera() || !sheets.is_empty() || (impact_spray_node != nullptr && impact_spray_node->is_emitting())) {
+		return "breaking";
+	}
+	return nullptr;
+}
+
+// Where a view has to see into to need the waves: the drawn surface as culled, and the water under it, for a camera
+// down there and for the light on the bed.
+AABB PhysXWaterSurface3D::_seen_box() const {
+	if (mesh_instance == nullptr) {
+		return AABB();
+	}
+	AABB box = mesh_instance->get_global_transform().xform(mesh_instance->get_custom_aabb());
+	// Down to the bed and to where the caustics fade, and to the camera when it is under water deeper than both: the light
+	// that reaches everything round it comes through these waves (the underwater shader's surface_height_world).
+	float under = caustics_enabled ? MAX(8.0f * caustics_reference_depth, depth) : depth;
+	const Viewport *vp = get_viewport();
+	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
+	if (cam != nullptr) {
+		under = MAX(under, float(box.position.y - cam->get_global_position().y) + 1.0f);
+	}
+	box.position.y -= under;
+	box.size.y += under;
+	return caustics_enabled ? box.merge(_caustics_seen_box()) : box;
+}
+
+// Where a view has to see into for the caustics map to show in it: over the water the map covers, down to where the
+// pattern has faded (the material's 8 reference depths), and to the sides as far as the light and the view can shift
+// between the surface and such a bed (tan 48.6 degrees = 1.13 each in still water; 1.5 each leaves room for the waves).
+AABB PhysXWaterSurface3D::_caustics_seen_box() const {
+	const float fade_depth = 8.0f * caustics_reference_depth;
+	const float waves = MAX(wave_amplitude * 4.0f, 2.0f) * wave_cascades + cull_margin; // as _update_cull_box()
+	Vector2 half = solver.get_caustics_tile_size() * (0.5f * WaterSolverGPU::CAUSTICS_TILE_MARGIN);
+	if (!_open_beyond()) {
+		half = half.min(domain_size * 0.5f); // the map is even light past the grid (water_caustics_map.glsl, depth_at())
+	}
+	half += Vector2(3.0f, 3.0f) * fade_depth + Vector2(waves, waves);
+	const float level = get_global_position().y + _level();
+	return AABB(Vector3(grid_center.x - half.x, level - fade_depth - waves, grid_center.y - half.y), Vector3(half.x * 2.0f, fade_depth + 2.0f * waves, half.y * 2.0f));
 }
 
 void PhysXWaterSurface3D::_render_caustics() {
@@ -9469,7 +9660,7 @@ void PhysXWaterSurface3D::_render_caustics() {
 		const Vector3 origin(grid_center.x, get_global_position().y, grid_center.y);
 		solver.set_caustics_foam_shade(foam_shade);
 		const Ref<World3D> world = is_inside_tree() ? get_world_3d() : Ref<World3D>();
-		solver.render_caustics(origin, sun_travel, caustics_reference_depth, 1.333f, _open_beyond(), world.is_valid() ? world->get_scenario() : RID());
+		solver.render_caustics(origin, sun_travel, caustics_reference_depth, 1.333f, _open_beyond(), world.is_valid() ? world->get_scenario() : RID(), caustics_texture_shared ? AABB() : _caustics_seen_box());
 		if (water_material.is_valid() && caustics_texture.is_valid()) {
 			water_material->set_shader_parameter("caustics_on", true);
 			water_material->set_shader_parameter("caustics_tex", caustics_texture);
@@ -9787,6 +9978,13 @@ float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_
 }
 
 float PhysXWaterSurface3D::sample_vertical_speed(Vector3 p_world_pos) const {
+	if (is_wet(p_world_pos)) {
+		read_outside.set();
+	}
+	return _own_vertical_speed(p_world_pos);
+}
+
+float PhysXWaterSurface3D::_own_vertical_speed(const Vector3 &p_world_pos) const {
 	if (!is_wet(p_world_pos)) {
 		return 0.0f;
 	}
@@ -9847,7 +10045,11 @@ float PhysXWaterSurface3D::_sample_height_excluding_wake_bind(Vector3 p_world_po
 }
 
 float PhysXWaterSurface3D::sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const {
-	return _sample_height_at(p_world_pos, p_wake, _origin_y());
+	const float h = _sample_height_at(p_world_pos, p_wake, _origin_y());
+	if (Math::is_finite(h)) {
+		read_outside.set();
+	}
+	return h;
 }
 
 float PhysXWaterSurface3D::_origin_y() const {
@@ -10387,13 +10589,23 @@ void PhysXWaterSurface3D::_seed_shader_features() {
 	if (WorldCache::load(FEATURES_STAGE, features_cache_name, reinterpret_cast<uint8_t *>(&f), sizeof(f))) {
 		const uint32_t known = SHADER_FEATURE_SHORE_WAVES | SHADER_FEATURE_DETAIL | SHADER_FEATURE_CONTACT_FOAM | SHADER_FEATURE_FLOW | SHADER_FEATURE_SHORE_GROUND;
 		shader_features |= f & known;
+		seen_underwater = f & SEEN_UNDERWATER;
 		print_verbose(vformat("PhysXWaterSurface3D: %s starts with shader features %d from its last run.", String(get_path()), shader_features));
 	}
 #endif
 }
 
-String PhysXWaterSurface3D::_water_src() const {
-	return _water_rt_debug_defines() + water_variant_defines(shader_features) + water_shader_src();
+void PhysXWaterSurface3D::_store_shader_features() const {
+#ifdef MODULE_TERRAIN_DEFORM_ENABLED
+	if (!features_cache_name.is_empty()) {
+		const uint32_t f = shader_features | shader_features_pending | (seen_underwater ? SEEN_UNDERWATER : 0);
+		WorldCache::store(FEATURES_STAGE, features_cache_name, reinterpret_cast<const uint8_t *>(&f), sizeof(f));
+	}
+#endif
+}
+
+String PhysXWaterSurface3D::_water_src(uint32_t p_features) const {
+	return _water_rt_debug_defines() + water_variant_defines(p_features) + water_shader_src();
 }
 
 bool PhysXWaterSurface3D::_water_shader_is_own() const {
@@ -10412,29 +10624,101 @@ bool PhysXWaterSurface3D::_water_shader_is_own() const {
 // A feature the node turns on joins its shader's variant (and the lips' and underwater passes' built from it). It
 // stays in once in, so a feature switched on and off again costs one compile, not one each time.
 void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
-	if (!p_on || (shader_features & p_feature) || water_material.is_null()) {
+	if (!p_on || ((shader_features | shader_features_pending) & p_feature) || water_material.is_null()) {
 		return;
 	}
-	const bool ours = _water_shader_is_own();
-	shader_features |= p_feature;
 	print_verbose(vformat("PhysXWaterSurface3D: shader feature %d joins its variant (process frame %d).", p_feature, (int64_t)Engine::get_singleton()->get_process_frames()));
-#ifdef MODULE_TERRAIN_DEFORM_ENABLED
-	if (!features_cache_name.is_empty()) {
-		const uint32_t f = shader_features;
-		WorldCache::store(FEATURES_STAGE, features_cache_name, reinterpret_cast<const uint8_t *>(&f), sizeof(f));
+	const bool own = _water_shader_is_own();
+	if (own && features_settling == 0 && ShaderReplacement::is_wanted()) {
+		shader_features_pending |= p_feature;
+		_store_shader_features();
+		_prepare_variant();
+		return;
 	}
-#endif
-	if (!ours) {
+	shader_features |= p_feature;
+	_store_shader_features();
+	if (!own) {
 		return; // a shader of the user's own
 	}
-	water_material->set_shader(water_shared_shader(_water_src()));
+	// Not drawn yet, or every frame counts: at once.
+	LocalVector<VariantMaterial> materials;
+	_variant_materials(materials);
+	for (VariantMaterial &m : materials) {
+		m.material->set_shader(water_shared_shader(m.defines + _water_src()));
+	}
+}
+
+// The materials built from the water shader: the surface, the breakers' lips and the two underwater passes.
+void PhysXWaterSurface3D::_variant_materials(LocalVector<VariantMaterial> &r_materials) const {
+	r_materials.push_back({ water_material, String() });
 	if (breaker_material.is_valid()) {
-		breaker_material->set_shader(water_shared_shader(_breaker_defines() + _water_src()));
+		r_materials.push_back({ breaker_material, _breaker_defines() });
 	}
 	if (underwater_fog_material.is_valid()) {
-		underwater_fog_material->set_shader(water_shared_shader(String("#define UNDERWATER_FOG\n") + _water_src()));
+		r_materials.push_back({ underwater_fog_material, UNDERWATER_FOG_DEFINES });
 	}
 	if (underwater_surface_material.is_valid()) {
-		underwater_surface_material->set_shader(water_shared_shader(String("#define UNDERWATER_SURFACE\n") + _water_src()));
+		r_materials.push_back({ underwater_surface_material, UNDERWATER_SURFACE_DEFINES });
+	}
+}
+
+void PhysXWaterSurface3D::_first_use_add(FirstUse &r_use, const String &p_defines, const Ref<Mesh> &p_mesh, bool p_traced) const {
+	const String code = p_defines + _water_src(r_use.features);
+	Ref<Shader> shader = water_shared_shader_find(code);
+	const bool compiled = shader.is_valid();
+	if (!compiled) {
+		shader.instantiate();
+	}
+	r_use.replacement->add_for_mesh(shader, p_mesh, p_traced, compiled ? String() : code);
+}
+
+void PhysXWaterSurface3D::_prepare_variant() {
+	if (variant_replacement.is_valid()) {
+		variant_replacement->cancel();
+	}
+	variant_replacement.instantiate();
+	variant_replacement_defines.clear();
+	LocalVector<VariantMaterial> materials;
+	_variant_materials(materials);
+	const String src = _water_src(shader_features | shader_features_pending);
+	for (const VariantMaterial &m : materials) {
+		const String code = m.defines + src;
+		Ref<Shader> shader = water_shared_shader_find(code);
+		const bool compiled = shader.is_valid();
+		if (!compiled) {
+			shader.instantiate();
+		}
+		variant_replacement->add(shader, m.material->get_shader()->get_rid(), compiled ? String() : code);
+		variant_replacement_defines.push_back(m.defines);
+	}
+	variant_replacement->start(callable_mp(this, &PhysXWaterSurface3D::_variant_ready));
+}
+
+void PhysXWaterSurface3D::_variant_ready() {
+	const Ref<ShaderReplacement> prepared = variant_replacement;
+	variant_replacement.unref();
+	if (!_water_shader_is_own()) {
+		shader_features |= shader_features_pending;
+		shader_features_pending = 0;
+		return; // The user gave it a shader of their own meanwhile.
+	}
+	LocalVector<VariantMaterial> materials;
+	_variant_materials(materials);
+	bool same = materials.size() == variant_replacement_defines.size();
+	for (uint32_t i = 0; same && i < materials.size(); i++) {
+		same = materials[i].defines == variant_replacement_defines[i];
+	}
+	if (!same) {
+		// A breaker or a dive added a material. Those compiled so far are shared, so they are found again.
+		for (uint32_t i = 0; i < variant_replacement_defines.size(); i++) {
+			water_shared_shader_add(prepared->get_shader(i));
+		}
+		_prepare_variant();
+		return;
+	}
+	shader_features |= shader_features_pending;
+	shader_features_pending = 0;
+	for (uint32_t i = 0; i < materials.size(); i++) {
+		materials[i].material->set_shader(water_shared_shader_add(prepared->get_shader(i)));
 	}
 }

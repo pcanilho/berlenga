@@ -134,6 +134,21 @@ maps are computed from the tiles on a worker as the centre moves and only handed
 main thread; freed tiles stay alive until that job is done. Other fields read this field's
 crowns under a read lock, so a streamed herb layer can shade from a streamed forest.
 
+**Blocks of tiles (24 Dec).** After a camera jump the workers were busy with halos: an 8 m tile of 56 species is placed over
+several times its own ground, and its neighbours place the same plants again. While more tiles are missing than there are workers,
+a job now takes a block of 2 x 2 or 4 x 4 and the halo is shared. No block is wider than it is far away, so the ground at the
+camera still comes a tile at a time: a first version without that rule filled the field sooner but showed the nearest ground
+12 s late. Every tile comes out the same (331 of 331 hashes). Three jumps in a 256 m map with `make_floor()`, flowering grasses,
+heath and six herbs, 8 m tiles, 80 m radius, 2 ms budget, 4 cloud cores, means of six runs each:
+
+| | Whole field, before | After | First tile, before | After | Nine nearest, before | After |
+|---|---|---|---|---|---|---|
+| Start | 32.3 s | 20.0 s | 3.2 s | 3.3 s | 3.9 s | 3.9 s |
+| Jump of 170 m | 29.0 s | 17.1 s | 0.34 s | 0.30 s | 0.72 s | 0.65 s |
+| Jump of 82 m | 11.4 s | 4.0 s | 0.18 s | 0.19 s | 0.40 s | 0.46 s |
+
+In one earlier run with blocks the nine nearest tiles took 4.2 s after the last jump. It did not come back in these six and is not explained.
+
 Measured (`--stream-cost`: 1 km map, trees with crowns over the 12-species oak floor from
 `make_floor()`, 16 m tiles, 200 m radius, running at 6 m/s, 4 cloud cores): about 600 tiles and
 600k plants held; the four workers keep up (rarely more than 2 jobs in flight after the start,
@@ -428,6 +443,58 @@ species' lane (background included) is off by up to 2.3%.
 The meadow bench's view, on top of section 8, same frame: camera plant triangles 9.93 to 9.30 M, the sun's cascades 2 and
 3 33.5 to 31.0 M, 4 to 6 43.1 to 37.7 M. The full meshes, which the path tracer draws, are the same triangle by triangle
 for all 405 surfaces. No GPU time measured yet.
+
+## 10. The rows of a blade (23 Dec)
+
+A blade is a strip of rows, three vertices each (margin, midrib, margin), as many as its nearest view needs. The first
+level that drew it with fewer was the flat one, four triangles a leaf, and it waits for the leaf of the plant that bends
+the most: a silver grass drew 40 triangles a blade until its error was 10 cm (90 m at 1080p), a raspberry bush 56 a
+leaflet until 1.6 cm.
+
+The levels before it now keep, blade by blade, only the rows the bend and the outline need: from each row the longest span
+that stays within the level's error on both margins and the midrib (polygonal approximation, Imai and Iri 1988), as long
+as the leaf holds its area within a tenth (each span has its share of that, by the rows it covers). The area test keeps a blade that is narrower than the error at its width,
+the same aim as Nanite's Preserve Area. No vertices are added, and a level is kept only where it saves a quarter.
+
+The flat level had a fault of its own. Its four triangles join a leaf's widest points, and on a long blade that bends over
+those lie across the bend: a nodding sedge's leaves held 14 times their area, tufted hair-grass and silver grass 6 times,
+reed 2.5. Far grasses stood thicker than near ones. A blade whose flat outline holds over 110% of its area now keeps its
+rows there as well. So does one that has no such outline (its widest point at its foot, or bent all to one side), which
+kept every triangle.
+
+Triangles over all 405 plant surfaces, one of each, by the level's error:
+
+| | 5 mm | 2 cm | 5 cm |
+| --- | --- | --- | --- |
+| Section 9 | 514,000 | 191,000 | 90,000 |
+| Now | 450,000 | 173,000 | 78,000 |
+
+Six tall species, raster at 1080p, leaf pixels as a share of what every triangle draws, one distance at a time:
+
+| | 10 m | 20 m | 40 m | 70 m | 110 m |
+| --- | --- | --- | --- | --- | --- |
+| Section 9 | 1.00 | 0.99 | 1.64 | 1.71 | 2.09 |
+| Now | 0.98 | 0.96 | 0.93 | 1.03 | 0.85 |
+
+At 110 m the six plants cover 117 pixels together, so that column is rough.
+
+### Levels measured in bent poses (24 Dec)
+
+`plant_pose()` turns every vertex about its organ's foot by its own weight, so a straight blade or stem curves in the wind.
+A level that had dropped the vertices between its ends, right at rest, stood straight beside it. The errors of rows, flat
+leaves, one-triangle pieces and stem rings are now the largest over five poses: at rest, and leaned to four sides as far as
+the plant goes in a strong wind (its own measured bend at 12 m/s) or by half of a full press, whichever is more.
+
+Farthest the outline moves between every triangle and the level drawn (99.9th percentile, 1080p, pixels; a thin blade that
+falls between samples counts too, so some 4 px are there at rest):
+
+| Pressed flat | False oat, 5 m | False oat, 9 m | Bracken, 9 m | False oat, 16 m |
+| --- | --- | --- | --- | --- |
+| At rest only | 11.0 | 9.8 | 10.0 | 13.9 |
+| Bent too | 1.4 | 6.1 | 6.1 | 10.8 |
+
+It costs triangles: 18 common meadow plants together 87,000 to 101,000 at 5 mm, 26,000 to 31,000 at 2 cm. In the wind only
+would be 97,000 and 28,000.
 
 ## References
 

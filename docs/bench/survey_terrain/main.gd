@@ -15,6 +15,7 @@ extends Node3D
 #   --forest       a complete PlantSurvey of 4000 trees over 2 km, the camera at one end: past where the streamed trees
 #                  stop, the far trees (VegetationField3D.far_trees) stand at the surveyed places and heights (with
 #                  --test: checked; with --out: the shot; --forest=all: every tree in full instead, the reference)
+#   --no-tail      with --forest: the trees go at their range's end (VegetationField3D.far_reach 1), not thinned past it
 #   --showcase     with --out: one frame of all four together for the site, no stand-in plants: a marked asphalt road,
 #                  a 15 cm kerb up to a paved walk, and a 2 m quay wall down to gravel (--res=1920x1080)
 
@@ -138,6 +139,8 @@ func _ready() -> void:
 # grows by its rules, and the complete survey keeps it out too.
 const FOREST := 2000.0
 const FOREST_TREES := 4000
+var forest_range := 300.0 # the trees' visibility range
+var near_end := 1.53 # of the range: from where a streamed surveyed tree shrinks away (VegetationField3D::_far_known_end())
 const STAND := Rect2(300, 0, 160, 160) # a closed stand inside it: crowns of 4 m radius side by side, 8 m apart
 
 func _forest() -> void:
@@ -148,7 +151,10 @@ func _forest() -> void:
 	tree.density = 0.7
 	tree.canopy_radius = 2.2
 	tree.canopy_opacity = 0.9
-	tree.visibility_range = 300.0
+	if kv.has("no-tail"):
+		forest_range = 330.0 # it shrinks from just past stream_radius
+		near_end = 0.93
+	tree.visibility_range = forest_range
 	tree.far_color = Color(0.07, 0.16, 0.08, 0.8)
 	tree.set_rule_range(PlantSpecies.RULE_SLOPE, Vector2(60, 90)) # cliffs only
 	tree.set_rule_fade(PlantSpecies.RULE_SLOPE, 0.0)
@@ -217,6 +223,8 @@ func _forest() -> void:
 	field.stream_target = field.get_path_to(cam)
 	field.stream_radius = 300.0
 	field.far_trees_range = 4000.0
+	if kv.has("no-tail"):
+		field.far_reach = 1.0
 	await get_tree().physics_frame
 	await get_tree().physics_frame
 	data_map.bake()
@@ -232,7 +240,9 @@ func _forest() -> void:
 		field.stream_budget_msec = 2.0
 	if kv.has("test"):
 		_forest_test(truth)
+		await _forest_walk(truth)
 		print("SURVEY_TERRAIN_FOREST %s (%d failed)" % ["PASS" if fails == 0 else "FAIL", fails])
+		print("SURVEY_FOREST_RESULT ", "PASS" if fails == 0 else "FAIL")
 	if kv.has("out"):
 		await _shots(String(kv["out"]), false)
 
@@ -284,6 +294,71 @@ func _forest_test(truth: Dictionary) -> void:
 		closure += float(field.get_canopy_at(Vector3(q.x, 0, q.y)).get("closure", 0.0)) / 25.0
 	check(absf(closure - PI / 4.0 * 0.9) < 0.05, "a closed stand closes %.2f of the canopy map (surveyed %.2f)" % [closure, PI / 4.0 * 0.9])
 	check(missing == 0, "every surveyed tree past 400 m has its far tree (%d missing)" % missing)
+	# Past stream_radius the streamed tiles still in the scene draw their trees whole, the far trees all others.
+	var c := _drawn(truth)
+	if not kv.has("no-tail"):
+		check(c.past > 0, "streamed tiles reach past stream_radius (%d surveyed trees on them)" % c.past)
+	_check_drawn(c, "standing still")
+
+func _check_drawn(c: Dictionary, when: String) -> void:
+	check(c.both == 0, "%s: no surveyed tree stands both streamed and as a far tree (%d do)" % [when, c.both])
+	check(c.neither == 0, "%s: every surveyed tree past stream_radius is drawn (%d are not)" % [when, c.neither])
+
+# The surveyed trees past stream_radius: on streamed tiles, drawn both ways, drawn neither way. A streamed tree is still
+# most of its size a little past where it starts to shrink, so it is missed only from there.
+func _drawn(truth: Dictionary) -> Dictionary:
+	var eye := Vector2(cam.position.x, cam.position.z)
+	var far := {}
+	for holder in field.get_children(true):
+		if String(holder.name).begins_with("FarTrees"):
+			for mmi in holder.get_children():
+				for i in mmi.multimesh.instance_count:
+					var o: Vector3 = mmi.multimesh.get_instance_transform(i).origin
+					far[Vector2(o.x, o.z).snapped(Vector2(0.01, 0.01))] = true
+	var streamed := {}
+	for s in 2:
+		for q in field.get_placements(s):
+			streamed[Vector2(q.x, q.z).snapped(Vector2(0.01, 0.01))] = true
+	var c := { past = 0, both = 0, neither = 0 }
+	var end := forest_range * near_end
+	var missed_from := end * (1.02 if kv.has("no-tail") else 1.1)
+	for at in truth:
+		var e: float = at.distance_to(eye)
+		if e < field.stream_radius:
+			continue
+		c.past += 1 if streamed.has(at) and e < end else 0
+		c.both += 1 if streamed.has(at) and far.has(at) and e < end * 0.98 else 0
+		c.neither += 1 if not far.has(at) and not (streamed.has(at) and e < missed_from) else 0
+	return c
+
+func _settle() -> void:
+	var n := 0
+	while (not field.is_stream_idle() or n < 3) and n < 2000:
+		await get_tree().process_frame
+		n += 1
+
+# The camera forward and back through the forest, then a streaming source ahead of it that comes, moves on and goes.
+func _forest_walk(truth: Dictionary) -> void:
+	field.stream_budget_msec = 500.0
+	var source := StreamingSource3D.new()
+	for leg in ["camera forward", "camera back", "a source ahead", "the source gone"]:
+		var worst := { past = 0, both = 0, neither = 0 }
+		if leg == "a source ahead":
+			source.position = Vector3(0, 0, cam.position.z + 600.0)
+			add_child(source)
+		elif leg == "the source gone":
+			source.queue_free()
+		for i in (1 if leg == "the source gone" else 100):
+			match leg:
+				"camera forward": cam.position.z += 3.0
+				"camera back": cam.position.z -= 3.0
+				"a source ahead": source.position.z += 3.0
+			await _settle()
+			if i % 4 == 0:
+				var c := _drawn(truth)
+				for k in c:
+					worst[k] = maxi(worst[k], c[k])
+		_check_drawn(worst, leg)
 
 # A cone crown on a stem, its foot at the origin.
 func _cone(h: float, r: float) -> ArrayMesh:
@@ -526,6 +601,7 @@ func _lines() -> void:
 		await get_tree().process_frame
 	if kv.has("test"):
 		await _lines_test(land)
+		await _bends_test()
 		print("SURVEY_TERRAIN_LINES %s (%d failed)" % ["PASS" if fails == 0 else "FAIL", fails])
 	elif kv.has("out"):
 		await _shots(String(kv["out"]))
@@ -566,6 +642,64 @@ func _lines_test(land: Landscape3D) -> void:
 	var q := PhysicsRayQueryParameters3D.create(Vector3(10.37, 1.0, 5.0), Vector3(10.37, 1.0, -5.0))
 	var r_wall := get_world_3d().direct_space_state.intersect_ray(q)
 	check(not r_wall.is_empty() and absf(r_wall.position.z - QUAY_Z) < 0.01, "collision wall at the line: %s" % [r_wall.get("position", "none")])
+
+# A wall with sharp bends (a retaining wall round terraces, a natural rock step): every metre of it is there, right up
+# to each corner, and the ground beside each corner is on its own side.
+func _bends_test() -> void:
+	const N := 65
+	const AT := Vector2(200.0, 0.0) # clear of the other ground
+	var pts := PackedVector2Array([Vector2(-22.3, 1.2), Vector2(-15.1, 1.4), Vector2(-13.2, 7.6), Vector2(-9.7, -5.3), Vector2(-6.4, 6.2),
+			Vector2(-1.3, 6.4), Vector2(-1.1, -3.7), Vector2(4.6, -3.9), Vector2(5.3, -1.8), Vector2(6.9, -3.6), Vector2(8.2, -1.9),
+			Vector2(9.7, -4.4), Vector2(11.5, 1.5), Vector2(13.5, 3.5), Vector2(15.5, 1.5), Vector2(17.5, -0.5), # along the cells' diagonals
+			Vector2(22.7, 1.9)])
+	var bl := TerrainBreakline.new()
+	for p in pts:
+		bl.add_point(p, 2.0, 0.0)
+	# The ground as a 1 m survey has it: high on the line's top side.
+	var above := PackedVector2Array([Vector2(60, 1.9), Vector2(60, 60), Vector2(-60, 60), Vector2(-60, 1.2)])
+	above = pts + above
+	var img := Image.create(N, N, false, Image.FORMAT_RF)
+	for j in N:
+		for i in N:
+			img.set_pixel(i, j, Color(2.0 if Geometry2D.is_point_in_polygon(Vector2(i - 32, j - 32), above) else 0.0, 0, 0))
+	var land := Landscape3D.new()
+	land.height_image = img
+	land.origin = Vector2(-32, -32)
+	land.spacing = 1.0
+	land.chunk_quads = 32
+	land.auto_rebuild = false
+	land.breaklines = [bl]
+	land.position = Vector3(AT.x, 0, AT.y)
+	add_child(land)
+	cam.position = Vector3(AT.x, 12.0, AT.y + 1.0) # the collision is built round the camera
+	land.camera = land.get_path_to(cam)
+	land.rebuild()
+	for f in 60:
+		await get_tree().physics_frame
+	var space := get_world_3d().direct_space_state
+	var holes := 0
+	var wrong := 0
+	var rays := 0
+	for k in range(1, pts.size() - 2): # the first and last segments taper to nothing at the line's ends
+		var a := pts[k]
+		var b := pts[k + 1]
+		var d := (b - a).normalized()
+		var up := Vector2(-d.y, d.x) # the top side
+		var s := 0.06
+		while s < a.distance_to(b) - 0.05:
+			var p := AT + a + d * s
+			var lo := p - up * 0.02
+			var hi := p + up * 0.02
+			rays += 1
+			var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(Vector3(lo.x, 1.0, lo.y), Vector3(hi.x, 1.0, hi.y)))
+			if hit.is_empty():
+				holes += 1
+			if absf(land.get_height(Vector3(hi.x, 0, hi.y)) - 2.0) > 0.01 or absf(land.get_height(Vector3(lo.x, 0, lo.y))) > 0.01:
+				wrong += 1
+			s += 0.1
+	check(rays > 500 and holes == 0, "bends: %d of %d rays go through the wall" % [holes, rays])
+	check(wrong == 0, "bends: ground on the wrong side at %d of %d places" % [wrong, rays])
+	land.queue_free()
 
 # The site frame: items 1, 3 and 4 on one Landscape3D (item 2 has no real plant meshes in this bench, so none in frame).
 # Across x: an asphalt road (x -10..0) with 10 cm edge lines and a dashed centre line (3 m dashes, 9 m gaps), a 15 cm

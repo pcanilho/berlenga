@@ -30,8 +30,9 @@ renderers cull, band and fade a record identically:
   data's spare float as on Forward+.
 - Visibility ranges per record with the dithered opaque crossfade (flat varying, fade in the entry's top byte), so
   RendererSceneCull's per-record range widening applies on Mobile too.
-- Not on Mobile: depth-pyramid occlusion, the two-phase prepass, cluster culling, mesh parts, multi-view jobs, the
-  visible-record filter (they need a depth prepass Mobile does not run, or features phones lack).
+- Not on Mobile: depth-pyramid occlusion, the two-phase prepass, clusters of MultiMeshes, multi-view jobs, the
+  visible-record filter (they need a depth prepass Mobile does not run, or features phones lack). Heavy lone meshes are
+  drawn by clusters: docs/ideas/mobile-cluster-culling.md.
 - Reflection probes keep drawing every record. Multiview (VR) culls against the frustum around both eyes and measures
   LODs and ranges from its origin (23 Dec); both eyes' pictures are identical with the cull on and off.
 - Settings shared with Forward+ (`rendering/gpu_driven/multimesh_culling`, `multimesh_visibility_range`).
@@ -73,3 +74,61 @@ Lavapipe, 2 x 3,000 LOD spheres over 200 m, sun (4 splits) and an omni light:
   Forward+; before, Mobile drew boxes everywhere (each MultiMesh by its centre).
 
 Phone timing waits for devices (target: 25,000 to 30,000 trees, #604): [mobile-phone-checks.md](mobile-phone-checks.md).
+
+## Mesh parts under a MultiMesh (24 Dec)
+
+A planted tree's, shrub's or bamboo's leaves are instanced parts of its mesh (`ArrayMesh.parts`,
+docs/ideas/plant-assemblies.md, step 4). Under a MultiMesh the renderer draws them, and only Forward+ did: a
+VegetationField3D's woody plants were bare branches on Mobile.
+
+- As on Forward+: a part's instance has the owner MultiMesh as its base and the part MultiMesh beside it, and draws
+  records x kept part records. The part's records are read in the vertex shader (set 2, binding 2), the counts and
+  flags come in the push constant, and a specialization constant (`sc_assembly`) keeps the read out of every other
+  pipeline. So the parts share their plant's transform, custom data, sway and visibility range.
+- The cull tests each plant against each part MultiMesh's own box, and picks its level of detail and thinning
+  (`mesh_set_parts_thinning()`) by the plant's distance. The box, the thinning and the state job are one function for both
+  renderers now (`multimesh_cull_job_part_boxes()`, `assembly_thin_parts()`, `InstanceStateRD`).
+- A cell holds few plants of many leaves, so a MultiMesh under 64 records is culled when it is heavy enough
+  (`multimesh_culling_min_triangles`), as on Forward+.
+- The cull's buffers grow to what the last frame asked for at once. They grew by a quarter a frame, and what did not fit
+  was drawn uncut meanwhile: a field's first frames drew every leaf in every shadow split.
+- Not here: culling parts one by one (`part_culling`), which needs buffer device addresses, and the path tracer's planes
+  and cards.
+- Needs 13 storage buffers a stage. Below that MultiMeshes draw without parts, as before, and `--verbose` says so: about
+  4% of the Android reports above (369 allow 4, 5 allow 8).
+- What others do is in plant-assemblies.md (Nanite Assemblies in Unreal 5.7 to 5.9, 2025 and 2026, is the newest shipped
+  one). Mobile takes this fork's Forward+ design, so that the two renderers can't drift apart.
+
+Lavapipe, `docs/bench/mobile_parity --subject=planted` (a hazel, a rowan and three bamboos in the wind, 320x180, against
+Forward+): 17 dB without the parts (640x360, no wind), 34.4 dB with them; 43.8 dB from 40 m further away; 34.2 dB where the shrub changes
+from its near to its far form. Instance state on against off: 36.2 dB, as on Forward+ (36.3): leaves a pixel wide.
+Forward+ itself, plants, grass, hair, the planted slope and the far trees are the same to the byte as before. Headsets
+(`xr_smoke`): the posts' arms are drawn in both views.
+
+**What it reaches in the bamboo meadow** (`docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200 --raster`, default
+settings, lavapipe at 160x90; `PERF_FEATURES`, summed over a frame's renders; since then the parts and
+culling counts stand for its largest render, the main view with its shadows):
+
+| | Mobile | Forward+ |
+| --- | --- | --- |
+| Parts tested on the GPU (`mesh_parts`) | 56,467,088 | 52,778,248 |
+| Parts drawn (`mesh_parts_drawn`) | 1,859,970 | 795,028 |
+| Plants and blades that work out their wind once (`state_records`) | 676,844 | 676,655 |
+| Of them blades that keep their pose and colour (`state_records_whole`) | 613,946 | 613,946 |
+| Left to the vertices (`state_records_left`) | 0 | 0 |
+| MultiMesh draws not culled per record (`cull_uncut`) | 0 | 293 |
+
+Forward+ draws fewer because it also culls against what hides a plant and leaves out what casts no visible shadow. The
+leaves cost Mobile there 5.3 MB of video memory (878.3 to 883.6), and triangles: 7.5 million for the camera instead of
+4.1, 20.3 million for the sun's shadows instead of 6.1. No GPU time from a phone yet.
+
+The meadow's sky is darker round the sun than on Forward+: volumetric fog, which phones have off by default
+(`rendering/environment/volumetric_fog/mobile/enabled`). With it on the sky alone is 35.2 dB from Forward+, without 17.
+
+**Depth of field.** The meadow's still showed one more thing: leaves in focus before a blurred sky were blurred with it.
+Composing the half-size blur, the raster passes took a pixel's share from the blurred copy's blur size where it was the
+larger one; the compute version (Forward+) only does that for near blur, which is negative, and else goes by the pixel's
+own. The two operands were swapped, in Godot's `master` too (24 Dec). `--subject=focus`, Mobile against Forward+: 23.5 dB
+before, 30.5 dB after.
+
+Compatibility draws the plants without their parts: bare branches.

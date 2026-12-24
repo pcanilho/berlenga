@@ -34,6 +34,7 @@ TEST_FORCE_LINK(test_render_raytracing)
 
 #ifdef RD_ENABLED
 
+#include "servers/rendering/index_list_sort.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Defines RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_raytracing.h"
@@ -43,6 +44,12 @@ TEST_FORCE_LINK(test_render_raytracing)
 #include "servers/rendering/shader_language.h"
 #include "servers/rendering/shader_types.h"
 
+#include "modules/modules_enabled.gen.h" // For the terrain material.
+
+#ifdef MODULE_TERRAIN_MATERIAL_ENABLED
+#include "modules/terrain_material/terrain_material_3d.h"
+#endif
+
 namespace TestRenderRaytracing {
 
 using namespace RendererSceneRenderImplementation;
@@ -50,6 +57,30 @@ using namespace RendererSceneRenderImplementation;
 static constexpr uint32_t transparent(uint32_t p_blend_class) {
 	return RT_MAT_FLAG_TRANSPARENT | (p_blend_class << RT_MAT_BLEND_CLASS_SHIFT);
 }
+
+TEST_CASE("[RenderRaytracing] Discards that no camera pass runs are told from the others") {
+	// Adaptive shading rates (VRS) and the path tracer's any-hit both go by this: true keeps coarse rates.
+	const String cutout = "if (!IN_SHADOW_PASS && !IN_BAKE_PASS && camera_cutout.w > 0.0 && camera_cutout_discard(p)) {\n\tdiscard;\n}\n";
+	const String bake = "if (IN_BAKE_PASS && side > 0.5) {\n\tif (along < 0.8) {\n\t\tdiscard;\n\t}\n}\n";
+	CHECK(SceneShaderRaytracing::discards_only_raster_passes(cutout + bake));
+	CHECK(SceneShaderRaytracing::discards_only_raster_passes(cutout + "// discard\n"));
+	CHECK_FALSE(SceneShaderRaytracing::discards_only_raster_passes(cutout + bake + "if (a < 0.5) {\n\tdiscard;\n}\n"));
+	CHECK_FALSE(SceneShaderRaytracing::discards_only_raster_passes("if (IN_BAKE_PASS || a < 0.5) {\n\tdiscard;\n}\n"));
+	CHECK_FALSE(SceneShaderRaytracing::discards_only_raster_passes("if (!IN_BAKE_PASS) {\n\tdiscard;\n}\n"));
+	CHECK_FALSE(SceneShaderRaytracing::discards_only_raster_passes("ALBEDO = vec3(1.0);\n"));
+}
+
+#ifdef MODULE_TERRAIN_MATERIAL_ENABLED
+TEST_CASE("[SceneTree][RenderRaytracing] The ground's shader discards in no camera pass") {
+	// One plain discard would shade every pixel of a landscape at full rate again, without a word.
+	Ref<TerrainMaterial3D> ground;
+	ground.instantiate();
+	REQUIRE(ground->get_shader().is_valid());
+	const String code = ground->get_shader()->get_code();
+	REQUIRE(code.contains("discard"));
+	CHECK(SceneShaderRaytracing::discards_only_raster_passes(code));
+}
+#endif // MODULE_TERRAIN_MATERIAL_ENABLED
 
 TEST_CASE("[RenderRaytracing] Velocity ownership follows the dominant peel layer rule") {
 	constexpr float dominant = 0.5f;
@@ -114,6 +145,33 @@ TEST_CASE("[RenderRaytracing] Material table merges dirty entries into upload ra
 	REQUIRE(ranges.size() == 2);
 	CHECK(ranges[0].end == 10);
 	CHECK(ranges[1].begin == 20);
+}
+
+TEST_CASE("[Rendering] Index lists sort the same by bits and by comparing") {
+	LocalVector<uint32_t> list;
+	sort_unique_indices(list);
+	CHECK(list.is_empty());
+	uint32_t state = 12345;
+	for (const uint32_t count : { 1u, 63u, 64u, 500u, 5000u }) {
+		for (const uint32_t bound : { 1u, 64u, 65u, 20000u, 100000000u }) {
+			list.clear();
+			for (uint32_t i = 0; i < count; i++) {
+				state = state * 1664525u + 1013904223u;
+				list.push_back((state >> 3) % bound);
+			}
+			HashSet<uint32_t> all;
+			for (const uint32_t index : list) {
+				all.insert(index);
+			}
+			sort_unique_indices(list);
+			CHECK(list.size() == uint32_t(all.size()));
+			bool right = true;
+			for (uint32_t i = 0; i < list.size(); i++) {
+				right = right && all.has(list[i]) && (i == 0 || list[i] > list[i - 1]);
+			}
+			CHECK(right);
+		}
+	}
 }
 
 TEST_CASE("[RenderRaytracing] Material table grows with default materials and keeps entry 0 the default") {
@@ -549,6 +607,54 @@ TEST_CASE("[RenderRaytracing] Shadow group overflow never merges world casters i
 	ERR_PRINT_ON;
 }
 
+TEST_CASE("[RenderRaytracing] Shadow group table takes the tiny lane's bit back for a sixth group") {
+	RTShadowGroupTable table;
+	table.tiny_enabled = true;
+	table.reset();
+	for (uint32_t layer = 0; layer < 6; layer++) {
+		table.register_caster_mask(1u << layer);
+	}
+	uint8_t seen = 0;
+	for (uint32_t layer = 0; layer < 6; layer++) {
+		CHECK(table.tiny_bit != 0); // Until the sixth asks for it.
+		const uint8_t bit = table.group_bits_for_layers(1u << layer);
+		CHECK((seen & bit) == 0);
+		seen |= bit;
+		CHECK((table.tiny_bit & seen) == 0);
+	}
+	CHECK(table.tiny_bit == 0);
+	for (uint32_t layer = 0; layer < 6; layer++) {
+		CHECK(table.ray_mask_for_caster_mask(1u << layer) == RTShadowGroupTable::group_bit(layer));
+	}
+	table.reset();
+	CHECK(table.tiny_bit != 0);
+}
+
+TEST_CASE("[RenderRaytracing] An entry on the tiny lane has its own mask back after the build") {
+	const uint8_t tiny = RTShadowGroupTable::group_bit(5);
+	LocalVector<RD::AccelerationStructureInstance> entries;
+	entries.resize(2);
+	entries[0].mask = 0x05;
+	entries[1].mask = 0x09;
+	RTTinyLane lane;
+	CHECK(!lane.move(0, entries[0].mask, false, tiny));
+	CHECK(lane.move(1, entries[1].mask, true, tiny));
+	CHECK(entries[1].mask == tiny);
+	lane.restore(entries);
+	CHECK(entries[0].mask == 0x05);
+	CHECK(entries[1].mask == 0x09);
+	// Still small, with another mask written in between: no change of lane, and the new mask is the one kept.
+	entries[1].mask = 0x11;
+	CHECK(!lane.move(1, entries[1].mask, true, tiny));
+	CHECK(entries[1].mask == tiny);
+	lane.restore(entries);
+	CHECK(entries[1].mask == 0x11);
+	// The camera came closer.
+	CHECK(lane.move(1, entries[1].mask, false, tiny));
+	CHECK(entries[1].mask == 0x11);
+	CHECK(!lane.has(1));
+}
+
 TEST_CASE("[RenderRaytracing] Instance data layout packs stride and field offsets") {
 	CHECK(rt_pack_instance_data_layout(20, 12, 16) == (20u | (12u << 8) | (16u << 16)));
 	const uint32_t no_fields = rt_pack_instance_data_layout(12, UINT32_MAX, UINT32_MAX);
@@ -625,22 +731,23 @@ TEST_CASE("[RenderRaytracing] Unmirrored back face culling keeps the TLAS facing
 }
 
 // ShaderLanguage reads RSG::utilities, which only a live RenderingServer keeps valid.
-TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only fragment inputs with a raster value each") {
+TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only inputs with a raster value each") {
 	const ShaderTypes *types = ShaderTypes::get_singleton();
 	REQUIRE(types != nullptr);
-	const ShaderLanguage::FunctionInfo &fragment = types->get_functions(RSE::SHADER_SPATIAL).get("fragment");
 	HashMap<StringName, String> raster_renames;
 	ShaderTypes::add_raster_ray_renames(raster_renames);
 
 	int ray_built_ins = 0;
-	for (const KeyValue<StringName, ShaderLanguage::BuiltInInfo> &built_in : fragment.built_ins) {
-		const String name = built_in.key;
-		if (!name.begins_with("RAY_")) {
-			continue;
+	for (const char *function : { "fragment", "global" }) { // RAY_CHEAP_HIT is global: the material's own functions read it too.
+		for (const KeyValue<StringName, ShaderLanguage::BuiltInInfo> &built_in : types->get_functions(RSE::SHADER_SPATIAL).get(function).built_ins) {
+			const String name = built_in.key;
+			if (!name.begins_with("RAY_")) {
+				continue;
+			}
+			ray_built_ins++;
+			CHECK_MESSAGE(built_in.value.constant, name);
+			CHECK_MESSAGE(raster_renames.has(built_in.key), name);
 		}
-		ray_built_ins++;
-		CHECK_MESSAGE(built_in.value.constant, name);
-		CHECK_MESSAGE(raster_renames.has(built_in.key), name);
 	}
 	CHECK(ray_built_ins == raster_renames.size());
 
@@ -655,8 +762,10 @@ TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only fragment 
 						"	}\n}\n";
 	ShaderLanguage language;
 	CHECK(language.compile(read, info) == OK);
+	CHECK(language.compile("shader_type spatial;\nvoid fragment() { if (RAY_CHEAP_HIT) { NEEDS_FULL_HIT = true; } }\n", info) == OK);
 
 	ERR_PRINT_OFF;
+	CHECK(language.compile("shader_type spatial;\nvoid fragment() { RAY_CHEAP_HIT = true; }\n", info) != OK);
 	CHECK(language.compile("shader_type spatial;\nvoid fragment() { RAY_IS_PRIMARY = false; }\n", info) != OK);
 	CHECK(language.compile("shader_type spatial;\nvoid vertex() { bool p = RAY_IS_PRIMARY; }\n", info) != OK);
 	ERR_PRINT_ON;

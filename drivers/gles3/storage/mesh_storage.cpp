@@ -601,6 +601,17 @@ void MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p_surface, in
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
+void MeshStorage::mesh_surface_set_index_count(RID p_mesh, int p_surface, int p_count) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
+	Mesh::Surface *s = mesh->surfaces[p_surface];
+	ERR_FAIL_COND_MSG(s->index_buffer == 0 || s->lod_count > 0, "Only a surface with indices and without levels of detail can draw a part of them.");
+	const bool index_16 = s->vertex_count <= 65536 && s->vertex_count > 0;
+	ERR_FAIL_COND_MSG(p_count < 1 || uint32_t(p_count) > s->index_buffer_size / (index_16 ? 2 : 4), "The index count is outside the surface's index buffer.");
+	s->index_count = p_count;
+}
+
 void MeshStorage::mesh_surface_set_material(RID p_mesh, int p_surface, RID p_material) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
@@ -1661,6 +1672,9 @@ void MeshStorage::_multimesh_set_mesh(RID p_multimesh, RID p_mesh) {
 		return;
 	}
 	multimesh->mesh = p_mesh;
+	if (multimesh->animation) {
+		multimesh->animation->schedule_measured = false;
+	}
 
 	if (multimesh->instances == 0) {
 		return;
@@ -1917,6 +1931,11 @@ AABB MeshStorage::_multimesh_get_custom_aabb(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, AABB());
 	return multimesh->custom_aabb;
+}
+
+bool MeshStorage::multimesh_is_aabb_dirty(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh && multimesh->aabb_dirty && multimesh->custom_aabb == AABB();
 }
 
 AABB MeshStorage::_multimesh_get_aabb(RID p_multimesh) {
@@ -2353,6 +2372,9 @@ void MeshStorage::_multimesh_free_animation(MultiMesh *multimesh) {
 	if (a->instance_buffer != 0) {
 		GLES3::Utilities::get_singleton()->buffer_free_data(a->instance_buffer);
 	}
+	if (a->pose_buffer != 0) {
+		glDeleteBuffers(1, &a->pose_buffer);
+	}
 	for (int i = 0; i < 2; i++) {
 		if (a->bones_texture[i] != 0) {
 			GLES3::Utilities::get_singleton()->texture_free_data(a->bones_texture[i]);
@@ -2431,6 +2453,8 @@ void MeshStorage::multimesh_set_baked_animation(RID p_multimesh, int p_bone_coun
 	// The instances hold their clips' frames, and the bones textures this bake's layout: both start again.
 	a->bones_change = 0;
 	a->written = false;
+	a->schedule.set_animation(p_bone_count, p_frames, p_clips, p_bounds);
+	a->schedule_measured = false;
 	animated_multimeshes.insert(p_multimesh);
 	if (!a->instances.is_empty()) {
 		multimesh_set_animated_instances(p_multimesh, a->instances);
@@ -2448,7 +2472,7 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 	const int clip_count = a->clips.size() / 4;
 	a->instances = p_instances;
 
-	LocalVector<float> data;
+	LocalVector<float> &data = a->instance_data;
 	data.resize(count * MultiMesh::ANIMATED_INSTANCE_STRIDE);
 	a->instance_aabbs.resize(count);
 	a->instance_scales.resize(count);
@@ -2514,10 +2538,16 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		glBindBuffer(GL_ARRAY_BUFFER, 0);
 		a->instance_buffer_count = count;
 	}
+	a->schedule.set_instances(p_instances);
 	a->written = false;
 	if (a->instance_count != count) {
 		a->instance_count = count;
 		a->bones_change = 0; // The last frame's bones are of other instances.
+		a->instance_slots.resize(count);
+		for (uint32_t &place : a->instance_slots) {
+			place = UINT32_MAX;
+		}
+		a->slot_instances.clear();
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES);
 	}
 	if (multimesh->custom_aabb == AABB()) {
@@ -2549,7 +2579,7 @@ void MeshStorage::multimesh_set_animation_speed(RID p_multimesh, float p_speed) 
 
 bool MeshStorage::multimesh_get_instance_bones(RID p_multimesh, GLuint &r_texture, GLuint &r_prev_texture, int &r_bone_count) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
-	if (multimesh == nullptr || multimesh->animation == nullptr || !multimesh->animation->written) {
+	if (multimesh == nullptr || multimesh->animation == nullptr || multimesh->animation->bones_change == 0) {
 		return false;
 	}
 	const MultiMesh::BakedAnimation *a = multimesh->animation;
@@ -2558,6 +2588,51 @@ bool MeshStorage::multimesh_get_instance_bones(RID p_multimesh, GLuint &r_textur
 	r_prev_texture = a->bones_prev_valid && a->bones_change == RSG::rasterizer->get_frame_number() ? a->bones_texture[a->bones_current ^ 1] : r_texture;
 	r_bone_count = a->bone_count;
 	return r_texture != 0;
+}
+
+int MeshStorage::multimesh_get_animation_posed_count(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL_V(multimesh, 0);
+	return multimesh->animation ? multimesh->animation->posed_count : 0;
+}
+
+void MeshStorage::multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh && multimesh->animation) {
+		multimesh->animation->schedule.set_views(p_views, p_threshold);
+	}
+}
+
+// The box each bone skins in the mesh's space, over the surfaces. A negative size: none. Empty when no surface has them.
+static LocalVector<AABB> _mesh_get_bone_aabbs(const Mesh *p_mesh) {
+	LocalVector<AABB> boxes;
+	for (uint32_t i = 0; p_mesh && i < p_mesh->surface_count; i++) {
+		const Vector<AABB> &surface_boxes = p_mesh->surfaces[i]->bone_aabbs;
+		while (boxes.size() < uint32_t(surface_boxes.size())) {
+			boxes.push_back(AABB(Vector3(), Vector3(-1, -1, -1)));
+		}
+		for (int b = 0; b < surface_boxes.size(); b++) {
+			if (surface_boxes[b].size.x >= 0.0f) {
+				boxes[b] = boxes[b].size.x >= 0.0f ? boxes[b].merge(surface_boxes[b]) : surface_boxes[b];
+			}
+		}
+	}
+	return boxes;
+}
+
+// From the bound unpack buffer, packed, to matrices of the bound bones texture that follow each other: the rest of a
+// row, whole rows, then the start of one.
+static void _copy_bones(uint32_t p_from, uint32_t p_to, uint32_t p_count) {
+	const uint32_t per_row = MultiMesh::BONES_PER_TEXTURE_ROW;
+	while (p_count > 0) {
+		const uint32_t column = p_to % per_row;
+		const uint32_t width = MIN(per_row - column, p_count);
+		const uint32_t height = width == per_row ? p_count / per_row : 1;
+		glTexSubImage2D(GL_TEXTURE_2D, 0, column * 3, p_to / per_row, width * 3, height, GL_RGBA, GL_FLOAT, CAST_INT_TO_UCHAR_PTR(size_t(p_from) * 48));
+		p_from += width * height;
+		p_to += width * height;
+		p_count -= width * height;
+	}
 }
 
 void MeshStorage::_update_animated_multimeshes() {
@@ -2572,6 +2647,8 @@ void MeshStorage::_update_animated_multimeshes() {
 	const double delta = RSG::rasterizer->get_frame_delta_time();
 	const bool uses_motion_vectors = RSG::viewport->get_num_viewports_with_motion_vectors() > 0;
 	const uint32_t per_row = MultiMesh::BONES_PER_TEXTURE_ROW;
+	constexpr uint32_t NO_SLOT = UINT32_MAX;
+	LocalVector<float> pose_data;
 
 	const MultimeshAnimationShaderGLES3::ShaderVariant variant = MultimeshAnimationShaderGLES3::MODE_DEFAULT;
 	const RID version = multimesh_animation_shader.shader_version;
@@ -2591,17 +2668,28 @@ void MeshStorage::_update_animated_multimeshes() {
 			a->written = false;
 		}
 		a->started = true;
-		if (a->written || a->instance_count == 0) {
+		if (multimesh->mesh.is_valid()) {
+			const AABB mesh_aabb = mesh_get_aabb(multimesh->mesh, RID());
+			if (!a->schedule_measured || a->schedule_mesh_aabb != mesh_aabb) {
+				a->schedule.measure(_mesh_get_bone_aabbs(mesh_owner.get_or_null(multimesh->mesh)));
+				a->schedule_measured = true;
+				a->schedule_mesh_aabb = mesh_aabb;
+			}
+		}
+		a->posed_count = 0;
+		const uint32_t figures = multimesh_get_instances_to_draw(rid);
+		if ((a->written && a->figure_count == figures) || a->instance_count == 0) {
 			continue;
 		}
+		a->figure_count = figures;
 		const uint32_t bones = a->instance_count * a->bone_count;
 		if (multimesh->buffer[0] == 0 || uint32_t(multimesh->instances) < bones || multimesh->xform_format != RSE::MULTIMESH_TRANSFORM_3D || !multimesh->uses_colors || !multimesh->uses_custom_data) {
 			ERR_PRINT_ONCE(vformat("Animated MultiMesh: needs TRANSFORM_3D with colors and custom data, and %d records.", bones));
+			a->bones_change = 0; // Nothing to draw.
 			continue;
 		}
-		const uint32_t rows = Math::division_round_up(bones, per_row);
-		ERR_CONTINUE_MSG(rows > uint32_t(GLES3::Config::get_singleton()->max_texture_size), "Animated MultiMesh: too many bones for a texture on this device.");
-
+		const uint32_t max_rows = GLES3::Config::get_singleton()->max_texture_size;
+		ERR_CONTINUE_MSG(Math::division_round_up(bones, per_row) > max_rows, "Animated MultiMesh: too many bones for a texture on this device.");
 		if (!bound) {
 			if (!multimesh_animation_shader.shader.version_bind_shader(version, variant)) {
 				return;
@@ -2610,6 +2698,81 @@ void MeshStorage::_update_animated_multimeshes() {
 			glEnable(GL_RASTERIZER_DISCARD);
 			glBindFramebuffer(GL_FRAMEBUFFER, GLES3::TextureStorage::system_fbo);
 		}
+		// With motion vectors the other texture keeps the last pose, in the same places: all of them, every frame.
+		const bool ring = !uses_motion_vectors && Math::division_round_up(bones * 2, per_row) <= max_rows;
+		const uint32_t slots = a->instance_count * (ring ? 2 : 1);
+		const uint32_t rows = Math::division_round_up(slots * a->bone_count, per_row);
+		// Before the pass: a texture made again starts empty.
+		const bool keeps_last = uses_motion_vectors && a->bones_change != 0 && a->slot_instances.size() == slots;
+		if (keeps_last) {
+			a->bones_current ^= 1;
+		}
+		const int current = a->bones_current;
+		const bool new_texture = a->bones_texture[current] == 0 || a->bones_capacity[current] < rows;
+		if (new_texture || a->bones_change == 0 || a->slot_instances.size() != slots) {
+			a->schedule.invalidate();
+			a->instance_slots.resize(a->instance_count);
+			for (uint32_t &place : a->instance_slots) {
+				place = NO_SLOT;
+			}
+			a->slot_instances.resize(slots);
+			for (uint32_t &place : a->slot_instances) {
+				place = NO_SLOT;
+			}
+			a->next_slot = 0;
+		}
+		a->written = a->schedule.select(a->time, frame, false, figures, a->poses);
+		if (!ring) {
+			a->poses.resize(a->instance_count);
+			for (uint32_t i = 0; i < a->instance_count; i++) {
+				a->poses[i] = i;
+				a->schedule.mark_posed(i, a->time);
+			}
+			a->written = true;
+			a->next_slot = 0;
+		}
+		if (a->poses.is_empty()) {
+			continue;
+		}
+		// Their places are the next in the ring; an instance drawn from a pose that still stands there is posed again too.
+		for (uint32_t instance : a->poses) {
+			a->instance_slots[instance] = NO_SLOT;
+		}
+		const uint32_t first_slot = a->next_slot;
+		for (uint32_t i = 0; i < a->poses.size(); i++) {
+			const uint32_t slot = (first_slot + i) % slots;
+			const uint32_t held = a->slot_instances[slot];
+			if (held != NO_SLOT && a->instance_slots[held] == slot) {
+				a->instance_slots[held] = NO_SLOT;
+				if (held < figures) { // Drawn.
+					a->poses.push_back(held);
+					a->schedule.mark_posed(held, a->time);
+				}
+			}
+		}
+		const uint32_t pose_count = a->poses.size();
+		bool in_order = pose_count == a->instance_count;
+		for (uint32_t i = 0; i < pose_count; i++) {
+			const uint32_t slot = (first_slot + i) % slots;
+			a->instance_slots[a->poses[i]] = slot;
+			a->slot_instances[slot] = a->poses[i];
+			in_order = in_order && a->poses[i] == i;
+		}
+		a->next_slot = (first_slot + pose_count) % slots;
+		a->posed_count = pose_count;
+		if (!in_order) {
+			pose_data.resize(pose_count * MultiMesh::ANIMATED_INSTANCE_STRIDE);
+			for (uint32_t i = 0; i < pose_count; i++) {
+				memcpy(pose_data.ptr() + i * MultiMesh::ANIMATED_INSTANCE_STRIDE, a->instance_data.ptr() + a->poses[i] * MultiMesh::ANIMATED_INSTANCE_STRIDE, MultiMesh::ANIMATED_INSTANCE_STRIDE * sizeof(float));
+			}
+			if (a->pose_buffer == 0) {
+				glGenBuffers(1, &a->pose_buffer);
+			}
+			glBindBuffer(GL_ARRAY_BUFFER, a->pose_buffer);
+			glBufferData(GL_ARRAY_BUFFER, pose_data.size() * sizeof(float), pose_data.ptr(), GL_STREAM_DRAW); // Orphans the last frame's.
+			glBindBuffer(GL_ARRAY_BUFFER, 0);
+		}
+
 		multimesh_animation_shader.shader.version_set_uniform(MultimeshAnimationShaderGLES3::BONE_COUNT, a->bone_count, version, variant);
 		multimesh_animation_shader.shader.version_set_uniform(MultimeshAnimationShaderGLES3::MATRICES_PER_ROW, int32_t(per_row), version, variant);
 		multimesh_animation_shader.shader.version_set_uniform(MultimeshAnimationShaderGLES3::TIME, float(a->time), version, variant);
@@ -2619,7 +2782,7 @@ void MeshStorage::_update_animated_multimeshes() {
 			glGenVertexArrays(1, &a->vertex_array);
 		}
 		glBindVertexArray(a->vertex_array);
-		glBindBuffer(GL_ARRAY_BUFFER, a->instance_buffer);
+		glBindBuffer(GL_ARRAY_BUFFER, in_order ? a->instance_buffer : a->pose_buffer);
 		for (int i = 0; i < 6; i++) {
 			glEnableVertexAttribArray(i);
 			glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, MultiMesh::ANIMATED_INSTANCE_STRIDE * sizeof(float), CAST_INT_TO_UCHAR_PTR(i * 4 * sizeof(float)));
@@ -2630,38 +2793,27 @@ void MeshStorage::_update_animated_multimeshes() {
 		glBindTexture(GL_TEXTURE_2D, a->frames_texture);
 		glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, multimesh->buffer[0]);
 		glBeginTransformFeedback(GL_POINTS);
-		glDrawArraysInstanced(GL_POINTS, 0, a->bone_count, a->instance_count);
+		glDrawArraysInstanced(GL_POINTS, 0, a->bone_count, pose_count);
 		glEndTransformFeedback();
 		glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
 		glBindVertexArray(0);
 
-		// With motion vectors the other texture keeps the last pose.
-		a->bones_prev_valid = uses_motion_vectors && a->bones_change != 0;
-		if (a->bones_prev_valid) {
-			a->bones_current ^= 1;
-		}
+		a->bones_prev_valid = keeps_last;
 		a->bones_change = frame;
-		const int current = a->bones_current;
-		if (a->bones_texture[current] != 0 && a->bones_capacity[current] < rows) {
-			GLES3::Utilities::get_singleton()->texture_free_data(a->bones_texture[current]);
-			a->bones_texture[current] = 0;
-		}
-		if (a->bones_texture[current] == 0) {
+		if (new_texture) {
+			if (a->bones_texture[current] != 0) {
+				GLES3::Utilities::get_singleton()->texture_free_data(a->bones_texture[current]);
+			}
 			a->bones_texture[current] = _create_bones_texture(rows, nullptr, "MultiMesh instance bones");
 			a->bones_capacity[current] = rows;
 		}
 		glBindTexture(GL_TEXTURE_2D, a->bones_texture[current]);
 		glBindBuffer(GL_PIXEL_UNPACK_BUFFER, multimesh->buffer[0]);
-		const uint32_t full_rows = bones / per_row;
-		if (full_rows > 0) {
-			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, per_row * 3, full_rows, GL_RGBA, GL_FLOAT, nullptr);
-		}
-		if (bones % per_row != 0) {
-			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, full_rows, (bones % per_row) * 3, 1, GL_RGBA, GL_FLOAT, CAST_INT_TO_UCHAR_PTR(size_t(full_rows) * per_row * 48));
-		}
+		const uint32_t before_end = MIN(pose_count, slots - first_slot);
+		_copy_bones(0, first_slot * a->bone_count, before_end * a->bone_count);
+		_copy_bones(before_end * a->bone_count, 0, (pose_count - before_end) * a->bone_count);
 		glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 		glBindTexture(GL_TEXTURE_2D, 0);
-		a->written = true;
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA); // Lamps draw their shadows again.
 	}
 	if (bound) {
@@ -2805,6 +2957,21 @@ void MeshStorage::skeleton_bone_set_transform(RID p_skeleton, int p_bone, const 
 	dataptr[9] = p_transform.basis.rows[2][1];
 	dataptr[10] = p_transform.basis.rows[2][2];
 	dataptr[11] = p_transform.origin.z;
+
+	_skeleton_make_dirty(skeleton);
+}
+
+void MeshStorage::skeleton_set_bone_transforms(RID p_skeleton, const Vector<float> &p_transforms) {
+	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+
+	ERR_FAIL_NULL(skeleton);
+	ERR_FAIL_COND(skeleton->use_2d);
+	ERR_FAIL_COND(p_transforms.size() != skeleton->size * 12);
+	if (p_transforms.is_empty()) {
+		return;
+	}
+
+	memcpy(skeleton->data.ptr(), p_transforms.ptr(), p_transforms.size() * sizeof(float));
 
 	_skeleton_make_dirty(skeleton);
 }

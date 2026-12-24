@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "core/io/image.h"
 #include "core/math/aabb.h"
 #include "core/math/rect2.h"
 #include "core/math/vector2i.h"
@@ -119,33 +120,74 @@ inline float settle(float p_current, float p_wanted) {
 	return p_current;
 }
 
+// One bend's step back upright. Under a thousandth it stands, so a field that is left alone comes to rest instead of
+// changing by ever less for good. Returns its squared length.
+inline float bend_relax(Vector2 &r_bend, float p_keep) {
+	r_bend *= p_keep;
+	const float l2 = r_bend.length_squared();
+	if (l2 >= 1e-6f) {
+		return l2;
+	}
+	r_bend = Vector2();
+	return 0.0f;
+}
+
+// Whether any texel of a bend map (trample) holds a press.
+inline bool bend_map_pressed(const LocalVector<Vector2> &p_map) {
+	for (const Vector2 &b : p_map) {
+		if (b != Vector2()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // The world rect (x, z) of the texels of a bend map (trample) that differ from the copy last sent, then the copy
-// updated. A moved map changes the whole of its old and new rects. False when nothing changed.
+// updated. A map that moved is compared where it lies in the world, nothing being pressed outside either rect: what
+// follows the camera changes nothing by itself. False when nothing changed.
 inline bool bend_map_changed(const LocalVector<Vector2> &p_now, Vector2i p_origin, int p_res, float p_texel, LocalVector<Vector2> &r_sent, Vector2i &r_sent_origin, Rect2 &r_rect) {
+	if (r_sent.size() == p_now.size() && r_sent_origin == p_origin && memcmp(r_sent.ptr(), p_now.ptr(), p_now.size() * sizeof(Vector2)) == 0) {
+		return false; // The common case: nothing pressed or rising.
+	}
 	const float size = p_res * p_texel;
 	bool any = false;
-	if ((int)r_sent.size() != p_res * p_res || r_sent_origin != p_origin) {
+	if ((int)r_sent.size() != p_res * p_res) {
 		r_rect = Rect2(Vector2(p_origin) * p_texel, Vector2(size, size));
-		if ((int)r_sent.size() == p_res * p_res) {
-			r_rect = r_rect.merge(Rect2(Vector2(r_sent_origin) * p_texel, Vector2(size, size)));
-		}
 		any = true;
 	} else {
-		int x0 = p_res, z0 = p_res, x1 = -1, z1 = -1;
+		const Vector2i shift = p_origin - r_sent_origin; // A texel of the map now, in the sent one.
+		Vector2i lo(INT32_MAX, INT32_MAX), hi(INT32_MIN, INT32_MIN); // World texels.
+		bool wraps = false;
+		const auto inside = [&](int p_x, int p_z) {
+			return p_x >= 0 && p_z >= 0 && p_x < p_res && p_z < p_res;
+		};
+		const auto mark = [&](const Vector2i &p_at) {
+			lo = lo.min(p_at);
+			hi = hi.max(p_at);
+			any = true;
+		};
 		for (int z = 0; z < p_res; z++) {
 			for (int x = 0; x < p_res; x++) {
-				const int i = z * p_res + x;
-				if (p_now[i] != r_sent[i]) {
-					x0 = MIN(x0, x);
-					x1 = MAX(x1, x);
-					z0 = MIN(z0, z);
-					z1 = MAX(z1, z);
+				const Vector2 now = p_now[z * p_res + x];
+				const int sx = x + shift.x, sz = z + shift.y;
+				if (now != (inside(sx, sz) ? r_sent[sz * p_res + sx] : Vector2())) {
+					mark(p_origin + Vector2i(x, z));
+				}
+				const Vector2 sent = r_sent[z * p_res + x];
+				if (sent != Vector2() && !inside(x - shift.x, z - shift.y)) {
+					mark(r_sent_origin + Vector2i(x, z)); // Left behind.
+				}
+				if (shift != Vector2i() && (x == 0 || z == 0 || x == p_res - 1 || z == p_res - 1)) {
+					wraps = wraps || now != Vector2() || sent != Vector2();
 				}
 			}
 		}
-		if (x1 >= 0) {
-			r_rect = Rect2((p_origin.x + x0) * p_texel, (p_origin.y + z0) * p_texel, (x1 - x0 + 1) * p_texel, (z1 - z0 + 1) * p_texel);
+		if (wraps) {
+			// A press on the edge of a map that moved: the global's sampler repeats, so the opposite edge reads it too.
+			r_rect = Rect2(Vector2(p_origin) * p_texel, Vector2(size, size)).merge(Rect2(Vector2(r_sent_origin) * p_texel, Vector2(size, size)));
 			any = true;
+		} else if (any) {
+			r_rect = Rect2(Vector2(lo) * p_texel, Vector2(hi - lo + Vector2i(1, 1)) * p_texel);
 		}
 	}
 	r_sent = p_now;
@@ -182,5 +224,17 @@ inline Vector4 bend_map_live_rect(const LocalVector<Vector2> &p_now, Vector2i p_
 	}
 	return Vector4((p_origin.x + x0 - 2) * p_texel, (p_origin.y + z0 - 2) * p_texel, (x1 - x0 + 5) * p_texel, (z1 - z0 + 5) * p_texel);
 }
+
+// Publishes p_owner's bend map (trample) as the globals every PlantGenerator plant reads: p_map its texels, p_rect the
+// world rect they cover (x, z, size), p_live bend_map_live_rect(), p_changed whether any of them differs from the owner's
+// last call. Fields over the same ground hold different prints (each weighs a body by its own blades), so one of those
+// with a press publishes, whatever their order: the one with the tallest plants (p_height), then the largest map. A field
+// therefore calls this every step it holds a press, changed or not: it follows on when the better one lets go. The
+// globals always name one texture, and their region is where it holds a press. Handing them another field's texture, or
+// moving the map, rebuilt every plant's material and traced geometry.
+void publish_bend_map(const void *p_owner, float p_height, const Ref<Image> &p_map, const Vector4 &p_rect, const Vector4 &p_live, bool p_changed);
+// p_owner stops publishing (disabled, no longer processing, or gone).
+void retract_bend_map(const void *p_owner);
+void free_bend_map(); // At the module's end.
 
 } // namespace VegetationMotionBound

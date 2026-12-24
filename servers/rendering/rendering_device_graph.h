@@ -284,6 +284,7 @@ public:
 		uint32_t height = 0;
 		LocalVector<RDD::TextureID> textures;
 		LocalVector<ResourceTracker *> trackers;
+		LocalVector<uint32_t> texel_bytes; // Of each attachment, all samples and layers. For the pass census.
 		HashMap<uint64_t, FramebufferStorage> storage_map;
 		void *render_pass_creation_user_data = nullptr;
 	};
@@ -321,6 +322,9 @@ public:
 		// semaphores. async_order lists the groups used this frame in the order they go to the async queue.
 		RDD::CommandPoolID async_pool;
 		RDD::CommandBufferID async_buffers[ASYNC_GROUP_MAX];
+		// The later pieces of the acceleration structure batch's group, each its own submission after async_buffers'.
+		LocalVector<RDD::CommandBufferID> async_batch_buffers;
+		uint32_t async_batch_buffers_used = 0;
 		RDD::SemaphoreID async_fork_semaphores[ASYNC_GROUP_MAX];
 		RDD::SemaphoreID async_join_semaphores[ASYNC_GROUP_MAX];
 		uint8_t async_order[ASYNC_GROUP_MAX] = {};
@@ -454,6 +458,8 @@ private:
 	struct RecordedAccelerationStructureBuildBatchCommand : RecordedCommand {
 		uint32_t build_count = 0;
 		bool async_compute = false; // May run on the async compute queue (see set_async_compute).
+		bool new_submission = false; // The next piece of the batch before it: it begins a queue submission of its own.
+		bool divided = false; // A piece of a divided batch, the first one included.
 
 		_FORCE_INLINE_ RecordedAccelerationStructureBuild *builds() {
 			return reinterpret_cast<RecordedAccelerationStructureBuild *>(&this[1]);
@@ -950,6 +956,7 @@ private:
 	LocalVector<Color> command_label_colors;
 	LocalVector<uint32_t> command_label_offsets;
 	int32_t command_label_index = -1;
+	LocalVector<int32_t> command_label_stack; // The labels around the current one.
 	String unlabelled_list_name; // The current compute list's shader, while no label is open (name_compute_list).
 	DrawInstructionList draw_instruction_list;
 	ComputeInstructionList compute_instruction_list;
@@ -959,6 +966,10 @@ private:
 	LocalVector<RecordedCommandListNode> command_list_nodes;
 	LocalVector<RecordedSliceListNode> read_slice_list_nodes;
 	LocalVector<RecordedSliceListNode> write_slice_list_nodes;
+	// Discardable attachments (and their parents) drawn to by the graph being recorded, and those a graph flushed in the
+	// middle of this frame stored: see carry_discardable_attachments(). Compared, never read through: they may be freed.
+	LocalVector<const ResourceTracker *> discardable_attachments;
+	HashSet<const ResourceTracker *> carried_attachments;
 	int32_t command_timestamp_index = -1;
 	int32_t command_synchronization_index = -1;
 	LocalVector<int32_t> frame_compute_list_commands; // Compute lists recorded this frame, waited on by ray tracing lists.
@@ -986,6 +997,7 @@ private:
 	int8_t async_scope = -1; // Group that commands recorded now may join (set_async_scope), -1 for none.
 	bool engine_order = true; // Order each level's commands for the fewest engine class changes (set_engine_order).
 	bool async_fill = false; // Move main queue commands with slack beside the async groups (set_async_fill).
+	bool async_builds_beside_draws = false; // Structure builds with no draw beside them stay on the main queue (set_async_builds_beside_draws).
 	bool async_quiet = false; // Keep main queue copies and dispatches out of the async windows (set_async_quiet).
 	// Frame overlap (async-frame-overlap.md): async groups with no main queue producer start at the previous frame's
 	// tail (mark_frame_tail: before the upscale and Ray Reconstruction), beside that tail, when they touch nothing it
@@ -993,6 +1005,8 @@ private:
 	// group's commands.
 	bool frame_overlap = false;
 	int32_t frame_tail_command_index = -1;
+	uint32_t batch_pieces = 0; // Commands of this frame with RecordedAccelerationStructureBuildBatchCommand::new_submission.
+	uint32_t divided_batches = 0; // Recorded in this frame.
 	uint32_t tracker_set_current = 0;
 	HashSet<ResourceTracker *> tail_trackers[2];
 	HashSet<ResourceTracker *> group_trackers[2][ASYNC_GROUP_MAX];
@@ -1049,7 +1063,9 @@ private:
 	bool stats_critical_chains = false;
 	// Pass census (RD_PASS_CENSUS=N): per labelled pass (labels need --gpu-markers), the draw and compute lists,
 	// direct and indirect draws, dispatches, pipeline binds and pipeline barrier calls recorded, printed every N frames
-	// as a per-frame mean. Finds where a front-end bound frame spends its commands.
+	// as a per-frame mean. Finds where a front-end bound frame spends its commands. Also the bytes of the attachments each
+	// pass loads and stores, which is what a tile based GPU moves between its tiles and main memory (textures, geometry and
+	// compute come on top).
 	struct CensusRow {
 		uint64_t lists = 0;
 		uint64_t draws = 0;
@@ -1059,6 +1075,9 @@ private:
 		uint64_t pipeline_binds = 0;
 		uint64_t barrier_calls = 0;
 		uint64_t full_barrier_calls = 0;
+		uint64_t threads = 0; // Of direct dispatches.
+		uint64_t load_bytes = 0; // Attachments read into and written out of tile memory: on a phone, traffic to main memory.
+		uint64_t store_bytes = 0;
 	};
 	uint32_t census_period = 0;
 	uint32_t census_frames = 0;
@@ -1067,6 +1086,7 @@ private:
 	CensusRow census_list; // The draw or compute list being recorded.
 	String _census_label(int32_t p_label_index) const;
 	void _census_add_list(bool p_compute);
+	void _census_add_attachments();
 	void _census_print();
 	uint64_t stats_frames = 0;
 	uint64_t stats_planned_frames = 0;
@@ -1076,6 +1096,7 @@ private:
 	uint64_t stats_async_scope_missed = 0; // Frames with an async scope whose group stayed on the main queue.
 	uint64_t stats_async_scope_levels = 0; // Main queue levels between the scope group's fork and join, summed.
 	uint64_t stats_levels = 0; // Main queue levels of the frames with the scope group, summed.
+	uint64_t stats_builds_kept = 0; // Frames whose structure builds stayed on the main queue (async_builds_beside_draws).
 	uint64_t stats_quiet_levels = 0; // Main queue levels a fork was moved past (async_quiet), summed.
 	uint64_t stats_fill_moved = 0; // Main queue commands moved beside an async group (async_fill), summed.
 	uint64_t stats_lighting_frames = 0; // Frames whose fog or screen-space group ran on the async queue.
@@ -1192,6 +1213,8 @@ public:
 	// dispatch work as few times as it can (each change is a wait for idle on NVIDIA before Blackwell).
 	void set_engine_order(bool p_enabled) { engine_order = p_enabled; }
 	void set_async_quiet(bool p_enabled) { async_quiet = p_enabled; }
+	// Structure builds go to the async queue only in a frame whose main queue has draws to run beside them (frame-graph.md).
+	void set_async_builds_beside_draws(bool p_enabled) { async_builds_beside_draws = p_enabled; }
 	void set_frame_overlap(bool p_enabled) { frame_overlap = p_enabled; }
 	bool is_frame_overlap_enabled() const { return frame_overlap; }
 	// Where the frame's tail begins (the first call of a frame counts).
@@ -1210,6 +1233,7 @@ public:
 	// p_critical_chains (RD_GRAPH_STATS=3): also print, for the first ray trace and the frame's last level, the chain
 	// of commands each waits for last (at each step the predecessor on the highest level), to find false waits.
 	void set_pass_census(uint32_t p_period) { census_period = p_period; }
+	void census_add_threads(uint64_t p_threads) { census_list.threads += p_threads; }
 	void set_stats_logging(bool p_enabled, bool p_overlap_details = false, bool p_critical_chains = false) {
 		stats_logging = p_enabled;
 		stats_overlap_details = p_enabled && p_overlap_details;
@@ -1226,7 +1250,9 @@ public:
 	void add_blas_build(RDD::AccelerationStructureID p_blas, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
 	void add_blas_update(RDD::AccelerationStructureID p_blas, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
 	void add_tlas_build(RDD::AccelerationStructureID p_tlas, RDD::BufferID p_scratch_buffer, RDD::BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
-	void add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds, bool p_async_compute = false);
+	// p_piece_starts: where to divide the builds, in order. Each piece goes to its queue as a submission of its own, so that
+	// an operating system that limits how long one may run (2 s on Windows) counts each by itself.
+	void add_acceleration_structure_build_batch(VectorView<RecordedAccelerationStructureBuild> p_builds, bool p_async_compute = false, VectorView<uint32_t> p_piece_starts = VectorView<uint32_t>());
 	void add_full_barrier();
 	// The inputs are read and the micromap's storage written; the driver adds the barriers the micromap stage needs.
 	void add_micromap_build(const RDD::MicromapBuild &p_build, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
@@ -1304,6 +1330,10 @@ public:
 	void name_compute_list(const String &p_shader_name);
 	void begin_label(const Span<char> &p_label_name, const Color &p_color);
 	void end_label();
+	// Before end(), when the frame goes on in another graph: its passes may read what this one drew, which this one can't
+	// see. Discardable attachments are stored, and loaded by the next pass that draws to them.
+	void carry_discardable_attachments();
+	void clear_carried_attachments() { carried_attachments.clear(); }
 	void end(bool p_reorder_commands, bool p_full_barriers, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool);
 	static ResourceTracker *resource_tracker_create();
 	static void resource_tracker_free(ResourceTracker *p_tracker);

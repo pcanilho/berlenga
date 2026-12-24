@@ -70,10 +70,19 @@ protected:
 	RendererRD::Luminance *luminance = nullptr;
 	RendererRD::SMAA *smaa = nullptr;
 	RendererRD::ToneMapper *tone_mapper = nullptr;
+
+	// The clouds' sky visibility and optical depth for the scene shaders (cloud_sky_inc.glsl), from the
+	// weather_cloud_sky_map and weather_cloud_sky_rect shader globals. _update_cloud_sky() brings the buffer up to date and
+	// returns the map: white, with the buffer off, without one.
+	RID cloud_sky_buffer;
+	float cloud_sky_data[8] = {};
+	static RID _cloud_sky_texture(float r_data[8]);
+	RID _update_cloud_sky();
 	RendererRD::FSR *fsr = nullptr;
 	RendererRD::GSR *gsr = nullptr;
 	RendererRD::VRS *vrs = nullptr;
 	RendererRD::SmokeShadow *smoke_shadow = nullptr; // docs/ideas/smoke-shadows-six-way.md
+	RID render_scenario; // set_render_scenario()
 	const SmokeShadowCaster *smoke_shadow_casters = nullptr; // set_smoke_shadow_casters(), for the next render_scene()
 	uint32_t smoke_shadow_caster_count = 0;
 	RendererRD::Resolve *resolve_effects = nullptr;
@@ -93,7 +102,9 @@ protected:
 
 	virtual RendererRD::ForwardIDStorage *create_forward_id_storage() { return memnew(RendererRD::ForwardIDStorage); }
 
-	void _update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers);
+	// p_adaptive_full_rate: an Adaptive viewport shades this frame at 1x1 (path traced frames: only overlays rasterize).
+	void _update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_adaptive_full_rate = false);
+	void _vrs_adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, bool p_internal, bool p_temporal_upscale);
 
 	virtual void setup_render_buffer_data(Ref<RenderSceneBuffersRD> p_render_buffers) = 0;
 
@@ -106,7 +117,8 @@ protected:
 	virtual void _render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) = 0;
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) = 0;
 	virtual void _render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) = 0;
-	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) = 0;
+	// False when something in it had no buffers to be drawn from yet (rendering/streaming/release_mesh_buffers).
+	virtual bool _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) = 0;
 
 	void _debug_sdfgi_probes(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_framebuffer, uint32_t p_view_count, const Projection *p_camera_with_transforms);
 
@@ -118,6 +130,7 @@ protected:
 
 	bool _compositor_effects_has_flag(const RenderDataRD *p_render_data, RSE::CompositorEffectFlags p_flag, RSE::CompositorEffectCallbackType p_callback_type = RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY);
 	bool _has_compositor_effect(RSE::CompositorEffectCallbackType p_callback_type, const RenderDataRD *p_render_data);
+	bool _compositor_effects_hold_render_size(const RenderDataRD *p_render_data);
 	void _process_compositor_effects(RSE::CompositorEffectCallbackType p_callback_type, const RenderDataRD *p_render_data);
 	void _render_buffers_ensure_screen_texture(const RenderDataRD *p_render_data);
 	void _render_buffers_copy_screen_texture(const RenderDataRD *p_render_data);
@@ -214,6 +227,8 @@ public:
 	virtual void sky_set_material(RID p_sky, RID p_material) override;
 	virtual void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height) override;
 	virtual Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size) override;
+	virtual void shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) override;
+	virtual void shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) override;
 	virtual void sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback) override;
 
 	/* ENVIRONMENT API */
@@ -260,6 +275,8 @@ public:
 
 	/* render buffers */
 	virtual RD::DataFormat _render_buffers_get_preferred_color_format();
+	virtual RD::DataFormat _render_buffers_get_alpha_color_format(); // Transparent viewports, display-encoded colors.
+	virtual RD::DataFormat _render_buffers_get_map_color_format(); // The sky's radiance map and the reflection probes: light, no alpha.
 	virtual bool _render_buffers_can_be_storage();
 	virtual Ref<RenderSceneBuffers> render_buffers_create() override;
 	virtual void gi_set_use_half_resolution(bool p_enable) override;
@@ -268,6 +285,7 @@ public:
 
 	virtual void base_uniforms_changed() = 0;
 
+	virtual void set_render_scenario(RID p_scenario) override { render_scenario = p_scenario; }
 	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) override {
 		smoke_shadow_casters = p_casters;
 		smoke_shadow_caster_count = p_count;
@@ -276,7 +294,7 @@ public:
 
 	virtual void render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, bool p_bake_pass = false) override;
 
-	virtual void render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) override;
+	virtual bool render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) override;
 	virtual bool render_particle_collider_heightfield_cached(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_still, bool p_draw_still, const PagedArray<RenderGeometryInstance *> &p_moving, bool p_had_moving) override;
 
 	virtual void set_scene_pass(uint64_t p_pass) override {
@@ -367,6 +385,8 @@ public:
 		return volumetric_fog_noise_texture;
 	}
 	int get_roughness_layers() const;
+	static String get_setting_defines(); // Those of the scene shaders that follow project settings.
+	static String get_radiance_array_define();
 	bool is_using_radiance_octmap_array() const;
 
 	virtual TypedArray<Image> bake_render_uv2(RID p_base, const TypedArray<RID> &p_material_overrides, const Size2i &p_image_size) override;
@@ -374,6 +394,24 @@ public:
 
 	virtual bool free(RID p_rid) override;
 
+private:
+	struct PendingReplacement {
+		RID shader;
+		RID replaced_shader;
+		RID mesh; // instead of replaced_shader: what p_shader is to draw, nothing of it drawn yet
+		bool traced = false; // whether a path traced view traces it, or only draws it over
+		Callable callback;
+	};
+	LocalVector<PendingReplacement> shader_replacements;
+	void _update_shader_replacements();
+
+protected:
+	// Whether what p_replaced_shader draws could be drawn with p_shader from the next frame on without
+	// waiting for a compilation. Starts the ones it finds missing, and never waits itself.
+	virtual bool _shader_replacement_ready(RID p_shader, RID p_replaced_shader) { return true; }
+	virtual bool _shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) { return true; } // the same for a mesh not drawn yet
+
+public:
 	virtual void update() override;
 
 	virtual void set_debug_draw_mode(RSE::ViewportDebugDraw p_debug_draw) override;

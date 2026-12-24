@@ -52,3 +52,31 @@ about 320 times a frame, and asked the server for each.
   Linux, script lines everywhere). `tools/server_sync_check.py` fails when settled frames make any; the Precheck runs it
   on the meadow, headless.
 - A headless run covers the callers but not their cost: the dummy renderer answers at once.
+
+## Bend map sent every frame beside a river (23 Dec)
+
+`FRAME_CPU_NODES` (with `BERLENGA_FRAME_CPU_STATS=N`) names the 24 costliest nodes of the process and physics steps. In
+the settled valley (headless, main thread sampled for 8 s) the grass fields took about a third of the main thread, and
+56% of that was the trample step, with nothing moving through the grass. Two causes:
+
+- A river's current holds blades down (`WaterCurrentBend`), so the field stays active and its 128 x 128 map was encoded
+  and uploaded every frame, though a steady current gives the same map.
+- A blade springs back by a half-life, so it never quite reached upright. It kept the map "changed", which also redraws
+  the cached shadows over it. The current also left a blade up to 0.001 short of its bend before setting it again.
+
+Now a blade under a thousandth of its length stands, the current sets every blade it holds each step, and the map is
+encoded and sent only when it differs. The upload fell from 25% to 8% of the grass's time and the trample step from 56%
+to 36%. The wind reads for lodging (`_lodge_rows`) are now the larger part.
+
+## A full budget of leaves (24 Dec 2026)
+
+In a 7 m/s wind the meadow sheds 300 to 570 leaves a step into a budget of 12,000 that is already full. For each, the
+step went over every leaf to find the one to give up: the one that has lain longest, or with none lying the farthest
+from the camera. That was 8 to 14 ms of a 14 to 21 ms step on a cloud core, the largest single function of the frame.
+
+- The order is kept in two binary heaps (Williams, "Algorithm 232: Heapsort", 1964: a priority queue), made at a step's
+  first spawn over the budget and dropped at its end, because the leaves move between steps. A tie goes to the lowest
+  index, as before.
+- `WeatherMap3D` read two of the season's values by building its whole Dictionary every step; it reads the state now.
+
+Checked with both searches in one process: 880,000 leaves given up, 71,000 of them lying ones, the same leaf each time.

@@ -68,8 +68,15 @@ time (nothing binary in the repository) and writes `heights.r32`, `classes.png`,
 - Roads: swissTLM3D carriageways only ("6m Road" class and wider), widths measured across each axis on the photo.
 - Paint: white and yellow parts of the 10 cm photo on the carriageway, thinned to centre lines; 0.08-0.6 m wide and at
   least 1 m long (VSS SN 640 850 line widths), which drops pale riprap stones and pedestrians.
-- Breaklines: ground steps over 0.8 m per sample, away from buildings and off the lake bed, traced along each
-  skeleton's longest path; at least 0.6 m between top and foot.
+- Breaklines: chains of samples steeper than 39 degrees, away from buildings and off the lake bed, traced along each
+  skeleton's longest path, kept only where they have a wall's shape. Walls are mapped from lidar as edges on a terrain
+  model with the ground's own slope taken out, then sorted by shape (Iglseder et al. 2026, Landscape Ecology 41, dry
+  stone walls of the Wachau). Here: a step of at least 0.6 m beyond the slope either side, most of it (0.62) within
+  1 m, and a top edge smooth to 0.28 m over 20 m stretches. The first version kept every steep chain, so at Lac de Joux slopes and cliffs
+  stood as concrete walls: 422 lines, 15.0 km. The rule keeps 53, 1.4 km, along the railway, roads, tracks and houses;
+  in the two parts compared with the 1:10,000 national map it keeps none of the cliffs drawn there. It can miss a wall
+  whose face the 0.5 m grid has smeared into a bank, and it still takes an even, upright rock face for one. Data
+  imported with the first version keeps its 422 lines until it is imported again.
 - Lawn: GrassField3D on the grass class only (sealed classes carry no plants), mown 4-10 cm.
 
 Open at Ouchy: species beyond lime (cedar, sequoia: the trees thread), swissBUILDINGS3D, the far ring (Copernicus DEM),
@@ -132,14 +139,28 @@ Risoud ridge. A 2 km box ends just behind the far shore, which then reads as an 
   border would have to stand 1,261 to 1,535 m high, depending on the bearing, to show over it. French heights were not
   checked.
 
+## The light (23 Dec)
+
+The first frames had a sun typed in by hand, 40 degrees up in the north-east, where it never stands in Switzerland, and
+a plain gradient for a sky. `_light()` in the bench now takes both from the place:
+
+- Sun: `SkyClock` (Meeus) at the box's own latitude and longitude, from its LV95 centre by swisstopo's approximate
+  formulas. On 1 July at 09:30 it stands 35.5 degrees up at azimuth 93, from the right and a little behind this view, so
+  the far shore and the hay rows are lit across. Exposed as an incident meter would.
+- Sky: `WeatherMap3D` and `WeatherSkyMaterial`, fair-weather cumulus over 0.3 of the sky (2 to 3 oktas). The map puts
+  the base at the air's condensation level, 125 m per degree between temperature and dew point (Lawrence 2005, Bull. Am.
+  Meteorol. Soc. 86:225): 997 m over the lake for 17 C at 60% humidity. `cloud_base_height` stays at its default: it is
+  the base in the default air, so a base worked out for this air and set there counts the dryness twice (472 m). The
+  temperature, humidity and cover are chosen for a fair morning, not measured.
+- Clouds: every pixel drawn each frame (`cloud_reprojection` off). With it on, near cumulus smeared and kept a dotted
+  fringe after 160 frames, at 1/60 s a frame too, and were nearly clean with the weather frozen: the clear sky beside a
+  cloud stood still while the cloud moved into it. Fixed in the sky by #807; the switch can go once that is in.
+
 Open:
 
 - Far trees: the bench streams whole trees within 300 m and leaves the rest to the field's far trees, which stand at the
-  surveyed places with PR 695 (347,898 in this view). Stand-grown crowns are still cut away at that distance: the impostor
-  discards below half cover, and a thin crown has almost no texel above it. A per-pixel noise threshold in its place, as a
-  probe, brought the forest back along the hills. Handed to the vegetation work.
-- Whole conifers within 300 m thinned to specks in the first frames: the bench drew one sample a pixel. It now uses 8x
-  multisampling, as the trees bench does. The hero frame has not been drawn again with it yet.
+  surveyed places (PR 695, 353,000 in this view). Thin crowns used to vanish there; with the fix on main the hills are
+  closed forest, with the surveyed clearing, its houses and the limestone cliff showing.
 - Buildings: `swisstopo_buildings.py` brings in swissBUILDINGS3D 2.0 (1,724 in the backdrop box, roofs coloured from the
   photo, walls one plain render because the photo does not show them). About 30 stand on the far shore in this view.
 - Against ground-level photos of the shore (torpille.ch, Les Bioux and L'Abbaye, August 2023; comparison only): the beach
