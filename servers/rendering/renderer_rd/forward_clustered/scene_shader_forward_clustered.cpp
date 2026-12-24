@@ -1057,7 +1057,9 @@ SceneShaderForwardClustered::ShaderData::~ShaderData() {
 		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
 		shader_list_element.remove_from_list();
 	}
-	SceneShaderForwardClustered::singleton->instance_state_pass.free_program(instance_state);
+	if (SceneShaderForwardClustered::singleton) {
+		SceneShaderForwardClustered::singleton->instance_state_pass.free_program(instance_state);
+	}
 	_free_visibility_resolve();
 
 	if (version.is_valid()) {

@@ -567,7 +567,9 @@ SceneShaderForwardMobile::ShaderData::~ShaderData() {
 		ERR_FAIL_NULL(SceneShaderForwardMobile::singleton);
 		SceneShaderForwardMobile::singleton->shader.version_free(version);
 	}
-	SceneShaderForwardMobile::singleton->instance_state_pass.free_program(instance_state);
+	if (SceneShaderForwardMobile::singleton) {
+		SceneShaderForwardMobile::singleton->instance_state_pass.free_program(instance_state);
+	}
 }
 
 RendererRD::MaterialStorage::ShaderData *SceneShaderForwardMobile::_create_shader_func() {
