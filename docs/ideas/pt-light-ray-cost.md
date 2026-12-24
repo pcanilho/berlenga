@@ -153,6 +153,28 @@ Lavapipe, a synthetic gorge at 640x360, 1 sample a pixel, 2 bounces, undenoised,
 The sunlit ground's noise goes up, to a quarter of what the shade has and the denoiser takes already. The 4090 decides
 what it saves and whether the denoised picture shows it.
 
+### Measured on the RTX 4090 (24 Dec, `017e5b68`, valley from above, 1920x1080 for 2560x1440, medians)
+
+| Shot | On | Off |
+|---|---|---|
+| Whole trace, first pair | 49.95 ms | 51.18 ms |
+| Whole trace, second pair | 50.46 ms | 50.79 ms |
+| Camera pass of the split trace | 25.93 ms | 27.14 ms |
+| Whole trace without sky light sampling | | 44.20 ms |
+
+- It saves 0.8 ms of the whole trace, inside the 2 ms drift the job allows, and 1.2 ms of the camera pass.
+- The pictures match: on against off is 44.7 to 45.0 dB, on against on 44.8 dB and off against off 45.0 dB. Fine noise in
+  64-pixel tiles is 0.7% higher at the median. No blotches: averaged over 32 pixels, on and off differ by at most 1.3 of
+  255, as two shots with it off do. It stays on.
+- 5 to 6 ms of the 6.8 ms sky light sampling costs is left, more than the rays that are left should need. Two likely
+  reasons, neither measured: much of this view is in shade, where every point keeps its ray, and pixels traced in one
+  group wait for each other, so the group pays for a ray if any of its pixels traces one.
+- **Next:** collect the rays that are left and trace them in a pass of their own, so no pixel waits for one it doesn't
+  need (the wavefront layout: Laine, Karras and Aila, "Megakernels Considered Harmful", 2013). The split path core's
+  finish pass is the place for it. First count the rays traced per frame in this view, so the gain is known before it is
+  built. The newest related work found aims elsewhere: "Variable Rate Ray Tracing in Call of Duty: Modern Warfare 4"
+  (SIGGRAPH Advances 2026) moves whole rays between pixels by how steady their history is, for its own denoiser.
+
 ## Next levers, in order
 
 1. **Shadow transmittance roulette default** (PR 551, built): A9 M1 -14 to -16 % trace. Its flip is the default-flips
