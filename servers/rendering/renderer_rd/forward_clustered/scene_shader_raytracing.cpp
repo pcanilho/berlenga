@@ -3230,6 +3230,7 @@ uint32_t SceneShaderRaytracing::get_sbt_run(Span<uint32_t> p_slots) {
 		return equal ? RT_SBT_SLOTS + found->begin : UINT32_MAX;
 	}
 	if (sbt_run_slots.size() + count > RT_SBT_RUN_SLOTS) {
+		WARN_PRINT_ONCE(vformat("Path tracing: the hit table has no room for more mixes of materials in one object (%d lists). New ones are traced as an object a part, which is slower.", sbt_runs.size()));
 		return UINT32_MAX;
 	}
 	SBTRun run;
