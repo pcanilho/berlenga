@@ -7151,14 +7151,17 @@ float PhysXWaterSurface3D::wave_runup(float p_height, float p_period, float p_sl
 // The run-up of the highest storm of the last year on a beach of this slope; r_lately: one that came during play.
 float PhysXWaterSurface3D::_storm_runup(float p_slope, bool &r_lately) const {
 	// The year's storm: storm_wave_ratio times the waves the shore gets now (its fetch caps a lake's).
-	const float h_now = sea_wave_h >= 0.0f ? sea_wave_h : swell_height / Math::SQRT2;
+	// Enclosed water has no swell from outside: its own wind sea's height and its short period.
+	const bool enclosed = surface_mesh.is_valid();
+	const float h_now = sea_wave_h >= 0.0f ? sea_wave_h : (enclosed ? _shore_height() : swell_height / Math::SQRT2);
+	const float period = enclosed ? _shore_period() : swell_period;
 	const float h0 = h_now * storm_wave_ratio;
 	r_lately = sea_storm_h > h0 && flood_clock - sea_storm_t < 365.0;
 	if (r_lately) {
-		return wave_runup(sea_storm_h, swell_period * Math::sqrt(sea_storm_h / MAX(h_now, 0.01f)), p_slope);
+		return wave_runup(sea_storm_h, period * Math::sqrt(sea_storm_h / MAX(h_now, 0.01f)), p_slope);
 	}
 	// Storm seas keep their steepness (about 1 in 25 offshore), so the period grows as the square root of the height.
-	return wave_runup(h0, swell_period * Math::sqrt(storm_wave_ratio), p_slope);
+	return wave_runup(h0, period * Math::sqrt(storm_wave_ratio), p_slope);
 }
 
 // The mark on the steepest beach, or the gentlest: wave_runup() grows with the slope in each of its two ranges.
@@ -7173,6 +7176,92 @@ float PhysXWaterSurface3D::contract_water_high_water_top() const {
 	return Math::is_finite(flood_season) ? MAX(flood_season, flood_storm) : -Math::INF;
 }
 
+// Distance of each ripple cell from the footprint: a vector distance transform (Danielsson 1980), two sweeps.
+void PhysXWaterSurface3D::_build_shore_reach() {
+	ShoreReach reach;
+	const int n = grid_resolution;
+	if (footprint_mask.size() == n * n) {
+		reach.n = n;
+		reach.cell = active_domain_size / (real_t)n;
+		reach.lo = grid_center - active_domain_size * 0.5f;
+		LocalVector<Vector2> to; // cells to the nearest one on the water
+		to.resize(n * n);
+		for (int i = 0; i < n * n; i++) {
+			to[i] = footprint_mask[i] ? Vector2() : Vector2(1e4f, 1e4f);
+		}
+		auto take = [&](int p_x, int p_z, int p_dx, int p_dz) {
+			const int x = p_x + p_dx;
+			const int z = p_z + p_dz;
+			if (x < 0 || z < 0 || x >= n || z >= n) {
+				return;
+			}
+			const Vector2 v = to[z * n + x] + Vector2(p_dx, p_dz);
+			if (v.length_squared() < to[p_z * n + p_x].length_squared()) {
+				to[p_z * n + p_x] = v;
+			}
+		};
+		for (int sweep = 0; sweep < 2; sweep++) {
+			const int s = sweep == 0 ? 1 : -1;
+			for (int k = 0; k < n; k++) {
+				const int z = s > 0 ? k : n - 1 - k;
+				for (int j = 0; j < n; j++) {
+					const int x = s > 0 ? j : n - 1 - j;
+					take(x, z, -s, 0);
+					take(x, z, 0, -s);
+					take(x, z, -s, -s);
+					take(x, z, s, -s);
+				}
+				for (int j = n - 1; j >= 0; j--) {
+					take(s > 0 ? j : n - 1 - j, z, s, 0);
+				}
+			}
+		}
+		reach.away.resize(n * n);
+		float *w = reach.away.ptrw();
+		for (int i = 0; i < n * n; i++) {
+			// The shore runs somewhere in the first dry cell: that one still counts as at the water.
+			w[i] = MAX(float((to[i] * reach.cell).length()) - float(reach.cell.length()), 0.0f);
+		}
+	}
+	shore_reach_lock.lock();
+	shore_reach = reach;
+	shore_reach_lock.unlock();
+}
+
+// Metres from the outline of enclosed water, 0 on it and on open water.
+float PhysXWaterSurface3D::_outline_distance(const Vector3 &p_world_pos) const {
+	shore_reach_lock.lock();
+	const ShoreReach reach = shore_reach;
+	shore_reach_lock.unlock();
+	if (reach.n == 0) {
+		return 0.0f;
+	}
+	const Vector2 p(p_world_pos.x, p_world_pos.z);
+	const Vector2 hi = reach.lo + reach.cell * reach.n;
+	const Vector2 in = p.clamp(reach.lo, hi);
+	const int x = CLAMP(int((in.x - reach.lo.x) / reach.cell.x), 0, reach.n - 1);
+	const int z = CLAMP(int((in.y - reach.lo.y) / reach.cell.y), 0, reach.n - 1);
+	return reach.away[z * reach.n + x] + float(p.distance_to(in));
+}
+
+// A place enclosed water can't get to: far from its outline, or on ground past the shore lower than the still level,
+// which a rim keeps dry (inundation maps leave out low ground not connected to the water: NOAA, Detailed Method for
+// Mapping Sea Level Rise Inundation, 2017). The square round a high lake also holds the valley below it.
+bool PhysXWaterSurface3D::_off_its_shore(const Vector3 &p_world_pos, float p_away) const {
+	if (p_away <= 0.0f) {
+		return false;
+	}
+	if (p_away > MAX_SHORE) {
+		return true;
+	}
+	const WorldGround *g = WorldContracts::ground();
+	if (g == nullptr || !g->has_provider()) {
+		return false;
+	}
+	const float ground = g->height_at(p_world_pos);
+	return Math::is_finite(ground) && ground < get_global_position().y + water_level - 0.05f;
+}
+
 Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const {
 	const Vector4 none(-Math::INF, -1.0f, 0.0f, 0.0f);
 	if (!p_world_pos.is_finite() || !is_inside_tree()) {
@@ -7183,6 +7272,11 @@ Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const
 		// The sea's strandline: the still level plus the storm's run-up on the beach's slope there, swashing up it.
 		const float reach = MAX(render_extent, 0.5f * MAX(active_domain_size.x, active_domain_size.y));
 		if (Math::abs(p_world_pos.x - grid_center.x) > reach || Math::abs(p_world_pos.z - grid_center.y) > reach) {
+			return none;
+		}
+		// Past the shore of enclosed water only as far as the swash runs up a beach of this slope.
+		const float away = _outline_distance(p_world_pos);
+		if (_off_its_shore(p_world_pos, away)) {
 			return none;
 		}
 		Vector2 up(0.0f, 0.0f);
@@ -7213,10 +7307,16 @@ Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const
 		const float level = get_global_position().y + water_level;
 		bool lately;
 		const float runup = _storm_runup(slope, lately);
+		if (away * MAX(slope, 0.005f) > runup) {
+			return none;
+		}
 		return Vector4(level + runup, lately ? float(flood_clock - sea_storm_t) : float(Math::posmod(doy - storm_day, 365)), up.x, up.y);
 	}
 	if (!Math::is_finite(flood_season) || Math::abs(p_world_pos.x - grid_center.x) > 0.5f * active_domain_size.x ||
 			Math::abs(p_world_pos.z - grid_center.y) > 0.5f * active_domain_size.y) {
+		return none;
+	}
+	if (_off_its_shore(p_world_pos, _outline_distance(p_world_pos))) {
 		return none;
 	}
 	if (Math::is_finite(flood_storm) && flood_storm > flood_season && flood_clock - flood_storm_t < 365.0) {
@@ -9202,6 +9302,7 @@ void PhysXWaterSurface3D::_rebuild() {
 
 	const Vector3 origin = get_global_position();
 	grid_center = Vector2(origin.x, origin.z) + local_center;
+	_build_shore_reach();
 
 	water_material->set_shader_parameter("ripple_domain_size", active_domain_size);
 	water_material->set_shader_parameter("ocean_domain_size", ocean_domain_size);
