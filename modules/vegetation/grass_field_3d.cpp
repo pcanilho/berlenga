@@ -4396,7 +4396,8 @@ void GrassField3D::_fill_end(TileFill *p_job) {
 void GrassField3D::_fill_sweep() {
 	for (uint32_t i = 0; i < fills.size();) {
 		TileFill *job = fills[i];
-		if (job->wanted + FILL_KEEP > fill_clock || job->due > fill_clock || !WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
+		const bool outdated = job->generation != generation;
+		if ((!outdated && (job->wanted + FILL_KEEP > fill_clock || job->due > fill_clock)) || !WorkerThreadPool::get_singleton()->is_task_completed(job->task)) {
 			i++;
 			continue;
 		}
@@ -6279,6 +6280,7 @@ void GrassField3D::_follow_burns(TerrainDataMap3D *p_map) {
 			return; // Still nothing burnt on this map.
 		}
 	} else {
+		_fill_drop(); // The tiles on their way read the ages.
 		burn_seen = fire->get_burn_generation();
 		const float cx = burn_rect.size.x / (burn_nx - 1);
 		const float cz = burn_rect.size.y / (burn_ny - 1);
@@ -7044,10 +7046,22 @@ void GrassField3D::_publish_burn_flush() {
 	material->set_shader_parameter("burn_flush_rect", Vector4(burn_rect.position.x - cell.x * 0.5f, burn_rect.position.y - cell.y * 0.5f, burn_rect.size.x + cell.x, burn_rect.size.y + cell.y));
 }
 
+// The ground under p_area changed: the tiles on their way there read it before, and are started again.
+void GrassField3D::_fill_outdate(const Rect2 &p_area) {
+	for (TileFill *job : fills) {
+		const float size = job->ring ? RING_TILE * float(1 << job->key.z) : tile_size;
+		const Vector2 at = job->ring ? Vector2(job->key.x, job->key.y) : Vector2(job->tile);
+		if (Rect2(at * size, Vector2(size, size)).intersects(p_area, true)) {
+			job->generation = generation - 1;
+		}
+	}
+}
+
 // What stands on the area builds again (stale generation: each is replaced once its successor is built).
 void GrassField3D::_burn_dirty(const Rect2 &p_area) {
 	const float margin = burn_ages.is_empty() ? 4.0f : burn_rect.size.x / (burn_nx - 1) + 0.5f;
 	const Rect2 a = p_area.grow(margin);
+	_fill_outdate(a);
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
 		if (a.intersects(Rect2(Vector2(kv.key) * tile_size, Vector2(tile_size, tile_size)), true)) {
 			kv.value.generation = generation - 1;
@@ -10173,6 +10187,7 @@ void GrassField3D::_follow_holes(TerrainDataMap3D *p_map) {
 void GrassField3D::_rings_changed(const Rect2 &p_area) {
 	// A ring tile's path tracing stand-in reads the columns past its border too: a metre more.
 	const Rect2 blades = p_area.grow(1.0f);
+	_fill_outdate(blades);
 	for (KeyValue<Vector3i, RingTile> &kv : ring_tiles) {
 		const float size = RING_TILE * float(1 << kv.key.z);
 		if (Rect2(kv.key.x * size, kv.key.y * size, size, size).intersects(blades)) {
@@ -10382,6 +10397,10 @@ bool GrassField3D::_follow_mounds() {
 void GrassField3D::_stale_tiles_over(const PackedVector4Array &p_discs) {
 	if (p_discs.is_empty()) {
 		return;
+	}
+	for (const Vector4 &d : p_discs) {
+		const float r = d.w + OBSTACLE_MARGIN;
+		_fill_outdate(Rect2(d.x - r, d.z - r, 2.0f * r, 2.0f * r));
 	}
 	for (KeyValue<Vector2i, Tile> &kv : tiles) {
 		const Rect2 rect(kv.key.x * tile_size, kv.key.y * tile_size, tile_size, tile_size);

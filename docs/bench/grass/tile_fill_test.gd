@@ -6,7 +6,9 @@ extends SceneTree
 # 2. A tile's old blades stay until its new ones are there: one shown at both ends of a move is shown all the way.
 # 3. Every stop settles within SETTLE_MOST updates: tiles the workers have not finished when due come when ready, the old
 #    ones shown until then, so two walks need not take the same number.
-# 4. A map baked again on the way leaves the same blades; a field, its map or its canopy freed with tiles on their way does no harm.
+# 4. What changes in play while tiles are on their way (a burn, a keep-out area, stones, a worn path) leaves the same blades
+#    as in a field that never has any on their way.
+# 5. A map baked again on the way leaves the same blades; a field, its map or its canopy freed with tiles on their way does no harm.
 # Prints PASS/FAIL lines and quits.
 
 const SETTLE_MOST := 120
@@ -117,6 +119,77 @@ func walk(g: GrassField3D, bakes := false) -> Array:
 	return got
 
 
+# The ground changes one and three updates after the camera has come to it, with its tiles on their way; the
+# tiles once settled, and the same once the change is gone.
+func change(at_once: bool, make: Callable) -> Array:
+	var got := []
+	for late in [1, 3]:
+		cam.position = STOPS[0]
+		var g := make_field(at_once)
+		await settle(g)
+		cam.position = STOPS[2]
+		for i in late:
+			await process_frame
+		var undo: Callable = make.call(g)
+		await settle(g)
+		got.append(tiles(g))
+		cam.position = STOPS[1]
+		for i in late:
+			await process_frame
+		undo.call()
+		await settle(g)
+		got.append(tiles(g))
+		g.free()
+	return got
+
+
+# Until nothing has been built for a second: a burn is looked for a few times a second.
+func settle(g: GrassField3D) -> void:
+	var builds := g.get_tile_builds()
+	var since := Time.get_ticks_msec()
+	var quiet := 0
+	while quiet < 40 or Time.get_ticks_msec() - since < 1000:
+		await process_frame
+		quiet += 1
+		if g.get_tile_builds() != builds:
+			builds = g.get_tile_builds()
+			since = Time.get_ticks_msec()
+			quiet = 0
+	RenderingServer.force_draw(false)
+
+
+func scar(_g: GrassField3D) -> Callable:
+	var s := WorldBurnScar3D.new()
+	s.age_years = 0.04
+	s.size = Vector2(50, 50)
+	s.position = Vector3(STOPS[2].x, 0.0, STOPS[2].z)
+	root.add_child(s)
+	return func() -> void: s.free()
+
+
+func keep_out(_g: GrassField3D) -> Callable:
+	var s := WorldExclusion3D.new()
+	s.kinds = WorldExclusion3D.KIND_GRASS
+	s.size = Vector2(50, 50)
+	s.position = Vector3(STOPS[2].x, 0.0, STOPS[2].z)
+	root.add_child(s)
+	return func() -> void: s.free()
+
+
+func stones(g: GrassField3D) -> Callable:
+	var was := g.obstacles
+	var more := was.duplicate()
+	for i in 200:
+		more.append(Vector4(STOPS[2].x + fmod(i * 7.7, 50.0) - 25.0, 0.0, STOPS[2].z + fmod(i * 11.3, 50.0) - 25.0, 1.0))
+	g.obstacles = more
+	return func() -> void: g.obstacles = was
+
+
+func path(g: GrassField3D) -> Callable:
+	g.paths = [{"points": PackedVector3Array([STOPS[2] - Vector3(30, 0, 0), STOPS[2] + Vector3(30, 0, 0)]), "width": 3.0, "passes": 3000.0}]
+	return func() -> void: g.paths = []
+
+
 func run() -> void:
 	make_map()
 	var a := make_field(true)
@@ -167,10 +240,25 @@ func run() -> void:
 		most = maxi(most, maxi(workers[i].updates, again[i].updates))
 	check("every stop settles within %d updates" % SETTLE_MOST, most <= SETTLE_MOST, most)
 
+	c.free()
+	for kind in ["scar", "keep_out", "stones", "path"]:
+		var make := Callable(self, kind)
+		var x: Array = await change(true, make)
+		var y: Array = await change(false, make)
+		var old := 0
+		var where := PackedStringArray()
+		for i in x.size():
+			for k in x[i]:
+				if not y[i].has(k) or y[i][k] != x[i][k]:
+					old += 1
+					if where.size() < 6:
+						where.append("%d:%s" % [i, k])
+		check("%s: it changes the blades" % kind, x[0] != x[1] and x[0].size() > 40, x[0].size())
+		check("%s that comes and goes with tiles on their way: tiles with other blades" % kind, old == 0, [old, where])
+
 	# The map baked again and again while tiles are on their way: a bake replaces the arrays the workers read.
 	var bakes := [0]
 	map.baked.connect(func() -> void: bakes[0] += 1)
-	c.free()
 	cam.position = STOPS[0]
 	c = make_field(false) # as the first two: what a field keeps of its last stops is part of its state
 	var rebaked: Array = await walk(c, true)
