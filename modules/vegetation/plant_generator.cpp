@@ -8528,11 +8528,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v46"; // v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v53"; // v53: an instance's state holds its mean bend and the sway's envelope, leaf motion under half a pixel left out of shadows and last frame's pose; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v43"; // v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v50"; // v50: as sets v53; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -9150,25 +9150,53 @@ float plant_sway_amp(float ws) {
 	return min(res * resp, 0.6); // A guard: a third of the way to flat.
 }
 
+// The sway at a time, the part every organ of a plant shares: how far it rocks along and across the wind (rad).
+// On top of the mean lean, each organ rocks as a damped oscillator at its own measured natural frequency (sway_hz,
+// sway_damping: see PlantGenerator::_sway_of()), driven by the turbulence (plant_sway_amp()), as two waves at
+// f0 (1 -+ zeta) whose beating is the lightly damped plant's gusty envelope. Across the wind about half as much as
+// along it (Moore and Maguire 2004). The two waves' sum is written as its slow envelope, here, times one wave at their
+// mean rate, in plant_wind_lean().
+vec2 plant_sway_envelope(float ws, float time) {
+	float t = time * 6.2831853 * sway_hz * sway_damping;
+	return plant_sway_amp(ws) * vec2(2.0 * cos(t + 1.05), cos(0.75 * t - 0.45));
+}
+
+// The lean (rad, along the plant's x and z) of an organ whose foot is at org (world xz) in the wind wl (the plant's
+// frame): the mean bend and the sway, env from plant_sway_envelope().
+vec2 plant_wind_lean(vec2 wl, vec2 org, float time, vec2 env, float bend) {
+	float ws = length(wl);
+	if (ws <= 1e-4) {
+		return vec2(0.0);
+	}
+	vec2 wd = wl / ws;
+	float ph = fract(sin(dot(org, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+	float t = time * 6.2831853 * sway_hz;
+	float along = env.x * cos(t + 1.05 + ph);
+	float acr = env.y * cos(t * (1.0 + 0.05 * sway_damping) + 0.85 + 1.7 * ph);
+	return wd * (bend + along) + vec2(-wd.y, wd.x) * acr;
+}
+
 // Once per plant per frame, in compute (docs/ideas/gpu-driven-plants.md): everything vertex() reads at the plant's
 // root, so no vertex works it out again in every pass. The same formulas as vertex()'s own fallback below.
-// 0: the wind in the plant's frame, the far scale. 1: the ground opened under it, the snow's press. 2: the fire's
-// state (x, z), the resonant sway's amplitude.
+// 0: the wind in the plant's frame (x, z), its mean bend (y), the far scale (w). 1: the ground opened under it, the
+// snow's press. 2: the fire's state (x, z), the sway's envelope along and across the wind.
 void instance_state() {
 	vec3 root = MODEL_MATRIX[3].xyz;
 	vec3 lw = inverse(mat3(MODEL_MATRIX)) * plant_wind(root, max(height, 0.05)); // At the top: the measured laws are in U(h).
 	float far_scale = INSTANCE_CUSTOM.y > 0.0 ? vegetation_far_scale(INSTANCE_CUSTOM, length(root - MAIN_CAM_INV_VIEW_MATRIX[3].xyz)) : 1.0;
-	STATE_0 = vec4(lw, far_scale);
+	float ws = length(lw.xz);
+	STATE_0 = vec4(lw.x, min(plant_lean(ws), 1.1), lw.z, far_scale);
 	STATE_1 = vec4(grass_ground_opened(root.xz), snow_press(snow_pack_at(root), stiffness));
 	vec4 fire_v = fire_state_at(root.xz);
-	STATE_2 = vec4(fire_v.x, fire_v.z, plant_sway_amp(length(lw.xz)), 0.0);
+	STATE_2 = vec4(fire_v.x, fire_v.z, plant_sway_envelope(ws, TIME));
 }
 
 // The plant's pose (card reduction, leaf and branch wind, the bend, trample, snow, sway, far scale, fire, ruts) at a
 // time, from that time's half of the instance state: for this frame's VERTEX and NORMAL and, in the motion pass's one
 // call (docs/ideas/gpu-driven-plants.md, step 3g), last frame's position. Work that does not change between frames
-// (hashes, the trample map's reads, the rest pose) is the same expression in both, so the compiler keeps one.
-vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec4 s2, vec3 cam_w, mat4 model, vec4 custom0, vec2 uv2, vec4 icustom) {
+// (hashes, the trample map's reads, the rest pose) is the same expression in both, so the compiler keeps one. turn_n:
+// the caller shades with n.
+vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0, vec4 s1, vec4 s2, vec3 cam_w, mat4 model, vec4 custom0, vec2 uv2, vec4 icustom) {
 	vec3 root = model[3].xyz;
 	float plant_rnd = fract(sin(dot(root.xz, vec2(12.9898, 78.233))) * 43758.5453);
 	// Card reduction (docs/ideas/vegetation-lod-streaming.md): as a leaf card shrinks below a few
@@ -9195,9 +9223,17 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 		//   f (1 -+ 0.05) beat. A little bending about the across-wind axis at the same rate.
 		// Each card turns rigidly about its base (Crysis's detail bending, Sousa, GPU Gems 3, 16).
 		if (uv2.x > 0.0 && !rigid_sway) {
-			vec3 lw = st ? s0.xyz : inverse(mat3(model)) * plant_wind(model[3].xyz, max(height * 0.66, 0.05));
+			vec3 lw = st ? vec3(s0.x, 0.0, s0.z) : inverse(mat3(model)) * plant_wind(model[3].xyz, max(height * 0.66, 0.05));
 			float lws = length(lw.xz);
-			if (lws > 0.3) {
+			float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
+			float on = smoothstep(1.35, 1.35 * 1.3, lws);
+			// How far the leaf's own motion can take its tip on screen: the swing and the bending (the twist turns the
+			// normal alone: every vertex lies on its own axis). It fades out below half a pixel, so last frame's pose and
+			// the shadow passes, which need no normal, leave it out for most plants (Unreal stops animating what is small
+			// on screen). The normal keeps turning: far leaves twinkle in the light well past that.
+			float moves = card_len * sc / d * 935.0 * (1.3 * ab + 0.1 * on);
+			float moved = smoothstep(0.25, 0.5, moves);
+			if (lws > 0.3 && (moved > 0.0 || turn_n)) {
 				vec3 cell = floor(pivot / 0.35);
 				// The plant's own number (a part's is its owner's) in both, or every copy of a variant moves in step. From
 				// its rank and scale, as its tone: a moved plant or world origin keeps its phases, and so do the path
@@ -9205,23 +9241,20 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 				float own = icustom.z > 0.0 ? fract(sin(dot(icustom.xz, vec2(39.3468, 11.1353))) * 24634.6345) : plant_rnd;
 				float bph = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453 + own);
 				float lph = fract(sin(dot(pivot, vec3(12.9898, 78.233, 37.719))) * 43758.5453 + own);
-				float ab = min(0.1 * pow(lws / 6.0, 11.0 / 6.0), 0.25);
 				float fb = 0.8 + 0.5 * bph;
 				float tb = time * 6.2832 * fb + 6.2832 * bph;
 				float fl = (6.0 + 4.0 * lph) * clamp(sqrt(0.1 / max(card_len, 0.01)), 0.8, 1.4);
 				float tl = time * 6.2832 * fl + 6.2832 * lph;
-				float on = smoothstep(1.35, 1.35 * 1.3, lws);
 				float fl2 = 0.5 * (sin(tl * 0.95) + sin(tl * 1.05 + 1.3));
 				vec3 across = normalize(vec3(-lw.z, 0.0, lw.x));
-				vec3 rel_l = v - pivot;
 				float a1 = ab * (sin(tb) + 0.3 * sin(2.1 * tb + 1.3)) + on * 0.1 * fl2;
-				rel_l = rotate_about(rel_l, across, a1);
-				n = rotate_about(n, across, a1);
-				vec3 stalk = length(rel_l) > 1e-5 ? normalize(rel_l) : vec3(0.0, 1.0, 0.0);
-				float a2 = on * 0.785 * 0.5 * (sin(tl * 0.95 + 0.9) + sin(tl * 1.05 + 2.4));
-				rel_l = rotate_about(rel_l, stalk, a2);
-				n = rotate_about(n, stalk, a2);
-				v = pivot + rel_l;
+				vec3 rel_l = rotate_about(v - pivot, across, a1);
+				if (turn_n) {
+					vec3 stalk = length(rel_l) > 1e-5 ? normalize(rel_l) : vec3(0.0, 1.0, 0.0);
+					float a2 = on * 0.785 * 0.5 * (sin(tl * 0.95 + 0.9) + sin(tl * 1.05 + 2.4));
+					n = rotate_about(rotate_about(n, across, a1), stalk, a2);
+				}
+				v = mix(v, pivot + rel_l, moved);
 			}
 		}
 	}
@@ -9229,10 +9262,8 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 	// Ruts, digs and puddles (mud round 6): a light print lays the plant down, a rut or standing water takes it.
 	vec3 go = st ? s1.xyz : grass_ground_opened(root.xz);
 	if (w > 0.0) {
-		vec3 wind = st ? s0.xyz : inverse(mat3(model)) * plant_wind(root, max(height, 0.05));
-		vec2 wl = wind.xz;
+		vec2 wl = st ? s0.xz : (inverse(mat3(model)) * plant_wind(root, max(height, 0.05))).xz;
 		float ws = length(wl);
-		vec2 off = ws > 1e-4 ? wl / ws * min(plant_lean(ws), 1.1) : vec2(0.0);
 		// Bodies: the trample field lays the plant down along the push, replacing the wind where
 		// it is set. Each basal organ (a frond, a cane, a tiller) turns about its own base, whose
 		// place uv2.y carries; the push's direction comes from the field at that base and at this
@@ -9284,20 +9315,7 @@ vec3 plant_pose(vec3 v, inout vec3 n, float time, bool st, vec4 s0, vec4 s1, vec
 				push = (hl > 1e-4 ? hd : own) * 1.2 / max(sqrt(stiffness), 0.3);
 			}
 		}
-		// Sway: on top of the mean lean, each organ rocks as a damped oscillator at its own measured natural frequency
-		// (sway_hz, sway_damping: see PlantGenerator::_sway_of()), driven by the turbulence (plant_sway_amp()), as two
-		// waves at f0 (1 -+ zeta) whose beating is the lightly damped plant's gusty envelope. Across the wind about half
-		// as much as along it (Moore and Maguire 2004).
-		if (ws > 1e-4) {
-			vec2 wd = wl / ws;
-			float ph = fract(sin(dot(pw, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
-			float f0 = sway_hz;
-			float zeta = sway_damping;
-			float t = time * 6.2831853 * f0;
-			float along = cos(t * (1.0 - zeta) + ph) + cos(t * (1.0 + zeta) + 2.1 + ph);
-			float acr = cos(t * (1.0 - 0.7 * zeta) + 1.3 + 1.7 * ph) + cos(t * (1.0 + 0.8 * zeta) + 0.4 + 1.7 * ph);
-			off += (wd * along + vec2(-wd.y, wd.x) * 0.5 * acr) * (st ? s2.z : plant_sway_amp(ws));
-		}
+		vec2 off = plant_wind_lean(wl, pw, time, st ? s2.zw : plant_sway_envelope(ws, time), st ? s0.y : min(plant_lean(ws), 1.1));
 		// Upright parts lean about their base along the push (or the wind). Parts that spread out
 		// (fronds, arching canes, rosette leaves) cannot be leaned sideways without rolling them
 		// over: they are laid down by the push's outward share and swung about their base by its
@@ -9401,7 +9419,7 @@ void vertex() {
 	}
 	if (!IN_ANY_HIT) {
 		vec3 n = rest_n;
-		vec3 pose = plant_pose(rest_v, n, TIME, st, INSTANCE_STATE_0, INSTANCE_STATE_1, INSTANCE_STATE_2, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, UV2, PLANT_C);
+		vec3 pose = plant_pose(rest_v, n, !IN_SHADOW_PASS, TIME, st, INSTANCE_STATE_0, INSTANCE_STATE_1, INSTANCE_STATE_2, MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, UV2, PLANT_C);
 		v_world = (PLANT_M * vec4(pose, 1.0)).xyz;
 		v_geo_n = normalize(mat3(PLANT_M) * n);
 #ifdef PLANT_PARTS
@@ -9418,7 +9436,7 @@ void vertex() {
 		// Last frame's position in this one call (step 3g), from last frame's half of the state and camera.
 		if (PREVIOUS_VERTEX_WANTED) {
 			vec3 prev_n = rest_n;
-			vec3 prev = plant_pose(rest_v, prev_n, PREV_TIME, prev_st, INSTANCE_STATE_PREVIOUS_0, INSTANCE_STATE_PREVIOUS_1, INSTANCE_STATE_PREVIOUS_2, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, UV2, PLANT_C);
+			vec3 prev = plant_pose(rest_v, prev_n, false, PREV_TIME, prev_st, INSTANCE_STATE_PREVIOUS_0, INSTANCE_STATE_PREVIOUS_1, INSTANCE_STATE_PREVIOUS_2, PREVIOUS_MAIN_CAM_INV_VIEW_MATRIX[3].xyz, PLANT_M, PLANT_CUSTOM0, UV2, PLANT_C);
 #ifdef PLANT_PARTS
 			prev = (part_inv * vec4(prev, 1.0)).xyz;
 #endif
