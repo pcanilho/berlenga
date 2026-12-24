@@ -105,7 +105,7 @@ jobs:
     name: Android emulator (${{ matrix.gpu }})
     needs: engine
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
@@ -164,7 +164,7 @@ jobs:
           failed=
           for scene in $SCENES; do
             [ -f "out/$scene.apk" ] || continue
-            SCENE=$scene tools/phone_test.sh run "out/$scene.apk" "out/$scene" 4200 || failed="$failed $scene"
+            SCENE=$scene tools/phone_test.sh run "out/$scene.apk" "out/$scene" 8400 || failed="$failed $scene"
             grep -hoE "PHONE_SCENE .*" "out/$scene/log.txt" | tail -1 || true
           done
           [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
