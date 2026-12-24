@@ -9,6 +9,9 @@ extends Node
 #   pictures  the same, with a still at every stop (its readback's frames are left out of the times)
 #   free      at the whole size, no V-Sync, no limit: what the phone could do
 #   apart     the same without pass overlap, so between two "free" laps (counted as one) it shows what that saves
+#   flat1 ..  as "free" with every pixel shaded at the full rate, its analysis passes gone too
+#   rates1 .. as "free" with the shading rates of rendering/vrs/mode = Adaptive. Each number is a lap of its own, so
+#             --laps=first,flat1,rates1,flat2,rates2 tells heat from cost. Both take a still at every stop and count the rates.
 #
 # --laps=first,free plays only those. Saves user://<name>_report.json and user://<name>_<stop>.png, ends with
 # "PHONE_SCENE <name> PASS".
@@ -54,6 +57,7 @@ var _stop: Node3D
 var _seen := {}
 var _rows := {} # "lap/stop": the sums below
 var _stills := {}
+var _rates := {} # "lap/stop": what was shaded at a lower rate.
 var _closest := INF
 var _skip := 0
 var _last := 0
@@ -139,10 +143,18 @@ func _on_frame() -> void:
 	if _ship == null:
 		_ship = get_tree().get_first_node_in_group("ship")
 		return
-	if _laps[_lap] in ["free", "apart"]:
+	if _is_free():
 		Engine.max_fps = 0 # The example may set its own limit at any time.
 	_add(ms)
 	_move()
+
+
+func _is_free() -> bool:
+	return _laps[_lap] in ["free", "apart"] or _is_rated()
+
+
+func _is_rated() -> bool:
+	return _laps[_lap].begins_with("flat") or _laps[_lap].begins_with("rates")
 
 
 func _add(p_ms: float) -> void:
@@ -166,7 +178,7 @@ func _add(p_ms: float) -> void:
 	row.physics += _physics
 	row.draws = maxi(row.draws, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME))
 	row.triangles = maxi(row.triangles, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME))
-	row.scale += _scales.scale() if _laps[_lap] not in ["free", "apart"] else 1.0
+	row.scale += _scales.scale() if not _is_free() else 1.0
 	row.late += int(p_ms > 1500.0 / row.target)
 
 
@@ -187,12 +199,27 @@ func _move() -> void:
 		_stop = nearest
 		_seen[nearest] = true
 	_closest = minf(_closest, away)
-	if _lap < _laps.size() and _laps[_lap] == "pictures" and away > _closest + 1.0 and not _stills.has(_stop.title):
-		_stills[_stop.title] = null
+	if _lap < _laps.size() and (_laps[_lap] == "pictures" or _is_rated()) and away > _closest + 1.0 and not _stills.has(_still_name()):
+		var title := _still_name()
+		_stills[title] = null
 		_skip = SKIPPED_AFTER_STILL
-		var title: String = _stop.title
+		if _is_rated():
+			_count_rates(title)
 		await RenderingServer.frame_post_draw
 		_stills[title] = get_viewport().get_texture().get_image()
+
+
+func _still_name() -> String:
+	return _stop.title if _laps[_lap] == "pictures" else _laps[_lap] + " " + _stop.title
+
+
+# The counters ask the next frames for their counts, which arrive some frames later: ask, wait, read.
+func _count_rates(p_title: String) -> void:
+	_counters()
+	for i in 6:
+		await get_tree().process_frame
+	var counters := _counters()
+	_rates[p_title] = {"tiles": counters.get("rate_tiles", -1), "coarse": counters.get("rate_tiles_coarse", -1), "shaded_percent": counters.get("rate_shaded_percent", -1)}
 
 
 func _next_lap() -> void:
@@ -201,8 +228,10 @@ func _next_lap() -> void:
 	_skip = 30
 	if _lap == _laps.size():
 		_finish()
-	elif _laps[_lap] in ["free", "apart"]:
-		ProjectSettings.set_setting("rendering/rendering_device/pass_overlap", _laps[_lap] == "free")
+	elif _is_free():
+		ProjectSettings.set_setting("rendering/rendering_device/pass_overlap", _laps[_lap] != "apart")
+		if _is_rated():
+			get_viewport().vrs_mode = Viewport.VRS_ADAPTIVE if _laps[_lap].begins_with("rates") else Viewport.VRS_DISABLED
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 		await get_tree().process_frame
 		if DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED: # (Not on Android.)
@@ -236,7 +265,7 @@ func _finish() -> void:
 		"device": OS.get_model_name(), "gpu": RenderingServer.get_video_adapter_name(), "system": OS.get_version(),
 		"renderer": RenderingServer.get_current_rendering_method(), "width": size.x, "height": size.y,
 		"screen_hz": DisplayServer.screen_get_refresh_rate(), "resolution_held": _scales.held(), "stops": rows,
-		"start": _start, "pipelines": _pipelines(), "features": _counters(), # The counts of the last frame, or since the start.
+		"start": _start, "pipelines": _pipelines(), "features": _counters(), "rates": _rates, # The counts of the last frame, or since the start.
 	}
 	for title: String in _stills:
 		if _stills[title]:
