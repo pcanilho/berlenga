@@ -1354,6 +1354,8 @@ public:
 	void set_shelter_resolution(int p_resolution);
 	int get_shelter_resolution() const { return shelter.resolution; }
 	void set_canopy_map(const Ref<Texture2D> &p_map);
+	// The same with the texture's image at hand: reading it back from the GPU waits for every frame in flight.
+	void set_canopy_map_image(const Ref<Texture2D> &p_map, const Ref<Image> &p_image);
 	Ref<Texture2D> get_canopy_map() const { return canopy_map; }
 	void set_canopy_map_rect(Rect2 p_rect);
 	Rect2 get_canopy_map_rect() const { return shelter.canopy_rect; }
