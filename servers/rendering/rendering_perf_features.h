@@ -82,6 +82,12 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_MOTION_IN_PREPASS, // Moving surfaces whose motion vectors the depth prepass writes, for every record it draws.
 	PERF_MOTION_IN_COLOR, // Those the colour pass writes them for, for the records that show.
 	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
+	PERF_RESOLVE_OFFERED, // Of these: the camera's MultiMesh surfaces, while visibility_resolve_multimesh is on.
+	PERF_RESOLVE_LEFT_SURFACE, // Those left to the forward draw, by reason (VisibilityResolve::LeftOut).
+	PERF_RESOLVE_LEFT_INSTANCE,
+	PERF_RESOLVE_LEFT_MATERIAL,
+	PERF_RESOLVE_LEFT_WAITING,
+	PERF_RESOLVE_LEFT_BUFFERS,
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
 	PERF_SHADOW_VIEWS_MASKED, // Of those, drawn without the casters nothing seen receives.
 	PERF_GROUND_SEARCHES_WORKER, // Searches for the ground pages a view needs, over the run: on a worker,
@@ -248,6 +254,12 @@ inline Dictionary perf_features_get() {
 		"motion_in_prepass",
 		"motion_in_color",
 		"resolved_multimeshes",
+		"resolve_offered",
+		"resolve_left_surface",
+		"resolve_left_instance",
+		"resolve_left_material",
+		"resolve_left_waiting",
+		"resolve_left_buffers",
 		"shadow_views",
 		"shadow_views_masked",
 		"ground_searches_worker",

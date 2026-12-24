@@ -1871,6 +1871,17 @@ protected:
 		uint32_t table_capacity = 0;
 		uint32_t resolved_elements = 0;
 		uint32_t resolved_multimeshes = 0;
+		// Why a MultiMesh surface is drawn forward, in the order of PERF_RESOLVE_LEFT_SURFACE and on.
+		enum LeftOut {
+			LEFT_SURFACE, // No depth draw, no triangles, or a surface the renderer splits or dices.
+			LEFT_INSTANCE, // Particles, skinning, an indirect draw, a mirror, a fade, a lightmap, a streamed page.
+			LEFT_MATERIAL, // Blending, a stencil, a depth test of its own, DEPTH written, light per vertex.
+			LEFT_WAITING, // Its shader or pipeline is not ready for this view's colour pass yet.
+			LEFT_BUFFERS, // No buffer address, or more triangles than an ID can name.
+			LEFT_MAX,
+		};
+		uint32_t offered_multimeshes = 0; // Of the camera's opaque list, while the resolve takes MultiMeshes.
+		uint32_t left_out[LEFT_MAX] = {};
 		VisibilityResolveTilesShaderRD tiles_shader;
 		RID tiles_version;
 		RID tiles_pipelines[3]; // Count, args, scatter (visibility_resolve_tiles.glsl).
@@ -1889,6 +1900,7 @@ protected:
 	bool _visibility_resolve_debug_draw_ok() const;
 	void _visibility_resolve_begin(bool p_wanted);
 	void _visibility_resolve_tiles(const Ref<RenderSceneBuffersRD> &p_render_buffers);
+	void _visibility_resolve_count();
 	uint32_t _visibility_resolve_records(const GeometryInstanceSurfaceDataCache *p_surface, RenderElementInfo &r_info, uint32_t p_element);
 	uint64_t _visibility_resolve_bits(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_info, bool p_multimesh) const;
 	uint32_t _visibility_resolve_pass_key(RD::FramebufferFormatID p_framebuffer_format, uint32_t p_color_pass_flags, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_directional_soft_shadows) const;

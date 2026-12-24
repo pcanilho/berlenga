@@ -5506,6 +5506,7 @@ func _time_raster() -> void:
 	var gpu := PackedFloat64Array()
 	var wall := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
+	var features_start := RenderingServer.get_perf_feature_counters()
 	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
 	var features_start := RenderingServer.get_perf_feature_counters()
 	for i in raster_time:
