@@ -6474,7 +6474,9 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 	static const uint64_t HOLD_MISS = 16 * RATE; // a page not held: baked within a few frames
 	static const uint64_t HOLD_BLEND = 120 * RATE; // small spots are not sampled each frame (one pixel in 64)
 	static const uint64_t UNSEEN = 60 * RATE;
-	const bool allowed = !p_path_traced && virtual_texture.is_valid() && virtual_texture->is_ready() && virtual_texture->is_ledge_shadow_ready() && virtual_texture->is_feedback() && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader") && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads");
+	// Every pixel from a page: nothing to pick, so nothing waits for reports. The page's horizon serves while the next sun's bakes.
+	const bool always = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/always_pages");
+	const bool allowed = !p_path_traced && virtual_texture.is_valid() && virtual_texture->is_ready() && (always || (virtual_texture->is_ledge_shadow_ready() && virtual_texture->is_feedback())) && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader") && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads");
 	auto report = [&](PageShade &r_s, int p_need) {
 		if (frame - r_s.seen > UNSEEN || r_s.seen == 0) {
 			r_s.since = frame;
@@ -6525,7 +6527,7 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 	}
 	const bool flat = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_flat_test");
 	const RID page = allowed ? RID(material->call(SNAME("get_page_material"), flat)) : RID();
-	const bool force = flat || GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_pages_only_test");
+	const bool force = flat || always || GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/raster_pages_only_test");
 	const bool changed = page != page_drawn;
 	page_drawn = page;
 	const RID pick_mat = page.is_valid() && !mobile && !force && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/page_shader_split") ? RID(material->call(SNAME("get_page_pick_material"))) : RID();
@@ -6536,7 +6538,7 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 		if (p_instance.is_null()) {
 			return;
 		}
-		const bool whole = page.is_valid() && r_s.seen > 0 && frame - r_s.seen <= UNSEEN && (force || (frame >= r_s.since + SETTLE && frame >= r_s.blend_until));
+		const bool whole = page.is_valid() && (force || (r_s.seen > 0 && frame - r_s.seen <= UNSEEN && frame >= r_s.since + SETTLE && frame >= r_s.blend_until));
 		const uint8_t on = whole ? 1 : (pick_mat.is_valid() ? 2 : 0);
 		if (on != r_s.on || (on && changed)) {
 			r_s.on = on;
@@ -6701,6 +6703,14 @@ Dictionary Landscape3D::get_stats() const {
 	d["page_shader_draws"] = page_shader_draws;
 	d["page_split_draws"] = page_split_draws;
 	d["page_reports"] = page_reports;
+	if (virtual_texture.is_valid()) {
+		const TerrainVirtualTexture::GroundDrawn &gd = virtual_texture->get_ground_drawn();
+		d["ground_full_material"] = int64_t(gd.by[TerrainVirtualTexture::GroundDrawn::FULL]);
+		d["ground_from_pages"] = int64_t(gd.by[TerrainVirtualTexture::GroundDrawn::PAGE]);
+		d["ground_without_page"] = int64_t(gd.by[TerrainVirtualTexture::GroundDrawn::NO_PAGE]);
+		d["ground_coarser_page"] = int64_t(gd.need[1]);
+		d["ground_other_face"] = int64_t(gd.need[3] + gd.need[4]);
+	}
 	d["instances"] = chunk_instances + int(tile_draws.size());
 	d["chunks"] = int(chunks.size());
 	d["triangles"] = tris;

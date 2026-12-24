@@ -68,6 +68,16 @@ func check_closed(what: String) -> void:
 	check(r[3] == ground.get_patch_triangle_count(), "%s: %d triangles, as it says (%d)" % [what, r[3], ground.get_patch_triangle_count()])
 
 
+# What the bench's GROUND_PATCH line says: every fine tile has one cause, and it is the one expected here.
+func check_stats(cause: String) -> void:
+	var st: Dictionary = ground.get_patch_stats()
+	var sum := 0
+	for k: String in ["fine_for_prints", "fine_for_ripples", "fine_for_cracks", "fine_for_ledges", "fine_settling"]:
+		sum += st[k]
+	check(sum == st["fine_tiles"] and st["triangles"] <= st["triangles_all_fine"], "the counts add up: %s" % [st])
+	check(cause == "" and sum == 0 or cause != "" and st[cause] > 0, "fine for: %s" % ("nothing" if cause == "" else cause))
+
+
 func frames(n: int) -> void:
 	for i in n:
 		await process_frame
@@ -117,6 +127,7 @@ func _initialize() -> void:
 	var bare: int = ground.get_patch_triangle_count()
 	check(ground.get_fine_tile_count() == 0, "bare ground: no fine tile (%d)" % ground.get_fine_tile_count())
 	check_closed("bare")
+	check_stats("")
 
 	ProjectSettings.set_setting(EVEN, false)
 	await frames(2)
@@ -149,6 +160,7 @@ func _initialize() -> void:
 		check(now > held and now <= held + 9, "a print at %s: %d fine tiles after %d" % [step, now, held])
 		held = now
 		check_closed("print at %s" % step)
+		check_stats("fine_for_prints")
 
 	# Up a crater's wall, steeper than ledges need: the tiles on it are fine with no print there.
 	var hole := at + Vector3(60, 0, 0)
@@ -161,6 +173,7 @@ func _initialize() -> void:
 	await frames(8)
 	check(ground.get_fine_tile_count() > 0, "the crater's wall: %d fine tiles for its ledges" % ground.get_fine_tile_count())
 	check_closed("crater wall")
+	check_stats("fine_for_ledges")
 
 	# With wind ripples the fine grid follows their cells, 1.25 cm: five to a quad of the grid, so none at its centre.
 	walker.position = at
@@ -233,6 +246,7 @@ func _initialize() -> void:
 	await create_timer(1.5).timeout # a tile stays fine for a second
 	await frames(4)
 	var cracked: int = ground.get_fine_tile_count()
+	check_stats("fine_for_cracks")
 	check_closed("dried puddle")
 	ground.desiccation_cracks = false
 	for i in 30:

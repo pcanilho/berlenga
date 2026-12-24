@@ -253,3 +253,6 @@ Settings `ground/patch/fine_triangles_where_marked` and `ground/patch/large_tria
 frame). `GroundSurface3D.get_patch_triangle_count()` and `get_fine_tile_count()` tell what is drawn. Test: `docs/bench/landscape_edits/patch_tiles_test.gd` (every inside edge
 has a triangle on both sides, bare, with prints in one tile, across four and at the rim, and on a crater's wall).
 Pictures: `view.gd --raster --patch --ab=ground/patch/fine_triangles_where_marked,ground/patch/large_triangles_where_even`.
+The landscape bench prints after its timed frames what both did there: `GROUND_PATCH triangles=… triangles_all_fine=…`
+and what each square metre stays fine for (`get_patch_stats()`), and `GROUND_WATER steps=… of=…`, the puddle steps run of
+those that could have over the timed frames and what kept the water running (`get_gpu_water_stats()`).

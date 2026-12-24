@@ -4858,6 +4858,10 @@ void GroundSurface3D::_update_fine_tiles() {
 	const double now = OS::get_singleton()->get_ticks_usec() / 1000000.0;
 	LocalVector<uint8_t> want;
 	want.resize(count);
+	LocalVector<uint8_t> cause; // the first FineCause that asks for each tile
+	cause.resize(count);
+	memset(cause.ptr(), FINE_PRINTS, count);
+	FineCause marking = FINE_PRINTS;
 	const bool all = !GLOBAL_GET_CACHED(bool, "ground/patch/fine_triangles_where_marked");
 	for (uint8_t &w : want) {
 		w = all;
@@ -4892,7 +4896,11 @@ void GroundSurface3D::_update_fine_tiles() {
 		const int z1 = MIN((int)Math::floor((p_rect.position.y + p_rect.size.y - origin.y) / size), m.tiles - 1);
 		for (int z = z0; z <= z1; z++) {
 			for (int x = x0; x <= x1; x++) {
-				want[z * m.tiles + x] = 1;
+				uint8_t &w = want[z * m.tiles + x];
+				if (!w) {
+					cause[z * m.tiles + x] = marking;
+				}
+				w = 1;
 			}
 		}
 	};
@@ -4935,6 +4943,7 @@ void GroundSurface3D::_update_fine_tiles() {
 	}
 	if (wind_ripples && ripples.valid && int(ripple_blocks.size()) == ripple_blocks_n * ripple_blocks_n) {
 		const float side = RIPPLE_BLOCK * ripples.cell;
+		marking = FINE_RIPPLES;
 		for (int i = 0; i < ripple_blocks_n * ripple_blocks_n; i++) {
 			if (ripple_blocks[i]) {
 				mark(Rect2((Vector2(ripples.origin) + Vector2(i % ripple_blocks_n, i / ripple_blocks_n) * RIPPLE_BLOCK) * ripples.cell, Vector2(side, side)).grow(ripples.cell));
@@ -4944,6 +4953,7 @@ void GroundSurface3D::_update_fine_tiles() {
 	if (!crack_shown.is_empty() && int(crack_shown.size()) == ground_n * ground_n) {
 		// Open drying cracks: slots, rims and curls the vertices carry as finely as the field's texels lie (material.cpp
 		// ground_deform_top()), the shading only what is finer. Their state blends into the lattice's next cells.
+		marking = FINE_CRACKS;
 		for (int z = 0; z < ground_n; z++) {
 			const uint8_t *row = &crack_shown[z * ground_n];
 			for (int x = 0; x < ground_n; x++) {
@@ -4959,6 +4969,7 @@ void GroundSurface3D::_update_fine_tiles() {
 	}
 	if (!all && m.tiles > 0 && ground_valid && (cliff.x > 0.0f || bank.x > 0.0f)) {
 		// Ledges start at a normal's y of 0.766 (tm_cl_weights()), filtered over 5.25 times their depth: from 0.8 on here.
+		marking = FINE_LEDGES;
 		const float reach = MAX(5.25f * MAX(cliff.x, bank.x), MAX(ground_spacing, cliff.y)); // and the landscape's grid
 		const float steepest = (1.0f / (0.8f * 0.8f) - 1.0f) * ground_spacing * ground_spacing;
 		const float width = size * m.tiles + 2.0f * reach;
@@ -4987,7 +4998,14 @@ void GroundSurface3D::_update_fine_tiles() {
 		if (want[i] && !all) {
 			m.until[i] = now + 1.0;
 		}
-		want[i] = want[i] || (!all && now < m.until[i]); // no flicker while a slope's last grains settle
+		if (!want[i] && !all && now < m.until[i]) {
+			want[i] = 1; // no flicker while a slope's last grains settle
+			cause[i] = FINE_SETTLING;
+		}
+	}
+	memset(fine_causes, 0, sizeof(fine_causes));
+	for (int i = 0; i < count && !all; i++) {
+		fine_causes[cause[i]] += want[i];
 	}
 	// No block over a fine tile.
 	const Rect2i middle(0, 0, m.hi - m.lo, m.hi - m.lo);
@@ -5056,6 +5074,38 @@ int GroundSurface3D::get_patch_triangle_count() const {
 	return fine_mesh.n > 0 ? fine_mesh.count / 3 : patch_triangles;
 }
 
+Dictionary GroundSurface3D::get_patch_stats() const {
+	const FineMesh &m = fine_mesh;
+	int merged = 0;
+	for (uint8_t b : m.merged) {
+		merged += b;
+	}
+	Dictionary d;
+	d["triangles"] = get_patch_triangle_count();
+	d["triangles_all_fine"] = m.n > 0 ? m.capacity / 3 : patch_triangles;
+	d["fine_tiles"] = get_fine_tile_count();
+	d["tiles"] = m.tiles * m.tiles;
+	d["fine_for_prints"] = fine_causes[FINE_PRINTS];
+	d["fine_for_ripples"] = fine_causes[FINE_RIPPLES];
+	d["fine_for_cracks"] = fine_causes[FINE_CRACKS];
+	d["fine_for_ledges"] = fine_causes[FINE_LEDGES];
+	d["fine_settling"] = fine_causes[FINE_SETTLING];
+	d["merged_blocks"] = merged;
+	d["blocks"] = m.blocks * m.blocks;
+	return d;
+}
+
+Dictionary GroundSurface3D::get_gpu_water_stats() const {
+	Dictionary d;
+	d["steps"] = gpu_water_steps;
+	d["of"] = gpu_steps;
+	d["runoff"] = gpu_water_causes[WATER_RUNOFF];
+	d["rain"] = gpu_water_causes[WATER_RAIN];
+	d["standing"] = gpu_water_causes[WATER_STANDING];
+	d["seeping"] = gpu_water_causes[WATER_SEEPING];
+	return d;
+}
+
 void GroundSurface3D::_update_patch_material() {
 	Ref<Material> src = material;
 	if (src.is_null()) {
@@ -5099,9 +5149,10 @@ void GroundSurface3D::_update_patch_material() {
 void GroundSurface3D::_update_patch_page_shader() {
 	RID page;
 	RID pick;
-	if (mesh_instance && patch_material.is_valid() && material.is_valid() && material->has_method(SNAME("get_page_draw")) && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/patch_page_shader")) {
+	if (mesh_instance && patch_material.is_valid() && material.is_valid() && material->has_method(SNAME("get_page_draw"))) {
+		// Every pixel from a page (always_pages) needs no pick, so no setting of its own: the patch follows the landscape.
 		const int mode = material->call(SNAME("get_page_draw")); // TerrainMaterial3D::PageDraw
-		if (mode == 1) {
+		if (mode == 1 && GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/patch_page_shader")) {
 			pick = patch_material->call(SNAME("get_page_pick_material"));
 		}
 		if (mode > 1 || pick.is_valid()) {
@@ -11683,6 +11734,7 @@ void GroundSurface3D::_gpu_submit_field(GroundDeformGPUHost &r_host, const Groun
 	// Standing water runs while there is some, rain falls, or ground water seeps into a print.
 	int water_passes = 0;
 	if ((standing_water || _runoff_on_gpu()) && p_delta > 0.0) {
+		gpu_steps++;
 		const WorldWeather *wm = _weather();
 		const bool rain = wm && wm->precipitation_at(Vector3(center.x, _ground_at(center.x, center.y), center.y)) > 0.0f;
 		const bool runoff = _runoff_on_gpu() && (rain || runoff_seep_any || water_seen > 0.0f);
@@ -11690,6 +11742,7 @@ void GroundSurface3D::_gpu_submit_field(GroundDeformGPUHost &r_host, const Groun
 			flags |= GroundDeformGPU::STEP_WATER;
 			water_passes = _water_passes(p_field, p_delta);
 			gpu_water_steps++;
+			gpu_water_causes[runoff ? WATER_RUNOFF : (rain ? WATER_RAIN : (water_seen > 0.0f || !water_discs.is_empty() ? WATER_STANDING : WATER_SEEPING))]++;
 		}
 		if (runoff) {
 			// The water cuts and fills the bed: the cuts' walls slump while it runs.
@@ -12450,6 +12503,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_ripples_ready"), &GroundSurface3D::is_ripples_ready);
 	ClassDB::bind_method(D_METHOD("get_ripple_steps"), &GroundSurface3D::get_ripple_steps);
 	ClassDB::bind_method(D_METHOD("get_gpu_water_steps"), &GroundSurface3D::get_gpu_water_steps);
+	ClassDB::bind_method(D_METHOD("get_gpu_water_stats"), &GroundSurface3D::get_gpu_water_stats);
 	ClassDB::bind_method(D_METHOD("get_ripple_heights"), &GroundSurface3D::get_ripple_heights);
 	ClassDB::bind_method(D_METHOD("get_ripple_origin"), &GroundSurface3D::get_ripple_origin);
 	ClassDB::bind_method(D_METHOD("get_ripple_cell"), &GroundSurface3D::get_ripple_cell);
@@ -12461,6 +12515,7 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ripple_show_at", "position"), &GroundSurface3D::get_ripple_show_at);
 	ClassDB::bind_method(D_METHOD("get_fine_tile_count"), &GroundSurface3D::get_fine_tile_count);
 	ClassDB::bind_method(D_METHOD("get_patch_triangle_count"), &GroundSurface3D::get_patch_triangle_count);
+	ClassDB::bind_method(D_METHOD("get_patch_stats"), &GroundSurface3D::get_patch_stats);
 	ClassDB::bind_method(D_METHOD("add_scour", "position", "radius", "amount"), &GroundSurface3D::add_scour);
 	ClassDB::bind_method(D_METHOD("get_scour_at", "position"), &GroundSurface3D::get_scour_at);
 	ClassDB::bind_method(D_METHOD("clear_scours"), &GroundSurface3D::clear_scours);
