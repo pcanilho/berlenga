@@ -48,7 +48,8 @@ still ship it or a cruder edge test.
 ## What the fork does (built)
 
 Viewport.VRS_ADAPTIVE (RenderingServer.VIEWPORT_VRS_ADAPTIVE), on the main viewport through `rendering/vrs/mode` =
-Adaptive. Off by default until stills from a card that draws coarse pixels match. Forward clustered only (the mobile renderer leaves the rate image at 1x1).
+Adaptive. Off by default until stills from a card that draws coarse pixels match. Forward+ and Mobile (what differs
+there: "Phones").
 
 1. **Analyse** (end of frame N, right after tonemapping, before 2D): a compute pass reads the tonemapped image at the
    centre of every internal (render resolution) pixel, so with DLSS the error is measured as displayed at the
@@ -95,11 +96,44 @@ On Direct3D 12 the rate is command list state, not the pipeline's: the driver se
 when a full-rate pipeline is bound (Vulkan has it in the pipeline). The full-rate rule holds in the Texture and XR modes
 as well, unlike upstream: a coarse discard makes holes there just the same.
 
-Open: the analysed image was itself shaded at last frame's rates. A coarse tile's inner differences are zero and its
-mips one level blurrier, so fine detail that comes into view in a coarse tile may be measured as flat and stay coarse.
-Intel's VALAR, the Gears articles and NVIDIA's patent do not discuss it. The PC job compares the rates and the
-picture after a run at coarse rates with those after 1x1 frames at the same moment; if they differ, tiles need a regular
-full-rate frame to be measured on.
+**Coarse tiles that stayed coarse** (24 Dec). The analysed image was itself shaded at last frame's rates. A coarse tile's
+inner differences are zero and its mips a level or two blurrier, so detail that needs full rate reads as smooth and the tile
+stays coarse for good. Drawn on WARP, sand whose error is 1.28 times the threshold read 0.11 times it. NVIDIA's paper
+(section on stability) and Stappen's thesis (TU Wien, 2019, 4.1) know the loop from the other side, tiles that flip between
+two rates, and steady it with two thresholds or by keeping the finer of the last two rates. Neither brings lost detail back,
+and Intel's VALAR and the Gears articles don't discuss it. So:
+
+- The rate pass writes down the error each tile was judged by, carried along with the camera like the rates. While a tile is
+  coarse its own picture can only raise that error, never lower it. What the picture shows counts 1/sqrt(w) in a fragment
+  w pixels wide, since an even ramp shows that much too steep there: without it a ramp just under the threshold would flip.
+- One coarse tile in 16, each of a 4x4 block in its turn, shades at full rate for a frame and is measured afresh. Where the
+  analysed picture is accumulated (TAA, DLSS, FSR 2) a turn lasts 8 frames and the measurement is its last frame's. New
+  detail in a coarse tile is seen after 16 frames at most (128 accumulated), and it costs 1/16 of what coarse rates save.
+- Under a moving camera a tile is judged by the worst of its samples, as before, but carries on the error at one point only.
+  Carrying the worst made errors spread a tile a frame: in a model of the tiles, quarter-rate tiles fell from 53% to none.
+  Always the centre is no answer either: below half a tile a frame it never leaves its tile, and the errors stand still
+  while the picture moves. So the point is another one every frame, the same in all tiles (stochastic filtering, Pharr et
+  al. 2024; R2 sequence, Roberts 2018). The model, noise moving at 0.3 / 1.3 tiles a frame:
+
+  | carried | quarter rate | coarser than its true error asks |
+  | --- | --- | --- |
+  | measured (ideal) | 53 / 54% | 0 / 0% |
+  | the worst | 0 / 0% | 0 / 0% |
+  | the centre | 44 / 37% | 3.2 / 2.9% |
+  | the moving point | 51 / 51% | 1.8 / 1.9% |
+
+  The passes themselves over 56 frames of a scrolling picture, coarse pixels averaged (lavapipe, 1280x720, 16 px tiles;
+  measured alone each frame would have 66% quarter tiles):
+
+  | pixels a frame | Forward+, worst / moving point | Mobile, worst / moving point |
+  | --- | --- | --- |
+  | 0 | 53 / 53% | 53 / 53% |
+  | 1 | 53 / 53% | 0 / 41% |
+  | 5 | 6 / 55% | 0 / 49% |
+  | 21 | 14 / 55% | 1 / 47% |
+
+  Tiles coarser than their own full-rate picture asks: 1.8% at most, and 3.7% at 1 pixel a frame on Forward+ (3.6% before).
+
 Counting only the pairs that straddle two coarse pixels was looked at (24 Dec review) and left out. Inside a 2x2 block
 half the pairs are zero, so the error reads 1/sqrt(2) of the difference two pixels apart. In an image with the 1/f
 spectrum that the quarter rate's factor is fitted to, that is the difference one pixel apart: no bias. White noise reads
@@ -171,6 +205,101 @@ coarse pixel's centre, which can lie outside a thin triangle, so its attributes 
 Raster frame with adaptive on and off in one launch (--fixed-fps 30, the grass shaders read TIME), 100% crops of
 ground, grass edges, plant silhouettes and sky; tools/perf_gate.py image PSNR per tile plus eye check. Off must stay
 byte-identical to the fork before this change when `rendering/vrs/mode` = 0.
+
+## Phones (23 Dec): the Mobile renderer
+
+What the newest sources say:
+
+- **Arm GPU Best Practices 7.11 (issue 3.4, 2025).** Attachment rates suit "luminance variance, depth discontinuities,
+  motion vectors"; 8x8 tiles are the ones to start with; rates over 2x2 "do not always give the substantial improvement
+  required to justify the quality loss" up to Immortalis-G720; without reprojection, "limiting the shading rate to 2x2"
+  is the cure for artefacts; reprojecting the whole previous image is overhead. The rate image can't be framebuffer
+  compressed, so writing it from compute loses nothing.
+- **Arm's attachment study (Vulkanised 2023; 8x8 tiles, at most 2x2).** 12 to 15% fewer GPU cycles, 3% more bandwidth.
+- **Apple.** Metal's rasterization rate maps take one rate per row and one per column, not per tile, and the result
+  has to be resampled: they serve foveation, and can't follow what a picture holds.
+
+Which phones have the attachment (gpuinfo.org, Android, 23 Dec; reports with it of all reports of that GPU). Everything
+else shades at full rate, as before.
+
+| Yes | No |
+|---|---|
+| Adreno 710 to 850 (47/47, 132/135 of 730, 94/114 of 740, 77/85 of 750, 83/84 of 830, 50/52 of 840) | Adreno 610 to 660 |
+| Mali-G615, G715, G720, G925, G1-Ultra, G2-Ultra | Mali-G52, G57, G68, G610, G710 |
+| Xclipse 530 to 960 (2x2 at most) | PowerVR B and C series |
+| PowerVR D series, Maleoon 910 to 935 | every Apple GPU (Metal) |
+
+What Mobile does differently from Forward+:
+
+- **No depth before the colour pass.** With SSAO there is a prepass, and its depth is used as on Forward+. Otherwise:
+  - A camera that only turned: the analysis turns with it as if every point were far, which is exact.
+  - A camera that moved: last frame's tiles are carried forward by last frame's own depth. Five points of each tile go into
+    the four tiles around where they land, the finest rate winning, and a tile where nothing landed shades at full rate. It is
+    the scatter with an atomic maximum of FSR 2 and 3's "Reconstruct previous depth", which carries depth between frames
+    the same way.
+  - That depth has to leave the tile memory: one full-size write a frame (at most 8 MB at 1080p, less compressed), which the
+    saved shading has to pay back; no phone has measured it. So a small pass keeps five depths a tile only in frames where
+    the camera moved (the render graph stores a depth buffer when something in the frame reads it). The first frame of a move
+    has none and shades at full rate. With MSAA the colour pass resolves the depth; where the device can't, a moving camera
+    shades at full rate.
+  - The rate is 2x2 at most in both cases (Arm, above).
+- Measured with the shaders on six camera moves at 30 frames a second (1280x720, posts 1.1 to 9 m away, 8x8 tiles): the
+  share of tiles coarser than their own new content allows. The first version took the finest rate of the 3x3 tiles
+  around, which covers 8 pixels of parallax, less than a walk past a near post.
+
+| move a frame | 3x3 tiles around | carried forward | this frame's true depth |
+|---|---|---|---|
+| 17 cm sideways | 2.8% | 0.2% | 1.2% |
+| 17 cm forward | 2.0% | 0.0% | 0.7% |
+| 22 cm and a turn | 2.6% | 0.2% | 0.7% |
+| 3 cm sideways | 0.3% | 0.0% | 0.3% |
+| 17 cm back | 1.4% | 0.1% | 0.7% |
+
+  Pixels shaded: 52 to 53% carried forward, 53 to 57% with the tiles around, 44 to 45% if the new picture were known.
+- **8x8 tiles on Arm**, 16x16 elsewhere, within what the device takes.
+- **Qualcomm.** The Vulkan driver took the density map there and dropped the attachment. The density map is read per bin,
+  not per tile, so in Adaptive mode and outside OpenXR it now takes the attachment, where the device has one.
+- **1x1 always**: Forward+'s rule (alpha clip, discard, DEPTH writers, screen readers), MultiMesh records fading by their
+  own distance, and the tonemap subpass, which shares the colour pass's framebuffer and so its rate image: tonemapping
+  one pixel in four would lose the edges that coarse shading keeps.
+- **The camera cut-out** (24 Dec). Mobile compiled its discard into every draw, so the ground, rocks and trees that carry
+  it stayed at 1x1, and a tiler tested their depth late. It now tests each draw's reach as Forward+ does
+  (`CameraCutoutReach`, shared) and drops the discard where the cut can't open. Several views keep it.
+- **Dynamic resolution** no longer holds at the full size for a rate image: it covers the part drawn.
+
+Pixels shaded on Mobile stills (1600x900, docs/bench/mobile_parity, 8x8 tiles, still camera), by the estimator alone: what is
+always 1x1 (above) is not taken off, so a scene with much of it saves less.
+
+| scene | 1x1 | 2x1, 1x2 | 2x2 | pixels shaded | worst 128 pixel tile against full rate, simulated |
+|---|---|---|---|---|---|
+| hair | 3% | 1% | 96% | 27% | 43.4 dB |
+| impostors | 1% | 2% | 97% | 27% | 40.8 dB |
+| snow | 4% | 5% | 91% | 29% | 40.0 dB |
+| terrain | 6% | 1% | 93% | 30% | 38.9 dB |
+| waterfalls | 1% | 19% | 80% | 30% | 41.6 dB |
+| vegetation field | 5% | 11% | 84% | 32% | 42.3 dB |
+| plants | 24% | 3% | 73% | 44% | 42.6 dB |
+| rain | 25% | 4% | 71% | 45% | 41.8 dB |
+| grass | 57% | 8% | 35% | 70% | 41.1 dB |
+
+docs/bench/mobile_vrs shows what each pixel was really shaded at (the derivative of FRAGCOORD in a coarse fragment is its
+size) and fails if a surface of the 1x1 list was coarse. .github/workflows/vrs-warp.yml runs it on WARP, Microsoft's
+software Direct3D 12 device, the only one without a GPU that shades coarsely, and compares its stills with full rate ones.
+It draws without a depth test (`--no-depth-test`): WARP stops in every draw that has one under a rate image (#822). First right
+run, 24 Dec, 960x540 at the default sensitivity, on against off:
+
+| | pixels shaded | 128 pixel block, worst | worst allowed by the content |
+|---|---|---|---|
+| Mobile, still / turning | 47 / 46% | 39.6 / 40.5 dB | 37.8 / 39.4 dB |
+| Forward+, still / turning | 41 / 42% | 39.4 / 40.6 dB | 38.1 / 39.7 dB |
+
+No tile of the still pictures was coarser than its own full-rate picture asks, and no 1x1 surface was coarse. "Allowed" is the
+full-rate picture averaged over the fragments its own detail asks for: what the sensitivity costs when every rate is right.
+tools/vrs_compare.py fails 2 dB under it, which the build where coarse tiles stayed coarse did (down to 29.7 dB). It is under the
+45 dB of a change that must not show: the sand is softer in a 400% crop. By the same average 0.01 would hold 45 dB on this scene
+and shade 59%. The graphics card's stills decide the sensitivity.
+
+Whether a phone gets faster is for a phone to say.
 
 ## Other passes: path traced frame, motion, shadows, fog (8 Dec)
 

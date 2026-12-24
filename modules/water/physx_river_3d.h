@@ -18,7 +18,6 @@
 
 #pragma once
 
-#include "modules/world/world_contracts.h"
 #include "water_body_contacts.h"
 #include "water_raster_reflections.h"
 #include "water_solver.h"
@@ -30,6 +29,8 @@
 #include "scene/3d/path_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
+
+#include "modules/world/world_contracts.h"
 
 #include <atomic>
 #include <memory>
@@ -311,6 +312,27 @@ private:
 	// last read-back, each published whole. WorldWater is read from workers the main thread does not wait on
 	// (vegetation streaming); a rebuild clears and refills `sections` on the physics tick, and a read in between indexed
 	// an empty list. Readers hold the snapshot they took; the main thread swaps in the next under read_mutex.
+	// Where a stretch of the river can answer for a place at all (_reach_of()): its centre line's plan box, grown by
+	// base metres and by rise more for every metre the place lies above or below it.
+	struct Reach {
+		float x0 = INFINITY, x1 = -INFINITY, z0 = INFINITY, z1 = -INFINITY; // local plan
+		float y0 = INFINITY, y1 = -INFINITY;
+		float base = 0.0f;
+		float rise = 0.0f;
+		float along = INFINITY; // m from the section's line, at the river's height, past which a place is not in it (sharp turns)
+
+		// To the farther end of the stretch, up or down.
+		float off_level(float p_y) const { return MAX(MAX(y1 - p_y, p_y - y0), 0.0f); }
+		bool holds(float p_x, float p_y, float p_z) const {
+			const float g = base + rise * off_level(p_y);
+			return !(p_x < x0 - g || p_x > x1 + g || p_z < z0 - g || p_z > z1 + g); // an endless g holds everything
+		}
+		// No point of the stretch's curve lies nearer than this (squared).
+		float distance_squared(float p_x, float p_y, float p_z) const {
+			const float dx = MAX(MAX(x0 - p_x, p_x - x1), 0.0f), dy = MAX(MAX(y0 - p_y, p_y - y1), 0.0f), dz = MAX(MAX(z0 - p_z, p_z - z1), 0.0f);
+			return dx * dx + dy * dy + dz * dz;
+		}
+	};
 	struct ReadBuild {
 		LocalVector<Section> sections;
 		Ref<Curve3D> curve; // a baked copy: the node's curve may change before the rebuild that follows it
@@ -319,6 +341,9 @@ private:
 		float bank_margin = 0.0f;
 		int cross_segments = 0;
 		uint64_t generation = 0; // unique per snapshot (_locate()'s memo)
+		Reach reach; // the whole river
+		LocalVector<Reach> reaches; // REACH_SECTIONS sections each
+		Vector3 ends[2]; // of the curve
 		LocalVector<float> flood_season;
 		LocalVector<float> flood_storm;
 		LocalVector<double> flood_storm_t;
@@ -335,6 +360,9 @@ private:
 	std::shared_ptr<const ReadBuild> read_build;
 	std::shared_ptr<const ReadLive> read_live;
 	uint64_t read_serial = 0;
+	static constexpr int REACH_SECTIONS = 16;
+	static void _reach_of(ReadBuild &r_build);
+	static bool _may_hold(const ReadBuild &p_build, const Vector3 &p_local);
 	void _publish_build();
 	void _publish_live();
 	std::shared_ptr<const ReadBuild> _read_build() const;
@@ -349,6 +377,7 @@ private:
 	};
 	bool _locate_frame(LocateFrame &r_frame) const;
 	bool _locate_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
+	bool _locate_near(const ReadBuild &p_build, const Vector3 &p_world, const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const;
 	float _sample_height_in(const LocateFrame &p_frame, const Vector3 &p_world_pos) const;
 	bool _locate_compute(const ReadBuild &p_build, const Vector3 &p_local, int &r_section, float &r_t, float &r_n) const;
 	bool _strip_in(const LocateFrame &p_frame, const Vector3 &p_world, int &r_section, float &r_t, float &r_n) const;
@@ -399,7 +428,10 @@ public:
 	void set_rain_response(bool p_enable);
 	bool get_rain_response() const { return rain_response; }
 	float get_rain_discharge() const { return rain_discharge; }
-	void set_flood_peak_ratio(float p_ratio) { flood_peak_ratio = MAX(p_ratio, 1.0f); _flood_marks_update(); }
+	void set_flood_peak_ratio(float p_ratio) {
+		flood_peak_ratio = MAX(p_ratio, 1.0f);
+		_flood_marks_update();
+	}
 	float get_flood_peak_ratio() const { return flood_peak_ratio; }
 	void set_flood_peak_day(int p_day) { flood_peak_day = CLAMP(p_day, 0, 364); }
 	int get_flood_peak_day() const { return flood_peak_day; }
@@ -546,6 +578,10 @@ public:
 	int64_t get_ground_edit_builds() const { return int64_t(ground_edit_builds); }
 	// Water surface height at a world position, -INF off the river or where it's dry.
 	float sample_height(const Vector3 &p_world_pos) const;
+	// The place lookups of every river over the run: asked, refused by the river's outline, answered from memory, found in
+	// the river. For the benches: a river without an outline refuses nothing.
+	static Dictionary get_lookup_counts();
+	bool has_lookup_outline() const;
 	// The water contract (WorldWater): this water's surface, -INF where it has none.
 	float contract_water_height_at(const Vector3 &p_position) const override;
 	// Height reads touch only the sections, the live grid (both changed on the main thread only), the transform and

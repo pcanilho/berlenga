@@ -250,12 +250,17 @@ private:
 	RID_Owner<Buffer, true> storage_buffer_owner;
 	RID_Owner<Buffer, true> texture_buffer_owner;
 
+	// A download larger than what is left of the staging memory goes in parts. A part is a request without a callback: the
+	// wait that frees the memory reads it into download_landed, and the request goes on with that.
 	struct BufferGetDataRequest {
 		uint32_t frame_local_index = 0;
 		uint32_t frame_local_count = 0;
 		Callable callback;
 		uint32_t size = 0;
+		Vector<uint8_t> landed;
+		uint32_t landed_size = 0; // Bytes of it that have landed.
 	};
+	Vector<uint8_t> download_landed;
 
 public:
 	struct BufferUpdateRange {
@@ -502,6 +507,7 @@ public:
 		uint32_t depth = 0;
 		uint32_t mipmaps = 0;
 		RDD::DataFormat format = RDD::DATA_FORMAT_MAX;
+		Vector<uint8_t> landed; // As in BufferGetDataRequest, each region in its place.
 	};
 
 public:
@@ -2570,6 +2576,7 @@ private:
 	bool recording_settings_follow = false;
 	bool async_settings_follow = false;
 	bool async_fill_settings_follow = false; // rendering/rendering_device/async_compute_fill unless RD_ASYNC_FILL is set.
+	bool async_builds_settings_follow = false; // rendering/rendering_device/async_compute_builds_beside_draws unless RD_ASYNC_BUILDS_BESIDE_DRAWS is set.
 	bool async_quiet_settings_follow = false; // rendering/rendering_device/async_compute_quiet_main_queue unless RD_ASYNC_QUIET is set.
 	bool engine_order_settings_follow = false; // rendering/rendering_device/engine_order unless RD_ENGINE_ORDER is set.
 	bool frame_overlap_settings_follow = false; // rendering/rendering_device/async_compute_frame_overlap unless RD_FRAME_OVERLAP is set.

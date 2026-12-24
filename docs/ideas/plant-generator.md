@@ -426,6 +426,41 @@ about 8,000 more wind-moved plants near the camera the path tracer's first build
 grass tiles (500,000 triangles a frame, `RTSchedulerBudgets`) take longer: the near blades were
 still missing at 40 frames and in place at 120. Shots from a standing start need the longer warm-up.
 
+## A hit does not pose the plant again (24 Dec 2026)
+
+A path traced hit runs the material's `vertex()` once more, for the varyings its `fragment()` reads. For a plant that was
+the whole pose: the wind at the plant and at its leaves, trampling, ruts, snow, fire and thinning, with all their map
+reads. The traced surface already has that shape, from its capture (which also restores the position and the frame after
+`vertex()`) or its cage. The varyings `fragment()` reads need none of it: the plant's light, root height and tone come from
+its record, and the world position is the hit's.
+
+What others do: Unreal evaluates World Position Offset into the ray tracing geometry's own vertices, and stops past a
+culling radius, so its hits read a posed mesh. Call of Duty (Olejnik, SIGGRAPH 2026) and RE Engine (GDC 2026) shade path
+traced hits with the raster materials through bindless resources. NVIDIA's SER and live state work on Indiana Jones (2025)
+counts what a hit carries, registers and spills, as its cost.
+
+- `if (!IN_RAY_TRACING)` round the pose, so it is not in the hit shaders at all.
+- A leaf's twist turns its normal alone, which no cage carries. A caged plant's camera hits still work it out; a captured
+  one has it in the captured normal (`IN_SHAPED_HIT`). Until now a caged plant's normal took the lean twice, from the cage
+  and from the pose.
+- `render_mode rt_vertex_hit_no_inputs`: the captures leave out `vertex()`'s inputs, the second copy of every captured
+  position and normal (docs/ideas/displaced-hit-varyings.md). The capture budget counts real memory, so more plants keep
+  their capture before the far ones go to cages.
+- `rt_rest_frame` (raytracing_custom_fragment_inc.glsl) exists only for materials with rest variants. It handed `vertex()`'s
+  normal on, so the compiler kept every material's pose. `BERLENGA_PT_HIT_WORK=4`, which times a hit without its
+  material, kept it too: its older figures price `fragment()` and the lobes, not `vertex()`.
+
+RADV, offline (`tools/rt_shader_stats`), the herb shader with the frame's flags:
+
+| hit | instructions | memory reads | spilled registers |
+|---|---|---|---|
+| camera, before | 37,100 | 5,840 | 2,450 |
+| camera, now | 26,400 | 3,020 | 1,200 |
+| bounce, before | 31,300 | 3,720 | 1,420 |
+| bounce, now | 16,600 | 670 | 65 |
+
+Light, rays and the path are about 12,500 of a camera hit, `fragment()` 7,200, the twist's wind 6,700.
+
 ## References
 
 - Rodwell (ed.), British Plant Communities, vol. 3: Grasslands and montane communities, Cambridge 1992 (MG5).

@@ -685,7 +685,14 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 #ifdef RT_VALIDATION_ENABLED
 	trace = trace && raytracing->rtv_validate_trace(rt_state);
 #endif
+	if (trace && raytracing->get_shader()->holds_first_trace(rt_flags)) {
+		// A CPU device whose materials are still being compiled: the frame shows its clear colour.
+		trace = false;
+		RD::get_singleton()->draw_list_begin(rb_data->get_color_only_fb(), RD::DRAW_CLEAR_COLOR_0, Vector<Color>({ clear_color }));
+		RD::get_singleton()->draw_list_end();
+	}
 	if (trace) {
+		raytracing->get_shader()->mark_traced();
 		RD::get_singleton()->draw_command_begin_label("Raytracing");
 		RENDER_TIMESTAMP("TLAS Build");
 
@@ -810,9 +817,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		if (dispatch_log) {
 			const uint64_t runs = (spp + run_samples - 1) / run_samples;
 			const uint64_t bands = (height + band_rows - 1) / band_rows;
-			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, primitives %d, pipeline %d, changed at trace %d",
+			print_line(vformat("PT_DISPATCH trace %d: %dx%d, %d spp, cap %d samples (max %d, %.1f ms), cost %.2f ns/sample%s, %d runs of %d samples x %d bands of %d rows = %d dispatches of up to %d samples, flags 0x%x, features 0x%x, thin share %.3f, gas %s, primitives %d, pipeline %d, changed at trace %d",
 					(int64_t)traces, (int64_t)width, (int64_t)height, (int64_t)spp, (int64_t)cap, (int64_t)max_samples, max_dispatch_ns * 1.0e-6, ns_per_sample, ns_per_sample > 0.0 ? "" : " (unmeasured)",
-					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)rt_state->trace_content.primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
+					(int64_t)runs, (int64_t)run_samples, (int64_t)bands, (int64_t)band_rows, (int64_t)(runs * bands), (int64_t)(width * band_rows * run_samples), (int64_t)rt_flags, (int64_t)rt_state->traced_features, rt_state->traced_thin_share, rt_state->volume_active ? "on" : "off",
+					(int64_t)rt_state->trace_content.primitives, (int64_t)rt_pipeline.get_id(), (int64_t)content_change_trace));
 		}
 
 		// The radiance cache's resolve (raytracing_radiance_cache_inc.glsl) in its own dispatch before the trace, as
@@ -1588,6 +1596,22 @@ void RenderForwardClusteredPT::_update_rt_capture_preloads() {
 	if (complete) {
 		rt_capture_preload_version = mode_version;
 	}
+}
+
+// Starts the build of a shader's hit group when it is missing, and never waits for it.
+bool RenderForwardClusteredPT::_shader_hit_group_ready(RID p_shader) const {
+	return !raytracing || !RendererRD::MaterialStorage::get_singleton()->shader_uses_custom_rt_hit_group(p_shader) || SceneShaderRaytracing::get_singleton()->prepare_hit_group(p_shader);
+}
+
+// Both ask on every call, so the hit group builds while the raster pipelines do.
+bool RenderForwardClusteredPT::_shader_replacement_ready(RID p_shader, RID p_replaced_shader) {
+	const bool raster_ready = RenderForwardClustered::_shader_replacement_ready(p_shader, p_replaced_shader);
+	return _shader_hit_group_ready(p_shader) && raster_ready;
+}
+
+bool RenderForwardClusteredPT::_shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) {
+	const bool raster_ready = RenderForwardClustered::_shader_ready_for_mesh(p_shader, p_mesh, p_traced);
+	return (!p_traced || _shader_hit_group_ready(p_shader)) && raster_ready;
 }
 
 void RenderForwardClusteredPT::_mesh_generate_extra_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache) {

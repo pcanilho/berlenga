@@ -21,6 +21,7 @@
 #include "ground_ripples.h"
 #include "ground_surface_3d.h"
 #include "modules/modules_enabled.gen.h" // MODULE_WEATHER_ENABLED
+#include "modules/world/drawn_pixel.h"
 
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
@@ -307,8 +308,7 @@ void GroundStreamers3D::_update(double p_delta) {
 		const Camera3D *cam = get_viewport()->get_camera_3d();
 		if (cam) {
 			eye = cam->get_global_position();
-			const float hp = MAX(get_viewport()->get_visible_rect().size.y, 1.0f);
-			pixel_angle = cam->get_projection() == Camera3D::PROJECTION_PERSPECTIVE ? 2.0f * Math::tan(Math::deg_to_rad(cam->get_fov()) * 0.5f) / hp : cam->get_size() / hp / MAX(eye.distance_to(center), 1.0f);
+			pixel_angle = drawn_pixel_angle(get_viewport(), cam, eye.distance_to(center));
 		}
 	}
 	const Vector2 wind = surface ? surface->get_wind_10m() : Vector2();
