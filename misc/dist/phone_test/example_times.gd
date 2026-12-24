@@ -8,6 +8,7 @@ extends Node
 #   shipped   the same again
 #   pictures  the same, with a still at every stop (its readback's frames are left out of the times)
 #   free      at the whole size, no V-Sync, no limit: what the phone could do
+#   apart     the same without pass overlap, so between two "free" laps (counted as one) it shows what that saves
 #
 # --laps=first,free plays only those. Saves user://<name>_report.json and user://<name>_<stop>.png, ends with
 # "PHONE_SCENE <name> PASS".
@@ -138,7 +139,7 @@ func _on_frame() -> void:
 	if _ship == null:
 		_ship = get_tree().get_first_node_in_group("ship")
 		return
-	if _laps[_lap] == "free":
+	if _laps[_lap] in ["free", "apart"]:
 		Engine.max_fps = 0 # The example may set its own limit at any time.
 	_add(ms)
 	_move()
@@ -165,7 +166,7 @@ func _add(p_ms: float) -> void:
 	row.physics += _physics
 	row.draws = maxi(row.draws, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME))
 	row.triangles = maxi(row.triangles, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME))
-	row.scale += _scales.scale() if _laps[_lap] != "free" else 1.0
+	row.scale += _scales.scale() if _laps[_lap] not in ["free", "apart"] else 1.0
 	row.late += int(p_ms > 1500.0 / row.target)
 
 
@@ -200,7 +201,8 @@ func _next_lap() -> void:
 	_skip = 30
 	if _lap == _laps.size():
 		_finish()
-	elif _laps[_lap] == "free":
+	elif _laps[_lap] in ["free", "apart"]:
+		ProjectSettings.set_setting("rendering/rendering_device/pass_overlap", _laps[_lap] == "free")
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 		await get_tree().process_frame
 		if DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED: # (Not on Android.)
