@@ -1981,19 +1981,22 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// ready the raster ambient stays.
 	SceneShaderRaytracing *rt_shader = raytracing->get_shader();
 	const uint32_t full_flags = _rt_gi_flags(p_render_data->environment);
-	// Gas, water and local lights stay compiled in: no variant stands by here, so any of them arriving would leave the raster ambient on
-	// screen until its variant is built.
+	// Gas, water and local lights stay compiled in: they come and go most, and the last variant would go on without their
+	// light until the next one is built.
 	uint32_t flags = full_flags | (raytracing->scene_elision_flags(p_render_data) & ~uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA | SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS));
-	if (rt_shader->request_pipeline_bundle(flags)) {
-		if (!rt_shader->is_pipeline_bundle_complete(flags) && full_flags != flags && rt_shader->is_pipeline_bundle_complete(full_flags)) {
-			flags = full_flags;
-		}
-	} else if (full_flags != flags && rt_shader->is_pipeline_bundle_ready(full_flags)) {
-		flags = full_flags;
-	} else {
+	const bool own_ready = rt_shader->request_pipeline_bundle(flags);
+	// While this frame's variant or its materials build, the best other one goes on, as a path traced frame does, the last
+	// one even without a scene feature that has just come back (its light is only missing that until the build lands): the
+	// shadow rays going inline a moment after the first traced frame used to put the raster ambient back on screen until
+	// their variant was built. The first gather waits for every material instead: rays pass through surfaces whose hit
+	// group is missing, and would light the scene with the sky behind them.
+	const uint32_t stand_in = last_rt_gi_flags == UINT32_MAX && !(own_ready && rt_shader->is_pipeline_bundle_settled(flags)) ? UINT32_MAX : rt_shader->find_variant_to_trace(flags, last_rt_gi_flags, own_ready, true);
+	if (stand_in == UINT32_MAX) {
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
 		return false;
 	}
+	flags = stand_in;
+	last_rt_gi_flags = flags;
 	rt_shader->set_traced_variant(flags);
 
 	const int resolution = CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/raytraced_gi/resolution"), 0, 2);

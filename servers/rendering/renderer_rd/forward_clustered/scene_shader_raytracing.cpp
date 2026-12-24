@@ -1895,9 +1895,9 @@ bool SceneShaderRaytracing::is_precompiling() const {
 	return false;
 }
 
-bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) const {
+bool SceneShaderRaytracing::is_pipeline_bundle_settled(uint32_t p_rt_flags) const {
 	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
-	if (it == pipeline_bundles.end() || !it->value.initial_pipeline_built || it->value.dirty || it->value.link_failed) {
+	if (it == pipeline_bundles.end() || !it->value.initial_pipeline_built || it->value.dirty) {
 		return false;
 	}
 	MutexLock lock(compile_lane.mutex);
@@ -1923,6 +1923,10 @@ bool SceneShaderRaytracing::holds_first_trace(uint32_t p_rt_flags) const {
 bool SceneShaderRaytracing::_before_first_cpu_trace() const {
 	static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
 	return cpu_device && async_compilation_enabled && !traced_once;
+}
+
+bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) const {
+	return is_pipeline_bundle_settled(p_rt_flags) && !pipeline_bundles.find(p_rt_flags)->value.link_failed;
 }
 
 static uint32_t _bit_count(uint32_t p_bits) {
@@ -1983,7 +1987,7 @@ uint32_t SceneShaderRaytracing::_ready_materials(uint32_t p_rt_flags) const {
 	return _needs_passes(p_rt_flags) ? MIN(count, _ready_materials(ir_pass_flags(p_rt_flags))) : count;
 }
 
-uint32_t SceneShaderRaytracing::find_variant_to_trace(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_own_ready) const {
+uint32_t SceneShaderRaytracing::find_variant_to_trace(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_own_ready, bool p_last_leaves_out) const {
 	if (p_own_ready && _ready_materials(p_rt_flags) == UINT32_MAX) {
 		return p_rt_flags;
 	}
@@ -2000,7 +2004,13 @@ uint32_t SceneShaderRaytracing::find_variant_to_trace(uint32_t p_rt_flags, uint3
 				continue;
 			}
 		} else {
-			cost = kv.value.initial_pipeline_built ? _stand_in_cost(flags, p_rt_flags, flags == p_last_flags, true) : UINT32_MAX;
+			const bool last = flags == p_last_flags;
+			// What it leaves out it only doesn't read, so nothing but the picture depends on it.
+			const uint32_t back = last && p_last_leaves_out ? flags & RT_FLAG_SCENE_ELISION_MASK & ~p_rt_flags : 0u;
+			cost = kv.value.initial_pipeline_built ? _stand_in_cost(flags & ~back, p_rt_flags, last, true) : UINT32_MAX;
+			if (cost != UINT32_MAX) {
+				cost += 64 * _bit_count(back);
+			}
 			// Traced with reuse, it needs the passes' variant beside it.
 			if (cost == UINT32_MAX || (_needs_passes(flags) && !is_pipeline_bundle_ready(ir_pass_flags(flags)))) {
 				continue;
