@@ -11523,7 +11523,9 @@ func _shot_setup() -> void:
 	if veg != null and veg.streaming:
 		await _forest_settle()
 	var sw := 0
-	get_viewport().disable_3d = true
+	# Path traced, the view keeps drawing while the plants come in: undrawn, their geometry was all built in the one
+	# frame that followed, over 9 GB of it on the valley's floor, and the device was lost.
+	get_viewport().disable_3d = args.has("raster")
 	# The camera has just jumped, and the cover notices in its own process step: until then it still calls itself idle,
 	# and the shot was drawn with the plants of the last view, or none.
 	for i in 4:
