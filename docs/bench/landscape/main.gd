@@ -11756,6 +11756,7 @@ func _time_realtime() -> void:
 	# render thread's CPU time for this viewport and the frame setup (culling, lists, command recording), and the
 	# GPU's own time. The rest of a frame is waiting (on the GPU, on present) or work these don't count.
 	var split := {"process": PackedFloat64Array(), "physics": PackedFloat64Array(), "render_cpu": PackedFloat64Array(), "setup_cpu": PackedFloat64Array(), "gpu": PackedFloat64Array()}
+	var vp_rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
 	# --falls-ab=KIND[,N]: interleaved on/off blocks in this one launch (drift between launches is larger than the cost).
 	var ab_nodes: Array[Node3D] = []
@@ -11891,6 +11892,7 @@ func _water_rest_report() -> void:
 
 # --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).
 func _mat_sweep() -> void:
+	var vp_rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
 	var mat: Material = landscape.material
 	for set_s in ("base;" + String(args["mat-sweep"])).split(";", false):
