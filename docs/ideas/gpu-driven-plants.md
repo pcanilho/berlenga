@@ -819,9 +819,11 @@ own lists hold the copies that are left, so what was missing is the dispatch ove
   `MODE_CLUSTER_FILL` is one dispatch too.
 - Setting `rendering/gpu_driven/cluster_culling_batched` (every frame, on). Without buffer device addresses: as before.
 - Reach on the valley floor, default settings: all 275 cluster jobs in the batches, none alone; 23,345,249 pairs of the camera's
-  become 248,156, and the clusters kept (272,974) and drawn (137,661) are the same. `get_perf_feature_counters()` has
-  `cluster_jobs_alone`, `cluster_pairs` and `cluster_pairs_tested` summed over the frame's runs.
-- Not timed on a graphics card yet. No tree over the groups of a hierarchy: with the dropped copies gone, a run tests 250,000 pairs.
+  become 248,156, and the clusters kept (272,974) and drawn (137,661) are the same. With gorse in shared parts (changelog
+  "gorse"), which are no longer clusters, a whole frame has 7,316,075 pairs and tests 79,552 of them, in 3 dispatches for 569;
+  21,162 clusters kept on and off. `get_perf_feature_counters()` has `cluster_jobs_alone`, `cluster_pairs` and
+  `cluster_pairs_tested`, summed over the frame's runs.
+- Not timed on a graphics card yet. No tree over the groups of a hierarchy: with the dropped copies gone, few pairs are left.
 
 ### Draw blocks: per-tile slot ranges (built, 9 Dec)
 
