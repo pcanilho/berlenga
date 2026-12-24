@@ -583,6 +583,36 @@ shader that writes and discards cannot have its depth test run first, so hidden 
 A view with a material that uses the stencil, or without the depth prepass, draws all of such a tile with the full shader.
 Setting: `rendering/terrain/virtual_texture/page_shader_split` (on).
 
+### What the split's last pixels cost (24 Dec)
+
+Ask: the valley's usual view spends 15.0 ms on the opaque pass, 5.5 with every pixel on the page shader (4090, 24 Dec, 1920 x
+1080 drawn). What do the other 9 ms buy?
+
+- About 1% of the pixels need the full shader, and in the still they do: small patches where a page holds another surface.
+- 2,837 of 2,845 ground draws are split, but the split itself is cheap: the pick shader is 1,017 instructions and 60
+  registers on RADV (navi31, `terrain_shader_smoke`'s material), the page shader 16,124 and 120, the full one 136,447
+  and 252 with 1,755 spills. The prepass, the same geometry once more, takes 0.33 ms.
+- A cache of 40 pages a side served 0.3% more of the pixels and saved 1.6 ms: about 0.5 ms for each 0.1% of the screen.
+
+So the lever is fewer such pixels. Most of them (0.6 to 0.7%) reported another face's depth. In the side debug view
+(`landscape_edits --uplift=4 --up=0.5 --back=8`) these were two things:
+
+- Faces behind a ledge or a ridge of the same slab, which a side's page can't hold. They now read the page from above
+  where its height says it holds them. Ground is a height over the plan, so only what lies under an overhang is hidden
+  from there. Choosing the view that sees a face by a depth test is projective texturing's (Debevec et al. 1998); no newer
+  terrain talk found on it.
+- Whole contour lines on slopes read from above. The height was stored wrapped, and where it jumps from 1 to 0 the filter
+  gives values between that match nothing. It is folded back and forth now.
+
+| The view above, 640 x 360, lavapipe | Pixels with another face's depth | Pixels off by more than 8 of 255 |
+| --- | --- | --- |
+| Before | 330 | |
+| Hidden faces read the page from above | 187 | 29 |
+| And the height folded | 16 | 160 |
+
+The largest of those changes are single black pixels of the blend that are gone. Not timed on a graphics card yet: by the
+figure above the valley's 0.6 to 0.7% would be worth about 3 ms, if they are of these two kinds there too.
+
 ### Do the pages look right in the valley? (23 Dec)
 
 With the cache covering the view the valley's far cliffs changed: dark ledge lines and thin green bands where the blend

@@ -2883,7 +2883,9 @@ bool tm_vt_find(int p_side, int p_level, vec3 p_wp, out vec2 r_uv, out float r_s
 				// The page's rows run toward -z: the bake camera looks down with its up along -z.
 				f = pg - pf;
 				f.y = 1.0 - f.y;
-				r_depth = fract(p_wp.y / (lv.z * (272.0 / 256.0)));
+				// Folded back and forth, not wrapped: a jump from 1 to 0 filters to values between that match no height,
+				// so every contour line at a wrap ran the blend per pixel.
+				r_depth = 1.0 - abs(2.0 * fract(p_wp.y / (2.0 * lv.z * (272.0 / 256.0))) - 1.0);
 			}
 		}
 	} else {
@@ -2966,8 +2968,15 @@ uvec2 tm_vt_report(int p_need, vec3 p_wp) {
 }
 
 const int TM_VT_TAPS = 5;
+// Down to this upward part of the normal (72 degrees) a side's hidden face reads the page from above: a texel there
+// spans 1 / 0.31 of itself down the slope, inside the 4 texels its height is compared to.
+const float TM_VT_ABOVE_NY = 0.31;
 
 // p_side as tm_vt_find; p_dx and p_dy the footprint's world axes. r_key: the page wanted (tm_vt_key), resident or not.
+// p_above: where a side's page holds another face than the pixel's (a ledge or a ridge in front of it in the slab), the
+// page from above is read instead if it holds this one, at the same footprint: ground is a height over the plan, so
+// only what lies under an overhang is hidden from there. Choosing the view that sees a face by a depth test is
+// projective texturing's (Debevec et al. 1998). Not for faces too steep for the texels from above.
 // p_coarser (path-traced diffuse bounces only): a page not resident at the footprint's level gives way to the next
 // coarser one, a side page's to the pages from above, down to the coarsest level (always resident), instead of the
 // blend per pixel. A bounce's footprint is already a ray cone's (RAY_PATH_FOOTPRINT), far wider than a page texel
@@ -2978,7 +2987,7 @@ const int TM_VT_TAPS = 5;
 // down to the coarsest; a slightly wrong page beats the material's defaults.
 // p_retry (the raster's page shader): the reads of the full shader first, exactly; only where it would run the blend, a
 // second try as p_any does. r3.a is then why the first one failed (else 0).
-bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, bool p_retry, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key, out int r_side) {
+bool tm_vt_sample(int p_side, bool p_depth, bool p_above, bool p_coarser, bool p_any, bool p_retry, vec3 p_wp, vec3 p_dx, vec3 p_dy, out vec4 r0, out vec4 r1, out vec4 r2, out vec4 r3, out uvec2 r_key, out int r_side) {
 	r_key = uvec2(0u);
 	r_side = p_side;
 	vec2 dx, dy;
@@ -2990,6 +2999,7 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, bool p_r
 	// the long axis, each within the borders (footprint assembly: Schilling et al. 1996, McCormack et al. 1999), so
 	// the level still follows the short axis. TM_VT_TAPS reads cover the footprint's own limit (20:1, tm_dpy).
 	float an = max(terrain_vt_params2.x, 1.0);
+	bool above = p_above && p_side >= 0 && !p_any && !p_coarser;
 	int taps = p_any || p_coarser ? 1 : int(clamp(ceil(max(la, lb) / max(an * min(la, lb), 1e-12)), 1.0, float(TM_VT_TAPS)));
 	float fp = max(min(la, lb), max(la, lb) / (an * float(taps)));
 	float lf = max(log2(max(fp, 1e-9) / terrain_vt_params.x), 0.0);
@@ -3022,8 +3032,30 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, bool p_r
 	int tap = 0;
 	// One loop and one copy of the page's lookup and reads (each copy is inlined): a step finds and reads one of the
 	// footprint's reads, or moves on to a coarser level or the pages from above.
-	[[dont_unroll]] for (int it = 0; it < 2 * 16 + 2 * TM_VT_TAPS; it++) {
+	[[dont_unroll]] for (int it = 0; it < 2 * 16 + 3 * TM_VT_TAPS + 1; it++) {
 		if (tap >= taps) {
+			if (above && why == 2.0 && held < 0.5 * float(taps)) {
+				// The first try again from the start, over the page from above.
+				above = false;
+				side = -1;
+				tm_vt_axes(side, p_dx, p_dy, dx, dy);
+				float ua = length(dx);
+				float ub = length(dy);
+				taps = int(clamp(ceil(max(ua, ub) / max(an * min(ua, ub), 1e-12)), 1.0, float(TM_VT_TAPS)));
+				lf = max(log2(max(max(min(ua, ub), max(ua, ub) / (an * float(taps))), 1e-9) / terrain_vt_params.x), 0.0);
+				lv0 = int(floor(lf));
+				lv = lv0;
+				r_key = tm_vt_key(side, lv, p_wp);
+				inv_taps = 1.0 / float(taps);
+				rx = ua > ub ? p_dx * inv_taps : p_dx;
+				ry = ua > ub ? p_dy : p_dy * inv_taps;
+				along = ua > ub ? p_dx : p_dy;
+				why = 3.0;
+				held = 0.0;
+				tap = 0;
+				r0 = r1 = r2 = r3 = vec4(0.0);
+				continue;
+			}
 			if (!p_retry || any || held >= 0.5 * float(taps)) {
 				break;
 			}
@@ -3080,14 +3112,14 @@ bool tm_vt_sample(int p_side, bool p_depth, bool p_coarser, bool p_any, bool p_r
 		}
 		tap++;
 		float hz = 0.0;
-		if (side >= 0 || p_depth) {
+		if (side >= 0 || p_depth || (p_side >= 0 && !any && !coarser)) {
 			// A side page holds the first face its camera met in the slab: another face of the slab (behind it, or a
 			// ridge in front) reads a depth that is not its own and keeps the blend per pixel. From above (the relief's
-			// ledges only) the height, wrapped over the slot's width. 4 texels' tolerance (8-bit depth, BC error, the
+			// ledges, a side's hidden face) the height, folded over the slot's width. 4 texels' tolerance (8-bit depth, BC error, the
 			// filter's footprint on a tilted face).
 			vec4 d0 = textureGrad(terrain_vt_atlas6, uv, gx, gy);
 			float off = abs(mix(d0.b, d0.r, bc) / cov - dep);
-			off = (side < 0 ? min(off, 1.0 - off) : off) * 272.0;
+			off *= 272.0;
 			if (off > 4.0 && !any) {
 				why = 2.0;
 				continue;
@@ -3381,7 +3413,7 @@ TM_SC_DECL	// The virtual texture (docs/ideas/terrain-virtual-texture.md): the b
 		vec4 vt0, vt1, vt2, vt3;
 		uvec2 vt_key;
 		int vt_read_side;
-		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, TM_VT_COARSER, (TM_VT_ANY && !TM_VT_PAGE), TM_VT_PAGE, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key, vt_read_side);
+		bool vt_ok = tm_vt_sample(tm_vt_side, tm_vt_relief, tm_pn.y > TM_VT_ABOVE_NY, TM_VT_COARSER, (TM_VT_ANY && !TM_VT_PAGE), TM_VT_PAGE, wp, tm_dpx, tm_dpy, vt0, vt1, vt2, vt3, vt_key, vt_read_side);
 		// The page this pixel wanted, for the GPU page feedback (params2.w + 2: on).
 		if (terrain_vt_params2.w > 1.5) {
 			PAGE_FEEDBACK = vt_key;
@@ -3405,7 +3437,7 @@ TM_SC_DECL	// The virtual texture (docs/ideas/terrain-virtual-texture.md): the b
 				// camera) reads what they hold, the ground seen from above round it: its colour, at the bounce's blur,
 				// but not that ground's normal (up, not the face's). The face's own, as the blend's fades to at a
 				// bounce's footprint.
-				if (tm_vt_side >= 0 && vt_read_side < 0) {
+				if (tm_vt_side >= 0 && vt_read_side < 0 && (vt3.a != 0.0 || TM_VT_COARSER || (TM_VT_ANY && !TM_VT_PAGE))) {
 					sn = tm_macro_n;
 				}
 				porosity = vt1.z;
@@ -4046,7 +4078,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		c += "\t\tBAKE_OUTPUT2 = vec4(tm_rock_b, max(tm_stone_b - tm_rock_b, 0.0), tm_sand_b, clamp(tm_bare_g, 0.0, 1.0));\n";
 		// 3.b: a side page's face: its depth from the bake camera over the slot's width; from above, the height over
 		// the slot's width, wrapped (the relief's ledges: which of two surfaces at one point the page holds).
-		c += "\t\tfloat bk_d = INV_VIEW_MATRIX[2].y > 0.5 ? fract(wp.y * PROJECTION_MATRIX[0][0] * 0.5) : clamp(dot(CAMERA_POSITION_WORLD - wp, INV_VIEW_MATRIX[2].xyz) * PROJECTION_MATRIX[0][0] * 0.5, 0.0, 1.0);\n";
+		c += "\t\tfloat bk_d = INV_VIEW_MATRIX[2].y > 0.5 ? 1.0 - abs(2.0 * fract(wp.y * PROJECTION_MATRIX[0][0] * 0.25) - 1.0) : clamp(dot(CAMERA_POSITION_WORLD - wp, INV_VIEW_MATRIX[2].xyz) * PROJECTION_MATRIX[0][0] * 0.5, 0.0, 1.0);\n";
 		// 3.a: the ledges' horizon toward the sun.
 		c += "\t\tBAKE_OUTPUT3 = vec4(clamp(tm_gully, 0.0, 1.0), clamp(" + till_k + ", 0.0, 1.0), bk_d, tm_cl_hz);\n";
 		// The blend's relief in metres (vertex()'s DISPLACEMENT reads it back from the pages, tm_vt_displacement).
