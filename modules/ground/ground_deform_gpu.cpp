@@ -521,7 +521,7 @@ void GroundDeformGPU::rt_step(const PackedInt32Array &p_dims, int p_flags, const
 	RENDER_TIMESTAMP("< Ground deform");
 
 	if (p_flags & STEP_SYNC) {
-		const Vector<uint8_t> fdata = rd->buffer_get_data(buf_packed, 0, n * n * 4 * packed_uints(d.stride) + 16);
+		const Vector<uint8_t> fdata = rd->buffer_get_data(buf_packed, 0, n * n * 4 * packed_uints(d.stride) + LEDGER_BYTES);
 		rt_on_field(fdata, p_origin);
 		if (d.coll_w > 0) {
 			const Vector<uint8_t> cdata = rd->buffer_get_data(buf_collision, 0, d.coll_w * d.coll_w * 4);
@@ -538,7 +538,7 @@ void GroundDeformGPU::rt_step(const PackedInt32Array &p_dims, int p_flags, const
 	}
 	if ((p_flags & STEP_READBACK) && !field_in_flight) {
 		field_in_flight = true;
-		rd->buffer_get_data_async(buf_packed, callable_mp(this, &GroundDeformGPU::rt_on_field).bind(p_origin), 0, n * n * 4 * packed_uints(d.stride) + 16);
+		rd->buffer_get_data_async(buf_packed, callable_mp(this, &GroundDeformGPU::rt_on_field).bind(p_origin), 0, n * n * 4 * packed_uints(d.stride) + LEDGER_BYTES);
 	}
 }
 
@@ -556,12 +556,11 @@ void GroundDeformGPU::rt_on_collision(const PackedByteArray &p_data, Vector2 p_c
 void GroundDeformGPU::rt_on_field(const PackedByteArray &p_data, Vector2i p_origin) {
 	field_in_flight = false;
 	MutexLock lock(mutex);
-	field_packed = p_data;
+	field_packed = p_data; // Shared with the read back, ledger and all: to cut that off would copy the whole field.
 	// The water ledger rides after the field (MODE_PACK copies it there).
-	if (field_packed.size() >= 16) {
-		memcpy(&water_owed_mm3, field_packed.ptr() + field_packed.size() - 16, 4);
-		memcpy(water_moved_mm3, field_packed.ptr() + field_packed.size() - 12, 8);
-		field_packed.resize(field_packed.size() - 16);
+	if (field_packed.size() >= LEDGER_BYTES) {
+		memcpy(&water_owed_mm3, field_packed.ptr() + field_packed.size() - LEDGER_BYTES, 4);
+		memcpy(water_moved_mm3, field_packed.ptr() + field_packed.size() - LEDGER_BYTES + 4, 8);
 	}
 	field_origin = p_origin;
 	field_ready = true;
@@ -868,7 +867,7 @@ bool GroundDeformGPUHost::take_field(GroundDeformField &r_field, int p_stride, f
 	}
 	const int fn = r_field.resolution;
 	const bool fresh = p_stride == 2 && int(r_field.fresh.size()) == fn * fn;
-	if (packed.size() != fn * fn * 4 * GroundDeformGPU::packed_uints(p_stride) || int(r_field.dent.size()) != fn * fn) {
+	if (packed.size() != fn * fn * 4 * GroundDeformGPU::packed_uints(p_stride) + GroundDeformGPU::LEDGER_BYTES || int(r_field.dent.size()) != fn * fn) {
 		return false;
 	}
 	const int T = GroundDeformField::TILE;
