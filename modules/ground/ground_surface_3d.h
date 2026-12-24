@@ -1027,6 +1027,7 @@ private:
 	// Run-time ground edits (WorldGround.ground_edited; docs/ideas/landscape-runtime-edits.md, "Snow and water over
 	// edits"): the lattice points under the edit are read again, the rest of the state kept.
 	void _on_ground_edited(const Rect2 &p_area);
+	void _on_relief_changed(const Rect2 &p_area);
 	uint64_t ground_edit_points = 0;
 	void _update_cells();
 	// The refresh every two seconds goes over the rows in this time, so no step takes the whole patch.

@@ -8022,6 +8022,10 @@ void GroundSurface3D::_notification(int p_what) {
 				if (!g->is_connected(SNAME("ground_edited"), cb)) {
 					g->connect(SNAME("ground_edited"), cb);
 				}
+				const Callable relief_cb = callable_mp(this, &GroundSurface3D::_on_relief_changed);
+				if (!g->is_connected(SNAME("relief_changed"), relief_cb)) {
+					g->connect(SNAME("relief_changed"), relief_cb);
+				}
 			}
 		} break;
 		case NOTIFICATION_READY: {
@@ -8034,6 +8038,10 @@ void GroundSurface3D::_notification(int p_what) {
 				const Callable cb = callable_mp(this, &GroundSurface3D::_on_ground_edited);
 				if (g->is_connected(SNAME("ground_edited"), cb)) {
 					g->disconnect(SNAME("ground_edited"), cb);
+				}
+				const Callable relief_cb = callable_mp(this, &GroundSurface3D::_on_relief_changed);
+				if (g->is_connected(SNAME("relief_changed"), relief_cb)) {
+					g->disconnect(SNAME("relief_changed"), relief_cb);
 				}
 			}
 			WorldContracts::unregister_water(this);
@@ -11158,6 +11166,15 @@ void GroundSurface3D::clear_deformation() {
 	rut_near_pending.clear();
 	if (is_inside_tree()) {
 		_upload();
+	}
+}
+
+// An area's heights came at their full resolution (Landscape3D streams them coarse first): the ones worked out ahead of
+// a walk there may be the coarse ones, and a height once kept is not asked for again.
+void GroundSurface3D::_on_relief_changed(const Rect2 &p_area) {
+	const Rect2 ahead(Vector2(ahead_origin) * ground_spacing, Vector2(ground_n, ground_n) * ground_spacing);
+	if (!p_area.has_area() || p_area.intersects(ahead)) {
+		ahead_valid = false;
 	}
 }
 

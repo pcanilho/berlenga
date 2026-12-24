@@ -165,6 +165,32 @@ func _initialize() -> void:
 		other += 0 if absf(walked[i] - jumped[i]) < 1e-6 else 1
 	check(ripples > 1000, "ripples under the walker: %d of %d points" % [ripples, walked.size()])
 	check(other == 0, "ripples walked onto: %d of %d points differ from a jump's" % [other, walked.size()])
+
+	# Heights that arrive at their full resolution while a walk has the coarse ones foretold: what the patch comes onto
+	# must be the new ones.
+	for i in 20:
+		at += way
+		walker.position = at
+		await physics_frame
+	var before := ground.get_deform_rect()
+	ready = ground._get_look_ready()
+	height.noise.seed = 12
+	WorldContracts.get_ground().notify_relief_changed(before.grow(30.0))
+	while ground.get_deform_rect() == before:
+		at += way
+		walker.position = at
+		await physics_frame
+		await process_frame
+	var after := ground.get_deform_rect()
+	var fresh := 0
+	var old := 0
+	for z in N - 1:
+		for x in N - 1:
+			var p := Vector3(after.position.x + x * 0.25, 0.0, after.position.y + z * 0.25)
+			if not before.grow(0.5).has_point(Vector2(p.x, p.z)):
+				fresh += 1
+				old += 0 if absf(ground.get_ground_height_at(p) - height.get_height(p)) < 1e-4 else 1
+	check(fresh > 1000 and old == 0, "heights that changed on the way: %d of %d walked onto are the old ones" % [old, fresh])
 	walk.sort()
 	print("WALK_CELLS walking: a step's median %.2f ms, longest %.2f ms" % [walk[walk.size() / 2], walk[-1]])
 	print("WALK_CELLS all cells %.2f ms, the median step onto a tile %.2f ms" % [whole_ms, tiles[tiles.size() / 2]])
