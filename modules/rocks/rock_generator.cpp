@@ -3595,7 +3595,8 @@ void fragment() {
 	}
 
 	if (dot(facet, facet) > 0.0) {
-		vec3 fw = normalize((MODEL_MATRIX * vec4(facet, 0.0)).xyz) * length(facet);
+		// By the stone's own axes, as above (in a MultiMesh fragment()'s MODEL_MATRIX is the node's alone).
+		vec3 fw = normalize(v_ax * facet.x + v_ay * facet.y + v_az * facet.z) * length(facet);
 		fw -= wn * dot(fw, wn);
 		wn = normalize(wn + fw);
 	}
@@ -4042,6 +4043,8 @@ void fragment() {
 
 Ref<ShaderMaterial> RockGenerator::get_material(RockType p_type) {
 	const int key = CLAMP(int(p_type), 0, int(ROCK_MAX) - 1);
+	static Mutex mutex; // Workers that build rocks ask too.
+	MutexLock lock(mutex);
 	if (Ref<ShaderMaterial> *m = material_cache.getptr(key)) {
 		return *m;
 	}

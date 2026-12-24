@@ -1836,11 +1836,13 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/staging_buffer/texture_upload_region_size_px", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/staging_buffer/texture_download_region_size_px", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb", PROPERTY_HINT_RANGE, "1,4095,1"), 256);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/acceleration_structure/submission_scratch_size_mb", PROPERTY_HINT_RANGE, "0,4095,1"), 32);
 	GLOBAL_DEF("rendering/rendering_device/acceleration_structure/compaction", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/acceleration_structure/dynamic_compaction", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/parallel_command_recording", true);
 	GLOBAL_DEF_RST("rendering/rendering_device/async_compute", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_fill", true);
+	GLOBAL_DEF("rendering/rendering_device/async_compute_builds_beside_draws", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_quiet_main_queue", false);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_frame_overlap", true);
 	GLOBAL_DEF("rendering/rendering_device/engine_order", true);
@@ -1848,12 +1850,16 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("rendering/rendering_device/async_compute_sky_screen", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/forward_clustered/debug/motion_pass_diagnostic", PROPERTY_HINT_ENUM, "Off,Vertex Only,Skip"), 0);
 	GLOBAL_DEF("rendering/forward_clustered/visibility_resolve", false);
+	GLOBAL_DEF("rendering/forward_clustered/visibility_resolve_multimesh", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::BOOL, "rendering/rendering_device/pipeline_cache/enable"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/rendering_device/pipeline_cache/save_chunk_size_mb", PROPERTY_HINT_RANGE, "0.000001,64.0,0.001,or_greater"), 3.0);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/rendering_device/pipeline_cache/max_size_mb", PROPERTY_HINT_RANGE, "1,2047,1"), 1024);
-	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/rendering_device/pipeline_cache/kept_builds", PROPERTY_HINT_RANGE, "1,16,1"), 3);
-	GLOBAL_DEF_RST("rendering/rendering_device/pipeline_cache/seed_from_previous_build", true);
+	GLOBAL_DEF_RST("rendering/rendering_device/pipeline_cache/max_size_mb.mobile", 128);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/rendering_device/vulkan/max_descriptors_per_pool", PROPERTY_HINT_RANGE, "1,256,1,or_greater"), 64);
+	// Read by the Vulkan driver as it creates the device: whether to ask for VK_EXT_memory_priority.
+	GLOBAL_DEF_RST("rendering/rendering_device/vulkan/memory_priorities", true);
+	// Read by the Vulkan driver: where a resource's memory comes from, by its size (docs/ideas/gpu-memory-holes.md).
+	GLOBAL_DEF_RST("rendering/rendering_device/vulkan/memory_by_size", true);
 
 	// Read by the Vulkan driver before the rendering server starts: whether to ask for VK_EXT_opacity_micromap.
 	GLOBAL_DEF_RST("rendering/pathtracing/opacity_micromaps", true);

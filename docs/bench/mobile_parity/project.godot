@@ -1,0 +1,11 @@
+; Hair, impostors, terrain, water, plants and weather on Mobile against Forward+.
+config_version=5
+
+[application]
+
+config/name="mobile_parity"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+pathtracing/async_shader_compilation=false

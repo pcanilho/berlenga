@@ -31,11 +31,12 @@ summary: "Clearcoat, back lighting, thin-glass transmission, subsurface scatteri
 
 - **Normal maps at grazing views** (`rendering/pathtracing/shading_normal_adaptation`): normal-mapped grass, bark and rock keep their detail seen edge-on; the shading normal bends only where its reflection would dip below the surface.
 - **Tessellated displacement** (`rendering/pathtracing/tessellated_displacement`; `displacement_dice_rate`, `displacement_triangle_budget`, `displacement_multimesh_copies`; `DISPLACEMENT` and `displacement_max` in shaders): surfaces whose shader writes `DISPLACEMENT` are split finely by their size on screen each frame, within a triangle budget, and the relief fades out before it spans a pixel; the same relief in Forward+ and path traced.
+- **Cheaper shaders per ray** (`rendering/pathtracing/cheap_camera_hits`, `diffuse_hit_groups`; `RAY_CHEAP_HIT`, `NEEDS_FULL_HIT`, `RAY_IS_DIFFUSE` in shaders): a material can give camera rays and rays past a diffuse bounce a lighter build of itself; hits that need the whole shader still get it.
 
 - **Glints on tiny curved surfaces** (`rendering/pathtracing/specular_filtering`): bubbles, droplets and beads smaller than a pixel catch the sun at once instead of as rare bright speckles; larger surfaces stay sharp.
 - **Six-way lit smoke** (`SmokeMaterial3D`): flipbook smoke baked from six light directions lights from the sun, lamps and sky as a volume does, with emission for fire.
 
-- **Subsurface scattering** (`rendering/pathtracing/subsurface_scattering`, radius `subsurface_scattering_scale`): random walk inside closed meshes; skin, wax and marble soften and thin parts glow when backlit.
+- **Subsurface scattering** (`rendering/pathtracing/subsurface_scattering`, radius `subsurface_scattering_scale`): random walk inside closed meshes; skin, wax and marble soften and thin parts glow when backlit. In raster, `subsurf_scatter_enabled` materials spread light on Forward+ and Mobile (`rendering/environment/subsurface_scattering/subsurface_scattering_quality`).
 
   ![Backlit skin slabs 2 to 20 cm thick, subsurface scattering off and on](media/subsurface.jpg)
 

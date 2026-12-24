@@ -1,7 +1,9 @@
 # Cached sun and lamp shadows on the Mobile renderer
 
-22 Dec 2026 (issue #611). Settings `rendering/lights_and_shadows/mobile/cached_shadows` (off) and
+22 Dec 2026 (issue #611). Settings `rendering/lights_and_shadows/mobile/cached_shadows` (off then, on since 23 Dec) and
 `rendering/lights_and_shadows/mobile/cached_shadow_restore` (Draw In Pass).
+
+The sun's restored cascades share one render pass since 23 Dec: docs/ideas/mobile-shadow-budget.md.
 
 ## Why
 
@@ -54,7 +56,8 @@ into the atlas as dual paraboloids by a pass of its own anyway.
   scrolling, the turn spread, the motion bound, the moving-caster update rate, rigid-motion reuse (PR 523) and
   the small moving caster cull (PR 532). Mobile now answers `supports_cached_shadows()` with the setting.
 - The caches themselves (LightStorage's per-light pool, scratch texture) are shared. With Draw In Pass they are
-  made with the sampling bit as well.
+  made with the atlas's own usage bits (23 Dec): they are part of a framebuffer's format, and with other bits the first
+  kept layers compiled their casters' pipelines while drawing, 90 frames after a scene appears.
 - The cached layer's casters take their mesh LOD from the cascade's texels only (lod multiplier 0, and the
   cascade's texel floor, `shadow_texel_lod`), so pages drawn frames apart match. Mobile's LOD pick now takes that
   floor (0, so unchanged, unless the cache is on).
@@ -68,7 +71,7 @@ and lamp_shadow_rate benches (lavapipe, Mobile).
 
 ## Measuring (needs Paulo's phones)
 
-`docs/bench/shadow_cache` and `docs/bench/lamp_shadow_rate` take `--mobile-cache=0|1` and
+`docs/bench/shadow_cache` and `docs/bench/lamp_shadow_rate` take `--cached=0|1` and
 `--mobile-restore=pass|copy`; run with `--rendering-method mobile`. The log's SHADOWS line gives shadow draw calls
 and objects; GPU time comes from the device's own profiler (Android GPU Inspector / Xcode GPU capture) or
 `--gpu-profile`. One Android and one iOS device, cache off, on with Draw In Pass, on with Copy.

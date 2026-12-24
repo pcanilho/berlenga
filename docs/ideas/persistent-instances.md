@@ -424,6 +424,16 @@ GPU day's split says which kind dominates (lesson 33).
 - Captures are still planned for a kept instance (`CLEAN_KEPT_PLANNED`), so it keeps its plan range. Once they are
   recorded, `slot_captures_hold()` checks that each captured surface has a capture and no other surface got one. If
   not, the instance is gathered again in the same frame.
+- A mesh instance's captures are decided where they are planned, on workers (24 Dec): a surface whose capture is
+  current, that isn't diced and whose relief fades as it did is `RT_PLAN_CAPTURE_SETTLED`, and the render thread only
+  binds it. A kept slot's record is entered in the plan lookup without its traced part, so the next frame's plan finds
+  the capture entries. `rt_captures` and `rt_captures_settled` in the benches' PERF_FEATURES line count both, and the
+  RT_CAPTURE_PLAN line of `BERLENGA_TLAS_CPU_STATS` says why the others weren't settled.
+- A worker hands an instance back to the render thread when its custom material wasn't checked this frame
+  (`_refresh_custom_shader_slots()`, for the materials used last frame) or changed. A kept slot never marked its material
+  as used, so the valley's ground tiles were planned twice, on a worker and then again on the render thread. Their
+  captures mark it now, and changed materials are rebuilt in that refresh, once, before the workers start. `rt_plans` and
+  `rt_plans_on_workers` count what is handed back.
 - A resting surface can be merged too (few triangles over all copies), and then takes no cage. The slot names those
   (`rest_merged_mask`), so the keep test doesn't ask whether their cage corners are captured (it did at first: 73
   MultiMeshes a frame in the grass bench were written again for nothing).
@@ -521,6 +531,16 @@ slots, GPU jobs and cage jobs. The per-frame words patched at queue time are lef
 difference is printed as an `RT_PERSISTENT_MISMATCH` line. It catches dependencies the keep test misses in slot
 contents. Side effects that a kept slot skips, such as cache use marks, need the pixel A/B against
 `persistent_instances` off, run past the caches' 120-frame lifetimes.
+
+### Words nobody wrote: `BERLENGA_RT_FILL_RECORD_TABLE=1`
+
+The record table holds a MultiMesh record for every TLAS record, then the source slot of each shared cage copy, then the
+sources' addresses. The MultiMesh record pass writes the first part only. The hit shader took "no address of its own" to
+mean "a shared cage copy", but a MultiMesh without colours and custom data has none either: its hits read a source slot
+nobody had written, and with it an address up to 32 GB past the table. The row's layout tells the two apart.
+
+A new buffer often reads as zeros, which hides such a fault. This switch fills the table with 0x7E when it is made, so
+that the read faults on every device. The Precheck runs `docs/bench/persistent_mm` with it (`--scene=bare`).
 
 ## Sources (stage C)
 

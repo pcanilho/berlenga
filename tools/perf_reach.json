@@ -1,0 +1,690 @@
+{
+	"rendering/environment/sky/alternate_frames": {
+		"uncounted": "sky passes drawn of frames"
+	},
+	"rendering/environment/sky/async_compute": {
+		"as_played": true,
+		"meadow_raster": {
+			"async_groups": 1
+		},
+		"meadow_pt": {
+			"async_groups": 1
+		},
+		"valley_raster": {
+			"async_groups": 1
+		},
+		"valley_pt": {
+			"async_groups": 1
+		}
+	},
+	"rendering/environment/sky/async_compute_pipelines": {
+		"uncounted": "the sky's pipelines compile on a worker at start-up: its time is in the start-up log"
+	},
+	"rendering/environment/sky/async_radiance_filter": {
+		"uncounted": "in async_groups with the sky's own; RD_GRAPH_STATS=2 names the groups"
+	},
+	"rendering/environment/sky/march_segments_share": {
+		"uncounted": "inside the sky shader"
+	},
+	"rendering/environment/sky/skip_hidden": {
+		"uncounted": "sky blocks skipped of all"
+	},
+	"rendering/environment/sky/specialized_compute": {
+		"meadow_raster": {
+			"sky_specialized": 1
+		},
+		"meadow_pt": {
+			"sky_specialized": 1
+		},
+		"valley_raster": {
+			"sky_specialized": 1
+		},
+		"valley_pt": {
+			"sky_specialized": 1
+		}
+	},
+	"rendering/gpu_driven/cluster_culling": {
+		"meadow_raster": {
+			"cluster_jobs": 50
+		},
+		"valley_raster": {
+			"cluster_jobs": 100
+		}
+	},
+	"rendering/gpu_driven/cluster_culling_mobile": {
+		"uncounted": "Mobile: the same cull_*, mesh_parts and state_* counters, but no sentinel launch runs on Mobile yet"
+	},
+	"rendering/gpu_driven/cluster_lod": {
+		"uncounted": "clusters drawn from a coarser level, of those drawn"
+	},
+	"rendering/gpu_driven/color_pass_motion_vectors": {
+		"meadow_raster": {
+			"motion_in_color": 500
+		},
+		"valley_raster": {
+			"motion_in_color": 1
+		}
+	},
+	"rendering/gpu_driven/color_pass_occlusion": {
+		"uncounted": "records the colour pass's second cull drops"
+	},
+	"rendering/gpu_driven/color_pass_skip_cutout": {
+		"uncounted": "colour draws without their discard, of cut-out draws"
+	},
+	"rendering/gpu_driven/instance_state": {
+		"meadow_raster": {
+			"state_records": 300000,
+			"state_records_whole": 250000
+		},
+		"valley_raster": {
+			"state_records": 1
+		}
+	},
+	"rendering/gpu_driven/instance_state_batched": {
+		"uncounted": "as instance_state"
+	},
+	"rendering/gpu_driven/instance_state_specialization": {
+		"uncounted": "as instance_state"
+	},
+	"rendering/gpu_driven/motion_previous_vertex": {
+		"uncounted": "moving surfaces whose material writes PREVIOUS_VERTEX, of motion_in_prepass and motion_in_color"
+	},
+	"rendering/gpu_driven/motion_specialization": {
+		"uncounted": "as motion_previous_vertex"
+	},
+	"rendering/gpu_driven/multimesh_cull_batched": {
+		"meadow_raster": {
+			"cull_jobs": 500
+		},
+		"valley_raster": {
+			"cull_jobs": 10
+		}
+	},
+	"rendering/gpu_driven/multimesh_culling": {
+		"meadow_raster": {
+			"cull_records": 500000,
+			"mesh_parts": 1000000,
+			"mesh_parts_drawn": 50000,
+			"cull_jobs": 500
+		},
+		"valley_raster": {
+			"cull_records": 10000,
+			"cull_jobs": 10
+		}
+	},
+	"rendering/gpu_driven/multimesh_culling_mobile": {
+		"uncounted": "Mobile: the same cull_*, mesh_parts and state_* counters, but no sentinel launch runs on Mobile yet"
+	},
+	"rendering/gpu_driven/multimesh_lod": {
+		"uncounted": "records by level; the triangle counts of LANDSCAPE_PRIMS and GRASS_SHADOW_PRIMS show a loss"
+	},
+	"rendering/gpu_driven/multimesh_visibility_range": {
+		"uncounted": "records past their range, of cull_records"
+	},
+	"rendering/gpu_driven/occlusion_culling": {
+		"uncounted": "the switch the other occlusion settings need"
+	},
+	"rendering/gpu_driven/part_culling": {
+		"meadow_raster": {
+			"parts_tested": 300000
+		},
+		"none": {
+			"valley_raster": "the valley launches draw no trees (--trees=none) and no plant of theirs holds instanced parts"
+		}
+	},
+	"rendering/gpu_driven/prepass_motion_vectors": {
+		"meadow_raster": {
+			"motion_in_prepass": 1
+		},
+		"valley_raster": {
+			"motion_in_prepass": 1
+		}
+	},
+	"rendering/gpu_driven/prepass_occlusion": {
+		"meadow_raster": {
+			"prepass_two_phase": 1
+		},
+		"valley_raster": {
+			"prepass_two_phase": 1
+		}
+	},
+	"rendering/gpu_driven/shadow_compute_raster": {
+		"uncounted": "draws taken of draws"
+	},
+	"rendering/gpu_driven/shadow_receiver_mask": {
+		"meadow_raster": {
+			"shadow_views_masked/shadow_views": 0.6
+		},
+		"valley_raster": {
+			"shadow_views_masked/shadow_views": 0.6
+		}
+	},
+	"rendering/gpu_driven/shadow_thinning": {
+		"meadow_raster": {
+			"shadow_thinned_records": 1000
+		},
+		"none": {
+			"valley_raster": "to be seen in the first log that prints it"
+		}
+	},
+	"rendering/gpu_driven/visible_record_filter": {
+		"meadow_raster": {
+			"visible_record_filter": 1
+		},
+		"valley_raster": {
+			"visible_record_filter": 1
+		}
+	},
+	"rendering/lights_and_shadows/directional_shadow/16_bits": {
+		"uncounted": "RD_MEMORY_REPORT: the atlas is half the size"
+	},
+	"rendering/lights_and_shadows/directional_shadow/cached_motion_bound": {
+		"uncounted": "redraws of kept cascades spared"
+	},
+	"rendering/lights_and_shadows/directional_shadow/cached_sun_turn_staggered": {
+		"uncounted": "cascades redrawn in one frame when the sun turns"
+	},
+	"rendering/lights_and_shadows/directional_shadow/cull_hidden_casters": {
+		"meadow_raster": {
+			"shadow_views_masked": 1
+		},
+		"valley_raster": {
+			"shadow_views_masked": 1
+		}
+	},
+	"rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_in_fog": {
+		"uncounted": "casters it adds for the fog"
+	},
+	"rendering/lights_and_shadows/directional_shadow/cull_hidden_casters_kept_cascades": {
+		"uncounted": "casters left out of kept cascades"
+	},
+	"rendering/lights_and_shadows/directional_shadow/far_cascades_cached": {
+		"meadow_raster": {
+			"shadow_cascades": 1
+		},
+		"valley_raster": {
+			"shadow_cascades": 1
+		}
+	},
+	"rendering/lights_and_shadows/directional_shadow/far_cascades_every_other_frame": {
+		"uncounted": "shadow_views of shadow_cascades over a cycle: one frame does not tell"
+	},
+	"rendering/lights_and_shadows/directional_shadow/far_cascades_measured_turns": {
+		"uncounted": "whether the turns were moved, and the longest frame before and after; --verbose prints \"Kept shadow cascades:\""
+	},
+	"rendering/lights_and_shadows/directional_shadow/kept_cascades_draw_movers": {
+		"uncounted": "cascades that drew movers alone"
+	},
+	"rendering/lights_and_shadows/directional_shadow/near_cascades_cached": {
+		"uncounted": "near cascades kept of those there are; --verbose prints them"
+	},
+	"rendering/lights_and_shadows/directional_shadow/screen_space_shadows": {
+		"picture": "part of the picture"
+	},
+	"rendering/lights_and_shadows/directional_shadow/single_pass_cascades": {
+		"uncounted": "casters drawn once for several cascades"
+	},
+	"rendering/lights_and_shadows/group_shadow_cache_copies": {
+		"uncounted": "layout changes of the atlas a frame, in RD_GRAPH_STATS"
+	},
+	"rendering/lights_and_shadows/mobile/cached_shadows": {
+		"uncounted": "Mobile: no bench line yet"
+	},
+	"rendering/lights_and_shadows/positional_shadow/atlas_16_bits": {
+		"uncounted": "RD_MEMORY_REPORT: the atlas is half the size"
+	},
+	"rendering/lights_and_shadows/positional_shadow/rigid_motion_reuse": {
+		"uncounted": "no lamp casts a shadow in these scenes: the game's log must show it"
+	},
+	"rendering/lights_and_shadows/positional_shadow/single_pass_lamps": {
+		"uncounted": "no lamp casts a shadow in these scenes: the game's log must show it"
+	},
+	"rendering/lights_and_shadows/tighter_shadow_caster_culling": {
+		"uncounted": "Godot's own; casters left out of the cascades"
+	},
+	"rendering/mesh_lod/lod_change/shader_dropped_triangles": {
+		"uncounted": "triangles spared; GRASS_SHADOW_PRIMS and LANDSCAPE_PRIMS show a loss"
+	},
+	"rendering/mesh_lod/lod_change/shadow_only_meshes": {
+		"uncounted": "triangles spared; GRASS_SHADOW_PRIMS and LANDSCAPE_PRIMS show a loss"
+	},
+	"rendering/mesh_lod/lod_change/shadow_texel_lod": {
+		"uncounted": "triangles spared; GRASS_SHADOW_PRIMS and LANDSCAPE_PRIMS show a loss"
+	},
+	"rendering/pathtracing/albedo_opacity_any_hit": {
+		"uncounted": "materials that take it, of cut-out materials traced"
+	},
+	"rendering/pathtracing/async_shader_compilation": {
+		"uncounted": "the benches turn it off: a compile in a frame shows as one long frame"
+	},
+	"rendering/pathtracing/back_lighting": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/bone_part_merge": {
+		"uncounted": "BERLENGA_BONE_PARTS_STATS"
+	},
+	"rendering/pathtracing/bounce_hit_groups": {
+		"uncounted": "the ray cost view (BERLENGA_PT_RAY_COST)"
+	},
+	"rendering/pathtracing/caustics": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/cheap_camera_hits": {
+		"uncounted": "materials that take it, of those traced"
+	},
+	"rendering/pathtracing/clearcoat": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/cluster_lod": {
+		"uncounted": "waits for cluster_acceleration_structures, which is off"
+	},
+	"rendering/pathtracing/coverage_rest": {
+		"uncounted": "BERLENGA_COVERAGE_STATS; waits for mesh_lod, which is off"
+	},
+	"rendering/pathtracing/curved_mirror_motion": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/custom_shader_texture_lod": {
+		"picture": "mip levels of custom shaders' textures"
+	},
+	"rendering/pathtracing/diffuse_hit_groups": {
+		"uncounted": "as cheap_camera_hits"
+	},
+	"rendering/pathtracing/emissive_light_pool": {
+		"uncounted": "no lamps in these scenes"
+	},
+	"rendering/pathtracing/emissive_lights": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/gpu_tlas_records": {
+		"meadow_pt": {
+			"rt_gpu_records": 10000
+		},
+		"none": {
+			"valley_pt": "three records: the valley's plants are captured or rest in grass tiles"
+		}
+	},
+	"rendering/pathtracing/grass_patches": {
+		"meadow_pt": {
+			"rt_grass_copies": 200000,
+			"rt_grass_patches/rt_grass_tiles": 0.5
+		},
+		"valley_pt": {
+			"rt_grass_copies": 500,
+			"rt_grass_patches/rt_grass_tiles": 0.5
+		}
+	},
+	"rendering/pathtracing/hair": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/ignore_raster_only_discards": {
+		"uncounted": "materials traced as opaque for it"
+	},
+	"rendering/pathtracing/indirect_reuse_duplication_cap": {
+		"uncounted": "waits for indirect_reuse, which is off"
+	},
+	"rendering/pathtracing/inline_shadow_callables": {
+		"uncounted": "waits for inline shadow rays (rt_inline_shadows), which the plants' hit shaders rule out here"
+	},
+	"rendering/pathtracing/inline_shadow_rays_auto": {
+		"uncounted": "rt_inline_shadows: 0 here is its right answer, the plants need hit shaders"
+	},
+	"rendering/pathtracing/light_visibility_memory": {
+		"none": {
+			"meadow_pt": "only the sun lights it: this is for lamps",
+			"valley_pt": "only the sun lights it: this is for lamps"
+		}
+	},
+	"rendering/pathtracing/medium_free_flight_first": {
+		"uncounted": "only in water and smoke"
+	},
+	"rendering/pathtracing/medium_probe_light_path": {
+		"uncounted": "only in water"
+	},
+	"rendering/pathtracing/merge_plant_parts": {
+		"meadow_pt": {
+			"rt_plant_parts_merged": 1
+		},
+		"none": {
+			"valley_pt": "no plant with instanced parts in the valley launches"
+		}
+	},
+	"rendering/pathtracing/mesh_lod_per_record": {
+		"uncounted": "waits for mesh_lod, which is off"
+	},
+	"rendering/pathtracing/mesh_lod_plane_aggregates": {
+		"uncounted": "waits for mesh_lod, which is off"
+	},
+	"rendering/pathtracing/mesh_lod_ray_cards": {
+		"uncounted": "waits for mesh_lod, which is off"
+	},
+	"rendering/pathtracing/mesh_lod_ray_planes": {
+		"uncounted": "waits for mesh_lod, which is off"
+	},
+	"rendering/pathtracing/multimesh_cache_cpu_transforms": {
+		"uncounted": "readbacks of MultiMesh buffers: tools/server_sync_check.py fails on one"
+	},
+	"rendering/pathtracing/offscreen_record_cull": {
+		"uncounted": "records it drops are counted on the GPU only; asked for by rocks, ground lumps and bark"
+	},
+	"rendering/pathtracing/opacity_micromap_2state_indirect": {
+		"meadow_pt": {
+			"rt_omm_built": 1
+		},
+		"valley_pt": {
+			"rt_omm_built": 1
+		}
+	},
+	"rendering/pathtracing/opacity_micromap_2state_sky_visibility": {
+		"meadow_pt": {
+			"rt_omm_built": 1
+		},
+		"valley_pt": {
+			"rt_omm_built": 1
+		}
+	},
+	"rendering/pathtracing/opacity_micromaps": {
+		"meadow_pt": {
+			"rt_omm_built": 1
+		},
+		"valley_pt": {
+			"rt_omm_built": 1
+		}
+	},
+	"rendering/pathtracing/opaque_shadow_traversal": {
+		"uncounted": "surfaces marked opaque, of those traced"
+	},
+	"rendering/pathtracing/parallel_planning": {
+		"meadow_pt": {
+			"rt_plans_on_workers/rt_plans": 0.95
+		},
+		"valley_pt": {
+			"rt_plans_on_workers/rt_plans": 0.95
+		}
+	},
+	"rendering/pathtracing/persistent_instances": {
+		"meadow_pt": {
+			"rt_slots_kept": 20000,
+			"rt_slot_resets": "<=5"
+		},
+		"valley_pt": {
+			"rt_slots_kept": 1000,
+			"rt_slot_resets": "<=5"
+		}
+	},
+	"rendering/pathtracing/precompile/cache_links": {
+		"uncounted": "start-up log"
+	},
+	"rendering/pathtracing/precompile/general_shader_library": {
+		"uncounted": "start-up log"
+	},
+	"rendering/pathtracing/precompile/parallel_hit_groups": {
+		"uncounted": "start-up log"
+	},
+	"rendering/pathtracing/precompile/predict_scene_features": {
+		"uncounted": "start-up log"
+	},
+	"rendering/pathtracing/precompile/recorded_hit_groups": {
+		"uncounted": "start-up log"
+	},
+	"rendering/pathtracing/precompile/recorded_variants": {
+		"uncounted": "start-up log"
+	},
+	"rendering/pathtracing/pt_only_culling": {
+		"uncounted": "the processor's cull time in REALTIME_CPU"
+	},
+	"rendering/pathtracing/radiance_cache": {
+		"meadow_pt": {
+			"rt_radiance_cells_percent": 10,
+			"rt_radiance_ready_percent": 10
+		},
+		"valley_pt": {
+			"rt_radiance_cells_percent": 10,
+			"rt_radiance_ready_percent": 10
+		}
+	},
+	"rendering/pathtracing/radiance_cache_before_material": {
+		"uncounted": "paths that end before their material; the ray cost view"
+	},
+	"rendering/pathtracing/radiance_cache_every_bounce": {
+		"uncounted": "the ray cost view"
+	},
+	"rendering/pathtracing/refraction": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/scene_feature_elision": {
+		"uncounted": "features left out of the variant in use"
+	},
+	"rendering/pathtracing/ser_coherence_hints": {
+		"meadow_pt": {
+			"rt_reordering": 1
+		},
+		"valley_pt": {
+			"rt_reordering": 1
+		}
+	},
+	"rendering/pathtracing/ser_termination_hint": {
+		"meadow_pt": {
+			"rt_reordering": 1
+		},
+		"valley_pt": {
+			"rt_reordering": 1
+		}
+	},
+	"rendering/pathtracing/ser_thin_shadow_hint": {
+		"meadow_pt": {
+			"rt_reordering": 1
+		},
+		"valley_pt": {
+			"rt_reordering": 1
+		}
+	},
+	"rendering/pathtracing/shading_normal_adaptation": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/shadow_call_compact": {
+		"uncounted": "waits for inline shadow rays"
+	},
+	"rendering/pathtracing/shadow_fallback_elision": {
+		"uncounted": "waits for inline shadow rays"
+	},
+	"rendering/pathtracing/shadow_ray_skip_unlit": {
+		"uncounted": "the ray cost view"
+	},
+	"rendering/pathtracing/shadow_resolve_at_end": {
+		"uncounted": "compiled into every hit shader"
+	},
+	"rendering/pathtracing/shadow_single_site": {
+		"uncounted": "compiled into every hit shader"
+	},
+	"rendering/pathtracing/simulated_gas": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/sky_after_trace": {
+		"as_played": true,
+		"meadow_pt": {
+			"async_groups": 1
+		},
+		"valley_pt": {
+			"async_groups": 1
+		}
+	},
+	"rendering/pathtracing/sky_after_trace_mask": {
+		"uncounted": "share of the sky it leaves out"
+	},
+	"rendering/pathtracing/sky_band_beside_trace": {
+		"uncounted": "async_beside, as played"
+	},
+	"rendering/pathtracing/sky_light_sampling": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/sky_light_sampling_by_need": {
+		"uncounted": "1 while the sky is uneven"
+	},
+	"rendering/pathtracing/sky_ray_at_end": {
+		"uncounted": "compiled into every hit shader"
+	},
+	"rendering/pathtracing/sky_ray_by_share": {
+		"uncounted": "sky rays traced of points"
+	},
+	"rendering/pathtracing/specular_filtering": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/subsurface_scattering": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/sway_resting_parts": {
+		"meadow_pt": {
+			"rt_parts_swayed": 1
+		},
+		"none": {
+			"valley_pt": "no plant with instanced parts in the valley launches"
+		}
+	},
+	"rendering/pathtracing/tessellated_displacement": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/tet_cage_async_build": {
+		"uncounted": "waits for tet_cages, which is off"
+	},
+	"rendering/pathtracing/tet_cage_lod": {
+		"uncounted": "waits for tet_cages, which is off"
+	},
+	"rendering/pathtracing/thin_shadow_share_by_throughput": {
+		"uncounted": "the ray cost view"
+	},
+	"rendering/pathtracing/tiny_far_cull": {
+		"meadow_pt": {
+			"rt_tiny_culled": 1
+		},
+		"none": {
+			"valley_pt": "reaches 1 entry in the high view the launch draws; up to 2,868 of 6,190 on the slope"
+		},
+		"known": {
+			"meadow_pt": "0 of 31,567 to 63,563 on the 4090"
+		}
+	},
+	"rendering/pathtracing/transmission": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/transparency_at_output_size": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/transparent_lighting/bounce": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/transparent_lighting/enabled": {
+		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/use_shader_execution_reordering": {
+		"meadow_pt": {
+			"rt_reordering": 1
+		},
+		"valley_pt": {
+			"rt_reordering": 1
+		}
+	},
+	"rendering/pathtracing/volumetric_fog_shadows": {
+		"picture": "part of the picture"
+	},
+	"rendering/reflections/sky_reflections/realtime_filter_per_cycle": {
+		"uncounted": "filter passes of frames"
+	},
+	"rendering/reflections/sky_reflections/texture_array_reflections": {
+		"picture": "part of the picture"
+	},
+	"rendering/shading/overrides/force_lambert_over_burley.mobile": {
+		"uncounted": "Mobile: every material"
+	},
+	"rendering/shading/region_gates": {
+		"uncounted": "draws with an effect compiled out, of draws with a gate"
+	},
+	"rendering/streaming/mesh_levels": {
+		"uncounted": "Mobile: levels held of levels there are"
+	},
+	"rendering/terrain/compiled_features": {
+		"uncounted": "the ground's shader size"
+	},
+	"rendering/terrain/material/compact_shader_loops": {
+		"uncounted": "the ground's shader size"
+	},
+	"rendering/terrain/virtual_texture/bounce_coarser": {
+		"uncounted": "bounce hits served by a page, of ground bounce hits"
+	},
+	"rendering/terrain/virtual_texture/bounce_pages_only": {
+		"uncounted": "as bounce_coarser"
+	},
+	"rendering/terrain/virtual_texture/compression": {
+		"uncounted": "RD_MEMORY_REPORT"
+	},
+	"rendering/terrain/virtual_texture/enabled": {
+		"valley_raster": {
+			"ground_served_percent": 70,
+			"ground_searches_update": "<=2"
+		},
+		"valley_pt": {
+			"ground_served_percent": 70,
+			"ground_searches_update": "<=2"
+		}
+	},
+	"rendering/terrain/virtual_texture/feedback": {
+		"valley_raster": {
+			"ground_served_percent": 70
+		},
+		"valley_pt": {
+			"ground_served_percent": 70
+		}
+	},
+	"rendering/terrain/virtual_texture/next_coarser": {
+		"uncounted": "TERRAIN_VT_STATS=1, \"VT feedback\""
+	},
+	"rendering/terrain/virtual_texture/page_shader": {
+		"known": {
+			"valley_raster": "every ground draw is split (949 of 949): always_pages will draw them whole"
+		},
+		"valley_raster": {
+			"ground_draws_page": 1
+		},
+		"none": {
+			"valley_pt": "path traced ground hits read the pages themselves"
+		}
+	},
+	"rendering/terrain/virtual_texture/page_shader_split": {
+		"valley_raster": {
+			"ground_draws_split": 1
+		},
+		"none": {
+			"valley_pt": "raster only"
+		}
+	},
+	"rendering/terrain/virtual_texture/patch_pages": {
+		"uncounted": "TERRAIN_VT_STATS=1, \"the patch\""
+	},
+	"rendering/terrain/virtual_texture/reads": {
+		"valley_raster": {
+			"ground_served_percent": 70
+		},
+		"valley_pt": {
+			"ground_served_percent": 70
+		}
+	},
+	"rendering/terrain/virtual_texture/side_pages": {
+		"uncounted": "TERRAIN_VT_STATS=1, \"side resident\""
+	},
+	"rendering/textures/stochastic_filtering": {
+		"meadow_raster": {
+			"stochastic_filtering": 1
+		},
+		"valley_raster": {
+			"stochastic_filtering": 1
+		}
+	},
+	"rendering/textures/streaming/enabled": {
+		"none": {
+			"meadow_raster": "the benches load their textures at run time; only imported ones stream",
+			"meadow_pt": "the benches load their textures at run time; only imported ones stream",
+			"valley_raster": "the benches load their textures at run time; only imported ones stream",
+			"valley_pt": "the benches load their textures at run time; only imported ones stream"
+		}
+	}
+}

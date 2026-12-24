@@ -10,11 +10,11 @@ layout(set = 1, binding = 43, std430) restrict readonly buffer CullLists {
 }
 cull_lists;
 
-// The view of each entry of a multi-view job's list, at the same index (single-pass shadow cascades: the cascade).
-layout(set = 1, binding = 48, std430) restrict readonly buffer CullListViews {
+// Single-pass lamps: the instance data each element's faces draw, and the face in the top byte (shadow_views.records).
+layout(set = 1, binding = 48, std430) restrict readonly buffer ShadowRecordList {
 	uint data[];
 }
-cull_list_views;
+shadow_record_list;
 
 #ifdef POINT_SIZE_USED
 #define RAW_INSTANCE_INDEX (sc_emulate_point_size ? (VS_VERTEX_INDEX / 6) : VS_INSTANCE_INDEX)
@@ -40,7 +40,7 @@ mat4 assembly_part_rows() {
 }
 #undef INSTANCE_INDEX
 #define INSTANCE_INDEX vertex_instance_index
-#ifdef VS_IN_FRAGMENT
+#if defined(VS_IN_FRAGMENT) || defined(VS_IN_COMPUTE)
 #undef VERTEX_INDEX
 #define VERTEX_INDEX VS_VERTEX_INDEX
 #endif
@@ -58,8 +58,10 @@ mat4 assembly_part_rows() {
 #endif
 #ifdef MODE_RT_CAPTURE
 #define SHADER_IN_RT_REST rt_capture_in_rest()
+#define SHADER_IN_RT_CAGE rt_capture_in_cage()
 #else
 #define SHADER_IN_RT_REST false
+#define SHADER_IN_RT_CAGE false
 #endif
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
 #ifdef MODE_RENDER_MATERIAL
@@ -212,6 +214,9 @@ bool instance_state_valid_half(bool p_previous, float p_time) {
 	if (!sc_multimesh()) {
 		return false;
 	}
+	if (sc_instance_state_valid()) {
+		return true; // Known when the draw was recorded.
+	}
 	vec4 h = instance_states.data[0];
 	return h.y > 0.0 && float(INSTANCE_INDEX) < h.y && (p_previous ? h.z : h.w) == p_time;
 }
@@ -250,10 +255,12 @@ VS_OUT(9, float, dp_clip)
 #endif
 
 VS_OUT_FLAT(10, uint, instance_index_interp)
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
+#ifdef SHADOW_VIEWS_USED
 // Single-pass cascades: the cascade this vertex is drawn into, and the clip planes of its rectangle of the atlas.
 VS_OUT_FLAT(13, uint, shadow_view_interp) // 13 is vertex lighting's, never in depth; 15 on are varyings
-#ifndef VS_IN_FRAGMENT
+#ifdef VS_IN_COMPUTE
+float vs_clip_distance[4];
+#else
 out float gl_ClipDistance[4];
 #endif
 #endif
@@ -282,13 +289,32 @@ ivec3 multiview_uv(ivec2 uv) {
 VS_OUT(11, vec4, combined_projected)
 #else // USE_MULTIVIEW
 #define ViewIndex 0
+// As the fragment stage's: a screen or depth texture read in vertex() too, with dynamic resolution.
 vec2 multiview_uv(vec2 uv) {
+	const vec2 share = vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		return min(uv * share, share - 0.5 * scene_data_block.data.screen_pixel_size);
+	}
 	return uv;
 }
 ivec2 multiview_uv(ivec2 uv) {
 	return uv;
 }
 #endif //USE_MULTIVIEW
+
+#ifndef VS_IN_FRAGMENT
+// The shader compiler wraps every screen and depth texture lookup of a screen-reading material for two-layer refraction
+// (scene_forward_clustered.glsl), those in vertex() too: here they read the opaque copy.
+#if defined(MODE_RENDER_SDF) || defined(USE_MULTIVIEW)
+#define color_buffer_peel color_buffer
+#endif
+bool peel_screen_ok(vec2 uv) {
+	return false;
+}
+vec4 peel_depth_merge(vec2 uv, vec4 depth) {
+	return depth;
+}
+#endif // !VS_IN_FRAGMENT
 
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
 VS_OUT(12, vec4, diffuse_light_interp)

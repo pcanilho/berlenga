@@ -30,6 +30,8 @@
 
 static constexpr int WG = 256;
 static constexpr int TILE = 64;
+// The tile cache starts with room for this many tiles (0.8 MB of ground, 0.25 MB of snow).
+static constexpr int CACHE_SLOTS_MIN = 16;
 
 enum {
 	MODE_STAMPS = 0,
@@ -149,9 +151,10 @@ void GroundDeformGPU::_rt_compile() {
 	failed = !compiled;
 }
 
-RID GroundDeformGPU::_rt_storage(int p_bytes) {
+RID GroundDeformGPU::_rt_storage(int p_bytes, const char *p_name) {
 	const int bytes = MAX(p_bytes, 16);
 	RID b = rd->storage_buffer_create(bytes);
+	rd->set_resource_name(b, p_name);
 	rd->buffer_clear(b, 0, bytes);
 	return b;
 }
@@ -172,7 +175,54 @@ void GroundDeformGPU::_rt_free_buffers() {
 	}
 	stamps_capacity = 0;
 	tile_ops_capacity = 0;
+	water_live = false;
+	mud_live = false;
+	cache_slots = 0;
 	dims = Dims();
+}
+
+bool GroundDeformGPU::_rt_hold_water() {
+	if (water_live) {
+		return false;
+	}
+	rd->free_rid(buf_water);
+	rd->free_rid(buf_water_tmp);
+	const int n = dims.n;
+	buf_water = _rt_storage(n * n * 48, "Ground deform standing water");
+	// The shifted depth, then the +x and +z faces' discharges, then the shifted clay and regrowth, then the
+	// runoff's soil concentration.
+	buf_water_tmp = _rt_storage(n * n * 4 * 6, "Ground deform water scratch");
+	water_live = true;
+	return true;
+}
+
+bool GroundDeformGPU::_rt_hold_mud() {
+	if (mud_live) {
+		return false;
+	}
+	rd->free_rid(buf_mud);
+	buf_mud = _rt_storage(dims.n * dims.n * 16, "Ground deform liquid mud");
+	mud_live = true;
+	return true;
+}
+
+bool GroundDeformGPU::_rt_hold_cache(int p_slots) {
+	const int want = MIN(p_slots, MAX(dims.slots, 1));
+	if (want <= cache_slots) {
+		return false;
+	}
+	const int slot_bytes = TILE * TILE * 4 * cache_uints(dims.stride);
+	const int held = MIN(MAX((int)Math::next_power_of_2((uint32_t)want), CACHE_SLOTS_MIN), MAX(dims.slots, 1));
+	RID grown = _rt_storage(held * slot_bytes, "Ground deform tile cache");
+	if (buf_cache.is_valid()) {
+		if (cache_slots > 0) {
+			rd->buffer_copy(buf_cache, grown, 0, 0, cache_slots * slot_bytes);
+		}
+		rd->free_rid(buf_cache);
+	}
+	buf_cache = grown;
+	cache_slots = held;
+	return true;
 }
 
 void GroundDeformGPU::_rt_make_sets() {
@@ -214,31 +264,33 @@ void GroundDeformGPU::_rt_ensure(const Dims &p_dims) {
 		// The field itself: start over.
 		_rt_free_buffers();
 		const int n = p_dims.n;
-		buf_state[0] = _rt_storage(n * n * 16);
-		buf_state[1] = _rt_storage(n * n * 16);
-		buf_give = _rt_storage(n * n * 8);
+		buf_state[0] = _rt_storage(n * n * 16, "Ground deform field");
+		buf_state[1] = _rt_storage(n * n * 16, "Ground deform field");
+		buf_give = _rt_storage(n * n * 8, "Ground deform slumping");
 		// (plus the water ledger's copy after the field: GroundSurface3D::add_water)
-		buf_packed = _rt_storage(n * n * 4 * packed_uints(p_dims.stride) + 16);
-		buf_ledger = _rt_storage(16);
-		// Standing water is the ground's: snow binds a token buffer.
-		buf_water = _rt_storage(p_dims.stride == 2 ? n * n * 48 : 16);
-		buf_water_tmp = _rt_storage(p_dims.stride == 2 ? n * n * 4 * 6 : 16);
-		buf_mud = _rt_storage(p_dims.stride == 2 ? n * n * 16 : 16); // the shifted depth, then the +x and +z faces' discharges, then the shifted clay and regrowth, then the runoff's soil concentration
-		buf_cache = _rt_storage(MAX(p_dims.slots, 1) * TILE * TILE * 4 * cache_uints(p_dims.stride));
+		buf_packed = _rt_storage(n * n * 4 * packed_uints(p_dims.stride) + 16, "Ground deform read back");
+		buf_ledger = _rt_storage(16, "Ground deform water ledger");
+		// Tokens until a step needs them (_rt_hold_water(), _rt_hold_mud(), _rt_hold_cache()): most ground never
+		// sees standing water or liquid mud, and few tiles are ever kept.
+		buf_water = _rt_storage(16, "Ground deform standing water (none yet)");
+		buf_water_tmp = _rt_storage(16, "Ground deform water scratch (none yet)");
+		buf_mud = _rt_storage(16, "Ground deform liquid mud (none yet)");
+		buf_cache = _rt_storage(16, "Ground deform tile cache (none yet)");
 		RD::TextureFormat tf;
 		tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 		tf.width = n;
 		tf.height = n;
 		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
 		tex_out = rd->texture_create(tf, RD::TextureView());
+		rd->set_resource_name(tex_out, "Ground deform map");
 		rd->texture_clear(tex_out, Color(0, 0, 1, 1), 0, 1, 0, 1);
-		buf_ground = _rt_storage(MAX(p_dims.gn * p_dims.gn, 1) * 4);
-		buf_cover = _rt_storage(p_dims.cover_bytes());
-		buf_collision = _rt_storage(MAX(p_dims.coll_w * p_dims.coll_w, 1) * 4);
+		buf_ground = _rt_storage(MAX(p_dims.gn * p_dims.gn, 1) * 4, "Ground deform ground heights");
+		buf_cover = _rt_storage(p_dims.cover_bytes(), "Ground deform cover");
+		buf_collision = _rt_storage(MAX(p_dims.coll_w * p_dims.coll_w, 1) * 4, "Ground deform collision heights");
 		stamps_capacity = 16;
-		buf_stamps = _rt_storage(stamps_capacity * STAMP_BYTES);
+		buf_stamps = _rt_storage(stamps_capacity * STAMP_BYTES, "Ground deform stamps");
 		tile_ops_capacity = 64;
-		buf_tile_ops = _rt_storage(tile_ops_capacity * 16);
+		buf_tile_ops = _rt_storage(tile_ops_capacity * 16, "Ground deform tile moves");
 		cur = 0;
 		dims = p_dims;
 		remake = true;
@@ -246,29 +298,68 @@ void GroundDeformGPU::_rt_ensure(const Dims &p_dims) {
 		texture_rid = tex_out;
 		texture_serial.increment();
 	}
-	auto grow = [&](RID &r_buf, int p_bytes, int p_old_bytes) {
+	auto grow = [&](RID &r_buf, int p_bytes, int p_old_bytes, const char *p_name) {
 		if (p_bytes != p_old_bytes) {
 			if (r_buf.is_valid()) {
 				rd->free_rid(r_buf);
 			}
-			r_buf = _rt_storage(p_bytes);
+			r_buf = _rt_storage(p_bytes, p_name);
 			remake = true;
 		}
 	};
-	grow(buf_ground, MAX(p_dims.gn * p_dims.gn, 1) * 4, MAX(dims.gn * dims.gn, 1) * 4);
-	grow(buf_cover, p_dims.cover_bytes(), dims.cover_bytes());
-	grow(buf_collision, MAX(p_dims.coll_w * p_dims.coll_w, 1) * 4, MAX(dims.coll_w * dims.coll_w, 1) * 4);
+	grow(buf_ground, MAX(p_dims.gn * p_dims.gn, 1) * 4, MAX(dims.gn * dims.gn, 1) * 4, "Ground deform ground heights");
+	grow(buf_cover, p_dims.cover_bytes(), dims.cover_bytes(), "Ground deform cover");
+	grow(buf_collision, MAX(p_dims.coll_w * p_dims.coll_w, 1) * 4, MAX(dims.coll_w * dims.coll_w, 1) * 4, "Ground deform collision heights");
 	dims = p_dims;
 	if (remake) {
 		_rt_make_sets();
 	}
 }
 
+// Cache tiles a step's records reach: one past the highest slot written or read.
+static int _cache_slots_used(const PackedByteArray &p_stores, const PackedByteArray &p_shift, const PackedByteArray &p_uploads, int p_stride) {
+	int used = 0;
+	const int32_t *st = reinterpret_cast<const int32_t *>(p_stores.ptr());
+	for (int i = 0; i < p_stores.size() / 16; i++) {
+		used = MAX(used, st[i * 4 + 2] + 1);
+	}
+	const int32_t *sh = reinterpret_cast<const int32_t *>(p_shift.ptr());
+	for (int i = 0; i < p_shift.size() / 16; i++) {
+		if (sh[i * 4] == 2) { // a tile read in from the cache
+			used = MAX(used, sh[i * 4 + 1] + 1);
+		}
+	}
+	const int rec = 4 + TILE * TILE * 4 * GroundDeformGPU::cache_uints(p_stride);
+	for (int at = 0; at + rec <= p_uploads.size(); at += rec) {
+		int32_t slot;
+		memcpy(&slot, p_uploads.ptr() + at, 4);
+		used = MAX(used, slot + 1);
+	}
+	return used;
+}
+
+// True when a seeded ground tile carries water, clay or regrowth (kept ruts, the coarse field's puddles).
+static bool _uploads_hold_water(const PackedByteArray &p_uploads) {
+	const int texels = TILE * TILE;
+	const int rec = 4 + texels * 4 * GroundDeformGPU::cache_uints(2);
+	for (int at = 0; at + rec <= p_uploads.size(); at += rec) {
+		const uint32_t *t = reinterpret_cast<const uint32_t *>(p_uploads.ptr() + at + 4);
+		uint32_t any = 0;
+		for (int k = 0; k < texels; k++) {
+			any |= (t[k * 3 + 1] >> 16) | t[k * 3 + 2];
+		}
+		if (any != 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void GroundDeformGPU::_dispatch(int64_t p_list, int p_mode, int p_count, int p_groups) {
 	if (p_groups <= 0) {
 		return;
 	}
-	const int32_t push[4] = { p_mode, p_count, 0, 0 };
+	const int32_t push[4] = { p_mode, p_count, water_live ? 1 : 0, 0 };
 	rd->compute_list_bind_uniform_set(p_list, uset[cur], 0);
 	rd->compute_list_set_push_constant(p_list, push, sizeof(push));
 	rd->compute_list_dispatch(p_list, p_groups, 1, 1);
@@ -293,6 +384,22 @@ void GroundDeformGPU::rt_step(const PackedInt32Array &p_dims, int p_flags, const
 	d.morph_passes = CLAMP(p_dims[9], 1, 32);
 	d.mud_passes = CLAMP(p_dims[10], 0, 16);
 	_rt_ensure(d);
+	{
+		// What this step needs beyond the field itself. The pipeline is the same with and without (the push constant
+		// says which), so the first rain compiles nothing: it only makes the buffers.
+		bool remake = _rt_hold_cache(_cache_slots_used(p_stores, p_shift, p_uploads, d.stride));
+		if (d.stride == 2) {
+			if ((p_flags & STEP_WATER) || _uploads_hold_water(p_uploads)) {
+				remake = _rt_hold_water() || remake;
+			}
+			if (p_flags & STEP_MUDWAVE) {
+				remake = _rt_hold_mud() || remake;
+			}
+		}
+		if (remake) {
+			_rt_make_sets();
+		}
+	}
 	const int n = d.n;
 	const int field_groups = (n * n + WG - 1) / WG;
 	RENDER_TIMESTAMP("Ground deform");
@@ -306,8 +413,10 @@ void GroundDeformGPU::rt_step(const PackedInt32Array &p_dims, int p_flags, const
 	if (p_flags & STEP_RESET) {
 		rd->buffer_clear(buf_state[0], 0, n * n * 16);
 		rd->buffer_clear(buf_state[1], 0, n * n * 16);
-		if (d.stride == 2) {
+		if (water_live) {
 			rd->buffer_clear(buf_water, 0, n * n * 48);
+		}
+		if (mud_live) {
 			rd->buffer_clear(buf_mud, 0, n * n * 16);
 		}
 	}
@@ -316,7 +425,7 @@ void GroundDeformGPU::rt_step(const PackedInt32Array &p_dims, int p_flags, const
 		if (stamp_count > stamps_capacity) {
 			rd->free_rid(buf_stamps);
 			stamps_capacity = Math::next_power_of_2((uint32_t)stamp_count);
-			buf_stamps = _rt_storage(stamps_capacity * STAMP_BYTES);
+			buf_stamps = _rt_storage(stamps_capacity * STAMP_BYTES, "Ground deform stamps");
 			_rt_make_sets();
 		}
 		rd->buffer_update(buf_stamps, 0, stamp_count * STAMP_BYTES, p_stamps.ptr());
@@ -327,7 +436,7 @@ void GroundDeformGPU::rt_step(const PackedInt32Array &p_dims, int p_flags, const
 		for (int at = 0; at + rec <= p_uploads.size(); at += rec) {
 			int32_t slot;
 			memcpy(&slot, p_uploads.ptr() + at, 4);
-			if (slot >= 0 && slot < d.slots) {
+			if (slot >= 0 && slot < cache_slots) {
 				rd->buffer_update(buf_cache, slot * tile_bytes, tile_bytes, p_uploads.ptr() + at + 4);
 			}
 		}
@@ -338,7 +447,7 @@ void GroundDeformGPU::rt_step(const PackedInt32Array &p_dims, int p_flags, const
 	if ((p_flags & STEP_SHIFT) && ops > tile_ops_capacity) {
 		rd->free_rid(buf_tile_ops);
 		tile_ops_capacity = Math::next_power_of_2((uint32_t)ops);
-		buf_tile_ops = _rt_storage(tile_ops_capacity * 16);
+		buf_tile_ops = _rt_storage(tile_ops_capacity * 16, "Ground deform tile moves");
 		_rt_make_sets();
 	}
 
@@ -354,12 +463,12 @@ void GroundDeformGPU::rt_step(const PackedInt32Array &p_dims, int p_flags, const
 		RD::ComputeListID cl = rd->compute_list_begin();
 		rd->compute_list_bind_compute_pipeline(cl, pipeline);
 		_dispatch(cl, MODE_SHIFT, shift_count, field_groups);
-		if (d.stride == 2) {
+		if (water_live) {
 			_dispatch(cl, MODE_WATER_COPY, 0, field_groups);
 		}
 		rd->compute_list_end();
 		cur = 1 - cur;
-		if (d.stride == 2) {
+		if (mud_live) {
 			// The mud's waves start still in the moved field (they are seconds long).
 			rd->buffer_clear(buf_mud, 0, n * n * 16);
 		}
@@ -491,6 +600,7 @@ void GroundDeformGPUHost::release() {
 	texture_serial = 0;
 	n = 0;
 	reset = true;
+	taken.clear();
 	clear_cache();
 	stamps.clear();
 	stores.clear();
@@ -728,8 +838,29 @@ bool GroundDeformGPUHost::take_texture() {
 	return true;
 }
 
-bool GroundDeformGPUHost::take_field(GroundDeformField &r_field, int p_stride, float *r_owed) {
-	r_field.writes++;
+// Math::half_to_float for every value, without its branches, so the compiler can take eight at a time (F. Giesen,
+// "half_to_float_fast5"): the bits are moved into place and one float subtraction renormalises a subnormal.
+static _ALWAYS_INLINE_ float half_to_float_flat(uint16_t p_half) {
+	const uint32_t bits = uint32_t(p_half & 0x7fffu) << 13;
+	const uint32_t exponent = bits & 0x0f800000u;
+	const uint32_t rebias = exponent == 0x0f800000u ? 0x70000000u : 0x38000000u;
+	const uint32_t normal = bits + rebias;
+	union {
+		uint32_t u;
+		float f;
+	} subnormal, magic;
+	magic.u = 0x38800000u;
+	subnormal.u = bits + 0x38800000u;
+	subnormal.f -= magic.f;
+	union {
+		uint32_t u;
+		float f;
+	} out;
+	out.u = (exponent == 0 ? subnormal.u : normal) | (uint32_t(p_half & 0x8000u) << 16);
+	return out.f;
+}
+
+bool GroundDeformGPUHost::take_field(GroundDeformField &r_field, int p_stride, float *r_owed, float *r_deepest) {
 	PackedByteArray packed;
 	Vector2i origin;
 	if (gpu.is_null() || !gpu->take_field(packed, origin) || origin != r_field.origin || !r_field.valid) {
@@ -740,50 +871,133 @@ bool GroundDeformGPUHost::take_field(GroundDeformField &r_field, int p_stride, f
 	if (packed.size() != fn * fn * 4 * GroundDeformGPU::packed_uints(p_stride) || int(r_field.dent.size()) != fn * fn) {
 		return false;
 	}
-	if (fresh && int(r_field.water.size()) != fn * fn) {
-		r_field.water.resize(fn * fn);
-	}
-	if (fresh && int(r_field.water_cut.size()) != fn * fn) {
-		r_field.water_cut.resize(fn * fn);
-	}
-	if (fresh && int(r_field.water_mud.size()) != fn * fn) {
-		r_field.water_mud.resize(fn * fn);
-	}
-	if (fresh && int(r_field.regrown.size()) != fn * fn) {
-		r_field.regrown.resize(fn * fn);
-	}
 	const int T = GroundDeformField::TILE;
-	const uint16_t *h = reinterpret_cast<const uint16_t *>(packed.ptr());
 	const int nt = r_field.tiles();
-	for (int i = 0; i < nt * nt; i++) {
-		r_field.tile_active[i] = 0;
-	}
-	float owed = 0.0f;
-	for (int z = 0; z < fn; z++) {
-		for (int x = 0; x < fn; x++) {
-			const int i = z * fn + x;
-			const float dn = Math::half_to_float(h[i * 2 * p_stride + 0]);
-			const float rm = Math::half_to_float(h[i * 2 * p_stride + 1]);
-			const float fr = fresh ? Math::half_to_float(h[i * 2 * p_stride + 2]) : 0.0f;
-			r_field.dent[i] = dn;
-			r_field.rim[i] = rm;
-			if (fresh) {
-				r_field.fresh[i] = fr;
-				owed = MAX(owed, Math::half_to_float(h[i * 4 + 3]));
-			}
-			if (fresh) {
-				r_field.water[i] = Math::half_to_float(h[(fn * fn * 2 + i) * 2]);
-				r_field.water_cut[i] = Math::half_to_float(h[(fn * fn * 2 + i) * 2 + 1]);
-				r_field.water_mud[i] = Math::half_to_float(h[(fn * fn * 3 + i) * 2]);
-				r_field.regrown[i] = Math::half_to_float(h[(fn * fn * 3 + i) * 2 + 1]);
-			}
-			if (dn > 0.0f || rm > 0.0f || fr > 0.0f) {
-				r_field.tile_active[(z / T) * nt + x / T] = 1;
+	// Only the tiles that differ from the last read back are unpacked (dirty tiles): a print presses one or two, and
+	// ground that only waits for a slope to settle none. Everything is, when anything else wrote the field since.
+	bool all = taken.size() != packed.size() || taken_writes != r_field.writes || taken_fresh != fresh || int(tile_live.size()) != nt * nt;
+	if (fresh) {
+		for (LocalVector<float> *block : { &r_field.water, &r_field.water_cut, &r_field.water_mud, &r_field.regrown }) {
+			if (int(block->size()) != fn * fn) {
+				block->resize(fn * fn);
+				all = true;
 			}
 		}
 	}
+	if (all) {
+		tile_live.resize(nt * nt);
+		tile_owed.resize(nt * nt);
+		tile_deepest.resize(nt * nt);
+	}
+	const uint8_t *now = packed.ptr();
+	const uint8_t *before = all ? nullptr : taken.ptr();
+	const uint16_t *h = reinterpret_cast<const uint16_t *>(now);
+	const int texel_bytes = fresh || p_stride == 2 ? 8 : 4;
+	bool any = false;
+	for (int tz = 0; tz < nt; tz++) {
+		for (int tx = 0; tx < nt; tx++) {
+			const int tile = tz * nt + tx;
+			bool same = !all;
+			for (int z = tz * T; z < (tz + 1) * T && same; z++) {
+				const int i = z * fn + tx * T;
+				same = memcmp(now + i * texel_bytes, before + i * texel_bytes, T * texel_bytes) == 0;
+				if (same && fresh) {
+					const int water = fn * fn * 8 + i * 4;
+					const int clay = fn * fn * 12 + i * 4;
+					same = memcmp(now + water, before + water, T * 4) == 0 && memcmp(now + clay, before + clay, T * 4) == 0;
+				}
+			}
+			if (same) {
+				continue;
+			}
+			any = true;
+			if (fresh) {
+				// Untouched ground is all zeros, and most tiles are: cleared without reading out ten thousand half floats.
+				static const uint8_t zeros[T * 8] = {};
+				bool blank = true;
+				for (int z = tz * T; z < (tz + 1) * T && blank; z++) {
+					const int i = z * fn + tx * T;
+					blank = memcmp(now + i * 8, zeros, T * 8) == 0 && memcmp(now + fn * fn * 8 + i * 4, zeros, T * 4) == 0 && memcmp(now + fn * fn * 12 + i * 4, zeros, T * 4) == 0;
+				}
+				if (blank) {
+					for (LocalVector<float> *block : { &r_field.dent, &r_field.rim, &r_field.fresh, &r_field.water, &r_field.water_cut, &r_field.water_mud, &r_field.regrown }) {
+						for (int z = tz * T; z < (tz + 1) * T; z++) {
+							memset(&(*block)[z * fn + tx * T], 0, T * sizeof(float));
+						}
+					}
+					tile_live[tile] = 0;
+					tile_owed[tile] = 0.0f;
+					tile_deepest[tile] = 0.0f;
+					continue;
+				}
+			}
+			bool live = false;
+			float owed = 0.0f;
+			float deepest = 0.0f;
+			for (int z = tz * T; z < (tz + 1) * T; z++) {
+				const int i0 = z * fn + tx * T;
+				float *dent = &r_field.dent[i0];
+				float *rim = &r_field.rim[i0];
+				const uint16_t *row = h + i0 * 2 * p_stride;
+				if (!fresh) {
+					for (int x = 0; x < T; x++) {
+						dent[x] = half_to_float_flat(row[x * 2 * p_stride + 0]);
+						rim[x] = half_to_float_flat(row[x * 2 * p_stride + 1]);
+					}
+					for (int x = 0; x < T; x++) {
+						live |= dent[x] > 0.0f || rim[x] > 0.0f;
+					}
+					continue;
+				}
+				float *fr = &r_field.fresh[i0];
+				float *water = &r_field.water[i0];
+				float *cut = &r_field.water_cut[i0];
+				float *mud = &r_field.water_mud[i0];
+				float *grown = &r_field.regrown[i0];
+				const uint16_t *wet = h + (fn * fn * 2 + i0) * 2;
+				const uint16_t *clay = h + (fn * fn * 3 + i0) * 2;
+				float owes[T];
+				for (int x = 0; x < T; x++) {
+					dent[x] = half_to_float_flat(row[x * 4 + 0]);
+					rim[x] = half_to_float_flat(row[x * 4 + 1]);
+					fr[x] = half_to_float_flat(row[x * 4 + 2]);
+					owes[x] = half_to_float_flat(row[x * 4 + 3]);
+				}
+				for (int x = 0; x < T; x++) {
+					water[x] = half_to_float_flat(wet[x * 2 + 0]);
+					cut[x] = half_to_float_flat(wet[x * 2 + 1]);
+					mud[x] = half_to_float_flat(clay[x * 2 + 0]);
+					grown[x] = half_to_float_flat(clay[x * 2 + 1]);
+				}
+				for (int x = 0; x < T; x++) {
+					live |= dent[x] > 0.0f || rim[x] > 0.0f || fr[x] > 0.0f;
+					owed = MAX(owed, owes[x]);
+					deepest = MAX(deepest, water[x]);
+				}
+			}
+			tile_live[tile] = live ? 1 : 0;
+			tile_owed[tile] = owed;
+			tile_deepest[tile] = deepest;
+		}
+	}
+	float owed = 0.0f;
+	float deepest = 0.0f;
+	for (int i = 0; i < nt * nt; i++) {
+		r_field.tile_active[i] = tile_live[i];
+		owed = MAX(owed, tile_owed[i]);
+		deepest = MAX(deepest, tile_deepest[i]);
+	}
+	if (any) {
+		r_field.writes++;
+	}
+	taken = packed;
+	taken_writes = r_field.writes;
+	taken_fresh = fresh;
 	if (r_owed) {
 		*r_owed = owed;
+	}
+	if (r_deepest) {
+		*r_deepest = deepest;
 	}
 	return true;
 }

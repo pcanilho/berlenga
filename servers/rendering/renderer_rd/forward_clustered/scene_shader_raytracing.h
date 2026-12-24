@@ -93,13 +93,15 @@ public:
 		RT_FLAG_LIGHT_REUSE_ENABLED = (1 << 10), // rendering/pathtracing/light_reuse.
 		// Scene-feature elision (rendering/pathtracing/scene_feature_elision): set while no material holds the
 		// BaseMaterial3D feature, so its code folds out of the hit shaders. compute_scene_elision_flags().
-		RT_FLAG_SCENE_NO_SNOW = (1 << 11), // Snow (and snow_on_body).
-		RT_FLAG_SCENE_NO_GLAZE = (1 << 12), // Glaze.
+		RT_FLAG_SCENE_NO_SNOW = (1 << 11), // Neither Snow (and snow_on_body) nor Glaze.
+		// Not a material feature: no omni, spot or area light reaches the view and no surface is sampled as a light, lately
+		// (RenderRaytracing::scene_elision_flags()). The hit shaders keep the directional lights and the sky.
+		RT_FLAG_SCENE_NO_LOCAL_LIGHTS = (1 << 12),
 		RT_FLAG_SCENE_NO_GROUND = (1 << 13), // Ground Deform (patch and terrain), with its sand grain glints.
 		RT_FLAG_SCENE_NO_MUD = (1 << 14), // Mud (a vehicle's body mud).
 		RT_FLAG_SCENE_NO_CANOPY_WET = (1 << 15), // wetness_canopy (a leaf's intercepted water and beads).
 		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // wetness_moving (slipstream and wiper) and wetness_body (a body's own water).
-		RT_FLAG_SCENE_NO_HAIR = (1 << 17), // BaseMaterial3D Hair (shader HAIR is not elided).
+		RT_FLAG_SCENE_NO_HAIR = (1 << 17), // Neither BaseMaterial3D Hair (shader HAIR is not elided) nor subsurface scattering.
 		RT_FLAG_SKY_NEE_ENABLED = (1 << 18), // rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
 		// Indirect light reuse's passes after the trace, in a variant of their own (render_forward_clustered_pt.cpp): the
 		// trace's variant folds the passes and the hit shaders' replay out, so its raygen keeps only the trace's state.
@@ -117,9 +119,14 @@ public:
 		// The ray-traced GI tier's gather (docs/ideas/raster-selective-rt-tier.md): raygen traces one diffuse ray per
 		// block from the raster G-buffer instead of a camera path (scene_raytracing_raygen.glsl, RT_HYBRID_GI).
 		RT_FLAG_HYBRID_GI = (1 << 23),
-		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_GLAZE | RT_FLAG_SCENE_NO_GROUND |
+		// Not material features: no simulated or dense gas volume was published lately (RTVolumes::seen_recently()), and
+		// no material bounds a medium, water or caustics (RenderRaytracing::scene_elision_flags()). With subsurface
+		// scattering they are the raygen's largest optional blocks (docs/ideas/pt-raygen-scene-elision.md).
+		RT_FLAG_SCENE_NO_VOLUME = (1 << 21),
+		RT_FLAG_SCENE_NO_MEDIA = (1 << 22),
+		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_LOCAL_LIGHTS | RT_FLAG_SCENE_NO_GROUND |
 				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
-				RT_FLAG_SCENE_NO_SHADOW_FALLBACK,
+				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_MEDIA,
 	};
 
 	// Sample count encoding (must match shader RT_SAMPLE_MODE_* defines).
@@ -158,6 +165,12 @@ public:
 	// rendering/pathtracing/path_core 2 (Form B, the wavefront): its raygen variant, sample mode field 2, for the bounce
 	// passes' extend and resume dispatches (RT_PASS_PATH_EXTEND/RESUME); the camera and finish passes are path_core 1's.
 	static uint32_t path_wavefront_flags(uint32_t p_rt_flags);
+	static bool emissive_pool_enabled(); // rendering/pathtracing/emissive_light_pool
+	// The transparents' light grid (rendering/pathtracing/transparent_lighting): its raygen variant, sample mode field 3,
+	// for the passes that refresh it after the trace (RT_PASS_GRID_*), whichever path core traced.
+	static uint32_t light_grid_flags(uint32_t p_rt_flags);
+	// Whether the settings ask for it: on, and the transparents are rasterised (with traced transparency nothing reads it).
+	static bool light_grid_wanted();
 	// The wavefront's shade kernels (scene_raytracing_raygen.glsl #[closest_hit] under RT_STAGE_SHADE): each hit group's
 	// closest hit compiled as a compute shader, with the specialization constants of its camera and its bounce hit
 	// group in p_wf_flags' pipeline. Built on a worker for the hit groups that pipeline holds, again when it changes.
@@ -175,7 +188,7 @@ public:
 	constexpr static uint32_t RT_MAX_RECURSION_DEPTH = 2;
 
 	// Size of the float params buffer, injected into the RT shaders as RT_PARAM_COUNT.
-	static constexpr int RT_PARAM_COUNT = 128;
+	static constexpr int RT_PARAM_COUNT = 132;
 	static_assert(RT_PARAM_COUNT % 4 == 0, "rt_params is a std140 vec4 array.");
 
 	// Pathtracing parameter indices for the params buffer.
@@ -227,12 +240,38 @@ public:
 	// rendering/pathtracing/opacity_micromap_2state_sky_visibility: the sky's visibility ray reads the micromaps as the
 	// bounce ray it stands in for does (two-state, RT_SKY_VISIBILITY_RAY_FLAGS). Only where RT_OMM_2STATE_INDIRECT is on.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE = 4096;
-	// Hit SBT layout: two records a hit group slot (TLAS instances point at RT_SBT_RAY_TYPES * slot), the camera's hit
-	// group and the bounce one, chosen by traceRayEXT's sbtRecordOffset (stride 0). Must match raytracing_inc.glsl.
-	static constexpr uint32_t RT_SBT_RAY_TYPES = 2;
+	// rendering/pathtracing/cheap_camera_hits: camera hits take the cheap hit groups first.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS = 8192;
+	// rendering/pathtracing/diffuse_hit_groups: rays past a diffuse scatter take the diffuse hit groups.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS = 16384;
+	static constexpr uint32_t RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE = 32768; // rendering/pathtracing/sky_ray_by_share.
+	// rendering/pathtracing/ser_thin_shadow_hint: the reordering's hint also says whether the hit's shadow rays filter
+	// through thin casters. Only while a material of that kind is in use.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT = 65536;
+	// rendering/pathtracing/thin_shadow_share_by_throughput: after a bounce fewer shadow rays filter through thin casters.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT = 131072;
+	// Hit SBT layout: four records a hit group slot, the camera's hit group, the bounce one, the cheap one and the diffuse
+	// one, chosen by traceRayEXT's sbtRecordOffset. sbtRecordStride is four too, so geometry g of a BLAS takes the g-th
+	// slot after its TLAS instance's (rt_sbt_record()): the first RT_SBT_DEFAULT_RUN are all slot 0, for the usual mesh of
+	// several surfaces; then each other slot once, for a BLAS of one geometry; then the runs of get_sbt_run(), for the
+	// rest. Must match raytracing_inc.glsl.
+	static constexpr uint32_t RT_SBT_RAY_TYPES = 4;
+	static constexpr uint32_t RT_SBT_DEFAULT_RUN = 64;
+	static constexpr uint32_t RT_SBT_SLOTS = 4096;
+	static constexpr uint32_t RT_SBT_RUN_SLOTS = 4096;
+	static constexpr uint32_t RT_SBT_RECORDS = (RT_SBT_DEFAULT_RUN - 1 + RT_SBT_SLOTS + RT_SBT_RUN_SLOTS) * RT_SBT_RAY_TYPES;
+	// The first record of a slot, or of what get_sbt_run() returned, and back.
+	static constexpr uint32_t rt_sbt_record(uint32_t p_slot) { return (p_slot == 0 ? 0 : p_slot + RT_SBT_DEFAULT_RUN - 1) * RT_SBT_RAY_TYPES; }
+	static constexpr uint32_t rt_sbt_slot(uint32_t p_record) { return p_record < RT_SBT_DEFAULT_RUN * RT_SBT_RAY_TYPES ? 0 : p_record / RT_SBT_RAY_TYPES - RT_SBT_DEFAULT_RUN + 1; }
 	static constexpr uint32_t RT_SBT_RAY_TYPE_BOUNCE = 1;
+	static constexpr uint32_t RT_SBT_RAY_TYPE_CHEAP = 2;
+	static constexpr uint32_t RT_SBT_RAY_TYPE_DIFFUSE = 3;
 	// Specialization constant RT_BOUNCE_HIT_GROUP (raytracing_common_inc.glsl): true in the bounce hit groups.
 	static constexpr uint32_t RT_BOUNCE_HIT_GROUP_CONSTANT_ID = 1;
+	// RT_CHEAP_HIT_GROUP (raytracing_inc.glsl): true in the cheap hit groups.
+	static constexpr uint32_t RT_CHEAP_HIT_GROUP_CONSTANT_ID = 2;
+	// RT_DIFFUSE_HIT_GROUP (raytracing_inc.glsl): true in the diffuse hit groups, with RT_BOUNCE_HIT_GROUP.
+	static constexpr uint32_t RT_DIFFUSE_HIT_GROUP_CONSTANT_ID = 3;
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {
 		RT_DECAL_MODE_ALL_HITS = 0,
@@ -253,7 +292,6 @@ public:
 		}
 	}
 	// The raster transparent pass's traced light cache (max_transparency_layers 0).
-	static constexpr int RT_PARAM_PLIGHT_ENABLED = 24;
 	static constexpr int RT_PARAM_PLIGHT_NEAR = 25;
 	static constexpr int RT_PARAM_PLIGHT_FAR = 26;
 	static constexpr int RT_PARAM_PLIGHT_STATE = 27;
@@ -337,6 +375,9 @@ public:
 	static constexpr int RT_PARAM_PRECIP_NOSE_BASE = 86;
 	// WeatherMap3D's 10 m wind (weather_wind_map) over the wetness rect, for the rain a face catches. 0 = none.
 	static constexpr int RT_PARAM_WIND_MAP = 89;
+	// rendering/pathtracing/opacity_micromap_2state_shadow_footprint: the pixel footprint (m) from which light shadow
+	// rays read the opacity micromaps in their two-state form (rt_shadow_omm_flags(); 0 = off).
+	static constexpr int RT_PARAM_OMM_SHADOW_FOOTPRINT = 90;
 	// The camera cut-out round the player (camera_cutout, camera_cutout_floor): target (world), radius (m, 0 none), floor.
 	static constexpr int RT_PARAM_CUTOUT_X = 92;
 	static constexpr int RT_PARAM_CUTOUT_Y = 93;
@@ -378,6 +419,9 @@ public:
 	static constexpr int RT_PARAM_GROUND_BEACH_HEIGHT = 121;
 	static constexpr int RT_PARAM_GROUND_SAND_SCAN_HEIGHT = 122;
 	static constexpr int RT_PARAM_GROUND_BEACH_SCAN_HEIGHT = 123;
+	// rendering/pathtracing/thin_shadow_ray_share: the share of the light shadow rays that filter through thin casters,
+	// which carry the opaque geometry flag (0 = off).
+	static constexpr int RT_PARAM_THIN_SHADOW_SHARE = 124;
 	// The render buffers' sampler mipmap bias (bindings 16-27): what the hit shaders' texture reads add to their level.
 	static constexpr int RT_PARAM_TEXTURE_MIPMAP_BIAS = 125;
 	// rendering/pathtracing/curved_mirror_motion: Ray Reconstruction's specular motion and primary surface replacement
@@ -386,6 +430,9 @@ public:
 	// rendering/pathtracing/shadow_transmittance_roulette: the light a shadow ray carries through back-lit, glass and
 	// blended casters, below which Russian roulette decides whether it goes on (0 = off: filtered down to 1e-3).
 	static constexpr int RT_PARAM_SHADOW_ROULETTE = 127;
+	// rendering/pathtracing/bounce_ray_rate: the share of the samples that light what their first bounce hits, in
+	// steps of 1/64 (1 = all of them, 0 is never written).
+	static constexpr int RT_PARAM_BOUNCE_RATE = 128;
 	// With no weather map, the rain RainFall3D falls (weather_rain_fallback.x, mm/h liquid): the rings' rain then.
 	static constexpr int RT_PARAM_RAIN_FALLBACK = 87;
 	// Footsteps and splashes in the ground's standing water (water_impacts, water_impact_info): the impacts' texture
@@ -404,6 +451,8 @@ public:
 	static uint32_t compute_rt_flags(RID p_environment, bool p_fog_enabled, bool p_volumetric_fog_enabled);
 	// RT_FLAG_SCENE_NO_* for the BaseMaterial3D features no material holds; 0 with scene_feature_elision off.
 	static uint32_t compute_scene_elision_flags();
+	// Whether no caster needs the traced shadow ray behind the inline ones.
+	static bool _shadow_fallback_unused();
 	// Procedural (intersection shader) instances alive, for RT_FLAG_SCENE_NO_SHADOW_FALLBACK.
 	static inline SafeNumeric<uint32_t> procedural_instance_count{ 0u };
 	// Custom materials traced last frame whose shadow runs their own any-hit (RenderRaytracing::_refresh_custom_shader_slots),
@@ -648,8 +697,11 @@ public:
 	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
 	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.
 	static bool opaque_shadow_traversal();
+	// Thin casters keep the opaque geometry flag and only a share of the light shadow rays filters through them
+	// (rendering/pathtracing/thin_shadow_ray_share above 0 at start-up, with opaque shadow traversal).
+	static bool thin_casters_opaque();
 	static bool raster_only_discards_ignored();
-	static bool _discards_only_raster_passes(const String &p_code);
+	static bool discards_only_raster_passes(const String &p_code);
 
 	struct MaterialData : public RendererRD::MaterialStorage::MaterialData {
 		ShaderData *shader_data = nullptr;
@@ -697,9 +749,12 @@ public:
 		bool bounds_medium = false; // Writes TRANSMISSION and IOR: rays cross it into a medium, so it is traced from both sides.
 		bool displaces = false; // vertex() writes DISPLACEMENT: tessellated displacement dices the surface.
 		bool may_refract = false; // Writes TRANSMISSION and IOR, procedural too: a path or caustic photon can cross it into a medium.
+		bool uses_subsurface = false; // Writes SSS_STRENGTH. Read off the generated code, so the saved entries need no field.
 		bool uses_scene_depth = false; // Reads SCENE_DEPTH; gates the rt_scene_depth imageLoad
 		bool uses_instance_custom = false; // Gates the MultiMesh custom-data buffer read.
 		bool uses_custom_attribs = false; // Reads CUSTOM0-3: gates their vertex fetch (GeometryData::custom_layout).
+		bool albedo_opacity = false; // render_mode rt_opacity_albedo, and nothing else cuts the surface or lets light through its solid parts.
+		bool rest_variants = false; // render_mode rt_vertex_rest_variants: gates the read of a rested copy's hit.
 		bool is_procedural = false; // Uses intersection shader instead of triangle geometry
 		String render_mode_defines; // The render modes the hit shading reads (hair_strands, hair_cards, sss_mode_skin).
 		uint32_t alpha_texture_buffer_offset = UINT32_MAX; // Byte offset of hint_alpha texture index in CustomMaterialUniforms UBO; UINT32_MAX if absent
@@ -737,6 +792,8 @@ public:
 		// Held slot whose hit group code came from the last launch (_load_hit_group_entries): Ready before its material
 		// registers, so the pipeline holds it from the first rebuild. Its entry has no uniform defaults until then.
 		bool preloaded = false;
+		// Held for a material of the project's pipeline list (_add_listed_materials): this scene may never use it.
+		bool listed = false;
 	};
 
 	LocalVector<HitGroupSlot> hit_group_slots;
@@ -746,6 +803,8 @@ public:
 	struct PipelineBundle {
 		RID pipeline; // RD::free_rid on swap (deferred internally).
 		RID hit_sbt; // RD::free_rid on swap.
+		RD::HitShaderBindingTableRange hit_sbt_range;
+		LocalVector<uint32_t> slot_hit_groups; // RT_SBT_RAY_TYPES a live slot: the pipeline's hit group of each ray type.
 		RID base_shader; // Immutable for variant lifetime; uniform_set is bound to this.
 
 		// Parallel to hit_group_slots.
@@ -758,6 +817,11 @@ public:
 
 		bool dirty = false;
 		bool initial_pipeline_built = false;
+		uint64_t built_tick = 0; // The traced frame `pipeline` was built in.
+		bool link_failed = false; // The last rebuild: materials are missing until the next one, which a new material starts.
+		// Built at start-up (_precompile_recorded_variants(), its place there from 1; 0: not): linked with the materials
+		// known by then even if no frame has asked for it yet, unless another built variant already stands in for it.
+		uint32_t startup = 0;
 
 		// Last traced frame (bundle_tick) and time this variant was asked for. A variant nobody asks
 		// for any more (the start-up guess, a sample count or debug view changed since) is not
@@ -771,6 +835,16 @@ public:
 	};
 
 	HashMap<uint32_t, PipelineBundle> pipeline_bundles;
+
+	// The hit groups of BLASes with several geometries (get_sbt_run()): slots, one a geometry, run after run. Runs stay for
+	// good: they are few, as they name hit groups and not meshes.
+	struct SBTRun {
+		uint32_t begin = 0;
+		uint32_t count = 0;
+	};
+	LocalVector<uint32_t> sbt_run_slots;
+	HashMap<uint64_t, SBTRun> sbt_runs;
+	void _fill_sbt_records(const PipelineBundle &p_bundle, uint32_t p_first, uint32_t p_count, LocalVector<uint32_t> &r_hit_groups) const;
 	uint64_t bundle_tick = 2; // Advanced once per traced frame by drain_completed_compiles().
 	uint32_t traced_rt_flags = UINT32_MAX;
 	void _mark_bundle_used(PipelineBundle &r_bundle);
@@ -781,12 +855,15 @@ public:
 	// re-read fresh the moment the lane has capacity — never a stale pre-built snapshot waiting in line.
 	struct PipelineBuildTask;
 	struct CompileLane {
-		Mutex mutex;
+		mutable Mutex mutex;
 		PipelineBuildTask *to_be_built = nullptr; // In flight; owned by the worker until done.
 	};
 
 	uint32_t register_custom_shader(uint32_t p_shader_id, RID p_material);
 	uint32_t register_procedural_shader(uint32_t p_shader_id, RID p_material);
+	// Whether the traced pipeline has the hit group of this custom shader, which nothing drawn uses yet. Starts its
+	// build when it has not, without the wait of a first use. True while nothing is path traced.
+	bool prepare_hit_group(RID p_shader);
 
 	const CustomShaderEntry *get_custom_shader_entry(uint32_t p_slot_index) const;
 	uint32_t get_hit_group_slot_count() const { return hit_group_slots.size(); }
@@ -806,7 +883,12 @@ public:
 	// on its first frame (a loading screen), not on the first traced frame.
 	static bool wants_startup_precompile();
 	// Built, and no rebuild waits or runs for it: every material that has arrived is in its pipeline.
-	bool is_pipeline_bundle_complete(uint32_t p_rt_flags);
+	bool is_pipeline_bundle_complete(uint32_t p_rt_flags) const;
+	// On a CPU device, before anything has been traced: true while this variant's pipeline still lacks materials that
+	// have arrived. Its driver compiles the whole pipeline to machine code at the first trace, so a pipeline about to be
+	// replaced costs as much as the last one (minutes, gigabytes); the frame is prepared and its trace left out.
+	bool holds_first_trace(uint32_t p_rt_flags) const;
+	void mark_traced() { traced_once = true; }
 	// The variant this frame is traced with: its rebuild goes first.
 	void set_traced_variant(uint32_t p_rt_flags);
 	// While the scene loads, keeps compiled in the features the last launch's scene used, so the variant it ends with
@@ -823,9 +905,19 @@ public:
 	// to a synchronous build when async compilation is off or the worker failed.
 	bool request_pipeline_bundle(uint32_t p_rt_flags);
 	bool is_pipeline_bundle_ready(uint32_t p_rt_flags) const;
+	// The variant to trace a frame that asks for p_rt_flags with: its own once that holds every material (p_own_ready: it
+	// is built), else another that draws the same picture, or as last time (p_last_flags). UINT32_MAX: none is built.
+	uint32_t find_variant_to_trace(uint32_t p_rt_flags, uint32_t p_last_flags, bool p_own_ready) const;
+	// The variant to keep built beside the traced one, that leaves no scene feature out: p_full_flags, or a built one
+	// that does the same.
+	uint32_t find_standby_variant(uint32_t p_full_flags) const;
 
 	RID get_raytracing_pipeline(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).pipeline; }
 	RID get_hit_sbt(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).hit_sbt; }
+	// Render thread: the TLAS instance's slot for a BLAS whose geometry g takes hit group slot p_slots[g]. UINT32_MAX when
+	// the table has no room for one more list: trace the geometries in BLASes of their own.
+	uint32_t get_sbt_run(Span<uint32_t> p_slots);
+	uint32_t get_sbt_run(uint32_t p_slot, uint32_t p_count); // p_count geometries, all with one hit group.
 	RID get_pipeline_base_shader(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).base_shader; }
 
 	// Uniform set layout shader (same as base_shader).
@@ -833,7 +925,7 @@ public:
 
 private:
 	// Source-hash slot management.
-	uint32_t _register_slot(uint32_t p_shader_id, RID p_material, bool p_is_procedural);
+	uint32_t _register_slot(const SourceHash128 &p_hash, const String &p_code, bool p_is_procedural);
 	// The slots in the order the last launch filled them, kept beside the SPIR-V cache: materials register in
 	// loading order, which changes from launch to launch, and the linked pipeline's hit groups follow the slots,
 	// so without this the link never matched the Vulkan pipeline cache and added to it every launch.
@@ -850,6 +942,33 @@ private:
 	void _save_hit_group_entries();
 	bool _has_filled_slots() const;
 
+	// The project's pipeline list (docs/ideas/pipeline-precompilation.md, "A list shipped with the project"): what a
+	// first launch, which has recorded nothing yet, builds at start-up. Variants by feature name and materials as shader
+	// source, so a list from another engine build still reads right. Recorded with --record-pathtracing-pipelines.
+	struct ListedMaterial {
+		String code;
+		bool procedural = false;
+	};
+	HashMap<SourceHash128, ListedMaterial, SourceHash128Hasher> listed_materials;
+	bool recording_list = false;
+	static String _pipeline_list_path();
+	void _load_pipeline_list();
+	void _save_pipeline_list();
+	void _add_listed_materials();
+	// A recorded variant as this device and these settings would ask for it, or UINT32_MAX when they never would.
+	uint32_t _fit_recorded_variant(uint32_t p_rt_flags) const;
+	// What tracing with p_flags in place of p_rt_flags costs, or UINT32_MAX when it would not draw the same picture.
+	// p_last: the variant traced last, which may go on without what has just been switched on. p_this_frame: in the scene
+	// as it is now, not in any that asks for p_rt_flags.
+	static uint32_t _stand_in_cost(uint32_t p_flags, uint32_t p_rt_flags, bool p_last, bool p_this_frame);
+	// Traced with indirect light reuse: needs its passes' variant (ir_pass_flags()) beside it.
+	static bool _needs_passes(uint32_t p_rt_flags);
+	// Materials in the variant's pipeline, and in its passes' if it needs them. UINT32_MAX: every one that has arrived.
+	uint32_t _ready_materials(uint32_t p_rt_flags) const;
+	// Another variant holds every material that has arrived and draws whatever asks for p_rt_flags. A passes' variant is
+	// covered once every trace that runs with it is.
+	bool _is_covered(uint32_t p_rt_flags) const;
+
 	// Recorded variants (docs/ideas/pipeline-precompilation.md): the variants the last launches traced, most
 	// traced first, kept beside the slot order and keyed by engine build and device. At start-up the first few
 	// are built on workers before any frame asks for them, as Unreal's bundled PSO cache does for its pipelines.
@@ -858,6 +977,7 @@ private:
 		uint64_t traced_frames = 0; // This launch's count (0 for a variant only read from the file).
 	};
 	LocalVector<RecordedVariant> recorded_variants;
+	LocalVector<RecordedVariant> listed_variants; // The project's list's, with the frames they were traced for there.
 	bool recorded_variants_dirty = false;
 	static constexpr uint64_t RECORD_AFTER_TRACED_FRAMES = 8; // A variant traced only while a scene loads in stays out.
 	static constexpr uint32_t RECORDED_VARIANTS_KEPT = 8;
@@ -875,6 +995,10 @@ private:
 	bool scene_features_settled = false;
 	uint64_t prediction_start_usec = 0;
 	uint64_t last_slot_fill_usec = 0;
+	uint64_t last_slot_fill_tick = 0; // The same moment in traced frames (bundle_tick).
+	bool traced_once = false;
+	bool _before_first_cpu_trace() const;
+	static constexpr uint64_t CPU_SETTLE_TICKS = 6; // Traced frames without a new material before a CPU device links and traces.
 	uint64_t frames_quiet_since_fill = 0; // last_slot_fill_usec the frame count below runs from.
 	uint32_t frames_since_slot_fill = 0;
 	static constexpr uint64_t SCENE_FEATURES_SETTLE_USEC = 5000000; // No material arrived for this long: loaded.
@@ -884,9 +1008,21 @@ private:
 	void _load_scene_features();
 	void _save_scene_features();
 	void _precompile_recorded_variants();
-	LocalVector<uint32_t> pending_precompiles; // Recorded variants waiting for a compile context another one is building.
+	LocalVector<Pair<uint32_t, uint32_t>> pending_precompiles; // (Flags and place, PipelineBundle::startup.) Recorded variants waiting for a compile context another one is building.
 	static bool _precompile_allowed_on_device();
-	bool _preprocess_shader(RID p_material, bool p_is_procedural, CustomShaderEntry &r_entry);
+	bool _preprocess_shader(const String &p_code, bool p_is_procedural, CustomShaderEntry &r_entry);
+	// Translated on a worker for a shader not drawn yet (prepare_hit_group()); _register_slot() takes them.
+	struct PreparedEntry {
+		String code;
+		CustomShaderEntry entry;
+		bool valid = false;
+		SafeFlag done;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+	};
+	HashMap<SourceHash128, PreparedEntry *, SourceHash128Hasher> prepared_entries;
+	void _prepare_entry(PreparedEntry *p_prepared);
+	void _wait_for_prepared_entry(PreparedEntry *p_prepared);
+	Mutex compiler_mutex; // workers translate with it too
 	void _strip_texture_globals(String &r_globals, const String &p_tex_name);
 	void _finalize_uniforms_with_textures(CustomShaderEntry &r_entry, const ShaderCompiler::GeneratedCode &p_gen_code, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, bool p_strip_intersection_globals);
 
@@ -901,6 +1037,8 @@ private:
 	void _build_pipeline_worker(PipelineBuildTask *p_task);
 	static void _build_pipeline_worker_static(void *p_userdata);
 	void _finalize_pipeline_build(PipelineBuildTask *p_task);
+	void _release_build_shaders(PipelineBuildTask *p_task); // Those it made, when no bundle takes them.
+	void _drain_finished_builds();
 	void _drain_lane_inline_main_thread();
 	void _join_lane_for_shutdown();
 	PipelineBuildTask *_make_pipeline_build_task(uint32_t p_rt_flags, PipelineBundle &p_bundle);
@@ -937,6 +1075,7 @@ private:
 		bool need_ctx = false; // Compile the GLSL; otherwise base_binary is given.
 		bool ctx_only = false; // Warm-up: compile the context, no pipeline.
 		bool speculative = false; // A recorded variant built before any view asked for it.
+		uint32_t startup = 0; // PipelineBundle::startup.
 		Vector<String> sources;
 		VariantCompileContext ctx;
 		Vector<uint8_t> base_binary;
@@ -952,7 +1091,7 @@ private:
 	HashSet<uint32_t> failed_async_variants;
 	static void _variant_build_worker_static(void *p_userdata);
 	void _variant_build_worker(VariantBuildTask *p_task);
-	void _start_variant_task(uint32_t p_rt_flags, bool p_ctx_only, bool p_speculative = false);
+	void _start_variant_task(uint32_t p_rt_flags, bool p_ctx_only, uint32_t p_startup = 0);
 	void _poll_variant_tasks(bool p_wait);
 	static uint32_t _compile_context_key(uint32_t p_rt_flags);
 	// GLSL to SPIR-V through a disk cache in the shader cache's user dir. Locks spirv_compile_mutex on a miss.

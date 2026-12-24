@@ -31,11 +31,12 @@
 #pragma once
 
 #include "core/templates/hash_map.h"
-#include "core/templates/safe_refcount.h"
 #include "core/templates/paged_allocator.h"
 #include "core/templates/rb_map.h"
+#include "core/templates/safe_refcount.h"
 #include "drivers/vulkan/rendering_context_driver_vulkan.h"
 #include "drivers/vulkan/rendering_shader_container_vulkan.h"
+#include "servers/rendering/pipeline_cache_store.h"
 #include "servers/rendering/rendering_device_driver.h"
 
 #ifdef DEBUG_ENABLED
@@ -114,6 +115,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		uint32_t shader_group_base_alignment = 0;
 		bool validation = false;
 		bool invocation_reorder_support = false; // VK_EXT_ray_tracing_invocation_reorder (shader execution reordering).
+		bool invocation_reorder_nv_support = false; // VK_NV_ray_tracing_invocation_reorder (the same, NVIDIA's spelling).
 		bool linear_swept_spheres_support = false; // VK_NV_ray_tracing_linear_swept_spheres with VK_KHR_maintenance5.
 	};
 
@@ -232,8 +234,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool pipeline_cache_control_support = false;
 	bool device_fault_support = false;
 	bool memory_budget_support = false;
+	bool memory_priority_support = false;
+	bool pageable_memory_support = false;
 	bool device_fault_vendor_binary_support = false;
 	bool framebuffer_depth_resolve = false;
+	VkResolveModeFlagBits depth_resolve_mode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+	VkResolveModeFlagBits depth_resolve_stencil_mode = VK_RESOLVE_MODE_NONE;
 #if defined(VK_TRACK_DEVICE_MEMORY)
 	bool device_memory_report_support = false;
 #endif
@@ -285,14 +291,24 @@ private:
 	/****************/
 
 	VmaAllocator allocator = nullptr;
-	HashMap<uint32_t, VmaPool> small_allocs_pools;
-
-	VmaPool _find_or_create_small_allocs_pool(uint32_t p_mem_type_index);
-	// Acceleration structures built to be compacted keep their full-size storage only until the compacted copy lands
-	// (NVIDIA RTXMU: build and compacted results apart). In blocks of their own, the holes they leave never split the
-	// blocks long-lived buffers and compacted structures live in.
-	HashMap<uint32_t, VmaPool> as_build_pools;
-	VmaPool _find_or_create_as_build_pool(uint32_t p_mem_type_index);
+	enum MemoryPool {
+		MEMORY_POOL_SMALL,
+		MEMORY_POOL_MEDIUM,
+		// Acceleration structures built to be compacted keep their full-size storage only until the compacted copy lands
+		// (NVIDIA RTXMU: build and compacted results apart). In blocks of their own, the holes they leave never split the
+		// blocks long-lived buffers and compacted structures live in.
+		MEMORY_POOL_AS_BUILD,
+		// When video memory runs short, the system moves the blocks of the lowest priority out first. Acceleration
+		// structures, opacity micromaps and scratch memory (BUFFER_USAGE_KEEP_RESIDENT_BIT) go last: builds read and write
+		// them so often that one frame's builds with memory short took over 2 s, about what Windows takes for a hang. A
+		// priority belongs to a whole block, so they get blocks of their own. Only with memory_priority_support.
+		MEMORY_POOL_KEEP_RESIDENT,
+		MEMORY_POOL_MAX,
+	};
+	HashMap<uint32_t, VmaPool> memory_pools[MEMORY_POOL_MAX]; // By memory type.
+	VmaPool _find_or_create_memory_pool(MemoryPool p_pool, uint32_t p_mem_type_index);
+	bool memory_by_size = true; // rendering/rendering_device/vulkan/memory_by_size
+	bool _can_have_own_memory();
 	BufferID _buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn, bool p_as_build_pool);
 
 private:
@@ -318,8 +334,11 @@ public:
 	/*****************/
 	/**** BUFFERS ****/
 	/*****************/
+	struct SharedBuffer;
+
 	struct BufferInfo {
 		VkBuffer vk_buffer = VK_NULL_HANDLE;
+		uint64_t offset = 0; // Where the buffer starts in vk_buffer: not 0 only for a range of a shared buffer.
 		struct {
 			VmaAllocation handle = nullptr;
 			uint64_t size = UINT64_MAX;
@@ -330,9 +349,69 @@ public:
 		// If dynamic buffer, then its range is [0; RenderingDeviceDriverVulkan::frame_count)
 		// else it's UINT32_MAX.
 		uint32_t frame_idx = UINT32_MAX;
+		SharedBuffer *shared = nullptr; // The shared buffer this one is a range of (allocation.handle is null then).
+		VmaVirtualAllocation shared_range = VK_NULL_HANDLE;
 
 		bool is_dynamic() const { return frame_idx != UINT32_MAX; }
 	};
+
+#ifdef DEBUG_ENABLED
+	// The buffers shaders can read by address, and the last ones freed: a lost device's report (on_device_lost()) and
+	// the path tracer's address check (BERLENGA_PT_CHECK_ADDRESSES) name the buffer behind an address with them.
+	struct AddressedBuffer {
+		uint64_t address = 0;
+		uint64_t size = 0;
+		uint64_t created_frame = 0;
+		uint64_t freed_frame = 0;
+		String name;
+	};
+	static constexpr uint32_t FREED_BUFFERS_KEPT = 16384;
+	mutable Mutex addressed_buffers_mutex;
+	RBMap<uint64_t, AddressedBuffer> addressed_buffers; // Live, by address.
+	LocalVector<AddressedBuffer> freed_buffers; // A ring of the last FREED_BUFFERS_KEPT.
+	uint64_t freed_buffer_count = 0;
+	uint64_t addressed_buffers_frame = 0;
+	void _addressed_buffer_add(uint64_t p_address, uint64_t p_size);
+#endif
+
+	// Small device-local buffers are ranges of a few larger ones (docs/ideas/shared-small-buffers.md): tens of thousands
+	// of long-lived small allocations would otherwise keep every memory block of the allocator from emptying, and each
+	// would cost a VkBuffer and an allocation of its own. Nothing above the driver sees the difference.
+	static constexpr uint64_t SHARED_BUFFER_RANGE_MAX_SIZE = 64 * 1024;
+	static constexpr uint64_t SHARED_BUFFER_MIN_SIZE = 256 * 1024;
+	static constexpr uint64_t SHARED_BUFFER_MAX_SIZE = 4 * 1024 * 1024;
+
+	struct SharedBufferPool;
+
+	struct SharedBuffer {
+		SharedBufferPool *pool = nullptr;
+		BufferInfo *buffer = nullptr; // Holds the memory.
+		VmaVirtualBlock ranges = VK_NULL_HANDLE;
+		uint64_t used = 0;
+		uint64_t refused_size = UINT64_MAX; // The smallest request that found no room since a range was last freed.
+	};
+
+	struct SharedBufferPool {
+		LocalVector<SharedBuffer *> buffers; // First fit, so the later ones empty.
+		uint64_t size = 0;
+	};
+
+	BinaryMutex shared_buffers_mutex; // Buffers are created on loading threads too.
+	HashMap<uint32_t, SharedBufferPool *> shared_buffer_pools; // By usage flags.
+	uint64_t shared_buffers_size = 0;
+	uint64_t shared_buffers_used = 0;
+	uint32_t shared_buffers_count = 0;
+	uint32_t shared_buffers_range_count = 0;
+
+	// Barriers and clears of "the whole buffer" end where the range does, not where the shared buffer does.
+	static uint64_t _buffer_range_size(const BufferInfo *p_buf_info, uint64_t p_offset, uint64_t p_size) {
+		return p_buf_info->shared != nullptr && p_size == BUFFER_WHOLE_SIZE ? p_buf_info->size - p_offset : p_size;
+	}
+	static bool _buffer_can_share(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type);
+	BufferID _shared_buffer_range_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, uint64_t p_alignment);
+	void _shared_buffer_range_free(BufferInfo *p_buf_info);
+	void _shared_buffer_destroy(SharedBuffer *p_shared);
+	void _shared_buffer_pools_finalize();
 
 	struct BufferDynamicInfo : BufferInfo {
 		uint8_t *persistent_ptr = nullptr;
@@ -350,6 +429,7 @@ public:
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) override final;
 	virtual void buffer_free(BufferID p_buffer) override final;
 	virtual uint64_t buffer_get_allocation_size(BufferID p_buffer) override final;
+	virtual String buffer_describe_device_address(uint64_t p_address) const override final;
 	virtual uint8_t *buffer_map(BufferID p_buffer) override final;
 	virtual void buffer_unmap(BufferID p_buffer) override final;
 	virtual uint8_t *buffer_persistent_map_advance(BufferID p_buffer, uint64_t p_frames_drawn) override final;
@@ -586,7 +666,7 @@ private:
 		uint64_t respv_serial = 0; // tells the pipeline threads' parse caches apart from a freed shader's
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
-		uint64_t spirv_hash = 0; // BERLENGA_RT_LIBRARY_LOG: all stages' SPIR-V, to tell a changed shader from a cache miss
+		uint64_t spirv_hash = 0; // Of all stages' SPIR-V: the shader's part of the pipeline cache.
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
 
@@ -685,32 +765,44 @@ public:
 	/**** PIPELINE ****/
 	/******************/
 private:
-	struct PipelineCacheHeader {
-		uint32_t magic = 0;
-		uint32_t data_size = 0;
-		uint64_t data_hash = 0;
-		uint32_t vendor_id = 0;
-		uint32_t device_id = 0;
-		uint32_t driver_version = 0;
-		uint8_t uuid[VK_UUID_SIZE] = {};
-		uint8_t driver_abi = 0;
+	class PipelineCacheBackend : public PipelineCacheStore::Backend {
+		VkDevice vk_device = VK_NULL_HANDLE;
+
+	public:
+		virtual uint64_t part_create(const uint8_t *p_data, uint64_t p_size) override;
+		virtual uint64_t part_get_size(uint64_t p_part) override;
+		virtual bool part_get_data(uint64_t p_part, Vector<uint8_t> &r_data) override;
+		virtual void part_free(uint64_t p_part) override;
+
+		void set_device(VkDevice p_device) { vk_device = p_device; }
 	};
 
-	struct PipelineCache {
-		String file_path;
-		size_t current_size = 0;
-		Vector<uint8_t> buffer; // Header then data.
+	// A shader's part of the pipeline cache, held while a pipeline is made with it.
+	class PipelineCachePart {
+		PipelineCacheStore *store = nullptr;
+		uint64_t key = 0;
 		VkPipelineCache vk_cache = VK_NULL_HANDLE;
+
+	public:
+		operator VkPipelineCache() const { return vk_cache; }
+
+		PipelineCachePart(PipelineCacheStore &p_store, uint64_t p_key, bool p_use = true);
+		~PipelineCachePart();
+		PipelineCachePart(const PipelineCachePart &) = delete;
+		PipelineCachePart &operator=(const PipelineCachePart &) = delete;
 	};
 
 	static int caching_instance_count;
-	PipelineCache pipelines_cache;
+	PipelineCacheBackend pipeline_cache_backend;
+	PipelineCacheStore pipeline_cache_store; // After its backend: goes first.
 	String pipeline_cache_id;
-	// BERLENGA_RT_PIPELINE_CACHE=own|none: ray tracing pipelines compile against their own cache (not saved) or none,
-	// a diagnostic for a render thread stalled behind a long ray tracing pipeline compile on the shared cache.
-	VkPipelineCache rt_own_pipeline_cache = VK_NULL_HANDLE;
-	Mutex rt_own_pipeline_cache_mutex;
-	VkPipelineCache _rt_pipeline_cache();
+	// A linked ray tracing pipeline's part is keyed by what it links: the key of each library made.
+	Mutex rt_library_cache_keys_mutex;
+	HashMap<uint64_t, uint64_t> rt_library_cache_keys;
+	void _rt_library_destroy(RaytracingPipelineID p_library);
+	static uint64_t _rt_pipeline_cache_key(VectorView<PipelineShader> p_shaders);
+	// BERLENGA_RT_PIPELINE_CACHE=none: ray tracing pipelines are made without the cache, to time their compiles.
+	static bool _rt_pipeline_cache_enabled();
 	SafeNumeric<uint64_t> rt_library_build_count; // RT pipeline libraries created, for the RT_LINK timing line.
 	void _rt_link_timing_print(uint32_t p_libraries, uint64_t p_built, uint64_t p_libraries_usec, uint64_t p_link_usec, bool p_own_stages);
 	HashMap<uint64_t, bool> has_comp_alpha;
@@ -724,10 +816,9 @@ public:
 
 	// ----- CACHE -----
 
-	virtual bool pipeline_cache_create(const Vector<uint8_t> &p_data) override final;
+	virtual bool pipeline_cache_create(const String &p_directory, uint64_t p_max_size) override final;
+	virtual void pipeline_cache_save(uint64_t p_min_growth, bool p_closing) override final;
 	virtual void pipeline_cache_free() override final;
-	virtual size_t pipeline_cache_query_size() override final;
-	virtual Vector<uint8_t> pipeline_cache_serialize() override final;
 
 	/*******************/
 	/**** RENDERING ****/
@@ -1062,8 +1153,10 @@ public:
 	virtual void get_video_memory_info(uint64_t &r_budget, uint64_t &r_usage) override final;
 	virtual void get_allocator_memory_info(uint64_t &r_allocation_bytes, uint32_t &r_allocation_count, uint64_t &r_block_bytes, uint32_t &r_block_count) override final;
 	virtual void get_allocator_free_ranges(uint32_t &r_range_count, uint64_t &r_largest_range) override final;
+	virtual void get_shared_buffer_info(uint64_t &r_used_bytes, uint32_t &r_range_count, uint64_t &r_shared_bytes, uint32_t &r_shared_count) override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;
 	virtual uint64_t api_trait_get(ApiTrait p_trait) override final;
+	static bool _ser_prefer_nv(bool p_ext_available);
 	virtual bool has_feature(Features p_feature) override final;
 	virtual const MultiviewCapabilities &get_multiview_capabilities() override final;
 	virtual const FragmentShadingRateCapabilities &get_fragment_shading_rate_capabilities() override final;

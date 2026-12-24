@@ -275,9 +275,11 @@ TEST_CASE("[RTVertexCapture] Point index of an instanced capture matches the mer
 
 TEST_CASE("[RTVertexCapture] Rest block mirrors the captured block") {
 	RTVertexCapture::ShaderTraits traits;
-	CHECK_FALSE(RTVertexCapture::needs_rest(traits));
+	CHECK(RTVertexCapture::needed_rest_block(traits) == RTVertexCapture::REST_NONE);
 	traits.keeps_vertex_outputs = true;
-	CHECK_MESSAGE(RTVertexCapture::needs_rest(traits), "Varyings, UV, UV2 or COLOR written by vertex() need the rest pose at a hit.");
+	CHECK_MESSAGE(RTVertexCapture::needed_rest_block(traits) == RTVertexCapture::REST_INPUTS, "Varyings, UV, UV2 or COLOR written by vertex() need the rest pose at a hit.");
+	traits.keeps_values = true;
+	CHECK_MESSAGE(RTVertexCapture::needed_rest_block(traits) == RTVertexCapture::REST_KEPT, "Values kept once a copy replace the rest pose.");
 
 	RTVertexCapture::Layout layout;
 	layout.vertex_count = 5;
@@ -288,7 +290,7 @@ TEST_CASE("[RTVertexCapture] Rest block mirrors the captured block") {
 	CHECK(layout.total_bytes() == block);
 	CHECK(RTVertexCapture::make_draw_params(layout, 64, Transform3D(), Transform3D(), Vector3()).flags == (RTVertexCapture::DRAW_FLAG_NORMAL | RTVertexCapture::DRAW_FLAG_TANGENT));
 
-	layout.has_rest = true;
+	layout.rest_block = RTVertexCapture::REST_INPUTS;
 	CHECK(layout.block_bytes() == block);
 	CHECK(layout.total_bytes() == 2 * block);
 	const RTVertexCapture::DrawParams params = RTVertexCapture::make_draw_params(layout, 64, Transform3D(), Transform3D(), Vector3());
@@ -297,6 +299,13 @@ TEST_CASE("[RTVertexCapture] Rest block mirrors the captured block") {
 	const uint64_t point = layout.point_index(2, 1);
 	CHECK(params.rest_position_offset + point * 3 == params.position_offset + point * 3 + block / 4);
 	CHECK(params.rest_tbn_offset + point * 2 == params.tbn_offset + point * 2 + block / 4);
+
+	layout.rest_block = RTVertexCapture::REST_KEPT;
+	CHECK(layout.total_bytes() == block + 3 * RTVertexCapture::KEPT_WORDS * 4);
+	const RTVertexCapture::DrawParams kept = RTVertexCapture::make_draw_params(layout, 64, Transform3D(), Transform3D(), Vector3());
+	CHECK((kept.flags & (RTVertexCapture::DRAW_FLAG_REST | RTVertexCapture::DRAW_FLAG_KEEP)) == RTVertexCapture::DRAW_FLAG_KEEP);
+	CHECK(kept.rest_position_offset == (64 + block) / 4);
+	CHECK_MESSAGE((RTVertexCapture::DRAW_FLAG_KEEP & RTVertexCapture::DRAW_FLAG_IN_CAGE) == 0, "Each draw flag has its own bit.");
 }
 
 TEST_CASE("[RTVertexCapture] Drawn instances of MultiMeshes and particle trails") {
@@ -422,6 +431,38 @@ TEST_CASE("[RTVertexCapture] Global uniforms recapture only when a global vertex
 	CHECK_MESSAGE(recapture_for_globals(read, before, removed) == RTVertexCapture::RECAPTURE_UPDATE, "A removed global changes what vertex() reads.");
 
 	CHECK(globals_stamp(Vector<StringName>(), before) == globals_stamp(Vector<StringName>(), changed));
+}
+
+TEST_CASE("[RTVertexCapture] A global with a region recaptures only the surfaces it reaches") {
+	const AABB inside(Vector3(2, 500, 2), Vector3(4, 1, 4));
+	const AABB edge(Vector3(-5, -3, 0), Vector3(5, 1, 1));
+	const AABB outside(Vector3(40, 0, 40), Vector3(10, 10, 10));
+	LocalVector<RTVertexCapture::GlobalRegionStamp> before;
+	before.push_back({ Rect2(0, 0, 32, 32), 11 });
+	LocalVector<RTVertexCapture::GlobalRegionStamp> rewritten;
+	rewritten.push_back({ Rect2(0, 0, 32, 32), 12 });
+	LocalVector<RTVertexCapture::GlobalRegionStamp> moved;
+	moved.push_back({ Rect2(20, 20, 32, 32), 13 });
+	LocalVector<RTVertexCapture::GlobalRegionStamp> gone;
+	gone.push_back({ Rect2(), 14 });
+	const LocalVector<RTVertexCapture::GlobalRegionStamp> none;
+	const uint64_t base = 7;
+
+	CHECK(RTVertexCapture::global_region_stamp(base, before, inside) != RTVertexCapture::global_region_stamp(base, rewritten, inside));
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base, before, edge) != RTVertexCapture::global_region_stamp(base, rewritten, edge), "Touching counts as reached.");
+	CHECK(RTVertexCapture::global_region_stamp(base, before, outside) == RTVertexCapture::global_region_stamp(base, rewritten, outside));
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base, before, inside) != RTVertexCapture::global_region_stamp(base, moved, inside), "A surface the region leaves is captured once more,");
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base, moved, inside) == RTVertexCapture::global_region_stamp(base, none, inside), "then rests.");
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base, before, outside) != RTVertexCapture::global_region_stamp(base, moved, outside), "A surface the region comes to is captured.");
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base, gone, inside) == base, "A region of size zero reaches nothing.");
+	CHECK_MESSAGE(RTVertexCapture::global_region_stamp(base + 1, before, outside) != RTVertexCapture::global_region_stamp(base, before, outside), "Globals without a region still reach everything.");
+
+	// Two fields: only the one that reaches the surface counts.
+	before.push_back({ Rect2(100, 100, 10, 10), 21 });
+	rewritten.clear();
+	rewritten.push_back({ Rect2(0, 0, 32, 32), 11 });
+	rewritten.push_back({ Rect2(100, 100, 10, 10), 22 });
+	CHECK(RTVertexCapture::global_region_stamp(base, before, inside) == RTVertexCapture::global_region_stamp(base, rewritten, inside));
 }
 
 TEST_CASE("[RTVertexCapture] Frames alone don't recapture global uniform dependencies") {

@@ -124,6 +124,7 @@ struct Pipeline {
 	bool built = false;
 	RID shader;
 	RID pipeline;
+	uint32_t group_threads = 0; // threads in a workgroup, from the SPIR-V (for Stats::traffic_bytes)
 	bool shared = false; // shader and pipeline belong to shared_pipelines
 };
 
@@ -242,6 +243,27 @@ uint32_t format_bytes(NvFlowFormat p_format) {
 		default:
 			return 4;
 	}
+}
+
+// Threads in one workgroup of a SPIR-V compute shader (OpExecutionMode LocalSize).
+uint32_t spirv_group_threads(const Vector<uint8_t> &p_spirv) {
+	constexpr uint32_t OP_EXECUTION_MODE = 16;
+	constexpr uint32_t OP_FUNCTION = 54;
+	constexpr uint32_t MODE_LOCAL_SIZE = 17;
+	const uint32_t *w = reinterpret_cast<const uint32_t *>(p_spirv.ptr());
+	const uint32_t count = p_spirv.size() / 4;
+	for (uint32_t i = 5; i < count;) {
+		const uint32_t op = w[i] & 0xffff;
+		const uint32_t len = w[i] >> 16;
+		if (len == 0 || op == OP_FUNCTION) {
+			break;
+		}
+		if (op == OP_EXECUTION_MODE && len >= 6 && i + 5 < count && w[i + 2] == MODE_LOCAL_SIZE) {
+			return w[i + 3] * w[i + 4] * w[i + 5];
+		}
+		i += len;
+	}
+	return 0;
 }
 
 RD::DataFormat to_rd_format(NvFlowFormat p_format) {
@@ -803,11 +825,19 @@ void NV_FLOW_ABI destroyComputePipeline(NvFlowContext *p_context, NvFlowComputeP
 
 /* --------------------------------- passes -------------------------------- */
 
+// Bytes a pass moves through one bound texture, at the least: a texel a thread, and never more than the texture holds.
+uint64_t texture_traffic(const Texture *p_texture, uint64_t p_threads) {
+	const NvFlowTextureDesc &d = p_texture->desc;
+	const uint64_t texels = (uint64_t)MAX(d.width, 1u) * MAX(d.height, 1u) * MAX(d.depth, 1u);
+	return MIN(p_threads, texels) * format_bytes(d.format);
+}
+
 void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComputeParams *p_params) {
 	Context *c = ctx(p_context);
 	Pipeline *p = reinterpret_cast<Pipeline *>(p_params->pipeline);
 	if (p != nullptr && !p->built) {
 		p->built = true;
+		p->group_threads = spirv_group_threads(p->spirv);
 		const bool share = shared_rd == nullptr || shared_rd == c->rd;
 		const uint64_t key = spirv_key(p->spirv);
 		const SharedPipeline *found = share ? shared_pipelines.getptr(key) : nullptr;
@@ -842,6 +872,8 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 	// Flow writes Vulkan set/binding pairs; one uniform set per Vulkan set.
 	constexpr int MAX_SETS = 4;
 	LocalVector<RD::Uniform> sets[MAX_SETS];
+	const uint64_t threads = (uint64_t)p->group_threads * p_params->gridDim.x * p_params->gridDim.y * p_params->gridDim.z;
+	uint64_t traffic = 0;
 	for (NvFlowUint i = 0; i < p_params->numDescriptorWrites; i++) {
 		const NvFlowDescriptorWrite &w = p_params->descriptorWrites[i];
 		const NvFlowResource &r = p_params->resources[i];
@@ -861,16 +893,19 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 			case eNvFlowDescriptorType_structuredBuffer:
 			case eNvFlowDescriptorType_rwStructuredBuffer: {
 				ERR_CONTINUE(buffer == nullptr);
+				traffic += MIN(threads * MAX(buffer->desc.structureStride, 4u), (uint64_t)buffer->desc.sizeInBytes);
 				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 				u.append_id(buffer->storage);
 			} break;
 			case eNvFlowDescriptorType_texture: {
 				ERR_CONTINUE(texture == nullptr);
+				traffic += texture_traffic(texture, threads);
 				u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
 				u.append_id(texture->rid);
 			} break;
 			case eNvFlowDescriptorType_rwTexture: {
 				ERR_CONTINUE(texture == nullptr);
+				traffic += texture_traffic(texture, threads);
 				u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
 				u.append_id(texture->rid);
 			} break;
@@ -881,6 +916,7 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 			} break;
 			case eNvFlowDescriptorType_textureSampler: {
 				ERR_CONTINUE(sampler == nullptr || texture == nullptr);
+				traffic += texture_traffic(texture, threads);
 				u.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
 				u.append_id(sampler->rid);
 				u.append_id(texture->rid);
@@ -925,6 +961,7 @@ void NV_FLOW_ABI addPassCompute(NvFlowContext *p_context, const NvFlowPassComput
 		}
 	}
 	c->passes_this_frame++;
+	c->stats.traffic_bytes += traffic;
 }
 
 void NV_FLOW_ABI addPassCopyBuffer(NvFlowContext *p_context, const NvFlowPassCopyBufferParams *p_params) {
@@ -1002,8 +1039,10 @@ bool device_supported(RenderingDevice *p_rd, const char **r_reason) {
 	// From Flow's SPIR-V (all 97 shaders): StorageImageReadWithoutFormat and
 	// StorageImageWriteWithoutFormat in 62, LocalSize 1024 in RadixSortPadCS and
 	// EmitterNanoVdbCS, Float16 + Int16 in EmitterTextureCS, CopyFP32toFP16CS and
-	// EmitterNanoVdbCS. No int64, no subgroup operations.
+	// EmitterNanoVdbCS, 11 storage buffers in EmitterPointScan1CS and EmitterPointScan2CS (Vulkan promises 4).
+	// No int64, no subgroup operations.
 	constexpr uint64_t FLOW_MAX_WORKGROUP_THREADS = 1024;
+	constexpr uint64_t FLOW_MAX_STORAGE_BUFFERS = 11;
 	ERR_FAIL_NULL_V(p_rd, false);
 	const char *reason = nullptr;
 	if (!p_rd->has_feature(RD::SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT)) {
@@ -1011,8 +1050,10 @@ bool device_supported(RenderingDevice *p_rd, const char **r_reason) {
 	} else if (p_rd->limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_INVOCATIONS) < FLOW_MAX_WORKGROUP_THREADS ||
 			p_rd->limit_get(RD::LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X) < FLOW_MAX_WORKGROUP_THREADS) {
 		reason = "compute workgroups of 1024 threads";
-	} else if (!p_rd->has_feature(RD::SUPPORTS_HALF_FLOAT)) {
+	} else if (!p_rd->has_feature(RD::SUPPORTS_SHADER_16_BIT_TYPES)) {
 		reason = "16-bit floats and ints in shaders";
+	} else if (p_rd->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE) < FLOW_MAX_STORAGE_BUFFERS) {
+		reason = "11 storage buffers in one shader";
 	}
 	if (r_reason != nullptr) {
 		*r_reason = reason;

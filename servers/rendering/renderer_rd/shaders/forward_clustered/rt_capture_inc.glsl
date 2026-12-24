@@ -9,7 +9,7 @@ struct RTCaptureDraw {
 	uint vertex_count;
 	uint flags;
 	vec4 dead_position; // xyz in capture space.
-	uint rest_position_offset; // In uints; written with RT_CAPTURE_FLAG_REST.
+	uint rest_position_offset; // In uints; written with RT_CAPTURE_FLAG_REST or RT_CAPTURE_FLAG_KEEP.
 	uint rest_tbn_offset; // In uints.
 	// A capture of some owner records only (plant-assemblies.md step 7c): 1 + its list's first word in
 	// rt_capture_record_lists; 0: the draw's record slots are the owner records.
@@ -25,7 +25,7 @@ struct RTCaptureDraw {
 	float pixel;
 	// dice_off_view()'s scale and sides.
 	float off_view_scale;
-	vec4 view_sides;
+	vec4 view_sides; // The rest record pass, never diced: the main camera's position its records are made from.
 };
 
 #define RT_CAPTURE_FLAG_NORMAL (1u << 0)
@@ -38,6 +38,11 @@ struct RTCaptureDraw {
 // The rest record pass: vertex 0 of each copy writes 16 words at position_offset + copy * 16, its RT_REST_TRANSFORM's
 // rows then RT_REST_VARIANT, and nothing else is written (render_raytracing.cpp, _collect_rest_records).
 #define RT_CAPTURE_FLAG_RECORDS (1u << 4)
+// IN_RT_CAGE is true in this draw: its points are the corners of a tetrahedral cage (docs/ideas/tetrahedral-cages.md),
+// off the mesh, each with the vertex() inputs of the mesh vertex nearest to it.
+#define RT_CAPTURE_FLAG_IN_CAGE (1u << 5)
+// RT_KEEP_0 to 2 of each copy, 12 words at rest_position_offset + copy * 12, written by its vertex 0.
+#define RT_CAPTURE_FLAG_KEEP (1u << 6)
 
 // Indexed by draw_call.instance_index so the push constant layout stays untouched.
 layout(set = RT_CAPTURE_UNIFORM_SET, binding = 0, std430) restrict readonly buffer RTCaptureParams {
@@ -93,8 +98,17 @@ bool rt_capture_in_rest() {
 	return bool(rt_capture_params.data[draw_call.instance_index].flags & RT_CAPTURE_FLAG_IN_REST);
 }
 
+bool rt_capture_in_cage() {
+	return bool(rt_capture_params.data[draw_call.instance_index].flags & RT_CAPTURE_FLAG_IN_CAGE);
+}
+
 bool rt_capture_records() {
 	return bool(rt_capture_params.data[draw_call.instance_index].flags & RT_CAPTURE_FLAG_RECORDS);
+}
+
+// The rest record pass sees the main camera where its tile's records keep it (RT_REST_VIEW_ERROR), not where it is now.
+vec3 rt_capture_main_camera(vec3 p_camera) {
+	return rt_capture_records() ? rt_capture_params.data[draw_call.instance_index].view_sides.xyz : p_camera;
 }
 
 // A negative p_variant (or p_culled) drops the copy from the rested tile.
@@ -110,6 +124,22 @@ void rt_capture_store_record(int p_variant, mat4 p_transform, bool p_culled) {
 	}
 	gl_PointSize = 1.0;
 }
+
+#ifdef RT_KEEP_USED
+void rt_capture_store_kept(uvec4 p_keep_0, uvec4 p_keep_1, uvec4 p_keep_2) {
+	RTCaptureDraw draw = rt_capture_params.data[draw_call.instance_index];
+	if (uint(VERTEX_INDEX) != 0u || !bool(draw.flags & RT_CAPTURE_FLAG_KEEP)) {
+		return;
+	}
+	// The drawn copy, as rt_capture_store() places its points.
+	uint base = draw.rest_position_offset + uint(RAW_INSTANCE_INDEX) * 12u;
+	for (uint i = 0u; i < 4u; i++) {
+		rt_capture_output.data[base + i] = p_keep_0[i];
+		rt_capture_output.data[base + 4u + i] = p_keep_1[i];
+		rt_capture_output.data[base + 8u + i] = p_keep_2[i];
+	}
+}
+#endif
 
 vec3 rt_capture_transform_dir(RTCaptureDraw p_draw, vec3 p_dir) {
 	return normalize(vec3(dot(p_draw.view_to_local[0].xyz, p_dir), dot(p_draw.view_to_local[1].xyz, p_dir), dot(p_draw.view_to_local[2].xyz, p_dir)));

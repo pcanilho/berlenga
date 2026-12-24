@@ -78,7 +78,7 @@ summary: "Sixty-two tree and shrub species grown by light competition, with stan
 
   *Seasons: by November the beech has turned, the maple and birch are bare and the larch is gold.*
 
-- **Tree LODs** (`far_lod1`, `far_thinning`): far levels drop thin wood and thin out leaves, enlarging the rest so leaf area holds; leaves stay geometry at every level. Trees of a stand share large draws, and each one changes form at its own distance. Far broadleaf meshes use the lighter leaf level, with about 60% fewer leaf vertices and the same path traced look at 60 m. Past a species' range, distant trees swap to light crown hulls of lobes that keep the crown's cover and colour; trees whose crowns break the skyline are never thinned, so ridgelines keep their silhouette (species meta `far_skyline`).
+- **Tree LODs** (`far_lod1`, `far_thinning`): far levels drop thin wood and thin out leaves, enlarging the rest so leaf area holds; leaves stay geometry at every level. Near leaves, wood and buds carry levels of their own, with every leaf in place. Trees of a stand share large draws, and each one changes form at its own distance. Far broadleaf meshes use the lighter leaf level, with about 60% fewer leaf vertices and the same path traced look at 60 m. Past a species' range, distant trees swap to light crown hulls of lobes that keep the crown's cover and colour; trees whose crowns break the skyline are never thinned, so ridgelines keep their silhouette (species meta `far_skyline`). Needle trees leave thin side shoots to the needles around them once too small to see, for less video memory and fewer triangles.
 
 ## Old trees and deadwood
 

@@ -326,6 +326,7 @@ private:
 			ROLE_ALL,
 			ROLE_RELIEF,
 			ROLE_PLAIN,
+			ROLE_SPRAYED, // A thin shoot inside its own needle sprays, whose image shows the twig too.
 		};
 		LocalVector<uint8_t> part_role;
 		uint8_t role = ROLE_ALL;
@@ -458,9 +459,14 @@ private:
 	void _shed_branch();
 	PackedFloat32Array _collider_data() const;
 	void _skin_stem(Builder &r_b, const Vector4i &p_part, int p_axis, const LocalVector<Vector3> &p_points, int p_sides) const;
+	bool _stem_wood(const RigBone &p_bone) const;
 	PackedFloat32Array _rig_data() const;
 	Dictionary _bark_lods(const Builder &p_bark) const;
+	static void _piece_levels(const Builder &p_parts, bool p_camera, Dictionary &r_lods);
+	static void _leaf_shadow_levels(Builder &r_leaves, PackedInt32Array &r_outline, PackedInt32Array &r_diamond);
 	Dictionary _leaf_lods(Builder &r_leaves, bool p_twins = true) const;
+	static void _reduce_blades(const Builder &p_src, const Vector4i &p_part, int p_shape, bool p_own, Builder &r_out);
+	static float _blade_distance(const Builder &p_a, const Vector4i &p_pa, const Builder &p_b, const Vector4i &p_pb);
 	float _brush_coverage(const Builder &p_leaves, const LocalVector<Vector4i> &p_parts, float p_grow) const;
 	void _promote_lod1(Builder &r_b, Dictionary &r_lods) const;
 	void _compact_vertices(Builder &r_b, Dictionary &r_lods, PackedVector2Array *r_uv2) const;
@@ -471,7 +477,16 @@ private:
 	bool climber_plant_leaves = true;
 	float leaf_flutter = 1.0f; // Leaf flutter amount (trees.md 3b); 0 keeps the plain material.
 	float crown_occlusion = 1.0f; // Raster sky occlusion inside the crown, baked per leaf (trees.md 5bl); 0 off.
-	PackedByteArray _crown_occlusion(const Builder &p_b, const LocalVector<Vector4> *p_extra = nullptr, const LocalVector<Vector3> *p_points = nullptr, LocalVector<float> *r_points = nullptr) const;
+	// The crown's sky visibility on a grid of cells, as _crown_occlusion() finds it; empty: all of the sky.
+	struct CrownSky {
+		LocalVector<float> vis;
+		Vector3 origin;
+		float cell = 1.0f;
+		int dx = 0, dy = 0, dz = 0;
+		float at(const Vector3 &p_point) const;
+	};
+	PackedByteArray _crown_occlusion(const Builder &p_b, const LocalVector<Vector4> *p_extra = nullptr, const LocalVector<Vector3> *p_points = nullptr, LocalVector<float> *r_points = nullptr, CrownSky *r_sky = nullptr) const;
+	CrownSky crown_sky; // The built crown's, for its far hull (_crown_hull()).
 	// Instanced shoots (trees.md 9j): the twigs the crown loop asked for, placed after it from prototypes.
 	struct ShootSite {
 		Vector3 base;
@@ -480,16 +495,21 @@ private:
 		float r = 0.0f;
 		int leaves = 0;
 		float keep = 1.0f; // The node's leaf keep: the shoot is kept with this chance (its leaves are not thinned).
+		bool bare = false; // Gorse: the spines round a shoot the bark already draws, no twig of their own.
 	};
 	LocalVector<ShootSite> shoot_sites;
 	bool shoots_on = false; // This build places its leafy twigs as shoots.
+	bool flowers_instanced = false; // And gorse's flowers and pods as parts.
+	bool gorse_far = false; // A gorse's far mesh (its near mesh split off): half of its parts' records.
 	LocalVector<Vector4> shoot_occluders; // Leaf area of the placed shoots (centre, area) for the crown occlusion.
+	Array flower_parts; // The same for gorse's flowers and pods (_grow_crown_parts()).
 	Array shoot_parts; // [prototype mesh, MultiMesh] pairs of this build; the MultiMeshes become the mesh's parts.
 	static constexpr int SHOOT_PITCHES = 3;
 	static constexpr int SHOOT_COUNTS = 3; // Leaf count classes: two or fewer, three to five, six and more.
 	static constexpr int SHOOT_LENGTHS = 2;
 	static constexpr int SHOOT_MIN_NODES = 1000; // Leafy shoots below which a tree grows its own (saplings).
 	Ref<Material> _flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const;
+	bool _leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const;
 	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base, bool p_parts = false);
 	Ref<Texture2D> lichen_texture;
 	Ref<Texture2D> _lichen_texture();
@@ -982,7 +1002,7 @@ public:
 	// meta far_widen: the field widens the survivors (the crown across, its height less) so the canopy keeps its cover as
 	// the ranks thin. Off: no range set.
 	bool far_thinning = true;
-	mutable Ref<StandardMaterial3D> hull_material; // _crown_hull()'s: vertex colour, rough.
+	mutable Ref<Texture2D> hull_sky; // _crown_hull()'s ambient occlusion: 0 to 1 over its two texels.
 	bool near_build = false; // generate() on a near-mesh worker: no hull (the far mesh carries it; no texture readback off the main thread).
 	// One Shader per distinct code (trees.md 8g): every species' bark, leaf and needle materials built their own Shader
 	// of the same few codes, and the renderer compiles each Shader object apart (110 for 4 codes in a woodland: 2.4 GB
@@ -995,7 +1015,18 @@ public:
 	static void _give_fire_code();
 	static Mutex hull_tex_mutex; // Mean opaque colour of each foliage texture, read back once (texture RID -> colour, alpha = opaque share).
 	static HashMap<RID, Color> hull_tex_mean;
-	Ref<ArrayMesh> _crown_hull(const Ref<ArrayMesh> &p_mesh) const;
+	// One foliage surface's one-sided area (over p_records' transforms, where it is an instanced part) and mean vertex colour,
+	// as linear values and as sRGB ones made linear.
+	struct FoliageSurface {
+		double area = 0.0;
+		Color colour = Color(1, 1, 1);
+		Color colour_srgb = Color(1, 1, 1);
+		void measure(const PackedVector3Array &p_verts, const PackedInt32Array &p_indices, const PackedColorArray &p_colors, const PackedFloat32Array &p_records = PackedFloat32Array(), int p_stride = 0);
+	};
+	// p_loose: the mesh's own leaf surface, measured as it was built. Reading it back took gigabytes on a stone pine (6.6
+	// million needle triangles).
+	float _leaf_underside() const; // How far a leaf's underside is paler and greyer than its top.
+	Ref<ArrayMesh> _crown_hull(const Ref<ArrayMesh> &p_mesh, const FoliageSurface &p_loose) const;
 	float stand_forest_shade = 0.6f; // _stand_species: the shade a stand-grown tree grows in (make_stand may lower it). // While a beetle stand grows its species: 1 the red front, 2 the grey core.
 	void _grow_beetle_signs(Builder &p_bark, Builder &r_parts);
 	float cork_stripped_years = -1.0f; // Cork oak: years since the last cork harvest (5aa); -1 picks by seed, 30 or more never worked.
@@ -1125,6 +1156,7 @@ private:
 
 	float _nurse_scrub_height() const;
 	void _grow_year(int p_year);
+	float _gorse_spine_area() const;
 	void _shed(int p_year);
 	void _compute_radii();
 	void _fit_trunk_allometry(); // Stem to measured height-diameter data and uniform-stress form (trees.md 8i).
@@ -1537,6 +1569,9 @@ public:
 	static Dictionary get_leaf_season(Preset p_preset, const Dictionary &p_season);
 	// One detached leaf (or needle fascicle) at true size with the canopy's leaf material, for
 	// falling and blown leaves; and its flight figures.
+	// The most a shoot's shaders (a part's mesh, ArrayMesh.parts) can move a vertex, in the mesh's units: its leaves'
+	// flutter. Negative: a material here is not TreeGenerator's, so not known.
+	static float get_shoot_displacement(const Ref<Mesh> &p_mesh);
 	static Ref<ArrayMesh> make_leaf_mesh(Preset p_preset, const Dictionary &p_season = Dictionary(), int p_variant = 0);
 	static Dictionary get_leaf_physics(Preset p_preset);
 	void set_season(const Dictionary &p_season) {

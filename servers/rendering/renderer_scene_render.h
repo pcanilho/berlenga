@@ -60,6 +60,8 @@ public:
 	virtual uint32_t geometry_instance_get_pair_mask() = 0;
 	// Mesh parts drawn under MultiMesh records (RenderGeometryInstance::set_assembly_part()).
 	virtual bool geometry_instance_supports_assembly_parts() const { return false; }
+	// Keeps the path tracer's own parts out of raster (RenderGeometryInstance::set_ray_only()).
+	virtual bool geometry_instance_supports_ray_only() const { return false; }
 
 	/* Lights matched up to Geometry Instances */
 	virtual uint32_t get_max_lights_total() = 0;
@@ -89,6 +91,13 @@ public:
 	virtual void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height) = 0;
 	virtual Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size) = 0;
 	// Renderers without an asynchronous readback bake at once and hand the Image over on the main thread.
+	// RenderingServer.shader_prepare_replacement() and shader_prepare_for_mesh(). A renderer that compiles nothing ahead answers at once.
+	virtual void shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) {
+		MessageQueue::get_main_singleton()->push_callable(p_callback);
+	}
+	virtual void shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) {
+		shader_prepare_replacement(p_shader, RID(), p_callback);
+	}
 	virtual void sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback) {
 		MessageQueue::get_main_singleton()->push_callable(p_callback, sky_bake_panorama(p_sky, p_energy, p_bake_irradiance, p_size));
 	}
@@ -285,6 +294,8 @@ public:
 	// A raster frame that traces its diffuse GI (docs/ideas/raster-selective-rt-tier.md): the culler gathers the
 	// ray-traced instance lists for it but keeps the raster shadow work.
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const { return false; }
+	// The GPU leaves out the MultiMesh records whose sun shadows fall only where nothing seen receives them.
+	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const { return false; }
 
 	// Adjustment
 	void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction);
@@ -316,9 +327,12 @@ public:
 	// Whether render_scene draws a shadow kept in two parts (RenderShadowData::cached). A renderer that
 	// does not is handed every caster in `instances`.
 	virtual bool supports_cached_shadows() const { return false; }
-	// Whether the renderer gives each record of a big MultiMesh its own visibility range (Forward+'s GPU cull). Only
-	// then may the culler keep a MultiMesh while any record may be in range; others fade the MultiMesh whole.
-	virtual bool supports_multimesh_record_ranges() const { return false; }
+	// Draws what moves into a directional cascade it keeps for some frames (RenderShadowData::mover_instances).
+	virtual bool supports_kept_cascade_movers() const { return false; }
+	// Whether the renderer gives each record of a big MultiMesh its own visibility range: its GPU cull, with the setting that
+	// turns that cull on. Only then may the culler keep a MultiMesh while any record may be in range; others fade the
+	// MultiMesh whole.
+	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const { return false; }
 	// Where a directional light's kept shadow layers measure the records' ranges from, for the next render_scene().
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) {}
 
@@ -331,6 +345,14 @@ public:
 		// (`instances`), drawn into a copy of their own only when `static_redraw`, and those
 		// that move (`dynamic_instances`), drawn over that copy every time the light redraws.
 		PagedArray<RenderGeometryInstance *> dynamic_instances;
+		// A directional cascade kept for some frames (docs/ideas/shadow-caching.md, "Swaying casters kept"): the casters
+		// that go places, drawn every frame over a copy of the cascade without them. `mover_save` makes that copy from the
+		// atlas (which then holds none of them), `mover_restore` puts it back first, and with `movers_only` the cascade is
+		// kept this frame: nothing else of it is drawn.
+		PagedArray<RenderGeometryInstance *> mover_instances;
+		bool movers_only = false;
+		bool mover_save = false;
+		bool mover_restore = false;
 		bool cached = false;
 		bool static_redraw = true;
 		// A directional cascade drawn for this frame's camera alone (cull_hidden_casters): its casters that move
@@ -339,6 +361,8 @@ public:
 		bool receiver_masked = false;
 		float receiver_near = 0.0;
 		float receiver_far = 0.0;
+		float receiver_move = 0.0; // How far the camera may move while the cascade is kept (0: drawn every frame).
+		float receiver_grow = 0.0; // What the camera may move until a cascade kept for the next frame is drawn again.
 		float soft_expand = 0.0;
 		// A directional cascade: what an instance was culled against (outward normals). A renderer that culls inside an
 		// instance on the CPU (Compatibility's animated MultiMeshes) uses the same.
@@ -395,6 +419,8 @@ public:
 	};
 	// The smoke casters of the next render_scene() (valid until it returns); renderers without smoke shadows ignore it.
 	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) {}
+	// The scenario the next render_scene() draws.
+	virtual void set_render_scenario(RID p_scenario) {}
 
 	struct RTCullData {
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
@@ -433,7 +459,12 @@ public:
 	// RenderingServer.scenario_bake_material_is_ready(): true when drawing these into the prepared framebuffer waits for
 	// no pipeline compilation (one still compiling is queued at high priority).
 	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) { return true; }
-	virtual void render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) = 0;
+	// False when something in it had no buffers to be drawn from yet: the field has a hole there and is to be drawn again.
+	virtual bool render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) = 0;
+	// The same height field in two parts: p_still drawn into a layer of its own when p_draw_still, then p_moving over a
+	// copy of that layer. Without p_moving and p_had_moving (what the last update drew over it) the field is that copy
+	// already. False when the renderer keeps no such layer; nothing is drawn then.
+	virtual bool render_particle_collider_heightfield_cached(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_still, bool p_draw_still, const PagedArray<RenderGeometryInstance *> &p_moving, bool p_had_moving) { return false; }
 
 	virtual void set_scene_pass(uint64_t p_pass) = 0;
 	virtual void set_time(double p_time, double p_step) = 0;

@@ -112,14 +112,16 @@ float rt_cone_width = 0.0; // The cone's width at the hit (m), across the ray: a
 // least d sqrt(pi); the segment's length d is taken, below that bound. Materials draw detail finer than this as its
 // mean at such hits (shader level of detail, Akenine-Moller et al., JCGT 10(1), 2021), since the light the path
 // carries back averages it anyway. Only the last segment counts, which errs toward detail at later bounces.
+#ifndef RT_MATERIAL_WITHOUT_RAY // The pool of emissive points (emissive_pool.glsl) has no ray.
 float rt_path_footprint() {
 	float w = rt_cone_footprint_log2 > -1e29 ? exp2(rt_cone_footprint_log2) : 0.0;
 	uint f = payload.packed_bounces_flags;
-	if (!is_shadow_ray(f) && get_total_bounces(f) > 0u && rt_ray_is_diffuse(f)) {
+	if (!is_shadow_ray(f) && get_total_bounces(f) > 0u && rt_hit_ray_is_diffuse(f)) {
 		w = max(w, RT_HIT_T);
 	}
 	return w;
 }
+#endif
 
 vec4 sample_bindless_texture(uint tex_idx, vec2 uv) {
 	// The samplers are the render buffers' own (bindings 16-27), so their mipmap bias (the

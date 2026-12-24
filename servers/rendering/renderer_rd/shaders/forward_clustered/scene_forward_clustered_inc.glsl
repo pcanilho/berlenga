@@ -23,6 +23,12 @@
 #endif
 #endif
 
+// The versions a light's cascades are drawn with in one pass (sc_shadow_views()): PASS_MODE_SHADOW's plain depth pass
+// alone. Every other version leaves out the cascade's index and the four clip distances, vertex outputs it never needs.
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RT_CAPTURE) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW)
+#define SHADOW_VIEWS_USED
+#endif
+
 #if !defined(TANGENT_USED) && (defined(NORMAL_MAP_USED) || defined(BENT_NORMAL_MAP_USED) || defined(LIGHT_ANISOTROPY_USED))
 #define TANGENT_USED
 #endif
@@ -35,7 +41,12 @@
 #define in_cluster_pages false
 #endif
 
+#ifdef USE_COMPUTE_RASTER
+// scene_compute_raster.glsl: a dispatch holds many draws, so a workgroup finds its own and loads it here.
+struct DrawCall {
+#else
 layout(push_constant, std430) uniform DrawCall {
+#endif
 	uint instance_index;
 	uint uv_offset;
 	uint multimesh_motion_vectors_current_offset;
@@ -68,8 +79,28 @@ layout(push_constant, std430) uniform DrawCall {
 	uint mesh_pad_1;
 	uint mesh_pad_2;
 #endif
+#ifdef USE_COMPUTE_RASTER
+	uint raster_flags; // RASTER_FLAG_* (scene_compute_raster.glsl)
+	uvec2 meshlet_address; // The surface's meshlet buffer.
+	uint meshlet_first;
+	uint meshlet_count;
+	uvec2 transforms_address; // The buffers of set 2.
+	uvec2 states_address;
+	uvec2 parts_address; // Not a part under records: any that can be read.
+	uint raster_pack; // Copies per workgroup, over 1 only for a level of one small meshlet.
+	uint raster_cull_list; // 1 + the draw's cull list offset, for the visibility IDs (compute_raster_visibility_inc.glsl).
+	uint raster_clusters; // Drawn by clusters: 1 + its first command, 0: whole.
+	uint raster_cluster_sums; // The first of its commands' sums.
+	uint raster_cluster_table; // The word of the meshlet buffer where the clusters' table starts.
+	uint raster_pad;
+#endif
 }
+#ifdef USE_COMPUTE_RASTER
+;
+DrawCall draw_call;
+#else
 draw_call;
+#endif
 
 /* Specialization Constants */
 
@@ -194,6 +225,16 @@ bool sc_material_feedback() {
 	return ((sc_packed_1() >> 13) & 1U) != 0;
 }
 
+// None of a region gate's regions reaches this draw (shader_set_region_gate): REGION_REACHn is false and the code behind
+// it compiles out.
+bool sc_region_off(uint p_gate) {
+#ifdef REGION_GATES
+	return ((sc_packed_1() >> (21U + p_gate)) & 1U) != 0;
+#else
+	return false;
+#endif
+}
+
 // The camera cut-out cannot reach this draw: CAMERA_CUTOUT_REACH is false and its discard compiles out.
 bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;
@@ -212,10 +253,23 @@ bool sc_color_after_prepass() {
 	return ((sc_packed_1() >> 18) & 1U) != 0;
 }
 
+// Every record's instance state was written this frame, for both of its halves (docs/ideas/gpu-driven-plants.md, step 5n):
+// INSTANCE_STATE_VALID is a constant and what vertex() does without a state compiles out.
+bool sc_instance_state_valid() {
+	return ((sc_packed_1() >> 19) & 1U) != 0;
+}
+
 // The draw is fading (visibility range) and stays opaque: its fragments are discarded by a dither (no discard otherwise,
 // so early depth tests stay for every other draw).
 bool sc_dither_fade() {
 	return ((sc_packed_1() >> 17) & 1U) != 0;
+}
+
+// The motion pass draws a MultiMesh whose vertices, records and transform are last frame's: the CPU knows it per draw, so
+// vertex() gives last frame's position in its one call (PREVIOUS_VERTEX), with no test, no second set of attributes and
+// transforms to read, and no second call compiled in.
+bool sc_motion_one_call() {
+	return ((sc_packed_1() >> 20) & 1U) != 0;
 }
 
 // A directional light's cascades drawn in one pass over the atlas (docs/ideas/shadow-caching.md, single-pass
@@ -263,7 +317,7 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define INSTANCE_FLAGS_USE_VOXEL_GI (1 << 10)
 #define INSTANCE_FLAGS_PARTICLES (1 << 11)
 // Single-pass cascades: the cascade of an instance (bits 0-1, free since the stride left the flags), or for a GPU-culled
-// MultiMesh draw (bit 16, as particle trails only use those bits for particles) its records' cascades in CullListViews.
+// MultiMesh draw (bit 16, as particle trails only use those bits for particles) its records' cascades are in its list.
 #define INSTANCE_FLAGS_SHADOW_VIEW_SHIFT 0
 #define INSTANCE_FLAGS_SHADOW_VIEW_MASK 3
 #define INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL (1 << 16)
@@ -382,7 +436,7 @@ layout(set = 0, binding = 24, std140) uniform GasGlowDataBlock {
 gas_glow_data;
 // The clouds' sky visibility (WeatherMap3D's cloud sky map): red the clear sky's share reaching the ground through
 // the clouds, green the column's optical depth, blue its height, alpha its transmission straight up (mipmapped);
-// see cloud_sky_light and cloud_far_sun in scene_forward_clustered.glsl.
+// see cloud_sky_light and cloud_far_sun in cloud_sky_inc.glsl.
 layout(set = 0, binding = 25) uniform texture2D cloud_sky_texture;
 layout(set = 0, binding = 26, std140) uniform CloudSkyDataBlock {
 	vec4 rect; // corner x, z, 1 / size, the followed point's height
@@ -400,10 +454,14 @@ layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
 }
 scene_data_block;
 
-// Single-pass cascades (sc_shadow_views()): per cascade, its scene data and its rectangle of the atlas in clip space
-// (xy: scale, zw: offset). Bound to a one-element dummy otherwise.
+// Merged shadow passes (sc_shadow_views()), of a sun's cascades or of the lamps' faces: per view, its rectangle of the
+// target in clip space (x min, x max, y min, y max, over w) and its scene data (RenderForwardClustered::SHADOW_VIEWS_*).
+// A pass over lamps (records.x) lists its instances in ShadowRecordList: from element records.y on, the instance data each
+// draws with, and its view in the top 8 bits.
 layout(set = 1, binding = 49, std140) restrict readonly buffer ShadowViews {
-	vec4 rect[4];
+	uvec4 records;
+	vec4 rect[128];
+	vec4 origin[128]; // xy: the target's pixel its fragment coordinates count from
 	SceneData data[];
 }
 shadow_views;
@@ -525,6 +583,7 @@ layout(r32ui, set = 1, binding = 27) uniform restrict uimage3D geom_facing_grid;
 #define normal_roughness_buffer shadow_atlas
 
 #define multiviewSampler sampler2D
+#define multiviewTexture texture2D
 #else
 
 #ifdef USE_MULTIVIEW
@@ -535,6 +594,7 @@ layout(set = 1, binding = 27) uniform texture2DArray ao_buffer;
 layout(set = 1, binding = 28) uniform texture2DArray ambient_buffer;
 layout(set = 1, binding = 29) uniform texture2DArray reflection_buffer;
 #define multiviewSampler sampler2DArray
+#define multiviewTexture texture2DArray
 #else // USE_MULTIVIEW
 layout(set = 1, binding = 24) uniform texture2D depth_buffer;
 layout(set = 1, binding = 25) uniform texture2D color_buffer;
@@ -543,6 +603,7 @@ layout(set = 1, binding = 27) uniform texture2D ao_buffer;
 layout(set = 1, binding = 28) uniform texture2D ambient_buffer;
 layout(set = 1, binding = 29) uniform texture2D reflection_buffer;
 #define multiviewSampler sampler2D
+#define multiviewTexture texture2D
 #endif
 layout(set = 1, binding = 30) uniform texture2DArray sdfgi_lightprobe_texture;
 layout(set = 1, binding = 31) uniform texture3D sdfgi_occlusion_cascades;
@@ -592,6 +653,9 @@ layout(set = 1, binding = 39) uniform texture2D peel_depth;
 layout(set = 1, binding = 40) uniform texture2D color_buffer_peel;
 // Two-layer refraction: the second layer's depth (reverse Z; 0 where none), for the transparent pass.
 layout(set = 1, binding = 41) uniform texture2D peel_depth_second;
+// Two-layer refraction: the front layer as it was shaded, colour times alpha and alpha (0 where nothing is reusable), for
+// the transparent pass.
+layout(set = 1, binding = 56) uniform texture2D peel_front_shade;
 // Mesh shading occlusion: the depth prepass's farthest-depth pyramid (depth_pyramid.glsl, shared with the GPU-driven culling; black when not built; texels past the screen hold 0).
 layout(set = 1, binding = 51) uniform texture2D mesh_hiz; // 43-46 GPU-driven plants, 47 terrain VT, 48-49 single-pass cascades, 50 grass shadow LOD.
 // Two-phase prepass occlusion: meshlets phase 1 skipped (instance offset, meshlet), and per draw the mesh task
@@ -645,6 +709,34 @@ page_feedback_buffer;
 
 /* Set 2 Skeleton & Instancing (can change per item) */
 
+#ifdef USE_COMPUTE_RASTER
+
+// clang-format off
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer RasterVectors {
+	vec4 data[];
+};
+// clang-format on
+RasterVectors transforms;
+RasterVectors instance_states;
+RasterVectors assembly_parts;
+
+#elif defined(MODE_VISIBILITY_RESOLVE)
+
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+
+// One draw shades many MultiMeshes: each pixel sets its own (visibility_resolve_inc.glsl).
+// clang-format off
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer VisibilityResolveVectors {
+	vec4 data[];
+};
+// clang-format on
+VisibilityResolveVectors transforms;
+VisibilityResolveVectors instance_states;
+VisibilityResolveVectors assembly_parts;
+
+#else
+
 layout(set = 2, binding = 0, std430) restrict readonly buffer Transforms {
 	vec4 data[];
 }
@@ -664,6 +756,8 @@ layout(set = 2, binding = 2, std430) restrict readonly buffer AssemblyParts {
 	vec4 data[];
 }
 assembly_parts;
+
+#endif // !USE_COMPUTE_RASTER && !MODE_VISIBILITY_RESOLVE
 
 #define ASSEMBLY_PART_COUNT (draw_call.assembly & 0xFFFFFFu)
 #define ASSEMBLY_PART_STRIDE ((draw_call.assembly >> 24u) & 7u)

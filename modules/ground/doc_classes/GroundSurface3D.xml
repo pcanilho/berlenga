@@ -171,6 +171,18 @@
 				The evaporation rate from open ground at the weather point, in metres of water per second: Penman-Monteith over wet bare ground (FAO-56 equation 3) with the weather's net radiation ([method WorldWeather.net_radiation_at], albedo 0.15) and the soil heat flux of FAO-56 (0.1 of it by day, 0.5 at night), roughness 1 mm, no surface resistance; the aerodynamic term alone where the weather gives no radiation; none while it rains. Bare sand dries its pore water at this rate in stage 1, then slower as it nears air-dry (FAO-56 chapter 7; [method WorldWeather.soil_evaporation_reduction]).
 			</description>
 		</method>
+		<method name="get_gpu_water_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				How often the standing water ran on the graphics card and why. [code]steps[/code] is [method get_gpu_water_steps], [code]of[/code] how many steps could have run it, counted for each print field (two a physics step with [member near_field] on). The other keys split [code]steps[/code] by the first reason that held: [code]runoff[/code] (water flowing over the ground), [code]rain[/code], [code]standing[/code] (water seen, or poured) and [code]seeping[/code] (a print deep enough for ground water).
+			</description>
+		</method>
+		<method name="get_gpu_water_steps" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many steps of the fields on the graphics card have run the standing water. It stays the same while no water stands, no rain falls and no print is deep enough for ground water to rise in it. The field near the player and the wide one count apart.
+			</description>
+		</method>
 		<method name="get_ground_edit_points" qualifiers="const">
 			<return type="int" />
 			<description>
@@ -210,6 +222,18 @@
 			<param index="0" name="mat" type="int" />
 			<description>
 				The length of mat [param mat] that carries a wheel's load into the soil, in metres: a beam on an elastic foundation spreads a load over about pi / lambda, so a stiff log spreads it along its whole length and a thin branch only locally.
+			</description>
+		</method>
+		<method name="get_patch_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				What the patch around the center is drawn with now. [code]shown[/code] is 1, or 0 while the patch is hidden (far from the camera, or no ground loaded), when none of it is drawn. [code]triangles[/code] is [method get_patch_triangle_count], [code]triangles_all_fine[/code] what it would be with [member ProjectSettings.ground/patch/fine_triangles_where_marked] and [member ProjectSettings.ground/patch/large_triangles_where_even] off. [code]fine_tiles[/code] of [code]tiles[/code] square metres in the middle keep the fine triangles, for [code]fine_for_prints[/code] (prints, ruts and water), [code]fine_for_ripples[/code], [code]fine_for_cracks[/code], [code]fine_for_ledges[/code] or [code]fine_settling[/code] (needed within the last second); all five are 0 where that setting is off and every tile is fine. [code]merged_blocks[/code] of [code]blocks[/code] are drawn with large triangles.
+			</description>
+		</method>
+		<method name="get_patch_triangle_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of triangles the patch around the center is drawn with now.
 			</description>
 		</method>
 		<method name="get_plant_mud_at" qualifiers="const">
@@ -347,6 +371,12 @@
 			<return type="float" />
 			<description>
 				Silt and ash laid by floodwater and rivers since the start (kg/m2, summed over the 1 m points it fell on).
+			</description>
+		</method>
+		<method name="get_fine_tile_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many tiles (a square metre each) in the middle of the patch are drawn with its fine triangles now: those a print, a rut, water, wind ripples, open drying cracks or rock ledges are on. See the project setting [member ProjectSettings.ground/patch/fine_triangles_where_marked].
 			</description>
 		</method>
 		<method name="get_footing_at" qualifiers="const">

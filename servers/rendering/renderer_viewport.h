@@ -66,6 +66,7 @@ public:
 		// DLSS sizes the render for the upscaler that runs: Ray Reconstruction for a path traced view, Super
 		// Resolution for a raster one (their accepted sizes differ under a driver override).
 		bool dlss_path_traced = false;
+		bool dynres_configured = false; // rendering/scaling_3d/dynamic_resolution when the 3D buffers were configured.
 		bool frame_generation = false;
 		uint32_t jitter_phase_count = 0;
 		RSE::ViewportUpdateMode update_mode = RSE::VIEWPORT_UPDATE_WHEN_VISIBLE;
@@ -118,6 +119,7 @@ public:
 			uint32_t over_budget_frames = 0;
 			uint32_t skip = 0; // samples still to drop after a change
 			float last_ms = 0.0f;
+			float pair_ms = 0.0f; // the mean of the last two frames'
 			float scale = 1.0f; // of the internal size, per axis
 			bool active = false;
 		} dynres;
@@ -233,7 +235,8 @@ private:
 	void _viewport_set_force_motion_vectors(Viewport *p_viewport, bool p_force_motion_vectors);
 	void _snap_dlss_render_size(int p_target_width, int p_target_height, int &r_render_width, int &r_render_height, bool p_path_traced);
 	void _configure_3d_render_buffers(Viewport *p_viewport);
-	void _update_dynamic_resolution(Viewport *p_viewport);
+	void _update_dynamic_resolution(Viewport *p_viewport, bool p_headset_shows_part);
+	Rect2i _get_headset_part(const Viewport *p_viewport) const;
 	void _draw_3d(Viewport *p_viewport);
 	void _draw_viewport(Viewport *p_viewport);
 	DisplayServerEnums::WindowID _get_containing_window(Viewport *p_viewport);
@@ -338,6 +341,14 @@ public:
 
 	void viewport_set_debug_name(RID p_viewport, const String &p_name);
 
+	// Frames whose GPU time the scene wants (RenderingMethod::viewport_wants_gpu_time()), by the number in the timestamp's name.
+	static constexpr int TURNS_TIMED = 16;
+	struct TurnsTimed {
+		RID viewport;
+		uint64_t frame = 0;
+	} turns_timed[TURNS_TIMED];
+	int turns_timed_next = 0;
+	uint64_t turns_gpu_begin = 0;
 	void handle_timestamp(String p_timestamp, uint64_t p_cpu_time, uint64_t p_gpu_time);
 
 	void draw_viewports(bool p_swap_buffers);
@@ -345,6 +356,15 @@ public:
 	// it is given. Work whose only output is a drawn 3D frame of that world can wait while this is false: nothing
 	// shows it.
 	bool has_3d_viewport(RID p_scenario = RID()) const;
+
+	// The active viewports that draw a 3D world, for work that depends on what this frame's views show.
+	struct View3D {
+		RID camera;
+		RID scenario;
+		Size2i size;
+		bool use_xr = false; // The headset places the cameras.
+	};
+	void get_3d_views(LocalVector<View3D> &r_views) const;
 
 	bool free(RID p_rid);
 

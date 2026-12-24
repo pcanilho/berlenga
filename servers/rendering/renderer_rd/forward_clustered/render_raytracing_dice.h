@@ -51,6 +51,7 @@ public:
 		RID params;
 		RID counters; // Counters, then the emit pass's indirect dispatch and the capture draw's indirect arguments.
 		RID records; // Sub-triangle records of split triangles.
+		RID triangle_bases; // Each dice mesh triangle's base triangle (uint32).
 		RID uniform_sets[8];
 		// Cluster templates (displacement_clusters; 0 entries without): the dice passes' cluster list, and the path
 		// tracer's instantiation of it into a cluster BLAS (get_cluster_blas()).
@@ -153,6 +154,8 @@ public:
 	void _dice_free_job(DiceJob &r_job);
 	// The dice mesh surface p_surf's capture draws this frame, made or resized as needed; null when it isn't diced.
 	void *_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record = UINT32_MAX);
+	bool _dice_takes(const void *p_surf, const Transform3D &p_transform, uint32_t p_record = UINT32_MAX) const;
+	static uint32_t _dice_base_triangles(void *p_mesh_surface);
 	float _dice_edge_pixels(const AABB &p_world_box, uint32_t p_triangles) const;
 	float _dice_view_distance(const AABB &p_world_box) const;
 	float _dice_fade_distance(const void *p_surf, const Basis &p_basis) const;
@@ -169,6 +172,9 @@ public:
 	bool get_dice_draw_args(const void *p_surf, uint32_t p_record, RID &r_buffer, uint32_t &r_offset) const;
 	// Buffer and byte offset of the indexed indirect draw arguments of a dice mesh's raster draw (its triangles).
 	bool get_dice_indexed_args(const void *p_surf, uint32_t p_record, RID &r_buffer, uint32_t &r_offset) const;
+	// Each of dice mesh surface p_dice_surface's triangles' base triangle t (uint32), whose corners are the dice mesh's
+	// vertices 3t, 3t + 1 and 3t + 2. Written by dispatch_dicing(); invalid for a surface that is not a dice mesh.
+	RID get_triangle_bases(const void *p_dice_surface) const;
 	// The cluster BLAS to trace for dice mesh surface p_dice_surface this frame, whose points' float3 positions the
 	// trace copied to p_positions; built by the next flush_clusters(), which must run before the TLAS build. RID()
 	// without cluster templates: trace a plain BLAS. Owned by the dicer, valid until the next call for the surface.

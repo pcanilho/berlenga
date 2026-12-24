@@ -33,6 +33,7 @@
 #include "core/io/resource.h"
 #include "scene/resources/shader_include.h"
 
+class ShaderReplacement;
 class Texture;
 class Texture2D;
 
@@ -66,6 +67,10 @@ private:
 
 	HashMap<StringName, HashMap<int, Ref<Texture>>> default_textures;
 
+	Ref<ShaderReplacement> code_replacement; // set_code_when_ready()'s, while it compiles
+	String code_wanted;
+	void _code_replacement_ready();
+
 	void _check_shader_rid() const;
 	void _dependency_changed();
 	void _recompile();
@@ -89,6 +94,7 @@ public:
 	void set_include_path(const String &p_path);
 
 	void set_code(const String &p_code);
+	void set_code_when_ready(const String &p_code);
 	String get_code() const;
 
 	void inspect_native_shader_code();

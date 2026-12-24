@@ -56,13 +56,20 @@
 		<method name="get_water_window" qualifiers="const">
 			<return type="Vector4" />
 			<description>
-				Where the window lies: X and Z of its corner in world space, its size and its cell (metres).
+				Where the window lies: X and Z of its corner in the water's space ([member frame_path]'s, moved by [method shift_frame]), its size and its cell (metres).
 			</description>
 		</method>
 		<method name="reset">
 			<return type="void" />
 			<description>
 				Starts over at the next frame: the beds measured again, the road dry.
+			</description>
+		</method>
+		<method name="shift_frame">
+			<return type="void" />
+			<param index="0" name="offset" type="Vector3" />
+			<description>
+				Tells the water that the node at [member frame_path] has jumped back along the ground it carries: what lay at [param offset] in its space now lies at its origin. Call it in the frame a city strip wraps to its next stretch, with the stretch's length, so the water stays where it is in the world. Without it the water starts over: every bed measured again, waves and wakes gone. The materials get the sum as [code]street_water_shift[/code].
 			</description>
 		</method>
 		<method name="submit_sphere">
@@ -89,7 +96,7 @@
 			The node the window centres on. Empty: the ground a little short of where the current camera looks.
 		</member>
 		<member name="frame_path" type="NodePath" setter="set_frame_path" getter="get_frame_path" default="NodePath(&quot;&quot;)">
-			The space the water lives in. Empty: the world. A node (a city strip sliding past a train): the window, the beds, the bodies and their velocities are in its space, so the water moves with the street under it. The materials get [code]street_water_frame[/code] (the world to that space) with the map.
+			The space the water lives in. Empty: the world. A node (a city strip sliding past a train): the window, the beds, the bodies and their velocities are in its space, so the water moves with the street under it. The materials get [code]street_water_frame[/code] (the world to that space) with the map. A node that wraps needs [method shift_frame].
 		</member>
 		<member name="height_group" type="StringName" setter="set_height_group" getter="get_height_group" default="&amp;&quot;&quot;">
 			A group whose nodes are height sources too, as [member height_sources]: streets streamed in and out join and leave by their group. Each cell entering the window asks only the sources whose bounds lie over it.

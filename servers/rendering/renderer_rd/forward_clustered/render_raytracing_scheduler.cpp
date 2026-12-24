@@ -38,6 +38,10 @@ static constexpr float RT_SCHEDULER_VISIBILITY_FLOOR = 1e-4f;
 static constexpr float RT_SCHEDULER_FORCED_SCORE_BONUS = 1e6f;
 // New items aren't traced until built. Mandatory scores are 0..1, so 1 ranks them first.
 static constexpr float RT_SCHEDULER_NEW_ITEM_SCORE_BONUS = 1.0f;
+// Radians a second: a quick turn of the head, 180 degrees a second.
+static constexpr float RT_SCHEDULER_TURN_RATE = 3.14f;
+// Metres: points that moved less in all since the last update are still (a simulation at rest trembles).
+static constexpr double RT_SCHEDULER_STILL_DISTANCE = 0.0001;
 
 struct RTCandidateSort {
 	template <typename T>
@@ -91,6 +95,8 @@ void RTDynamicScheduler::_ensure_slot(uint32_t p_slot) {
 	slot_last_update.resize(size);
 	slot_rebuild_countdown.resize(size);
 	slot_last_center.resize(size);
+	slot_last_size.resize(size);
+	slot_last_travel.resize(size);
 	slot_build_area.resize(size);
 	slot_build_serial.resize(size);
 	slot_measured_build_area.resize(size);
@@ -121,16 +127,38 @@ static float _rt_surface_area(const AABB &p_aabb) {
 	return float(2.0 * (s.x * s.y + s.y * s.z + s.z * s.x));
 }
 
-bool RTDynamicScheduler::_try_rebuild(const RTSchedulerItem &p_item, bool p_ignore_triangle_budget) {
+// Rebuild-only items the budget can never fit (a groom of a few million triangles).
+bool RTDynamicScheduler::_is_oversized_rebuild(const RTSchedulerItem &p_item) const {
+	return p_item.blas_update == RSE::RT_BLAS_UPDATE_REBUILD && p_item.triangle_count > budgets.build_triangles;
+}
+
+// Whether an item that reports its points' travel has the shape of its last update.
+bool RTDynamicScheduler::_is_still(const RTSchedulerItem &p_item) const {
+	const double last = slot_last_travel[p_item.slot];
+	return p_item.travel >= 0.0 && last >= 0.0 && Math::abs(p_item.travel - last) < RT_SCHEDULER_STILL_DISTANCE;
+}
+
+bool RTDynamicScheduler::_try_rebuild(const RTSchedulerItem &p_item, bool p_ignore_triangle_budget, bool p_needed) {
 	if (admit_all) {
 		stats.builds++;
 		stats.build_triangles += p_item.triangle_count;
 		return true;
 	}
-	if (stats.get_updated() >= budgets.max_operations) {
+	const bool at_once = p_needed && p_item.travel >= 0.0; // Held, its mesh would be traced unplaced.
+	if (!at_once && stats.get_updated() >= budgets.max_operations) {
 		return false;
 	}
-	if (!p_ignore_triangle_budget && stats.build_triangles + p_item.triangle_count > budgets.build_triangles) {
+	if (_is_oversized_rebuild(p_item)) {
+		// One a frame, next to the budget's own builds: counted in the budget it would hold every other build of the
+		// frame, and any smaller build before it would hold it.
+		if (!at_once && stats.oversized_builds > 0) {
+			return false;
+		}
+		stats.builds++;
+		stats.oversized_builds++;
+		return true;
+	}
+	if (!at_once && !p_ignore_triangle_budget && stats.build_triangles + p_item.triangle_count > budgets.build_triangles) {
 		return false;
 	}
 	stats.builds++;
@@ -156,6 +184,39 @@ bool RTDynamicScheduler::_try_refit(const RTSchedulerItem &p_item) {
 	stats.refits++;
 	stats.refit_triangles += p_item.triangle_count;
 	return true;
+}
+
+// How many pixels an item in view may be behind on screen, at its near side. By how far its points moved since its last
+// update where it says so (RTSchedulerItem::travel; the summed steps, so never less than the way back). Otherwise by how
+// far its bounds moved, plus how far its outermost points go in a turn its bounds don't show (a head turning in place).
+float RTDynamicScheduler::_lag_pixels(const RTSchedulerItem &p_item, const RTSchedulerFrameContext &p_frame) const {
+	const Vector3 center = p_item.aabb.get_center();
+	const real_t radius = p_item.aabb.size.length() * 0.5f;
+	real_t lag;
+	if (p_item.travel >= 0.0 && slot_last_travel[p_item.slot] >= 0.0) {
+		lag = Math::abs(p_item.travel - slot_last_travel[p_item.slot]);
+	} else {
+		lag = slot_last_center[p_item.slot].distance_to(center) + slot_last_size[p_item.slot].distance_to(p_item.aabb.size) * 0.5f +
+				radius * RT_SCHEDULER_TURN_RATE * p_frame.delta * (frame - slot_last_update[p_item.slot]);
+	}
+	const real_t distance = p_frame.orthogonal ? real_t(1) : MAX(p_frame.camera.origin.distance_to(center) - radius, real_t(0.01));
+	return lag * p_frame.pixels_per_metre / distance;
+}
+
+// Whether a rebuild-only item larger than the whole build budget takes its next rebuild now. In view it does as soon as
+// it could be a pixel behind on screen. Under that (unless its points say how far they moved), or out of view, it is
+// rebuilt as often as the budget would pay for it.
+bool RTDynamicScheduler::_oversized_rebuild_due(const RTSchedulerItem &p_item, const RTSchedulerFrameContext &p_frame) const {
+	if (!_is_oversized_rebuild(p_item)) {
+		return true;
+	}
+	const bool behind = p_item.in_frustum && _lag_pixels(p_item, p_frame) >= budgets.max_lag_pixels;
+	if (behind || (p_item.in_frustum && p_item.travel >= 0.0 && p_frame.pixels_per_metre > 0.0f)) {
+		return behind; // Its points say how far they moved: under a pixel, nothing to see.
+	}
+	const uint64_t since = frame - slot_last_update[p_item.slot];
+	const uint64_t paid = p_item.triangle_count / MAX(budgets.build_triangles, uint64_t(1));
+	return since >= MIN(paid, uint64_t(budgets.max_stale_frames));
 }
 
 // Whether the item's bounds grew past refit_area_ratio times their area at its last rebuild: its AABB, or the bounds
@@ -224,6 +285,8 @@ void RTDynamicScheduler::_record(const RTSchedulerItem &p_item, uint16_t p_rebui
 	}
 	slot_last_update[p_item.slot] = frame;
 	slot_last_center[p_item.slot] = p_item.aabb.get_center();
+	slot_last_size[p_item.slot] = p_item.aabb.size;
+	slot_last_travel[p_item.slot] = p_item.travel;
 	slot_rebuild_countdown[p_item.slot] = p_rebuild_countdown;
 }
 
@@ -330,7 +393,15 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 			stats.invisible += candidate.members;
 			continue;
 		}
+		if (candidate.members == 1 && (_is_still(p_items[i]) || !_oversized_rebuild_due(p_items[i], p_frame))) {
+			stats.held++;
+			continue;
+		}
 		candidate.score = visibility * float(1 + MIN(since_update, uint64_t(budgets.max_stale_frames)));
+		if (candidate.members == 1 && p_items[i].in_frustum && _is_oversized_rebuild(p_items[i])) {
+			// These share one build a frame: it goes to the one farthest behind on screen.
+			candidate.score += _lag_pixels(p_items[i], p_frame);
+		}
 		if (candidate.forced) {
 			candidate.score += RT_SCHEDULER_FORCED_SCORE_BONUS;
 		}
@@ -354,8 +425,9 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 
 	// The first build of the frame ignores the triangle budget, so oversized items are never starved.
 	const uint32_t mandatory_unvisited = _rt_visit_in_order(mandatory, [&](const Candidate &p_candidate) {
-		if (!budget_left()) {
-			return false;
+		if (!budget_left() && p_items[p_candidate.index].travel < 0.0) {
+			limited += p_candidate.members;
+			return true; // Those after it may be needed whatever the budgets hold.
 		}
 		if (p_candidate.members > 1) {
 			if (!admit_group(p_candidate, true)) {
@@ -370,7 +442,7 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 				const RTSchedulerAction action = _try_update(item, interval);
 				_record(item, action == RT_SCHEDULER_REBUILD ? uint16_t(interval) : uint16_t(MAX(slot_rebuild_countdown[item.slot], uint16_t(2)) - 1), action == RT_SCHEDULER_REBUILD);
 				r_actions[m] = action;
-			} else if (_try_rebuild(item, stats.build_triangles == 0)) {
+			} else if (_try_rebuild(item, stats.build_triangles == 0, true)) {
 				r_actions[m] = RT_SCHEDULER_REBUILD;
 				_record(item, _rt_initial_rebuild_countdown(item.slot, frame, interval), true);
 			} else {

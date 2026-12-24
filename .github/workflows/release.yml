@@ -23,6 +23,10 @@ on:
         description: Leave the macOS build out (for when hosted macOS runners are unavailable)
         type: boolean
         default: false
+      windows_editor_only:
+        description: Build-only runs build the Windows editor and nothing else (for a quick test on a PC)
+        type: boolean
+        default: false
       mac_runner:
         description: "Machine for the macOS and iOS jobs: hosted (GitHub's macOS runners) or self-hosted (a registered runner labelled self-hosted + macOS, to unblock when hosted Macs are unavailable)"
         type: choice
@@ -268,12 +272,72 @@ jobs:
             hashes-windows*.md
           retention-days: ${{ inputs.build_only && 14 || 3 }}
 
-  macos:
+  apple-sdk:
+    # The macOS and iOS PhysX, Blast and Flow SDKs, once, for the Apple builds below (through the SDK cache). An
+    # Intel Mac takes over an hour per platform, so in the build jobs it would be spent twice for macOS and leave
+    # the iOS templates too little of a job's time limit.
     permissions:
       contents: read
     needs: [check, phone-sdk]
-    if: ${{ !inputs.skip_macos }}
-    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
+    if: ${{ !inputs.skip_macos && !inputs.windows_editor_only }}
+    name: PhysX SDKs (${{ matrix.platform }})
+    # Without it the Apple builds make the SDKs themselves.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON((!inputs.build_only || inputs.platform_templates || inputs.apple_check) && ((needs.check.outputs.mac_runner == 'self-hosted' || inputs.apple_check) && '["macos", "ios"]' || '["macos", "ios", "ios-simulator"]') || '["macos"]') }}
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
+    timeout-minutes: 180
+    steps:
+      # See the macos job.
+      - name: Keep the Mac awake
+        if: needs.check.outputs.mac_runner == 'self-hosted'
+        run: |
+          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 21600 > /dev/null 2>&1 &
+          pmset -g assertions | grep -i caffeinate | head -3 || true
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.check.outputs.sha }}
+
+      - name: Setup Python and SCons
+        if: needs.check.outputs.mac_runner != 'self-hosted'
+        uses: ./.github/actions/godot-deps
+
+      - name: Setup Python and SCons (self-hosted Mac)
+        if: needs.check.outputs.mac_runner == 'self-hosted'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -c "import sys; print(sys.version)"
+          echo ::add-matcher::misc/utility/problem-matchers.json
+
+      - name: Flow's shader headers (from the phone-sdk job)
+        id: flow_generated
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flow-generated
+          path: ${{ runner.temp }}/flow-generated
+
+      - name: PhysX, Blast and Flow SDKs (CPU only; iOS arm64, macOS arm64 + x86_64)
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: ${{ matrix.platform }}
+          flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
+
+  macos:
+    permissions:
+      contents: read
+    needs: [check, phone-sdk, apple-sdk]
+    if: ${{ !inputs.skip_macos && !inputs.windows_editor_only }}
+    # GitHub's Intel Macs: its Apple Silicon ones (macos-26) are short of capacity and often never start a job.
+    # Xcode builds arm64 there as well, so the binaries stay universal.
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -380,6 +444,7 @@ jobs:
     permissions:
       contents: read
     needs: check
+    if: ${{ !inputs.windows_editor_only }}
     name: linux (${{ matrix.arch }}${{ matrix.precision == 'double' && ', double' || '' }})
     strategy:
       fail-fast: false
@@ -480,6 +545,7 @@ jobs:
     permissions:
       contents: read
     needs: check
+    if: ${{ !inputs.windows_editor_only }}
     name: template (${{ matrix.b.platform }} ${{ matrix.b.arch }} ${{ matrix.b.target }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -669,7 +735,7 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: (!inputs.build_only || inputs.platform_templates || inputs.apple_check || !inputs.skip_macos)
+    if: (!inputs.windows_editor_only && (!inputs.build_only || inputs.platform_templates || inputs.apple_check || !inputs.skip_macos))
     name: PhysX SDKs (Android) and Flow shader headers
     # Without it the Android legs build the SDKs themselves and macOS and iOS ship without Flow.
     continue-on-error: true
@@ -682,7 +748,7 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.check.outputs.sha }}
 
-      - name: PhysX, Blast and Flow SDKs (Android arm64, CPU only)
+      - name: PhysX, Blast and Flow SDKs (Android arm64 + x86_64, CPU only)
         uses: ./.github/actions/physx-sdk
         with:
           platform: android
@@ -741,7 +807,7 @@ jobs:
           ls "$ANDROID_HOME/ndk"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
 
-      - name: PhysX, Blast and Flow SDKs (Android arm64, CPU only)
+      - name: PhysX, Blast and Flow SDKs (Android arm64 + x86_64, CPU only)
         uses: ./.github/actions/physx-sdk
         with:
           platform: android
@@ -749,7 +815,7 @@ jobs:
       - name: Build
         run: |
           # The libraries land in platform/android/java/lib/libs/<debug|release>/<abi>/.
-          # The PhysX module builds into arm64 only (modules/godot_physx/config.py skips the others).
+          # The PhysX module builds into arm64 and x86_64 (PhysX 5 has no 32-bit build: modules/godot_physx/config.py).
           # The ASTC and EAC encoders: scanned textures loaded at run time are compressed on the phone (scan_texture_bc7.h).
           for arch in arm32 arm64 x86_64; do
             scons platform=android arch=$arch target=${{ matrix.target }} precision=${{ matrix.precision }} optimize=speed lto=none debug_symbols=no generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
@@ -844,15 +910,16 @@ jobs:
   apple-templates:
     permissions:
       contents: read
-    needs: [check, phone-sdk]
-    if: ${{ !inputs.skip_macos && (!inputs.build_only || inputs.platform_templates || inputs.apple_check) }}
+    needs: [check, phone-sdk, apple-sdk]
+    if: ${{ !inputs.skip_macos && !inputs.windows_editor_only && (!inputs.build_only || inputs.platform_templates || inputs.apple_check) }}
     name: template (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["macos", "ios"]') }}
     # Single precision only: hosted macOS runners are scarce for this repository.
-    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
+    # Intel Macs, for the reason given in the macos job.
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -913,11 +980,19 @@ jobs:
           platform: ${{ matrix.platform }}
           flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
 
+      - name: PhysX, Blast and Flow SDKs (CPU only; iOS simulators)
+        if: matrix.platform == 'ios' && !inputs.apple_check && needs.check.outputs.mac_runner != 'self-hosted'
+        uses: ./.github/actions/physx-sdk
+        with:
+          platform: ios-simulator
+          flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
+
       - name: Build
         run: |
-          # The module builds into both macOS arches and the iOS arm64 device library, not
-          # the iOS simulators (modules/godot_physx/config.py).
-          common="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7 ${PHYSX_SCONS_ARGS:-}"
+          # The simulators link their own PhysX (the archives carry the platform they are for).
+          engine="optimize=speed lto=none debug_symbols=no cache_path=$SCONS_CACHE cache_limit=7"
+          common="$engine ${PHYSX_SCONS_ARGS:-}"
+          simulator="$engine ${PHYSX_SIMULATOR_SCONS_ARGS:-}"
           # iOS: the ASTC and EAC encoders, for scanned textures compressed on the device (scan_texture_bc7.h).
           mobile_enc="astcenc_export_templates=yes etcpak_export_templates=yes"
           if [ "${{ inputs.apple_check }}" = true ]; then
@@ -942,8 +1017,8 @@ jobs:
               # 2 h) and only matter for running an export in Xcode's simulator. The bundle step copies the slices
               # it finds, so device exports work without them.
               if [ "${{ needs.check.outputs.mac_runner }}" != self-hosted ]; then
-                scons platform=ios arch=arm64 ios_simulator=yes target=$t $common $mobile_enc
-                scons platform=ios arch=x86_64 ios_simulator=yes target=$t $common $mobile_enc
+                scons platform=ios arch=arm64 ios_simulator=yes target=$t $simulator $mobile_enc
+                scons platform=ios arch=x86_64 ios_simulator=yes target=$t $simulator $mobile_enc
               fi
             done
             scons platform=ios arch=arm64 target=template_debug generate_bundle=yes $common $mobile_enc
@@ -972,9 +1047,9 @@ jobs:
       actions: read
       contents: write
     needs: [check, windows, macos, linux, templates, web-templates, android-templates, apple-templates]
-    # Windows is required; a failed macOS or Linux build only leaves that zip out, and a
-    # failed Windows or Linux export template leaves the templates out. A failed Web, Android,
-    # macOS or iOS template only leaves that platform out of the .tpz.
+    # Windows is required for a draft. The draft is published only when every single-precision
+    # build is there, because a published release can't be added to; re-run the failed jobs to
+    # finish it. A failed double build only leaves its downloads out.
     if: always() && needs.check.outputs.version != '' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -1047,6 +1122,7 @@ jobs:
           LABEL: ${{ needs.check.outputs.label }}
           SHA: ${{ needs.check.outputs.sha }}
           ATTEMPT: ${{ github.run_attempt }}
+          ALL_BUILT: ${{ needs.macos.result == 'success' && needs.linux.result == 'success' && needs.templates.result == 'success' && needs.web-templates.result == 'success' && needs.android-templates.result == 'success' && needs.apple-templates.result == 'success' }}
         run: |
           tag="v$LABEL"
           # the changelog as built: its Unreleased entries are this release's notes
@@ -1085,7 +1161,10 @@ jobs:
             echo "Waiting for a retry of: $unstarted. $tag stays a draft."
             exit 0
           fi
-          [ -n "$unstarted" ] && echo "Publishing without: $unstarted (no runner after $ATTEMPT attempts)."
+          if [ "$ALL_BUILT" != true ]; then
+            echo "::error::$tag stays a draft: a build is missing. Re-run the failed jobs to finish and publish it."
+            exit 1
+          fi
           # A fix to an older version must not become the latest download.
           newest=$({ echo "$tag"; gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
             --jq '.[] | select(.draft or .prerelease | not) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))'; } | sort -V | tail -1)

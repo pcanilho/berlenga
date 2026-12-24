@@ -9,7 +9,13 @@ extends Node3D
 #   --mode=static      unanimated MultiMesh of the same figures in rest pose (cost floor)
 #   --grid=N           N x N figures (default 3)
 #   --fps=N            baked frames a second (default 60; the pass curves between them)
+#   --bones=N          bones of the rig, at least its own 9; the rest skin nothing (default 9)
+#   --pose-px=P        pixels a figure's pose may lag by before it is written again (default: the project's 0.25; 0: every
+#                      figure, every frame)
 #   --time=T           freeze every clock at T seconds (match runs; default: play)
+#   --tick=S           move the crowd's clock S seconds every frame, whatever the frame takes: two runs then show the
+#                      same moment in the same frame (compare --pose-px stills)
+#   --pan=DEG          turns the camera that much every frame (figures coming into view)
 #   --blend=W          figures blend walk to run by W on the shared phase (crowd and skeleton)
 #   --taa              TAA on (two motion-vector halves)
 #   --detail=N         subdivides the figure N times finer (3: 14,580 triangles, past the cluster culling threshold)
@@ -20,8 +26,16 @@ extends Node3D
 #   --lod-bias=B       mesh LOD bias on the figures (LOD runs)
 #   --pt=SPP           path traced at SPP samples a pixel (Forward+)
 #   --inside           the camera stands in the middle of the crowd, most of it out of view (per-figure culling)
-# Prints CROWD_COST with the mean render CPU and GPU time, the main thread's process time (AnimationPlayer and skeleton
-# updates), the bench script's time and the draw calls, over the last half of the frames.
+#   --passes           print one frame's GPU timestamps, ms from its start (CROWD_PASS)
+#   --warmup=S         seconds played before the frames that count (default 2; 0 with --out or --check-ref): start-up
+#                      hitches last longer than a few hundred fast frames
+# Prints CROWD_COST over the last half of the frames, or as many past the warm-up: frame_ms is the median time from one
+# frame to the next (vsync off: the real cost, whoever waits for whom), with its 99th percentile and slowest; cpu_ms and
+# gpu_ms the mean render CPU and the viewport's GPU time; gpu_all_ms the GPU time from the frame's first pass to its last,
+# with the pose pass, which runs ahead of the viewport's timer (Forward+ and Mobile); script_ms the bench script's own.
+# CROWD_POSED: figures whose bones were written a frame, and the bytes of bone data that is (80 a bone on Forward+ and
+# Mobile, 48 on Compatibility).
+# Not Performance.TIME_PROCESS: that is the slowest frame of the last whole second.
 
 const BONES := ["hips", "spine", "head", "l_thigh", "l_shin", "r_thigh", "r_shin", "l_arm", "r_arm"]
 const PARENT := [-1, 0, 1, 0, 3, 0, 5, 1, 1]
@@ -34,7 +48,12 @@ const SPACING := 1.4
 var mode := "crowd"
 var grid := 3
 var freeze := -1.0
+var tick := 0.0
+var pan := 0.0
 var bake_fps := 60.0
+var bones := 9
+var posed := 0.0
+var posed_max := 0
 var blend := 0.0
 var taa := false
 var frames := 40
@@ -49,7 +68,13 @@ var gpu_ms := 0.0
 var script_ms := 0.0
 var draws := 0.0
 var tris := 0.0 # As drawn, camera and shadows; the GPU cull of Forward+ and Mobile is not in it.
-var process_ms := 0.0
+var gpu_all_ms := 0.0
+var gpu_all_samples := 0
+var warmup := -1.0
+var passes := false
+var start_us := 0
+var last_us := 0
+var frame_ms: Array[float] = []
 var samples := 0
 var mm: MultiMesh
 var players: Array[AnimationPlayer] = []
@@ -62,12 +87,18 @@ var inside := false
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--mode="): mode = a.substr(7)
+		elif a.begins_with("--bones="): bones = int(a.substr(8))
+		elif a.begins_with("--pose-px="): ProjectSettings.set_setting("rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels", float(a.substr(10)))
+		elif a.begins_with("--pan="): pan = float(a.substr(6))
+		elif a.begins_with("--tick="): tick = float(a.substr(7))
 		elif a.begins_with("--grid="): grid = int(a.substr(7))
 		elif a.begins_with("--fps="): bake_fps = float(a.substr(6))
 		elif a.begins_with("--time="): freeze = float(a.substr(7))
 		elif a.begins_with("--blend="): blend = float(a.substr(8))
 		elif a == "--taa": taa = true
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
+		elif a == "--passes": passes = true
+		elif a.begins_with("--warmup="): warmup = float(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--check-ref="): check_ref = a.substr(12)
 		elif a.begins_with("--lod-bias="): lod_bias = float(a.substr(11))
@@ -75,6 +106,8 @@ func _ready() -> void:
 		elif a.begins_with("--pt="): pt = int(a.substr(5))
 		elif a == "--inside": inside = true
 		elif a.begins_with("--scale="): node_scale = float(a.substr(8))
+	if warmup < 0.0:
+		warmup = 2.0 if out.is_empty() and check_ref.is_empty() else 0.0
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	get_viewport().use_taa = taa
 	var env := Environment.new()
@@ -146,9 +179,9 @@ func _ready() -> void:
 			var c := _clip_of(i)
 			var bc := run if (blend > 0.0 and c == walk) else -1
 			mm.set_animated_instance(i, _placement(i), c, _offset_of(i), 1.0, bc, blend if bc >= 0 else 0.0)
-		if freeze >= 0.0:
+		if freeze >= 0.0 or tick > 0.0:
 			mm.animation_speed = 0.0
-			mm.animation_time = freeze
+			mm.animation_time = maxf(freeze, 0.0)
 		var mi := MultiMeshInstance3D.new()
 		mi.multimesh = mm
 		mi.scale = Vector3.ONE * node_scale
@@ -174,6 +207,10 @@ func _skeleton() -> Skeleton3D:
 			sk.set_bone_parent(b, PARENT[b])
 		sk.set_bone_rest(b, Transform3D(Basis(), REST[b]))
 		sk.set_bone_pose_position(b, REST[b])
+	for k in range(BONES.size(), bones): # Fingers, twist and face bones of a real rig: posed, and skinning nothing here.
+		var b := sk.add_bone("extra_%d" % k)
+		sk.set_bone_parent(b, 2)
+		sk.set_bone_rest(b, Transform3D.IDENTITY)
 	return sk
 
 func _bone_origin(b: int) -> Vector3:
@@ -351,26 +388,49 @@ func _blend_pose(ap: AnimationPlayer, t: float) -> void:
 
 func _process(delta: float) -> void:
 	n += 1
+	if mm and tick > 0.0:
+		mm.animation_time = n * tick
+	if pan != 0.0:
+		get_viewport().get_camera_3d().rotate_y(deg_to_rad(pan))
 	var t0 := Time.get_ticks_usec()
+	if n == 1:
+		start_us = t0
 	if blend > 0.0 and not players.is_empty():
 		var t := freeze if freeze >= 0.0 else n * delta
 		for i in players.size():
 			_blend_pose(players[i], t + player_offset[i])
-	if n > frames / 2:
+	var warm := t0 - start_us >= warmup * 1e6
+	var rd := RenderingServer.get_rendering_device()
+	if rd:
+		_sample_gpu_frame(rd, warm and samples > 0)
+		rd.capture_timestamp("crowd_frame")
+	if n > frames / 2 and warm:
+		if samples > 0:
+			frame_ms.append((t0 - last_us) / 1000.0)
+		last_us = t0
 		script_ms += (Time.get_ticks_usec() - t0) / 1000.0
 		var vp := get_viewport().get_viewport_rid()
 		cpu_ms += RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu()
 		gpu_ms += RenderingServer.viewport_get_measured_render_time_gpu(vp)
-		process_ms += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
 		draws += RenderingServer.viewport_get_render_info(vp, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME)
 		for pass_type in [RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_SHADOW]:
 			tris += RenderingServer.viewport_get_render_info(vp, pass_type, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)
+		if mm:
+			var written := RenderingServer.multimesh_get_animation_posed_count(mm.get_rid())
+			posed += written
+			posed_max = maxi(posed_max, written)
 		samples += 1
-	if n < frames:
+	if n < frames or not warm or samples < frames / 2:
 		return
 	set_process(false)
-	if samples > 0:
-		print("CROWD_COST mode=%s figures=%d cpu_ms=%.3f gpu_ms=%.3f process_ms=%.3f script_ms=%.3f draws=%.0f tris=%.0f" % [mode, grid * grid, cpu_ms / samples, gpu_ms / samples, process_ms / samples, script_ms / samples, draws / samples, tris / samples])
+	if samples > 1:
+		frame_ms.sort()
+		var last := frame_ms.size() - 1
+		var gpu_all := "%.3f" % (gpu_all_ms / gpu_all_samples) if gpu_all_samples > 0 else "-"
+		print("CROWD_COST mode=%s figures=%d frame_ms=%.3f frame_p99=%.3f frame_max=%.3f cpu_ms=%.3f gpu_ms=%.3f gpu_all_ms=%s script_ms=%.3f draws=%.0f tris=%.0f samples=%d" % [mode, grid * grid, frame_ms[last / 2], frame_ms[int(last * 0.99)], frame_ms[last], cpu_ms / samples, gpu_ms / samples, gpu_all, script_ms / samples, draws / samples, tris / samples, samples])
+	if mm and samples > 0:
+		var bone_bytes := 80 if RenderingServer.get_rendering_device() else 48
+		print("CROWD_POSED figures=%d posed=%.1f posed_max=%d bytes=%.0f bytes_all=%d" % [grid * grid, posed / samples, posed_max, posed / samples * mm.baked_animation.bone_count * bone_bytes, grid * grid * mm.baked_animation.bone_count * bone_bytes])
 	if mm:
 		print("CROWD_TIME animation_time=%.4f clip_time0=%.4f" % [mm.animation_time, mm.get_animated_instance_clip_time(0)])
 	elif not players.is_empty() and blend <= 0.0:
@@ -382,6 +442,21 @@ func _process(delta: float) -> void:
 	if not check_ref.is_empty():
 		_check_ref()
 	get_tree().quit()
+
+# The GPU time of the newest frame read back, from the bench's own timestamp ahead of every pass to the last one.
+func _sample_gpu_frame(rd: RenderingDevice, count: bool) -> void:
+	var begin := -1
+	for i in rd.get_captured_timestamps_count():
+		if rd.get_captured_timestamp_name(i) == "crowd_frame":
+			begin = rd.get_captured_timestamp_gpu_time(i)
+			break
+	var i_last := rd.get_captured_timestamps_count() - 1
+	if count and begin >= 0 and i_last > 0:
+		gpu_all_ms += (rd.get_captured_timestamp_gpu_time(i_last) - begin) / 1.0e6
+		gpu_all_samples += 1
+	if count and passes and samples == 5:
+		for i in i_last + 1:
+			print("CROWD_PASS ", rd.get_captured_timestamp_name(i), " ", (rd.get_captured_timestamp_gpu_time(i) - begin) / 1.0e6)
 
 func _check_ref() -> void:
 	var a := get_viewport().get_texture().get_image()

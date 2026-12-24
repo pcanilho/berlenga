@@ -10,7 +10,7 @@ layout(local_size_x = BCELLS) in;
 // per collider. (Mirrors mpm_couple.glsl.)
 void main() {
 	uint bslot = gl_WorkGroupID.x;
-	if (bslot >= bcounts[0]) {
+	if (bslot >= BCOUNT) {
 		return;
 	}
 	uint lin = gl_LocalInvocationID.x;
@@ -21,7 +21,7 @@ void main() {
 		return;
 	}
 
-	ivec3 bc = unpack_block(bkey[bslot]);
+	ivec3 bc = unpack_block(BKEY(bslot));
 	ivec3 lc = ivec3(int(lin) & 3, (int(lin) >> 2) & 3, int(lin) >> 4);
 	vec3 wp = ORIGIN + vec3(bc * BLK + lc) * DX;
 	vec3 vel = gv.xyz;

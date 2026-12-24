@@ -1906,7 +1906,7 @@ void SSEffects::sss_set_scale(float p_scale, float p_depth_scale) {
 	sss_depth_scale = p_depth_scale;
 }
 
-void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size, const Size2i &p_render_size) {
+void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size, const Size2i &p_render_size, const Rect2i &p_region) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -1915,7 +1915,7 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 
 	// Our intermediate buffer is only created if we haven't created it already.
-	RD::DataFormat format = p_render_buffers->get_base_data_format();
+	RD::DataFormat format = RD::get_singleton()->texture_get_format(p_diffuse).format; // Not the scene color's: Mobile's has no alpha for the strength.
 	uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
 	uint32_t layers = 1; // We only need one layer, we're handling one view at a time
 	uint32_t mipmaps = 1; // Image::get_image_required_mipmaps(p_screen_size.x, p_screen_size.y, Image::FORMAT_RGBAH);
@@ -1940,6 +1940,11 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 		sss.push_constant.uv_scale[0] = rendered == p_screen_size ? 1.0f : float(rendered.x) / float(p_screen_size.x);
 		sss.push_constant.uv_scale[1] = rendered == p_screen_size ? 1.0f : float(rendered.y) / float(p_screen_size.y);
 		sss.push_constant.pad = 0;
+		const Rect2i region = p_region == Rect2i() ? Rect2i(Point2i(), rendered) : p_region;
+		sss.push_constant.region[0] = region.position.x;
+		sss.push_constant.region[1] = region.position.y;
+		sss.push_constant.region[2] = region.get_end().x;
+		sss.push_constant.region[3] = region.get_end().y;
 		sss.push_constant.vertical = false;
 		sss.push_constant.scale = sss_scale;
 		sss.push_constant.depth_scale = sss_depth_scale;
@@ -1961,7 +1966,7 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &sss.push_constant, sizeof(SubSurfaceScatteringPushConstant));
 
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.width, rendered.height, 1);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, region.size.x, region.size.y, 1);
 
 		RD::get_singleton()->compute_list_add_barrier(compute_list);
 
@@ -1974,7 +1979,7 @@ void SSEffects::sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffer
 		sss.push_constant.vertical = true;
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &sss.push_constant, sizeof(SubSurfaceScatteringPushConstant));
 
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, rendered.width, rendered.height, 1);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, region.size.x, region.size.y, 1);
 
 		RD::get_singleton()->compute_list_end();
 	}

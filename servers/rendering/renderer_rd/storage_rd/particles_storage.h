@@ -127,7 +127,7 @@ private:
 
 		uint32_t frame;
 		float amount_ratio;
-		uint32_t pad1;
+		uint32_t woken_from; // Slots from here on start anew (see Particles::active_amount).
 		uint32_t pad2;
 
 		uint32_t random_seed;
@@ -242,6 +242,7 @@ private:
 		bool instance_motion_vectors_enabled = false;
 
 		bool clear = true;
+		bool simulated = false; // The process pass has run since the buffers were made: they hold particles.
 
 		bool force_sub_emit = false;
 
@@ -249,6 +250,13 @@ private:
 		Vector3 emitter_velocity;
 		float interp_to_end = 0.0;
 		float amount_ratio = 1.0;
+
+		// Only the first active_amount slots are simulated, drawn and traced; 0 for all of them. The rest are asleep,
+		// and start anew when it rises.
+		int active_amount = 0;
+		// Slots the last step simulated: what is copied, drawn and traced. All of them until the first step.
+		int processed_amount = INT32_MAX;
+		uint32_t woken_from = UINT32_MAX; // First slot that woke up since the last frame's instances.
 
 		Vector<uint8_t> emission_buffer_data;
 
@@ -279,6 +287,7 @@ private:
 	void _particles_ensure_unused_trail_buffer(Particles *particles);
 	void _particles_free_data(Particles *particles);
 	void _particles_update_buffers(Particles *particles);
+	static int _particles_get_active_amount(const Particles *p_particles);
 
 	struct ParticlesShader {
 		struct PushConstant {
@@ -327,8 +336,8 @@ private:
 
 			uint32_t align_src;
 			uint32_t align_axis;
-			uint32_t pad1;
-			uint32_t pad2;
+			uint32_t woken_from;
+			uint32_t motion_vectors_previous_offset;
 		};
 
 		enum {
@@ -418,6 +427,9 @@ private:
 		RID heightfield_texture;
 		RID heightfield_fb;
 		Size2i heightfield_fb_size;
+		// What stands still in the field, kept between updates (RendererSceneCull::render_particle_colliders()).
+		RID heightfield_still_texture;
+		RID heightfield_still_fb;
 		uint32_t heightfield_mask = (1 << 20) - 1;
 
 		RSE::ParticlesCollisionHeightfieldResolution heightfield_resolution = RSE::PARTICLES_COLLISION_HEIGHTFIELD_RESOLUTION_1024;
@@ -431,6 +443,7 @@ private:
 		bool active = false;
 	};
 
+	static void _particles_collision_free_heightfield(ParticlesCollision *p_particles_collision);
 	mutable RID_Owner<ParticlesCollision, true> particles_collision_owner;
 
 	mutable RID_Owner<ParticlesCollisionInstance> particles_collision_instance_owner;
@@ -455,6 +468,7 @@ public:
 	virtual void particles_set_emitting(RID p_particles, bool p_emitting) override;
 	virtual void particles_set_amount(RID p_particles, int p_amount) override;
 	virtual void particles_set_amount_ratio(RID p_particles, float p_amount_ratio) override;
+	virtual void particles_set_active_amount(RID p_particles, int p_amount) override;
 	virtual void particles_set_lifetime(RID p_particles, double p_lifetime) override;
 	virtual void particles_set_one_shot(RID p_particles, bool p_one_shot) override;
 	virtual void particles_set_pre_process_time(RID p_particles, double p_time) override;
@@ -506,6 +520,7 @@ public:
 	virtual void particles_set_view_axis(RID p_particles, const Vector3 &p_axis, const Vector3 &p_up_axis) override;
 
 	virtual bool particles_is_inactive(RID p_particles) const override;
+	bool particles_is_simulated(RID p_particles) const;
 
 	_FORCE_INLINE_ RSE::ParticlesMode particles_get_mode(RID p_particles) {
 		Particles *particles = particles_owner.get_or_null(p_particles);
@@ -529,7 +544,7 @@ public:
 			r_trail_divisor = 1;
 		}
 
-		return particles->amount * r_trail_divisor;
+		return MIN(particles->amount, particles->processed_amount) * r_trail_divisor;
 	}
 
 	_FORCE_INLINE_ bool particles_has_collision(RID p_particles) {
@@ -629,6 +644,8 @@ public:
 	Vector3 particles_collision_get_extents(RID p_particles_collision) const;
 	virtual bool particles_collision_is_heightfield(RID p_particles_collision) const override;
 	RID particles_collision_get_heightfield_framebuffer(RID p_particles_collision) const;
+	RID particles_collision_get_heightfield_still_framebuffer(RID p_particles_collision, bool &r_created);
+	void particles_collision_copy_heightfield_still(RID p_particles_collision);
 	virtual uint32_t particles_collision_get_height_field_mask(RID p_particles_collision) const override;
 	virtual void particles_collision_set_height_field_mask(RID p_particles_collision, uint32_t p_heightfield_mask) override;
 	virtual uint32_t particles_collision_get_cull_mask(RID p_particles_collision) const override;

@@ -1,0 +1,383 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://ship/ship.gd" id="1_ads1e"]
+[ext_resource type="PackedScene" path="res://ship/cannonball.tscn" id="2_gwsrt"]
+[ext_resource type="Material" path="res://materials/ship_paint.tres" id="3_7b03h"]
+[ext_resource type="Script" path="res://ship/hull_mesh.gd" id="4_p8eiy"]
+[ext_resource type="Material" path="res://materials/planks_y.tres" id="5_txut3"]
+[ext_resource type="Material" path="res://materials/planks_z.tres" id="6_4wiwk"]
+[ext_resource type="Material" path="res://materials/planks_x.tres" id="7_gmwrw"]
+[ext_resource type="Material" path="res://materials/window.tres" id="8_5xfri"]
+[ext_resource type="Material" path="res://materials/canvas.tres" id="9_3cfop"]
+[ext_resource type="Script" path="res://ship/sail_mesh.gd" id="10_bn2w7"]
+[ext_resource type="Script" path="res://ship/sail.gd" id="11_lkpuw"]
+[ext_resource type="Material" path="res://materials/red_cloth.tres" id="12_a7s3i"]
+[ext_resource type="Script" path="res://props/floats.gd" id="13_uq7et"]
+[ext_resource type="Material" path="res://materials/spray.tres" id="14_5uxx6"]
+[ext_resource type="Material" path="res://materials/iron.tres" id="15_i0qrs"]
+
+[sub_resource type="PrimitiveMesh" id="PrimitiveMesh_wtfkj"]
+resource_local_to_scene = false
+resource_name = ""
+lightmap_size_hint = Vector2i(0, 0)
+material = ExtResource("3_7b03h")
+custom_aabb = AABB(0, 0, 0, 0, 0, 0)
+flip_faces = false
+add_uv2 = false
+uv2_padding = 2.0
+script = ExtResource("4_p8eiy")
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_n7f36"]
+size = Vector3(2.3, 1.2, 5.4)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_rjit0"]
+size = Vector3(1.3, 1.3, 1.5)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_bo0v7"]
+size = Vector3(0.6, 1.4, 0.9)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_xvv5a"]
+size = Vector3(0.12, 0.6, 5.6)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_6mf57"]
+size = Vector3(0.12, 0.6, 5.6)
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_j11n2"]
+height = 7.4
+radius = 0.13
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_swh3b"]
+size = Vector3(3.7, 0.16, 0.16)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_0qsd4"]
+size = Vector3(3.7, 0.16, 0.16)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_23l0t"]
+material = ExtResource("5_txut3")
+top_radius = 0.08
+bottom_radius = 0.14
+height = 7.6
+radial_segments = 20
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_3ht4n"]
+material = ExtResource("5_txut3")
+top_radius = 0.07
+bottom_radius = 0.07
+height = 3.7
+radial_segments = 10
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_fc73y"]
+material = ExtResource("5_txut3")
+top_radius = 0.06
+bottom_radius = 0.06
+height = 3.9
+radial_segments = 10
+rings = 1
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_2xphi"]
+material = ExtResource("5_txut3")
+top_radius = 0.05
+bottom_radius = 0.09
+height = 2.6
+radial_segments = 10
+rings = 1
+
+[sub_resource type="BoxMesh" id="BoxMesh_pvt8p"]
+material = ExtResource("6_4wiwk")
+size = Vector3(1.7, 0.75, 1.5)
+
+[sub_resource type="BoxMesh" id="BoxMesh_02d53"]
+material = ExtResource("7_gmwrw")
+size = Vector3(1.95, 0.1, 1.8)
+
+[sub_resource type="BoxMesh" id="BoxMesh_dlv2o"]
+material = ExtResource("8_5xfri")
+size = Vector3(0.36, 0.3, 0.04)
+
+[sub_resource type="BoxMesh" id="BoxMesh_jba8q"]
+material = ExtResource("8_5xfri")
+size = Vector3(0.36, 0.3, 0.04)
+
+[sub_resource type="PrimitiveMesh" id="PrimitiveMesh_hwpm2"]
+resource_local_to_scene = false
+resource_name = ""
+lightmap_size_hint = Vector2i(0, 0)
+custom_aabb = AABB(0, 0, 0, 0, 0, 0)
+flip_faces = false
+add_uv2 = false
+uv2_padding = 2.0
+script = ExtResource("10_bn2w7")
+
+[sub_resource type="Curve" id="Curve_nrvfp"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.3, 1), 0.0, 0.0, 0, 0, Vector2(1, 0), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_7rrkp"]
+curve = SubResource("Curve_nrvfp")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_4dspg"]
+emission_shape = 1
+emission_sphere_radius = 0.3
+direction = Vector3(-0.8, 1, 0.1)
+spread = 22.0
+initial_velocity_min = 1.28
+initial_velocity_max = 3.2
+scale_min = 0.4
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_7rrkp")
+
+[sub_resource type="SphereMesh" id="SphereMesh_h26bk"]
+material = ExtResource("14_5uxx6")
+radius = 0.045
+height = 0.09
+radial_segments = 6
+rings = 3
+
+[sub_resource type="Curve" id="Curve_jeeop"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.3, 1), 0.0, 0.0, 0, 0, Vector2(1, 0), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_2yr70"]
+curve = SubResource("Curve_jeeop")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_k5d3o"]
+emission_shape = 1
+emission_sphere_radius = 0.3
+direction = Vector3(0.8, 1, 0.1)
+spread = 22.0
+initial_velocity_min = 1.28
+initial_velocity_max = 3.2
+scale_min = 0.4
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_2yr70")
+
+[sub_resource type="SphereMesh" id="SphereMesh_1avbl"]
+material = ExtResource("14_5uxx6")
+radius = 0.045
+height = 0.09
+radial_segments = 6
+rings = 3
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_o3rci"]
+material = ExtResource("15_i0qrs")
+top_radius = 0.12
+bottom_radius = 0.17
+height = 1.2
+radial_segments = 20
+rings = 1
+
+[sub_resource type="Curve" id="Curve_n0e24"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.3, 1), 0.0, 0.0, 0, 0, Vector2(1, 0), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_jg1ei"]
+curve = SubResource("Curve_n0e24")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_q6dxl"]
+emission_shape = 1
+emission_sphere_radius = 0.3
+direction = Vector3(0, 0, 1)
+spread = 25.0
+initial_velocity_min = 1.2
+initial_velocity_max = 3.0
+gravity = Vector3(0, 0.8, 0)
+scale_min = 0.4
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_jg1ei")
+
+[sub_resource type="SphereMesh" id="SphereMesh_irwf5"]
+material = ExtResource("14_5uxx6")
+radius = 0.16
+height = 0.32
+radial_segments = 6
+rings = 3
+
+[sub_resource type="BoxMesh" id="BoxMesh_gqwbw"]
+material = ExtResource("6_4wiwk")
+size = Vector3(0.5, 0.45, 0.9)
+
+[node name="Ship" type="RigidBody3D" unique_id=689470296 groups=["ship"]]
+mass = 6000.0
+center_of_mass_mode = 1
+center_of_mass = Vector3(0, -0.25, -0.1)
+inertia = Vector3(26000, 26000, 9000)
+can_sleep = false
+script = ExtResource("1_ads1e")
+ball_scene = ExtResource("2_gwsrt")
+
+[node name="Hull" type="MeshInstance3D" parent="." unique_id=1637963772]
+mesh = SubResource("PrimitiveMesh_wtfkj")
+
+[node name="Middle" type="CollisionShape3D" parent="." unique_id=1604642282]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.05, -0.9)
+shape = SubResource("BoxShape3D_n7f36")
+
+[node name="Bow" type="CollisionShape3D" parent="." unique_id=741213458]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.05, 2.5)
+shape = SubResource("BoxShape3D_rjit0")
+
+[node name="Stem" type="CollisionShape3D" parent="." unique_id=1368245461]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, 3.6)
+shape = SubResource("BoxShape3D_bo0v7")
+
+[node name="Port" type="CollisionShape3D" parent="." unique_id=194104960]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.2, 0.8, -0.9)
+shape = SubResource("BoxShape3D_xvv5a")
+
+[node name="Starboard" type="CollisionShape3D" parent="." unique_id=1382624101]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.2, 0.8, -0.9)
+shape = SubResource("BoxShape3D_6mf57")
+
+[node name="MastShape" type="CollisionShape3D" parent="." unique_id=1558338930]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.1, 0.4)
+shape = SubResource("CylinderShape3D_j11n2")
+
+[node name="YardShape" type="CollisionShape3D" parent="." unique_id=292257456]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 6.9, 0.55)
+shape = SubResource("BoxShape3D_swh3b")
+
+[node name="LowerYardShape" type="CollisionShape3D" parent="." unique_id=878639662]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.55, 0.55)
+shape = SubResource("BoxShape3D_0qsd4")
+
+[node name="Mast" type="MeshInstance3D" parent="." unique_id=1079523502]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.2, 0.4)
+mesh = SubResource("CylinderMesh_23l0t")
+
+[node name="Yard" type="MeshInstance3D" parent="." unique_id=634526955]
+transform = Transform3D(-4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0, 1, 0, 6.9, 0.55)
+mesh = SubResource("CylinderMesh_3ht4n")
+
+[node name="LowerYard" type="MeshInstance3D" parent="." unique_id=1696365300]
+transform = Transform3D(-4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0, 1, 0, 3.55, 0.55)
+mesh = SubResource("CylinderMesh_fc73y")
+
+[node name="Bowsprit" type="MeshInstance3D" parent="." unique_id=1580847728]
+transform = Transform3D(1, 0, 0, 0, 0.37460664, -0.92718387, 0, 0.92718387, 0.37460664, 0, 1.75, 4.9)
+mesh = SubResource("CylinderMesh_2xphi")
+
+[node name="Cabin" type="MeshInstance3D" parent="." unique_id=150139743]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.3, -2.7)
+mesh = SubResource("BoxMesh_pvt8p")
+
+[node name="CabinRoof" type="MeshInstance3D" parent="." unique_id=200418395]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.72, -2.7)
+mesh = SubResource("BoxMesh_02d53")
+
+[node name="WindowStarboard" type="MeshInstance3D" parent="." unique_id=1101558713]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.45, 1.38, -1.94)
+mesh = SubResource("BoxMesh_dlv2o")
+
+[node name="WindowPort" type="MeshInstance3D" parent="." unique_id=1614328899]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.45, 1.38, -1.94)
+mesh = SubResource("BoxMesh_jba8q")
+
+[node name="Sail" type="PhysXCloth3D" parent="." unique_id=1541772556]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 6.82, 0.62)
+material_override = ExtResource("9_3cfop")
+source_mesh = SubResource("PrimitiveMesh_hwpm2")
+substeps = 6
+stiffness = 0.95
+bend_stiffness = 0.5
+density = 0.5
+wind_turbulence = 0.35
+weather_wind = false
+weather_wetting = false
+burnable = false
+pin_mode = 0
+pinned_vertices = PackedInt32Array(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 270, 287)
+anchor_path = NodePath("..")
+collision_enabled = false
+script = ExtResource("11_lkpuw")
+
+[node name="Pennant" type="PhysXCloth3D" parent="." unique_id=887298343]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.75, 7.75, 0.4)
+material_override = ExtResource("12_a7s3i")
+grid_columns = 16
+grid_rows = 7
+grid_size = Vector2(1.5, 0.55)
+substeps = 6
+density = 0.12
+wind = Vector3(5, 0, 2)
+wind_turbulence = 0.7
+weather_wind = false
+burnable = false
+pin_mode = 3
+anchor_path = NodePath("..")
+collision_enabled = false
+
+[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=206553442]
+sample_points = PackedVector3Array(-1, -0.6, -3.3, 1, -0.6, -3.3, -1.15, -0.6, -0.4, 1.15, -0.6, -0.4, -0.55, -0.6, 2.6, 0.55, -0.6, 2.6)
+hull_area = 14.0
+hull_height = 1.3
+linear_drag = 15.0
+angular_drag = 1500.0
+ripple_radius = 1.3
+ripple_rest_strength = 0.05
+script = ExtResource("13_uq7et")
+
+[node name="Boat" type="PhysXBoat3D" parent="." unique_id=2070415471]
+max_thrust = 10000.0
+reverse_thrust_ratio = 1.0
+max_steer_angle = 1.0
+propeller_position = Vector3(0, -0.45, -4)
+rudder_strength = 3000.0
+hull_drag = Vector3(12000, 2500, 200)
+hull_linear_drag = Vector3(6000, 1500, 60)
+angular_damping = Vector3(12000, 4000, 10000)
+
+[node name="Wake" type="PhysXWaterWake3D" parent="." unique_id=825608294]
+size = 40.0
+cells = 160
+bow_foam = 11.0
+foam_persistence = 6.0
+hull_length = 8.0
+hull_beam = 2.6
+wake_depth = 0.34
+reference_speed = 4.5
+
+[node name="BowSprayStarboard" type="GPUParticles3D" parent="." unique_id=2107152355]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.75, 0, 3)
+amount = 64
+lifetime = 0.8
+visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
+process_material = SubResource("ParticleProcessMaterial_4dspg")
+draw_pass_1 = SubResource("SphereMesh_h26bk")
+
+[node name="BowSprayPort" type="GPUParticles3D" parent="." unique_id=1572270892]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.75, 0, 3)
+amount = 64
+lifetime = 0.8
+visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
+process_material = SubResource("ParticleProcessMaterial_k5d3o")
+draw_pass_1 = SubResource("SphereMesh_1avbl")
+
+[node name="Spray" type="PhysXWaterSpray3D" parent="." unique_id=217786649]
+bow_emitters = Array[NodePath]([NodePath("../BowSprayPort"), NodePath("../BowSprayStarboard")])
+reference_speed = 5.0
+
+[node name="Cannon" type="Node3D" parent="." unique_id=1198343116]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.35, 2.1)
+
+[node name="Barrel" type="MeshInstance3D" parent="Cannon" unique_id=1891730891]
+transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.25)
+mesh = SubResource("CylinderMesh_o3rci")
+
+[node name="Muzzle" type="Marker3D" parent="Cannon" unique_id=7023870]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1)
+
+[node name="Smoke" type="GPUParticles3D" parent="Cannon/Muzzle" unique_id=1054577210]
+emitting = false
+amount = 28
+lifetime = 1.4
+one_shot = true
+explosiveness = 0.95
+visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
+process_material = SubResource("ParticleProcessMaterial_q6dxl")
+draw_pass_1 = SubResource("SphereMesh_irwf5")
+
+[node name="Carriage" type="MeshInstance3D" parent="." unique_id=1869217581]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.98, 2.1)
+mesh = SubResource("BoxMesh_gqwbw")

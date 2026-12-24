@@ -123,6 +123,36 @@ Later, if the PC shows a remaining wait: compile custom material hit groups when
 than when a traced frame first meets it (Unreal's PostLoad collection), and deferred host operations inside each
 library compile.
 
+## A list shipped with the project (23 Dec)
+
+A player's first launch has recorded nothing, so everything above starts with the second. On the 4090 a first walk from
+a foggy place to one without fog was 20 s of raster frames and 34 s of stand-in surfaces.
+
+Established methods:
+- **Unreal bundled PSO caches** (link above): recorded with `-logPSO` while playing, merged at cook time by *stable keys*
+  (material and shader type names, not bytecode hashes) so a list survives rebuilds, shipped, and compiled at start-up
+  behind `NumPrecompilesRemaining()`. The page says ray tracing pipelines are not supported.
+- **Unity 6 `GraphicsStateCollection`** (https://docs.unity3d.com/6000.6/Documentation/Manual/shader-pso-trace.html): traced in
+  a play session, saved in the project, warmed up at load.
+- **Microsoft Advanced Shader Delivery** (above): the recording is also what a store's compiler would need.
+
+Here, for the ray tracing pipelines:
+- `--record-pathtracing-pipelines` adds what a launch traces to `rendering/pathtracing/precompile/project_list`
+  (`res://pathtracing_pipelines.bin`): variants by feature name, materials as shader source. Those are the stable keys:
+  flag bits can move and the generated code can change, the list still reads right, and the engine that plays it makes
+  the hit groups.
+- An export ships the file.
+- At start-up each listed variant is fitted to the player's device and settings (`_fit_recorded_variant()`): ray
+  reordering, decals, reuse and so on as they are now, not as on the recording PC. The variants this machine recorded
+  itself go through the same, so a setting changed since the last launch no longer builds what nobody asks for.
+- Then the fewest that draw everything are built: `_stand_in_cost()` knows which variant draws another's frames (fog
+  compiled in, features not left out). The exact ones are built when a frame asks for them, and recorded for the next
+  launch.
+- The start-up variants are now linked with their materials right away, not once a frame traces them, and
+  `RENDERING_NOT_READY_PIPELINE_PRECOMPILE` holds until that is done.
+- A shader that no longer compiles is skipped without an error, and an unreadable file changes nothing.
+- Path tracing is set up by the first frame that traces, as before: a player on a raster preset builds nothing.
+
 ## How it is checked
 
 - Cloud: build with float and double `real_t`; the RT path on lavapipe with the settings forced on for a CPU device
@@ -331,13 +361,10 @@ waits until the cache route is measured.
 Changes:
 - rendering/pathtracing/precompile/cache_links (on): library-only links go through the pipeline cache.
 - RT_LINK lines split each RT pipeline build into library time (with libraries built) and link time.
-- rendering/rendering_device/pipeline_cache/kept_builds (3): the newest builds' files are kept, older deleted.
-- rendering/rendering_device/pipeline_cache/seed_from_previous_build (on): a build with no file starts from the
-  newest other build's file while it is under half of max_size_mb (unchanged shaders hit; the bound stops entries
-  piling up across builds).
+- One cache file per build, a new build's seeded from the newest other's. Replaced by the cache parts below.
 
 PC check (first launch after a build, then a second): RT_LINK link ms on the second launch, PipelineCompilation
-waits on the valley's first launch of a new build, and the "Updated PSO cache" size after a run.
+waits on the valley's first launch of a new build, and the "PSO cache:" line at exit (--verbose).
 
 ## Link once per scene load (14 Dec)
 
@@ -391,6 +418,65 @@ material code's head and length for generated shaders (the path is empty for tho
 `SLOW PIPELINE` lines (compile time per pipeline and material) to tell a miss from a pipeline that is simply too slow
 to build.
 
+## Shaders that change during play (24 Dec)
+
+A walk through the valley froze once for 1.5 to 3 s (cloud, GPU work skipped), about 340 frames in. The sea leaves
+features out of its shader until they are used; when shore foam first came near, `PhysXWaterSurface3D` wrote the wider
+variant, and the main thread preprocessed and translated it (330-550 ms), then the next pass that updated materials
+waited for its compile (550-1,570 ms). On a real GPU the driver's pipelines come on top: two water pipelines took about
+20 s each on the 4090 (15 Dec, above). The world cache keeps the set of features for the next launch, so a player meets
+it once per place and driver, but at the worst moment.
+
+Precompilation never covered this: it starts when a mesh loads or an instance enters the tree, and here the material
+of something already on screen changes. What others do:
+- **Unreal** (PSO precaching, 5.9 documentation, read 22 Dec 2026): `r.PSOPrecache.ProxyCreationWhenPSOReady` holds a
+  new primitive back, or draws it with the default material, until its pipelines are compiled. For a material that
+  changes on a visible mesh, Epic's 2025 article names the plan we follow here: keep the previous material drawn while
+  the new one compiles.
+- **Godot 4.4+**: ubershaders cover settings that change; a new shader still stalls.
+
+Built: `ShaderReplacement` (scene/resources), used by `ShaderMaterial.set_shader_when_ready()`,
+`Shader.set_code_when_ready()` and the sea.
+1. The new shader is preprocessed, translated and sent to compile on a worker. A shader's path traced code goes along
+   (`shader_create_from_code()`): sent apart, it was translated on the render thread even for a threaded load.
+2. `RenderingServer.shader_prepare_replacement()`: each frame, without waiting, the renderer looks whether the
+   shader's variants are compiled, then starts every pipeline the old shader was drawn with (the same keys, specialised
+   ones too, so no slower ubershader frames follow) and those its surfaces are precompiled with. In a path traced view
+   it also translates the hit group on a worker and waits until the traced pipeline holds it: before, the surface left
+   the picture until the rebuild landed.
+3. When all of them are there, the owner is called on the main thread and switches. `set_code_when_ready()` hands the
+   compiled data over (`shader_take_code()`), so every material of that shader changes in the same frame.
+Until then the old shader draws, and `get_rendering_not_ready_reasons()` says so, so stills and loading screens wait.
+Movie writing switches at once: each of its frames has to show what was asked for in it.
+
+Nothing stands in for the new shader's materials while it compiles: a hidden material on it was tried first, and the
+pass that updates materials waited for the compile, the very freeze this is for (5.1 of 5.8 s in the test).
+
+Translating holds a lock of its own now (`compiler_mutex`): it shared the one every pipeline lookup takes.
+
+Nodes that change a drawn shader during play, from a search of every `set_shader()` and `set_code()` in modules/:
+
+| Node | When | Now |
+|---|---|---|
+| `PhysXWaterSurface3D` | shore waves, detail, contact foam, flow or shore ground first used | prepared |
+| `TreeGenerator` (all shared leaf shaders) | a fire first publishes its maps | prepared |
+| `TerrainMaterial3D`, `WeatherSkyMaterial` | only when a setting or a layer changes | at once, as before |
+
+Others make a shader the first time something appears. Nothing older is on screen there to keep, so they take the other
+half of Unreal's rule: the new thing is held back until it is ready. `ShaderReplacement::add_for_mesh()` and
+`RenderingServer.shader_prepare_for_mesh()` compile a shader for a mesh that is not drawn yet; the owner shows it when
+told. Holding back is the last resort, so what can be foreseen is asked for earlier:
+
+| First use | Asked for | Shown |
+|---|---|---|
+| Water's two underwater passes | at load when an earlier run went under this water (kept beside the shader features in the world cache), else once the camera is within 15 m of the water | when ready; a dive before that has clear water |
+| Breakers' lips | when the first lips are built (on the GPU path: as soon as the node looks for them) | when ready |
+
+A walk past a lake in the valley froze for 1.9 s (cloud, GPU work skipped) as the camera first came within 2 m of its
+surface: 280 ms to read and translate the two shaders, 780 ms waiting for their compile.
+
+Test: docs/bench/shader_replacement (raster, and `--pt`).
+
 ## Bounce hit groups shared across variants (22 Dec, 4090 runs: 18 rebuilds in one launch)
 
 A path core switch (rendering/pathtracing/path_core) rebuilt every hit group's library: the camera's records were
@@ -404,3 +490,57 @@ shaders and specialization constants. Two launches' lines tell a changed shader 
 (same hash, slow again). Open: on the 4090 the valley's second launch loaded a 236 MB cache holding the first launch's
 libraries and still built 35 of 37 (112 s); in a lavapipe scene the hit groups' SPIR-V and constants are identical
 across launches, so the PC log decides.
+
+## Cache parts (24 Dec)
+
+The one VkPipelineCache per build reached max_size_mb (1,025 MB on a development PC) and was then no longer saved, so
+every later launch compiled whatever was new since. What filled it: a new build's file started as a copy of up to
+half the limit from the build before, each build changes shaders, and a VkPipelineCache is never pruned. One build
+alone is far from the limit: a cold launch of one large scene wrote 122 MB, a build that ran every scene 365 to 372 MB.
+A game that is updated often would get there in time, the way the development PC did.
+
+Practice elsewhere:
+- **Vulkan spec** (https://docs.vulkan.org/spec/latest/chapters/pipelines.html#pipelines-cache): the cache is opaque.
+  No call lists its entries, says which were hit, or removes one; merging only adds.
+- **VK_KHR_pipeline_binary** (https://docs.vulkan.org/features/latest/features/proposals/VK_KHR_pipeline_binary.html): made for
+  this, "an LRU pipeline cache with certain on-disk/memory bounds" kept by the application, one key per pipeline.
+  Needs VK_KHR_maintenance5 and a driver that has it, so phones and older drivers would still need another way.
+- **Mesa's disk cache** (src/util/disk_cache.c): one file per entry (or a database of many), evicts by last access.
+- **Fortnite on Vulkan** (Epic and Samsung, https://developer.samsung.com/galaxy-gamedev/gamedev-blog/fortnite.html):
+  keeps pipelines in an LRU, the least recently used go first.
+- **Robust serialization** (https://zeux.io/2019/07/17/serializing-pipeline-cache/): own header with size, hash and driver,
+  written to a temporary file and renamed.
+
+Built: servers/rendering/pipeline_cache_store.h. One VkPipelineCache and one file per shader, keyed on a hash of its
+SPIR-V (a ray tracing library: of its shaders; a linked pipeline: of its own stages and its libraries' keys, in order).
+- Works on every Vulkan driver, and knows which parts a launch used: an index file keeps each part's last use.
+- Over max_size_mb, the parts unused for the longest are deleted. What this launch used is never deleted.
+- Builds share the directory: an unchanged shader has the same key, so kept_builds and seed_from_previous_build are gone.
+- A part is only in memory from its shader's first pipeline to the next save, not the whole cache for the whole run.
+- A save writes only the parts that grew, and a compile of minutes no longer holds up the save of the others.
+- BERLENGA_RT_PIPELINE_CACHE=own is gone: ray tracing pipelines no longer share a cache object with other threads.
+
+Not known until measured on NVIDIA: whether its driver reused anything between two shaders' entries of the one cache
+(two links that share most libraries, say). Compare the RT_LINK link times of a cold launch before and after.
+
+What the full cache cost on that PC (RTX 4090, path traced valley, 23 Dec): 54 hit group libraries took 82 s at the
+start of every launch and one more, for a material that first showed late, 4.6 s in a timed frame (the bench builds on the
+render thread, async_shader_compilation=false). A scene whose cache still fitted built 33 libraries in 18 ms.
+
+## What a CPU device compiles, and builds nobody uses (24 Dec)
+
+A path traced landscape did not finish on a 16 GB machine without a GPU: the kernel ended it at 13.2 GB, while the driver
+linked 14 materials' hit groups. The scene itself takes 10 to 11 GB of that.
+
+Why the link is so large: Mesa's lavapipe has no ray tracing hardware to hand hit shaders to. It lowers a ray tracing
+pipeline to one compute program with every shader of every group in it (src/gallium/frontends/lavapipe/
+lvp_ray_tracing_pipeline.c) and compiles that with LLVM at the first dispatch, not when the pipeline is created. So a
+pipeline that is traced once and then replaced costs a whole compile, and each new link compiles everything again.
+
+What changed:
+- On a CPU device with async compilation, nothing is traced until every material that has arrived is linked and none
+  has arrived for six frames (holds_first_trace()): one program is compiled, not one per link. The held frames show the
+  clear colour. They are not drawn raster meanwhile, or every material's raster pipelines were compiled as well.
+- On any device with async compilation off, only the variant the current frame uses is rebuilt. The last frame's variant
+  counted as in use for one frame more, so a scene start whose features had just changed rebuilt two variants, 141 to
+  157 s each on a PC with an RTX 4090, one of them never traced.

@@ -62,11 +62,14 @@ public:
 	// free_shared(). A solver on a local device makes its own from the shared SPIR-V (owns_shader).
 	RID shader, pipeline;
 	bool owns_shader = false;
-	RID buf_params, buf_rest, buf_skin_idx, buf_skin_w, buf_bones, buf_target, buf_target_prev;
-	RID buf_pos, buf_prev, buf_constraints, buf_tethers, buf_capsules, buf_adj_offsets, buf_adj_pairs;
+	RID buf_params;
+	// The shader's arrays live in three buffers: phones may bind few of them (see skinned_cloth.glsl).
+	RID buf_garment, buf_particles, buf_cells;
 	RID tex_pos, tex_nrm;
-	RID buf_rest_normal, buf_target_normal;
-	RID buf_cell_head, buf_cell_next, buf_self_delta;
+	static constexpr int PARTICLE_ARRAYS = 6; // position, previous, target, previous target, target normal, self collision
+	static constexpr int START_COLLIDERS = 7;
+	static constexpr int START_BONES = 8;
+	int32_t starts[12] = {}; // where each array starts in buf_garment, in vec4: the shader's starts, starts2 and starts3
 	int hash_size = 1; // self-collision hash table, power of two
 	RID uniform_set;
 
@@ -93,6 +96,7 @@ public:
 
 class SkinnedClothSolver {
 	Ref<SkinnedClothSolverGPU> gpu;
+	String missing; // what the device lacks, see get_missing()
 	void _dispatch(const Callable &p_call) const;
 
 public:
@@ -117,6 +121,8 @@ public:
 	};
 
 	bool is_available() const { return gpu.is_valid() && gpu->rd != nullptr; }
+	// Why not, for the user ("" while it can run).
+	const String &get_missing() const { return missing; }
 
 	// Particle data, flattened: rest xyz + max distance per particle (4
 	// floats), skin indices/weights (4 per particle), constraints (a, b as

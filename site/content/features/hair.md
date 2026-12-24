@@ -36,7 +36,7 @@ summary: "Fibre shading, strand grooms, TressFX strand simulation with body coll
 ## Strands
 
 - **Strand grooms** (`HairGroom`, `HairMesh`): grown on a scalp mesh or loaded from a HAIR file.
-- **Moving strand hair** (`PhysXHair3D`): AMD TressFX's simulation on GPU compute, guide and follow strands, velocity shock propagation, wind with gusts and turbulence, collision spheres.
+- **Moving strand hair** (`PhysXHair3D`, `teleport_distance`): AMD TressFX's simulation on GPU compute, guide and follow strands, velocity shock propagation, wind with gusts and turbulence, collision spheres. A head put somewhere else in one frame starts over in its groomed pose there.
 
   ![Strand hair grooms: raster, path traced, and path traced with the sun behind](media/hair-strands.jpg)
 
@@ -53,7 +53,7 @@ summary: "Fibre shading, strand grooms, TressFX strand simulation with body coll
 
   *Raster strands: sorted and blended with no AA; each strand is drawn at its real width, so the groom stays sharp.*
 
-- **Distance LOD** (`PhysXHair3D`: `lod_enabled`, `lod_start_distance`, `lod_end_distance`, `lod_strand_ratio`): far away, fewer and wider strands with the same look; simulation and path tracing keep every strand. Straight hair is drawn through fewer points with the same look (`simplify_tolerance`).
+- **Level of detail** (`PhysXHair3D`: `lod_enabled`, `lod_strands_per_pixel`, `lod_start_distance`, `lod_end_distance`, `lod_strand_ratio`): hair that is small on screen gets fewer and wider strands with the same look and the same movement. Raster only; path tracing keeps every strand. Straight hair is drawn through fewer points with the same look (`simplify_tolerance`).
 
   ![Distant strand hair: all strands, then distance LOD](media/hair-lod.jpg)
 

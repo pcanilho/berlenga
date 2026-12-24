@@ -292,6 +292,7 @@ public:
 	void optimize_incremental(int passes);
 	ID insert(const AABB &p_box, void *p_userdata);
 	bool update(const ID &p_id, const AABB &p_box);
+	bool needs_update(const ID &p_id, const AABB &p_box) const; // Whether update() would move it: only reads its leaf.
 	void remove(const ID &p_id);
 	void get_elements(List<ID> *r_elements);
 

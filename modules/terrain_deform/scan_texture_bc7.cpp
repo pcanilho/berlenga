@@ -25,16 +25,29 @@
 #include "core/os/os.h"
 #include "servers/rendering/rendering_device.h"
 
+#include "modules/modules_enabled.gen.h" // For astcenc, bc7f.
+
+#ifdef MODULE_ASTCENC_ENABLED
+#include "modules/astcenc/image_compress_astcenc.h"
+#endif
+
+#ifdef MODULE_BC7F_ENABLED
+#include "modules/bc7f/image_compress_bc7f.h"
+#endif
+
 // The key holds this version instead of the build's code fingerprint (WorldCacheKey::CODE_KEY_STAGE_VERSION), so the
-// compressed scans survive rebuilds. Bump it when the compressor (thirdparty/cvtt, modules/cvtt) or how this file calls
+// compressed scans survive rebuilds. Bump it when the compressor (modules/bc7f, modules/cvtt) or how this file calls
 // it changes, so pieces of the old output are not read.
-static constexpr uint32_t SCAN_BC7_VERSION = 1;
+static constexpr uint32_t SCAN_BC7_VERSION = 2;
 // The same for the normal maps' BC5 (modules/betsy's BC4 encoder, one block per channel).
 static constexpr uint32_t SCAN_BC5_VERSION = 1;
-// Devices without BC (phones): ASTC 4x4 for the rest (thirdparty/astcenc, medium preset) and EAC RG11 for the normal
+// Devices without BC (phones): ASTC 4x4 for the rest (thirdparty/astcenc, medium preset; its
+// quickest for baked pictures, which the key says) and EAC RG11 for the normal
 // maps (thirdparty/etcpak).
 static constexpr uint32_t SCAN_ASTC_VERSION = 1;
 static constexpr uint32_t SCAN_EAC_VERSION = 1;
+static constexpr uint32_t SCAN_BC1_VERSION = 1;
+static constexpr uint32_t SCAN_ETC2_VERSION = 1;
 
 static Mutex scan_stats_mutex;
 static ScanTextureStats scan_stats;
@@ -58,6 +71,14 @@ enum ScanCodec {
 	SCAN_CODEC_BC5, // normals: desktop
 	SCAN_CODEC_ASTC, // colour, roughness, height: devices without BC
 	SCAN_CODEC_EAC, // normals: devices without BC
+	SCAN_CODEC_BC1, // one tint in shades: desktop
+	SCAN_CODEC_ETC2, // one tint in shades: devices without BC
+};
+
+enum ScanKind {
+	SCAN_KIND_COLOUR,
+	SCAN_KIND_NORMAL,
+	SCAN_KIND_TINT,
 };
 
 bool _rd_samples(RenderingDevice *p_rd, RD::DataFormat p_format) {
@@ -69,7 +90,10 @@ bool _rd_samples(RenderingDevice *p_rd, RD::DataFormat p_format) {
 // engine's mobile texture pipeline picks them (Unreal's Android ASTC and ETC2 cooks, Unity's per-platform overrides,
 // Godot's own ETC2/ASTC imports). BERLENGA_SCANS_MOBILE_FORMATS=1 takes the phone formats on any device; one that
 // cannot sample them gets them decompressed at upload (TextureStorage), so a cloud run still shows what they keep.
-ScanCodec _scan_codec(bool p_normal) {
+ScanCodec _scan_codec(ScanKind p_kind) {
+	const bool normal = p_kind == SCAN_KIND_NORMAL;
+	// A build without the small format's encoder keeps a tint as any colour.
+	const bool tint_encoder = p_kind == SCAN_KIND_TINT && (Image::_image_compress_bc_func || Image::_image_compress_bc_rd_func);
 	if (!bool(GLOBAL_GET("rendering/textures/scans/compress"))) {
 		return SCAN_CODEC_NONE;
 	}
@@ -80,17 +104,23 @@ ScanCodec _scan_codec(bool p_normal) {
 	}
 	static const bool force_mobile = OS::get_singleton()->get_environment("BERLENGA_SCANS_MOBILE_FORMATS") == "1";
 	if (!force_mobile) {
-		if (p_normal && _rd_samples(rd, RD::DATA_FORMAT_BC5_UNORM_BLOCK)) {
+		if (tint_encoder && _rd_samples(rd, RD::DATA_FORMAT_BC1_RGB_UNORM_BLOCK) && _rd_samples(rd, RD::DATA_FORMAT_BC1_RGB_SRGB_BLOCK)) {
+			return SCAN_CODEC_BC1;
+		}
+		if (normal && _rd_samples(rd, RD::DATA_FORMAT_BC5_UNORM_BLOCK)) {
 			return SCAN_CODEC_BC5;
 		}
-		if (!p_normal && _rd_samples(rd, RD::DATA_FORMAT_BC7_UNORM_BLOCK) && _rd_samples(rd, RD::DATA_FORMAT_BC7_SRGB_BLOCK)) {
+		if (!normal && _rd_samples(rd, RD::DATA_FORMAT_BC7_UNORM_BLOCK) && _rd_samples(rd, RD::DATA_FORMAT_BC7_SRGB_BLOCK)) {
 			return SCAN_CODEC_BC7;
 		}
 	}
-	if (p_normal && (force_mobile || _rd_samples(rd, RD::DATA_FORMAT_EAC_R11G11_UNORM_BLOCK))) {
+	if (p_kind == SCAN_KIND_TINT && Image::_image_compress_etc2_func && (force_mobile || (_rd_samples(rd, RD::DATA_FORMAT_ETC2_R8G8B8_UNORM_BLOCK) && _rd_samples(rd, RD::DATA_FORMAT_ETC2_R8G8B8_SRGB_BLOCK)))) {
+		return SCAN_CODEC_ETC2;
+	}
+	if (normal && (force_mobile || _rd_samples(rd, RD::DATA_FORMAT_EAC_R11G11_UNORM_BLOCK))) {
 		return SCAN_CODEC_EAC;
 	}
-	if (!p_normal && (force_mobile || (_rd_samples(rd, RD::DATA_FORMAT_ASTC_4x4_UNORM_BLOCK) && _rd_samples(rd, RD::DATA_FORMAT_ASTC_4x4_SRGB_BLOCK)))) {
+	if (!normal && (force_mobile || (_rd_samples(rd, RD::DATA_FORMAT_ASTC_4x4_UNORM_BLOCK) && _rd_samples(rd, RD::DATA_FORMAT_ASTC_4x4_SRGB_BLOCK)))) {
 		return SCAN_CODEC_ASTC;
 	}
 	return SCAN_CODEC_NONE;
@@ -98,9 +128,26 @@ ScanCodec _scan_codec(bool p_normal) {
 
 } // namespace
 
-static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, bool p_normal) {
+bool scan_texture_have_bc7() {
+#ifdef MODULE_BC7F_ENABLED
+	return true;
+#else
+	return Image::_image_compress_bptc_func != nullptr;
+#endif
+}
+
+bool scan_image_compress_bc7(const Ref<Image> &r_image) {
+#ifdef MODULE_BC7F_ENABLED
+	return image_compress_bc7f(r_image.ptr()) == OK;
+#else
+	// Generic source: every channel kept as it is (detail encodings keep their three channels).
+	return Image::_image_compress_bptc_func && r_image->compress(Image::COMPRESS_BPTC, Image::COMPRESS_SOURCE_GENERIC) == OK;
+#endif
+}
+
+static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, ScanKind p_kind, bool p_quick = false) {
 	ERR_FAIL_COND_V(p_image.is_null() || p_image->is_empty(), Ref<ImageTexture>());
-	const ScanCodec codec = p_image->is_compressed() ? SCAN_CODEC_NONE : _scan_codec(p_normal);
+	const ScanCodec codec = p_image->is_compressed() ? SCAN_CODEC_NONE : _scan_codec(p_kind);
 	if (codec == SCAN_CODEC_NONE) {
 		MutexLock lock(scan_stats_mutex);
 		scan_stats.uncompressed++;
@@ -142,6 +189,16 @@ static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, bool p_
 			stage = "scan_eac";
 			version = SCAN_EAC_VERSION;
 			break;
+		case SCAN_CODEC_BC1:
+			out_format = Image::FORMAT_DXT1;
+			stage = "scan_bc1";
+			version = SCAN_BC1_VERSION;
+			break;
+		case SCAN_CODEC_ETC2:
+			out_format = Image::FORMAT_ETC2_RGB8;
+			stage = "scan_etc2";
+			version = SCAN_ETC2_VERSION;
+			break;
 		case SCAN_CODEC_NONE:
 			break;
 	}
@@ -162,6 +219,9 @@ static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, bool p_
 		key.value(int32_t(h));
 		key.value(int32_t(img->get_format()));
 		key.value(uint8_t(mipmaps));
+		if (codec == SCAN_CODEC_ASTC && p_quick) {
+			key.value(uint8_t(1));
+		}
 		const Vector<uint8_t> src = img->get_data();
 		key.bytes(src.ptr(), src.size());
 		name = key.finish();
@@ -179,7 +239,7 @@ static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, bool p_
 	bool have_encoder = false;
 	switch (codec) {
 		case SCAN_CODEC_BC7:
-			have_encoder = Image::_image_compress_bptc_func != nullptr;
+			have_encoder = scan_texture_have_bc7();
 			break;
 		case SCAN_CODEC_BC5:
 			have_encoder = Image::_image_compress_bc_rd_func != nullptr;
@@ -188,13 +248,17 @@ static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, bool p_
 			have_encoder = Image::_image_compress_astc_func != nullptr;
 			break;
 		case SCAN_CODEC_EAC:
+		case SCAN_CODEC_ETC2:
 			have_encoder = Image::_image_compress_etc2_func != nullptr;
+			break;
+		case SCAN_CODEC_BC1:
+			have_encoder = Image::_image_compress_bc_func != nullptr || Image::_image_compress_bc_rd_func != nullptr;
 			break;
 		case SCAN_CODEC_NONE:
 			break;
 	}
 	if (!have_encoder) {
-		// A build without the encoder (export templates without cvtt_export_templates, betsy_export_templates,
+		// A build without the encoder (export templates without betsy_export_templates,
 		// astcenc_export_templates or etcpak_export_templates) and no cached copy.
 		MutexLock lock(scan_stats_mutex);
 		scan_stats.uncompressed++;
@@ -211,19 +275,35 @@ static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, bool p_
 			err = Image::_image_compress_bc_rd_func(c.ptr(), Image::USED_CHANNELS_RG);
 			break;
 		case SCAN_CODEC_BC7:
-			// Generic source: every channel kept as it is (detail encodings keep their three channels).
-			err = c->compress(Image::COMPRESS_BPTC, Image::COMPRESS_SOURCE_GENERIC);
+			err = scan_image_compress_bc7(c) ? OK : FAILED;
 			break;
 		case SCAN_CODEC_ASTC:
 			// 4x4 (8 bits a texel, as BC7): on the ground scans within a dB of BC7, where 6x6 loses 5 to 6 dB more
 			// (docs/ideas/texture-memory.md). Every channel kept, as BC7 keeps them.
+#ifdef MODULE_ASTCENC_ENABLED
+			err = image_compress_astc_4x4(c.ptr(), p_quick);
+#else
 			err = c->compress_from_channels(Image::COMPRESS_ASTC, Image::USED_CHANNELS_RGBA, Image::COMPRESS_PROFILE_MAX_QUALITY);
+#endif
 			break;
 		case SCAN_CODEC_EAC:
 			// x and y in EAC's two 11-bit channels (8 bits a texel, BC5's counterpart, z rebuilt by the readers as with
 			// BC5): on the ground normals 1 to 2 dB over ASTC 4x4 in its two-channel (luminance-alpha) mode, without the
 			// swizzle that mode needs, at a hundredth of its encoding time.
 			err = c->compress_from_channels(Image::COMPRESS_ETC2, Image::USED_CHANNELS_RG);
+			break;
+		case SCAN_CODEC_BC1:
+			// Shades of one tint lie on a line, which is what a BC1 block holds: etcpak's encoder on the CPU, under a
+			// hundredth of BC7's time, or betsy's on the GPU in a build without it.
+			if (Image::_image_compress_bc_func) {
+				Image::_image_compress_bc_func(c.ptr(), Image::USED_CHANNELS_RGB);
+			} else {
+				err = Image::_image_compress_bc_rd_func(c.ptr(), Image::USED_CHANNELS_RGB);
+			}
+			break;
+		case SCAN_CODEC_ETC2:
+			// A block's base colour and steps of brightness: shades of one tint again.
+			err = c->compress_from_channels(Image::COMPRESS_ETC2, Image::USED_CHANNELS_RGB);
 			break;
 		case SCAN_CODEC_NONE:
 			break;
@@ -248,10 +328,42 @@ static Ref<ImageTexture> _scan_texture_create(const Ref<Image> &p_image, bool p_
 	return ImageTexture::create_from_image(c);
 }
 
+String scan_texture_uncompressed_reason() {
+	if (scan_texture_get_format() != Image::FORMAT_MAX) {
+		return String();
+	}
+	if (!bool(GLOBAL_GET("rendering/textures/scans/compress"))) {
+		return "rendering/textures/scans/compress is off";
+	}
+	if (RenderingDevice::get_singleton() == nullptr) {
+		return "the Compatibility renderer keeps pictures as they are";
+	}
+	return _scan_codec(SCAN_KIND_COLOUR) == SCAN_CODEC_NONE ? "the device samples neither BC7 nor ASTC" : "this build has no encoder for the device's format";
+}
+
+Image::Format scan_texture_get_format() {
+	switch (_scan_codec(SCAN_KIND_COLOUR)) {
+		case SCAN_CODEC_BC7:
+			return scan_texture_have_bc7() ? Image::FORMAT_BPTC_RGBA : Image::FORMAT_MAX;
+		case SCAN_CODEC_ASTC:
+			return Image::_image_compress_astc_func ? Image::FORMAT_ASTC_4x4 : Image::FORMAT_MAX;
+		default:
+			return Image::FORMAT_MAX;
+	}
+}
+
 Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image) {
-	return _scan_texture_create(p_image, false);
+	return _scan_texture_create(p_image, SCAN_KIND_COLOUR);
+}
+
+Ref<ImageTexture> scan_texture_create_baked(const Ref<Image> &p_image) {
+	return _scan_texture_create(p_image, SCAN_KIND_COLOUR, true);
+}
+
+Ref<ImageTexture> scan_texture_create_tint(const Ref<Image> &p_image) {
+	return _scan_texture_create(p_image, SCAN_KIND_TINT);
 }
 
 Ref<ImageTexture> scan_texture_create_normal(const Ref<Image> &p_image) {
-	return _scan_texture_create(p_image, true);
+	return _scan_texture_create(p_image, SCAN_KIND_NORMAL);
 }

@@ -18,8 +18,10 @@
 
 #include "rain_fall_3d.h"
 
+#include "particle_share.h"
 #include "weather_map_3d.h"
 
+#include "modules/world/drawn_pixel.h"
 #include "modules/world/world_contracts.h"
 
 #include "core/config/engine.h"
@@ -33,6 +35,7 @@
 #include "scene/resources/3d/primitive_meshes.h"
 #include "scene/resources/3d/world_3d.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 // Shared by the particle shader and the drop's material: sizes and the splash's shape.
@@ -77,7 +80,8 @@ uniform vec3 box_center;
 uniform vec3 box_size = vec3(24.0, 14.0, 24.0);
 uniform vec3 eye;
 uniform float pixel_angle = 0.001;
-uniform float ratio = 0.0;
+uniform float ratio = 0.0; // Share of the particles falling: the first ones.
+uniform float slots = 1.0; // All of them.
 uniform float weight = 1.0; // drops each drawn streak stands for
 uniform vec3 still_wind;
 uniform sampler2D ground_tex : filter_linear, repeat_disable;
@@ -255,7 +259,9 @@ void rain_spawn(inout vec4 c, inout vec3 p, inout vec3 v, uint s, bool top) {
 
 void start() {
 	uint s = rain_hash(INDEX * 7919u + RANDOM_SEED);
-	vec4 c = vec4(0.0, -0.5, rain_rand(s + 9u), rain_rand(rain_hash(INDEX * 2654435761u + 17u)));
+	// Shown while its share of the drops is within ratio: in order, so the drops shown are the first ones and the rest
+	// can sleep (GPUParticles3D.active_amount).
+	vec4 c = vec4(0.0, -0.5, rain_rand(s + 9u), (float(INDEX) + 0.5) / slots);
 	vec3 p;
 	vec3 v;
 	rain_spawn(c, p, v, s, false);
@@ -266,7 +272,7 @@ void start() {
 }
 
 // The step, as a function: a processor function cannot return early.
-void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec4 o_col, bool i_collided, vec3 i_cn, float i_cd, float i_dt, float i_time, uint i_index) {
+void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec4 o_col, bool i_collided, vec3 i_cn, float i_cd, float i_dt, float i_time, uint i_index, bool i_started) {
 	vec4 c = o_custom;
 	vec3 p = o_xf[3].xyz;
 	vec3 v = o_vel;
@@ -318,6 +324,15 @@ void rain_step(inout vec4 o_custom, inout mat4 o_xf, inout vec3 o_vel, inout vec
 	vec3 body_n;
 	bool on_body = body_count > 0 && rain_hit_body(p, body_q, body_n);
 	bool landed = i_collided || p.y < gr.x || on_body;
+	if (i_started && landed && !drip_mode) {
+		// Begun under the ground or a roof: somewhere above it instead, as had it fallen all along. A sky full of drops
+		// waking at once must not splash in one frame, nor all come down from the top of the box together.
+		float top = box_center.y + 0.5 * box_size.y;
+		float low = max(gr.x, i_collided ? p.y + max(i_cd, 0.0) / max(i_cn.y, 0.2) : p.y);
+		p.y = mix(min(low, top), top, rain_rand(s + 5u));
+		rel = p - box_center;
+		landed = false;
+	}
 	if (landed) {
 		if (p.y < gr.x) {
 			p.y = gr.x;
@@ -379,7 +394,7 @@ void process() {
 	mat4 xf = TRANSFORM;
 	vec3 v = VELOCITY;
 	vec4 col = COLOR;
-	rain_step(c, xf, v, col, COLLIDED, COLLISION_NORMAL, COLLISION_DEPTH, DELTA, TIME, INDEX);
+	rain_step(c, xf, v, col, COLLIDED, COLLISION_NORMAL, COLLISION_DEPTH, DELTA, TIME, INDEX, RESTART);
 	CUSTOM = c;
 	TRANSFORM = xf;
 	VELOCITY = v;
@@ -646,8 +661,8 @@ void RainFall3D::_ensure_children() {
 	make(drip, drip_process);
 	if (shelter_enabled && !shelter) {
 		shelter = memnew(GPUParticlesCollisionHeightField3D);
+		shelter_placed = false;
 		shelter->set_as_top_level(true);
-		shelter->set_follow_camera_enabled(true);
 		shelter->set_resolution(GPUParticlesCollisionHeightField3D::RESOLUTION_1024);
 		shelter->set_heightfield_mask(shelter_mask);
 		add_child(shelter, false, INTERNAL_MODE_FRONT);
@@ -905,8 +920,7 @@ void RainFall3D::_update(double p_delta) {
 		const Camera3D *cam = get_viewport()->get_camera_3d();
 		if (cam) {
 			eye = cam->get_global_position();
-			const float h = MAX(get_viewport()->get_visible_rect().size.y, 1.0f);
-			pixel_angle = cam->get_projection() == Camera3D::PROJECTION_PERSPECTIVE ? 2.0f * Math::tan(Math::deg_to_rad(cam->get_fov()) * 0.5f) / h : cam->get_size() / h / MAX(eye.distance_to(center), 1.0f);
+			pixel_angle = drawn_pixel_angle(get_viewport(), cam, eye.distance_to(center));
 		}
 	}
 	scan_accum += p_delta;
@@ -951,11 +965,9 @@ void RainFall3D::_update(double p_delta) {
 	}
 	fall->set_global_transform(Transform3D(Basis(), center));
 	drip->set_global_transform(Transform3D(Basis(), center));
-	if (shelter && shelter->get_global_position() != center) {
-		// Only on a move: any transform change redraws the heightfield.
-		shelter->set_global_position(center);
-	}
 	fall_process->set_shader_parameter("ratio", cur_ratio);
+	fall_process->set_shader_parameter("slots", float(MAX(max_drops, 1)));
+	fall->set_active_amount(ParticleShare::active_amount(max_drops, cur_ratio, fall->get_active_amount()));
 	fall_process->set_shader_parameter("weight", cur_weight);
 	fall_process->set_shader_parameter("lambda", drop_size_slope(MAX(cur_rate, RAIN_FIT_FLOOR)));
 	fall_process->set_shader_parameter("d_min", min_drop_size);
@@ -963,22 +975,44 @@ void RainFall3D::_update(double p_delta) {
 	if (drips_enabled) {
 		_update_sources(center, p_delta);
 	}
-	_update_bodies(center);
 	const float fall_time = 1.5f;
 	drip_process->set_shader_parameter("ratio", 1.0f);
+	drip_process->set_shader_parameter("slots", float(MAX(max_drips, 1)));
 	drip_process->set_shader_parameter("drip_d", drip_size);
 	drip_process->set_shader_parameter("drip_idle", drip_rate > 1e-4f ? MAX(float(max_drips) / drip_rate - fall_time, 0.05f) : 1e6f);
 	_push_haze();
 	// While drops fall (and a few seconds after, for the last ones down) the shelter is drawn again every frame, so
-	// they stop on whatever stands under them now. With nothing falling nothing reads it, and it is redrawn only when
-	// it moves or changes size.
+	// they stop on whatever stands under them now. With nothing falling nothing reads it.
 	if (cur_ratio > 0.0f || (drips_enabled && drip_rate > 1e-4f)) {
 		shelter_live = 10.0;
 	} else {
 		shelter_live = MAX(shelter_live - p_delta, 0.0);
 	}
-	if (shelter && shelter_live > 0.0) {
-		RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
+	if (shelter_live > 0.0) {
+		_update_bodies(center); // Only drops read them, and the search costs a physics query a frame.
+	} else {
+		body_count = 0;
+	}
+	// The drips sleep once the last ones are down.
+	drip->set_active_amount(ParticleShare::active_amount(max_drips, shelter_live > 0.0 ? 1.0f : 0.0f, drip->get_active_amount()));
+	if (shelter) {
+		// The field is the whole scene under it drawn from above, on every move: with nothing in the air it stays where it
+		// was, out of the way of other particles, and is drawn again before the first drop of the next rain reads it
+		// (RendererSceneCull::render_particle_colliders() runs ahead of the particles).
+		const bool used = shelter_live > 0.0 || !shelter_placed; // The first draw, at start-up, readies its pipelines.
+		perf_feature_add(PERF_SHELTER_IDLE, !used);
+		if (shelter->is_visible() != used) {
+			shelter->set_visible(used);
+		}
+		if (used) {
+			if (shelter->get_global_position() != center) {
+				shelter->set_global_position(center);
+			}
+			if (shelter_live > 0.0) {
+				RS::get_singleton()->particles_collision_height_field_update(shelter->get_base());
+			}
+			shelter_placed = true;
+		}
 	}
 	// The stop height grid (snow and water, 64 x 64 reads) is read by the drops only, so like the shelter it is kept
 	// while drops fall and a few seconds after; idle, it is dropped and made again on the first frame that has drops.

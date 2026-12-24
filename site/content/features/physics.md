@@ -8,7 +8,7 @@ share: "physx-campfire.jpg"
 
 ![PhysX, path traced: cloth flag in wind, a Blast wall broken by a ball, rigid crates, Flow smoke lit by a lamp](media/physx-pathtraced.webp)
 
-Windows x64, Linux x86_64, Android arm64 and iOS (devices). On phones everything runs on the CPU, with cloth, soft bodies and fluids on the built-in solvers; Flow smoke runs where the GPU supports its shaders. Choose `PhysX` or `Jolt Physics` in **Project Settings > Physics > 3D > Physics Engine**.
+Windows x64, Linux x86_64, Android (arm64, x86_64) and iOS (devices, simulators). 32-bit Android has no PhysX; the export warns. On phones rigid bodies, vehicles, destruction, cloth and soft bodies run on the CPU, garments, strand hair and fluids in compute shaders where the GPU can bind them; Flow smoke runs where the GPU supports its shaders. Choose `PhysX` or `Jolt Physics` in **Project Settings > Physics > 3D > Physics Engine**.
 - Either engine: tearable cloth, skinned cloth, Blast destruction, Flow smoke and fire, ocean buoyancy, compute-shader fluids.
 - PhysX only: vehicles, CUDA fluids and deformables.
 - **Path-traced smoke and fire** (`rendering/pathtracing/simulated_gas`).
@@ -19,7 +19,9 @@ Windows x64, Linux x86_64, Android arm64 and iOS (devices). On phones everything
   *Smoke shadows: the plume throws a soft dark shadow across the floor toward the camera.*
 
 - **Smoke on the ground** (PhysXFlow3D `terrain_floor`, `smoke_buoyancy`): Flow gas rests on the terrain and slides downhill, and heavier-than-air smoke pools as dust or fog. In raster, smoke, dust and snow clouds shade themselves as under path tracing, darker in the body under bright tops.
-- **Gas steps by need** (`PhysXFlow3D.max_step`, `unseen_interval`): slow frames take fewer, longer gas steps, and gas no view can see isn't drawn and steps less often.
+- **Gas steps by need** (`PhysXFlow3D.max_step`, `unseen_interval`, `slow_interval`): slow frames take fewer, longer gas steps, gas no view can see isn't drawn and steps less often, and gas that hardly moves, such as ground mist, steps as its air crosses its cells.
+- **Smoke without Flow** (`physics/physx_3d/flow/simulation`, `max_puffs`): where the GPU can't run Flow, the same emitters draw smoke, dust, steam and fire as lit puffs.
+- **Phone limits for gas** (`physics/physx_3d/flow/max_blocks_limit`, `max_steps_per_second`): caps on every Flow grid, on by default on phones; cells grow until the gas fits.
 - **Gas pushes bodies** (`PhysXFlow3D.push_bodies`; `PhysXCloth3D.flow`): Flow smoke, blasts and fire updrafts blow debris, Blast pieces, flags and tarps, and the cloth stirs the gas back.
 - **Spreading fire** (`PhysXFireSpread3D`, `fuel_patchiness`): grass and leaf litter catch and burn at Rothermel's rate of spread, faster downwind and uphill and stopped by wet fuel or poured water (which billows up as white steam, also where fire meets a shore), behind a glowing front with Flow flames and smoke. The fire leaves a ragged burn scar: grass burns to charred stubble with glowing tips, small plants and crops char, tree bark chars to the flame length and leaves brown up to the scorch height. Burnt grass shows its ash, white-grey where dry fuel burnt out and black char where it was damp, thinned by wind and darkened by rain (`grass_ash`); strong wind lifts ash off cold burnt ground as low grey dust that darkens snow downwind (`blowing_ash`). Duff smoulders for hours behind the front under pale low smoke until heavy rain puts it out, and wind can relight it (`smouldering`); burnt soil sheds rain, and the runoff washes its ash away. The fire draws air in at its base, and nearby plants, hair, falling leaves, ash, embers, smoke and dust lean or drift into it.
 - **Fuel moisture from the weather** (`PhysXFireSpread3D.use_weather_moisture`): fuel dries or damps toward the air's equilibrium moisture, and rain wets it, slows the fire and puts it out.

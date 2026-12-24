@@ -104,6 +104,7 @@ attribute buffers. So the diced points become such a mesh instead of a new compu
   so the BLAS (or cluster BLAS) builds over the capacity without a readback.
 - **Shading.** Hits on a diced job read the dice mesh's attributes like any captured mesh: no mapping back to base
   triangles is needed (step 4 folds into this), and varyings come from the same re-run of `vertex()` on rest inputs.
+  One thing does go back to the base triangle since 23 Dec: the shadow ray's lift (docs/ideas/bump-terminator.md).
 - **Formats.** Compressed source surfaces (octahedral-packed or quantized positions) are diced after decoding in the
   same compute pass; skinned and blend-shape surfaces dice their deformed vertex buffer.
 
@@ -292,6 +293,34 @@ Lavapipe dice bench `--row=40` (40 separate 4 m planes going away, raster): dice
 1.2% of pixels differ, on the near shadow edges where the third plane is now drawn from its source.
 The unnamed storage + index buffers that kept growing after that (about +400 and +200 MB a minute) are not dice
 buffers (those are named "RT dice ..."); their sizes match cluster builds (index, table and local buffers, unnamed).
+
+## Room for the eye (23 Dec)
+
+The relief stands up to 25 cm off the ground, and nothing but the picture knows it. An eye nearer to the ground than that
+was inside the raised surface, whose back faces are culled: the ground opened to the sky in ribbons (valley relief run,
+the eye 12 to 15 cm off a cliff).
+
+What others do: Call of Duty's terrain displacement does not move the collision either and is therefore kept small
+(Etienne, Advances 2023, https://advances.realtimerendering.com/s2023/index.html). Unreal's tessellation leaves collision
+alone too; users lower the displacement's centre by hand until feet fit
+(https://forums.unrealengine.com/t/tessellation-breaks-landscape-collision/2297570). A short search of 2024 to 2026 talks
+found no newer published answer. Lowering the relief until it never rises above the collision would leave every plant,
+stone and prop placed on the ground floating over it.
+
+Ours: `displacement_fade()` also keeps the relief under half the point's distance from the main camera. A surface whose
+points move by at most half their distance from the eye never reaches it, so an eye outside the undisplaced ground stays
+outside the raised one. With 25 cm of relief this touches ground within half a metre of the eye alone; the relief keeps
+its shape there and is lower. Raster, shadows and the path tracer's captures share the function; undiced path traced
+surfaces are captured again as the eye moves near them (`get_fade_stamp()`). Only shaders that declare
+`displacement_max` have it, and not orthogonal views. Feet still sink by the relief's height at most.
+
+Kept shadow maps count every such material as following the main camera, whether or not its own vertex code reads it, so
+no shadow of relief from an earlier eye position stays behind. The bound holds at the vertices: a surface that is not
+diced (over the triangle budget, or not eligible) keeps its full relief on corners half a metre or more away, and a long
+triangle between them can still pass over an eye lying on the ground.
+
+Check: docs/bench/dice `--coarse --bound --over=0.15`, the eye 10 cm under the relief's tops, raster and `--pt`: exits 1
+when the sky shows along the frame's lower edge. In the Precheck.
 
 ## Displacement fade (23 Dec)
 

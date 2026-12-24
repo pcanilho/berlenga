@@ -270,6 +270,7 @@ Ref<RenderSceneBuffers> RendererSceneRenderRD::render_buffers_create() {
 	rb->set_can_be_storage(_render_buffers_can_be_storage());
 	rb->set_max_cluster_elements(max_cluster_elements);
 	rb->set_preferred_data_format(_render_buffers_get_preferred_color_format());
+	rb->set_alpha_data_format(_render_buffers_get_alpha_color_format());
 	if (vrs) {
 		rb->set_vrs(vrs);
 	}
@@ -318,6 +319,28 @@ bool RendererSceneRenderRD::_has_compositor_effect(RSE::CompositorEffectCallback
 	Vector<RID> effects = comp_storage->compositor_get_compositor_effects(p_render_data->compositor, p_callback_type, true);
 
 	return effects.size() > 0;
+}
+
+// True when an effect that hasn't declared CompositorEffect.supports_dynamic_resolution runs in this view: it may read or
+// write the whole buffers, so the frame then keeps the internal size.
+bool RendererSceneRenderRD::_compositor_effects_hold_render_size(const RenderDataRD *p_render_data) {
+	RendererCompositorStorage *comp_storage = RendererCompositorStorage::get_singleton();
+
+	if (p_render_data->compositor.is_null() || p_render_data->reflection_probe.is_valid()) {
+		return false;
+	}
+
+	ERR_FAIL_COND_V(!comp_storage->is_compositor(p_render_data->compositor), false);
+
+	for (int t = 0; t < RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX; t++) {
+		for (const RID &rid : comp_storage->compositor_get_compositor_effects(p_render_data->compositor, RSE::CompositorEffectCallbackType(t), true)) {
+			if (!comp_storage->compositor_effect_get_flag(rid, RSE::COMPOSITOR_EFFECT_FLAG_DYNAMIC_RESOLUTION)) {
+				return true;
+			}
+		}
+	}
+
+	return false;
 }
 
 void RendererSceneRenderRD::_process_compositor_effects(RSE::CompositorEffectCallbackType p_callback_type, const RenderDataRD *p_render_data) {
@@ -401,8 +424,9 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 	// Dynamic resolution: only the rendered part (top left) is copied, and each level's mip of it, which lookups reach
 	// at the part's share of the UVs (multiview_uv(), scene_forward_clustered.glsl).
 	const Size2i rendered = rb->get_render_size();
-	const bool part = can_use_storage && rendered.x > 0 && rendered.y > 0 && rendered != size;
+	const bool part = rendered.x > 0 && rendered.y > 0 && rendered != size;
 	const Size2i copy_size = part ? rendered.min(size) : size;
+	const Vector2 share = Vector2(copy_size) / Vector2(size);
 
 	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 		RID texture = rb->get_internal_texture(v);
@@ -413,21 +437,21 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 			copy_effects->copy_to_rect(texture, dest, Rect2i(0, 0, copy_size.x, copy_size.y));
 		} else {
 			RID fb = FramebufferCacheRD::get_singleton()->get_cache(dest);
-			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, copy_size.x, copy_size.y));
+			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, copy_size.x, copy_size.y), false, false, false, false, RID(), false, false, false, false, part ? Rect2(Vector2(), share) : Rect2());
 		}
 
 		for (int i = 1; i < mipmaps; i++) {
 			RID source = dest;
 			dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, texture_name, v, i);
 			Size2i msize = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, texture_name, i);
-			if (part) {
+			if (part && can_use_storage) {
 				msize = Size2i(MAX(1, copy_size.x >> i), MAX(1, copy_size.y >> i)).min(msize);
 			}
 
 			if (can_use_storage) {
 				copy_effects->make_mipmap(source, dest, msize);
 			} else {
-				copy_effects->make_mipmap_raster(source, dest, msize);
+				copy_effects->make_mipmap_raster(source, dest, msize, share);
 			}
 		}
 	}
@@ -531,6 +555,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 	RSE::ViewportScaling3DMode scale_mode = rb->get_scaling_3d_mode();
 	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS);
+	const bool temporal_upscaler_ran = use_upscaled_texture; // Its output shows the drawn part alone (dynamic resolution).
 	SpatialUpscaler *spatial_upscaler = nullptr;
 	if (can_use_effects) {
 		if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
@@ -543,16 +568,17 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 #endif
 		}
 	}
-	// Dynamic resolution under a spatial upscaler (Mobile, docs/ideas/mobile-thermal-scaling.md): the frame is the
-	// render size's part of the internal buffers. The tonemap draws that part and the upscaler reads it; while the
-	// part is the output size, nothing is upscaled.
-	Rect2i spatial_part;
-	if (spatial_upscaler && rb->get_view_count() == 1) {
+	// Dynamic resolution on Mobile (docs/ideas/mobile-thermal-scaling.md): the frame is the render size's part of the
+	// internal buffers, of each view's layer. The passes here draw and read that part, and a spatial upscaler
+	// stretches it; while the part is the output size, nothing is upscaled. Without scaling the part stays as it is:
+	// a headset's image, whose interface shows only the part (XRInterface::set_drawn_region).
+	Rect2i drawn_part;
+	if (spatial_upscaler || (!can_use_storage && scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_OFF)) {
 		const Size2i render_size = rb->get_render_size();
 		if (render_size == target_size && rb->get_internal_size() == target_size) {
 			spatial_upscaler = nullptr;
 		} else if (render_size.x > 0 && render_size.y > 0 && render_size != rb->get_internal_size()) {
-			spatial_part = Rect2i(Point2i(), render_size);
+			drawn_part = Rect2i(Point2i(), render_size);
 		}
 	}
 
@@ -658,6 +684,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			};
 		} else {
 			// Set framebuffers.
+			buffers.part_size = drawn_part.size;
 			buffers.secondary_fb = rb->weight_buffers[1].fb;
 			buffers.half_fb[0] = rb->weight_buffers[2].fb;
 			buffers.half_fb[1] = rb->weight_buffers[3].fb;
@@ -786,7 +813,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				source = rb->get_internal_texture(l);
 				dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, 1); // Level 1 is quarter res.
 
-				copy_effects->gaussian_glow_downsample_raster(source, dest, luminance_multiplier, source_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment));
+				copy_effects->gaussian_glow_downsample_raster(source, dest, luminance_multiplier, source_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment), drawn_part == Rect2i() ? Vector2(1, 1) : Vector2(drawn_part.size) / Vector2(source_size));
 
 				Size2i vp_size;
 				for (int i = 1; i < (max_glow_index + 1); i++) {
@@ -925,17 +952,18 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 		tonemap.luminance_multiplier = rb->get_luminance_multiplier();
 		tonemap.view_count = rb->get_view_count();
+		tonemap.dest_region = drawn_part;
 
 		RID dest_fb;
 		RD::DataFormat dest_fb_format;
 		if (using_scaling_pass || use_smaa) {
 			// If we use a spatial upscaler to upscale or SMAA to antialias we need to write our result into an intermediate buffer.
 			// Note that this is cached so we only create the texture the first time.
-			dest_fb_format = rb->get_base_data_format();
+			dest_fb_format = rb->get_display_data_format();
 			RID dest_texture = rb->create_texture(SNAME("Tonemapper"), SNAME("destination"), dest_fb_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
-			dest_fb = FramebufferCacheRD::get_singleton()->get_cache(dest_texture);
+			// (All the views in one pass, as the tonemapper's multiview pipelines draw them.)
+			dest_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), dest_texture);
 			tonemap.dest_texture_size = rb->get_internal_size();
-			tonemap.dest_region = spatial_part;
 		} else {
 			// If we do a nearest or bilinear upscale, we just render into our render target and our shader will upscale automatically.
 			// Target size in this case is lying as we never get our real target size communicated.
@@ -975,6 +1003,8 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		}
 
 		RD::get_singleton()->draw_command_end_label();
+
+		_vrs_adaptive_analyse(rb, using_scaling_pass || use_smaa, temporal_upscaler_ran);
 	}
 
 	if (use_smaa) {
@@ -985,7 +1015,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 		RID dest_fb;
 		if (using_scaling_pass) {
-			rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_base_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
+			rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_display_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
 		}
 		if (rb->get_view_count() > 1) {
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
@@ -999,13 +1029,13 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				}
 				dest_fb = FramebufferCacheRD::get_singleton()->get_cache(dest_texture);
 
-				smaa->process(rb, source_texture, dest_fb, rb->get_use_debanding() && !using_hdr);
+				smaa->process(rb, source_texture, dest_fb, rb->get_use_debanding() && !using_hdr, drawn_part);
 			}
 		} else {
 			RID source_texture = rb->get_texture(SNAME("Tonemapper"), SNAME("destination"));
 
 			if (using_scaling_pass) {
-				RID dest_texture = rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_base_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
+				RID dest_texture = rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_display_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
 				dest_fb = FramebufferCacheRD::get_singleton()->get_cache(dest_texture);
 			} else {
 				if (dest_is_msaa_2d) {
@@ -1016,7 +1046,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				}
 			}
 
-			smaa->process(rb, source_texture, dest_fb, rb->get_use_debanding() && !using_hdr);
+			smaa->process(rb, source_texture, dest_fb, rb->get_use_debanding() && !using_hdr, drawn_part);
 		}
 
 		RD::get_singleton()->draw_command_end_label();
@@ -1039,7 +1069,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			// This is only necessary if screen-space antialiasing is active, otherwise this happens automatically during tonemapping.
 			RID source_texture = rb->get_texture(use_smaa ? SNAME("SMAA") : SNAME("Tonemapper"), SNAME("destination"));
 			RID dest_texture = texture_storage->render_target_get_rd_texture(render_target);
-			RID dest_fb = FramebufferCacheRD::get_singleton()->get_cache(dest_texture);
+			RID dest_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), dest_texture);
 			copy_effects->copy_to_fb_rect(source_texture, dest_fb, Rect2i(Point2i(), rb->get_target_size()), false, false, false, false, RID(), rb->get_view_count() > 1, false, false, false, Rect2(), 1.0, scale_mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST);
 		}
 
@@ -1056,6 +1086,29 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	}
 
 	texture_storage->render_target_disable_clear_request(render_target);
+}
+
+// Berlenga: adaptive VRS analyses the frame as tonemapped (before SMAA, spatial upscaling and 2D), for next frame's
+// shading rates (docs/ideas/adaptive-vrs.md). p_internal: it lies in the tonemapper's own buffer, of the internal size,
+// not in the render target. An HDR output or an MSAA 2D target is not analysed: the next frame shades at full rate.
+void RendererSceneRenderRD::_vrs_adaptive_analyse(const Ref<RenderSceneBuffersRD> &p_render_buffers, bool p_internal, bool p_temporal_upscale) {
+	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+	RID render_target = p_render_buffers->get_render_target();
+	if (!vrs || p_render_buffers->get_view_count() != 1 || texture_storage->render_target_get_vrs_mode(render_target) != RSE::VIEWPORT_VRS_ADAPTIVE ||
+			texture_storage->render_target_is_using_hdr(render_target) || (!p_internal && texture_storage->render_target_get_msaa(render_target) != RSE::VIEWPORT_MSAA_DISABLED)) {
+		return;
+	}
+	if (p_internal) {
+		// Pixel for pixel the internal buffer, so the drawn part has its render size here too.
+		vrs->adaptive_analyse(p_render_buffers, p_render_buffers->get_texture(SNAME("Tonemapper"), SNAME("destination")), p_render_buffers->get_render_size(), true);
+		return;
+	}
+	Size2i shown = texture_storage->render_target_get_size(render_target);
+	if (!p_temporal_upscale && p_render_buffers->get_render_size() != p_render_buffers->get_internal_size()) {
+		// The whole internal buffer was stretched over the output: the drawn part is a corner of it.
+		shown = Size2i((Vector2(shown) * Vector2(p_render_buffers->get_render_size()) / Vector2(p_render_buffers->get_internal_size())).round());
+	}
+	vrs->adaptive_analyse(p_render_buffers, texture_storage->render_target_get_rd_texture(render_target), shown, true);
 }
 
 void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_framebuffer, const RenderDataRD *p_render_data) {
@@ -1098,6 +1151,7 @@ void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_fr
 		tonemap.white = environment_get_white(p_render_data->environment, limit_agx_white, max_value);
 		tonemap.max_value = max_value;
 		tonemap.night_luminance = _night_vision_luminance(p_render_data->camera_attributes);
+		tonemap.vignette_tan_half_fov = _natural_vignetting_tan(p_render_data);
 	}
 
 	// We don't support glow or auto exposure here, if they are needed, don't use subpasses!
@@ -1323,6 +1377,14 @@ RD::DataFormat RendererSceneRenderRD::_render_buffers_get_preferred_color_format
 	return RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 }
 
+RD::DataFormat RendererSceneRenderRD::_render_buffers_get_alpha_color_format() {
+	return RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+}
+
+RD::DataFormat RendererSceneRenderRD::_render_buffers_get_map_color_format() {
+	return RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+}
+
 bool RendererSceneRenderRD::_render_buffers_can_be_storage() {
 	return true;
 }
@@ -1504,6 +1566,31 @@ void RendererSceneRenderRD::material_set_use_debanding(bool p_enable) {
 	_update_shader_quality_settings();
 }
 
+String RendererSceneRenderRD::get_radiance_array_define() {
+	return ShaderRD::setting_define("rendering/reflections/sky_reflections/texture_array_reflections", [](const Variant &p_value) {
+		return bool(p_value) ? String("#define USE_RADIANCE_OCTMAP_ARRAY") : String();
+	});
+}
+
+String RendererSceneRenderRD::get_setting_defines() {
+	String defines = get_radiance_array_define();
+	defines += ShaderRD::setting_define("rendering/reflections/sky_reflections/roughness_layers", [](const Variant &p_value) {
+		return "#define MAX_ROUGHNESS_LOD " + itos(int(p_value) - 1) + ".0";
+	});
+	defines += ShaderRD::setting_define("rendering/shading/overrides/force_vertex_shading", [](const Variant &p_value) {
+		return bool(p_value) ? String("#define USE_VERTEX_LIGHTING") : String();
+	});
+	defines += ShaderRD::setting_define("rendering/reflections/specular_occlusion/enabled", [](const Variant &p_value) {
+		return bool(p_value) ? String() : String("#define SPECULAR_OCCLUSION_DISABLED");
+	});
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+	defines += ShaderRD::setting_define("rendering/textures/streaming/enabled", [](const Variant &p_value) {
+		return bool(p_value) ? String("#define TEXTURE_STREAMING") : String();
+	});
+#endif
+	return defines;
+}
+
 int RendererSceneRenderRD::get_roughness_layers() const {
 	return sky.roughness_layers;
 }
@@ -1512,7 +1599,7 @@ bool RendererSceneRenderRD::is_using_radiance_octmap_array() const {
 	return sky.sky_use_octmap_array;
 }
 
-void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers) {
+void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_adaptive_full_rate) {
 	if (p_render_buffers.is_null()) {
 		return;
 	}
@@ -1527,7 +1614,11 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 		RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
 		RSE::ViewportVRSMode vrs_mode = texture_storage->render_target_get_vrs_mode(render_target);
-		if (vrs_mode != RSE::VIEWPORT_VRS_DISABLED) {
+		if (vrs_mode == RSE::VIEWPORT_VRS_ADAPTIVE) {
+			// Berlenga: a first rate image from last frame's analysis without reprojection, so every draw this frame
+			// reads a written one; a renderer with a depth prepass refines it before its colour pass.
+			vrs->adaptive_rate(p_render_buffers, RID(), Projection(), p_adaptive_full_rate);
+		} else if (vrs_mode != RSE::VIEWPORT_VRS_DISABLED) {
 			RID vrs_texture = p_render_buffers->get_texture(RB_SCOPE_VRS, RB_TEXTURE);
 
 			// We use get_cache_multipass instead of get_cache_multiview because the default behavior is for
@@ -1544,7 +1635,17 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 
 			RID vrs_fb = FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, passes, p_render_buffers->get_view_count());
 
-			vrs->update_vrs_texture(vrs_fb, p_render_buffers->get_render_target());
+			// Dynamic resolution draws the render size's part of the internal-size buffers, at the origin: the source covers
+			// that part's texels, and is laid out again when the size moves, also where the update mode would not copy it.
+			const Size2i render_size = p_render_buffers->get_render_size();
+			const Size2i written_size = p_render_buffers->get_vrs_render_size();
+			Rect2i region;
+			if (render_size != p_render_buffers->get_internal_size()) {
+				region = Rect2i(Point2i(), vrs->get_vrs_texture_size(render_size));
+			}
+			if (vrs->update_vrs_texture(vrs_fb, p_render_buffers->get_render_target(), region, written_size != Size2i() && written_size != render_size)) {
+				p_render_buffers->set_vrs_render_size(render_size);
+			}
 		}
 	}
 }
@@ -1742,23 +1843,52 @@ void RendererSceneRenderRD::render_material(const Transform3D &p_cam_transform, 
 	material_bake_pass = false;
 }
 
-void RendererSceneRenderRD::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
-	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
-
-	ERR_FAIL_COND(!particles_storage->particles_collision_is_heightfield(p_collider));
-	Vector3 extents = particles_storage->particles_collision_get_extents(p_collider) * p_transform.basis.get_scale();
-	Projection cm;
-	cm.set_orthogonal(-extents.x, extents.x, -extents.z, extents.z, 0, extents.y * 2.0);
+static void _particle_collider_heightfield_view(RID p_collider, const Transform3D &p_transform, Transform3D &r_cam_transform, Projection &r_cam_projection) {
+	const Vector3 extents = RendererRD::ParticlesStorage::get_singleton()->particles_collision_get_extents(p_collider) * p_transform.basis.get_scale();
+	r_cam_projection.set_orthogonal(-extents.x, extents.x, -extents.z, extents.z, 0, extents.y * 2.0);
 
 	Vector3 cam_pos = p_transform.origin;
 	cam_pos.y += extents.y;
+	r_cam_transform.set_look_at(cam_pos, cam_pos - p_transform.basis.get_column(Vector3::AXIS_Y), -p_transform.basis.get_column(Vector3::AXIS_Z).normalized());
+}
 
+bool RendererSceneRenderRD::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
+	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+	ERR_FAIL_COND_V(!particles_storage->particles_collision_is_heightfield(p_collider), true);
+
+	Projection cm;
 	Transform3D cam_xform;
-	cam_xform.set_look_at(cam_pos, cam_pos - p_transform.basis.get_column(Vector3::AXIS_Y), -p_transform.basis.get_column(Vector3::AXIS_Z).normalized());
+	_particle_collider_heightfield_view(p_collider, p_transform, cam_xform, cm);
+	return _render_particle_collider_heightfield(particles_storage->particles_collision_get_heightfield_framebuffer(p_collider), cam_xform, cm, p_instances, true);
+}
 
-	RID fb = particles_storage->particles_collision_get_heightfield_framebuffer(p_collider);
+bool RendererSceneRenderRD::render_particle_collider_heightfield_cached(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_still, bool p_draw_still, const PagedArray<RenderGeometryInstance *> &p_moving, bool p_had_moving) {
+	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+	ERR_FAIL_COND_V(!particles_storage->particles_collision_is_heightfield(p_collider), false);
 
-	_render_particle_collider_heightfield(fb, cam_xform, cm, p_instances);
+	const RID fb = particles_storage->particles_collision_get_heightfield_framebuffer(p_collider);
+	bool created = false;
+	const RID still_fb = particles_storage->particles_collision_get_heightfield_still_framebuffer(p_collider, created);
+	if (still_fb.is_null()) {
+		return false;
+	}
+	const bool draw_still = p_draw_still || created;
+	if (!draw_still && !p_had_moving && p_moving.size() == 0) {
+		return true;
+	}
+	Projection cm;
+	Transform3D cam_xform;
+	_particle_collider_heightfield_view(p_collider, p_transform, cam_xform, cm);
+	if (draw_still) {
+		if (!_render_particle_collider_heightfield(still_fb, cam_xform, cm, p_still, true)) {
+			return false; // It would keep the hole: the field is drawn whole, and the layer again next time.
+		}
+	}
+	particles_storage->particles_collision_copy_heightfield_still(p_collider);
+	if (p_moving.size() > 0) {
+		return _render_particle_collider_heightfield(fb, cam_xform, cm, p_moving, false);
+	}
+	return true;
 }
 
 bool RendererSceneRenderRD::free(RID p_rid) {
@@ -1791,6 +1921,29 @@ void RendererSceneRenderRD::set_debug_draw_mode(RSE::ViewportDebugDraw p_debug_d
 void RendererSceneRenderRD::update() {
 	sky.update_dirty_skys();
 	_sync_volumetric_fog_sampling_setting();
+	_update_shader_replacements();
+}
+
+void RendererSceneRenderRD::shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) {
+	shader_replacements.push_back({ p_shader, p_replaced_shader, RID(), true, p_callback });
+}
+
+void RendererSceneRenderRD::shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) {
+	shader_replacements.push_back({ p_shader, RID(), p_mesh, p_traced, p_callback });
+}
+
+void RendererSceneRenderRD::_update_shader_replacements() {
+	for (uint32_t i = 0; i < shader_replacements.size();) {
+		const PendingReplacement &replacement = shader_replacements[i];
+		if (!replacement.callback.is_valid()) {
+			shader_replacements.remove_at_unordered(i); // Whoever asked is gone.
+		} else if (replacement.mesh.is_valid() ? _shader_ready_for_mesh(replacement.shader, replacement.mesh, replacement.traced) : _shader_replacement_ready(replacement.shader, replacement.replaced_shader)) {
+			MessageQueue::get_main_singleton()->push_callable(replacement.callback);
+			shader_replacements.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
 }
 
 // The project setting wins whenever it changes; environment_set_volumetric_fog_sampling() overrides it until then.
@@ -2034,7 +2187,7 @@ bool RendererSceneRenderRD::is_vrs_supported() const {
 
 BitField<RSE::RenderingNotReadyReason> RendererSceneRenderRD::get_not_ready_reasons() {
 	BitField<RSE::RenderingNotReadyReason> reasons = 0;
-	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0) {
+	if (pipeline_hash_map_rd_compilations_in_flight.get() > 0 || rendering_shader_replacements_pending.get() > 0) {
 		reasons.set_flag(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
 	}
 	if (RendererRD::MeshStorage::get_singleton()->get_cluster_builds_pending() > 0) {
@@ -2154,7 +2307,7 @@ void RendererSceneRenderRD::init() {
 	}
 
 	if (is_volumetric_supported()) {
-		RendererRD::Fog::get_singleton()->init_fog_shader(RendererRD::LightStorage::get_singleton()->get_max_directional_lights(), get_roughness_layers(), is_using_radiance_octmap_array());
+		RendererRD::Fog::get_singleton()->init_fog_shader(RendererRD::LightStorage::get_singleton()->get_max_directional_lights());
 	}
 
 	RSG::camera_attributes->camera_attributes_set_dof_blur_bokeh_shape(RSE::DOFBokehShape(int(GLOBAL_GET("rendering/camera/depth_of_field/depth_of_field_bokeh_shape"))));
@@ -2195,8 +2348,8 @@ void RendererSceneRenderRD::init() {
 		// This path can be used to redirect certain devices to use the raster version of the effect, either due to performance, lack of capabilities, or driver errors.
 		bool use_raster_for_octmaps = false;
 
-		// Some devices may not support the A2B10G10R10 format as a storage image on the Mobile renderer.
-		if (!RD::get_singleton()->texture_is_format_supported_for_usage(_render_buffers_get_preferred_color_format(), RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT)) {
+		// Some devices may not support the Mobile renderer's 32-bit formats as a storage image.
+		if (!RD::get_singleton()->texture_is_format_supported_for_usage(_render_buffers_get_map_color_format(), RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT)) {
 			use_raster_for_octmaps = true;
 		}
 
@@ -2216,6 +2369,8 @@ void RendererSceneRenderRD::init() {
 	tone_mapper = memnew(RendererRD::ToneMapper(!can_use_storage));
 	if (can_use_vrs) {
 		vrs = memnew(RendererRD::VRS);
+		// Berlenga: adaptive VRS writes the rate image from compute, on every renderer.
+		vrs->set_adaptive_available(RD::get_singleton()->texture_is_format_supported_for_usage(RenderSceneBuffersRD::get_vrs_format(), RenderSceneBuffersRD::get_vrs_usage_bits()));
 	}
 	// FSR 1 reads the tonemapped frame through a sampler and writes its own image and the render target, both made
 	// with storage use, so it runs on the Mobile renderer too (docs/ideas/mobile-thermal-scaling.md).
@@ -2227,7 +2382,58 @@ void RendererSceneRenderRD::init() {
 	resolve_effects = memnew(RendererRD::Resolve(!can_use_storage));
 }
 
+// The clouds' sky visibility map from the shader globals (WeatherMap3D publishes them), its rect in r_data
+// (corner x, z, 1 / size, the height its visibility is for; then 1 when on). White without one.
+RID RendererSceneRenderRD::_cloud_sky_texture(float r_data[8]) {
+	for (int i = 0; i < 8; i++) {
+		r_data[i] = 0.0f;
+	}
+	RendererRD::MaterialStorage *ms = RendererRD::MaterialStorage::get_singleton();
+	static const StringName map_name = "weather_cloud_sky_map";
+	static const StringName rect_name = "weather_cloud_sky_rect";
+	const Variant rect_var = ms->global_shader_parameter_get_internal(rect_name);
+	const Vector4 rect = rect_var.get_type() == Variant::VECTOR4 ? Vector4(rect_var) : Vector4();
+	const Variant tex_var = ms->global_shader_parameter_get_internal(map_name);
+	RID tex;
+	if (tex_var.get_type() == Variant::RID) {
+		tex = tex_var;
+	} else if (tex_var.get_type() == Variant::OBJECT) {
+		Object *t = tex_var;
+		if (t) {
+			tex = t->call(SNAME("get_rid"));
+		}
+	}
+	RID rd = tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(tex) : RID();
+	if (rd.is_valid() && rect.z > 0.0f) {
+		r_data[0] = rect.x;
+		r_data[1] = rect.y;
+		r_data[2] = 1.0f / rect.z;
+		r_data[3] = rect.w;
+		r_data[4] = 1.0f;
+		return rd;
+	}
+	return RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
+}
+
+RID RendererSceneRenderRD::_update_cloud_sky() {
+	float sky_data[8];
+	const RID sky_texture = _cloud_sky_texture(sky_data);
+	if (!cloud_sky_buffer.is_valid()) {
+		cloud_sky_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(cloud_sky_data), Span<uint8_t>((const uint8_t *)cloud_sky_data, sizeof(cloud_sky_data)));
+	}
+	if (memcmp(sky_data, cloud_sky_data, sizeof(cloud_sky_data)) != 0) {
+		memcpy(cloud_sky_data, sky_data, sizeof(cloud_sky_data));
+		RD::get_singleton()->buffer_update(cloud_sky_buffer, 0, sizeof(cloud_sky_data), cloud_sky_data);
+	}
+	return sky_texture;
+}
+
 RendererSceneRenderRD::~RendererSceneRenderRD() {
+	if (cloud_sky_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(cloud_sky_buffer);
+		cloud_sky_buffer = RID();
+	}
+
 	if (forward_id_storage) {
 		memdelete(forward_id_storage);
 	}

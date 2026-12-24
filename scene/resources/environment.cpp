@@ -1281,8 +1281,8 @@ void Environment::_validate_property(PropertyInfo &p_property) const {
 		}
 	}
 
-	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
-		// Hide SSAO properties that only work in Forward+.
+	if (OS::get_singleton()->get_current_rendering_method() == "gl_compatibility") {
+		// Hide SSAO properties that only work in Forward+ and Mobile.
 		if (p_property.name.begins_with("ssao_")) {
 			if ((p_property.name != "ssao_enabled") && (p_property.name != "ssao_radius") && (p_property.name != "ssao_intensity")) {
 				p_property.usage = PROPERTY_USAGE_NO_EDITOR;
@@ -1556,6 +1556,7 @@ void Environment::_bind_methods() {
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_single_site", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_resolve_at_end", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/sky_ray_at_end", true);
+	GLOBAL_DEF("rendering/pathtracing/sky_ray_by_share", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shading_normal_adaptation", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shadow_call_compact", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/inline_shadow_call_batch", PROPERTY_HINT_RANGE, "0,4,1"), 2);
