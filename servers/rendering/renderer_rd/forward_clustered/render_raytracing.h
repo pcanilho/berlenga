@@ -1964,6 +1964,7 @@ struct RTViewportState {
 	HashSet<RID> selected_decals; // Last frame's selection while over budget (hysteresis).
 
 	uint32_t frame_counter = 0;
+	uint32_t frames_untraced = 0; // Frames drawn raster since the last trace.
 
 	// Camera-relative tracing: every position the trace sees is world minus this anchor, the
 	// grid point nearest the camera on a grid of rendering/pathtracing/relative_origin_grid metres
