@@ -81,10 +81,16 @@ camera's hit and 0.29 to 0.33 after a bounce, about half of them in tree leaves,
   a dead leaf passes, times the material's tint and backlight. Dark green leaves pass 0.05 to 0.2. Pale broad leaves (beech 0.30)
   and bright autumn crowns (aspen, wild cherry) pass more and filter every ray as before, as do cut-out leaf cards and leaves
   with a backlight texture.
-- Why the bound stays: a back-lit beech was forced past it (docs/bench/trees, sun at 30 degrees behind the crown, 192x108 on
-  lavapipe). The mean holds (0.1808 against 0.1807 over 96 samples a pixel for five frames), but the noise of a 4 sample
-  picture against that reference rises from 20.3 to 22.0 of 255 at a share of 0.25, and to 23.1 at 0.1. A chance to filter
-  that follows each material's own light would take such leaves without that; it needs the ray to know the leaf first.
+- Pictures, a back-lit crown filling the frame (docs/bench/trees, sun at 30 degrees behind it, 192x108 on lavapipe, share
+  0.25; error of a 4 sample picture against 96 samples a pixel over five frames, of 255). The mean holds and the raw
+  noise rises by 8 %, inside the bound as past it, so what Ray Reconstruction makes of such a crown is still to be judged:
+
+  | leaf | light through | mean before / after | error before / after |
+  |---|---|---|---|
+  | oak, the palest found inside the bound | 0.249 | 0.1594 / 0.1593 | 19.7 / 21.2 |
+  | beech, forced past it | 0.298 | 0.1808 / 0.1807 | 20.3 / 22.0 (23.1 at a share of 0.1) |
+
+  A chance to filter that follows each material's own light would add less; it needs the ray to know the leaf first.
 - Leaves that burn discard, so the engine takes them as cut out and not as thin while the fire's code is in the shader.
 - Counted again with the change, structure built at 1920x1080: the shadow rays that do not filter run 0.000 leaf shaders
   from the camera's hit instead of 0.118. After a bounce, at a share of 0.1, 59 % of 8x4 pixel groups hold a ray that runs
