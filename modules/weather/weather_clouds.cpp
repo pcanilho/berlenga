@@ -2758,6 +2758,39 @@ float wc_scud(vec3 p, float p_b0, vec2 ct, float p_step) {
 	return under > 0.0 ? 0.5 * cloud_scud * v * smoothstep(0.45, 0.8, fn - 0.2 * (1.0 - under)) : 0.0;
 }
 
+// Where the detail is read for p at p_h of its cloud's layer, warped by its own coarse billows (r_warp).
+vec3 wc_detail_at(vec3 p, float p_h, float p_soft, float p_lod, out vec2 r_warp) {
+	vec2 sxz = wc_rotate(wc_stretch(p.xz) - cloud_drift); // the detail drawn out along a strong wind too (wind-torn streaks)
+	vec3 qd = vec3(sxz.x, p.y, sxz.y) / cloud_shape_scale * 8.0 - vec3(0.0, cloud_churn.z, 0.0);
+	// Warped by the detail's own coarse billows at a quarter of its frequency (domain warping), so the edge
+	// tears into swirls at the scale of the cloud as well as within the texture's own curl.
+	r_warp = vec2(textureLod(cloud_detail, qd * 0.25 + vec3(0.31, 0.17, 0.73), p_lod).b, textureLod(cloud_detail, qd * 0.25 + vec3(0.59, 0.41, 0.11), p_lod).b) - 0.5;
+	// Cumulus far less (a quarter): their edges are crisp billows (Nubis Cubed's billowy cumulus); the full warp drew
+	// the billows out into strands, a furry cotton-wool rim. Stratiform and dissolving cloud keep it.
+	return qd + vec3(r_warp.x, 0.25 * (r_warp.x + r_warp.y), r_warp.y) * mix(1.2, 0.6, clamp(p_h * 2.0, 0.0, 1.0)) * mix(1.0, cloud_cumulus_warp, p_soft);
+}
+
+// wc_extinction_p() of a rag alone (p_scud its shape, at p_h below 0): what is left of the cloud's erosion under every
+// base. Rain takes most of a ray's short steps through rags that the erosion then removes, so they must be cheap.
+float wc_rag_extinction(vec3 p, vec2 ct, float p_scud, float p_h, bool p_detail, float p_step, out float r_profile) {
+	float shape = p_scud;
+	r_profile = shape;
+	if (p_detail) {
+		float cu = smoothstep(0.2, 0.8, ct.y);
+		float texel = cloud_shape_scale / 128.0;
+		vec2 warp;
+		vec3 qd = wc_detail_at(p, p_h, cu, max(log2(p_step / texel), 0.0), warp);
+		vec4 dn = textureLod(cloud_detail, qd, max(log2(p_step / (texel * 0.125)), 0.0));
+		float wispy = mix(dn.g, dn.r, r_profile);
+		float billowy = 1.0 - mix(dn.b, dn.a, pow(r_profile, 0.25));
+		float billow = clamp(p_h * 4.0 + 0.35 * cu, 0.0, 1.0) * mix(0.6, 1.0, cu);
+		float e = cloud_detail_strength * mix(0.45 * wispy, 0.4 * billowy, billow);
+		shape = clamp((shape - e) / (1.0 - e), 0.0, 1.0);
+		shape = pow(shape, mix(cloud_edge_sharpness, 1.0, r_profile));
+	}
+	return shape * mix(0.4, 1.0, ct.x) * mix(0.04, 0.1, ct.y) * cloud_density;
+}
+
 float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_profile) {
 	r_profile = 0.0;
 	vec3 p_unsheared = p;
@@ -2781,10 +2814,10 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	// single clouds and the deck are zero there. So its noise alone settles the clear air between the rags, most of the
 	// 450 m that rain adds to the layer, before the cells and the shape noise are read.
 	float scud = wc_scud(p, b0, ct, p_step);
-	if (scud <= 0.0 && cloud_storm_deep_count == 0 && cloud_effector_count == 0 && p.y < br.x - 40.0) {
-		return 0.0;
-	}
 	float h = min((p.y - b0) / wc_top_height(ct.y), 1.0);
+	if (cloud_storm_deep_count == 0 && cloud_effector_count == 0 && p.y < br.x - 40.0) {
+		return scud > 0.0 ? wc_rag_extinction(p, ct, scud, h, p_detail, p_step, r_profile) : 0.0;
+	}
 	float own = step(p.y, b0 + wc_top_height(ct.y)); // inside the cells' own layer
 	float cu = smoothstep(0.2, 0.8, ct.y);
 	// The tops dome through the coverage remap (the noise must be higher to reach further up); the base is
@@ -2887,15 +2920,9 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 		// inverted Worley so the feature points stay as bulges (eroding by the Worley itself bored pits into the
 		// surface, a cracked cotton look);
 		// wispy under the cloud, billowing higher up and in towering cumulus.
-		vec2 sxz = wc_rotate(wc_stretch(p.xz) - cloud_drift); // the detail drawn out along a strong wind too (wind-torn streaks)
-		vec3 qd = vec3(sxz.x, p.y, sxz.y) / cloud_shape_scale * 8.0 - vec3(0.0, cloud_churn.z, 0.0);
-		// Warped by the detail's own coarse billows at a quarter of its frequency (domain warping), so the edge
-		// tears into swirls at the scale of the cloud as well as within the texture's own curl.
 		float lod_w = max(log2(p_step / texel), 0.0);
-		vec2 warp = vec2(textureLod(cloud_detail, qd * 0.25 + vec3(0.31, 0.17, 0.73), lod_w).b, textureLod(cloud_detail, qd * 0.25 + vec3(0.59, 0.41, 0.11), lod_w).b) - 0.5;
-		// Cumulus far less (a quarter): their edges are crisp billows (Nubis Cubed's billowy cumulus); the full warp drew
-		// the billows out into strands, a furry cotton-wool rim. Stratiform and dissolving cloud keep it.
-		qd += vec3(warp.x, 0.25 * (warp.x + warp.y), warp.y) * mix(1.2, 0.6, clamp(h * 2.0, 0.0, 1.0)) * mix(1.0, cloud_cumulus_warp, cu * (1.0 - decay));
+		vec2 warp;
+		vec3 qd = wc_detail_at(p, h, cu * (1.0 - decay), lod_w, warp);
 		// Small turrets on the turrets: the world-scale coarse billows (cells about 100 to 400 m) erode the upper shell
 		// a little more, so the crests cut into the envelope above (wc_cells' frame) carry smaller lobes of their own.
 		float lobes = warp.x + 0.5;

@@ -641,12 +641,14 @@ below it (Schultz et al. 2006, Mon. Wea. Rev. 134).
   of its scale, thresholded, raised under a cloud or a deck; their top and bottom wander with the same noise, so
   no straight walls; the cumulus wisps erode them. Bench `--humidity=H`.
 - Raster and PT match (640).
-- Cost (24 Dec): the rags make the layer 410 m deeper, and rain or humid air hangs them under every cloud. Each sample there
-  searched the cells twice and read the shape noise before it knew of a rag. Under the bases and their sag nothing else can
-  be, so the rags' own noise is read first and settles the clear air between them (Schneider 2015's cheap sample, taken by
-  kind of cloud), and the cell search is left out under a closed deck. On the software renderer (480x270, cover 0.95, rain
-  8 mm/h) the sky's frame fell from 884 to 782 ms, 589 of them there without rain; the picture is the same to the bit. Reading that noise ahead of the
-  cover's as well gained nothing: the rags' samples then read it twice.
+- Cost (24 Dec): the rags make the layer 410 m deeper, and rain or humid air hangs them under every cloud. In rain a ray took 87
+  steps instead of 30 (`cloud_debug_cost`, cover 0.95), its cloud samples only 4.9 instead of 3.2: most of the added steps are
+  short ones through a rag that the erosion then removes, or through the clear air beside it. Each searched the cells twice
+  and read the shape noise first. Under the bases and their sag nothing but a rag can be, so its own noise is read before all
+  else (Schneider 2015's cheap sample, by kind of cloud), and `wc_rag_extinction()` erodes it without the rest; under a closed deck,
+  which counts in full, the search for the cloud above is left out. Software renderer, 480x270, 8 mm/h: `Sky Half Res
+  (Reprojected)` 234 to 214 ms (164 without rain), `Sky Quarter Res` 412 to 331, the sky's cube 92 to 73. At most 0.7% of the
+  pixels differ, by 1 or 2 of 255 (rounding). Reading that noise ahead of the cover's as well gained nothing.
 
 ## Lake-effect snow bands
 
