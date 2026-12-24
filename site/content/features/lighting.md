@@ -13,15 +13,16 @@ share: "home-lights.jpg"
 - **Transmission bounces** (`rendering/pathtracing/transmission_bounces`): glass, ice and water get their own bounce budget; matches 6 bounces in about 70% of the time, so icicles under an eave no longer go dark at the default 3.
 - **Light reuse** (`rendering/pathtracing/light_reuse`, off by default): ReSTIR DI reuses light samples across pixels and frames.
 - **Indirect light reuse** (`rendering/pathtracing/indirect_reuse`, off by default): ReSTIR GI; rooms and shade lit by bounced light are far less noisy at the same samples.
+
+  ![A window-lit room at 4 samples per pixel, indirect light reuse off and on](media/indirect-reuse.jpg)
+
+  *Indirect light reuse: the same 4 samples per pixel, off then on; both brightened 3x to show the noise.*
+
 - **Inline shadow rays** (`rendering/pathtracing/inline_shadow_rays_auto`; `inline_shadow_call_batch`, `inline_shadow_rays_auto_batched`): shadow rays run inline when no material needs its own shadow test; custom shaders run theirs once after the walk.
 - **Shadow roulette** (`rendering/pathtracing/shadow_transmittance_roulette`): shadow rays through dense grass and other back-lit casters end early by Russian roulette.
 - **Thin casters** (`rendering/pathtracing/thin_shadow_ray_share`; `render_mode rt_thin_caster` in shaders): grass blades and herb leaves are opaque to the ray tracing hardware, and a share of the shadow rays still measures the light they let through.
 - **Sky rays by need** (`rendering/pathtracing/sky_ray_by_share`, `sky_light_sampling_by_need`): rays that check for open sky go mostly to the shade, where the sky's light counts, and are left out under an even sky, which the bounce ray finds by itself.
 - **Light on transparents** (`rendering/pathtracing/transparent_lighting/enabled`, `bounce`, `bounce_block`): transparents drawn over a path traced frame, such as rain, smoke and glass, take direct, sky and bounced light from a light grid, refreshed only where they are seen.
-
-  ![A window-lit room at 4 samples per pixel, indirect light reuse off and on](media/indirect-reuse.jpg)
-
-  *Indirect light reuse: the same 4 samples per pixel, off then on; both brightened 3x to show the noise.*
 
 - **Flickering lights** (`Light3D.flicker_mode`): a light-style pattern or a failing lamp with seeded faults, with its emissive material following.
 - Shadow-only casters bounce light.
