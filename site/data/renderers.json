@@ -229,7 +229,7 @@
 "vegetation#gpu-placed-instances": "YYYN",
 "vegetation#instance-bones": "YYYN",
 "trees#tree-generator": "YYYY",
-"trees#measured-crowns": "????",
+"trees#measured-crowns": "YYYY",
 "trees#stand-and-open-forms": "YYYY",
 "trees#conifer-crowns": "YYYY",
 "trees#scanned-bark": "YYYY",
@@ -2155,6 +2155,13 @@
 "title": "Trees",
 "name": "Tree generator",
 "id": "tree-generator",
+"r": "YYYY"
+},
+{
+"page": "trees",
+"title": "Trees",
+"name": "Measured crowns",
+"id": "measured-crowns",
 "r": "YYYY"
 },
 {
