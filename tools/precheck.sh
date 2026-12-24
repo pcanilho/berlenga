@@ -67,6 +67,7 @@
 #                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
 #                       docs/bench/cloth_touch/touch_test.gd headless (cloth stops on what a few of its points reach),
 #                       docs/bench/leaf_steps/step_test.gd headless (12,000 leaves in a gale, and how single ones fall),
+#                       docs/bench/river/reach_test.gd headless (rivers know where their water is, 5 s),
 #                       docs/bench/trees --storm --snow-test, --glaze-test and --avalanche-test on lavapipe (~2 min);
 #                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
 #                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
@@ -1229,6 +1230,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite cloth_touch TOUCH docs/bench/cloth_touch 0 touch_test.gd
 	# Falling leaves fly four at a time: each still falls, leans and glides as one alone was measured to.
 	run_suite leaf_steps LEAVES docs/bench/leaf_steps 0 step_test.gd
+	# Rivers refuse places outside their reach unsearched: none of their own water among them.
+	run_suite river_reach REACH docs/bench/river 0 reach_test.gd
 	# Trees a storm broke grew whole again past the wind's range (23 Dec).
 	run_suite storm STORM docs/bench/trees 0 "" --storm
 fi
