@@ -25899,9 +25899,9 @@ vec3 plant_wind(vec3 wp, float h) {
 		// and flutter at 6 to 14 Hz, small leaves fastest (frequency scales as the inverse of the blade's length at a
 		// given wind, de Langre 2008); each leaf its own rate within about 15 per cent.
 		float fa = flutter_amount * smoothstep(1.4, 4.0, fs);
-		// It moves a leaf's corner by up to a third of flutter_size (below): faded out under half a pixel (a 1080p, 60
+		// It moves a leaf's corner by up to a third of flutter_size (below): faded out under a quarter of a pixel (a 1080p, 60
 		// degree view from the main camera, as the ground plants'), or half a texel of the shadow map being drawn.
-		float fpx = max(length(fw - MAIN_CAM_INV_VIEW_MATRIX[3].xyz) / 935.0, SHADOW_TEXEL);
+		float fpx = max(length(fw - MAIN_CAM_INV_VIEW_MATRIX[3].xyz) / 1870.0, SHADOW_TEXEL);
 		fa *= smoothstep(0.25, 0.5, 0.32 * flutter_size * length(MODEL_MATRIX[1].xyz) / max(fpx, 1e-6));
 		if (fa > 0.0) {
 			float fph = fract(dot(COLOR.rgb, vec3(91.37, 47.13, 13.71))) * 6.2831853;
