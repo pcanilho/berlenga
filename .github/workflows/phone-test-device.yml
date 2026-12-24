@@ -23,7 +23,7 @@ on:
         description: Its arguments. The comparison needs the stills of --shots
         default: --shots=lit,far,fog,mist,msaa,ssao,glass,screen,dof,smaa,lens,night,hole,fading,ranges --measure --times=240 --heat=600
       phones:
-        description: A space between phones, a comma between substitutes; one test each. "none" only lists what there is
+        description: A space between phones, a comma between substitutes; one test each. "none" builds nothing and only lists what there is
         default: a35x,a54x,a16x pa1q,pa3q,e1q
       minutes:
         description: Longest time on a phone (45 at most)
@@ -48,7 +48,7 @@ env:
 jobs:
   engine:
     name: engine (${{ matrix.name }})
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.phones != 'none'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -165,6 +165,7 @@ jobs:
     # (The name is read below: how many tests an earlier run started.)
     name: "phones: ${{ inputs.phones }}"
     needs: apps
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.apps.result == 'success' || inputs.phones == 'none') }}
     permissions:
       actions: read
       id-token: write
@@ -172,6 +173,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.phones != 'none'
         with:
           name: apps
           path: apps
