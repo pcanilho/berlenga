@@ -222,7 +222,7 @@ real ones.
 1. `radiance_cache_fine_levels` (3). A cell halves until the path's footprint covers half of it. After ORCA (Greenberg,
    SIGGRAPH 2026: the smallest voxel that holds light) and SHaRC's rule that a segment must be longer than its voxel.
    Training writes the cell that a reader with the same reach looks up.
-2. `radiance_cache_before_hit` (on, needs shader execution reordering). The ray generation shader reads the cache from the
+2. `radiance_cache_before_hit` (off until it has run on the 4090; needs shader execution reordering). The ray generation shader reads the cache from the
    hit object, before the reorder. NVIDIA's reordering whitepaper calls it early termination. Key, tests and value are the
    hit shader's own: 2,440,843 of 2,440,843 hits in the meadow named the same cell, and a closed scene where 49% of the
    bounces took the short way matched to the last bit, with fog and without (cloud, the lookup driven from a ray query, since the software
