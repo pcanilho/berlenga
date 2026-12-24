@@ -25,7 +25,7 @@
 
 // The versions a light's cascades are drawn with in one pass (sc_shadow_views()): PASS_MODE_SHADOW's plain depth pass
 // alone. Every other version leaves out the cascade's index and the four clip distances, vertex outputs it never needs.
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RT_CAPTURE) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW)
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RT_CAPTURE) && !defined(MODE_VISIBILITY_IDS) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW)
 #define SHADOW_VIEWS_USED
 #endif
 

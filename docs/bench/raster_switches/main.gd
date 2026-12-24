@@ -10,6 +10,7 @@
 #   --sun            the sun turns
 #   --taa, --fsr2    with temporal antialiasing, or FSR 2 at 0.67
 #   --night          lamps only
+#   --no-ao          no ambient occlusion: nothing reads the depth prepass's normals, so it does not write them
 #   --changes        still boxes whose shadow changes through their material, mesh or a global parameter, one every 8
 #                    frames from frame 110 on (kept shadow layers hold them by then), beside some TIME animates
 #                    (two shrink as the camera nears, and the camera steps forward last)
@@ -51,7 +52,7 @@ func _ready() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.4
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.ssao_enabled = true
+	env.ssao_enabled = not _args.has("no-ao")
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
