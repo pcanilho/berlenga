@@ -25,8 +25,6 @@
 #include "vegetation_holes.h"
 #include "vegetation_obstacles.h"
 #include "vegetation_paths.h"
-#include "modules/world/streaming_source_3d.h"
-#include "modules/world/world_exclusion_3d.h"
 
 #include "core/object/worker_thread_pool.h"
 #include "core/os/rw_lock.h"
@@ -36,6 +34,9 @@
 #include "scene/3d/node_3d.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
+
+#include "modules/world/streaming_source_3d.h"
+#include "modules/world/world_exclusion_3d.h"
 
 class MultiMesh;
 class MultiMeshInstance3D;
@@ -70,7 +71,6 @@ public:
 	Vector2 get_contact_trample_at(const Vector3 &p_position) const { return contact_trample.get_at(p_position); }
 
 private:
-
 	struct Pattern {
 		LocalVector<Vector2> points; // In [0, tile_size).
 		LocalVector<float> ranks; // In [0, 1), a random permutation.
@@ -1017,7 +1017,21 @@ private:
 	float _heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const;
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
 	void _lazy_near_free(LazyNear &p_cell);
-	static void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	static void _write_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	// The plants of the cells drawn with a mesh that get_instances_near() or get_trunks_near() asked for. Games ask a few
+	// times a second, and a MultiMesh read back waits until the render thread has drawn everything queued.
+	struct CellRecords {
+		uint32_t version = 0; // MultiMesh::get_records_version() they are of.
+		LocalVector<Transform3D> xforms;
+		LocalVector<Color> customs;
+	};
+	mutable HashMap<ObjectID, CellRecords> cell_records; // By MultiMesh.
+	mutable HashSet<ObjectID> asked_meshes;
+	mutable uint32_t cell_records_sweep = 256; // Entries at which those of freed MultiMeshes go.
+	CellRecords &_keep_cell_records(const Ref<MultiMesh> &p_mm) const;
+	const CellRecords &_cell_records(const Ref<MultiMesh> &p_mm) const;
+	const LocalVector<Transform3D> &_cell_transforms(const Ref<MultiMesh> &p_mm, LocalVector<Transform3D> &r_swaying) const;
 	static AABB _rest_aabb(const Ref<Mesh> &p_mesh);
 	static void _declare_near_poses(const Ref<Mesh> &p_mesh, const Color &p_custom);
 	static void _declare_vertex_bound(const Ref<Mesh> &p_mesh);

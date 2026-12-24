@@ -19,7 +19,6 @@
 #include "vegetation_field_3d.h"
 
 #include "fairy_rings.h"
-
 #include "grass_field_3d.h"
 #include "plant_generator.h"
 #include "vegetation_detail.h"
@@ -33,6 +32,8 @@
 #include "tree_wind_3d.h"
 #define VEGETATION_HAS_TREE_WIND
 #endif
+
+#include "plant_survey.h"
 
 #include "core/config/engine.h"
 #include "core/io/config_file.h"
@@ -60,7 +61,6 @@
 #include "modules/weather/weather_map_3d.h"
 #include "modules/weather/weather_sky_material.h"
 #include "modules/world/world_contracts.h"
-#include "plant_survey.h"
 
 namespace {
 
@@ -777,9 +777,12 @@ Array VegetationField3D::get_instances_near(int p_species, const Vector3 &p_posi
 		LocalVector<Transform3D> block_xforms;
 		LocalVector<Color> block_customs;
 		const bool block = _draw_block_records(mmi, block_xforms, block_customs);
-		const int n = block ? int(block_xforms.size()) : (mm->get_visible_instance_count() >= 0 ? mm->get_visible_instance_count() : mm->get_instance_count());
+		LocalVector<Transform3D> swaying;
+		const LocalVector<Transform3D> &records = block ? block_xforms : _cell_transforms(mm, swaying);
+		const int visible = block ? -1 : mm->get_visible_instance_count();
+		const int n = visible >= 0 ? MIN(visible, int(records.size())) : int(records.size());
 		for (int k = 0; k < n; k++) {
-			const Transform3D t = xf * (block ? block_xforms[k] : mm->get_instance_transform(k));
+			const Transform3D t = xf * records[k];
 			if (Vector2(t.origin.x, t.origin.z).distance_squared_to(c) > r2) {
 				continue;
 			}
@@ -3898,7 +3901,8 @@ bool VegetationField3D::_place_run(const PlaceSetup &p_setup, const Rect2i &p_ti
 						}
 						clone_variant = int(hash_murmur3_one_32(best_h, 0x766172u) % uint32_t(variants));
 					}
-					int variant = known_pt ? p_setup.known[ki].variant : fire_variant >= 0 ? fire_variant : (bank_variant >= 0 ? bank_variant : (clone_variant >= 0 ? clone_variant : MIN(int(r * variants), variants - 1)));
+					int variant = known_pt ? p_setup.known[ki].variant : fire_variant >= 0 ? fire_variant
+																						   : (bank_variant >= 0 ? bank_variant : (clone_variant >= 0 ? clone_variant : MIN(int(r * variants), variants - 1)));
 					if (hay_stalk) {
 						variant += ps.base_variants;
 					}
@@ -4208,7 +4212,66 @@ static AABB _records_aabb(const Ref<Mesh> &p_mesh, const LocalVector<Transform3D
 	return box;
 }
 
+VegetationField3D::CellRecords &VegetationField3D::_keep_cell_records(const Ref<MultiMesh> &p_mm) const {
+	if (cell_records.size() >= cell_records_sweep) {
+		LocalVector<ObjectID> gone;
+		for (const KeyValue<ObjectID, CellRecords> &kv : cell_records) {
+			if (!ObjectDB::get_instance(kv.key)) {
+				gone.push_back(kv.key);
+			}
+		}
+		for (const ObjectID &id : gone) {
+			cell_records.erase(id);
+		}
+		cell_records_sweep = MAX(256u, cell_records.size() * 2);
+	}
+	CellRecords &records = cell_records[p_mm->get_instance_id()];
+	records.version = p_mm->get_records_version();
+	return records;
+}
+
+// A cell's plants, one a plant (a tree with bones draws one record a bone).
+const VegetationField3D::CellRecords &VegetationField3D::_cell_records(const Ref<MultiMesh> &p_mm) const {
+	const int bones = MAX(p_mm->get_bones_per_instance(), 1);
+	const uint32_t count = p_mm->get_instance_count() / bones;
+	const CellRecords *known = cell_records.getptr(p_mm->get_instance_id());
+	if (!known || known->version != p_mm->get_records_version() || known->xforms.size() != count) {
+		// Filled before its mesh was asked for the first time, or changed since: read back once.
+		asked_meshes.insert(p_mm->get_mesh()->get_instance_id());
+		CellRecords &records = _keep_cell_records(p_mm);
+		records.xforms.resize(count);
+		records.customs.resize(p_mm->is_using_custom_data() ? count : 0);
+		for (uint32_t i = 0; i < count; i++) {
+			records.xforms[i] = p_mm->get_instance_transform(i * bones);
+			if (!records.customs.is_empty()) {
+				records.customs[i] = p_mm->get_instance_custom_data(i * bones);
+			}
+		}
+		known = &records;
+	}
+	return *known;
+}
+
+// Where a cell draws its plants: trees that TreeWind3D moves stand where it last put them (felled ones collapsed).
+const LocalVector<Transform3D> &VegetationField3D::_cell_transforms(const Ref<MultiMesh> &p_mm, LocalVector<Transform3D> &r_swaying) const {
+#ifdef VEGETATION_HAS_TREE_WIND
+	if (p_mm->get_bones_per_instance() > 1 && TreeWind3D::get_drawn_trees(p_mm, r_swaying)) {
+		return r_swaying;
+	}
+#endif
+	return _cell_records(p_mm).xforms;
+}
+
 void VegetationField3D::_fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
+	_write_cell(p_mm, p_mesh, p_xforms, p_customs);
+	if (asked_meshes.has(p_mesh->get_instance_id())) {
+		CellRecords &records = _keep_cell_records(p_mm);
+		records.xforms = p_xforms;
+		records.customs = p_customs;
+	}
+}
+
+void VegetationField3D::_write_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
 #ifdef VEGETATION_HAS_TREE_WIND
 	if (TreeWind3D::get_mesh_bone_count(p_mesh) > 0) {
 		TreeWind3D::fill_rest(p_mm, p_mesh, p_xforms, p_customs);
@@ -9533,9 +9596,12 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 		LocalVector<Transform3D> block_xforms;
 		LocalVector<Color> block_customs;
 		const bool block = _draw_block_records(mmi, block_xforms, block_customs);
-		const int count = block ? int(block_xforms.size()) : (mm->get_visible_instance_count() < 0 ? mm->get_instance_count() : mm->get_visible_instance_count());
+		LocalVector<Transform3D> swaying;
+		const LocalVector<Transform3D> &records = block ? block_xforms : _cell_transforms(mm, swaying);
+		const int visible = block ? -1 : mm->get_visible_instance_count();
+		const int count = visible >= 0 ? MIN(visible, int(records.size())) : int(records.size());
 		for (int i = 0; i < count; i++) {
-			const Transform3D t = gx * (block ? block_xforms[i] : mm->get_instance_transform(i));
+			const Transform3D t = gx * records[i];
 			if (t.origin.distance_squared_to(p_center) > r2) {
 				continue;
 			}
@@ -9583,7 +9649,7 @@ Array VegetationField3D::get_trunks_near(const Vector3 &p_center, float p_radius
 			d["species"] = sv ? sv->x : -1;
 			d["variant"] = sv ? sv->y : -1;
 			d["basis"] = t.basis;
-			d["custom"] = custom ? (block ? block_customs[i] : mm->get_instance_custom_data(i)) : Color();
+			d["custom"] = custom ? (block ? block_customs[i] : _cell_records(mm).customs[i]) : Color();
 			// A seed from where it stands: the same tree gives the same number whichever cell draws it.
 			d["seed"] = int(hash_murmur3_one_32(uint32_t(key.x), hash_murmur3_one_32(uint32_t(key.z))) & 0x7fffffff);
 			res.push_back(d);
@@ -9889,7 +9955,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 			}
 		}
 	}
-		if (removal_dirty.has_area() && stream_jobs.is_empty()) {
+	if (removal_dirty.has_area() && stream_jobs.is_empty()) {
 		stream_setup.removals = plant_removals;
 		const Rect2 near = removal_dirty.grow(stream_setup.max_footprint + 0.5f);
 		for (const KeyValue<Vector2i, StreamTile *> &kv : stream_tiles) {
@@ -10156,7 +10222,7 @@ void VegetationField3D::_stream_update(double p_delta) {
 		// every tile comes out the same. The nearest first, and no block wider than it is far away: what the camera stands on
 		// comes a tile at a time, as a block shows nothing until its last tile is done.
 		int widest = 1;
-		while (widest < STREAM_BLOCK_MAX && int(missing.size()) > max_jobs * widest * widest) {
+		while (widest<STREAM_BLOCK_MAX &&int(missing.size())> max_jobs * widest * widest) {
 			widest *= 2;
 		}
 		HashSet<Vector2i> open;

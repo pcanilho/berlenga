@@ -2048,6 +2048,29 @@ Ref<ArrayMesh> TreeWind3D::_kit_mesh(const Rig &p_rig, bool p_plate) {
 	return m;
 }
 
+LocalVector<const TreeWind3D *> TreeWind3D::live;
+
+bool TreeWind3D::get_drawn_trees(const Ref<MultiMesh> &p_multimesh, LocalVector<Transform3D> &r_transforms) {
+	for (const TreeWind3D *wind : live) {
+		for (const Target &t : wind->targets) {
+			if (t.multimesh != p_multimesh || t.buffer.size() < int64_t(t.placements.size()) * t.bones * RECORD_FLOATS) {
+				continue;
+			}
+			r_transforms.resize(t.placements.size());
+			const float *f = t.buffer.ptr();
+			for (Transform3D &x : r_transforms) {
+				x.basis.rows[0] = Vector3(f[0], f[1], f[2]);
+				x.basis.rows[1] = Vector3(f[4], f[5], f[6]);
+				x.basis.rows[2] = Vector3(f[8], f[9], f[10]);
+				x.origin = Vector3(f[3], f[7], f[11]);
+				f += size_t(t.bones) * RECORD_FLOATS;
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
 // Writes an instance's pose now (after a break), so the frame never shows the part twice.
 void TreeWind3D::_collapse(Target &r_target, int p_instance, const Transform3D &p_world) {
 	const Transform3D &placement = r_target.placements[p_instance];
@@ -4425,8 +4448,10 @@ void TreeWind3D::_bind_methods() {
 }
 
 TreeWind3D::TreeWind3D() {
+	live.push_back(this);
 }
 
 TreeWind3D::~TreeWind3D() {
+	live.erase(this);
 	_blast_wait_all();
 }
