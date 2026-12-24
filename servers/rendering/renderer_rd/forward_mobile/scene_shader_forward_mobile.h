@@ -160,7 +160,9 @@ public:
 				uint32_t page_feedback : 1; // This draw's turn to ask for pages (PageFeedbackRD).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
 				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
-				uint32_t padding_3 : 18;
+				uint32_t sss_specular_only : 1; // Skin's reflections, without the light its blur spreads (_process_sss()).
+				uint32_t sss_diffuse_only : 1; // Skin's light to blur, its strength in the alpha.
+				uint32_t padding_3 : 16;
 			};
 		};
 	};

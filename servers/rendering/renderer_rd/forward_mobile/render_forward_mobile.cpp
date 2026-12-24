@@ -59,6 +59,11 @@
 
 using namespace RendererSceneRenderImplementation;
 
+// get_sss_fb()'s targets: 16-bit floats, whatever the main color's format, for the strength's sign and dark skin.
+static constexpr RD::DataFormat SSS_DIFFUSE_FORMAT = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+static constexpr uint32_t SSS_DIFFUSE_USAGE = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+static constexpr uint32_t SSS_DIFFUSE_MSAA_USAGE = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+
 RendererRD::ForwardID RenderForwardMobile::ForwardIDStorageMobile::allocate_forward_id(RendererRD::ForwardIDType p_type) {
 	int32_t index = -1;
 	for (uint32_t i = 0; i < forward_id_allocators[p_type].allocations.size(); i++) {
@@ -222,6 +227,31 @@ RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForw
 	passes.push_back(pass);
 
 	return FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, passes, render_buffers->get_view_count());
+}
+
+RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForwardMobile::get_sss_fb() {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+
+	const uint32_t view_count = render_buffers->get_view_count();
+	const bool use_msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+	const Size2i size = render_buffers->get_internal_size();
+	const RID diffuse = render_buffers->create_texture(RB_SCOPE_MOBILE, RB_TEX_SSS_DIFFUSE, SSS_DIFFUSE_FORMAT, SSS_DIFFUSE_USAGE, RD::TEXTURE_SAMPLES_1, size, view_count);
+
+	Vector<RID> textures;
+	RD::FramebufferPass pass;
+	pass.color_attachments.push_back(0);
+	pass.depth_attachment = 1;
+	if (use_msaa) {
+		textures.push_back(render_buffers->create_texture(RB_SCOPE_MOBILE, RB_TEX_SSS_DIFFUSE_MSAA, SSS_DIFFUSE_FORMAT, SSS_DIFFUSE_MSAA_USAGE, render_buffers->get_texture_samples(), size, view_count, 1, true, true));
+		textures.push_back(render_buffers->get_depth_msaa());
+		textures.push_back(diffuse);
+		pass.resolve_attachments.push_back(2);
+	} else {
+		textures.push_back(diffuse);
+		textures.push_back(render_buffers->get_depth_texture());
+	}
+
+	return FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, Vector<RD::FramebufferPass>({ pass }), view_count);
 }
 
 RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForwardMobile::get_motion_vectors_fb() {
@@ -1065,15 +1095,51 @@ void RenderForwardMobile::environment_set_ssao_quality(RSE::EnvironmentSSAOQuali
 	}
 }
 
+void RenderForwardMobile::_ensure_ss_effects() {
+	if (!ss_effects) {
+		ss_effects = memnew(RendererRD::SSEffects);
+		ss_effects->ssao_set_quality(ssao_quality.quality, ssao_quality.half_size, ssao_quality.adaptive_target, ssao_quality.blur_passes, ssao_quality.fadeout_from, ssao_quality.fadeout_to);
+		ss_effects->sss_set_quality(sss_settings.quality);
+		ss_effects->sss_set_scale(sss_settings.scale, sss_settings.depth_scale);
+	}
+}
+
+void RenderForwardMobile::sub_surface_scattering_set_quality(RSE::SubSurfaceScatteringQuality p_quality) {
+	ERR_FAIL_COND(p_quality < RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED || p_quality > RSE::SUB_SURFACE_SCATTERING_QUALITY_HIGH);
+	sss_settings.quality = p_quality;
+	if (ss_effects) {
+		ss_effects->sss_set_quality(p_quality);
+	}
+}
+
+void RenderForwardMobile::sub_surface_scattering_set_scale(float p_scale, float p_depth_scale) {
+	sss_settings.scale = p_scale;
+	sss_settings.depth_scale = p_depth_scale;
+	if (ss_effects) {
+		ss_effects->sss_set_scale(p_scale, p_depth_scale);
+	}
+}
+
+// Blurs the light under skin (Jimenez et al. 2015, "Separable Subsurface Scattering", as Forward+), which get_sss_fb()
+// holds apart from the reflections: the split lighting of Unity HDRP's forward materials.
+void RenderForwardMobile::_process_sss(RenderDataRD *p_render_data) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	_ensure_ss_effects();
+
+	RENDER_TIMESTAMP("Process Subsurface Scattering");
+	RD::get_singleton()->draw_command_begin_label("Process Subsurface Scattering");
+	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+		ss_effects->sub_surface_scattering(rb, rb->get_texture_slice(RB_SCOPE_MOBILE, RB_TEX_SSS_DIFFUSE, v, 0), rb->get_depth_texture(v), p_render_data->scene_data->cam_projection, rb->get_internal_size(), rb->get_render_size());
+	}
+	RD::get_singleton()->draw_command_end_label();
+}
+
 void RenderForwardMobile::_process_ssao(RenderDataRD *p_render_data) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	Ref<RenderBufferDataForwardMobile> rb_data = rb->get_custom_data(RB_SCOPE_MOBILE);
 	ERR_FAIL_COND(rb_data.is_null());
 
-	if (!ss_effects) {
-		ss_effects = memnew(RendererRD::SSEffects);
-		ss_effects->ssao_set_quality(ssao_quality.quality, ssao_quality.half_size, ssao_quality.adaptive_target, ssao_quality.blur_passes, ssao_quality.fadeout_from, ssao_quality.fadeout_to);
-	}
+	_ensure_ss_effects();
 
 	RENDER_TIMESTAMP("Process SSAO");
 	RD::get_singleton()->draw_command_begin_label("Process SSAO");
@@ -1300,6 +1366,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	bool resolve_depth_buffer = (use_msaa && has_depth_texture_override); // We'll check more conditions later.
 	bool using_ssao = false; // Decided with the render buffers below.
 	bool using_screen_space_shadows = false;
+	bool using_sss = false; // The same.
 
 	bool ce_has_post_opaque = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE, p_render_data);
 	bool ce_has_pre_transparent = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
@@ -1460,6 +1527,15 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			using_subpass_post_process = false;
 			scene_shader.enable_depth_shader_group();
 			global_pipeline_data_required.use_depth_prepass = true;
+		}
+
+		// The light under skin, drawn apart and blurred after the opaque pass.
+		using_sss = scene_state.used_sss && sss_settings.quality != RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED && (!use_msaa || supports_depth_resolve) && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED && screen_size.x >= 8 && screen_size.y >= 8;
+		if (using_sss) {
+			merge_transparent_pass = false;
+			using_subpass_post_process = false;
+			resolve_depth_buffer = resolve_depth_buffer || use_msaa;
+			global_pipeline_data_required.use_sss = true;
 		}
 
 		if (using_subpass_post_process) {
@@ -1826,6 +1902,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, rp_uniform_set, base_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, !is_reflection_probe);
 			render_list_params.framebuffer_format = fb_format;
 			render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
+			render_list_params.sss_split = using_sss;
 
 			_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
 		}
@@ -1882,6 +1959,31 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 			RD::get_singleton()->draw_command_end_label(); // Render 3D Pass / Render Reflection Probe Pass
 
+			// The light under skin is added back in the transparent pass, unless something reads the picture before it.
+			bool add_sss_light = using_sss;
+			if (using_sss) {
+				RD::get_singleton()->draw_command_begin_label("Render Subsurface Light");
+
+				RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, rp_uniform_set, base_specialization, false, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count);
+				render_list_params.sss_diffuse = true;
+				BitField<RD::DrawFlags> sss_draw_flags = RD::DRAW_CLEAR_COLOR_0;
+				if (use_msaa) {
+					sss_draw_flags.set_flag(RD::DRAW_IGNORE_COLOR_1); // The resolve's target.
+				}
+				_render_list_with_draw_list(&render_list_params, rb_data->get_sss_fb(), sss_draw_flags, { Color(0, 0, 0, 0) }, 0.0f, 0, p_render_data->render_region);
+
+				RD::get_singleton()->draw_command_end_label();
+
+				_process_sss(p_render_data);
+
+				if (ce_has_pre_transparent || scene_state.used_screen_texture) {
+					add_sss_light = false;
+					draw_list = RD::get_singleton()->draw_list_begin(framebuffer, use_msaa ? RD::DRAW_IGNORE_COLOR_1 : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, p_render_data->render_region);
+					copy_effects->add_to_drawlist(draw_list, fb_format, rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_SSS_DIFFUSE), rb->get_view_count(), screen_size, p_render_data->render_region);
+					RD::get_singleton()->draw_list_end();
+				}
+			}
+
 			// rendering effects
 			if (ce_has_pre_transparent) {
 				_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
@@ -1910,7 +2012,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				}
 			}
 
-			if (render_list[RENDER_LIST_ALPHA].element_info.size() > 0) {
+			if (render_list[RENDER_LIST_ALPHA].element_info.size() > 0 || add_sss_light) {
 				RD::get_singleton()->draw_command_begin_label("Render Transparent Pass");
 				RENDER_TIMESTAMP("Render Transparent");
 
@@ -1924,6 +2026,9 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
 
 				draw_list = RD::get_singleton()->draw_list_begin(framebuffer, use_msaa ? RD::DRAW_IGNORE_COLOR_1 : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, p_render_data->render_region, breadcrumb);
+				if (add_sss_light) {
+					copy_effects->add_to_drawlist(draw_list, fb_format, rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_SSS_DIFFUSE), rb->get_view_count(), screen_size, p_render_data->render_region);
+				}
 				_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
 				RD::get_singleton()->draw_list_end();
 
@@ -3207,6 +3312,7 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 	if (p_render_list == RENDER_LIST_OPAQUE) {
 		scene_state.used_screen_texture = false;
 		scene_state.used_depth_texture = false;
+		scene_state.used_sss = false;
 		scene_state.used_lightmap = false;
 	}
 	uint32_t lightmap_captures_used = 0;
@@ -3398,6 +3504,9 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					scene_state.used_opaque_stencil = true;
 				}
+				if (surf->has_split_lighting() && !force_alpha) {
+					scene_state.used_sss = true;
+				}
 
 			} else if (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) {
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW) {
@@ -3541,8 +3650,18 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		if (inst->instance_count == 0) {
 			continue;
 		}
+		if (p_params->sss_diffuse && !surf->has_split_lighting()) {
+			continue;
+		}
 
 		SceneShaderForwardMobile::ShaderSpecialization pipeline_specialization = p_params->base_specialization;
+		if (p_params->sss_diffuse) {
+			pipeline_specialization.sss_diffuse_only = true;
+			pipeline_specialization.float_color_dither = false;
+			pipeline_specialization.use_material_debanding = false;
+		} else {
+			pipeline_specialization.sss_specular_only = p_params->sss_split && surf->has_split_lighting();
+		}
 		pipeline_specialization.multimesh = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH);
 		pipeline_specialization.multimesh_format_2d = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
 		pipeline_specialization.multimesh_has_color = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
@@ -4107,6 +4226,14 @@ void RenderForwardMobile::_geometry_instance_add_surface_with_material(GeometryI
 
 	sdcache->owner = ginstance;
 
+	if (flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE) {
+		for (GeometryInstanceSurfaceDataCache *under = ginstance->surface_caches; under; under = under->next) {
+			if (under->surface_index == p_surface) {
+				under->flags |= GeometryInstanceSurfaceDataCache::FLAG_COVERED_BY_OPAQUE_PASS;
+			}
+		}
+	}
+
 	sdcache->next = ginstance->surface_caches;
 	ginstance->surface_caches = sdcache;
 
@@ -4477,6 +4604,33 @@ static RD::FramebufferFormatID _get_depth_prepass_framebuffer_format_for_pipelin
 	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, passes, p_view_count);
 }
 
+// The format of RenderBufferDataForwardMobile::get_sss_fb().
+static RD::FramebufferFormatID _get_sss_framebuffer_format_for_pipeline(bool p_can_be_storage, RD::TextureSamples p_samples, uint32_t p_view_count) {
+	const bool multisampling = p_samples > RD::TEXTURE_SAMPLES_1;
+	Vector<RD::AttachmentFormat> attachments;
+	RD::AttachmentFormat attachment;
+	attachment.samples = p_samples;
+	attachment.format = SSS_DIFFUSE_FORMAT;
+	attachment.usage_flags = multisampling ? SSS_DIFFUSE_MSAA_USAGE : SSS_DIFFUSE_USAGE;
+	attachments.push_back(attachment);
+
+	attachment.format = RenderSceneBuffersRD::get_depth_format(false, multisampling, p_can_be_storage);
+	attachment.usage_flags = RenderSceneBuffersRD::get_depth_usage_bits(false, multisampling, p_can_be_storage);
+	attachments.push_back(attachment);
+
+	RD::FramebufferPass pass;
+	pass.color_attachments.push_back(0);
+	pass.depth_attachment = 1;
+	if (multisampling) {
+		attachment.samples = RD::TEXTURE_SAMPLES_1;
+		attachment.format = SSS_DIFFUSE_FORMAT;
+		attachment.usage_flags = SSS_DIFFUSE_USAGE;
+		attachments.push_back(attachment);
+		pass.resolve_attachments.push_back(2);
+	}
+	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, Vector<RD::FramebufferPass>({ pass }), p_view_count);
+}
+
 static RD::FramebufferFormatID _get_reflection_probe_color_framebuffer_format_for_pipeline(bool p_storage) {
 	RD::AttachmentFormat attachment;
 	thread_local Vector<RD::AttachmentFormat> attachments;
@@ -4589,6 +4743,18 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 						_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 					}
 				}
+			}
+		}
+	}
+
+	if (p_global.use_sss && p_surface.uses_opaque && p_surface.shader->uses_sss) {
+		for (uint32_t view_count = 1; view_count <= (multiview_enabled ? 2u : 1u); view_count++) {
+			pipeline_key.framebuffer_format_id = _get_sss_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), view_count);
+			pipeline_key.version = view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
+			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+			if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
+				pipeline_key.version = view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
+				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 			}
 		}
 	}
@@ -4796,6 +4962,9 @@ RenderForwardMobile::RenderForwardMobile() {
 	}
 
 	color_format = _choose_color_format();
+	sss_settings.quality = RSE::SubSurfaceScatteringQuality(int(GLOBAL_GET("rendering/environment/subsurface_scattering/subsurface_scattering_quality")));
+	sss_settings.scale = GLOBAL_GET("rendering/environment/subsurface_scattering/subsurface_scattering_scale");
+	sss_settings.depth_scale = GLOBAL_GET("rendering/environment/subsurface_scattering/subsurface_scattering_depth_scale");
 	sky.set_texture_format(_render_buffers_get_map_color_format());
 
 	String defines;

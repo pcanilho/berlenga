@@ -43,6 +43,8 @@
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
 #define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
+#define RB_TEX_SSS_DIFFUSE SNAME("sss_diffuse")
+#define RB_TEX_SSS_DIFFUSE_MSAA SNAME("sss_diffuse_msaa")
 
 class ClusterBuilderRD;
 class ClusterBuilderSharedDataRD;
@@ -103,6 +105,8 @@ private:
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
 
 		RID get_motion_vectors_fb();
+		// Split lighting: the light under skin (its strength in the alpha), tested against the main pass's depth.
+		RID get_sss_fb();
 		// The camera's depth prepass (screen-space ambient occlusion): the main pass's depth buffer, resolved into the
 		// single-sample depth texture when MSAA is on.
 		RID get_depth_prepass_fb();
@@ -161,6 +165,8 @@ private:
 		uint32_t element_offset = 0;
 		uint32_t subpass = 0;
 		bool use_material_feedback = false;
+		bool sss_split = false; // PASS_MODE_COLOR: surfaces with split lighting draw their reflections only
+		bool sss_diffuse = false; // only those surfaces, and the rest of their light
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, RID p_render_pass_uniform_set, SceneShaderForwardMobile::ShaderSpecialization p_base_specialization, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -365,6 +371,7 @@ private:
 		bool used_depth_texture = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_sss = false; // an opaque surface with split lighting is in view
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -536,13 +543,21 @@ protected:
 	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
 	bool _process_screen_space_shadows(RenderDataRD *p_render_data);
 
+	struct {
+		RSE::SubSurfaceScatteringQuality quality = RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED;
+		float scale = 0.05;
+		float depth_scale = 0.01;
+	} sss_settings;
+	void _ensure_ss_effects();
+	void _process_sss(RenderDataRD *p_render_data);
+
 	virtual void environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override;
 	virtual void environment_set_ssil_quality(RSE::EnvironmentSSILQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) override {}
 	virtual void environment_set_ssr_half_size(bool p_half_size) override {}
 	virtual void environment_set_ssr_roughness_quality(RSE::EnvironmentSSRRoughnessQuality p_quality) override {}
 
-	virtual void sub_surface_scattering_set_quality(RSE::SubSurfaceScatteringQuality p_quality) override {}
-	virtual void sub_surface_scattering_set_scale(float p_scale, float p_depth_scale) override {}
+	virtual void sub_surface_scattering_set_quality(RSE::SubSurfaceScatteringQuality p_quality) override;
+	virtual void sub_surface_scattering_set_scale(float p_scale, float p_depth_scale) override;
 
 	/* Geometry instance */
 
@@ -587,6 +602,7 @@ protected:
 			FLAG_USES_DOUBLE_SIDED_SHADOWS = 32768,
 			FLAG_USES_PARTICLE_TRAILS = 65536,
 			FLAG_USES_STENCIL = 131072,
+			FLAG_COVERED_BY_OPAQUE_PASS = 262144, // a next pass or overlay writes the same pixels: no split lighting
 		};
 
 		union {
@@ -633,6 +649,9 @@ protected:
 		bool color_ready = false;
 		SceneShaderForwardMobile::MaterialData *get_color_material() const { return color_ready ? color_material : material; }
 		SceneShaderForwardMobile::ShaderData *get_color_shader() const { return color_ready ? color_material->shader_data : shader; }
+		// Drawn in two parts where the light under the surface is blurred (_process_sss()). A second draw would count twice
+		// in the stencil, and shine through a next pass on the same pixels.
+		bool has_split_lighting() const { return (flags & (FLAG_USES_SUBSURFACE_SCATTERING | FLAG_PASS_OPAQUE | FLAG_USES_STENCIL | FLAG_COVERED_BY_OPAQUE_PASS)) == (FLAG_USES_SUBSURFACE_SCATTERING | FLAG_PASS_OPAQUE) && !color_ready; }
 		RID get_color_uniform_set() const { return color_ready ? color_material->uniform_set : material_uniform_set; }
 
 		// The camera's lists: this draw's turn to write texture streaming and page feedback (PageFeedbackRD::is_turn()).
@@ -817,6 +836,7 @@ public:
 				uint32_t use_ldr_render_target : 1;
 				uint32_t use_transparent_render_target : 1; // in the alpha color format
 				uint32_t use_depth_prepass : 1; // screen-space ambient occlusion
+				uint32_t use_sss : 1; // the light under skin, in its own target for the blur
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
 			};
 		};
