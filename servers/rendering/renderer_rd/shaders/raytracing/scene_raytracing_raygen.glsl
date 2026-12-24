@@ -302,6 +302,28 @@ bool russian_roulette_survives(uint p_next_bounce, inout PathState ps) {
 	return true;
 }
 
+// rendering/pathtracing/bounce_ray_rate: how many of every 64 samples go on past the camera's hit (64: all).
+uint rt_bounce_rate_window() {
+	return uint(get_rt_param(RT_PARAM_BOUNCE_RATE) * 64.0 + 0.5);
+}
+
+// Whether this pixel's path goes on past the camera's hit this frame. The pixels of an 8x8 block are ranked along a
+// quadtree whose every level is shuffled (Owen scrambling of a Z order; Ahmed and Wonka, "Screen-Space Blue-Noise
+// Diffusion of Monte Carlo Sampling Error via Hierarchical Ordering of Pixels", SIGGRAPH Asia 2020), and a window over
+// the ranks moves on by its own length each frame. So a rate of 3/4 leaves out one pixel of every 2x2, 1/2 traces one of
+// its diagonals, and over 8 frames, after which the shuffle changes, every pixel is traced at the rate exactly.
+bool rt_bounce_traced(uvec2 p_pixel, uint p_index, uint p_window) {
+	uint rank = 0u;
+	for (uint level = 0u; level < 3u; level++) {
+		const uvec2 cell = p_pixel >> level;
+		const uint key = pcg_hash(pcg_hash(pcg_hash((cell.x >> 1u) + level * 0x9e3779b9u) + (cell.y >> 1u)) + (p_index >> 3u));
+		const uint diagonal = ((cell.x ^ cell.y) & 1u) ^ (key & 1u);
+		const uint side = (cell.y & 1u) ^ ((key >> (1u + diagonal)) & 1u);
+		rank = (rank << 2u) | (diagonal << 1u) | side;
+	}
+	return ((rank + (p_index & 7u) * (64u - p_window)) & 63u) < p_window;
+}
+
 #ifdef DLSS_RR_ENABLED
 // Maximum number of mirrors followed, including the primary one.
 #define DLSS_RR_REPLACEMENT_MAX_MIRRORS 2u
@@ -2283,7 +2305,7 @@ void main() {
 		// Set at a scattering event in water, whose sky rt_water_sky_direct() counted: the path's own way to the sky
 		// from there (out through the surface, then a miss) adds nothing. Cleared by any other surface.
 		bool rt_sky_nee_open = false;
-		bool vr_stop = false; // variable rate: this sample's diffuse bounce is skipped
+		bool vr_stop = false; // this sample ends at the camera's hit (variable rate of the reuse, or bounce_ray_rate)
 #ifdef RT_DEBUG_ENABLED
 #define RT_PQ_DEBUG_LAYERS debug_tlayers
 #else
@@ -2962,6 +2984,18 @@ void main() {
 					debug_tlayers = peel_hits;
 				}
 #endif
+			}
+
+			// rendering/pathtracing/bounce_ray_rate: only a share of the samples go on past the camera's hit, their light
+			// divided by it, and the others keep what the hit itself received. Not behind a mirror or clear glass, whose
+			// next surface is what the pixel shows, nor in the radiance cache's training pixels, which keep the light
+			// they find for others, nor with the indirect light reuse, which has a rate of its own (rt_ir_rate()).
+			if (camera_segment && !opaque_terminated && !ir_allowed && !is_singular_path(ps.packed_bounces_flags)) {
+				const uint window = rt_bounce_rate_window();
+				if (window < 64u && !(rt_rc_enabled() && rt_rc_is_training_pixel(pixel))) {
+					vr_stop = !rt_bounce_traced(pixel, frame_index * samples_per_pixel + sample_idx, window);
+					ps.throughput *= 64.0 / float(window);
+				}
 			}
 
 			// A path that may take a hybrid shift goes on past x2 without Russian roulette, so the density it reached x3
