@@ -1,11 +1,10 @@
 # Buffers read back beside the frame
 
-24 Dec 2026. A raster walk through the valley on the 4090 had clusters of long frames, with 40 to 80 ms in one step of the
-main thread. The step changed: footprints, weather, ground cover, or what follows the draw. The same pattern came up in the
-cloud with a test driver that pretends a frame takes the card 37 ms: 58 of 1,200 walked frames were over twice the median,
-and some 170 waits of 37 to 93 ms fell in the walk.
+24 Dec 2026. Looking for the long frames of a raster walk through the valley on the 4090, a cloud walk with a test driver that
+pretends a frame takes the card 37 ms showed waits of 37 to 145 ms on the main thread, in a different node each time. Whether
+they are the 4090's long frames too is open: its logs have no trace of waits yet (`BERLENGA_GPU_WAIT_MS=5` gives one).
 
-## Cause
+## Cause of the waits
 A mesh made on a worker thread is read back by whoever needs its triangles: the plant generators, the world cache as it
 saves, a cut stalk. The engine keeps no copy on the processor (only for four frames after it was made, and 4 MB in all:
 [phone-wake-freezes](phone-wake-freezes.md)). `RenderingDevice::buffers_get_data()` put the copy into the frame's commands,
@@ -33,6 +32,12 @@ sends new meshes and textures to the card that way (transfer workers, from Godot
 - **Direct3D 12 without enhanced barriers** keeps the old way: it moves a buffer between states to copy it, which a copy queue
   can't do.
 - **Textures** are not covered: a texture belongs to one layout at a time, and the graph moves it between them.
+
+## Measured
+Cloud, that test driver, plants coming in during the shot, two walks each: waits over 5 ms for these reads 274 and 270 (68 ms
+each, 18 s in all) the old way, 63 and 90 (15 ms each, about 1 s) beside the frame. Lavapipe has a single queue; a card with a
+queue for copies should wait less. The timed frames show no fewer long ones, as the old way's reads fell before the
+timing began. With all plants in before the walk there is one read, and no difference.
 
 ## Other ways
 - An asynchronous read (`buffer_get_data_async`) costs the caller two or three frames for each mesh. The world cache reads
