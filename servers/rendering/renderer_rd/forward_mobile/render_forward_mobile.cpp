@@ -1370,6 +1370,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	// What this view draws with: its world's surfaces compile their pipelines for it (_pipeline_data_for()).
 	WorldPipelineData &world_pipelines = world_pipeline_data[render_scenario];
+	uint32_t color_passes = 0;
+	bool draws_as_root = false;
 	PipelineVRS pipeline_vrs = PIPELINE_VRS_NONE;
 	if (_vrs_resolves_depth(rb)) {
 		pipeline_vrs = PIPELINE_VRS_DEPTH_RESOLVE;
@@ -1612,18 +1614,14 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 		hdr_render_target = RendererRD::TextureStorage::get_singleton()->render_target_is_using_hdr(rb->get_render_target());
 		const PipelineTarget pipeline_target = hdr_render_target ? PIPELINE_TARGET_HDR : (p_render_data->transparent_bg ? PIPELINE_TARGET_ALPHA : PIPELINE_TARGET_LDR);
-		uint32_t color_passes = _pipeline_color_pass(using_subpass_post_process, pipeline_target, pipeline_vrs);
+		color_passes = _pipeline_color_pass(using_subpass_post_process, pipeline_target, pipeline_vrs);
 		if (global_surface_data.screen_texture_used || global_surface_data.depth_texture_used) {
 			// Just called to create the framebuffer since we know we will need it later.
 			rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS);
 			color_passes |= _pipeline_color_pass(false, pipeline_target, pipeline_vrs);
 		}
 		world_pipelines.required.color_passes |= color_passes;
-		if (pipeline_target == root_pipeline_target) {
-			// Meshes that load before anything of theirs is drawn compile for what draws to the screen.
-			root_color_passes = root_color_passes_drawn ? (root_color_passes | color_passes) : color_passes;
-			root_color_passes_drawn = true;
-		}
+		draws_as_root = pipeline_target == root_pipeline_target;
 	} else {
 		ERR_FAIL(); //bug?
 	}
@@ -1674,6 +1672,17 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	if (scene_state.used_lightmap) {
 		world_pipelines.required.use_lightmaps = true;
+	}
+
+	if (draws_as_root) {
+		// Meshes that load before anything of theirs is drawn compile for what draws to the screen.
+		if (!root_pipeline_data_drawn) {
+			root_pipeline_data.color_passes = 0;
+			root_pipeline_data_drawn = true;
+		}
+		color_passes |= root_pipeline_data.color_passes;
+		root_pipeline_data.key |= world_pipelines.required.key;
+		root_pipeline_data.color_passes = color_passes; // Not those of its world's views in other formats.
 	}
 
 	_update_dirty_geometry_pipelines();
@@ -5124,8 +5133,11 @@ RenderForwardMobile::GlobalPipelineData RenderForwardMobile::_pipeline_data_for(
 	const WorldPipelineData *world = p_scenario.is_valid() ? world_pipeline_data.getptr(p_scenario) : nullptr;
 	if (world) {
 		data.key |= world->required.key;
-	} else {
-		data.color_passes = root_color_passes; // Nothing has drawn it yet.
+	}
+	// No view has drawn it yet, at most a reflection probe. (A world that holds nothing at all is having its first view
+	// drawn right now, which adds its needs before it draws.)
+	if (data.color_passes == 0 && (world == nullptr || world->required.use_reflection_probes)) {
+		data.key |= root_pipeline_data.key;
 	}
 	return data;
 }
@@ -5376,7 +5388,7 @@ RenderForwardMobile::RenderForwardMobile() {
 	// Only update these from the project setting at init time.
 	const bool root_hdr_render_target = GLOBAL_GET("rendering/viewport/hdr_2d");
 	root_pipeline_target = root_hdr_render_target ? PIPELINE_TARGET_HDR : PIPELINE_TARGET_LDR;
-	root_color_passes = _pipeline_color_pass(true, root_pipeline_target, PIPELINE_VRS_NONE);
+	root_pipeline_data.color_passes = _pipeline_color_pass(true, root_pipeline_target, PIPELINE_VRS_NONE);
 
 	_mm_cull_init();
 	// Heavy meshes in a fixed budget (docs/ideas/mobile-mesh-streaming.md). The editor edits and bakes them whole.

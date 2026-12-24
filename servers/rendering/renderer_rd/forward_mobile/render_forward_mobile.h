@@ -980,8 +980,10 @@ public:
 	};
 	HashMap<RID, WorldPipelineData> world_pipeline_data; // By scenario.
 	PipelineTarget root_pipeline_target = PIPELINE_TARGET_LDR;
-	uint32_t root_color_passes = 0; // Of the views in the main viewport's format, a guess until one has drawn.
-	bool root_color_passes_drawn = false;
+	// What the views in the main viewport's format draw with, for meshes and worlds that nothing has drawn yet. Its color
+	// passes are a guess until such a view has drawn.
+	GlobalPipelineData root_pipeline_data = {};
+	bool root_pipeline_data_drawn = false;
 	GlobalPipelineData _pipeline_data_for(RID p_scenario) const;
 	// The bake pass's framebuffer format (material_bake_prepare()), for the pipelines of materials writing BAKE_OUTPUT.
 	RD::FramebufferFormatID material_bake_framebuffer_format = RD::INVALID_ID;

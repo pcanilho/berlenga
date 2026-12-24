@@ -59,7 +59,8 @@ Those two rows were about half of all the time spent building pipelines.
 - Now each world (scenario) keeps the color passes its own views have drawn with, as exact combinations of format,
   post-process subpass and rate image, and only its own surfaces compile for them. Lightmaps, reflection probes, stereo,
   the depth prepass and skin are per world too. Shadow formats and page bakes stay shared.
-- A mesh that loads before its world has drawn compiles for the views in the main viewport's format.
+- A mesh that loads before anything has drawn it, or into a world that no view has drawn, compiles for all that the
+  views in the main viewport's format need: their color passes, depth prepass, skin, lightmaps and stereo.
 - Methods: Unreal's PSO precaching counts precached pipelines against used ones (`stat PSOPrecache`,
   [5.9 docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine)), and Epic
   names the ones nobody uses as its cost: 30,000 compiled for 10,000 used in a Fortnite match (link in

@@ -40,6 +40,7 @@
 #include "core/string/string_builder.h"
 #include "core/templates/hash_set.h"
 #include "core/version.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
 
@@ -608,6 +609,7 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 		// (GLSL to SPIR-V), the source and SPIR-V sizes, and the time to make the driver's binary from it.
 		static const bool compile_log = OS::get_singleton()->has_environment("SHADER_COMPILE_LOG");
 		const uint64_t log_t0 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
+		perf_feature_add(PERF_SHADER_VARIANTS_COMPILED, 1);
 		Vector<String> variant_stage_sources = _build_variant_stage_sources(variant, p_data);
 		Vector<RD::ShaderStageSPIRVData> variant_stages = compile_stages(variant_stage_sources, dynamic_buffers, raster_set_layouts);
 		const uint64_t log_t1 = compile_log ? OS::get_singleton()->get_ticks_usec() : 0;
