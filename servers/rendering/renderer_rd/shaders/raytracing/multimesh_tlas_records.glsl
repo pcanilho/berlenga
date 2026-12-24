@@ -92,7 +92,8 @@ layout(push_constant, std430) uniform Params {
 	uint record_words; // 16, or 26 for partitioned write records.
 	uint row_offset; // Persistent instance rows before this frame's: added to every custom index.
 	uint group_base; // Of this dispatch, when the jobs' workgroups take several.
-	uint pad[3];
+	uint pose_word; // Where the per-record poses start in RecordTable: these copies have none.
+	uint pad[2];
 }
 params;
 
@@ -201,4 +202,5 @@ void main() {
 	}
 	// A rested row: its tile's slot (the hit finds the copy from the slot's first record and live list).
 	record_table.mm_records[r] = rest_variant ? job.entries[2] : copy;
+	record_table.mm_records[params.pose_word + r] = 0u;
 }

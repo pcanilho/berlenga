@@ -510,9 +510,18 @@ vec3 rt_prev_triangle_object_pos(GeometryData geom, uint p_primitive_id, vec2 p_
 	return bary.x * p0 + bary.y * p1 + bary.z * p2;
 }
 
+// A plant's pose moves its parts and its cage's tets on the GPU (plant_poses.glsl), so their entries name the pose, as
+// -2 - pose: how it moved since last frame is a trace space matrix, counted from the motion transforms' end.
+vec3 rt_posed_prev_world_pos(int p_motion_idx, vec3 p_world_pos) {
+	return (decode_prev_object_to_world(motion_transforms.length() + p_motion_idx + 1) * vec4(p_world_pos, 1.0)).xyz;
+}
+
 // Previous model matrix: compact motion entry if the instance moved, current transform otherwise.
 vec3 rt_prev_world_pos(uint p_geometry_idx, vec3 p_prev_obj_pos, mat4 p_object_to_world) {
 	int mi = motion_indices[p_geometry_idx];
+	if (mi <= -2) {
+		return rt_posed_prev_world_pos(mi, (p_object_to_world * vec4(p_prev_obj_pos, 1.0)).xyz);
+	}
 	mat4 prev_model = (mi >= 0) ? decode_prev_object_to_world(mi) : p_object_to_world;
 	return (prev_model * vec4(p_prev_obj_pos, 1.0)).xyz;
 }
@@ -523,7 +532,16 @@ vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 	GeometryData geom = geometries[geom_idx];
 	// A still, undeformed instance was where it is now: exact, and no world-to-object round trip
 	// (lavapipe's gl_WorldToObjectEXT is centimetres off on some instances, breaking motion vectors).
-	if (motion_indices[geom_idx] < 0 && (geom.flags & (FLAG_PROCEDURAL | FLAG_DEFORMED)) == 0u) {
+	int mi = motion_indices[geom_idx];
+	if (mi == -1 && (geom.flags & FLAG_CAGE_RECORD) != 0u && rt_rest_tiles.z != 0u) {
+		// A tet shared by the copies of a plant: the hit's record names its copy's pose.
+		uint64_t row = uint64_t(rt_rest_tiles.z) + uint64_t(uint(RT_INSTANCE_ID) - rt_cage_records.z);
+		mi -= int(Uint32Buffer((uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x)) + row * 4ul).v[0]);
+	}
+	if (mi <= -2) {
+		return rt_posed_prev_world_pos(mi, hit_pos);
+	}
+	if (mi < 0 && (geom.flags & (FLAG_PROCEDURAL | FLAG_DEFORMED)) == 0u) {
 		return hit_pos;
 	}
 	vec3 prev_obj_pos = (mat4(gl_WorldToObjectEXT) * vec4(hit_pos, 1.0)).xyz;
