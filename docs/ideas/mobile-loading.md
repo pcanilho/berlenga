@@ -20,26 +20,6 @@ what the device compiles.
    compiled with the editor's values. A phone has its own defaults for `texture_array_reflections` (one layer) and
    `force_lambert_over_burley`, so no scene shader baked on a PC was ever found on a phone.
 
-## Established methods
-
-- **A list from a play-through, shipped with the game**: Unreal's bundled PSO caches (`-logPSO`), Unity 6's
-  `GraphicsStateCollection`, Microsoft's Advanced Shader Delivery. Links and the path tracing twin of this list are in
-  [pipeline-precompilation.md](pipeline-precompilation.md), "A list shipped with the project".
-- **Shaders cooked with the target's settings**: Unreal cooks per shader platform with that platform's device
-  configuration, and Unity compiles per build target and quality tier. The editor's own values never reach the build.
-
-## Design
-
-- `--record-shaders` adds every shader source a launch uses to `rendering/shader_compiler/shader_cache/project_list`
-  (`res://shaders.bin`), merged with what is there and sorted. Source, not binaries: the list serves every platform and
-  survives an engine update. A shader that no longer compiles is left out of the bake. The file isn't exported.
-- The baker makes the listed shaders first, so what comes with them (an `instance_state()` pass, a sky's compute pass)
-  is baked as well.
-- `ShaderRD::setting_define()` writes a define that follows a project setting, on a line that also names the setting. The
-  baker asks for the preset's values (`EditorExportPreset::get_project_setting()`, feature overrides included) and swaps
-  those lines in the source and in both cache keys. A new setting that becomes a define must go through it.
-- Nothing changes for a launch: the lines hold the same defines as before, and a comment.
-
 ## On by default, and not silent (24 Dec)
 
 The first run on a real mid-range phone (Samsung A35, `examples/ship_harbour`) took 85 s to its first picture. The app had
@@ -62,6 +42,26 @@ missing), first 12 frames in software rendering (`SHADER_COMPILE_LOG=1`):
 
 The whole export took 16 to 22 s on four cores, 4 s without baking. A build server without a GPU runs the export in `xvfb-run` with lavapipe
 (`mesa-vulkan-drivers`).
+
+## Established methods
+
+- **A list from a play-through, shipped with the game**: Unreal's bundled PSO caches (`-logPSO`), Unity 6's
+  `GraphicsStateCollection`, Microsoft's Advanced Shader Delivery. Links and the path tracing twin of this list are in
+  [pipeline-precompilation.md](pipeline-precompilation.md), "A list shipped with the project".
+- **Shaders cooked with the target's settings**: Unreal cooks per shader platform with that platform's device
+  configuration, and Unity compiles per build target and quality tier. The editor's own values never reach the build.
+
+## Design
+
+- `--record-shaders` adds every shader source a launch uses to `rendering/shader_compiler/shader_cache/project_list`
+  (`res://shaders.bin`), merged with what is there and sorted. Source, not binaries: the list serves every platform and
+  survives an engine update. A shader that no longer compiles is left out of the bake. The file isn't exported.
+- The baker makes the listed shaders first, so what comes with them (an `instance_state()` pass, a sky's compute pass)
+  is baked as well.
+- `ShaderRD::setting_define()` writes a define that follows a project setting, on a line that also names the setting. The
+  baker asks for the preset's values (`EditorExportPreset::get_project_setting()`, feature overrides included) and swaps
+  those lines in the source and in both cache keys. A new setting that becomes a define must go through it.
+- Nothing changes for a launch: the lines hold the same defines as before, and a comment.
 
 ## What it does not cover
 
