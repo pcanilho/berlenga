@@ -26002,8 +26002,9 @@ vec3 plant_wind(vec3 wp, float h) {
 		vec3 tone = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
 		crown_tone = mix(vec3(1.0), tone, crown_tint_variation);
 	}
-	{
-		// Leaf flutter (TreeGenerator::_flutter_material).
+	if (!IN_RAY_TRACING) {
+		// Leaf flutter (TreeGenerator::_flutter_material). Not at a hit: traced leaves keep their shape (below), and it
+		// put VERTEX off the triangle hit.
 		vec3 fw = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float fh = max(fw.y - tree_root.y, 1.0);
 		// The wind's speed once per tree per frame (instance_state() below), else worked out here. A shoot under
