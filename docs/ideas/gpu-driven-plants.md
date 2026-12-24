@@ -835,8 +835,8 @@ up), and the shader follows the ground no further than that. A cell's or a block
 `docs/bench/plant_poses` replays the shader's pose on all 140 plants with random winds, presses, snow and distances and
 fails when a vertex leaves its box: change it with the shader.
 
-A field of 1,600 plants behind a wall: the picture is the same to the bit, the camera's triangles 383,000 to 258,000 after
-the occlusion test, the sun's cascades 4.12 to 2.89 and 6.36 to 3.62 million.
+A field of 1,600 plants behind a wall: the picture is the same to the bit, the camera's triangles 602,000 to 383,000 after
+the occlusion test, the sun's cascades 4.84 to 3.53 and 7.45 to 4.48 million (levels as of 24 Dec, bent poses too).
 
 ### Later: visibility buffer
 
