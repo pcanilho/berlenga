@@ -53,6 +53,9 @@ kept loops (docs/ideas/terrain-virtual-texture.md, "The ground shader's size") w
    includes test has to be put right after `#version` (`stage_defines`): among the material's other defines it comes too
    late, and simulated strands lost their fibres.
 
+6. The water's foam pattern (water_foam_shared.h) keeps its loops in hit shaders: the noise's octaves and the nine cells
+   around a point. Every place that reads the pattern paid for 81 copies of the noise. Raster shaders are as before.
+
 `rendering/terrain/material/compact_shader_loops` off drops the marks from the ground's code, for an A/B in one build.
 
 ## Measured in the cloud
@@ -70,6 +73,10 @@ RADV, offline, the frame's own variant (`tools/rt_shader_stats`):
 Leaving the fibre scattering out takes 5.3 and 5.7% of the instructions off two plain shader materials' hits (SPIR-V, all
 calls inlined, the frame's flags folded in). Path traced stills on lavapipe: a hair head 0 px different, simulated
 strands through a shader's HAIR outputs 666 px where two runs of the build before differ in 2,147.
+
+The foam's kept loops take the sea's hit shader from 190,872 to 158,334 instructions, 17% (SPIR-V, all calls inlined,
+the frame's flags folded in; its any-hit has no foam and stays at 40,316). A path traced storm sea on lavapipe: 146 of
+57,600 pixels differ, equal means.
 
 The vector reads of CUSTOM0-3 take about 4,600 more from the terrain's, measured apart. Path traced stills against the
 build before, same frame: 82.5 dB with the kept loops, 70.1 dB with the triangle read once too, equal means.
