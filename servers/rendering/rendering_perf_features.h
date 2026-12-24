@@ -44,6 +44,14 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_LIGHT_MEMORY,
 	PERF_RT_RADIANCE_CELLS_PERCENT, // Radiance cache cells written lately, of a sample of the table.
 	PERF_RT_RADIANCE_READY_PERCENT, // Of those, cells with samples enough for a path to end on.
+	// Ray traced GI under the rasterizer.
+	PERF_RT_GI_FRAMES, // Frames gathered, over the run.
+	PERF_RT_GI_FALLBACKS, // Frames that asked for it and kept the raster ambient light, over the run.
+	PERF_RT_GI_STAND_INS, // Of those gathered, with another shader variant while their own built.
+	PERF_RT_GI_BLOCKS, // Blocks of the picture that hold a surface with gathered light.
+	PERF_RT_GI_MISSING, // Blocks that hold a surface and no light.
+	PERF_RT_GI_FULL_PERCENT, // Of the lit ones, with a full history: these trace at the converged rate.
+	PERF_RT_GI_REFLECTION_BLOCKS, // Blocks smooth enough for a reflection ray.
 	// Rasterizer.
 	PERF_CULL_RECORDS, // MultiMesh records tested on the GPU, all views.
 	PERF_CULL_RECORDS_DRAWN, // Read back when the counters were last asked for.
@@ -79,6 +87,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_CULL = 1,
 	PERF_READBACK_RADIANCE = 2,
 	PERF_READBACK_PARTS = 4,
+	PERF_READBACK_RT_GI = 8,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -111,6 +120,13 @@ inline Dictionary perf_features_get() {
 		"rt_light_memory",
 		"rt_radiance_cells_percent",
 		"rt_radiance_ready_percent",
+		"rt_gi_frames",
+		"rt_gi_fallbacks",
+		"rt_gi_stand_ins",
+		"rt_gi_blocks",
+		"rt_gi_missing",
+		"rt_gi_full_percent",
+		"rt_gi_reflection_blocks",
 		"cull_records",
 		"cull_records_drawn",
 		"cull_jobs",
@@ -141,6 +157,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_RT_GI, std::memory_order_relaxed);
 	return counters;
 }
