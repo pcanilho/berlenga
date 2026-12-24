@@ -470,6 +470,7 @@ void Landscape3D::_measure_task(uint32_t p_index, void *p_userdata) {
 void Landscape3D::_occ_mark(int p_chunk) {
 	occluder_dirty = true;
 	vt_heights_dirty = true;
+	vt_ranges_stale = true;
 	if (occ_chunk_marked.size() != chunks.size()) {
 		occ_chunk_marked.resize_initialized(chunks.size());
 	}
@@ -5417,6 +5418,9 @@ void Landscape3D::_read_chunks(const LocalVector<int> &p_chunks) {
 }
 
 void Landscape3D::_wait_all() {
+	if (virtual_texture.is_valid()) {
+		virtual_texture->walk_finish(); // reads the heights
+	}
 	_cancel_blocks();
 	_cancel_miss();
 	_cancel_tiles();
@@ -6010,6 +6014,7 @@ bool Landscape3D::rebuild() {
 	}
 	chunks.resize(cw * ch);
 	vt_heights_dirty = true;
+	vt_ranges_stale = true;
 	_build_breaklines();
 	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src);
 	const bool streaming = stream_heights && gen && levels > COARSE + 1;
@@ -6283,6 +6288,7 @@ Landscape3D *Landscape3D::vt_owner = nullptr;
 // points round p_rect (one point past each edge, so a face across the edge counts), widened by the relief.
 void Landscape3D::_vt_fine_range(void *p_self, const Rect2 &p_rect, float &r_lo, float &r_hi, float *r_side_lo, float *r_side_hi, uint8_t &r_face) {
 	const Landscape3D *self = static_cast<const Landscape3D *>(p_self);
+	RWLockRead hl(self->heights_lock); // the pages' walk asks from a worker
 	const real_t sp = self->spacing;
 	const int x0 = CLAMP(int(Math::floor((p_rect.position.x - self->vt_grid_origin.x) / sp)), 0, self->gw - 1);
 	const int z0 = CLAMP(int(Math::floor((p_rect.position.y - self->vt_grid_origin.z) / sp)), 0, self->gh - 1);
@@ -6358,6 +6364,7 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 		}
 		virtual_texture->invalidate_all();
 	}
+	virtual_texture->walk_finish(); // it reads what is set here
 	virtual_texture->set_atlas_pages(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/cache_pages"));
 	virtual_texture->set_bake_budget(GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/bake_budget"));
 	virtual_texture->set_compress(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/compression"));
@@ -6377,7 +6384,14 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	// The scans' anisotropic filtering (the project's level, 2^n), within what the pages' borders allow.
 	virtual_texture->set_anisotropy(float(1 << CLAMP(GLOBAL_GET_CACHED(int, "rendering/textures/default_filters/anisotropic_filtering_level"), 0, 4)));
 	const Transform3D gx = get_global_transform();
-	vt_grid_origin = Vector3(gx.origin.x + origin.x, gx.origin.y, gx.origin.z + origin.y);
+	const Vector3 grid_origin(gx.origin.x + origin.x, gx.origin.y, gx.origin.z + origin.y);
+	const Vector2 vt_lift(gx.origin.y, MAX(cliff_relief, bank_relief));
+	if (vt_ranges_stale || grid_origin != vt_grid_origin || vt_lift != vt_ranges_lift) {
+		vt_ranges_stale = false;
+		vt_ranges_lift = vt_lift;
+		virtual_texture->ranges_changed();
+	}
+	vt_grid_origin = grid_origin;
 	// The world's plan from the chunk grid (fixed between rebuilds; the meshes' bounds move as LODs and tiles build,
 	// and a new plan drops every page), its height range from the bounds.
 	const AABB bounds = gx.xform(get_aabb());
@@ -6385,7 +6399,6 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	const AABB world(Vector3(gx.origin.x + origin.x, bounds.position.y, gx.origin.z + origin.y), Vector3(cw * grid_cs, bounds.size.y, ch * grid_cs));
 	// The chunks' height ranges, read again once heights streamed in or were edited (every 30 frames at most: it walks
 	// every chunk), widened by the relief the mesh carries (cliff and bank relief, terracettes).
-	const Vector2 vt_lift(gx.origin.y, MAX(cliff_relief, bank_relief));
 	if (vt_heights_frame == 0 || ((vt_heights_dirty || vt_lift != vt_heights_lift) && frame - vt_heights_frame >= 30)) {
 		vt_heights_frame = frame;
 		vt_heights_dirty = false;
@@ -6474,8 +6487,9 @@ void Landscape3D::_update_page_shader(bool p_path_traced) {
 		HashMap<Vector2i, int> need; // each chunk's most lasting need in this readback
 		const real_t cs = chunk_quads * spacing;
 		Vector3i reports;
-		for (uint64_t r : virtual_texture->get_ground_reports()) {
-			reports[CLAMP(TerrainVirtualTexture::report_need(r), 0, 2)]++;
+		for (const TerrainVirtualTexture::RequestCount &rc : virtual_texture->get_ground_reports()) {
+			const uint64_t r = rc.request;
+			reports[CLAMP(TerrainVirtualTexture::report_need(r), 0, 2)] += rc.cells;
 			const Vector2 at = Vector2(TerrainVirtualTexture::report_cell(r)) * TerrainVirtualTexture::REPORT_CELL - Vector2(vt_grid_origin.x, vt_grid_origin.z);
 			const Vector2i a = Vector2i((at / cs).floor());
 			const Vector2i b = Vector2i(((at + Vector2(TerrainVirtualTexture::REPORT_CELL, TerrainVirtualTexture::REPORT_CELL) * 0.999) / cs).floor());

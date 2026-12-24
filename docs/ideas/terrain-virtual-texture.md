@@ -1096,3 +1096,24 @@ warm shot; settled `--gpu-profile` blocks only):
 Stills on vs off match at 53.6 dB, the same as on vs on (52.2 dB): no blurred ground. Video memory is the same (the
 three 1 MB feedback buffers exist either way). The run printed no page counts; the cloud count (80% of ground pixels
 read pages with it on, 61% without) stands. Feedback is on by default; the distance rule stays as prefetch.
+
+## The page search on a worker (24 Dec)
+
+Standing still in the valley, `Landscape3D`'s step took 6 ms of the main thread on the 4090's machine (raster, 1920x1080
+drawn for 2560x1440). The bakes were the small part (0.36 ms each on the cloud): the walk over every level's pages for
+those within the view's bands kept 6,900 of them, sorted 6,000 missing ones against 900 slots, and the readback's 32,400
+requests went through a hash table one by one.
+
+Unreal's virtual textures analyse their feedback and gather the requests on tasks (`FVirtualTextureSystem`, the feedback
+analysis and gather tasks), and id's software virtual textures did so on a job thread (van Waveren 2012). Here:
+
+- `_walk_run()` counts the requests and walks the pages between two updates, on a worker. `update()` takes both a frame
+  later: the asked-for pages come first anyway, the walk's only fill the slots left. After a cut or before the first
+  pages it walks itself.
+- A view that did not change keeps its walk.
+- The slots look up their priority instead of every wanted page looking for its slot, and the walk's pages are only read
+  as long as a slot may be left for one.
+
+Cloud, 2560x1440, the pages and requests of the 4090's log made up: the step goes from 4.7 to 1.5 ms. Crater stills in
+raster match to 2 pixels of 1 in 255; with a pool of 121 pages for 107 asked and the coarsest 81, a moving camera differs
+by up to 5 in 255 on the way and not at its end.
