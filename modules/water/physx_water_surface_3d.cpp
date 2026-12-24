@@ -3998,6 +3998,44 @@ static float _shore_cg(float p_omega, float p_h) {
 	return 0.5f * (p_omega / k) * (1.0f + 2.0f * kh / Math::sinh(2.0f * kh));
 }
 
+// The eikonal equation keeps the front that arrives first and nothing of the others, so where two fronts meet (the lee of
+// a pier or an island) the direction of travel flips from one cell to the next: a hard line in the water. Real waves
+// diffract there. Coastal models that carry rays put it back by smoothing the wave field over a fraction of a wavelength
+// (Holthuijsen, Herman and Booij 2003, as in SWAN: about 1/5 to 2/5). Here the phase takes one implicit diffusion step,
+// row by row and then column by column (Peaceman and Rachford 1955). Its second difference is zero wherever the wave runs
+// straight, so only turns are rounded, and beside land it isn't taken, so walls don't bend the waves.
+static void _shore_diffract(Vector<float> &r_phase, const LocalVector<float> &p_k, int p_n, const Vector2 &p_cell) {
+	constexpr float WIDTH = 0.2f; // of the local wavelength (a standard deviation)
+	float *phase = r_phase.ptrw();
+	LocalVector<float> upper;
+	LocalVector<float> right;
+	upper.resize(p_n);
+	right.resize(p_n);
+	for (int axis = 0; axis < 2; axis++) {
+		const int step = axis == 0 ? 1 : p_n;
+		const float h = float(axis == 0 ? p_cell.x : p_cell.y);
+		for (int line = 0; line < p_n; line++) {
+			const int first = line * (axis == 0 ? p_n : 1);
+			for (int i = 0; i < p_n; i++) {
+				const int c = first + i * step;
+				float share = 0.0f; // of each neighbour
+				if (i > 0 && i < p_n - 1 && p_k[c] > 0.0f && p_k[c - step] > 0.0f && p_k[c + step] > 0.0f) {
+					const float width = WIDTH * float(Math::TAU) / (p_k[c] * h);
+					share = 0.5f * width * width;
+				}
+				// (1 + 2 share) x[i] - share (x[i - 1] + x[i + 1]) = phase[i], by elimination.
+				const float pivot = 1.0f + 2.0f * share - (i > 0 ? share * upper[i - 1] : 0.0f);
+				upper[i] = share / pivot;
+				right[i] = (phase[c] + (i > 0 ? share * right[i - 1] : 0.0f)) / pivot;
+			}
+			for (int i = p_n - 1; i >= 0; i--) {
+				const float x = right[i] + (i < p_n - 1 ? upper[i] * phase[first + (i + 1) * step] : 0.0f);
+				phase[first + i * step] = x;
+			}
+		}
+	}
+}
+
 // Shore waves over the measured seabed, per ripple cell. The phase obeys the
 // eikonal equation of ray theory, |grad phase| = k(h), solved by fast sweeping
 // (Zhao 2005) from the edges the waves come in through, so the crests slow and
@@ -4144,6 +4182,7 @@ void PhysXWaterSurface3D::_bake_shore_waves() {
 				pw[i] = 0.0f;
 			}
 		}
+		_shore_diffract(phase, k_cell, n, cell);
 		// Short crests: a real swell spreads over a few degrees of direction, so its crests are never ruler-straight
 		// lines across a straight beach (they bend and break unevenly along their length). The phase wanders by up
 		// to about a fifth of a wave over a few wavelengths along the crest; the gradient below follows it. Without
