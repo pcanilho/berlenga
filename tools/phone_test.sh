@@ -21,6 +21,9 @@
 # A scene ends with "MOBILE_SMOKE done" or "PHONE_SCENE <name> PASS" (or FAIL or UNSUPPORTED, and why), saves user://<name>_<shot>.png and
 # user://<name>_report.json, and prints no errors. <name> is its folder's, without "phone_".
 # SCENE=phone_physx+phone_cloth: one app that plays them one after the other, for a lab that counts its tests.
+# A scene that is not in docs/bench is a project of examples/ (SCENE=ship_harbour), as it ships and at its own speed;
+# misc/dist/phone_test/example_times.gd, added to the app, times every stop of it and ends it. Scenes of docs/bench can
+# follow it in the same app (SCENE=ship_harbour+phone_physx).
 # --gpu-profile, --disable-vsync and --verbose among the scene arguments go to the engine: the GPU's time by pass
 # (tools/phone_test_report.py), a GPU that has no reason to clock down between frames, and what the engine says of its choices.
 # No --verbose on an emulator: it makes the engine name its Vulkan objects, and the Android 16 emulator's driver crashes on that
@@ -36,7 +39,13 @@ name=${scene#phone_}
 [[ $scene != *+* ]] || name=${scene//phone_/}
 IFS=+ read -ra scenes <<< "$scene"
 IFS=+ read -ra names <<< "$name"
-end="MOBILE_SMOKE done|PHONE_SCENE ${name##*+} (PASS|FAIL|UNSUPPORTED)"
+example=
+[ -d "$root/docs/bench/${scenes[0]}" ] || [ ! -d "$root/examples/${scenes[0]}" ] || example=${scenes[0]}
+# ends NAME: the line that ends a scene.
+ends() {
+	[ "$1" = mobile_smoke ] && echo "MOBILE_SMOKE done" || echo "PHONE_SCENE $1 (PASS|FAIL|UNSUPPORTED)"
+}
+end=$(ends "${name##*+}")
 image=${IMAGE:-system-images;android-36;google_apis;x86_64}
 adb=${ANDROID_HOME:-}/platform-tools/adb
 
@@ -49,11 +58,23 @@ full_path() {
 	python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"
 }
 
-# join_scenes FOLDER: the scenes in folders of one project, with the first's settings. Each opens the next where it would quit.
+copy_example() {
+	cp -r "$root/examples/$example/." "$1"
+	cp "$root/misc/dist/phone_test/example_times.gd" "$1"
+}
+
+# join_scenes FOLDER: the scenes in folders of one project, with the first's settings. Each opens the next where it would
+# quit. An example comes first, at the root, where its own paths hold.
 join_scenes() {
 	local i s next
 	for i in "${!scenes[@]}"; do
 		s=${scenes[$i]}
+		next=${scenes[$((i + 1))]:-}
+		if [ "$s" = "$example" ]; then
+			copy_example "$1"
+			sed -i.bak -E "s,get_tree\(\)\.quit\(.*\)\$,get_tree().change_scene_to_file(\"res://$next/main.tscn\")," "$1/example_times.gd"
+			continue
+		fi
 		cp -r "$root/docs/bench/$s" "$1/$s"
 		[ "$i" = 0 ] && sed "s,res://main.tscn,res://$s/main.tscn," "$1/$s/project.godot" > "$1/project.godot"
 		# (Which physics engine: mobile_smoke, first in an app, names none.)
@@ -62,7 +83,6 @@ join_scenes() {
 		fi
 		rm "$1/$s/project.godot"
 		sed -i.bak "s,\"res://,\"res://$s/," "$1/$s"/*.gd "$1/$s"/*.tscn
-		next=${scenes[$((i + 1))]:-}
 		[ -z "$next" ] || sed -i.bak -E "s,get_tree\(\)\.quit\(.*\)\$,get_tree().change_scene_to_file(\"res://$next/main.tscn\")," "$1/$s"/*.gd
 		rm -f "$1/$s"/*.bak # (A Mac's sed only edits in place with one.)
 	done
@@ -77,24 +97,29 @@ do_project() {
 	shift 3
 	mkdir -p "$(dirname "$file")"
 	work=$(mktemp -d)
-	if [ ${#scenes[@]} = 1 ]; then
-		cp -r "$root/docs/bench/$scene/." "$work"
-	else
+	if [ ${#scenes[@]} != 1 ]; then
 		join_scenes "$work"
+	elif [ -n "$example" ]; then
+		copy_example "$work"
+	else
+		cp -r "$root/docs/bench/$scene/." "$work"
 	fi
 	cp "$root/misc/dist/phone_test/export_presets.cfg" "$work"
 	cp "$root/main/app_icon.png" "$work/icon.png"
 	[ -z "${KEYSTORE:-}" ] || find "$work" -name '*.gd' -exec sed -i.bak -E 's/get_tree\(\)\.quit\(.*\)$/get_tree().paused = true/' {} +
-	python3 - "$work" "$platform" "$template" "$*" <<-'EOF'
+	python3 - "$work" "$platform" "$template" "$example" "$*" <<-'EOF'
 		import re, sys, zipfile
-		work, platform, template, arguments = sys.argv[1:]
+		work, platform, template, example, arguments = sys.argv[1:]
 		for_engine = [a for a in arguments.split() if a in ("--gpu-profile", "--disable-vsync", "--verbose")]
-		arguments = " ".join(["--fixed-fps 30"] + for_engine + ["--"] + [a for a in arguments.split() if a not in for_engine])
+		arguments = " ".join(([] if example else ["--fixed-fps 30"]) + for_engine + ["--"] + [a for a in arguments.split() if a not in for_engine])
 		project = open(work + "/project.godot").read()
 		project = project.replace("[application]\n", '[application]\n\nconfig/icon="res://icon.png"', 1)
 		if "[rendering]\n" not in project:
 		    project += "\n[rendering]\n"
-		project = project.replace("[rendering]\n", "[rendering]\n\ntextures/vram_compression/import_etc2_astc=true\n", 1)
+		if "import_etc2_astc=true" not in project:
+		    project = project.replace("[rendering]\n", "[rendering]\n\ntextures/vram_compression/import_etc2_astc=true\n", 1)
+		if example:
+		    project += '\n[autoload]\n\nExampleTimes="*res://example_times.gd"\n\n[phone_test]\n\nname="%s"\n' % example
 		open(work + "/project.godot", "w").write(project)
 		options = {
 		    "Android": '\n[preset.0.options]\n\ncustom_template/debug="%s"\ncustom_template/release="%s"\ncommand_line/extra_args="%s"\n' % (template, template, arguments),
@@ -155,12 +180,12 @@ do_export_ios() {
 		tail -40 "$dir/smoke.ipa.log" >&2
 		die "no Xcode project was exported"
 	}
-	python3 - "$dir/smoke/smoke-Info.plist" "$@" <<-'EOF'
+	python3 - "$dir/smoke/smoke-Info.plist" "$example" "$@" <<-'EOF'
 		import plistlib, sys
-		path = sys.argv[1]
+		path, example, arguments = sys.argv[1], sys.argv[2], sys.argv[3:]
 		info = plistlib.load(open(path, "rb"))
-		for_engine = [a for a in sys.argv[2:] if a in ("--gpu-profile", "--disable-vsync", "--verbose")]
-		info["godot_cmdline"] = ["--fixed-fps", "30"] + for_engine + ["--"] + [a for a in sys.argv[2:] if a not in for_engine]
+		for_engine = [a for a in arguments if a in ("--gpu-profile", "--disable-vsync", "--verbose")]
+		info["godot_cmdline"] = ([] if example else ["--fixed-fps", "30"]) + for_engine + ["--"] + [a for a in arguments if a not in for_engine]
 		plistlib.dump(info, open(path, "wb"))
 	EOF
 	echo "exported $dir/smoke.xcodeproj"
@@ -299,7 +324,7 @@ do_check() {
 	[ -f "$out/memory.txt" ] && echo "most memory: $(grep -oE '[0-9]+' "$out/memory.txt" | sort -n | tail -1) KB"
 	grep -qE "$end" "$out/log.txt" || die "the app did not finish: stopped, or over its time"
 	for s in "${names[@]}"; do
-		grep -qE "MOBILE_SMOKE done|PHONE_SCENE $s (PASS|FAIL|UNSUPPORTED)" "$out/log.txt" || die "$s did not finish"
+		grep -qE "$(ends "$s")" "$out/log.txt" || die "$s did not finish"
 		! grep -q "PHONE_SCENE $s FAIL" "$out/log.txt" || die "$s failed"
 	done
 	# (A processor that plays the GPU can take over 10 s for a submission. The engine reports that as an error, with the

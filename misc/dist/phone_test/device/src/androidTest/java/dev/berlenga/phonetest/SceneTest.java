@@ -61,7 +61,8 @@ public class SceneTest {
 		Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
 		String name = InstrumentationRegistry.getArguments().getString("name", "mobile_smoke");
 		String[] names = name.split("\\+");
-		Pattern end = Pattern.compile("MOBILE_SMOKE done|PHONE_SCENE " + names[names.length - 1] + " (PASS|FAIL|UNSUPPORTED)");
+		String last = names[names.length - 1];
+		Pattern end = Pattern.compile(last.equals("mobile_smoke") ? "MOBILE_SMOKE done" : "PHONE_SCENE " + last + " (PASS|FAIL|UNSUPPORTED)");
 		long limit = Long.parseLong(InstrumentationRegistry.getArguments().getString("seconds", "900")) * 1000;
 
 		// (Android/media: the one folder of an app that the shell can read on every version since Android 11.)

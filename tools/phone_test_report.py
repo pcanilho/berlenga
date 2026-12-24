@@ -11,6 +11,7 @@ Both: heat.csv from the test app.
 """
 
 import csv
+import glob
 import json
 import os
 import re
@@ -150,6 +151,21 @@ def said_wrong(p_dir):
     return "Warnings and errors:\n\n" + "\n".join("- " + line for line in lines) if lines else ""
 
 
+def stops(p_dir):
+    text = []
+    for path in sorted(glob.glob(os.path.join(p_dir, "*_report.json"))):
+        report = json.load(open(path))
+        rows = report.get("stops", [])
+        for lap in dict.fromkeys(r["lap"] for r in rows):
+            text.append("**Lap: %s**\n\n" % lap + table(
+                ["Stop", "fps", "aim", "late", "p99 ms", "worst ms", "GPU ms", "GPU p99", "render CPU ms", "physics ms", "drawn scale", "draws", "triangles"],
+                [[r["stop"], r["fps"], r["target"], "%.1f%%" % (100 * r["late"]), r["ms_p99"], r["ms_worst"], r["gpu_ms"], r["gpu_ms_p99"],
+                    r["cpu_ms"], r["physics_ms"], r["scale"], r["draws"], r["triangles"]] for r in rows if r["lap"] == lap]))
+        if rows and report["resolution_held"]:
+            text.append("\n".join("- " + line for line in report["resolution_held"]))
+    return "\n\n".join(text)
+
+
 def phone_scenes(p_dir):
     text = []
     verdicts, said = [], []
@@ -169,7 +185,7 @@ def phone_scenes(p_dir):
         path = os.path.join(p_dir, name + "_report.json")
         if os.path.exists(path):
             report = json.load(open(path))
-            text.append("**%s**\n\n" % name + table(["What", "Value"], [[k, round(v, 3) if isinstance(v, float) else v] for k, v in report.items() if k != "fails"]))
+            text.append("**%s**\n\n" % name + table(["What", "Value"], [[k, round(v, 3) if isinstance(v, float) else v] for k, v in report.items() if k not in ("fails", "stops", "resolution_held")]))
     return "\n\n".join(text)
 
 
@@ -184,7 +200,7 @@ def main():
     else:
         report = {"shots": []}
         print("### %s\n" % os.path.basename(os.path.abspath(folder)))
-    for text in (passes(folder), phone_scenes(folder), heat(report["shots"], folder), hints(report["shots"], folder), driver(folder), said_wrong(folder)):
+    for text in (passes(folder), stops(folder), phone_scenes(folder), heat(report["shots"], folder), hints(report["shots"], folder), driver(folder), said_wrong(folder)):
         if text:
             print(text + "\n")
 

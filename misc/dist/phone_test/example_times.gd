@@ -1,0 +1,202 @@
+# This file is part of Berlenga. Licensed under the Mozilla Public License 2.0 (see COPYRIGHT.txt).
+extends Node
+# Times a project of examples/ on a phone, stop by stop. tools/phone_test.sh adds it to the exported app as an autoload; the
+# example itself holds none of it. An example that has laps marks them with two groups: "ship" (what goes round) and
+# "stops" (nodes with a title). A frame belongs to the stop nearest to the ship.
+#
+#   first     the first lap after a start, as it ships: shaders and the stops' first loads show here
+#   shipped   the same again
+#   pictures  the same, with a still at every stop (its readback's frames are left out of the times)
+#   free      at the whole size, no V-Sync, no limit: what the phone could do
+#
+# --laps=first,free plays only those. Saves user://<name>_report.json and user://<name>_<stop>.png, ends with
+# "PHONE_SCENE <name> PASS".
+
+const SKIPPED_AFTER_STILL := 12
+
+
+class Scales:
+	extends Logger
+	# The last drawn scale and the reasons for a held one, from what the engine prints (from any thread).
+	var _mutex := Mutex.new()
+	var _scale := 1.0
+	var _held := PackedStringArray()
+
+	func _log_message(p_message: String, _error: bool) -> void:
+		if not p_message.begins_with("DYNRES"):
+			return
+		_mutex.lock()
+		if p_message.begins_with("DYNRES scale "):
+			_scale = p_message.get_slice("-> ", 1).to_float()
+		elif not _held.has(p_message.strip_edges()):
+			_held.append(p_message.strip_edges())
+		_mutex.unlock()
+
+	func scale() -> float:
+		_mutex.lock()
+		var s := _scale
+		_mutex.unlock()
+		return s
+
+	func held() -> PackedStringArray:
+		_mutex.lock()
+		var h := _held.duplicate()
+		_mutex.unlock()
+		return h
+
+
+var _name: String = ProjectSettings.get_setting("phone_test/name", "example")
+var _laps := PackedStringArray(["first", "shipped", "pictures", "free"])
+var _lap := 0
+var _ship: Node3D
+var _stop: Node3D
+var _seen := {}
+var _rows := {} # "lap/stop": the sums below
+var _stills := {}
+var _closest := INF
+var _skip := 0
+var _last := 0
+var _tick_began := 0
+var _physics := 0.0
+var _began := Time.get_ticks_msec()
+var _scales := Scales.new()
+
+
+func _ready() -> void:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--laps="):
+			_laps = arg.get_slice("=", 1).split(",")
+	process_mode = PROCESS_MODE_ALWAYS
+	OS.set_environment("BERLENGA_DYNRES_LOG", "1") # The engine then prints every change of the drawn scale.
+	OS.add_logger(_scales)
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	get_tree().physics_frame.connect(_on_tick)
+	get_tree().process_frame.connect(_on_frame)
+
+
+func _on_tick() -> void:
+	if _tick_began == 0:
+		_tick_began = Time.get_ticks_usec()
+
+
+func _on_frame() -> void:
+	var now := Time.get_ticks_usec()
+	_physics = (now - _tick_began) / 1000.0 if _tick_began else 0.0
+	_tick_began = 0
+	var ms := (now - _last) / 1000.0
+	var first := _last == 0
+	_last = now
+	if _lap >= _laps.size() or first:
+		return
+	if _ship == null:
+		_ship = get_tree().get_first_node_in_group("ship")
+		return
+	if _laps[_lap] == "free":
+		Engine.max_fps = 0 # The example may set its own limit at any time.
+	_add(ms)
+	_move()
+
+
+func _add(p_ms: float) -> void:
+	if _stop == null:
+		return
+	if _skip > 0:
+		_skip -= 1
+		return
+	var key: String = _laps[_lap] + "/" + _stop.title
+	if not _rows.has(key):
+		_rows[key] = {"lap": _laps[_lap], "stop": _stop.title, "frames": PackedFloat32Array(), "gpu": PackedFloat32Array(), "cpu": 0.0, "physics": 0.0, "draws": 0, "triangles": 0, "scale": 0.0, "late": 0}
+	var row: Dictionary = _rows[key]
+	var viewport := get_viewport().get_viewport_rid()
+	var rate := DisplayServer.screen_get_refresh_rate()
+	if rate <= 0.0:
+		rate = 60.0
+	row.target = roundi(minf(rate, Engine.max_fps) if Engine.max_fps > 0 else rate)
+	row.frames.append(p_ms)
+	row.gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(viewport))
+	row.cpu += RenderingServer.viewport_get_measured_render_time_cpu(viewport) + RenderingServer.get_frame_setup_time_cpu()
+	row.physics += _physics
+	row.draws = maxi(row.draws, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME))
+	row.triangles = maxi(row.triangles, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME))
+	row.scale += _scales.scale() if _laps[_lap] != "free" else 1.0
+	row.late += int(p_ms > 1500.0 / row.target)
+
+
+func _move() -> void:
+	var stops := get_tree().get_nodes_in_group("stops")
+	var nearest: Node3D
+	var away := INF
+	for stop: Node3D in stops:
+		var d := Vector2(stop.global_position.x - _ship.global_position.x, stop.global_position.z - _ship.global_position.z).length()
+		if d < away:
+			away = d
+			nearest = stop
+	if nearest != _stop:
+		_closest = INF
+		if _seen.size() == stops.size() and nearest == _seen.keys()[0]:
+			_next_lap()
+			_seen.clear()
+		_stop = nearest
+		_seen[nearest] = true
+	_closest = minf(_closest, away)
+	if _lap < _laps.size() and _laps[_lap] == "pictures" and away > _closest + 1.0 and not _stills.has(_stop.title):
+		_stills[_stop.title] = null
+		_skip = SKIPPED_AFTER_STILL
+		var title: String = _stop.title
+		await RenderingServer.frame_post_draw
+		_stills[title] = get_viewport().get_texture().get_image()
+
+
+func _next_lap() -> void:
+	print("PHONE_LAP %s done after %d s" % [_laps[_lap], (Time.get_ticks_msec() - _began) / 1000])
+	_lap += 1
+	_skip = 30
+	if _lap == _laps.size():
+		_finish()
+	elif _laps[_lap] == "free":
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+		await get_tree().process_frame
+		if DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED: # (Not on Android.)
+			DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_MAILBOX)
+		# (A phone reads the setting's ".mobile" form where the project has one.)
+		for setting in ["rendering/scaling_3d/dynamic_resolution", "rendering/scaling_3d/dynamic_resolution.mobile"]:
+			if ProjectSettings.has_setting(setting):
+				ProjectSettings.set_setting(setting, false)
+
+
+func _finish() -> void:
+	var rows := []
+	for row: Dictionary in _rows.values():
+		var n: int = row.frames.size()
+		var total := 0.0
+		for ms in row.frames:
+			total += ms
+		row.frames.sort()
+		row.gpu.sort()
+		rows.append({
+			"lap": row.lap, "stop": row.stop, "target": row.target, "frames": n,
+			"fps": snappedf(1000.0 * n / total, 0.1),
+			"ms_p99": snappedf(row.frames[int((n - 1) * 0.99)], 0.01), "ms_worst": snappedf(row.frames[-1], 0.01),
+			"late": snappedf(float(row.late) / n, 0.001),
+			"gpu_ms": snappedf(row.gpu[n / 2], 0.01), "gpu_ms_p99": snappedf(row.gpu[int((n - 1) * 0.99)], 0.01),
+			"cpu_ms": snappedf(row.cpu / n, 0.01), "physics_ms": snappedf(row.physics / n, 0.01),
+			"scale": snappedf(row.scale / n, 0.01), "draws": row.draws, "triangles": row.triangles,
+		})
+	var size := get_window().size
+	var report := {
+		"device": OS.get_model_name(), "gpu": RenderingServer.get_video_adapter_name(), "system": OS.get_version(),
+		"renderer": RenderingServer.get_current_rendering_method(), "width": size.x, "height": size.y,
+		"screen_hz": DisplayServer.screen_get_refresh_rate(), "resolution_held": _scales.held(), "stops": rows,
+	}
+	for title: String in _stills:
+		if _stills[title]:
+			_stills[title].save_png("user://%s_%s.png" % [_name, title.to_snake_case().replace(" ", "_")])
+	var f := FileAccess.open("user://%s_report.json" % _name, FileAccess.WRITE)
+	f.store_string(JSON.stringify(report, "\t"))
+	f.close()
+	print("PHONE_SCENE %s PASS" % _name)
+	# As a scene after it in the same app expects them.
+	Engine.max_fps = 0
+	get_tree().physics_interpolation = false
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)
+	get_tree().quit()
