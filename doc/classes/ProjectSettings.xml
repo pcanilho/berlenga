@@ -4764,6 +4764,14 @@
 			Practically speaking, this means that the end result of the Viewport will not be clamped to the [code]0-1[/code] range and can be used in 3D rendering without color encoding adjustments. This allows 2D rendering to take advantage of effects requiring high dynamic range (e.g. 2D glow) as well as substantially improves the appearance of effects requiring highly detailed gradients.
 			[b]Note:[/b] This property is only read when the project starts. To toggle HDR 2D at runtime, set [member Viewport.use_hdr_2d] on the root [Viewport].
 		</member>
+		<member name="rendering/viewport/mobile_color_format" type="int" setter="" getter="" default="0">
+			How the Mobile renderer stores the colors of the 3D scene before tonemapping. Every choice takes 32 bits per pixel.
+			- [b]Automatic[/b] uses the float format where the GPU can draw to it and compress it, and the 10-bit format elsewhere (Arm Mali GPUs before Valhall).
+			- [b]10-Bit (0 to 2)[/b] stores linear colors from [code]0.0[/code] to [code]2.0[/code] in even steps. Brighter light is cut off, which weakens glow, and dark gradients can show bands.
+			- [b]Float[/b] stores colors up to about [code]64000[/code] with 11 bits for red and green and 10 bits for blue, as the Forward+ renderer's range. Colors are rounded with noise, so that its coarser steps in bright gradients don't show as bands.
+			Viewports with [member Viewport.transparent_bg] and reflection probes use the 10-bit format, because the float format has no alpha. Viewports with [member Viewport.use_hdr_2d] use [code]RGBA16[/code].
+			[b]Note:[/b] This property is only read when the project starts.
+		</member>
 		<member name="rendering/viewport/transparent_background" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], enables [member Viewport.transparent_bg] on the root viewport. This allows per-pixel transparency to be effective after also enabling [member display/window/size/transparent] and [member display/window/per_pixel_transparency/allowed].
 		</member>

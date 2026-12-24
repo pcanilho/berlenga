@@ -1,0 +1,35 @@
+# Mobile renderer: a float color buffer
+
+The Mobile renderer kept its 3D colors in A2B10G10R10, linear, from 0 to 2. Every light brighter than 2 was cut off:
+glow around lamps and the sun was much weaker than on Forward+ (18.8 dB between the two in the glow shot of
+`docs/bench/mobile_smoke`), AgX had to use a white of 2, and dark gradients had only 1/512 a step.
+
+## What others use
+
+- Unreal's mobile renderer: `PF_FloatR11G11B10` by default, A2B10G10R10 where alpha is needed
+  ([Meta's Unreal tonemapping page](https://developers.meta.com/vr/documentation/unreal/unreal-tonemapping/)).
+- Unity URP: R11G11B10 for 32-bit HDR, "recommended for mobile", with a warning of blue and yellow banding
+  ([HDRColorBufferPrecision](https://docs.unity3d.com/Packages/com.unity.render-pipelines.universal@15.0/api/UnityEngine.Rendering.Universal.HDRColorBufferPrecision.html)).
+- Qualcomm: R10G10B10A2 first, R11G11B10 for greater color depth without alpha, RGBA16 last
+  ([Adreno best practices](https://docs.qualcomm.com/doc/80-78185-2/topic/mobile_best_practices.html)).
+- Android's 2025 Vulkan profile makes B10G11R11 a standard format; before that a device may lack it as a render target.
+- Arm compresses framebuffers (AFBC) of B10G11R11 from Valhall on (G57, G77). Mesa's driver says the same:
+  no AFBC for it below architecture 9 (`src/panfrost/lib/pan_afbc.h`).
+
+## What is built
+
+- `rendering/viewport/mobile_color_format`: Automatic (default), 10-Bit, Float. Automatic takes B10G11R11 where it can be
+  drawn to, except on Mali before Valhall, where the lost compression would cost bandwidth.
+- The same 32 bits a pixel, so the counted memory traffic stays the same.
+- 10 bits stay for what needs alpha or holds display-encoded colors: transparent viewports, reflection probes, the sky's
+  radiance map and its half and quarter resolution colors, and the images between tonemap, SMAA and the spatial upscalers.
+- Rounding with noise in the scene and sky shaders (`float_color_dither_inc.glsl`). The format has 64 steps between two
+  powers of two for red and green and 32 for blue (Bart Wronski,
+  [Small float formats](https://bartwronski.com/2017/04/02/small-float-formats-r11g11b10f-precision/)), which shows as
+  bands and hue shifts in bright skies. The shader rounds itself, so a GPU's own rounding makes no difference.
+- AgX uses the Environment's own white with the float format, as on Forward+.
+
+## Open
+
+- Time on a phone: Adreno names the 10-bit format as the one its hardware is tuned for.
+- The sky's radiance map is still cut off at 2, so a very bright sun reflects weaker than on Forward+.
