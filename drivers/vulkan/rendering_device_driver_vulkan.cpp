@@ -7413,6 +7413,17 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		}
 	}
 
+	if (p_rasterization_state.discard_primitives) {
+		// Nothing is rasterized: a pipeline without fragment state may not have a fragment stage (VUID 06894).
+		uint32_t kept = 0;
+		for (uint32_t i = 0; i < pipeline_create_info.stageCount; i++) {
+			if (vk_pipeline_stages[i].stage != VK_SHADER_STAGE_FRAGMENT_BIT) {
+				vk_pipeline_stages[kept++] = vk_pipeline_stages[i];
+			}
+		}
+		pipeline_create_info.stageCount = kept;
+	}
+
 	const RenderPassInfo *render_pass = (const RenderPassInfo *)(p_render_pass.id);
 	pipeline_create_info.pStages = vk_pipeline_stages;
 	pipeline_create_info.pVertexInputState = vertex_input_state_create_info;
