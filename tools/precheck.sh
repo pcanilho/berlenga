@@ -235,7 +235,7 @@ if [ $QUICK = 0 ]; then
 			# The project's own import pass first, so the check sees its materials (no-op when already imported).
 			bench_snapshot "$p"
 			[ -d "$p/.godot/imported" ] || launch_watched 900 300 "$OUT/$name.import.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path "$p" --import
-			launch_watched 1800 900 "$OUT/$name.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD BERLENGA_SHADER_CHECK=$FRAMES BERLENGA_SHADER_CHECK_DUMP="$dump" BERLENGA_COMPUTE_RASTER=1 \
+			launch_watched 1800 900 "$OUT/$name.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD BERLENGA_PEEL_SHADE_TWICE=0 BERLENGA_SHADER_CHECK=$FRAMES BERLENGA_SHADER_CHECK_DUMP="$dump" BERLENGA_COMPUTE_RASTER=1 \
 				xvfb-run -a "$GODOT" --path "$p" --rendering-driver vulkan --resolution 320x180 --fixed-fps 30 -- $args
 			rc=$?
 			bench_restore "$p"
@@ -385,6 +385,25 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			result PASS "smoke MultiMesh shadows ${shot%%|*} (appends remapped)"
 		fi
 	done
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/project.godot ]; then
+	echo "== smoke: under water with the second refraction layer (lavapipe)"
+	# 24 Dec: the raster view from under water crashed in lavapipe, and nothing drew it. The setting is on by default; it is
+	# written out so that this draws the layer whatever the default becomes.
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|Error compiling|Uniform set|was not provided'
+	d="$OUT/under_water"
+	rm -rf "$d"; cp -r docs/bench/water_visible "$d"
+	printf '[rendering]\ntransparency/refraction_second_layer=true\n' > "$d/override.cfg"
+	launch_watched 1200 600 "$OUT/smoke_under_water.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$d" --rendering-driver vulkan \
+		--resolution 320x180 --fixed-fps 30 -- --under --shown=2 --out="$OUT/smoke_under_water.png"
+	rc=$?
+	hits=$(grep -E "$BAD" "$OUT/smoke_under_water.log" | sort | uniq -c | sort -rn | head -8)
+	if [ $rc -ne 0 ] || [ -n "$hits" ] || [ ! -f "$OUT/smoke_under_water.png" ]; then
+		echo "$hits"; result FAIL "smoke under water (rc=$rc; see $OUT/smoke_under_water.log)"
+	else
+		result PASS "smoke under water (second refraction layer)"
+	fi
 fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/instance_bones/project.godot ]; then
