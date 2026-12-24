@@ -69,9 +69,10 @@ permissions:
   contents: read
 
 concurrency:
-  # A pull request shares its branch's group, so a push cancels the full check started on that branch. A fork's pull
-  # request goes by its number, because its branch can have the name of one of ours.
-  group: precheck-${{ github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository && format('refs/heads/{0}', github.head_ref) || github.event.pull_request.number) || inputs.ref || github.ref }}
+  # A push to a pull request goes in its branch's group, so it cancels the full check started on that branch. Every
+  # other case goes by the pull request's number: opening one must not cancel a check of the same commit, a batch
+  # branch's push runs its own full check, and a fork's branch can have the name of one of ours.
+  group: precheck-${{ github.event_name == 'pull_request' && (github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'claude/main-batch-') && format('refs/heads/{0}', github.head_ref) || github.event.pull_request.number) || inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -86,12 +87,9 @@ jobs:
         id: scope
         env:
           EVENT: ${{ github.event_name }}
-          HEAD_REF: ${{ github.head_ref }}
         run: |
-          full=true
-          if [ "$EVENT" = pull_request ]; then
-            case "$HEAD_REF" in claude/main-batch-*) ;; *) full=false ;; esac
-          fi
+          # A batch branch's pull request is quick too: the push to the branch runs the full check.
+          if [ "$EVENT" = pull_request ]; then full=false; else full=true; fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
           if [ "$full" = false ]; then
             echo "::notice title=Quick checks only::The shader, Windows, Web and Android jobs are skipped, not passed. They run on the batch this lands in, or when started by hand on the branch."

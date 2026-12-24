@@ -69,6 +69,9 @@ start it on a branch (it shows on the branch's pull request, and a newer push to
 gh api -X POST repos/pcanilho/berlenga/actions/workflows/precheck.yml/dispatches -f ref=<branch>
 ```
 
+A branch cut before 24 Dec runs its own older workflow file, which tests main unless told otherwise: there, also pass
+`-f 'inputs[ref]=<branch>'`.
+
 Or on one commit, kept whatever is pushed later: `-f ref=main -f 'inputs[ref]=<full commit id>'`.
 
 Why: GitHub runs about 20 of our jobs at once. On 24 Dec 11 of them were shader jobs of single pull requests, two to
