@@ -4339,6 +4339,18 @@ void RenderForwardClustered::_mm_cull_perf_features() {
 	perf_feature_set(PERF_PREPASS_TWO_PHASE, c.two_phase_ran);
 	perf_feature_set(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs);
 	perf_feature_set(PERF_SHADOW_SHARED_JOBS, c.shared_jobs);
+	perf_feature_set(PERF_CULL_JOBS_RUN, c.stat_cull_jobs);
+	perf_feature_set(PERF_CULL_DISPATCHES, c.stat_cull_dispatches);
+	if (c.part_jobs.is_empty()) { // Nothing to read back: not the last frame's counts.
+		perf_feature_set(PERF_PARTS_TESTED, 0);
+		perf_feature_set(PERF_PARTS_DRAWN, 0);
+		perf_feature_set(PERF_PARTS_UNCUT, 0);
+	}
+	if (!c.perf_reculled) {
+		perf_feature_set(PERF_CULL_RECORDS_PREPASS, 0);
+		perf_feature_set(PERF_CULL_RECORDS_OCCLUDED, 0);
+		perf_feature_set(PERF_CULL_RECORDS_UNMARKED, 0);
+	}
 	if (c.cluster_pairs == 0) {
 		perf_feature_set(PERF_CLUSTER_PAIRS_TESTED, 0);
 	} else if (perf_feature_take_readback(PERF_READBACK_CLUSTERS)) { // Not with the instance jobs': lone meshes have none.
@@ -4359,6 +4371,15 @@ void RenderForwardClustered::_mm_cull_prepass_read(const Vector<uint8_t> &p_data
 		drawn += counts[i];
 	}
 	perf_feature_set(PERF_CULL_RECORDS_PREPASS, drawn);
+}
+
+void RenderForwardClustered::_mm_cull_tally_read(const Vector<uint8_t> &p_data) {
+	if (p_data.size() < int64_t(2 * sizeof(uint32_t))) {
+		return;
+	}
+	const uint32_t *tally = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	perf_feature_set(PERF_CULL_RECORDS_OCCLUDED, tally[0]);
+	perf_feature_set(PERF_CULL_RECORDS_UNMARKED, tally[1]);
 }
 
 void RenderForwardClustered::_mm_cull_parts_read(const Vector<uint8_t> &p_data) {
@@ -4394,6 +4415,7 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data, b
 	}
 	_compute_raster_tally_read_back(true);
 	c.perf_counted = p_scene && perf_render_counted();
+	c.perf_reculled = false;
 	compute_raster.tally_asked = perf_feature_take_readback(PERF_READBACK_COMPUTE_RASTER) || compute_raster.tally_asked || _mm_cull_stats_enabled();
 	compute_raster.tally_wanted = compute_raster.tally_asked && c.perf_counted;
 	c.shared_jobs = 0;
@@ -4666,7 +4688,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data, b
 		}
 		c.job_buffer = rd->storage_buffer_create(c.job_capacity * sizeof(MultiMeshCull::Job));
 		rd->set_resource_name(c.job_buffer, "MM cull jobs");
-		c.counter_buffer = rd->storage_buffer_create(c.job_capacity * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		// Then the two tallies of the colour pass's re-cull (multimesh_cull.glsl, phase_two_commands).
+		c.counter_buffer = rd->storage_buffer_create((c.job_capacity * MM_CULL_MAX_BANDS + 2) * sizeof(uint32_t));
 		rd->set_resource_name(c.counter_buffer, "MM cull counters");
 		if (c.counter_snapshot_buffer.is_valid()) {
 			rd->free_rid(c.counter_snapshot_buffer);
@@ -6057,7 +6080,7 @@ void RenderForwardClustered::_mm_cull_run_prepare(const LocalVector<uint32_t> &p
 	c.batch_used += c.batch_entries.size();
 }
 
-void RenderForwardClustered::_mm_cull_run_dispatch(RD::ComputeListID p_list, const MultiMeshCull::CullRun &p_run, uint32_t p_run_mode, uint32_t p_visible_filter, RID p_occlusion_set) {
+void RenderForwardClustered::_mm_cull_run_dispatch(RD::ComputeListID p_list, const MultiMeshCull::CullRun &p_run, uint32_t p_run_mode, uint32_t p_visible_filter, RID p_occlusion_set, uint32_t p_tally) {
 	MultiMeshCull &c = mm_cull;
 	RD *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -6072,7 +6095,7 @@ void RenderForwardClustered::_mm_cull_run_dispatch(RD::ComputeListID p_list, con
 				continue; // Its counter stays 0: the draw draws nothing, as the MultiMesh has no records.
 			}
 			rd->compute_list_bind_uniform_set(p_list, set, 1);
-			uint32_t push[8] = { i, 0, p_run_mode, 0, p_visible_filter, 0, 0, 0 };
+			uint32_t push[8] = { i, 0, p_run_mode, p_tally, p_visible_filter, 0, 0, 0 };
 			rd->compute_list_set_push_constant(p_list, push, sizeof(push));
 			rd->compute_list_dispatch_threads(p_list, c.jobs[i].count, 1, 1);
 			c.stat_cull_dispatches++;
@@ -6089,7 +6112,7 @@ void RenderForwardClustered::_mm_cull_run_dispatch(RD::ComputeListID p_list, con
 		}
 		static constexpr uint32_t MAX_GROUPS = 65535; // The guaranteed maxComputeWorkGroupCount.
 		for (uint32_t base = 0; base < p_run.groups; base += MAX_GROUPS) {
-			uint32_t push[8] = { p_run.first_entry, p_run.entry_count, p_run_mode, 0, p_visible_filter, base, 0, 0 };
+			uint32_t push[8] = { p_run.first_entry, p_run.entry_count, p_run_mode, p_tally, p_visible_filter, base, 0, 0 };
 			rd->compute_list_set_push_constant(p_list, push, sizeof(push));
 			rd->compute_list_dispatch(p_list, MIN(MAX_GROUPS, p_run.groups - base), 1, 1);
 			c.stat_cull_dispatches++;
@@ -6439,9 +6462,13 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	// After a two-phase prepass the re-cull must run: phase 2 left the opaque cluster jobs' commands on its own pairs.
 	const bool recull = recull_jobs && pyramid.is_valid() && (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_occlusion") || c.two_phase_ran);
 	ERR_FAIL_COND_MSG(c.two_phase_ran && recull_jobs && !recull, "Two-phase prepass without the colour pass's re-cull.");
+	uint32_t tally = 0; // Only for the PERF_FEATURES line.
 	if (recull) {
+		c.perf_reculled = c.jobs_dispatched > 0;
 		_compute_raster_tally_read_back(true);
 		if (c.perf_counted && c.jobs_dispatched > 0 && perf_feature_take_readback(PERF_READBACK_PREPASS)) {
+			tally = c.job_capacity * MM_CULL_MAX_BANDS + 1;
+			rd->buffer_clear(c.counter_buffer, (tally - 1) * sizeof(uint32_t), 2 * sizeof(uint32_t));
 			rd->buffer_get_data_async(c.counter_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_prepass_read), 0, c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
 		}
 		if (_mm_cull_stats_enabled() && c.jobs_dispatched > 0) {
@@ -6504,7 +6531,7 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	RENDER_TIMESTAMP("MultiMesh Occlusion Cull");
 	rd->draw_command_begin_label("MultiMesh Occlusion Cull");
 	RD::ComputeListID list = rd->compute_list_begin();
-	_mm_cull_run_dispatch(list, cull_run, recull ? 1u : 0u, c.marks_written ? 1u : 0u, _mm_cull_occlusion_set(pyramid));
+	_mm_cull_run_dispatch(list, cull_run, recull ? 1u : 0u, c.marks_written ? 1u : 0u, _mm_cull_occlusion_set(pyramid), tally);
 	rd->compute_list_add_barrier(list);
 	_mm_cluster_dispatch(list, cluster_run, _mm_cull_occlusion_set(pyramid), recull ? 1u : 0u);
 	_mm_parts_dispatch(list, 0, c.commands_dispatched, recull ? 1u : 0u, _mm_cull_occlusion_set(pyramid));
@@ -6516,6 +6543,9 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	rd->compute_list_dispatch_threads(list, MAX(c.commands_dispatched, 1u), 1, 1);
 	rd->compute_list_end();
 	rd->draw_command_end_label();
+	if (tally != 0) {
+		rd->buffer_get_data_async(c.counter_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_tally_read), (tally - 1) * sizeof(uint32_t), 2 * sizeof(uint32_t));
+	}
 }
 
 void RenderForwardClustered::_mm_cull_dispatch_phase_two(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers) {
@@ -7121,6 +7151,19 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	if (perf_render_counted()) {
 		perf_feature_set(PERF_MOTION_IN_PREPASS, scene_state.motion_surfaces[0]);
 		perf_feature_set(PERF_MOTION_IN_COLOR, scene_state.motion_surfaces[1]);
+		if (perf_feature_take_readback(PERF_READBACK_MOTION)) {
+			int64_t copies = 0;
+			int64_t one_call = 0;
+			for (const GeometryInstanceSurfaceDataCache *surf : render_list[RENDER_LIST_OPAQUE].elements) {
+				if (surf->shader && surf->shader->uses_vertex && (surf->color_motion || surf->prepass_motion) && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
+					const int64_t count = RendererRD::MeshStorage::get_singleton()->multimesh_get_instances_to_draw(surf->owner->data->base);
+					copies += count;
+					one_call += _visibility_resolve_one_call(surf, surf->shader) ? count : 0;
+				}
+			}
+			perf_feature_set(PERF_MOTION_COPIES, copies);
+			perf_feature_set(PERF_MOTION_COPIES_ONE_CALL, one_call);
+		}
 	}
 	render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	render_list[RENDER_LIST_MOTION].sort_by_key();
