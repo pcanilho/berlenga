@@ -1730,7 +1730,10 @@ void PhysXFlow3D::_step(double p_delta) {
 	_fill_simulation_settings(settings);
 	settings.smoke_threshold = allocation_smoke;
 	settings.auto_cell_size = auto_cell_size;
-	settings.max_step = unseen ? MAX(max_step, unseen_interval) : MAX(max_step, (float)slow_step);
+	settings.max_step = unseen ? MAX(max_step, unseen_interval) : max_step;
+	if (slow_step > 0.0) {
+		settings.max_step = MAX(settings.max_step, (float)p_delta); // one step, though the frames don't divide its interval
+	}
 	if (step_rate > 0) {
 		settings.max_step = MAX(settings.max_step, 2.0f / step_rate); // one step, though the frames don't divide its interval
 	}
