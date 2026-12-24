@@ -1,17 +1,17 @@
-name: Ship demo engine (temporary)
+name: Night rally engine (temporary)
 on:
   push:
     branches: [claude/project-thread-ue8044]
-    paths: [".github/workflows/ship-demo-engine.yml"]
+    paths: [".github/workflows/night-rally-engine.yml"]
 permissions:
   contents: read
   actions: read
 env:
-  ENGINE: 4301c6aef981c4aabc4c32a9fe086de87ebe4d58
+  ENGINE: 356fe5679b7a1e5296dfac4393e553acda209258
 jobs:
-  android:
-    name: Android arm64 release template
-    runs-on: ubuntu-24.04
+  ios:
+    name: iPhone release template (devices only)
+    runs-on: macos-26-intel
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -19,52 +19,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.ENGINE }}
+      # PR 1125: the libraries without an hour of Homebrew.
+      - run: |
+          git fetch -q --depth=1 origin 8e75ebcbcfa03a6fa234a1939bd9285d34b3fe28
+          git checkout FETCH_HEAD -- .github/actions/physx-sdk/action.yml modules/godot_physx/misc/build_physx.py
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
-          key: release-android-template_release-single|da001eafcaf742caa450a33d27876b2dbd68b10e
-          restore-keys: release-android-template_release-single|
+          key: release-ios-templates|da001eafcaf742caa450a33d27876b2dbd68b10e
+          restore-keys: release-ios-templates|
       - uses: ./.github/actions/godot-deps
-      - name: Android NDK
-        run: |
-          ndk=$(python3 -c "import sys; sys.path.insert(0, 'platform/android'); import detect; print(detect.get_ndk_version())")
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk" > /dev/null
-          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/physx-sdk
-        with:
-          platform: android
-      - name: Check and collect Flow's shader headers
-        run: |
-          cd ../physx-sdk/flow
-          # Libraries restored from the cache come without the sources; their key already holds the patch.
-          f=source/nvflowext/shaders/RadixSortPadCS.hlsl
-          if [ -f $f ]; then grep -n numthreads $f; grep -q "numthreads(512" $f; fi
-          mkdir -p "$RUNNER_TEMP/flow-generated" && cp -R _generated/linux-x86_64/release/. "$RUNNER_TEMP/flow-generated/"
-          ls -R "$RUNNER_TEMP/flow-generated" | grep RadixSortPad || true
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - run: sh misc/scripts/install_vulkan_sdk_macos.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: flow-generated
           path: ${{ runner.temp }}/flow-generated
-          retention-days: 14
+          run-id: 51686514374
+          github-token: ${{ github.token }}
+      - uses: ./.github/actions/physx-sdk
+        with:
+          platform: ios
+          flow-generated: ${{ runner.temp }}/flow-generated
       - name: Build
         run: |
-          scons platform=android arch=arm64 target=template_release optimize=speed lto=none debug_symbols=no generate_android_binaries=no astcenc_export_templates=yes etcpak_export_templates=yes cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
-          find platform/android/java/lib/libs -name '*.so' -exec ls -la {} +
-      - name: Pack
-        run: |
-          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
-          cd platform/android/java
-          for attempt in 1 2 3 4; do
-            ./gradlew generateGodotTemplates --no-daemon && break
-            [ $attempt -lt 4 ] || exit 1
-            sleep $((attempt * 60))
-          done
-          cd ../../..
-          mkdir -p tpl/templates && cp bin/android_release.apk bin/android_source.zip tpl/templates/
-          unzip -l bin/android_release.apk | grep '\.so'
+          scons platform=ios arch=arm64 target=template_release generate_bundle=yes optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=14 astcenc_export_templates=yes etcpak_export_templates=yes $PHYSX_SCONS_ARGS
+          lipo -info bin/libgodot.ios.template_release.arm64.a
+          mkdir -p tpl/templates && cp bin/godot_ios.zip tpl/templates/ios.zip
+          unzip -l tpl/templates/ios.zip | grep -E "libgodot|MoltenVK.*\.a"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ship-demo-template-android
+          name: night-rally-template-ios
           path: tpl/
           retention-days: 14
   linux:
@@ -96,6 +80,6 @@ jobs:
           ls -la pkg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ship-demo-linux-editor
+          name: night-rally-linux-editor
           path: pkg/
           retention-days: 14
