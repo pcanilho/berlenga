@@ -943,13 +943,25 @@ float WeatherMap3D::get_air_temperature_at(Vector3 p_position) const {
 }
 
 float WeatherMap3D::get_air_humidity_at(Vector3 p_position) const {
+	float ta;
+	float ha;
+	_air_at(p_position, get_air_dew_point(), ta, ha);
+	return ha;
+}
+
+// get_air_temperature_at() and get_air_humidity_at() together, the foehn and the cold pool read once for both.
+void WeatherMap3D::_air_at(const Vector3 &p_position, float p_dew_point, float &r_temperature, float &r_humidity) const {
 	const float dz = p_position.y - ground_height;
 	const Vector3 fo = foehn_winds ? _foehn_at(Vector2(p_position.x, p_position.z)) : Vector3();
-	if (Math::abs(dz) < 0.5f && _cold_pool_at(p_position) <= 0.0f && fo.x == 0.0f && fo.y == 0.0f) {
-		return cur_air_humidity;
+	const float pool = _cold_pool_at(p_position);
+	const float foehn = fo.x;
+	r_temperature = cur_air_temperature - 0.0065f * (p_position.y - ground_height) - pool + foehn;
+	if (Math::abs(dz) < 0.5f && pool <= 0.0f && fo.x == 0.0f && fo.y == 0.0f) {
+		r_humidity = cur_air_humidity;
+		return;
 	}
-	const float td = get_air_dew_point() - 0.0018f * dz + fo.y;
-	return CLAMP(saturation_vapour_pressure(td) / saturation_vapour_pressure(get_air_temperature_at(p_position)), 0.0f, 1.0f);
+	const float td = p_dew_point - 0.0018f * dz + fo.y;
+	r_humidity = CLAMP(saturation_vapour_pressure(td) / saturation_vapour_pressure(r_temperature), 0.0f, 1.0f);
 }
 
 float WeatherMap3D::get_air_dew_point() const {
@@ -1171,6 +1183,7 @@ void WeatherMap3D::_update_cells(double p_weather_dt) {
 	c.rain_fraction = rain_fraction(cur_air_temperature, cur_air_humidity);
 	c.air_temperature = cur_air_temperature;
 	c.air_humidity = cur_air_humidity;
+	c.dew_point = get_air_dew_point();
 	// The sun on the wet surfaces: FAO-56's clear-sky shortwave, Rso = 0.75 Ra, here on level ground with the
 	// sun's elevation (Allen et al. 1998, eq. 37).
 	// Without a sun light or a clock nothing says how much sun there is: the drying stays the air's alone.
@@ -1384,10 +1397,13 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 			r *= c.oro[i];
 		}
 		// Rain or snow by the air at the cell's own terrain height: the snow line follows the ground.
+		// Only where rain falls on the surface itself: the share is of nothing in dry weather and under a snowpack.
 		float rain_share = c.rain_fraction;
-		if (c.height && Math::is_finite(c.height[i])) {
-			const Vector3 at(p.x, c.height[i], p.y);
-			rain_share = rain_fraction(get_air_temperature_at(at), get_air_humidity_at(at));
+		if (r > 0.0f && c.dt_h > 0.0f && c.inflow[i] < 0.0f && c.height && Math::is_finite(c.height[i])) {
+			float ta;
+			float ha;
+			_air_at(Vector3(p.x, c.height[i], p.y), c.dew_point, ta, ha);
+			rain_share = rain_fraction(ta, ha);
 		}
 
 		c.wind[i * 2 + 0] = w.x;
@@ -1408,7 +1424,8 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 			const float u2 = w.length() * c.to_2m;
 			const bool radiation = c.sun || c.dew;
 			const float rn = radiation ? _net_radiation(c, Vector3(p.x, ground_height, p.y), cover) : 0.0f;
-			float evap = MAX(penman_evaporation(rn, u2, ta, rh, cur_roughness), 0.0f) * c.dt_h;
+			const float net = penman_evaporation(rn, u2, ta, rh, cur_roughness); // mm/h, < 0 condenses
+			float evap = MAX(net, 0.0f) * c.dt_h;
 			// A fire over the cell boils the surface water off: a share of its heat release (a tenth here)
 			// reaches the ground, 681 W/m2 a millimetre an hour.
 			if (c.fire && c.dt_h > 0.0f) {
@@ -1428,7 +1445,6 @@ void WeatherMap3D::_update_row(uint32_t p_row, CellPass *p_pass) {
 				const float ts = ta + rn / exchange;
 				c.cooling[i] = ts - ta;
 				if (c.dew && rn < 0.0f && r <= 0.01f) {
-					const float net = penman_evaporation(rn, u2, ta, rh, cur_roughness); // mm/h, < 0 condenses
 					if (net < 0.0f) {
 						const float cond = -net * c.dt_h;
 						if (ts < 0.0f) {
@@ -1811,6 +1827,35 @@ Dictionary WeatherMap3D::get_season() {
 	return WeatherSeason::to_dictionary(season_cache);
 }
 
+// The season's state at a height. compute() walks the year day by day (some 0.1 ms) and trees, falling seeds and leaves
+// ask again and again for the same places, so the answers are kept by day and whole metre of height (within 0.004 K)
+// until the climate changes or the live anomaly drifts as far as get_season() allows.
+WeatherSeason::State WeatherMap3D::_season_state_at(float p_height, int p_day) const {
+	const WeatherSeason::Climate c = _season_climate();
+	const int metre = int(Math::round(CLAMP(p_height, -20000.0f, 20000.0f)));
+	const Vector2i key(metre, p_day);
+	float anomaly;
+	{
+		MutexLock lock(season_heights_mutex); // Plants ask from their placing jobs too.
+		if (!(c == season_heights_climate) || Math::abs(season_anomaly - season_heights_anomaly) > 0.25f || season_heights.size() >= 4096) {
+			season_heights.clear();
+			season_heights_climate = c;
+			season_heights_anomaly = season_anomaly;
+		}
+		if (const WeatherSeason::State *known = season_heights.getptr(key)) {
+			return *known;
+		}
+		anomaly = season_heights_anomaly;
+	}
+	// Without the lock: the jobs of a first load ask for many heights at once. Two may work out the same one.
+	const WeatherSeason::State s = WeatherSeason::compute(c, float(metre), p_day, anomaly);
+	MutexLock lock(season_heights_mutex);
+	if (c == season_heights_climate && anomaly == season_heights_anomaly) {
+		season_heights.insert(key, s);
+	}
+	return s;
+}
+
 Dictionary WeatherMap3D::get_season_at_height(float p_height) const {
 	return WeatherSeason::to_dictionary(WeatherSeason::compute(_season_climate(), p_height, get_day_of_year(), season_anomaly));
 }
@@ -1822,7 +1867,7 @@ Dictionary WeatherMap3D::contract_season_at(const Vector3 &p_position, int p_day
 	if (day == get_day_of_year() && Math::abs(p_position.y - ground_height) < 25.0f) {
 		d = const_cast<WeatherMap3D *>(this)->get_season();
 	} else {
-		d = WeatherSeason::to_dictionary(WeatherSeason::compute(_season_climate(), p_position.y, day, season_anomaly));
+		d = WeatherSeason::to_dictionary(_season_state_at(p_position.y, day));
 	}
 	// The place's worst recent late frost (late_frost), for the leaves out that night.
 	if (day == get_day_of_year()) {
@@ -2011,7 +2056,10 @@ void WeatherMap3D::_notification(int p_what) {
 				_publish_season_global(); // the season's soil moisture and warmth for the ground shaders (cached by day)
 			}
 			update_accum += wdt;
-			const double period = time_scale / MAX(update_rate, 0.01f);
+			// Paced in real time, so that weather held still (time_scale 0) keeps update_rate instead of a whole
+			// update every physics step.
+			update_clock += dt;
+			const double period = 1.0 / MAX(update_rate, 0.01f);
 			WEATHER_TIMED("follow", _follow(_follow_position()));
 			{
 				const Vector3 c = _follow_position();
@@ -2060,9 +2108,10 @@ void WeatherMap3D::_notification(int p_what) {
 			WEATHER_TIMED("update_cloud_sky_vis", _update_cloud_sky_vis(dt));
 			WEATHER_TIMED("update_contact", _update_contact(wdt));
 			WEATHER_TIMED("tracks_step", _tracks_step(float(dt)));
-			if (update_accum >= period) {
+			if (update_clock >= period) {
 				WEATHER_TIMED("update_cells", _update_cells(update_accum));
 				update_accum = 0.0;
+				update_clock = 0.0;
 				WEATHER_TIMED("upload", _upload());
 				WEATHER_TIMED("push_sky", _push_sky());
 			} else if (gust_texture.is_valid()) {
@@ -4277,8 +4326,12 @@ void WeatherMap3D::set_shelter_resolution(int p_resolution) {
 }
 
 void WeatherMap3D::set_canopy_map(const Ref<Texture2D> &p_map) {
+	set_canopy_map_image(p_map, p_map.is_valid() ? p_map->get_image() : Ref<Image>());
+}
+
+void WeatherMap3D::set_canopy_map_image(const Ref<Texture2D> &p_map, const Ref<Image> &p_image) {
 	canopy_map = p_map;
-	shelter.canopy_image = p_map.is_valid() ? p_map->get_image() : Ref<Image>();
+	shelter.canopy_image = p_image;
 	if (shelter.canopy_image.is_valid() && shelter.canopy_image->is_compressed()) {
 		shelter.canopy_image = shelter.canopy_image->duplicate();
 		shelter.canopy_image->decompress();
@@ -4961,6 +5014,7 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 		o[1] = s.position.y;
 		o[2] = s.radius;
 		o[3] = s.cloud_cover * env;
+		st.storm_id[st.storm_count - 1] = s.id;
 		st.storm_base[st.storm_count - 1] = s.cloud_base;
 		st.storm_rain[st.storm_count - 1] = s.rain_rate * env;
 		st.storm_outflow[st.storm_count - 1] = s.fire ? 0.0f : s.outflow;
@@ -5796,51 +5850,68 @@ void WeatherMap3D::LightGridBake::build_sky() {
 
 void WeatherMap3D::_apply_near_ground(float p_dt) {
 	near_ground_timer += p_dt;
-	if (near_ground_timer < 1.0f || active != this) {
+	if (active != this) {
+		near_ground_point = -1; // A reading left half way starts again round the camera of then.
 		return;
 	}
-	const float waited = near_ground_timer;
-	near_ground_timer = 0.0f;
-	Ref<WeatherSkyMaterial> sky_material = WeatherSkyMaterial::find_for(this);
+	if (near_ground_point < 0 && near_ground_timer < 1.0f) {
+		return;
+	}
 	const WorldGround *wg = WorldContracts::ground();
+	if (near_ground_point < 0) {
+		near_ground_waited = near_ground_timer;
+		near_ground_timer = 0.0f;
+	}
+	Ref<WeatherSkyMaterial> sky_material = WeatherSkyMaterial::find_for(this);
 	if (sky_material.is_null() || !wg) {
+		near_ground_point = -1;
 		return;
 	}
-	// The sky is drawn from the camera, not the map's follow target (a world anchor in some scenes).
-	Vector3 c = _follow_position();
-	if (is_inside_tree() && get_viewport()) {
-		const Camera3D *cam = get_viewport()->get_camera_3d();
-		if (cam && cam->get_global_position().is_finite()) {
-			c = cam->get_global_position();
+	if (near_ground_point < 0) {
+		// The sky is drawn from the camera, not the map's follow target (a world anchor in some scenes).
+		near_ground_centre = _follow_position();
+		if (is_inside_tree() && get_viewport()) {
+			const Camera3D *cam = get_viewport()->get_camera_3d();
+			if (cam && cam->get_global_position().is_finite()) {
+				near_ground_centre = cam->get_global_position();
+			}
 		}
+		near_ground_sum = Color(0.0f, 0.0f, 0.0f, 0.0f);
+		near_ground_point = 0;
 	}
 	// What a point near the ground sees below the horizon, weighted as a cosine lobe weights it: the near ground most,
-	// then rings at 10, 40 and 150 m. Only points whose colour some producer knows count.
-	float sr = 0.0f, sg = 0.0f, sb = 0.0f, sw = 0.0f;
-	auto take = [&](const Vector3 &p_p, float p_w) {
-		const Color a = wg->albedo_at(p_p);
-		if (a.a > 0.0f) {
-			const float w = p_w * MIN(a.a, 1.0f);
-			sr += a.r * w;
-			sg += a.g * w;
-			sb += a.b * w;
-			sw += w;
-		}
-	};
-	take(c, 2.0f);
+	// then rings at 10, 40 and 150 m. Only points whose colour some producer knows count. A read can cost 0.2 ms, so a
+	// step takes one point (all of them the first time): the colour eases over 3 s anyway.
+	constexpr int RING = 8;
+	constexpr int POINTS = 1 + 3 * RING;
 	const float radii[3] = { 10.0f, 40.0f, 150.0f };
 	const float weights[3] = { 1.0f, 0.6f, 0.3f };
-	for (int k = 0; k < 3; k++) {
-		for (int j = 0; j < 8; j++) {
-			const float a = float(Math::TAU) * (j + 0.5f * k) / 8.0f;
-			take(c + Vector3(Math::cos(a), 0.0f, Math::sin(a)) * radii[k], weights[k]);
+	do {
+		Vector3 at = near_ground_centre;
+		float w = 2.0f;
+		if (near_ground_point > 0) {
+			const int ring = (near_ground_point - 1) / RING;
+			const float a = float(Math::TAU) * ((near_ground_point - 1) % RING + 0.5f * ring) / float(RING);
+			at += Vector3(Math::cos(a), 0.0f, Math::sin(a)) * radii[ring];
+			w = weights[ring];
 		}
+		const Color c = wg->albedo_at(at);
+		if (c.a > 0.0f) {
+			w *= MIN(c.a, 1.0f);
+			near_ground_sum += Color(c.r * w, c.g * w, c.b * w, w);
+		}
+		near_ground_point++;
+	} while (!near_ground_valid && near_ground_point < POINTS);
+	if (near_ground_point < POINTS) {
+		return;
 	}
+	near_ground_point = -1;
+	const float sw = near_ground_sum.a;
 	if (sw <= 0.0f) {
 		return;
 	}
-	const Color now(sr / sw, sg / sw, sb / sw);
-	const float k = near_ground_valid ? 1.0f - Math::exp(-waited / 3.0f) : 1.0f;
+	const Color now(near_ground_sum.r / sw, near_ground_sum.g / sw, near_ground_sum.b / sw);
+	const float k = near_ground_valid ? 1.0f - Math::exp(-near_ground_waited / 3.0f) : 1.0f;
 	near_ground_albedo = near_ground_albedo.lerp(now, k);
 	near_ground_valid = true;
 	sky_material->set_near_ground(near_ground_albedo, 3000.0f);

@@ -371,19 +371,25 @@ bends the ray up onto the wall above the waterline; a synthetic stream over
 a pool shows the pool through the stream end to end.
 
 Round 3 (23 Dec 2026): hidden water. On a 4090 the valley's raster frame spent 3.9 ms on the peel passes and 0.44 ms
-on the whole transparent pass, with one thin river in view. The colour passes test against the scene's depth, so they
-cost no more than the transparent pass does. That leaves the two depth-only passes (by elimination, the parts were not
-timed apart then): they started from a cleared depth,
-so every sea, lake and river behind the terrain ran its shader (the sea's cut-out reads up to 64 texels a pixel before
-its discard), furthest first. Both now start from the opaque depth and hidden water fails the depth test. A texel holds
-a peeled surface only where it is nearer than the opaque depth. This also fixes a fault: water hidden under the ground
+on the whole transparent pass, with one thin river in view. The colour passes test against the scene's depth; the
+two depth-only passes started from a cleared depth, so every sea, lake and river behind the terrain ran its shader (the
+sea's cut-out reads up to 64 texels a pixel before its discard), furthest first. Counted in that view
+(`RD_PIPELINE_STATS`, lavapipe, 640x360): the front depth pass shaded 160,799 pixels, 70% of the screen, and the front
+layer after it 250. Vertices are not the cost: 65,124 a pass, against 1.4 million in the transparent pass.
+Both now start from the opaque depth and hidden water fails the depth test. A texel holds a peeled surface
+only where it is nearer than the opaque depth. This also fixes a fault: water hidden under the ground
 counted as the second layer, so visible water above it refracted its own image. The step's parts are timed apart in the
-GPU profile; `BERLENGA_PEEL_HIDDEN=1` draws the hidden water again, for timing only. Bench `docs/bench/refraction_peel
+GPU profile. Bench `docs/bench/refraction_peel
 -- --hidden=6 --clip --rock` (cloud, lavapipe, 640x360): front depth 87 to 10 ms, second depth 87 to 8 ms, frame 308 to
 156 ms; the visible water now matches the same scene without the hidden surfaces. 4090 numbers pending.
 Other engines: Unreal's Single Layer Water and HDRP's water refract one layer only (Unity's HDRP 17.4 manual: water does
 not render correctly behind another refractive object), so neither has this pass to compare. No newer source on
 two-layer water in a shipped game was found.
+
+Round 4 (23 Dec 2026): the copy that hid the water. The next 4090 run (raster valley, 1920x1080) gave the two depth-only
+passes 0.36 ms each, against 0.14 ms for the colour pass that draws the same surfaces: what is left is the full-screen
+draw that writes the opaque depth into each one's target. Now the targets start empty and the shader compares its pixel
+with the depth copy before the material runs. `BERLENGA_PEEL_COPY=1` makes the copy again, for timing only.
 
 ### MPM fluid: spray, foam and bubbles
 

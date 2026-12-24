@@ -200,6 +200,7 @@ void PhysXFlowTracedEffect::free_shared() {
 
 PhysXFlowTracedEffect::PhysXFlowTracedEffect() {
 	set_effect_callback_type(EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
+	set_supports_dynamic_resolution(true); // reads and writes no buffer
 	RenderingServer::get_singleton()->compositor_effect_set_callback(get_rid(), RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE, callable_mp(this, &PhysXFlowTracedEffect::_render));
 }
 
@@ -229,6 +230,7 @@ void PhysXFlowRenderEffect::free_shared() {
 PhysXFlowRenderEffect::PhysXFlowRenderEffect() {
 	set_effect_callback_type(EFFECT_CALLBACK_TYPE_POST_TRANSPARENT);
 	set_access_resolved_color(true);
+	set_supports_dynamic_resolution(true);
 	set_access_resolved_depth(true);
 	// Straight to C++, instead of the script-facing _render_callback.
 	RenderingServer::get_singleton()->compositor_effect_set_callback(get_rid(), RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, callable_mp(this, &PhysXFlowRenderEffect::_render));
@@ -309,7 +311,7 @@ void PhysXFlowRenderEffect::copy_texture(RenderingDevice *p_rd, const RID &p_src
 	p_rd->free_rid(set);
 }
 
-void PhysXFlowRenderEffect::_write_back(RenderingDevice *p_rd, const RID &p_src, const RID &p_color, float p_scale) {
+void PhysXFlowRenderEffect::_write_back(RenderingDevice *p_rd, const RID &p_src, const RID &p_color, const Size2i &p_size, float p_scale) {
 	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_color);
 	ERR_FAIL_COND(!framebuffer.is_valid());
 	const RD::FramebufferFormatID format = p_rd->framebuffer_get_format(framebuffer);
@@ -322,7 +324,7 @@ void PhysXFlowRenderEffect::_write_back(RenderingDevice *p_rd, const RID &p_src,
 	const RID set = p_rd->uniform_set_create(Vector<RD::Uniform>({ RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ copy_sampler, p_src })) }), write_back_shader, 0);
 	ERR_FAIL_COND(!set.is_valid());
 	const float push[4] = { p_scale, 0.0f, 0.0f, 0.0f };
-	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);
+	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, Rect2i(Point2i(), p_size));
 	p_rd->draw_list_bind_render_pipeline(list, *pipeline);
 	p_rd->draw_list_bind_uniform_set(list, set, 0);
 	p_rd->draw_list_set_push_constant(list, push, sizeof(push));
@@ -342,7 +344,10 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 	if (buffers == nullptr || scene == nullptr || rd == nullptr) {
 		return;
 	}
-	const Size2i size = buffers->get_internal_size();
+	// The part of the buffers this frame is drawn in: smaller than them under dynamic resolution. Every pass here reads
+	// the frame by pixel, so the gas is drawn as for a frame of this size.
+	const Size2i size = buffers->get_render_size();
+	const Size2i whole = buffers->get_internal_size();
 	// An XR camera renders its eyes as the layers of one frame, each with its
 	// own projection (on top of the shared camera transform): every eye gets
 	// its own pass, on its own slice of the color and depth.
@@ -413,17 +418,18 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 		const bool direct = rd->texture_get_format(color).usage_bits & RD::TEXTURE_USAGE_STORAGE_BIT;
 		RID target = color;
 		if (!direct) {
-			if (!work.is_valid() || work_size != size) {
+			if (!work.is_valid() || work_size != whole) {
 				if (work.is_valid()) {
 					rd->free_rid(work);
 				}
 				RD::TextureFormat tf;
-				tf.width = size.x;
-				tf.height = size.y;
+				tf.width = whole.x;
+				tf.height = whole.y;
 				tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 				tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+				tf.clear_on_first_use = true; // a part of it is drawn under dynamic resolution, and it is filtered
 				work = rd->texture_create(tf, RD::TextureView());
-				work_size = size;
+				work_size = whole;
 			}
 			copy_texture(rd, color, work, size, luminance);
 			target = work;
@@ -432,7 +438,7 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 		// gas: glowing gas isn't the sun. (As the frame holds it: halved on Mobile.)
 		// They draw one view, the first.
 		if (v == 0) {
-			const RID backdrop = PhysXLightShaftsEffect::gas_backdrop(rd, size);
+			const RID backdrop = PhysXLightShaftsEffect::gas_backdrop(rd, whole);
 			if (backdrop.is_valid()) {
 				copy_texture(rd, target, backdrop, size, direct ? 1.0f : 1.0f / luminance);
 			}
@@ -441,7 +447,7 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 			flow->render_rd(this, rd, view_f, projection_f, size, depth, target, inv_view_projection, view_eye, render_data_rd != nullptr ? render_data_rd->lights : nullptr, render_data_rd != nullptr ? render_data_rd->shadow_atlas : RID(), render_data_rd != nullptr ? render_data_rd->environment : RID(), render_data_rd != nullptr ? render_data_rd->directional_light_count : 0u, scene->get_cam_transform().affine_inverse(), v == 0, v + 1 == view_count);
 		}
 		if (!direct) {
-			_write_back(rd, work, color, 1.0f / luminance);
+			_write_back(rd, work, color, size, 1.0f / luminance);
 		}
 	}
 }

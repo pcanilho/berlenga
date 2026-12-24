@@ -68,16 +68,15 @@ elif env["platform"] == "macos":
     physx_lib = os.path.join(physx_sdk, "bin", "linux." + ("aarch64" if env["arch"] == "arm64" else env["arch"]), "release")
     physx_libs = list(physx_static_libs)
 elif env["platform"] in ("android", "ios"):
-    # CPU-only static SDK cross-built by misc/build_physx.py --platform android|ios.
+    # CPU-only static SDK cross-built by misc/build_physx.py --platform android|ios|ios-simulator.
     # NVIDIA's CMake has no Android/iOS targets, so the script drives the SDK's
     # Linux CMake files with the NDK / Xcode toolchain; the output folder then
-    # comes out as linux.aarch64 for both (PhysX names folders by CPU, and the
+    # comes out as linux.<cpu> for both (PhysX names folders by CPU, and the
     # Apple build reuses the Unix code paths). No GPU library exists here.
+    # config.py has checked that the SDK holds this CPU.
     if physx_gpu:
         raise SystemExit("godot_physx: physx_gpu=yes is desktop only (CUDA); Android and iOS builds are CPU only.")
-    if env["arch"] != "arm64":
-        raise SystemExit("godot_physx: Android and iOS builds are arm64 only (got arch=%s)." % env["arch"])
-    physx_lib = os.path.join(physx_sdk, "bin", "linux.aarch64", "release")
+    physx_lib = os.path.join(physx_sdk, "bin", "linux." + ("aarch64" if env["arch"] == "arm64" else env["arch"]), "release")
     physx_libs = list(physx_static_libs)
 else:
     physx_lib = ""
@@ -185,6 +184,9 @@ if blast_sdk:
     # serialization/stress aren't linked here.
     blast_libs = ["NvBlast", "NvBlastGlobals", "NvBlastExtAuthoring", "NvBlastExtShaders"]
     blast_lib_dir = os.path.join(blast_sdk, "bin")
+    if env["platform"] == "android":
+        # One folder per CPU: blast/_build/android-<arch>/release/blast-sdk; blast_sdk= names the arm64 one.
+        blast_lib_dir = blast_lib_dir.replace("android-arm64", "android-" + env["arch"])
     env.Append(LIBPATH=[blast_lib_dir])
     if env["platform"] == "windows":
         env.Append(LINKFLAGS=[x + ".lib" for x in blast_libs])
@@ -225,7 +227,10 @@ if flow_sdk and env["platform"] in ("android", "ios", "macos"):
     # nvflow + nvflowext as one static archive (Flow's C++ for the target, the SPIR-V
     # from a Linux build), linked in instead of loaded at run time. Flow then runs
     # on Godot's RenderingDevice as on Windows and Linux. See docs/ideas/physx-mobile.md.
-    _flow_out = "macos" if env["platform"] == "macos" else env["platform"] + "-arm64"
+    if env["platform"] == "ios" and env["simulator"]:
+        _flow_out = "ios-simulator"
+    else:
+        _flow_out = "macos" if env["platform"] == "macos" else env["platform"] + "-" + env["arch"]
     flow_static = os.path.join(flow_sdk, "_build", _flow_out, "release", "libnvflow_static.a")
     if not os.path.isfile(flow_static):
         raise SystemExit(

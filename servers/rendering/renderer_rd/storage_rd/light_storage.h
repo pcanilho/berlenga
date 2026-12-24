@@ -146,6 +146,8 @@ private:
 		RID shadow_cache_pair_tex[SHADOW_CACHE_POOL];
 		RID shadow_cache_pair_fb[SHADOW_CACHE_POOL];
 		RID shadow_cache_scratch;
+		// A cascade kept for some frames, as drawn without what goes places (RenderShadowData::mover_save).
+		RID shadow_cache_movers[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
 		bool shadow_cache_pair = false;
 		uint32_t shadow_cache_fresh = 0;
 		Size2i shadow_cache_size;
@@ -1285,6 +1287,7 @@ public:
 	RID light_instance_get_shadow_cache_pair(RID p_light_instance, int p_slot);
 	RID light_instance_get_shadow_cache_pair_fb(RID p_light_instance, int p_slot);
 	RID light_instance_get_shadow_cache_scratch(RID p_light_instance);
+	RID light_instance_get_shadow_cache_movers(RID p_light_instance, int p_cascade);
 	void light_instance_free_shadow_cache(RID p_light_instance);
 
 private:

@@ -110,3 +110,6 @@ fronts, the shallow water equations:
   procedural terms at 0 to use it alone), so the mesh, the ponding and the water sit exactly under its marks.
 - Streets streamed in and out: StreetWater3D.height_group takes every node in a group as a bed source, and each cell
   entering the window asks only the sources whose bounds lie over it (a city's dozens of streets cost a few each).
+- Streets built ahead of the player: RoadRelief3D.background_build makes the surface on a worker thread
+  (docs/bench/street_water/road_build.gd compares it with a build on the spot). A 120 m street at 10 cm took 33 ms of
+  the main thread in the cloud with a height map alone, twice: once added, once when its height map came.

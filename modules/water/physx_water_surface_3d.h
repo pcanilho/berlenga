@@ -139,6 +139,9 @@ public:
 	void set_ripple_rest_threshold(float p_threshold);
 	float get_ripple_rest_threshold() const { return ripple_rest_threshold; }
 	bool is_ripple_resting() const { return solver.is_ripple_resting(); }
+	// physics/physx_3d/water/rest_when_unseen: true while the water rests, and what keeps it awake otherwise.
+	bool is_resting() const { return awake_reason == nullptr; }
+	String get_awake_reason() const { return awake_reason != nullptr ? String(awake_reason) : String(); }
 
 	void set_domain_size(Vector2 p_size);
 	Vector2 get_domain_size() const { return domain_size; }
@@ -796,6 +799,10 @@ private:
 	void _breakers_stop_thread();
 	static void _breakers_thread_main(void *p_self);
 	float _sample_height_at(Vector3 p_world_pos, ObjectID p_wake, float p_origin_y) const;
+	// The node's own reads, which don't keep the water awake (see _why_awake()).
+	float _own_height(const Vector3 &p_world_pos) const { return _sample_height_at(p_world_pos, ObjectID(), _origin_y()); }
+	float _own_vertical_speed(const Vector3 &p_world_pos) const;
+	Vector3 _own_flow(const Vector3 &p_world_pos) const;
 	void _hide_breakers();
 	void _update_breaker_spray(const LocalVector<Vector3> &p_points, const LocalVector<Vector3> &p_dirs, const LocalVector<float> &p_weights, float p_rate, float p_speed);
 	static Ref<Mesh> _spray_droplet_mesh();
@@ -1166,6 +1173,8 @@ private:
 	Ref<Texture2DRD> shore_foam_tex;
 	Ref<Texture2DRD> swash_tex;
 	Ref<Texture2DRD> caustics_texture;
+	mutable bool caustics_texture_shared = false; // get_caustics_texture() handed it out
+	mutable bool flow_texture_shared = false; // get_live_flow_texture() did
 	bool textures_bound = false; // set once, after the solver's RD textures actually exist (see _update())
 	// Unhooks every Texture2DRD above from the solver's RD textures, before
 	// they're freed: the materials holding them (the water's, and caustics
@@ -1264,8 +1273,25 @@ private:
 	void _refresh_cpu_cache();
 	void _update(double p_delta); // one physics tick
 	void _frame_update(); // per-frame mode: the frame's ticks in one step
+	// Rest (_frame_update()): water that no view has seen for a while, that nobody outside has read and nothing has
+	// stirred takes one full step in WaterSolver::REST_REFRESH_STEPS; the waves of a frame that does see it are worked
+	// out in that frame.
+	static constexpr int REST_UNSEEN_FRAMES = 30; // more than the readback's few, so turning round doesn't flip it
+	static constexpr int REST_UNREAD_FRAMES = 60;
+	static constexpr int REST_STEADY_FRAMES = 4; // two reads this close are one reader that goes on reading
+	mutable SafeFlag read_outside; // sample_height() and its kind were called from outside
+	int unseen_frames = 0;
+	int unread_frames = 0;
+	int last_read_frames = REST_UNREAD_FRAMES;
+	int rest_frame = 0;
+	float rest_hold = 0.0f; // seconds the ripples still need to run
+	const char *awake_reason = "starting";
+	const char *_why_awake(); // null: it may rest
+	bool _lips_near_camera() const;
+	AABB _seen_box() const;
 	void _after_step();
 	void _render_caustics();
+	AABB _caustics_seen_box() const;
 	// p_repeat: wrap around instead of clamping at the edge (the FFT ocean is
 	// periodic).
 	float _bilinear_sample(const Vector<float> &p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z, bool p_repeat = false) const;

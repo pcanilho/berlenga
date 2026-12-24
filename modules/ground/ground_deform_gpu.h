@@ -226,6 +226,15 @@ public:
 	// Takes a new texture RID; true when it changed.
 	bool take_texture();
 	// Copies the latest read back into the field's CPU arrays (and fresh, with p_stride 2; then r_owed gets the
-	// most slumping any texel still owes, seconds).
-	bool take_field(GroundDeformField &r_field, int p_stride, float *r_owed = nullptr);
+	// most slumping any texel still owes, seconds, and r_deepest the deepest standing water, metres).
+	bool take_field(GroundDeformField &r_field, int p_stride, float *r_owed = nullptr, float *r_deepest = nullptr);
+
+private:
+	// The last read back taken, and what its tiles held: the next one unpacks the tiles that differ.
+	PackedByteArray taken;
+	uint64_t taken_writes = 0; // the field's count of writes then: another since, and every tile is unpacked
+	bool taken_fresh = false;
+	LocalVector<uint8_t> tile_live;
+	LocalVector<float> tile_owed;
+	LocalVector<float> tile_deepest;
 };

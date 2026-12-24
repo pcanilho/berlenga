@@ -39,6 +39,7 @@
 #include "servers/rendering/renderer_rd/effects/screen_space_shadows.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
+#include "servers/rendering/renderer_rd/effects/visible_draws.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
@@ -131,6 +132,7 @@ protected:
 
 public:
 	virtual bool supports_cached_shadows() const override { return RD::get_singleton()->has_feature(RD::SUPPORTS_PARTIAL_DEPTH_COPIES); }
+	virtual bool supports_kept_cascade_movers() const override { return true; }
 	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const override;
 	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
@@ -667,6 +669,7 @@ protected:
 			// and a pass drawn over such copies (single-pass cascades) after them.
 			bool copy_to_atlas = false;
 			bool after_copies = false;
+			bool movers = false; // What goes places over a kept cascade, and the copies it needs: after everything else, in order.
 		};
 
 		LocalVector<ShadowPass> shadow_passes;
@@ -1170,6 +1173,8 @@ protected:
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
 	RendererRD::DLSSEffect *dlss_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
+	RendererRD::VisibleDraws *visible_draws = nullptr;
+	void _process_visible_draws(const RenderDataRD *p_render_data, bool p_test_depth, const Rect2i &p_region);
 	// Screen-space sun shadows (Bend Studio): made on first use; the frame they were last written for this viewport.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
 	static bool _screen_space_shadows_enabled();
@@ -1232,6 +1237,15 @@ protected:
 		Transform3D main_cam_transform;
 	};
 	LocalVector<ShadowViewPending> shadow_view_pending;
+	// The cascades kept for some frames whose movers are drawn apart, once the cascades drawn this frame are.
+	struct ShadowMoversPending {
+		ShadowViewPending view;
+		int cascade = 0;
+		bool save = false;
+		bool restore = false;
+	};
+	LocalVector<ShadowMoversPending> shadow_movers_pending;
+	void _render_shadow_flush_movers();
 	uint32_t fill_instance_flags_or = 0; // OR'd into every instance's flags by _fill_instance_data()
 	RID shadow_views_bind; // the ShadowViews buffer for the render pass uniform set being made
 	// Single-pass cascades: _fill_instance_data() also keeps a copy of each instance's data from this element on.
@@ -1443,7 +1457,7 @@ protected:
 		RID pyramid_shader_version;
 		RID pipeline_pyramid_from_depth;
 		RID pipeline_pyramid_from_level;
-		RID occlusion_buffer; // UBO: view projection, pyramid size, levels, enabled
+		RID occlusion_buffer; // UBO: view projection, pyramid size, levels, footprint texels (0: no test)
 		HashMap<ObjectID, DepthPyramid> depth_pyramids; // per render buffers, the last one built (kept across frames)
 		uint64_t depth_pyramid_requested = 0; // frame a caller asked for one even without occlusion jobs
 		bool view_occlusion = false; // the list being filled is drawn after the prepass (the motion list)
@@ -1527,6 +1541,9 @@ protected:
 		LocalVector<uint32_t> command_counters;
 		// BERLENGA_MM_CULL_STATS=1 per view: each command's view (index into stat_views x 2, + 1 for the motion list),
 		// triangles per instance, and 1 when its material discards (alpha scissor or discard).
+		RID stat_prepass_counters; // the counts of the prepass's draws, copied before the colour pass's re-cull
+		uint32_t stat_prepass_bytes = 0;
+		uint32_t stat_prepass_jobs = 0;
 		LocalVector<uint32_t> stat_command_view;
 		LocalVector<uint32_t> stat_command_tris;
 		HashMap<uint32_t, Pair<uint64_t, uint64_t>> stat_uncut; // per view: draws and triangles of the MultiMeshes without a job
@@ -1869,7 +1886,7 @@ protected:
 	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) override;
 	virtual void _render_uv2(const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) override;
 	virtual void _render_sdfgi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) override;
-	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) override;
+	virtual bool _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) override;
 
 public:
 	static RenderForwardClustered *get_singleton() { return singleton; }
