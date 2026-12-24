@@ -104,6 +104,7 @@ public:
 		PropertyInfo info;
 		int index;
 		Variant default_value;
+		bool shapes_shadow = false; // The caster's shape reads it: a kept shadow is stale once it changes.
 	};
 
 	virtual void material_get_instance_shader_parameters(RID p_material, List<InstanceShaderParam> *r_parameters) = 0;
