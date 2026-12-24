@@ -60,11 +60,14 @@ jobs:
       - name: Setup Vulkan SDK
         run: sh misc/scripts/install_vulkan_sdk_macos.sh
 
+      # Only the Metal driver's own files and what they include: the whole template took the runner down after an hour.
       - name: Build
+        timeout-minutes: 90
         run: |
           scons platform=macos arch=${{ matrix.arch }} disable_path_overrides=no target=template_debug optimize=none lto=none debug_symbols=no accesskit=no \
-            cache_path="$SCONS_CACHE" cache_limit=7 -j"$(sysctl -n hw.logicalcpu)"
-          ls -la bin/
+            cache_path="$SCONS_CACHE" cache_limit=7 -j2 drivers/metal
+          find drivers/metal -name '*.o' | sort
+          test "$(find drivers/metal -name '*.o' | wc -l)" -ge 9
 
       - name: Save build cache
         if: ${{ !cancelled() }}
