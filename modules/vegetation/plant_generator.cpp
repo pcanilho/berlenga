@@ -9475,7 +9475,10 @@ vec3 plant_pose(vec3 v, inout vec3 n, bool turn_n, float time, bool st, vec4 s0,
 	// keep the covered area (SpeedTree leaf reduction, Nanite Preserve Area). The mesh's LODs drop
 	// a card's triangles only once it is gone here. Projected size at a 1080p, 60 degree view from
 	// the main camera, so shadows match.
-	if (custom0.w >= 1.0) {
+	// Not for the corners of a path tracer's cage (IN_RT_CAGE): a corner stands off the mesh, with the inputs of the leaf
+	// nearest to it, and moves every leaf around it. One leaf's scale or swing about its own base would tear them all;
+	// the bend below is what they share. The cage's leaves keep their full size, all of them.
+	if (custom0.w >= 1.0 && !IN_RT_CAGE) {
 		vec3 pivot = custom0.xyz;
 		float card_len = floor(custom0.w) * 0.001 * length(model[0].xyz);
 		float rank = fract(custom0.w);

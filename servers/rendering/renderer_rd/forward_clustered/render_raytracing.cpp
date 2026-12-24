@@ -6619,6 +6619,7 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 			cage_captures.insert(surf, capture);
 			r_requests.push_back(request);
 			capture_params.push_back(RTVertexCapture::make_draw_params(layout, request.arena_offset, capture_to_world, camera, Vector3()));
+			capture_params[capture_params.size() - 1].flags |= RTVertexCapture::DRAW_FLAG_IN_CAGE;
 			r_arena_size += layout.total_bytes();
 		}
 	}
