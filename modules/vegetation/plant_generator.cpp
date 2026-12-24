@@ -8900,6 +8900,10 @@ void set_prime_mesh_stats(const Variant &p_value) {
 			}
 		} break;
 		case Variant::OBJECT: {
+			if (const Biome *biome = Object::cast_to<Biome>(p_value.get_validated_object())) {
+				set_prime_mesh_stats(biome->get_listed_species()); // A stand of TreeGenerator's.
+				return;
+			}
 			const PlantSpecies *sp = Object::cast_to<PlantSpecies>(p_value.get_validated_object());
 			if (sp && !sp->get_meshes().is_empty()) {
 				VegetationField3D::prime_mesh_stats(sp->get_meshes()[0]);
