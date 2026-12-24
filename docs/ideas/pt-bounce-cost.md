@@ -224,10 +224,14 @@ real ones.
    Training writes the cell that a reader with the same reach looks up.
 2. `radiance_cache_before_hit` (on, needs shader execution reordering). The ray generation shader reads the cache from the
    hit object, before the reorder. NVIDIA's reordering whitepaper calls it early termination. Key, tests and value are the
-   hit shader's own: 357,395 of 357,395 hits in the meadow named the same cell, and a closed scene where 49% of the
-   bounces took the short way matched to the last bit (cloud, the lookup driven from a ray query, since the software
+   hit shader's own: 2,440,843 of 2,440,843 hits in the meadow named the same cell, and a closed scene where 49% of the
+   bounces took the short way matched to the last bit, with fog and without (cloud, the lookup driven from a ray query, since the software
    driver has no reordering).
 3. With both, `bounce_ray_rate` thins only the hits that are left to shade.
+
+**Picture of the smaller cells.** 4,000 blades of 3 x 40 cm on 2 x 2 m, 160x90, 64 samples, against no cache with 12
+bounces. First bounces ended in the cache: 16% with 25 cm cells, 77% with the smaller ones. Mean difference +0.48 and
++0.59 of 255, over 10-pixel blocks RMS 0.84 and 0.95 (no cache at 3 bounces: -0.94 and 1.08).
 
 **Counters** (PERF_FEATURES): rt_bounce_hits, then in percent of them rt_bounce_before_hit, rt_bounce_in_hit,
 rt_bounce_unlit, rt_bounce_short, rt_bounce_training. Rest: cells without enough light yet.
