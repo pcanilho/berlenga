@@ -110,6 +110,20 @@ uint32_t clump_hash(float p_x, float p_z, float p_size) {
 	return hash_fmix32(best_h ^ 0x27D4EB2Fu);
 }
 
+// The clump of one blade: looked up from a spot up to a third of a clump away, so neighbouring clumps grow into each
+// other instead of meeting along a straight edge. grass_fill.glsl has the same.
+uint32_t blade_clump(float p_x, float p_z, float p_size, uint32_t p_blade) {
+	const uint32_t h = hash_fmix32(p_blade ^ 0x165667B1u);
+	return clump_hash(p_x + (unit(h, 0) - 0.5f) * 0.7f * p_size, p_z + (unit(h, 8) - 0.5f) * 0.7f * p_size, p_size);
+}
+
+// The way a blade faces: any way, whatever its clump. A tiller's leaves stand opposite each other and a sward's
+// leaves face evenly all round (docs/ideas/grass.md, "Which way blades face"); blades of a clump facing one way lit
+// it as one sheet. grass_fill.glsl has the same.
+float blade_yaw(uint32_t p_blade) {
+	return unit(p_blade, 24) * float(Math::TAU);
+}
+
 // Blue-noise rank mask (void and cluster, Ulichney 1993): 64 x 64 cells ranked so that every
 // threshold keeps an even spread, with no clumps and gaps and no lattice rows. Built once, by
 // putting each next point in the largest void (lowest Gaussian energy, wrapping round).
@@ -4073,13 +4087,12 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 				if (!accept(x, z, rank, sp)) {
 					continue;
 				}
-				// Clumps (Ghost of Tsushima): blades of a clump share height, facing and dryness.
-				const uint32_t hc = clump_hash(x, z, clump_size);
+				// Clumps (Ghost of Tsushima): blades of a clump share height, lean and dryness.
+				const uint32_t hc = blade_clump(x, z, clump_size, hj);
 				const float clump_h = unit(hc, 0);
-				const float clump_yaw = unit(hc, 8) * Math::TAU;
 				const float rnd = unit(hb, 16);
 				const float height = Math::lerp(float(blade_height.x), float(blade_height.y), 0.65f * clump_h + 0.35f * unit(hj, 16)) * (1.0f + 0.35f * sp.shade_t - 0.15f * sp.sun_t) * _trample_scale(sp.passes) * sp.edge;
-				const float yaw = clump_yaw + (unit(hj, 24) - 0.5f) * 1.6f;
+				const float yaw = blade_yaw(hj);
 				const Transform3D world(Basis(Vector3(0, 1, 0), yaw), Vector3(x, sp.y, z));
 				xforms.push_back(to_local * world);
 				// w: the outer band's drop order in the integer part (the rank within the coarsest
@@ -4961,9 +4974,9 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 			const float light = (1.0f - (crowns ? crowns->get_shade_at(p) : 0.0f)) * (p_map ? VegetationLight::exposure(p_map, sun_mean, x, z) : 1.0f);
 			const float shade_t = 1.0f - CLAMP(light, 0.0f, 1.0f);
 			const float sun_t = Math::smoothstep(1.0f, 1.3f, light);
-			const uint32_t hc = clump_hash(x, z, clump_size);
+			const uint32_t hc = blade_clump(x, z, clump_size, hj);
 			const float height = Math::lerp(float(blade_height.x), float(blade_height.y), 0.65f * unit(hc, 0) + 0.35f * unit(hj, 16)) * (1.0f + 0.35f * shade_t - 0.15f * sun_t) * _trample_scale(passes) * edge;
-			const float yaw = unit(hc, 8) * Math::TAU + (unit(hj, 24) - 0.5f) * 1.6f;
+			const float yaw = blade_yaw(hj);
 			xforms.push_back(to_local * Transform3D(Basis(Vector3(0, 1, 0), yaw), Vector3(x, y, z)));
 			const float rnd = unit(hash_fmix32(hb ^ 0x5BD1E995u), 0);
 			const float blade_lean = MIN(lean * (0.4f + 1.2f * unit(hc, 16)) * (1.0f + 0.8f * shade_t), 3.99f);
@@ -7008,10 +7021,10 @@ void GrassField3D::_far_bake_start() {
 			const uint32_t hj = cell_hash(ix, iz, 0x85EBCA6Bu);
 			const float x = (ix + unit(hj, 0)) * cell;
 			const float z = (iz + unit(hj, 8)) * cell;
-			const uint32_t hc = clump_hash(x, z, clump_size);
+			const uint32_t hc = blade_clump(x, z, clump_size, hj);
 			const float rnd = unit(hb, 16);
 			const float height = Math::lerp(float(blade_height.x), float(blade_height.y), 0.65f * unit(hc, 0) + 0.35f * unit(hj, 16));
-			const float yaw = unit(hc, 8) * Math::TAU + (unit(hj, 24) - 0.5f) * 1.6f;
+			const float yaw = blade_yaw(hj);
 			xforms.push_back(Transform3D(Basis(Vector3(0, 1, 0), yaw), Vector3(x, 0.0f, z)));
 			const float order = Math::floor(Math::fmod(rank * 8.0f, 1.0f) * 255.0f);
 			const float blade_lean = MIN(lean * (0.4f + 1.2f * unit(hc, 16)), 3.99f);
