@@ -1060,22 +1060,23 @@ void RockField3D::_rest(const TerrainGenerator3D *p_gen, Stone &r_stone, const L
 	// the ground there; it never rises. Seating to the lowest support point is the contact rule of SpeedTree's and Megascans'
 	// scatter tools ("align to terrain, no gaps") and of rigid-body rest.
 	if (reach > 0.08f) {
-		static Vector3 dirs[48];
-		static bool dirs_made = false;
-		if (!dirs_made) { // a Fibonacci sphere, made once (the same on every thread)
-			for (int i = 0; i < 48; i++) {
-				const real_t yy = 1.0 - (real_t(i) + 0.5) * 2.0 / 48.0;
-				const real_t rr = Math::sqrt(MAX(real_t(1.0) - yy * yy, real_t(0.0)));
-				const real_t ph = real_t(i) * 2.39996323;
-				dirs[i] = Vector3(Math::cos(ph) * rr, yy, Math::sin(ph) * rr);
+		struct Sphere { // A Fibonacci sphere, made by the first worker here; the others wait for it.
+			Vector3 dirs[48];
+			Sphere() {
+				for (int i = 0; i < 48; i++) {
+					const real_t yy = 1.0 - (real_t(i) + 0.5) * 2.0 / 48.0;
+					const real_t rr = Math::sqrt(MAX(real_t(1.0) - yy * yy, real_t(0.0)));
+					const real_t ph = real_t(i) * 2.39996323;
+					dirs[i] = Vector3(Math::cos(ph) * rr, yy, Math::sin(ph) * rr);
+				}
 			}
-			dirs_made = true;
-		}
+		};
+		static const Sphere sphere;
 		Vector3 pts[48];
 		real_t dn[48];
 		real_t lo = 1e9, hi = -1e9;
 		for (int i = 0; i < 48; i++) {
-			pts[i] = r_stone.basis.xform(dirs[i] * axes);
+			pts[i] = r_stone.basis.xform(sphere.dirs[i] * axes);
 			dn[i] = pts[i].dot(n);
 			lo = MIN(lo, dn[i]);
 			hi = MAX(hi, dn[i]);

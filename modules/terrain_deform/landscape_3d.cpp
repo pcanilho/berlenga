@@ -1039,7 +1039,9 @@ Vector3 Landscape3D::_normal_central_at(real_t p_x, real_t p_z) const {
 Vector3 Landscape3D::_normal_at(real_t p_x, real_t p_z) const {
 	const int x = int(Math::floor(p_x)), z = int(Math::floor(p_z));
 	const real_t u = p_x - x, v = p_z - z;
-	return (_normal(x, z) * (1 - u) * (1 - v) + _normal(x + 1, z) * u * (1 - v) + _normal(x, z + 1) * (1 - u) * v + _normal(x + 1, z + 1) * u * v).normalized();
+	const Vector3 n = _normal(x, z) * (1 - u) * (1 - v) + _normal(x + 1, z) * u * (1 - v) + _normal(x, z + 1) * (1 - u) * v + _normal(x + 1, z + 1) * u * v;
+	// Heights not read yet (a paged landscape far from the camera, _h()) are NaN: no normal, so no relief there.
+	return n.is_finite() ? n.normalized() : Vector3();
 }
 
 // Metres out of the face (negative: back into it) at a point of the landscape's own space, before cliff_relief.
