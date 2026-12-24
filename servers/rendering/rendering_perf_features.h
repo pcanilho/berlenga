@@ -241,6 +241,11 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SHADOW_TURNS_TOTAL, // Of shadow_views_total, those of cascades drawn only every few frames.
 	PERF_SHADOW_TURNS_MASKED_TOTAL, // Of those, drawn without the casters nothing seen receives, until the next turn.
 	PERF_SHADOW_KEPT_MOVERS_TOTAL, // Kept sun cascades that drew only what moves over them, over the run.
+	PERF_PREPASS_DRAWS, // Surfaces the camera's depth pass draws.
+	PERF_PREPASS_DRAWS_MATERIAL, // Of those, running their whole material for normals and roughness.
+	PERF_RT_MATERIAL_FEATURES, // The RT_MATERIAL_FEATURE_* bits of the last trace.
+	PERF_RT_OMM_TWO_STATE, // The hit shaders were built to read micromaps two-state on indirect rays.
+	PERF_RT_SKY_AFTER_TRACE, // The sky was drawn after the trace and composited.
 	PERF_FEATURE_MAX,
 };
 
@@ -523,6 +528,11 @@ inline Dictionary perf_features_get() {
 		"shadow_turns_total",
 		"shadow_turns_masked_total",
 		"shadow_kept_movers_total",
+		"prepass_draws",
+		"prepass_draws_material",
+		"rt_material_features",
+		"rt_omm_two_state",
+		"rt_sky_after_trace",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

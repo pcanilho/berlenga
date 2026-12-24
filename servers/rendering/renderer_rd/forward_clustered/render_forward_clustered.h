@@ -392,6 +392,7 @@ protected:
 
 		// Shadow passes, the camera's prepass: the elements the compute rasterizer drew (render_compute_raster.cpp), left out of the list, and
 		// its pass, laid over what the list drew. Null and -1: none.
+		bool perf_counted = false; // The camera's depth pass of the render PERF_FEATURES stands for.
 		const uint8_t *compute_raster_drawn = nullptr;
 		int compute_raster_pass = -1;
 

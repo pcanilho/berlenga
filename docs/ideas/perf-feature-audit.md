@@ -26,6 +26,10 @@ Linux allows the driver crashes.
 a graphics card gives. The static checks of `tools/precheck.sh` fail when a speed-up is on by
 default and has no entry there: a counter with its least value, or the reason why nothing counts it.
 
+`docs/bench/landscape/reach_shots.txt` adds what the sentinel launches never see: the valley at eye height, right after the
+camera has jumped there and once the plants are in. `log valley_floor FILE --shot valley_floor` judges one shot of such a
+launch. A setting can be right in the meadow and cost the frame twice over down there.
+
 | Counter | Healthy | Broken when |
 |---|---|---|
 | `rt_slots_kept` / `rt_slots_written` | most entries kept | kept is 0 |
@@ -58,6 +62,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `shadow_kept_movers_total` (over the timed frames) | the turns a kept cascade sits out while something walks or drives in it | 0 with such a thing in the sun's shadows: its shadow stands still between turns |
 | `shadow_shared_jobs` | above 0 with plants in several cascades | 0 |
 | `cutout_surfaces_skipped` of `cutout_surfaces` | equal, but for materials with soft cut-out edges (alpha antialiasing), which test again | 0: the colour pass tests every leaf's holes a second time |
+| `prepass_draws_material` of `prepass_draws` | 0 in a scene without SSAO, SSR or global illumination: the depth pass writes depth alone | all: it runs every surface's whole material for normals and roughness. Right when something reads them. `visibility_resolve_multimesh` asked for them only to get its triangle numbers, and the valley's floor went from 42.6 to 90.7 ms |
 | `cull_records_drawn` against `cull_records_prepass` | below: the colour pass leaves out what the depth prepass hid | equal in a scene with plants behind plants, or `cull_records_prepass` 0: not culled again |
 | `cull_records_occluded`, `cull_records_unmarked` of `cull_records_prepass` | what the colour pass leaves out, by the depth over a plant's box and by the prepass's pixels (the visible-record filter). A run that skips drawing has no depth: 0, and marks that mean nothing | 0 |
 | `cull_records_drawn` against `cull_records_prepass` | below: the colour pass leaves out what the depth prepass hid | equal in a scene with plants behind plants, or `cull_records_prepass` 0: not culled again |
@@ -75,6 +80,8 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_features_left_out` | above 0: the scene has no hair, water or glass, for instance | 0 |
 | `ground_pages_held_percent`, `ground_pages_coarser_percent` | together above 90 | low: the ground runs its full shader |
 | `rt_reordering` | 2 (NVIDIA's extension) or 1 | 0 on a card that has shader execution reordering |
+| `rt_material_features` | the `RT_MATERIAL_FEATURE_*` bits the trace ran with; `perf_reach.json` names them | a bit is missing: its setting is off, or another one took its place |
+| `rt_sky_after_trace`, `rt_omm_two_state` | 1 | 0: the sky is drawn before the trace; indirect rays read micromaps with their unknown triangles |
 | `rt_omm_built` against `rt_omm_surfaces` | equal once settled | 0, or stuck below |
 | `rt_grass_patches` against `rt_grass_tiles` | most | few with a still camera: blades traced one by one |
 | `rt_plant_parts_merged` against `rt_plant_parts` | most | 0 with plants whose leaves are instanced |
