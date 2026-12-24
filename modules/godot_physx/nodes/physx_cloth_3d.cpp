@@ -527,7 +527,7 @@ void PhysXCloth3D::_gather() {
 #ifdef GODOT_PHYSX_FLOW
 	_step_burn(task.delta);
 #endif
-	_update_mesh(Engine::get_singleton()->is_last_physics_step());
+	_update_mesh(!cutting && Engine::get_singleton()->is_last_physics_step());
 	if (task.torn > 0) {
 		const Transform3D inv = get_global_transform().affine_inverse();
 		const LocalVector<Vector3> at(solver.get_last_tears()); // a copy: a listener may change the cloth
@@ -1077,16 +1077,29 @@ void PhysXCloth3D::_draw_points() {
 // cuts one segment; calling it with a lengthening segment over a few frames makes the rip run.
 // CPU solver only: the GPU deformable surface can't drop constraints.
 int PhysXCloth3D::tear(const Vector3 &p_from, const Vector3 &p_to) {
+	cutting = true; // the cloth is drawn below, with its cuts
 	_gather();
+	cutting = false;
 	if (!built) {
 		return 0;
 	}
 	ERR_FAIL_COND_V_MSG(gpu_cloth.is_valid(), 0, "PhysXCloth3D.tear() needs the CPU solver; set simulation_mode to SIM_CPU.");
 	const int removed = solver.tear(Vector2(p_from.x, p_from.y), Vector2(p_to.x, p_to.y));
-	if (removed > 0) {
-		_update_mesh();
+	if (removed > 0 && !cuts_due) {
+		// A script opens many rips in one tick: they are drawn together at its end.
+		cuts_due = true;
+		callable_mp(this, &PhysXCloth3D::_draw_cuts).call_deferred();
 	}
 	return removed;
+}
+
+void PhysXCloth3D::_draw_cuts() {
+	cuts_due = false;
+	_gather();
+	if (built && gpu_cloth.is_null()) {
+		const Engine *engine = Engine::get_singleton();
+		_update_mesh(!engine->is_in_physics_frame() || engine->is_last_physics_step());
+	}
 }
 
 // Holds pinned vertices at new places (local space), as pegs set closer than the cloth is wide so it hangs in swags

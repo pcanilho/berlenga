@@ -327,7 +327,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 1, r32f) uniform restrict readonly image2D zimg;
 layout(set = 0, binding = 2, r32ui) uniform restrict readonly uimage2D thick_img;
 layout(set = 0, binding = 3, rgba16f) uniform restrict writeonly image2D surf_a; // view-space normal, thickness (m)
-layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2D surf_b; // eye depth (m), cover, foam, -
+layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2D surf_b; // eye depth (m), cover, foam, eye depth of the scene behind (m)
 layout(set = 0, binding = 5) uniform sampler2D scene_depth;
 layout(set = 0, binding = 6, r32ui) uniform restrict readonly uimage2D foam_depth_img;
 layout(set = 0, binding = 7, r32ui) uniform restrict readonly uimage2D foam_img;
@@ -478,7 +478,7 @@ void main() {
 		}
 	}
 	imageStore(surf_a, fpx, vec4(n, T * p.shading.z));
-	imageStore(surf_b, fpx, vec4(z_out, a, fa, 0.0));
+	imageStore(surf_b, fpx, vec4(z_out, a, fa, sv.w > 0.0 ? min(scene_z, 60000.0) : 60000.0));
 	imageStore(liquid_depth, fpx, vec4(out_depth));
 }
 )",
@@ -532,7 +532,6 @@ render_mode blend_mix, depth_draw_never, depth_test_disabled, cull_disabled, ski
 uniform sampler2D surf_a : filter_nearest, repeat_disable;
 uniform sampler2D surf_b : filter_nearest, repeat_disable;
 uniform sampler2D screen : hint_screen_texture, filter_linear, repeat_disable;
-uniform sampler2D scene_depth : hint_depth_texture, filter_nearest, repeat_disable;
 uniform vec3 absorption = vec3(0.45, 0.12, 0.06);
 uniform vec4 body = vec4(0.0); // rgb: colour, a: opacity per meter of fluid
 uniform float refraction = 0.04;
@@ -540,6 +539,57 @@ uniform float surface_roughness = 0.05;
 uniform float surface_metallic = 0.0;
 uniform vec3 emission_color = vec3(0.0);
 uniform vec4 foam_color = vec4(1.0, 1.0, 1.0, 0.85);
+
+// How far the scene behind the liquid is. The composite pass keeps it: the depth texture holds the liquid itself by now
+// on Mobile, which copies it after the liquid is written.
+float scene_distance(vec2 p_uv) {
+	return texelFetch(surf_b, ivec2(p_uv * vec2(textureSize(surf_b, 0))), 0).a;
+}
+
+// Where the ray that the surface bends meets what is behind it (docs/ideas/fluid-refraction.md). p_bend is the furthest
+// a thing moves on the screen. Water turns a ray by a quarter of its surface's tilt, so a thing d behind a surface that
+// is z away moves by that turn * d / (z + d): what touches the water stays where it is, and past z * p_reach / (1 - p_reach) all things
+// move by p_bend. The ray stops where the picture's depth says a thing is (Mayer et al. 2026), found by short steps:
+// thin things are what a root finder misses. What the ray only passes behind, or what stands in front of the water, is
+// not taken.
+vec2 refracted_uv(vec2 p_uv, float p_surface, float p_reach, vec2 p_bend, vec2 p_viewport) {
+	float pixels = length(p_bend * p_viewport);
+	if (pixels < 0.5) {
+		return p_uv;
+	}
+	int steps = int(clamp(ceil(pixels / 2.0), 4.0, 16.0));
+	vec2 seen = p_uv; // the furthest point so far that nothing hides
+	float before = p_surface; // how far the ray was one step ago
+	for (int i = 1; i <= steps; i++) {
+		float s = float(i) / float(steps);
+		vec2 uv = p_uv + p_bend * s;
+		if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) {
+			break;
+		}
+		float ray = p_surface / (1.0 - p_reach * s);
+		float slack = max(0.02, 0.002 * ray); // what is kept is a half float
+		float scene = scene_distance(uv);
+		if (scene >= ray) {
+			seen = uv;
+			before = ray;
+			continue;
+		}
+		if (scene >= before - slack) {
+			// Met since the last step: where the ray is that far, if the thing is there too.
+			vec2 met = p_uv + p_bend * clamp((1.0 - p_surface / scene) / p_reach, 0.0, s);
+			float there = scene_distance(met);
+			if (there >= before - slack && there <= ray + slack) {
+				return met;
+			}
+		}
+		before = ray;
+	}
+	// Beside something nearer, that pixel alone: the picture's filter would mix the thing's colour in.
+	vec2 pixel = (floor(seen * p_viewport) + 0.5) / p_viewport;
+	vec2 to = 2.0 * step(pixel, seen) - 1.0; // the pixels that the filter reads too
+	float beside = min(scene_distance(pixel + vec2(to.x, 0.0) / p_viewport), scene_distance(pixel + vec2(0.0, to.y) / p_viewport));
+	return beside < 0.9 * scene_distance(pixel) ? pixel : seen;
+}
 
 void vertex() {
 	// The quad's corners on the camera's frustum: each pixel's VERTEX (and so
@@ -568,16 +618,15 @@ void fragment() {
 	// of fluid reaches it), denser where it's thicker: a thin stream keeps its
 	// colour rather than going clear.
 	float own = 1.0 - exp(-body.a * max(T, 0.05));
-	vec2 ruv = clamp(SCREEN_UV + n.xy * refraction * min(T / 0.07, 1.0), vec2(0.0), vec2(1.0));
-	// Screen-space refraction may only show what lies behind the surface: where the offset lands on something
-	// nearer the camera (a bucket's front wall below a tilted pool surface), it would paint that object into
-	// the liquid, so the ray falls back to the unrefracted pixel (Sousa, "Generic Refraction Simulation", GPU
-	// Gems 2, ch. 19: the refraction mask).
-	vec4 behind = INV_PROJECTION_MATRIX * vec4(ruv * 2.0 - 1.0, textureLod(scene_depth, ruv, 0.0).r, 1.0);
-	if (-behind.z / behind.w < b.x - 0.01) {
-		ruv = SCREEN_UV;
-	}
-	vec3 through = textureLod(screen, ruv, 0.0).rgb * exp(-absorption * T);
+	float share = min(abs(refraction) / max(0.125 * abs(PROJECTION_MATRIX[1][1]), 1e-3), 0.95); // of what real water would do
+	vec2 ruv = refracted_uv(SCREEN_UV, b.x, share, n.xy * refraction * min(T / 0.07, 1.0), VIEWPORT_SIZE);
+	// The liquid in front of what is seen, not of what this pixel would have shown: past a pole in the water there is
+	// more of it, on the pole less.
+	ivec2 there = ivec2(ruv * VIEWPORT_SIZE);
+	vec4 seen = texelFetch(surf_b, there, 0);
+	float past = smoothstep(0.02, 0.1, abs(seen.a - b.a) / b.a); // little changes along one thing that leans into the water
+	float through_T = mix(T, texelFetch(surf_a, there, 0).w, past * seen.y);
+	vec3 through = textureLod(screen, ruv, 0.0).rgb * exp(-absorption * through_T);
 	ALBEDO = mix(body.rgb * own, foam_color.rgb, foam);
 	// (Godot's own specular adds the reflection on top; it doesn't take the
 	// grazing-angle share out of what shows through, so neither does this.)

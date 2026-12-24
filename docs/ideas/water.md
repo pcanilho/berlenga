@@ -1127,6 +1127,26 @@ waterline. No wave turned toward the beach, grew, or broke.
   the shore waves through `shore_signal()`. There is no reflection off steep
   shores, and no wave-current interaction.
 
+### Fronts that cross behind a pier (24 Dec)
+
+A swell that runs along a pier wraps round its end from both sides. The eikonal equation keeps only the front that
+arrives first, so the direction of travel flipped from one cell to the next where the two met: a hard line down the lee,
+with the reflections cut along it.
+
+Real waves diffract there. Coastal models that carry rays rather than waves put that back by smoothing the wave field
+over a fraction of a wavelength: Holthuijsen, Herman and Booij, [Phase-decoupled refraction-diffraction for spectral wave
+models](https://repository.tudelft.nl/record/uuid:20b470ad-388c-47fa-9d5f-fcfe34b47369) (2003), used by
+[SWAN](https://swanmodel.sourceforge.io/online_doc/swantech/node29.html), about 1/5 to 2/5 of a wavelength wide. No newer
+method for a baked field was found; newer work in graphics carries the waves themselves, which costs a grid of
+amplitudes a frame.
+
+`_shore_diffract()` gives the phase one implicit diffusion step along each axis (a fifth of the local wavelength) before
+its gradient is taken. The phase's second difference is zero where the wave runs straight, so an open beach is unchanged
+and only turns are rounded. Beside land the step isn't taken. It is part of the bake: nothing more is done a frame.
+
+Not modelled: the lower waves right in the lee of a wide obstacle, and the crossing pattern where two fronts of equal
+height pass through each other.
+
 ### The living waterline (9 Nov)
 
 Paulo asked for a waterline that is not a ruler-straight line. What each
@@ -4580,6 +4600,24 @@ lips match (the remaining pixel differences are spray particles, which differ ru
   rates, not shape; a lead for the spray if it ever follows the splash sheet.
 - Crest spacing (`breakers_crest_spacing`, 0.2 m): 0.1 m gives about 1.3x the rings on the curl view.
 
+
+### The lip up close (24 Dec)
+
+From a few metres the lip was a flat white sheet with a straight end: its white water was a smooth number per vertex
+mixed straight to white, its normal had no detail, and it stopped dead on the line where two fronts meet.
+
+- Foam carried with the water. Water at a point of the sheet was thrown tau seconds ago, from where the crest stood
+  then: crest - c tau along the wave's travel. That place names the parcel for as long as it flies, so the foam
+  (`wf_structure()`, the pattern of the white water beside it) is read there and streams down the sheet while the crest
+  runs on. The ring's record carries c in its flag (1 + c).
+- Drawn out along the throw, with bubble relief and ridges across the crest, as a jet runs out in streaks.
+- The edge ends in tongues a few decimetres wide, of torn foam only (raster: the sheet's alpha; the path tracer, whose
+  lip writes no alpha, keeps the even edge apart from the mesh's own tongues before it lands).
+- The end tapers where fronts meet. Along one front |grad phase| = k(h) (the eikonal equation); where two meet it is
+  less, so the throw scales by smoothstep(0.6, 0.9, |grad phase| / k), k from Eckart's explicit dispersion relation.
+
+The shape itself is still the measured one above (Erinin, Liu, Wang and Duncan 2023). No newer talk on drawing a
+plunging lip was found than those already listed.
 
 ## River water is not pure water (22 Dec, the far shallow river read as land)
 
