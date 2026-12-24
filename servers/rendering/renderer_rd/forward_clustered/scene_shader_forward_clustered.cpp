@@ -1092,6 +1092,20 @@ void SceneShaderForwardClustered::ShaderData::_clear_vertex_input_mask_cache() {
 	}
 }
 
+void SceneShaderForwardClustered::ShaderData::log_color_ready(bool p_ready, bool p_split) {
+	if (color_ready_logged) {
+		return;
+	}
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (color_wait_from == 0) {
+		color_wait_from = now;
+	}
+	if (p_ready) {
+		color_ready_logged = true;
+		print_line(vformat("Colour pass shader ready%s: drawn from %.1f s after launch, %.1f s after the first surface asked for it.", p_split ? " (split per pixel)" : "", now / 1000.0, (now - color_wait_from) / 1000.0));
+	}
+}
+
 RID SceneShaderForwardClustered::ShaderData::get_shader_variant(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const {
 	return _get_shader_variant(_get_shader_version(p_pipeline_version, p_color_pass_flags, p_ubershader));
 }
