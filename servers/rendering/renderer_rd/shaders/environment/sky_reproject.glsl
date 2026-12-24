@@ -271,7 +271,14 @@ void main() {
 				}
 			}
 		}
-		imageStore(dest, px, wsum > 0.0 ? sum / wsum : vec4(0.0)); // no sample near: nothing, fully transparent (ALPHA is opacity)
+		if (wsum <= 0.0) {
+			// No sample near, and no history (a cloud far nearer than the layer): the history's edge stands in for this frame, marked as above.
+			sum = textureLod(history, prev_uv, 0.0);
+			sum.rgb *= params.history_scale;
+			wsum = 1.0;
+			imageStore(depth_dest, px, vec4(-1.0));
+		}
+		imageStore(dest, px, sum / wsum);
 		return;
 	}
 	imageStore(dest, px, textureLod(new_samples, low_uv, 0.0));
