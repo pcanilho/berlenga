@@ -8,8 +8,8 @@
 //
 // Only what the material made of the hit is here: the lighting step reads the triangle again, and the ray, its distance and
 // the path in the payload are the same for both executions. A surface with a lobe that has no words here (a medium, hair,
-// subsurface, anisotropy, a specular normal of its own) asks for its whole shader instead, as a cheap camera hit does
-// (FULL_HIT_ASKED). Colours are 16 bit floats, as the path's own light in the payload; directions are octahedral, 2 x 16
+// subsurface, anisotropy, a specular normal of its own, premultiplied alpha) asks for its whole shader instead, as a cheap
+// camera hit does (FULL_HIT_ASKED). Colours are 16 bit floats, as the path's own light in the payload; directions are octahedral, 2 x 16
 // bits, as the payload's.
 
 #define RT_SURFACE_SKIN 2u
@@ -33,7 +33,7 @@ vec3 rt_surface_light(vec3 c) {
 // The material step's end: false where the surface needs its whole shader.
 bool rt_surface_store(HitData h, bool p_own_normal, MaterialResult m) {
 	const bool coat_normal = m.clearcoat > 0.0 && dot(m.coat_normal, m.coat_normal) > 0.5;
-	if (m.transmission > 0.0 || m.ior > 0.0 || m.subsurface > 0.0 || m.hair > 0.0 || m.aniso.w > 0.0 || any(notEqual(m.specular_normal, vec3(0.0))) || (coat_normal && p_own_normal)) {
+	if (m.transmission > 0.0 || m.ior > 0.0 || m.subsurface > 0.0 || m.hair > 0.0 || m.aniso.w > 0.0 || any(notEqual(m.specular_normal, vec3(0.0))) || (coat_normal && p_own_normal) || rt_premul_factor != 1.0) {
 		return false;
 	}
 #ifdef RT_LSS

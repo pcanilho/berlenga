@@ -3564,6 +3564,10 @@ void main() {
 
 #define GLSL 1
 #define RT_STAGE_CLOSEST_HIT 1
+#if defined(RT_SHARED_HIT_LIGHTING) && !defined(RT_CUSTOM_HIT_GROUP) && !defined(RT_STAGE_SHADE) && !defined(RT_REST_VARIANTS)
+// The one lighting step is this shader (RT_HIT_STEP_LIGHT), and it lights the hits of rested grass tiles too.
+#define RT_REST_VARIANTS
+#endif
 // clang-format off
 #include "raytracing_inc.glsl"
 #include "../scene_data_inc.glsl"

@@ -43,9 +43,12 @@ executed twice; the validation layers and the 4090 have to agree (see "Open").
   alpha, roughness, metallic and specular, emission, backlight, coat, the cached light, a normal of its own for rested
   grass, flags. The lighting reads the triangle again.
 - What does not fit keeps its whole shader: transmission, a refractive index, subsurface light, hair, anisotropy, swept
-  sphere hits, a coat normal beside a normal of its own. The material step answers "not mine" and the ray generation
+  sphere hits, premultiplied alpha, a coat normal beside a normal of its own. The material step answers "not mine" and the ray generation
   runs the whole hit shader (`payload.hit_t` = -FULL_HIT_SCALE t, as the cheap camera hits do). Materials whose code writes
   one of the first four, and procedural ones, never get a material step (`_writes_rare_lobe`).
+- A rested grass tile's hit is one of many blades (docs/ideas/grass-patches.md). The lighting step finds the blade again as
+  the material step did (`RT_REST_VARIANTS` in the base shader): the tile's own row has no normals, so without it the blade
+  loses its shadow offset, its curvature and its motion.
 - Off, no shader changes: everything is behind `RT_SHARED_HIT_LIGHTING`.
 - Without reordering in hardware (`use_shader_execution_reordering` off, or no extension) the setting does nothing.
 
@@ -79,6 +82,13 @@ On against off, same random numbers. "Lit" is the share of lit hits that took th
 | subsurface light | 89.3 % | 0.2 % | 1.0000 |
 | hair | 79.0 % | 0.1 % | 0.9999 |
 | water, glass | 47.1 % | 0.1 % | 1.0000 |
+| rested grass tiles (persistent_mm rest) | 100 % | 0.06 % (3.7 % before the lighting step found the blade) | 1.0000 |
+| walked grass (walk) | 100 % | 0.03 % | 1.0000 |
+| plant parts (parts) | 100 % | 0.03 % | 1.0000 |
+| vertex() shapes (shaped), displaced varyings | 100 % | 0.00 % | 1.0000 |
+| cages | 100 % | 0.1 % | 1.0000 |
+| premultiplied cards | 85.5 % | 0 | 1.0000 |
+| terrain with a class map (survey_terrain) | 100 % | 0.6 % | 1.0000 |
 
 The pixels that differ come from rounding (16 bit normals and half floats) that sends a later ray another way.
 
