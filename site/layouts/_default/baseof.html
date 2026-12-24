@@ -72,7 +72,7 @@
 <footer class="foot">
   <p><a href="{{ "license/" | relURL }}">MPL 2.0 for Berlenga, MIT for Godot code</a>. Berlenga is an independent fork and is not affiliated with or endorsed by the Godot Foundation. <a href="https://github.com/sponsors/pcanilho">Sponsor</a></p>
 </footer>
-<dialog class="lightbox" data-lightbox><button class="iconbtn close" aria-label="Close" data-close>✕</button><img alt=""><p></p></dialog>
+<dialog class="lightbox" data-lightbox><button class="iconbtn close" aria-label="Close" data-close>✕</button><img alt=""><video muted loop playsinline controls hidden></video><p></p></dialog>
 <dialog class="searchbox" data-searchbox><div id="pagefind"></div></dialog>
 {{ $js := resources.Get "js/site.js" | js.Build (dict "minify" true) | fingerprint }}
 <script src="{{ $js.RelPermalink }}" data-pagefind="{{ "pagefind/" | relURL }}" defer></script>

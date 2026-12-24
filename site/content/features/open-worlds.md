@@ -34,7 +34,7 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Plant culling on Mobile** (`rendering/gpu_driven/multimesh_culling_mobile`): the Mobile renderer culls large MultiMeshes per instance for the camera and each shadow, picks each instance's level of detail by its own distance and crossfades visibility ranges per instance, in VR too, as Forward+ does.
 - **Mesh clusters on Mobile** (`rendering/gpu_driven/cluster_culling_mobile`): the Mobile renderer draws heavy meshes by clusters, only those in view, and solid meshes only as fine as their distance needs.
 - **Shared cluster geometry** (`SurfaceTool.order_arrays_for_clusters()`): plants and trees drawn by clusters keep one copy of their triangles, and Forward+ and Mobile share one compact cluster table.
-- **Heavy groups culled per instance** (`rendering/gpu_driven/multimesh_culling_min_triangles`): on Forward+, small MultiMeshes of heavy plants are culled, hidden and given their level of detail one instance at a time, as large ones are.
+- **Heavy groups culled per instance** (`rendering/gpu_driven/multimesh_culling_min_triangles`): on Forward+ and Mobile, small MultiMeshes of heavy plants are culled, hidden and given their level of detail one instance at a time, as large ones are.
 - **Finer occlusion tests** (`rendering/gpu_driven/occlusion_footprint_texels`): on Forward+, hidden plants and mesh clusters are tested against a finer level of the depth pyramid, so fewer slip through.
 - **Plants culled by their poses** (`PlantGenerator.get_pose_aabb()`, `RenderingServer.mesh_set_motion_bounds()`): plants are culled by boxes that hold the poses the wind gives them, far narrower than a box for any bend.
 - **Plant parts culled one by one** (`rendering/gpu_driven/part_culling`; `RenderingServer.mesh_set_part_lean()`): on Forward+, a shrub's leafy shoots and a bamboo's twigs are each tested against the view and what hides them.
@@ -43,6 +43,7 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Texture streaming** (`rendering/textures/streaming/enabled`): mip levels stream in by what is on screen, within a memory budget.
 - **Physics streaming** (`physics/physx_3d/streaming/statics_per_step`): static bodies enter over a few frames, nearest first.
 - **Geometry streaming** (`rendering/streaming/geometry_streaming`, off by default; `raster_pages`, `path_traced_pages`, `hit_streaming`, `geometry_page_cache`): mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages.
+- **Mesh level streaming on Mobile** (`rendering/streaming/mesh_levels`, `mesh_level_budget_mb`, `mesh_level_cache`): the near levels of detail of heavy meshes, such as trees, wait in a file and load inside a memory budget when a view needs them.
 - **Paged leaves** (`rendering/gpu_driven/cluster_foliage_coverage_error`; with `rendering/streaming/raster_pages`): plant fields draw their leaves from streamed geometry pages, leaf cards included, and distant leaves keep their coverage.
 - **Software rasterizer** (`rendering/gpu_driven/software_raster`, off by default; `software_raster_edge_bound`, `software_raster_vertex_reuse`): clusters of tiny triangles are rasterized in compute.
 
@@ -61,6 +62,7 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Grass tiles as one** (`rendering/pathtracing/grass_patches`): a resting grass tile traces as one structure of all its blades, baked on the GPU and again only when a blade's place changes.
 - **Rigged plants in parts** (`rendering/pathtracing/bone_part_merge`; `RenderingServer.mesh_set_rt_bone_parts()`): trees trace as rigid parts posed at their bones, so they keep swaying without rebuilding their geometry; farther out, parts whose sway no longer shows merge, easing into each level.
 - **Plants as one structure** (`rendering/pathtracing/merge_plant_parts`): the parts of a plant trace as one structure, resting or swaying, instead of one a part whose boxes all overlap.
+- **Swaying plants in cages** (`rendering/pathtracing/vertex_capture_memory_budget_mb`, `sway_resting_parts`; `IN_RT_CAGE` in shaders): past a memory budget, plants in the wind are traced through cages of tetrahedra that every copy shares, keep their shape and motion vectors, and take few instances far away; a shader can leave out motion that belongs to one leaf.
 - **Hidden plants rest** (`rendering/pathtracing/coverage_rest`): plants almost wholly hidden behind others stop swaying until they show again.
 - **Compacted ray tracing structures** (`rendering/rendering_device/acceleration_structure/compaction`): static structures shrink in video memory.
 - **Structure memory by frame** (`rendering/pathtracing/blas_build_memory_budget_mb`): after a camera jump, new ray tracing geometry is built nearest first within a memory limit, and what is far appears over the next frames.

@@ -283,6 +283,14 @@
    "about": "If `true`, a point a path reaches after a diffuse bounce traces one light ray instead of two: its light sample (the sun or a lamp) and its sky sample are both drawn and weighed as before, then one of them is kept with a probability in proportion to the light it would bring if nothing were in the way, and only its shadow ray is traced."
   },
   {
+   "name": "rendering/pathtracing/bounce_ray_rate",
+   "type": "float",
+   "default": "1.0",
+   "about": "The share of the path tracer's samples that light what their first bounce hits, from 0.125 to 1.0 in steps of 1/64.",
+   "page": "lighting",
+   "title": "Lighting"
+  },
+  {
    "name": "rendering/pathtracing/caustics",
    "type": "bool",
    "default": "true",
@@ -585,6 +593,14 @@
    "title": "Materials"
   },
   {
+   "name": "rendering/pathtracing/sway_resting_parts",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the mesh parts of a MultiMesh's copies (see `RenderingServer.mesh_set_parts`), such as a bamboo's leaf sprays, move with their plant where the path tracer traces them at rest.",
+   "page": "open-worlds",
+   "title": "Open worlds"
+  },
+  {
    "name": "rendering/pathtracing/tessellated_displacement",
    "type": "bool",
    "default": "true",
@@ -631,7 +647,7 @@
   {
    "name": "rendering/pathtracing/thin_shadow_ray_share",
    "type": "float",
-   "default": "0.25",
+   "default": "0.1",
    "about": "The share of the shadow rays that measure the light passing through thin casters: surfaces without a cut-out whose back lighting lets only a small part of the light through (grass blades and herb leaves, whose shaders have `render_mode rt_thin_caster`, and a BaseMaterial3D whose `BaseMaterial3D.backlight` times its albedo color is at most `0.25`).",
    "page": "lighting",
    "title": "Lighting"
@@ -640,7 +656,7 @@
    "name": "rendering/pathtracing/thin_shadow_share_by_throughput",
    "type": "bool",
    "default": "true",
-   "about": "If `true`, fewer shadow rays filter through thin casters after a bounce than where the camera's ray lands: `rendering/pathtracing/thin_shadow_ray_share` is multiplied by the share of its light the path still carries, down to a fifth.",
+   "about": "If `true`, fewer shadow rays filter through thin casters after a bounce than where the camera's ray lands: `rendering/pathtracing/thin_shadow_ray_share` is multiplied by the share of its light the path still carries, down to a fifth, but not below 0.05.",
    "page": "lighting",
    "title": "Lighting"
   },
@@ -1158,7 +1174,9 @@
    "name": "rendering/pathtracing/vertex_capture_memory_budget_mb",
    "type": "int",
    "default": "0",
-   "about": "The video memory, in MB, that the path tracer's per-copy geometry of vertex-captured plants may take (each copy's positions, normals and BLAS), counted as the device really allocates it."
+   "about": "The video memory, in MB, that the path tracer's per-copy geometry of vertex-captured plants may take (each copy's positions, normals and BLAS), counted as the device really allocates it.",
+   "page": "open-worlds",
+   "title": "Open worlds"
   },
   {
    "name": "rendering/pathtracing/vertex_capture_rest_distance",
@@ -1379,6 +1397,17 @@
    "topic": ""
   },
   {
+   "name": "Bounce rate",
+   "settings": [
+    "rendering/pathtracing/bounce_ray_rate"
+   ],
+   "note": "",
+   "what": "a share of the pixels light what their bounce rays hit each frame, in turn, for denoisers that gather light over frames.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
    "name": "Thin casters",
    "settings": [
     "rendering/pathtracing/thin_shadow_ray_share",
@@ -1436,10 +1465,22 @@
     "far_cascades_every_other_frame",
     "swaying_casters_kept_from",
     "far_cascades_kept_frames",
-    "kept_cascades_draw_movers"
+    "kept_cascades_draw_movers",
+    "far_cascades_measured_turns"
    ],
    "note": "",
-   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; while the sun and camera hold nearly still, the far cascades take turns, each redrawn every other frame, so no frame draws them all. On Forward+, swaying plants redraw every other frame or less often past the first cascade, and people, cars and particles every frame.",
+   "what": "the sun's far shadows redraw still casters only when they change, and moving ones each frame; while the sun and camera hold nearly still, the far cascades take turns, each redrawn every other frame, so no frame draws them all, in the frames the GPU's own times show to have the most room. On Forward+, swaying plants redraw every other frame or less often past the first cascade, and people, cars and particles every frame.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Plant shadows in compute",
+   "settings": [
+    "rendering/gpu_driven/shadow_compute_raster"
+   ],
+   "note": "",
+   "what": "on Forward+, a compute pass draws swaying plants' small triangles into the sun's shadow maps, with the same shadows; larger triangles and cut-out materials stay with the hardware.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1664,7 +1705,7 @@
     "subsurface_scattering_scale"
    ],
    "note": "",
-   "what": "random walk inside closed meshes; skin, wax and marble soften and thin parts glow when backlit.",
+   "what": "random walk inside closed meshes; skin, wax and marble soften and thin parts glow when backlit. In raster, `subsurf_scatter_enabled` materials spread light on Forward+ and Mobile (`rendering/environment/subsurface_scattering/subsurface_scattering_quality`).",
    "page": "materials",
    "title": "Materials",
    "topic": ""
@@ -2290,10 +2331,12 @@
     "rendering/terrain/virtual_texture/enabled",
     "cache_pages",
     "page_shader",
-    "page_shader_split"
+    "page_shader_split",
+    "next_coarser",
+    "patch_pages"
    ],
    "note": "",
-   "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame. On Forward+, ground whose pages are all held draws with a smaller shader.",
+   "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame. Ground whose pages are all held draws with a smaller shader; a page still missing shows the next coarser one meanwhile. The ground drawn round a character reads the pages too, wherever nothing has marked it.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -2304,7 +2347,7 @@
     "rendering/terrain/virtual_texture/feedback"
    ],
    "note": "",
-   "what": "on Forward+ and path traced, the ground seen each frame names the pages it reads, and those pages load first; ground seen in a mirror or through water asks for its own.",
+   "what": "on Forward+, Mobile and path traced, the ground seen each frame names the pages it reads, and those pages load first; ground seen in a mirror or through water asks for its own.",
    "page": "terrain",
    "title": "Terrain",
    "topic": "Ground"
@@ -2472,7 +2515,7 @@
     "BaseMaterial3D.ground_deform_enabled"
    ],
    "note": "",
-   "what": "prints in sand, soil, mud and leaf litter; moisture from the weather map, walls slump to the angle of repose, a step on a dry dune slip face sets off a grain flow down it (`slip_avalanches`), and wind fills prints from the upwind side (`wind_fills_prints`). The prints simulate on the GPU (`gpu_simulation`). Within 8 m of the camera a 1.6 cm field (`near_field`) keeps print rims and lips crisp and matches the ground beyond its edge; boot prints show heel, toe and tread, and wet ground carries on past the deform patch.",
+   "what": "prints in sand, soil, mud and leaf litter; moisture from the weather map, walls slump to the angle of repose, a step on a dry dune slip face sets off a grain flow down it (`slip_avalanches`), and wind fills prints from the upwind side (`wind_fills_prints`). The prints simulate on the GPU (`gpu_simulation`), and fine triangles go only where the ground is marked, wet or rippled (`ground/patch/fine_triangles_where_marked`). Within 8 m of the camera a 1.6 cm field (`near_field`) keeps print rims and lips crisp and matches the ground beyond its edge; boot prints show heel, toe and tread, and wet ground carries on past the deform patch.",
    "page": "ground",
    "title": "Prints, mud and sand",
    "topic": "Prints and soft ground"
@@ -3851,10 +3894,11 @@
   {
    "name": "Seed down",
    "settings": [
-    "SeedDown3D"
+    "SeedDown3D",
+    "min_pixels"
    ],
    "note": "",
-   "what": "dry wind looses dandelion, thistle and willowherb seeds that drift on the air and catch in the grass.",
+   "what": "dry wind looses dandelion, thistle and willowherb seeds that drift on the air and catch in the grass; far seeds and leaves keep a least width in pixels, so they don't flicker out.",
    "page": "vegetation",
    "title": "Vegetation",
    "topic": "Plants"
@@ -3864,10 +3908,11 @@
    "settings": [
     "LeafFall3D",
     "creep_speed",
-    "field_litter"
+    "field_litter",
+    "min_pixels"
    ],
    "note": "",
-   "what": "leaves fall from the crowns through the wind as autumn sheds them, slide and flip along the ground in a breeze to settle in the leaf drifts, and gusts and passing bodies lift them off the ground; on ponds and rivers they float and drift, and on snow they lie until it melts and brings them back out.",
+   "what": "leaves fall from the crowns through the wind as autumn sheds them, slide and flip along the ground in a breeze to settle in the leaf drifts, and gusts and passing bodies lift them off the ground; on ponds and rivers they float and drift, and on snow they lie until it melts and brings them back out. A gale carries thousands at once (`max_leaves`), flown on worker threads four leaves at a time.",
    "page": "vegetation",
    "title": "Vegetation",
    "topic": "Plants"
@@ -4097,7 +4142,7 @@
     "impostor_range"
    ],
    "note": "",
-   "what": "large plants turn into octahedral impostors past a range in raster (brambles and bracken past 15 m), while path tracing keeps the meshes; an oak wood view drops from 3.91M to 2.98M triangles.",
+   "what": "large plants turn into octahedral impostors past a range in raster (brambles and bracken past 15 m), while path tracing keeps the meshes; an oak wood view drops from 3.91M to 2.98M triangles. The pictures are block compressed, and a plant's flat copy is dropped once its picture is baked.",
    "page": "vegetation",
    "title": "Vegetation",
    "topic": "Plants"
@@ -4537,7 +4582,7 @@
     "far_thinning"
    ],
    "note": "",
-   "what": "far levels drop thin wood and thin out leaves, enlarging the rest so leaf area holds; leaves stay geometry at every level. Near leaves, wood and buds carry levels of their own, with every leaf in place. Trees of a stand share large draws, and each one changes form at its own distance. Far broadleaf meshes use the lighter leaf level, with about 60% fewer leaf vertices and the same path traced look at 60 m. Past a species' range, distant trees swap to light crown hulls of lobes that keep the crown's cover and colour; trees whose crowns break the skyline are never thinned, so ridgelines keep their silhouette (species meta `far_skyline`).",
+   "what": "far levels drop thin wood and thin out leaves, enlarging the rest so leaf area holds; leaves stay geometry at every level. Near leaves, wood and buds carry levels of their own, with every leaf in place. Trees of a stand share large draws, and each one changes form at its own distance. Far broadleaf meshes use the lighter leaf level, with about 60% fewer leaf vertices and the same path traced look at 60 m. Past a species' range, distant trees swap to light crown hulls of lobes that keep the crown's cover and colour; trees whose crowns break the skyline are never thinned, so ridgelines keep their silhouette (species meta `far_skyline`). Needle trees leave thin side shoots to the needles around them once too small to see, for less video memory and fewer triangles.",
    "page": "trees",
    "title": "Trees",
    "topic": "Wood and leaves"
@@ -5065,7 +5110,7 @@
     "VegetationMist3D"
    ],
    "note": "",
-   "what": "on calm, humid nights shallow fog banks form, drift with the air, pool in hollows and on lakes, thin off slopes, fray into wisps at their edges and lift after sunrise; near the camera the mist drifts through the grass and bodies part it.",
+   "what": "on calm, humid nights shallow fog banks form, drift with the air, pool in hollows and on lakes, thin off slopes, fray into wisps at their edges and lift after sunrise; near the camera the mist drifts through the grass and bodies part it. The mist takes only the video memory its ground needs, and gives it back when the camera jumps away.",
    "page": "weather",
    "title": "Weather",
    "topic": ""
@@ -5354,6 +5399,15 @@
    "settings": [],
    "note": "no setting",
    "what": "water surfaces, rivers, waterfalls, wakes and floating bodies need no PhysX, so they build for Android, iOS, macOS and the web, and render with their reflections on the Mobile renderer.",
+   "page": "water",
+   "title": "Water",
+   "topic": "Light in water"
+  },
+  {
+   "name": "Water in VR",
+   "settings": [],
+   "note": "no setting",
+   "what": "the sea and lakes draw for both eyes in Forward+ and Mobile.",
    "page": "water",
    "title": "Water",
    "topic": "Light in water"
@@ -6637,7 +6691,7 @@
     "rendering/gpu_driven/multimesh_culling_min_triangles"
    ],
    "note": "",
-   "what": "on Forward+, small MultiMeshes of heavy plants are culled, hidden and given their level of detail one instance at a time, as large ones are.",
+   "what": "on Forward+ and Mobile, small MultiMeshes of heavy plants are culled, hidden and given their level of detail one instance at a time, as large ones are.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Rendering"
@@ -6735,6 +6789,19 @@
    ],
    "note": "",
    "what": "mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Mesh level streaming on Mobile",
+   "settings": [
+    "rendering/streaming/mesh_levels",
+    "mesh_level_budget_mb",
+    "mesh_level_cache"
+   ],
+   "note": "",
+   "what": "the near levels of detail of heavy meshes, such as trees, wait in a file and load inside a memory budget when a view needs them.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Rendering"
@@ -6909,6 +6976,19 @@
    ],
    "note": "",
    "what": "the parts of a plant trace as one structure, resting or swaying, instead of one a part whose boxes all overlap.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Swaying plants in cages",
+   "settings": [
+    "rendering/pathtracing/vertex_capture_memory_budget_mb",
+    "sway_resting_parts",
+    "IN_RT_CAGE"
+   ],
+   "note": "",
+   "what": "past a memory budget, plants in the wind are traced through cages of tetrahedra that every copy shares, keep their shape and motion vectors, and take few instances far away; a shader can leave out motion that belongs to one leaf.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Path tracing"
@@ -7400,7 +7480,7 @@
     "rendering/textures/scans/compress"
    ],
    "note": "",
-   "what": "scanned ground, stone and bark textures loaded at run time take a quarter of their uncompressed memory, BC7 and BC5 on desktop GPUs and ASTC and EAC on phones, compressed once and kept in the world cache.",
+   "what": "scanned ground, stone and bark textures loaded at run time take a quarter of their uncompressed memory, BC7 and BC5 on desktop GPUs and ASTC and EAC on phones, compressed once by quick encoders, in exported desktop games too, and kept in the world cache. Plants' baked leaf and moss textures are compressed as well, and plant sets share them.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7458,7 +7538,7 @@
     "rendering/scaling_3d/dynamic_resolution"
    ],
    "note": "",
-   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers, also with MSAA, glow, FXAA, SMAA, depth of field, bounced light, VR and shaders that read the screen. A compositor effect says it can follow with `CompositorEffect.supports_dynamic_resolution`; variable rate shading holds it at full size.",
+   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers, also with MSAA, glow, FXAA, SMAA, depth of field, bounced light, VR and shaders that read the screen. A compositor effect says it can follow with `CompositorEffect.supports_dynamic_resolution`, and adaptive shading rates follow it too.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7470,7 +7550,7 @@
     "adaptive_sensitivity"
    ],
    "note": "",
-   "what": "on Forward+, flat, low-contrast parts of the image are shaded at a coarser rate, and detailed parts and cut-out materials at the full rate.",
+   "what": "on Forward+, and on Mobile where an Android GPU supports shading rates, flat, low-contrast parts of the image are shaded at a coarser rate, and detailed parts and cut-out materials at the full rate.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7528,6 +7608,31 @@
    ],
    "note": "",
    "what": "a project records its path tracing pipelines and ships them, so a first launch builds them behind the loading screen; one list serves any GPU.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Shader list for exports",
+   "settings": [
+    "rendering/shader_compiler/shader_cache/project_list",
+    "--record-shaders"
+   ],
+   "note": "",
+   "what": "playing through a project records the shaders it writes at run time, such as those of terrain, grass and skies, and the export bakes them, so players' devices don't compile them.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Shaders that change without a freeze",
+   "settings": [
+    "ShaderMaterial.set_shader_when_ready()",
+    "Shader.set_code_when_ready()",
+    "RenderingServer.shader_prepare_for_mesh()"
+   ],
+   "note": "",
+   "what": "the old shader stays on screen until the new one is compiled, raster and path traced; water, breaking waves and trees on fire use it.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7603,11 +7708,13 @@
   {
    "name": "Leaner plant draws",
    "settings": [
-    "rendering/gpu_driven/instance_state_specialization",
-    "motion_specialization"
+    "rendering/gpu_driven/instance_state",
+    "instance_state_specialization",
+    "motion_specialization",
+    "GrassField3D.blade_pose_state"
    ],
    "note": "",
-   "what": "on Forward+, plants whose wind is already worked out draw without the per-vertex wind code, with the same image.",
+   "what": "on Forward+ and Mobile, wind, snow and burn are worked out once a frame for each plant or grass blade, which then draws without the per-vertex wind code.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""

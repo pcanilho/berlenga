@@ -9,11 +9,13 @@
 "lighting#indirect-light-reuse": "YNNN",
 "lighting#inline-shadow-rays": "YNNN",
 "lighting#shadow-roulette": "YNNN",
+"lighting#bounce-rate": "YNNN",
 "lighting#thin-casters": "YNNN",
 "lighting#sky-rays-by-need": "YNNN",
 "lighting#light-on-transparents": "YNNN",
 "lighting#flickering-lights": "YYYY",
 "lighting#cached-far-sun-shadows": "NYYN",
+"lighting#plant-shadows-in-compute": "NYNN",
 "lighting#cached-shadows-on-mobile": "NNYN",
 "lighting#contact-shadows-on-mobile": "NNYN",
 "lighting#single-pass-lamp-shadows": "NYNN",
@@ -32,7 +34,7 @@
 "materials#cheaper-shaders-per-ray": "YNNN",
 "materials#glints-on-tiny-curved-surfaces": "YNNN",
 "materials#six-way-lit-smoke": "NYYN",
-"materials#subsurface-scattering": "YNNN",
+"materials#subsurface-scattering": "YYYN",
 "materials#wet-surfaces": "YYYY",
 "materials#wet-skin": "YYYY",
 "materials#stochastic-texture-filtering": "YYNN",
@@ -85,7 +87,7 @@
 "terrain#ground-material": "YYYY",
 "terrain#ground-material-on-compatibility": "NNNY",
 "terrain#ground-page-cache": "YYYN",
-"terrain#ground-pages-by-view": "YYNN",
+"terrain#ground-pages-by-view": "YYYN",
 "terrain#far-sun-shadows": "NYYY",
 "terrain#sky-occlusion": "NYYY",
 "terrain#rock-detail": "YYYY",
@@ -338,6 +340,7 @@
 "sky-and-clouds#sky-light-under-clouds": "YYYY",
 "sky-and-clouds#sun-projector": "YYYN",
 "water#water-on-phones": "NNYN",
+"water#water-in-vr": "NYYN",
 "water#shadows-on-water": "YYYN",
 "water#refraction": "YNNN",
 "water#two-layer-refraction": "NYNN",
@@ -444,7 +447,7 @@
 "open-worlds#plant-culling-on-mobile": "NYYN",
 "open-worlds#mesh-clusters-on-mobile": "NNYN",
 "open-worlds#shared-cluster-geometry": "NYYN",
-"open-worlds#heavy-groups-culled-per-instance": "NYNN",
+"open-worlds#heavy-groups-culled-per-instance": "NYYN",
 "open-worlds#finer-occlusion-tests": "NYNN",
 "open-worlds#plants-culled-by-their-poses": "NYYN",
 "open-worlds#plant-parts-culled-one-by-one": "NYNN",
@@ -453,6 +456,7 @@
 "open-worlds#texture-streaming": "YYYN",
 "open-worlds#physics-streaming": "YYYY",
 "open-worlds#geometry-streaming": "YYNN",
+"open-worlds#mesh-level-streaming-on-mobile": "NNYN",
 "open-worlds#paged-leaves": "NYNN",
 "open-worlds#software-rasterizer": "NYNN",
 "open-worlds#camera-relative-tracing": "YNNN",
@@ -468,6 +472,7 @@
 "open-worlds#grass-tiles-as-one": "YNNN",
 "open-worlds#rigged-plants-in-parts": "YNNN",
 "open-worlds#plants-as-one-structure": "YNNN",
+"open-worlds#swaying-plants-in-cages": "YNNN",
 "open-worlds#hidden-plants-rest": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
 "open-worlds#structure-memory-by-frame": "YNNN",
@@ -515,19 +520,21 @@
 "quality-and-performance#thermal-state": "YYYY",
 "quality-and-performance#thermal-quality-steps": "NNYN",
 "quality-and-performance#dynamic-resolution-on-mobile": "NNYN",
-"quality-and-performance#adaptive-shading-rate": "NYNN",
+"quality-and-performance#adaptive-shading-rate": "NYYN",
 "quality-and-performance#gsr-1-upscaling": "NYYN",
 "quality-and-performance#fsr-1-on-mobile": "NYYN",
 "quality-and-performance#phone-quality-rows": "NNYN",
 "quality-and-performance#shared-2d-shapes": "YYYN",
 "quality-and-performance#pipeline-list": "YNNN",
+"quality-and-performance#shader-list-for-exports": "YYYN",
+"quality-and-performance#shaders-that-change-without-a-freeze": "YYYN",
 "quality-and-performance#pipeline-cache-by-shader": "YYYN",
 "quality-and-performance#video-memory-by-size": "YYYN",
 "quality-and-performance#active-particles": "YYYN",
 "quality-and-performance#motion-of-rewritten-meshes": "YYNN",
 "quality-and-performance#reflection-probes-by-face": "NYNN",
 "quality-and-performance#cached-particle-height-fields": "YYYN",
-"quality-and-performance#leaner-plant-draws": "NYNN",
+"quality-and-performance#leaner-plant-draws": "NYYN",
 "quality-and-performance#motion-vectors-in-the-colour-pass": "NYNN",
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "NYYN",
@@ -647,6 +654,13 @@
 {
 "page": "lighting",
 "title": "Lighting",
+"name": "Bounce rate",
+"id": "bounce-rate",
+"r": "YNNN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
 "name": "Thin casters",
 "id": "thin-casters",
 "r": "YNNN"
@@ -678,6 +692,13 @@
 "name": "Cached far sun shadows",
 "id": "cached-far-sun-shadows",
 "r": "NYYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
+"name": "Plant shadows in compute",
+"id": "plant-shadows-in-compute",
+"r": "NYNN"
 },
 {
 "page": "lighting",
@@ -810,7 +831,7 @@
 "title": "Materials",
 "name": "Subsurface scattering",
 "id": "subsurface-scattering",
-"r": "YNNN"
+"r": "YYYN"
 },
 {
 "page": "materials",
@@ -1181,7 +1202,7 @@
 "title": "Terrain",
 "name": "Ground pages by view",
 "id": "ground-pages-by-view",
-"r": "YYNN"
+"r": "YYYN"
 },
 {
 "page": "terrain",
@@ -2950,6 +2971,13 @@
 {
 "page": "water",
 "title": "Water",
+"name": "Water in VR",
+"id": "water-in-vr",
+"r": "NYYN"
+},
+{
+"page": "water",
+"title": "Water",
 "name": "Shadows on water",
 "id": "shadows-on-water",
 "r": "YYYN"
@@ -3694,7 +3722,7 @@
 "title": "Open worlds",
 "name": "Heavy groups culled per instance",
 "id": "heavy-groups-culled-per-instance",
-"r": "NYNN"
+"r": "NYYN"
 },
 {
 "page": "open-worlds",
@@ -3751,6 +3779,13 @@
 "name": "Geometry streaming",
 "id": "geometry-streaming",
 "r": "YYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Mesh level streaming on Mobile",
+"id": "mesh-level-streaming-on-mobile",
+"r": "NNYN"
 },
 {
 "page": "open-worlds",
@@ -3855,6 +3890,13 @@
 "title": "Open worlds",
 "name": "Plants as one structure",
 "id": "plants-as-one-structure",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Swaying plants in cages",
+"id": "swaying-plants-in-cages",
 "r": "YNNN"
 },
 {
@@ -4191,7 +4233,7 @@
 "title": "Quality and performance",
 "name": "Adaptive shading rate",
 "id": "adaptive-shading-rate",
-"r": "NYNN"
+"r": "NYYN"
 },
 {
 "page": "quality-and-performance",
@@ -4227,6 +4269,20 @@
 "name": "Pipeline list",
 "id": "pipeline-list",
 "r": "YNNN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Shader list for exports",
+"id": "shader-list-for-exports",
+"r": "YYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Shaders that change without a freeze",
+"id": "shaders-that-change-without-a-freeze",
+"r": "YYYN"
 },
 {
 "page": "quality-and-performance",
@@ -4275,7 +4331,7 @@
 "title": "Quality and performance",
 "name": "Leaner plant draws",
 "id": "leaner-plant-draws",
-"r": "NYNN"
+"r": "NYYN"
 },
 {
 "page": "quality-and-performance",
