@@ -11670,6 +11670,19 @@ func _shot_capture() -> void:
 			_log("near tree meshes: waited %d frames" % nb)
 	if _shot_now.has("time-frames") and args.has("realtime"):
 		await _time_realtime()
+	elif ProjectSettings.get_setting("rendering/raytraced_gi/enabled", false):
+		# Ray-traced GI shows the raster ambient light until its shaders and surfaces are built, then fills its history.
+		var gi_waited := 0
+		while gi_waited < 400 and not RenderingServer.call("is_pathtracing_ready"):
+			await get_tree().process_frame
+			gi_waited += 1
+		for i in int(ProjectSettings.get_setting("rendering/raytraced_gi/temporal_max_frames", 32)):
+			await get_tree().process_frame
+		RenderingServer.get_perf_feature_counters() # Asks for the GPU's own counts, back a few frames later.
+		for i in 4:
+			await get_tree().process_frame
+		_log("ray traced GI: ready after %d frames" % gi_waited)
+		_log(_perf_features_report({}, 1))
 	await RenderingServer.frame_post_draw
 	var out: String = args["out"]
 	get_viewport().get_texture().get_image().save_png(out)
@@ -11743,7 +11756,6 @@ func _time_realtime() -> void:
 	# render thread's CPU time for this viewport and the frame setup (culling, lists, command recording), and the
 	# GPU's own time. The rest of a frame is waiting (on the GPU, on present) or work these don't count.
 	var split := {"process": PackedFloat64Array(), "physics": PackedFloat64Array(), "render_cpu": PackedFloat64Array(), "setup_cpu": PackedFloat64Array(), "gpu": PackedFloat64Array()}
-	var vp_rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
 	# --falls-ab=KIND[,N]: interleaved on/off blocks in this one launch (drift between launches is larger than the cost).
 	var ab_nodes: Array[Node3D] = []
@@ -11879,7 +11891,6 @@ func _water_rest_report() -> void:
 
 # --mat-sweep: the frame's GPU time with each set of ground material properties in turn (shader feature costs).
 func _mat_sweep() -> void:
-	var vp_rid := get_viewport().get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(vp_rid, true)
 	var mat: Material = landscape.material
 	for set_s in ("base;" + String(args["mat-sweep"])).split(";", false):
