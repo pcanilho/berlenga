@@ -28496,7 +28496,8 @@ Ref<ArrayMesh> TreeGenerator::_crown_hull(const Ref<ArrayMesh> &p_mesh, const Fo
 	// The light through the leaves (UV.y: the lobes), none through the stem.
 	// A lobe's far side is dark by its own shadow, which on the lit side only the colour's self-shading stands for: taken out
 	// of this light, or it would be shaded twice.
-	Ref<Image> through_img = Image::create_empty(1, 2, false, Image::FORMAT_RGBF);
+	// Half floats: phones filter those, not 32 bit ones.
+	Ref<Image> through_img = Image::create_empty(1, 2, false, Image::FORMAT_RGBAH);
 	through_img->set_pixel(0, 0, back / MAX(discs > 0.0f ? lit / discs : 1.0f, 0.5f));
 	through_img->set_pixel(0, 1, Color(0, 0, 0));
 	mat->set_feature(BaseMaterial3D::FEATURE_BACKLIGHT, true);

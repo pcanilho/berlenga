@@ -12863,6 +12863,7 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 		out->surface_set_material(i, p_mesh->surface_get_material(i));
 		out->surface_set_name(i, am->surface_get_name(i));
 	}
+	HashMap<Ref<ShaderMaterial>, Ref<ShaderMaterial>> grown_mats; // The shoots' materials, for leaves that are no part.
 	for (int k = 0; k < parts.size(); k++) {
 		const Ref<MultiMesh> mm = parts[k];
 		const Ref<Mesh> pm = mm.is_valid() ? mm->get_mesh() : Ref<Mesh>();
@@ -12964,7 +12965,17 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			if (r_arrays) {
 				r_arrays->push_back(arr);
 			}
-			out->surface_set_material(out->get_surface_count() - 1, pm->surface_get_material(si));
+			Ref<Material> flat_mat = pm->surface_get_material(si);
+			if (shaded) {
+				// The surface is drawn as grown leaves are: the shade from its CUSTOM0, no record to read.
+				Ref<ShaderMaterial> &grown = grown_mats[part_mat];
+				if (grown.is_null()) {
+					grown = part_mat->duplicate();
+					grown->set_shader_parameter(SNAME("shoot_parts"), 0.0f);
+				}
+				flat_mat = grown;
+			}
+			out->surface_set_material(out->get_surface_count() - 1, flat_mat);
 			const Ref<ArrayMesh> pam = pm;
 			if (pam.is_valid()) {
 				out->surface_set_name(out->get_surface_count() - 1, pam->surface_get_name(si));
