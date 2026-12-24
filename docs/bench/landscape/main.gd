@@ -1374,10 +1374,7 @@ func _ready() -> void:
 		_log("cover field hidden")
 	if args.has("hide-veg"):
 		# --hide-veg: the Cover and forest fields not drawn (diagnostics).
-		for f in [cover, veg] + sward:
-			if f != null and not (args.has("keep-turf") and f.name == "Turf"):
-				f.visible = false # --keep-turf: the short turf layer stays (a cropped floor)
-		_log("cover, forest and grass fields hidden")
+		_hide_vegetation(true)
 	if args.has("light-probe") and veg != null and veg.has_method("get_light_at"):
 		# --light-probe: the forest field's light factor at ground points 20, 40 and 80 m along the view.
 		var fwd := -cam.global_transform.basis.z
@@ -11361,7 +11358,7 @@ func _sky_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "pt-debug", "stand", "hide-veg"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
@@ -11476,6 +11473,20 @@ func _more_shots() -> void:
 		_log("shot %d done in %d s" % [si + 1, (Time.get_ticks_msec() - t0) / 1000])
 
 
+var _veg_hidden := false
+
+
+# --hide-veg, of the launch or of one shot: shown again for the next shot without it.
+func _hide_vegetation(p_hide: bool) -> void:
+	if p_hide == _veg_hidden:
+		return
+	_veg_hidden = p_hide
+	for f in [cover, veg] + sward:
+		if f != null and not (args.has("keep-turf") and f.name == "Turf"): # --keep-turf: the short turf layer stays (a cropped floor)
+			f.visible = not p_hide and not (f == cover and args.has("hide-cover"))
+	_log("cover, forest and grass fields %s" % ("hidden" if p_hide else "shown"))
+
+
 # The shot's camera, light, sky and render mode, then every stream round the new camera.
 func _shot_setup() -> void:
 	if clock != null:
@@ -11554,6 +11565,7 @@ func _shot_setup() -> void:
 	while snow != null and snow.has_method("is_updating") and snow.is_updating() and waited < 600:
 		await get_tree().process_frame
 		waited += 1
+	_hide_vegetation(args.has("hide-veg"))
 	get_viewport().disable_3d = false
 	_log("shot: cover settled in %d frames, far colours in %d, snow in %d" % [sw, bw, waited])
 	if landscape != null:
