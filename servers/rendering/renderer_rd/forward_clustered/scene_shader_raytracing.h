@@ -249,7 +249,11 @@ public:
 	// through thin casters. Only while a material of that kind is in use.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT = 65536;
 	// rendering/pathtracing/thin_shadow_share_by_throughput: after a bounce fewer shadow rays filter through thin casters.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL = 262144; // rendering/pathtracing/thin_shadow_light_by_material.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT = 131072;
+	// rendering/pathtracing/radiance_cache_before_hit: with shader execution reordering, raygen ends bounces in the radiance
+	// cache before their hit program starts.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_CACHE_BEFORE_HIT = 524288;
 	// Hit SBT layout: four records a hit group slot, the camera's hit group, the bounce one, the cheap one and the diffuse
 	// one, chosen by traceRayEXT's sbtRecordOffset. sbtRecordStride is four too, so geometry g of a BLAS takes the g-th
 	// slot after its TLAS instance's (rt_sbt_record()): the first RT_SBT_DEFAULT_RUN are all slot 0, for the usual mesh of
@@ -298,7 +302,7 @@ public:
 	static constexpr int RT_PARAM_PLIGHT_BOUNCE = 28;
 	static constexpr int RT_PARAM_PLIGHT_TILE = 29;
 	static constexpr int RT_PARAM_LIGHT_VISIBILITY = 30; // 1: light selection reads and feeds the light visibility memory (binding 44).
-	static constexpr int RT_PARAM_RADIANCE_CACHE = 31; // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce) (binding 45).
+	static constexpr int RT_PARAM_RADIANCE_CACHE = 31; // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce), plus radiance_cache_fine_levels (binding 45).
 	// Background for camera rays that miss when the environment shows a color, not a sky (linear, energy applied).
 	static constexpr int RT_PARAM_BG_COLOR_R = 32;
 	static constexpr int RT_PARAM_BG_COLOR_G = 33;

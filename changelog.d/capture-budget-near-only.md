@@ -1,2 +1,2 @@
 ### Changed
-- Path tracing: the memory budget of moving plants is worked out from the plants near where it runs out instead of from every plant in the scene, with the same result.
+- Path tracing: the budgets of moving plants are worked out from the plants that can be captured this frame instead of from every plant in the scene, with the same result.

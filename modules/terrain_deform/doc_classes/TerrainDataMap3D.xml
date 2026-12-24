@@ -309,6 +309,11 @@
 		</member>
 	</members>
 	<signals>
+		<signal name="bake_applying">
+			<description>
+				Emitted on the main thread just before a [method bake] replaces the map's data. Whoever reads the map from other threads has to have them done with it when its callback returns.
+			</description>
+		</signal>
 		<signal name="baked">
 			<description>
 				Emitted after each successful [method bake].

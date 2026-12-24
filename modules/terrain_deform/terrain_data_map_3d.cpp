@@ -770,6 +770,8 @@ void TerrainDataMap3D::_bake_compute(void *p_work) {
 void TerrainDataMap3D::_bake_apply(void *p_work) {
 	BakeWork *work = static_cast<BakeWork *>(p_work);
 	const int n = work->n;
+	// The old arrays go here: workers that still read them have to be done.
+	emit_signal(SNAME("bake_applying"));
 	for (int c = 0; c < CHANNEL_MAX; c++) {
 		channels[c] = std::move(work->ch[c]);
 	}
@@ -1327,6 +1329,7 @@ void TerrainDataMap3D::_bind_methods() {
 
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "climate_recipe", PROPERTY_HINT_RESOURCE_TYPE, "ClimateRecipe"), "set_climate_recipe", "get_climate_recipe");
 
+	ADD_SIGNAL(MethodInfo("bake_applying"));
 	ADD_SIGNAL(MethodInfo("baked"));
 	ADD_SIGNAL(MethodInfo("climate_baked"));
 

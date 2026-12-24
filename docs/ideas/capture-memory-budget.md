@@ -105,21 +105,90 @@ keep their exact sway while the rest of their cell takes cages. Unreal does the 
 world position offset in ray tracing for at most r.RayTracing.Geometry.InstancedStaticMeshes.SimulationCount instances
 (capped at 256), bucketed by camera distance (a 5 m cluster radius), off by default
 (r.RayTracing.Geometry.InstancedStaticMeshes.EvaluateWPO 0; engine source, InstancedStaticMesh.cpp,
-GetDynamicRayTracingInstances). Built only if the 4090 rerun shows the cages' trace cost or look needs it.
+GetDynamicRayTracingInstances). Built on 24 Dec, below.
 
-## Weighed only as far as it reaches (24 Dec)
+## The nearest copies, by triangles (24 Dec)
 
-The budget is worked out once a frame from every instance in the ray list, and the walked grass bench asks for about
-sixteen times what it gets. Only the nearest captures decide where it runs out, so `_update_capture_budget_records()`
-now takes a limit: a quarter past last frame's distance. An instance beyond it whose captures may all rest is left out
-unread. That answer is kept on the instance (`rt_budget_rests`) until its `rt_generation` changes. Surfaces that never
-rest, and those split by record, are weighed at any distance, since they take room first or refresh their split.
+Setting: `rendering/pathtracing/vertex_capture_triangle_budget` (400,000; 0 as before; read every frame).
 
-The result is the same as weighing everything, as long as the distance found lies within the limit: what was left out
-sorts behind it. When it does not (the budget grew, a camera cut, plants removed), the frame weighs everything after all.
-`BERLENGA_PERSISTENT_VALIDATE=1` works out both each frame and prints an error where they differ.
+On the 4090 the blowing bamboo meadow reached its 1 GB with the plants of a budget distance of 1.2 to 2.9 m, yet captured
+6.4 to 7.3 million triangles: an instance is a cell of 66 to 96 copies, and one copy that near captured them all.
+`dynamic_blas_update_triangle_budget` (1.5 million) let 36 of 150 groups refit a frame, so near plants moved about every
+fourth frame, and capture and refits cost their full budget each frame all the same.
 
-Grass bench, path traced, clocks running, camera walking, lavapipe without GPU work: 3,780 of 26,604
-instances weighed a frame, no frame of 900 weighed everything (`rt_budget_whole`), and no difference in a walk of 300
-timed frames with the check on, nor while it settled before them. The step went from 6.0% to 2.2% of the main thread's
-samples. Not timed on a GPU yet. Where the budget holds everything there is no limit, and the step costs what it did.
+So the copies of a MultiMesh are budgeted one by one, by the triangles that have to be reshaped each frame:
+
+- Nearest first over all MultiMeshes, until the budget is full. A MultiMesh's copies are looked at only when its box is
+  nearer than the budget may reach (best-first search over two levels), so a frame looks at a few hundred copies, not at every
+  plant. A copy that was captured last frame counts as a tenth nearer, so two at the edge don't trade places. Inside
+  several boxes at once the one whose middle is nearest goes first. The nearest copy is always captured.
+- The others of the same MultiMesh follow their tetrahedral cages. This is Unreal's
+  r.RayTracing.Geometry.InstancedStaticMeshes.SimulationCount with a better fallback: there the instances past the count stand
+  still.
+- A plant's leaf sprays (`mesh_set_parts`) count with their stem and switch with it, then sway with its cage
+  ([resting-parts-sway.md](resting-parts-sway.md)). A bamboo is 94 % sprays.
+- The capture holds the listed copies side by side (RTCaptureDraw::record_list, as for owner records). Its hits read copy k's
+  instance data as record k, so those records are packed the same way in a buffer of the view: no new binding, no new flag, no
+  shader change.
+- A plant eases from one to the other over 0.3 s, at the wind's pace. A cage bends a stem in straight pieces, and all sprays of
+  a plant hang on one pose without a swing of their own, so a bamboo 8 m away jumped by 3 px (7 m/s) to 5 px (14 m/s) of a
+  1080-line picture on the frame it changed over, twice what the wind moves it in 1/60 s. `capture_ease.glsl` blends the captured
+  points and normals toward where the cage has them: the tet that holds the point at rest, moved by its captured corners, or the
+  plant's pose for a spray. Both captures also write their points at rest while a plant is on its way. Leaving plants come on
+  top of the budget, until they pass half of it (one always may); if more leave at once, the farthest change without easing. This
+  keeps the shape continuous, as the geomorphs of terrain levels do (Hoppe 1998), where a dithered crossfade would trace two plants.
+- The motion vectors of a captured plant follow the plant, not its place in the list: when the set changes, last frame's points are
+  copied to where each one is now, and a newcomer has no motion that frame.
+- What stays as before: a MultiMesh without cages (skinned, transparent, displaced, moving records), one whose cages are not
+  built yet (it is captured whole and counts as pending), and a scene whose plants all fit.
+
+Checked on lavapipe. 57 bamboos (`docs/bench/plant_pose --many=5`, 1.5 million): 18.1 to 1.2 million captured triangles. One
+bamboo captured and one caged in the same MultiMesh: 1.10 px off raster of the 40.8 px the wind moves them, all captured
+1.13 px. 60 tinted columns (`docs/bench/cages --face-grove --tint --mode=rest --triangles=50000`): the 11 nearest captured, each
+column in its own colour; the caged ones differ from full capture by the cages' own error (about 1 px at full detail, the level
+rule of [cage-lod.md](cage-lod.md) past that). Not timed on the 4090 yet.
+`docs/bench/plant_pose --changeover=picture` freezes the wind and lets one bamboo change over: every step differs from the frame
+before by 20 levels of 255 (RMS), about half a pixel, and the last by 2, where it was 30 after steps of 5 with only the leaves
+eased in their shader. `--changeover=motion` changes the captured set and its size: the vectors show no movement, as with all captured.
+
+Counted in the bamboo meadow (`docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200`, default settings, lavapipe, surfaces shaded in
+part with `BERLENGA_PT_HIT_WORK=1` so it fits a 16 GB machine): 956 MultiMeshes of plants with cages. Until its cages are built a MultiMesh is
+captured whole, so the first 200 frames are the dear ones:
+
+| Frame | Waiting for cages | On their cages | Split by copy | Vertices captured by copy | Captured whole | Captures held back |
+|---|---|---|---|---|---|---|
+| 10 | 868 | 88 | 7 | 39,000 | 2,683,000 | 430 of 526 |
+| 90 | 201 | 727 | 25 | 443,000 | 1,650,000 | 109 of 193 |
+| 215 | 201 | 751 | 8 | 293,000 | 0 | 0 of 12 |
+
+From then on only the nearest copies are captured, and all of them every frame. The 201 still waiting then had no capture
+either.
+`RT_MEM_STATS=N` prints these counts: `RT_COPY_SPLIT` (MultiMeshes by state) and `RT_CAPTURE_REACH` (captures drawn and held
+back, by why they are captured), with `cages_queued` beside the cages.
+
+## Read only where it can matter (24 Dec)
+
+Both budgets are worked out once a frame from every instance in the ray list, on workers, and that is bound by cache
+misses. Most instances have no say in it. What an instance could ask is now read once and kept on it (`rt_budget_kind`)
+until its `rt_generation` changes, and `_update_capture_budget_records()` leaves out:
+
+- instances without a surface to capture;
+- those out of view and past the rest distance whose captures may all rest: they rest already;
+- past the memory budget's distance, those that rest as a whole. The limit is a quarter past last frame's distance. What was
+  left out sorts behind it, so the result is the same while the distance found lies within it; when it does not (a camera
+  cut, plants removed), the frame reads everything after all (`rt_budget_whole`).
+
+A MultiMesh in view is listed at any distance under the triangle budget, to rest on its cages or to wait for them. Surfaces
+that never rest are always read, since they take room first. The instances are also fetched ahead of their turn.
+
+`BERLENGA_PERSISTENT_VALIDATE=1` works the budget out again from every instance each frame and prints an error where a
+distance, the number of MultiMeshes by copy or by record, or of those waiting for cages differs.
+
+Grass bench, path traced, clocks running, camera walking, lavapipe without GPU work (counts and processor shares only):
+
+- 7,372 of 26,602 instances read a frame. The step went from 6.5% to 5.0% of the main thread's samples. No difference with
+  the check on while the scene settled and in a walk of 300 timed frames.
+- With `vertex_capture_triangle_budget` 0 the memory budget decides alone, and the limit does most: 3,780 of 26,604
+  read, 6.0% to 2.2% (measured before the triangle budget was joined). With the triangle budget on, that meadow stays within its
+  memory, so there is no limit to use.
+- No frame needed the second pass, not even with the camera jumping 40 m a frame inside the meadow. Not timed on a GPU.

@@ -90,6 +90,21 @@ if (rt_keep_address != 0ul) {
 	rt_keep_0 = uvec4(rt_kept.v[0], rt_kept.v[1], rt_kept.v[2], rt_kept.v[3]);
 	rt_keep_1 = uvec4(rt_kept.v[4], rt_kept.v[5], rt_kept.v[6], rt_kept.v[7]);
 	rt_keep_2 = uvec4(rt_kept.v[8], rt_kept.v[9], rt_kept.v[10], rt_kept.v[11]);
+} else if (!rt_in_any_hit && (rt_geom.flags & FLAG_CAPTURED) == 0u) {
+	// A plant on its tetrahedral cage, or a mesh part that sways with it: what vertex() kept at the cage's corners, next to
+	// the plant's motion (plant_poses.glsl). Its entry names the pose as -2 - pose, or, for a tet, the cage record table.
+	int rt_keep_pose = -2 - motion_indices[rt_geometry_idx];
+	uint rt_pose_row = uint(RT_INSTANCE_ID) - rt_cage_records.z;
+	if (rt_keep_pose < 0 && rt_rest_tiles.z != 0u && uint(RT_INSTANCE_ID) >= rt_cage_records.z) {
+		uint64_t rt_pose_table = uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x);
+		rt_keep_pose = int(Uint32Buffer(rt_pose_table + (uint64_t(rt_rest_tiles.z) + uint64_t(rt_pose_row)) * 4ul).v[0]) - 1;
+	}
+	if (rt_keep_pose >= 0) {
+		InstanceMotionData rt_kept_pose = motion_transforms[motion_transforms.length() - 2 - 2 * rt_keep_pose];
+		rt_keep_0 = floatBitsToUint(vec4(rt_kept_pose.prev_xform[0], rt_kept_pose.prev_xform[1], rt_kept_pose.prev_xform[2], rt_kept_pose.prev_xform[3]));
+		rt_keep_1 = floatBitsToUint(vec4(rt_kept_pose.prev_xform[4], rt_kept_pose.prev_xform[5], rt_kept_pose.prev_xform[6], rt_kept_pose.prev_xform[7]));
+		rt_keep_2 = floatBitsToUint(vec4(rt_kept_pose.prev_xform[8], rt_kept_pose.prev_xform[9], rt_kept_pose.prev_xform[10], rt_kept_pose.prev_xform[11]));
+	}
 }
 #endif
 // ASSEMBLY_CUSTOM as raster gives it: a mesh part's owner record's (FLAG_ASSEMBLY), else the MultiMesh record's own.

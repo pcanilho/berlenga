@@ -59,6 +59,7 @@ public:
 		LocalVector<Vector3> facing; // where its surface looks, at points spread evenly over it
 		LocalVector<Vector3> lit; // and the normals it is lit with there
 		LocalVector<float> bend; // and how fast those turn there, squared, in radians a metre
+		LocalVector<uint32_t> hidden; // of those points (a bit each), by where the viewer is (_seen_from()): behind the rest of the leaf
 		float curl = 1.0f; // the area it shows over that of its outline laid flat
 		LocalVector<float> shares; // of the small ones drawn, by how small they look (LeafFall3D::_drawn_shares())
 	};

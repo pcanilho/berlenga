@@ -1237,6 +1237,11 @@ func _ready() -> void:
 				var k := nd.get_class()
 				cnt[k] = cnt.get(k, 0) + 1
 		_log("drawables %s" % str(cnt))
+	if args.has("particle-report"):
+		# --particle-report=x,y,z[;x,y,z]: from each point, what the particle systems within the far plane cost rays,
+		# which reach them wherever they stand: drops, triangles, distance and a drop's size in pixels of a 1440 line
+		# picture. After --particle-report-frames (300). Needs no picture (--headless).
+		await _particle_report(String(args["particle-report"]), int(args.get("particle-report-frames", "300")))
 	if args.has("snow-road") and snow != null:
 		await _snow_road_pick()
 	if args.has("buggy"):
@@ -2574,6 +2579,51 @@ func _ground_lods(p_scales: String) -> void:
 		var s: Dictionary = landscape.get_stats()
 		_log("GROUND_LODS scale %s, %d pixels high: %.2f px, %d triangles, %d in view, %d draws in all, chunks per level %s, settled %s" % [scale, int(get_viewport().get_visible_rect().size.y), s["lod_error_now"], s["triangles"], s["triangles_in_view"], s["instances"], s["chunks_per_level"], still >= 10])
 	ProjectSettings.set_setting(KEY, before)
+
+
+func _particle_report(p_points: String, p_frames: int) -> void:
+	for i in p_frames:
+		await get_tree().process_frame
+	var systems := get_tree().root.find_children("*", "GPUParticles3D", true, false)
+	var pixels_per_radian := 1440.0 / (2.0 * tan(deg_to_rad(cam.fov) * 0.5))
+	for point in p_points.split(";", false):
+		var c := point.split_floats(",")
+		var eye := Vector3(c[0], c[1] if c[1] > 0.0 else height_at(c[0], c[2]) - c[1], c[2])
+		var rows := []
+		var ended := 0
+		for p: GPUParticles3D in systems:
+			if not p.is_visible_in_tree() or not p.emitting:
+				continue
+			var middle := (p.global_transform * p.visibility_aabb).get_center()
+			if p.visibility_range_end > 0.0 and eye.distance_to(middle) > p.visibility_range_end + p.visibility_range_end_margin:
+				ended += 1
+				continue
+			var triangles := 0
+			var drop := 0.0
+			for d in p.draw_passes:
+				var mesh := p.get_draw_pass_mesh(d)
+				if mesh != null:
+					triangles += mesh.get_faces().size() / 3
+					drop = maxf(drop, mesh.get_aabb().get_longest_axis_size())
+			var process := p.process_material
+			if process is ParticleProcessMaterial:
+				drop *= process.scale_max
+			elif process is ShaderMaterial and process.get_shader_parameter("size_max") != null:
+				drop *= float(process.get_shader_parameter("size_max"))
+			var box := p.global_transform * p.visibility_aabb
+			var distance := maxf(eye.distance_to(eye.clamp(box.position, box.end)), 0.05)
+			var drops := mini(p.active_amount, p.amount) if p.active_amount > 0 else p.amount # The rest sleep.
+			rows.append([distance, String(p.name), drops, drops * triangles, drop, drop / distance * pixels_per_radian])
+		rows.sort_custom(func(a, b): return a[0] < b[0])
+		var total := 0
+		var small := [0, 0]
+		for r in rows:
+			total += r[3]
+			if r[5] < 1.0:
+				small[0] += 1
+				small[1] += r[3]
+			_log("PARTICLES %.0f m %s: %d drops, %d triangles, a drop up to %.2f m = %.2f px" % r)
+		_log("PARTICLES from %v: %d systems, %d triangles; under a pixel a drop: %d systems, %d triangles; %d more are past their visibility range" % [eye, rows.size(), total, small[0], small[1], ended])
 
 
 func _log(s: String) -> void:
@@ -11951,11 +12001,15 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "rt_budget_whole", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early",
+const PERF_TOTALS := ["rt_slot_resets", "rt_budget_whole", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept",
 		"ground_searches_worker", "ground_searches_kept", "ground_searches_update",
 		"ground_moves", "ground_moves_ahead", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
-		"height_field_draws", "height_field_ktris", "shelter_idle"]
+		"height_field_draws", "height_field_whole", "height_field_ktris", "shelter_idle",
+		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept",
+		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
+		"grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
+		"shadow_views_total", "shadow_cascades_total", "shadow_layers_total", "shadow_layers_kept_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_skipped"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()

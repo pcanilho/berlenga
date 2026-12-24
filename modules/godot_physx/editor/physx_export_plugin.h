@@ -42,12 +42,22 @@
 // editor's templates folder for this version -- so a Windows editor exporting
 // with a Linux template folder ships the .so files. Also ships the PhysX
 // BSD-3-Clause license text the redistributed binaries must carry.
+// An Android export for a 32-bit architecture, where the module can't be built,
+// warns of what it loses there: the physics engine, and the scenes with its nodes.
 class PhysXExportPlugin : public EditorExportPlugin {
 	GDCLASS(PhysXExportPlugin, EditorExportPlugin);
 
+	static inline HashSet<StringName> module_classes;
+	String archs_without; // the 32-bit Android architectures of this export
+	PackedStringArray scenes_without; // scenes with a class of the module
+
 protected:
+	virtual void _export_file(const String &p_path, const String &p_type, const HashSet<String> &p_features) override;
+	virtual void _export_end() override;
 	virtual void _export_begin(const HashSet<String> &p_features, bool p_debug, const String &p_path, int p_flags) override;
 
 public:
+	static void set_module_classes(const LocalVector<StringName> &p_before); // those registered since p_before
+	static void clear_module_classes() { module_classes.reset(); } // before StringName goes
 	virtual String get_name() const override { return "PhysX"; }
 };

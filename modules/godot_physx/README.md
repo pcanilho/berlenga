@@ -237,7 +237,8 @@ On Linux the binary looks for the `.so` files next to itself (`SCsub` sets an
 link the libraries statically, without CUDA: see
 [physx-mobile.md](../../docs/ideas/physx-mobile.md). The web and 32-bit Android
 have no PhysX: the default 3D physics engine runs there, the PhysX nodes are
-missing, and an Android export with a 32-bit architecture ticked warns.
+missing, and an Android export with a 32-bit architecture ticked warns and names the
+scenes that hold them.
 
 ## Selecting the backend
 

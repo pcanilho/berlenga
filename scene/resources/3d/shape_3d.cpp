@@ -157,6 +157,19 @@ Ref<ArrayMesh> Shape3D::get_debug_mesh() {
 	return debug_mesh_cache;
 }
 
+AABB Shape3D::get_debug_bounds() {
+	AABB bounds;
+	const Vector<Vector3> lines = get_debug_mesh_lines();
+	for (int64_t i = 0; i < lines.size(); i++) {
+		if (i == 0) {
+			bounds.position = lines[i];
+		} else {
+			bounds.expand_to(lines[i]);
+		}
+	}
+	return bounds;
+}
+
 void Shape3D::_update_shape() {
 	emit_changed();
 	debug_mesh_cache.unref();

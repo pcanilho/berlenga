@@ -461,6 +461,39 @@ RADV, offline (`tools/rt_shader_stats`), the herb shader with the frame's flags:
 
 Light, rays and the path are about 12,500 of a camera hit, `fragment()` 7,200, the twist's wind 6,700.
 
+### The twist's wind is kept with the plant's pose
+
+How far a leaf twists (`plant_flutter_on()`) depends on the wind at the plant alone: one number a plant, yet every camera hit on
+a caged plant worked out gusts, eddies, shelter and terrain for it. It took them where the hit's tet put the plant's root, which the
+bend moves, so two leaves of one plant could disagree, and a plant without `INSTANCE_CUSTOM` drew its phase from that place too.
+The plant's `vertex()` already runs once a frame at the corners of its cage, so it writes the number, the plant's key and its scale
+there (`RT_KEEP_0`, as a grass blade keeps its values,
+[grass.md](grass.md), "A hit reads what its blade kept"). `plant_poses.glsl` puts it beside the plant's motion, in the pair of
+motion entries its pose has, and the hit finds it by the same pose number: no new binding or flag.
+
+- Leaf sprays (`RenderingServer.mesh_set_parts`) read their stem's.
+- A captured plant has the twist in its normals (`IN_SHAPED_HIT`), so its capture stores nothing more.
+- A plant traced where it stands without wind (out of view past the rest distance, or `sway_resting_parts` off) has no
+  pose: its leaves now stand still as well.
+
+RADV, offline, the shader of a bramble's leaves with the frame's flags (instructions / registers / spilled / memory reads):
+
+| hit | before | now |
+|---|---|---|
+| camera, leaf | 28,635 / 207 / 1,657 / 3,936 | 23,550 / 185 / 1,122 / 2,776 |
+| camera, stem | 26,226 / 193 / 1,098 / 2,836 | 21,389 / 185 / 611 / 1,775 |
+| bounce | 16,546 / 152 / 42 / 621 | the same: only camera hits twist |
+
+Checked with the cages bench (lavapipe, 400x225, 2 samples, wind 7 m/s, cages at full detail, a repeat gives the same
+pixels):
+
+- Brambles: old and new differ in 14,617 pixels, 4,018 of them by more than 4 of 255, with the same mean (131.299). Against
+  the same grove captured whole both are equally far off: 17.19 now, 17.20 before (mean absolute difference).
+- Brambles with `INSTANCE_CUSTOM`: 5,195 pixels, 1,718 by more than 4.
+- Bamboo crowns, whose sprays are parts: 183 pixels, 11 by more than 4. With the twist forced to 0 it is 13,149 and 7,850, so
+  the sprays do read their culm's values.
+- The plant pose bench passes: resting plants are off raster by 3% of the wind's sway, as before.
+
 ## References
 
 - Rodwell (ed.), British Plant Communities, vol. 3: Grasslands and montane communities, Cambridge 1992 (MG5).
