@@ -6,6 +6,7 @@
 
 ### Fixed
 - Ground page cache: a small `rendering/terrain/virtual_texture/cache_pages` (8, which the setting allows) could never come into use, because the coarsest level alone needed more pages than it holds.
+- Mobile: every material was depth tested after it was shaded, because it might open the camera cut-out and also reports what it reads. The cut-out is left out of the shaders until one opens, so hidden surfaces are skipped early.
 
 ### Changed
 - Mobile: ground pages take five compressed atlases instead of eight, in ASTC and EAC on phones without BC formats, and the cache is sized for phones (12, 14, 16 and 20 pages a side by quality level).

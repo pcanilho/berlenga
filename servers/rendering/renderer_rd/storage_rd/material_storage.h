@@ -114,6 +114,8 @@ public:
 		virtual void set_code_rt(const String &p_code_rt) {}
 		virtual bool is_animated() const = 0;
 		virtual bool casts_shadows() const = 0;
+		// Compiled as if the camera cut-out never opened (_open_camera_cutout()).
+		virtual bool leaves_camera_cutout_out() const { return false; }
 		// The uniforms that decide where a caster of this shader stands in a shadow map: those its vertex() reads if it
 		// moves vertices, and all it reads if it cuts pixels out.
 		HashSet<StringName> shadow_inputs;
@@ -587,6 +589,13 @@ public:
 	void _material_queue_update(Material *material, bool p_uniform, bool p_texture);
 	void _update_queued_materials();
 
+	// The camera cut-out (global camera_cutout) has been open at some time. Until then a renderer without a depth prepass
+	// may compile a shader without the cut-out's discard, for the early depth test; at the first opening those are
+	// compiled again, before anything is drawn.
+	SafeFlag camera_cutout_opened;
+	SafeFlag camera_cutout_left_out; // some shader was compiled so
+	void _open_camera_cutout();
+
 	// Parameters set since the last notify_shadow_shapes() that shape a caster (ShaderData::shadow_inputs), and the
 	// shaders reading each global one.
 	Mutex shadow_shape_mutex;
@@ -679,6 +688,10 @@ public:
 		Material *material = material_owner.get_or_null(p_material);
 		return material && material->shader && material->shader->builtin_standard_3d;
 	}
+
+	// Whether no pixel of an ordinary frame is discarded while the camera cut-out is shut: every discard stands in an if of
+	// its own whose condition is the cut-out's or starts with IN_BAKE_PASS.
+	static bool shader_discards_only_for_camera_cutout_or_bake(const String &p_code);
 
 	// Whether every discard in a spatial shader is BaseMaterial3D's camera cut-out, which it guards with
 	// !IN_SHADOW_PASS. Such a shader still discards in the camera's colour and depth passes, but its shadow maps can

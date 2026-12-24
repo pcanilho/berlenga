@@ -13,8 +13,12 @@ depth. Exit 1 lists the ones without the EarlyFragmentTests execution mode.
 
 One kind has to be late and passes, counted apart: a shader that discards while its draw writes depth or stencil
 (index.tsv's third column: depth_draw_always, as refraction and transmission set, or stencil_write). Early tests would
-write the depth of the pixels it discards. Discarding alone is no excuse: the ground discards (camera cutout) and its
-colour pass writes no depth, the prepass did.
+write the depth of the pixels it discards. Discarding alone is no excuse on Forward+: the ground discards (camera
+cutout) and its colour pass writes no depth, the prepass did.
+
+The Mobile renderer has no prepass: its colour pass writes the depth, so there an alpha test, a discard of the shader's
+own and the ubershader (which culls faces by discarding, until its own pipeline is compiled) have to be late too. The
+camera cut-out does not: the renderer leaves it out until one opens.
 """
 
 import os
@@ -98,7 +102,10 @@ def main():
         judged += 1
         if early:
             continue
-        if discards and len(cells) > 2 and set(cells[2].split()) & {"depth_draw_always", "stencil_write"}:
+        excuses = {"depth_draw_always", "stencil_write"}
+        if "SceneForwardMobile" in line:
+            excuses |= {"alpha_test", "own_discard", "ubershader"}
+        if discards and len(cells) > 2 and set(cells[2].split()) & excuses:
             needed += 1
         else:
             late.append(line.strip()[:200])
