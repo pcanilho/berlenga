@@ -486,6 +486,7 @@ public:
 	float get_canopy_capacity_at(Vector3 p_position) const;
 	static float canopy_capacity(float p_closure, float p_snow_density);
 	Ref<Texture2D> get_catch_texture() const { return catch_texture; }
+	PackedFloat32Array _get_cell_recess() const { return cell_recess; } // the cells row by row, for tests
 	void set_ground_collision_mask(uint32_t p_mask);
 	uint32_t get_ground_collision_mask() const { return ground_collision_mask; }
 	void set_sun_light(const NodePath &p_path);

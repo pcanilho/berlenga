@@ -12462,6 +12462,7 @@ void RockField3D::_kit_reset(bool p_notify) {
 		kit_epoch++;
 	}
 	TerrainGenerator3D *gen = is_inside_tree() ? _get_generator() : nullptr;
+	const ObjectID kit_was = kit_generator;
 	kit_generator = gen ? gen->get_instance_id() : ObjectID();
 	if (kit_base_gen != kit_generator) {
 		const Callable cb = callable_mp(this, &RockField3D::_on_kit_generator_changing);
@@ -12477,7 +12478,8 @@ void RockField3D::_kit_reset(bool p_notify) {
 	_karst_reset(p_notify); // a new ground: its sinks and springs laid again (the generator relays its rivers)
 	if (p_notify && (had || gen) && is_inside_tree()) {
 		if (WorldGround *wg = WorldContracts::ground()) {
-			const Rect2 w = gen ? gen->get_result_rect() : Rect2(-1e6, -1e6, 2e6, 2e6);
+			// On a new ground the whole world: the old one's pillars may have stood past its edges.
+			const Rect2 w = gen && kit_was == kit_generator ? gen->get_result_rect() : Rect2(-1e6, -1e6, 2e6, 2e6);
 			wg->notify_recess_changed(AABB(Vector3(w.position.x, -1e5, w.position.y), Vector3(w.size.x, 2e5, w.size.y)));
 		}
 	}
@@ -12575,10 +12577,10 @@ Vector2 RockField3D::_recess_query(const Vector3 &p_position, Vector3 *r_out) co
 	return best;
 }
 
-// Without a generator there is no kit, and a new one resets it (recess_changed).
+// Without a generator there is no kit, and a new one resets it (recess_changed). One freed since says nothing.
 bool RockField3D::contract_recess_ready() const {
 	const TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(kit_generator));
-	return !gen || gen->has_result();
+	return gen ? gen->has_result() : kit_generator.is_null();
 }
 
 void RockField3D::contract_recess_points(const Vector3 *p_points, int p_count, Vector2 *r_recess) const {
