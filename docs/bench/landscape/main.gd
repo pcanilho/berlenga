@@ -11738,6 +11738,7 @@ func _log_page_cache() -> void:
 func _time_realtime() -> void:
 	var fg_start := _frame_gen_totals()
 	var features_start := RenderingServer.get_perf_feature_counters()
+	var water_start := prints.get_gpu_water_stats() if prints != null else {}
 	var ms := PackedFloat64Array()
 	# Where the wall time goes (REALTIME_CPU): the main thread's process and physics steps (scripts and nodes), the
 	# render thread's CPU time for this viewport and the frame setup (culling, lists, command recording), and the
@@ -11865,6 +11866,8 @@ func _time_realtime() -> void:
 		_log("REALTIME_WALK speed=%.1f metres=%.1f max_ms=%.2f over_twice_median=%d of %d" % [walk_speed, walk_metres, sorted[-1], slow, ms.size()])
 	_log(_frame_gen_report(args.has("fg"), mean, fg_start))
 	_log(_perf_features_report(features_start, ms.size()))
+	for line in _ground_report(water_start):
+		_log(line)
 	_water_rest_report()
 
 
@@ -11933,6 +11936,21 @@ static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	for k in now:
 		parts.append("%s=%d" % [k, now[k] - start.get(k, 0) if k in PERF_TOTALS else now[k]])
 	return " ".join(parts)
+
+# GROUND_PATCH: the triangles round the player of those a fine grid everywhere would have, and why square metres stay fine.
+# GROUND_WATER: the puddle steps run over the timed frames of those that could have, and what kept the water running.
+func _ground_report(water_start: Dictionary) -> PackedStringArray:
+	if prints == null:
+		return PackedStringArray(["GROUND_PATCH none (--prints=0)"])
+	var patch := PackedStringArray(["GROUND_PATCH"])
+	var stats := prints.get_patch_stats()
+	for k in stats:
+		patch.append("%s=%d" % [k, stats[k]])
+	var water := PackedStringArray(["GROUND_WATER"])
+	var now := prints.get_gpu_water_stats()
+	for k in now:
+		water.append("%s=%d" % [k, now[k] - water_start.get(k, 0)])
+	return PackedStringArray([" ".join(patch), " ".join(water)])
 
 static func _frame_gen_report(frame_gen: bool, mean_ms: float, start: Vector2i = Vector2i()) -> String:
 	var rendered_fps := 1000.0 / maxf(0.001, mean_ms)
