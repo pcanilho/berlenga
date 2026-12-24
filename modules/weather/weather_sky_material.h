@@ -64,6 +64,9 @@ private:
 	RID cloud_cover_map_b;
 	RID cloud_wave_field; // likewise
 	RID cloud_lake_field; // likewise
+	int sent_storm_count = 0; // the storms the material was last given in full, slot by slot
+	int sent_storm_id[WeatherClouds::MAX_STORMS] = {};
+	void _send_cloud_motion(const WeatherClouds::State &p_state);
 	void _update_shader();
 	void _update_atmosphere_textures();
 	// The multiple scattering and sky irradiance tables with the weather's aerosol in the air (set_aerosol), baked
@@ -93,6 +96,7 @@ public:
 	static const char *get_shafts_glsl();
 	// Sets the cloud uniforms straight on the material (not saved with it).
 	void set_cloud_state(const WeatherClouds::State &p_state);
+	// Only what moves with the wind; the whole state when a storm has come or gone since it was last set.
 	void set_cloud_motion(const WeatherClouds::State &p_state);
 
 	// Clouds drawn a sixteenth of the pixels a frame at full resolution, the rest reprojected

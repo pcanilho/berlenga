@@ -4981,6 +4981,7 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 		o[1] = s.position.y;
 		o[2] = s.radius;
 		o[3] = s.cloud_cover * env;
+		st.storm_id[st.storm_count - 1] = s.id;
 		st.storm_base[st.storm_count - 1] = s.cloud_base;
 		st.storm_rain[st.storm_count - 1] = s.rain_rate * env;
 		st.storm_outflow[st.storm_count - 1] = s.fire ? 0.0f : s.outflow;

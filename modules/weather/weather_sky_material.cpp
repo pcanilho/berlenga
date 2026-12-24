@@ -3105,6 +3105,20 @@ void WeatherSkyMaterial::_get_property_list(List<PropertyInfo> *p_list) const {
 // What moves with the wind, sent every frame: moved a few times a second with the rest of the state, a near cloud stepped
 // by a pixel or more, and the sky's reprojection, whose blocks fill over many frames, showed each step as a grid of dots.
 void WeatherSkyMaterial::set_cloud_motion(const WeatherClouds::State &p_state) {
+	// The storms' places go by slot, as do their bases, depths and types in set_cloud_state(): with a storm gone, the later
+	// ones move up a slot and need theirs with them.
+	bool same_storms = p_state.storm_count == sent_storm_count;
+	for (int i = 0; same_storms && i < p_state.storm_count; i++) {
+		same_storms = p_state.storm_id[i] == sent_storm_id[i];
+	}
+	if (same_storms) {
+		_send_cloud_motion(p_state);
+	} else {
+		set_cloud_state(p_state);
+	}
+}
+
+void WeatherSkyMaterial::_send_cloud_motion(const WeatherClouds::State &p_state) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
 	rs->material_set_param(m, "cloud_drift", p_state.drift);
@@ -3129,7 +3143,11 @@ void WeatherSkyMaterial::set_cloud_motion(const WeatherClouds::State &p_state) {
 void WeatherSkyMaterial::set_cloud_state(const WeatherClouds::State &p_state) {
 	RenderingServer *rs = RS::get_singleton();
 	const RID m = get_rid();
-	set_cloud_motion(p_state);
+	_send_cloud_motion(p_state);
+	sent_storm_count = p_state.storm_count;
+	for (int i = 0; i < p_state.storm_count; i++) {
+		sent_storm_id[i] = p_state.storm_id[i];
+	}
 	rs->material_set_param(m, "cloud_base_height", p_state.base_height);
 	rs->material_set_param(m, "cloud_thickness", p_state.thickness);
 	rs->material_set_param(m, "cloud_top_max", p_state.top_max);
