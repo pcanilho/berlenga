@@ -11929,7 +11929,8 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "async_groups", "async_beside", "async_early",
+const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early",
+		"ground_searches_worker", "ground_searches_kept", "ground_searches_update",
 		"ground_moves", "ground_moves_ahead", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
