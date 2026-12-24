@@ -2555,7 +2555,7 @@ void fragment_shader(in SceneData scene_data) {
 
 				if (i == 0u) {
 					shadow *= sun_shadow; // SUN_SHADOW
-#ifndef USE_MULTIVIEW
+#if !defined(USE_MULTIVIEW) && !defined(SCREEN_SPACE_SHADOWS_DISABLED)
 					// Screen-space sun shadows (the 1x1 white stand-in when off). They are the depth pre-pass's surface's: in the
 					// transparent pass (opaque_prepass_threshold above 0) only what the pre-pass drew takes them, or a
 					// snowflake or a pane would stand in the shadow of whatever is behind it.
