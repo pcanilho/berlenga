@@ -13,8 +13,9 @@
 // linear luma of the tile's internal (render resolution) pixels. MODE_RATE runs in frame N+1 after the depth prepass:
 // one thread per tile, its depth reprojected into frame N with the camera matrices, writes the shading rate image.
 // MODE_MOVE runs before MODE_RATE where frame N+1 has no depth yet (a tiler without a prepass) and the camera moved:
-// frame N's tiles are carried forward by frame N's own depth (MODE_KEEP, at the end of frame N, five points a tile), each into the four tiles around where it lands, the finest
-// rate winning (the scatter with an atomic of FSR 2's "Reconstruct previous depth", which carries depth the same way).
+// frame N's tiles are carried forward by frame N's own depth (MODE_KEEP, at the end of frame N, five points a tile), each
+// into the four tiles around where it lands, the finest rate winning (the scatter with an atomic of FSR 2's "Reconstruct
+// previous depth", which carries depth the same way).
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
