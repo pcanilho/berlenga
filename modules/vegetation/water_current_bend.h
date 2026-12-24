@@ -18,10 +18,10 @@
 
 #pragma once
 
+#include "core/config/engine.h"
 #include "core/math/math_funcs.h"
 #include "core/math/vector2.h"
 #include "core/math/vector2i.h"
-#include "core/os/os.h"
 #include "core/os/thread.h"
 #include "core/templates/local_vector.h"
 
@@ -52,7 +52,7 @@ class WaterCurrentBend {
 		int n = 0; // samples a side
 		float texel = 0.0f;
 		uint64_t ground_key = 0;
-		uint64_t usec = 0; // when the sweep last moved on
+		uint64_t step = 0; // the engine step the sweep last moved on in
 		float rows_due = 0.0f;
 		int row = 0; // the sweep's next
 		bool valid = false;
@@ -205,9 +205,10 @@ public:
 			shared->ground_key = p_ground_key;
 			shared->origin = at;
 		}
-		const uint64_t now = OS::get_singleton()->get_ticks_usec();
-		const float rows = float(MIN(double(now - shared->usec) * 1e-6 / PERIOD, 1.0) * n);
-		shared->usec = now;
+		// Once a step, by the step's own time: two runs at a fixed frame rate then hold the same samples.
+		const uint64_t step = Engine::get_singleton()->get_process_frames() + Engine::get_singleton()->get_physics_frames();
+		const float rows = step != shared->step ? float(MIN(p_delta / PERIOD, 1.0) * n) : 0.0f;
+		shared->step = step;
 		_step(*shared, at, rows, p_ground);
 		own = *shared;
 	}
