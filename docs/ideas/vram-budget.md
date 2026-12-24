@@ -105,6 +105,28 @@ So the lever is in the tree generator and the mesh pipeline, not the path tracer
 assemblies inside a variant, or cluster LOD pages streamed into a budget. Routed to the trees thread and the
 GPU-driven geometry thread (PR 441's cluster LOD); not built here.
 
+## The valley, view after view (4090, 23 Dec)
+
+The landscape bench path traced (1440p, DLSS RR 0.75), jumping through 12 views and resting in the last. The process went
+from 9.5 to 21.6 GB and the GPU was lost. Nothing leaked: the engine held 14 to 18 GB. The rest was holes in the
+allocator's blocks, 0.45 GB growing to 6.5 ([gpu-memory-holes](gpu-memory-holes.md)).
+
+Of the 17.0 GB of a rest with its plants hidden, 2.3 GB were storage buffers without a name. Now a buffer or texture made
+without one reports the file and line that made it (`std::source_location`), so that no sum is nobody's. Whose they were,
+and what became of them:
+
+| Buffer | Held | Now |
+|---|---|---|
+| Plants' record lists for the cull, and each record's cascade in a second list as long | 4 x 128 MB | the cascade in two free bits of the record, no second list; as long as needed, not the next double, and given back when 600 renders needed under half |
+| Instance buffers of bakes and height maps, one each, as long as the largest shadow pass needs | 292 MB in 212 | one, which each adds its elements to; what no frame used for 240 frames goes |
+| The caustics grid's vertices and indices | 32 MB a water | one patch of 32 x 32 quads drawn in instances, 12 KB |
+| The caustics map's two empty channels | 16 MB a water | gone |
+| Standing water on two deformable grounds | 170 MB | the ground's to decide |
+| MultiMesh instance state, particles | 216 MB | in use |
+
+Budget: 10 GB with plants, 8 without: the meadow's lines, with 2 GB of meshes. `tools/vram_gate.py LOG --scene valley`
+judges the process total too.
+
 ## Reductions, largest first
 
 | Lever | Category | Expected | Owner / state |
