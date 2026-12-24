@@ -88,6 +88,7 @@ private:
 
 	uint64_t _process_frames = 0;
 	bool _in_physics = false;
+	bool last_physics_step = true;
 
 	List<Singleton> singletons;
 	HashMap<StringName, Object *> singleton_ptrs;
@@ -145,6 +146,9 @@ public:
 	uint64_t get_main_thread_work_usec() const { return _main_thread_work_usec; }
 	uint64_t get_process_frames() const { return _process_frames; }
 	bool is_in_physics_frame() const { return _in_physics; }
+	// Whether no other physics step follows before the next drawn frame. A frame longer than a physics tick runs several
+	// steps: what a step writes for the picture alone, the next one overwrites, so nodes write it in the last.
+	bool is_last_physics_step() const { return last_physics_step; }
 	uint64_t get_frame_ticks() const { return _frame_ticks; }
 	double get_process_step() const { return _process_step; }
 	double get_physics_interpolation_fraction() const { return _physics_interpolation_fraction; }
