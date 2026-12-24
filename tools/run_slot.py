@@ -14,6 +14,7 @@ slot.json: {"vars": {"V": "--path . ..."}, "env": {...for every row...}, "rows":
   "args": "$V --raster",            split at spaces; $NAME is a var, {out} the row's folder, {here} slot.json's folder
   "shots": "valley.txt",            beside slot.json; {out} in it is filled in and the copy is what runs
   "env": {"NAME": "1"},
+  "settings": {"rendering/x/y": false},  project settings from the start: an override.cfg in dir while the row runs
   "minutes": 8,                     what it took last time, or a guess; the limit is 1.3 times it plus 3
   "limit": 20,                      instead of that limit
   "quiet": 240,                     seconds without a new log byte before it is stopped (300)
@@ -134,6 +135,9 @@ def check(slot, here, repos, exes):
         for name in list(slot.get("env", {})) + list(row.get("env", {})):
             if name not in code and name not in bench:
                 say("nothing in the build reads the variable %s" % name)
+        for name in row.get("settings", {}):
+            if name not in settings:
+                say("the build has no setting %s" % name)
         for pattern in row.get("needs", []):
             try:
                 re.compile(pattern)
@@ -183,7 +187,37 @@ def stop(process):
     process.wait()
 
 
+OVERRIDE_MARK = "; written by run_slot.py for one row, and removed after it\n"
+
+
+def write_override(path, settings):
+    """Project settings that are read at the start. Never over a file somebody else put there."""
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            if f.readline() != OVERRIDE_MARK:
+                raise FileExistsError("%s is there already and not this script's" % path)
+        os.remove(path)
+    if settings:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(OVERRIDE_MARK)
+            for name, value in settings.items():
+                section, key = name.split("/", 1)
+                f.write("[%s]\n%s=%s\n" % (section, key, json.dumps(value)))
+
+
 def run(row, slot, here, out, repos, exes, deadline):
+    override = os.path.join(repos[row["exe"]], row["dir"], "override.cfg")
+    try:
+        write_override(override, row.get("settings", {}))
+    except FileExistsError as e:
+        return {"result": "failed", "lost": False, "why": str(e), "minutes": 0}
+    try:
+        return launch(row, slot, here, out, repos, exes, deadline)
+    finally:
+        write_override(override, {})
+
+
+def launch(row, slot, here, out, repos, exes, deadline):
     folder = os.path.join(out, row["id"])
     os.makedirs(folder, exist_ok=True)
     outside = slashed(folder)
