@@ -2425,6 +2425,8 @@ void main() {
 	vec2 streaming_uv = vec2(0.0); // STREAMING_UV (texture streaming, Forward+ and Mobile only)
 	float positional_shadow_offset = 0.0; // POSITIONAL_SHADOW_OFFSET (Forward+ and Mobile only)
 	float sun_shadow = 1.0; // SUN_SHADOW (Forward+ and Mobile only)
+	vec4 ground_bounce = vec4(0.0); // GROUND_BOUNCE (Forward+ and Mobile only)
+	float ground_sun = 1.0; // GROUND_SUN (as GROUND_BOUNCE)
 
 	highp mat3 model_normal_matrix;
 	if (bool(model_flags & uint(FLAGS_NON_UNIFORM_SCALE))) {

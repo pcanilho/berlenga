@@ -416,6 +416,10 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 
 #include "../cloud_sky_inc.glsl"
 
+#ifdef GROUND_BOUNCE_USED
+#include "../ground_bounce_inc.glsl"
+#endif
+
 // sun_visibility(world_position) (spatial fragment and light): the first directional light's shadow,
 // with its projector (the cloud shadow), at any world position. One hardware PCF tap from the cascade
 // that covers the point; callers that march through a medium jitter their steps instead.
@@ -1100,6 +1104,10 @@ void fragment_shader(in SceneData scene_data) {
 #endif //LIGHT_VERTEX_USED
 	float directional_shadow_offset = 0.0; // DIRECTIONAL_SHADOW_OFFSET
 	float sun_shadow = 1.0; // SUN_SHADOW: multiplies the first directional light's shadow (a surface's own relief)
+#ifdef GROUND_BOUNCE_USED
+	vec4 ground_bounce = vec4(0.0); // GROUND_BOUNCE: the light the ground reflects onto the surface
+	float ground_sun = 1.0; // GROUND_SUN: the sun's share in it
+#endif
 
 	mat3 model_normal_matrix;
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_NON_UNIFORM_SCALE)) {
@@ -1698,6 +1706,19 @@ void fragment_shader(in SceneData scene_data) {
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif
+#ifdef GROUND_BOUNCE_USED
+	// Kept apart from the ambient light: the surface's AO is the sky the ground hides, this is the light it gives instead.
+	// Any global illumination below brings its own bounce and takes this one's place.
+	vec3 ground_light = vec3(0.0);
+	float ground_ao = 1.0;
+	float ground_share = 0.0; // what no global illumination or probe covers
+#ifndef USE_LIGHTMAP
+	if (!pt_lit && ground_bounce.rgb != vec3(0.0)) {
+		ground_share = 1.0;
+		ground_light = ground_radiance(ground_bounce.rgb, ground_sun, vertex, scene_data.directional_light_count, bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_CUBEMAP), scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a);
+	}
+#endif
+#endif
 #ifdef SIX_WAY_USED
 	six_way_t = normalize(tangent);
 	six_way_b = normalize(binormal);
@@ -1750,6 +1771,9 @@ void fragment_shader(in SceneData scene_data) {
 
 	//lightmap
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP_CAPTURE)) { //has lightmap capture
+#ifdef GROUND_BOUNCE_USED
+		ground_share = 0.0;
+#endif
 		uint index = instances.data[instance_index].gi_offset;
 
 		// The world normal.
@@ -1821,6 +1845,9 @@ void fragment_shader(in SceneData scene_data) {
 #else
 
 	if (sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_SDFGI)) { //has lightmap capture
+#ifdef GROUND_BOUNCE_USED
+		ground_share = 0.0;
+#endif
 
 		//make vertex orientation the world one, but still align to camera
 		vec3 cam_pos = mat3(inv_view_matrix) * vertex;
@@ -1893,6 +1920,9 @@ void fragment_shader(in SceneData scene_data) {
 	}
 
 	if (sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
+#ifdef GROUND_BOUNCE_USED
+		ground_share = 0.0;
+#endif
 		uint index1 = instances.data[instance_index].gi_offset & 0xFFFF;
 		// Make vertex orientation the world one, but still align to camera.
 		vec3 cam_pos = mat3(inv_view_matrix) * vertex;
@@ -1969,6 +1999,9 @@ void fragment_shader(in SceneData scene_data) {
 #endif // USE_MULTIVIEW
 
 		ambient_light = mix(ambient_light, buffer_ambient.rgb, buffer_ambient.a);
+#ifdef GROUND_BOUNCE_USED
+		ground_share *= 1.0 - buffer_ambient.a;
+#endif
 		indirect_specular_light = mix(indirect_specular_light, buffer_reflection.rgb, buffer_reflection.a);
 	}
 #endif // !USE_LIGHTMAP
@@ -1980,6 +2013,9 @@ void fragment_shader(in SceneData scene_data) {
 		float ssao = texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), buffer_uv).r;
 #endif
 		ao = min(ao, ssao);
+#ifdef GROUND_BOUNCE_USED
+		ground_ao = ssao;
+#endif
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, implementation_data.ssao_light_affect), implementation_data.ssao_ao_affect);
 	}
 
@@ -2080,6 +2116,9 @@ void fragment_shader(in SceneData scene_data) {
 #if !defined(USE_LIGHTMAP)
 		if (ambient_accum.a > 0.0) {
 			ambient_light = ambient_accum.rgb;
+#ifdef GROUND_BOUNCE_USED
+			ground_share *= max(1.0 - ambient_accum.a, 0.0); // a probe holds the ground
+#endif
 		}
 #endif
 	}
@@ -2143,6 +2182,15 @@ void fragment_shader(in SceneData scene_data) {
 		indirect_specular_light *= specular_occlusion;
 #endif // BENT_NORMAL_MAP_USED
 #endif // SPECULAR_OCCLUSION_DISABLED
+#ifdef GROUND_BOUNCE_USED
+		// After the specular occlusion, which takes little ambient light for little sky to reflect: the ground's light
+		// must not bring the sky's reflection back where the ground hides it. The ground reflects there instead.
+		if (ground_share > 0.0) {
+			vec3 ground_up = vec3(scene_data.view_matrix[0].y, scene_data.view_matrix[1].y, scene_data.view_matrix[2].y);
+			ambient_light += ground_light * (ground_bounce.a * ground_share * ground_ao);
+			indirect_specular_light = mix(indirect_specular_light, ground_light * ground_ao, ground_share * ground_reflection_share(dot(ground_up, reflect(-view, normal)), roughness, ground_bounce.a));
+		}
+#endif
 		ambient_light *= albedo.rgb;
 
 		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL)) {

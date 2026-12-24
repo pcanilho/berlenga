@@ -649,6 +649,7 @@ global uniform vec4 terrain_sky_rect;
 global uniform vec4 terrain_sky_full; // the whole sky's
 global uniform vec4 terrain_sky_full2;
 global uniform float terrain_sky_full3;
+global uniform float terrain_sky_below; // the mean light the sky's lower half holds
 // On a large world the whole-world grid above is coarse, and a window of fine nodes follows the camera, its tiles
 // stored by index modulo the window (toroidal, so the texture repeats): rect = window x, z, size; grid = the
 // nodes' origin x, z, spacing and the texture's side in texels.
@@ -4697,6 +4698,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// detail normal, then buries it; on steep faces (the heightfield's slope, tm_cn) in broken patches.
 		c += R"(	float snow = 0.0;
 	float snow_wet = 0.0;
+	vec2 ground_snow = vec2(0.0); // the pack on level ground here: covered share, albedo
 	if (TM_VT_CHEAP) {
 		sn = normalize(sn);
 		if (tm_snow > 0.0 && tm_snow_here(wp)) {
@@ -4704,6 +4706,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		}
 	} else {
 		vec4 snow_s = snow_cover_at(wp);
+		ground_snow = vec2(clamp(snow_s.x * tm_snow, 0.0, 1.0), snow_s.y);
 		if (snow_s.x * tm_snow <= 0.0) { // no pack here: nothing below changes anything
 			sn = normalize(sn);
 		} else {
@@ -4838,12 +4841,13 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		// stands over the horizon's tangent, with a penumbra of the sun's half degree plus a grid cell's blur.
 		// Raster only: the path tracer traces the hills' shadows itself.
 		c += R"(#if !defined(RT)
-	if (terrain_sun_horizon_size.z > 0.0 && tm_far_shadow_start > 0.0) {
+	if (terrain_sun_horizon_size.z > 0.0 && (tm_far_shadow_start > 0.0 || tm_sky_occlusion > 0.0)) {
 		vec3 fs_l = sun_direction();
 		float fs_run = length(fs_l.xz);
 		float fs_dist = length(wp - CAMERA_POSITION_WORLD);
-		float fs_fade = smoothstep(tm_far_shadow_start, 2.0 * tm_far_shadow_start, fs_dist);
-		if (fs_fade > 0.0 && fs_run > 1e-4 && dot(fs_l, fs_l) > 0.5) {
+		float fs_fade = tm_far_shadow_start > 0.0 ? smoothstep(tm_far_shadow_start, 2.0 * tm_far_shadow_start, fs_dist) : 0.0;
+		// Nearer, only for the light the ground reflects (below).
+		if (fs_run > 1e-4 && dot(fs_l, fs_l) > 0.5) {
 			vec2 fs_d = terrain_sun_horizon_frame.xy;
 			vec2 fs_st = vec2(dot(wp.xz, fs_d), dot(wp.xz, vec2(-fs_d.y, fs_d.x))) - terrain_sun_horizon_frame.zw;
 			vec2 fs_uv = fs_st / terrain_sun_horizon_size.xy;
@@ -4870,6 +4874,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 				// ground from shading itself on its own slope.
 				float fs_lit = smoothstep(fs_hz - 0.006, fs_hz + 0.014, fs_tan);
 				SUN_SHADOW *= mix(1.0, fs_lit, fs_fade);
+				GROUND_SUN = fs_lit; // the ground round here is shaded by the same hills
 			}
 		}
 	}
@@ -4881,7 +4886,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec2 sky_uv = (sky_g * (sky_size - 1.0) + 0.5) / sky_size;
 		vec4 sky_a = textureLod(terrain_sky_map, vec3(sky_uv, 0.0), 0.0);
 		vec4 sky_b = textureLod(terrain_sky_map, vec3(sky_uv, 1.0), 0.0);
-		float sky_c = textureLod(terrain_sky_map, vec3(sky_uv, 2.0), 0.0).x;
+		vec4 sky_c = textureLod(terrain_sky_map, vec3(sky_uv, 2.0), 0.0); // x the ninth harmonic, yzw the level ground's albedo
 		if (terrain_sky_near_rect.z > 0.0) {
 			// The fine window, faded in over its outer 500 m so its edge never shows.
 			vec2 sky_in = wp.xz - terrain_sky_near_rect.xy;
@@ -4891,21 +4896,28 @@ TM_SC_TINT	sn = normalize(wn + dn);
 				vec2 sky_nuv = ((wp.xz - terrain_sky_near_grid.xy) / terrain_sky_near_grid.z + 0.5) / terrain_sky_near_grid.w;
 				sky_a = mix(sky_a, textureLod(terrain_sky_near_map, vec3(sky_nuv, 0.0), 0.0), sky_w);
 				sky_b = mix(sky_b, textureLod(terrain_sky_near_map, vec3(sky_nuv, 1.0), 0.0), sky_w);
-				sky_c = mix(sky_c, textureLod(terrain_sky_near_map, vec3(sky_nuv, 2.0), 0.0).x, sky_w);
+				sky_c = mix(sky_c, textureLod(terrain_sky_near_map, vec3(sky_nuv, 2.0), 0.0), sky_w);
 			}
 		}
-		float sky_seen = max(tm_sky_irradiance(sky_a, sky_b, sky_c, sn), 0.0);
+		float sky_seen = max(tm_sky_irradiance(sky_a, sky_b, sky_c.x, sn), 0.0);
 		float sky_all = max(tm_sky_irradiance(terrain_sky_full, terrain_sky_full2, terrain_sky_full3, sn), 1e-4);
-		// The hidden sky is replaced by ground lit like this one, not by black: the multi-bounce fit of Jimenez et
-		// al. 2016 (GTAO) on the ground's albedo.
-		float sky_v = clamp(sky_seen / sky_all, 0.0, 1.0);
-		float sky_alb = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-		float sky_ma = 2.0404 * sky_alb - 0.3324;
-		float sky_mb = -4.7951 * sky_alb + 0.6417;
-		float sky_mc = 2.7552 * sky_alb + 0.6903;
-		sky_v = max(sky_v, ((sky_v * sky_ma + sky_mb) * sky_v + sky_mc) * sky_v);
-		AO = mix(1.0, sky_v, tm_sky_occlusion);
+		AO = mix(1.0, clamp(sky_seen / sky_all, 0.0, 1.0), tm_sky_occlusion);
 		AO_LIGHT_AFFECT = 0.0;
+		// Where this pixel does not see sky it sees ground, and the ground is lit: without that a face leaning over its
+		// own foot was black (docs/ideas/terrain-material.md, "Light from the ground"). The sky fills (1 + n.y) / 2 of a
+		// face's hemisphere over level ground, and of that the share seen past the horizons; the ground fills the rest.
+		// It has the level ground's albedo, not this face's: a pale rock on dark turf gets the turf's light, and one on
+		// snow the snow's. It gets the light that reaches level ground here, and lights itself in turn (the geometric
+		// series over the share of its own hemisphere that is ground).
+		float sky_half = 0.5 + 0.5 * sn.y;
+		float sky_open = clamp(sky_seen / max(sky_all - 3.141593 * terrain_sky_below * (1.0 - sky_half), 1e-4), 0.0, 1.0);
+		float sky_level = clamp(tm_sky_irradiance(sky_a, sky_b, sky_c.x, vec3(0.0, 1.0, 0.0)) / max(tm_sky_irradiance(terrain_sky_full, terrain_sky_full2, terrain_sky_full3, vec3(0.0, 1.0, 0.0)), 1e-4), 0.0, 1.0);
+		vec3 ground_rho = sky_c.y + sky_c.z + sky_c.w > 0.0 ? sky_c.yzw : albedo * (1.0 - metallic); // this pixel's until the map holds it
+)";
+		if (snow_enabled) {
+			c += "\t\tground_rho = mix(ground_rho, vec3(ground_snow.y), ground_snow.x);\n";
+		}
+		c += R"(		GROUND_BOUNCE = vec4(ground_rho * sky_level / (1.0 - ground_rho * (1.0 - sky_level)), (1.0 - sky_half * sky_open) * tm_sky_occlusion);
 	}
 #endif
 )";
@@ -4913,7 +4925,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	if (grass_tint_enabled) {
 		// The ground under the sward sees the sky through the blades (GrassField3D grass_ground_ao(): every layer's leaf
 		// area, where the blades are drawn). Raster only, as the sky occlusion: the path tracer meets the blades.
-		c += "#if !defined(RT)\n\tAO *= mix(grass_ground_ao(wp), 1.0, tm_bare_g);\n#endif\n";
+		c += "#if !defined(RT)\n\tfloat sward_ao = mix(grass_ground_ao(wp), 1.0, tm_bare_g);\n\tAO *= sward_ao;\n";
+		c += sky_occlusion_enabled ? "\tGROUND_BOUNCE.rgb *= sward_ao;\n#endif\n" : "#endif\n";
 	}
 	// Sand glitter on dry, open sand (not under grain cover, rain or snow). Under the path tracer the base specular
 	// lies on the facet of the grain each sample hits; in raster the facets mirroring the sun are counted per pixel.
@@ -5112,6 +5125,9 @@ TM_SC_TINT	sn = normalize(wn + dn);
 }
 
 void TerrainMaterial3D::_update_params() {
+	if (ground_color_registered) {
+		WorldContracts::ground_color_changed();
+	}
 	set_shader_parameter("tm_geology", geology_enabled);
 	set_shader_parameter("tm_dune_tone_on", sand_dune_tone);
 	set_shader_parameter("tm_granule_on", sand_granule_ripples);

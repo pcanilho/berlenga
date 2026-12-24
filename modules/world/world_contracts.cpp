@@ -1999,12 +1999,14 @@ vec4 wc_cliff_varnish(vec3 p, vec3 n, float fp, float k, float shade, float wall
 void WorldContracts::register_ground_color(WorldGroundColorProvider *p_provider) {
 	if (singleton && p_provider && singleton->ground_color_providers.find(p_provider) < 0) {
 		singleton->ground_color_providers.push_back(p_provider);
+		ground_color_changed();
 	}
 }
 
 void WorldContracts::unregister_ground_color(WorldGroundColorProvider *p_provider) {
 	if (singleton) {
 		singleton->ground_color_providers.erase(p_provider);
+		ground_color_changed();
 	}
 }
 

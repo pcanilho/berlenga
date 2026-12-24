@@ -551,7 +551,23 @@ private:
 	LocalVector<uint8_t> sky_horizon; // TerrainSky::DIRECTIONS per node
 	LocalVector<float> sky_sh; // 9 per node: the seen sky's harmonics over the whole sky's first
 	float sky_full[9] = { 1, 0, 0, 0, 0, 0, 0, 0, 0 }; // the whole sky's harmonics over its first
-	Ref<Texture2DArray> sky_texture; // three layers of RGBA half: harmonics 0-3, 4-7, 8
+	float sky_below = 0.0f; // the mean light of the sky's lower half, over the same
+	Ref<Texture2DArray> sky_texture; // three layers of RGBA half: harmonics 0-3, 4-7, 8 and the ground's albedo
+	// The level ground's albedo (WorldGroundColorProvider) at every ground_step-th sky node: the light the ground
+	// reflects (docs/ideas/terrain-material.md, "Light from the ground"). Filled a slice a frame once a provider answers,
+	// and again when its colours change.
+	static constexpr int GROUND_ALBEDO_SIDE = 257; // nodes a side at most
+	static constexpr int GROUND_ALBEDO_FIRST = 4096; // nodes a frame while the world comes in (about 10 us each on one thread)
+	static constexpr int GROUND_ALBEDO_SLICE = 512; // and later, when its colours change
+	LocalVector<Vector3> ground_albedo; // as uploaded; empty: none yet
+	LocalVector<Vector3> ground_albedo_next; // being filled
+	int ground_albedo_done = 0; // nodes of it
+	int ground_albedo_nx = 0, ground_albedo_ny = 0, ground_step = 1;
+	uint32_t ground_albedo_version = 0; // WorldContracts::get_ground_color_version() of the last fill
+	double ground_albedo_wait = 0.0;
+	static void _ground_albedo_node(void *p_self, uint32_t p_index);
+	void _ground_albedo_poll(double p_delta);
+	Vector3 _ground_albedo_at(float p_x, float p_z) const; // sky node units
 	double last_sky_msec = 0.0;
 	double last_sky_light_msec = 0.0;
 	// Large worlds (docs/ideas/steep-ranges.md, "Sky occlusion near the camera"): when the whole world at sky_cell
