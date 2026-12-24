@@ -1214,6 +1214,7 @@ public:
 			LocalVector<ShadowStillCaster> cascade_still_casters[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
 			// A masked cascade's casters, kept only where their shadow can land on a receiver the camera sees.
 			LocalVector<ShadowCasterCandidate> cascade_candidates[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
+			LocalVector<ShadowCasterCandidate> cascade_mover_candidates[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES]; // The same for cascade_mover_instances.
 			// A kept cascade's casters that go places, drawn into it every frame, and whether one of them started to since
 			// the cascade was drawn (which then still shows it where it stood).
 			PagedArray<RenderGeometryInstance *> cascade_mover_instances[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
@@ -1241,6 +1242,7 @@ public:
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_candidates[j].clear();
+					directional_shadows[i].cascade_mover_candidates[j].clear();
 					directional_shadows[i].cascade_mover_instances[j].clear();
 					directional_shadows[i].cascade_mover_started[j] = false;
 					directional_shadows[i].cascade_geometry_instances[j].clear();
@@ -1276,6 +1278,7 @@ public:
 			for (int i = 0; i < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; i++) {
 				for (int j = 0; j < RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES; j++) {
 					directional_shadows[i].cascade_candidates[j].reset();
+					directional_shadows[i].cascade_mover_candidates[j].reset();
 					directional_shadows[i].cascade_mover_instances[j].reset();
 					directional_shadows[i].cascade_geometry_instances[j].reset();
 					directional_shadows[i].cascade_dynamic_instances[j].reset();
@@ -1323,6 +1326,9 @@ public:
 					}
 					for (const ShadowCasterCandidate &c : p_cull_result.directional_shadows[i].cascade_candidates[j]) {
 						directional_shadows[i].cascade_candidates[j].push_back(c);
+					}
+					for (const ShadowCasterCandidate &c : p_cull_result.directional_shadows[i].cascade_mover_candidates[j]) {
+						directional_shadows[i].cascade_mover_candidates[j].push_back(c);
 					}
 				}
 			}

@@ -5029,7 +5029,9 @@ void RendererSceneCull::_cull_hidden_shadow_casters(const Transform3D &p_cam_tra
 		for (uint32_t k = 0; k < cull.shadows[j].cascade_count; k++) {
 			const Cull::Shadow::Cascade &c = cull.shadows[j].cascades[k];
 			LocalVector<ShadowCasterCandidate> &candidates = scene_cull_result.directional_shadows[j].cascade_candidates[k];
-			if (!(cull.shadows[j].drawn_cascades & (1u << k)) || !c.masked || candidates.is_empty()) {
+			const LocalVector<ShadowCasterCandidate> &movers = scene_cull_result.directional_shadows[j].cascade_mover_candidates[k];
+			const bool masked = (cull.shadows[j].drawn_cascades & (1u << k)) && c.masked && !candidates.is_empty();
+			if (!masked && movers.is_empty()) {
 				continue;
 			}
 			// The light view: x and y across the light, depth along it (larger is farther from the light).
@@ -5052,8 +5054,8 @@ void RendererSceneCull::_cull_hidden_shadow_casters(const Transform3D &p_cam_tra
 			}
 			// The cells: slices of the view depths the cascade serves, each as wide as it is far where they reach the
 			// camera, and tiles of the screen. A cascade kept for later frames has them grown by what the camera may move and
-			// turn until then.
-			const real_t reach = c.receiver_grow;
+			// turn until then. What goes places alone is drawn for this frame's camera, kept or not.
+			const real_t reach = masked ? c.receiver_grow : real_t(0.0);
 			const real_t first = MAX(c.receiver_near, c.receiver_far * real_t(0.02));
 			real_t slice_from[SLICES + 1];
 			slice_from[0] = c.receiver_near;
@@ -5179,26 +5181,34 @@ void RendererSceneCull::_cull_hidden_shadow_casters(const Transform3D &p_cam_tra
 			if (!any) {
 				continue; // nothing the camera sees samples this cascade
 			}
-			for (const ShadowCasterCandidate &cand : candidates) {
-				const Vector3 lc = to_light.xform(cand.aabb.get_center());
-				const Vector3 le = to_light_abs.xform(cand.aabb.size * 0.5);
+			const auto lands = [&](const ShadowCasterCandidate &p_candidate) {
+				const Vector3 lc = to_light.xform(p_candidate.aabb.get_center());
+				const Vector3 le = to_light_abs.xform(p_candidate.aabb.size * 0.5);
 				const int x0 = CLAMP(int(Math::floor((lc.x - le.x + half_x) / texel_x)), 0, GRID - 1);
 				const int x1 = CLAMP(int(Math::floor((lc.x + le.x + half_x) / texel_x)), 0, GRID - 1);
 				const int y0 = CLAMP(int(Math::floor((lc.y - le.y + half_y) / texel_y)), 0, GRID - 1);
 				const int y1 = CLAMP(int(Math::floor((lc.y + le.y + half_y) / texel_y)), 0, GRID - 1);
 				const float nearest = -(lc.z + le.z);
-				bool lands = false;
-				for (int y = y0; y <= y1 && !lands; y++) {
+				for (int y = y0; y <= y1; y++) {
 					const float *row = grid + y * GRID;
 					for (int x = x0; x <= x1; x++) {
 						if (row[x] >= nearest) {
-							lands = true;
-							break;
+							return true;
 						}
 					}
 				}
-				if (lands) {
-					out.push_back(cand.geometry);
+				return false;
+			};
+			if (masked) {
+				for (const ShadowCasterCandidate &candidate : candidates) {
+					if (lands(candidate)) {
+						out.push_back(candidate.geometry);
+					}
+				}
+			}
+			for (const ShadowCasterCandidate &mover : movers) {
+				if (lands(mover)) {
+					scene_cull_result.directional_shadows[j].cascade_mover_instances[k].push_back(mover.geometry);
 				}
 			}
 		}
@@ -5572,7 +5582,11 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						const bool is_inactive_particle = (base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(idata.base_rid);
 						if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cull_data.cull->shadows[j].caster_mask) && !is_inactive_particle) {
 							if (cascade.movers_apart && _shadow_caster_goes_places(idata.instance, cascade.movers_since)) {
-								cull_result.directional_shadows[j].cascade_mover_instances[k].push_back(idata.instance_geometry);
+								if (cull_data.cull->receiver_mask) {
+									cull_result.directional_shadows[j].cascade_mover_candidates[k].push_back({ idata.instance_geometry, _instance_bounds_aabb(cull_data.scenario->instance_aabbs[i]) });
+								} else {
+									cull_result.directional_shadows[j].cascade_mover_instances[k].push_back(idata.instance_geometry);
+								}
 								if (idata.instance->shadow_started_frame > cascade.movers_drawn_frame) {
 									cull_result.directional_shadows[j].cascade_mover_started[k] = true;
 								}

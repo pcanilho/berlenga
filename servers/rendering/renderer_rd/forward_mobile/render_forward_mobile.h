@@ -415,6 +415,7 @@ private:
 			uint32_t copy_from_layer = 0;
 			bool copy_only = false;
 			bool restore_in_pass = false;
+			bool movers = false; // What goes places over a kept cascade, and the copies it needs: after everything else.
 		};
 		uint32_t shadow_uniform_count = 0;
 
@@ -1062,6 +1063,7 @@ public:
 	virtual bool is_volumetric_supported() const override;
 	// Cached sun and lamp shadows, with rendering/lights_and_shadows/mobile/cached_shadows (docs/ideas/mobile-shadow-caching.md).
 	virtual bool supports_cached_shadows() const override { return _cached_shadows_enabled(); }
+	virtual bool supports_kept_cascade_movers() const override { return _cached_shadows_enabled(); }
 	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual bool shadow_receiver_masks_from_culling() const override { return true; }
 	virtual void setup_added_light(const RSE::LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) override;
