@@ -196,6 +196,7 @@ private:
 	struct Slot {
 		uint64_t key = UINT64_MAX; // the page held, UINT64_MAX free
 		uint64_t used = 0; // the last frame it was wanted
+		uint64_t asked = 0; // the last frame the page feedback had it, 0 never
 		float priority = 0.0f; // its want's priority then (smaller first)
 		bool baked = false;
 		bool stale = false; // baked, still read, but the material changed since: baked again when the budget allows
@@ -235,6 +236,7 @@ private:
 	// GPU page feedback (PageFeedbackRD; Call of Duty's terrain, Advances 2023): the pages the colour pass asked for.
 	// In view they come first; the distance rule's in-view pages only fill the slots left (prefetch).
 	static constexpr uint64_t FEEDBACK_KEEP = 90; // frames an ask is remembered
+	static constexpr uint64_t HELD_KEEP = 600; // frames after its last ask that a page in view gives way only to one that pays for its bake
 	static constexpr uint64_t FEEDBACK_CELL_PIXELS = 64; // a readback samples one pixel in so many
 	struct FeedbackEntry {
 		float hits = 0.0f; // decayed count of the cells that asked for it

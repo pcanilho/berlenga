@@ -719,6 +719,29 @@ turning rates above. The slope beside it baked 8 to 11 a frame.
 
 So 900 places hold what 99.8% of the pixels read and the pool need not grow; the rest take the blend.
 
+#### A page that goes unseen for a moment (24 Dec)
+
+At walking height with a still camera the store still baked: 0.8 to 1.2 pages a frame, 1.1 of the floor view's 48 ms (4090,
+raster; 809 pages asked for, 422 of them serving 99% of 21,250 asking cells). The rule above asked a price only when every place
+held a page asked for in the last 90 frames. Such a tail page is seen by a cell once in several dozen readbacks, so it is
+forgotten, then ranks behind every asked-for page (the distance rule alone wants it), gives its place up and is asked for
+again a moment later.
+
+Built: a page asked for in the last 600 frames and still in view gives its place up only to one that pays for its bake. A page
+out of view, or not asked for in that time, goes first and at once. A current engine's pool keeps pages the same way, by the
+frame of their last request (its 5.9 manual, "Virtual Texture Memory Pools"), without the price. Simulated with that
+log's spread and 800 places (a cell's counts Poisson, a share of the asked pages leaving the view at every readback):
+
+| Pages that leave a readback | Bakes a frame before | Kept 300 frames | Kept 600 frames |
+| --- | --- | --- | --- |
+| None, still | 0.70 | 0.02 | 0.01 |
+| 0.2% | 1.4 | 0.85 | 0.81 |
+| 1% | 4.2 | 4.1 | 4.0 |
+| 3% | 11.1 | 11.3 | 11.3 |
+
+Pixels held: 99.99% or more in every row. Had pages out of view kept their places too, 3 to 5% of the pixels of a turning
+view would have waited for a page.
+
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 
 Ask (coordinator, from the register survey docs/ideas/pt-register-survey.md on the inline-shadow branch): the
