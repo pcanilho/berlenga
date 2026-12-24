@@ -29,7 +29,9 @@
 #include "core/io/image.h"
 #include "core/object/object_id.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/mutex.h"
 #include "core/os/spin_lock.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/pair.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
@@ -163,6 +165,12 @@ private:
 	int season_cache_day = 0;
 	float season_cache_anomaly = 0.0f;
 	WeatherSeason::State season_cache;
+	// _season_state_at()'s answers: x the height in whole metres, y the day of the year.
+	mutable Mutex season_heights_mutex;
+	mutable HashMap<Vector2i, WeatherSeason::State> season_heights;
+	mutable WeatherSeason::Climate season_heights_climate;
+	mutable float season_heights_anomaly = 0.0f;
+	WeatherSeason::State _season_state_at(float p_height, int p_day) const;
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();
