@@ -558,6 +558,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		if (p_params->prepass_motion_filter >= 0 && surf->prepass_motion != bool(p_params->prepass_motion_filter)) {
 			continue;
 		}
+		if (p_params->color_motion_filter >= 0 && surf->color_motion != bool(p_params->color_motion_filter)) {
+			continue;
+		}
 
 		if (p_pass_mode == PASS_MODE_COLOR && surf->color_pass_inclusion_mask && (p_color_pass_flags & surf->color_pass_inclusion_mask) == 0) {
 			// Some surfaces can be repeated in multiple render lists. We exclude them from being rendered on the color pass based on the
@@ -2238,6 +2241,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 				if (!p_alpha_only) {
 					surf->prepass_motion = false;
+					surf->color_motion = false;
 				}
 				if (force_alpha || (pass_flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
 					if (!force_alpha && !p_alpha_only && scene_state.oit_pass_available && (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_OIT)) {
@@ -2255,7 +2259,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 					if (scene_state.prepass_motion && !p_alpha_only) {
 						// Step 3h: its prepass draw writes the motion vectors; its colour in the opaque pass.
 						surf->color_pass_inclusion_mask = 0;
-						surf->prepass_motion = true;
+						surf->color_motion = scene_state.color_motion && (inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && !(inst->base_flags & INSTANCE_DATA_FLAG_PARTICLES) && surf->shader && surf->shader->uses_vertex && !surf->is_color_split();
+						surf->prepass_motion = !surf->color_motion;
 					} else {
 						surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_MOTION_VECTORS;
 						render_list[RENDER_LIST_MOTION].add_element(surf);
@@ -3832,7 +3837,7 @@ bool RenderForwardClustered::_software_raster_element(GeometryInstanceSurfaceDat
 	MultiMeshCull &c = mm_cull;
 	const GeometryInstanceForwardClustered *inst = p_surface->owner;
 	SceneShaderForwardClustered::ShaderData *shader = p_surface->shader;
-	if ((inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || p_surface->prepass_motion || !shader) {
+	if ((inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) || p_surface->prepass_motion || p_surface->color_motion || !shader) {
 		return false;
 	}
 	// Still surfaces whose vertex() leaves the position alone: the rasterizer transforms the mesh's own positions.
@@ -6791,6 +6796,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	scene_state.prepass_motion = using_motion_pass && !is_reflection_probe && scene_shader.depth_prepass_enabled && rb.is_valid() &&
 			rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && p_render_data->scene_data->view_count == 1 && !using_voxelgi &&
 			scale_type != SCALE_3D_MFX && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/prepass_motion_vectors");
+	// Step 3i (UE's r.VelocityOutputPass 1, velocity in the base pass): only worth it with the visible-record filter, by
+	// which the colour pass runs vertex() twice for the records that show alone, and the prepass once for all. Not when
+	// something before the colour pass reads them (the GI's denoiser, a compositor effect).
+	scene_state.color_motion = scene_state.prepass_motion && !using_rtgi && !ce_needs_motion_vectors && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/visible_record_filter") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_motion_vectors");
 	if (scene_state.prepass_motion) {
 		scene_shader.enable_prepass_motion_shader_group();
 	}
@@ -7389,7 +7398,20 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			// Pixels shared between two materials need the depth they are picked at, and the stencil's highest bit to
 			// themselves; else each surface's own material draws all of it.
 			render_list_params.split_colors = scene_state.color_splits > 0 && depth_pre_pass && scene_shader.depth_prepass_enabled && !scene_state.used_stencil && !render_list_params.force_wireframe && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED;
+			if (scene_state.color_motion) {
+				render_list_params.color_motion_filter = 0;
+			}
 			_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
+			if (scene_state.color_motion) {
+				// Step 3i: the plants that show, with their motion vectors, over the velocity the prepass cleared.
+				RD::get_singleton()->draw_command_begin_label("Render Opaque Pass (Motion Vectors)");
+				RenderListParameters motion_params = render_list_params;
+				motion_params.color_motion_filter = 1;
+				motion_params.color_pass_flags = color_pass_flags;
+				motion_params.visibility_resolve_keys = nullptr;
+				_render_list_with_draw_list(&motion_params, color_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
+				RD::get_singleton()->draw_command_end_label();
+			}
 		}
 
 		RD::get_singleton()->draw_command_end_label();
