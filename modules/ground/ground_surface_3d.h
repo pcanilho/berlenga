@@ -992,30 +992,38 @@ private:
 	RID patch_page; // what the colour pass draws the patch with besides patch_material (_update_patch_page_shader)
 	RID patch_pick;
 	void _update_patch_page_shader();
-	// The middle of the patch, whose fine triangles are drawn a tile at a time where something needs them.
+	// The patch's triangles by what the ground carries: the fine ones in its middle a tile at a time where something needs
+	// them, and two to a block of the grid's quads where the ground lies even.
 	struct FineMesh {
 		static constexpr float TILE_SIZE = 1.0f; // m, as the near field's own tiles
-		int n = 0; // the grid's vertices a side
+		static constexpr int BLOCK_QUADS = 4; // the grid's quads a side of a block: the height lattice's spacing
+		int n = 0; // the grid's vertices a side; 0: every triangle is drawn
 		int lo = 0; // the grid's lines round the fine part
 		int hi = 0;
 		int k = 0; // fine quads to a grid quad
 		int m = 0; // the fine part's vertices a side
 		int base = 0; // its first vertex
 		int tile_quads = 0; // the grid's quads to a tile
-		int tiles = 0; // tiles a side; 0: every fine triangle is drawn
+		int tiles = 0; // tiles a side
+		int blocks = 0; // blocks a side
 		bool index_16 = false;
 		bool written = false; // the index buffer holds this struct's order
-		int fixed_count = 0; // indices of the rest of the patch, first in the buffer
+		bool even_dirty = true;
 		int count = 0; // indices drawn
+		int capacity = 0; // in the buffer: every tile fine and no block merged
 		Vector2 center;
 		LocalVector<float> coords;
-		LocalVector<int> fixed; // until written
 		LocalVector<uint8_t> fine; // per tile
 		LocalVector<double> until; // per tile: fine until then (s)
+		LocalVector<uint8_t> merged; // per block: two triangles
+		LocalVector<uint8_t> even; // per block: even ground (_find_even_blocks())
+		Vector4 cliff; // the landscape's relief it was found for
+		Vector4 bank;
 	};
 	FineMesh fine_mesh;
 	int patch_triangles = 0;
-	void _fine_tiles_triangles(LocalVector<int> &r_tri) const;
+	int _patch_mesh_triangles(int *r_indices) const; // the indices written
+	void _find_even_blocks();
 	void _update_fine_tiles();
 	double cells_accum = 0.0;
 	double age_accum = 0.0;

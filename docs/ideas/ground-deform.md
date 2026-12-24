@@ -223,7 +223,7 @@ the near field's own tiles, and a tile is fine only with one of these on it:
 
 - a print, a rut or water: the near field's tile is active, or was stamped in the last 1.5 s (the read back of which
   tiles hold anything is some frames old); in the near field's last metre, where it fades into the main one, the main
-  field's tiles too if that field is finer than the grid;
+  field's tiles too if that field is finer than the grid; water past 1 mm counts as well;
 - wind ripples that show, by blocks of 16 cells;
 - ground steep enough for the landscape's ledges (a normal's y under 0.80; ledges start at 0.766), when cliff or bank
   relief is on, as far round as the relief is filtered.
@@ -234,7 +234,19 @@ open. The vertices never change; only the end of the index buffer is written aga
 (`RenderingServer.mesh_surface_set_index_count()` draws the part of the buffer in use). A patch over an opening in the
 ground stays fine throughout.
 
-Setting `ground/patch/fine_triangles_where_marked` (on, read every frame). `GroundSurface3D.get_patch_triangle_count()`
-and `get_fine_tile_count()` tell what is drawn. Test: `docs/bench/landscape_edits/patch_tiles_test.gd` (every inside edge
+The grid itself goes the other way: a block of 4 x 4 of its quads (25 cm across, 50 cm in the outer part) is two
+triangles where the ground under it is even and bare. Even: the height lattice (25 cm) keeps its slope to 0.8% over the
+block and the reach of its vertices' normals, half a degree of normal and under 0.5 mm of height over 25 cm, 0.3 of a
+pixel at 1.7 m at 1080p. Bare: nothing of the list above on it, in either print field, no terracettes (slopes from 0.44)
+and not in the rim, where the patch tucks under the landscape. A block next to anything finer is fanned from its centre to
+the vertices along its sides.
+
+On rolling ground over a 1 m landscape the patch went from 787,968 triangles to 168,328, with one print in the open to
+205,504; perfectly even ground would take about 20,000. What stays small there are the landscape's own creases.
+Choosing the triangles again takes the main thread 1 to 2.5 ms on the cloud machine, when a print reaches a new square
+metre or the patch moves; a frame with no change about 0.04 ms.
+
+Settings `ground/patch/fine_triangles_where_marked` and `ground/patch/large_triangles_where_even` (on, read every
+frame). `GroundSurface3D.get_patch_triangle_count()` and `get_fine_tile_count()` tell what is drawn. Test: `docs/bench/landscape_edits/patch_tiles_test.gd` (every inside edge
 has a triangle on both sides, bare, with prints in one tile, across four and at the rim, and on a crater's wall).
-Pictures: `view.gd --raster --patch --ab=ground/patch/fine_triangles_where_marked`.
+Pictures: `view.gd --raster --patch --ab=ground/patch/fine_triangles_where_marked,ground/patch/large_triangles_where_even`.

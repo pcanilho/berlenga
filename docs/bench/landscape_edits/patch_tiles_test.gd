@@ -1,13 +1,15 @@
 # The ground patch round a walker (GroundSurface3D) draws its fine triangles only on the square metres that need them
 # (ground/patch/fine_triangles_where_marked, docs/ideas/ground-deform.md, "Fine triangles where marked"): none on bare
 # ground, those under a print from the frame it is pressed, all of them with the setting off or where the ground is steep
-# enough for ledges. After each change the mesh is closed: every edge inside it has a triangle on both sides, so no crack
+# enough for ledges; and two triangles for each block of the grid's quads where the ground is even and bare
+# (ground/patch/large_triangles_where_even). After each change the mesh is closed: every edge inside it has a triangle on both sides, so no crack
 # can open between fine and coarse.
 # The fine triangles come with the print field on the graphics card, so not headless:
 # godot --resolution 64x64 --path docs/bench/landscape_edits --rendering-driver vulkan --script patch_tiles_test.gd
 extends SceneTree
 
 const SETTING := "ground/patch/fine_triangles_where_marked"
+const EVEN := "ground/patch/large_triangles_where_even"
 
 var fails := 0
 var ground: GroundSurface3D
@@ -116,7 +118,15 @@ func _initialize() -> void:
 	check(ground.get_fine_tile_count() == 0, "bare ground: no fine tile (%d)" % ground.get_fine_tile_count())
 	check_closed("bare")
 
+	ProjectSettings.set_setting(EVEN, false)
+	await frames(2)
+	var grid: int = ground.get_patch_triangle_count()
+	check(bare * 3 < grid * 2, "even ground: %d triangles, %d with the grid whole" % [bare, grid])
+	check_closed("grid whole")
 	ProjectSettings.set_setting(SETTING, false)
+	await frames(2)
+	check_closed("both off")
+	ProjectSettings.set_setting(EVEN, true)
 	await frames(2)
 	var tiles: int = ground.get_fine_tile_count()
 	var full: int = ground.get_patch_triangle_count()

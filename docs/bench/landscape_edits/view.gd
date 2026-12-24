@@ -4,6 +4,7 @@
 # the crater off the view's own pages: only the pages over it rebake).
 # xvfb-run -a godot --path docs/bench/landscape_edits --rendering-driver vulkan --script view.gd -- --out=DIR
 #     [--raster | --both] [--snow=MM] [--rime=MM] [--salt=0..1] [--spp=4] [--radius=5] [--plain] [--uplift=0.3] [--up=2.5 --back=3] [--lset=prop:value,...] [--mset=prop:value,...] [--edit-off=DX] [--scans=DIR] [--sea=y] [--only-after] [--vt-frames=300] [--exposure=1] [--grass] [--patch] [--scale=0.75] [--mirror] [--sun=X:Y:Z] [--time=20] [--sun-turn=6 --sun-step=0.2] [--move=8] [--leave] [--split-view] [--ab=shading/region_gates,...] [--vt-truth]
+#     [--ab-turns=4 --ab-settle=24 --ab-time=10]
 # (size: the engine's --resolution 960x540 before --script)
 extends SceneTree
 
@@ -321,15 +322,15 @@ func _initialize() -> void:
 			for turn in int(args.get("ab-turns", "4")):
 				var on := turn % 2 == 0
 				ProjectSettings.set_setting(setting, on)
-				for i in 24: # reports settle, then the timings are the new shader's
+				for i in int(args.get("ab-settle", "24")): # reports settle, then the timings are the new shader's
 					await RenderingServer.frame_post_draw
 				var times: Array[float] = []
-				for i in 10:
+				for i in int(args.get("ab-time", "10")):
 					await RenderingServer.frame_post_draw
 					times.append(RenderingServer.viewport_get_measured_render_time_gpu(rid))
 				times.sort()
 				var stats := land.get_stats()
-				print("AB %s %s page=%d split=%d reports=%s median=%.1f min=%.1f ms" % [name, "on" if on else "off", stats["page_shader_draws"], stats["page_split_draws"], stats["page_reports"], times[5], times[0]])
+				print("AB %s %s page=%d split=%d reports=%s median=%.1f min=%.1f ms" % [name, "on" if on else "off", stats["page_shader_draws"], stats["page_split_draws"], stats["page_reports"], times[times.size() / 2], times[0]])
 				if prints:
 					print("AB patch: %d triangles, %d fine tiles" % [prints.get_patch_triangle_count(), prints.get_fine_tile_count()])
 				if turn < 2:
