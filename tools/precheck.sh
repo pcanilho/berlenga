@@ -986,6 +986,9 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	if [ -f "$OUT/test_material_updates.log" ]; then
 		if gate=$(python3 tools/material_updates_gate.py "$OUT/test_material_updates.log"); then result PASS "$gate"; else result FAIL "$gate"; fi
 	fi
+	# Large materials with a new value every frame, path traced: their buffers are written again after the frames in
+	# flight (24 Dec).
+	BENCH_TEST="--test --pt --wide --materials=40" run_suite material_updates_pt MATERIALS docs/bench/material_updates 1
 	# Meshes made on 32 worker threads at once, whatever this machine has (a plant set loading from the world cache):
 	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
 	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1
