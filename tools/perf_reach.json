@@ -533,7 +533,9 @@
 		"uncounted": "waits for tet_cages, which is off"
 	},
 	"rendering/pathtracing/thin_shadow_share_by_throughput": {
-		"uncounted": "the ray cost view"
+		"meadow_pt": {
+			"rt_thin_caster_copies": 100000
+		}
 	},
 	"rendering/pathtracing/tiny_far_cull": {
 		"meadow_pt": {
