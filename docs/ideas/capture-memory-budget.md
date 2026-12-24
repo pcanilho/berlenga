@@ -105,4 +105,68 @@ keep their exact sway while the rest of their cell takes cages. Unreal does the 
 world position offset in ray tracing for at most r.RayTracing.Geometry.InstancedStaticMeshes.SimulationCount instances
 (capped at 256), bucketed by camera distance (a 5 m cluster radius), off by default
 (r.RayTracing.Geometry.InstancedStaticMeshes.EvaluateWPO 0; engine source, InstancedStaticMesh.cpp,
-GetDynamicRayTracingInstances). Built only if the 4090 rerun shows the cages' trace cost or look needs it.
+GetDynamicRayTracingInstances). Built on 24 Dec, below.
+
+## The nearest copies, by triangles (24 Dec)
+
+Setting: `rendering/pathtracing/vertex_capture_triangle_budget` (400,000; 0 as before; read every frame).
+
+On the 4090 the blowing bamboo meadow reached its 1 GB with the plants of a budget distance of 1.2 to 2.9 m, yet captured
+6.4 to 7.3 million triangles: an instance is a cell of 66 to 96 copies, and one copy that near captured them all.
+`dynamic_blas_update_triangle_budget` (1.5 million) let 36 of 150 groups refit a frame, so near plants moved about every
+fourth frame, and capture and refits cost their full budget each frame all the same.
+
+So the copies of a MultiMesh are budgeted one by one, by the triangles that have to be reshaped each frame:
+
+- Nearest first over all MultiMeshes, until the budget is full. A MultiMesh's copies are looked at only when its box is
+  nearer than the budget may reach (best-first search over two levels), so a frame looks at a few hundred copies, not at every
+  plant. A copy that was captured last frame counts as a tenth nearer, so two at the edge don't trade places. Inside
+  several boxes at once the one whose middle is nearest goes first. The nearest copy is always captured.
+- The others of the same MultiMesh follow their tetrahedral cages. This is Unreal's
+  r.RayTracing.Geometry.InstancedStaticMeshes.SimulationCount with a better fallback: there the instances past the count stand
+  still.
+- A plant's leaf sprays (`mesh_set_parts`) count with their stem and switch with it, then sway with its cage
+  ([resting-parts-sway.md](resting-parts-sway.md)). A bamboo is 94 % sprays.
+- The capture holds the listed copies side by side (RTCaptureDraw::record_list, as for owner records). Its hits read copy k's
+  instance data as record k, so those records are packed the same way in a buffer of the view: no new binding, no new flag, no
+  shader change.
+- A plant eases from one to the other over 0.3 s, at the wind's pace. A cage bends a stem in straight pieces, and all sprays of
+  a plant hang on one pose without a swing of their own, so a bamboo 8 m away jumped by 3 px (7 m/s) to 5 px (14 m/s) of a
+  1080-line picture on the frame it changed over, twice what the wind moves it in 1/60 s. `capture_ease.glsl` blends the captured
+  points and normals toward where the cage has them: the tet that holds the point at rest, moved by its captured corners, or the
+  plant's pose for a spray. Both captures also write their points at rest while a plant is on its way. Leaving plants come on
+  top of the budget, until they pass half of it (one always may); if more leave at once, the farthest change without easing. This
+  keeps the shape continuous, as the geomorphs of terrain levels do (Hoppe 1998), where a dithered crossfade would trace two plants.
+- The motion vectors of a captured plant follow the plant, not its place in the list: when the set changes, last frame's points are
+  copied to where each one is now, and a newcomer has no motion that frame.
+- What stays as before: a MultiMesh without cages (skinned, transparent, displaced, moving records), one whose cages are not
+  built yet (it is captured whole and counts as pending), and a scene whose plants all fit.
+
+Checked on lavapipe. 57 bamboos (`docs/bench/plant_pose --many=5`, 1.5 million): 18.1 to 1.2 million captured triangles. One
+bamboo captured and one caged in the same MultiMesh: 1.10 px off raster of the 40.8 px the wind moves them, all captured
+1.13 px. 60 tinted columns (`docs/bench/cages --face-grove --tint --mode=rest --triangles=50000`): the 11 nearest captured, each
+column in its own colour; the caged ones differ from full capture by the cages' own error (about 1 px at full detail, the level
+rule of [cage-lod.md](cage-lod.md) past that). Not timed on the 4090 yet.
+`docs/bench/plant_pose --changeover=picture` freezes the wind and lets one bamboo change over: every step differs from the frame
+before by 20 levels of 255 (RMS), about half a pixel, and the last by 2, where it was 30 after steps of 5 with only the leaves
+eased in their shader. `--changeover=motion` changes the captured set and its size: the vectors show no movement, as with all captured.
+
+Counted in the bamboo meadow (`docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200`, default settings, lavapipe, surfaces shaded in
+part with `BERLENGA_PT_HIT_WORK=1` so it fits a 16 GB machine): 965 MultiMeshes of plants, with the wind running (the bench stops
+its clock at `--frames`; counts after that are of a still meadow). Until its cages are built a MultiMesh is captured whole:
+
+| Frame | Waiting for cages | On their cages | Split by copy | Thousand vertices by copy, drawn / held | Plants captured whole, drawn / held | Grass tiles, drawn / held |
+|---|---|---|---|---|---|---|
+| 10 | 956 | 7 | 2 | 400 / 237 | 1,910 / 4,875 | 275 / 8,677 |
+| 50 | 352 | 568 | 33 | 472 / 308 | 969 / 3,148 | 604 / 942 |
+| 95 | 0 | 926 | 22 | 407 / 272 | 188 / 171 | 1,290 / 2,037 |
+| 105 | 0 | 932 | 16 | 429 / 190 | 135 / 224 | 1,328 / 1,998 |
+
+(Counted before the cages came sooner, [tetrahedral-cages.md](tetrahedral-cages.md); they are all there by frame 40 since.) Then
+about 0.6 million plant vertices are captured a frame, and a third to a half of the plants' captures wait a frame or two: the
+grass tiles near the camera, 3.3 million vertices, take most of what `dynamic_blas_update_triangle_budget` lets a frame refit.
+Fewer rows a blade for the rays was looked at and left (24 Dec). The largest distance between a six segment blade and one of
+three, over every lean the wind gives it, is 2 to 3% of its height: for a 0.6 m blade under one pixel (1080 lines, NVIDIA's limit
+in their HPG 2026 foliage paper) only from 10 to 17 m on. The tiles captured lie within 6 m, where it is 2 to 4 pixels.
+`RT_MEM_STATS=N` prints these counts: `RT_COPY_SPLIT` (MultiMeshes by state) and `RT_CAPTURE_REACH` (captures drawn and held
+back, by why they are captured), with `cages_queued` beside the cages.

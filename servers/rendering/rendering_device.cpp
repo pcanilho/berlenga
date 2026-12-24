@@ -2853,6 +2853,11 @@ Error RenderingDevice::buffer_get_data_async(RID p_buffer, const Callable &p_cal
 	ERR_FAIL_COND_V_MSG(p_size + p_offset > buffer->size, ERR_INVALID_PARAMETER, "Size is larger than the buffer.");
 	ERR_FAIL_COND_V_MSG(!p_callback.is_valid(), ERR_INVALID_PARAMETER, "Callback must be valid.");
 
+	if (downloads_landing) {
+		downloads_asked_landing.push_back({ p_buffer, p_callback, p_offset, p_size, false });
+		return OK;
+	}
+
 	_check_transfer_worker_buffer(buffer);
 
 	BufferGetDataRequest get_data_request;
@@ -4359,6 +4364,11 @@ Error RenderingDevice::texture_get_data_async(RID p_texture, uint32_t p_layer, c
 	ERR_FAIL_COND_V_MSG(!(tex->usage_flags & TEXTURE_USAGE_CAN_COPY_FROM_BIT), ERR_INVALID_PARAMETER, "Texture requires the `RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT` to be set to be retrieved.");
 	ERR_FAIL_COND_V(p_layer >= tex->layers, ERR_INVALID_PARAMETER);
 
+	if (downloads_landing) {
+		downloads_asked_landing.push_back({ p_texture, p_callback, p_layer, 0, true });
+		return OK;
+	}
+
 	// Clear the texture if the driver requires it during its first use.
 	_texture_check_pending_clear(p_texture, tex);
 
@@ -5037,6 +5047,7 @@ void RenderingDevice::_vrs_detect_method() {
 			vrs_format = DATA_FORMAT_R8_UINT;
 			// Arm asks for 8x8 tiles, the finer grid being faster in the colour pass (Arm GPU Best Practices, 7.11).
 			vrs_texel_size = (device.vendor == RenderingContextDriver::Vendor::VENDOR_ARM ? Vector2i(8, 8) : Vector2i(16, 16)).clamp(fsr_capabilities.min_texel_size, fsr_capabilities.max_texel_size);
+			vrs_attachment_drawable = fsr_capabilities.attachment_drawable;
 			vrs_max_fragment_size = fsr_capabilities.max_fragment_size.max(Size2i(1, 1));
 			break;
 		case VRS_METHOD_FRAGMENT_DENSITY_MAP:
@@ -6716,7 +6727,7 @@ RID RenderingDevice::compute_pipeline_create(RID p_shader, const Vector<Pipeline
 		cpu_device_pipeline_compile_lock.read_unlock();
 		_cpu_device_trim_heap();
 	}
-	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
+	ERR_FAIL_COND_V_MSG(!pipeline.driver_id, RID(), vformat("The compute pipeline of shader \"%s\" was not created.", shader->name));
 	if (Engine::get_singleton()->is_gpu_markers_enabled()) {
 		// Named after its shader, so a device loss names the compute work it stopped in (the breadcrumbs).
 		driver->set_object_name(RDD::OBJECT_TYPE_PIPELINE, pipeline.driver_id, shader->name);
@@ -10683,6 +10694,20 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	}
 	frames[frame].timestamp_count = 0;
 	frames[frame].index = Engine::get_singleton()->get_frames_drawn();
+
+	// Downloads that callbacks asked for while others landed. (Not where a full wait begins the frame again: a download may be
+	// halfway through its parts there.)
+	if (p_presented && !downloads_asked_landing.is_empty()) {
+		LocalVector<DownloadAskedLanding> asked = std::move(downloads_asked_landing);
+		downloads_asked_landing.clear();
+		for (const DownloadAskedLanding &download : asked) {
+			if (download.texture) {
+				texture_get_data_async(download.rid, download.offset_or_layer, download.callback);
+			} else {
+				buffer_get_data_async(download.rid, download.callback, download.offset_or_layer, download.size);
+			}
+		}
+	}
 }
 
 void RenderingDevice::_end_frame(bool p_frame_goes_on) {
@@ -10930,7 +10955,10 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 				if (request.callback.is_null()) {
 					download_landed = packed_byte_array; // A part: its request goes on with it.
 				} else {
+					const bool landing_already = downloads_landing; // A callback may itself wait for frames.
+					downloads_landing = true;
 					request.callback.call(packed_byte_array);
+					downloads_landing = landing_already;
 				}
 			}
 
@@ -10988,7 +11016,10 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 				if (request.callback.is_null()) {
 					download_landed = packed_byte_array; // A part: its request goes on with it.
 				} else {
+					const bool landing_already = downloads_landing; // A callback may itself wait for frames.
+					downloads_landing = true;
 					request.callback.call(packed_byte_array);
+					downloads_landing = landing_already;
 				}
 			}
 
@@ -11410,7 +11441,8 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		draw_graph.set_profile_async(OS::get_singleton()->get_environment("RD_PROFILE_ASYNC").to_int() != 0);
 		draw_graph.set_pass_census(uint32_t(MAX(0, OS::get_singleton()->get_environment("RD_PASS_CENSUS").to_int())));
 		const String graph_stats_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS");
-		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2, graph_stats_env.to_int() >= 3);
+		const String graph_stats_every_env = OS::get_singleton()->get_environment("RD_GRAPH_STATS_EVERY");
+		draw_graph.set_stats_logging(!graph_stats_env.is_empty(), graph_stats_env.to_int() >= 2, graph_stats_env.to_int() >= 3, graph_stats_every_env.is_empty() ? 120 : uint32_t(MAX(1, graph_stats_every_env.to_int())));
 		const String memory_report_env = OS::get_singleton()->get_environment("RD_MEMORY_REPORT");
 		if (!memory_report_env.is_empty()) {
 			memory_report_interval = MAX(memory_report_env.to_int(), 0);
@@ -12848,6 +12880,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SUPPORTS_VERTEX_PIPELINE_STORES);
 	BIND_ENUM_CONSTANT(SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT);
 	BIND_ENUM_CONSTANT(SUPPORTS_FRAGMENT_PIPELINE_STORES);
+	BIND_ENUM_CONSTANT(SUPPORTS_PARTIAL_DEPTH_COPIES);
 
 	BIND_ENUM_CONSTANT(LIMIT_MAX_BOUND_UNIFORM_SETS);
 	BIND_ENUM_CONSTANT(LIMIT_MAX_FRAMEBUFFER_COLOR_ATTACHMENTS);

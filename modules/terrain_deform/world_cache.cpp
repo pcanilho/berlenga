@@ -32,12 +32,15 @@
 #include "core/os/os.h"
 #include "core/os/thread.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/safe_refcount.h"
 
 // Large pieces of a key are digested with XXH64 first (below); inlined here, so the module does not depend on how
 // zstd was linked.
 #define XXH_INLINE_ALL
 #include "thirdparty/zstd/common/xxhash.h"
+
+#include <zstd.h>
 
 #ifdef WINDOWS_ENABLED
 #include <sys/utime.h>
@@ -322,20 +325,118 @@ bool WorldCache::is_enabled() {
 
 namespace {
 
-// The piece's header and packed bytes; false when it is missing, foreign or short.
-bool read_piece(const char *p_stage, const String &p_name, uint64_t &r_raw, Vector<uint8_t> &r_packed) {
+// Pieces are packed and unpacked in steps of this many bytes, straight between their file and where the data lives, so
+// neither direction holds the packed piece in memory (a stand of trees packs to over a gigabyte). The frames are the
+// ones ZSTD_compress writes: older pieces load, and older builds load these.
+const size_t STEP = 1 << 20;
+
+// An open piece, its header checked; null when it is missing, foreign or short.
+Ref<FileAccess> open_piece(const char *p_stage, const String &p_name, uint64_t &r_raw) {
 	Ref<FileAccess> f = FileAccess::open(piece_path(p_stage, p_name), FileAccess::READ);
 	if (f.is_null() || f->get_length() < HEADER_SIZE || f->get_32() != FILE_MAGIC) {
-		return false;
+		return Ref<FileAccess>();
 	}
 	r_raw = f->get_64();
 	const uint32_t packed = f->get_32();
 	if (packed != f->get_length() - HEADER_SIZE || (packed == 0) != (r_raw == 0)) {
-		return false;
+		return Ref<FileAccess>();
 	}
 	f->get_32(); // reserved
-	r_packed.resize(packed);
-	return f->get_buffer(r_packed.ptrw(), packed) == packed;
+	return f;
+}
+
+// The rest of p_piece unpacked to r_data, or to p_file where r_data is null. True when it gave exactly p_raw bytes.
+bool unpack_piece(const Ref<FileAccess> &p_piece, uint64_t p_raw, uint8_t *r_data, const Ref<FileAccess> &p_file) {
+	if (p_raw == 0) {
+		return true;
+	}
+	ZSTD_DCtx *ctx = ZSTD_createDCtx();
+	ERR_FAIL_NULL_V(ctx, false);
+	ZSTD_DCtx_setParameter(ctx, ZSTD_d_windowLogMax, MAX(Compression::zstd_window_log_size, 27));
+	LocalVector<uint8_t> packed;
+	packed.resize(STEP);
+	LocalVector<uint8_t> step;
+	if (!r_data) {
+		step.resize(STEP);
+	}
+	uint64_t done = 0;
+	bool ended = false;
+	bool ok = true;
+	while (ok && !ended) {
+		ZSTD_inBuffer in = { packed.ptr(), size_t(p_piece->get_buffer(packed.ptr(), STEP)), 0 };
+		ok = in.size > 0;
+		bool more = ok;
+		while (more) {
+			// One byte past the end is offered, so that a frame longer than its header says is caught.
+			uint8_t spare = 0;
+			ZSTD_outBuffer out = { nullptr, 0, 0 };
+			if (!r_data) {
+				out.dst = step.ptr();
+				out.size = STEP;
+			} else if (done < p_raw) {
+				out.dst = r_data + done;
+				out.size = size_t(p_raw - done);
+			} else {
+				out.dst = &spare;
+				out.size = 1;
+			}
+			const size_t left = ZSTD_decompressStream(ctx, &out, &in);
+			done += out.pos;
+			if (ZSTD_isError(left) || done > p_raw || (!r_data && !p_file->store_buffer(step.ptr(), out.pos))) {
+				ok = false;
+				break;
+			}
+			ended = left == 0;
+			more = !ended && (in.pos < in.size || out.pos == out.size);
+		}
+	}
+	ZSTD_freeDCtx(ctx);
+	return ok && ended && done == p_raw;
+}
+
+// p_size bytes, from p_data or from p_file where that is null, packed to the end of r_piece. Returns the packed size,
+// negative when it failed or does not fit the header's 32 bits.
+int64_t pack_piece(const uint8_t *p_data, const Ref<FileAccess> &p_file, uint64_t p_size, const Ref<FileAccess> &r_piece) {
+	if (p_size == 0) {
+		return 0;
+	}
+	ZSTD_CCtx *ctx = ZSTD_createCCtx();
+	ERR_FAIL_NULL_V(ctx, -1);
+	ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, Compression::zstd_level);
+	if (Compression::zstd_long_distance_matching) {
+		ZSTD_CCtx_setParameter(ctx, ZSTD_c_enableLongDistanceMatching, 1);
+		ZSTD_CCtx_setParameter(ctx, ZSTD_c_windowLog, Compression::zstd_window_log_size);
+	}
+	ZSTD_CCtx_setPledgedSrcSize(ctx, p_size);
+	LocalVector<uint8_t> packed;
+	packed.resize(STEP);
+	LocalVector<uint8_t> step;
+	if (!p_data) {
+		step.resize(STEP);
+	}
+	uint64_t taken = 0;
+	uint64_t written = 0;
+	bool ok = true;
+	while (ok && taken < p_size) {
+		const size_t n = size_t(MIN(uint64_t(STEP), p_size - taken));
+		if (!p_data && p_file->get_buffer(step.ptr(), n) != n) {
+			ok = false;
+			break;
+		}
+		ZSTD_inBuffer in = { p_data ? p_data + taken : step.ptr(), n, 0 };
+		taken += n;
+		const ZSTD_EndDirective how = taken == p_size ? ZSTD_e_end : ZSTD_e_continue;
+		bool more = true;
+		while (ok && more) {
+			ZSTD_outBuffer out = { packed.ptr(), STEP, 0 };
+			const size_t left = ZSTD_compressStream2(ctx, &out, &in, how);
+			written += out.pos;
+			ok = !ZSTD_isError(left) && written <= UINT32_MAX && r_piece->store_buffer(packed.ptr(), out.pos);
+			more = how == ZSTD_e_end ? left != 0 : in.pos < in.size;
+		}
+	}
+	ZSTD_freeCCtx(ctx);
+	return ok ? int64_t(written) : -1;
 }
 
 // A piece read now: its modification time set to now, so eviction (oldest first) keeps what launches use.
@@ -375,6 +476,55 @@ void note_store(const char *p_stage, const String &p_name, uint64_t p_bytes) {
 	}
 }
 
+// What a load ends with: the counters, and the piece's time when it was there.
+void note_result(const char *p_stage, const String &p_name, uint64_t p_start, bool p_hit) {
+	if (p_hit) {
+		loaded_count.increment();
+		touch_piece(p_stage, p_name);
+	}
+	note_load(p_stage, p_name, p_start, p_hit);
+}
+
+// Stores p_size bytes, from p_data or from p_file where that is null.
+// Whether the piece was written: not one no load would take, or on a full disk.
+bool store_piece(const char *p_stage, const String &p_name, const uint8_t *p_data, const Ref<FileAccess> &p_file, uint64_t p_size) {
+	if (p_size > MAX_RAW) {
+		return false; // A piece no load would take.
+	}
+	if (!make_shard(p_name)) {
+		return false;
+	}
+	// Written beside its name and moved over it, so a reader never sees half a piece.
+	const String path = piece_path(p_stage, p_name);
+	const String tmp = path + "." + itos(OS::get_singleton()->get_process_id()) + "." + itos(int64_t(Thread::get_caller_id() & 0x7fffffff)) + ".tmp";
+	int64_t packed = -1;
+	{
+		Ref<FileAccess> f = FileAccess::open(tmp, FileAccess::WRITE);
+		if (f.is_null()) {
+			return false;
+		}
+		f->store_32(FILE_MAGIC);
+		f->store_64(p_size);
+		f->store_32(0); // The packed size, known at the end.
+		f->store_32(0);
+		packed = pack_piece(p_data, p_file, p_size, f);
+		if (packed >= 0) {
+			f->seek(HEADER_SIZE - 8);
+			f->store_32(uint32_t(packed));
+			f->flush();
+			packed = f->get_error() == OK ? packed : -1; // (A full disk shows here.)
+		}
+	}
+	if (packed < 0 || DirAccess::rename_absolute(tmp, path) != OK) {
+		DirAccess::remove_absolute(tmp);
+		return false;
+	}
+	stored_count.increment();
+	note_store(p_stage, p_name, HEADER_SIZE + uint64_t(packed));
+	keep_budget(path, HEADER_SIZE + uint64_t(packed));
+	return true;
+}
+
 } // namespace
 
 bool WorldCache::load(const char *p_stage, const String &p_name, uint8_t *r_data, size_t p_size) {
@@ -383,19 +533,10 @@ bool WorldCache::load(const char *p_stage, const String &p_name, uint8_t *r_data
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	uint64_t raw = 0;
-	Vector<uint8_t> src;
-	if (!read_piece(p_stage, p_name, raw, src) || raw != p_size) {
-		note_load(p_stage, p_name, t0, false);
-		return false;
-	}
-	if (p_size > 0 && Compression::decompress(r_data, int64_t(p_size), src.ptr(), src.size(), Compression::MODE_ZSTD) != int64_t(p_size)) {
-		note_load(p_stage, p_name, t0, false);
-		return false;
-	}
-	loaded_count.increment();
-	touch_piece(p_stage, p_name);
-	note_load(p_stage, p_name, t0, true);
-	return true;
+	const Ref<FileAccess> f = open_piece(p_stage, p_name, raw);
+	const bool hit = f.is_valid() && raw == p_size && unpack_piece(f, raw, r_data, Ref<FileAccess>());
+	note_result(p_stage, p_name, t0, hit);
+	return hit;
 }
 
 bool WorldCache::load_any(const char *p_stage, const String &p_name, Vector<uint8_t> &r_data) {
@@ -404,63 +545,47 @@ bool WorldCache::load_any(const char *p_stage, const String &p_name, Vector<uint
 	}
 	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
 	uint64_t raw = 0;
-	Vector<uint8_t> src;
-	if (!read_piece(p_stage, p_name, raw, src) || raw > MAX_RAW) {
-		note_load(p_stage, p_name, t0, false);
-		return false;
+	const Ref<FileAccess> f = open_piece(p_stage, p_name, raw);
+	bool hit = f.is_valid() && raw <= MAX_RAW;
+	if (hit) {
+		hit = r_data.resize(int64_t(raw)) == OK && unpack_piece(f, raw, r_data.ptrw(), Ref<FileAccess>());
 	}
-	r_data.resize(int64_t(raw));
-	if (raw > 0 && Compression::decompress(r_data.ptrw(), int64_t(raw), src.ptr(), src.size(), Compression::MODE_ZSTD) != int64_t(raw)) {
-		note_load(p_stage, p_name, t0, false);
-		return false;
-	}
-	loaded_count.increment();
-	touch_piece(p_stage, p_name);
-	note_load(p_stage, p_name, t0, true);
-	return true;
+	note_result(p_stage, p_name, t0, hit);
+	return hit;
 }
 
-bool WorldCache::store(const char *p_stage, const String &p_name, const uint8_t *p_data, size_t p_size) {
+bool WorldCache::load_to_file(const char *p_stage, const String &p_name, const String &p_path) {
 	if (!is_enabled()) {
 		return false;
 	}
-	if (uint64_t(p_size) > MAX_RAW) {
-		return false; // A piece no load would take.
-	}
-	Vector<uint8_t> dst;
-	dst.resize(Compression::get_max_compressed_buffer_size(int64_t(p_size), Compression::MODE_ZSTD));
-	const int64_t packed = p_size > 0 ? Compression::compress(dst.ptrw(), p_data, int64_t(p_size), Compression::MODE_ZSTD) : 0;
-	if (packed < 0 || packed > int64_t(UINT32_MAX)) {
-		return false; // The header holds the packed size in 32 bits.
-	}
-	if (!make_shard(p_name)) {
-		return false;
-	}
-	// Written beside its name and moved over it, so a reader never sees half a piece.
-	const String path = piece_path(p_stage, p_name);
-	const String tmp = path + "." + itos(OS::get_singleton()->get_process_id()) + "." + itos(int64_t(Thread::get_caller_id() & 0x7fffffff)) + ".tmp";
-	bool written = false;
-	{
-		Ref<FileAccess> f = FileAccess::open(tmp, FileAccess::WRITE);
-		if (f.is_null()) {
-			return false;
+	const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
+	uint64_t raw = 0;
+	const Ref<FileAccess> f = open_piece(p_stage, p_name, raw);
+	bool hit = f.is_valid() && raw > 0 && raw <= MAX_RAW;
+	if (hit) {
+		Ref<FileAccess> to = FileAccess::open(p_path, FileAccess::WRITE);
+		hit = to.is_valid() && unpack_piece(f, raw, nullptr, to);
+		if (to.is_valid() && !hit) {
+			to.unref();
+			DirAccess::remove_absolute(p_path);
 		}
-		f->store_32(FILE_MAGIC);
-		f->store_64(p_size);
-		f->store_32(uint32_t(packed));
-		f->store_32(0);
-		written = f->store_buffer(dst.ptr(), packed);
-		f->flush();
-		written = written && f->get_error() == OK; // (A full disk shows here.)
 	}
-	if (!written || DirAccess::rename_absolute(tmp, path) != OK) {
-		DirAccess::remove_absolute(tmp);
-		return false;
+	note_result(p_stage, p_name, t0, hit);
+	return hit;
+}
+
+bool WorldCache::store(const char *p_stage, const String &p_name, const uint8_t *p_data, size_t p_size) {
+	return is_enabled() && store_piece(p_stage, p_name, p_data, Ref<FileAccess>(), p_size);
+}
+
+void WorldCache::store_file(const char *p_stage, const String &p_name, const String &p_path) {
+	if (!is_enabled()) {
+		return;
 	}
-	stored_count.increment();
-	note_store(p_stage, p_name, HEADER_SIZE + uint64_t(packed));
-	keep_budget(path, HEADER_SIZE + uint64_t(packed));
-	return true;
+	const Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::READ);
+	if (f.is_valid() && f->get_length() > 0) {
+		store_piece(p_stage, p_name, nullptr, f, f->get_length());
+	}
 }
 
 uint64_t WorldCache::get_loaded() {

@@ -104,7 +104,8 @@ Lavapipe, `docs/bench/mobile_parity --subject=planted` (a hazel, a rowan and thr
 Forward+): 17 dB without the parts (640x360, no wind), 34.4 dB with them; 43.8 dB from 40 m further away; 34.2 dB where the shrub changes
 from its near to its far form. Instance state on against off: 36.2 dB, as on Forward+ (36.3): leaves a pixel wide.
 Forward+ itself, plants, grass, hair, the planted slope and the far trees are the same to the byte as before. Headsets
-(`xr_smoke`): the posts' arms are drawn in both views.
+(`xr_smoke`): the posts' arms are drawn in both views. Known cost: a headset's two views don't cull per
+plant, so every plant of a MultiMesh in view draws all its leaves, thinned only by the nearest plant's level.
 
 **What it reaches in the bamboo meadow** (`docs/bench/grass --bamboo-shot --weather --wind=7,0 --day=200 --raster`, default
 settings, lavapipe at 160x90; `PERF_FEATURES`, summed over a frame's renders; since then the parts and

@@ -5260,12 +5260,12 @@ func _streaming_source_check() -> void:
 	g.rules = PlantSpecies.new()
 	add_child(g)
 	g.data_map = g.get_path_to(dm)
-	for i in 6:
+	for i in 40: # Tiles are filled on workers.
 		g.update_at(Vector3(-70, 0, -70))
 		await get_tree().process_frame
 	var tiles_two := g.get_tile_count()
 	src.enabled = false
-	for i in 6:
+	for i in 40: # Tiles are filled on workers.
 		g.update_at(Vector3(-70, 0, -70))
 		await get_tree().process_frame
 	var tiles_one := g.get_tile_count()

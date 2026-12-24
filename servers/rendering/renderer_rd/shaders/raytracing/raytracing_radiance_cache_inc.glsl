@@ -30,6 +30,8 @@
 // read after the material, as before (rendering/pathtracing/radiance_cache_before_material, RT_PARAM 107, turns the
 // early read off). This is how NVIDIA's SHaRC (RTXGI) and Lumen's surface cache save the material and lighting work
 // at the hits they end (docs/ideas/pt-bounce-cost.md).
+// With shader execution reordering the ray generation shader makes the same read before the hit shader starts
+// (raytracing_hit_object_inc.glsl): its key, tests and value must stay those of rt_rc_end_before_material().
 //
 // Every bounce (rendering/pathtracing/radiance_cache_every_bounce, RT_PARAM_RADIANCE_CACHE 2, on by default): SHaRC's
 // full rules (NVIDIA SHARC 1.4, docs/Integration.md). A training path records up to RT_RC_MAX_RECORDS rough vertices,
@@ -38,6 +40,12 @@
 // few segments; one pixel in RT_RC_TRAIN_EVERY_ALL trains (SHaRC trains 4%). Other paths read the cell at every
 // non-primary rough hit, not only the first bounce, once the path's footprint there (the ray cone, or the segment
 // after a diffuse scatter: Muller et al. 2021's area spread) covers half a cell (SHaRC: the voxel size).
+//
+// Among leaves and blades many bounces reach the next surface before that. Their cells are smaller instead: the cell
+// halves up to radiance_cache_fine_levels times until the footprint covers half of it, as ORCA picks its smallest voxel
+// that holds light (Greenberg 2026) and Binder et al. 2018 size theirs by the path (rt_rc_cell_size_for()). A training
+// path records in the cell a reader that came as far would look up, so a vertex still trains one cell and the larger
+// cells hold what longer segments see, not the light deep between the blades.
 //
 // Old light has to leave a cell when a lamp goes off, a door shuts or a train moves on, also where few paths train.
 // The resolve therefore ages every cell each frame, three ways:
@@ -136,11 +144,24 @@ uint rt_rc_train_depth(uvec2 p_pixel) {
 float rt_rc_cell_size(vec3 p) {
 	vec3 cam = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w, scene_data_block.data.inv_view_matrix[2].w);
 	float level = clamp(floor(log2(max(distance(p, cam), RT_RC_NEAR) / RT_RC_NEAR)), 0.0, 15.0);
-	return RT_RC_CELL * exp2(level);
+	return ldexp(RT_RC_CELL, int(level));
 }
 
-uint rt_rc_key(vec3 p, vec3 N) {
+// Levels of smaller cells for segments too short for the cells above (rendering/pathtracing/radiance_cache_fine_levels),
+// 0 without every bounce.
+uint rt_rc_fine_levels() {
+	return uint(max(get_rt_param(RT_PARAM_RADIANCE_CACHE) - 2.0, 0.0));
+}
+
+// The cell a path of footprint p_reach at p trains and reads: rt_rc_cell_size(), halved until the footprint covers half
+// of it or the levels end. The reader still tests that it does.
+float rt_rc_cell_size_for(vec3 p, float p_reach) {
 	float cell = rt_rc_cell_size(p);
+	float halvings = ceil(log2(cell / max(2.0 * p_reach, 1e-6)));
+	return ldexp(cell, -int(clamp(halvings, 0.0, float(rt_rc_fine_levels())))); // Exact: its bits go into the key.
+}
+
+uint rt_rc_key_cell(vec3 p, vec3 N, float cell) {
 	ivec3 c = rt_world_cell(p, cell);
 	vec3 a = abs(N);
 	uint axis = a.x > a.y ? (a.x > a.z ? 0u : 2u) : (a.y > a.z ? 1u : 2u);
@@ -149,6 +170,10 @@ uint rt_rc_key(vec3 p, vec3 N) {
 	h = rt_rc_hash(h ^ uint(c.y));
 	h = rt_rc_hash(h ^ uint(c.z));
 	return max(rt_rc_hash(h ^ (floatBitsToUint(cell) | (axis << 1u) | side)), 1u);
+}
+
+uint rt_rc_key(vec3 p, vec3 N) {
+	return rt_rc_key_cell(p, N, rt_rc_cell_size(p));
 }
 
 // The mean's sample count (half), the frames left of the shiny mark (7 bits, RT_RC_SHINY_HOLD at most) and 9 bits of the
@@ -168,12 +193,12 @@ uint rt_rc_home(uint p_key) {
 	return rt_rc_hash(p_key ^ 0x27d4eb2fu) % RT_RC_ENTRIES;
 }
 
-// The cell's mean radiance, w = 0 when it has too few samples. r_base: the cell's entry (its first word), ~0u when it
+// The mean radiance of the cell of size p_cell, w = 0 when it has too few samples. r_base: the cell's entry (its first word), ~0u when it
 // has none; r_shiny: a path met a surface too shiny to cache in it within the last RT_RC_SHINY_HOLD frames.
-vec4 rt_rc_lookup(vec3 p, vec3 N, out uint r_base, out bool r_shiny) {
+vec4 rt_rc_lookup(vec3 p, vec3 N, float p_cell, out uint r_base, out bool r_shiny) {
 	r_base = 0xffffffffu;
 	r_shiny = false;
-	uint key = rt_rc_key(p, N);
+	uint key = rt_rc_key_cell(p, N, p_cell);
 	uint s = rt_rc_home(key);
 	for (uint i = 0u; i < RT_RC_PROBES; i++) {
 		uint base = s * RT_RC_ENTRY_UINTS;

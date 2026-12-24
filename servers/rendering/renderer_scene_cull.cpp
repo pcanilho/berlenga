@@ -4415,6 +4415,8 @@ void RendererSceneCull::_update_lamp_shadows(Scenario *p_scenario, uint32_t p_vi
 		}
 		light->static_shadow_dirty = false;
 		light->moving_signature = job.moving_signature;
+		perf_feature_add(PERF_LAMP_LAYERS_TOTAL, job.faces);
+		perf_feature_add(PERF_LAMP_LAYERS_KEPT_TOTAL, static_redraw ? 0 : job.faces);
 		for (uint32_t j = 0; j < job.faces; j++) {
 			RSG::light_storage->light_instance_set_shadow_transform(light->instance, job.projection, _lamp_face_transform(job, j), job.radius, 0, j, 0);
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[job.first_pass + j];
@@ -6076,6 +6078,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		uint32_t shadow_views = 0;
 		uint32_t shadow_views_masked = 0;
 		uint32_t shadow_cascades = 0;
+		uint32_t shadow_layers = 0;
+		uint32_t shadow_layers_kept = 0;
 		for (uint32_t i = 0; i < cull.shadow_count; i++) {
 			InstanceLightData::ShadowView *view = cull.shadows[i].view;
 			bool cached_drawn = false;
@@ -6136,6 +6140,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 					_plan_cached_cascade(view, j, c, cull.shadows[i].light_instance, cull.shadows[i].light_base, scene_cull_result.directional_shadows[i].cascade_still_casters[j], rsd);
 					rsd.dynamic_instances.merge_unordered(scene_cull_result.directional_shadows[i].cascade_dynamic_instances[j]);
 					cached_drawn = true;
+					shadow_layers++;
+					shadow_layers_kept += !rsd.static_redraw;
 					if (movers_apart && movers.size() > 0) {
 						InstanceLightData::ShadowView::KeptCascade &k = view->kept_cascades[j];
 						rsd.mover_save = true;
@@ -6155,6 +6161,12 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			perf_feature_set(PERF_SHADOW_VIEWS, cull.rt_enabled ? 0 : shadow_views);
 			perf_feature_set(PERF_SHADOW_VIEWS_MASKED, cull.rt_enabled ? 0 : shadow_views_masked);
 			perf_feature_set(PERF_SHADOW_CASCADES, cull.rt_enabled ? 0 : shadow_cascades);
+			if (!cull.rt_enabled) {
+				perf_feature_add(PERF_SHADOW_VIEWS_TOTAL, shadow_views);
+				perf_feature_add(PERF_SHADOW_CASCADES_TOTAL, shadow_cascades);
+				perf_feature_add(PERF_SHADOW_LAYERS_TOTAL, shadow_layers);
+				perf_feature_add(PERF_SHADOW_LAYERS_KEPT_TOTAL, shadow_layers_kept);
+			}
 		}
 
 		// Positional Shadows, by importance (docs/ideas/engine-gaps-from-game.md, E): as Unreal's per-light shadow
@@ -6864,6 +6876,55 @@ void RendererSceneCull::render_probes() {
 	}
 }
 
+// Whether a height field draws the caster anew on each update, over its kept layer: it goes places, or its material moves
+// its vertices by nobody knows how much. One that sways where it stands, by a declared vertex_motion_bound, is kept as it
+// stood when the layer was drawn: particles stop on it, nobody sees its pose there, and in a meadow under wind the kept
+// layer would hold nothing but the ground.
+bool RendererSceneCull::_heightfield_caster_moving(const Instance *p_instance, uint64_t p_frame) const {
+	if (p_frame - p_instance->shadow_moved_frame < SHADOW_MOVING_FRAMES || _shadow_caster_goes_places(p_instance, p_frame)) {
+		return true;
+	}
+	return static_cast<const InstanceGeometryData *>(p_instance->base_data)->material_is_animated && p_instance->vertex_motion_bound < 0.0f;
+}
+
+// Whether the still layer can serve this update, with what came or changed since it was drawn (new to the height field's
+// moving list here) drawn over it. The layer is drawn again at once when something it holds is gone or was changed, but for
+// MultiMeshes: a walk brings and drops a hundred tiles of grass a second, and those wait until the layer is
+// HEIGHTFIELD_LAYER_FRAMES old.
+bool RendererSceneCull::_heightfield_layer_serves(InstanceParticlesCollisionData *p_collision, const InstanceParticlesCollisionData::HeightfieldView &p_view, const LocalVector<const Instance *> &p_still, uint64_t p_frame) {
+	if (p_view.transform != p_collision->heightfield_view.transform || p_view.aabb != p_collision->heightfield_view.aabb) {
+		return false;
+	}
+	const uint64_t update = ++p_collision->heightfield_updates;
+	const uint32_t moving = heightfield_moving_instances.size();
+	uint32_t held = 0;
+	for (const Instance *instance : p_still) {
+		InstanceParticlesCollisionData::HeightfieldHeld *entry = p_collision->heightfield_held.getptr(instance->self);
+		if (entry && entry->version == instance->version) {
+			entry->seen = update;
+			held++;
+		} else {
+			heightfield_moving_instances.push_back(static_cast<const InstanceGeometryData *>(instance->base_data)->geometry_instance);
+		}
+	}
+	bool serves = true;
+	if (held < p_collision->heightfield_held.size() || heightfield_moving_instances.size() > moving) {
+		serves = p_frame - p_collision->heightfield_layer_frame < HEIGHTFIELD_LAYER_FRAMES;
+		if (serves && held < p_collision->heightfield_held.size()) {
+			for (const KeyValue<RID, InstanceParticlesCollisionData::HeightfieldHeld> &kv : p_collision->heightfield_held) {
+				if (kv.value.seen != update && !kv.value.tile) {
+					serves = false;
+					break;
+				}
+			}
+		}
+	}
+	while (!serves && heightfield_moving_instances.size() > moving) {
+		heightfield_moving_instances.pop_back();
+	}
+	return serves;
+}
+
 void RendererSceneCull::render_particle_colliders() {
 	// A heightfield collider is a render of the geometry under it, read by the particles it stops. While no viewport
 	// draws its world in 3D no particle there is seen, so the render waits (the collider stays in the list) and runs
@@ -6873,6 +6934,7 @@ void RendererSceneCull::render_particle_colliders() {
 	// shadows do (docs/ideas/shadow-caching.md): a field updated every frame redrew all of its geometry.
 	const bool cached = GLOBAL_GET_CACHED(bool, "rendering/particles/cache_heightfield_colliders");
 	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+	LocalVector<const Instance *> still;
 	while (heightfield_particle_colliders_update_list.begin()) {
 		Instance *hfpc = *heightfield_particle_colliders_update_list.begin();
 		if (hfpc->scenario && !RSG::viewport->has_3d_viewport(hfpc->scenario->self)) {
@@ -6904,6 +6966,7 @@ void RendererSceneCull::render_particle_colliders() {
 			InstanceParticlesCollisionData::HeightfieldView view;
 			view.transform = hfpc->transform;
 			view.aabb = hfpc->transformed_aabb;
+			still.clear();
 
 			cull_aabb.result = &instance_cull_result;
 			cull_aabb.heightfield_mask = RSG::particles_storage->particles_collision_get_height_field_mask(hfpc->base);
@@ -6917,25 +6980,36 @@ void RendererSceneCull::render_particle_colliders() {
 				}
 				InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
 				ERR_FAIL_NULL(geom->geometry_instance);
-				if (cached && _shadow_caster_moving(instance, frame)) {
+				if (cached && _heightfield_caster_moving(instance, frame)) {
 					heightfield_moving_instances.push_back(geom->geometry_instance);
 				} else {
 					scene_cull_result.geometry_instances.push_back(geom->geometry_instance);
+					still.push_back(instance);
 					// A sum: the order the culling meets them in does not count.
 					view.still_signature += hash_murmur3_one_64(instance->version, hash_murmur3_one_64(instance->self.get_id()));
 				}
 			}
 
 			// The still part is drawn into its layer once a second update in a row sees the same: a field that moves every
-			// frame, or is drawn once, is drawn whole and pays for no layer.
+			// frame, or is drawn once, is drawn whole and pays for no layer. One whose last layer was of use gets the next
+			// at once: it follows the camera in steps (rain and snow do), and stands again after this one.
 			const bool same = view == collision->heightfield_view;
 			const bool had_moving = collision->heightfield_had_moving;
-			const bool still_valid = same && collision->heightfield_still_valid;
+			const bool still_valid = collision->heightfield_still_valid && _heightfield_layer_serves(collision, view, still, frame);
+			const bool stood = collision->heightfield_stood;
+			collision->heightfield_stood = still_valid;
 			collision->heightfield_view = view;
 			collision->heightfield_still_valid = false;
 			collision->heightfield_had_moving = heightfield_moving_instances.size() > 0;
-			if (cached && same && scene_cull_result.geometry_instances.size() > 0) {
+			if (cached && (same || stood || still_valid) && still.size() > 0) {
 				collision->heightfield_still_valid = scene_render->render_particle_collider_heightfield_cached(hfpc->base, hfpc->transform, scene_cull_result.geometry_instances, !still_valid, heightfield_moving_instances, had_moving);
+				if (!still_valid && collision->heightfield_still_valid) {
+					collision->heightfield_layer_frame = frame;
+					collision->heightfield_held.clear();
+					for (const Instance *instance : still) {
+						collision->heightfield_held.insert(instance->self, { instance->version, collision->heightfield_updates, instance->base_type == RSE::INSTANCE_MULTIMESH });
+					}
+				}
 			}
 			if (!collision->heightfield_still_valid) {
 				for (uint64_t i = 0; i < heightfield_moving_instances.size(); i++) {

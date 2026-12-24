@@ -1123,6 +1123,7 @@ class WorldContracts : public Object {
 	WorldRunoffProvider *runoff_provider = nullptr;
 	LocalVector<WorldCoverProvider *> cover_providers;
 	LocalVector<WorldGroundColorProvider *> ground_color_providers;
+	static inline uint32_t ground_color_version = 1;
 	RWLock ground_color_lock; // Written by the main thread; the plants' workers read what grows at a point.
 	LocalVector<WorldReliefProvider *> relief_providers;
 	LocalVector<WorldRecessProvider *> recess_providers;
@@ -1300,6 +1301,10 @@ public:
 	static String terracette_shader_code();
 	static void register_ground_color(WorldGroundColorProvider *p_provider); // any number: the first that knows the point answers
 	static void unregister_ground_color(WorldGroundColorProvider *p_provider);
+	// Counts the changes to the ground's colours (a provider come or gone, its colours set anew), for whoever keeps a
+	// copy (TerrainGenerator3D's ground albedo per sky node). Main thread.
+	static void ground_color_changed() { ground_color_version++; }
+	static uint32_t get_ground_color_version() { return ground_color_version; }
 	static void register_relief(WorldReliefProvider *p_provider); // any number: the first that knows the point answers
 	static void unregister_relief(WorldReliefProvider *p_provider);
 	static const LocalVector<WorldReliefProvider *> *relief_providers_list() { return singleton ? &singleton->relief_providers : nullptr; }

@@ -170,33 +170,48 @@ vortices, Raupach, Finnigan and Brunet 1996).
     without a correction (Indiana Jones, SIGGRAPH 2025). So a leaf under two pixels wide is drawn as one point of its own surface:
     - The point is picked by how much of it the viewer sees, as Heitz et al. pick a visible normal ("The SGGX Microflake
       Distribution", 2015), with the same draw every frame. The leaf is a flat mesh with that point's normal.
+    - What the rest of the leaf hides is left out. It is 1% of a bamboo leaf's cover and a quarter of its shine with the sun in
+      front, because the parts seen at a slant are both the shiniest and the most often hidden. Far detail that averages normals and
+      visibility apart gets this wrong; Zhou et al. keep the two together ("Appearance-Preserving Scene Aggregation for
+      Level-of-Detail Rendering", 2024, arXiv 2409.03761). Here each kind holds which of its 32 points are hidden from 256 directions
+      (an octahedral map).
     - It covers what the leaf's whole curled surface would, times the same factor however it lies: its length gives what its
       width took (Cook et al., "Stochastic Simplification of Aggregate Detail", 2007).
-
+    - A leaf seen edge-on is drawn no shorter than half the least width, or it is lost again. That is more than its share, and
+      fewer leaves are drawn for it. So by the share it is too large it takes the normal of any leaf, however that lies (a point of
+      a sphere's disc), and the shine of edge-on leaves is not multiplied.
     - Raster dulls a surface whose normal turns from pixel to pixel (the screen-space roughness limiter, on by default: Tokuyoshi
       and Kaplanyan 2019), as every curled leaf's does and a flat one's does not. So the small leaf's normal turns across its
-      chord as fast as the real one's would, up to what the limiter takes. In the path tracer, which has none, it stays flat.
+      chord as fast as the real one's would, up to what the limiter takes. In the path tracer, which has none, it stays flat. A leaf
+      too short to show which way it points has its chord laid level to the viewer: the normal then turns round the view, not past
+      the horizon, where it would shine most.
     - Needles stand along their mesh's y axis, so each kind is turned first: its longest side is the span. A bundle that laid
       flat covers under 0.316 of its outline is one strip, as wide as what its needles show. Over 16 variants of every tree, the
       closest pair is white pine's five needles (0.246 to 0.306) and a rowan's leaf (0.327 to 0.336); next is elder (0.375).
 
-    Light of all leaves against full size at scale 0.5 (`docs/bench/blown_leaves`, `light.tscn`; raster 5 seeds, path traced 2;
-    blue is nearly all shine):
+    Light of all leaves against full size at scale 0.5 (`docs/bench/blown_leaves`, `light.tscn`; blue is nearly all shine; one
+    seed's blue is off by up to 40% with the sun in front, so take the mean of many). Without `min_pixels` raster reads 1.00 to 1.01.
 
-    | Bamboo, sun | Raster green, blue | Widened only | Without the limiter | Path traced |
-    |---|---|---|---|---|
-    | behind the camera | 1.00, 1.05 | 1.03, 1.16 | 1.02, 1.04 | 1.05, 1.10 |
-    | to the side | 1.00, 1.06 | 1.07, 1.44 | 1.00, 1.02 | 1.01, 1.03 |
-    | in front | 1.04, 1.24 | 1.07, 1.45 | 1.03, 1.14 | 1.02, 1.05 |
+    | Bamboo, sun | Raster green, blue (24 seeds) | Widened only (5 seeds) | Path traced (8 seeds) |
+    |---|---|---|---|
+    | behind the camera | 1.00, 1.04 | 1.03, 1.16 | not measured again |
+    | to the side | 1.00, 1.05 | 1.07, 1.44 | not measured again |
+    | in front | 1.00, 1.04 | 1.07, 1.45 | 0.99, 1.01 |
 
-    | Raster, sun behind and in front | Green | Widened only |
+    With the sun in front, raster blue was 1.29 without the corrections for hidden parts, edge-on leaves and the level chord, 1.17
+    with the first two and 1.04 with all; path traced it was 1.21 (4 seeds). Mobile
+    (24 seeds, blue): 1.05 behind, 1.06 to the side, 1.10 in front, where it was 1.36.
+
+    | Raster, sun behind and in front | Green | Blue |
     |---|---|---|
-    | Oak | 1.02, 1.02 | 1.02, 1.04 |
-    | Scots pine (8 seeds, each +- 0.2) | 0.92, 0.96 | 0.12, 0.01 |
-    | White pine | 0.95, 0.98 | not measured |
+    | Oak (5 seeds) | 1.02, 1.01 | 1.03, 0.97 |
+    | Rowan (5 seeds, in front) | 1.03 | 1.06 |
+    | Scots pine (8 seeds, each +- 0.4) | 0.99, 0.93 | 1.02, 0.91 |
+    | White pine (8 seeds, each +- 0.2) | 1.06, 1.04 | 1.08, 1.06 |
 
-    A kind's small mesh takes about 0.5 ms to make, once. The upload of 13,000 leaves took 0.7 ms with and without the small ones
-    drawn flat; not timed again since their normals turn.
+    A kind's small mesh takes about 0.5 ms to make, once, and its hidden points 0.3 ms (white pine) to 3.5 ms (rowan) on one thread,
+    spread over the worker threads. The upload of 13,000 leaves takes 1.4 to 1.5 ms at their size and
+    1.6 to 1.9 ms with small ones on four cloud cores, the same before and after the three corrections.
 
     Tried and left:
     - Widening a leaf along its own axes: most are seen at a slant, and 45% stayed.

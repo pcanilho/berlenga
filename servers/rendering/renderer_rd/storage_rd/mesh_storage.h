@@ -486,6 +486,7 @@ private:
 	// Cuts a surface and writes its file, on a worker (or on the loading thread that adds it).
 	struct LevelPrepare {
 		uint64_t id = 0;
+		uint64_t bytes = 0; // of the source
 		RenderingServerTypes::SurfaceData source;
 		String dir;
 		MeshLevelFile file;
@@ -493,6 +494,7 @@ private:
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 	};
 	LocalVector<LevelPrepare *> level_prepares;
+	static constexpr uint64_t LEVELS_WAITING_BYTES = 32 << 20; // Of sources in line for each further task that writes them.
 
 	// Brings levels in: read on a worker, uploaded a few megabytes a frame, then swapped in between two frames.
 	struct LevelLoad {
@@ -534,6 +536,7 @@ private:
 	static void _levels_prepare(void *p_prepare);
 	void _levels_register(Mesh::Surface *p_surface);
 	void _levels_submit_prepares();
+	void _levels_collect_prepares(bool p_wait);
 	void _levels_ready(Mesh *p_mesh, Mesh::Surface *p_surface, const MeshLevelFile &p_file);
 	bool _levels_source(const Mesh::Surface *p_surface, RenderingServerTypes::SurfaceData &r_data) const;
 	String _levels_pack_name(const Mesh *p_mesh, const Mesh::Surface *p_surface) const;
@@ -1635,6 +1638,15 @@ public:
 		uint32_t vertex_bytes = 0;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
+		// Where the surface's arrays are while the build waits (Mobile, _cluster_builds_read()).
+		enum Arrays {
+			ARRAYS_HELD, // in data
+			ARRAYS_ON_DEVICE, // dropped: the surface's buffers have them
+			ARRAYS_READING, // on their way back
+		};
+		Arrays arrays = ARRAYS_HELD;
+		uint32_t reads_pending = 0;
+		uint64_t array_bytes = 0;
 		// Results.
 		bool dag = false;
 		LocalVector<ClusterBuildLevel> levels;
@@ -1676,6 +1688,21 @@ public:
 	static void _cluster_build_run(ClusterBuild *p_build);
 	static void _cluster_build_levels(ClusterBuild *p_build);
 	void _cluster_builds_submit();
+	// On Mobile the waiting builds hold at most this much of their surfaces' arrays; the others' stay in the surfaces'
+	// buffers alone and are read back, a step a frame, as the line moves on (docs/ideas/mobile-cluster-culling.md).
+	static constexpr uint64_t CLUSTER_QUEUE_BYTES = 32 << 20;
+	static constexpr uint64_t CLUSTER_QUEUE_READ_BYTES = 4 << 20; // a frame
+	struct ClusterQueueStats {
+		uint32_t builds = 0;
+		uint32_t read_back = 0;
+		uint64_t bytes = 0; // of all builds
+		uint64_t held_peak = 0;
+	} cluster_queue_stats; // since the line was last empty
+	uint64_t _cluster_builds_held_bytes() const;
+	void _cluster_builds_read();
+	bool _cluster_build_read(ClusterBuild *p_build);
+	static void _cluster_build_read_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
+	static void _surface_read_trim(uint64_t p_format, Vector<uint8_t> &r_vertex_data);
 	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
 	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
 	void _surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);

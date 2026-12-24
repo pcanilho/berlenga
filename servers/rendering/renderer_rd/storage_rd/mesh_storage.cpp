@@ -1762,25 +1762,130 @@ void MeshStorage::process_cluster_builds() {
 		cluster_builds.remove_at_unordered(i);
 	}
 	_cluster_builds_submit();
+	_cluster_builds_read();
 }
 
 void MeshStorage::_cluster_builds_submit() {
 	// As many as the pool runs low-priority tasks at once (its 0.3 ratio): more would only wait inside the pool
 	// holding their arrays, where here a waiting build of a freed surface is dropped at once.
 	const uint32_t running_max = MAX(1, int(WorkerThreadPool::get_singleton()->get_thread_count() * 0.3f));
-	uint32_t taken = 0;
-	while (cluster_builds.size() < running_max && taken < cluster_build_queue.size()) {
-		ClusterBuild *build = cluster_build_queue[taken++];
-		build->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_cluster_build_task, build, false, build->pages_only ? "Mesh cluster pages" : "Mesh clusters");
-		cluster_builds.push_back(build);
-	}
-	if (taken) {
-		// Keep the rest in order (oldest first).
-		for (uint32_t i = taken; i < cluster_build_queue.size(); i++) {
-			cluster_build_queue[i - taken] = cluster_build_queue[i];
+	// In order, oldest first, but for those whose arrays are not here yet.
+	uint32_t kept = 0;
+	for (uint32_t i = 0; i < cluster_build_queue.size(); i++) {
+		ClusterBuild *build = cluster_build_queue[i];
+		if (cluster_builds.size() < running_max && build->arrays == ClusterBuild::ARRAYS_HELD) {
+			build->task = WorkerThreadPool::get_singleton()->add_native_task(&MeshStorage::_cluster_build_task, build, false, build->pages_only ? "Mesh cluster pages" : "Mesh clusters");
+			cluster_builds.push_back(build);
+		} else {
+			cluster_build_queue[kept++] = build;
 		}
-		cluster_build_queue.resize(cluster_build_queue.size() - taken);
 	}
+	cluster_build_queue.resize(kept);
+}
+
+// The arrays that waiting and running builds hold, or will once a read lands.
+uint64_t MeshStorage::_cluster_builds_held_bytes() const {
+	uint64_t held = 0;
+	for (const ClusterBuild *build : cluster_build_queue) {
+		held += build->arrays == ClusterBuild::ARRAYS_ON_DEVICE ? 0 : build->array_bytes;
+	}
+	for (const ClusterBuild *build : cluster_builds) {
+		held += build->array_bytes;
+	}
+	return held;
+}
+
+// Once a frame: the next builds in the line get their arrays back from the surfaces' buffers, without waiting for the
+// device (its asynchronous downloads), as far as what is held and one frame's step allow.
+void MeshStorage::_cluster_builds_read() {
+	uint64_t held = _cluster_builds_held_bytes();
+	uint64_t step = 0;
+	for (uint32_t i = 0; i < cluster_build_queue.size();) {
+		ClusterBuild *build = cluster_build_queue[i];
+		if (build->arrays != ClusterBuild::ARRAYS_ON_DEVICE) {
+			i++;
+			continue;
+		}
+		// A surface larger than either limit goes alone.
+		if ((held > 0 && held + build->array_bytes > CLUSTER_QUEUE_BYTES) || (step > 0 && step + build->array_bytes > CLUSTER_QUEUE_READ_BYTES)) {
+			break;
+		}
+		if (!_cluster_build_read(build)) {
+			memdelete(build);
+			cluster_build_queue.remove_at(i);
+			continue;
+		}
+		held += build->array_bytes;
+		step += build->array_bytes;
+		i++;
+	}
+	cluster_queue_stats.held_peak = MAX(cluster_queue_stats.held_peak, held);
+	if (cluster_queue_stats.builds > 0 && cluster_build_queue.is_empty() && cluster_builds.is_empty()) {
+		if (is_print_verbose_enabled()) {
+			print_line(vformat("MESH_CLUSTER_QUEUE: %d builds of %.1f MB, at most %.1f MB of it held at once; %d waited with their arrays on the device alone.", cluster_queue_stats.builds, double(cluster_queue_stats.bytes) / 1048576.0, double(cluster_queue_stats.held_peak) / 1048576.0, cluster_queue_stats.read_back));
+		}
+		cluster_queue_stats = ClusterQueueStats();
+	}
+}
+
+// Parts: vertices, attributes, indices, then the levels' indices. False when the surface went or a read failed.
+bool MeshStorage::_cluster_build_read(ClusterBuild *p_build) {
+	Mesh *mesh = mesh_owner.get_or_null(p_build->mesh);
+	Mesh::Surface *s = (mesh && p_build->surface < mesh->surface_count) ? mesh->surfaces[p_build->surface] : nullptr;
+	if (!s || s->cluster_build != p_build->id) {
+		return false;
+	}
+	LocalVector<RID> buffers;
+	buffers.push_back(s->vertex_buffer);
+	buffers.push_back(s->attribute_buffer);
+	buffers.push_back(s->index_buffer);
+	for (uint32_t l = 0; l < s->lod_count; l++) {
+		buffers.push_back(s->lods[l].index_buffer);
+	}
+	ERR_FAIL_COND_V(int64_t(s->lod_count) != p_build->data.lods.size(), false);
+	p_build->arrays = ClusterBuild::ARRAYS_READING;
+	// Counted before the first is asked for: a request that finds no staging memory waits for the device, and earlier
+	// parts land inside that call.
+	for (const RID &buffer : buffers) {
+		p_build->reads_pending += buffer.is_valid() ? 1 : 0;
+	}
+	if (p_build->reads_pending == 0) {
+		return false;
+	}
+	for (uint32_t part = 0; part < buffers.size(); part++) {
+		if (buffers[part].is_null()) {
+			continue;
+		}
+		if (RD::get_singleton()->buffer_get_data_async(buffers[part], callable_mp_static(&MeshStorage::_cluster_build_read_landed).bind(p_build->id, int(part))) != OK) {
+			ERR_PRINT("Clusters: reading the surface back failed; it draws without them.");
+			s->cluster_build = 0;
+			return false;
+		}
+	}
+	return true;
+}
+
+void MeshStorage::_cluster_build_read_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part) {
+	for (ClusterBuild *build : singleton->cluster_build_queue) {
+		if (build->id != p_id) {
+			continue;
+		}
+		if (p_part == 0) {
+			build->data.vertex_data = p_data;
+			_surface_read_trim(build->data.format, build->data.vertex_data);
+		} else if (p_part == 1) {
+			build->data.attribute_data = p_data;
+		} else if (p_part == 2) {
+			build->data.index_data = p_data;
+		} else {
+			build->data.lods.write[p_part - 3].index_data = p_data;
+		}
+		if (--build->reads_pending == 0) {
+			build->arrays = ClusterBuild::ARRAYS_HELD; // The next frame's submit takes it.
+		}
+		return;
+	}
+	// Its surface went while the read ran.
 }
 
 void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages) {
@@ -1938,6 +2043,27 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 		s->cluster_pages_build = build->id;
 	} else {
 		s->cluster_build = build->id;
+	}
+	build->array_bytes = p_data.vertex_data.size() + p_data.attribute_data.size() + p_data.index_data.size();
+	for (const RenderingServerTypes::SurfaceData::LOD &lod : p_data.lods) {
+		build->array_bytes += lod.index_data.size();
+	}
+	cluster_queue_stats.builds++;
+	cluster_queue_stats.bytes += build->array_bytes;
+	// On a phone the surface's buffers and these copies share one memory, and a scene that grows or loads its plants
+	// queues hundreds of megabytes before its first frame.
+	const uint64_t held = _cluster_builds_held_bytes();
+	if (cluster_builds_draw_only && !build->from_file && held > 0 && held + build->array_bytes > CLUSTER_QUEUE_BYTES) {
+		build->arrays = ClusterBuild::ARRAYS_ON_DEVICE;
+		build->data.vertex_data = Vector<uint8_t>();
+		build->data.attribute_data = Vector<uint8_t>();
+		build->data.index_data = Vector<uint8_t>();
+		for (RenderingServerTypes::SurfaceData::LOD &lod : build->data.lods) {
+			lod.index_data = Vector<uint8_t>();
+		}
+		cluster_queue_stats.read_back++;
+	} else {
+		cluster_queue_stats.held_peak = MAX(cluster_queue_stats.held_peak, held + build->array_bytes);
 	}
 	cluster_build_queue.push_back(build);
 	_cluster_builds_submit();
@@ -2892,13 +3018,14 @@ void MeshStorage::mesh_set_cluster_lod(RID p_mesh, bool p_enable) {
 		if (!s->cluster_dag && !s->cluster_build) {
 			continue;
 		}
-		// A build still queued gives its arrays; one a worker has may be dropping them, so its surface is read back.
+		// A build still queued gives its arrays if it holds them; else, or when a worker has it and may be dropping them,
+		// the surface is read back.
 		bool hierarchy = s->cluster_dag;
 		const ClusterBuild *queued = nullptr;
 		if (!hierarchy) {
 			for (const ClusterBuild *build : cluster_build_queue) {
 				if (build->id == s->cluster_build && build->lod) {
-					queued = build;
+					queued = build->arrays == ClusterBuild::ARRAYS_HELD ? build : nullptr;
 					hierarchy = true;
 				}
 			}
@@ -3029,6 +3156,13 @@ void MeshStorage::mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, floa
 	}
 }
 
+// An uncompressed buffer with normals but no tangents carries padding (as mesh_get_surface() trims).
+void MeshStorage::_surface_read_trim(uint64_t p_format, Vector<uint8_t> &r_vertex_data) {
+	if (!(p_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (p_format & RSE::ARRAY_FORMAT_NORMAL) && !(p_format & RSE::ARRAY_FORMAT_TANGENT)) {
+		r_vertex_data.resize(r_vertex_data.size() - sizeof(uint16_t) * 2);
+	}
+}
+
 void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface, bool p_pages_only) {
 	if (p_pages_only && cluster_builds_draw_only) {
 		return; // No pages in this renderer.
@@ -3045,9 +3179,7 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 		data.aabb = s.aabb;
 		data.uv_scale = s.uv_scale;
 		data.vertex_data = s.buffer_host->vertex;
-		if (!(s.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (s.format & RSE::ARRAY_FORMAT_NORMAL) && !(s.format & RSE::ARRAY_FORMAT_TANGENT)) {
-			data.vertex_data.resize(data.vertex_data.size() - sizeof(uint16_t) * 2);
-		}
+		_surface_read_trim(s.format, data.vertex_data);
 		data.attribute_data = s.buffer_host->attribute;
 		data.index_data = s.buffer_host->index;
 		if (!p_pages_only) {
@@ -3087,6 +3219,15 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 			buffers.push_back(s.lods[l].index_buffer);
 		}
 	}
+	// Counted before the first is asked for, as in _cluster_build_read().
+	for (const RID &buffer : buffers) {
+		r.pending += buffer.is_valid() ? 1 : 0;
+	}
+	if (r.pending == 0) {
+		foliage_readbacks.erase(id);
+		waits_for = 0;
+		return;
+	}
 	for (int part = 0; part < int(buffers.size()); part++) {
 		if (buffers[part].is_null()) {
 			continue;
@@ -3095,16 +3236,9 @@ void MeshStorage::_foliage_readback_start(Mesh *p_mesh, RID p_mesh_rid, uint32_t
 			// Nothing will land for it: no foliage hierarchy (pages keep none for this surface).
 			ERR_PRINT("Clusters: reading the surface back failed; it draws without them.");
 			waits_for = 0;
-			if (r.pending == 0) {
-				foliage_readbacks.erase(id);
-			}
+			foliage_readbacks.erase(id); // Parts still under way find nobody.
 			return;
 		}
-		r.pending++;
-	}
-	if (r.pending == 0) {
-		foliage_readbacks.erase(id);
-		waits_for = 0;
 	}
 }
 
@@ -3116,10 +3250,7 @@ void MeshStorage::_foliage_readback_landed(const Vector<uint8_t> &p_data, uint64
 	}
 	if (p_part == 0) {
 		r->data.vertex_data = p_data;
-		// An uncompressed buffer with normals but no tangents carries padding (as mesh_get_surface() trims).
-		if (!(r->data.format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) && (r->data.format & RSE::ARRAY_FORMAT_NORMAL) && !(r->data.format & RSE::ARRAY_FORMAT_TANGENT)) {
-			r->data.vertex_data.resize(r->data.vertex_data.size() - sizeof(uint16_t) * 2);
-		}
+		_surface_read_trim(r->data.format, r->data.vertex_data);
 	} else if (p_part == 1) {
 		r->data.attribute_data = p_data;
 	} else if (p_part == 2) {
@@ -5081,64 +5212,72 @@ void MeshStorage::_multimesh_mark_all_dirty(MultiMesh *multimesh, bool p_data, b
 
 void MeshStorage::_multimesh_re_create_aabb(MultiMesh *multimesh, const float *p_data, int p_instances) {
 	ERR_FAIL_COND(multimesh->mesh.is_null());
-	AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
-	// The farthest a record's mesh reaches from its origin, also with a custom box (thinned mesh parts grow by it:
-	// multimesh_get_thinned_aabb()).
-	float reach = 0.0f;
-	float record_scale = 0.0f;
+	const AABB mesh_aabb = mesh_get_aabb(multimesh->mesh);
+	const bool boxed = multimesh->custom_aabb == AABB();
 	if (multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_3D) {
+		// One pass with the box as its middle and half size: this runs every frame for each MultiMesh whose records move
+		// (falling leaves: thousands of records).
+		const Vector3 half = mesh_aabb.size * real_t(0.5);
+		const Vector3 middle = mesh_aabb.position + half;
+		real_t reach_sq = 0.0;
+		real_t scale_sq = 0.0;
+		Vector3 lo;
+		Vector3 hi;
 		for (int i = 0; i < p_instances; i++) {
-			const float *data = p_data + multimesh->stride_cache * i;
-			const Basis b(data[0], data[1], data[2], data[4], data[5], data[6], data[8], data[9], data[10]);
-			for (int c = 0; c < 8; c++) {
-				reach = MAX(reach, float(b.xform(mesh_aabb.get_endpoint(c)).length()));
+			const float *d = p_data + multimesh->stride_cache * i;
+			const Vector3 x(d[0], d[4], d[8]);
+			const Vector3 y(d[1], d[5], d[9]);
+			const Vector3 z(d[2], d[6], d[10]);
+			scale_sq = MAX(scale_sq, MAX(x.length_squared(), MAX(y.length_squared(), z.length_squared())));
+			const Vector3 m = x * middle.x + y * middle.y + z * middle.z;
+			const Vector3 u = x * half.x;
+			const Vector3 v = y * half.y;
+			const Vector3 w = z * half.z;
+			// No corner is farther than this, and for axes at right angles one is just as far. The corners themselves are
+			// tried only when it passes the farthest so far (by more than rounding).
+			const real_t bound_sq = m.length_squared() + u.length_squared() + v.length_squared() + w.length_squared() + real_t(2.0) * (Math::abs(m.dot(u)) + Math::abs(m.dot(v)) + Math::abs(m.dot(w)) + Math::abs(u.dot(v)) + Math::abs(u.dot(w)) + Math::abs(v.dot(w)));
+			if (bound_sq > reach_sq * real_t(1.00001)) {
+				for (int c = 0; c < 8; c++) {
+					reach_sq = MAX(reach_sq, (m + ((c & 1) ? u : -u) + ((c & 2) ? v : -v) + ((c & 4) ? w : -w)).length_squared());
+				}
 			}
-			for (int a = 0; a < 3; a++) {
-				record_scale = MAX(record_scale, float(b.get_column(a).length()));
+			if (boxed) {
+				const Vector3 at = m + Vector3(d[3], d[7], d[11]);
+				const Vector3 ext = u.abs() + v.abs() + w.abs();
+				lo = i == 0 ? at - ext : lo.min(at - ext);
+				hi = i == 0 ? at + ext : hi.max(at + ext);
 			}
 		}
+		// The farthest a record's mesh reaches from its origin, also with a custom box (thinned mesh parts grow by it:
+		// multimesh_get_thinned_aabb()).
+		multimesh->reach = Math::sqrt(reach_sq);
+		multimesh->record_scale = Math::sqrt(scale_sq);
+		if (boxed) {
+			multimesh->aabb = AABB(lo, hi - lo);
+		}
+		return;
 	}
-	multimesh->reach = reach;
-	multimesh->record_scale = record_scale;
-	if (multimesh->custom_aabb != AABB()) {
+	multimesh->reach = 0.0f;
+	multimesh->record_scale = 0.0f;
+	if (!boxed) {
 		return;
 	}
 	AABB aabb;
 	for (int i = 0; i < p_instances; i++) {
 		const float *data = p_data + multimesh->stride_cache * i;
 		Transform3D t;
-
-		if (multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_3D) {
-			t.basis.rows[0][0] = data[0];
-			t.basis.rows[0][1] = data[1];
-			t.basis.rows[0][2] = data[2];
-			t.origin.x = data[3];
-			t.basis.rows[1][0] = data[4];
-			t.basis.rows[1][1] = data[5];
-			t.basis.rows[1][2] = data[6];
-			t.origin.y = data[7];
-			t.basis.rows[2][0] = data[8];
-			t.basis.rows[2][1] = data[9];
-			t.basis.rows[2][2] = data[10];
-			t.origin.z = data[11];
-
-		} else {
-			t.basis.rows[0][0] = data[0];
-			t.basis.rows[0][1] = data[1];
-			t.origin.x = data[3];
-
-			t.basis.rows[1][0] = data[4];
-			t.basis.rows[1][1] = data[5];
-			t.origin.y = data[7];
-		}
-
+		t.basis.rows[0][0] = data[0];
+		t.basis.rows[0][1] = data[1];
+		t.origin.x = data[3];
+		t.basis.rows[1][0] = data[4];
+		t.basis.rows[1][1] = data[5];
+		t.origin.y = data[7];
 		if (i == 0) {
 			aabb = t.xform(mesh_aabb);
 		} else {
 			aabb.merge_with(t.xform(mesh_aabb));
 		}
 	}
-
 	multimesh->aabb = aabb;
 }
 

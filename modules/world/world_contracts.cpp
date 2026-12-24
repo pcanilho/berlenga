@@ -2002,6 +2002,7 @@ void WorldContracts::register_ground_color(WorldGroundColorProvider *p_provider)
 	if (singleton && p_provider && singleton->ground_color_providers.find(p_provider) < 0) {
 		RWLockWrite guard(singleton->ground_color_lock);
 		singleton->ground_color_providers.push_back(p_provider);
+		ground_color_changed();
 	}
 }
 
@@ -2009,6 +2010,7 @@ void WorldContracts::unregister_ground_color(WorldGroundColorProvider *p_provide
 	if (singleton) {
 		RWLockWrite guard(singleton->ground_color_lock);
 		singleton->ground_color_providers.erase(p_provider);
+		ground_color_changed();
 	}
 }
 
