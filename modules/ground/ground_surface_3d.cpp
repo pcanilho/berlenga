@@ -4338,6 +4338,10 @@ void GroundSurface3D::_build_mesh() {
 		}
 	}
 	const int fine_base = n * n;
+	// The fine triangles only where something finer than the grid lies (_update_fine_tiles()); the ones round holes are
+	// chosen here, so a patch over an opening keeps them all.
+	fine_mesh = FineMesh();
+	const bool by_tile = fine_m > 0 && fine_k % 2 == 0 && !_hole_generator();
 	if (fine_m > 0) {
 		verts.resize(fine_base + fine_m * fine_m);
 		normals.resize(fine_base + fine_m * fine_m);
@@ -4346,7 +4350,8 @@ void GroundSurface3D::_build_mesh() {
 		for (int z = 0; z < fine_m; z++) {
 			for (int xi = 0; xi < fine_m; xi++) {
 				const int i = fine_base + z * fine_m + xi;
-				const Vector3 p(c[hole_lo] + xi * ring_s, 0.0f, c[hole_lo] + z * ring_s);
+				// On the grid's own lines its very coordinates: both grids' vertices meet there.
+				const Vector3 p(c[hole_lo + xi / fine_k] + (xi % fine_k) * ring_s, 0.0f, c[hole_lo + z / fine_k] + (z % fine_k) * ring_s);
 				verts.set(i, p);
 				normals.set(i, Vector3(0, 1, 0));
 				uvs.set(i, Vector2(p.x, p.z));
@@ -4433,6 +4438,9 @@ void GroundSurface3D::_build_mesh() {
 			} else if (in_z && xi == hole_hi) {
 				inner_side = 2;
 			}
+			if (by_tile && inner_side >= 0) {
+				continue; // with the tiles
+			}
 			if (inner_side < 0) {
 				add_tri(a, b, d);
 				add_tri(b, e, d);
@@ -4465,7 +4473,30 @@ void GroundSurface3D::_build_mesh() {
 			}
 		}
 	}
-	if (hole) {
+	if (by_tile) {
+		FineMesh &m = fine_mesh;
+		m.n = n;
+		m.lo = hole_lo;
+		m.hi = hole_hi;
+		m.k = fine_k;
+		m.m = fine_m;
+		m.base = fine_base;
+		m.coords = c;
+		m.tile_quads = MAX(1, (int)Math::round(FineMesh::TILE_SIZE / detail_spacing));
+		m.tiles = (hole_hi - hole_lo + m.tile_quads - 1) / m.tile_quads;
+		m.fine.resize(m.tiles * m.tiles);
+		m.until.resize(m.tiles * m.tiles);
+		for (uint32_t i = 0; i < m.fine.size(); i++) {
+			m.fine[i] = 1; // the most triangles it can have, so the buffer holds any mix
+			m.until[i] = 0.0;
+		}
+		m.fixed.resize(tri.size());
+		memcpy(m.fixed.ptr(), tri.ptr(), tri.size() * sizeof(int));
+		m.fixed_count = tri.size();
+		m.index_16 = verts.size() <= 65536;
+		_fine_tiles_triangles(tri);
+		m.count = tri.size();
+	} else if (hole) {
 		for (int z = 0; z < fine_m - 1; z++) {
 			for (int xi = 0; xi < fine_m - 1; xi++) {
 				const int a = fine(xi, z);
@@ -4501,12 +4532,255 @@ void GroundSurface3D::_build_mesh() {
 		arrays[Mesh::ARRAY_TEX_UV] = uvs;
 	}
 	arrays[Mesh::ARRAY_INDEX] = idx;
+	patch_triangles = idx.size() / 3;
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 	if (mesh_instance) {
 		mesh_instance->set_mesh(mesh);
 	}
 	mesh_dirty = false;
+}
+
+// The triangles of the middle of the patch: the fine grid's in the tiles marked fine, the coarse grid's in the rest and in
+// the quads round them, those next to a fine tile fanned to its vertices, so the two meet without cracks (the stitching
+// of Losasso and Hoppe's geometry clipmaps, SIGGRAPH 2004, chosen by content instead of by distance).
+void GroundSurface3D::_fine_tiles_triangles(LocalVector<int> &r_tri) const {
+	const FineMesh &m = fine_mesh;
+	const int quads = m.hi - m.lo;
+	auto is_fine = [&](int p_x, int p_z) { // quads from m.lo
+		return p_x >= 0 && p_z >= 0 && p_x < quads && p_z < quads && m.fine[(p_z / m.tile_quads) * m.tiles + p_x / m.tile_quads];
+	};
+	auto fine = [&](int p_x, int p_z) { return m.base + p_z * m.m + p_x; };
+	auto add = [&](int p_a, int p_b, int p_c) {
+		r_tri.push_back(p_a);
+		r_tri.push_back(p_b);
+		r_tri.push_back(p_c);
+	};
+	for (int z = -1; z <= quads; z++) {
+		for (int x = -1; x <= quads; x++) {
+			const bool outside = x < 0 || z < 0 || x == quads || z == quads;
+			if (is_fine(x, z)) {
+				continue; // below, tile by tile
+			}
+			if (outside && (x < 0 || x == quads) && (z < 0 || z == quads)) {
+				continue; // a corner of the ring round the tiles touches none: in the fixed part
+			}
+			const int a = (m.lo + z) * m.n + m.lo + x;
+			const int b = a + 1;
+			const int d = a + m.n;
+			const int e = d + 1;
+			const bool side[4] = { is_fine(x, z - 1), is_fine(x + 1, z), is_fine(x, z + 1), is_fine(x - 1, z) };
+			const int sides = side[0] + side[1] + side[2] + side[3];
+			if (sides == 0) {
+				add(a, b, d);
+				add(b, e, d);
+				continue;
+			}
+			// Each side's fine vertices, going round a, b, e, d.
+			const int fx = x * m.k;
+			const int fz = z * m.k;
+			auto on_side = [&](int p_side, int p_i) {
+				switch (p_side) {
+					case 0:
+						return fine(fx + p_i, fz);
+					case 1:
+						return fine(fx + m.k, fz + p_i);
+					case 2:
+						return fine(fx + m.k - p_i, fz + m.k);
+					default:
+						return fine(fx, fz + m.k - p_i);
+				}
+			};
+			const int corner[4] = { a, b, e, d };
+			if (sides == 1) {
+				const int s = side[0] ? 0 : (side[1] ? 1 : (side[2] ? 2 : 3));
+				const int far0 = corner[(s + 3) % 4]; // across from the side's start, then from its end
+				const int far1 = corner[(s + 2) % 4];
+				for (int i = 0; i < m.k / 2; i++) {
+					add(far0, on_side(s, i), on_side(s, i + 1));
+				}
+				add(far0, on_side(s, m.k / 2), far1);
+				for (int i = m.k / 2; i < m.k; i++) {
+					add(far1, on_side(s, i), on_side(s, i + 1));
+				}
+				continue;
+			}
+			const int middle = fine(fx + m.k / 2, fz + m.k / 2); // two sides or more: only ever inside
+			for (int s = 0; s < 4; s++) {
+				if (!side[s]) {
+					add(middle, corner[s], corner[(s + 1) % 4]);
+					continue;
+				}
+				for (int i = 0; i < m.k; i++) {
+					add(middle, on_side(s, i), on_side(s, i + 1));
+				}
+			}
+		}
+	}
+	const int span = m.tile_quads * m.k;
+	for (int tz = 0; tz < m.tiles; tz++) {
+		for (int tx = 0; tx < m.tiles; tx++) {
+			if (!m.fine[tz * m.tiles + tx]) {
+				continue;
+			}
+			for (int z = tz * span; z < MIN((tz + 1) * span, m.m - 1); z++) {
+				for (int x = tx * span; x < MIN((tx + 1) * span, m.m - 1); x++) {
+					const int a = fine(x, z);
+					add(a, a + 1, a + m.m);
+					add(a + 1, a + m.m + 1, a + m.m);
+				}
+			}
+		}
+	}
+}
+
+// Which square metres of the patch's middle need its fine triangles: those a print, a rut or water has marked, those with
+// wind ripples, and those steep enough for the landscape's ledges. A triangle there is a few pixels at a player's eye
+// height, and a graphics card shades at least four pixels for each: on bare ground the coarse grid draws the same
+// surface with a sixteenth of them. Setting ground/patch/fine_triangles_where_marked (on, read every frame).
+void GroundSurface3D::_update_fine_tiles() {
+	FineMesh &m = fine_mesh;
+	if (m.tiles == 0 || mesh.is_null() || mesh->get_surface_count() == 0) {
+		return;
+	}
+	const int count = m.tiles * m.tiles;
+	const double now = OS::get_singleton()->get_ticks_usec() / 1000000.0;
+	LocalVector<uint8_t> want;
+	want.resize(count);
+	const bool all = !GLOBAL_GET_CACHED(bool, "ground/patch/fine_triangles_where_marked");
+	for (uint8_t &w : want) {
+		w = all;
+	}
+	const Vector2 origin = center + Vector2(m.coords[m.lo], m.coords[m.lo]);
+	const float size = m.coords[MIN(m.lo + m.tile_quads, m.hi)] - m.coords[m.lo];
+	auto mark = [&](const Rect2 &p_rect) {
+		const int x0 = MAX((int)Math::floor((p_rect.position.x - origin.x) / size), 0);
+		const int z0 = MAX((int)Math::floor((p_rect.position.y - origin.y) / size), 0);
+		const int x1 = MIN((int)Math::floor((p_rect.position.x + p_rect.size.x - origin.x) / size), m.tiles - 1);
+		const int z1 = MIN((int)Math::floor((p_rect.position.y + p_rect.size.y - origin.y) / size), m.tiles - 1);
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				want[z * m.tiles + x] = 1;
+			}
+		}
+	};
+	// The tiles of a print field that the last read back found marked, and those stamped since. A texel's reach more: its
+	// value is blended into the next tile's first vertices.
+	auto mark_prints = [&](const GroundDeformField &p_field, const GroundDeformGPUHost &p_host, const Rect2 &p_but) {
+		const int nt = p_field.tiles();
+		const float side = GroundDeformField::TILE * p_field.texel();
+		const Vector2 at = p_field.rect().position;
+		for (int i = 0; i < nt * nt; i++) {
+			if (!p_field.tile_active[i] && !p_host.tile_marked(i, nt)) {
+				continue;
+			}
+			const Rect2 r = Rect2(at + Vector2(i % nt, i / nt) * side, Vector2(side, side)).grow(p_field.texel());
+			if (!p_but.has_area()) {
+				mark(r);
+				continue;
+			}
+			// Only outside p_but: the strips left of it, right of it, before it and behind it.
+			const Vector2 a = p_but.position;
+			const Vector2 b = p_but.get_end();
+			for (const Rect2 &strip : { Rect2(a.x - 1e3f, a.y - 1e3f, 1e3f, 3e3f), Rect2(b.x, a.y - 1e3f, 1e3f, 3e3f), Rect2(a.x, a.y - 1e3f, b.x - a.x, 1e3f), Rect2(a.x, b.y, b.x - a.x, 1e3f) }) {
+				const Rect2 part = r.intersection(strip);
+				if (part.has_area()) {
+					mark(part);
+				}
+			}
+		}
+	};
+	if (!all && is_near_active()) {
+		mark_prints(near_fld, near_host, Rect2());
+	}
+	if (!all && field.valid && _near_on() && field.texel() < detail_spacing - 1e-4f) {
+		// The main field shows where the near one fades into it, over its last metre (ground_deform_near_weight()); at the
+		// grid's own spacing its vertices hold all of it.
+		mark_prints(field, gpu_host, near_fld.valid ? near_fld.rect().grow(-1.0f) : Rect2());
+	}
+	if (!all && wind_ripples && ripples.valid && int(ripple_blocks.size()) == ripple_blocks_n * ripple_blocks_n) {
+		const float side = RIPPLE_BLOCK * ripples.cell;
+		for (int i = 0; i < ripple_blocks_n * ripple_blocks_n; i++) {
+			if (ripple_blocks[i]) {
+				mark(Rect2((Vector2(ripples.origin) + Vector2(i % ripple_blocks_n, i / ripple_blocks_n) * RIPPLE_BLOCK) * ripples.cell, Vector2(side, side)).grow(ripples.cell));
+			}
+		}
+	}
+	const Vector4 cliff = Landscape3D::get_last_cliff_relief();
+	const Vector4 bank = Landscape3D::get_last_bank_relief();
+	if (!all && ground_valid && (cliff.x > 0.0f || bank.x > 0.0f)) {
+		// Ledges start at a normal's y of 0.766 (tm_cl_weights()), filtered over 5.25 times their depth: from 0.8 on here.
+		const float reach = MAX(5.25f * MAX(cliff.x, bank.x), ground_spacing);
+		const float steepest = (1.0f / (0.8f * 0.8f) - 1.0f) * ground_spacing * ground_spacing;
+		const float width = size * m.tiles + 2.0f * reach;
+		const int x0 = MAX((int)Math::floor((origin.x - reach) / ground_spacing) - ground_origin.x, 0);
+		const int z0 = MAX((int)Math::floor((origin.y - reach) / ground_spacing) - ground_origin.y, 0);
+		const int x1 = MIN((int)Math::ceil((origin.x - reach + width) / ground_spacing) - ground_origin.x, ground_n - 2);
+		const int z1 = MIN((int)Math::ceil((origin.y - reach + width) / ground_spacing) - ground_origin.y, ground_n - 2);
+		for (int z = z0; z <= z1; z++) {
+			for (int x = x0; x <= x1; x++) {
+				const float *h = &ground[z * ground_n + x];
+				const float dx = MAX(Math::abs(h[1] - h[0]), Math::abs(h[ground_n + 1] - h[ground_n]));
+				const float dz = MAX(Math::abs(h[ground_n] - h[0]), Math::abs(h[ground_n + 1] - h[1]));
+				if (dx * dx + dz * dz > steepest) {
+					mark(Rect2(Vector2(ground_origin.x + x, ground_origin.y + z) * ground_spacing, Vector2(ground_spacing, ground_spacing)).grow(reach));
+				}
+			}
+		}
+	}
+	if (center != m.center) {
+		m.center = center; // the tiles are other ground now
+		for (double &u : m.until) {
+			u = 0.0;
+		}
+	}
+	bool same = m.written;
+	for (int i = 0; i < count; i++) {
+		if (want[i] && !all) {
+			m.until[i] = now + 1.0;
+		}
+		want[i] = want[i] || (!all && now < m.until[i]); // no flicker while a slope's last grains settle
+		same = same && want[i] == m.fine[i];
+		m.fine[i] = want[i];
+	}
+	if (same) {
+		return;
+	}
+	LocalVector<int> tri;
+	if (!m.written) {
+		tri = m.fixed; // from the start once: the renderer may have reordered the triangles it was given
+		m.fixed.clear();
+	}
+	const int first = m.written ? m.fixed_count : 0;
+	m.written = true;
+	_fine_tiles_triangles(tri);
+	m.count = first + tri.size();
+	const int stride = m.index_16 ? 2 : 4;
+	PackedByteArray data;
+	data.resize(tri.size() * stride);
+	if (m.index_16) {
+		uint16_t *w = reinterpret_cast<uint16_t *>(data.ptrw());
+		for (uint32_t i = 0; i < tri.size(); i++) {
+			w[i] = tri[i];
+		}
+	} else {
+		memcpy(data.ptrw(), tri.ptr(), data.size());
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	rs->mesh_surface_update_index_region(mesh->get_rid(), 0, first * stride, data);
+	rs->mesh_surface_set_index_count(mesh->get_rid(), 0, m.count);
+}
+
+int GroundSurface3D::get_fine_tile_count() const {
+	int count = 0;
+	for (uint8_t f : fine_mesh.fine) {
+		count += f;
+	}
+	return count;
+}
+
+int GroundSurface3D::get_patch_triangle_count() const {
+	return fine_mesh.tiles > 0 ? fine_mesh.count / 3 : patch_triangles;
 }
 
 void GroundSurface3D::_update_patch_material() {
@@ -7421,11 +7695,21 @@ void GroundSurface3D::_ripples_upload() {
 	if (all) {
 		memset(d, 0, ripple_map.size());
 	}
+	// Which blocks of the window show ripples: the ones that need the patch's fine triangles (_update_fine_tiles()).
+	ripple_blocks_n = (n + RIPPLE_BLOCK - 1) / RIPPLE_BLOCK;
+	ripple_blocks.resize(ripple_blocks_n * ripple_blocks_n);
+	memset(ripple_blocks.ptr(), 0, ripple_blocks.size());
+	const bool shows = (int)ripple_show.size() == nn;
 	for (int z = 0; z < n; z++) {
 		const float *h = &ripples.h[z * n];
+		const float *show = shows ? &ripple_show[z * n] : nullptr;
+		uint8_t *block = &ripple_blocks[(z / RIPPLE_BLOCK) * ripple_blocks_n];
 		float *o = d + z * w * 4;
 		for (int x = 0; x < n; x++) {
 			o[x * 4] = h[x];
+			if (show && Math::abs(h[x]) * show[x] > 1e-5f) {
+				block[x / RIPPLE_BLOCK] = 1;
+			}
 		}
 	}
 	const bool tile = (int)ripple_tile_slope.size() == nn * 2;
@@ -7947,6 +8231,7 @@ void GroundSurface3D::_notification(int p_what) {
 				_ripples_upload();
 			}
 			_update_patch_page_shader();
+			_update_fine_tiles();
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
 			const uint64_t t0 = OS::get_singleton()->get_ticks_usec();
@@ -11629,6 +11914,8 @@ void GroundSurface3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_lee_calm_ripples", "enabled"), &GroundSurface3D::set_lee_calm_ripples);
 	ClassDB::bind_method(D_METHOD("is_lee_calm_ripples"), &GroundSurface3D::is_lee_calm_ripples);
 	ClassDB::bind_method(D_METHOD("get_ripple_show_at", "position"), &GroundSurface3D::get_ripple_show_at);
+	ClassDB::bind_method(D_METHOD("get_fine_tile_count"), &GroundSurface3D::get_fine_tile_count);
+	ClassDB::bind_method(D_METHOD("get_patch_triangle_count"), &GroundSurface3D::get_patch_triangle_count);
 	ClassDB::bind_method(D_METHOD("add_scour", "position", "radius", "amount"), &GroundSurface3D::add_scour);
 	ClassDB::bind_method(D_METHOD("get_scour_at", "position"), &GroundSurface3D::get_scour_at);
 	ClassDB::bind_method(D_METHOD("clear_scours"), &GroundSurface3D::clear_scours);

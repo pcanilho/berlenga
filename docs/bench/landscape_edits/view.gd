@@ -222,11 +222,13 @@ func _initialize() -> void:
 			await process_frame
 	# --patch: the ground a character stands on (GroundSurface3D, 32 m round the camera), a dozen footprints ahead of it.
 	# --patch=coarse: with a sixteenth of its triangles, for a software driver (one thread runs its vertices).
+	# --patch=near: half as wide with its fine part 4 m instead of 8, 3 m ahead of the camera, prints 25 cm apart.
 	var prints: GroundSurface3D
 	if args.has("patch"):
 		var walker := Node3D.new()
 		world.add_child(walker)
-		walker.position = Vector3(eye.x, land.get_height(eye), eye.z)
+		var ahead := eye - Vector3(0, 0, 3.0 if args["patch"] == "near" else 0.0)
+		walker.position = Vector3(ahead.x, land.get_height(ahead), ahead.z)
 		prints = GroundSurface3D.new()
 		prints.light_budget = true
 		prints.keep_ruts = false
@@ -237,13 +239,19 @@ func _initialize() -> void:
 			prints.wind_ripples = false
 			prints.detail_spacing = 0.125
 			prints.outer_spacing = 0.5
+		elif args["patch"] == "near":
+			prints.deform_extent = 16.0
+			prints.deform_resolution = 256
+			prints.near_extent = 4.0
+			prints.near_resolution = 256
+			prints.wind_ripples = args.has("ripples")
 		world.add_child(prints)
 		prints.follow_target = prints.get_path_to(walker)
 		prints.height_source = prints.get_path_to(land)
 		for i in 8:
 			await physics_frame
 		for i in 12:
-			var step := eye + Vector3(0.12 if i % 2 == 0 else -0.12, 0, -2.0 - 0.7 * i)
+			var step := eye + Vector3(0.12 if i % 2 == 0 else -0.12, 0, -2.0 - (0.25 if args["patch"] == "near" else 0.7) * i)
 			prints.press(step, 0.13, land.get_height(step) - 0.06)
 			await physics_frame
 	print("crater centre projects to %s of %s" % [cam.unproject_position(at), get_root().get_visible_rect().size])
@@ -303,14 +311,14 @@ func _initialize() -> void:
 		get_root().get_texture().get_image().save_png("%s/sun_moving_%s.png" % [out, tag])
 		await _settle("sun still")
 		get_root().get_texture().get_image().save_png("%s/sun_still_%s.png" % [out, tag])
-	# --ab=setting,...: per setting under rendering/, the still view's GPU time with it on and off by turns, in one launch,
+	# --ab=setting,...: per setting under rendering/ (or ground/, named whole), the still view's GPU time with it on and off by turns, in one launch,
 	# and the pictures of the first two turns (ab_<setting>_<on|off>.png).
 	if args.has("ab"):
 		var rid := get_root().get_viewport_rid()
 		RenderingServer.viewport_set_measure_render_time(rid, true)
 		for name in String(args["ab"]).split(","):
-			var setting := "rendering/" + name
-			for turn in 4:
+			var setting: String = name if name.begins_with("ground/") else "rendering/" + name
+			for turn in int(args.get("ab-turns", "4")):
 				var on := turn % 2 == 0
 				ProjectSettings.set_setting(setting, on)
 				for i in 24: # reports settle, then the timings are the new shader's
@@ -322,6 +330,8 @@ func _initialize() -> void:
 				times.sort()
 				var stats := land.get_stats()
 				print("AB %s %s page=%d split=%d reports=%s median=%.1f min=%.1f ms" % [name, "on" if on else "off", stats["page_shader_draws"], stats["page_split_draws"], stats["page_reports"], times[5], times[0]])
+				if prints:
+					print("AB patch: %d triangles, %d fine tiles" % [prints.get_patch_triangle_count(), prints.get_fine_tile_count()])
 				if turn < 2:
 					get_root().get_texture().get_image().save_png("%s/ab_%s_%s.png" % [out, name.get_file(), "on" if on else "off"])
 			ProjectSettings.set_setting(setting, true)

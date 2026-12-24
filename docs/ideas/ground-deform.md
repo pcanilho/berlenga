@@ -200,3 +200,41 @@ reads faces texel by texel, kept re-cutting its own debris on the wider ramp (de
 wall's snow) and a narrow boot print came out shallow. At one texel the 0.7 m trench at 11 degrees wobbles 10 mm
 (from 30) at mid-depth; the snow surface's shader (65d0eab4) straightens the lip and foot it draws.
 Snow bench: `--view=strata --trench-yaw=11 --strata-texel=0.0625` (`--trench-probe`, TRENCH_LEVEL=0.1 for the lip).
+
+## Fine triangles where marked (24 Dec 2026)
+
+The middle 8 m of the patch is drawn at the near field's own texel, 1.56 cm: 524,288 of its 787,968 triangles. At a
+player's eye height, at 1080p, half of those cover fewer than 4.5 pixels. A graphics card shades whole 2 x 2 quads, so
+each pixel shown there was shaded 2.1 times, against 1.3 for the landscape's own ground (lane counts on a software
+driver at 960 x 540, where the triangles are smaller still; no graphics card timed yet). They also go through every
+pass: depth, colour and its splits, the sun's shadows, motion.
+
+What others do, newest first. Hable (SIGGRAPH 2026 Advances, "Adaptive Tessellation and Subdivision",
+https://advances.realtimerendering.com/s2026/content/Adaptive%20Tessellation%20and%20Subdivision_7.pdf) picks each edge's
+density by the error the coarse edge leaves, not by its length on screen, and needs 46,500 triangles where an even
+grid as close needs 560,100. Epic's advice for Nanite tessellation (forum, September 2025,
+https://forums.unrealengine.com/t/nanite-tessellation-usage-recommendation/2663223) is to look for overdraw and to raise
+the dicing rate to 3 or 4 pixels. Losasso and Hoppe (SIGGRAPH 2004, geometry clipmaps) stitch a fine grid to a coarse
+one with triangles from the coarse side only.
+
+Here the error is known without measuring it: the ground between two vertices of the 6.25 cm grid is a straight line of
+the same height map, except where something finer lies on it. So the patch's fine part is drawn a square metre at a time,
+the near field's own tiles, and a tile is fine only with one of these on it:
+
+- a print, a rut or water: the near field's tile is active, or was stamped in the last 1.5 s (the read back of which
+  tiles hold anything is some frames old); in the near field's last metre, where it fades into the main one, the main
+  field's tiles too if that field is finer than the grid;
+- wind ripples that show, by blocks of 16 cells;
+- ground steep enough for the landscape's ledges (a normal's y under 0.80; ledges start at 0.766), when cliff or bank
+  relief is on, as far round as the relief is filtered.
+
+A tile stays fine for a second after that. The rest is the coarse grid, a sixteenth of the triangles, and the coarse
+quads next to a fine tile are fanned to the fine vertices on their edge, so the two share every vertex and no crack can
+open. The vertices never change; only the end of the index buffer is written again, when the set of tiles changes
+(`RenderingServer.mesh_surface_set_index_count()` draws the part of the buffer in use). A patch over an opening in the
+ground stays fine throughout.
+
+Setting `ground/patch/fine_triangles_where_marked` (on, read every frame). `GroundSurface3D.get_patch_triangle_count()`
+and `get_fine_tile_count()` tell what is drawn. Test: `docs/bench/landscape_edits/patch_tiles_test.gd` (every inside edge
+has a triangle on both sides, bare, with prints in one tile, across four and at the rim, and on a crater's wall).
+Pictures: `view.gd --raster --patch --ab=ground/patch/fine_triangles_where_marked`.

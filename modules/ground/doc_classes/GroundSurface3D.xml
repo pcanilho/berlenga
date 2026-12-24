@@ -212,6 +212,12 @@
 				The length of mat [param mat] that carries a wheel's load into the soil, in metres: a beam on an elastic foundation spreads a load over about pi / lambda, so a stiff log spreads it along its whole length and a thin branch only locally.
 			</description>
 		</method>
+		<method name="get_patch_triangle_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				The number of triangles the patch around the center is drawn with now.
+			</description>
+		</method>
 		<method name="get_plant_mud_at" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="position" type="Vector3" />
@@ -347,6 +353,12 @@
 			<return type="float" />
 			<description>
 				Silt and ash laid by floodwater and rivers since the start (kg/m2, summed over the 1 m points it fell on).
+			</description>
+		</method>
+		<method name="get_fine_tile_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				How many tiles (a square metre each) in the middle of the patch are drawn with its fine triangles now: those a print, a rut, water, wind ripples or rock ledges are on. See the project setting [member ProjectSettings.ground/patch/fine_triangles_where_marked].
 			</description>
 		</method>
 		<method name="get_footing_at" qualifiers="const">

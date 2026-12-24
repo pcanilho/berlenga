@@ -584,6 +584,9 @@ private:
 	bool ripple_heights_dirty = false; // only its heights changed
 	bool ripple_published = false;
 	double ripple_mask_accum = 1e9;
+	static constexpr int RIPPLE_BLOCK = 16; // cells
+	int ripple_blocks_n = 0;
+	LocalVector<uint8_t> ripple_blocks; // per block of the window: ripples show there
 	LocalVector<float> ripple_show; // sand share the ripples show on (the texture's second channel)
 	// Far ripples: past the window the grown field (periodic) shades the rest of the patch as a normal. The
 	// ripple map carries, under the window's rows, the sand share over the patch and a row of numbers, so the
@@ -989,6 +992,31 @@ private:
 	RID patch_page; // what the colour pass draws the patch with besides patch_material (_update_patch_page_shader)
 	RID patch_pick;
 	void _update_patch_page_shader();
+	// The middle of the patch, whose fine triangles are drawn a tile at a time where something needs them.
+	struct FineMesh {
+		static constexpr float TILE_SIZE = 1.0f; // m, as the near field's own tiles
+		int n = 0; // the grid's vertices a side
+		int lo = 0; // the grid's lines round the fine part
+		int hi = 0;
+		int k = 0; // fine quads to a grid quad
+		int m = 0; // the fine part's vertices a side
+		int base = 0; // its first vertex
+		int tile_quads = 0; // the grid's quads to a tile
+		int tiles = 0; // tiles a side; 0: every fine triangle is drawn
+		bool index_16 = false;
+		bool written = false; // the index buffer holds this struct's order
+		int fixed_count = 0; // indices of the rest of the patch, first in the buffer
+		int count = 0; // indices drawn
+		Vector2 center;
+		LocalVector<float> coords;
+		LocalVector<int> fixed; // until written
+		LocalVector<uint8_t> fine; // per tile
+		LocalVector<double> until; // per tile: fine until then (s)
+	};
+	FineMesh fine_mesh;
+	int patch_triangles = 0;
+	void _fine_tiles_triangles(LocalVector<int> &r_tri) const;
+	void _update_fine_tiles();
 	double cells_accum = 0.0;
 	double age_accum = 0.0;
 	double step_msec = 0.0;
@@ -1249,6 +1277,8 @@ public:
 	}
 	bool is_lee_calm_ripples() const { return lee_calm_ripples; }
 	float get_ripple_show_at(const Vector3 &p_position) const;
+	int get_fine_tile_count() const;
+	int get_patch_triangle_count() const;
 	// A dust devil's foot sweeps the ripples off a disc (Reiss et al. 2011): p_amount of the ripples gone at its middle,
 	// fading over its outer 30%. Saltation rebuilds them over some ten minutes of a 10 m/s wind.
 	void add_scour(const Vector3 &p_position, float p_radius, float p_amount);
