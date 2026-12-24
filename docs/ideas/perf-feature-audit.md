@@ -33,6 +33,16 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |
 
+Processor work has its own lines after the timed frames, `WORLD_STEP …`, with what the leaves', seeds' and river lookups'
+speed-ups did over those frames:
+
+| Count | Healthy | Broken when |
+|---|---|---|
+| `moves` against `physics_steps` | moves at most the frames, steps above it on slow frames | equal on frames of several steps |
+| `together` against `groups` (leaves) | near 4 leaves a group, `lanes` SSE or NEON | near 1, `lanes=none`, or many `alone` with no fire |
+| `rivers` against `with_outline` | equal | below: such a river searches its curve for every place |
+| `refused` of `lookups_per_frame` | most, and `searched` little above `found` | searched far above found, away from water |
+
 The radiance cache's two shares come from a sample of its table; they show that it is learning, not how many paths end in it.
 
 ## Works, measured

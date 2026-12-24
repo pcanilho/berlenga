@@ -2698,7 +2698,10 @@ void PhysXRiver3D::_build() {
 // stretch, |rel . side| <= half there, and q - c square to the curve (or in a bend's wedge between two such planes). In
 // plan, with d the angle between the curve and the section's own tangent and S the curve's slope, that leaves q at most
 // half + (|dy| S + half sin d) / cos d from c. Each is taken at every point where either the curve or the sections turn,
-// between which they run straight, so the bound holds everywhere; where cos d is small the stretch refuses nothing.
+// between which they run straight, so the bound holds everywhere. In a turn sharper than that (cos d small: the curve all
+// but doubles back between two sections) the plane through c runs along the river, not across it, and the answer was yes
+// however far off q lay. There _locate_compute() keeps to places about half a width along the section too (Reach::along),
+// which bounds q - c by the same two lengths.
 void PhysXRiver3D::_reach_of(ReadBuild &r_build) {
 	const LocalVector<Section> &secs = r_build.sections;
 	const int count = int(secs.size());
@@ -2711,6 +2714,8 @@ void PhysXRiver3D::_reach_of(ReadBuild &r_build) {
 		r_build.reach.base = INFINITY;
 		return;
 	}
+	r_build.ends[0] = points[0];
+	r_build.ends[1] = points[points.size() - 1];
 	struct Stretch {
 		float half = 0.0f;
 		float apart = 0.0f; // the curve from the sections' centres
@@ -2776,7 +2781,13 @@ void PhysXRiver3D::_reach_of(ReadBuild &r_build) {
 			}
 			r.base += 0.01f + 1e-5f * (r.base + MAX(MAX(Math::abs(r.x0), Math::abs(r.x1)), MAX(Math::abs(r.z0), Math::abs(r.z1)))); // rounding
 		} else {
-			r.base = INFINITY;
+			r.along = st.half + 0.5f * ds;
+			r.rise = st.slope;
+			r.base = st.half + r.along + st.apart;
+			if (k == 0 || k == stretches.size() - 1) {
+				r.base += 0.5f * ds;
+			}
+			r.base += 0.01f + 1e-5f * (r.base + MAX(MAX(Math::abs(r.x0), Math::abs(r.x1)), MAX(Math::abs(r.z0), Math::abs(r.z1)))); // rounding
 		}
 		whole.x0 = MIN(whole.x0, r.x0);
 		whole.x1 = MAX(whole.x1, r.x1);
@@ -2794,8 +2805,12 @@ bool PhysXRiver3D::_may_hold(const ReadBuild &p_build, const Vector3 &p_local) {
 	if (!p_build.reach.holds(x, y, z)) {
 		return false;
 	}
+	// A steep stretch reaches far over the places below it, but the river's foot is nearer to most of those: the stretch
+	// that answers holds the nearest point of the whole curve, so one farther off than either end of the river does not.
+	const float end = float(MIN(p_local.distance_squared_to(p_build.ends[0]), p_local.distance_squared_to(p_build.ends[1])));
+	const float nearest = end * 1.0002f + 0.01f; // rounding
 	for (const Reach &r : p_build.reaches) {
-		if (r.holds(x, y, z)) {
+		if (r.holds(x, y, z) && !(r.distance_squared(x, y, z) > nearest)) {
 			return true;
 		}
 	}
@@ -5210,6 +5225,12 @@ bool PhysXRiver3D::_locate_compute(const ReadBuild &p_build, const Vector3 &p_lo
 	const float half = 0.5f * Math::lerp(a.width, b.width, t) + p_build.bank_margin;
 	if (Math::abs(n) > half) {
 		return false;
+	}
+	if (!p_build.reaches.is_empty()) {
+		const Reach &r = p_build.reaches[i / REACH_SECTIONS];
+		if (Math::abs(along) > r.along + r.rise * r.off_level(float(local.y))) {
+			return false; // in a sharp turn, off along the section and not in the water
+		}
 	}
 	r_section = i;
 	r_t = t;
