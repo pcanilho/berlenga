@@ -102,6 +102,9 @@
 		<member name="max_seeds" type="int" setter="set_max_seeds" getter="get_max_seeds" default="1500">
 			Seeds kept at once; the oldest slot is reused.
 		</member>
+		<member name="min_pixels" type="float" setter="set_min_pixels" getter="get_min_pixels" default="1.0">
+			A seed that looks under two of these many pixels of the 3D render across is drawn about one and a half of them wide, and fewer such seeds, so that together they cover as much of the picture. Its hairs would fall between the pixels' centres and come and go. [code]0[/code] draws every seed as it is.
+		</member>
 		<member name="range" type="float" setter="set_range" getter="get_range" default="40.0">
 			Metres round the camera in which heads loose seeds; seeds past 1.5 times it are dropped.
 		</member>

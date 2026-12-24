@@ -286,6 +286,8 @@ about 9 m/s, and moves a leaf's tip by millimetres and its edges by about a cent
   from the rest mesh (`rt_vertex_static`). Rigged trees are captured when their bones move
   (`rt_vertex_frozen`), as with the plain material, never because TIME moved: recapturing a
   20-million-triangle open-grown oak crown every frame ran the cloud out of memory.
+  A hit skips the flutter (24 Dec 2026): it had moved only `VERTEX` in `fragment()`, off the triangle the ray met, and
+  the wind it reads was 15% of the leaf's hit shader and 23% of its memory reads.
 - At rest the material is pixel-identical to the plain one in raster (mean difference 0.000002)
   and in the path tracer.
 - Climber leaves flutter too; needles do not.

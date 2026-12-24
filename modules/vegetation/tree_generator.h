@@ -326,6 +326,7 @@ private:
 			ROLE_ALL,
 			ROLE_RELIEF,
 			ROLE_PLAIN,
+			ROLE_SPRAYED, // A thin shoot inside its own needle sprays, whose image shows the twig too.
 		};
 		LocalVector<uint8_t> part_role;
 		uint8_t role = ROLE_ALL;
@@ -504,6 +505,7 @@ private:
 	static constexpr int SHOOT_LENGTHS = 2;
 	static constexpr int SHOOT_MIN_NODES = 1000; // Leafy shoots below which a tree grows its own (saplings).
 	Ref<Material> _flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const;
+	bool _leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const;
 	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base, bool p_parts = false);
 	Ref<Texture2D> lichen_texture;
 	Ref<Texture2D> _lichen_texture();

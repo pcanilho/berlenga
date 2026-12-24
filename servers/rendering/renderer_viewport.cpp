@@ -239,7 +239,8 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			// Dynamic resolution on the Mobile renderer (docs/ideas/mobile-thermal-scaling.md) shrinks the render size
 			// under a spatial upscaler that reads a part of its input (FSR 1, GSR 1): kept at scale 1, and skipped by the
 			// post-process pass while the render size is the output size.
-			const bool mobile_dynres = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") && upscaler_available &&
+			p_viewport->dynres_configured = GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution");
+			const bool mobile_dynres = p_viewport->dynres_configured && upscaler_available &&
 					(scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR) &&
 					OS::get_singleton()->get_current_rendering_method() == "mobile";
 			if (!mobile_dynres && (!upscaler_available || (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_SPATIAL)) && scaling_3d_scale >= (1.0 - EPSILON) && scaling_3d_scale <= (1.0 + EPSILON)) {
@@ -665,6 +666,12 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 			p_viewport->dlss_path_traced = path_traced;
 			_configure_3d_render_buffers(p_viewport);
 		}
+	}
+	if ((p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_GSR) &&
+			p_viewport->dynres_configured != GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) {
+		// Switched while the game runs (a settings menu, a hot phone's quality step): at 3D scale 1 the buffers keep the
+		// spatial upscaler only for dynamic resolution.
+		_configure_3d_render_buffers(p_viewport);
 	}
 	bool headset_shows_part = false;
 #ifndef XR_DISABLED

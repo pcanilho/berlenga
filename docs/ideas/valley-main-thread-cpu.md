@@ -464,3 +464,37 @@ Checked with the old and the new step run on the same seeds in the valley, 2.6 m
 rest, turn and the random state are bit-identical. Cloud CPU, ms a step: 1,280 aloft 25.2 to 2.6, 255 aloft 6.6 to 1.0,
 800 lying 0.84 to 0.41. Whether the seeds are all of the slope's growth on the 4090 waits for its next slope launch,
 which names the time of each node.
+
+## Snow and the cliff kit's recess (24 December 2026)
+
+With rocks on, SnowCover3D asked the rock field for the recess behind the cliff pillars at a sixteenth of its cells
+(4,096 points) on every update, twice a second, in July too. Each point looks up nine squares of the kit and tests
+their boxes: 3 to 10 ms on a cloud core, on the main thread. The answer depends on the point and the kit alone, and
+WorldGround already says when the kit changes (recess_changed, which the drawn landscape listens to).
+
+So each cell keeps the height its recess was read at, and is read again when that height differs (edited ground, water
+over the bed), when recess_changed covers it, or when it enters the square. A producer still waiting for its ground
+(contract_recess_ready), one whose ground was freed, and a scripted one are swept as before
+(WorldGround.is_recess_settled). docs/bench/snow/recess_test.gd changes the rocks and their terrain under the snow.
+
+Checked in the valley against a full read of each swept row: 1,920 rows, no cell different, 0.01 ms an update.
+
+## Rivers say no at once (24 December 2026)
+
+The seeds' step still read 8 to 25 ms on a cloud core with 1,000 to 1,500 aloft, and the workers were not the reason.
+Asking each producer on its own: the sea and three lakes 0.06 us a place each, the falls, the data map and the ground 0.03
+together, and the thirteen rivers 18.3. A river searches its whole curve for the nearest point before it can tell that
+the place is not in it, and every place in the valley is asked of every river: by seeds, leaves, spray, snow, plants
+and bodies.
+
+The cure is the oldest one, a bounding volume tested first, as every ray tracer and physics broad phase does. The
+difficulty is that a river's answer is not simply "within half its width": the nearest point is found in space and the
+width measured in plan, so high above a steep reach it answers for places some way along the stream. The bound follows
+from that geometry. With S the curve's slope, d the angle between the curve and the section's own tangent, and dy the
+height above it, a place the river accepts lies within half + (|dy| S + half sin d) / cos d of the nearest point, in
+plan. `PhysXRiver3D::_reach_of()` takes the worst of each over every sixteen sections, exactly, at each point where the
+curve or the sections turn, and keeps one box for each stretch and one for the whole river.
+
+Checked beside the full search at 500,000 places round 24 rivers from nearly flat to steeper than 45 degrees: none refused
+that the search accepts. `docs/bench/river/reach_test.gd` repeats the check against its own search and fails when the
+height term is left out.

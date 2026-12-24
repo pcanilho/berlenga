@@ -52,6 +52,7 @@ public:
 	static constexpr float RELIEF_RANGE = 0.5f; // metres the relief's 0..1 spans (TerrainMaterial3D decodes the same)
 	static constexpr int ATLASES = 8; // what the shader reads (see frame()'s table); the last the relief (BC4)
 	static constexpr int RELIEF_ATLAS = 7;
+	static constexpr int COMPACT_ATLASES = 5; // the Mobile renderer's
 	static constexpr int SIDES = 4; // side pages: +x, -x, +z, -z
 	static constexpr int SIDE_HASH = 64; // the side pages' hash table, SIDE_HASH^2 entries
 	static constexpr int SIDE_PROBES = 8;
@@ -64,6 +65,8 @@ public:
 	void release(Ref<TerrainVirtualTextureGPU> p_self);
 	void sun_read(Ref<TerrainVirtualTextureGPU> p_self, RID p_scenario);
 	bool is_created() const { return created.is_set(); }
+	// Written once, before created is set.
+	String get_page_format() const { return !is_created() ? "" : (!rd_compressed ? "RGBA8" : (phone_blocks ? "ASTC" : "BC")); }
 	Vector3 get_sun(); // any thread: the direction toward the sun a frame or two ago, zero without one
 
 private:
@@ -78,6 +81,19 @@ private:
 	RID rd_levels; // RGBA32F MAX_LEVELS x 1: xy the window's origin (m), z the page size (m), w 1 when present
 	RID tex_atlas[ATLASES];
 	bool rd_compressed = false;
+	// The Mobile renderer's layout: four bake layers in five atlases, no relief (docs/ideas/terrain-virtual-texture.md,
+	// "Pages on phones"). TerrainMaterial3D packs and reads the same under CURRENT_RENDERER == RENDERER_MOBILE.
+	bool compact = false;
+	int _layers() const { return compact ? LAYERS : PAGE_LAYERS; }
+	int _atlases() const { return compact ? COMPACT_ATLASES : ATLASES; }
+	// ASTC and EAC (terrain_page_blocks.h), where the GPU has them and no BC.
+	bool phone_blocks = false;
+	RID pb_shader[2]; // ASTC, EAC
+	RID pb_pipeline[2];
+	RID pb_set[2][COMPACT_ATLASES]; // per mip: the atlas's layer -> its bc_out
+	bool _phone_blocks_init(RenderingDevice *p_rd);
+	void _phone_blocks_page(RenderingDevice *p_rd, const Vector3 &p_to);
+	void _half_mips(RenderingDevice *p_rd, int64_t p_list); // p_list: a RenderingDevice::ComputeListID
 	// GPU block compression (betsy, Godot's own importer shaders: BC1 colour, BC4 channels, stitched into BC3 / BC5).
 	RID bc_shader[3]; // BC1, BC4, stitch
 	RID bc_pipeline[3];
@@ -86,7 +102,7 @@ private:
 	// Per size: [0] the slot, [1] its second mip (the 2x2 box average, half the size).
 	RID bc_tmp[2][ATLASES][2]; // per mip and atlas: RG32UI, a block per texel
 	RID bc_out[2][ATLASES]; // RGBA32UI, the stitched 16-byte blocks
-	RID bc_set_bc1[2]; // scratch 0 -> atlas 0's tmp 0
+	RID bc_set_bc1[2][ATLASES]; // a colour atlas's layer -> its tmp 0
 	RID bc_set_bc4[2][ATLASES][2]; // the atlas's layer -> its tmp j
 	RID bc_set_stitch[2][ATLASES]; // the atlas's tmps in block order -> its out
 	bool _bc_init(RenderingDevice *p_rd);
@@ -436,6 +452,8 @@ public:
 	int get_baked_last_frame() const { return baked_last_frame; }
 	int get_wanted_count() const { return wanted_last_frame; }
 	int get_capacity() const { return atlas_pages * atlas_pages; }
+	// What the atlases hold: "BC", "ASTC" (with EAC) or "RGBA8"; empty until is_ready().
+	String get_page_format() const { return gpu->get_page_format(); }
 	// Of the pixels that asked for a page in the last readback, the share whose page was held (0..1); -1 while no
 	// view asks.
 	// The ground reports that came back this frame (TerrainMaterial3D tm_vt_report): a 16 m cell of the world's plan and

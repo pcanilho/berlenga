@@ -618,17 +618,22 @@ void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const P
 	RENDER_TIMESTAMP("< Street water");
 }
 
-// The maps of resolutions before, once map shows p_shown: freed earlier, they would take its texture with them.
+// Frees the maps older than p_shown once map shows that one: freed earlier, they would take its texture with them. A newer
+// one stays, as the main thread may be about to show it.
 void StreetWater3D::_rt_free_old_maps(RID p_shown) {
 	RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
-	for (uint32_t i = 0; rd && i < old_maps.size();) {
-		if (old_maps[i] == p_shown) {
-			i++; // The resolution changed again meanwhile.
-			continue;
-		}
-		rd->free_rid(old_maps[i]);
-		old_maps.remove_at_unordered(i);
+	const int64_t at = old_maps.find(p_shown);
+	if (!rd || (at < 0 && p_shown != tex_map)) {
+		return;
 	}
+	const uint32_t older = at < 0 ? old_maps.size() : uint32_t(at);
+	for (uint32_t i = 0; i < older; i++) {
+		rd->free_rid(old_maps[i]);
+	}
+	for (uint32_t i = older; i < old_maps.size(); i++) {
+		old_maps[i - older] = old_maps[i];
+	}
+	old_maps.resize(old_maps.size() - older);
 }
 
 void StreetWater3D::_rt_free() {
@@ -636,7 +641,7 @@ void StreetWater3D::_rt_free() {
 	if (!rd) {
 		return;
 	}
-	_rt_free_old_maps(RID());
+	_rt_free_old_maps(tex_map);
 	for (RID *r : { &buf_state, &buf_flux, &tex_map, &buf_items, &buf_load }) {
 		if (r->is_valid()) {
 			rd->free_rid(*r);

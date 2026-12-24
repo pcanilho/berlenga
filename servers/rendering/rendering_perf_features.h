@@ -57,6 +57,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_VISIBLE_RECORD_FILTER,
 	PERF_MOTION_IN_PREPASS, // Moving surfaces whose motion vectors the depth prepass writes, for every record it draws.
 	PERF_MOTION_IN_COLOR, // Those the colour pass writes them for, for the records that show.
+	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
 	PERF_SHADOW_VIEWS, // Sun cascades drawn.
 	PERF_SHADOW_VIEWS_MASKED, // Of those, drawn without the casters nothing seen receives.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
@@ -122,6 +123,7 @@ inline Dictionary perf_features_get() {
 		"visible_record_filter",
 		"motion_in_prepass",
 		"motion_in_color",
+		"resolved_multimeshes",
 		"shadow_views",
 		"shadow_views_masked",
 		"sky_compute",

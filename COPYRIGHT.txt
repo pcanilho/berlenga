@@ -464,6 +464,7 @@ Files: modules/color_grade/*
  scene/resources/3d/hair_groom.h
  drivers/streamline/nvidia_driver_profile.cpp
  drivers/streamline/nvidia_driver_profile.h
+ servers/rendering/renderer_rd/forward_clustered/render_compute_raster.cpp
  servers/rendering/renderer_rd/forward_clustered/render_raytracing_omm.cpp
  servers/rendering/renderer_rd/forward_clustered/render_raytracing_persistent.h
  servers/rendering/renderer_rd/forward_clustered/render_raytracing_volumes.cpp

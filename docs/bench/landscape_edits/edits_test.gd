@@ -169,6 +169,7 @@ func _initialize() -> void:
 	await process_frame
 	var patch_code := patch_copy.shader.code
 	check(patch_code.contains("tm_patch_touched(wp.xz)") and patch_code.contains("if (RAY_CHEAP_HIT || !ground_deform_patch"), "the ground round a character reads pages where nothing marked it")
+	check(patch_copy.get_page_material(false).is_valid() and patch_copy.get_page_pick_material().is_valid(), "in raster it has a page shader and a pick of its own")
 	var target := Node3D.new()
 	world.add_child(target)
 	land.collision_target = land.get_path_to(target)
