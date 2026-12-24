@@ -2291,7 +2291,28 @@ float rt_specular_filtered_roughness(HitData h, float p_roughness) {
 	return sqrt(sqrt(a2));
 }
 
+#ifdef RT_HIT_WORK
+// BERLENGA_PT_HIT_WORK (environment, read at startup), timing only: the closest hit cut short, so that the difference
+// between two launches is the cost of the part between them, registers included, as everything after is compiled out.
+// 1: the hit's distance, 2: and its geometry, 3: and its material; each ends the path, so only camera rays are traced.
+// 4: a full path over plain grey surfaces, the material's code and lobes gone.
+void rt_hit_work_end(vec3 p_shown) {
+	PathState ps = path_unpack(payload);
+	ps.hit_t = gl_HitTEXT;
+	ps.radiance += ps.throughput * max(p_shown, vec3(0.0));
+	ps.packed_bounces_flags = set_path_terminated(ps.packed_bounces_flags);
+	path_pack(payload, ps);
+}
+#endif
+
 void shade_and_bounce(HitData h, MaterialResult m) {
+#if defined(RT_HIT_WORK) && RT_HIT_WORK == 3
+	rt_hit_work_end((m.albedo + m.emissive + m.backlight) * (0.6 + 0.4 * m.normal.y) + vec3(m.roughness + m.metalness + m.specular) * 0.01);
+	return;
+#elif defined(RT_HIT_WORK) && RT_HIT_WORK == 4
+	m = default_material_result(h.geometry_normal);
+	m.albedo = vec3(0.4);
+#endif
 	// Any-hit already rejected alpha-scissored texels.
 	m.alpha = rt_entry_alpha(rt_entry_material(h.geometry_idx), m.alpha, 0.0);
 #ifdef RT_DEBUG_ENABLED

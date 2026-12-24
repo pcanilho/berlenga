@@ -1848,6 +1848,10 @@ struct RTViewportState {
 	// grid point nearest the camera on a grid of rendering/pathtracing/relative_origin_grid metres
 	// (x and z). It moves only when the camera is 3/4 of a cell away. Zero when the setting is 0.
 	Vector3 rt_origin;
+	// The first directional light with a shadow, for BERLENGA_PT_RAY_COST (render_raytracing_ray_cost.h).
+	Vector3 first_sun_direction; // towards it, zero without one
+	float first_sun_radius = 0.0f; // radians
+	uint8_t first_sun_mask = 0;
 	bool rt_origin_valid = false;
 
 	// Off-screen cull band of MultiMeshes with multimesh_set_rt_offscreen_cull(): the camera frustum's side planes

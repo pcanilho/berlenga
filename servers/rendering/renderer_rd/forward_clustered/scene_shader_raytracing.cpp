@@ -4229,6 +4229,12 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_RADIANCE_OPAQUE\n";
 		WARN_PRINT("BERLENGA_RT_RADIANCE_OPAQUE=1: camera and bounce rays run no any-hit; cut-outs are drawn solid (timing only).");
 	}
+	// BERLENGA_PT_HIT_WORK=1 to 4 (environment, read at startup), timing only: how much of a surface's work the closest
+	// hit does, to split its cost (docs/ideas/pt-ray-cost.md, raytracing_closest_hit_common_inc.glsl).
+	if (const int64_t hit_work = OS::get_singleton()->get_environment("BERLENGA_PT_HIT_WORK").strip_edges().to_int(); hit_work >= 1 && hit_work <= 4) {
+		defines += vformat("\n#define RT_HIT_WORK %d\n", hit_work);
+		WARN_PRINT(vformat("BERLENGA_PT_HIT_WORK=%d: surfaces are shaded in part only (timing only).", hit_work));
+	}
 	// Shader execution reordering through NVIDIA's extension where the device has it (the SER variants only read it).
 	// The 4090 (driver 621.47) lost the device on the EXT path with rays hitting dense strand hair; NV is the path
 	// NVIDIA's titles ship on. BERLENGA_PT_SER_EXTENSION=ext keeps the EXT one for an A/B.

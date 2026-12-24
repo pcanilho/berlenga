@@ -5006,6 +5006,10 @@ void rt_closest_hit_main() {
 #else
 void main() {
 #endif
+#if defined(RT_HIT_WORK) && RT_HIT_WORK == 1
+	rt_hit_work_end(vec3(1.0 / (1.0 + gl_HitTEXT)));
+	return;
+#endif
 #ifdef RT_REST_VARIANTS
 #ifndef RT_STAGE_SHADE
 	rt_rest_load_hit();
@@ -5051,6 +5055,10 @@ void main() {
 		return;
 	}
 	rt_triangle_shape(h);
+#if defined(RT_HIT_WORK) && RT_HIT_WORK == 2
+	rt_hit_work_end(abs(h.geometry_normal) * (0.5 + 0.5 * fract(vec3(h.uv, h.uv2.x))) + abs(h.tangent) * 0.1 + h.color.rgb * 0.1);
+	return;
+#endif
 
 #ifdef RT_CUSTOM_HIT_GROUP
 	uint rt_geometry_idx = h.geometry_idx;
