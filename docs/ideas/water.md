@@ -4636,8 +4636,9 @@ mixed straight to white, its normal had no detail, and it stopped dead on the li
 - The foam trailing behind the bore is counted back from the crest. It was counted from the phase's zero, but a steep
   front puts the crest up to 0.4 of a wave ahead of that: clear water behind the bore, then foam from a hard line. Its
   fall-off is gentler behind steep fronts (3 a wave, not 5), so it reaches as far as it did.
-- The end tapers where fronts meet. Along one front |grad phase| = k(h) (the eikonal equation); where two meet it is
-  less, so the throw scales by smoothstep(0.6, 0.9, |grad phase| / k), k from Eckart's explicit dispersion relation.
+- The end where two fronts meet needs nothing of its own. The straight cut went once the fronts round into each other (see
+  "Fronts that cross behind a pier"). A taper by |grad phase| / k was tried and taken out: it reached 0 of 23,063 slices of
+  the lip in the harbour.
 
 The shape itself is still the measured one above (Erinin, Liu, Wang and Duncan 2023). No newer talk on drawing a
 plunging lip was found than those already listed.
