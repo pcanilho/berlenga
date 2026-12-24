@@ -349,6 +349,16 @@ BERLENGA_GPU_WAIT_MS long (default 2). SLOW TICK lines then add, per slow node, 
 waits, and the step's slowest server calls with counts. Frame pacing (the wait at the start of each frame) is not
 counted: that is the GPU setting the frame, not a stall.
 
+Added 24 Dec, for long frames whose cost wanders from node to node (the valley on foot):
+- Either variable turns the trace on. BERLENGA_GPU_WAIT_MS set alone was ignored without a word before.
+- "QUEUED CALL <ms>: <server call>, run by <server call>, <thread> thread": a call another thread queued ran inside this
+  one. The first server call after it pays for it, so a cheap getter could look slow. Printed from BERLENGA_GPU_WAIT_MS up;
+  GPU waits in it are named after the queued call too.
+- "UPLOADS <MB> in a frame: [<server call> in <node> <MB>]": what went through the upload ring, from 8 MB a frame. Large
+  frames there make a later, small update wait for the card, and only that one shows as a GPU WAIT.
+- BERLENGA_FRAME_CPU_STATS and BERLENGA_FRAME_CPU_LONG_MS name the two passes after the draw: "who waited for the frame"
+  (listeners of frame_post_draw and coroutines) and "the frame's times and memory".
+
 Fixes by cause, as shipped engines do them:
 - Readback: request it and use it frames later (RenderingDevice buffer_get_data_async / texture_get_data_async, as
   WaterSolverGPU's shared path does; D3D12 readback heaps behind a fence, Microsoft, "Fence-based resource

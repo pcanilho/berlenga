@@ -22,6 +22,7 @@
 #include "core/os/thread.h"
 #include "core/string/print_string.h"
 #include "core/string/ustring.h"
+#include "core/templates/hash_map.h"
 #include "core/variant/variant.h"
 
 thread_local const char *SlowCallTrace::current = nullptr;
@@ -30,10 +31,12 @@ thread_local uint64_t SlowCallTrace::gpu_wait_usec = 0;
 
 static SlowCallTrace::Call slow_call_top[SlowCallTrace::TOP];
 static uint32_t slow_gpu_wait_reports = 0;
+static uint32_t slow_queued_call_reports = 0;
 
 void SlowCallTrace::enable_from_environment() {
 	OS *os = OS::get_singleton();
-	if (os == nullptr || !os->has_environment("BERLENGA_SLOW_TICK_MS")) {
+	// Either variable turns it on: BERLENGA_GPU_WAIT_MS set alone used to be ignored in silence.
+	if (os == nullptr || (!os->has_environment("BERLENGA_SLOW_TICK_MS") && !os->has_environment("BERLENGA_GPU_WAIT_MS"))) {
 		return;
 	}
 	enabled = true;
@@ -73,6 +76,48 @@ void SlowCallTrace::note_call(const char *p_name, uint64_t p_usec) {
 	slow_call_top[slot].name = p_name;
 	slow_call_top[slot].usec = p_usec;
 	slow_call_top[slot].count = 1;
+}
+
+void SlowCallTrace::note_queued_call(const char *p_name, const char *p_payer, uint64_t p_usec) {
+	if (p_usec < gpu_wait_print_usec || slow_queued_call_reports >= 2000) {
+		return;
+	}
+	if (p_name == nullptr && !Thread::is_main_thread()) {
+		return; // A render thread of its own gets the whole frame as such a command.
+	}
+	slow_queued_call_reports++;
+	print_line(vformat("QUEUED CALL %.1f ms: %s, run by %s, %s thread", p_usec / 1000.0, p_name ? p_name : "no server call",
+			p_payer ? p_payer : "the queue's own flush", Thread::is_main_thread() ? "main" : "other"));
+}
+
+// The render thread's alone.
+static HashMap<String, uint64_t> frame_uploads;
+static uint64_t frame_uploads_total = 0;
+static uint32_t frame_uploads_reports = 0;
+
+void SlowCallTrace::note_upload(uint64_t p_bytes) {
+	String who = current != nullptr ? String(current) : String("no server call");
+	if (Thread::is_main_thread() && owner_id != 0 && owner_name != nullptr) {
+		who += " in " + owner_name(owner_id);
+	}
+	frame_uploads[who] += p_bytes;
+	frame_uploads_total += p_bytes;
+}
+
+void SlowCallTrace::frame_uploads_done() {
+	constexpr uint64_t LARGE = 8 * 1024 * 1024;
+	if (frame_uploads_total >= LARGE && frame_uploads_reports < 2000) {
+		frame_uploads_reports++;
+		String line = vformat("UPLOADS %.1f MB in a frame:", frame_uploads_total / (1024.0 * 1024.0));
+		for (const KeyValue<String, uint64_t> &E : frame_uploads) {
+			if (E.value * 20 >= frame_uploads_total) {
+				line += vformat(" [%s %.1f]", E.key, E.value / (1024.0 * 1024.0));
+			}
+		}
+		print_line(line);
+	}
+	frame_uploads.clear();
+	frame_uploads_total = 0;
 }
 
 void SlowCallTrace::sort_top() {
