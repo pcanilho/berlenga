@@ -7620,6 +7620,7 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 	int64_t caged = 0;
 	int64_t posed_again = 0;
 	int64_t still = 0;
+	int64_t off_view = 0;
 	int64_t waiting = 0;
 	int64_t thin = 0;
 	for (uint32_t i = 0; i < uint32_t(instances.size()); i++) {
@@ -7664,7 +7665,7 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 				if (follows && traits.keeps_values) {
 					kept += copies;
 				} else {
-					(follows ? caged : still) += copies;
+					(follows ? caged : (_rest_view_sees(inst->transformed_aabb) ? still : off_view)) += copies;
 				}
 				continue;
 			}
@@ -7697,6 +7698,7 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 	perf_feature_set(PERF_RT_MOVING_CAGED, caged);
 	perf_feature_set(PERF_RT_MOVING_POSED_AGAIN, posed_again);
 	perf_feature_set(PERF_RT_MOVING_STILL, still);
+	perf_feature_set(PERF_RT_MOVING_OFF_VIEW, off_view);
 	perf_feature_set(PERF_RT_MOVING_WAITING, waiting);
 	perf_feature_set(PERF_RT_THIN_CASTER_COPIES, thin);
 	perf_feature_set(PERF_RT_THIN_SHARE_PERCENT, SceneShaderRaytracing::thin_casters_opaque() ? int64_t(Math::round(100.0 * double(GLOBAL_GET_CACHED(float, "rendering/pathtracing/thin_shadow_ray_share")))) : 100);

@@ -32,7 +32,9 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |
 | `rt_moving_shaped`, `rt_moving_kept` of `rt_moving_copies` | nearly all: a hit does not pose the plant or the blade again | low |
 | `rt_moving_posed_again` | 0 with plants and grass from the engine's generators | above 0: a shader without `rt_vertex_hit_no_inputs` |
-| `rt_moving_caged`, `rt_moving_still` | the plants past `vertex_capture_memory_budget_mb` | most of the copies near the camera |
+| `rt_moving_caged` | plants past `vertex_capture_memory_budget_mb` whose shader keeps nothing | plants of the engine's generators |
+| `rt_moving_still` | few: far plants whose sway is under a pixel | stays high once the cages are built |
+| `rt_moving_off_view` | plants out of view: they stand still by design (`vertex_capture_rest_distance`) | |
 | `rt_moving_waiting` | 0 once the scene has settled | stays above 0: missing from the picture |
 | `rt_thin_caster_copies`, `rt_thin_share_percent` | the blades and leaves; 10 | 0 copies, or 100 |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
