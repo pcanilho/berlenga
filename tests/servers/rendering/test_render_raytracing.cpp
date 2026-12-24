@@ -703,22 +703,23 @@ TEST_CASE("[RenderRaytracing] Unmirrored back face culling keeps the TLAS facing
 }
 
 // ShaderLanguage reads RSG::utilities, which only a live RenderingServer keeps valid.
-TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only fragment inputs with a raster value each") {
+TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only inputs with a raster value each") {
 	const ShaderTypes *types = ShaderTypes::get_singleton();
 	REQUIRE(types != nullptr);
-	const ShaderLanguage::FunctionInfo &fragment = types->get_functions(RSE::SHADER_SPATIAL).get("fragment");
 	HashMap<StringName, String> raster_renames;
 	ShaderTypes::add_raster_ray_renames(raster_renames);
 
 	int ray_built_ins = 0;
-	for (const KeyValue<StringName, ShaderLanguage::BuiltInInfo> &built_in : fragment.built_ins) {
-		const String name = built_in.key;
-		if (!name.begins_with("RAY_")) {
-			continue;
+	for (const char *function : { "fragment", "global" }) { // RAY_CHEAP_HIT is global: the material's own functions read it too.
+		for (const KeyValue<StringName, ShaderLanguage::BuiltInInfo> &built_in : types->get_functions(RSE::SHADER_SPATIAL).get(function).built_ins) {
+			const String name = built_in.key;
+			if (!name.begins_with("RAY_")) {
+				continue;
+			}
+			ray_built_ins++;
+			CHECK_MESSAGE(built_in.value.constant, name);
+			CHECK_MESSAGE(raster_renames.has(built_in.key), name);
 		}
-		ray_built_ins++;
-		CHECK_MESSAGE(built_in.value.constant, name);
-		CHECK_MESSAGE(raster_renames.has(built_in.key), name);
 	}
 	CHECK(ray_built_ins == raster_renames.size());
 
