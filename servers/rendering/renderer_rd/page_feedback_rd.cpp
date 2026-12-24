@@ -121,8 +121,8 @@ void PageFeedbackRD::begin_scene(uint64_t p_frame) {
 	if (asked == 0 || OS::get_singleton()->get_ticks_msec() - asked > 1000) {
 		return;
 	}
-	if (p_frame % turns != 0) {
-		return; // some draws have not had their turn yet
+	if (swapped_frame != UINT64_MAX && p_frame - swapped_frame < turns) {
+		return; // some draws have not had their turn yet (counted from the last swap: a view may be drawn in odd frames only)
 	}
 	swapped_frame = p_frame;
 	swap();
