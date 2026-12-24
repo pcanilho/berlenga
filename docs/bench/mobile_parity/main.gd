@@ -12,6 +12,7 @@
 #   planted   a shrub, a tree and a bamboo with instanced leaves (Mesh.parts), planted by VegetationField3D: under a
 #             MultiMesh the renderer has to draw each plant's parts itself. The shrub is near,
 #             the tree far. --far=M metres further away
+#   focus     the planted ones before a sky out of focus: far blur must leave the leaves in front of it sharp
 #   field     VegetationField3D: thousands of bushes on a slope, near and far forms
 #   snow      SnowCover3D and SnowSurface3D over bumps and a box, flakes falling (SnowFall3D)
 #   rain      RainFall3D over a wet floor and a pane of glass, with WeatherMap3D
@@ -23,7 +24,7 @@
 #   sky       WeatherSkyMaterial: broken clouds, their shadows on the ground, haze
 # godot --path docs/bench/mobile_parity --rendering-driver vulkan --rendering-method mobile --fixed-fps 30 -- [options]
 #   --subject=NAME   one of the above (default hair)
-#   --frames=N       frames before the still (default 20, planted 8)
+#   --frames=N       frames before the still (default 20, planted and focus 8)
 #   --night          an omni and a spot light instead of the sun
 #   --no-state       rendering/gpu_driven/instance_state off: the wind worked out in every vertex
 #   --path-traced    Forward+: path traced, 4 samples, without what does not repeat to the bit; grass is sparser
@@ -111,6 +112,15 @@ func _ready() -> void:
 		"planted":
 			cam.look_at_from_position(Vector3(0, 2.0, 8.0 + float(_arg("far", "0"))), Vector3(0, 2.8, 0))
 			_planted()
+		"focus":
+			cam.look_at_from_position(Vector3(0, 2.0, 8.0), Vector3(0, 2.8, 0))
+			_planted()
+			var attributes := CameraAttributesPractical.new()
+			attributes.dof_blur_far_enabled = true
+			attributes.dof_blur_far_distance = 40.0
+			attributes.dof_blur_far_transition = 40.0
+			attributes.dof_blur_amount = 0.08
+			cam.attributes = attributes
 		"field":
 			cam.look_at_from_position(Vector3(0, 1.0, 9), Vector3(0, -0.2, 0))
 			_field()
@@ -689,7 +699,7 @@ func _process(_delta: float) -> void:
 	if _frame == 3 and _hlod:
 		_hlod.bake()
 		print("HLOD ", _hlod.get_stats())
-	if _frame < int(_arg("frames", "8" if _arg("subject", "hair") == "planted" else "20")):
+	if _frame < int(_arg("frames", "8" if _arg("subject", "hair") in ["planted", "focus"] else "20")):
 		return
 	if _lightning:
 		if _lightning.get_strike_count() == 0:

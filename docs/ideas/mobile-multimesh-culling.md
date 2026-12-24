@@ -105,4 +105,10 @@ from its near to its far form. Instance state on against off: 36.2 dB, as on For
 Forward+ itself, plants, grass, hair, the planted slope and the far trees are the same to the byte as before. Headsets
 (`xr_smoke`): the posts' arms are drawn in both views.
 
+**Depth of field.** The meadow's still showed one more thing: leaves in focus before a blurred sky were blurred with it.
+Composing the half-size blur, the raster passes took a pixel's share from the blurred copy's blur size where it was the
+larger one; the compute version (Forward+) only does that for near blur, which is negative, and else goes by the pixel's
+own. The two operands were swapped, in Godot's `master` too (24 Dec). `--subject=focus`, Mobile against Forward+: 23.5 dB
+before, 30.5 dB after.
+
 Compatibility draws the plants without their parts: bare branches.
