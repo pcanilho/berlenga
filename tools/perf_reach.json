@@ -759,6 +759,14 @@
 	"rendering/terrain/virtual_texture/compression": {
 		"uncounted": "RD_MEMORY_REPORT"
 	},
+	"rendering/terrain/virtual_texture/always_pages": {
+		"valley_raster": {
+			"ground_pages_percent": 99
+		},
+		"none": {
+			"valley_pt": "raster only"
+		}
+	},
 	"rendering/terrain/virtual_texture/enabled": {
 		"valley_raster": {
 			"ground_served_percent": 70,
@@ -792,10 +800,8 @@
 		}
 	},
 	"rendering/terrain/virtual_texture/page_shader_split": {
-		"valley_raster": {
-			"ground_draws_split": 1
-		},
 		"none": {
+			"valley_raster": "always_pages, also on, leaves nothing to split",
 			"valley_pt": "raster only"
 		}
 	},

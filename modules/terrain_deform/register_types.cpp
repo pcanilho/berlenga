@@ -73,6 +73,10 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// Raster: ground whose pages serve every pixel is drawn with a second shader, without the blend per pixel's code and
 	// registers (Landscape3D picks it per tile from the page feedback).
 	GLOBAL_DEF("rendering/terrain/virtual_texture/page_shader", true);
+	// All of it, near the player too: every pixel in raster reads a page, a coarser one until its own is baked, and what no page
+	// holds (stones, prints, mud, water) is drawn on top. Off: the pixels a page does not fit take the blend, told apart as
+	// page_shader_split says.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/always_pages", true);
 	// The rest of the ground, with some pixels no page serves: that shader draws the pixels it can, the full one only the
 	// others, told apart by a depth-only draw and the stencil. Off: the full one draws all of such a tile.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/page_shader_split", true);

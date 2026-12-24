@@ -188,6 +188,17 @@ public:
 		float world_lo = 0.0f;
 		float world_hi = 0.0f;
 	};
+	// What drew the raster's ground pixels since the start, by their reports: the full material, a page, or the page shader without
+	// any page to read; and what they needed (report_need()).
+	struct GroundDrawn {
+		enum {
+			FULL,
+			PAGE,
+			NO_PAGE,
+		};
+		uint64_t by[3] = {};
+		uint64_t need[8] = {};
+	};
 	// A request or ground report of a page feedback readback, and how many of its cells (8 x 8 pixels) made it.
 	struct RequestCount {
 		uint64_t request;
@@ -336,8 +347,18 @@ private:
 	void _walk_pages(const WalkView &p_view);
 	void _walk_run(void *p_userdata);
 	void _walk_launch(const WalkView &p_view);
+	GroundDrawn ground_drawn;
+	GroundDrawn stats_drawn_mark;
 	int ground_needs[2][8] = {}; // Reports by renderer (raster, path traced) and need since the last statistics line.
-	int ground_hits[2][2] = {}; // Path traced ones: on the landscape or round a character, served by a page or not.
+	enum GroundHit { // What shades a path traced camera hit (tm_vt_report).
+		HIT_PAGE,
+		HIT_LAYERED,
+		HIT_COARSER,
+		HIT_NO_PAGE,
+		HIT_MIXED,
+		HIT_MAX,
+	};
+	int ground_hits[2][HIT_MAX] = {}; // On the landscape and round a character, since the last statistics line.
 	LocalVector<RequestCount> ground_reports; // the last readback's reports on the shader the ground needs, each once
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
@@ -474,6 +495,7 @@ public:
 	// page does not show, 4 ground not baked there.
 	static constexpr real_t REPORT_CELL = 16.0;
 	const LocalVector<RequestCount> &get_ground_reports() const { return ground_reports; }
+	const GroundDrawn &get_ground_drawn() const { return ground_drawn; }
 	static bool next_coarser(); // rendering/terrain/virtual_texture/next_coarser
 	static Vector2i report_cell(uint64_t p_report) { return _key_page(p_report); }
 	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 7); }
