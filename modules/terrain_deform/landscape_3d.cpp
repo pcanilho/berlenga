@@ -2306,14 +2306,31 @@ void Landscape3D::_breakline_triangles(int p_chunk, int p_level, int p_mask, con
 					wall_points.push_back({ id, st, v.p, closed_here ? edge_h : ls[id].top(st), closed_here ? edge_h : ls[id].bottom(st) });
 				}
 			}
-			for (uint32_t k = 1; k + 1 < pv.size(); k++) {
-				const Vector2 a2(r_verts[pv[0]].x, r_verts[pv[0]].z), b2(r_verts[pv[k]].x, r_verts[pv[k]].z), c2(r_verts[pv[k + 1]].x, r_verts[pv[k + 1]].z);
-				if (Math::abs((b2 - a2).cross(c2 - a2)) < 1e-9) {
+			// Fanned from the vertex that leaves the fewest triangles without area: a vertex on a straight side must be
+			// a corner of one, or the piece beside it, which has it, stands off this one there.
+			const uint32_t np = pv.size();
+			auto flat = [&](uint32_t p_from, uint32_t p_k) {
+				const Vector3 &a = r_verts[pv[p_from]], &b = r_verts[pv[(p_from + p_k) % np]], &c = r_verts[pv[(p_from + p_k + 1) % np]];
+				return Math::abs(Vector2(b.x - a.x, b.z - a.z).cross(Vector2(c.x - a.x, c.z - a.z))) < 1e-9;
+			};
+			uint32_t from = 0, fewest = UINT32_MAX;
+			for (uint32_t f = 0; f < np && fewest > 0; f++) {
+				uint32_t n_flat = 0;
+				for (uint32_t k = 1; k + 1 < np; k++) {
+					n_flat += flat(f, k) ? 1 : 0;
+				}
+				if (n_flat < fewest) {
+					fewest = n_flat;
+					from = f;
+				}
+			}
+			for (uint32_t k = 1; k + 1 < np; k++) {
+				if (flat(from, k)) {
 					continue;
 				}
-				r_idx.push_back(pv[0]);
-				r_idx.push_back(pv[k]);
-				r_idx.push_back(pv[k + 1]);
+				r_idx.push_back(pv[from]);
+				r_idx.push_back(pv[(from + k) % np]);
+				r_idx.push_back(pv[(from + k + 1) % np]);
 			}
 		}
 	}

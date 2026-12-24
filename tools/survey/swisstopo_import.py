@@ -283,7 +283,8 @@ def is_wall(line, dtm, b):
     # read across the line at its points, uphill to downhill:
     #   the step left once the slope of the ground 1 to 3 m off is taken out is at least 0.6 m (an even slope has none);
     #   the drop over 1 m is over 0.62 of the drop over 2 m (an even bank has 0.5, a face in one sample 1.0);
-    #   the top runs smooth, within 0.3 m of a cubic along the line (a rock band's edge is ragged).
+    #   the top runs smooth, within 0.28 m of a cubic over 20 m of the line, in the middle of all such stretches (a
+    #   rock band's edge is ragged; over a whole long wall the ground's own rise and fall would count too).
     # The three limits are set on Lac de Joux against the 1:10,000 national map, which draws its cliffs.
     e, n = np.array([q["x"] for q in line]), np.array([q["y"] for q in line])
     up = np.array([q["up"] for q in line])
@@ -295,9 +296,11 @@ def is_wall(line, dtm, b):
     own_slope = (at(3.0) - top) / 2.0 + (foot - at(-3.0)) / 2.0
     step = np.median(top - foot - own_slope)
     sharp = np.median((at(0.5) - at(-0.5)) / np.maximum(top - foot, 0.01))
-    i = np.arange(len(line))
-    ragged = np.std(top - np.polyval(np.polyfit(i, top, min(3, len(line) - 1)), i))
-    return step > 0.6 and sharp > 0.62 and ragged < 0.3
+    m = min(11, len(line))  # points 2 m apart
+    i = np.arange(m)
+    runs = [top[k:k + m] for k in range(len(top) - m + 1)]
+    ragged = np.median([np.std(r - np.polyval(np.polyfit(i, r, min(3, m - 1)), i)) for r in runs])
+    return step > 0.6 and sharp > 0.62 and ragged < 0.28
 
 
 def main():

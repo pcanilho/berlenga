@@ -575,7 +575,8 @@ func _bends_test() -> void:
 	const AT := Vector2(200.0, 0.0) # clear of the other ground
 	var pts := PackedVector2Array([Vector2(-22.3, 1.2), Vector2(-15.1, 1.4), Vector2(-13.2, 7.6), Vector2(-9.7, -5.3), Vector2(-6.4, 6.2),
 			Vector2(-1.3, 6.4), Vector2(-1.1, -3.7), Vector2(4.6, -3.9), Vector2(5.3, -1.8), Vector2(6.9, -3.6), Vector2(8.2, -1.9),
-			Vector2(9.7, -4.4), Vector2(14.2, 3.3), Vector2(22.7, 1.9)])
+			Vector2(9.7, -4.4), Vector2(11.5, 1.5), Vector2(13.5, 3.5), Vector2(15.5, 1.5), Vector2(17.5, -0.5), # along the cells' diagonals
+			Vector2(22.7, 1.9)])
 	var bl := TerrainBreakline.new()
 	for p in pts:
 		bl.add_point(p, 2.0, 0.0)

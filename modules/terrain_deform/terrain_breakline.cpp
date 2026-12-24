@@ -265,7 +265,33 @@ static void _cut(const Piece &p_in, const Segment *p_segs, const int *p_ids, int
 }
 
 void cut(const Piece &p_poly, const Segment *p_segs, const int *p_ids, int p_count, LocalVector<Piece> &r_out) {
-	_cut(p_poly, p_segs, p_ids, p_count, 0, r_out, 0);
+	// A segment's end on a side of the polygon is one of its vertices: a line that runs along the side (a wall on a
+	// cell's diagonal) cuts nothing there, and its bend would be left out of the ground and of the wall.
+	Piece poly(p_poly);
+	for (int k = 0; k < p_count; k++) {
+		const Segment &s = p_segs[p_ids[k]];
+		for (int e = 0; e < 2; e++) {
+			const Vector2 ep = e == 0 ? s.a : s.b;
+			if (_on_boundary(poly, ep)) {
+				continue; // a vertex already
+			}
+			for (uint32_t i = 0; i < poly.size(); i++) {
+				const Vector2 u = poly[i].p, d = poly[(i + 1) % poly.size()].p - u;
+				const real_t l2 = d.length_squared();
+				const real_t t = l2 > 0.0 ? (ep - u).dot(d) / l2 : real_t(0.0);
+				if (t <= 0.0 || t >= 1.0 || ep.distance_to(u + d * t) >= EPS) {
+					continue;
+				}
+				Vertex v;
+				v.p = ep;
+				v.seg = p_ids[k];
+				v.t = float(e);
+				poly.insert(i + 1, v);
+				break;
+			}
+		}
+	}
+	_cut(poly, p_segs, p_ids, p_count, 0, r_out, 0);
 }
 
 void snap(Piece &r_piece, const Segment *p_segs, const int *p_ids, int p_count) {
