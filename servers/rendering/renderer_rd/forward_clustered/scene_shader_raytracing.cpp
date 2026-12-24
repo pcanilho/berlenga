@@ -1752,7 +1752,7 @@ bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_
 	if (p_slot_index == 0) {
 		return true;
 	}
-	if (p_slot_index >= hit_group_slots.size()) {
+	if (p_slot_index >= hit_group_slots.size() || p_slot_index >= RT_SBT_SLOTS) {
 		return false;
 	}
 	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
@@ -3182,12 +3182,91 @@ RID SceneShaderRaytracing::_create_initial_pipeline(uint32_t p_rt_flags, RID p_b
 	return new_pipeline;
 }
 
+// The hit groups of the records of p_count slots from the p_first-th on, in the table's order (RT_SBT_DEFAULT_RUN). A slot
+// the pipeline does not have yet maps to its sentinel, hit group live_hg_count.
+void SceneShaderRaytracing::_fill_sbt_records(const PipelineBundle &p_bundle, uint32_t p_first, uint32_t p_count, LocalVector<uint32_t> &r_hit_groups) const {
+	r_hit_groups.resize(p_count * RT_SBT_RAY_TYPES);
+	for (uint32_t i = 0; i < p_count; i++) {
+		uint32_t slot = rt_sbt_slot((p_first + i) * RT_SBT_RAY_TYPES);
+		if (slot >= RT_SBT_SLOTS) {
+			const uint32_t run_slot = slot - RT_SBT_SLOTS;
+			slot = run_slot < sbt_run_slots.size() ? sbt_run_slots[run_slot] : UINT32_MAX;
+		}
+		for (uint32_t t = 0; t < RT_SBT_RAY_TYPES; t++) {
+			r_hit_groups[i * RT_SBT_RAY_TYPES + t] = slot < p_bundle.live_hg_count ? p_bundle.slot_hit_groups[slot * RT_SBT_RAY_TYPES + t] : p_bundle.live_hg_count;
+		}
+	}
+}
+
+uint32_t SceneShaderRaytracing::get_sbt_run(Span<uint32_t> p_slots) {
+	ERR_FAIL_COND_V(p_slots.is_empty(), UINT32_MAX);
+	uint32_t count = p_slots.size();
+	if (count == 1) {
+		return p_slots[0];
+	}
+	bool same = true;
+	for (uint32_t slot : p_slots) {
+		same = same && slot == p_slots[0];
+	}
+	if (same) {
+		if (p_slots[0] == 0 && count <= RT_SBT_DEFAULT_RUN) {
+			return 0;
+		}
+		count = Math::next_power_of_2(count); // One run serves shorter lists of the slot too.
+	}
+	const auto slot_at = [&](uint32_t p_index) { return same ? p_slots[0] : p_slots[p_index]; };
+	uint32_t hash = hash_murmur3_one_32(count);
+	uint32_t check = hash_djb2_one_32(count);
+	for (uint32_t i = 0; i < count; i++) {
+		hash = hash_murmur3_one_32(slot_at(i), hash);
+		check = hash_djb2_one_32(slot_at(i), check);
+	}
+	const uint64_t key = (uint64_t(hash) << 32) | check;
+	if (const SBTRun *found = sbt_runs.getptr(key)) {
+		bool equal = found->count == count;
+		for (uint32_t i = 0; equal && i < count; i++) {
+			equal = sbt_run_slots[found->begin + i] == slot_at(i);
+		}
+		return equal ? RT_SBT_SLOTS + found->begin : UINT32_MAX;
+	}
+	if (sbt_run_slots.size() + count > RT_SBT_RUN_SLOTS) {
+		return UINT32_MAX;
+	}
+	SBTRun run;
+	run.begin = sbt_run_slots.size();
+	run.count = count;
+	for (uint32_t i = 0; i < count; i++) {
+		sbt_run_slots.push_back(slot_at(i));
+	}
+	sbt_runs.insert(key, run);
+	const uint32_t record = rt_sbt_record(RT_SBT_SLOTS + run.begin);
+	LocalVector<uint32_t> hit_groups_of_run;
+	for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+		if (kv.value.hit_sbt.is_valid()) {
+			_fill_sbt_records(kv.value, record / RT_SBT_RAY_TYPES, count, hit_groups_of_run);
+			RD::get_singleton()->hit_sbt_range_update(kv.value.hit_sbt, kv.value.hit_sbt_range, record, hit_groups_of_run);
+		}
+	}
+	return RT_SBT_SLOTS + run.begin;
+}
+
+uint32_t SceneShaderRaytracing::get_sbt_run(uint32_t p_slot, uint32_t p_count) {
+	if (p_count == 1 || (p_slot == 0 && p_count <= RT_SBT_DEFAULT_RUN)) {
+		return p_slot;
+	}
+	LocalVector<uint32_t> slots;
+	slots.resize(p_count);
+	for (uint32_t &slot : slots) {
+		slot = p_slot;
+	}
+	return get_sbt_run(slots);
+}
+
 // Render thread: the hit SBT for a pipeline from _create_initial_pipeline().
 bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, PipelineBundle &r_bundle, RID p_pipeline) {
 	RID new_pipeline = p_pipeline;
 
-	static constexpr uint32_t HIT_SBT_CAPACITY = 4096;
-	uint32_t sbt_size = HIT_SBT_CAPACITY * RT_SBT_RAY_TYPES;
+	const uint32_t sbt_size = RT_SBT_RECORDS;
 
 	RID new_sbt = RD::get_singleton()->hit_sbt_create(new_pipeline, sbt_size);
 	if (new_sbt.is_null()) {
@@ -3203,17 +3282,19 @@ bool SceneShaderRaytracing::_finish_initial_bundle(uint32_t p_rt_flags, Pipeline
 		return false;
 	}
 
-	// Instance slot i maps to HG min(i,1) until full rebuild (custom TLAS-skipped meanwhile), for both ray types.
-	LocalVector<uint32_t> indices;
-	indices.resize(sbt_size);
-	for (uint32_t i = 0; i < sbt_size; i++) {
-		indices[i] = (i / RT_SBT_RAY_TYPES == 0) ? 0 : 1;
+	// Slot i maps to HG min(i,1) until full rebuild (custom TLAS-skipped meanwhile), for every ray type.
+	r_bundle.slot_hit_groups.resize(RT_SBT_RAY_TYPES);
+	for (uint32_t &hit_group : r_bundle.slot_hit_groups) {
+		hit_group = 0;
 	}
+	r_bundle.live_hg_count = 1;
+	LocalVector<uint32_t> indices;
+	_fill_sbt_records(r_bundle, 0, sbt_size / RT_SBT_RAY_TYPES, indices);
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
 	r_bundle.pipeline = new_pipeline;
 	r_bundle.hit_sbt = new_sbt;
-	r_bundle.live_hg_count = 1;
+	r_bundle.hit_sbt_range = sbt_range;
 	r_bundle.live_ready_mask.clear();
 	r_bundle.live_ready_mask.push_back(true);
 	ready_version++;
@@ -3971,8 +4052,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		}
 	}
 
-	static constexpr uint32_t HIT_SBT_CAPACITY = 4096;
-	uint32_t sbt_size = MAX(n, HIT_SBT_CAPACITY) * RT_SBT_RAY_TYPES;
+	const uint32_t sbt_size = RT_SBT_RECORDS;
 
 	RID new_sbt = RD::get_singleton()->hit_sbt_create(p_task->new_pipeline, sbt_size);
 	if (new_sbt.is_null()) {
@@ -3992,19 +4072,13 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 		return;
 	}
 
-	// Record RT_SBT_RAY_TYPES * slot + ray type; slots >= n map to sentinel HG n. A slot without a bounce hit group
-	// (the setting off, or not built) answers bounces with its camera one, which is still exact; the same without a cheap one.
-	LocalVector<uint32_t> indices;
-	indices.resize(sbt_size);
-	for (uint32_t i = 0; i < sbt_size; i++) {
+	// A slot without a bounce hit group (the setting off, or not built) answers bounces with its camera one, which is still
+	// exact; the same without a cheap one.
+	bundle.slot_hit_groups.resize(n * RT_SBT_RAY_TYPES);
+	for (uint32_t i = 0; i < bundle.slot_hit_groups.size(); i++) {
 		const uint32_t slot = i / RT_SBT_RAY_TYPES;
-		if (slot >= n) {
-			indices[i] = n;
-			continue;
-		}
-		const uint32_t ray_type = i % RT_SBT_RAY_TYPES;
 		const LocalVector<uint32_t> *own = nullptr;
-		switch (ray_type) {
+		switch (i % RT_SBT_RAY_TYPES) {
 			case RT_SBT_RAY_TYPE_BOUNCE: {
 				own = &p_task->bounce_hg;
 			} break;
@@ -4015,8 +4089,11 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 				own = &p_task->diffuse_hg; // the bounce group where the material has none of its own
 			} break;
 		}
-		indices[i] = own && slot < own->size() && (*own)[slot] != UINT32_MAX ? (*own)[slot] : slot;
+		bundle.slot_hit_groups[i] = own && slot < own->size() && (*own)[slot] != UINT32_MAX ? (*own)[slot] : slot;
 	}
+	bundle.live_hg_count = n;
+	LocalVector<uint32_t> indices;
+	_fill_sbt_records(bundle, 0, sbt_size / RT_SBT_RAY_TYPES, indices);
 	RD::get_singleton()->hit_sbt_range_update(new_sbt, sbt_range, 0, indices);
 
 	if (bundle.hit_sbt.is_valid()) {
@@ -4028,7 +4105,7 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	RD::get_singleton()->set_resource_name(p_task->new_pipeline, String("RT Pipeline [flags=") + itos(p_task->rt_flags) + "]");
 	bundle.pipeline = p_task->new_pipeline;
 	bundle.hit_sbt = new_sbt;
-	bundle.live_hg_count = n;
+	bundle.hit_sbt_range = sbt_range;
 	bundle.live_ready_mask = p_task->new_ready_mask;
 	ready_version++;
 
