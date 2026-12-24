@@ -58,7 +58,8 @@ Forward+ marks its instances by the same cells now. Its grids for records still 
 the culling: the same to the pixel with fog, a sun 2 degrees wide, a glass pane, a sun at 8 and at 60 degrees, at 0.9 m
 and 4 degrees a frame, and without cached shadows. It leaves out 20 to 60% of the shadow triangles there.
 
-@CPU@
+The grids cost the main thread 0.4 to 0.9 ms in the meadow, on a shared cloud CPU: about 800 receivers this frame and 1,200
+for the kept cascades, joined into 180 and 275 boxes. Not timed on a phone.
 
 **Which cascades are drawn.** `BERLENGA_MM_CULL_STATS=1` lists each shadow view by its width. The two far cascades take
 turns, as they should, whatever sways in them. One exception: a new `GrassField3D` works out its far colour in a view of
