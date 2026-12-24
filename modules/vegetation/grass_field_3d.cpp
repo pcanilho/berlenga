@@ -2255,6 +2255,8 @@ void vertex() {
 			// The path tracer's rest records keep the camera they were made from until it moved by a share of its distance
 			// (RT_REST_VIEW_ERROR), and the bands go with it: following the field's centre at every step they gave every far
 			// ring blade a new width, and its whole tile a new BLAS. Not for a camera the field isn't centred on.
+			// 0.06: seen from the record's camera its move is at most 0.05 / (1 - 0.05) = 0.053 of a blade's distance, so the
+			// test always holds for the camera the field follows. Raise it with RT_REST_VIEW_ERROR.
 			vec4 band = fade_band;
 			if (IN_RT_REST) {
 				vec3 band_cam = MAIN_CAM_INV_VIEW_MATRIX[3].xyz;

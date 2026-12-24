@@ -36,6 +36,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/os/os.h"
+#include "core/os/slow_call_trace.h"
 #include "core/os/thread.h"
 #include "core/templates/fixed_vector.h"
 #include "core/templates/safe_refcount.h"
@@ -2171,6 +2172,17 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 // VMA's own is 256 MB. For what no pool of _find_or_create_memory_pool() takes.
 static const uint64_t DEFAULT_BLOCK_SIZE = 32 * 1024 * 1024;
 
+// The allocator's own calls while SlowCallTrace is on: the driver can hold either until the card is done with other work.
+static VKAPI_ATTR VkResult VKAPI_CALL _traced_allocate_memory(VkDevice p_device, const VkMemoryAllocateInfo *p_info, const VkAllocationCallbacks *p_callbacks, VkDeviceMemory *r_memory) {
+	SlowGpuWait wait("driver allocating a block of memory", p_info->allocationSize);
+	return vkAllocateMemory(p_device, p_info, p_callbacks, r_memory);
+}
+
+static VKAPI_ATTR void VKAPI_CALL _traced_free_memory(VkDevice p_device, VkDeviceMemory p_memory, const VkAllocationCallbacks *p_callbacks) {
+	SlowGpuWait wait("driver freeing a block of memory");
+	vkFreeMemory(p_device, p_memory, p_callbacks);
+}
+
 Error RenderingDeviceDriverVulkan::_initialize_allocator() {
 	VmaAllocatorCreateInfo allocator_info = {};
 	allocator_info.physicalDevice = physical_device;
@@ -2189,6 +2201,12 @@ Error RenderingDeviceDriverVulkan::_initialize_allocator() {
 	// VK_EXT_memory_budget: VMA queries it through vkGetPhysicalDeviceMemoryProperties2(KHR),
 	// which it only imports by itself when told the API version is 1.1 or higher, so hand it over.
 	VmaVulkanFunctions vma_functions = {};
+	SlowCallTrace::enable_from_environment(); // The scene tree, which also calls it, comes after this.
+	if (SlowCallTrace::enabled) {
+		vma_functions.vkAllocateMemory = &_traced_allocate_memory;
+		vma_functions.vkFreeMemory = &_traced_free_memory;
+		allocator_info.pVulkanFunctions = &vma_functions;
+	}
 	memory_budget_support = false;
 	if (enabled_device_extension_names.has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
 		PFN_vkGetPhysicalDeviceMemoryProperties2KHR get_memory_properties_2 = vkGetPhysicalDeviceMemoryProperties2 ? vkGetPhysicalDeviceMemoryProperties2 : vkGetPhysicalDeviceMemoryProperties2KHR;
@@ -4295,8 +4313,11 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		submit_info.signalSemaphoreCount = signal_semaphores.size();
 		submit_info.pSignalSemaphores = signal_semaphores.ptr();
 
-		device_queue.submit_mutex.lock();
-		err = vkQueueSubmit(device_queue.queue, 1, &submit_info, vk_fence);
+		{
+			SlowGpuWait wait("driver taking a submission");
+			device_queue.submit_mutex.lock();
+			err = vkQueueSubmit(device_queue.queue, 1, &submit_info, vk_fence);
+		}
 		device_queue.submit_mutex.unlock();
 
 		if (err == VK_ERROR_DEVICE_LOST) {
