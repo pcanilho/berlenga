@@ -1156,7 +1156,9 @@ eikonal equation solver using the Schrodinger wave equation](https://arxiv.org/a
 Belyaev and Fayolle, [Accuracy improvements for convolutional and differential distance function
 approximations](https://arxiv.org/abs/2412.09200) (2024). psi runs out of a float's range a few wavelengths in, so each
 cell is solved relative to its own phase, in the eikonal's own sweep order. Where a neighbour is land the wave runs on as
-it goes there. Two rounds from ray theory's answer move the phase by up to 0.07 radians (1% of a wave).
+it goes there. Two rounds from ray theory's answer move the phase by up to 0.07 radians (1% of a wave) on this grid. With
+cells of 8 to 12 m the last few before the waterline move by about 2 radians: k times the cell passes 2 there, too coarse
+for either answer.
 
 The sweeps before it took the mean of a cell's two sides for both. On a grid of 0.75 x 0.28 m cells that made waves along
 x 47% too long, and as much too fast. They now take each side as it is.
@@ -4671,8 +4673,9 @@ mixed straight to white, its normal had no detail, and it stopped dead on the li
 - The foam trailing behind the bore is counted back from the crest. It was counted from the phase's zero, but a steep
   front puts the crest up to 0.4 of a wave ahead of that: clear water behind the bore, then foam from a hard line. Its
   fall-off is gentler behind steep fronts (3 a wave, not 5), so it reaches as far as it did.
-- The end tapers where fronts meet. Along one front |grad phase| = k(h) (the eikonal equation); where two meet it is
-  less, so the throw scales by smoothstep(0.6, 0.9, |grad phase| / k), k from Eckart's explicit dispersion relation.
+- The end where two fronts meet needs nothing of its own. The straight cut went once the fronts round into each other (see
+  "Fronts that cross behind a pier"). A taper by |grad phase| / k was tried and taken out: it reached 0 of 23,063 slices of
+  the lip in the harbour.
 
 The shape itself is still the measured one above (Erinin, Liu, Wang and Duncan 2023). No newer talk on drawing a
 plunging lip was found than those already listed.
