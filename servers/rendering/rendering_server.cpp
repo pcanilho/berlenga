@@ -3857,6 +3857,7 @@ void RenderingServer::init() {
 	// The Mobile renderer's cached sun and lamp shadows (docs/ideas/mobile-shadow-caching.md);
 	// restore 0 writes a cached layer's depth inside the moving casters' render pass, 1 copies it in first as Forward+ does.
 	GLOBAL_DEF("rendering/lights_and_shadows/mobile/cached_shadows", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/mobile/screen_space_shadows", PROPERTY_HINT_ENUM, "Disabled,With Depth Prepass,Always"), 1);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/mobile/cached_shadow_restore", PROPERTY_HINT_ENUM, "Draw In Pass,Copy"), 0);
 
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/2d/shadow_atlas/size", PROPERTY_HINT_RANGE, "128,16384"), 2048);
@@ -4038,6 +4039,7 @@ void RenderingServer::init() {
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/cluster_builder/max_clustered_elements", PROPERTY_HINT_RANGE, "32,8192,1"), 512);
 	GLOBAL_DEF("rendering/gpu_driven/cluster_culling", true);
+	GLOBAL_DEF_RST("rendering/gpu_driven/cluster_culling_mobile", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/gpu_driven/cluster_culling_min_triangles", PROPERTY_HINT_RANGE, "256,1048576,1"), 4096);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_occlusion", true);
 	GLOBAL_DEF("rendering/gpu_driven/cluster_lod", true);

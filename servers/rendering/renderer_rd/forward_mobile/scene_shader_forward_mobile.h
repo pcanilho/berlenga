@@ -57,7 +57,8 @@ public:
 
 		SHADER_VERSION_DEPTH_PASS_WITH_SDF, // SDFGI voxelisation (rendering/global_illumination/sdfgi/mobile/enabled).
 
-		// The camera's depth prepass, drawn only when screen-space ambient occlusion is on (Environment.ssao_enabled).
+		// The camera's depth prepass, drawn only for screen-space ambient occlusion (Environment.ssao_enabled) and
+		// screen-space sun shadows (rendering/lights_and_shadows/mobile/screen_space_shadows).
 		SHADER_VERSION_DEPTH_PASS,
 		SHADER_VERSION_DEPTH_PASS_MULTIVIEW,
 
@@ -158,9 +159,11 @@ public:
 				uint32_t page_feedback : 1; // This draw's turn to ask for pages (PageFeedbackRD).
 				uint32_t camera_cutout_off : 1; // The camera cut-out cannot reach this draw (CAMERA_CUTOUT_REACH false).
 				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
-				uint32_t split_lighting : 2; // Kept for the subsurface blur's two draws.
+				uint32_t sss_specular_only : 1; // Skin's reflections, without the light its blur spreads (_process_sss()).
+				uint32_t sss_diffuse_only : 1; // Skin's light to blur, its strength in the alpha.
+				uint32_t use_screen_space_shadows : 1; // Contact shadows of the first directional light (mobile/screen_space_shadows).
 				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
-				uint32_t padding_3 : 16;
+				uint32_t padding_3 : 15;
 			};
 		};
 	};
