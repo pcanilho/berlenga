@@ -26,7 +26,7 @@ Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. 
 
   ![A ship sails round a small harbour, through a boom of buoys, between rubber fenders and past a gate, and brings down a stone tower](media/ship-harbour.mp4)
 
-  *A lap of a small harbour in the Mobile renderer: floating crates and a jointed boom, inflated fenders, a gate on a car's winch, a tower broken by a cannon, falling water, sand pouring onto a barge, cloths caught by the mast, strand hair, and smoke and fire.*
+  *A lap of a small harbour in the Mobile renderer: floating crates and a jointed boom, inflated fenders, a gate on a car's winch, a tower broken by a cannon, falling water, sand pouring onto a barge, cloths caught by the mast, strand hair, and smoke and fire. The project is [examples/ship_harbour](https://github.com/pcanilho/berlenga/tree/main/examples/ship_harbour).*
 
 ## Display and device
 

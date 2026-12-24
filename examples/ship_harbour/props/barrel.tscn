@@ -32,26 +32,26 @@ height = 0.07
 radial_segments = 20
 rings = 1
 
-[node name="Barrel" type="RigidBody3D" unique_id=546548182 groups=["splashes"]]
+[node name="Barrel" type="RigidBody3D" unique_id=525825108 groups=["splashes"]]
 
-[node name="Shape" type="CollisionShape3D" parent="." unique_id=86344680]
+[node name="Shape" type="CollisionShape3D" parent="." unique_id=523183886]
 shape = SubResource("CylinderShape3D_g2lkx")
 metadata/buoyancy_density = 200.0
 
-[node name="Mesh" type="MeshInstance3D" parent="." unique_id=626247294]
+[node name="Mesh" type="MeshInstance3D" parent="." unique_id=71517475]
 mesh = SubResource("CylinderMesh_4qacc")
 
-[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=1616765079]
+[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=1645890058]
 volume_mode = 1
 max_cells = 8
 mass_from_densities = true
 wave_damping = 0.3
 script = ExtResource("2_fuhws")
 
-[node name="HoopBottom" type="MeshInstance3D" parent="." unique_id=1357186348]
+[node name="HoopBottom" type="MeshInstance3D" parent="." unique_id=155675392]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.32, 0)
 mesh = SubResource("CylinderMesh_tdc2r")
 
-[node name="HoopTop" type="MeshInstance3D" parent="." unique_id=1452074044]
+[node name="HoopTop" type="MeshInstance3D" parent="." unique_id=1423629210]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.32, 0)
 mesh = SubResource("CylinderMesh_mntft")
