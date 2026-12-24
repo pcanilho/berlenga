@@ -155,6 +155,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		bool valid = false;
 	};
 	HashMap<RID, RTGIHistory> rt_gi_history;
+	static inline bool rt_gi_gathers = false; // Some target has a history: a count read back after the last one went is dropped.
 
 	uint32_t _rt_gi_flags(RID p_environment) const;
 	void _rt_gi_forget(RID p_render_target);

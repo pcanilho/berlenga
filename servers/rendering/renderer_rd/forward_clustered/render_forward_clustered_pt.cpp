@@ -1929,6 +1929,7 @@ bool RenderForwardClusteredPT::_rt_gi_wanted(const RenderDataRD *p_render_data) 
 // back one frame.
 void RenderForwardClusteredPT::_rt_gi_forget(RID p_render_target) {
 	if (rt_gi_history.erase(p_render_target) && rt_gi_history.is_empty()) {
+		rt_gi_gathers = false;
 		for (RenderingPerfFeature counter : { PERF_RT_GI_BLOCKS, PERF_RT_GI_MISSING, PERF_RT_GI_FULL_PERCENT, PERF_RT_GI_REFLECTION_BLOCKS }) {
 			perf_feature_set(counter, 0);
 		}
@@ -2006,6 +2007,9 @@ void RenderForwardClusteredPT::_rt_gi_ensure_images(RenderSceneBuffersRD *p_rend
 
 // How far the gather reaches, for the PERF_FEATURES line: the history length of every block (_rt_gi_denoise_and_resolve()).
 void RenderForwardClusteredPT::_rt_gi_history_read(const PackedByteArray &p_data, int64_t p_stride, const Size2i &p_blocks, int32_t p_spec_rows, int32_t p_max_frames) {
+	if (!rt_gi_gathers) {
+		return;
+	}
 	const uint16_t *half = reinterpret_cast<const uint16_t *>(p_data.ptr());
 	const int64_t rows = p_data.size() / (p_stride * 4 * int64_t(sizeof(uint16_t)));
 	int64_t lit = 0;
@@ -2220,6 +2224,7 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 		rt_gi_history.clear();
 	}
 	RTGIHistory &h = rt_gi_history[rb->get_render_target()];
+	rt_gi_gathers = true;
 	const Transform3D cam = p_render_data->scene_data->cam_transform;
 	const Projection proj = p_render_data->scene_data->get_cam_projection();
 	const bool history_valid = h.valid && h.full_size == p_buffers && h.block == p_block && h.reflections == p_reflections;
