@@ -28,9 +28,9 @@ Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. 
 
 - **PhysX on phones**: rigid bodies, joints, vehicles, Blast destruction, cloth and soft bodies run on the CPU; garments, strand hair, liquids and sand run in compute shaders. Hair, liquids and sand warn when the GPU can't bind their buffers; garments run on every Vulkan phone. More on [Physics](../features/physics/).
 
-  ![A ship sails round a small harbour, through a boom of buoys, between rubber fenders and past a gate, and brings down a stone tower](media/ship-harbour.mp4)
+  ![A ship sails round a small harbour, through a boom of buoys and coloured smoke, brings down a stone tower and tears three sheets with its mast](media/ship-harbour.mp4)
 
-  *A lap of a small harbour in the Mobile renderer: floating crates and a jointed boom, inflated fenders, a gate on a car's winch, a tower broken by a cannon, falling water, sand pouring onto a barge, cloths caught by the mast, strand hair, and smoke and fire. The project is [examples/ship_harbour](https://github.com/pcanilho/berlenga/tree/main/examples/ship_harbour).*
+  *A lap of a small harbour in the Mobile renderer: floating crates and a jointed boom, smoke that parts round the ship, a tower broken by its cannon, sheets that tear on the mast, a giant with strand hair and a cloak, and a fire beacon. The project is [examples/ship_harbour](https://github.com/pcanilho/berlenga/tree/main/examples/ship_harbour).*
 
 ## Display and device
 
