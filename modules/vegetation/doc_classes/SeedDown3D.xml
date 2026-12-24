@@ -73,6 +73,12 @@
 				Heads of plumed-seed plants within [member range] at the last look (every 2 s, or [method refresh_sources]).
 			</description>
 		</method>
+		<method name="get_step_counts" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Totals since the start, for benches: [code]moves[/code], the [code]physics_steps[/code] they covered, their time in [code]usec[/code] and the seeds they moved in the air ([code]aloft_moved[/code]), with how many are [code]aloft[/code] and [code]lying[/code] now.
+			</description>
+		</method>
 		<method name="refresh_sources">
 			<return type="void" />
 			<description>

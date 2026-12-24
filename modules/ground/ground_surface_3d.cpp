@@ -51,6 +51,7 @@
 #include "scene/main/scene_tree.h"
 #include "scene/main/viewport.h"
 #include "scene/main/window.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 // The weather, through its contract (docs/ideas/world-contracts.md): null when nothing provides it, so the ground
@@ -524,6 +525,8 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 		}
 	}
 	look_ready.x += ahead && asked == 0 && d != Vector2i();
+	perf_feature_add(PERF_GROUND_MOVES, d != Vector2i());
+	perf_feature_add(PERF_GROUND_MOVES_AHEAD, ahead && asked == 0 && d != Vector2i());
 	ahead_valid = ahead; // what it holds past a corner is for the next step
 	ground = next;
 	ground_relief = next_relief;
@@ -4871,7 +4874,9 @@ void GroundSurface3D::_update_fine_tiles() {
 	want.resize(count);
 	LocalVector<uint8_t> cause; // the first FineCause that asks for each tile
 	cause.resize(count);
-	memset(cause.ptr(), FINE_PRINTS, count);
+	for (uint8_t &c : cause) {
+		c = FINE_PRINTS;
+	}
 	FineCause marking = FINE_PRINTS;
 	const bool all = !GLOBAL_GET_CACHED(bool, "ground/patch/fine_triangles_where_marked");
 	for (uint8_t &w : want) {
@@ -5092,6 +5097,7 @@ Dictionary GroundSurface3D::get_patch_stats() const {
 		merged += b;
 	}
 	Dictionary d;
+	d["shown"] = int(mesh_instance && mesh_instance->is_visible()); // hidden far from the camera and where no ground has loaded
 	d["triangles"] = get_patch_triangle_count();
 	d["triangles_all_fine"] = m.n > 0 ? m.capacity / 3 : patch_triangles;
 	d["fine_tiles"] = get_fine_tile_count();

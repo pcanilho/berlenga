@@ -256,5 +256,18 @@ func _initialize() -> void:
 	print("fine tiles: %d before the puddle, %d with its cracks, %d with cracks off" % [before, cracked, ground.get_fine_tile_count()])
 	check(cracked > ground.get_fine_tile_count(), "the cracks keep their tiles fine")
 
+	# Far from the camera the patch is hidden, and the counts say so.
+	var eye := Camera3D.new()
+	world.add_child(eye)
+	eye.position = walker.position + Vector3.UP * 0.5 # (from 2 m the 64 pixel window no longer resolves it)
+	eye.make_current()
+	for i in 30:
+		await physics_frame
+	check(ground.get_patch_stats()["shown"] == 1, "near the camera: shown")
+	eye.position.y += 1000.0
+	for i in 30:
+		await physics_frame
+	check(ground.get_patch_stats()["shown"] == 0, "1 km away: hidden")
+
 	print("PATCH_TILES_RESULT %s" % ("PASS" if fails == 0 else "FAIL (%d)" % fails))
 	quit(0 if fails == 0 else 1)
