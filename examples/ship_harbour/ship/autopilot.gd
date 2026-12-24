@@ -6,10 +6,10 @@ extends Node
 @export var ship: Ship
 @export var route: Path3D
 ## How far ahead on the route it aims, in metres. Longer cuts corners, shorter weaves.
-@export var look_ahead := 7.0
+@export var look_ahead := 8.0
 @export var cruise := 0.8
 ## The arc's curvature (1/m) that takes the whole rudder.
-@export var full_rudder_curvature := 0.14
+@export var full_rudder_curvature := 0.08
 ## Seconds without a touch before it takes the helm back.
 @export var patience := 4.0
 

@@ -40,10 +40,10 @@ func _physics_process(_delta: float) -> void:
 
 func _process(_delta: float) -> void:
 	$Caption.visible = show_caption
-	for stop: Stop in get_tree().get_nodes_in_group("stops"):
-		if stop.is_nearest() and _title.text != stop.title:
-			_title.text = stop.title
-			_shows.text = stop.shows
+	var stop := Stop.nearest(get_tree())
+	if stop and _title.text != stop.title:
+		_title.text = stop.title
+		_shows.text = stop.shows
 
 
 func _fire(at: Vector2) -> void:

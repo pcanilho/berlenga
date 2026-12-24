@@ -38,8 +38,10 @@ func ship_distance() -> float:
 	return Vector2(_ship.global_position.x - global_position.x, _ship.global_position.z - global_position.z).length() if _ship else INF
 
 
-func is_nearest() -> bool:
-	for other: Stop in get_tree().get_nodes_in_group("stops"):
-		if other != self and other.ship_distance() < ship_distance():
-			return false
-	return true
+## The stop the ship is at, or closest to.
+static func nearest(tree: SceneTree) -> Stop:
+	var best: Stop
+	for stop: Stop in tree.get_nodes_in_group("stops"):
+		if best == null or stop.ship_distance() < best.ship_distance():
+			best = stop
+	return best

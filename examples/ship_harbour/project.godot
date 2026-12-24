@@ -30,3 +30,6 @@ renderer/rendering_method="mobile"
 textures/vram_compression/import_etc2_astc=true
 anti_aliasing/quality/screen_space_aa=1
 lights_and_shadows/directional_shadow/size=2048
+scaling_3d/mode.mobile=7
+scaling_3d/dynamic_resolution.mobile=true
+scaling_3d/dynamic_resolution_target_fps=120.0

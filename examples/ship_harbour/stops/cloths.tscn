@@ -54,21 +54,21 @@ height = 11.2
 radial_segments = 6
 rings = 1
 
-[node name="Cloths" type="Node3D" unique_id=1246938279]
+[node name="Cloths" type="Node3D" unique_id=434908286]
 
-[node name="PoleNorth1" type="MeshInstance3D" parent="." unique_id=1618787527]
+[node name="PoleNorth1" type="MeshInstance3D" parent="." unique_id=1782950252]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, -5.6)
 mesh = SubResource("CylinderMesh_tivm8")
 
-[node name="PoleSouth1" type="MeshInstance3D" parent="." unique_id=809016987]
+[node name="PoleSouth1" type="MeshInstance3D" parent="." unique_id=1217378999]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 5.6)
 mesh = SubResource("CylinderMesh_x0vev")
 
-[node name="Line1" type="MeshInstance3D" parent="." unique_id=1487509534]
+[node name="Line1" type="MeshInstance3D" parent="." unique_id=50046202]
 transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 8.4, 0)
 mesh = SubResource("CylinderMesh_ulyd8")
 
-[node name="Cloth1" type="PhysXCloth3D" parent="." unique_id=1281770337]
+[node name="Cloth1" type="PhysXCloth3D" parent="." unique_id=1306343807]
 transform = Transform3D(-4.371139e-08, 0, 1, 0, 1, 0, -1, 0, -4.371139e-08, 0, 6.6, -3.2)
 material_override = ExtResource("3_p8pgg")
 grid_columns = 20
@@ -83,7 +83,7 @@ tear_factor = 1.25
 weather_wetting = false
 burnable = false
 
-[node name="Cloth2" type="PhysXCloth3D" parent="." unique_id=1201280009]
+[node name="Cloth2" type="PhysXCloth3D" parent="." unique_id=1728498022]
 transform = Transform3D(-4.371139e-08, 0, 1, 0, 1, 0, -1, 0, -4.371139e-08, 0, 6.6, 0)
 material_override = ExtResource("4_j70i0")
 grid_columns = 20
@@ -98,7 +98,7 @@ tear_factor = 1.25
 weather_wetting = false
 burnable = false
 
-[node name="Cloth3" type="PhysXCloth3D" parent="." unique_id=852017316]
+[node name="Cloth3" type="PhysXCloth3D" parent="." unique_id=633894142]
 transform = Transform3D(-4.371139e-08, 0, 1, 0, 1, 0, -1, 0, -4.371139e-08, 0, 6.6, 3.2)
 material_override = ExtResource("5_qi4pf")
 grid_columns = 20
@@ -113,19 +113,19 @@ tear_factor = 1.25
 weather_wetting = false
 burnable = false
 
-[node name="PoleNorth2" type="MeshInstance3D" parent="." unique_id=727528662]
+[node name="PoleNorth2" type="MeshInstance3D" parent="." unique_id=1364286230]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 3, -5.6)
 mesh = SubResource("CylinderMesh_3al7k")
 
-[node name="PoleSouth2" type="MeshInstance3D" parent="." unique_id=2128121137]
+[node name="PoleSouth2" type="MeshInstance3D" parent="." unique_id=1939384028]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 3, 5.6)
 mesh = SubResource("CylinderMesh_ev5ft")
 
-[node name="Line2" type="MeshInstance3D" parent="." unique_id=1046083952]
+[node name="Line2" type="MeshInstance3D" parent="." unique_id=1836740488]
 transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, -4, 8.4, 0)
 mesh = SubResource("CylinderMesh_n7m07")
 
-[node name="Cloth4" type="PhysXCloth3D" parent="." unique_id=1274901097]
+[node name="Cloth4" type="PhysXCloth3D" parent="." unique_id=1907715789]
 transform = Transform3D(-4.371139e-08, 0, 1, 0, 1, 0, -1, 0, -4.371139e-08, -4, 6.6, -3.2)
 material_override = ExtResource("4_j70i0")
 grid_columns = 20
@@ -140,7 +140,7 @@ tear_factor = 1.25
 weather_wetting = false
 burnable = false
 
-[node name="Cloth5" type="PhysXCloth3D" parent="." unique_id=916353151]
+[node name="Cloth5" type="PhysXCloth3D" parent="." unique_id=511948933]
 transform = Transform3D(-4.371139e-08, 0, 1, 0, 1, 0, -1, 0, -4.371139e-08, -4, 6.6, 0)
 material_override = ExtResource("5_qi4pf")
 grid_columns = 20
@@ -155,7 +155,7 @@ tear_factor = 1.25
 weather_wetting = false
 burnable = false
 
-[node name="Cloth6" type="PhysXCloth3D" parent="." unique_id=1336689230]
+[node name="Cloth6" type="PhysXCloth3D" parent="." unique_id=1368834013]
 transform = Transform3D(-4.371139e-08, 0, 1, 0, 1, 0, -1, 0, -4.371139e-08, -4, 6.6, 3.2)
 material_override = ExtResource("3_p8pgg")
 grid_columns = 20

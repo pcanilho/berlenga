@@ -192,7 +192,7 @@ rings = 3
 material = ExtResource("6_4wiwk")
 size = Vector3(0.5, 0.45, 0.9)
 
-[node name="Ship" type="RigidBody3D" unique_id=456965539 groups=["ship"]]
+[node name="Ship" type="RigidBody3D" unique_id=394315918 groups=["ship"]]
 mass = 6000.0
 center_of_mass_mode = 1
 center_of_mass = Vector3(0, -0.25, -0.1)
@@ -201,66 +201,66 @@ can_sleep = false
 script = ExtResource("1_ads1e")
 ball_scene = ExtResource("2_gwsrt")
 
-[node name="Hull" type="MeshInstance3D" parent="." unique_id=1164687660]
+[node name="Hull" type="MeshInstance3D" parent="." unique_id=770152967]
 mesh = SubResource("PrimitiveMesh_wtfkj")
 
-[node name="Middle" type="CollisionShape3D" parent="." unique_id=79704196]
+[node name="Middle" type="CollisionShape3D" parent="." unique_id=1519411758]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.05, -0.9)
 shape = SubResource("BoxShape3D_n7f36")
 
-[node name="Bow" type="CollisionShape3D" parent="." unique_id=955879979]
+[node name="Bow" type="CollisionShape3D" parent="." unique_id=1274680446]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.05, 2.5)
 shape = SubResource("BoxShape3D_rjit0")
 
-[node name="Stem" type="CollisionShape3D" parent="." unique_id=1097389692]
+[node name="Stem" type="CollisionShape3D" parent="." unique_id=1866666702]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.3, 3.6)
 shape = SubResource("BoxShape3D_bo0v7")
 
-[node name="Port" type="CollisionShape3D" parent="." unique_id=1946502267]
+[node name="Port" type="CollisionShape3D" parent="." unique_id=1678492632]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.2, 0.8, -0.9)
 shape = SubResource("BoxShape3D_xvv5a")
 
-[node name="Starboard" type="CollisionShape3D" parent="." unique_id=1978734432]
+[node name="Starboard" type="CollisionShape3D" parent="." unique_id=1801503114]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.2, 0.8, -0.9)
 shape = SubResource("BoxShape3D_6mf57")
 
-[node name="MastShape" type="CollisionShape3D" parent="." unique_id=438582080]
+[node name="MastShape" type="CollisionShape3D" parent="." unique_id=1065712423]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.1, 0.4)
 shape = SubResource("CylinderShape3D_j11n2")
 
-[node name="Mast" type="MeshInstance3D" parent="." unique_id=1625682705]
+[node name="Mast" type="MeshInstance3D" parent="." unique_id=295873960]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.2, 0.4)
 mesh = SubResource("CylinderMesh_swh3b")
 
-[node name="Yard" type="MeshInstance3D" parent="." unique_id=1617477778]
+[node name="Yard" type="MeshInstance3D" parent="." unique_id=1127211641]
 transform = Transform3D(-4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0, 1, 0, 6.9, 0.55)
 mesh = SubResource("CylinderMesh_0qsd4")
 
-[node name="LowerYard" type="MeshInstance3D" parent="." unique_id=523313776]
+[node name="LowerYard" type="MeshInstance3D" parent="." unique_id=347191091]
 transform = Transform3D(-4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0, 1, 0, 3.55, 0.55)
 mesh = SubResource("CylinderMesh_23l0t")
 
-[node name="Bowsprit" type="MeshInstance3D" parent="." unique_id=1925314960]
+[node name="Bowsprit" type="MeshInstance3D" parent="." unique_id=1358750275]
 transform = Transform3D(1, 0, 0, 0, 0.37460664, -0.92718387, 0, 0.92718387, 0.37460664, 0, 1.75, 4.9)
 mesh = SubResource("CylinderMesh_3ht4n")
 
-[node name="Cabin" type="MeshInstance3D" parent="." unique_id=1325655280]
+[node name="Cabin" type="MeshInstance3D" parent="." unique_id=675449009]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.3, -2.7)
 mesh = SubResource("BoxMesh_fc73y")
 
-[node name="CabinRoof" type="MeshInstance3D" parent="." unique_id=650330725]
+[node name="CabinRoof" type="MeshInstance3D" parent="." unique_id=1376502986]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.72, -2.7)
 mesh = SubResource("BoxMesh_2xphi")
 
-[node name="WindowStarboard" type="MeshInstance3D" parent="." unique_id=2053318179]
+[node name="WindowStarboard" type="MeshInstance3D" parent="." unique_id=191890823]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.45, 1.38, -1.94)
 mesh = SubResource("BoxMesh_pvt8p")
 
-[node name="WindowPort" type="MeshInstance3D" parent="." unique_id=292185037]
+[node name="WindowPort" type="MeshInstance3D" parent="." unique_id=2024425716]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.45, 1.38, -1.94)
 mesh = SubResource("BoxMesh_02d53")
 
-[node name="Sail" type="PhysXCloth3D" parent="." unique_id=1794417285]
+[node name="Sail" type="PhysXCloth3D" parent="." unique_id=486640824]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 6.82, 0.62)
 material_override = ExtResource("9_3cfop")
 source_mesh = SubResource("PrimitiveMesh_dlv2o")
@@ -278,7 +278,7 @@ anchor_path = NodePath("..")
 collision_enabled = false
 script = ExtResource("11_lkpuw")
 
-[node name="Pennant" type="PhysXCloth3D" parent="." unique_id=13316424]
+[node name="Pennant" type="PhysXCloth3D" parent="." unique_id=1350251627]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.75, 7.75, 0.4)
 material_override = ExtResource("12_a7s3i")
 grid_columns = 16
@@ -294,33 +294,33 @@ pin_mode = 3
 anchor_path = NodePath("..")
 collision_enabled = false
 
-[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=578521909]
+[node name="Buoyancy" type="PhysXBuoyancy3D" parent="." unique_id=1452488901]
 sample_points = PackedVector3Array(-1, -0.6, -3.3, 1, -0.6, -3.3, -1.15, -0.6, -0.4, 1.15, -0.6, -0.4, -0.55, -0.6, 2.6, 0.55, -0.6, 2.6)
 hull_area = 14.0
 hull_height = 1.3
 linear_drag = 15.0
-angular_drag = 9000.0
+angular_drag = 1500.0
 ripple_radius = 1.3
 ripple_rest_strength = 0.05
 script = ExtResource("13_uq7et")
 
-[node name="Boat" type="PhysXBoat3D" parent="." unique_id=68439014]
-max_thrust = 7500.0
-max_steer_angle = 0.6
-propeller_position = Vector3(0, -0.45, -3.6)
-rudder_strength = 110.0
-hull_drag = Vector3(1500, 2500, 200)
-hull_linear_drag = Vector3(500, 1500, 60)
-angular_damping = Vector3(9000, 12000, 7000)
+[node name="Boat" type="PhysXBoat3D" parent="." unique_id=921621373]
+max_thrust = 10000.0
+max_steer_angle = 1.0
+propeller_position = Vector3(0, -0.45, -4)
+rudder_strength = 3000.0
+hull_drag = Vector3(12000, 2500, 200)
+hull_linear_drag = Vector3(6000, 1500, 60)
+angular_damping = Vector3(12000, 4000, 10000)
 
-[node name="Wake" type="PhysXWaterWake3D" parent="." unique_id=734796387]
+[node name="Wake" type="PhysXWaterWake3D" parent="." unique_id=1163272353]
 size = 40.0
 cells = 160
 hull_length = 8.0
 hull_beam = 2.6
 reference_speed = 5.0
 
-[node name="BowSprayStarboard" type="GPUParticles3D" parent="." unique_id=241726549]
+[node name="BowSprayStarboard" type="GPUParticles3D" parent="." unique_id=1939801269]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.75, 0, 3)
 amount = 64
 lifetime = 0.8
@@ -328,7 +328,7 @@ visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
 process_material = SubResource("ParticleProcessMaterial_nrvfp")
 draw_pass_1 = SubResource("SphereMesh_7rrkp")
 
-[node name="BowSprayPort" type="GPUParticles3D" parent="." unique_id=1091886273]
+[node name="BowSprayPort" type="GPUParticles3D" parent="." unique_id=1780922985]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.75, 0, 3)
 amount = 64
 lifetime = 0.8
@@ -336,21 +336,21 @@ visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
 process_material = SubResource("ParticleProcessMaterial_jeeop")
 draw_pass_1 = SubResource("SphereMesh_2yr70")
 
-[node name="Spray" type="PhysXWaterSpray3D" parent="." unique_id=1430888152]
+[node name="Spray" type="PhysXWaterSpray3D" parent="." unique_id=1563323510]
 bow_emitters = Array[NodePath]([NodePath("../BowSprayPort"), NodePath("../BowSprayStarboard")])
 reference_speed = 5.0
 
-[node name="Cannon" type="Node3D" parent="." unique_id=1711188517]
+[node name="Cannon" type="Node3D" parent="." unique_id=1140959548]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.35, 2.1)
 
-[node name="Barrel" type="MeshInstance3D" parent="Cannon" unique_id=1429399275]
+[node name="Barrel" type="MeshInstance3D" parent="Cannon" unique_id=900654996]
 transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.25)
 mesh = SubResource("CylinderMesh_k5d3o")
 
-[node name="Muzzle" type="Marker3D" parent="Cannon" unique_id=961418732]
+[node name="Muzzle" type="Marker3D" parent="Cannon" unique_id=236547872]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1)
 
-[node name="Smoke" type="GPUParticles3D" parent="Cannon/Muzzle" unique_id=44848879]
+[node name="Smoke" type="GPUParticles3D" parent="Cannon/Muzzle" unique_id=1698530756]
 emitting = false
 amount = 28
 lifetime = 1.4
@@ -360,6 +360,6 @@ visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
 process_material = SubResource("ParticleProcessMaterial_n0e24")
 draw_pass_1 = SubResource("SphereMesh_jg1ei")
 
-[node name="Carriage" type="MeshInstance3D" parent="." unique_id=1093699865]
+[node name="Carriage" type="MeshInstance3D" parent="." unique_id=859705899]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.98, 2.1)
 mesh = SubResource("BoxMesh_q6dxl")

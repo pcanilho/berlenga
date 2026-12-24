@@ -70,37 +70,37 @@ bind/0/name = &"shoulders"
 bind/0/bone = -1
 bind/0/pose = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
 
-[node name="Giant" type="Node3D" unique_id=289785124]
+[node name="Giant" type="Node3D" unique_id=1075265903]
 script = ExtResource("1_wlmej")
 
-[node name="Head" type="Node3D" parent="." unique_id=638744480]
+[node name="Head" type="Node3D" parent="." unique_id=2034089144]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 6, 0)
 
-[node name="Skull" type="MeshInstance3D" parent="Head" unique_id=51995134]
+[node name="Skull" type="MeshInstance3D" parent="Head" unique_id=78141182]
 transform = Transform3D(0.88, 0, 0, 0, 1.12, 0, 0, 0, 0.95, 0, 0, 0)
 mesh = SubResource("SphereMesh_3lv02")
 
-[node name="Nose" type="MeshInstance3D" parent="Head" unique_id=1809216282]
+[node name="Nose" type="MeshInstance3D" parent="Head" unique_id=773495590]
 transform = Transform3D(1, 0, 0, 0, 0.9781476, 0.2079117, 0, -0.2079117, 0.9781476, 0, -0.1, 1.95)
 mesh = SubResource("PrismMesh_ew6nq")
 
-[node name="Brow" type="MeshInstance3D" parent="Head" unique_id=1651889411]
+[node name="Brow" type="MeshInstance3D" parent="Head" unique_id=354623788]
 transform = Transform3D(1, 0, 0, 0, 0.9781476, -0.2079117, 0, 0.2079117, 0.9781476, 0, 0.72, 1.6)
 mesh = SubResource("BoxMesh_rdi4s")
 
-[node name="Mouth" type="MeshInstance3D" parent="Head" unique_id=392290474]
+[node name="Mouth" type="MeshInstance3D" parent="Head" unique_id=1617382666]
 transform = Transform3D(1, 0, 0, 0, 0.9396926, -0.34202012, 0, 0.34202012, 0.9396926, 0, -1.18, 1.52)
 mesh = SubResource("BoxMesh_7tkvp")
 
-[node name="EyeRight" type="MeshInstance3D" parent="Head" unique_id=830130646]
+[node name="EyeRight" type="MeshInstance3D" parent="Head" unique_id=228014687]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.62, 0.28, 1.62)
 mesh = SubResource("SphereMesh_fju3p")
 
-[node name="EyeLeft" type="MeshInstance3D" parent="Head" unique_id=94015171]
+[node name="EyeLeft" type="MeshInstance3D" parent="Head" unique_id=33180834]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.62, 0.28, 1.62)
 mesh = SubResource("SphereMesh_hnf12")
 
-[node name="Hair" type="PhysXHair3D" parent="Head" unique_id=1274801556]
+[node name="Hair" type="PhysXHair3D" parent="Head" unique_id=621803062]
 root_width = 0.035
 tip_width = 0.012
 melanin = 0.32
@@ -118,17 +118,17 @@ collision_spheres = PackedVector4Array(0, 0, 0, 1.95, 0, -3.9, -0.2, 2.2)
 strand_collision = false
 weather_wetting = false
 
-[node name="Bust" type="StaticBody3D" parent="." unique_id=171071861]
+[node name="Bust" type="StaticBody3D" parent="." unique_id=1377211775]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.2, -0.2)
 
-[node name="Mesh" type="MeshInstance3D" parent="Bust" unique_id=997994886]
+[node name="Mesh" type="MeshInstance3D" parent="Bust" unique_id=963771943]
 transform = Transform3D(1.35, 0, 0, 0, 1, 0, 0, 0, 0.8, 0, 0, 0)
 mesh = SubResource("SphereMesh_iinw2")
 
-[node name="Shape" type="CollisionShape3D" parent="Bust" unique_id=1335121328]
+[node name="Shape" type="CollisionShape3D" parent="Bust" unique_id=1611794811]
 shape = SubResource("SphereShape3D_1cxb5")
 
-[node name="Shoulders" type="Skeleton3D" parent="." unique_id=906534237]
+[node name="Shoulders" type="Skeleton3D" parent="." unique_id=525178356]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0.1)
 bones/0/name = "shoulders"
 bones/0/parent = -1
@@ -138,13 +138,13 @@ bones/0/position = Vector3(0, 0, 0)
 bones/0/rotation = Quaternion(0, 0, 0, 1)
 bones/0/scale = Vector3(1, 1, 1)
 
-[node name="Cloak" type="MeshInstance3D" parent="Shoulders" unique_id=427540347]
+[node name="Cloak" type="MeshInstance3D" parent="Shoulders" unique_id=567493495]
 material_override = ExtResource("5_e2uvk")
 mesh = SubResource("ArrayMesh_opdwy")
 skin = SubResource("Skin_27xgv")
 skeleton = NodePath("..")
 
-[node name="Cloth" type="PhysXSkinnedCloth3D" parent="Shoulders" unique_id=645436485]
+[node name="Cloth" type="PhysXSkinnedCloth3D" parent="Shoulders" unique_id=1980050126]
 mesh_instance_path = NodePath("../Cloak")
 pin_height = -0.25
 max_distance = 1.6

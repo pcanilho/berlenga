@@ -28,9 +28,9 @@ func _ready() -> void:
 
 func _physics_process(delta: float) -> void:
 	var want := Vector3(swing, distance, height)
-	for stop: Stop in get_tree().get_nodes_in_group("stops"):
-		if stop.is_nearest():
-			want += Vector3(stop.view_swing, stop.view_distance, stop.view_height)
+	var stop := Stop.nearest(get_tree())
+	if stop:
+		want += Vector3(stop.view_swing, stop.view_distance, stop.view_height)
 	var k := 1.0 - exp(-delta / ease_time)
 	_swing = lerpf(_swing, want.x, k)
 	_distance = lerpf(_distance, want.y, k)

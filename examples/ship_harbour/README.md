@@ -42,6 +42,10 @@ and a camera lean.
 - The fire keeps to 64 blocks of 20 cm cells.
 - The hair simulates about 1 strand in 12; the others follow.
 - One shadow map, no MSAA, no reflection probes.
+- `ui/frame_pace.gd` runs at the screen's own rate, 120 where the phone has it, while dynamic resolution
+  (`rendering/scaling_3d/dynamic_resolution`) holds that rate. If the phone still falls behind, it goes to an even 60.
+  Tap the figure in the corner to change it by hand. Frame times for every stop go to `frame_times.csv` in the app's
+  documents.
 
 Where the GPU can't run Flow, its stand-in puffs of smoke are drawn instead.
 
