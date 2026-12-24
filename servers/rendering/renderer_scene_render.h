@@ -421,6 +421,7 @@ public:
 	virtual void set_smoke_shadow_casters(const SmokeShadowCaster *p_casters, uint32_t p_count) {}
 	// The scenario the next render_scene() draws.
 	virtual void set_render_scenario(RID p_scenario) {}
+	virtual void scenario_freed(RID p_scenario) {}
 
 	struct RTCullData {
 		const PagedArray<RenderGeometryInstance *> *instances = nullptr;
