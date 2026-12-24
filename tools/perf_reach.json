@@ -811,5 +811,14 @@
 			"valley_raster": "the benches load their textures at run time; only imported ones stream",
 			"valley_pt": "the benches load their textures at run time; only imported ones stream"
 		}
+	},
+	"rendering/transparency/cull_hidden_refraction": {
+		"valley_raster": {
+			"screen_readers": 1
+		},
+		"none": {
+			"meadow_raster": "no water nor glass in the meadow",
+			"valley_pt": "path traced water is in the trace"
+		}
 	}
 }
