@@ -1,4 +1,4 @@
-# Path tracer raygen: scene elision of volumes and caustics
+# Path tracer raygen: scene elision of gas, water, caustics and skin
 
 ## Why the raygen
 
@@ -30,32 +30,52 @@ Two scene-elision bits (spec constant RT_FLAGS, as the material elision bits 11-
 
 - RT_FLAG_SCENE_NO_VOLUME (bit 21): no simulated (PhysXFlow3D) or dense (PhysXWaterMist3D) volume was
   published in the last 240 frames (RTVolumes::seen_recently()). rt_volume_enabled() folds to false.
-- RT_FLAG_SCENE_NO_CAUSTICS (bit 22): rendering/pathtracing/caustics or refraction is off, or no material
-  bounds a medium (the caustics pass's own test). rt_caustics_enabled() folds to false.
+- RT_FLAG_SCENE_NO_MEDIA (bit 22): rendering/pathtracing/refraction is off, or no material bounds a medium. The
+  camera's medium probe, the segments in water with their light and scattering, and the caustics fold. (On 9 Dec this
+  bit covered the caustics alone.)
+- RT_FLAG_SCENE_NO_HAIR (bit 17, there before) now also asks that no material scatters light below its surface:
+  rt_sss_walk() and the entry into it fold. Skin comes with hair, and no other bit of the variant key is free.
 
 Both fold code that the frame would skip at run time anyway, so the image is unchanged. The variant that
 leaves nothing out stands by (except on CPU devices), so a fire that starts is traced with its gas from
-the frame after it is first published. scene_features.txt records them as "volume" and "caustics" so the
+the frame after it is first published. scene_features.txt records them as "volume", "media" and "hair" so the
 loading prediction keeps them compiled in for scenes that use them.
 
 ## On main (24 Dec)
 
-Measured again on today's shaders with the meadow's flags (0x2007610e), navi31:
+Measured again on today's shaders with the meadow's flags, navi31, one block cut at a time from the raygen without gas
+and caustics (100k instructions, 325 preVGPR, 4.8k spilled):
 
-| variant | instr | preVGPR | spilled VGPRs | scratch B | stack B |
+| cut | instr | preVGPR | spilled VGPRs | scratch B |
+|---|---|---|---|---|
+| media (water) | 52k | 305 | 2.6k | 45312 |
+| subsurface scattering | 68k | 276 | 1.7k | 37888 |
+| traced haze | 70k | 271 | 2.7k | 36864 |
+| radiance cache training records | 65k | 263 | 2.1k | 34560 |
+| transparency peeling | 84k | 330 | 3.6k | 51968 |
+| media + subsurface | 28k | 247 | 0.5k | 33536 |
+| media + subsurface + haze | 12k | 215 | 0.2k | 21760 |
+| media + subsurface + training records | 19k | 184 | 0.2k | 15616 |
+
+As built:
+
+| scene has | instr | preVGPR | spilled VGPRs | scratch B | stack B |
 |---|---|---|---|---|---|
-| nothing left out | 301k | 413 | 18.4k | 73984 | 1008 |
-| no volume | 140k | 371 | 7.0k | 62720 | 752 |
-| no caustics | 243k | 343 | 15.1k | 56064 | 928 |
-| neither | 100k | 325 | 4.8k | 50688 | 672 |
+| everything, before the change | 301k | 413 | 18.4k | 73984 | 1008 |
+| water, no gas | 98k | 288 | 2.4k | 43008 | 592 |
+| hair or skin, no gas or water | 52k | 305 | 2.6k | 45312 | 608 |
+| none (the meadow) | 28k | 247 | 0.5k | 33536 | 496 |
 
-The base closest hit wants 227, so the raygen still sets the launch's registers. The first build of 9 Dec traced the
-meadow in 32.7 ms against 34.0 without it on a 4090 (two launches, indicative).
+The base closest hit wants 223, so the raygen no longer stands far above it. Haze stays in: the weather turns it on
+and off, and a variant change compiles. The training records are next. RADV's counts are not NVIDIA's; the first build
+of 9 Dec, gas and caustics only, traced the meadow in 32.7 ms against 34.0 without it on a 4090 (two launches,
+indicative).
 
 ## Check
 
 - Offline RADV: the numbers above, from the engine source with the new gates (bits clear = identical).
 - Lavapipe: shadow_rays with and without rendering/pathtracing/scene_feature_elision, image identical; the
-  mist bench keeps the volume variant. 24 Dec, materials bench clearcoat, transmission and water (its caustics stay
-  in): identical to the build without it.
+  mist bench keeps the volume variant. 24 Dec, materials bench clearcoat, transmission,
+  water, caustics, subsurface, hair, mirrors, backlight and textures (custom shaders): byte-identical to the build
+  without it, water with an empty shader cache too.
 - 4090: the trace pass time on the meadow and forest shots, elision on vs off, in one launch.
