@@ -302,9 +302,8 @@ Vector4 wave_slab(const State &p_state, const float *p_eta_max);
 float extinction_at(const State &p_state, const Vector3 &p_pos);
 
 // The tiling shape noises (Perlin-Worley base; detail: Curly-Alligator wisps and Worley billows, low and
-// high frequency, interleaved RGBA), made once.
+// high frequency, interleaved RGBA), made once. The base is read on the CPU too, the detail only from its texture.
 const Vector<float> &shape_noise();
-const Vector<float> &detail_noise();
 Ref<Texture3D> shape_texture();
 Ref<Texture3D> detail_texture();
 void free_textures();
