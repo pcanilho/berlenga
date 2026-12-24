@@ -21,9 +21,13 @@
 #include "core/config/engine.h"
 #include "core/object/callable_mp.h"
 #include "core/object/message_queue.h"
+#include "core/os/os.h"
 #include "scene/resources/shader.h"
 #include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_server.h"
+
+SafeFlag ShaderReplacement::closing;
+SafeNumeric<uint32_t> ShaderReplacement::in_flight;
 
 bool ShaderReplacement::is_wanted() {
 	return Engine::get_singleton()->get_write_movie_path().is_empty();
@@ -51,11 +55,15 @@ void ShaderReplacement::start(const Callable &p_ready) {
 	ready = p_ready;
 	pending = true;
 	rendering_shader_replacements_pending.increment(); // The picture is not final until the switch.
+	in_flight.increment();
 	task = WorkerThreadPool::get_singleton()->add_template_task(this, &ShaderReplacement::_run, Ref<ShaderReplacement>(this), false, SNAME("ShaderReplacement"));
 }
 
 void ShaderReplacement::_run(Ref<ShaderReplacement> p_self) {
 	for (Item &item : items) {
+		if (closing.is_set()) {
+			break; // Nothing is drawn any more.
+		}
 		if (!item.code.is_empty()) {
 			item.shader->set_code(item.code);
 		}
@@ -67,6 +75,10 @@ void ShaderReplacement::_run(Ref<ShaderReplacement> p_self) {
 
 void ShaderReplacement::_compiled(const Ref<ShaderReplacement> &p_self) {
 	WorkerThreadPool::get_singleton()->wait_for_task_completion(task); // Over but for its last line.
+	in_flight.decrement();
+	if (closing.is_set()) {
+		cancel();
+	}
 	if (!pending) {
 		return; // Cancelled.
 	}
@@ -106,6 +118,17 @@ void ShaderReplacement::cancel() {
 Ref<Shader> ShaderReplacement::get_shader(uint32_t p_index) const {
 	ERR_FAIL_UNSIGNED_INDEX_V(p_index, items.size(), Ref<Shader>());
 	return items[p_index].shader;
+}
+
+void ShaderReplacement::finish() {
+	closing.set();
+	while (in_flight.get() > 0) {
+		RenderingServer::get_singleton()->sync(); // What a worker asked the server for and waits on.
+		MessageQueue::get_main_singleton()->flush(); // Their _compiled(), which lets go of the shaders.
+		if (in_flight.get() > 0) {
+			OS::get_singleton()->delay_usec(500);
+		}
+	}
 }
 
 ShaderReplacement::~ShaderReplacement() {

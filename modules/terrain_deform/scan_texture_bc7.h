@@ -39,6 +39,10 @@
 // copy.
 Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image);
 
+// The same for pictures the engine bakes itself on the first launch, by the hundred (plants' leaves and far stand-ins):
+// ASTC with its encoder's quickest search, about four times faster for 0.5 to 1.5 dB. BC7 is the same either way.
+Ref<ImageTexture> scan_texture_create_baked(const Ref<Image> &p_image);
+
 // A tangent-space normal map as BC5 (x and y, 1 byte a texel; Unreal's TC_Normalmap, Godot's own normal-map import):
 // 33-49 dB of x and y on the ground scans, 2-5 dB over BC7. The blue channel reads 0, so every reader of these maps uses
 // only .xy (all do: the terrain layers' hex tiling, the mud, sand, beach and snow globals, the cliff, stone and cave
@@ -46,6 +50,16 @@ Ref<ImageTexture> scan_texture_create(const Ref<Image> &p_image);
 // channels, 1 byte a texel, blue 0 as well). Uncompressed under the same conditions as above, and when the build has
 // no betsy (GPU) encoder for BC5 or no etcpak encoder for EAC.
 Ref<ImageTexture> scan_texture_create_normal(const Ref<Image> &p_image);
+
+// Opaque shades of one tint (the light a leaf lets through): BC1, or ETC2 RGB on devices without BC, half a byte a texel,
+// encoded in a hundredth of BC7's or ASTC's time. Not for a map with several hues in a block, which these formats blend.
+Ref<ImageTexture> scan_texture_create_tint(const Ref<Image> &p_image);
+
+// The BC7 half of scan_texture_create() for a caller that keeps the image itself: the 8-bit image and its mipmaps to BC7
+// in place, by the quick run-time encoder where this build has it, else the importer's. False, the image untouched,
+// without either (scan_texture_have_bc7() says so beforehand).
+bool scan_texture_have_bc7();
+bool scan_image_compress_bc7(const Ref<Image> &r_image);
 
 // The format scan_texture_create() gives colour here (Image::Format), FORMAT_MAX where it leaves images as they are: for
 // the key of a cached piece that holds such textures.
@@ -61,5 +75,7 @@ struct ScanTextureStats {
 	uint64_t bytes_after = 0;
 };
 ScanTextureStats scan_texture_get_stats();
+// Why colour scans stay uncompressed here, for a log; empty when they do not.
+String scan_texture_uncompressed_reason();
 // One log line of the totals so far, prefixed by p_who.
 void scan_texture_print_stats(const String &p_who);
