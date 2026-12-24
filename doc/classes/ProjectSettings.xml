@@ -4455,17 +4455,11 @@
 			Enable the pipeline cache that is saved to disk if the graphics API supports it.
 			[b]Note:[/b] This property is unable to control the pipeline caching the GPU driver itself does. Only turn this off along with deleting the contents of the driver's cache if you wish to simulate the experience a user will get when starting the game for the first time.
 		</member>
-		<member name="rendering/rendering_device/pipeline_cache/kept_builds" type="int" setter="" getter="" default="3">
-			How many engine builds keep their pipeline cache file for the same rendering method and device, the most recently used first; older builds' files are deleted at startup. More than one lets builds used in turn on the same project (for example to compare two builds) keep their caches.
-		</member>
 		<member name="rendering/rendering_device/pipeline_cache/max_size_mb" type="int" setter="" getter="" default="1024">
-			Maximum size of the pipeline cache on disk. The cache grows with every new pipeline and is never pruned, so a larger cache file is discarded at startup and rebuilt, and saving stops once the cache grows past this size. Capped below 2 GiB, which the cache format cannot represent. The file is kept per engine build, and only the newest [member rendering/rendering_device/pipeline_cache/kept_builds] builds' files are kept for the same rendering method and device, so pipelines of earlier builds do not fill it.
+			Maximum size of the pipeline cache on disk, per rendering method and device. Each shader has its own file, shared by every engine build that uses the shader unchanged. Once the cache is full, the files of the shaders unused for the longest are deleted to make room, never those of the current launch. A launch that uses more than this on its own prints a warning and compiles the rest again next time.
 		</member>
 		<member name="rendering/rendering_device/pipeline_cache/save_chunk_size_mb" type="float" setter="" getter="" default="3.0">
 			Determines at which interval pipeline cache is saved to disk. The lower the value, the more often it is saved.
-		</member>
-		<member name="rendering/rendering_device/pipeline_cache/seed_from_previous_build" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], an engine build that has no pipeline cache file yet starts from the most recently used other build's file, when that file is under half of [member rendering/rendering_device/pipeline_cache/max_size_mb]. Shaders that did not change between the builds then come from the cache on the first launch. Needs [member rendering/rendering_device/pipeline_cache/kept_builds] above 1.
 		</member>
 		<member name="rendering/rendering_device/staging_buffer/block_size_kb" type="int" setter="" getter="" default="256">
 			The size of a block allocated in the staging buffers. Staging buffers are the intermediate resources the engine uses to upload or download data to the GPU. This setting determines the max amount of data that can be transferred in a copy operation. Increasing this will result in faster data transfers at the cost of extra memory.

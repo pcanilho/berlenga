@@ -11316,105 +11316,31 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	bool project_pipeline_cache_enable = GLOBAL_GET("rendering/rendering_device/pipeline_cache/enable");
 	if (is_main_instance && project_pipeline_cache_enable) {
 		// Only the instance that is not a local device and is also the singleton is allowed to manage a pipeline cache.
-		pipeline_cache_file_path = vformat("user://vulkan/pipelines.%s.%s",
+		// Not keyed by engine build: the driver keeps one part per shader, keyed on its contents, so builds share the
+		// parts of the shaders they have in common, and the parts no build used for the longest go when it is full.
+		const String name = vformat("pipelines.%s.%s%s",
 				OS::get_singleton()->get_current_rendering_method(),
-				device.name.validate_filename().replace_char(' ', '_').to_lower());
-		if (Engine::get_singleton()->is_editor_hint()) {
-			pipeline_cache_file_path += ".editor";
-		}
-		// Keyed by engine build too. A VkPipelineCache is never pruned and its header only names the driver, so a
-		// file carried across builds kept every earlier build's pipelines (each build changes the shaders) until it
-		// reached max_size_mb, after which nothing new was saved. So each build has its own file, and only the newest
-		// few builds' files are kept (rendering/rendering_device/pipeline_cache/kept_builds): deleting every other
-		// build's file made two builds used in turn on one project (A/B runs) wipe each other's cache each launch.
-		// A build with no file yet starts from the newest other build's file while that is under half of
-		// max_size_mb (seed_from_previous_build): most shaders do not change between builds and the driver keys its
-		// entries on content, so they hit, and the size bound keeps carried entries from piling up.
-		const String build = String(GODOT_VERSION_HASH).substr(0, 12);
-		pipeline_cache_max_size = size_t(int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/max_size_mb"))) * 1024 * 1024;
-		if (!build.is_empty()) {
-			const String prefix = pipeline_cache_file_path.get_file() + ".";
-			pipeline_cache_file_path += "." + build;
-			const String dir = pipeline_cache_file_path.get_base_dir();
-			DirAccess::make_dir_recursive_absolute(dir);
-			Ref<DirAccess> da = DirAccess::open(dir);
-			if (da.is_valid()) {
-				const String own = pipeline_cache_file_path.get_file() + ".cache";
-				const String unversioned = prefix + "cache";
-				struct OtherBuild {
-					String file;
-					uint64_t modified = 0;
-				};
-				LocalVector<OtherBuild> others;
-				for (const String &f : da->get_files()) {
-					// "<prefix><12 hex>.cache" from another build, or the unversioned file older engines wrote.
-					const bool other_build = f.begins_with(prefix) && f.ends_with(".cache") && f != own && f.length() == prefix.length() + 12 + 6 && f.substr(prefix.length(), 12).is_valid_hex_number(false);
-					if (f == unversioned) {
-						da->remove(f);
-					} else if (other_build) {
-						others.push_back({ f, FileAccess::get_modified_time(dir.path_join(f)) });
-					}
-				}
-				// Newest first.
-				for (uint32_t i = 1; i < others.size(); i++) {
-					for (uint32_t j = i; j > 0 && others[j].modified > others[j - 1].modified; j--) {
-						SWAP(others[j], others[j - 1]);
-					}
-				}
-				const int kept_builds = MAX(1, int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/kept_builds")));
-				for (uint32_t i = 0; i < others.size(); i++) {
-					if (int(i) >= kept_builds - 1) {
-						da->remove(others[i].file);
-					}
-				}
-				const String own_path = dir.path_join(own);
-				if (!FileAccess::exists(own_path) && !others.is_empty() && kept_builds > 1 && bool(GLOBAL_GET("rendering/rendering_device/pipeline_cache/seed_from_previous_build"))) {
-					const String seed_path = dir.path_join(others[0].file);
-					Ref<FileAccess> seed = FileAccess::open(seed_path, FileAccess::READ);
-					const uint64_t seed_size = seed.is_valid() ? seed->get_length() : 0;
-					seed.unref();
-					if (seed_size > 0 && seed_size <= pipeline_cache_max_size / 2) {
-						const Error copy_err = da->copy(seed_path, own_path);
-						print_verbose(vformat("PSO cache seeded from %s (%.1f MiB)%s", others[0].file, seed_size / (1024.0f * 1024.0f), copy_err == OK ? "" : " failed"));
-					}
+				device.name.validate_filename().replace_char(' ', '_').to_lower(),
+				Engine::get_singleton()->is_editor_hint() ? ".editor" : "");
+		const String base_directory = "user://vulkan";
+		Ref<DirAccess> da = DirAccess::open(base_directory);
+		if (da.is_valid()) {
+			// Older engines kept one "<name>[.<build>].cache" file per build. Once no such build ran for a while, it goes.
+			const uint64_t now = OS::get_singleton()->get_unix_time();
+			for (const String &file : da->get_files()) {
+				if (file.begins_with(name + ".") && file.ends_with(".cache") && now > FileAccess::get_modified_time(base_directory.path_join(file)) + 14 * 24 * 3600) {
+					da->remove(file);
 				}
 			}
 		}
-		pipeline_cache_file_path += ".cache";
-
-		Vector<uint8_t> cache_data = _load_pipeline_cache();
-		pipeline_cache_enabled = driver->pipeline_cache_create(cache_data);
-		if (pipeline_cache_enabled) {
-			pipeline_cache_size = driver->pipeline_cache_query_size();
-			print_verbose(vformat("Startup PSO cache (%.1f MiB)", pipeline_cache_size / (1024.0f * 1024.0f)));
-		}
+		const uint64_t max_size = uint64_t(int(GLOBAL_GET("rendering/rendering_device/pipeline_cache/max_size_mb"))) * 1024 * 1024;
+		pipeline_cache_enabled = driver->pipeline_cache_create(base_directory.path_join(name), max_size);
 	}
 
 	// Find the best method available for VRS on the current hardware.
 	_vrs_detect_method();
 
 	return OK;
-}
-
-Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
-	DirAccess::make_dir_recursive_absolute(pipeline_cache_file_path.get_base_dir());
-
-	if (FileAccess::exists(pipeline_cache_file_path)) {
-		Ref<FileAccess> f = FileAccess::open(pipeline_cache_file_path, FileAccess::READ);
-		const uint64_t file_size = f.is_valid() ? f->get_length() : 0;
-		f.unref();
-		if (file_size > pipeline_cache_max_size) {
-			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; discarding it.", file_size / (1024.0f * 1024.0f)));
-			DirAccess::remove_absolute(pipeline_cache_file_path);
-			return Vector<uint8_t>();
-		}
-
-		Error file_error;
-		Vector<uint8_t> file_data = FileAccess::get_file_as_bytes(pipeline_cache_file_path, &file_error);
-		return file_data;
-	} else {
-		return Vector<uint8_t>();
-	}
 }
 
 void RenderingDevice::update_pipeline_cache(bool p_closing) {
@@ -11431,14 +11357,11 @@ void RenderingDevice::update_pipeline_cache(bool p_closing) {
 		if (task != WorkerThreadPool::INVALID_TASK_ID) {
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(task);
 		}
-		_update_pipeline_cache_now(true);
+		driver->pipeline_cache_save(0, true);
 		return;
 	}
 
 	MutexLock lock(pipeline_cache_mutex);
-	if (pipeline_cache_full) {
-		return;
-	}
 	if (pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID) {
 		if (!WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task)) {
 			// We can't save until the currently running save is done. We'll retry next time; worst case, we'll save when exiting.
@@ -11457,47 +11380,8 @@ void RenderingDevice::update_pipeline_cache(bool p_closing) {
 }
 
 void RenderingDevice::_save_pipeline_cache(void *p_data) {
-	static_cast<RenderingDevice *>(p_data)->_update_pipeline_cache_now(false);
-}
-
-void RenderingDevice::_update_pipeline_cache_now(bool p_closing) {
-	const size_t new_pipelines_cache_size = driver->pipeline_cache_query_size();
-	ERR_FAIL_COND(!new_pipelines_cache_size);
-	{
-		MutexLock lock(pipeline_cache_mutex);
-		if (pipeline_cache_full) {
-			return;
-		}
-		if (new_pipelines_cache_size > pipeline_cache_max_size) {
-			// The driver cache is never pruned; serializing past 2 GiB overflows the cache format.
-			pipeline_cache_full = true;
-			WARN_PRINT(vformat("Pipeline cache (%.1f MiB) exceeds rendering/rendering_device/pipeline_cache/max_size_mb; no longer saving it.", new_pipelines_cache_size / (1024.0f * 1024.0f)));
-			return;
-		}
-		const size_t difference = new_pipelines_cache_size > pipeline_cache_size ? new_pipelines_cache_size - pipeline_cache_size : 0;
-		bool must_save = false;
-		if (p_closing) {
-			must_save = difference > 0;
-		} else {
-			float save_interval = GLOBAL_GET("rendering/rendering_device/pipeline_cache/save_chunk_size_mb");
-			must_save = difference > 0 && difference / (1024.0f * 1024.0f) >= save_interval;
-		}
-		if (!must_save) {
-			return;
-		}
-		pipeline_cache_size = new_pipelines_cache_size;
-	}
-
-	Vector<uint8_t> cache_blob = driver->pipeline_cache_serialize();
-	if (cache_blob.is_empty()) {
-		return;
-	}
-	print_verbose(vformat("Updated PSO cache (%.1f MiB)", cache_blob.size() / (1024.0f * 1024.0f)));
-
-	Ref<FileAccess> f = FileAccess::open(pipeline_cache_file_path, FileAccess::WRITE, nullptr);
-	if (f.is_valid()) {
-		f->store_buffer(cache_blob);
-	}
+	const float save_chunk_size_mb = GLOBAL_GET("rendering/rendering_device/pipeline_cache/save_chunk_size_mb");
+	static_cast<RenderingDevice *>(p_data)->driver->pipeline_cache_save(uint64_t(save_chunk_size_mb * 1024.0f * 1024.0f), false);
 }
 
 template <typename T>

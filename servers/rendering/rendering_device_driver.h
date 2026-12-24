@@ -623,10 +623,11 @@ public:
 
 	// ----- CACHE -----
 
-	virtual bool pipeline_cache_create(const Vector<uint8_t> &p_data) = 0;
+	// Kept in a directory, at most p_max_size bytes of it. False: this driver keeps none.
+	virtual bool pipeline_cache_create(const String &p_directory, uint64_t p_max_size) = 0;
+	// Writes what is new once it is p_min_growth bytes or more (p_closing: in any case). May wait for pipelines in the making.
+	virtual void pipeline_cache_save(uint64_t p_min_growth, bool p_closing) = 0;
 	virtual void pipeline_cache_free() = 0;
-	virtual size_t pipeline_cache_query_size() = 0;
-	virtual Vector<uint8_t> pipeline_cache_serialize() = 0;
 
 	/*******************/
 	/**** RENDERING ****/

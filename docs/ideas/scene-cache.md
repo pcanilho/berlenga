@@ -16,8 +16,8 @@ time goes, and what is built.
   properties and source state: the deer wood's grown beech stand and edge are 2.3 GB packed (90M vertices), past the
   old 2 GB per-piece read limit (now 8 GB); cloud setup 142 s -> 26 s warm, every tree mesh and species property
   hash-identical cold vs warm. A wooded scene needs room in the cap beside the other scenes' pieces.
-- **Pipelines**: the RenderingDevice's Vulkan pipeline cache (`user://vulkan/pipelines.*.cache`) is passed to every
-  ray tracing pipeline create (`vkCreateRayTracingPipelinesKHR(..., pipelines_cache.vk_cache, ...)`), and the driver
+- **Pipelines**: the RenderingDevice's Vulkan pipeline cache (`user://vulkan/pipelines.*/`, one part per shader) is
+  passed to every ray tracing pipeline create, and the driver
   keeps its own disk cache. PR 442 records the PT variants used (`user://shader_cache/RaytracingSPIRV/variants.txt`)
   and builds them on the first frame. Shader SPIR-V is cached by source hash (`user://shader_cache`).
 - **Not cached**: acceleration structures (built from the meshes each launch), the snow climate (it reads live

@@ -361,13 +361,10 @@ waits until the cache route is measured.
 Changes:
 - rendering/pathtracing/precompile/cache_links (on): library-only links go through the pipeline cache.
 - RT_LINK lines split each RT pipeline build into library time (with libraries built) and link time.
-- rendering/rendering_device/pipeline_cache/kept_builds (3): the newest builds' files are kept, older deleted.
-- rendering/rendering_device/pipeline_cache/seed_from_previous_build (on): a build with no file starts from the
-  newest other build's file while it is under half of max_size_mb (unchanged shaders hit; the bound stops entries
-  piling up across builds).
+- One cache file per build, a new build's seeded from the newest other's. Replaced by the cache parts below.
 
 PC check (first launch after a build, then a second): RT_LINK link ms on the second launch, PipelineCompilation
-waits on the valley's first launch of a new build, and the "Updated PSO cache" size after a run.
+waits on the valley's first launch of a new build, and the "PSO cache:" line at exit (--verbose).
 
 ## Link once per scene load (14 Dec)
 
@@ -434,3 +431,35 @@ shaders and specialization constants. Two launches' lines tell a changed shader 
 (same hash, slow again). Open: on the 4090 the valley's second launch loaded a 236 MB cache holding the first launch's
 libraries and still built 35 of 37 (112 s); in a lavapipe scene the hit groups' SPIR-V and constants are identical
 across launches, so the PC log decides.
+
+## Cache parts (24 Dec)
+
+The one VkPipelineCache per build reached max_size_mb (1,025 MB on a development PC) and was then no longer saved, so
+every later launch compiled whatever was new since. What filled it: a new build's file started as a copy of up to
+half the limit from the build before, each build changes shaders, and a VkPipelineCache is never pruned. One build
+alone is far from the limit: a cold launch of one large scene wrote 122 MB, a build that ran every scene 365 to 372 MB.
+A game that is updated often would get there in time, the way the development PC did.
+
+Practice elsewhere:
+- **Vulkan spec** (https://docs.vulkan.org/spec/latest/chapters/pipelines.html#pipelines-cache): the cache is opaque.
+  No call lists its entries, says which were hit, or removes one; merging only adds.
+- **VK_KHR_pipeline_binary** (https://docs.vulkan.org/features/latest/features/proposals/VK_KHR_pipeline_binary.html): made for
+  this, "an LRU pipeline cache with certain on-disk/memory bounds" kept by the application, one key per pipeline.
+  Needs VK_KHR_maintenance5 and a driver that has it, so phones and older drivers would still need another way.
+- **Mesa's disk cache** (src/util/disk_cache.c): one file per entry (or a database of many), evicts by last access.
+- **Fortnite on Vulkan** (Epic and Samsung, https://developer.samsung.com/galaxy-gamedev/blog/en-us/2019/07/18/pipeline-cache-in-fortnite):
+  keeps pipelines in an LRU, the least recently used go first.
+- **Robust serialization** (https://zeux.io/2019/07/17/serializing-pipeline-cache/): own header with size, hash and driver,
+  written to a temporary file and renamed.
+
+Built: servers/rendering/pipeline_cache_store.h. One VkPipelineCache and one file per shader, keyed on a hash of its
+SPIR-V (a ray tracing library: of its shaders; a linked pipeline: of its own stages and its libraries' keys, in order).
+- Works on every Vulkan driver, and knows which parts a launch used: an index file keeps each part's last use.
+- Over max_size_mb, the parts unused for the longest are deleted. What this launch used is never deleted.
+- Builds share the directory: an unchanged shader has the same key, so kept_builds and seed_from_previous_build are gone.
+- A part is only in memory from its shader's first pipeline to the next save, not the whole cache for the whole run.
+- A save writes only the parts that grew, and a compile of minutes no longer holds up the save of the others.
+- BERLENGA_RT_PIPELINE_CACHE=own is gone: ray tracing pipelines no longer share a cache object with other threads.
+
+Not known until measured on NVIDIA: whether its driver reused anything between two shaders' entries of the one cache
+(two links that share most libraries, say). Compare the RT_LINK link times of a cold launch before and after.

@@ -36,6 +36,7 @@
 #include "core/templates/rb_map.h"
 #include "drivers/vulkan/rendering_context_driver_vulkan.h"
 #include "drivers/vulkan/rendering_shader_container_vulkan.h"
+#include "servers/rendering/pipeline_cache_store.h"
 #include "servers/rendering/rendering_device_driver.h"
 
 #ifdef DEBUG_ENABLED
@@ -608,7 +609,7 @@ private:
 		uint64_t respv_serial = 0; // tells the pipeline threads' parse caches apart from a freed shader's
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
-		uint64_t spirv_hash = 0; // BERLENGA_RT_LIBRARY_LOG: all stages' SPIR-V, to tell a changed shader from a cache miss
+		uint64_t spirv_hash = 0; // Of all stages' SPIR-V: the shader's part of the pipeline cache.
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
 
@@ -707,32 +708,44 @@ public:
 	/**** PIPELINE ****/
 	/******************/
 private:
-	struct PipelineCacheHeader {
-		uint32_t magic = 0;
-		uint32_t data_size = 0;
-		uint64_t data_hash = 0;
-		uint32_t vendor_id = 0;
-		uint32_t device_id = 0;
-		uint32_t driver_version = 0;
-		uint8_t uuid[VK_UUID_SIZE] = {};
-		uint8_t driver_abi = 0;
+	class PipelineCacheBackend : public PipelineCacheStore::Backend {
+		VkDevice vk_device = VK_NULL_HANDLE;
+
+	public:
+		virtual uint64_t part_create(const uint8_t *p_data, uint64_t p_size) override;
+		virtual uint64_t part_get_size(uint64_t p_part) override;
+		virtual bool part_get_data(uint64_t p_part, Vector<uint8_t> &r_data) override;
+		virtual void part_free(uint64_t p_part) override;
+
+		void set_device(VkDevice p_device) { vk_device = p_device; }
 	};
 
-	struct PipelineCache {
-		String file_path;
-		size_t current_size = 0;
-		Vector<uint8_t> buffer; // Header then data.
+	// A shader's part of the pipeline cache, held while a pipeline is made with it.
+	class PipelineCachePart {
+		PipelineCacheStore *store = nullptr;
+		uint64_t key = 0;
 		VkPipelineCache vk_cache = VK_NULL_HANDLE;
+
+	public:
+		operator VkPipelineCache() const { return vk_cache; }
+
+		PipelineCachePart(PipelineCacheStore &p_store, uint64_t p_key, bool p_use = true);
+		~PipelineCachePart();
+		PipelineCachePart(const PipelineCachePart &) = delete;
+		PipelineCachePart &operator=(const PipelineCachePart &) = delete;
 	};
 
 	static int caching_instance_count;
-	PipelineCache pipelines_cache;
+	PipelineCacheBackend pipeline_cache_backend;
+	PipelineCacheStore pipeline_cache_store; // After its backend: goes first.
 	String pipeline_cache_id;
-	// BERLENGA_RT_PIPELINE_CACHE=own|none: ray tracing pipelines compile against their own cache (not saved) or none,
-	// a diagnostic for a render thread stalled behind a long ray tracing pipeline compile on the shared cache.
-	VkPipelineCache rt_own_pipeline_cache = VK_NULL_HANDLE;
-	Mutex rt_own_pipeline_cache_mutex;
-	VkPipelineCache _rt_pipeline_cache();
+	// A linked ray tracing pipeline's part is keyed by what it links: the key of each library made.
+	Mutex rt_library_cache_keys_mutex;
+	HashMap<uint64_t, uint64_t> rt_library_cache_keys;
+	void _rt_library_destroy(RaytracingPipelineID p_library);
+	static uint64_t _rt_pipeline_cache_key(VectorView<PipelineShader> p_shaders);
+	// BERLENGA_RT_PIPELINE_CACHE=none: ray tracing pipelines are made without the cache, to time their compiles.
+	static bool _rt_pipeline_cache_enabled();
 	SafeNumeric<uint64_t> rt_library_build_count; // RT pipeline libraries created, for the RT_LINK timing line.
 	void _rt_link_timing_print(uint32_t p_libraries, uint64_t p_built, uint64_t p_libraries_usec, uint64_t p_link_usec, bool p_own_stages);
 	HashMap<uint64_t, bool> has_comp_alpha;
@@ -746,10 +759,9 @@ public:
 
 	// ----- CACHE -----
 
-	virtual bool pipeline_cache_create(const Vector<uint8_t> &p_data) override final;
+	virtual bool pipeline_cache_create(const String &p_directory, uint64_t p_max_size) override final;
+	virtual void pipeline_cache_save(uint64_t p_min_growth, bool p_closing) override final;
 	virtual void pipeline_cache_free() override final;
-	virtual size_t pipeline_cache_query_size() override final;
-	virtual Vector<uint8_t> pipeline_cache_serialize() override final;
 
 	/*******************/
 	/**** RENDERING ****/
