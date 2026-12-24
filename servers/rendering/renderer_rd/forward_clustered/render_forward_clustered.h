@@ -1447,11 +1447,16 @@ protected:
 			uint32_t parts_address[2];
 			uint32_t records_size; // vec4s
 			uint32_t parts_size;
-			uint32_t pad[2];
+			uint32_t custom_offset;
+			uint32_t state_base;
 			float box_centre[4]; // w: growth in the owner record's space (MultiMeshCullLayout::motion_margin)
-			float box_half[4];
+			float box_half[4]; // w: growth in the world's (the owner node's room)
+			uint32_t states_address[2]; // mesh_set_part_lean() only, with lean
+			uint32_t states_size;
+			uint32_t state_per;
+			float lean[4]; // x: the most it turns, y: its longest card
 		};
-		static_assert(sizeof(PartJob) == 64);
+		static_assert(sizeof(PartJob) == 96);
 		static constexpr uint32_t PART_HEADER_UINTS = 12;
 		static constexpr uint32_t PART_RANGE_UINTS = 8;
 		static constexpr uint32_t PART_GROUP_UINTS = 65; // per workgroup of 64 parts: its range, then its slots
@@ -1685,7 +1690,7 @@ protected:
 	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_from, uint32_t p_to, uint32_t p_run, RID p_occlusion_set);
 	static bool _part_poses_declared(const GeometryInstanceForwardClustered *p_instance);
 	// The part job of a mesh part's cull job, plus one; 0: its parts are drawn with their record.
-	uint32_t _mm_cull_part_job(const GeometryInstanceForwardClustered *p_instance, const MultiMeshCull::Job &p_job, float p_motion_margin);
+	uint32_t _mm_cull_part_job(const GeometryInstanceForwardClustered *p_instance, const MultiMeshCull::Job &p_job, float p_motion_margin, float p_room);
 
 	// Streamed geometry drawn from its resident pages (docs/ideas/geometry-streaming-pool.md, step 4): this render's
 	// traversal (null: rendering/streaming/raster_pages off, or no mesh shading), its view and jobs.

@@ -57,6 +57,8 @@ public:
 	static bool add_ray_cards(const Ref<ArrayMesh> &p_mesh, float p_error, int p_atlas_size = 0);
 	static Dictionary get_bend_bounds(const Ref<Mesh> &p_mesh, float p_wind_speed = 0.0f);
 	static float get_displacement_bound(const Ref<Mesh> &p_mesh);
+	static constexpr float LEAN_MAX = 1.3f; // plant_pose(): the most a part turns about its foot (rad)
+	static float get_part_lean(const Ref<Mesh> &p_part);
 	// Works out what both bounds need of the mesh and keeps it as its metadata, so they never read the mesh back from
 	// the GPU: from its surfaces' arrays while the caller still has them, else from one read here.
 	static void prime_sway(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
@@ -664,6 +666,7 @@ private:
 	static float _builder_area(const Builder &p_b, int p_from_index = 0); // Its triangles' area from that index on.
 	Ref<ArrayMesh> _assemble_mesh(TypedArray<Array> *r_arrays);
 	Ref<ArrayMesh> _assemble_with_parts();
+	void _mark_one_organ(const Ref<ArrayMesh> &p_mesh, const TypedArray<Array> &p_arrays);
 	FrondSeason _frond_season(float p_emerge, float p_unroll, float p_onset, float p_span) const;
 	// A flowering stem's stage. Without a season the builder's own draw decides (in seed or in flower).
 	// r_dead: how far a stem in seed has died back (0 green, 1 a standing dead stalk).

@@ -246,11 +246,56 @@ struct PartJob {
 	uvec2 parts_address;
 	uint records_size; // vec4s
 	uint parts_size;
-	uint pad0;
-	uint pad1;
+	uint custom_offset; // the part record's custom data, a vec4 in it (0xFFFFFFFF: none)
+	uint state_base; // the owners' instance states, this frame's half
 	vec4 box_centre; // the part mesh's box with every pose its shader gives it, w: growth in the owner record's space
-	vec4 box_half;
+	vec4 box_half; // w: growth in the world's
+	uvec2 states_address;
+	uint states_size;
+	uint state_per;
+	vec4 lean; // x: the most a part turns about its plant's foot (0: it does not turn), y: its longest leaf card
 };
+
+#ifdef MODE_PART_CULL
+// A part that leans with its plant (RenderingServer.mesh_set_part_lean()), posed as PlantGenerator's plant_pose() does:
+// the turn about the plant's foot (weighted by the part's own custom data), how far its leaf cards reach past their rest
+// box by growing with distance and turning about their own bases, and what is done to the whole plant after. False: a
+// press, a rut, snow or fire shapes it, which only its vertices work out.
+bool part_lean(PartJob pj, vec4 s0, vec4 s1, vec4 s2, float weight, float size, float far, out mat3 r_turn, out float r_grow) {
+	r_turn = mat3(1.0);
+	r_grow = 0.0;
+	if (s1.x != 0.0 || s1.y != 0.0 || s1.w != 0.0 || s2.x != 0.0) {
+		return false;
+	}
+	float ws = length(s0.xz);
+	if (ws > 1e-4) {
+		vec2 wd = s0.xz / ws;
+		vec2 lean = wd * (s0.y + s2.z) + vec2(-wd.y, wd.x) * s2.w;
+		float len = length(lean);
+		if (len > 1e-6) {
+			float a = min(len, pj.lean.x) * clamp(weight, 0.0, 1.0);
+			vec3 axis = vec3(lean.y, 0.0, -lean.x) / len;
+			float s = sin(a);
+			float c = cos(a);
+			mat3 cross_axis = mat3(vec3(0.0, axis.z, -axis.y), vec3(-axis.z, 0.0, axis.x), vec3(axis.y, -axis.x, 0.0));
+			r_turn = mat3(1.0) * c + cross_axis * s + outerProduct(axis, axis) * (1.0 - c);
+		}
+	}
+	// A card c long is drawn g = 1 / sqrt(clamp(k c, 1/8, 1)) long and turned by up to turn: no corner leaves its rest
+	// place by more than c ((1 + turn) g - 1). The most over every card up to the longest.
+	float turn = 1.3 * min(0.1 * pow(ws / 6.0, 11.0 / 6.0), 0.25) + 0.1 * smoothstep(1.35, 1.35 * 1.3, ws);
+	float k = 935.0 / 4.0 * size / max(far, 0.01);
+	float card = pj.lean.y;
+	float small = min(card, 0.125 / k);
+	r_grow = small * ((1.0 + turn) * 2.8285 - 1.0);
+	float peak = min(card, 0.25 * (1.0 + turn) * (1.0 + turn) / k);
+	if (peak > small) {
+		r_grow = max(r_grow, (1.0 + turn) * sqrt(peak / k) - peak);
+	}
+	r_grow = max(r_grow, card * turn);
+	return true;
+}
+#endif
 
 layout(set = 0, binding = 16, std430) restrict readonly buffer PartJobs {
 	PartJob data[];
@@ -1038,11 +1083,40 @@ void main() {
 		mat4 mp = m * part;
 		// A thinned part grows about its own origin (assembly_part_rows()).
 		const float grown = sqrt(float(parts) / float(per));
-		vec3 centre = (mp * vec4(pj.box_centre.xyz * grown, 1.0)).xyz;
-		vec3 extent = mat3(abs(mp[0].xyz), abs(mp[1].xyz), abs(mp[2].xyz)) * (pj.box_half.xyz * grown);
-		extent += mat3(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz)) * vec3(pj.box_centre.w) + vec3(jobs.data[job].aabb_position.w);
+		vec3 rest = (part * vec4(pj.box_centre.xyz * grown, 1.0)).xyz;
+		vec3 centre = (m * vec4(rest, 1.0)).xyz;
+		bool known = true;
+		if (pj.lean.x > 0.0) {
+			RecordsRef states = RecordsRef(pj.states_address);
+			const uint sofs = min(pj.state_base + index * pj.state_per, max(pj.states_size, 3u) - 3u);
+			const vec4 s0 = states.data[sofs + 0u];
+			const vec4 s1 = states.data[sofs + 1u];
+			const vec4 s2 = states.data[sofs + 2u];
+			const float weight = pj.custom_offset != 0xFFFFFFFFu ? part_records.data[min((rel % per) * part_stride + pj.custom_offset, max(pj.parts_size, 1u) - 1u)].x : 1.0;
+			const float size = length(m[0].xyz);
+			const float part_size = length(part[0].xyz) * grown;
+			const float far = length(centre - jobs.data[job].lod_eye.xyz) + length(pj.box_half.xyz) * part_size * size;
+			mat3 turn;
+			float grow;
+			known = part_lean(pj, s0, s1, s2, weight, size, far, turn, grow);
+			mat3 posed = turn * mat3(part);
+			vec3 half_size = mat3(abs(posed[0]), abs(posed[1]), abs(posed[2])) * (pj.box_half.xyz * grown) + vec3(grow * part_size + 0.002);
+			rest = turn * rest;
+			// Kept above the ground by the plant's shader.
+			const float top = max(rest.y + half_size.y, 0.01);
+			const float bottom = rest.y - half_size.y;
+			rest.y = 0.5 * (top + bottom);
+			half_size.y = 0.5 * (top - bottom);
+			centre = (m * vec4(rest * s0.w, 1.0)).xyz - vec3(0.0, s1.z, 0.0);
+			m = mat4(m[0] * s0.w, m[1] * s0.w, m[2] * s0.w, m[3]);
+			mp = mat4(vec4(m[0].xyz * half_size.x, 0.0), vec4(m[1].xyz * half_size.y, 0.0), vec4(m[2].xyz * half_size.z, 0.0), last);
+		}
+		const vec3 half_axes = pj.lean.x > 0.0 ? vec3(1.0) : pj.box_half.xyz * grown;
+		vec3 extent = mat3(abs(mp[0].xyz), abs(mp[1].xyz), abs(mp[2].xyz)) * half_axes;
+		extent += mat3(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz)) * vec3(pj.box_centre.w) + vec3(pj.box_half.w);
 		visible = true;
-		const uint plane_count = jobs.data[job].plane_count;
+		// Not known: with its record, which was tested with room for any pose.
+		const uint plane_count = known ? jobs.data[job].plane_count : 0u;
 		for (uint p = 0u; visible && p < plane_count; p++) {
 			vec4 pl = jobs.data[job].planes[p];
 			visible = dot(pl.xyz, centre) - pl.w <= dot(abs(pl.xyz), extent);
@@ -1051,7 +1125,7 @@ void main() {
 		const uint flags = jobs.data[job].flags;
 		const bool two_phase = (flags & 8u) != 0u && jobs.data[job].reject_offset != 0xFFFFFFFFu;
 		const bool opaque_run = (flags & 8u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || two_phase);
-		if (visible && ((flags & 1u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, extent)) {
+		if (visible && known && ((flags & 1u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, extent)) {
 			visible = false;
 			hide = params.run == RUN_PHASE_1 && two_phase;
 		}

@@ -2652,6 +2652,13 @@ void MeshStorage::mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, fl
 	mesh->motion_bounds.lift = p_lift;
 }
 
+void MeshStorage::mesh_set_part_lean(RID p_mesh, float p_max_angle, float p_card_length) {
+	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	ERR_FAIL_NULL(mesh);
+	mesh->motion_bounds.lean_max = CLAMP(p_max_angle, 0.0f, float(Math::PI));
+	mesh->motion_bounds.lean_card = MAX(p_card_length, 0.0f);
+}
+
 const MeshStorage::MotionBounds *MeshStorage::mesh_get_motion_bounds(RID p_mesh) const {
 	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	return mesh && mesh->motion_bounds.displacement >= 0.0f && mesh->custom_aabb != AABB() ? &mesh->motion_bounds : nullptr;
@@ -2662,10 +2669,15 @@ const MeshStorage::MotionBounds *MeshStorage::mesh_get_part_motion_bounds(RID p_
 	return mesh && mesh->motion_bounds.displacement >= 0.0f ? &mesh->motion_bounds : nullptr;
 }
 
+uint32_t MeshStorage::multimesh_get_custom_data_offset(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh && multimesh->uses_custom_data ? multimesh->custom_data_offset_cache / 4 : 0xFFFFFFFF;
+}
+
 float MeshStorage::multimesh_get_part_displacement(RID p_multimesh) const {
 	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	const MotionBounds *declared = multimesh ? mesh_get_part_motion_bounds(multimesh->mesh) : nullptr;
-	return declared ? declared->displacement * multimesh->record_scale : -1.0f;
+	return declared && declared->lean_max <= 0.0f ? declared->displacement * multimesh->record_scale : -1.0f;
 }
 
 void MeshStorage::mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) {

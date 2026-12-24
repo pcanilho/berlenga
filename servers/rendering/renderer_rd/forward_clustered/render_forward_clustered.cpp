@@ -5006,7 +5006,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		job.assembly[2] = bands > 1 ? band_skip : 0;
 		job.assembly[3] = parts ? mesh_storage->mesh_surface_get_shadow_only_lod_count(lod_surface) : 0;
 		if (parts && !p_paged && !ordered && (occlusion || c.view_recull)) {
-			job.assembly[3] |= _mm_cull_part_job(inst, job, layout.motion_margin) << 8;
+			job.assembly[3] |= _mm_cull_part_job(inst, job, layout.motion_margin, room) << 8;
 		}
 		static const Vector<double> thin_test = OS::get_singleton()->get_environment("BERLENGA_SHADOW_THIN_TEST").split_floats(","); // BERLENGA_SHADOW_THIN_TEST=width,keep_min,texel: every shadow job thinned (tests the cull without a texel)
 		if (c.view_shadow && thin_test.size() == 3) {
@@ -5631,7 +5631,7 @@ bool RenderForwardClustered::_part_poses_declared(const GeometryInstanceForwardC
 	return p_instance->data->material_override.is_null() && p_instance->data->material_overlay.is_null();
 }
 
-uint32_t RenderForwardClustered::_mm_cull_part_job(const GeometryInstanceForwardClustered *p_instance, const MultiMeshCull::Job &p_job, float p_motion_margin) {
+uint32_t RenderForwardClustered::_mm_cull_part_job(const GeometryInstanceForwardClustered *p_instance, const MultiMeshCull::Job &p_job, float p_motion_margin, float p_room) {
 	MultiMeshCull &c = mm_cull;
 	if (c.pipeline_part_cull.is_null() || p_job.format_2d || !_part_poses_declared(p_instance) || !GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/part_culling")) {
 		return 0;
@@ -5641,6 +5641,10 @@ uint32_t RenderForwardClustered::_mm_cull_part_job(const GeometryInstanceForward
 	const RendererRD::MeshStorage::MotionBounds *declared = mesh_storage->mesh_get_part_motion_bounds(mesh);
 	if (!declared) {
 		return 0; // How far its shader moves it is not known: its record's box, with the margin of a whole plant, stands.
+	}
+	RendererRD::MeshStorage::MultiMeshStateLayout state;
+	if (declared->lean_max > 0.0f && (!mesh_storage->multimesh_has_instance_state(p_instance->data->base, RSG::rasterizer->get_frame_number()) || !mesh_storage->multimesh_get_instance_state_layout(p_instance->data->base, state) || state.per < 3)) {
+		return 0; // It leans with its plant, whose state no pass wrote this frame.
 	}
 	const uint64_t parts = p_job.assembly[0] & ASSEMBLY_PART_COUNT_MASK;
 	if (uint64_t(p_job.count) * MM_CULL_MAX_BANDS * parts >= (uint64_t(1) << 31)) {
@@ -5655,7 +5659,9 @@ uint32_t RenderForwardClustered::_mm_cull_part_job(const GeometryInstanceForward
 	RD *rd = RD::get_singleton();
 	RID records, part_records, states;
 	uint32_t records_size = 0, parts_size = 0, states_size = 0;
-	if (!mesh_storage->multimesh_get_cull_buffers(p_instance->data->base, records, states, records_size, states_size) || !mesh_storage->multimesh_get_cull_buffers(p_instance->assembly_part, part_records, states, parts_size, states_size)) {
+	RID part_states; // Parts have none of their own.
+	uint32_t part_states_size = 0;
+	if (!mesh_storage->multimesh_get_cull_buffers(p_instance->data->base, records, states, records_size, states_size) || !mesh_storage->multimesh_get_cull_buffers(p_instance->assembly_part, part_records, part_states, parts_size, part_states_size)) {
 		return 0;
 	}
 	const uint64_t records_address = rd->buffer_get_device_address(records);
@@ -5677,6 +5683,24 @@ uint32_t RenderForwardClustered::_mm_cull_part_job(const GeometryInstanceForward
 		pj.box_half[i] = box.size[i] * 0.5f;
 	}
 	pj.box_centre[3] = p_motion_margin;
+	pj.box_half[3] = p_room;
+	if (declared->lean_max > 0.0f) {
+		const uint64_t states_address = rd->buffer_get_device_address(states);
+		if (states_address == 0) {
+			return 0;
+		}
+		pj.states_address[0] = uint32_t(states_address);
+		pj.states_address[1] = uint32_t(states_address >> 32);
+		pj.states_size = states_size;
+		pj.state_per = state.per;
+		pj.state_base = 1; // This frame's half, after the header (instance_state.glsl).
+		pj.custom_offset = mesh_storage->multimesh_get_custom_data_offset(p_instance->assembly_part);
+		pj.lean[0] = declared->lean_max;
+		pj.lean[1] = declared->lean_card;
+		if (!c.part_buffers.has(states)) {
+			c.part_buffers.push_back(states);
+		}
+	}
 	c.part_jobs.push_back(pj);
 	for (const RID &b : { records, part_records }) {
 		if (!c.part_buffers.has(b)) {

@@ -4098,6 +4098,12 @@ void VegetationField3D::_declare_vertex_bound(const Ref<Mesh> &p_mesh) {
 			if (displacement >= 0.0f) {
 				RS::get_singleton()->mesh_set_motion_bounds(shoot->get_rid(), AABB(), 0.0f, displacement, Vector2());
 			}
+			// A bamboo's twig leans with its culm.
+			const float card = PlantGenerator::get_part_lean(shoot);
+			if (card >= 0.0f) {
+				RS::get_singleton()->mesh_set_motion_bounds(shoot->get_rid(), AABB(), 0.0f, 0.0f, Vector2());
+				RS::get_singleton()->mesh_set_part_lean(shoot->get_rid(), PlantGenerator::LEAN_MAX, card);
+			}
 		}
 	}
 	if (am->get_custom_aabb() != AABB()) {
