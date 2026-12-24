@@ -1,0 +1,226 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://stops/aqueduct.gd" id="1_8objq"]
+[ext_resource type="Material" path="res://materials/stone.tres" id="2_3adpp"]
+[ext_resource type="Material" path="res://materials/iron.tres" id="3_ywg63"]
+[ext_resource type="Material" path="res://materials/spray.tres" id="4_gsoju"]
+[ext_resource type="Material" path="res://materials/falling_water.tres" id="5_n66te"]
+[ext_resource type="Material" path="res://materials/planks_z.tres" id="6_ofpj1"]
+[ext_resource type="Material" path="res://materials/planks_y.tres" id="7_cq6p3"]
+[ext_resource type="Material" path="res://materials/planks_x.tres" id="8_beyk3"]
+[ext_resource type="Material" path="res://materials/sand.tres" id="9_olda8"]
+
+[sub_resource type="BoxMesh" id="BoxMesh_2el80"]
+material = ExtResource("2_3adpp")
+size = Vector3(2, 14, 1.6)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_33v7t"]
+size = Vector3(2, 14, 1.6)
+
+[sub_resource type="BoxMesh" id="BoxMesh_lk3um"]
+material = ExtResource("2_3adpp")
+size = Vector3(2, 14, 1.6)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_7lque"]
+size = Vector3(2, 14, 1.6)
+
+[sub_resource type="BoxMesh" id="BoxMesh_c8tfs"]
+material = ExtResource("2_3adpp")
+size = Vector3(2, 0.4, 18)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_ew16r"]
+size = Vector3(2, 0.4, 18)
+
+[sub_resource type="BoxMesh" id="BoxMesh_4e3wo"]
+material = ExtResource("2_3adpp")
+size = Vector3(0.3, 0.9, 18)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_kfc8u"]
+size = Vector3(0.3, 0.9, 18)
+
+[sub_resource type="BoxMesh" id="BoxMesh_x1hl7"]
+material = ExtResource("2_3adpp")
+size = Vector3(0.3, 0.9, 18)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_iebg3"]
+size = Vector3(0.3, 0.9, 18)
+
+[sub_resource type="BoxMesh" id="BoxMesh_gfm31"]
+material = ExtResource("3_ywg63")
+size = Vector3(0.9, 0.5, 1.4)
+
+[sub_resource type="Curve" id="Curve_oi3jx"]
+_data = [Vector2(0, 0.6), 0.0, 0.0, 0, 0, Vector2(0.3, 1), 0.0, 0.0, 0, 0, Vector2(1, 0), 0.0, 0.0, 0, 0]
+point_count = 3
+
+[sub_resource type="CurveTexture" id="CurveTexture_a26a3"]
+curve = SubResource("Curve_oi3jx")
+
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_egxho"]
+emission_shape = 1
+emission_sphere_radius = 0.3
+direction = Vector3(0, 1, 0)
+spread = 40.0
+initial_velocity_min = 1.04
+initial_velocity_max = 2.6
+scale_min = 0.4
+scale_max = 1.2
+scale_curve = SubResource("CurveTexture_a26a3")
+
+[sub_resource type="SphereMesh" id="SphereMesh_25s1b"]
+material = ExtResource("4_gsoju")
+radius = 0.06
+height = 0.12
+radial_segments = 6
+rings = 3
+
+[sub_resource type="BoxMesh" id="BoxMesh_cvu1y"]
+material = ExtResource("6_ofpj1")
+size = Vector3(5.2, 0.7, 6.4)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_44upw"]
+size = Vector3(5.2, 0.7, 6.4)
+
+[sub_resource type="BoxMesh" id="BoxMesh_oq6ve"]
+material = ExtResource("7_cq6p3")
+size = Vector3(0.35, 8, 0.35)
+
+[sub_resource type="BoxMesh" id="BoxMesh_na2py"]
+material = ExtResource("7_cq6p3")
+size = Vector3(0.35, 8, 0.35)
+
+[sub_resource type="BoxMesh" id="BoxMesh_e8bso"]
+material = ExtResource("8_beyk3")
+size = Vector3(6.6, 0.35, 0.35)
+
+[sub_resource type="BoxMesh" id="BoxMesh_577t0"]
+material = ExtResource("6_ofpj1")
+size = Vector3(0.35, 0.35, 4.4)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_q440m"]
+material = ExtResource("3_ywg63")
+top_radius = 1.0
+bottom_radius = 0.35
+height = 1.5
+radial_segments = 4
+rings = 1
+
+[node name="Aqueduct" type="Node3D" unique_id=814426022]
+script = ExtResource("1_8objq")
+
+[node name="PillarNorth" type="StaticBody3D" parent="." unique_id=1462275144]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.6, -8.2)
+
+[node name="Mesh" type="MeshInstance3D" parent="PillarNorth" unique_id=471071049]
+mesh = SubResource("BoxMesh_2el80")
+
+[node name="Shape" type="CollisionShape3D" parent="PillarNorth" unique_id=681600875]
+shape = SubResource("BoxShape3D_33v7t")
+
+[node name="PillarSouth" type="StaticBody3D" parent="." unique_id=676850222]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.6, 8.2)
+
+[node name="Mesh" type="MeshInstance3D" parent="PillarSouth" unique_id=849167533]
+mesh = SubResource("BoxMesh_lk3um")
+
+[node name="Shape" type="CollisionShape3D" parent="PillarSouth" unique_id=1368598593]
+shape = SubResource("BoxShape3D_7lque")
+
+[node name="Trough" type="StaticBody3D" parent="." unique_id=2122376119]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 9.6, 0)
+
+[node name="Mesh" type="MeshInstance3D" parent="Trough" unique_id=1861230761]
+mesh = SubResource("BoxMesh_c8tfs")
+
+[node name="Shape" type="CollisionShape3D" parent="Trough" unique_id=1109590739]
+shape = SubResource("BoxShape3D_ew16r")
+
+[node name="SideWest" type="StaticBody3D" parent="." unique_id=1573392302]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.85, 10.2, 0)
+
+[node name="Mesh" type="MeshInstance3D" parent="SideWest" unique_id=835469290]
+mesh = SubResource("BoxMesh_4e3wo")
+
+[node name="Shape" type="CollisionShape3D" parent="SideWest" unique_id=1123528460]
+shape = SubResource("BoxShape3D_kfc8u")
+
+[node name="SideEast" type="StaticBody3D" parent="." unique_id=117532644]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.85, 10.2, 0)
+
+[node name="Mesh" type="MeshInstance3D" parent="SideEast" unique_id=1848283153]
+mesh = SubResource("BoxMesh_x1hl7")
+
+[node name="Shape" type="CollisionShape3D" parent="SideEast" unique_id=900296292]
+shape = SubResource("BoxShape3D_iebg3")
+
+[node name="Spout" type="MeshInstance3D" parent="." unique_id=1775205486]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.2, 9.7, 0)
+mesh = SubResource("BoxMesh_gfm31")
+
+[node name="Foot" type="GPUParticles3D" parent="." unique_id=1870783111]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.85, 0.05, 0)
+amount = 48
+lifetime = 0.7
+visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
+process_material = SubResource("ParticleProcessMaterial_egxho")
+draw_pass_1 = SubResource("SphereMesh_25s1b")
+
+[node name="Water" type="PhysXParticleFluid3D" parent="." unique_id=1209423417]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.7, 9.4, 0)
+material_override = ExtResource("5_n66te")
+solver = 2
+particle_count = 3000
+particle_size = 0.11
+mpm_domain_size = Vector3(6, 24, 6)
+spawn_on_ready = false
+emitting = true
+emission_rate = 1700.0
+emission_radius = 0.42
+emission_velocity = Vector3(-1, -2.5, 0)
+render_mode = 2
+screen_space_radius = 1.6
+screen_space_smoothing = 1.2
+foam_enabled = false
+
+[node name="Barge" type="MeshInstance3D" parent="." unique_id=2071867352]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 0.1, 5.5)
+mesh = SubResource("BoxMesh_cvu1y")
+
+[node name="BargeBody" type="StaticBody3D" parent="." unique_id=1697651127]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 0.1, 5.5)
+
+[node name="Shape" type="CollisionShape3D" parent="BargeBody" unique_id=1665302102]
+shape = SubResource("BoxShape3D_44upw")
+
+[node name="HopperPost1" type="MeshInstance3D" parent="." unique_id=458014121]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -12.5, 4, 9)
+mesh = SubResource("BoxMesh_oq6ve")
+
+[node name="HopperPost2" type="MeshInstance3D" parent="." unique_id=150898471]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.5, 4, 9)
+mesh = SubResource("BoxMesh_na2py")
+
+[node name="HopperBeam" type="MeshInstance3D" parent="." unique_id=954357447]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 7.9, 9)
+mesh = SubResource("BoxMesh_e8bso")
+
+[node name="HopperArm" type="MeshInstance3D" parent="." unique_id=1386765509]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 7.9, 7)
+mesh = SubResource("BoxMesh_577t0")
+
+[node name="Hopper" type="MeshInstance3D" parent="." unique_id=1787817566]
+transform = Transform3D(0.70710677, 0, 0.70710677, 0, 1, 0, -0.70710677, 0, 0.70710677, -9.5, 7, 5.5)
+mesh = SubResource("CylinderMesh_q440m")
+
+[node name="Sand" type="PhysXGranular3D" parent="." unique_id=218523794]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9.5, 6.2, 5.5)
+material_override = ExtResource("9_olda8")
+solver = 2
+particle_count = 5000
+particle_size = 0.11
+mpm_domain_size = Vector3(5, 11.5, 6)
+spawn_on_ready = false
+emitting = true
+emission_rate = 900.0
+emission_radius = 0.28
+emission_velocity = Vector3(0, -2, 0)
