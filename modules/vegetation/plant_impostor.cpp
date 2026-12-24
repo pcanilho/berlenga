@@ -740,13 +740,13 @@ Ref<ArrayMesh> PlantGenerator::make_impostor(const Ref<Mesh> &p_mesh, int p_fram
 	return make_impostor_filtered(p_mesh, p_frames, p_frame_size, false);
 }
 
-Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light) {
+Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, int p_frames, int p_frame_size, bool p_filtered_light, bool p_compressed) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), Ref<ArrayMesh>());
 	if (Ref<ArrayMesh>(p_mesh).is_valid() && !Ref<ArrayMesh>(p_mesh)->get_parts().is_empty()) {
 		// Instanced parts (ArrayMesh.parts): baked as the plant draws them, each part's leaves at every record.
 		const Ref<ArrayMesh> flat = flatten_parts(p_mesh);
 		if (flat.is_valid() && flat != p_mesh) {
-			const Ref<ArrayMesh> impostor = make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light);
+			const Ref<ArrayMesh> impostor = make_impostor_filtered(flat, p_frames, p_frame_size, p_filtered_light, p_compressed);
 			if (impostor.is_valid()) {
 				// The plant itself, not the flat copy it was baked from: the impostor kept every leaf of that copy in
 				// memory, drawn by no one but the path tracer, which draws the parts.
@@ -1055,14 +1055,19 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		keep_coverage(albedo_img, 0.5f); // The hash keeps the mean of the alpha, which the mips are.
 	}
 
+	// Block compressed, a quarter of the memory (as Hlod3D stores its impostors): BC7,
+	// or ASTC 4x4 on devices without it, kept in the world cache. The mips are the ones baked above.
+	auto atlas_texture = [p_compressed](const Ref<Image> &p_image) {
+		return p_compressed ? scan_texture_create(p_image) : ImageTexture::create_from_image(p_image);
+	};
 	Ref<ShaderMaterial> mat;
 	mat.instantiate();
 	mat->set_shader(_impostor_shader(p_filtered_light));
 	mat->set_shader_parameter("hashed_cut", hashed_cut);
-	mat->set_shader_parameter("impostor_albedo", ImageTexture::create_from_image(albedo_img));
-	mat->set_shader_parameter("impostor_normal", ImageTexture::create_from_image(normal_img));
+	mat->set_shader_parameter("impostor_albedo", atlas_texture(albedo_img));
+	mat->set_shader_parameter("impostor_normal", atlas_texture(normal_img));
 	if (has_shade) {
-		mat->set_shader_parameter("impostor_shade", ImageTexture::create_from_image(shade_img));
+		mat->set_shader_parameter("impostor_shade", atlas_texture(shade_img));
 		mat->set_shader_parameter("has_shade", true);
 	}
 	if (p_filtered_light) {
@@ -1127,25 +1132,6 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 	return mesh;
 }
 
-// The impostor's atlases block compressed, a quarter of their memory (Epic's ImpostorBaker and Hlod3D's impostors store
-// theirs so): BC7, or ASTC 4x4 on devices without it, the result kept in the world cache. Mips are kept as baked.
-void PlantGenerator::_compress_impostor(const Ref<Mesh> &p_impostor) {
-	if (p_impostor.is_null() || p_impostor->get_surface_count() == 0) {
-		return;
-	}
-	const Ref<ShaderMaterial> mat = p_impostor->surface_get_material(0);
-	if (mat.is_null()) {
-		return;
-	}
-	for (const StringName &atlas : { SNAME("impostor_albedo"), SNAME("impostor_normal"), SNAME("impostor_shade") }) {
-		const Ref<Texture2D> tex = mat->get_shader_parameter(atlas);
-		const Ref<Image> img = tex.is_valid() ? tex->get_image() : Ref<Image>();
-		if (img.is_valid() && !img->is_empty() && !img->is_compressed()) {
-			mat->set_shader_parameter(atlas, scan_texture_create(img));
-		}
-	}
-}
-
 // The species keeps its meshes up to the range and draws impostors of them beyond it, through
 // VegetationField3D's near/far cells (dithered crossfade; the path tracer gets the meshes).
 void PlantGenerator::add_impostors(const Ref<Resource> &p_species, float p_range, int p_frames, int p_frame_size) {
@@ -1156,9 +1142,7 @@ void PlantGenerator::add_impostors(const Ref<Resource> &p_species, float p_range
 	TypedArray<Mesh> impostors;
 	for (int i = 0; i < meshes.size(); i++) {
 		const Ref<Mesh> m = meshes[i];
-		const Ref<Mesh> impostor = m.is_valid() ? Ref<Mesh>(make_impostor(m, p_frames, p_frame_size)) : Ref<Mesh>();
-		_compress_impostor(impostor);
-		impostors.push_back(impostor);
+		impostors.push_back(m.is_valid() ? Ref<Mesh>(make_impostor_filtered(m, p_frames, p_frame_size, false, true)) : Ref<Mesh>());
 	}
 	sp->set_near_meshes(meshes);
 	sp->set_meshes(impostors);
