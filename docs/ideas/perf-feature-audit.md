@@ -99,6 +99,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_moving_off_view` | plants out of view: they stand still by design (`vertex_capture_rest_distance`) | |
 | `rt_moving_far` | copies past the capture distance in a MultiMesh split by it, in view or not | |
 | `rt_moving_waiting` | 0 once the scene has settled | stays above 0: missing from the picture |
+| `rt_moving_shaders` | 1 for all of `PlantGenerator`'s plants, 1 more for its plants of instanced parts, 1 for spider silk and 2 for `GrassField3D` (3 in the fern bench): rays that hit different shaders can't be shaded together | grows with the species |
 | `rt_thin_caster_copies`, `rt_thin_share_percent` | the blades and leaves; 10 | 0 copies, or 100 |
 | `obstacle_cells_worker`, `obstacle_cells_main` (over the run) | with a `RockField3D` the plants keep out of: the first grows as a walk reaches new ground, the second only while the scene loads | `obstacle_cells_main` grows on foot: frames wait for stones |
 | `ground_searches_worker`, `ground_searches_kept`, `ground_searches_update` (over the timed frames) | the first two add up to `frames` (kept when the camera stands still), the last 0 | `ground_searches_update` near `frames`: the search is back on the main thread |

@@ -8917,7 +8917,7 @@ vec3 plant_wind(vec3 wp, float h) {
 	return code;
 }
 
-Ref<Shader> PlantGenerator::shaders[5];
+Ref<Shader> PlantGenerator::shaders[3];
 
 bool PlantGenerator::parallel_sets = true;
 
@@ -8936,11 +8936,11 @@ struct MakeSetJob {
 // a later launch loads the same meshes, textures and species instead of growing them again. A set is stored as a
 // binary resource file (the engine's own .res: shared sub-resources once, images and mesh arrays as raw bytes), its
 // bytes kept by the cache, compressed. Bump the stage name when what a set holds changes shape without a rebuild.
-const char *SET_STAGE = "plant_sets_v68"; // v68: v67 and leaves that tell shadow rays the light they let through (thin-shadow-casters.md; v65 on its own branch); v67: small solid parts (spines, pods, petals) in fewer faces with distance (v65 on its own branch); v66: leaf levels that choose one triangle, flat or rows card by card, and no triangles without area (v65 on its own branch); v64: leaf and moss textures block compressed and shared by content (texture-memory.md, decision 8; v63 on its own branch); v63: gorse in shared parts, its buds shaded by its spines (trees.md 5u; v62 on its own branch); v62: wind phases from an integer hash (v61 on its own branch); v61: impostors keep the plant, not a flat copy of it, and their atlases are block compressed; v60: a cage corner moves with the plant, not with one leaf; v59: a path traced hit does not pose the plant again; v58: needle trees' wood levels leave thin side shoots to their sprays (tree-shadow-levels.md); v57: v56 and two branches' v55 together, one of them with triangles in cluster order (shared-cluster-indices.md; v52 on its own branch); v56: far crowns take the crown's shade of the sky and the light through its leaves, flattened shoots keep theirs (trees.md 9b); v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
+const char *SET_STAGE = "plant_sets_v69"; // v69: textured and plain leaves share a shader (plant-generator.md); v68: v67 and leaves that tell shadow rays the light they let through (thin-shadow-casters.md; v65 on its own branch); v67: small solid parts (spines, pods, petals) in fewer faces with distance (v65 on its own branch); v66: leaf levels that choose one triangle, flat or rows card by card, and no triangles without area (v65 on its own branch); v64: leaf and moss textures block compressed and shared by content (texture-memory.md, decision 8; v63 on its own branch); v63: gorse in shared parts, its buds shaded by its spines (trees.md 5u; v62 on its own branch); v62: wind phases from an integer hash (v61 on its own branch); v61: impostors keep the plant, not a flat copy of it, and their atlases are block compressed; v60: a cage corner moves with the plant, not with one leaf; v59: a path traced hit does not pose the plant again; v58: needle trees' wood levels leave thin side shoots to their sprays (tree-shadow-levels.md); v57: v56 and two branches' v55 together, one of them with triangles in cluster order (shared-cluster-indices.md; v52 on its own branch); v56: far crowns take the crown's shade of the sky and the light through its leaves, flattened shoots keep theirs (trees.md 9b); v55: bamboo's state holds its whole sway, and its twigs know their longest leaf; v54: an instance's state holds its mean bend and the sway's envelope, leaf motion under a quarter of a pixel or half a shadow texel left out (v53 on its own branch); v53: levels measured in leaned poses, a bale whose strands hold still (v49 on its own branch); v51: the ground clamp that keeps a plant inside its pose boxes; v49: leaf levels that keep the rows a blade needs, and far blades no wider than near ones (v47 on its own branch); v48: trees and shrubs bend under snow and ice, leaves face the right way, far crowns in their leaves' colour, thin casters opaque; v46: v44 with near trees' levels before 5 cm (v45 on its own branch) and levels for petals and thin stems; v44: v24 to v37 of several branches together; v35: leaves of one triangle where they are about a pixel wide (v25 to v34 on other branches); v24: leaf card levels carry the distance their cards are shrunk away by; v23: impostors with coverage-weighted colour mips and a hashed cut; v22: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v21 on its own branch); v20: six evergreens to measured crowns (trees.md 8o); v19: tree crowns by measured light and outline (trees.md 8n; v18 on main); v18: bamboo twig parts read their owner record's instance state (v17 on main); v17: plant levels keep their cover (width-keeping stems, forest-followups-dx12-hpg-mlas.md proposal 1); v16: ray cards between the shoots and the planes (mega-geometry-forest.md step 5d); v15: ray planes two-sided with the crown's own shade, crown tone from shader defaults (v13 on that branch); v14: tree rigs carry RIG_ATTACH (branches ride their parent's bend as far as the fork); v13 taken by a branch; v12: rigged trees carry tree_bone_reach (TreeWind3D motion bounds); v11: bamboo twigs as instanced parts by default; v10: part MultiMeshes keep rt_merged (MultiMesh.rt_merged); v9: tree far meshes as instanced shoots, thinned with distance; v8: part shaders read ASSEMBLY_MATRIX (mesh parts under MultiMesh records); v7: tree far meshes carry the shoots' part materials (trees.md 9j); v6: tree shaders keyed for sharing, TreeGenerator stands (v5: mesh stats metadata; v4: stored tree sources; v3: shadow texel levels; v2 taken by a branch).
 // One generator's variants (generate_variants called on its own, as scenes and benches build their species), keyed by
 // the generator's stored properties and the count (docs/ideas/scene-cache.md). Not inside a set job: the set is the
 // piece there.
-const char *VARIANTS_STAGE = "plant_variants_v65"; // v65: as sets v68 (v62 on its own branch); v64: as sets v67 (v62 on its own branch); v63: as sets v66 (v62 on its own branch); v61: as sets v64; v60: as sets v63 (v59 on its own branch); v59: as sets v62; v58: as sets v61; v57: as sets v60; v56: as sets v59; v55: as sets v58; v54: as sets v57; v53: as sets v56; v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
+const char *VARIANTS_STAGE = "plant_variants_v66"; // v66: as sets v69; v65: as sets v68 (v62 on its own branch); v64: as sets v67 (v62 on its own branch); v63: as sets v66 (v62 on its own branch); v61: as sets v64; v60: as sets v63 (v59 on its own branch); v59: as sets v62; v58: as sets v61; v57: as sets v60; v56: as sets v59; v55: as sets v58; v54: as sets v57; v53: as sets v56; v52: as sets v55; v51: as sets v54 (v50 on its own branch); v50: as sets v53 (v46 on its own branch); v48: as sets v51; v46: as sets v49 (v44 on its own branch); v45: as sets v48; v43: as sets v46 (v42 on its own branch); v41: v21 to v34 of several branches together; v32: as sets v35 (v22 to v31 on other branches); v21: leaf card levels carry the distance their cards are shrunk away by; v20: impostors with coverage-weighted colour mips and a hashed cut; v19: random draws in a fixed order on every compiler, moss campion flowers on their cushion (v18 on its own branch); v17: six evergreens to measured crowns (trees.md 8o); v16: tree crowns by measured light and outline (trees.md 8n; v15 on main); v15: bamboo twig parts read their owner record's instance state (v14 on main); v14: plant levels keep their cover; v13: ray cards; v12: ray planes two-sided with the crown's own shade (v10 on that branch); v11: tree rigs carry RIG_ATTACH; v10 taken by a branch; v9: rigged trees carry tree_bone_reach; v8: bamboo twigs as instanced parts by default; v7: part MultiMeshes keep rt_merged; v6: tree far meshes as instanced shoots; v5: part shaders read ASSEMBLY_MATRIX; v4: mesh stats metadata (v3: stored tree sources; v2: shadow texel levels).
 thread_local bool in_set_job = false;
 BinaryMutex set_save_mutex; // The saver names shared sub-resources (the plant shaders) as it writes: one at a time.
 
@@ -9236,7 +9236,7 @@ void set_share_shaders(const Variant &p_value, HashMap<String, Ref<Shader>> &r_b
 } // namespace
 
 // The live plant shaders for a set loaded from the cache (one compile per shader code), as make_sets shares them.
-static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[5], const Ref<Shader> &p_impostor, const Ref<Shader> &p_planes) {
+static void share_live_shaders(Variant &p_set, Ref<Shader> (&p_shaders)[3], const Ref<Shader> &p_impostor, const Ref<Shader> &p_planes) {
 	HashMap<String, Ref<Shader>> by_code;
 	for (const Ref<Shader> &sh : p_shaders) {
 		if (sh.is_valid()) {
@@ -9258,9 +9258,8 @@ Variant PlantGenerator::_set_cached(const char *p_method, const Array &p_args, V
 	const String name = set_cache_name(StringName(p_method), p_args);
 	Variant out;
 	if (!name.is_empty() && set_load(name, out)) {
-		_plant_shader(false);
+		_plant_shader();
 		_plant_shader(true);
-		_plant_shader(false, true);
 		_impostor_shader();
 		share_live_shaders(out, shaders, impostor_shader, _ray_planes_shader());
 		return out;
@@ -9349,9 +9348,8 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 		job.cache_name = set_cache_name(job.method, job.args);
 	}
 	// The shared shaders are made lazily, once: here, before any worker asks for them.
-	_plant_shader(false);
+	_plant_shader();
 	_plant_shader(true);
-	_plant_shader(false, true);
 	_impostor_shader();
 	WorkerThreadPool *wtp = WorkerThreadPool::get_singleton();
 	if (!parallel_sets || jobs.size() < 2 || wtp->get_thread_count() < 2 || !Thread::is_main_thread()) {
@@ -9431,8 +9429,10 @@ Array PlantGenerator::make_sets(const Array &p_calls) {
 	return out;
 }
 
-Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_parts) {
-	const int key = p_silk ? 2 : (p_parts ? 3 : 0) + (p_textured ? 1 : 0);
+static constexpr int PARTS_SHADER_KEY = 2; // Instanced parts' place in PlantGenerator::shaders, and their "_plant_shader_key".
+
+Ref<Shader> PlantGenerator::_plant_shader(bool p_silk, bool p_parts) {
+	const int key = p_silk ? 1 : (p_parts ? PARTS_SHADER_KEY : 0);
 	static Mutex mutex; // Asked for on the workers that make plant sets.
 	MutexLock lock(mutex);
 	Ref<Shader> &sh = shaders[key];
@@ -9441,9 +9441,6 @@ Ref<Shader> PlantGenerator::_plant_shader(bool p_textured, bool p_silk, bool p_p
 	}
 	// rt_vertex_far_rest: vertex() sways a real plant mesh, so off-screen plants far away may be path traced from it.
 	String code = "shader_type spatial;\nrender_mode cull_disabled, rt_vertex_far_rest, rt_vertex_hit_no_inputs, rt_thin_caster;\n\n";
-	if (p_textured) {
-		code += "#define PLANT_TEXTURED\n";
-	}
 	if (p_silk) {
 		code += "#define PLANT_SILK\n";
 	}
@@ -9496,7 +9493,10 @@ uniform float rigid_weight = 0.6;
 #define PLANT_C INSTANCE_CUSTOM
 #define PLANT_CUSTOM0 CUSTOM0
 #endif
-#ifdef PLANT_TEXTURED
+#ifndef PLANT_SILK
+// Leaves with textures and plain ones share the shader: a path tracer sorts its hits by shader first, and a plant has
+// both kinds beside each other (docs/ideas/plant-generator.md, "One shader for textured and plain leaves").
+uniform bool textured = false;
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic;
 uniform sampler2D backlight_tex : hint_default_black, filter_linear_mipmap_anisotropic; // Linear, as BaseMaterial3D reads it.
@@ -10040,11 +10040,17 @@ void fragment() {
 	vec3 leaf_w = IN_RAY_TRACING ? (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz : v_world;
 	vec3 albedo = base_color * COLOR.rgb;
 	vec3 back = backlight_color;
-#ifdef PLANT_TEXTURED
-	albedo *= texture(albedo_tex, UV).rgb;
-	back = texture(backlight_tex, UV).rgb;
+#ifndef PLANT_SILK
+	vec3 normal_map = vec3(0.5, 0.5, 1.0);
+	if (textured) {
+		albedo *= texture(albedo_tex, UV).rgb;
+		back = texture(backlight_tex, UV).rgb;
+		if (!IN_ANY_HIT) {
+			normal_map = texture(normal_tex, UV).rgb;
+		}
+	}
 	if (!IN_ANY_HIT) {
-		NORMAL_MAP = texture(normal_tex, UV).rgb;
+		NORMAL_MAP = normal_map;
 	}
 #endif
 	// Wear (vertex alpha): the blade yellows, then browns; dead tissue keeps the veins' pattern
@@ -10158,7 +10164,7 @@ void fragment() {
 )";
 	sh.instantiate();
 	sh->set_code(GrassField3D::add_camera_cutout(code));
-	if (key >= 3) {
+	if (key == PARTS_SHADER_KEY) {
 		sh->set_meta(SNAME("_plant_shader_key"), key); // A loaded set's parts take the live one (set_share_shaders).
 	}
 	return sh;
@@ -10169,10 +10175,10 @@ Ref<Shader> PlantGenerator::shared_parts_shader(const Ref<Shader> &p_loaded) {
 		return Ref<Shader>();
 	}
 	const int key = p_loaded->get_meta(SNAME("_plant_shader_key"));
-	if (key != 3 && key != 4) {
+	if (key != PARTS_SHADER_KEY) {
 		return Ref<Shader>();
 	}
-	const Ref<Shader> live = _plant_shader(key == 4, false, true);
+	const Ref<Shader> live = _plant_shader(false, true);
 	return live->get_code() == p_loaded->get_code() ? live : Ref<Shader>();
 }
 
@@ -10180,8 +10186,6 @@ void PlantGenerator::free_shaders() {
 	shaders[0].unref();
 	shaders[1].unref();
 	shaders[2].unref();
-	shaders[3].unref();
-	shaders[4].unref();
 	impostor_shader.unref();
 	impostor_shader_filtered.unref();
 	ray_planes_shader.unref();
@@ -10347,7 +10351,8 @@ static const Color LEAF_BACKLIGHT = Color(0.55f, 0.85f, 0.35f);
 Ref<ShaderMaterial> PlantGenerator::_textured_material(const TextureSet &p_set, float p_roughness) const {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(_plant_shader(true));
+	m->set_shader(_plant_shader());
+	m->set_shader_parameter("textured", true);
 	m->set_shader_parameter("albedo_tex", p_set.albedo);
 	m->set_shader_parameter("normal_tex", p_set.normal);
 	m->set_shader_parameter("backlight_tex", p_set.backlight);
@@ -10382,7 +10387,7 @@ void PlantGenerator::_set_thin_light(const Ref<ShaderMaterial> &p_material, cons
 Ref<ShaderMaterial> PlantGenerator::_silk_material() const {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(_plant_shader(false, true));
+	m->set_shader(_plant_shader(true));
 	m->set_shader_parameter("roughness", 0.12f);
 	if (preset == PRESET_ORB_WEB) {
 		m->set_shader_parameter("silk_orb", Vector4(silk_orb[0], silk_orb[1], silk_orb[2], silk_orb[3]));
@@ -10401,13 +10406,13 @@ bool PlantGenerator::is_plant_mesh(const Ref<Mesh> &p_mesh) {
 	if (m.is_null() || m->get_shader().is_null()) {
 		return false;
 	}
-	return m->get_shader().is_valid() && (m->get_shader() == shaders[0] || m->get_shader() == shaders[1] || m->get_shader() == shaders[3] || m->get_shader() == shaders[4]);
+	return m->get_shader() == shaders[0] || m->get_shader() == shaders[PARTS_SHADER_KEY];
 }
 
 Ref<ShaderMaterial> PlantGenerator::_material(const Color &p_color, float p_roughness, bool p_backlight) const {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(_plant_shader(false));
+	m->set_shader(_plant_shader());
 	m->set_shader_parameter("base_color", p_color);
 	m->set_shader_parameter("roughness", p_roughness);
 	// Thin leaves and petals pass light through (the engine's back lighting, raster and traced).
@@ -13220,7 +13225,7 @@ Ref<ArrayMesh> PlantGenerator::_assemble_with_parts() {
 		const Ref<ShaderMaterial> own = pm->surface_get_material(0);
 		Ref<ShaderMaterial> pmat = leaf_mat.is_valid() ? Ref<ShaderMaterial>(leaf_mat->duplicate()) : (own.is_valid() ? Ref<ShaderMaterial>(own->duplicate()) : Ref<ShaderMaterial>());
 		if (pmat.is_valid()) {
-			pmat->set_shader(_plant_shader(pmat->get_shader() == shaders[1], false, true));
+			pmat->set_shader(_plant_shader(false, true));
 			pm->surface_set_material(0, pmat);
 		}
 		const Array a = pa[0];
@@ -13402,7 +13407,7 @@ Ref<ArrayMesh> PlantGenerator::flatten_parts_sampled(const Ref<Mesh> &p_mesh, in
 			const bool has_c0 = pc0.size() == pv.size() * 4;
 			const Ref<ShaderMaterial> part_mat = pm->surface_get_material(si);
 			const int part_key = part_mat.is_valid() && part_mat->get_shader().is_valid() ? int(part_mat->get_shader()->get_meta(SNAME("_plant_shader_key"), -1)) : -1;
-			const bool plant = part_key == 3 || part_key == 4; // the plant shader's parts variant
+			const bool plant = part_key == PARTS_SHADER_KEY;
 			// A tree's instanced shoots carry their crown's shade of the sky per record (TreeGenerator, trees.md 9j), where a
 			// grown leaf has it in CUSTOM0.r.
 			const bool shaded = !has_c0 && mm->is_using_custom_data() && part_mat.is_valid() && float(part_mat->get_shader_parameter(SNAME("shoot_parts"))) > 0.5f;
@@ -13517,9 +13522,8 @@ TypedArray<ArrayMesh> PlantGenerator::generate_variants(int p_count) {
 		Variant loaded;
 		if (set_load(cache_name, loaded, VARIANTS_STAGE) && loaded.get_type() == Variant::ARRAY && Array(loaded).size() == p_count) {
 			// Its materials take the live plant shaders (one compile per shader code), as cached sets do.
-			_plant_shader(false);
+			_plant_shader();
 			_plant_shader(true);
-			_plant_shader(false, true);
 			_impostor_shader();
 			share_live_shaders(loaded, shaders, impostor_shader, _ray_planes_shader());
 			TypedArray<ArrayMesh> out;
