@@ -361,7 +361,7 @@
 			On a paged world (see [member height_pool_mb]): [method rebuild] fills each 256-point piece of the 4 m grid from every 8th point, bilinear between, unless the world cache holds it, and shows the ground; the pieces are then read in full on worker threads, nearest the camera first (with all workers but one while the view reads nothing of its own), and the chunks on each are measured and drawn again as it comes in. The estimate of what the 4 m grid misses is made on worker threads too, and so are the quadtree tiles' errors (each once its pieces are read in full; until then only its chunks' errors count, as while the rough ground is drawn). 0: off, every piece read in full before the first frame. 1: in the editor only (a running game keeps the full first frame). 2: always.
 		</member>
 		<member name="source" type="NodePath" setter="set_source" getter="get_source" default="NodePath(&quot;&quot;)">
-			A node with [code]sample_heights(origin, spacing, size)[/code] and [code]get_world_rect()[/code], such as a [TerrainGenerator3D] after [method TerrainGenerator3D.generate].
+			A node with [code]sample_heights(origin, spacing, size)[/code] and [code]get_world_rect()[/code], such as a [TerrainGenerator3D] after [method TerrainGenerator3D.generate], or a node with a script of your own. In the editor that script needs [code]@tool[/code]. See [member auto_rebuild] for when it is read.
 		</member>
 		<member name="spacing" type="float" setter="set_spacing" getter="get_spacing" default="1.0">
 			Metres between grid points at full detail.
@@ -377,6 +377,7 @@
 		</member>
 		<member name="auto_rebuild" type="bool" setter="set_auto_rebuild" getter="is_auto_rebuild" default="true">
 			Rebuilds once the [member source] generator has a result and each time it generates again, in the editor too, and points a [TerrainMaterial3D] material at that generator.
+			Any other [member source], or [member height_image] without a source, is built once when the scene starts, after every node's [method Node._ready]. If the source has a [code]has_result()[/code] method that returns [code]false[/code], the landscape waits. If it has a [code]generated[/code] signal without arguments, the landscape rebuilds each time it is emitted. Without that signal, call [method rebuild] after the heights change.
 		</member>
 		<member name="rebuild_button" type="Callable" setter="" getter="get_rebuild_button" default="Callable()">
 			Rebuilds the landscape.

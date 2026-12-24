@@ -230,7 +230,8 @@ private:
 	NodePath source;
 	// The ground of a saved scene draws itself (docs/ideas/editor-tools.md, A): rebuilt once its TerrainGenerator3D
 	// source has a result and each time it generates again, in the editor and in the game; a TerrainMaterial3D as
-	// material is pointed at that generator. A script's own rebuild() before the deferred one cancels it.
+	// material is pointed at that generator. Any other node with sample_heights(), or height_image, builds once as the
+	// scene starts, and again at the node's own "generated" signal if it has one. A script's own rebuild() before the deferred one cancels it.
 	bool auto_rebuild = true;
 	bool rebuild_pending = false;
 	void _cancel_meshes();
@@ -241,6 +242,8 @@ private:
 	void _auto_disconnect();
 	void _on_source_generated();
 	void _auto_rebuild();
+	void _auto_first_build();
+	static bool _can_sample(const Node *p_source);
 	void _auto_material(Node *p_source);
 	Ref<Image> height_image;
 	Vector2 origin;
@@ -798,8 +801,9 @@ public:
 	void set_auto_rebuild(bool p_enable);
 	bool is_auto_rebuild() const { return auto_rebuild; }
 	Callable get_rebuild_button();
+	PackedStringArray get_configuration_warnings() const override;
 	NodePath get_source() const { return source; }
-	void set_height_image(const Ref<Image> &p_image) { height_image = p_image; }
+	void set_height_image(const Ref<Image> &p_image);
 	Ref<Image> get_height_image() const { return height_image; }
 	void set_origin(const Vector2 &p_origin) { origin = p_origin; }
 	Vector2 get_origin() const { return origin; }
