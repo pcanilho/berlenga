@@ -101,6 +101,7 @@ static constexpr uint32_t MULTIMESH_CULL_PART_HEADER_UINTS = 12;
 static constexpr uint32_t MULTIMESH_CULL_PART_RANGE_UINTS = 8;
 static constexpr uint32_t MULTIMESH_CULL_PART_GROUP_UINTS = 65;
 static constexpr uint32_t MULTIMESH_CULL_PART_GROUPS_MAX = 32768; // 2 M parts, 8.5 MB; at most what one dispatch may hold
+static constexpr uint32_t MULTIMESH_CULL_SHADOW_PART_GROUPS_MAX = 65535; // Mobile, past those: what one dispatch may hold, 17 MB
 
 // Whether the parts p_part repeats under p_job's records (p_base's) can be tested one by one: their mesh declares how far
 // its shader moves it, and what they lean with is written this frame. No material override (they'd not be what it declares).
