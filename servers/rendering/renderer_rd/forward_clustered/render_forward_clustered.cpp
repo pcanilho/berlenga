@@ -2016,6 +2016,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	const bool cutout_fill = p_render_list == RENDER_LIST_OPAQUE && !p_append;
 	const bool cutout_test = cutout_fill && p_render_data->scene_data->view_count == 1;
 	uint32_t cutout_out_of_reach = 0;
+	uint32_t cutouts = 0;
+	uint32_t cutouts_tested = 0;
+	uint32_t gated = 0;
+	uint32_t gated_off = 0;
 	const bool region_gates = GLOBAL_GET_CACHED(bool, "rendering/shading/region_gates");
 	const bool dithered_fade = GLOBAL_GET_CACHED(bool, "rendering/visibility_range/dithered_fade");
 
@@ -2235,6 +2239,11 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			if (p_render_list == RENDER_LIST_OPAQUE) {
 				surf->region_off = region_gates && surf->shader ? surf->shader->region_off(inst->transformed_aabb) : 0;
 				surf->color_region_off = surf->get_color_shader() == surf->shader ? surf->region_off : (region_gates ? surf->get_color_shader()->region_off(inst->transformed_aabb) : 0);
+				const bool cutout = surf->shader && (surf->shader->uses_alpha_clip || (surf->shader->uses_discard && !surf->shader->discard_only_camera_cutout));
+				cutouts += cutout;
+				cutouts_tested += cutout && surf->shader->uses_alpha_antialiasing;
+				gated += surf->shader && surf->get_color_shader()->region_gates != 0;
+				gated_off += surf->color_region_off != 0;
 			}
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
@@ -2389,6 +2398,15 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	if (p_render_list == RENDER_LIST_OPAQUE && lightmap_captures_used) {
 		RD::get_singleton()->buffer_update(scene_state.lightmap_capture_buffer, 0, sizeof(LightmapCaptureData) * lightmap_captures_used, scene_state.lightmap_captures);
+	}
+
+	if (cutout_fill) {
+		scene_state.cutout_surfaces = cutouts;
+		scene_state.cutout_surfaces_tested = cutouts_tested;
+		if (perf_render_counted()) {
+			perf_feature_set(PERF_GATED_SURFACES, gated);
+			perf_feature_set(PERF_GATED_SURFACES_OFF, gated_off);
+		}
 	}
 
 	// Once a run (and every 600 frames with --verbose): how many draws the camera cut-out reaches, for benches.
@@ -4296,6 +4314,37 @@ void RenderForwardClustered::_mm_cull_perf_features() {
 	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);
 	perf_feature_set(PERF_PREPASS_TWO_PHASE, c.two_phase_ran);
 	perf_feature_set(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs);
+	perf_feature_set(PERF_SHADOW_SHARED_JOBS, c.shared_jobs);
+	perf_feature_set(PERF_CULL_JOBS_RUN, c.stat_cull_jobs);
+	perf_feature_set(PERF_CULL_DISPATCHES, c.stat_cull_dispatches);
+	if (c.part_jobs.is_empty()) { // Nothing to read back: not the last frame's counts.
+		perf_feature_set(PERF_PARTS_TESTED, 0);
+		perf_feature_set(PERF_PARTS_DRAWN, 0);
+		perf_feature_set(PERF_PARTS_UNCUT, 0);
+	}
+	if (!c.perf_reculled) {
+		perf_feature_set(PERF_CULL_RECORDS_PREPASS, 0);
+		perf_feature_set(PERF_CULL_RECORDS_OCCLUDED, 0);
+		perf_feature_set(PERF_CULL_RECORDS_UNMARKED, 0);
+	}
+}
+
+void RenderForwardClustered::_mm_cull_prepass_read(const Vector<uint8_t> &p_data) {
+	const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	int64_t drawn = 0;
+	for (int64_t i = 0; i < p_data.size() / int64_t(sizeof(uint32_t)); i++) {
+		drawn += counts[i];
+	}
+	perf_feature_set(PERF_CULL_RECORDS_PREPASS, drawn);
+}
+
+void RenderForwardClustered::_mm_cull_tally_read(const Vector<uint8_t> &p_data) {
+	if (p_data.size() < int64_t(2 * sizeof(uint32_t))) {
+		return;
+	}
+	const uint32_t *tally = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	perf_feature_set(PERF_CULL_RECORDS_OCCLUDED, tally[0]);
+	perf_feature_set(PERF_CULL_RECORDS_UNMARKED, tally[1]);
 }
 
 void RenderForwardClustered::_mm_cull_parts_read(const Vector<uint8_t> &p_data) {
@@ -4324,6 +4373,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		_mm_cull_perf_features();
 	}
 	c.perf_counted = perf_render_counted();
+	c.perf_reculled = false;
+	c.shared_jobs = 0;
 	// BERLENGA_MM_CULL_STATS=1: what the last render's jobs kept (reads the counters back, so it stalls: benches only).
 	const bool stats = _mm_cull_stats_enabled();
 	if (stats && c.jobs_dispatched > 0) {
@@ -4588,7 +4639,8 @@ void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data) {
 		}
 		c.job_buffer = rd->storage_buffer_create(c.job_capacity * sizeof(MultiMeshCull::Job));
 		rd->set_resource_name(c.job_buffer, "MM cull jobs");
-		c.counter_buffer = rd->storage_buffer_create(c.job_capacity * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		// Then the two tallies of the colour pass's re-cull (multimesh_cull.glsl, phase_two_commands).
+		c.counter_buffer = rd->storage_buffer_create((c.job_capacity * MM_CULL_MAX_BANDS + 2) * sizeof(uint32_t));
 		rd->set_resource_name(c.counter_buffer, "MM cull counters");
 		if (c.counter_snapshot_buffer.is_valid()) {
 			rd->free_rid(c.counter_snapshot_buffer);
@@ -5967,7 +6019,7 @@ void RenderForwardClustered::_mm_cull_run_prepare(const LocalVector<uint32_t> &p
 	c.batch_used += c.batch_entries.size();
 }
 
-void RenderForwardClustered::_mm_cull_run_dispatch(RD::ComputeListID p_list, const MultiMeshCull::CullRun &p_run, uint32_t p_run_mode, uint32_t p_visible_filter, RID p_occlusion_set) {
+void RenderForwardClustered::_mm_cull_run_dispatch(RD::ComputeListID p_list, const MultiMeshCull::CullRun &p_run, uint32_t p_run_mode, uint32_t p_visible_filter, RID p_occlusion_set, uint32_t p_tally) {
 	MultiMeshCull &c = mm_cull;
 	RD *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -5982,7 +6034,7 @@ void RenderForwardClustered::_mm_cull_run_dispatch(RD::ComputeListID p_list, con
 				continue; // Its counter stays 0: the draw draws nothing, as the MultiMesh has no records.
 			}
 			rd->compute_list_bind_uniform_set(p_list, set, 1);
-			uint32_t push[8] = { i, 0, p_run_mode, 0, p_visible_filter, 0, 0, 0 };
+			uint32_t push[8] = { i, 0, p_run_mode, p_tally, p_visible_filter, 0, 0, 0 };
 			rd->compute_list_set_push_constant(p_list, push, sizeof(push));
 			rd->compute_list_dispatch_threads(p_list, c.jobs[i].count, 1, 1);
 			c.stat_cull_dispatches++;
@@ -5999,7 +6051,7 @@ void RenderForwardClustered::_mm_cull_run_dispatch(RD::ComputeListID p_list, con
 		}
 		static constexpr uint32_t MAX_GROUPS = 65535; // The guaranteed maxComputeWorkGroupCount.
 		for (uint32_t base = 0; base < p_run.groups; base += MAX_GROUPS) {
-			uint32_t push[8] = { p_run.first_entry, p_run.entry_count, p_run_mode, 0, p_visible_filter, base, 0, 0 };
+			uint32_t push[8] = { p_run.first_entry, p_run.entry_count, p_run_mode, p_tally, p_visible_filter, base, 0, 0 };
 			rd->compute_list_set_push_constant(p_list, push, sizeof(push));
 			rd->compute_list_dispatch(p_list, MIN(MAX_GROUPS, p_run.groups - base), 1, 1);
 			c.stat_cull_dispatches++;
@@ -6258,7 +6310,14 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	// After a two-phase prepass the re-cull must run: phase 2 left the opaque cluster jobs' commands on its own pairs.
 	const bool recull = recull_jobs && pyramid.is_valid() && (GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_occlusion") || c.two_phase_ran);
 	ERR_FAIL_COND_MSG(c.two_phase_ran && recull_jobs && !recull, "Two-phase prepass without the colour pass's re-cull.");
+	uint32_t tally = 0; // Only for the PERF_FEATURES line.
 	if (recull) {
+		c.perf_reculled = c.jobs_dispatched > 0;
+		if (c.perf_counted && c.jobs_dispatched > 0 && perf_feature_take_readback(PERF_READBACK_PREPASS)) {
+			tally = c.job_capacity * MM_CULL_MAX_BANDS + 1;
+			rd->buffer_clear(c.counter_buffer, (tally - 1) * sizeof(uint32_t), 2 * sizeof(uint32_t));
+			rd->buffer_get_data_async(c.counter_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_prepass_read), 0, c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
+		}
 		if (_mm_cull_stats_enabled() && c.jobs_dispatched > 0) {
 			// BERLENGA_MM_CULL_STATS=1: what the prepass drew (both phases), before the counts start over.
 			const uint32_t bytes = c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t);
@@ -6317,7 +6376,7 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	RENDER_TIMESTAMP("MultiMesh Occlusion Cull");
 	rd->draw_command_begin_label("MultiMesh Occlusion Cull");
 	RD::ComputeListID list = rd->compute_list_begin();
-	_mm_cull_run_dispatch(list, cull_run, recull ? 1u : 0u, c.marks_written ? 1u : 0u, _mm_cull_occlusion_set(pyramid));
+	_mm_cull_run_dispatch(list, cull_run, recull ? 1u : 0u, c.marks_written ? 1u : 0u, _mm_cull_occlusion_set(pyramid), tally);
 	rd->compute_list_add_barrier(list);
 	_mm_cluster_dispatch(list, 0, true, _mm_cull_occlusion_set(pyramid), recull ? 1u : 0u);
 	_mm_parts_dispatch(list, 0, c.commands_dispatched, recull ? 1u : 0u, _mm_cull_occlusion_set(pyramid));
@@ -6329,6 +6388,9 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	rd->compute_list_dispatch_threads(list, MAX(c.commands_dispatched, 1u), 1, 1);
 	rd->compute_list_end();
 	rd->draw_command_end_label();
+	if (tally != 0) {
+		rd->buffer_get_data_async(c.counter_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_tally_read), (tally - 1) * sizeof(uint32_t), 2 * sizeof(uint32_t));
+	}
 }
 
 void RenderForwardClustered::_mm_cull_dispatch_phase_two(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers) {
@@ -7281,6 +7343,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// the prepass cut out fails the test without the alpha test or crossfade dither running again (UE 5.8 "masked
 	// materials only in early Z"; docs/ideas/gpu-driven-plants.md, step 5l).
 	scene_state.color_after_prepass = depth_pre_pass && scene_shader.depth_prepass_enabled && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/color_pass_skip_cutout");
+	if (perf_render_counted()) {
+		perf_feature_set(PERF_CUTOUT_SURFACES, scene_state.cutout_surfaces);
+		perf_feature_set(PERF_CUTOUT_SURFACES_SKIPPED, scene_state.color_after_prepass ? scene_state.cutout_surfaces - scene_state.cutout_surfaces_tested : 0);
+	}
 
 	const uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 	const RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
@@ -9048,6 +9114,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		mm_cull.view_receiver_mask = 0xFFFFFFFF;
 		_mm_cull_clear_view();
 	}
+	mm_cull.shared_jobs += mm_cull.forced_job.size();
 	mm_cull.forced_job.clear();
 	mm_cull.forced_commands = 0;
 	render_list[RENDER_LIST_SECONDARY].elements.resize(write);

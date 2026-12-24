@@ -11955,6 +11955,7 @@ const PERF_TOTALS := ["rt_slot_resets", "rt_plans", "rt_plans_on_workers", "asyn
 		"ground_searches_worker", "ground_searches_kept", "ground_searches_update",
 		"ground_moves", "ground_moves_ahead", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
+		"shadow_views_total", "shadow_cascades_total", "shadow_near_layers_total", "shadow_near_layers_kept_total", "shadow_far_layers_total", "shadow_far_layers_kept_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_due", "sky_frames_hidden_skipped",
 		"height_field_draws", "height_field_ktris", "shelter_idle"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
