@@ -4872,6 +4872,7 @@ void RenderingDevice::_vrs_detect_method() {
 			// Arm asks for 8x8 tiles, the finer grid being faster in the colour pass (Arm GPU Best Practices, 7.11).
 			vrs_texel_size = (device.vendor == RenderingContextDriver::Vendor::VENDOR_ARM ? Vector2i(8, 8) : Vector2i(16, 16)).clamp(fsr_capabilities.min_texel_size, fsr_capabilities.max_texel_size);
 			vrs_max_fragment_size = fsr_capabilities.max_fragment_size.max(Size2i(1, 1));
+			vrs_attachment_drawable = fsr_capabilities.attachment_drawable;
 			break;
 		case VRS_METHOD_FRAGMENT_DENSITY_MAP:
 			vrs_format = DATA_FORMAT_R8G8_UNORM;
@@ -6534,7 +6535,7 @@ RID RenderingDevice::compute_pipeline_create(RID p_shader, const Vector<Pipeline
 		cpu_device_pipeline_compile_lock.read_unlock();
 		_cpu_device_trim_heap();
 	}
-	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
+	ERR_FAIL_COND_V_MSG(!pipeline.driver_id, RID(), vformat("The compute pipeline of shader \"%s\" was not created.", shader->name));
 	if (Engine::get_singleton()->is_gpu_markers_enabled()) {
 		// Named after its shader, so a device loss names the compute work it stopped in (the breadcrumbs).
 		driver->set_object_name(RDD::OBJECT_TYPE_PIPELINE, pipeline.driver_id, shader->name);
@@ -12654,6 +12655,7 @@ void RenderingDevice::_bind_methods() {
 	BIND_ENUM_CONSTANT(SUPPORTS_COMPUTE_SHADER_DERIVATIVES);
 	BIND_ENUM_CONSTANT(SUPPORTS_VERTEX_PIPELINE_STORES);
 	BIND_ENUM_CONSTANT(SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT);
+	BIND_ENUM_CONSTANT(SUPPORTS_PARTIAL_DEPTH_COPIES);
 
 	BIND_ENUM_CONSTANT(LIMIT_MAX_BOUND_UNIFORM_SETS);
 	BIND_ENUM_CONSTANT(LIMIT_MAX_FRAMEBUFFER_COLOR_ATTACHMENTS);

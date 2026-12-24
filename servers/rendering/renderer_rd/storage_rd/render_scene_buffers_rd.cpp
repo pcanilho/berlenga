@@ -887,7 +887,8 @@ RD::DataFormat RenderSceneBuffersRD::get_vrs_format() {
 }
 
 uint32_t RenderSceneBuffersRD::get_vrs_usage_bits() {
-	return RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_VRS_ATTACHMENT_BIT;
+	const uint32_t written_by = RD::get_singleton()->vrs_is_attachment_drawable() ? RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT : RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	return written_by | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_VRS_ATTACHMENT_BIT;
 }
 
 float RenderSceneBuffersRD::get_luminance_multiplier() const {

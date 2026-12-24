@@ -2930,6 +2930,9 @@
 		<constant name="SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT" value="22" enum="Features">
 			Support for reading and writing storage images in shaders that declare no image format. On Vulkan, requires the [code]shaderStorageImageReadWithoutFormat[/code] and [code]shaderStorageImageWriteWithoutFormat[/code] features. On Metal, requires read-write texture tier 2 (A13 and later).
 		</constant>
+		<constant name="SUPPORTS_PARTIAL_DEPTH_COPIES" value="23" enum="Features">
+			Support for copying a part of a depth texture with [method texture_copy]. On Direct3D 12, requires programmable sample positions; without them only whole layers can be copied, and shadows are drawn again every frame instead of being kept.
+		</constant>
 		<constant name="LIMIT_MAX_BOUND_UNIFORM_SETS" value="0" enum="Limit">
 			Maximum number of uniform sets that can be bound at a given time.
 		</constant>

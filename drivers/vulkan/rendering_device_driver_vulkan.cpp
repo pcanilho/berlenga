@@ -10482,6 +10482,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return physical_device_features.drawIndirectFirstInstance;
 		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
 			return physical_device_features.shaderStorageImageReadWithoutFormat && physical_device_features.shaderStorageImageWriteWithoutFormat;
+		case SUPPORTS_PARTIAL_DEPTH_COPIES:
+			return true;
 		case SUPPORTS_IMAGE_ATOMIC_32_BIT:
 #if (defined(MACOS_ENABLED) || defined(APPLE_EMBEDDED_ENABLED))
 			// MoltenVK has previously had issues with 32-bit atomics on images.
