@@ -4329,7 +4329,7 @@ int64_t VegetationField3D::_mesh_triangles(const Ref<Mesh> &p_mesh) {
 // MultiMesh: cutting every tile in range finely cost about 1 GB on the showcase meadow, trees 30 Nov).
 float VegetationField3D::_heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const {
 	const uint64_t frame = Engine::get_singleton()->get_process_frames();
-	if (p_species.heavy_frame != frame) {
+	if (p_species.heavy_frame == UINT64_MAX || frame - p_species.heavy_frame >= HEAVY_COUNT_FRAMES) {
 		p_species.heavy_frame = frame;
 		p_species.heavy = !p_species.meshes.is_empty() && _mesh_triangles(p_species.meshes[0]) > HEAVY_TRIANGLES;
 	}

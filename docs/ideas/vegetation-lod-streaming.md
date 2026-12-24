@@ -352,9 +352,11 @@ less standing. Counted in `docs/bench/vegetation/tile_scan_test.gd` (130 species
 - A tile was queued once for each species that waited, and each entry went through all species: 180 entries a frame for some
   12 tiles.
 - The placement's scratch grids were freed with the job on the main thread: thousands of small lists, up to 6 ms in a frame.
+- The triangles of every heavy mesh were counted again each frame, instanced parts and all, to choose its cells: in a profile
+  of the valley walk (cloud, 17 to 28 tiles) 1.6% of the main thread, more than half of what was left of this step.
 
 Now a tile keeps only the species it holds, side by side in memory (data-oriented design: Acton, CppCon 2014), is queued
-once, and the worker frees its own grids. A species with a crown stays in the list where a tile has none of it, because the
+once, and the worker frees its own grids. Heavy meshes are counted every 64 frames. A species with a crown stays in the list where a tile has none of it, because the
 far trees ask which species a tile stands for.
 
 | Step, microseconds (cloud) | Mean | Median | 95th percentile |

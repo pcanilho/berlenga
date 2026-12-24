@@ -238,7 +238,8 @@ private:
 		float reach = 0.0f; // Streaming: where its thinned tail ends (range times far_reach); otherwise the range.
 		LocalVector<Ref<Mesh>> meshes;
 		LocalVector<Ref<Mesh>> near_meshes;
-		// Whether its first mesh is over HEAVY_TRIANGLES, counted once a frame (_heavy_cell() asks for every tile).
+		// Whether its first mesh is over HEAVY_TRIANGLES, counted every HEAVY_COUNT_FRAMES (_heavy_cell()): a tree of
+		// many parts takes longer to count than all the tiles to look over, and changes with the season at most.
 		mutable bool heavy = false;
 		mutable uint64_t heavy_frame = UINT64_MAX;
 		Pattern pattern;
@@ -1059,6 +1060,7 @@ private:
 	// Species whose mesh has more triangles than this are drawn in cells of HEAVY_CELL metres near the camera, so
 	// each cell picks its own mesh LOD, coarser with the tile's distance (_heavy_cell(); _commit_species()).
 	static constexpr int64_t HEAVY_TRIANGLES = 50000;
+	static constexpr uint64_t HEAVY_COUNT_FRAMES = 64;
 	static constexpr float HEAVY_CELL = 16.0f;
 	float _heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const;
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
