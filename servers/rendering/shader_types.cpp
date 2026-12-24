@@ -107,6 +107,10 @@ ShaderTypes::ShaderTypes() {
 	// True in the path tracer's hit shaders, false in every raster pass: a compile-time constant, so a material can
 	// leave raster-only or ray-only code out of the other's shader.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_RAY_TRACING"] = constt(ShaderLanguage::TYPE_BOOL);
+	// True in a second build of the shader that the path tracer's camera hits run first (rendering/pathtracing/
+	// cheap_camera_hits), a compile-time constant there: leave the costly path out, and where the hit needs it write
+	// NEEDS_FULL_HIT = true. That hit is then shaded again, by the whole shader. Always false in raster.
+	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["RAY_CHEAP_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
 	// True in passes that keep only depth (shadow maps, a depth pre-pass without normals): a material can skip its colour work.
 	shader_modes[RSE::SHADER_SPATIAL].functions["global"].built_ins["IN_DEPTH_ONLY_PASS"] = constt(ShaderLanguage::TYPE_BOOL);
 	// False when the camera cut-out cannot reach this draw (a constant for the pipeline: its discard compiles out).
@@ -353,10 +357,7 @@ ShaderTypes::ShaderTypes() {
 	// diffuse bounce to the segment's length (a path's area spread, Muller et al. 2021). Detail finer than this
 	// averages out in the light the path carries back, so a material may draw its mean there. 0 in raster.
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_PATH_FOOTPRINT"] = constt(ShaderLanguage::TYPE_FLOAT);
-	// True in a second build of the shader that the path tracer's camera hits run first (rendering/pathtracing/
-	// cheap_camera_hits), a compile-time constant there: leave the costly path out, and where the hit needs it write
-	// NEEDS_FULL_HIT = true. That hit is then shaded again, by the whole shader. Always false in raster.
-	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["RAY_CHEAP_HIT"] = constt(ShaderLanguage::TYPE_BOOL);
+	// Where a RAY_CHEAP_HIT build needs the whole shader (see there).
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["NEEDS_FULL_HIT"] = ShaderLanguage::TYPE_BOOL;
 
 	shader_modes[RSE::SHADER_SPATIAL].functions["light"].built_ins["MODEL_MATRIX"] = constt(ShaderLanguage::TYPE_MAT4);

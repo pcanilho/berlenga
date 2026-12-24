@@ -4956,7 +4956,14 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		const bool bounce_only = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/bounce_pages_only", true));
 		const bool vt_on = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/enabled", true));
 		const bool cheap_hits = bool(ProjectSettings::get_singleton()->get_setting("rendering/pathtracing/cheap_camera_hits", true));
-		c = c.replace("TM_VT_CHEAP", vt_on && vt_driven && !ground_patch && cheap_hits && !pages_only && !p_page_shader ? "RAY_CHEAP_HIT" : "false");
+		const bool patch_pages = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/patch_pages", true));
+		const bool cheap = vt_on && vt_driven && (!ground_patch || patch_pages) && cheap_hits && !pages_only && !p_page_shader;
+		c = c.replace("TM_VT_CHEAP", cheap ? "RAY_CHEAP_HIT" : "false");
+		if (cheap && ground_patch) {
+			// The patch's cheap build shades only what nothing has marked (tm_patch_touched() asks for the whole shader
+			// elsewhere), where these all return their "nothing here": the mud, print and water code leaves it.
+			c = c.replace("if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {", "if (RAY_CHEAP_HIT || !ground_deform_patch || ground_deform_rect.z <= 0.0) {");
+		}
 		// TM_FAR: past a diffuse scatter (bounce_lod) the overlays' noise, normals and glints are left out, their means
 		// kept: a sample there stands for far more ground than they span. Constant in the diffuse hit groups
 		// (rendering/pathtracing/diffuse_hit_groups), where their code goes too; mirrors keep everything.
