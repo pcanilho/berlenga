@@ -64,6 +64,7 @@ default and has no entry there: a counter with its least value, or the reason wh
 | `rt_moving_waiting` | 0 once the scene has settled | stays above 0: missing from the picture |
 | `rt_thin_caster_copies`, `rt_thin_share_percent` | the blades and leaves; 10 | 0 copies, or 100 |
 | `ground_searches_worker`, `ground_searches_kept`, `ground_searches_update` (over the timed frames) | the first two add up to `frames` (kept when the camera stands still), the last 0 | `ground_searches_update` near `frames`: the search is back on the main thread |
+| `ground_tiles_updates`, `ground_tiles_hidden`, `ground_ledge_searches` (over the timed frames) | `updates` and `hidden` add up to `frames` (hidden far from the camera); standing: no search; walking: one a step of the patch (20 in 330 frames at 4 m/s) | `ground_ledge_searches` near `frames` |
 | `ground_pages_wanted`, `ground_requests` | thousands with a `Landscape3D` close by | `ground_requests` 0: the picture's own requests aren't read back |
 | `async_groups`, `async_beside` (over the timed frames) | both above 0 | groups with nothing beside them: no overlap |
 | `textures_mb` against `textures_full_mb` | below, in a scene with streamed textures | equal, or `textures_streamed` 0 |

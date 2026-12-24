@@ -86,6 +86,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_SEARCHES_UPDATE, // and in the node's update (the first, and after a jump).
 	PERF_GROUND_PAGES_WANTED, // What the last search found.
 	PERF_GROUND_REQUESTS, // Page requests the picture sent back, counted on that worker.
+	PERF_GROUND_TILES_UPDATES, // Updates of the player's patch of ground (which tiles are fine), over the run,
+	PERF_GROUND_TILES_HIDDEN, // those left out while the patch is hidden,
+	PERF_GROUND_LEDGE_SEARCHES, // and those that searched the ground for ledges again.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
 	PERF_STOCHASTIC_FILTERING,
@@ -248,6 +251,9 @@ inline Dictionary perf_features_get() {
 		"ground_searches_update",
 		"ground_pages_wanted",
 		"ground_requests",
+		"ground_tiles_updates",
+		"ground_tiles_hidden",
+		"ground_ledge_searches",
 		"sky_compute",
 		"sky_specialized",
 		"stochastic_filtering",
