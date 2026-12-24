@@ -224,6 +224,7 @@ void VegetationMist3D::_apply_flow_settings() {
 	blocks_key = mist_key(at, mist_cell);
 	flow->set("max_blocks", _blocks_for(at));
 	flow->set("combustion", false);
+	flow->set("slow_interval", 0.1f); // The cells hold the layer where it is: a step per half cell the air crosses.
 	flow->set("buoyancy", 0.0f);
 	flow->set("smoke_buoyancy", -heaviness); // Air a few degrees colder: 1 to 2 % denser, it drains downhill.
 	flow->set("smoke_fade", 0.03f); // Evaporates slowly; the cells hold the layer.

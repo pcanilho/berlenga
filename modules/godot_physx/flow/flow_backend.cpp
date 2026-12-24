@@ -358,14 +358,7 @@ bool grid_prepare_rd(Grid *p_grid, ScatterSource *r_source) {
 	if (!lock.owns_lock() || p_grid == nullptr || p_grid->rd_context == nullptr || r_source == nullptr) {
 		return false;
 	}
-	NvFlowGridParamsInterface &params_if = p_grid->loader->gridParamsInterface;
-	NvFlowGridParamsSnapshot *params_snapshot = params_if.getParamsSnapshot(p_grid->params, p_grid->last_time, 0llu);
-	NvFlowGridParamsDesc desc = {};
-	if (!params_if.mapParamsDesc(p_grid->params, params_snapshot, &desc)) {
-		return false;
-	}
-	p_grid->loader->gridInterface.offscreen(p_grid->context, p_grid->grid, &desc);
-	params_if.unmapParamsDesc(p_grid->params, params_snapshot);
+	// The path tracer reads the density alone: Flow's own lighting pass (its self-shadow) isn't run.
 	fill_source(p_grid, r_source);
 	return r_source->valid;
 }
@@ -499,6 +492,15 @@ bool grid_step(Grid *p_grid, double p_time, float p_delta, const Settings &p_set
 		p_grid->colormap_x[i] = (float)i / (float)(Settings::COLORMAP_POINTS - 1);
 		p_grid->colormap_rgba[i] = { p_settings.colormap_rgb[i][0], p_settings.colormap_rgb[i][1], p_settings.colormap_rgb[i][2], 1.0f };
 		p_grid->colormap_scale[i] = 1.0f;
+	}
+	// Flow dims the gas's colour by its self-shadow (a march toward the sun from every cell). Where the scattering pass
+	// carries the sun and the gas doesn't glow that colour is black, and no other pass reads the shadow.
+	bool own_colour = false;
+	for (int i = 0; i < Settings::COLORMAP_POINTS; i++) {
+		own_colour = own_colour || p_settings.colormap_rgb[i][0] > 0.0f || p_settings.colormap_rgb[i][1] > 0.0f || p_settings.colormap_rgb[i][2] > 0.0f;
+	}
+	if (!own_colour) {
+		shadow.enabled = NV_FLOW_FALSE;
 	}
 	NvFlowRayMarchColormapParams &colormap = p_grid->offscreen.colormap;
 	colormap.xPoints = p_grid->colormap_x;
