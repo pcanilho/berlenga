@@ -253,8 +253,10 @@ void GroundRipples::step(float p_q, Vector2 p_wind) {
 	step_field(h, tmp, &mask, n, *this, p_q, p_wind);
 }
 
-void GroundRipples::move_to(Vector2i p_origin) {
+void GroundRipples::move_to(Vector2i p_origin, const LocalVector<float> *p_filled, int p_filled_n, Vector2i p_filled_origin) {
 	const int nn = n * n;
+	const Vector2i in = p_origin - p_filled_origin;
+	const bool filled = p_filled && (int)p_filled->size() == p_filled_n * p_filled_n && MIN(in.x, in.y) >= 0 && MAX(in.x, in.y) + n <= p_filled_n;
 	if (valid && p_origin == origin && (int)h.size() == nn) {
 		return;
 	}
@@ -273,7 +275,7 @@ void GroundRipples::move_to(Vector2i p_origin) {
 				out[i] = h[oz * n + ox];
 				out_mask[i] = mask[oz * n + ox];
 			} else {
-				out[i] = tmpl_ready ? tmpl_at(wx, wz) : 0.0f;
+				out[i] = filled ? (*p_filled)[(z + in.y) * p_filled_n + x + in.x] : (tmpl_ready ? tmpl_at(wx, wz) : 0.0f);
 				out_mask[i] = 1.0f;
 			}
 		}

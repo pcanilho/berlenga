@@ -31,6 +31,8 @@
 #include "render_forward_mobile.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
+#include "servers/rendering/renderer_rd/camera_cutout_reach.h"
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
@@ -40,6 +42,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 
@@ -56,6 +59,11 @@
 #define PRELOAD_PIPELINES_ON_SURFACE_CACHE_CONSTRUCTION 1
 
 using namespace RendererSceneRenderImplementation;
+
+// get_sss_fb()'s targets: 16-bit floats, whatever the main color's format, for the strength's sign and dark skin.
+static constexpr RD::DataFormat SSS_DIFFUSE_FORMAT = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+static constexpr uint32_t SSS_DIFFUSE_USAGE = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+static constexpr uint32_t SSS_DIFFUSE_MSAA_USAGE = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
 
 RendererRD::ForwardID RenderForwardMobile::ForwardIDStorageMobile::allocate_forward_id(RendererRD::ForwardIDType p_type) {
 	int32_t index = -1;
@@ -209,20 +217,42 @@ void RenderForwardMobile::RenderBufferDataForwardMobile::configure(RenderSceneBu
 RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForwardMobile::get_depth_prepass_fb() {
 	ERR_FAIL_NULL_V(render_buffers, RID());
 
-	const bool use_msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+	// One sample with MSAA too: the compute passes read one, and the opaque pass then clears its own multisampled depth
+	// inside the tile memory. Storing and loading all samples between the two is 32 bytes a pixel at 4x.
 	Vector<RID> textures;
-	textures.push_back(use_msaa ? render_buffers->get_depth_msaa() : render_buffers->get_depth_texture());
+	textures.push_back(render_buffers->get_depth_texture());
 
 	Vector<RD::FramebufferPass> passes;
 	RD::FramebufferPass pass;
 	pass.depth_attachment = 0;
-	if (use_msaa) {
-		textures.push_back(render_buffers->get_depth_texture()); // Resolved for the compute passes.
-		pass.depth_resolve_attachment = 1;
-	}
 	passes.push_back(pass);
 
 	return FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, passes, render_buffers->get_view_count());
+}
+
+RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForwardMobile::get_sss_fb() {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+
+	const uint32_t view_count = render_buffers->get_view_count();
+	const bool use_msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+	const Size2i size = render_buffers->get_internal_size();
+	const RID diffuse = render_buffers->create_texture(RB_SCOPE_MOBILE, RB_TEX_SSS_DIFFUSE, SSS_DIFFUSE_FORMAT, SSS_DIFFUSE_USAGE, RD::TEXTURE_SAMPLES_1, size, view_count);
+
+	Vector<RID> textures;
+	RD::FramebufferPass pass;
+	pass.color_attachments.push_back(0);
+	pass.depth_attachment = 1;
+	if (use_msaa) {
+		textures.push_back(render_buffers->create_texture(RB_SCOPE_MOBILE, RB_TEX_SSS_DIFFUSE_MSAA, SSS_DIFFUSE_FORMAT, SSS_DIFFUSE_MSAA_USAGE, render_buffers->get_texture_samples(), size, view_count, 1, true, true));
+		textures.push_back(render_buffers->get_depth_msaa());
+		textures.push_back(diffuse);
+		pass.resolve_attachments.push_back(2);
+	} else {
+		textures.push_back(diffuse);
+		textures.push_back(render_buffers->get_depth_texture());
+	}
+
+	return FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, Vector<RD::FramebufferPass>({ pass }), view_count);
 }
 
 RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForwardMobile::get_motion_vectors_fb() {
@@ -396,10 +426,40 @@ void RenderForwardMobile::setup_render_buffer_data(Ref<RenderSceneBuffersRD> p_r
 	p_render_buffers->set_custom_data(RB_SCOPE_MOBILE, data);
 }
 
-void RenderForwardMobile::mesh_generate_pipelines(RID p_mesh, bool p_background_compilation) {
+// A surface of a mesh, drawn as it is with this (valid) shader.
+void RenderForwardMobile::_mesh_generate_surface_pipelines(RID p_mesh, uint32_t p_surface, SceneShaderForwardMobile::ShaderData *p_shader, Vector<ShaderPipelinePair> *r_pipeline_pairs) {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RID shadow_mesh = mesh_storage->mesh_get_shadow_mesh(p_mesh);
+	void *mesh_surface = mesh_storage->mesh_get_surface(p_mesh, p_surface);
+	void *mesh_surface_shadow = mesh_surface;
+	SceneShaderForwardMobile::ShaderData *shader_shadow = p_shader;
+	if (p_shader->uses_shared_shadow_material()) {
+		SceneShaderForwardMobile::MaterialData *material_shadow = static_cast<SceneShaderForwardMobile::MaterialData *>(material_storage->material_get_data(scene_shader.default_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+		if (material_shadow != nullptr) {
+			shader_shadow = material_shadow->shader_data;
+			if (shadow_mesh.is_valid()) {
+				mesh_surface_shadow = mesh_storage->mesh_get_surface(shadow_mesh, p_surface);
+			}
+		}
+	}
+
+	SurfacePipelineData surface;
+	surface.mesh_surface = mesh_surface;
+	surface.mesh_surface_shadow = mesh_surface_shadow;
+	surface.shader = p_shader;
+	surface.shader_shadow = shader_shadow;
+	surface.instanced = mesh_storage->mesh_needs_instance(p_mesh, true);
+	surface.uses_opaque = !p_shader->uses_alpha_pass();
+	surface.uses_transparent = p_shader->uses_alpha_pass();
+	surface.uses_depth = surface.uses_opaque || (surface.uses_transparent && p_shader->uses_depth_in_alpha_pass());
+	surface.can_use_lightmap = mesh_storage->mesh_surface_get_format(mesh_surface) & RSE::ARRAY_FORMAT_TEX_UV2;
+	_mesh_compile_pipelines_for_surface(surface, global_pipeline_data_required, RSE::PIPELINE_SOURCE_MESH, r_pipeline_pairs);
+}
+
+void RenderForwardMobile::mesh_generate_pipelines(RID p_mesh, bool p_background_compilation) {
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	uint32_t surface_count = 0;
 	const RID *materials = mesh_storage->mesh_get_surface_count_and_materials(p_mesh, surface_count);
 	Vector<ShaderPipelinePair> pipeline_pairs;
@@ -408,40 +468,11 @@ void RenderForwardMobile::mesh_generate_pipelines(RID p_mesh, bool p_background_
 			continue;
 		}
 
-		void *mesh_surface = mesh_storage->mesh_get_surface(p_mesh, i);
-		void *mesh_surface_shadow = mesh_surface;
 		SceneShaderForwardMobile::MaterialData *material = static_cast<SceneShaderForwardMobile::MaterialData *>(material_storage->material_get_data(materials[i], RendererRD::MaterialStorage::SHADER_TYPE_3D));
 		if (material == nullptr || !material->shader_data->is_valid()) {
 			continue;
 		}
-
-		SceneShaderForwardMobile::ShaderData *shader = material->shader_data;
-		SceneShaderForwardMobile::ShaderData *shader_shadow = shader;
-		if (material->shader_data->uses_shared_shadow_material()) {
-			SceneShaderForwardMobile::MaterialData *material_shadow = static_cast<SceneShaderForwardMobile::MaterialData *>(material_storage->material_get_data(scene_shader.default_material, RendererRD::MaterialStorage::SHADER_TYPE_3D));
-			if (material_shadow != nullptr) {
-				shader_shadow = material_shadow->shader_data;
-				if (shadow_mesh.is_valid()) {
-					mesh_surface_shadow = mesh_storage->mesh_get_surface(shadow_mesh, i);
-				}
-			}
-		}
-
-		if (!shader->is_valid()) {
-			continue;
-		}
-
-		SurfacePipelineData surface;
-		surface.mesh_surface = mesh_surface;
-		surface.mesh_surface_shadow = mesh_surface_shadow;
-		surface.shader = shader;
-		surface.shader_shadow = shader_shadow;
-		surface.instanced = mesh_storage->mesh_needs_instance(p_mesh, true);
-		surface.uses_opaque = !material->shader_data->uses_alpha_pass();
-		surface.uses_transparent = material->shader_data->uses_alpha_pass();
-		surface.uses_depth = surface.uses_opaque || (surface.uses_transparent && material->shader_data->uses_depth_in_alpha_pass());
-		surface.can_use_lightmap = mesh_storage->mesh_surface_get_format(mesh_surface) & RSE::ARRAY_FORMAT_TEX_UV2;
-		_mesh_compile_pipelines_for_surface(surface, global_pipeline_data_required, RSE::PIPELINE_SOURCE_MESH, &pipeline_pairs);
+		_mesh_generate_surface_pipelines(p_mesh, i, material->shader_data, &pipeline_pairs);
 	}
 
 	// Try to wait for all the pipelines that were compiled. This will force the loader to wait on all ubershader pipelines to be ready.
@@ -494,8 +525,42 @@ void RenderForwardMobile::update() {
 /* Render functions */
 
 RD::DataFormat RenderForwardMobile::_render_buffers_get_preferred_color_format() {
-	// Using 32bit buffers enables AFBC on mobile devices which should have a definite performance improvement (MALI G710 and newer support this on 64bit RTs)
+	return color_format;
+}
+
+RD::DataFormat RenderForwardMobile::_render_buffers_get_alpha_color_format() {
 	return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+}
+
+RD::DataFormat RenderForwardMobile::_render_buffers_get_map_color_format() {
+	return color_format;
+}
+
+RD::DataFormat RenderForwardMobile::_choose_color_format() {
+	// 32 bits a pixel either way: that keeps the framebuffer compression of phones (Mali compresses 64 bits only from
+	// the G710). See docs/ideas/mobile-color-format.md.
+	const int setting = GLOBAL_GET("rendering/viewport/mobile_color_format");
+	if (setting == 1) {
+		return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+	}
+
+	const RD::DataFormat float_format = RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32;
+	if (!RD::get_singleton()->texture_is_format_supported_for_usage(float_format, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_INPUT_ATTACHMENT_BIT)) {
+		return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+	}
+
+	if (setting == 0) {
+		// Mali before Valhall (up to 2019) can't compress the float format, so there it would cost bandwidth.
+		const String device = RD::get_singleton()->get_device_name();
+		for (const char *old_mali : { "Mali-T", "Mali-G31", "Mali-G51", "Mali-G52", "Mali-G71", "Mali-G72", "Mali-G76" }) {
+			const int at = device.find(old_mali);
+			// "Mali-G71", but not "Mali-G710": the newer ones have a digit more. (All of the T series are old.)
+			if (at >= 0 && (device[at + strlen(old_mali) - 1] == 'T' || !is_digit(device[at + strlen(old_mali)]))) {
+				return RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32;
+			}
+		}
+	}
+	return float_format;
 }
 
 bool RenderForwardMobile::_render_buffers_can_be_storage() {
@@ -781,6 +846,12 @@ RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_
 		RD::Uniform u(RD::UNIFORM_TYPE_TEXTURE, 33, ao);
 		uniforms.push_back(u);
 	}
+	{
+		// Screen-space sun shadows (scene_forward_mobile_inc.glsl, binding 37); white when this view has none.
+		RID contact = rb.is_valid() && !is_multiview && rb->has_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS) ? rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS) : texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
+		RD::Uniform u_contact(RD::UNIFORM_TYPE_TEXTURE, 38, contact);
+		uniforms.push_back(u_contact);
+	}
 
 	{
 		// SDFGI probes (scene_forward_mobile_inc.glsl, bindings 34-35); defaults when this view has no SDFGI.
@@ -797,6 +868,11 @@ RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_
 		// The GPU-culled MultiMeshes' lists (scene_forward_mobile.glsl, binding 36; docs/ideas/mobile-multimesh-culling.md).
 		RD::Uniform u_lists(RD::UNIFORM_TYPE_STORAGE_BUFFER, 36, _mm_cull_list_buffer());
 		uniforms.push_back(u_lists);
+	}
+	if (page_feedback) {
+		// Only the opaque list asks for pages: the others must not wait for its writes.
+		RD::Uniform u_pages(RD::UNIFORM_TYPE_STORAGE_BUFFER, 37, p_render_list == RENDER_LIST_OPAQUE && p_render_data ? page_feedback->get_uniform_rid() : page_feedback->get_unused_uniform_rid());
+		uniforms.push_back(u_pages);
 	}
 
 	if (p_sdfgi_targets) {
@@ -816,7 +892,7 @@ RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_
 		return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_sdfgi_rd, RENDER_PASS_UNIFORM_SET, uniforms);
 	}
 
-	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, RENDER_PASS_UNIFORM_SET, uniforms);
+	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.get_default_shader_rd(is_multiview), RENDER_PASS_UNIFORM_SET, uniforms);
 }
 
 void RenderForwardMobile::_setup_lightmaps(const RenderDataRD *p_render_data, const PagedArray<RID> &p_lightmaps, const Transform3D &p_cam_transform) {
@@ -870,9 +946,7 @@ void RenderForwardMobile::_pre_opaque_render(RenderDataRD *p_render_data) {
 	p_render_data->directional_shadows.clear();
 
 	float lod_distance_multiplier = p_render_data->scene_data->cam_projection.get_lod_multiplier();
-	// Cached shadows (docs/ideas/mobile-shadow-caching.md): each cascade clears or fills its own square instead of the
-	// whole atlas being cleared first, and a cascade's texel LOD floor needs the camera's width in pixels.
-	const bool cached_shadows = _cached_shadows_enabled();
+	// Cached shadows (docs/ideas/mobile-shadow-caching.md): a cascade's texel LOD floor needs the camera's width in pixels.
 	Size2i viewport_size = Size2i(1, 1);
 	if (p_render_data->render_buffers.is_valid()) {
 		viewport_size = p_render_data->render_buffers->get_internal_size();
@@ -897,12 +971,9 @@ void RenderForwardMobile::_pre_opaque_render(RenderDataRD *p_render_data) {
 		}
 
 		if (p_render_data->directional_shadows.size()) {
-			//open the pass for directional shadows
+			// Each cascade clears or fills its own square: clearing the whole atlas would also lose the far cascades kept
+			// from the last frame (directional_shadow/far_cascades_every_other_frame).
 			light_storage->update_directional_shadow_atlas();
-			if (!cached_shadows) {
-				RD::get_singleton()->draw_list_begin(light_storage->direction_shadow_get_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f);
-				RD::get_singleton()->draw_list_end();
-			}
 		}
 	}
 
@@ -916,7 +987,7 @@ void RenderForwardMobile::_pre_opaque_render(RenderDataRD *p_render_data) {
 
 		//render directional shadows
 		for (uint32_t i = 0; i < p_render_data->directional_shadows.size(); i++) {
-			_render_shadow_pass(p_render_data->render_shadows[p_render_data->directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[p_render_data->directional_shadows[i]].pass, p_render_data->render_shadows[p_render_data->directional_shadows[i]].instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, false, i == p_render_data->directional_shadows.size() - 1, cached_shadows, p_render_data->render_info, p_render_data->scene_data->cam_transform, &p_render_data->render_shadows[p_render_data->directional_shadows[i]], viewport_size);
+			_render_shadow_pass(p_render_data->render_shadows[p_render_data->directional_shadows[i]].light, p_render_data->shadow_atlas, p_render_data->render_shadows[p_render_data->directional_shadows[i]].pass, p_render_data->render_shadows[p_render_data->directional_shadows[i]].instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, false, i == p_render_data->directional_shadows.size() - 1, true, p_render_data->render_info, p_render_data->scene_data->cam_transform, &p_render_data->render_shadows[p_render_data->directional_shadows[i]], viewport_size);
 		}
 		//render positional shadows
 		for (uint32_t i = 0; i < p_render_data->shadows.size(); i++) {
@@ -981,6 +1052,43 @@ bool RenderForwardMobile::_ssao_wanted(const RenderDataRD *p_render_data) const 
 			environment_get_ssao_enabled(p_render_data->environment) && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED;
 }
 
+// rendering/lights_and_shadows/mobile/screen_space_shadows: 1 only where the ambient occlusion draws the depth prepass
+// they need anyway, 2 also where they are its only reader. BERLENGA_SCREEN_SPACE_SHADOWS=0/1: off, or as 2.
+bool RenderForwardMobile::_screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const {
+	static const String env = OS::get_singleton()->get_environment("BERLENGA_SCREEN_SPACE_SHADOWS");
+	const int mode = env.is_empty() ? (GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/directional_shadow/screen_space_shadows") ? GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/mobile/screen_space_shadows") : 0) : (env == "0" ? 0 : 2);
+	if (mode == 0 || (mode == 1 && !p_has_prepass) || p_render_data->directional_light_count == 0) {
+		return false;
+	}
+	if (p_render_data->render_buffers.is_null() || p_render_data->reflection_probe.is_valid() || p_render_data->render_buffers->get_view_count() != 1 || !p_render_data->render_buffers->has_custom_data(RB_SCOPE_MOBILE) || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
+		return false;
+	}
+	Vector3 to_light;
+	float shadow_opacity = 0.0;
+	return RendererRD::LightStorage::get_singleton()->get_directional_light_to_light(0, to_light, shadow_opacity) && shadow_opacity > 0.001;
+}
+
+bool RenderForwardMobile::_process_screen_space_shadows(RenderDataRD *p_render_data) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	Vector3 to_light;
+	float shadow_opacity = 0.0;
+	if (!RendererRD::LightStorage::get_singleton()->get_directional_light_to_light(0, to_light, shadow_opacity)) {
+		return false;
+	}
+	if (!rb->has_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS)) {
+		rb->create_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, rb->get_internal_size());
+	}
+	if (!screen_space_shadows) {
+		screen_space_shadows = memnew(RendererRD::ScreenSpaceShadows);
+	}
+	RENDER_TIMESTAMP("Screen Space Shadows");
+	RD::get_singleton()->draw_command_begin_label("Screen Space Shadows");
+	static const float thickness = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness");
+	screen_space_shadows->process(rb->get_depth_texture(), rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS), rb->get_render_size(), p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
+	RD::get_singleton()->draw_command_end_label();
+	return true;
+}
+
 void RenderForwardMobile::environment_set_ssao_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to) {
 	ERR_FAIL_COND(p_quality < RSE::EnvironmentSSAOQuality::ENV_SSAO_QUALITY_VERY_LOW || p_quality > RSE::EnvironmentSSAOQuality::ENV_SSAO_QUALITY_ULTRA);
 	ssao_quality = { p_quality, p_half_size, p_adaptive_target, p_blur_passes, p_fadeout_from, p_fadeout_to };
@@ -989,15 +1097,51 @@ void RenderForwardMobile::environment_set_ssao_quality(RSE::EnvironmentSSAOQuali
 	}
 }
 
+void RenderForwardMobile::_ensure_ss_effects() {
+	if (!ss_effects) {
+		ss_effects = memnew(RendererRD::SSEffects);
+		ss_effects->ssao_set_quality(ssao_quality.quality, ssao_quality.half_size, ssao_quality.adaptive_target, ssao_quality.blur_passes, ssao_quality.fadeout_from, ssao_quality.fadeout_to);
+		ss_effects->sss_set_quality(sss_settings.quality);
+		ss_effects->sss_set_scale(sss_settings.scale, sss_settings.depth_scale);
+	}
+}
+
+void RenderForwardMobile::sub_surface_scattering_set_quality(RSE::SubSurfaceScatteringQuality p_quality) {
+	ERR_FAIL_COND(p_quality < RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED || p_quality > RSE::SUB_SURFACE_SCATTERING_QUALITY_HIGH);
+	sss_settings.quality = p_quality;
+	if (ss_effects) {
+		ss_effects->sss_set_quality(p_quality);
+	}
+}
+
+void RenderForwardMobile::sub_surface_scattering_set_scale(float p_scale, float p_depth_scale) {
+	sss_settings.scale = p_scale;
+	sss_settings.depth_scale = p_depth_scale;
+	if (ss_effects) {
+		ss_effects->sss_set_scale(p_scale, p_depth_scale);
+	}
+}
+
+// Blurs the light under skin (Jimenez et al. 2015, "Separable Subsurface Scattering", as Forward+), which get_sss_fb()
+// holds apart from the reflections: the split lighting of Unity HDRP's forward materials.
+void RenderForwardMobile::_process_sss(RenderDataRD *p_render_data, const Rect2i &p_rect) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	_ensure_ss_effects();
+
+	RENDER_TIMESTAMP("Process Subsurface Scattering");
+	RD::get_singleton()->draw_command_begin_label("Process Subsurface Scattering");
+	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+		ss_effects->sub_surface_scattering(rb, rb->get_texture_slice(RB_SCOPE_MOBILE, RB_TEX_SSS_DIFFUSE, v, 0), rb->get_depth_texture(v), p_render_data->scene_data->cam_projection, rb->get_internal_size(), rb->get_render_size(), p_rect);
+	}
+	RD::get_singleton()->draw_command_end_label();
+}
+
 void RenderForwardMobile::_process_ssao(RenderDataRD *p_render_data) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	Ref<RenderBufferDataForwardMobile> rb_data = rb->get_custom_data(RB_SCOPE_MOBILE);
 	ERR_FAIL_COND(rb_data.is_null());
 
-	if (!ss_effects) {
-		ss_effects = memnew(RendererRD::SSEffects);
-		ss_effects->ssao_set_quality(ssao_quality.quality, ssao_quality.half_size, ssao_quality.adaptive_target, ssao_quality.blur_passes, ssao_quality.fadeout_from, ssao_quality.fadeout_to);
-	}
+	_ensure_ss_effects();
 
 	RENDER_TIMESTAMP("Process SSAO");
 	RD::get_singleton()->draw_command_begin_label("Process SSAO");
@@ -1095,6 +1239,7 @@ void RenderForwardMobile::_volumetric_fog_update(RenderDataRD *p_render_data) {
 
 	RendererRD::Fog::VolumetricFogSettings settings;
 	settings.rb_size = rb->get_internal_size();
+	settings.pixel_volumes = false; // No per-pixel pass here: the froxels draw every volume whole.
 	settings.time = time;
 	settings.is_using_radiance_octmap_array = is_using_radiance_octmap_array();
 	settings.max_cluster_elements = light_storage->get_max_cluster_elements();
@@ -1127,29 +1272,19 @@ void RenderForwardMobile::_volumetric_fog_update(RenderDataRD *p_render_data) {
 const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDataRD *p_render_data, bool p_depth_override) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	const RID env = p_render_data->environment;
-	if (rb->get_view_count() != 1 || p_render_data->scene_data->view_count != 1) {
-		return "several views";
+	if (rb->get_view_count() != p_render_data->scene_data->view_count) {
+		return "views the buffers don't have";
 	}
-	if (rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
-		return "MSAA";
+	if (p_render_data->scene_data->calculate_motion_vectors) {
+		return "motion vectors";
 	}
-	if (scene_state.used_screen_texture || global_surface_data.screen_texture_used) {
-		return "a shader reads the screen texture";
+	// A headset takes the depth's part with the colour's (XRInterface::set_drawn_region), but only where the part itself
+	// is what it shows, not where an upscaler stretches the colour.
+	if (p_depth_override && !(rb->get_view_count() > 1 && rb->get_scaling_3d_mode() == RSE::VIEWPORT_SCALING_3D_MODE_OFF)) {
+		return "a depth override";
 	}
-	if (scene_state.used_depth_texture || global_surface_data.depth_texture_used) {
-		return "a shader reads the depth texture";
-	}
-	if (p_render_data->scene_data->calculate_motion_vectors || p_depth_override) {
-		return "motion vectors or a depth override";
-	}
-	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
-		return "variable rate shading";
-	}
-	if (rb->get_screen_space_aa() != RSE::VIEWPORT_SCREEN_SPACE_AA_DISABLED) {
-		return "screen-space anti-aliasing";
-	}
-	if (rb->has_custom_data(RB_SCOPE_SDFGI)) {
-		return "SDFGI";
+	if (rb->get_vrs_mode() == RSE::VIEWPORT_VRS_XR) {
+		return "the headset's shading rates"; // The runtime's image may be read as it is, laid out over the whole buffer.
 	}
 	if (get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED) {
 		return "a debug draw";
@@ -1158,22 +1293,49 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 		return "a render region";
 	}
 	if (is_environment(env)) {
-		if (environment_get_glow_enabled(env)) {
-			return "glow";
-		}
 		if (environment_get_background(env) == RSE::ENV_BG_CANVAS) {
 			return "a canvas background";
 		}
 	}
-	if (RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes)) {
-		return "depth of field";
-	}
-	for (int t = 0; t < RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_MAX; t++) {
-		if (_has_compositor_effect(RSE::CompositorEffectCallbackType(t), p_render_data)) {
-			return "a compositor effect";
-		}
+	if (_compositor_effects_hold_render_size(p_render_data)) {
+		return "a compositor effect without supports_dynamic_resolution";
 	}
 	return nullptr;
+}
+
+static bool _camera_moved(const RenderSceneDataRD *p_scene_data) {
+	// Exactly: is_equal_approx()'s tolerance grows with the coordinates, 5 cm at 5 km from the origin, a walker's frame.
+	return p_scene_data->prev_cam_transform.origin != p_scene_data->cam_transform.origin;
+}
+
+// Adaptive shading rates keep a frame's depth for the next one (one view: VRS::adaptive_keep_depth()), so with MSAA the
+// colour pass resolves it.
+static bool _vrs_resolves_depth(const Ref<RenderSceneBuffersRD> &p_render_buffers) {
+	return p_render_buffers->get_vrs_mode() == RSE::VIEWPORT_VRS_ADAPTIVE && p_render_buffers->get_view_count() == 1 && p_render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED && p_render_buffers->has_texture(RB_SCOPE_VRS, RB_TEXTURE) && RD::get_singleton()->has_feature(RD::SUPPORTS_FRAMEBUFFER_DEPTH_RESOLVE);
+}
+
+// The shading rates the colour pass reads: Adaptive's from last frame's analysis, or the texture's again when the drawn
+// size changed after _update_vrs().
+void RenderForwardMobile::_update_vrs_before_opaque(const RenderDataRD *p_render_data, bool p_depth_prepass, const Size2i &p_written_size) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (!vrs || p_render_data->reflection_probe.is_valid() || !rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+		return;
+	}
+	if (rb->get_vrs_mode() != RSE::VIEWPORT_VRS_ADAPTIVE) {
+		if (rb->get_render_size() != p_written_size) {
+			_update_vrs(rb); // A feature held the frame at the internal size.
+		}
+		return;
+	}
+	// Last frame's analysis, moved with the camera (docs/ideas/adaptive-vrs.md, "Phones"). Only a depth prepass (SSAO, contact
+	// shadows) gives this frame's depth before the colour pass. Otherwise a camera that only turned sees every point as if it
+	// were far, and one that moved carries the tiles forward by the depths kept from last frame (_render_scene(), after the
+	// passes).
+	Projection correction;
+	correction.set_depth_correction(true, true, false);
+	const RenderSceneDataRD *sd = p_render_data->scene_data;
+	const Projection reprojection = (correction * sd->prev_cam_projection) * sd->prev_cam_transform.affine_inverse() * sd->cam_transform * (correction * sd->cam_projection).inverse();
+	vrs->adaptive_rate(rb, p_depth_prepass ? rb->get_depth_texture() : RID(), reprojection, false, !p_depth_prepass, !p_depth_prepass && _camera_moved(sd));
 }
 
 void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
@@ -1193,11 +1355,22 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	}
 	bool is_reflection_probe = p_render_data->reflection_probe.is_valid();
 
+	scene_shader.instance_state_pass.update<GeometryInstanceForwardMobile>(p_render_data, RSG::rasterizer->get_frame_number());
+
 	RENDER_TIMESTAMP("Prepare 3D Scene");
 
-	_update_vrs(rb);
+	if (page_feedback) {
+		page_feedback->begin_scene(RD::get_singleton()->get_frames_drawn());
+	}
 
-	if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+	if (rb->get_vrs_mode() != RSE::VIEWPORT_VRS_ADAPTIVE) { // Adaptive rates: _update_vrs_before_opaque().
+		_update_vrs(rb);
+	}
+	const Size2i vrs_render_size = rb->get_render_size(); // Dynamic resolution may be held at the internal size below.
+
+	if (_vrs_resolves_depth(rb)) {
+		global_pipeline_data_required.use_vrs_depth_resolve = true;
+	} else if (rb->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
 		global_pipeline_data_required.use_vrs = true;
 	}
 
@@ -1219,7 +1392,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	// We can only use our full subpass approach if we're:
 	// - not reading from SCREEN_TEXTURE/DEPTH_TEXTURE
-	// - not using ssr/sss (currently not supported)
+	// - not blurring the light under skin (using_sss below)
 	// - not using glow or other post effects (can't do 4th subpass)
 	// - rendering to a half sized render buffer (can't do 4th subpass)
 	// We'll need to restrict how far we're going with subpasses based on this.
@@ -1236,6 +1409,9 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	bool use_msaa = msaa != RSE::VIEWPORT_MSAA_DISABLED;
 	bool resolve_depth_buffer = (use_msaa && has_depth_texture_override); // We'll check more conditions later.
 	bool using_ssao = false; // Decided with the render buffers below.
+	bool using_screen_space_shadows = false;
+	bool using_sss = false; // The same.
+	Rect2i sss_rect; // The pixels it is drawn and blurred in.
 
 	bool ce_has_post_opaque = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE, p_render_data);
 	bool ce_has_pre_transparent = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
@@ -1297,13 +1473,18 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	_setup_lightmaps(p_render_data, *p_render_data->lightmaps, p_render_data->scene_data->cam_transform);
 
 	// MultiMesh culling per record (docs/ideas/mobile-multimesh-culling.md): this render's jobs, the camera's first.
-	// Reflection probes and multiview draw every record. As RendererSceneCull::_render_scene() decides
-	// visibility_record_ranges.
+	// Reflection probes draw every record. Under multiview the frustum is the one around both eyes, and the distances
+	// go from its origin, as RendererSceneCull culls instances. The ranges as RendererSceneCull::_render_scene()
+	// decides visibility_record_ranges.
 	_mm_cull_begin();
+	if (cluster_compact) {
+		cluster_compact->begin();
+	}
 	mm_cull.frame_time = float(p_render_data->scene_data->time);
-	mm_cull.record_ranges = supports_multimesh_record_ranges() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling") && !is_reflection_probe && p_render_data->scene_data->view_count == 1;
-	if (!is_reflection_probe && p_render_data->scene_data->view_count == 1) {
+	mm_cull.record_ranges = supports_multimesh_record_ranges(p_render_data->scene_data->view_count) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range") && !is_reflection_probe;
+	if (!is_reflection_probe) {
 		_mm_cull_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, p_render_data->scene_data);
+		_clusters_set_view(p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform, false, *p_render_data->scene_data);
 	}
 
 	// fill our render lists early so we can find out if we use various features
@@ -1318,7 +1499,13 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	_fill_instance_data(RENDER_LIST_OPAQUE);
 	_fill_instance_data(RENDER_LIST_ALPHA);
 	_mm_cull_clear_view();
+	if (cluster_compact) {
+		cluster_compact->clear_view();
+	}
 	_mm_cull_dispatch(false);
+	if (cluster_compact) {
+		cluster_compact->dispatch();
+	}
 
 	if (p_render_data->render_info) {
 		p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] = p_render_data->instances->size();
@@ -1376,12 +1563,28 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			resolve_depth_buffer = true;
 		}
 
+		if (_vrs_resolves_depth(rb)) {
+			resolve_depth_buffer = true;
+		}
+
 		// Screen-space ambient occlusion: a depth prepass, resolved when MSAA is on, read by compute passes before the
 		// opaque pass. The opaque pass then loads that depth, so it can't share the post-process subpass's buffers.
+		// The screen-space sun shadows read the same prepass.
 		using_ssao = _ssao_wanted(p_render_data) && (!use_msaa || supports_depth_resolve);
-		if (using_ssao) {
+		using_screen_space_shadows = !use_msaa && _screen_space_shadows_wanted(p_render_data, using_ssao); // Not under MSAA, as in Forward+.
+		if (using_ssao || using_screen_space_shadows) {
 			using_subpass_post_process = false;
 			scene_shader.enable_depth_shader_group();
+			global_pipeline_data_required.use_depth_prepass = true;
+		}
+
+		// The light under skin, drawn apart and blurred after the opaque pass.
+		using_sss = scene_state.used_sss && sss_settings.quality != RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED && (!use_msaa || supports_depth_resolve) && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED && screen_size.x >= 8 && screen_size.y >= 8 && scene_state.sss_bounds.intersects(Rect2(0, 0, 1, 1));
+		if (using_sss) {
+			merge_transparent_pass = false;
+			using_subpass_post_process = false;
+			resolve_depth_buffer = resolve_depth_buffer || use_msaa;
+			global_pipeline_data_required.use_sss = true;
 		}
 
 		if (using_subpass_post_process) {
@@ -1393,6 +1596,12 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			framebuffer = rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS, resolve_depth_buffer && supports_depth_resolve);
 			global_pipeline_data_required.use_separate_post_pass = true;
 		}
+		// The depth leaves the tile memory only in frames where a later pass reads it (screen and depth reads, SSAO, depth
+		// of field): the render graph stores a discardable attachment then. A compositor effect may keep it for the next
+		// frame, which the graph can't see.
+		if (rb->has_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH)) {
+			RD::get_singleton()->texture_set_discardable(rb->get_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH), !_has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY, p_render_data));
+		}
 		samplers = rb->get_samplers();
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 		if (TextureStreaming::get_singleton()) {
@@ -1403,6 +1612,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		hdr_render_target = RendererRD::TextureStorage::get_singleton()->render_target_is_using_hdr(rb->get_render_target());
 		if (hdr_render_target) {
 			global_pipeline_data_required.use_hdr_render_target = true;
+		} else if (p_render_data->transparent_bg) {
+			global_pipeline_data_required.use_transparent_render_target = true;
 		} else {
 			global_pipeline_data_required.use_ldr_render_target = true;
 		}
@@ -1418,11 +1629,12 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	if (rb_data.is_valid() && !is_reflection_probe) {
 		const char *reason = _dynamic_render_size_hold_reason(p_render_data, has_depth_texture_override);
 		rb->set_dynamic_render_size_blocked(reason != nullptr);
-		static const char *last_reason = nullptr;
-		if (reason && reason != last_reason && rb->get_render_size() != rb->get_internal_size()) {
-			print_verbose(vformat("DYNRES held at the internal size: %s (docs/ideas/mobile-thermal-scaling.md).", reason));
+		// Asked for and held: say why, once per reason, as the setting then does nothing.
+		static LocalVector<const char *> told_reasons;
+		if (reason && GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution") && !told_reasons.has(reason)) {
+			told_reasons.push_back(reason);
+			print_line(vformat("DYNRES held at the internal size: %s (docs/ideas/mobile-thermal-scaling.md).", reason));
 		}
-		last_reason = reason;
 		if (!reason) {
 			render_size = rb->get_render_size();
 			if (render_size.x <= 0 || render_size.y <= 0) {
@@ -1430,8 +1642,18 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			}
 			if (render_size != screen_size) {
 				p_render_data->render_region = Rect2i(Point2i(), render_size);
+				// The AO, screen and depth textures are read at the part's share of their UVs.
+				p_render_data->scene_data->buffer_uv_scale = Vector2(render_size) / Vector2(screen_size);
 			}
 		}
+	}
+
+	if (using_sss) {
+		// Two pixels round it, which the pass clears: the blur stops at them.
+		const Rect2i drawn = p_render_data->render_region == Rect2i() ? Rect2i(Point2i(), render_size) : Rect2i(p_render_data->render_region);
+		const Point2i from = Point2i((scene_state.sss_bounds.position * Size2(drawn.size)).floor()) - Point2i(2, 2);
+		const Point2i to = Point2i((scene_state.sss_bounds.get_end() * Size2(drawn.size)).ceil()) + Point2i(2, 2);
+		sss_rect = Rect2i(drawn.position + from, to - from).intersection(drawn);
 	}
 
 	if (render_target.is_valid()) {
@@ -1474,7 +1696,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	bool draw_sky_fog_only = false;
 	// We invert luminance_multiplier for sky so that we can combine it with exposure value.
 	float inverse_luminance_multiplier = 1.0 / rb->get_luminance_multiplier();
-	float sky_luminance_multiplier = 1.0 / 2.0; // Hardcoded since sky always uses LDR in the mobile renderer
+	const float sky_luminance_multiplier = _render_buffers_get_map_color_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32 ? 0.5f : 1.0f; // The scale of the sky's own maps, whatever the color buffer's is.
 	float sky_brightness_multiplier = 1.0;
 
 	Color clear_color = p_default_bg_color;
@@ -1600,12 +1822,19 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		base_specialization.use_volumetric_fog = rb_data.is_valid() && rb->has_custom_data(RB_SCOPE_FOG) && _volumetric_fog_wanted(p_render_data);
 		base_specialization.use_sdfgi = sdfgi_supported && rb_data.is_valid() && rb->has_custom_data(RB_SCOPE_SDFGI) && p_render_data->reflection_probe.is_null();
 		base_specialization.use_ssao = using_ssao;
+		base_specialization.use_screen_space_shadows = using_screen_space_shadows;
 
 		base_specialization.scene_use_ambient_cubemap = use_ambient_cubemap;
 		base_specialization.scene_use_reflection_cubemap = use_reflection_cubemap;
 		base_specialization.scene_roughness_limiter_enabled = p_render_data->render_buffers.is_valid() && screen_space_roughness_limiter_is_active();
 		base_specialization.luminance_multiplier = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_luminance_multiplier() : 1.0;
+		base_specialization.float_color_dither = p_render_data->render_buffers.is_valid() && p_render_data->render_buffers->get_base_data_format() == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32;
 	}
+	// The AO and the contact shadows are the opaque surface's behind a transparent one, so transparents don't take them,
+	// as in Forward+.
+	SceneShaderForwardMobile::ShaderSpecialization transparent_specialization = base_specialization;
+	transparent_specialization.use_ssao = false;
+	transparent_specialization.use_screen_space_shadows = false;
 
 	{
 		RDD::BreadcrumbMarker breadcrumb;
@@ -1636,22 +1865,30 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			}
 		}
 
-		if (using_ssao) {
-			// The camera's depth prepass, then the AO from it, before the opaque pass reads the AO as ambient occlusion.
+		if (using_ssao || using_screen_space_shadows) {
+			// The camera's depth prepass, then the AO and the sun's contact shadows from it, before the opaque pass reads
+			// them.
 			RENDER_TIMESTAMP("Render Depth Pre-Pass");
 			RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass");
 
 			_update_render_base_uniform_set();
-			_setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, true);
+			_setup_environment(p_render_data, is_reflection_probe, render_size, render_size, p_default_bg_color, true);
 
 			RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, RID(), samplers);
-			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_DEPTH, rp_uniform_set, base_specialization, false, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count);
+			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_DEPTH, rp_uniform_set, base_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count);
 			_render_list_with_draw_list(&render_list_params, rb_data->get_depth_prepass_fb(), RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f, 0, p_render_data->render_region);
 
 			RD::get_singleton()->draw_command_end_label();
 
-			_process_ssao(p_render_data);
+			if (using_ssao) {
+				_process_ssao(p_render_data);
+			}
+			if (using_screen_space_shadows) {
+				_process_screen_space_shadows(p_render_data);
+			}
 		}
+
+		_update_vrs_before_opaque(p_render_data, using_ssao || using_screen_space_shadows, vrs_render_size);
 
 		// opaque pass
 		RD::get_singleton()->draw_command_begin_label("Render Opaque");
@@ -1692,10 +1929,19 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			}
 		}
 
-		// With the depth prepass (SSAO) the opaque pass keeps its depth.
-		BitField<RD::DrawFlags> opaque_clear = using_ssao ? BitField<RD::DrawFlags>() : BitField<RD::DrawFlags>(RD::DRAW_CLEAR_DEPTH);
+		// With the depth prepass the opaque pass keeps its depth, unless that has one sample and this pass more.
+		BitField<RD::DrawFlags> opaque_clear = (using_ssao || using_screen_space_shadows) && !use_msaa ? BitField<RD::DrawFlags>() : BitField<RD::DrawFlags>(RD::DRAW_CLEAR_DEPTH);
 		if (!load_color) {
 			opaque_clear.set_flag(RD::DRAW_CLEAR_COLOR_0);
+		}
+		if (rb_data.is_valid()) {
+			// The resolve and the tonemap subpass write their whole targets, so tile based GPUs needn't load them.
+			if (use_msaa) {
+				opaque_clear.set_flag(RD::DRAW_IGNORE_COLOR_1); // Our resolve buffer.
+			}
+			if (using_subpass_post_process) {
+				opaque_clear.set_flag(use_msaa ? RD::DRAW_IGNORE_COLOR_2 : RD::DRAW_IGNORE_COLOR_1); // Our 2D buffer.
+			}
 		}
 		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, opaque_clear, c, 0.0f, 0, p_render_data->render_region, breadcrumb);
 		RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(framebuffer);
@@ -1707,7 +1953,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				RID texture = RendererRD::TextureStorage::get_singleton()->render_target_get_rd_texture(rb->get_render_target());
 				bool convert_to_linear = !hdr_render_target;
 
-				copy_effects->copy_to_drawlist(draw_list, fb_format, texture, convert_to_linear, 2.0f);
+				copy_effects->copy_to_drawlist(draw_list, fb_format, texture, convert_to_linear, rb->get_luminance_multiplier());
 			}
 		}
 
@@ -1715,6 +1961,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, rp_uniform_set, base_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, !is_reflection_probe);
 			render_list_params.framebuffer_format = fb_format;
 			render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
+			render_list_params.sss_split = using_sss;
 
 			_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
 		}
@@ -1726,7 +1973,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 			// Note, sky.setup should have been called up above and setup stuff we need.
 
-			sky.draw_sky(draw_list, rb, p_render_data->environment, framebuffer, time, inverse_luminance_multiplier, sky_brightness_multiplier);
+			sky.draw_sky(draw_list, rb, p_render_data->environment, framebuffer, time, inverse_luminance_multiplier, sky_brightness_multiplier, sky_luminance_multiplier);
 
 			RD::get_singleton()->draw_command_end_label(); // Draw Sky
 		}
@@ -1739,7 +1986,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 				rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, radiance_texture, samplers, true);
 
-				RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR_TRANSPARENT, rp_uniform_set, base_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, !is_reflection_probe);
+				RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR_TRANSPARENT, rp_uniform_set, transparent_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, !is_reflection_probe);
 				render_list_params.framebuffer_format = fb_format;
 				render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
 
@@ -1757,6 +2004,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 			RD::get_singleton()->draw_list_end();
 
+			if (rb_data.is_valid() && using_subpass_post_process) {
+				_vrs_adaptive_analyse(rb, false, false); // Tonemapped in the subpass above.
+			}
+
 			// note, if MSAA is used we should get an automatic resolve of the color buffer here.
 
 			if (use_msaa && has_depth_texture_override && !supports_depth_resolve) {
@@ -1770,6 +2021,38 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			RD::get_singleton()->draw_list_end();
 
 			RD::get_singleton()->draw_command_end_label(); // Render 3D Pass / Render Reflection Probe Pass
+
+			// The light under skin is added back in the transparent pass, unless something reads the picture before it.
+			bool add_sss_light = using_sss;
+			if (using_sss) {
+				RD::get_singleton()->draw_command_begin_label("Render Subsurface Light");
+
+				RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, rp_uniform_set, base_specialization, false, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count);
+				render_list_params.sss_diffuse = true;
+				BitField<RD::DrawFlags> sss_draw_flags = RD::DRAW_CLEAR_COLOR_0;
+				if (use_msaa) {
+					sss_draw_flags.set_flag(RD::DRAW_IGNORE_COLOR_1); // The resolve's target.
+				}
+				const RID sss_fb = rb_data->get_sss_fb();
+				render_list_params.framebuffer_format = RD::get_singleton()->framebuffer_get_format(sss_fb);
+				draw_list = RD::get_singleton()->draw_list_begin(sss_fb, sss_draw_flags, { Color(0, 0, 0, 0) }, 0.0f, 0, sss_rect);
+				RD::get_singleton()->draw_list_set_viewport(draw_list, p_render_data->render_region == Rect2i() ? Rect2(Point2(), screen_size) : Rect2(p_render_data->render_region));
+				RD::get_singleton()->draw_list_enable_scissor(draw_list, sss_rect);
+				_render_list(draw_list, render_list_params.framebuffer_format, &render_list_params, 0, render_list_params.element_count);
+				RD::get_singleton()->draw_list_end();
+
+				RD::get_singleton()->draw_command_end_label();
+
+				_process_sss(p_render_data, sss_rect);
+
+				if (ce_has_pre_transparent || scene_state.used_screen_texture) {
+					add_sss_light = false;
+					// (all of it with MSAA, whose resolve target is not loaded)
+					draw_list = RD::get_singleton()->draw_list_begin(framebuffer, use_msaa ? RD::DRAW_IGNORE_COLOR_1 : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, use_msaa ? Rect2(p_render_data->render_region) : Rect2(sss_rect));
+					copy_effects->add_to_drawlist(draw_list, fb_format, rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_SSS_DIFFUSE), rb->get_view_count(), screen_size, sss_rect, p_render_data->render_region);
+					RD::get_singleton()->draw_list_end();
+				}
+			}
 
 			// rendering effects
 			if (ce_has_pre_transparent) {
@@ -1799,7 +2082,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				}
 			}
 
-			if (render_list[RENDER_LIST_ALPHA].element_info.size() > 0) {
+			if (render_list[RENDER_LIST_ALPHA].element_info.size() > 0 || add_sss_light) {
 				RD::get_singleton()->draw_command_begin_label("Render Transparent Pass");
 				RENDER_TIMESTAMP("Render Transparent");
 
@@ -1808,17 +2091,27 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				// this may be needed if we re-introduced steps that change info, not sure which do so in the previous implementation
 				//_setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false);
 
-				RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, rp_uniform_set, base_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, !is_reflection_probe);
+				RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, rp_uniform_set, transparent_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, !is_reflection_probe);
 				render_list_params.framebuffer_format = fb_format;
 				render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
 
-				draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, p_render_data->render_region, breadcrumb);
+				const bool only_sss = render_list_params.element_count == 0 && !use_msaa;
+				draw_list = RD::get_singleton()->draw_list_begin(framebuffer, use_msaa ? RD::DRAW_IGNORE_COLOR_1 : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, only_sss ? Rect2(sss_rect) : Rect2(p_render_data->render_region), breadcrumb);
+				if (add_sss_light) {
+					copy_effects->add_to_drawlist(draw_list, fb_format, rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_SSS_DIFFUSE), rb->get_view_count(), screen_size, sss_rect, p_render_data->render_region);
+				}
 				_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
 				RD::get_singleton()->draw_list_end();
 
 				RD::get_singleton()->draw_command_end_label(); // Render Transparent Pass
 			}
 		}
+	}
+
+	// A camera that moved in this frame will likely move in the next, which then needs this depth. A still or turning one
+	// leaves it in the tile memory, and its first moving frame shades at full rate.
+	if (rb_data.is_valid() && vrs && rb->get_vrs_mode() == RSE::VIEWPORT_VRS_ADAPTIVE && rb->get_view_count() == 1 && !using_ssao && !using_screen_space_shadows && (!use_msaa || supports_depth_resolve) && _camera_moved(p_render_data->scene_data)) {
+		vrs->adaptive_keep_depth(rb);
 	}
 
 	if (rb_data.is_valid() && !using_subpass_post_process) {
@@ -2013,15 +2306,14 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 	const bool directional = light_storage->light_get_type(base) == RSE::LIGHT_DIRECTIONAL;
 	// Cached shadows (docs/ideas/mobile-shadow-caching.md), as Forward+ keeps them (its _render_shadow_pass()): the still
 	// casters in a cache of the light's own, put back each frame under what moves. Put back by a quad inside the moving
-	// casters' own render pass (restore_in), or by a copy into the atlas first.
-	const bool restore_in = cached && _cached_shadow_restore_in_pass();
+	// casters' own render pass (ShadowPass::restore_in_pass), or by a copy into the atlas first.
 	if (directional && cached) {
 		// A cached cascade: its still casters' layer in one of the light's pooled textures (`cache_layer`), drawn whole
 		// when asked or just made; else scrolled within itself (through the light's scratch texture) and only its changed
 		// pages drawn. Its casters take their mesh LOD from the cascade's texels only (lod multiplier 0 and the texel
 		// floor), so pages drawn frames apart match.
 		RID directional_texture = light_storage->directional_shadow_get_texture();
-		light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format(), false, 1, true, restore_in);
+		light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format(), false, 1, true);
 		const int which = p_shadow_data->cache_layer;
 		const bool made = light_storage->light_instance_take_shadow_cache_fresh(p_light, which);
 		// The clip space of a projection over the layer scaled and moved so `p_rect` (texels) fills it, depth untouched.
@@ -2079,7 +2371,9 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 		if (made || p_shadow_data->static_redraw) {
 			_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, p_pass), p_instances, light_projection, light_transform, zfar, 0, 0, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2(), false, true, true, true, p_render_info, p_main_cam_transform);
 		}
+		mm_cull.lamp_moving_casters = true;
 		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2(), false, false, false, true, p_render_info, p_main_cam_transform);
+		mm_cull.lamp_moving_casters = false;
 		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), render_texture, Vector3(), Vector3(side, side, 1), p_pass);
 		scene_state.shadow_passes[scene_state.shadow_passes.size() - 1].restore_in_pass = false;
 	} else if (render_cubemap) {
@@ -2109,11 +2403,13 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 		// A spot: the still casters into the light's own square when they changed, then the square put back into the
 		// atlas and what moves drawn over it there.
 		RID atlas_texture = light_storage->shadow_atlas_get_texture(p_shadow_atlas);
-		const bool made = light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, RD::get_singleton()->texture_get_format(atlas_texture).format, false, 1, false, restore_in);
+		const bool made = light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, RD::get_singleton()->texture_get_format(atlas_texture).format, false, 1, false);
 		if (made || p_shadow_data->static_redraw) {
 			_render_shadow_append(light_storage->light_instance_get_shadow_cache_fb(p_light, 0), p_instances, light_projection, light_transform, zfar, 0, 0, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, Rect2i(Point2i(), atlas_rect.size), flip_y, true, p_open_pass, false, p_render_info, p_main_cam_transform);
 		}
+		mm_cull.lamp_moving_casters = true;
 		_render_shadow_append(render_fb, p_shadow_data->dynamic_instances, light_projection, light_transform, zfar, 0, 0, false, false, use_pancake, p_lod_distance_multiplier, p_screen_mesh_lod_threshold, atlas_rect, flip_y, false, false, p_close_pass, p_render_info, p_main_cam_transform);
+		mm_cull.lamp_moving_casters = false;
 		_render_shadow_set_copy(light_storage->light_instance_get_shadow_cache(p_light), atlas_texture, Vector3(atlas_rect.position.x, atlas_rect.position.y, 0), Vector3(atlas_rect.size.x, atlas_rect.size.y, 1), 0);
 	} else {
 		//render shadow
@@ -2193,6 +2489,7 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	scene_data.time = time;
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_main_cam_transform;
+	scene_data.shadow_pass = true; // Casters take their shadow-only levels of detail, as in Forward+.
 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
@@ -2204,6 +2501,10 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	if (viewport_size == Size2()) {
 		viewport_size = screen_size;
 	}
+	// SHADOW_TEXEL, as in Forward+: a redrawn part's projection is the cascade's rescaled into its rectangle, so this is
+	// the cascade's own texel in every draw. 0 with the thinning off, so the blades are not widened for it.
+	const bool shadow_thinning = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning");
+	scene_data.shadow_texel = (shadow_thinning && p_projection.is_orthogonal() && viewport_size.x > 0 && p_projection.columns[0][0] != 0.0f) ? float(2.0 / (double(p_projection.columns[0][0]) * viewport_size.x)) : 0.0f;
 	_setup_environment(&render_data, true, screen_size, viewport_size, Color(), false, p_use_pancake);
 	const uint32_t uniform_index = scene_state.shadow_uniform_count++;
 
@@ -2225,6 +2526,7 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	// MultiMesh culling per record in this shadow view (not dual-paraboloid, whose projection is no frustum).
 	if (!p_use_dp) {
 		_mm_cull_set_view(p_projection, p_transform, true, &scene_data);
+		_clusters_set_view(p_projection, p_transform, true, scene_data);
 	}
 	uint32_t render_list_from = render_list[RENDER_LIST_SECONDARY].elements.size();
 	_fill_render_list(RENDER_LIST_SECONDARY, &render_data, pass_mode, true);
@@ -2232,6 +2534,9 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	render_list[RENDER_LIST_SECONDARY].sort_by_key_range(render_list_from, render_list_size);
 	_fill_instance_data(RENDER_LIST_SECONDARY, render_list_from, render_list_size, false);
 	_mm_cull_clear_view();
+	if (cluster_compact) {
+		cluster_compact->clear_view();
+	}
 
 	{
 		//regular forward for now
@@ -2261,6 +2566,9 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 void RenderForwardMobile::_render_shadow_process() {
 	RenderingDevice *rd = RenderingDevice::get_singleton();
 	_mm_cull_dispatch(true); // The shadow views' jobs, before their draws (_render_shadow_end()).
+	if (cluster_compact) {
+		cluster_compact->dispatch();
+	}
 	if (scene_state.instance_buffer[RENDER_LIST_SECONDARY].get_size(0u) > 0u) {
 		rd->buffer_flush(scene_state.instance_buffer[RENDER_LIST_SECONDARY]._get(0u));
 	}
@@ -2283,35 +2591,82 @@ void RenderForwardMobile::_render_shadow_process() {
 void RenderForwardMobile::_render_shadow_end() {
 	RD::get_singleton()->draw_command_begin_label("Shadow Render");
 
-	for (SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
-		// Cached shadows (docs/ideas/mobile-shadow-caching.md): the still casters' cache put back first. In the pass: its
-		// square opened without loading what was there (a tile-based GPU reads nothing), the cache's depth written over
-		// it, and what moves drawn on top in the same render pass. Else copied in, and the square drawn over after.
-		if (shadow_pass.copy_from.is_valid() && !shadow_pass.restore_in_pass) {
-			RD::get_singleton()->texture_copy(shadow_pass.copy_from, shadow_pass.copy_to, shadow_pass.copy_from_pos, shadow_pass.copy_to_pos, shadow_pass.copy_size, 0, 0, shadow_pass.copy_from_layer, shadow_pass.copy_layer);
-		}
-		if (shadow_pass.copy_only) {
-			continue;
-		}
-		RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, shadow_pass.rp_uniform_set, scene_shader.default_specialization, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);
-		if (shadow_pass.restore_in_pass) {
-			const RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(shadow_pass.framebuffer);
-			render_list_parameters.framebuffer_format = fb_format;
-			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(shadow_pass.framebuffer, RD::DRAW_IGNORE_DEPTH, Vector<Color>(), 0.0f, 0, shadow_pass.rect);
-			copy_effects->copy_depth_into_draw_list(shadow_pass.copy_from, draw_list, fb_format);
-			if (shadow_pass.element_count > 0) {
-				_render_list(draw_list, fb_format, &render_list_parameters, 0, render_list_parameters.element_count);
+	// Cached shadows (docs/ideas/mobile-shadow-caching.md): the still casters' cache put back first. In the pass: its
+	// square opened without loading what was there (a tile-based GPU reads nothing), the cache's depth written over it,
+	// and what moves drawn on top in the same render pass. Else copied in, and the square drawn over after.
+	// The passes that put a cache back come last: by then every kept layer is drawn, and squares that lie side by side
+	// (a sun's cascades) share one render pass, a viewport each, so the GPU neither ends a pass nor waits between them.
+	LocalVector<const SceneState::ShadowPass *> &order = scene_state.shadow_pass_order;
+	order.clear();
+	for (int restore = 0; restore < 2; restore++) {
+		for (const SceneState::ShadowPass &shadow_pass : scene_state.shadow_passes) {
+			if (shadow_pass.restore_in_pass == bool(restore)) {
+				order.push_back(&shadow_pass);
 			}
-			RD::get_singleton()->draw_list_end();
-			continue;
 		}
-		if (shadow_pass.copy_from.is_valid() && shadow_pass.element_count == 0) {
-			continue; // nothing moves: the copy is the whole square
-		}
-		_render_list_with_draw_list(&render_list_parameters, shadow_pass.framebuffer, shadow_pass.clear_depth ? RD::DRAW_CLEAR_DEPTH : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, shadow_pass.rect);
 	}
 
-	RD::get_singleton()->draw_command_end_label();
+	RenderingDevice *rd = RD::get_singleton();
+	for (uint32_t i = 0; i < order.size();) {
+		const SceneState::ShadowPass &first = *order[i];
+		if (first.copy_from.is_valid() && !first.restore_in_pass) {
+			rd->texture_copy(first.copy_from, first.copy_to, first.copy_from_pos, first.copy_to_pos, first.copy_size, 0, 0, first.copy_from_layer, first.copy_layer);
+		}
+		if (first.copy_only || (first.copy_from.is_valid() && !first.restore_in_pass && first.element_count == 0)) {
+			i++; // a copy alone, or nothing moves: the copy is the whole square
+			continue;
+		}
+
+		// How many passes share this one's render pass: the longest run into the same framebuffer whose squares fill
+		// their common rectangle, so what is around them is neither loaded nor lost. Two suns' cascades are the most that
+		// lie so; the end stops the search from growing with the cube of a scene's lamps.
+		constexpr uint32_t MAX_JOINED = 8;
+		uint32_t count = 1;
+		Rect2i region = first.rect;
+		if (first.rect.has_area() && (first.restore_in_pass || (first.clear_depth && first.copy_from.is_null()))) {
+			Rect2i whole = first.rect;
+			int64_t area = int64_t(first.rect.size.x) * first.rect.size.y;
+			for (uint32_t n = i + 1; n < MIN(order.size(), i + MAX_JOINED); n++) {
+				const SceneState::ShadowPass &next = *order[n];
+				bool apart = next.framebuffer == first.framebuffer && next.restore_in_pass == first.restore_in_pass && next.clear_depth == first.clear_depth && !next.copy_only && next.copy_from.is_valid() == first.copy_from.is_valid() && next.rect.has_area();
+				for (uint32_t k = i; apart && k < n; k++) {
+					apart = !order[k]->rect.intersects(next.rect);
+				}
+				if (!apart) {
+					break;
+				}
+				whole = whole.merge(next.rect);
+				area += int64_t(next.rect.size.x) * next.rect.size.y;
+				if (area == int64_t(whole.size.x) * whole.size.y) {
+					count = n - i + 1;
+					region = whole;
+				}
+			}
+		}
+
+		const RD::FramebufferFormatID fb_format = rd->framebuffer_get_format(first.framebuffer);
+		const BitField<RD::DrawFlags> flags = first.restore_in_pass ? RD::DRAW_IGNORE_DEPTH : (first.clear_depth ? RD::DRAW_CLEAR_DEPTH : RD::DRAW_DEFAULT_ALL);
+		RD::DrawListID draw_list = rd->draw_list_begin(first.framebuffer, flags, Vector<Color>(), 0.0f, 0, region);
+		for (uint32_t n = i; n < i + count; n++) {
+			const SceneState::ShadowPass &shadow_pass = *order[n];
+			if (count > 1) {
+				rd->draw_list_set_viewport(draw_list, shadow_pass.rect);
+				rd->draw_list_enable_scissor(draw_list, Rect2(Point2(), shadow_pass.rect.size));
+			}
+			if (shadow_pass.restore_in_pass) {
+				copy_effects->copy_depth_into_draw_list(shadow_pass.copy_from, draw_list, fb_format);
+			}
+			if (shadow_pass.element_count > 0) {
+				RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, shadow_pass.rp_uniform_set, scene_shader.default_specialization, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);
+				render_list_parameters.framebuffer_format = fb_format;
+				_render_list(draw_list, fb_format, &render_list_parameters, 0, render_list_parameters.element_count);
+			}
+		}
+		rd->draw_list_end();
+		i += count;
+	}
+
+	rd->draw_command_end_label();
 }
 
 /* */
@@ -2369,7 +2724,11 @@ bool RenderForwardMobile::material_bake_is_ready(const PagedArray<RenderGeometry
 }
 
 void RenderForwardMobile::_render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) {
-	RENDER_TIMESTAMP("Setup Rendering 3D Material");
+	// A ground page's bake is timed by whoever bakes the pages, all of them together ("Terrain VT Bake"): a first frame
+	// bakes over a thousand.
+	if (!material_bake_pass) {
+		RENDER_TIMESTAMP_SHARED("Render 3D Material");
+	}
 
 	RD::get_singleton()->draw_command_begin_label("Render 3D Material");
 
@@ -2405,8 +2764,6 @@ void RenderForwardMobile::_render_material(const Transform3D &p_cam_transform, c
 	_fill_instance_data(RENDER_LIST_SECONDARY);
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_SECONDARY, nullptr, RID(), RendererRD::MaterialStorage::get_singleton()->samplers_rd_get_default());
-
-	RENDER_TIMESTAMP("Render 3D Material");
 
 	{
 		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), true, pass_mode, rp_uniform_set, scene_shader.default_specialization);
@@ -2632,7 +2989,7 @@ void RenderForwardMobile::sdfgi_update(const Ref<RenderSceneBuffers> &p_render_b
 	}
 }
 
-void RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) {
+bool RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances, bool p_clear) {
 	RENDER_TIMESTAMP("Setup GPUParticlesCollisionHeightField3D");
 
 	RD::get_singleton()->draw_command_begin_label("Render Collider Heightfield");
@@ -2655,6 +3012,8 @@ void RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
 	render_data.instances = &p_instances;
+	RenderingServerTypes::RenderInfo info;
+	render_data.render_info = &info;
 
 	Size2i screen_size = RD::get_singleton()->framebuffer_get_size(p_fb);
 	_setup_environment(&render_data, true, screen_size, screen_size, Color(), false, false);
@@ -2672,9 +3031,12 @@ void RenderForwardMobile::_render_particle_collider_heightfield(RID p_fb, const 
 	{
 		//regular forward for now
 		RenderListParameters render_list_params(render_list[RENDER_LIST_SECONDARY].elements.ptr(), render_list[RENDER_LIST_SECONDARY].element_info.ptr(), render_list[RENDER_LIST_SECONDARY].elements.size(), false, pass_mode, rp_uniform_set, scene_shader.default_specialization);
-		_render_list_with_draw_list(&render_list_params, p_fb);
+		_render_list_with_draw_list(&render_list_params, p_fb, p_clear ? RD::DRAW_CLEAR_ALL : RD::DRAW_DEFAULT_ALL);
 	}
+	perf_feature_add(PERF_HEIGHT_FIELD_DRAWS, 1);
+	perf_feature_add(PERF_HEIGHT_FIELD_KTRIS, info.info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] / 1000);
 	RD::get_singleton()->draw_command_end_label();
+	return true;
 }
 
 void RenderForwardMobile::base_uniforms_changed() {
@@ -2690,10 +3052,12 @@ void RenderForwardMobile::_update_render_base_uniform_set() {
 	const RID volume_shadow_texture = light_storage->directional_volume_shadow_get_texture();
 	const RID smoke_shadow_a = light_storage->directional_smoke_shadow_get_texture(0);
 	const RID smoke_shadow_b = light_storage->directional_smoke_shadow_get_texture(1);
-	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture != volume_shadow_texture_bound || smoke_shadow_a != smoke_shadow_bound[0] || smoke_shadow_b != smoke_shadow_bound[1]) {
+	const RID sky_texture = _update_cloud_sky();
+	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture != volume_shadow_texture_bound || smoke_shadow_a != smoke_shadow_bound[0] || smoke_shadow_b != smoke_shadow_bound[1] || sky_texture != cloud_sky_texture_bound) {
 		volume_shadow_texture_bound = volume_shadow_texture;
 		smoke_shadow_bound[0] = smoke_shadow_a;
 		smoke_shadow_bound[1] = smoke_shadow_b;
+		cloud_sky_texture_bound = sky_texture;
 		if (render_base_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set)) {
 			RD::get_singleton()->free_rid(render_base_uniform_set);
 		}
@@ -2872,6 +3236,9 @@ void RenderForwardMobile::_update_render_base_uniform_set() {
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 19, volume_shadow_texture));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 20, smoke_shadow_a));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 21, smoke_shadow_b));
+		// The clouds' sky map and its rect (cloud_sky_inc.glsl), as Forward+.
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 22, cloud_sky_texture_bound));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 23, cloud_sky_buffer));
 
 		render_base_uniform_set = UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.default_shader_rd, SCENE_UNIFORM_SET, uniforms);
 	}
@@ -2982,6 +3349,7 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 
 		// Sets lod_index and uses_lightmap at once (and no cull command).
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0x1FF);
+		element_info.cluster_job = _cluster_element(surface, element_info.lod_index);
 
 		// A large MultiMesh culled per record in this view (docs/ideas/mobile-multimesh-culling.md): its draws are
 		// indirect, a command per LOD band, the vertex stage reading each record through the job's list.
@@ -3013,15 +3381,59 @@ _FORCE_INLINE_ static uint32_t _indices_to_primitives(RSE::PrimitiveType p_primi
 	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
 }
 
+// The scale mesh_surface_get_lod_start() takes a level's drop distance by, as Forward+'s: 0 when the setting is off. The
+// shader's own shrinking knows no LOD bias, so a bias under 1 must not bring the distance nearer.
+float RenderForwardMobile::_lod_drop_scale(const GeometryInstanceForwardMobile *p_instance) {
+	return GLOBAL_GET_CACHED(bool, "rendering/mesh_lod/lod_change/shader_dropped_triangles") ? p_instance->lod_model_scale * MAX(p_instance->lod_bias, 1.0f) : 0.0f;
+}
+
+// Where an instance can be on the screen, 0 to 1, over all views. All of it for one that comes nearer than the near plane, or
+// whose shader moves its vertices, as its box need not hold those.
+static Rect2 _get_screen_bounds(const RenderSceneDataRD *p_scene_data, const AABB &p_aabb, const SceneShaderForwardMobile::ShaderData *p_shader) {
+	const Rect2 whole = Rect2(0, 0, 1, 1);
+	if (p_shader->uses_vertex || p_shader->uses_position || p_shader->writes_modelview_or_projection || p_shader->uses_particle_trails || p_shader->uses_billboard_transform || p_shader->uses_point_size) {
+		return whole;
+	}
+	const Transform3D to_view = p_scene_data->cam_transform.affine_inverse();
+	Rect2 bounds;
+	for (uint32_t v = 0; v < p_scene_data->view_count; v++) {
+		const Projection to_clip = p_scene_data->view_projection[v] * Projection(to_view);
+		for (int i = 0; i < 8; i++) {
+			const Vector3 corner = p_aabb.get_endpoint(i);
+			const Vector4 clip = to_clip.xform(Vector4(corner.x, corner.y, corner.z, 1.0));
+			if (clip.w <= 0.0 || clip.z < -clip.w) {
+				return whole;
+			}
+			const Point2 at = Point2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5).clamp(Point2(-1, -1), Point2(2, 2));
+			if (v == 0 && i == 0) {
+				bounds.position = at;
+			} else {
+				bounds.expand_to(at);
+			}
+		}
+	}
+	return bounds;
+}
+
 void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_append) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 
 	if (p_render_list == RENDER_LIST_OPAQUE) {
 		scene_state.used_screen_texture = false;
 		scene_state.used_depth_texture = false;
+		scene_state.used_sss = false;
+		scene_state.sss_bounds = Rect2();
 		scene_state.used_lightmap = false;
 	}
 	uint32_t lightmap_captures_used = 0;
+
+	// Only the camera's own opaque list sets the cut-out's reach; several views keep every cut-out's discard.
+	const bool cutout_fill = p_render_list == RENDER_LIST_OPAQUE && !p_append;
+	CameraCutoutReach cutout;
+	if (cutout_fill && p_render_data->scene_data->view_count == 1) {
+		cutout.setup(p_render_data->scene_data);
+	}
+	const bool region_gates = GLOBAL_GET_CACHED(bool, "rendering/shading/region_gates");
 
 	Plane near_plane(-p_render_data->scene_data->cam_transform.basis.get_column(Vector3::AXIS_Z), p_render_data->scene_data->cam_transform.origin);
 	near_plane.d += p_render_data->scene_data->cam_projection.get_z_near();
@@ -3039,10 +3451,17 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 		}
 	}
 
+	const uint64_t feedback_frame = RD::get_singleton()->get_frames_drawn();
+
 	//fill list
 
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
 		GeometryInstanceForwardMobile *inst = static_cast<GeometryInstanceForwardMobile *>((*p_render_data->instances)[i]);
+
+		// (two views see past different sides of the cut: any open cut counts there)
+		if (cutout_fill) {
+			inst->in_camera_cutout = (cutout.on && p_render_data->scene_data->view_count > 1) || cutout.reaches(inst->transformed_aabb);
+		}
 
 		Vector3 center = inst->transform.origin;
 		if (p_render_data->scene_data->cam_orthogonal) {
@@ -3125,11 +3544,31 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 		while (surf) {
 			surf->sort.uses_lightmap = 0;
 
-			// LOD
+			if (p_render_list == RENDER_LIST_OPAQUE) {
+				if (feedback_frame != surf->feedback_frame && p_render_data->reflection_probe.is_null()) {
+					// At once when it comes into view, then in its turn.
+					surf->feedback_turn = feedback_frame != surf->feedback_frame + 1 || PageFeedbackRD::is_turn((uint64_t(uintptr_t(inst)) << 8) + surf->surface_index, feedback_frame);
+					surf->feedback_frame = feedback_frame;
+				}
+				if (surf->color_material && !surf->color_ready) {
+					// Its ubershaders, which any draw can use: the specialised ones follow in the background.
+					surf->color_ready = !surf->color_material->shader_data->pipeline_hash_map.has_compilations_pending([](const SceneShaderForwardMobile::ShaderData::PipelineKey &p_key) { return p_key.ubershader != 0; });
+				}
+				surf->color_region_off = region_gates && surf->get_color_shader() ? surf->get_color_shader()->region_off(inst->transformed_aabb) : 0;
+			}
 
-			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(surf->surface)) {
+			// LOD. A shadow pass draws surface_shadow (_render_list_template()), so its level is picked on that surface.
+
+			static const bool shadow_levels = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_only_meshes");
+			const bool shadow_lods = p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP;
+			void *lod_surface = shadow_lods ? surf->surface_shadow : surf->surface;
+			if (p_render_data->scene_data->screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(lod_surface)) {
 				uint32_t indices = 0;
-				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_instance_scale(), MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), p_render_data->scene_data->screen_mesh_lod_threshold, indices, p_render_data->scene_data->shadow_pass);
+				float lod_threshold = p_render_data->scene_data->screen_mesh_lod_threshold;
+				if (!(inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && mesh_storage->mesh_surface_cluster_dag_streams(lod_surface) && _clusters_enabled()) {
+					lod_threshold *= float(GLOBAL_GET_CACHED(float, "rendering/gpu_driven/cluster_lod_threshold_scale")); // _clusters_set_view()'s.
+				}
+				surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(lod_surface, inst->lod_instance_scale(), MAX(lod_distance * p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor), lod_threshold, indices, shadow_levels && shadow_lods, p_render_data->scene_data->cam_orthogonal ? 0.0f : _lod_drop_scale(inst) * inst->lod_record_scale, p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->shadow_lod_floor);
 				if (p_render_data->render_info) {
 					indices = _indices_to_primitives(surf->primitive, indices);
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -3141,7 +3580,7 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 			} else {
 				surf->sort.lod_index = 0;
 				if (p_render_data->render_info) {
-					uint32_t to_draw = mesh_storage->mesh_surface_get_vertices_drawn_count(surf->surface);
+					uint32_t to_draw = mesh_storage->mesh_surface_get_vertices_drawn_count(lod_surface);
 					to_draw = _indices_to_primitives(surf->primitive, to_draw);
 					to_draw *= inst->instance_count;
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
@@ -3180,6 +3619,11 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					scene_state.used_opaque_stencil = true;
 				}
+				if (surf->has_split_lighting() && !force_alpha) {
+					const Rect2 bounds = _get_screen_bounds(p_render_data->scene_data, inst->transformed_aabb, surf->shader);
+					scene_state.sss_bounds = scene_state.used_sss ? scene_state.sss_bounds.merge(bounds) : bounds;
+					scene_state.used_sss = true;
+				}
 
 			} else if (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) {
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW) {
@@ -3215,8 +3659,6 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 		scene_state.uniform_buffers.set_uniform_size(0u, p_render_data->scene_data->get_uniform_buffer_size_bytes());
 	}
 
-	float luminance_multiplier = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_luminance_multiplier() : 1.0;
-
 	// The froxel fog's lookup, as Forward+ fills its implementation data; zero when there is no volume.
 	RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	scene_data->volumetric_fog_inv_length = 0.0;
@@ -3241,7 +3683,7 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 
 	// Start a new setup.
 	scene_state.uniform_buffers.prepare_for_upload();
-	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers.get_for_upload(0u), get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, luminance_multiplier, p_opaque_render_buffers, false);
+	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers.get_for_upload(0u), get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, p_opaque_render_buffers, false);
 }
 
 /// RENDERING ///
@@ -3315,6 +3757,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 	uint32_t prev_pipeline_hash = 0;
 
 	bool shadow_pass = (p_params->pass_mode == PASS_MODE_SHADOW) || (p_params->pass_mode == PASS_MODE_SHADOW_DP);
+	const uint64_t frame_number = RSG::rasterizer->get_frame_number();
 
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
@@ -3324,13 +3767,23 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		if (inst->instance_count == 0) {
 			continue;
 		}
+		if (p_params->sss_diffuse && !surf->has_split_lighting()) {
+			continue;
+		}
 
 		SceneShaderForwardMobile::ShaderSpecialization pipeline_specialization = p_params->base_specialization;
+		if (p_params->sss_diffuse) {
+			pipeline_specialization.sss_diffuse_only = true;
+			pipeline_specialization.float_color_dither = false;
+			pipeline_specialization.use_material_debanding = false;
+		} else {
+			pipeline_specialization.sss_specular_only = p_params->sss_split && surf->has_split_lighting();
+		}
 		pipeline_specialization.multimesh = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH);
 		pipeline_specialization.multimesh_format_2d = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
 		pipeline_specialization.multimesh_has_color = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR);
 		pipeline_specialization.multimesh_has_custom_data = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
-		pipeline_specialization.material_feedback = p_params->use_material_feedback && surf->material->material_feedback_rid.is_valid();
+		pipeline_specialization.material_feedback = p_params->use_material_feedback && surf->feedback_turn && surf->material->material_feedback_rid.is_valid();
 
 		SceneState::PushConstant push_constant;
 		push_constant.base_index = i + p_params->element_offset;
@@ -3355,6 +3808,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			pipeline_specialization.area_lights = SceneShaderForwardMobile::shader_count_for(inst->area_light_count);
 			pipeline_specialization.reflection_probes = SceneShaderForwardMobile::shader_count_for(inst->reflection_probe_count);
 			pipeline_specialization.decals = inst->decals_count > 0;
+			pipeline_specialization.record_fade = element_info.cull_command != 0 && _mm_cull_record_ranges(inst);
 
 #ifdef DEBUG_ENABLED
 			if (unlikely(get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_LIGHTING)) {
@@ -3368,17 +3822,42 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				shader = scene_shader.debug_shadow_splits_material_shader_ptr;
 			} else {
 #endif
-				material_uniform_set = surf->material_uniform_set;
-				shader = surf->shader;
-				surf->material->set_as_used();
+				if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+					material_uniform_set = surf->get_color_uniform_set();
+					shader = surf->get_color_shader();
+					surf->get_color_material()->set_as_used();
+				} else {
+					material_uniform_set = surf->material_uniform_set;
+					shader = surf->shader;
+					surf->material->set_as_used();
+				}
 #ifdef DEBUG_ENABLED
 			}
 #endif
+			if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+				pipeline_specialization.region_off = surf->color_region_off;
+				pipeline_specialization.page_feedback = page_feedback && p_params->use_material_feedback && surf->feedback_turn && shader->uses_page_feedback;
+			}
 			mesh_surface = surf->surface;
 		}
 
 		if (!mesh_surface) {
 			continue;
+		}
+
+		push_constant.assembly = inst->assembly;
+		push_constant.assembly_band_base = 0;
+		push_constant.assembly_band_parts = inst->get_part_count() ? RendererRD::MeshStorage::assembly_thin_parts(inst->assembly, element_info.lod_index, mesh_storage->mesh_surface_get_shadow_only_lod_count(mesh_surface)) : 0;
+		pipeline_specialization.assembly = inst->assembly != 0;
+
+		// Out of the camera cut-out's reach its discard compiles out and the hardware's hidden surface removal stays. Shadow
+		// passes never cut.
+		pipeline_specialization.camera_cutout_off = shader->has_camera_cutout && (shadow_pass || !inst->in_camera_cutout);
+
+		// The pass wrote every record's state or none of them, so INSTANCE_STATE_VALID is a constant and what vertex()
+		// does without a state compiles out.
+		if (shader->instance_state.valid && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH) {
+			pipeline_specialization.instance_state_per = mesh_storage->multimesh_get_instance_state_per(surf->owner->data->base, frame_number);
 		}
 
 		//request a redraw if one of the shaders uses TIME, or an animated MultiMesh plays
@@ -3558,6 +4037,15 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
 				instance_count /= surf->owner->trail_steps;
 			}
+			if (inst->get_part_count()) {
+				// Each record draws the part records its level of detail keeps. Instance indices are 32-bit.
+				const uint32_t per = MAX(push_constant.assembly_band_parts, 1u);
+				if (instance_count > UINT32_MAX / per) {
+					ERR_PRINT_ONCE(vformat("Mesh parts: %d records x %d part records pass 2^32 instances.", instance_count, per));
+					instance_count = UINT32_MAX / per;
+				}
+				instance_count *= per;
+			}
 
 			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
 
@@ -3565,15 +4053,26 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				// Culled per record (docs/ideas/mobile-multimesh-culling.md): an indirect draw per LOD band, its instance
 				// count from the band's survivors, its first instance where the band's list starts.
 				const uint32_t first = element_info.cull_command - 1;
-				const uint32_t band_skip = mm_cull.jobs[mm_cull.command_counters[first] / MM_CULL_MAX_BANDS].assembly[2];
+				const MultiMeshCullJobRD &job = mm_cull.jobs[mm_cull.command_counters[first] / MM_CULL_MAX_BANDS];
+				const uint32_t band_skip = job.assembly[2];
 				for (uint32_t b = 0; b < element_info.cull_bands; b++) {
 					if (b > 0) {
 						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, band_skip, b));
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
 					}
+					if (inst->get_part_count()) {
+						// The band's records start at band x the job's count, each drawing the parts the band's level keeps, by
+						// the job's levels, which its commands were filled by (multimesh_cull.glsl).
+						push_constant.assembly_band_base = b * job.count;
+						push_constant.assembly_band_parts = RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], band_skip, b), job.assembly[3]);
+						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
+					}
 					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), 1, 0);
 				}
+			} else if (element_info.cluster_job != 0) {
+				cluster_compact->draw(draw_list, element_info.cluster_job - 1, index_array_rd);
+				prev_index_array_rd = index_array_rd;
 			} else if (emulate_point_size) {
 				if (indirect) {
 					WARN_PRINT("Indirect draws are not supported when emulating point size.");
@@ -3837,6 +4336,21 @@ void RenderForwardMobile::_geometry_instance_add_surface_with_material(GeometryI
 
 	} else {
 		material_shadow = p_material;
+		// A shadow mesh in the surface's own vertex format (not the importer's position-only one) holds shadow-only levels
+		// for its own material (plants' levels to the shadow's texel, GrassField3D's blades), as in Forward+.
+		static const bool shadow_only_meshes = GLOBAL_GET("rendering/mesh_lod/lod_change/shadow_only_meshes");
+		const RID shadow_mesh = shadow_only_meshes ? mesh_storage->mesh_get_shadow_mesh(p_mesh) : RID();
+		if (shadow_mesh.is_valid() && p_surface < uint32_t(mesh_storage->mesh_get_surface_count(shadow_mesh))) {
+			void *candidate = mesh_storage->mesh_get_surface(shadow_mesh, p_surface);
+			void *own = mesh_storage->mesh_get_surface(p_mesh, p_surface);
+			if (candidate && own && mesh_storage->mesh_surface_get_format(candidate) == mesh_storage->mesh_surface_get_format(own) && mesh_storage->mesh_surface_get_primitive(candidate) == mesh_storage->mesh_surface_get_primitive(own)) {
+				surface_shadow = candidate;
+			}
+		}
+	}
+
+	if (p_material->shader_data->uses_vertex_id) {
+		mesh_storage->mesh_surface_keep_whole(p_mesh, p_surface); // Its vertices keep the numbers they were given.
 	}
 
 	GeometryInstanceSurfaceDataCache *sdcache = geometry_instance_surface_alloc.alloc();
@@ -3861,6 +4375,14 @@ void RenderForwardMobile::_geometry_instance_add_surface_with_material(GeometryI
 	sdcache->surface_shadow = surface_shadow ? surface_shadow : sdcache->surface;
 
 	sdcache->owner = ginstance;
+
+	if (flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE) {
+		for (GeometryInstanceSurfaceDataCache *under = ginstance->surface_caches; under; under = under->next) {
+			if (under->surface_index == p_surface) {
+				under->flags |= GeometryInstanceSurfaceDataCache::FLAG_COVERED_BY_OPAQUE_PASS;
+			}
+		}
+	}
 
 	sdcache->next = ginstance->surface_caches;
 	ginstance->surface_caches = sdcache;
@@ -3895,11 +4417,30 @@ void RenderForwardMobile::_geometry_instance_add_surface_with_material(GeometryI
 #endif
 }
 
-void RenderForwardMobile::_geometry_instance_add_surface_with_material_chain(GeometryInstanceForwardMobile *ginstance, uint32_t p_surface, SceneShaderForwardMobile::MaterialData *p_material, RID p_mat_src, RID p_mesh) {
+void RenderForwardMobile::_geometry_instance_add_surface_with_material_chain(GeometryInstanceForwardMobile *ginstance, uint32_t p_surface, SceneShaderForwardMobile::MaterialData *p_material, RID p_mat_src, RID p_mesh, bool p_base_pass) {
 	SceneShaderForwardMobile::MaterialData *material = p_material;
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 
 	_geometry_instance_add_surface_with_material(ginstance, p_surface, material, p_mat_src.get_local_index(), material_storage->material_get_shader_id(p_mat_src), p_mesh);
+
+	// The colour pass's own material: an opaque one in place of an opaque one, for the whole draw. (Forward+ also splits a
+	// draw's pixels between two materials, by a prepass that Mobile does not have: with a pick material it draws its own.)
+	if (p_base_pass && ginstance->data->color_material.is_valid() && ginstance->data->pick_material.is_null()) {
+		const RID color_src = ginstance->data->color_material;
+		GeometryInstanceSurfaceDataCache *sdcache = ginstance->surface_caches;
+		SceneShaderForwardMobile::MaterialData *color = static_cast<SceneShaderForwardMobile::MaterialData *>(material_storage->material_get_data(color_src, RendererRD::MaterialStorage::SHADER_TYPE_3D));
+		if (ginstance->data->dirty_dependencies) {
+			material_storage->material_update_dependency(color_src, &ginstance->data->dependency_tracker);
+		}
+		if (color && color->shader_data->is_valid() && !(sdcache->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA) && !color->shader_data->uses_alpha_pass()) {
+			sdcache->color_material = color;
+			// Sorted by what it draws with.
+			const uint32_t color_id = color_src.get_local_index();
+			sdcache->sort.material_id_hi = (color_id & 0xFF000000) >> 24;
+			sdcache->sort.material_id_lo = (color_id & 0x00FFFFFF);
+			sdcache->sort.shader_id = material_storage->material_get_shader_id(color_src);
+		}
+	}
 
 	while (material->next_pass.is_valid()) {
 		RID next_pass = material->next_pass;
@@ -3940,7 +4481,7 @@ void RenderForwardMobile::_geometry_instance_add_surface(GeometryInstanceForward
 
 	ERR_FAIL_NULL(material);
 
-	_geometry_instance_add_surface_with_material_chain(ginstance, p_surface, material, m_src, p_mesh);
+	_geometry_instance_add_surface_with_material_chain(ginstance, p_surface, material, m_src, p_mesh, true);
 
 	if (ginstance->data->material_overlay.is_valid()) {
 		m_src = ginstance->data->material_overlay;
@@ -3989,22 +4530,49 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 		} break;
 
 		case RSE::INSTANCE_MULTIMESH: {
-			RID mesh = mesh_storage->multimesh_get_mesh(ginstance->data->base);
-			if (mesh.is_valid()) {
+			// A mesh part under the records draws the part MultiMesh's mesh with that mesh's materials; a part that can't be
+			// drawn so (multimesh_get_assembly_word()) draws nothing. The records' instance state is the owner's.
+			const bool part = ginstance->assembly_part.is_valid();
+			ginstance->assembly = part ? mesh_storage->multimesh_get_assembly_word(ginstance->assembly_part) : (ginstance->assembly_single_owner ? RendererRD::MeshStorage::ASSEMBLY_SINGLE_OWNER : 0);
+			if (ginstance->get_part_count()) {
+				// The owner mesh's thinning of its parts per level of detail (mesh_set_parts_thinning()).
+				ginstance->assembly |= mesh_storage->mesh_get_parts_thin_step(mesh_storage->multimesh_get_mesh(ginstance->data->base)) << RendererRD::MeshStorage::ASSEMBLY_THIN_SHIFT;
+			}
+			const RID mesh = !part || ginstance->get_part_count() ? mesh_storage->multimesh_get_mesh(part ? ginstance->assembly_part : ginstance->data->base) : RID();
+			ginstance->instance_state_material = RID();
+			ginstance->instance_state_refused = false;
+			if (mesh.is_valid() && part) {
+				uint32_t surface_count;
+				const RID *materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
+				for (uint32_t j = 0; materials && j < surface_count; j++) {
+					_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
+				}
+				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
+			} else if (mesh.is_valid()) {
 				const RID *materials = nullptr;
 				uint32_t surface_count;
+				RendererRD::InstanceStateRD::Choice state;
 
 				materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
 				if (materials) {
 					for (uint32_t j = 0; j < surface_count; j++) {
 						_geometry_instance_add_surface(ginstance, j, materials[j], mesh);
+						scene_shader.instance_state_pass.choose(state, ginstance->data->material_override.is_valid() ? ginstance->data->material_override : materials[j]);
 					}
 				}
+				scene_shader.instance_state_pass.choose_from_parts(state, mesh); // The mesh's parts read their owner record's state.
+				ginstance->instance_state_material = state.material;
+				ginstance->instance_state_refused = state.refused;
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
 			// Instance bones: a particle_trails material skins each instance against its consecutive records.
 			ginstance->trail_steps = mesh_storage->multimesh_bones_per_instance(ginstance->data->base);
+			if (part && ginstance->data->dirty_dependencies) {
+				RSG::utilities->base_update_dependency(ginstance->data->base, &ginstance->data->dependency_tracker);
+				RSG::utilities->base_update_dependency(ginstance->assembly_part, &ginstance->data->dependency_tracker);
+			}
 
 		} break;
 #if 0
@@ -4068,7 +4636,7 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 			ginstance->base_flags |= (ginstance->trail_steps << INSTANCE_DATA_FLAGS_PARTICLE_TRAIL_SHIFT);
 		}
 
-		ginstance->transforms_uniform_set = mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+		ginstance->transforms_uniform_set = ginstance->get_part_count() ? mesh_storage->multimesh_get_3d_assembly_uniform_set(ginstance->data->base, ginstance->assembly_part, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
 
 	} else if (ginstance->data->base_type == RSE::INSTANCE_PARTICLES) {
 		ginstance->base_flags |= INSTANCE_DATA_FLAG_PARTICLES;
@@ -4117,7 +4685,7 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 	ginstance->dirty_list_element.remove_from_list();
 }
 
-static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, RD::TextureSamples p_target_samples, bool p_vrs, bool p_post_pass, bool p_hdr, uint32_t p_view_count) {
+static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, RD::TextureSamples p_target_samples, bool p_vrs, bool p_resolve_depth, bool p_post_pass, bool p_hdr, uint32_t p_view_count) {
 	const bool multisampling = p_samples > RD::TEXTURE_SAMPLES_1;
 	RD::AttachmentFormat attachment;
 
@@ -4154,6 +4722,13 @@ static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::Da
 		attachment.usage_flags = RenderSceneBuffersRD::get_color_usage_bits(true, false, p_can_be_storage);
 		attachments.push_back(attachment);
 	}
+	const int32_t resolve_attachment = attachments.size() - 1;
+	if (multisampling && p_resolve_depth) {
+		attachment.samples = RD::TEXTURE_SAMPLES_1;
+		attachment.format = RenderSceneBuffersRD::get_depth_format(true, false, p_can_be_storage);
+		attachment.usage_flags = RenderSceneBuffersRD::get_depth_usage_bits(true, false, p_can_be_storage);
+		attachments.push_back(attachment);
+	}
 
 	RD::FramebufferPass pass;
 	thread_local Vector<RD::FramebufferPass> passes;
@@ -4163,7 +4738,10 @@ static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::Da
 	pass.depth_attachment = 1;
 
 	if (multisampling) {
-		pass.resolve_attachments.push_back(attachments.size() - 1);
+		pass.resolve_attachments.push_back(resolve_attachment);
+		if (p_resolve_depth) {
+			pass.depth_resolve_attachment = attachments.size() - 1;
+		}
 	}
 
 	passes.push_back(pass);
@@ -4182,13 +4760,62 @@ static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::Da
 		attachments.push_back(attachment);
 
 		RD::FramebufferPass blit_pass;
-		blit_pass.input_attachments.push_back(multisampling ? (attachments.size() - 2) : 0);
+		blit_pass.input_attachments.push_back(multisampling ? resolve_attachment : 0);
 		blit_pass.color_attachments.push_back(attachments.size() - 1);
 		passes.push_back(blit_pass);
 	}
 
 	int32_t vrs_attachment = p_vrs ? 2 : -1;
 	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, passes, p_view_count, vrs_attachment);
+}
+
+// The format of RenderBufferDataForwardMobile::get_depth_prepass_fb().
+static RD::FramebufferFormatID _get_depth_prepass_framebuffer_format_for_pipeline(bool p_can_be_storage, RD::TextureSamples p_samples, uint32_t p_view_count) {
+	const bool resolve_target = p_samples > RD::TEXTURE_SAMPLES_1; // With MSAA the one-sample depth is also what the opaque pass may resolve into.
+
+	RD::AttachmentFormat attachment;
+	thread_local Vector<RD::AttachmentFormat> attachments;
+	attachments.clear();
+
+	attachment.samples = RD::TEXTURE_SAMPLES_1;
+	attachment.format = RenderSceneBuffersRD::get_depth_format(resolve_target, false, p_can_be_storage);
+	attachment.usage_flags = RenderSceneBuffersRD::get_depth_usage_bits(resolve_target, false, p_can_be_storage);
+	attachments.push_back(attachment);
+
+	RD::FramebufferPass pass;
+	pass.depth_attachment = 0;
+
+	thread_local Vector<RD::FramebufferPass> passes;
+	passes.clear();
+	passes.push_back(pass);
+	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, passes, p_view_count);
+}
+
+// The format of RenderBufferDataForwardMobile::get_sss_fb().
+static RD::FramebufferFormatID _get_sss_framebuffer_format_for_pipeline(bool p_can_be_storage, RD::TextureSamples p_samples, uint32_t p_view_count) {
+	const bool multisampling = p_samples > RD::TEXTURE_SAMPLES_1;
+	Vector<RD::AttachmentFormat> attachments;
+	RD::AttachmentFormat attachment;
+	attachment.samples = p_samples;
+	attachment.format = SSS_DIFFUSE_FORMAT;
+	attachment.usage_flags = multisampling ? SSS_DIFFUSE_MSAA_USAGE : SSS_DIFFUSE_USAGE;
+	attachments.push_back(attachment);
+
+	attachment.format = RenderSceneBuffersRD::get_depth_format(false, multisampling, p_can_be_storage);
+	attachment.usage_flags = RenderSceneBuffersRD::get_depth_usage_bits(false, multisampling, p_can_be_storage);
+	attachments.push_back(attachment);
+
+	RD::FramebufferPass pass;
+	pass.color_attachments.push_back(0);
+	pass.depth_attachment = 1;
+	if (multisampling) {
+		attachment.samples = RD::TEXTURE_SAMPLES_1;
+		attachment.format = SSS_DIFFUSE_FORMAT;
+		attachment.usage_flags = SSS_DIFFUSE_USAGE;
+		attachments.push_back(attachment);
+		pass.resolve_attachments.push_back(2);
+	}
+	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, Vector<RD::FramebufferPass>({ pass }), p_view_count);
 }
 
 static RD::FramebufferFormatID _get_reflection_probe_color_framebuffer_format_for_pipeline(bool p_storage) {
@@ -4260,21 +4887,35 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 
 	const bool multiview_enabled = p_global.use_multiview && scene_shader.is_multiview_shader_group_enabled();
 	const bool buffers_can_be_storage = _render_buffers_can_be_storage();
-	const uint32_t vrs_iterations = p_global.use_vrs ? 2 : 1;
+	// The rate image's framebuffers: none, one, one with the depth resolved for Adaptive rates (_vrs_resolves_depth()).
+	const bool vrs_wanted[3] = { true, bool(p_global.use_vrs), bool(p_global.use_vrs_depth_resolve) };
 
 	const uint32_t post_pass_start = p_global.use_separate_post_pass ? 0 : 1;
 	const uint32_t post_pass_iterations = p_global.use_subpass_post_pass ? 2 : (post_pass_start + 1);
 
-	const uint32_t hdr_start = p_global.use_ldr_render_target ? 0 : 1;
-	const uint32_t hdr_target_iterations = p_global.use_hdr_render_target ? 2 : 1;
+	RD::DataFormat color_formats[3];
+	uint32_t color_format_count = 0;
+	if (p_global.use_ldr_render_target) {
+		color_formats[color_format_count++] = _render_buffers_get_preferred_color_format();
+	}
+	if (p_global.use_transparent_render_target && !(p_global.use_ldr_render_target && _render_buffers_get_preferred_color_format() == _render_buffers_get_alpha_color_format())) {
+		color_formats[color_format_count++] = _render_buffers_get_alpha_color_format();
+	}
+	if (p_global.use_hdr_render_target) {
+		color_formats[color_format_count++] = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	}
 
-	for (uint32_t use_vrs = 0; use_vrs < vrs_iterations; use_vrs++) {
+	for (uint32_t vrs_case = 0; vrs_case < 3; vrs_case++) {
+		if (!vrs_wanted[vrs_case]) {
+			continue;
+		}
+		const bool use_vrs = vrs_case > 0;
 		for (uint32_t use_post_pass = post_pass_start; use_post_pass < post_pass_iterations; use_post_pass++) {
-			const uint32_t hdr_iterations = use_post_pass ? hdr_target_iterations : (hdr_start + 1);
-			for (uint32_t use_hdr = hdr_start; use_hdr < hdr_iterations; use_hdr++) {
-				const RD::DataFormat buffers_color_format = use_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : _render_buffers_get_preferred_color_format();
+			for (uint32_t i = 0; i < color_format_count; i++) {
+				const RD::DataFormat buffers_color_format = color_formats[i];
+				const bool use_hdr = buffers_color_format == RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
-				pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_post_pass, use_hdr, 1);
+				pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, vrs_case == 2, use_post_pass, use_hdr, 1);
 				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
 				if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
@@ -4286,7 +4927,7 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 					// View count is assumed to be 2 as the configuration is dependent on the viewport. It's likely a safe assumption for stereo rendering.
 					const uint32_t view_count = 2;
 					pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW;
-					pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_post_pass, use_hdr, view_count);
+					pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, false, use_post_pass, use_hdr, view_count);
 					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
 					if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
@@ -4298,10 +4939,26 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 		}
 	}
 
+	if (p_global.use_sss && p_surface.uses_opaque && p_surface.shader->uses_sss) {
+		for (uint32_t view_count = 1; view_count <= (multiview_enabled ? 2u : 1u); view_count++) {
+			pipeline_key.framebuffer_format_id = _get_sss_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), view_count);
+			pipeline_key.version = view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
+			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+			if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
+				pipeline_key.version = view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
+				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+			}
+		}
+	}
+
 	if (p_global.use_reflection_probes) {
 		pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
 		pipeline_key.framebuffer_format_id = _get_reflection_probe_color_framebuffer_format_for_pipeline(octmap_use_storage);
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+	}
+
+	if (p_surface.color_only) {
+		return;
 	}
 
 	if (p_global.use_material_bake && p_surface.shader->uses_bake_output && material_bake_framebuffer_format != RD::INVALID_ID) {
@@ -4309,6 +4966,19 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 		pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL;
 		pipeline_key.framebuffer_format_id = material_bake_framebuffer_format;
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+	}
+
+	if (p_global.use_depth_prepass && p_surface.uses_opaque) {
+		// Drawn with the surface's own shader and mesh, unlike the shadow passes.
+		pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS;
+		pipeline_key.framebuffer_format_id = _get_depth_prepass_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), 1);
+		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+
+		if (multiview_enabled) {
+			pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_MULTIVIEW;
+			pipeline_key.framebuffer_format_id = _get_depth_prepass_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), 2);
+			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+		}
 	}
 
 	if (!p_surface.uses_depth) {
@@ -4340,7 +5010,7 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 	}
 }
 
-void RenderForwardMobile::_mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global) {
+RenderForwardMobile::SurfacePipelineData RenderForwardMobile::_surface_pipeline_data(const GeometryInstanceSurfaceDataCache *p_surface_cache) const {
 	bool uses_alpha_pass = (p_surface_cache->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA) != 0;
 	SurfacePipelineData surface;
 	surface.mesh_surface = p_surface_cache->surface;
@@ -4352,7 +5022,111 @@ void RenderForwardMobile::_mesh_generate_all_pipelines_for_surface_cache(Geometr
 	surface.uses_transparent = uses_alpha_pass;
 	surface.uses_depth = (p_surface_cache->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE | GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW)) != 0;
 	surface.can_use_lightmap = p_surface_cache->owner->lightmap_instance.is_valid() || p_surface_cache->owner->lightmap_sh;
+	return surface;
+}
+
+void RenderForwardMobile::_mesh_generate_all_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global) {
+	SurfacePipelineData surface = _surface_pipeline_data(p_surface_cache);
 	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+}
+
+void RenderForwardMobile::_mesh_generate_replacement_pipelines(const GeometryInstanceSurfaceDataCache *p_surface_cache, const GlobalPipelineData &p_global, SceneShaderForwardMobile::ShaderData *p_from, SceneShaderForwardMobile::ShaderData *p_to) {
+	SurfacePipelineData surface = _surface_pipeline_data(p_surface_cache);
+	if (surface.shader == p_from) {
+		surface.shader = p_to;
+	}
+	if (surface.shader_shadow == p_from) {
+		surface.shader_shadow = p_to;
+	}
+	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+	if (p_surface_cache->color_material) {
+		surface.shader = p_surface_cache->color_material->shader_data;
+		surface.color_only = true;
+		surface.uses_depth = false;
+		_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
+	}
+}
+
+// A shader may take a drawn one's place once everything drawn with the old one has its pipelines for the new one:
+// those its surfaces are precompiled with, and those the old one was drawn with (the specialised ones, or the first
+// frames after the switch would draw with the slower ubershader). Until then the old one stays on screen, as Unreal
+// keeps a primitive's old proxy while the pipelines of its new material precache.
+bool RenderForwardMobile::_shader_replacement_ready(RID p_shader, RID p_replaced_shader) {
+	using ShaderData = SceneShaderForwardMobile::ShaderData;
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	RendererRD::MaterialStorage::ShaderType from_type = RendererRD::MaterialStorage::SHADER_TYPE_MAX;
+	RendererRD::MaterialStorage::ShaderData *from_data = material_storage->shader_get_data(p_replaced_shader, &from_type);
+	RendererRD::MaterialStorage::ShaderType to_type = RendererRD::MaterialStorage::SHADER_TYPE_MAX;
+	RendererRD::MaterialStorage::ShaderData *to_data = material_storage->shader_get_data(p_shader, &to_type);
+	if (!from_data || !to_data) {
+		return true;
+	}
+	const Pair<ShaderRD *, RID> compiled = to_data->get_native_shader_and_version();
+	if (compiled.first && compiled.second.is_valid() && !compiled.first->version_is_compile_finished(compiled.second)) {
+		return false;
+	}
+	if (from_type != RendererRD::MaterialStorage::SHADER_TYPE_3D || to_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
+		return true; // Skies, fog and particles hold no pipelines per surface.
+	}
+	ShaderData *from = static_cast<ShaderData *>(from_data);
+	ShaderData *to = static_cast<ShaderData *>(to_data);
+	if (from == to || from->version.is_null() || to->version.is_null()) {
+		return true;
+	}
+	if (!scene_shader.shader.version_is_compile_finished(from->version)) {
+		return false;
+	}
+	if (!from->is_valid() || !to->is_valid()) {
+		return true; // It failed to compile and said so: nothing will get better by waiting.
+	}
+	// The old one's too: freeing it waits for them.
+	if (from->pipeline_hash_map.is_compiling() || to->pipeline_hash_map.is_compiling()) {
+		return false;
+	}
+
+	LocalVector<ShaderData::PipelineKey> keys;
+	from->pipeline_hash_map.get_submitted_keys(keys);
+	for (const ShaderData::PipelineKey &key : keys) {
+		// A vertex format follows the inputs the shader reads: with other inputs, the surfaces below work out theirs.
+		if (key.vertex_format_id != RD::INVALID_ID && from->get_vertex_input_mask(key.version, key.ubershader) != to->get_vertex_input_mask(key.version, key.ubershader)) {
+			continue;
+		}
+		to->pipeline_hash_map.compile_pipeline(key, key.hash(), RSE::PIPELINE_SOURCE_SURFACE, false);
+	}
+	for (SelfList<GeometryInstanceSurfaceDataCache> *element = geometry_surface_compilation_all_list.first(); element; element = element->next()) {
+		const GeometryInstanceSurfaceDataCache *surface_cache = element->self();
+		if (surface_cache->shader == from || surface_cache->shader_shadow == from) {
+			_mesh_generate_replacement_pipelines(surface_cache, global_pipeline_data_required, from, to);
+		}
+	}
+	return !to->pipeline_hash_map.is_compiling();
+}
+
+// The same for a mesh that is not on screen yet: a shader first drawn when something comes into play has nothing
+// older to stand in for it, so its owner holds the thing back until this says yes.
+bool RenderForwardMobile::_shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) {
+	RendererRD::MaterialStorage::ShaderType type = RendererRD::MaterialStorage::SHADER_TYPE_MAX;
+	RendererRD::MaterialStorage::ShaderData *data = RendererRD::MaterialStorage::get_singleton()->shader_get_data(p_shader, &type);
+	if (!data) {
+		return true;
+	}
+	const Pair<ShaderRD *, RID> compiled = data->get_native_shader_and_version();
+	if (compiled.first && compiled.second.is_valid() && !compiled.first->version_is_compile_finished(compiled.second)) {
+		return false;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	SceneShaderForwardMobile::ShaderData *shader = type == RendererRD::MaterialStorage::SHADER_TYPE_3D ? static_cast<SceneShaderForwardMobile::ShaderData *>(data) : nullptr;
+	if (!shader || shader->version.is_null() || !shader->is_valid() || !mesh_storage->owns_mesh(p_mesh)) {
+		return true;
+	}
+	if (shader->pipeline_hash_map.is_compiling()) {
+		return false;
+	}
+	const uint32_t surface_count = mesh_storage->mesh_get_surface_count(p_mesh);
+	for (uint32_t i = 0; i < surface_count; i++) {
+		_mesh_generate_surface_pipelines(p_mesh, i, shader); // Skips those asked for before.
+	}
+	return !shader->pipeline_hash_map.is_compiling();
 }
 
 void RenderForwardMobile::_update_dirty_geometry_instances() {
@@ -4440,6 +5214,23 @@ uint32_t RenderForwardMobile::get_max_elements() const {
 
 RenderForwardMobile *RenderForwardMobile::singleton = nullptr;
 
+void RenderForwardMobile::GeometryInstanceForwardMobile::set_assembly_part(RID p_part_multimesh) {
+	if (assembly_part == p_part_multimesh) {
+		return;
+	}
+	assembly_part = p_part_multimesh;
+	data->dirty_dependencies = true;
+	_mark_dirty();
+}
+
+void RenderForwardMobile::GeometryInstanceForwardMobile::set_assembly_single_owner(bool p_enable) {
+	if (assembly_single_owner == p_enable) {
+		return;
+	}
+	assembly_single_owner = p_enable;
+	_mark_dirty();
+}
+
 void RenderForwardMobile::_update_shader_quality_settings() {
 	SceneShaderForwardMobile::ShaderSpecialization specialization = {};
 	specialization.soft_shadow_samples = soft_shadow_samples_get();
@@ -4460,7 +5251,8 @@ void RenderForwardMobile::_update_shader_quality_settings() {
 
 	specialization.use_lightmap_bicubic_filter = lightmap_filter_bicubic_get();
 	specialization.use_material_debanding = material_use_debanding_get();
-	specialization.luminance_multiplier = 2.0f;
+	specialization.luminance_multiplier = _render_buffers_get_preferred_color_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32 ? 2.0f : 1.0f;
+	specialization.float_color_dither = _render_buffers_get_preferred_color_format() == RD::DATA_FORMAT_B10G11R11_UFLOAT_PACK32;
 	scene_shader.set_default_specialization(specialization);
 
 	base_uniforms_changed(); //also need this
@@ -4476,25 +5268,47 @@ RenderForwardMobile::RenderForwardMobile() {
 		print_verbose("Ubershaders: Enabled");
 	}
 
-	sky.set_texture_format(_render_buffers_get_preferred_color_format());
+	color_format = _choose_color_format();
+	sss_settings.quality = RSE::SubSurfaceScatteringQuality(int(GLOBAL_GET("rendering/environment/subsurface_scattering/subsurface_scattering_quality")));
+	sss_settings.scale = GLOBAL_GET("rendering/environment/subsurface_scattering/subsurface_scattering_scale");
+	sss_settings.depth_scale = GLOBAL_GET("rendering/environment/subsurface_scattering/subsurface_scattering_depth_scale");
+	sky.set_texture_format(_render_buffers_get_map_color_format());
 
 	String defines;
 
-	defines += "\n#define MAX_ROUGHNESS_LOD " + itos(get_roughness_layers() - 1) + ".0\n";
-	if (is_using_radiance_octmap_array()) {
-		defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
+	if (_render_buffers_get_map_color_format() == RD::DATA_FORMAT_A2B10G10R10_UNORM_PACK32) {
+		defines += "\n#define LIGHT_MAPS_10_BIT\n";
 	}
+
+	defines += get_setting_defines();
 	defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
 	defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
 
-	bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
-	if (force_vertex_shading) {
-		defines += "\n#define USE_VERTEX_LIGHTING\n";
+	// The shader's own storage buffers a stage: 11, the instance state's one more, page feedback's another. Phones with
+	// Vulkan 1.0 drivers (Adreno 5xx, Mali-T8xx) allow 4: there every vertex() works its values out itself, as with
+	// rendering/gpu_driven/instance_state off.
+	const uint64_t max_storage_buffers = RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_BUFFERS_PER_SHADER_STAGE);
+	const bool instance_state = max_storage_buffers >= 12;
+	if (instance_state) {
+		scene_shader.instance_state_pass.initialize(SceneShaderForwardMobile::_instance_state_material);
+		defines += "\n#define INSTANCE_STATE_SUPPORTED\n";
+	} else {
+		print_verbose(vformat("Instance state is off: it needs 12 storage buffers per shader stage, this GPU allows %d.", max_storage_buffers));
 	}
 
-	bool specular_occlusion = GLOBAL_GET("rendering/reflections/specular_occlusion/enabled");
-	if (!specular_occlusion) {
-		defines += "\n#define SPECULAR_OCCLUSION_DISABLED\n";
+	// Mesh parts under MultiMesh records (docs/ideas/plant-assemblies.md): their records are one more in the vertex stage,
+	// which page feedback's is not.
+	assembly_parts = max_storage_buffers >= 13;
+	if (assembly_parts) {
+		defines += "\n#define ASSEMBLY_PARTS_SUPPORTED\n";
+	} else {
+		print_verbose(vformat("Mesh parts under MultiMeshes are not drawn: they need 13 storage buffers per shader stage, this GPU allows %d.", max_storage_buffers));
+	}
+
+	// Page feedback needs buffer writes in the fragment stage too.
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_FRAGMENT_PIPELINE_STORES) && max_storage_buffers >= 13) {
+		page_feedback = memnew(PageFeedbackRD(PageFeedbackRD::TURNS));
+		defines += "\n#define PAGE_FEEDBACK_SUPPORTED\n";
 	}
 
 	{
@@ -4504,12 +5318,14 @@ RenderForwardMobile::RenderForwardMobile() {
 		defines += "\n#define MAX_LIGHTMAPS " + itos(scene_state.max_lightmaps) + "\n";
 
 		scene_state.lightmap_buffer = RD::get_singleton()->storage_buffer_create(sizeof(LightmapData) * scene_state.max_lightmaps);
+		RD::get_singleton()->set_resource_name(scene_state.lightmap_buffer, "Lightmaps");
 	}
 	{
 		//captures
 		scene_state.max_lightmap_captures = 2048;
 		scene_state.lightmap_captures = memnew_arr(LightmapCaptureData, scene_state.max_lightmap_captures);
 		scene_state.lightmap_capture_buffer = RD::get_singleton()->storage_buffer_create(sizeof(LightmapCaptureData) * scene_state.max_lightmap_captures);
+		RD::get_singleton()->set_resource_name(scene_state.lightmap_capture_buffer, "Lightmap captures");
 	}
 	{
 		defines += "\n#define MATERIAL_UNIFORM_SET " + itos(MATERIAL_UNIFORM_SET) + "\n";
@@ -4519,14 +5335,6 @@ RenderForwardMobile::RenderForwardMobile() {
 		defines += "\n#define USE_DOUBLE_PRECISION \n";
 	}
 #endif
-	{
-#ifdef MODULE_TEXTURE_STREAMING_ENABLED
-		bool texture_streaming = GLOBAL_GET("rendering/textures/streaming/enabled");
-		if (texture_streaming) {
-			defines += "\n#define TEXTURE_STREAMING\n";
-		}
-#endif
-	}
 
 	scene_shader.init(defines);
 
@@ -4551,11 +5359,26 @@ RenderForwardMobile::RenderForwardMobile() {
 	global_pipeline_data_required.use_ldr_render_target = !root_hdr_render_target;
 
 	_mm_cull_init();
+	// Heavy meshes in a fixed budget (docs/ideas/mobile-mesh-streaming.md). The editor edits and bakes them whole.
+	RendererRD::MeshStorage::get_singleton()->set_mesh_levels_enabled(GLOBAL_GET("rendering/streaming/mesh_levels") && !Engine::get_singleton()->is_editor_hint());
+	// Clusters are built as a mesh is made, so for the whole launch or not at all.
+	if (GLOBAL_GET("rendering/gpu_driven/cluster_culling_mobile")) {
+		cluster_compact = memnew(ClusterCompactRD);
+		RendererRD::MeshStorage::get_singleton()->set_cluster_builds_enabled(true, true);
+	}
 }
 
 RenderForwardMobile::~RenderForwardMobile() {
 	RSG::light_storage->directional_shadow_atlas_set_size(0);
 	_mm_cull_free();
+	if (cluster_compact) {
+		memdelete(cluster_compact);
+	}
+
+	if (page_feedback) {
+		memdelete(page_feedback);
+		page_feedback = nullptr;
+	}
 
 	if (sdfgi_region_ubo.is_valid()) {
 		RD::get_singleton()->free_rid(sdfgi_region_ubo);
@@ -4575,6 +5398,10 @@ RenderForwardMobile::~RenderForwardMobile() {
 	if (ss_effects) {
 		memdelete(ss_effects);
 		ss_effects = nullptr;
+	}
+	if (screen_space_shadows) {
+		memdelete(screen_space_shadows);
+		screen_space_shadows = nullptr;
 	}
 
 	if (ltc.lut1_texture.is_valid()) {

@@ -29,7 +29,9 @@
 #include "core/io/image.h"
 #include "core/object/object_id.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/os/mutex.h"
 #include "core/os/spin_lock.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/pair.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
@@ -163,6 +165,13 @@ private:
 	int season_cache_day = 0;
 	float season_cache_anomaly = 0.0f;
 	WeatherSeason::State season_cache;
+	// _season_state_at()'s answers: x the height in whole metres, y the day of the year.
+	mutable Mutex season_heights_mutex;
+	mutable HashMap<Vector2i, WeatherSeason::State> season_heights;
+	mutable WeatherSeason::Climate season_heights_climate;
+	mutable float season_heights_anomaly = 0.0f;
+	WeatherSeason::State _season_state_at(float p_height, int p_day) const;
+	const WeatherSeason::State &_season_now(); // today's at ground_height, worked out once a day
 	Vector4 climate_published; // weather_climate as last set (_publish_season_global)
 	Vector4 july_published; // weather_climate_july as last set (_publish_season_global)
 	void _publish_season_global();
@@ -342,14 +351,24 @@ private:
 		Vector2 shadow_corner;
 		float air_temperature = 15.0f;
 		float air_humidity = 0.45f;
+		float dew_point = 0.0f; // C, get_air_dew_point()
 		WeatherClouds::CoverNoiseFrame cover_noise; // the cover noise's constants for this pass
 	};
 	CellPass cell_pass;
 
 	Gust gusts[GUST_COUNT];
+	struct GustLanes { // the same waves, an array of each number, for _gust_at()
+		float along[GUST_COUNT];
+		float across[GUST_COUNT];
+		float amplitude[GUST_COUNT];
+		float phase[GUST_COUNT];
+	};
+	GustLanes gust_lanes = {};
+	void _fill_gust_lanes();
 	float gust_sigma_scale = 1.0f; // turbulence intensity of the base wind, for shaders
 	double weather_time = 0.0;
-	double update_accum = 0.0;
+	double update_accum = 0.0; // weather seconds since the last cell update
+	double update_clock = -0.11; // real seconds since it; starts off the beat of the ground's half-second steps
 	Vector2 cloud_drift; // m, how far the cloud noise has drifted
 
 	Ref<Image> wind_image;
@@ -543,6 +562,10 @@ private:
 	float near_ground_timer = 1.0f;
 	Color near_ground_albedo;
 	bool near_ground_valid = false;
+	int near_ground_point = -1; // the next point of the reading under way, -1: none
+	float near_ground_waited = 0.0f; // s between this reading's start and the last one's
+	Vector3 near_ground_centre;
+	Color near_ground_sum; // rgb: the colours by weight, a: the weights
 
 	// Wind near the ground: canopy and obstacle shelter on a fine square, and gust patches.
 	WeatherShelter shelter;
@@ -717,6 +740,7 @@ private:
 	} fog_base;
 	Ref<Environment> fog_environment;
 	float applied_haze = -1.0f;
+	float haze_due = 0.0f; // s, the physics steps the haze layers have not drifted over yet
 	// The layers' exponential height fog past the froxels (density at the base, base, falloff, start).
 	Vector4 applied_height_fog = Vector4(-1.0f, 0.0f, 0.0f, 0.0f);
 	void _apply_haze();
@@ -773,7 +797,7 @@ private:
 	int sky_vis_ready = -1;
 	uint64_t sky_vis_frame = 0;
 	double sky_vis_timer = 0.0;
-	void _update_cloud_sky_vis(double p_dt);
+	void _update_cloud_sky_vis();
 	void _free_cloud_sky_vis();
 	float _haze_weight(const HazeSource &p_source, const Vector3 &p_position) const;
 	float _haze_base(const HazeSource &p_source) const;
@@ -953,6 +977,7 @@ private:
 	float ground_mist_pixel_distance = 3000.0f; // m, drawn per pixel this close (FogVolume.pixel_distance)
 	float ground_mist_override = -1.0f; // the amount forced, 0..1; < 0 follows the weather
 	float ground_mist_amount = 0.0f; // 0..1, the mist formed so far
+	uint64_t ground_mist_snap_serial = 0; // the snap_serial the mist last jumped with
 	static constexpr int GROUND_MIST_N = 512; // over the froxels' reach (1.5 km: 5.9 m texels, fine enough for hollows)
 	LocalVector<float> ground_mist_ground; // per texel: ground height (m), the depth's factor (hollow, slope)
 	Vector2 ground_mist_origin;
@@ -988,6 +1013,7 @@ private:
 	float _ground_mist_effective_amount() const;
 	void _apply_ground_mist(bool p_active, const Vector3 &p_at, float p_reach, float p_dt);
 	float _cold_pool_at(const Vector3 &p_position) const;
+	void _air_at(const Vector3 &p_position, float p_dew_point, float &r_temperature, float &r_humidity) const;
 	Vector<float> cell_fog; // g/m3 of cloud water at the canopy
 	Vector<float> cell_fog_drip; // mm/h, the fog's share of the drainage
 	// The height each cell's canopy is read at for the fog (ground + 0.7 of the canopy, at least 1 m) and that lift:
@@ -1338,6 +1364,8 @@ public:
 	void set_shelter_resolution(int p_resolution);
 	int get_shelter_resolution() const { return shelter.resolution; }
 	void set_canopy_map(const Ref<Texture2D> &p_map);
+	// The same with the texture's image at hand: reading it back from the GPU waits for every frame in flight.
+	void set_canopy_map_image(const Ref<Texture2D> &p_map, const Ref<Image> &p_image);
 	Ref<Texture2D> get_canopy_map() const { return canopy_map; }
 	void set_canopy_map_rect(Rect2 p_rect);
 	Rect2 get_canopy_map_rect() const { return shelter.canopy_rect; }

@@ -92,6 +92,12 @@ fronts, the shallow water equations:
 - A street that slides past (the metro's city strip): RoadRelief3D.relief_frame and StreetWater3D.frame_path put the
   relief and the water in the strip's space, so the road is not rebuilt as it moves and the water rides with it (bodies'
   velocities are over the street). The road shader gets street_water_frame (world to water space).
+- A strip that wraps (it jumps back a stretch, and its stretches forward in it) moves nothing in the world, but the
+  water's space jumps with it: the water took it for a cut, dropped every wave and measured its whole window again, 134 ms
+  on the main thread for 1024 x 1024 cells (23 Dec 2026). StreetWater3D.shift_frame() tells it. The shift is added to the
+  water's space, as a floating origin's is, and whole windows are taken out of it: the ring buffer keeps every cell on its
+  texel. `docs/bench/street_water` wrap.tscn: at most 0.001 mm from a strip that never wraps.
+- Starting over for a real cut: the streets' grids are read on the worker threads, 51 to 9 ms on 4 cores, the same beds.
 - Puddles already there: a street entering the window at speed would start dry. RoadRelief3D floods its own grid at
   each build (Priority-Flood, outlets the road's ends and its inlets) and StreetWater3D.prefill starts each entering cell
   with that share of the ponding (the storm's fill), then the solver takes over.
@@ -104,3 +110,6 @@ fronts, the shallow water equations:
   procedural terms at 0 to use it alone), so the mesh, the ponding and the water sit exactly under its marks.
 - Streets streamed in and out: StreetWater3D.height_group takes every node in a group as a bed source, and each cell
   entering the window asks only the sources whose bounds lie over it (a city's dozens of streets cost a few each).
+- Streets built ahead of the player: RoadRelief3D.background_build makes the surface on a worker thread
+  (docs/bench/street_water/road_build.gd compares it with a build on the spot). A 120 m street at 10 cm took 33 ms of
+  the main thread in the cloud with a height map alone, twice: once added, once when its height map came.

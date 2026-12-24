@@ -49,8 +49,8 @@ struct GroundHeightQuery {
 	bool edited_source = false;
 
 	bool has_source() const { return deformer || data_map || generator || getter; }
-	// The ground height, NaN where nothing answers.
-	float height(Vector3 p_position) const;
+	// The ground height, NaN where nothing answers. r_relief: the drawn relief there (relief_at's x, run-time edits included).
+	float height(Vector3 p_position, float *r_relief = nullptr) const;
 	// p_from: the node the path is relative to and whose world gives the ray space and y0.
 	static GroundHeightQuery make(const Node3D *p_from, const NodePath &p_source, uint32_t p_mask);
 };

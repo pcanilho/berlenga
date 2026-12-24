@@ -218,11 +218,14 @@
 		<member name="blend_shape_mode" type="int" setter="set_blend_shape_mode" getter="get_blend_shape_mode" enum="Mesh.BlendShapeMode" default="1">
 			The blend shape mode.
 		</member>
+		<member name="cluster_lod" type="bool" setter="set_cluster_lod" getter="is_cluster_lod_enabled" default="true">
+			If [code]false[/code], the mesh draws by its own levels of detail instead of a cluster LOD hierarchy, which takes area out of leaves and needles as it simplifies. Turn it off for foliage whose levels keep their leaf area; trees from [TreeGenerator] have it off. Set it before adding surfaces. See [method RenderingServer.mesh_set_cluster_lod].
+		</member>
 		<member name="custom_aabb" type="AABB" setter="set_custom_aabb" getter="get_custom_aabb" default="AABB(0, 0, 0, 0, 0, 0)">
 			Overrides the [AABB] with one defined by user for use with frustum culling. Especially useful to avoid unexpected culling when using a shader to offset vertices.
 		</member>
 		<member name="parts" type="MultiMesh[]" setter="set_parts" getter="get_parts" default="[]">
-			Multimeshes drawn as parts of this mesh, their instances placed in the mesh's space: an assembly, such as a tree's leafy shoots repeated from a few shared shapes. Every [MeshInstance3D] of this mesh draws them, and so does every instance of a [MultiMesh] of it (Forward+), in raster and in the path tracer. See [method RenderingServer.mesh_set_parts] for what part shaders receive.
+			Multimeshes drawn as parts of this mesh, their instances placed in the mesh's space: an assembly, such as a tree's leafy shoots repeated from a few shared shapes. Every [MeshInstance3D] of this mesh draws them, and so does every instance of a [MultiMesh] of it (Forward+ and Mobile), in raster and in the path tracer. See [method RenderingServer.mesh_set_parts] for what part shaders receive.
 		</member>
 		<member name="parts_thinning" type="float" setter="set_parts_thinning" getter="get_parts_thinning" default="1.0">
 			The share of each part multimesh's instances kept per level of detail, for a multimesh of this mesh. See [method RenderingServer.mesh_set_parts_thinning].

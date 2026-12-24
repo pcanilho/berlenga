@@ -9,7 +9,8 @@
 #                       or different in C++ and GLSL, hit group offsets built without RT_SBT_RAY_TYPES, C++ structs
 #                       whose asserted size differs from the GLSL struct's std430 size, hit-only built-ins reachable
 #                       from callables and the raygen inline shadows, GCC/Clang-only __builtin_ calls MSVC would compile,
-#                       random draws whose order C++ leaves to the compiler (another plant on another compiler)
+#                       random draws whose order C++ leaves to the compiler (another plant on another compiler),
+#                       speed-ups that are on by default and name no counter that would show them working
 #   clang    (minutes)  clang -fsyntax-only on the C++ files changed since --base (default: merge base with
 #                       origin/main), once in single and once with -DREAL_T_IS_DOUBLE (double-precision builds)
 #   shaders  (minutes)  needs a built editor (--godot, default bin/godot.linuxbsd.editor.x86_64): for each project,
@@ -27,15 +28,26 @@
 #                       launch of docs/bench/xr_smoke: a stereo multiview frame (Native mobile XR interface), failing
 #                       on any uniform set or texture type error; then docs/bench/mobile_smoke with the Mobile renderer,
 #                       Forward+ and Compatibility (sky, sun/omni/spot shadows, decal, MultiMesh ranges, a PREV_TIME
-#                       shader, fog, MSAA, SSAO, SDFGI), failing on any shader, uniform or render graph error, and on a
+#                       shader, far cascades, fog, a fog volume, MSAA, SSAO, SSAO behind glass, SDFGI), failing on any shader, uniform or render graph error, and on a
 #                       Mobile still that is mostly black or far from the Forward+ one (tools/mobile_smoke_compare.py);
+#                       then docs/bench/mobile_parity (hair, strands, impostors, see-through cards before
+#                       the sky, and that weather haze keeps its thickness without volumetric fog), Mobile against Forward+;
+#                       then docs/bench/material_parity: every material feature and light option, Mobile against Forward+;
+#                       then docs/bench/crowds (states.tscn): animated MultiMeshes changed while on screen, on the three
+#                       renderers; then docs/bench/raster_switches: eight scenes drawn with each raster speed-up they could upset off
+#                       and on must match (tools/raster_switches.py);
 #                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
 #                       matches dense ones, and far relief is neither drawn nor diced (tools/dice_fade_gate.py); then
 #                       docs/bench/leaf_cover: the depth prepass and the colour passes cover the same leaves; then
 #                       docs/bench/material_switches on the three renderers: every StandardMaterial3D switch flipped,
-#                       failing on any shader error; then docs/bench/grass headless with --render-thread separate:
-#                       tools/server_sync_check.py fails when a settled frame waits for the rendering server
+#                       failing on any shader error; then docs/bench/pairing: moving objects are paired with the lights, probes
+#                       and decals brute force finds; then docs/bench/pending_hit_groups: a hand-written shader's surface
+#                       keeps its look while its path tracing hit group compiles; then docs/bench/pipeline_precompile: a
+#                       first launch builds the project's pipeline list at start-up; then docs/bench/grass headless with
+#                       --render-thread separate: tools/server_sync_check.py fails when a settled frame waits for the
+#                       rendering server; then docs/bench/color_split: two materials sharing an instance's pixels and
+#                       region gates each draw the pixels they should
 #   memory   (~12 min)  one lavapipe launch of docs/bench/grass path traced (wind, 160x90, 120 frames) with
 #                       RD_MEMORY_REPORT; tools/vram_gate.py fails when any memory category grows in 3 samples in a row
 #                       (a cache with no bound) and warns on the per-category meadow budget (docs/ideas/vram-budget.md).
@@ -46,8 +58,20 @@
 #                       --no-memory skips it
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
 #                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless,
+#                       docs/bench/mist --test headless (when the ground mist forms and clears),
 #                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
-#                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit);
+#                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit),
+#                       docs/bench/landscape_edits/patch_tiles_test.gd (the ground patch's fine tiles, no cracks),
+#                       docs/bench/landscape_edits/relief_walk_test.gd headless (the relief maps round a walking camera),
+#                       docs/bench/landscape_edits/quality_test.gd headless (the ground's triangles per quality level, 3 s),
+#                       docs/bench/ground/walk_cells_test.gd headless (the ground patch under a walking player),
+#                       docs/bench/snow/recess_test.gd headless (snow keeps up with the cliff kit),
+#                       docs/bench/hlod/test.gd headless (far stand-ins keep shadows off and instance colours);
+#                       docs/bench/cloth_touch/touch_test.gd headless (cloth stops on what a few of its points reach),
+#                       docs/bench/cloth_touch/stop_test.gd headless (cloth stopped between two steps is drawn there),
+#                       docs/bench/leaf_steps/step_test.gd headless (12,000 leaves in a gale, and how single ones fall),
+#                       docs/bench/river/reach_test.gd headless (rivers know where their water is, 5 s),
+#                       docs/bench/trees --storm --snow-test, --glaze-test and --avalanche-test on lavapipe (~2 min);
 #                       fails on a non-zero exit, a FAIL result line, a missing result line or a crash (--no-tests skips it);
 #                       fails at once when the binary has no PhysX module (build with physx_sdk) and stops a launch at
 #                       the first script parse/load error instead of idling to the timeout
@@ -64,7 +88,7 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 QUICK=0; SMOKE=1; MEMORY=1; TESTS=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
 # Bench projects whose live materials the shader pass compiles; DIR|ARGS passes ARGS to the project.
-PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/ground_shader docs/bench/grass docs/bench/cloth_pt"
+PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/ground_shader docs/bench/grass docs/bench/cloth_pt docs/bench/compute_raster docs/bench/water_surface"
 FRAMES=${PRECHECK_FRAMES:-3}
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -147,9 +171,10 @@ launch_watched() {
 }
 
 echo "== static checks"
-for c in check_shader_preprocessor.py check_shader_allocations.py check_gpu_records.py check_rt_stage_builtins.py check_msvc_builtins.py check_rng_order.py; do
+for c in check_shader_preprocessor.py check_shader_allocations.py check_gpu_records.py check_rt_stage_builtins.py check_msvc_builtins.py check_rng_order.py check_instance_matrix.py; do
 	if python3 "tools/$c" "$ROOT"; then result PASS "$c"; else result FAIL "$c"; fi
 done
+if python3 tools/perf_reach.py static "$ROOT"; then result PASS "perf_reach.py"; else result FAIL "perf_reach.py (tools/perf_reach.json)"; fi
 
 echo "== clang -fsyntax-only, single and double precision"
 if [ -z "$BASE" ]; then BASE=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1); fi
@@ -214,7 +239,7 @@ if [ $QUICK = 0 ]; then
 			# The project's own import pass first, so the check sees its materials (no-op when already imported).
 			bench_snapshot "$p"
 			[ -d "$p/.godot/imported" ] || launch_watched 900 300 "$OUT/$name.import.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path "$p" --import
-			launch_watched 1800 900 "$OUT/$name.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD BERLENGA_SHADER_CHECK=$FRAMES BERLENGA_SHADER_CHECK_DUMP="$dump" \
+			launch_watched 1800 900 "$OUT/$name.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD BERLENGA_PEEL_SHADE_TWICE=0 BERLENGA_SHADER_CHECK=$FRAMES BERLENGA_SHADER_CHECK_DUMP="$dump" BERLENGA_COMPUTE_RASTER=1 \
 				xvfb-run -a "$GODOT" --path "$p" --rendering-driver vulkan --resolution 320x180 --fixed-fps 30 -- $args
 			rc=$?
 			bench_restore "$p"
@@ -353,7 +378,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	for shot in "grass|--bamboo-shot --weather --wind=0,0 --day=200 --frames=3 --raster" "trees|--stands --plot=0 --inside --raster"; do
 		p=docs/bench/${shot%%|*}; name=smoke_mmshadow_${shot%%|*}
 		bench_snapshot "$p"
-		launch_watched 1500 600 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD BERLENGA_INSTANCE_APPEND_REMAP=1 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$p" --rendering-driver vulkan \
+		launch_watched 3000 600 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD BERLENGA_INSTANCE_APPEND_REMAP=1 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$p" --rendering-driver vulkan \
 			--resolution 320x180 --fixed-fps 30 -- ${shot#*|} --out="$OUT/$name.png"
 		rc=$?
 		bench_restore "$p"
@@ -364,6 +389,25 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			result PASS "smoke MultiMesh shadows ${shot%%|*} (appends remapped)"
 		fi
 	done
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/project.godot ]; then
+	echo "== smoke: under water with the second refraction layer (lavapipe)"
+	# 24 Dec: the raster view from under water crashed in lavapipe, and nothing drew it. The setting is on by default; it is
+	# written out so that this draws the layer whatever the default becomes.
+	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|Error compiling|Uniform set|was not provided'
+	d="$OUT/under_water"
+	rm -rf "$d"; cp -r docs/bench/water_visible "$d"
+	printf '[rendering]\ntransparency/refraction_second_layer=true\n' > "$d/override.cfg"
+	launch_watched 1200 600 "$OUT/smoke_under_water.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$d" --rendering-driver vulkan \
+		--resolution 320x180 --fixed-fps 30 -- --under --shown=2 --out="$OUT/smoke_under_water.png"
+	rc=$?
+	hits=$(grep -E "$BAD" "$OUT/smoke_under_water.log" | sort | uniq -c | sort -rn | head -8)
+	if [ $rc -ne 0 ] || [ -n "$hits" ] || [ ! -f "$OUT/smoke_under_water.png" ]; then
+		echo "$hits"; result FAIL "smoke under water (rc=$rc; see $OUT/smoke_under_water.log)"
+	else
+		result PASS "smoke under water (second refraction layer)"
+	fi
 fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/instance_bones/project.godot ]; then
@@ -393,16 +437,95 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 15 Dec: the multiview path logged uniform set and texture type errors every frame (render pass set validated
 	# against a non-multiview shader, single-layer defaults, the blit's set made for the wrong mode) and nothing ran it.
 	BAD_XR='SCRIPT ERROR|XR_SMOKE FAIL|Error compiling|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|needs to have the same|never supplied|ERROR: .*(pipeline|shader|uniform|binding|texture)'
+	# 23 Dec: Mobile's lit shader hadn't compiled under multiview since its volumetric fog; only Forward+ ran here.
+	# 24 Dec: Compatibility too, whose materials read a black screen in VR.
+	for method in forward_plus mobile gl_compatibility; do
+		driver=vulkan
+		[ $method = gl_compatibility ] && driver=opengl3
+		log="$OUT/smoke_xr_$method.log"
+		bench_snapshot docs/bench/xr_smoke
+		launch_watched 900 300 "$log" "$BAD_XR" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/xr_smoke \
+			--rendering-driver $driver --rendering-method $method --resolution 320x180 -- --frames=6 --out="$OUT/smoke_xr_$method"
+		rc=$?
+		bench_restore docs/bench/xr_smoke
+		hits=$(grep -E "$BAD_XR" "$log" | sort | uniq -c | sort -rn | head -12)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^XR_SMOKE done' "$log"; then
+			echo "$hits"; result FAIL "smoke XR multiview $method (rc=$rc; see $log)"
+		else
+			result PASS "smoke XR multiview $method ($(ls "$OUT"/smoke_xr_${method}_*.png 2>/dev/null | wc -l) stills, no uniform/texture errors)"
+		fi
+	done
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/xr_smoke/project.godot ]; then
+	echo "== smoke: dynamic resolution in VR (Mobile, both views, a part against views of that size)"
 	bench_snapshot docs/bench/xr_smoke
-	launch_watched 900 300 "$OUT/smoke_xr.log" "$BAD_XR" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/xr_smoke --rendering-driver vulkan --resolution 320x180 -- \
-		--frames=6 --out="$OUT/smoke_xr"
-	rc=$?
+	x_fail=""; cmp_out=""
+	for up in "" gsr; do
+		for run in part native; do
+			log="$OUT/smoke_xr_dynres_$run$up.log"
+			size=320x176; [ "$run$up" = native ] && size=240x132 # The views' own size without an upscaler.
+			launch_watched 900 300 "$log" "$BAD_XR|DYNRES (held|off)" "" env VK_ICD_FILENAMES=$ICD $([ $run = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
+				--path docs/bench/xr_smoke --rendering-driver vulkan --rendering-method mobile --resolution $size -- \
+				--frames=6 --$run=0.75 ${up:+--$up} --out="$OUT/smoke_xr_dynres_$run$up"
+			rc=$?
+			if [ $rc -ne 0 ] || grep -qE "$BAD_XR" "$log" || ! grep -q '^XR_SMOKE done' "$log"; then
+				x_fail="$x_fail $run$up(rc=$rc)"
+			fi
+		done
+		grep -q 'DYNRES forced scale' "$OUT/smoke_xr_dynres_part$up.log" || x_fail="$x_fail never_scaled$up"
+		cmp_out="$cmp_out
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_xr_dynres_part$up" "$OUT/smoke_xr_dynres_native$up" noglow glow ssao glass smaa dof skin --min-psnr 38)"
+	done
 	bench_restore docs/bench/xr_smoke
-	hits=$(grep -E "$BAD_XR" "$OUT/smoke_xr.log" | sort | uniq -c | sort -rn | head -12)
-	if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^XR_SMOKE done' "$OUT/smoke_xr.log"; then
-		echo "$hits"; result FAIL "smoke XR multiview (rc=$rc; see $OUT/smoke_xr.log)"
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' FAIL' && x_fail="$x_fail stills"
+	if [ -n "$x_fail" ]; then
+		result FAIL "smoke dynamic resolution in VR:$x_fail (see $OUT/smoke_xr_dynres_*.log)"
 	else
-		result PASS "smoke XR multiview ($(ls "$OUT"/smoke_xr_*.png 2>/dev/null | wc -l) stills, no uniform/texture errors)"
+		result PASS "smoke dynamic resolution in VR (14 stills against views of that size)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dynres_effects/project.godot ]; then
+	echo "== smoke: dynamic resolution with the engine's own compositor effects (Mobile, a part against buffers of that size)"
+	# (gas is run by hand: lavapipe's 16-bit floats are off here, see docs/bench/dynres_effects/main.gd)
+	bench_snapshot docs/bench/dynres_effects
+	e_fail=""
+	for run in part native full; do
+		log="$OUT/smoke_dynres_effects_$run.log"
+		case $run in
+			part) e_args="--part=0.75 --shots=none,dirt,flare,shafts,fluid" ;;
+			native) e_args="--native=0.75 --shots=none,dirt,flare,shafts,fluid" ;;
+			full) e_args="--native=1.0 --shots=none,dirt,flare" ;;
+		esac
+		launch_watched 900 300 "$log" "$BAD_XR|DYNRES (held|off)" "" env VK_ICD_FILENAMES=$ICD $([ $run = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
+			--path docs/bench/dynres_effects --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
+			$e_args --frames=20 --out="$OUT/smoke_dynres_effects_$run"
+		rc=$?
+		if grep -q "PhysX.*not declared\|Identifier \"PhysX" "$log"; then
+			e_fail=skip; break
+		fi
+		if [ $rc -ne 0 ] || grep -qE "$BAD_XR" "$log" || ! grep -q '^DYNRES_EFFECTS done' "$log"; then
+			e_fail="$e_fail $run(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/dynres_effects
+	if [ "$e_fail" = skip ]; then
+		result SKIP "smoke dynamic resolution with compositor effects (this build has no PhysX module)"
+	else
+		# The flare blurs in quarters of the full size, so it must match the full picture: the smaller buffers' own flare is
+		# wider (27.9 dB from it). The fluid's particles land a little differently each run.
+		cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_native" none shafts dirt --min-psnr 42)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_native" fluid --min-psnr 30)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_full" flare --min-psnr 32)"
+		echo "$cmp_out"
+		echo "$cmp_out" | grep -q ' FAIL' && e_fail="$e_fail stills"
+		if [ -n "$e_fail" ]; then
+			result FAIL "smoke dynamic resolution with compositor effects:$e_fail (see $OUT/smoke_dynres_effects_*.log)"
+		else
+			result PASS "smoke dynamic resolution with compositor effects (4 stills against buffers of that size, the flare against the full size)"
+		fi
 	fi
 fi
 
@@ -414,7 +537,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_snapshot docs/bench/mobile_smoke
 	m_fail=""
 	# SDFGI in its own launch: llvmpipe's optimiser darkens the Mobile SDFGI sun shadow, GALLIVM_PERF=nopt draws it right.
-	for run in "mobile|lit,fog,msaa,ssao|" "mobile|sdfgi|nopt" "forward_plus|lit,fog,msaa,ssao|" "forward_plus|sdfgi|nopt" "gl_compatibility|lit|"; do
+	for run in "mobile|lit,far,fog,mist,msaa,ssao,glass,cutout,hole,fading,skin,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "mobile|sdfgi,skygi|nopt" "forward_plus|lit,far,fog,mist,msaa,ssao,glass,cutout,hole,fading,skin,wire,ranges,near,formsnear,farform,formsfar,smoke,smokelocal,skyfog,dof,lens,night,canvas,layer,glow|" "forward_plus|sdfgi,skygi|nopt" "gl_compatibility|lit|"; do
 		IFS='|' read -r method shots perf <<<"$run"
 		name=smoke_mobile_${method}_${shots%%,*}
 		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
@@ -426,14 +549,244 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			echo "$hits"; m_fail="$m_fail $method:$shots(rc=$rc)"
 		fi
 	done
+	# Dynamic resolution: the render size's part against buffers of that size, with the features that read whole buffers.
+	for part in part native; do
+		launch_watched 900 300 "$OUT/smoke_mobile_dynres_$part.log" "$BAD_M|DYNRES held" "" env VK_ICD_FILENAMES=$ICD $([ $part = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
+			--path docs/bench/mobile_smoke --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
+			--shots=msaa,ssao,cutout,glow,screen,fxaa,smaa,dof,effect,lens,night,skin --$part=0.75 --out="$OUT/smoke_mobile_dynres_$part"
+		rc=$?
+		if [ $rc -ne 0 ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/smoke_mobile_dynres_$part.log"; then
+			m_fail="$m_fail dynres_$part(rc=$rc)"
+		fi
+	done
+	# Without kept shadow layers a lamp whose casters are all still must draw them again too when the camera changes forms.
+	launch_watched 900 300 "$OUT/smoke_mobile_uncached.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_smoke \
+		--rendering-driver vulkan --rendering-method mobile --resolution 320x180 --fixed-fps 30 -- --shots=near,formsnear,farform,formsfar --uncached --out="$OUT/smoke_mobile_uncached"
+	rc=$?
+	if [ $rc -ne 0 ] || ! grep -q '^MOBILE_SMOKE done' "$OUT/smoke_mobile_uncached.log"; then
+		m_fail="$m_fail uncached(rc=$rc)"
+	fi
+	# A compositor effect that doesn't say it supports dynamic resolution must hold the frame at the full size, and say so.
+	launch_watched 900 300 "$OUT/smoke_mobile_dynres_undeclared.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD BERLENGA_DYNRES_FORCE=0.75 xvfb-run -a "$GODOT" \
+		--path docs/bench/mobile_smoke --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
+		--shots=effect --part=0.75 --undeclared --out="$OUT/smoke_mobile_dynres_undeclared"
+	grep -q 'DYNRES held.*supports_dynamic_resolution' "$OUT/smoke_mobile_dynres_undeclared.log" || m_fail="$m_fail dynres_undeclared"
+	# A material that arrives while SSAO is on, and the casters of the lights' first kept shadow layers, have their
+	# pipelines compiled ahead, not at their first draw.
+	[ "$(grep -c 'pipelines compiled at draw time: 0$' "$OUT/smoke_mobile_mobile_lit.log")" = 2 ] || m_fail="$m_fail late_pipelines"
+	grep -q 'DYNRES forced scale' "$OUT/smoke_mobile_dynres_part.log" || m_fail="$m_fail dynres_never_scaled"
+	# The editor on an empty project: its grid draws after the sky, so the sky's radiance slice is bound before the whole map.
+	mkdir -p "$OUT/smoke_editor"
+	printf 'config_version=5\n[application]\nconfig/name="Empty"\n[rendering]\nrenderer/rendering_method="mobile"\n' >"$OUT/smoke_editor/project.godot"
+	launch_watched 600 300 "$OUT/smoke_mobile_editor.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --editor --path "$OUT/smoke_editor" \
+		--rendering-driver vulkan --rendering-method mobile --quit-after 150
+	rc=$?
+	if [ $rc -ne 0 ] || grep -qE "$BAD_M" "$OUT/smoke_mobile_editor.log"; then
+		m_fail="$m_fail editor(rc=$rc)"
+	fi
 	bench_restore docs/bench/mobile_smoke
-	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog msaa ssao sdfgi --min-psnr 26)
+	# Page requests come from what is seen: a draw that writes them is depth tested late, so a hidden surface runs too.
+	bench_snapshot docs/bench/phone_ground
+	launch_watched 900 300 "$OUT/smoke_mobile_pages.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD PAGE_FEEDBACK_DEBUG=1 xvfb-run -a "$GODOT" --path docs/bench/phone_ground \
+		--rendering-driver vulkan --rendering-method mobile --resolution 320x180 --fixed-fps 30 -- --cache=8 --hidden --out="$OUT/smoke_mobile_pages"
+	rc=$?
+	bench_restore docs/bench/phone_ground
+	asked=$(grep 'read back' "$OUT/smoke_mobile_pages.log" | tail -n1)
+	if [ $rc -ne 0 ] || ! grep -q '800000000000005:' <<<"$asked" || grep -q '800000000000007:' <<<"$asked"; then
+		m_fail="$m_fail page_requests(rc=$rc)"
+	fi
+	# Downloads larger than the staging memory: each byte back.
+	launch_watched 300 120 "$OUT/smoke_large_downloads.log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/large_downloads --rendering-driver vulkan -s main.gd
+	rc=$?
+	if [ $rc -ne 0 ] || ! grep -q 'LARGE_DOWNLOADS PASS' "$OUT/smoke_large_downloads.log"; then
+		m_fail="$m_fail large_downloads(rc=$rc)"
+	fi
+	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" lit fog mist msaa ssao glass sdfgi skygi glow --min-psnr 26)
+	# Shots where the two agree closely (42 dB and up). Before their fixes: far shadows gone 32 dB, lamps' kept shadows
+	# without the boxes that had been out of range 30, a stencil written by the depth prepass 27, smoke shadows moved 22,
+	# fog with half the sky's light 21, the sky read back twice as bright 15, no lens falloff 11, daylight colours at night 26,
+	# lamps' kept shadows of a plant's near and far forms together 23, a sky layer's alpha doubled 12, depth of field softening what is in focus 33.
+	cmp_out="$cmp_out
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" far cutout hole fading skin ranges skyfog skybake dof lens night canvas layer --min-psnr 38)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" smoke=smokelocal --min-psnr 30)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_mobile" formsnear=near formsfar=farform --min-psnr 36)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_forward_plus" "$OUT/smoke_mobile_forward_plus" formsnear=near formsfar=farform --min-psnr 36)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_uncached" "$OUT/smoke_mobile_uncached" formsnear=near formsfar=farform --min-psnr 36)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_mobile" "$OUT/smoke_mobile_forward_plus" wire smoke --min-psnr 28)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/smoke_mobile_dynres_native" msaa ssao cutout screen fxaa smaa dof effect lens night skin --min-psnr 38)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/smoke_mobile_dynres_native" glow --min-psnr 30)"
 	echo "$cmp_out"
 	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
 	if [ -n "$m_fail" ]; then
 		result FAIL "smoke Mobile renderer:$m_fail (see $OUT/smoke_mobile_*.log)"
 	else
-		result PASS "smoke Mobile renderer (5 stills against Forward+, Compatibility drew, no shader or graph errors)"
+		result PASS "smoke Mobile renderer (27 stills against Forward+ or their own reference, 12 at dynamic resolution, Compatibility drew, the editor opened, no shader or graph errors)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/sky_light/project.godot ]; then
+	echo "== smoke: light from the sky and from reflection probes (Mobile against Forward+)"
+	BAD_L='SCRIPT ERROR|Error compiling|undeclared identifier|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer|octmap)'
+	bench_snapshot docs/bench/sky_light
+	l_fail=""
+	for method in mobile forward_plus; do
+		log="$OUT/smoke_sky_light_$method.log"
+		launch_watched 900 300 "$log" "$BAD_L" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/sky_light \
+			--rendering-driver vulkan --rendering-method $method --resolution 480x270 --fixed-fps 30 -- --out="$OUT/smoke_sky_light_$method"
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_L" "$log" || ! grep -q '^SKY_LIGHT done' "$log"; then
+			l_fail="$l_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/sky_light
+	# Every shot agrees at 41 dB or more. With 10-bit maps that end at 2: sun 23, eye 20, probe 12; a sky layer's alpha in two
+	# bits 22; fog and clear coat with half the sky's light 24 and 30; rough metal without its second bounce 31 to 35.
+	cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_sky_light_mobile" "$OUT/smoke_sky_light_forward_plus" sun soft eye coat fog gold probe layer layer4 --min-psnr 38)"
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' FAIL' && l_fail="$l_fail stills"
+	if [ -n "$l_fail" ]; then
+		result FAIL "smoke light from the sky and reflection probes:$l_fail (see $OUT/smoke_sky_light_*.log)"
+	else
+		result PASS "smoke light from the sky and reflection probes (9 stills against Forward+)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_parity/project.godot ]; then
+	echo "== smoke: every material feature and light option (Mobile against Forward+)"
+	BAD_M='SCRIPT ERROR|Error compiling|undeclared identifier|compilation error|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer)'
+	bench_snapshot docs/bench/material_parity
+	m_fail=""
+	for method in mobile forward_plus; do
+		log="$OUT/smoke_material_parity_$method.log"
+		launch_watched 900 300 "$log" "$BAD_M" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/material_parity \
+			--rendering-driver vulkan --rendering-method $method --resolution 480x270 --fixed-fps 30 -- --out="$OUT/smoke_material_parity_$method"
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_M" "$log" || ! grep -q '^MATERIALS done' "$log"; then
+			m_fail="$m_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/material_parity
+	# Every shot agrees at 41 dB or more. Before: transmit and skin 18 (their shader did not compile on Mobile), aniso 34
+	# (metal brushed across bent the sky's reflection the wrong way), clouds 23 (full sun past the cloud shadow map).
+	cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_material_parity_mobile" "$OUT/smoke_material_parity_forward_plus" base aniso rim backlight coat normal height detail burley wrap toon triplanar ao emission vertex_lit transmit skin soft area projector sun_projector decal proximity clouds refraction alpha hash shadow_only fog height_fog adjust agx glow blur blur_skin blur_msaa blur_screen blur_fog --min-psnr 38)"
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' FAIL' && m_fail="$m_fail stills"
+	if [ -n "$m_fail" ]; then
+		result FAIL "smoke materials and light options:$m_fail (see $OUT/smoke_material_parity_*.log)"
+	else
+		result PASS "smoke materials and light options (38 stills against Forward+)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_parity/project.godot ]; then
+	echo "== smoke: hair, strands, HLOD impostors, see-through cards and weather haze, Mobile against Forward+ (lavapipe)"
+	bench_snapshot docs/bench/mobile_parity
+	p_fail=""
+	# clear: 23 Dec, Forward+ shaded see-through surfaces with the screen-space sun shadow of what is behind them (19.7 dB;
+	# 49.8 fixed). haze: Mobile without volumetric fog lost most of the rain haze; the bench checks the amount itself, and
+	# the pictures differ (Forward+ lights the air), so the still only has to be near.
+	# plants, grass: 24 Dec, their wind from the instance state pass; the same picture with it off, where every vertex works
+	# it out itself, and the pass has to have run. grass also holds --fixed-fps to one start: a launch that began a frame
+	# later drew the wind 1/30 s on, 36 dB from the others (docs/ideas/boot-splash-progress.md, Fixed rate).
+	# planted: 24 Dec, the leaves of trees, shrubs and bamboo planted by a field are their mesh's parts under a MultiMesh,
+	# which Mobile left out: bare branches. focus: the same with the sky out of focus, which Mobile blurred over every thin
+	# thing in front of it (23.5 dB).
+	for subject in hair:38 strands:32 impostor:38 clear:38 haze:20 plants:36 grass:34 planted:31 focus:28; do
+		name=${subject%%:*}
+		for method in mobile forward_plus; do
+			log="$OUT/smoke_parity_${method}_$name.log"
+			launch_watched 600 300 "$log" "$FATAL_RE" "" env BERLENGA_INSTANCE_STATE_STATS=1 VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
+				--rendering-driver vulkan --rendering-method $method --resolution 320x180 --fixed-fps 30 -- --subject=$name --out="$OUT/smoke_parity_${method}_$name.png"
+			rc=$?
+			if [ $rc -ne 0 ] || grep -qE 'SCRIPT ERROR|failed to compile' "$log" || ! grep -q '^MOBILE_PARITY done err=0' "$log"; then
+				p_fail="$p_fail $method:$name(rc=$rc)"
+			fi
+		done
+		cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_parity_mobile" "$OUT/smoke_parity_forward_plus" $name --min-psnr ${subject##*:})
+		echo "$cmp_out"
+		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail still_$name"
+	done
+	for run in plants:45 grass:45 planted:33; do
+		name=${run%%:*}
+		log="$OUT/smoke_parity_nostate_$name.log"
+		launch_watched 600 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
+			--rendering-driver vulkan --rendering-method mobile --resolution 320x180 --fixed-fps 30 -- --subject=$name --no-state --out="$OUT/smoke_parity_nostate_$name.png"
+		cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_parity_mobile" "$OUT/smoke_parity_nostate" $name --min-psnr ${run##*:})
+		echo "$cmp_out"
+		echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail state_off_$name"
+		grep -q '^INSTANCE_STATE jobs=[1-9]' "$OUT/smoke_parity_mobile_$name.log" || p_fail="$p_fail no_state_$name"
+	done
+	# Path traced grass, its blades' colour kept from the instance state against worked out in vertex(). 24 Dec: a merge
+	# kept no bitten share from the state, so every path traced blade lost its dark base (27 dB); raster doesn't read it.
+	for run in state vertex; do
+		log="$OUT/smoke_parity_pt_${run}_grass.log"
+		off=""; [ $run = vertex ] && off=--no-blade-state
+		launch_watched 900 300 "$log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/mobile_parity \
+			--rendering-driver vulkan --rendering-method forward_plus --resolution 160x90 --fixed-fps 30 -- --subject=grass --path-traced --frames=8 $off --out="$OUT/smoke_parity_pt_${run}_grass.png" &
+	done
+	wait
+	cmp_out=$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_parity_pt_state" "$OUT/smoke_parity_pt_vertex" grass --min-psnr 45)
+	echo "$cmp_out"
+	echo "$cmp_out" | grep -q ' PASS' || p_fail="$p_fail path_traced_grass"
+	bench_restore docs/bench/mobile_parity
+	if [ -n "$p_fail" ]; then
+		result FAIL "smoke Mobile parity:$p_fail (see $OUT/smoke_parity_*.log)"
+	else
+		result PASS "smoke Mobile parity (hair, strands, impostors, see-through cards, haze, plants, planted trees, also before a blurred sky, and grass as on Forward+; path traced grass the same from the state and without)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/crowds/states.tscn ]; then
+	echo "== smoke: animated crowds changed while on screen, on the three renderers (lavapipe)"
+	# 23 Dec: a figure with eight weights a vertex drew nothing on Forward+ and Mobile, and a playing crowd's lamp shadows
+	# stood still on Compatibility. Each case compares a crowd with its end state built afresh, or with skeletons.
+	BAD_C='SCRIPT ERROR|CROWD_STATE .* FAIL|Error compiling|failed to compile|Uniform set|Validation Error|Program crashed|Segmentation fault|Aborted|^ERROR:'
+	bench_snapshot docs/bench/crowds
+	c_fail=""
+	for method in mobile forward_plus gl_compatibility; do
+		log="$OUT/smoke_crowds_$method.log"
+		driver=vulkan; [ "$method" = gl_compatibility ] && driver=opengl3
+		launch_watched 900 300 "$log" "$BAD_C" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --audio-driver Dummy --path docs/bench/crowds \
+			--rendering-driver $driver --rendering-method $method --resolution 480x270 --fixed-fps 30 states.tscn
+		rc=$?
+		hits=$(grep -E "$BAD_C" "$log" | sort | uniq -c | sort -rn | head -12)
+		if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^CROWD_STATES done' "$log"; then
+			echo "$hits"; c_fail="$c_fail $method(rc=$rc)"
+		fi
+	done
+	bench_restore docs/bench/crowds
+	if [ -n "$c_fail" ]; then
+		result FAIL "smoke animated crowds:$c_fail (see $OUT/smoke_crowds_*.log)"
+	else
+		result PASS "smoke animated crowds ($(grep -c 'CROWD_STATE .* PASS' "$OUT/smoke_crowds_mobile.log") cases on each of the three renderers)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/raster_switches/project.godot ]; then
+	echo "== smoke: raster speed-ups leave the picture alone, on against off (lavapipe)"
+	# 23 Dec: kept sun shadows outlived a changed material, mesh or camera distance; the GPU culls and the visibility
+	# resolve cut what a material moves out of its box; contact shadows covered open ground in an orthographic view; the
+	# grass blades no cull had thinned were widened all the same; the camera cut-out's globals, set every frame, redrew
+	# the kept shadow of all it cuts; no lamp reached the last pixel row of some picture heights; leaves lit from behind
+	# got a contact shadow from themselves. Each scene is drawn with its switches off and on.
+	r_fail=""
+	# A runner's own Python has neither (the pictures are compared with them).
+	python3 -c "import numpy, PIL" 2>/dev/null || python3 -m pip install --quiet numpy==2.5.5 pillow==13.0.0
+	for run in "changes|sun_cache|45|--changes --shots=116,124,132,140,148,156,164,172,180,188" "cutout|sun_cache|60|--cutout --shots=100,130" "edges|clusters|60|--edges --shots=20" \
+		"lifted|clusters,multimesh_culling,occlusion|50|--lifted --shots=20" "bare|contact_shadows|60|--bare --shots=20" "backlit|contact_shadows|60|--backlit --shots=20" \
+		"cases|visibility_resolve,resolve_and_software,prepass_compute_raster|60|--cases --shots=20" "displaced|visibility_resolve,visibility_resolve_multimesh,prepass_compute_raster|50|--displaced --shots=20" \
+		"blades|shadow_thinning,multimesh_culling|50|--blades=small --shots=20"; do
+		IFS='|' read -r name switches least bench_args <<<"$run"
+		# shellcheck disable=SC2086 # the bench's arguments
+		if ! VK_ICD_FILENAMES=$ICD python3 tools/raster_switches.py --godot "$GODOT" --out "$OUT/raster_$name" --jobs 2 --timeout 600 \
+			--only "$switches" --min "$least" -- $bench_args; then
+			r_fail="$r_fail $name"
+		fi
+	done
+	if [ -n "$r_fail" ]; then
+		result FAIL "smoke raster speed-ups:$r_fail (see $OUT/raster_*/)"
+	else
+		result PASS "smoke raster speed-ups (9 scenes the same with each speed-up on and off)"
 	fi
 fi
 
@@ -444,33 +797,105 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 23 Dec (4090): kept GPU record jobs lost their BLAS addresses when compaction moved a BLAS, with an error a job.
 	# Lavapipe moves none by itself (no BLAS gets smaller): RD_BLAS_COMPACTION_MOVE_ALL forces it. Any error fails.
 	# 23 Dec: mesh parts under MultiMesh records keep slots (parts), and a mesh edited in place (mixed) or a cage that lands
-	# (cages) writes only its own slots again.
-	# A launch each, the scenes at once.
+	# (cages) writes only its own slots again. A pause in path tracing (cages) freed the cages of slots just kept, and
+	# a cage that went left the other kept slots reading its place in the shared tables: crashes.
+	# Mesh instances that only moved have their slots moved in place (moving).
+	# lods: mesh instances with levels of detail keep slots until the camera takes them past a switch. A level too long kept
+	# barely shows at this size, so the run with slots compares every kept slot with a fresh one (RT_PERSISTENT_MISMATCH).
+	# shaped: mesh instances whose vertex() makes their shape keep slots while they keep their capture; the same check.
+	# parts also holds a plant traced as one BLAS (merge_plant_parts, on) against an instance a part (off): exactly, and
+	# resting and swaying plants must both have been.
+	# rest: grass tiles at rest, each as one BLAS against an instance a blade (grass_patches). A blade edge may round to the
+	# other side of a ray; more than that is a fault, and so is a run that made no patch.
+	# walk: the same tiles with blades that turn to the camera, which walks past them. 23 Dec: every step replaced every
+	# tile's records, so a grass field went back to an instance a blade whenever the player moved. From "walking" to
+	# "walked" no tile may, and patches must be baked anew.
+	# 24 Dec (4090, the valley at a player's height): copies without colours or custom data read a word of the record
+	# table nobody writes, once a tet cage was animated in the same frame (bare). The table is filled with garbage first.
+	# fall: copies that move every frame, as falling leaves, entered by the GPU record pass (on) against one by one (off).
+	# Picture and motion vectors must be the same to the bit, and none may be left to the CPU.
+	# A launch each, PMM_AT_ONCE at a time: each takes up to 2 GB. 24 Dec: with all of them at once GitHub shut the runner
+	# (16 GB) down here, after 100 minutes and without a word on why.
+	# So the lowest free memory is printed as it falls: a runner that dies can't print it at the end.
+	PMM_AT_ONCE=3
 	BAD_PMM="^ERROR:|SCRIPT ERROR|SHADER ERROR|RT_PERSISTENT_MISMATCH|$FATAL_RE"
 	bench_snapshot docs/bench/persistent_mm
 	timeout 600 xvfb-run -a "$GODOT" --headless --path docs/bench/persistent_mm --import > "$OUT/smoke_persistent_import.log" 2>&1
+	pmm_args() { # scene, off or on
+		case $1 in
+			rest | walk | cut | views) echo "--scene=$1 --patches=$2" ;;
+			kept) echo "--scene=rest --keep=$2" ;; # What a blade's record keeps for its hits.
+			parts) echo "--scene=parts --slots=$2 --plants=$2" ;;
+			fall) echo "--scene=moving --fall --motion --groups=16 --gpu-records=$2" ;;
+			*) echo "--scene=$1 --slots=$2" ;;
+		esac
+	}
+	( low=999999
+		while sleep 1; do
+			free_mb=$(awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)
+			[ "$free_mb" -lt $((low - 500)) ] && low=$free_mb && echo "memory left: $low MB"
+		done ) &
+	memory_pid=$!
+	disown $memory_pid # Not one of the launches counted and waited for below.
 	p_fail=""
 	for slots in off on; do
-		pids=""
-		for scene in mixed cages parts; do
+		for scene in mixed cages bare parts lods shaped moving fall rest kept walk cut views; do
+			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
+			validate=0; [[ $scene =~ ^(lods|shaped)$ ]] && [ $slots = on ] && validate=1
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
-			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
-				--scene=$scene --slots=$slots --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
-			pids="$pids $!"
+			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_PERSISTENT_VALIDATE=$validate BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
+				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
 		done
-		wait $pids
+		wait
 	done
+	kill $memory_pid
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages parts; do
+	for scene in mixed cages bare parts lods shaped moving fall rest kept walk cut views; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"
+		if [ $scene = walk ]; then
+			walked=$(sed -n '/^PERSISTENT_MM walking/,/^PERSISTENT_MM walked/p' "$OUT/smoke_persistent_walk_on.log" | grep '^RT_GRASS_PATCHES')
+			if ! echo "$walked" | grep -qE 'baked [1-9]' || echo "$walked" | grep -qvE 'tiles [1-9][0-9]* with [0-9]+ blades as one instance each, tiles 0 with 0 blades'; then
+				echo "$walked" | head -3; p_fail="$p_fail walk:blade by blade"
+			fi
+		fi
+		if [ $scene = views ]; then
+			# At most two bakes a tile: one that compacts it once the views have stood still, never one for the other view.
+			baked=$(sed -n '/^PERSISTENT_MM watching/,/^PERSISTENT_MM watched/p' "$OUT/smoke_persistent_views_on.log" | grep -oE 'patches baked [1-9]' | wc -l)
+			[ "$baked" -le 2 ] || p_fail="$p_fail views:baked for each view in turn"
+		fi
+		if [ $scene = parts ] && ! grep -qE '^RT_PLANT_BLAS a frame: [1-9][0-9]* entries \([1-9]' "$OUT/smoke_persistent_parts_on.log"; then
+			p_fail="$p_fail parts:no plant as one BLAS"
+		fi
+		if [ $scene = fall ] && ! grep '^RT_TLAS_ROWS persistent=' "$OUT/smoke_persistent_fall_on.log" | tail -1 | grep -qE 'cpu_copies_by_reason other=0 .*moving=0 '; then
+			p_fail="$p_fail fall:copies entered by the CPU"
+		fi
+		if [[ $scene =~ ^(rest|walk|cut|views)$ ]]; then
+			px=$(echo "$line" | grep -oE '[0-9]+$')
+			[ -n "$px" ] && [ "$px" -le 16 ] && grep -qE '^RT_GRASS_PATCHES a frame: tiles [1-9]' "$OUT/smoke_persistent_${scene}_on.log" && continue
+		fi
 		echo "$line" | grep -q 'differing_pixels=0$' || p_fail="$p_fail $scene:$(echo "${line:-no still}" | grep -oE 'differing_pixels=[0-9]+|no still')"
 	done
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
 	else
-		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, mesh parts, moved BLASes: slots on = off, 0 px, no errors)"
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, copies without instance data, mesh parts, meshes with levels of detail, captured meshes, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/plant_pose/project.godot ]; then
+	echo "== smoke: plants in wind, raster against path traced (lavapipe)"
+	# 24 Dec: past the capture memory budget a bamboo's culms bent and its leaf sprays stood still beside them.
+	bench_snapshot docs/bench/plant_pose
+	timeout 1500 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/plant_pose --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 -- --out="$OUT" > "$OUT/smoke_plant_pose.log" 2>&1
+	timeout 600 env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/plant_pose --audio-driver Dummy --rendering-driver vulkan --resolution 320x180 --fixed-fps 30 -- --many=5 >> "$OUT/smoke_plant_pose.log" 2>&1
+	bench_restore docs/bench/plant_pose
+	grep '^POSE pt' "$OUT/smoke_plant_pose.log"
+	if grep -q '^POSE PASS' "$OUT/smoke_plant_pose.log" && grep -q '^POSE MANY done' "$OUT/smoke_plant_pose.log" && ! grep -qE "^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE" "$OUT/smoke_plant_pose.log"; then
+		result PASS "smoke plants in wind (culms and leaf sprays where raster has them, captured and caged, with and without slots)"
+	else
+		result FAIL "smoke plants in wind (see $OUT/smoke_plant_pose.log and pt_*.png there)"
 	fi
 fi
 
@@ -479,13 +904,32 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# 21 Dec: tm_ov_snow's call missed the scans' new relief argument; any terrain with a snow scan failed to compile, and
 	# only the 4090 prep found it. Every overlay's function is now generated and called here.
 	BAD_TM='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
-	launch_watched 600 300 "$OUT/smoke_terrain_shader.log" "$BAD_TM" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/terrain_shader_smoke --rendering-driver vulkan --resolution 64x64 -- --frames=5
+	launch_watched 600 300 "$OUT/smoke_terrain_shader.log" "$BAD_TM" "" env GALLIVM_PERF=nopt VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/terrain_shader_smoke --rendering-driver vulkan --resolution 64x64 -- --frames=5
 	rc=$?
 	hits=$(grep -E "$BAD_TM" "$OUT/smoke_terrain_shader.log" | sort | uniq -c | sort -rn | head -8)
 	if [ $rc -ne 0 ] || [ -n "$hits" ] || ! grep -q '^TERRAIN_SHADER_SMOKE done' "$OUT/smoke_terrain_shader.log"; then
 		echo "$hits"; result FAIL "smoke terrain shader overlays (rc=$rc; see $OUT/smoke_terrain_shader.log)"
 	else
 		result PASS "smoke terrain shader overlays (every overlay scan compiles)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/color_split/project.godot ]; then
+	echo "== smoke: two materials sharing an instance's pixels, and region gates (lavapipe)"
+	BAD_CS='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
+	cs_fail=""
+	for extra in "" "--stencil" "--diced"; do
+		log="$OUT/smoke_color_split$extra.log"
+		launch_watched 300 200 "$log" "$BAD_CS" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/color_split --rendering-driver vulkan --resolution 160x80 -- $extra
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_CS" "$log" || ! grep -q '^COLOR_SPLIT done wrong=0' "$log"; then
+			grep -E "$BAD_CS|WRONG" "$log" | head -8; cs_fail="$cs_fail color_split$extra(rc=$rc)"
+		fi
+	done
+	if [ -n "$cs_fail" ]; then
+		result FAIL "smoke color split and region gates:$cs_fail (see $OUT/smoke_color_split*.log)"
+	else
+		result PASS "smoke color split and region gates (each pixel drawn by its own material)"
 	fi
 fi
 
@@ -552,12 +996,20 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		if [ $rc -ne 0 ] || ! python3 tools/dice_fade_gate.py "$OUT/dice_fade_$d" "$log" $([ $d = pt ] && echo --noisy); then
 			f_fail="$f_fail $d(rc=$rc)"
 		fi
+		# An eye nearer to the ground than the relief is high, once inside the raised surface (23 Dec).
+		log="$OUT/smoke_dice_over_$d.log"
+		launch_watched 600 300 "$log" 'SCRIPT ERROR|SHADER ERROR|Program crashed|Segmentation fault|Aborted' "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/dice \
+			--rendering-driver vulkan --audio-driver Dummy --fixed-fps 30 --resolution 480x270 -- --coarse --bound --over=0.15 --frames=24 $([ $d = pt ] && echo --pt) --out="$OUT/dice_over_$d.png"
+		rc=$?
+		if [ $rc -ne 0 ] || ! grep -q OVER_CHECK "$log"; then
+			f_fail="$f_fail over_$d(rc=$rc)"
+		fi
 	done
 	bench_restore docs/bench/dice
 	if [ -n "$f_fail" ]; then
-		result FAIL "smoke displacement fade$f_fail (see $OUT/smoke_dice_fade_*.log, $OUT/dice_fade_*.png)"
+		result FAIL "smoke displacement fade$f_fail (see $OUT/smoke_dice_{fade,over}_*.log, $OUT/dice_{fade,over}_*.png)"
 	else
-		result PASS "smoke displacement fade (far relief is not diced, near relief unchanged)"
+		result PASS "smoke displacement fade (far relief is not diced, near relief unchanged, the eye stays out of it)"
 	fi
 fi
 
@@ -583,6 +1035,82 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		result FAIL "smoke material switches:$s_fail (see $OUT/smoke_switches_*.log)"
 	else
 		result PASS "smoke material switches ($(grep -o 'switches=[0-9]*' "$OUT/smoke_switches_forward_plus.log") on 3 renderers)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pairing/project.godot ]; then
+	echo "== smoke: moving objects paired with lights, probes and decals, against brute force (lavapipe)"
+	# BERLENGA_PAIR_VALIDATE prints PAIR_MISMATCH for a pair missed or kept too long.
+	BAD_PAIR="^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE"
+	bench_snapshot docs/bench/pairing
+	g_fail=""
+	for method in forward_plus mobile; do
+		log="$OUT/smoke_pairing_$method.log"
+		launch_watched 600 300 "$log" "$BAD_PAIR" "" env VK_ICD_FILENAMES=$ICD BERLENGA_PAIR_VALIDATE=1 xvfb-run -a "$GODOT" --path docs/bench/pairing \
+			--audio-driver Dummy --rendering-driver vulkan --rendering-method $method --fixed-fps 30 --resolution 64x36
+		rc=$?
+		grep -E "$BAD_PAIR" "$log" | sort | uniq -c | sort -rn | head -4
+		{ [ $rc -eq 0 ] && grep -q '^PAIRING done' "$log" && grep -q '^PAIR_VALIDATE' "$log"; } || g_fail="$g_fail $method(rc=$rc)"
+	done
+	bench_restore docs/bench/pairing
+	if [ -n "$g_fail" ]; then
+		result FAIL "smoke pairing:$g_fail (see $OUT/smoke_pairing_*.log)"
+	else
+		result PASS "smoke pairing (every pair as brute force finds it, on 2 renderers)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pending_hit_groups/project.godot ]; then
+	echo "== smoke: surfaces whose path tracing hit group is still compiling (lavapipe)"
+	# 23 Dec (4090): a coat with a shader of its own was plain white in a still taken while its hit group was linking.
+	BAD_P="^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE"
+	bench_snapshot docs/bench/pending_hit_groups
+	h_fail=""
+	# Then: fog switched off asks for another pipeline, and the frames until it is built were drawn raster (54 s there).
+	for run in own all fog; do
+		log="$OUT/smoke_pending_hit_groups_$run.log"
+		skip=""; args="--out=$OUT/smoke_pending_hit_groups.png"
+		[ $run = all ] && skip=all && args="--compare=$OUT/smoke_pending_hit_groups.png"
+		[ $run = fog ] && args="--fog"
+		launch_watched 900 600 "$log" "$BAD_P" "" env VK_ICD_FILENAMES=$ICD BERLENGA_RT_SKIP_HIT_GROUPS=$skip xvfb-run -a "$GODOT" --path docs/bench/pending_hit_groups \
+			--audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 320x64 -- "$args"
+		rc=$?
+		grep '^pending_hit_groups' "$log"
+		{ [ $rc -eq 0 ] && grep -q '^PENDING_HIT_GROUPS done PASS' "$log"; } || h_fail="$h_fail $run(rc=$rc)"
+		[ $run = own ] || grep -q '^pending_hit_groups' "$log" || h_fail="$h_fail $run:nothing_compared"
+	done
+	bench_restore docs/bench/pending_hit_groups
+	if [ -n "$h_fail" ]; then
+		result FAIL "smoke pending hit groups:$h_fail (see $OUT/smoke_pending_hit_groups_*.log)"
+	else
+		result PASS "smoke pending hit groups (the stand-in keeps each surface's look, and tracing goes on when fog goes)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pipeline_precompile/project.godot ]; then
+	echo "== smoke: a first launch builds the project's path tracing pipeline list at start-up (lavapipe)"
+	BAD_L="^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE"
+	bench_snapshot docs/bench/pipeline_precompile
+	l_fail=""
+	rm -rf "$OUT/pipeline_list"; mkdir -p "$OUT/pipeline_list"
+	for run in record age first; do
+		log="$OUT/smoke_pipeline_list_$run.log"
+		engine_arg="--verbose"; args="--list-check"; want='^PRECOMPILE_LIST built_at_start=1 .* PASS'
+		[ $run = record ] && engine_arg="--record-pathtracing-pipelines" && args="--frames=12" && want="^PT_PIPELINE recorded to .* [1-9][0-9]* variants, 2 materials"
+		[ $run = age ] && args="--list-age" && want='^PRECOMPILE_LIST aged'
+		# A user folder of its own for each launch: nothing recorded by the one before.
+		launch_watched 900 600 "$log" "$BAD_L" "" env VK_ICD_FILENAMES=$ICD XDG_DATA_HOME="$OUT/pipeline_list/$run" xvfb-run -a "$GODOT" --path docs/bench/pipeline_precompile \
+			--audio-driver Dummy --rendering-driver vulkan --resolution 160x90 $engine_arg -- --cpu=1 --materials=2 "--list=$OUT/pipeline_list/list.bin" $args
+		rc=$?
+		{ [ $rc -eq 0 ] && grep -qE "$want" "$log"; } || l_fail="$l_fail $run(rc=$rc)"
+	done
+	grep -E '^PRECOMPILE_LIST|^PT_PIPELINE project list' "$OUT/smoke_pipeline_list_first.log"
+	grep -q '2 materials built at start-up, 1 no longer compile' "$OUT/smoke_pipeline_list_first.log" || l_fail="$l_fail first:outdated_shader"
+	bench_restore docs/bench/pipeline_precompile
+	if [ -n "$l_fail" ]; then
+		result FAIL "smoke pipeline list:$l_fail (see $OUT/smoke_pipeline_list_*.log)"
+	else
+		result PASS "smoke pipeline list (recorded, aged, then all built before the scene needs it)"
 	fi
 fi
 
@@ -673,7 +1201,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	probe="$OUT/.class_probe.gd"
 	printf 'extends SceneTree\nfunc _init():\n\tprint("HAS_PHYSX ", ClassDB.class_exists("PhysXRiver3D"))\n\tquit()\n' >"$probe"
 	HAS_PHYSX=$(timeout 120 "$GODOT" --headless --script "$probe" 2>/dev/null | grep -m1 '^HAS_PHYSX' | cut -d' ' -f2)
-	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test]
+	# BENCH_TEST: the main scene's own arguments, where they are not --test.
+	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test] [another argument beside --test]
 		local name=$1 tag=$2 proj=$3 gpu=$4 script=${5:-} rc log="$OUT/test_$1.log"
 		[ -f "$proj/project.godot" ] || { result SKIP "tests $name (no $proj on this tree)"; return; }
 		if [ "$gpu" = 1 ] && [ -z "${ICD:-}" ]; then result SKIP "tests $name (no lavapipe)"; return; fi
@@ -683,12 +1212,14 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 		fi
 		echo "== tests: $name"
 		bench_snapshot "$proj"
-		if [ "$gpu" = 1 ]; then
-			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" --path "$proj" -- --test
+		if [ "$gpu" = 1 ] && [ -n "$script" ]; then
+			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" --rendering-driver vulkan --resolution 64x64 --path "$proj" --script "$script"
+		elif [ "$gpu" = 1 ]; then
+			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" --path "$proj" -- ${BENCH_TEST:---test}
 		elif [ -n "$script" ]; then
 			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" --script "$script"
 		else
-			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" -- --test
+			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" -- --test ${6:+"$6"}
 		fi
 		rc=$?
 		bench_restore "$proj"
@@ -709,10 +1240,44 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	if [ -f "$OUT/test_material_updates.log" ]; then
 		if gate=$(python3 tools/material_updates_gate.py "$OUT/test_material_updates.log"); then result PASS "$gate"; else result FAIL "$gate"; fi
 	fi
+	# Large materials with a new value every frame, path traced: their buffers are written again after the frames in
+	# flight (24 Dec).
+	BENCH_TEST="--test --pt --wide --materials=40" run_suite material_updates_pt MATERIALS docs/bench/material_updates 1
+	# A drawn material given another shader during play: no long frame, and no frame with a wrong picture.
+	run_suite shader_replacement SHADERSWAP docs/bench/shader_replacement 1
+	# Meshes made on 32 worker threads at once, whatever this machine has (a plant set loading from the world cache):
+	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
+	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1
 	run_suite vegetation VEG docs/bench/vegetation 1
+	# Surveyed trees are drawn once where the streamed ones pass to the far ones, whoever moves (24 Dec).
+	BENCH_TEST="--forest --test --res=160x90" run_suite survey_forest SURVEY_FOREST docs/bench/survey_terrain 1
+	BENCH_TEST="--forest --test --no-tail --res=160x90" run_suite survey_forest_no_tail SURVEY_FOREST docs/bench/survey_terrain 1
 	run_suite grass GRASS docs/bench/grass 0
+	run_suite mist MIST docs/bench/mist 0
+	# Trees under snow, ice and avalanches: a change to the branches' stiffness on 1 December left them nearly rigid under
+	# snow, and nothing ran these until 23 December.
+	for load in snow glaze avalanche; do
+		BENCH_TEST="--raster --storm --$load-test" run_suite trees_$load STORM docs/bench/trees 1
+	done
 	run_suite landscape_edits EDITS docs/bench/landscape_edits 0 edits_test.gd
 	run_suite landscape_follow FOLLOW docs/bench/landscape_edits 0 follow_test.gd
+	run_suite patch_tiles PATCH_TILES docs/bench/landscape_edits 1 patch_tiles_test.gd
+	run_suite relief_walk RELIEF_WALK docs/bench/landscape_edits 0 relief_walk_test.gd
+	run_suite landscape_quality QUALITY docs/bench/landscape_edits 0 quality_test.gd
+	run_suite ground_walk WALK_CELLS docs/bench/ground 0 walk_cells_test.gd
+	# Snow keeps the cliff kit's recess and hears of its changes: one it misses stays wrong for good.
+	run_suite snow_recess SNOW_RECESS docs/bench/snow 0 recess_test.gd
+	run_suite hlod HLOD docs/bench/hlod 0 test.gd
+	# Cloth asks about its points in runs: a collider that only a few points reach must still stop them.
+	run_suite cloth_touch TOUCH docs/bench/cloth_touch 0 touch_test.gd
+	# Only a frame's last step writes the drawn cloth: one that stops before it must not keep an older picture.
+	run_suite cloth_stop STOP docs/bench/cloth_touch 0 stop_test.gd
+	# Falling leaves fly four at a time: each still falls, leans and glides as one alone was measured to.
+	run_suite leaf_steps LEAVES docs/bench/leaf_steps 0 step_test.gd
+	# Rivers refuse places outside their reach unsearched: none of their own water among them.
+	run_suite river_reach REACH docs/bench/river 0 reach_test.gd
+	# Trees a storm broke grew whole again past the wind's range (23 Dec).
+	run_suite storm STORM docs/bench/trees 0 "" --storm
 fi
 
 # GPU lifetime (14 Dec): RenderingDevice prints "RD lifetime:" when a resource is queued for disposal on a frame after

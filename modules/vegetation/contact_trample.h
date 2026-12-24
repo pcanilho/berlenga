@@ -47,11 +47,11 @@ class ContactTrample {
 	LocalVector<Vector2> bend;
 	Vector2i origin;
 	bool active = false;
+	float reach_top = 0.0f; // The plants' height given to step().
 	bool published = false;
 	HashMap<ObjectID, Vector3> last;
 	WaterCurrentBend current;
 	Ref<Image> image;
-	Ref<ImageTexture> texture;
 	LocalVector<Vector2> sent; // bend as last uploaded (motion bounds: the plants it changes redraw their shadows)
 	Vector2i sent_origin;
 	SceneTree *tree = nullptr;
@@ -119,31 +119,31 @@ class ContactTrample {
 	}
 
 	void _upload() {
-		RenderingServer *rs = RenderingServer::get_singleton();
 		Rect2 dirty;
-		if (tree && VegetationMotionBound::bend_map_changed(bend, origin, res, size / res, sent, sent_origin, dirty)) {
+		const bool moved = sent_origin != origin;
+		const bool changed = VegetationMotionBound::bend_map_changed(bend, origin, res, size / res, sent, sent_origin, dirty);
+		if (changed && tree) {
 			VegetationMotionBound::bump_pressable_in(tree, dirty.grow(2.0f)); // a bent plant reaches past its root
 		}
-		Vector<uint8_t> data;
-		data.resize(res * res * 4);
-		uint16_t *w = (uint16_t *)data.ptrw();
-		for (int i = 0; i < res * res; i++) {
-			w[i * 2 + 0] = Math::make_half_float(bend[i].x);
-			w[i * 2 + 1] = Math::make_half_float(bend[i].y);
-		}
-		if (image.is_valid() && image->get_width() == res) {
-			image->set_data(res, res, false, Image::FORMAT_RGH, data);
-		} else {
-			image = Image::create_from_data(res, res, false, Image::FORMAT_RGH, data);
-		}
-		if (texture.is_valid() && texture->get_width() == res) {
-			texture->update(image);
-		} else {
-			texture = ImageTexture::create_from_image(image);
+		// The texture is sent only when it differs: a steady current keeps the field active without changing it. A map that
+		// moved holds the same prints in other texels.
+		const bool send = changed || moved || image.is_null() || image->get_width() != res;
+		if (send) {
+			Vector<uint8_t> data;
+			data.resize(res * res * 4);
+			uint16_t *w = (uint16_t *)data.ptrw();
+			for (int i = 0; i < res * res; i++) {
+				w[i * 2 + 0] = Math::make_half_float(bend[i].x);
+				w[i * 2 + 1] = Math::make_half_float(bend[i].y);
+			}
+			if (image.is_valid() && image->get_width() == res) {
+				image->set_data(res, res, false, Image::FORMAT_RGH, data);
+			} else {
+				image = Image::create_from_data(res, res, false, Image::FORMAT_RGH, data);
+			}
 		}
 		const float texel = size / res;
-		rs->global_shader_parameter_set("grass_trample_map", texture->get_rid());
-		rs->global_shader_parameter_set("grass_trample_rect", Vector4(origin.x * texel, origin.y * texel, size, size));
+		VegetationMotionBound::publish_bend_map(this, reach_top, image, Vector4(origin.x * texel, origin.y * texel, size, size), VegetationMotionBound::bend_map_live_rect(bend, origin, res, texel), send);
 		published = true;
 	}
 
@@ -155,18 +155,15 @@ public:
 		if (!p_tree || p_delta <= 0.0) {
 			return;
 		}
+		reach_top = p_top;
 		_recenter(p_center);
 		if (active) {
 			const float keep = recovery > 0.0f ? Math::pow(0.5f, float(p_delta) / recovery) : 0.0f;
 			float largest = 0.0f;
 			for (Vector2 &b : bend) {
-				b *= keep;
-				largest = MAX(largest, b.length_squared());
+				largest = MAX(largest, VegetationMotionBound::bend_relax(b, keep));
 			}
-			if (largest < 1e-6f) {
-				for (Vector2 &b : bend) {
-					b = Vector2();
-				}
+			if (largest <= 0.0f) {
 				active = false;
 				_upload();
 			}
@@ -214,10 +211,7 @@ public:
 	// Gives the globals back (another field took over, or this one leaves).
 	void release() {
 		if (published) {
-			RenderingServer *rs = RenderingServer::get_singleton();
-			if (rs) {
-				rs->global_shader_parameter_set("grass_trample_rect", Vector4());
-			}
+			VegetationMotionBound::retract_bend_map(this);
 			published = false;
 		}
 		bend.clear();

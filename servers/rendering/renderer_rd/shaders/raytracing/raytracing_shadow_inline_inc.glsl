@@ -42,7 +42,7 @@ vec3 rt_inline_shadow_payload_round(vec3 p_transmittance) {
 // The gathered candidates (rt_shadow_call.candidates[0, p_count)) decided by their hit groups' shadow callables: one
 // call per hit group, for all of its candidates (a mask, no reordering). True when one blocks the ray; p_transmittance
 // is the light the rest let through. Transmittance multiplies, so the order does not matter.
-bool rt_inline_shadow_call_batch(uint p_count, inout vec3 p_transmittance) {
+bool rt_inline_shadow_call_batch(uint p_count, uint p_thin_share_code, inout vec3 p_transmittance) {
 	uint pending = (1u << p_count) - 1u;
 	while (pending != 0u) {
 		const uint sbt_record = rt_shadow_call.candidates[findLSB(pending)].sbt_record;
@@ -55,6 +55,7 @@ bool rt_inline_shadow_call_batch(uint p_count, inout vec3 p_transmittance) {
 		pending &= ~mask;
 		rt_shadow_call.mask = mask;
 		rt_shadow_call.throughput = p_transmittance;
+		rt_shadow_call.flags = p_thin_share_code << RT_SHADOW_CALL_SHARE_SHIFT;
 		executeCallableEXT(sbt_record, 1);
 		p_transmittance = rt_shadow_call.throughput;
 		if (rt_shadow_call.flags == RT_SHADOW_CALL_ACCEPT) {
@@ -67,8 +68,11 @@ bool rt_inline_shadow_call_batch(uint p_count, inout vec3 p_transmittance) {
 
 // The colored light that reaches t_max along the ray (0 behind an opaque caster) in r_transmittance. False
 // when a candidate needs a pipeline shader: r_transmittance is then undefined and the caller traces the ray.
-bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_min, float p_t_max, uint p_mask, out vec3 r_transmittance) {
+bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_min, float p_t_max, uint p_mask, bool p_thin_filters, out vec3 r_transmittance) {
 	vec3 transmittance = vec3(1.0);
+	const uint thin_share_code = rt_thin_shadow_share_code(p_thin_filters);
+	const float thin_share = rt_thin_shadow_share_decode(thin_share_code);
+	bool thin_passed = false; // A thin caster was filtered through (one that stops the ray ends it dark anyway).
 	bool needs_pipeline = false;
 	const bool shadow_transmission = RT_SHADOW_QUERY_TRANSMISSION;
 	const bool shadow_back_lighting = RT_SHADOW_QUERY_BACK_LIGHTING;
@@ -85,11 +89,12 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 	// shadow traversal (RT_SHADOW_OPACITY_RAY_FLAGS); every other candidate comes back here. Without it all do, and
 	// an opaque one ends the query on its first return (TerminateOnFirstHit).
 	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | RT_SHADOW_OPACITY_RAY_FLAGS, p_mask, p_origin, p_t_min, p_direction, p_t_max);
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | (p_thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags(), p_mask, p_origin, p_t_min, p_direction, p_t_max);
 #if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
 	uint gathered = 0u; // Custom hit group candidates waiting in rt_shadow_call.candidates.
 	rt_shadow_call.ray_origin = p_origin;
 	rt_shadow_call.ray_direction = p_direction;
+	rt_shadow_call.ray_flags = rt_shadow_input_flags;
 #endif
 
 	while (rayQueryProceedEXT(rq)) {
@@ -108,17 +113,19 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			rayQueryConfirmIntersectionEXT(rq); // Ordinary opaque caster: the any-hit accepts it at once.
 			continue;
 		}
-		const uint sbt_record = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(rq, false);
+		thin_passed = thin_passed || rt_is_thin_caster(entry_flags);
+		// The hit record a traced ray would take.
+		const uint sbt_record = rayQueryGetIntersectionInstanceShaderBindingTableRecordOffsetEXT(rq, false) + RT_SBT_STRIDE * uint(rayQueryGetIntersectionGeometryIndexEXT(rq, false));
 		// A custom shader whose cut-out is the albedo's (render_mode rt_opacity_albedo) and that nothing else lets
 		// light through: hit group 0's alpha test below, against its own threshold, instead of its callable.
 		float scissor_threshold = 0.5;
 		bool albedo_opacity = false;
-		if (sbt_record != 0u && alpha_scissor && !transparent) {
+		if (sbt_record >= RT_SBT_DEFAULT_RECORDS && alpha_scissor && !transparent) {
 			const uint shadow_opacity = materials[geometries[geometry_idx].material_index & RT_MATERIAL_INDEX_MASK].shadow_opacity;
 			albedo_opacity = (shadow_opacity & RT_MAT_SHADOW_OPACITY_ALBEDO) != 0u;
 			scissor_threshold = albedo_opacity ? unpackHalf2x16(shadow_opacity).x : 0.5;
 		}
-		if (sbt_record != 0u && !albedo_opacity) {
+		if (sbt_record >= RT_SBT_DEFAULT_RECORDS && !albedo_opacity) {
 			// A custom shader's hit group: its any-hit runs the shader's fragment().
 #ifdef RT_INLINE_SHADOW_CALLABLES
 #ifdef RT_LSS
@@ -131,7 +138,8 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			// Gathered: decided after the traversal, by one call per hit group. A full batch is decided now, to make
 			// room (exact, and needs no pipeline fallback, which shadow_fallback_elision may have left out).
 			if (gathered == RT_SHADOW_CALL_BATCH_MAX) {
-				const bool blocked = rt_inline_shadow_call_batch(gathered, transmittance);
+				rt_shadow_call.ray_flags |= thin_passed ? SHADOW_THIN_PASSED_FLAG : 0u;
+				const bool blocked = rt_inline_shadow_call_batch(gathered, thin_share_code, transmittance);
 				gathered = 0u;
 				if (blocked) {
 					rayQueryConfirmIntersectionEXT(rq); // Any committed hit ends a shadow ray dark.
@@ -163,7 +171,8 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			rt_shadow_call.bary = RT_RQ_BARYCENTRICS(rq, false);
 			rt_shadow_call.instance_id = rayQueryGetIntersectionInstanceIdEXT(rq, false);
 			rt_shadow_call.flags = (rayQueryGetIntersectionFrontFaceEXT(rq, false) ? RT_SHADOW_CALL_FRONT_FACING : 0u) |
-					((rt_shadow_input_flags & SHADOW_SIMILAR_MEDIUM_FLAG) != 0u ? RT_SHADOW_CALL_SIMILAR_MEDIUM : 0u);
+					((rt_shadow_input_flags & SHADOW_SIMILAR_MEDIUM_FLAG) != 0u ? RT_SHADOW_CALL_SIMILAR_MEDIUM : 0u) |
+					(thin_passed ? RT_SHADOW_CALL_THIN_PASSED : 0u) | (thin_share_code << RT_SHADOW_CALL_SHARE_SHIFT);
 #ifdef RT_SHADOW_CALL_COMPACT
 			executeCallableEXT(sbt_record, 1);
 			transmittance = rt_shadow_call.throughput;
@@ -216,7 +225,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 				transmittance *= rt_medium_transmittance(rt_material_medium(mat), hit_t);
 			}
 			transmittance = rt_inline_shadow_payload_round(transmittance);
-			if (!rt_shadow_transmittance_goes_on(transmittance, p_origin, p_direction, uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)), geometry_idx, uint(RT_RQ_PRIMITIVE(rq, false)))) {
+			if (!rt_shadow_transmittance_goes_on(transmittance, p_origin, p_direction, uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)), geometry_idx, uint(RT_RQ_PRIMITIVE(rq, false)), thin_passed ? thin_share : 0.0)) {
 				rayQueryConfirmIntersectionEXT(rq);
 			}
 			continue;
@@ -224,6 +233,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 
 		hit_alpha = rt_entry_alpha(mat, hit_alpha, scissor_threshold);
 		const uint blend_class = (mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
+		// No PREMUL_ALPHA_FACTOR to apply: a transparent custom shader, the only kind that writes one, never gets here.
 		if (blend_class == RT_BLEND_CLASS_PREMULT && hit_alpha > 1e-6) {
 			hit_tint = clamp(hit_tint / hit_alpha, vec3(0.0), vec3(1.0));
 		}
@@ -245,7 +255,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			if (shadow_alpha < 0.999) {
 				transmittance *= (1.0 - shadow_alpha) * mix(vec3(1.0), hit_tint, shadow_alpha);
 				transmittance = rt_inline_shadow_payload_round(transmittance);
-				if (rt_shadow_transmittance_goes_on(transmittance, p_origin, p_direction, uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)), geometry_idx, uint(RT_RQ_PRIMITIVE(rq, false)))) {
+				if (rt_shadow_transmittance_goes_on(transmittance, p_origin, p_direction, uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)), geometry_idx, uint(RT_RQ_PRIMITIVE(rq, false)), thin_passed ? thin_share : 0.0)) {
 					continue;
 				}
 			}
@@ -268,11 +278,12 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 		return true;
 	}
 #if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
-	if (gathered > 0u && rt_inline_shadow_call_batch(gathered, transmittance)) {
+	rt_shadow_call.ray_flags |= thin_passed ? SHADOW_THIN_PASSED_FLAG : 0u;
+	if (gathered > 0u && rt_inline_shadow_call_batch(gathered, thin_share_code, transmittance)) {
 		r_transmittance = vec3(0.0);
 		return true;
 	}
 #endif
-	r_transmittance = transmittance;
+	r_transmittance = transmittance * rt_thin_shadow_weight(p_thin_filters, thin_passed);
 	return true;
 }

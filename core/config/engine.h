@@ -87,7 +87,9 @@ private:
 	int32_t gpu_idx = -1;
 
 	uint64_t _process_frames = 0;
+	bool _fixed_frame_rate = false;
 	bool _in_physics = false;
+	bool last_physics_step = true;
 
 	List<Singleton> singletons;
 	HashMap<StringName, Object *> singleton_ptrs;
@@ -104,6 +106,7 @@ private:
 
 	String write_movie_path;
 	String shader_cache_path;
+	bool recording_pathtracing_pipelines = false;
 
 	static constexpr int SERVER_SYNC_FRAME_COUNT_WARNING = 5;
 	int server_syncs = 0;
@@ -143,7 +146,13 @@ public:
 	// rendering (RenderingServer::sync and draw, which hold for the display's interval under vsync). QualityBenchmark.
 	uint64_t get_main_thread_work_usec() const { return _main_thread_work_usec; }
 	uint64_t get_process_frames() const { return _process_frames; }
+	// Whether every frame steps by the same time however long it takes (--fixed-fps, --write-movie): what loads in the
+	// background is waited for, so that each launch draws the same frames.
+	bool is_frame_rate_fixed() const { return _fixed_frame_rate; }
 	bool is_in_physics_frame() const { return _in_physics; }
+	// Whether no other physics step follows before the next drawn frame. A frame longer than a physics tick runs several
+	// steps: what a step writes for the picture alone, the next one overwrites, so nodes write it in the last.
+	bool is_last_physics_step() const { return last_physics_step; }
 	uint64_t get_frame_ticks() const { return _frame_ticks; }
 	double get_process_step() const { return _process_step; }
 	double get_physics_interpolation_fraction() const { return _physics_interpolation_fraction; }
@@ -213,6 +222,9 @@ public:
 
 	void set_shader_cache_path(const String &p_path);
 	String get_shader_cache_path() const;
+	// --record-pathtracing-pipelines
+	void set_recording_pathtracing_pipelines(bool p_recording) { recording_pathtracing_pipelines = p_recording; }
+	bool is_recording_pathtracing_pipelines() const { return recording_pathtracing_pipelines; }
 
 	bool is_abort_on_gpu_errors_enabled() const;
 	bool is_validation_layers_enabled() const;

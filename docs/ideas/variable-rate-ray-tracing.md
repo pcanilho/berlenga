@@ -50,7 +50,8 @@ pc-jobs/next-batch-restir.md decide.
 
 ## DLSS Ray Reconstruction
 
-MW4's version feeds its own denoiser, and DLSS RR documents no sparse ray input. Nothing here makes the input
+MW4's version feeds its own denoiser, and DLSS RR documents no sparse ray input. (Since then RTXPT 1.9 feeds it one: missing-techniques-dec2026.md,
+`bounce_ray_rate`.) Nothing here makes the input
 sparse: every pixel traces its camera hit and gets the reuse's full estimate of its bounce every frame, so RR sees the
 same dense 1 spp signal; only the number of bounces traced varies (the form RR accepts, docs/ideas/adaptive-vrs.md
 "Other passes").

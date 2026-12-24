@@ -58,13 +58,29 @@ layout(set = 2, binding = 0) uniform sampler2D original_weight;
 #endif
 #endif
 
+// Dynamic resolution: past the drawn part's last texel the buffers hold another frame. The taps stop there, as the
+// sampler's clamp does at a texture's edge.
+vec2 part_uv_max() {
+	return vec2(params.depth_uv_scale_x, params.depth_uv_scale_y);
+}
+
+#ifndef MODE_GEN_BLUR_SIZE
+vec4 read_color(vec2 uv) {
+	return texture(source_color, min(uv, part_uv_max()));
+}
+
+float read_weight(vec2 uv) {
+	return texture(source_weight, min(uv, part_uv_max())).r;
+}
+#endif
+
 //DOF
 // Bokeh single pass implementation based on https://tuxedolabs.blogspot.com/2018/05/bokeh-depth-of-field-in-single-pass.html
 
 #ifdef MODE_GEN_BLUR_SIZE
 
 float get_depth_at_pos(vec2 uv) {
-	float depth = textureLod(source_depth, uv, 0.0).x * 2.0 - 1.0;
+	float depth = textureLod(source_depth, min(uv, part_uv_max()), 0.0).x * 2.0 - 1.0;
 	if (params.orthogonal) {
 		depth = -(depth * (params.z_far - params.z_near) - (params.z_far + params.z_near)) / 2.0;
 	} else {
@@ -105,8 +121,8 @@ float get_blur_size(float depth) {
 
 vec4 weighted_filter_dir(vec2 dir, vec2 uv, vec2 pixel_size) {
 	dir *= pixel_size;
-	vec4 color = texture(source_color, uv);
-	color.a = texture(source_weight, uv).r;
+	vec4 color = read_color(uv);
+	color.a = read_weight(uv);
 
 	vec4 accum = color;
 	float total = 1.0;
@@ -125,8 +141,8 @@ vec4 weighted_filter_dir(vec2 dir, vec2 uv, vec2 pixel_size) {
 		vec2 suv = uv + dir * radius;
 		radius = abs(radius);
 
-		vec4 sample_color = texture(source_color, suv);
-		sample_color.a = texture(source_weight, suv).r;
+		vec4 sample_color = read_color(suv);
+		sample_color.a = read_weight(suv);
 		float limit;
 
 		if (sample_color.a < color.a) {
@@ -151,23 +167,19 @@ vec4 weighted_filter_dir(vec2 dir, vec2 uv, vec2 pixel_size) {
 
 void main() {
 	vec2 pixel_size = 1.0 / vec2(params.size);
+	// Already the pixel's centre, unlike the compute version's integer coordinates: another half pixel would read between
+	// texels and blur and shift what is in focus.
 	vec2 uv = uv_interp;
 
 #ifdef MODE_GEN_BLUR_SIZE
-	uv += pixel_size * 0.5;
 	float center_depth = get_depth_at_pos(uv);
 	weight = get_blur_size(center_depth);
 #endif
 
 #ifdef MODE_BOKEH_BOX
 	//pixel_size*=0.5; //resolution is doubled
-	if (params.second_pass || !params.half_size) {
-		uv += pixel_size * 0.5; //half pixel to read centers
-	} else {
-		uv += pixel_size * 0.25; //half pixel to read centers from full res
-	}
 
-	float alpha = texture(source_color, uv).a; // retain this
+	float alpha = read_color(uv).a; // retain this
 	vec2 dir = (params.second_pass ? vec2(0.0, 1.0) : vec2(1.0, 0.0));
 
 	vec4 color = weighted_filter_dir(dir, uv, pixel_size);
@@ -183,13 +195,8 @@ void main() {
 #ifdef MODE_BOKEH_HEXAGONAL
 
 	//pixel_size*=0.5; //resolution is doubled
-	if (params.second_pass || !params.half_size) {
-		uv += pixel_size * 0.5; //half pixel to read centers
-	} else {
-		uv += pixel_size * 0.25; //half pixel to read centers from full res
-	}
 
-	float alpha = texture(source_color, uv).a; // retain this
+	float alpha = read_color(uv).a; // retain this
 
 	vec2 dir = (params.second_pass ? normalize(vec2(1.0, 0.577350269189626)) : vec2(0.0, 1.0));
 
@@ -217,11 +224,9 @@ void main() {
 		pixel_size *= 0.5; //resolution is doubled
 	}
 
-	uv += pixel_size * 0.5; //half pixel to read centers
-
-	vec4 color = texture(source_color, uv);
+	vec4 color = read_color(uv);
 	float alpha = color.a; // retain this
-	color.a = texture(source_weight, uv).r;
+	color.a = read_weight(uv);
 
 	vec4 color_accum = color;
 	float accum = 1.0;
@@ -230,8 +235,8 @@ void main() {
 	for (float ang = 0.0; radius < params.blur_size; ang += GOLDEN_ANGLE) {
 		vec2 uv_adj = uv + vec2(cos(ang), sin(ang)) * pixel_size * radius;
 
-		vec4 sample_color = texture(source_color, uv_adj);
-		sample_color.a = texture(source_weight, uv_adj).r;
+		vec4 sample_color = read_color(uv_adj);
+		sample_color.a = read_weight(uv_adj);
 
 		float limit = abs(sample_color.a);
 		if (sample_color.a > color.a) {
@@ -258,16 +263,18 @@ void main() {
 #endif
 
 #ifdef MODE_COMPOSITE_BOKEH
-	frag_color.rgb = texture(source_color, uv).rgb;
+	frag_color.rgb = read_color(uv).rgb;
 
-	float center_weight = texture(source_weight, uv).r;
-	float sample_weight = texture(original_weight, uv).r;
+	float blurred_weight = read_weight(uv);
+	float sharp_weight = texture(original_weight, uv).r;
 
+	// As in the compute version: near blur (negative) spreads over what is in focus behind it, far blur never covers
+	// what is in focus in front of it.
 	float mix_amount;
-	if (sample_weight < center_weight) {
-		mix_amount = min(1.0, max(0.0, max(abs(center_weight), abs(sample_weight)) - DEPTH_GAP));
+	if (blurred_weight < sharp_weight) {
+		mix_amount = min(1.0, max(0.0, max(abs(sharp_weight), abs(blurred_weight)) - DEPTH_GAP));
 	} else {
-		mix_amount = min(1.0, max(0.0, abs(center_weight) - DEPTH_GAP));
+		mix_amount = min(1.0, max(0.0, abs(sharp_weight) - DEPTH_GAP));
 	}
 
 	// let alpha blending take care of mixing

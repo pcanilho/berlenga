@@ -77,6 +77,8 @@ public:
 	virtual void scenario_bake_material(RID p_scenario, RID p_material, const AABB &p_aabb, const Transform3D &p_camera, const Projection &p_projection, RID p_framebuffer, const Rect2i &p_region) = 0;
 	virtual void scenario_bake_material_prepare(RID p_framebuffer) = 0;
 	virtual bool scenario_bake_material_is_ready(RID p_scenario, RID p_material, const AABB &p_aabb) = 0;
+	// Toward the first directional light the scene draws (what sun_direction() gives a shader), world space; zero without.
+	virtual Vector3 scenario_get_sun_direction(RID p_scenario) = 0;
 	virtual void scenario_set_reflection_atlas_size(RID p_scenario, int p_reflection_size, int p_reflection_count) = 0;
 	virtual bool is_scenario(RID p_scenario) const = 0;
 	virtual RID scenario_get_environment(RID p_scenario) = 0;
@@ -120,9 +122,11 @@ public:
 	virtual void instance_geometry_set_cast_shadows_setting(RID p_instance, RSE::ShadowCastingSetting p_shadow_casting_setting) = 0;
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers) = 0;
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update) = 0;
+	virtual void instance_geometry_set_rt_travel(RID p_instance, double p_metres) = 0;
 	virtual void instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants) = 0;
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material) = 0;
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material) = 0;
+	virtual void instance_geometry_set_color_material(RID p_instance, RID p_material, RID p_pick_material = RID()) = 0;
 
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode) = 0;
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_slice_index) = 0;
@@ -162,6 +166,8 @@ public:
 	virtual void sky_set_reprojection_layer(RID p_sky, const Vector3 &p_drift, float p_height) = 0;
 	virtual Ref<Image> sky_bake_panorama(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size) = 0;
 	virtual void sky_bake_panorama_async(RID p_sky, float p_energy, bool p_bake_irradiance, const Size2i &p_size, const Callable &p_callback) = 0;
+	virtual void shader_prepare_replacement(RID p_shader, RID p_replaced_shader, const Callable &p_callback) = 0;
+	virtual void shader_prepare_for_mesh(RID p_shader, RID p_mesh, bool p_traced, const Callable &p_callback) = 0;
 
 	/* COMPOSITOR EFFECT API */
 
@@ -400,6 +406,9 @@ public:
 	virtual void update() = 0;
 	virtual void render_probes() = 0;
 	virtual void update_visibility_notifiers() = 0;
+	// The GPU time of a viewport's frames, by the renderer's frame number, wanted where some work can wait for a cheaper one.
+	virtual bool viewport_wants_gpu_time(RID p_viewport) const = 0;
+	virtual void viewport_set_gpu_time(RID p_viewport, uint64_t p_frame, float p_msec) = 0;
 
 	// A viewport now needs motion vectors (TAA, a temporal upscaler): the renderer may start compiling the shader
 	// variants that draw them, so materials do not all compile them on the first frame that needs them.

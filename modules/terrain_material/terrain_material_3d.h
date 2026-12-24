@@ -194,7 +194,15 @@ private:
 	int detail_octaves = 4;
 	String detail_code;
 	bool grass_tint_enabled = true;
+	int page_draw = 0; // PageDraw
+	bool _page_material_allowed() const;
 	bool vt_driven = false; // a Landscape3D drives a virtual texture with this material (TM_VT_ANY may drop the blend)
+	bool ground_patch = false; // The shader parameter ground_deform_patch: GroundSurface3D's copy (_shader_parameter_set()).
+	Ref<Shader> page_shader; // get_page_material()
+	Ref<ShaderMaterial> page_material;
+	Ref<Shader> pick_shader; // get_page_pick_material()
+	Ref<ShaderMaterial> pick_material;
+	Ref<ShaderMaterial> flat_material; // get_page_material(true)
 	bool rock_detail_enabled = true;
 	// The layers' scanned relief as real displacement on dice draws (tessellated displacement), from the virtual
 	// texture's pages.
@@ -252,7 +260,13 @@ private:
 	void _layer_changed();
 	void _update_params();
 	void _keep_own_shader();
-	String _generate_shader_code() const;
+	enum GroundShader {
+		GROUND_SHADER_FULL,
+		GROUND_SHADER_PAGE, // get_page_material()
+		GROUND_SHADER_PICK, // get_page_pick_material()
+	};
+	String _generate_shader_code(GroundShader p_kind = GROUND_SHADER_FULL) const;
+	virtual void _shader_parameter_set(const StringName &p_param, const Variant &p_value) override;
 
 protected:
 	static void _bind_methods();
@@ -333,7 +347,19 @@ public:
 	// Set by Landscape3D while its virtual texture bakes this material: only then can path-traced bounces drop the
 	// blend per pixel (with no pages there would be nothing to read).
 	void set_vt_driven(bool p_driven);
+	RID get_page_material(bool p_flat = false);
+	RID get_page_pick_material();
 	bool is_vt_driven() const { return vt_driven; }
+	// How the Landscape3D that bakes this material's pages draws its ground this frame, for whoever draws a piece of it with
+	// a copy (GroundSurface3D's patch round a character).
+	enum PageDraw {
+		PAGE_DRAW_OFF, // the full shader alone
+		PAGE_DRAW_SPLIT, // the page shader where its pages serve, the full one elsewhere
+		PAGE_DRAW_PAGES, // diagnostics: the page shader alone
+		PAGE_DRAW_FLAT, // and plain grey
+	};
+	void set_page_draw(int p_mode) { page_draw = p_mode; }
+	int get_page_draw() const { return page_draw; }
 	bool is_grass_tint_enabled() const { return grass_tint_enabled; }
 	void set_rock_detail_enabled(bool p_enabled);
 	bool is_rock_detail_enabled() const { return rock_detail_enabled; }

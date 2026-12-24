@@ -41,6 +41,7 @@
 #include "scene/3d/node_3d.h"
 #include "scene/resources/gradient.h"
 
+class FlowPuffs;
 class PhysicsServer3D;
 
 class GPUParticles3D;
@@ -82,6 +83,22 @@ private:
 	// budget: Flow's own default of 4096 is ~1.9 GB per flow.
 	int max_blocks = 1024;
 	bool max_blocks_warned = false;
+	// PHONE SIZES (docs/ideas/physx-mobile.md): the project's limits on every grid, lower on phones by default:
+	// physics/physx_3d/flow/max_blocks_limit and max_steps_per_second (0: none).
+	int _get_block_budget() const;
+	// WITHOUT FLOW (docs/ideas/flow-stand-in-smoke.md): where the GPU can't run Flow, or the project asks for it
+	// (physics/physx_3d/flow/simulation), the emitters feed puffs moved on the CPU instead of a grid.
+	FlowPuffs *puffs = nullptr;
+	HashMap<Vector3i, float> puff_floors; // the ground under them, by 1 m cells, looked up again every second
+	uint64_t puff_floors_msec = 0;
+	enum Simulation {
+		SIMULATION_AUTO, // Flow, or puffs where it can't run
+		SIMULATION_FLOW, // Flow or nothing
+		SIMULATION_PUFFS,
+	};
+	bool _wants_puffs() const;
+	void _step_puffs(double p_delta);
+	void _fill_simulation_settings(FlowBackend::Settings &r_settings);
 	// IDLE RELEASE: Flow sizes its block pool to max_blocks when the grid is made (some 0.37 MB a block), so a grid
 	// with nothing in it held its whole budget. Idle for idle_release seconds, the grid is destroyed; it is made
 	// again by the first emitter. A grid is first made by its first emitter too.
@@ -100,6 +117,12 @@ private:
 	// UNSEEN GAS: raster gas that no camera saw last frame, itself, its shadow or its glow, steps once per
 	// unseen_interval seconds and is not drawn. The render thread tests the blocks' bounds against each view.
 	float unseen_interval = 0.1f;
+	// SLOW GAS: cold gas held in place by its sources (ground mist) steps once per half cell its fastest mover (wind,
+	// source, solid) crosses, at most slow_interval seconds apart: the CFL number as the step's measure (Bridson 2015,
+	// "Fluid Simulation for Computer Graphics"). The frames in between draw the last step's gas as it is. Carrying it on
+	// by its wind there made it jerk: gas its sources hold doesn't move with the wind that blows through it.
+	float slow_interval = 0.0f;
+	float slow_speed = 0.0f; // m/s, the fastest mover at the last step
 	double unseen_time = 0.0; // gathered since the last step
 	uint32_t unseen_emitters = 0; // the emitters at the last step: a new one steps at once
 	bool unseen = false; // the last _step's verdict
@@ -320,7 +343,7 @@ private:
 	void _stop();
 	ObjectID attached_world;
 	void _step(double p_delta);
-	void _gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds);
+	void _gather_emitters(LocalVector<FlowBackend::Emitter> &r_emitters, AABB &r_emitter_bounds, LocalVector<ObjectID> *r_ids = nullptr);
 	void _gather_colliders(const AABB &p_region, LocalVector<FlowBackend::Emitter> &r_emitters, float p_delta);
 	void _push_shape(PhysicsServer3D *p_ps, const RID &p_body, const RID &p_shape, const Transform3D &p_xform, float p_delta);
 	void _gather_light(Vector3 &r_direction, Color &r_color, Color &r_ambient);
@@ -359,6 +382,8 @@ public:
 	float get_max_step() const { return max_step; }
 	void set_unseen_interval(float p_v) { unseen_interval = CLAMP(p_v, 0.0f, 0.5f); }
 	float get_unseen_interval() const { return unseen_interval; }
+	void set_slow_interval(float p_v) { slow_interval = CLAMP(p_v, 0.0f, 0.2f); }
+	float get_slow_interval() const { return slow_interval; }
 	void set_auto_cell_size(bool p_v) { auto_cell_size = p_v; }
 	bool is_auto_cell_size() const { return auto_cell_size; }
 	void set_rain_washout(bool p_v) { rain_washout = p_v; }
@@ -486,6 +511,7 @@ public:
 
 	bool is_running() const { return grid != nullptr; }
 	Dictionary get_stats() const;
+	float puff_floor(const Vector3 &p_position); // the ground under a puff, or far below it without any
 
 	// From PhysXFlowRenderEffect, on the render thread.
 	Vector3 get_draw_center() const { return draw_center; }

@@ -305,19 +305,22 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID 
 	cluster_render_buffer_size = cluster_screen_size.x * cluster_screen_size.y * (element_tag_bits_size + element_tag_depth_bits_size) * 4; // Tag bits (element was used) and tag depth (depth range in which it was used).
 
 	cluster_render_buffer = RD::get_singleton()->storage_buffer_create(cluster_render_buffer_size);
+	RD::get_singleton()->set_resource_name(cluster_render_buffer, "Light cluster render");
 	cluster_buffer = RD::get_singleton()->storage_buffer_create(cluster_buffer_size);
+	RD::get_singleton()->set_resource_name(cluster_buffer, "Light clusters");
 
 	render_elements = static_cast<RenderElementData *>(memalloc(sizeof(RenderElementData) * render_element_max));
 	render_element_count = 0;
 
 	element_buffer = RD::get_singleton()->storage_buffer_create(sizeof(RenderElementData) * render_element_max);
+	RD::get_singleton()->set_resource_name(element_buffer, "Light cluster elements");
 
-	uint32_t div_value = 1 << divisor;
-	if (use_msaa) {
-		framebuffer = RD::get_singleton()->framebuffer_create_empty(p_screen_size / div_value, RD::TEXTURE_SAMPLES_4);
-	} else {
-		framebuffer = RD::get_singleton()->framebuffer_create_empty(p_screen_size / div_value);
-	}
+	// Rounded up: rounding down, the last rows and columns of a size just past a multiple of the cluster's (1057 of 32)
+	// lay in clusters no element was ever drawn to, and no lamp, decal or probe reached them.
+	const uint32_t div_value = 1 << divisor;
+	const Size2i framebuffer_size(Math::division_round_up((uint32_t)p_screen_size.width, div_value), Math::division_round_up((uint32_t)p_screen_size.height, div_value));
+	framebuffer = RD::get_singleton()->framebuffer_create_empty(framebuffer_size, use_msaa ? RD::TEXTURE_SAMPLES_4 : RD::TEXTURE_SAMPLES_1);
+	framebuffer_part = Vector2(p_screen_size) / Vector2(framebuffer_size * (int)div_value);
 
 	{
 		Vector<RD::Uniform> uniforms;
@@ -425,6 +428,13 @@ void ClusterBuilderRD::begin(const Transform3D &p_view_transform, const Projecti
 
 	Projection correction;
 	correction.set_depth_correction(p_flip_y);
+	// The screen takes framebuffer_part of the framebuffer, from its first corner, so pixels keep their clusters.
+	Projection part;
+	part.columns[0][0] = framebuffer_part.x;
+	part.columns[1][1] = framebuffer_part.y;
+	part.columns[3][0] = framebuffer_part.x - 1.0;
+	part.columns[3][1] = framebuffer_part.y - 1.0;
+	correction = part * correction;
 	projection = correction * projection;
 	adjusted_projection = correction * adjusted_projection;
 

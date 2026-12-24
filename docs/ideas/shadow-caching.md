@@ -245,7 +245,7 @@ What the newest sources do about non-cacheable casters:
   copy their layers in first, then draw what moves in one render pass over their atlas region.
 - The cascades' scene data sit in a ShadowViews storage buffer (set 1 binding 49, std140: four clip rectangles,
   then one SceneData per cascade). Instance flags bits 0-1 carry the cascade; bit 16 says a culled MultiMesh
-  record takes it from CullListViews (binding 48, the plants' cull layout). Spec constant bit 16 of packed_1.
+  record takes it from its entry in the cull's list (bits 22-23). Spec constant bit 16 of packed_1.
 - Depth bias, normal bias and pancaking come from each cascade's own scene data, LOD from each cascade's list, so
   nothing per cascade is lost.
 - Cross-cascade instancing: the same surface at the same LOD in several cascades is one instanced draw; MultiMesh
@@ -256,7 +256,7 @@ What the newest sources do about non-cacheable casters:
   on the 4090.
 - Multi-view MultiMesh jobs (on the plants' cull layout, PR 441): a culled MultiMesh in several cascades of a
   merged pass is one cull job whose JobViews are the cascades (one a MultiMesh is not in rejects every record), one
-  indirect draw per LOD band for all of them; each record's cascade is read from CullListViews. Each view keeps the
+  indirect draw per LOD band for all of them; each record's cascade is in its list entry. Each view keeps the
   bands its own job would have (JobView pads clamp the band), so LODs are unchanged. Cluster draws are skipped for
   such jobs (their lists interleave views). A/B env BERLENGA_SHADOW_VIEW_JOBS=0.
 - Grass bench (meadow, cached, 150 frames, lavapipe): jobs on and off are byte-identical to each other; against
@@ -264,6 +264,56 @@ What the newest sources do about non-cacheable casters:
   two runs of separate passes are byte-identical, so it is not run-to-run noise. Thin blades' edges land on
   samples a hair differently once each cascade's projection is mapped into its rectangle of the region (the same
   to_rect the cached pages use); a large-mesh scene (shadow_cache bench) shows no such pixel.
+
+## Single-pass lamps: every lamp's moving casters in one pass (23 Dec)
+- Why: in a scene where everything near the lamps moves (a train car with a city sliding past, 40 lamps), the caching
+  above keeps little, and each lamp face redraws its movers. Counted in one such scene: 7,260 shadow draws a frame in
+  48 passes, but only about 1,340 different ones (mesh, detail level and material). The rest is the same mesh drawn
+  again for another face. On an RTX 4090 the frame waited for the processor, not for the GPU.
+- Technique: the single-pass cascades above, for lamps. Wicked Engine calls it
+  [shadow batching](https://www.patreon.com/wickedengine/posts/shadow-batching-169815403) (September 2026): lights
+  packed into one pass, one instanced draw per mesh for all the views that see it, up to 16 viewports at a time; the
+  gain it reports is recording time. We clip to a rectangle in the vertex shader instead of picking a viewport, so a
+  pass holds up to 128 faces. Unreal splits the recording over threads (parallel mesh draw passes), and Cyberpunk 2077
+  gives local shadows a fixed budget of updates a frame (Dybisz, SIGGRAPH 2021). Those spread or delay the same draws;
+  this removes the repeats first, and nothing is drawn late.
+- Setting `rendering/lights_and_shadows/positional_shadow/single_pass_lamps` (on, Forward+, can change while running).
+- What a pass holds: the moving casters of every spot face of one atlas, or of every cube face of the frame's omnis.
+  Kept layers are copied in first. Faces without one are cleared by a pass that draws nothing.
+- Each object's instance data is written once a pass. A draw's instances are records of 32 bits (binding 48): the
+  object's index in 24 bits, its face in 8. ShadowViews (binding 49) holds the faces' rectangles and scene data, so
+  bias, range and paraboloid flags stay each lamp's own.
+- Cube faces are drawn into one shared 2D depth texture, then copied to each lamp's cube. The step from cube to atlas
+  is unchanged.
+- The sort key's depth layer is left out of shadow lists (its place says whether the shadow is double-sided, which
+  must not join a one-sided copy; it did before, and the shadow flickered: bench kinds quad,double, 32 dB): a shadow map keeps the nearest depth in any order, and the layer
+  kept the same mesh from joining across faces. The sun gains too: 36.3 -> 12.6 draws a frame in the shadow_cache bench
+  (cached, sun turning 0.05 deg a frame, 150 frames), pictures byte-identical.
+- Meshes drawn by their clusters join too. Every copy keeps its own cull job (its transform, its face's planes and its
+  detail), so the triangles drawn are the same. The jobs of a joined draw follow each other and write into one command
+  range with one count: one cull dispatch over copies x clusters, one fill, one indirect draw. A command's first
+  instance is its copy's place in the draw, which leads to its record. This is Nanite's multi-view culling (Karis, SIGGRAPH
+  2021: all shadow views in one chain of dispatches) with our draw per mesh and material instead of one for all.
+- Drawn as before, per face but inside the same pass: MultiMeshes, particles, assembly parts and diced surfaces.
+  Streamed pages keep their own pass per face. Dual paraboloid omnis are not merged.
+- Counters: `BERLENGA_FRAME_CPU_STATS` prints FRAME_CPU_SHADOWS, with the time of listing, sorting, instance data,
+  uniform sets and recording, and the passes, elements and draws.
+
+| Same scene, cloud, draws not sent to the driver | One pass per face | One pass | Clusters joined too |
+|---|---|---|---|
+| Passes a frame | 45 | 9 | 9 |
+| Draws a frame | 6,970 | 2,960 | 2,430 |
+| List, sort, instance data, sets, record (ms) | 8.8 | 6.0 | 5.0 |
+
+- The first two columns share a launch; the third is a later one of the same scene.
+- The driver's own work per draw is not in that table, so the saving on a real GPU should be larger. Not timed there yet: watch
+  the GPU time of the shadow passes too, since the lists no longer go front to back.
+- Memory: the cubes' shared texture grows to what a frame needs, 64 MB at most, and does not shrink.
+- Picture: `docs/bench/lamp_passes` renders off, on, off, on in one launch with ten kinds of caster under spot, omni,
+  reversed-cull and moving lamps. Off and on each repeat byte
+  for byte. Between them at most 86 of 1.5 million colour values differ by more than 2 of 255 (75 dB, worst kind: many
+  small MultiMesh pieces): edges land on samples a hair differently once a face's projection is mapped into its
+  rectangle, as with the cascades. No Vulkan validation errors.
 
 ## Memory: a pool per light (14 Dec)
 
@@ -295,3 +345,134 @@ redrawn on alternate frames while the sun and camera hold still) is on by defaul
 "Render Shadows" 4.53 / 4.53 ms on vs 4.91 / 4.91 ms off (-0.38 ms), MultiMesh shadow cull 0.146 vs 0.168 ms; frame
 medians 111.31 / 111.40 vs 111.71 / 111.62 ms. Stills: on vs off as close as on vs on (25.9 dB, wind moves the plants
 between shots); no doubled or lagging far shadow edges at 100% crop.
+
+### Taking turns (23 Dec)
+
+All far cascades were drawn on even frames and none on odd ones, so the saving fell on every second frame and the slower
+one set the 95th percentile. Each now keeps its own frame number, camera and matrices (`KeptCascade`) and is kept or
+redrawn by itself: the first, third.. from `far_cascades_from` on are drawn on even frames, the second, fourth.. on odd
+ones. The draws are the same over two frames. A single far cascade still alternates.
+
+`docs/bench/shadow_cache --cached=0`, objects drawn a frame: mean 2,300 before and 2,299 after, 95th percentile 4,374 and
+3,353. Pictures before and after: 75 to 94 dB uncached.
+
+## What else reshapes a kept caster (23 Dec 2026)
+
+A kept page redraws when a caster's version changes, and the version counted transforms and meshes only. These left the
+old shadow standing until the sun moved, and count now:
+
+- A material parameter, or a global one, that the caster's shape reads. The shader compiler lists what `vertex()` reads
+  when it moves vertices, and what `fragment()` reads when it cuts pixels out (`ShaderData::shadow_inputs`, through the
+  functions they call); setting one of those redraws its casters (`DEPENDENCY_CHANGED_SHADOW_SHAPE`). The camera
+  cut-out's globals do not count: a game sets them every frame, and the cut-out leaves shadows whole. An animated
+  material is left out: it redraws every frame, or its instance declares a bound and calls `bump_motion_version`.
+- Vertices written in place (`mesh_surface_update_vertex_region`; `DEPENDENCY_CHANGED_MESH_VERTICES`, whatever motion
+  bound the instance declares), new shader code, and `TIME` read by `vertex()` only
+  to cut pixels out in `fragment()`.
+- The main camera's distance. Far plants shrink, drop out and grow by it, which their declared sway does not say: a
+  shrub kept at 200 m, where most copies are thinned out, still had that shadow once the camera stood beside it. A
+  caster whose shape reads `MAIN_CAM_INV_VIEW_MATRIX` counts where the camera stands, in steps of 2 m near it and of up
+  to a tenth of the distance beyond 20 m (`_shadow_camera_signature()`): the position, not the distance, for the plants
+  of a block the camera stands in or walks along each have a distance of their own. Landscape3D's ground reads it for relief under a pixel and declares a bound of 0.
+- Fire. PhysXFireSpread3D redraws the plants over the cells whose burnt state moved
+  (`VegetationMotionBound::shape_changed_in()`).
+
+Not seen: a texture rewritten in place under a still material (`bump_motion_version` is for that).
+Test: `tools/raster_switches.py --only sun_cache -- --changes --shots=116,124,132,140,148,156,164,172,180,188`,
+and `--cutout --shots=100,130`, which fails when a kept shadow is drawn again while only the cut-out moves.
+
+## Swaying casters kept, movers drawn every frame (24 Dec 2026)
+
+In the bamboo meadow nearly every caster sways by more than a texel, so the still layers hold little and each cascade
+drawn is drawn almost whole. Counted by mesh (grass bench, `--bamboo-shot --weather --wind=7,0 --day=200 --raster`,
+lavapipe, million triangles after the GPU cull): 15.8, 11.8, 7.2 and 2.0 in the four cascades. Shrubs and bamboo lead;
+grass blades and tufts are about 5%, so leaving grass out of the maps, as Fortnite does, would save little here.
+
+What others do:
+
+- **Indiana Jones and the Great Circle** ([REAC 2025](https://www.enginearchitecture.org/downloads/REAC_2025_Indy.pdf),
+  slides 43 and 44): "Closest cascade redraws dynamics every frame, and further cascades alternates to render every
+  third frame"; far away, dynamic vegetation is drawn as static.
+- **Unreal 5.7** (Nanite Foliage and Virtual Shadow Maps documentation): turn the wind off by distance, so that pages
+  stay cached.
+- **Fortnite Chapter 4** ([tech blog](https://www.unrealengine.com/tech-blog/virtual-shadow-maps-in-fortnite-battle-royale-chapter-4)):
+  no grass in the maps, wind in the shadow pass stopped by distance.
+
+Stopping the wind far away parts a plant from its shadow for good, and drawing everything less often makes the shadows of people and
+cars step. So a kept cascade tells the two apart:
+
+- **What goes places** (moved within the last 8 frames, skinned, particles, a crowd whose animation plays) is drawn on
+  every frame, over a copy of the cascade without it. The copy is made after the cascade is drawn, and only while
+  something moves in it: the meadow has none.
+- **What sways where it stands** waits for the cascade's turn. The second cascade is drawn on even frames, the third and
+  fourth on every second odd one. A tip at 1 m/s moves 3.3 cm in two frames at 60 fps, against a texel of 2.9 cm in the
+  second cascade, and 6.7 cm in four, against 7.4 and 14.7 cm. Below 57 fps four frames are too long: the far two are
+  then drawn on every odd frame.
+- Something that starts to move after a cascade was drawn is still in it where it stood. That cascade is drawn again on the
+  next frame.
+
+Two faults of kept cascades came up and are fixed for all renderers: another view drawing into the shared atlas between two
+frames did not redraw them (GrassField3D's far colour bake does so on each of its frames after a scene loads), and a layer made ahead for a turning sun was spread over frames in which its cascade was not
+drawn, so it came too late. A layer that leads the sun no longer starts the next one at once.
+
+Settings: `kept_cascades_draw_movers`, `swaying_casters_kept_from` (1), `far_cascades_kept_frames` (4). Forward+ only: the
+Mobile renderer keeps its far cascades as before.
+
+Counted in the same meadow at 60 fps, 1280x720 (million triangles, a line for each of four frames in a row):
+
+| | 1st | 2nd | 3rd | 4th cascade | frame |
+|---|---|---|---|---|---|
+| all drawn | 15.2 | 11.8 | 6.9 | 2.1 | 36.0 |
+| kept, frame 1 | 15.2 | 13.0 | | | 28.2 |
+| kept, frame 2 | 15.2 | | 8.3 | | 23.5 |
+| kept, frame 3 | 15.2 | 13.0 | | | 28.2 |
+| kept, frame 4 | 15.2 | | | 2.3 | 17.5 |
+
+On average 24.4. Keeping only the third and fourth for a second frame, as before, comes to 31.5. A kept cascade draws a tenth
+more when its turn comes, since its receivers are padded for the camera's next frames.
+
+Pictures against the same frames with every cascade drawn: 44 to 49 dB. What differs is single leaves of far bamboo, whose
+shadows are up to three frames old: in that part of the picture 0.1 to 0.6 of 255 on average, where the leaves' own
+motion changes 10 to 11 from one frame to the next, and the change from frame to frame is the same with and without. In
+`docs/bench/shadow_cache` (`--fixed-fps 60`, `--set=far_cascades_every_other_frame:false` for the reference) the worst
+128-pixel tile is at 52 to 58 dB at walking pace (`--speed=0.02 --sun-turn=0.0002`), and at 38 dB on the one frame on which
+its boxes start (`--mover-from`), whose old shadows stand beside the new. At the bench's own 9 m/s a masked cascade is kept
+for one frame only; there it is at 41.7 to 46.6 dB.
+
+What keeps a cascade valid is the light's last draw into the atlas: it must have been the atlas's last draw, for the same
+viewport, and the cascade's rectangle must follow from the same size, number of shadowed lights, place among them and number
+of splits. Counting draws against frames is not enough: a view that skips the frame on which another draws has as many draws
+as frames. `--other-view=0 --mover-to=0` draws that case: the far shadows were gone for two frames (16.5 dB in the
+worst tile), and are at 51 dB and up now.
+
+## Turns by measured cost (24 Dec 2026)
+
+RTX 4090, main batch 4, the bamboo meadow in raster with the wind blowing, 1920x1080 to 2560x1440, `--fixed-fps 30`: every second
+frame took 3.2 ms longer (16.8 and 20 ms, mean 18.3). With the shadows' compute raster off the two differed by 1.6 ms only: the
+second cascade had been put on the even frames to fill them, since the clouds draw two frames' rays on every odd one
+(`rendering/environment/sky/alternate_frames`), and in compute it became too cheap for that. At 30 frames a second the last two
+cascades are drawn on every odd frame as well, beside the clouds, as four frames are then too long to keep them. So a fixed
+order suits one set of costs at one rate, and each speed-up of either side undoes it.
+
+What others do: Unreal scales virtual shadow maps, Lumen and others by budgets of their own, from the GPU's times
+(`DynamicRenderScaling::FBudget`, RenderCore); it changes how much is drawn, not when. The Great Circle's order is fixed (above).
+Nothing published was found that chooses the turns by cost.
+
+`rendering/lights_and_shadows/directional_shadow/far_cascades_measured_turns` (on; `ShadowTurns`, servers/rendering/storage/shadow_turns.h):
+
+- Two timestamps around the viewport give the GPU time of each frame, as dynamic resolution takes it: none inside the frame, where
+  each would hold passes apart that run together, and none per cascade, since cascades are drawn together.
+- Frames repeat every four. While the four medians of 32 frames differ by less than 2% or 0.2 ms, or by no more than chance, nothing
+  happens.
+- Else each kept cascade takes another turn for 24 frames. It is drawn as often as before, so a trial costs nothing on average. Least
+  squares over those frames, by which cascades each drew, give a cost for each of the four frames and for each cascade, beside a
+  steady drift for a camera that walks. Frames far from the fit are left out.
+- Of the 32 ways to give turns, the one with the shortest longest frame is taken, if it gains 2%.
+- It looks again when the medians leave what was predicted, at most every 600 frames, and less often while trials change nothing.
+- A camera that turns has every cascade drawn in every frame: nothing can be told apart then, and nothing changes.
+
+Not timed on the 4090 yet. The mean stays the same; what can move is the kept cascades' share, so the clouds' frames may stay the
+longest: the nearest cascade is drawn in every frame.
+
+Off on a CPU device, whose launches are compared with each other; `BERLENGA_SHADOW_TURNS=1` turns it on there, `0` off anywhere.
+`--verbose` prints the costs after each trial. Tests: `tests/servers/rendering/test_shadow_turns.cpp`.

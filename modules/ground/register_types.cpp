@@ -48,10 +48,15 @@ void initialize_ground_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(GroundDecalScatter3D);
 	GDREGISTER_CLASS(StreetWater3D);
 	GDREGISTER_CLASS(GroundRipplesGPU);
-	// Where the wind ripples' steps run (GroundSurface3D): on the main thread (exact, the default), on a worker over
-	// a copy (the same steps a tick or more later), or as a compute pass (GroundRipplesGPU; the same rules, sums in
-	// another order). Read when a GroundSurface3D enters the tree.
-	GLOBAL_DEF(PropertyInfo(Variant::INT, "ground/ripples/step_mode", PROPERTY_HINT_ENUM, "Main Thread,Worker,GPU Compute"), 0);
+	// GroundSurface3D's patch: its fine triangles only on the square metres a print, water, ripples or ledges are on; off,
+	// everywhere in its middle. Read every frame.
+	GLOBAL_DEF("ground/patch/fine_triangles_where_marked", true);
+	// Two triangles for each block of 4 x 4 quads of the patch where the ground lies even and bare. Read every frame.
+	GLOBAL_DEF("ground/patch/large_triangles_where_even", true);
+	// Where the wind ripples' steps run (GroundSurface3D): on the main thread (exact), on a worker over a copy (the
+	// same steps a tick or more later, beside rendering; the default), or as a compute pass (GroundRipplesGPU; the same
+	// rules, sums in another order). Read when a GroundSurface3D enters the tree.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "ground/ripples/step_mode", PROPERTY_HINT_ENUM, "Main Thread,Worker,GPU Compute"), 1);
 }
 
 void uninitialize_ground_module(ModuleInitializationLevel p_level) {

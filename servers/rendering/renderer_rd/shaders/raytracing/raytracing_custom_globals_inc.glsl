@@ -53,10 +53,19 @@ vec4 position = vec4(0.0);
 vec4 instance_custom = vec4(0.0); // Filled by hit setup only when the material uses INSTANCE_CUSTOM.
 // ASSEMBLY_MATRIX: the hit instance's object-to-world, without a merged record's transform (RenderingServer.mesh_set_parts).
 mat4 assembly_matrix = mat4(1.0);
+// ASSEMBLY_PART_MATRIX: the merged record's own transform in that space (a part's in its owner's).
+mat4 assembly_part_matrix = mat4(1.0);
 // ASSEMBLY_CUSTOM: the owner record's custom data (FLAG_ASSEMBLY), else the MultiMesh record's; filled by hit setup
 // only when the material uses INSTANCE_CUSTOM or ASSEMBLY_CUSTOM.
 vec4 assembly_custom = vec4(0.0);
 float rt_point_size = 1.0;
+// IN_SHAPED_HIT: the traced surface is a capture, which went through vertex() already and keeps its own position and
+// frame, so vertex() need only fill the varyings. False for a rested grass copy, whose frame is vertex()'s.
+bool rt_shaped_hit = false;
+// RT_KEEP_0 to 2: what vertex() stored of this copy with its capture or its rest record.
+uvec4 rt_keep_0 = uvec4(0u);
+uvec4 rt_keep_1 = uvec4(0u);
+uvec4 rt_keep_2 = uvec4(0u);
 bool rt_in_rest = false; // IN_RT_REST: a rested grass copy's hit (FLAG_REST_VARIANT).
 vec3 rt_previous_vertex; // PREVIOUS_VERTEX: written by vertex(), unused here.
 int rt_rest_variant = -1; // RT_REST_VARIANT / RT_REST_TRANSFORM: read only by the rest record pass.
@@ -83,6 +92,7 @@ vec3 emission = vec3(0.0);
 // BAKE_OUTPUT0..3 have no bake pass here (render_material()'s, Forward+ only): written and dropped.
 vec4 bake_output_unused;
 uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this hit wants (0 none); the camera's hits store it
+bool needs_full_hit = false; // NEEDS_FULL_HIT: a cheap hit (RT_CHEAP_HIT_GROUP) that only the whole shader can shade
 float emission_indirect = 1.0;
 vec3 normal_map = vec3(0.5, 0.5, 1.0);
 vec3 bent_normal_map = vec3(0.5, 0.5, 1.0); // written by BENT_NORMAL_MAP, unused: the path tracer traces the ambient light itself
@@ -156,6 +166,11 @@ vec4 fog = vec4(0.0);
 #define depth_buffer bindless_textures[0]
 #define color_buffer bindless_textures[0]
 #define normal_roughness_buffer bindless_textures[0]
+
+// The shader compiler wraps every normal-roughness lookup in this (scene_forward_clustered.glsl).
+vec4 normal_roughness_compatibility(vec4 p_normal_roughness) {
+	return p_normal_roughness;
+}
 
 // SCENE_DEPTH; far (0.0) except for primary transparent hits.
 float rt_scene_depth = 0.0;

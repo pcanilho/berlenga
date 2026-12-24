@@ -50,7 +50,12 @@ void vertex_shader(vec3 vertex_input,
 		in vec3 model_precision,
 #endif
 		out vec4 screen_pos) {
-	global_shadow_texel = scene_data.shadow_texel;
+#ifdef MODE_RT_CAPTURE
+	scene_data.main_cam_inv_view_matrix[3].xyz = rt_capture_main_camera(scene_data.main_cam_inv_view_matrix[3].xyz);
+#endif
+	// Only where the GPU cull thins the records: a draw without a cull list (too light for a job, the cull off, its lists
+	// full) draws every one, and a material that widened them for the ones left out would cast several times the shadow.
+	global_shadow_texel = (sc_multimesh() && floatBitsToUint(instances.data[instance_index].compressed_aabb_position_pad.w) != 0u) ? scene_data.shadow_texel : 0.0;
 	vec4 instance_custom = vec4(0.0);
 #if defined(COLOR_USED)
 	color_interp = color_attrib;
@@ -84,6 +89,8 @@ void vertex_shader(vec3 vertex_input,
 	// instance times the MultiMesh record it is drawn under. Any other draw is its own assembly: MODEL_MATRIX (the
 	// record's transform included), INSTANCE_CUSTOM.
 	mat4 assembly_matrix = model_matrix;
+	// ASSEMBLY_PART_MATRIX: a part record's own transform, in its owner's space. Identity for any other draw.
+	mat4 assembly_part_matrix = mat4(1.0);
 	vec4 assembly_custom = vec4(0.0);
 
 	if (sc_multimesh()) {
@@ -168,7 +175,9 @@ void vertex_shader(vec3 vertex_input,
 		if (ASSEMBLY_PART_COUNT != 0u) {
 			// Under the record: owner space to the record's, then the part record's own colour and custom data.
 			assembly_matrix = model_matrix * transpose(matrix);
-			matrix = assembly_part_rows() * matrix;
+			mat4 part_rows = assembly_part_rows();
+			assembly_part_matrix = transpose(part_rows);
+			matrix = part_rows * matrix;
 			uint o = vertex_assembly_part * ASSEMBLY_PART_STRIDE + 3u;
 			if (ASSEMBLY_PART_HAS_COLOR) {
 #ifdef COLOR_USED
@@ -178,6 +187,7 @@ void vertex_shader(vec3 vertex_input,
 			}
 			instance_custom = ASSEMBLY_PART_HAS_CUSTOM ? assembly_parts.data[o] : vec4(0.0);
 		} else if (ASSEMBLY_OWNER_SINGLE) {
+			assembly_part_matrix = transpose(matrix);
 			assembly_custom = vec4(0.0);
 		} else {
 			assembly_matrix = model_matrix * transpose(matrix);
@@ -268,6 +278,12 @@ void vertex_shader(vec3 vertex_input,
 #endif
 #ifdef RT_REST_TRANSFORM_USED
 	mat4 rt_rest_transform = mat4(1.0);
+#endif
+// RT_KEEP_0 to 2: only the path tracer's captures and rest records read them.
+#ifdef RT_KEEP_USED
+	uvec4 rt_keep_0 = uvec4(0u);
+	uvec4 rt_keep_1 = uvec4(0u);
+	uvec4 rt_keep_2 = uvec4(0u);
 #endif
 
 	float roughness_highp = 1.0;
@@ -424,6 +440,9 @@ void vertex_shader(vec3 vertex_input,
 #endif
 
 #ifdef MODE_RT_CAPTURE
+#ifdef RT_KEEP_USED
+	rt_capture_store_kept(rt_keep_0, rt_keep_1, rt_keep_2);
+#endif
 	if (rt_capture_records()) {
 #if defined(RT_REST_VARIANT_USED) && defined(RT_REST_TRANSFORM_USED)
 		rt_capture_store_record(rt_rest_variant, rt_rest_transform, sc_multimesh() && rt_capture_is_non_finite(matrix[3].xyz));
@@ -741,11 +760,12 @@ bool previous_vertex_same_instance(uint p_instance_index) {
 // (last frame's instance transform, MultiMesh record and camera), in the same order, so a PREVIOUS_VERTEX equal to
 // that call's VERTEX gives the same bits.
 vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
-	mat3x4 pt = instances.data[p_instance_index].prev_transform;
+	// One call for the whole draw: this frame's transforms are last frame's, and vertex_shader() has read them already.
+	mat3x4 pt = sc_motion_one_call() ? instances.data[p_instance_index].transform : instances.data[p_instance_index].prev_transform;
 	mat4 model_matrix = transpose(mat4(pt[0], pt[1], pt[2], vec4(0.0, 0.0, 0.0, 1.0)));
 	mat4 matrix = mat4(1.0);
 	if (sc_multimesh()) {
-		uint offset = multimesh_stride() * (INSTANCE_INDEX + draw_call.multimesh_motion_vectors_previous_offset);
+		uint offset = multimesh_stride() * (INSTANCE_INDEX + (sc_motion_one_call() ? draw_call.multimesh_motion_vectors_current_offset : draw_call.multimesh_motion_vectors_previous_offset));
 		if (sc_multimesh_format_2d()) {
 			matrix = mat4(transforms.data[offset + 0], transforms.data[offset + 1], vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0));
 		} else {
@@ -793,15 +813,36 @@ void vertex_stage_main() {
 #ifdef MODE_VISIBILITY_IDS
 	uint visibility_key = 0u;
 #endif
+	uint draw_instance = draw_call.instance_index;
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(VS_IN_FRAGMENT)
+	uint listed_record = 0u;
+	const bool shadow_records = sc_shadow_views() && shadow_views.records.x != 0u;
+	if (sc_shadow_views()) {
+		// Single-pass lamps: the instance is a face, its record says whose data it draws. The load stays in the buffer
+		// whatever the flag says (compilers may hoist it, see below).
+		const uint record_at = draw_call.instance_index - shadow_views.records.y + (sc_multimesh() ? 0u : uint(RAW_INSTANCE_INDEX));
+		listed_record = shadow_record_list.data[min(shadow_records ? record_at : 0u, uint(shadow_record_list.data.length()) - 1u)];
+		draw_instance = shadow_records ? listed_record & 0xFFFFFFu : draw_instance;
+	}
+#endif
 	{
 		// The pad holds 1 + the draw's cull list offset (RenderForwardClustered::_fill_instance_data()), 0: none.
 		// Each entry: the record's index, its visibility range fade in the top byte (multimesh_cull.glsl, step 4).
-		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+#ifdef MODE_VISIBILITY_RESOLVE
+		const uint cull_list = 0u; // The pixel's ID names the record itself, and the prepass has cut its fade.
+#else
+		uint cull_list = floatBitsToUint(instances.data[draw_instance].compressed_aabb_position_pad.w);
+#endif
 		// A mesh part under MultiMesh records draws records x part records instances: the record's slot, then the part.
 		uint raw_instance = uint(RAW_INSTANCE_INDEX);
 		// Its draw's records start at its band's list start (band x count x views); each draws the first
 		// assembly_band_parts part records (thinned per level of detail).
 		uint parts = ASSEMBLY_PART_COUNT;
+		// Parts tested one by one: the first instance's top bit is set and the rest is where the cull listed each instance
+		// that shows, by the index it has with every part drawn (multimesh_cull.glsl, MODE_PART_CULL).
+		if (parts != 0u && sc_multimesh() && cull_list != 0u && (raw_instance & 0x80000000u) != 0u) {
+			raw_instance = cull_lists.data[raw_instance & 0x7FFFFFFFu];
+		}
 		uint kept = max(draw_call.assembly_band_parts, 1u);
 		uint rel = parts != 0u ? raw_instance - draw_call.assembly_band_base * parts : raw_instance;
 		uint record_slot = parts != 0u ? draw_call.assembly_band_base + rel / kept : raw_instance;
@@ -816,25 +857,51 @@ void vertex_stage_main() {
 #endif
 		vertex_assembly_scale = parts != 0u ? sqrt(float(parts) / float(kept)) : 1.0;
 		uint cull_entry = (sc_multimesh() && cull_list != 0u) ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
-		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(cull_entry & 0xFFFFFFu) : int(record_slot);
+		uint entry_record = cull_entry & 0xFFFFFFu;
+#ifdef SHADOW_VIEWS_USED
+		// A multi-view job's entry holds the cascade above its record (bits 22-23).
+		if (sc_shadow_views() && bool(instances.data[draw_instance].flags & INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL)) {
+			entry_record = cull_entry & 0x3FFFFFu;
+		}
+#endif
+		vertex_instance_index = (sc_multimesh() && cull_list != 0u) ? int(entry_record) : int(record_slot);
 		vertex_record_fade = cull_entry >> 24u;
 #ifdef MODE_VISIBILITY_IDS
 		// A GPU-culled record's key: its slot in the job's list region (draw's list start + record), unique per job
 		// and band. The visible-record filter (multimesh_cull.glsl, step 5j) marks what reached a pixel.
 		visibility_key = (sc_multimesh() && cull_list != 0u) ? (0x80000000u | (cull_list - 1u + uint(vertex_instance_index))) : 0u;
+		// A draw the visibility resolve shades (RenderForwardClustered::_visibility_resolve_records()): the push constant
+		// says how many bits its triangle takes (bits 0-4, 8 at least) and its LOD band (bits 5-7). The key, from bit 31:
+		// 11, the record (and its part, or its cluster) and the band, then the triangle past its low byte, which the
+		// fragment stage adds. The record itself, not its place in the list: phase 2 of the prepass writes the lists again.
+		if ((draw_call.uv_offset & 0x80000000u) != 0u) {
+			uint named = uint(vertex_instance_index);
+			if (parts != 0u) {
+				named = named * kept + vertex_assembly_part;
+			} else {
+				// Each cluster has a list of its own, as long as the records.
+				const uint records = max(draw_call.assembly_band_parts, 1u);
+				named += ((record_slot - draw_call.assembly_band_base) / records) * records;
+			}
+			visibility_key = 0xC0000000u | (((named << 3u) | ((draw_call.uv_offset >> 5u) & 7u)) << ((draw_call.uv_offset & 31u) - 8u));
+		}
 #endif
 		// A lone mesh drawn by its clusters for the visibility resolve (docs/ideas/software-raster.md): the draw's first
 		// instance is the cluster's first triangle in the cluster index buffer, so the triangle IDs name the surface's
 		// triangle (bit 30: add gl_PrimitiveID); the instance is the draw's own.
-		if (!sc_multimesh() && bool(instances.data[draw_call.instance_index].flags & INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE)) {
+		if (!sc_multimesh() && bool(instances.data[draw_instance].flags & INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE)) {
 #ifdef MODE_VISIBILITY_IDS
 			visibility_key = 0x40000000u | (uint(vertex_instance_index) & 0x3FFFFFFFu);
 #endif
 			vertex_instance_index = 0;
 		}
 	}
-	uint instance_index = draw_call.instance_index;
+	uint instance_index = draw_instance;
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(VS_IN_FRAGMENT)
+	if (!sc_multimesh() && !shadow_records) {
+#else
 	if (!sc_multimesh()) {
+#endif
 		instance_index += INSTANCE_INDEX;
 	}
 
@@ -900,7 +967,8 @@ void vertex_stage_main() {
 	// rewritten), the material's PREVIOUS_VERTEX gives last frame's position and the previous-frame call is skipped.
 	// vertex() then sees this frame's MODEL_MATRIX and INSTANCE_CUSTOM, which are last frame's too. Anything else
 	// takes the two calls, as before.
-	global_previous_vertex_wanted = bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX) && prev_vertex == vertex && previous_vertex_same_instance(instance_index);
+	// sc_motion_one_call(): the CPU found all of that for the whole draw.
+	global_previous_vertex_wanted = sc_motion_one_call() || (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX) && prev_vertex == vertex && previous_vertex_same_instance(instance_index));
 	if (!global_previous_vertex_wanted)
 #endif
 	{
@@ -929,22 +997,20 @@ void vertex_stage_main() {
 	global_time = scene_data_block.data.time;
 	global_prev_time = scene_data_block.prev_data.time;
 	global_previous_frame = false;
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID)
-	// The visibility resolve's normal-roughness version (VS_IN_FRAGMENT) only runs camera views: no cascades.
-#ifndef VS_IN_FRAGMENT
+#ifdef SHADOW_VIEWS_USED
 	if (sc_shadow_views()) {
 		// The cascade: from the culled record's slot for a GPU-culled MultiMesh, else from the instance's flags. Its
 		// scene data already maps the cascade onto its rectangle of the atlas; the clip planes keep it there.
 		uint view_flags = instances.data[instance_index].flags;
-		uint cull_list = floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w);
+		uint cull_list = floatBitsToUint(instances.data[draw_instance].compressed_aabb_position_pad.w);
 		// Only a GPU-culled MultiMesh has a cull list: elsewhere the pad is not one (sc_multimesh(), as the record read
 		// above). The entry's index is chosen before the load and the load always reads inside the buffer: compilers
 		// may hoist a load above the condition that guards it (lavapipe does), and a hoisted read at "0 - 1 + index"
 		// faulted (bamboo raster shot, 15 Dec). The view is kept inside the bound views for the same reason.
 		const bool view_from_cull = sc_multimesh() && bool(view_flags & INSTANCE_FLAGS_SHADOW_VIEW_FROM_CULL) && cull_list != 0u;
-		const uint view_at = min(view_from_cull ? cull_list - 1u + uint(RAW_INSTANCE_INDEX) : 0u, uint(cull_list_views.data.length()) - 1u);
-		const uint view_listed = cull_list_views.data[view_at];
-		uint view = view_from_cull ? view_listed : (view_flags >> INSTANCE_FLAGS_SHADOW_VIEW_SHIFT) & INSTANCE_FLAGS_SHADOW_VIEW_MASK;
+		const uint view_at = min(view_from_cull ? cull_list - 1u + uint(RAW_INSTANCE_INDEX) : 0u, uint(cull_lists.data.length()) - 1u);
+		const uint view_listed = (cull_lists.data[view_at] >> 22u) & 3u;
+		uint view = shadow_records ? listed_record >> 24u : view_from_cull ? view_listed : (view_flags >> INSTANCE_FLAGS_SHADOW_VIEW_SHIFT) & INSTANCE_FLAGS_SHADOW_VIEW_MASK;
 		view = min(view, uint(shadow_views.data.length()) - 1u);
 		shadow_view_interp = view;
 		vertex_shader(vertex,
@@ -962,20 +1028,17 @@ void vertex_stage_main() {
 				screen_position);
 		// rect: x min, x max, y min, y max of the cascade's rectangle in clip space (over w).
 		vec4 r = shadow_views.rect[view];
-		gl_ClipDistance[0] = VS_POSITION.x - r.x * VS_POSITION.w;
-		gl_ClipDistance[1] = r.y * VS_POSITION.w - VS_POSITION.x;
-		gl_ClipDistance[2] = VS_POSITION.y - r.z * VS_POSITION.w;
-		gl_ClipDistance[3] = r.w * VS_POSITION.w - VS_POSITION.y;
+		VS_CLIP_DISTANCE[0] = VS_POSITION.x - r.x * VS_POSITION.w;
+		VS_CLIP_DISTANCE[1] = r.y * VS_POSITION.w - VS_POSITION.x;
+		VS_CLIP_DISTANCE[2] = VS_POSITION.y - r.z * VS_POSITION.w;
+		VS_CLIP_DISTANCE[3] = r.w * VS_POSITION.w - VS_POSITION.y;
 		return;
 	}
-#endif
 	shadow_view_interp = 0u;
-#ifndef VS_IN_FRAGMENT
-	gl_ClipDistance[0] = 1.0;
-	gl_ClipDistance[1] = 1.0;
-	gl_ClipDistance[2] = 1.0;
-	gl_ClipDistance[3] = 1.0;
-#endif
+	VS_CLIP_DISTANCE[0] = 1.0;
+	VS_CLIP_DISTANCE[1] = 1.0;
+	VS_CLIP_DISTANCE[2] = 1.0;
+	VS_CLIP_DISTANCE[3] = 1.0;
 #endif
 	vertex_shader(vertex,
 #ifdef NORMAL_USED

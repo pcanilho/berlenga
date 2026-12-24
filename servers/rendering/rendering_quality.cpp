@@ -76,9 +76,12 @@ void RenderingQuality::_register_engine_rows() {
 	row(GROUP_TEXTURES, "rendering/textures/streaming/max_resolution", 1024, 2048, keep, keep);
 	row(GROUP_TEXTURES, "rendering/textures/streaming/memory_budget_enabled", true, true, keep, keep);
 	row(GROUP_TEXTURES, "rendering/textures/streaming/memory_budget_mb", 1536, 3072, keep, keep);
+	// The ground's page cache, pages a side: Call of Duty's terrain ladder (Etienne, Advances 2023: 16, 22, 30; its Ultra
+	// is 42, 1.3 GB here). About 190, 360, 670 and 960 MB. Ground whose page has no slot takes the layer blend per pixel.
+	row(GROUP_TEXTURES, "rendering/terrain/virtual_texture/cache_pages", 16, 22, keep, 36);
 
 	// Geometry: the viewports' mesh LOD threshold scaled (raster and, with rendering/pathtracing/mesh_lod, the
-	// path tracer, which picks the same level). Ultra draws every mesh whole at every distance.
+	// path tracer, which picks the same level); above 1 also the ground's lod_error. Ultra draws every mesh whole at every distance.
 	row(GROUP_GEOMETRY, "rendering/mesh_lod/lod_change/quality_scale", 4.0, 2.0, keep, 0.0);
 	row(GROUP_GEOMETRY, "rendering/pathtracing/cull_min_size", 0.1, 0.05, keep, keep);
 
@@ -139,10 +142,14 @@ void RenderingQuality::_register_phone_rows() {
 	// Textures: a phone shares its 4-8 GB (2022-24 mid range; 4 GB from the Apple A14) with the system and the CPU.
 	// The desktop budgets (1.5 and 3 GB) would leave little; these keep about an eighth of 4 GB and a sixth of 6 GB.
 	row(GROUP_TEXTURES, "rendering/textures/streaming/memory_budget_mb", 512, 1024, keep, keep);
+	// The ground's page cache: 67, 90, 118 and 185 MB (docs/ideas/terrain-virtual-texture.md, "Pages on phones").
+	row(GROUP_TEXTURES, "rendering/terrain/virtual_texture/cache_pages", 12, 14, 16, 20);
 
 	// Shadows: Unreal's lowest shadow scalability caps a cascade at 512 texels (BaseScalability ShadowQuality@0,
 	// r.Shadow.MaxCSMResolution); the directional atlas holds the cascades two by two, so 1024.
 	row(GROUP_SHADOWS, "rendering/lights_and_shadows/directional_shadow/size", 1024, keep, keep, keep);
+	// Screen-space sun shadows: at High where a depth prepass is drawn anyway, at Ultra always (mobile/screen_space_shadows).
+	row(GROUP_SHADOWS, "rendering/lights_and_shadows/mobile/screen_space_shadows", 0, 0, keep, 2);
 
 	// Volumetrics: the Mobile froxel grid (rendering/environment/volumetric_fog/mobile/*, 48x32 by default) as the
 	// desktop ladder's Low, and the desktop default at Ultra.
@@ -430,6 +437,9 @@ void RenderingQuality::_set_thermal_step(int p_step, int p_state, float p_headro
 		max_scale = CLAMP(float(GLOBAL_GET_CACHED(float, "rendering/quality/thermal/fair_max_scale")), 0.1f, 1.0f);
 	}
 	thermal_max_scale.store(max_scale, std::memory_order_relaxed);
+	if (max_scale < 1.0f && !GLOBAL_GET_CACHED(bool, "rendering/scaling_3d/dynamic_resolution")) {
+		print_line("THERMAL steps 1 and 2 change nothing: they cap rendering/scaling_3d/dynamic_resolution, which is off.");
+	}
 
 	// Steps 3 and 4: the frame rate cap at 0.75 and 0.5 of the target, never under thermal/min_fps.
 	Engine *engine = Engine::get_singleton();

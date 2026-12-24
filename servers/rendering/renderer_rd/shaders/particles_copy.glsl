@@ -69,8 +69,8 @@ layout(push_constant, std430) uniform Params {
 
 	uint align_channel_filter;
 	uint align_axis;
-	uint pad1;
-	uint pad2;
+	uint woken_from; // Slots from here on had no instance last frame.
+	uint motion_vectors_previous_offset;
 }
 params;
 
@@ -344,6 +344,16 @@ void main() {
 		instances.data[write_offset + 2] = txform[2];
 		instances.data[write_offset + 3] = particles.data[particle].color;
 		instances.data[write_offset + 4] = particles.data[particle].custom;
+
+		if (gl_GlobalInvocationID.x >= params.woken_from && params.motion_vectors_previous_offset != params.motion_vectors_current_offset) {
+			// No motion in its first frame: the previous instance is from before it slept.
+			uint previous_offset = (gl_GlobalInvocationID.x + params.motion_vectors_previous_offset) * (3 + 1 + 1);
+			instances.data[previous_offset + 0] = txform[0];
+			instances.data[previous_offset + 1] = txform[1];
+			instances.data[previous_offset + 2] = txform[2];
+			instances.data[previous_offset + 3] = particles.data[particle].color;
+			instances.data[previous_offset + 4] = particles.data[particle].custom;
+		}
 	}
 
 #endif

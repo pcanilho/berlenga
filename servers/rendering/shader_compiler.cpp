@@ -309,6 +309,15 @@ String ShaderCompiler::_get_sampler_name(ShaderLanguage::TextureFilter p_filter,
 	return String(name_mapping[p_filter + (p_repeat == ShaderLanguage::REPEAT_ENABLE ? ShaderLanguage::FILTER_DEFAULT : 0)]);
 }
 
+// Whether a function's sampler argument takes the screen, depth or normal-roughness texture. The language allows one
+// kind of texture per argument, so its type can follow it.
+static bool _is_multiview_argument(const ShaderLanguage::FunctionNode::Argument &p_argument) {
+	return p_argument.tex_argument_check &&
+			(p_argument.tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_SCREEN_TEXTURE ||
+					p_argument.tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_DEPTH_TEXTURE ||
+					p_argument.tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_NORMAL_ROUGHNESS_TEXTURE);
+}
+
 void ShaderCompiler::_dump_function_deps(const SL::ShaderNode *p_node, const StringName &p_for_func, const HashMap<StringName, String> &p_func_code, String &r_to_add, HashSet<StringName> &added) {
 	int fidx = -1;
 
@@ -362,7 +371,7 @@ void ShaderCompiler::_dump_function_deps(const SL::ShaderNode *p_node, const Str
 		}
 
 		header += " ";
-		header += _mkid(fnode->rname);
+		header += function_prefix + _mkid(fnode->rname);
 		header += "(";
 
 		for (int i = 0; i < fnode->arguments.size(); i++) {
@@ -373,7 +382,10 @@ void ShaderCompiler::_dump_function_deps(const SL::ShaderNode *p_node, const Str
 			if (fnode->arguments[i].type == SL::TYPE_STRUCT) {
 				header += _qualstr(fnode->arguments[i].qualifier) + _mkid(fnode->arguments[i].struct_name) + " " + _mkid(fnode->arguments[i].name);
 			} else {
-				header += _qualstr(fnode->arguments[i].qualifier) + _prestr(fnode->arguments[i].precision) + _typestr(fnode->arguments[i].type) + " " + _mkid(fnode->arguments[i].name);
+				// A screen, depth or normal-roughness texture has a layer per view under multiview.
+				const bool is_multiview = actions.check_multiview_samplers && _is_multiview_argument(fnode->arguments[i]);
+				const String type = is_multiview ? String("multiviewTexture") : _typestr(fnode->arguments[i].type);
+				header += _qualstr(fnode->arguments[i].qualifier) + _prestr(fnode->arguments[i].precision) + type + " " + _mkid(fnode->arguments[i].name);
 			}
 			if (fnode->arguments[i].array_size > 0) {
 				header += "[";
@@ -749,8 +761,16 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						const String dims = varying.array_size > 0 ? "[" + itos(varying.array_size) + "]" : String();
 						r_gen_code.stage_globals[STAGE_FRAGMENT] += type_str + " " + keep + "[3]" + dims + ";";
 						r_gen_code.stage_globals[STAGE_FRAGMENT] += "\n";
-						resolve_save += " " + keep + "[VR_CORNER_] = " + name_str + ";";
 						const bool smooth = ShaderLanguage::is_float_type(varying.type) && varying.interpolation != SL::INTERPOLATION_FLAT;
+						// A subgroup operation takes a scalar or a vector: matrices by column, arrays by element.
+						const int columns = varying.type == SL::TYPE_MAT2 ? 2 : (varying.type == SL::TYPE_MAT3 ? 3 : (varying.type == SL::TYPE_MAT4 ? 4 : 0));
+						for (int e = 0; e < MAX(varying.array_size, 1) * MAX(columns, 1); e++) {
+							String at = varying.array_size > 0 ? "[" + itos(e / MAX(columns, 1)) + "]" : String();
+							at += columns > 0 ? "[" + itos(e % columns) + "]" : String();
+							for (int c = 0; c < (smooth ? 3 : 1); c++) {
+								resolve_save += " " + keep + "[" + itos(c) + "]" + at + " = subgroupQuadBroadcast(" + name_str + at + ", " + itos(c) + "u);";
+							}
+						}
 						if (!smooth) {
 							resolve_interpolate += " " + name_str + " = " + keep + "[0];";
 						} else if (varying.array_size > 0) {
@@ -785,7 +805,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			}
 
 			if (p_default_actions.emit_varying_resolve_macros && p_default_actions.suppress_varying_io && !resolve_save.is_empty()) {
-				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_SAVE(VR_CORNER_)" + resolve_save + "\n");
+				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_SHARE()" + resolve_save + "\n");
 				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(VR_BARY_)" + resolve_interpolate + "\n");
 			}
 
@@ -839,6 +859,40 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				function = nullptr;
 			}
 
+			// vertex() in a fragment stage whose lanes run different corners (the visibility resolve): an implicit level would
+			// come from those corners, so its texture reads take the sharpest one, as a vertex stage's do. What it calls is
+			// written out a second time, since fragment() may call it too.
+			HashMap<StringName, String> vertex_function_code;
+			if (p_default_actions.emit_varying_resolve_macros) {
+				vertex_in_fragment = true;
+				function_prefix = "vs_";
+				for (int i = 0; i < pnode->vfunctions.size(); i++) {
+					function = pnode->vfunctions[i].function;
+					current_func_name = function->name;
+					vertex_function_code[current_func_name] = _dump_node_code(function->body, p_level + 1, r_gen_code, p_actions, p_default_actions, p_assigning);
+					function = nullptr;
+				}
+				vertex_in_fragment = false;
+				function_prefix = String();
+			}
+
+			// What each stage reads, its helper functions included.
+			for (const KeyValue<StringName, Stage> &E : p_actions.entry_point_stages) {
+				HashSet<StringName> visited;
+				HashSet<StringName> reads;
+				_add_function_reads(E.key, visited, reads);
+				if (E.value == STAGE_VERTEX) {
+					r_gen_code.uses_vertex_time = r_gen_code.uses_vertex_time || reads.has(time_name);
+				} else if (E.value == STAGE_FRAGMENT) {
+					r_gen_code.uses_fragment_time = r_gen_code.uses_fragment_time || reads.has(time_name);
+				}
+				if (E.key == SNAME("vertex")) {
+					r_gen_code.vertex_reads = reads;
+				} else if (E.key == SNAME("fragment")) {
+					r_gen_code.fragment_reads = reads;
+				}
+			}
+
 			//place functions in actual code
 
 			HashSet<StringName> added_funcs_per_stage[STAGE_MAX];
@@ -853,8 +907,16 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				if (p_actions.entry_point_stages.has(fnode->name)) {
 					Stage stage = p_actions.entry_point_stages[fnode->name];
 					Stage dep_stage = (p_default_actions.suppress_varying_io && stage == STAGE_VERTEX) ? STAGE_FRAGMENT : stage;
-					_dump_function_deps(pnode, fnode->name, function_code, r_gen_code.stage_globals[dep_stage], added_funcs_per_stage[dep_stage]);
-					r_gen_code.code[fnode->name] = function_code[fnode->name];
+					if (stage == STAGE_VERTEX && p_default_actions.emit_varying_resolve_macros) {
+						HashSet<StringName> added;
+						function_prefix = "vs_";
+						_dump_function_deps(pnode, fnode->name, vertex_function_code, r_gen_code.stage_globals[dep_stage], added);
+						function_prefix = String();
+						r_gen_code.code[fnode->name] = vertex_function_code[fnode->name];
+					} else {
+						_dump_function_deps(pnode, fnode->name, function_code, r_gen_code.stage_globals[dep_stage], added_funcs_per_stage[dep_stage]);
+						r_gen_code.code[fnode->name] = function_code[fnode->name];
+					}
 				}
 
 				function = nullptr;
@@ -1050,13 +1112,8 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				}
 			}
 
-			if (vnode->name == time_name) {
-				if (p_actions.entry_point_stages.has(current_func_name) && p_actions.entry_point_stages[current_func_name] == STAGE_VERTEX) {
-					r_gen_code.uses_vertex_time = true;
-				}
-				if (p_actions.entry_point_stages.has(current_func_name) && p_actions.entry_point_stages[current_func_name] == STAGE_FRAGMENT) {
-					r_gen_code.uses_fragment_time = true;
-				}
+			if (vnode->name == time_name || vnode->name == main_camera_name || shader->uniforms.has(vnode->name)) {
+				function_reads[current_func_name].insert(vnode->name);
 			}
 
 		} break;
@@ -1170,13 +1227,8 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				code += _dump_node_code(anode->assign_expression, p_level, r_gen_code, p_actions, p_default_actions, true, false);
 			}
 
-			if (anode->name == time_name) {
-				if (p_actions.entry_point_stages.has(current_func_name) && p_actions.entry_point_stages[current_func_name] == STAGE_VERTEX) {
-					r_gen_code.uses_vertex_time = true;
-				}
-				if (p_actions.entry_point_stages.has(current_func_name) && p_actions.entry_point_stages[current_func_name] == STAGE_FRAGMENT) {
-					r_gen_code.uses_fragment_time = true;
-				}
+			if (anode->name == time_name || anode->name == main_camera_name || shader->uniforms.has(anode->name)) {
+				function_reads[current_func_name].insert(anode->name);
 			}
 
 		} break;
@@ -1265,6 +1317,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					bool texture_func_no_uv = false;
 					bool texture_func_returns_data = false;
 					bool texture_func_simple = false;
+					bool vertex_lod = false; // vertex() in a fragment stage: the sharpest level, as in a vertex stage
 
 					if (onode->op == SL::OP_STRUCT) {
 						code += _mkid(vnode->name);
@@ -1278,7 +1331,12 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 
 						if (is_internal_func) {
 							const String *renamed_function = p_actions.function_renames.getptr(vnode->name);
-							code += renamed_function ? *renamed_function : String(vnode->name);
+							if (vertex_in_fragment && (vnode->name == "texture" || vnode->name == "textureProj")) {
+								vertex_lod = true;
+								code += vnode->name == "texture" ? "textureLod" : "textureProjLod";
+							} else {
+								code += renamed_function ? *renamed_function : String(vnode->name);
+							}
 							is_texture_func = texture_functions.has(vnode->name);
 							texture_func_no_uv = (vnode->name == "textureSize" || vnode->name == "textureQueryLevels");
 							texture_func_returns_data = texture_func_no_uv || vnode->name == "textureQueryLod";
@@ -1286,11 +1344,12 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						} else if (p_default_actions.renames.has(vnode->name)) {
 							code += p_default_actions.renames[vnode->name];
 						} else {
-							code += _mkid(vnode->rname);
+							code += function_prefix + _mkid(vnode->rname);
 						}
 					}
 
 					code += "(";
+					const int argument_count = vertex_lod ? MIN(onode->arguments.size(), 3) : onode->arguments.size(); // No bias, which no vertex stage takes.
 
 					// if color backbuffer, depth backbuffer or normal roughness texture is used,
 					// we will add logic to automatically switch between
@@ -1300,7 +1359,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					String screen_uv_code; // a screen or depth texture lookup's UV, for the two-layer wrap
 					bool is_depth_lookup = false;
 
-					for (int i = 1; i < onode->arguments.size(); i++) {
+					for (int i = 1; i < argument_count; i++) {
 						if (i > 1) {
 							code += ", ";
 						}
@@ -1424,7 +1483,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 									multiview_uv_needed = true;
 								} else if (is_radiance_texture) {
 									// We need to use an explicit level of detail to avoid mip mapping artifacts caused by the octahedral discontinuity.
-									if (texture_func_simple) {
+									if (texture_func_simple && !vertex_lod) {
 										code = code.replace("texture(", "textureLod(");
 									}
 									data_type_name = "sampler2D";
@@ -1449,6 +1508,14 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 									}
 									if (u.hint == ShaderLanguage::ShaderNode::Uniform::HINT_SCREEN_TEXTURE) {
 										is_screen_texture = true;
+									}
+								} else if (function) {
+									for (const ShaderLanguage::FunctionNode::Argument &argument : function->arguments) {
+										if (argument.name == texture_uniform) {
+											multiview_uv_needed = actions.check_multiview_samplers && _is_multiview_argument(argument);
+											is_screen_texture = argument.tex_argument_check && argument.tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_SCREEN_TEXTURE;
+											break;
+										}
 									}
 								}
 
@@ -1477,7 +1544,13 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 							code += node_code;
 						}
 					}
+					if (vertex_lod && !is_radiance_texture) {
+						code += ", 0.0";
+					}
 					code += ")";
+					if (multiview_uv_needed && vnode->name == "textureSize") {
+						code += ".xy"; // Without the count of layers.
+					}
 					if (is_screen_texture && actions.screen_texture_second_layer && !screen_uv_code.is_empty() && _is_peel_texture_func(vnode->name)) {
 						// Two-layer refraction: the same lookup in the copy holding the second layer where
 						// peel_screen_ok() allows (scene_forward_clustered.glsl), the opaque copy elsewhere.
@@ -1630,6 +1703,36 @@ ShaderLanguage::DataType ShaderCompiler::_get_global_shader_uniform_type(const S
 	return (ShaderLanguage::DataType)RS::global_shader_uniform_type_get_shader_datatype(gvt);
 }
 
+void ShaderCompiler::_add_function_reads(const StringName &p_function, HashSet<StringName> &r_visited, HashSet<StringName> &r_reads) const {
+	if (r_visited.has(p_function)) {
+		return;
+	}
+	r_visited.insert(p_function);
+	if (const HashSet<StringName> *reads = function_reads.getptr(p_function)) {
+		for (const StringName &name : *reads) {
+			r_reads.insert(name);
+		}
+	}
+	for (const SL::ShaderNode::Function &f : shader->vfunctions) {
+		if (f.name == p_function) {
+			for (const StringName &callee : f.uses_function) {
+				_add_function_reads(callee, r_visited, r_reads);
+			}
+		}
+	}
+}
+
+bool ShaderCompiler::is_code_valid(RSE::ShaderMode p_mode, const String &p_code) {
+	SL::ShaderCompileInfo info;
+	info.functions = ShaderTypes::get_singleton()->get_functions(p_mode);
+	info.render_modes = ShaderTypes::get_singleton()->get_modes(p_mode);
+	info.stencil_modes = ShaderTypes::get_singleton()->get_stencil_modes(p_mode);
+	info.shader_types = ShaderTypes::get_singleton()->get_types();
+	info.global_shader_uniform_type_func = _get_global_shader_uniform_type;
+	SL parser;
+	return parser.compile(p_code, info) == OK;
+}
+
 Error ShaderCompiler::compile(RSE::ShaderMode p_mode, const String &p_code, IdentifierActions *p_actions, const String &p_path, GeneratedCode &r_gen_code) {
 	SL::ShaderCompileInfo info;
 	info.functions = ShaderTypes::get_singleton()->get_functions(p_mode);
@@ -1734,6 +1837,9 @@ Error ShaderCompiler::compile(RSE::ShaderMode p_mode, const String &p_code, Iden
 	r_gen_code.uses_depth_texture = false;
 	r_gen_code.uses_normal_roughness_texture = false;
 	r_gen_code.uses_vertex_varyings = false;
+	r_gen_code.vertex_reads.clear();
+	r_gen_code.fragment_reads.clear();
+	function_reads.clear();
 
 	used_name_defines.clear();
 	used_rmode_defines.clear();
@@ -1753,6 +1859,7 @@ void ShaderCompiler::initialize(DefaultIdentifierActions p_actions) {
 	actions = p_actions;
 
 	time_name = "TIME";
+	main_camera_name = "MAIN_CAM_INV_VIEW_MATRIX";
 
 	List<String> func_list;
 

@@ -82,7 +82,7 @@ private:
 		float dest_pixel_size[2];
 		float source_pixel_size[2];
 
-		float pad[2];
+		float source_part[2];
 		uint32_t flags;
 		float level;
 
@@ -180,6 +180,7 @@ private:
 		COPY_TO_FB_SET_COLOR,
 		COPY_TO_FB_COPY_DEPTH, // R32F -> gl_FragDepth (depth-only framebuffer)
 		COPY_TO_FB_TIMING_HEATMAP,
+		COPY_TO_FB_LAYER_OVER, // a kept refraction front layer, blended over the target
 
 		// These variants are disabled unless XR shaders are enabled.
 		// They should be listed last.
@@ -199,6 +200,7 @@ private:
 		COPY_TO_FB_FLAG_LINEAR = (1 << 6),
 		COPY_TO_FB_FLAG_NORMAL = (1 << 7),
 		COPY_TO_FB_FLAG_USE_SRC_SECTION = (1 << 8),
+		COPY_TO_FB_FLAG_DEPTH_PLANES = (1 << 9),
 	};
 
 	static const uint32_t COPY_TO_FB_FLAG_MODE_SHIFT = 28;
@@ -258,9 +260,11 @@ private:
 	};
 
 	enum OctmapDownsamplerMode {
-		DOWNSAMPLER_MODE_FLAG_RGB10_A2 = (1 << 0),
+		DOWNSAMPLER_MODE_RGBA16F,
+		DOWNSAMPLER_MODE_RGB10_A2,
+		DOWNSAMPLER_MODE_R11F_G11F_B10F,
 
-		DOWNSAMPLER_MODE_COMPUTE_MAX = (DOWNSAMPLER_MODE_FLAG_RGB10_A2 + 1),
+		DOWNSAMPLER_MODE_COMPUTE_MAX,
 		DOWNSAMPLER_MODE_RASTER_MAX = 1,
 	};
 
@@ -276,9 +280,10 @@ private:
 	enum OctmapFilterMode {
 		FILTER_MODE_FLAG_HIGH_QUALITY = (1 << 0),
 		FILTER_MODE_FLAG_ARRAY = (1 << 1),
-		FILTER_MODE_FLAG_RGB10_A2 = (1 << 2),
+		FILTER_MODE_RGB10_A2 = (1 << 2), // One format at most; neither is RGBA16F.
+		FILTER_MODE_R11F_G11F_B10F = (2 << 2),
 
-		FILTER_MODE_COMPUTE_MAX = ((FILTER_MODE_FLAG_HIGH_QUALITY | FILTER_MODE_FLAG_ARRAY | FILTER_MODE_FLAG_RGB10_A2) + 1),
+		FILTER_MODE_COMPUTE_MAX = (3 << 2),
 		FILTER_MODE_RASTER_MAX = (FILTER_MODE_FLAG_HIGH_QUALITY + 1),
 	};
 
@@ -311,6 +316,7 @@ private:
 	enum OctmapRoughnessMode {
 		ROUGHNESS_MODE_RGBA16F,
 		ROUGHNESS_MODE_RGB10_A2,
+		ROUGHNESS_MODE_R11F_G11F_B10F,
 		ROUGHNESS_MODE_MAX,
 	};
 
@@ -358,7 +364,7 @@ private:
 		SpecularMergeShaderRD shader;
 		RID shader_version;
 		PipelineCacheRD pipelines[SPECULAR_MERGE_MAX];
-
+		PipelineCacheRD add_pipelines[2]; // add_to_drawlist(): one view, multiview; the target keeps its alpha
 	} specular_merge;
 
 	static CopyEffects *singleton;
@@ -382,7 +388,11 @@ public:
 	void copy_depth_to_rect(RID p_source_rd_texture, RID p_dest_framebuffer, const Rect2i &p_rect, bool p_flip_y = false);
 	void copy_depth_to_rect_and_linearize(RID p_source_rd_texture, RID p_dest_texture, const Rect2i &p_rect, bool p_flip_y, float p_z_near, float p_z_far);
 	// p_src_section: the part of the source to read, in UV (dynamic resolution's render size inside the buffers); empty: all of it.
-	void copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_framebuffer, const Rect2i &p_rect, const Rect2 &p_src_section = Rect2());
+	// p_scaled: to another size, the depth between the source's texels taken on the surface they show; p_jitter_uv: the
+	// source's jitter, taken out then.
+	void copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_framebuffer, const Rect2i &p_rect, const Rect2 &p_src_section = Rect2(), bool p_scaled = false, const Vector2 &p_jitter_uv = Vector2());
+	// Blends a kept refraction front layer (scene_forward_clustered.glsl, main()) over the target, texel by texel.
+	void blend_layer_over(RID p_layer, RID p_dest_framebuffer, const Rect2i &p_region = Rect2i());
 	// A depth texture written as it is over the whole viewport of an open draw list (depth test always, depth write),
 	// so what is drawn next in that list lands on it: a cached shadow put back inside the render pass that draws over it
 	// (docs/ideas/mobile-shadow-caching.md). The texture's texel (x, y) goes to the viewport's (x, y).
@@ -396,11 +406,12 @@ public:
 	void gaussian_blur(RID p_source_rd_texture, RID p_texture, const Rect2i &p_region, const Size2i &p_size, bool p_8bit_dst = false);
 	void gaussian_blur_raster(RID p_source_rd_texture, RID p_dest_texture, const Rect2i &p_region, const Size2i &p_size);
 	void gaussian_glow(RID p_source_rd_texture, RID p_back_texture, const Size2i &p_size, float p_strength = 1.0, bool p_first_pass = false, float p_luminance_cap = 16.0, float p_exposure = 1.0, float p_bloom = 0.0, float p_hdr_bleed_threshold = 1.0, float p_hdr_bleed_scale = 1.0, RID p_auto_exposure = RID(), float p_auto_exposure_scale = 1.0);
-	void gaussian_glow_downsample_raster(RID p_source_rd_texture, RID p_dest_texture, float p_luminance_multiplier, const Size2i &p_size, float p_strength = 1.0, bool p_first_pass = false, float p_luminance_cap = 16.0, float p_exposure = 1.0, float p_bloom = 0.0, float p_hdr_bleed_threshold = 1.0, float p_hdr_bleed_scale = 1.0);
+	void gaussian_glow_downsample_raster(RID p_source_rd_texture, RID p_dest_texture, float p_luminance_multiplier, const Size2i &p_size, float p_strength = 1.0, bool p_first_pass = false, float p_luminance_cap = 16.0, float p_exposure = 1.0, float p_bloom = 0.0, float p_hdr_bleed_threshold = 1.0, float p_hdr_bleed_scale = 1.0, const Vector2 &p_source_part = Vector2(1, 1));
 	void gaussian_glow_upsample_raster(RID p_source_rd_texture, RID p_dest_texture, RID p_blend_texture, float p_luminance_multiplier, const Size2i &p_source_size, const Size2i &p_dest_size, float p_level, float p_base_strength, bool p_use_debanding);
 
 	void make_mipmap(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_size);
-	void make_mipmap_raster(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_size);
+	// p_source_part: the share of the source drawn with dynamic resolution; only its mip is made (p_size stays the whole mip's).
+	void make_mipmap_raster(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_size, const Vector2 &p_source_part = Vector2(1, 1));
 
 	void set_color(RID p_dest_texture, const Color &p_color, const Rect2i &p_region, bool p_8bit_dst = false);
 	void set_color_raster(RID p_dest_texture, const Color &p_color, const Rect2i &p_region);
@@ -414,6 +425,9 @@ public:
 	void octmap_roughness(RID p_source_rd_texture, RID p_dest_texture, uint32_t p_sample_count, float p_roughness, uint32_t p_source_size, uint32_t p_dest_size, float p_border_size);
 	void octmap_roughness_raster(RID p_source_rd_texture, RID p_dest_framebuffer, uint32_t p_sample_count, float p_roughness, uint32_t p_source_size, uint32_t p_dest_size, float p_border_size);
 
+	// Adds a texture's color, within p_rect, to what the draw list holds. p_size: the whole target. The viewport and the
+	// scissor are left at p_draw_region, the part of the target that the list draws (empty: all).
+	void add_to_drawlist(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_fb_format, RID p_source, uint32_t p_view_count, const Size2i &p_size, const Rect2i &p_rect, const Rect2i &p_draw_region = Rect2i());
 	void merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_base, RID p_reflection, uint32_t p_view_count, const Rect2i &p_region = Rect2i());
 };
 

@@ -133,6 +133,10 @@ private:
 	RID buf_water_tmp; // ground: the shifted depth and clay
 	RID buf_ledger; // ground: water add_water could not take, mm3 (cumulative, wraps)
 	RID buf_mud; // ground: the liquid mud's pipe outflows (mud round 14)
+	// Dry, firm ground binds 16-byte tokens for the three above; they stay real once made, until the field starts over.
+	bool water_live = false;
+	bool mud_live = false;
+	int cache_slots = 0; // tiles buf_cache has room for now: doubles as the cache fills, up to dims.slots
 	RID tex_out;
 	RID uset[2]; // state = buf_state[i], out = buf_state[1 - i]
 	Dims dims;
@@ -156,8 +160,13 @@ private:
 
 	void _rt_compile();
 	void _rt_ensure(const Dims &p_dims);
+	// Makes the ground's water (or liquid mud) buffers real, all zero, the first time a step needs them.
+	bool _rt_hold_water();
+	bool _rt_hold_mud();
+	// Grows the tile cache to hold at least p_slots, keeping what is in it.
+	bool _rt_hold_cache(int p_slots);
 	void _rt_free_buffers();
-	RID _rt_storage(int p_bytes);
+	RID _rt_storage(int p_bytes, const char *p_name);
 	void _rt_make_sets();
 	void _dispatch(int64_t p_list, int p_mode, int p_count, int p_groups);
 
@@ -195,6 +204,11 @@ public:
 	int n = 0;
 	bool reset = true;
 	bool changed = true; // since the last read back
+	// Whether a print reaches the ground water (GroundSurface3D::_seep_reaches()), and what it was worked out from.
+	bool seep_reaches = true;
+	uint64_t seep_writes = UINT64_MAX;
+	uint32_t seep_cells = 0;
+	double moved = -1e9; // the time of the last tile move or reset: what came in is not read back yet
 
 	// Drops the GPU objects and everything that refers to them.
 	void release();
@@ -213,6 +227,12 @@ public:
 	// slot. Call before shift_to.
 	void seed_tile(Vector2i p_tile, const uint32_t *p_data, int p_stride, int p_max_cached_tiles);
 	bool has_cached(Vector2i p_tile) const { return cache.has(p_tile); }
+	// Whether field tile p_i (of p_nt a side) was stamped too lately for the read back to tell, or held water past 1 mm (a
+	// film follows the ground) at the last one: what GroundDeformField::tile_active leaves out.
+	bool tile_marked(int p_i, int p_nt) const {
+		const int count = p_nt * p_nt;
+		return (int(tile_stamped.size()) == count && time - tile_stamped[p_i] < 1.5) || (int(tile_deepest.size()) == count && tile_deepest[p_i] > 0.001f);
+	}
 	void forget_cached(Vector2i p_tile) {
 		if (Slot *c = cache.getptr(p_tile)) {
 			free_slots.push_back(c->slot);
@@ -226,6 +246,15 @@ public:
 	// Takes a new texture RID; true when it changed.
 	bool take_texture();
 	// Copies the latest read back into the field's CPU arrays (and fresh, with p_stride 2; then r_owed gets the
-	// most slumping any texel still owes, seconds).
-	bool take_field(GroundDeformField &r_field, int p_stride, float *r_owed = nullptr);
+	// most slumping any texel still owes, seconds, and r_deepest the deepest standing water, metres).
+	bool take_field(GroundDeformField &r_field, int p_stride, float *r_owed = nullptr, float *r_deepest = nullptr);
+
+private:
+	// The last read back taken, and what its tiles held: the next one unpacks the tiles that differ.
+	PackedByteArray taken;
+	uint64_t taken_writes = 0; // the field's count of writes then: another since, and every tile is unpacked
+	bool taken_fresh = false;
+	LocalVector<uint8_t> tile_live;
+	LocalVector<float> tile_owed;
+	LocalVector<float> tile_deepest;
 };

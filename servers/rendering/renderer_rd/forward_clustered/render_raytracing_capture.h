@@ -30,9 +30,11 @@
 
 #pragma once
 
+#include "core/math/rect2.h"
 #include "core/math/transform_3d.h"
 #include "core/string/string_name.h"
 #include "core/templates/hashfuncs.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/span.h"
 #include "core/templates/vector.h"
 
@@ -81,8 +83,15 @@ public:
 		bool writes_modelview = false; // PROJECTION_MATRIX writes don't count: captures are in view space.
 		bool particle_trails = false;
 		// vertex() writes something the path tracer's hit keeps (a varying, UV, UV2 or COLOR), so the hit re-runs it
-		// on the rest inputs the capture stores (Layout::has_rest) rather than on the displaced hit point.
+		// on the rest inputs the capture stores (REST_INPUTS) rather than on the displaced hit point.
 		bool keeps_vertex_outputs = false;
+		// rt_vertex_hit_no_inputs: at a hit (IN_RAY_TRACING) vertex() reads none of its VERTEX, NORMAL, TANGENT and
+		// BINORMAL for what it hands on, so captures leave the rest inputs out (half their size).
+		bool hit_no_inputs = false;
+		// vertex() writes RT_KEEP_0 (to RT_KEEP_2): what a hit needs of it that is one value over the whole copy, stored
+		// once a copy with each capture and rest record, so that a hit reads it instead of working it out again
+		// (docs/ideas/grass.md, "A hit reads what its blade kept").
+		bool keeps_values = false;
 		// rt_vertex_far_rest: vertex() only moves a real mesh (wind sway, not a shape built from a stand-in strip),
 		// so far from the camera and out of its view the path tracer may trace the rest mesh instead of a capture.
 		bool far_rest = false;
@@ -177,6 +186,30 @@ public:
 		return (uint64_t(lanes[1]) << 32) | lanes[0];
 	}
 
+	// The globals of one region (RenderingServer.global_shader_parameter_set_region) and their global_uniforms_stamp().
+	struct GlobalRegionStamp {
+		Rect2 region; // World x and z.
+		uint64_t stamp = 0;
+	};
+
+	// p_stamp, of the globals that reach everywhere, with those of the regions p_bounds touches. A surface a region
+	// comes to or leaves changes stamp once, one outside it never does.
+	static uint64_t global_region_stamp(uint64_t p_stamp, const LocalVector<GlobalRegionStamp> &p_regions, const AABB &p_bounds) {
+		uint64_t stamp = p_stamp;
+		for (const GlobalRegionStamp &entry : p_regions) {
+			if (!entry.region.has_area()) {
+				continue;
+			}
+			const Vector2 end = entry.region.get_end();
+			if (p_bounds.position.x <= end.x && p_bounds.position.x + p_bounds.size.x >= entry.region.position.x &&
+					p_bounds.position.z <= end.y && p_bounds.position.z + p_bounds.size.z >= entry.region.position.y) {
+				stamp = (stamp ^ entry.stamp) * 0x9E3779B97F4A7C15ull;
+				stamp ^= stamp >> 32;
+			}
+		}
+		return stamp;
+	}
+
 	static constexpr bool needs_capture(const ShaderTraits &p_traits, Mode p_mode) {
 		if (p_mode == MODE_DISABLED || p_traits.override_mode == OVERRIDE_STATIC) {
 			return false;
@@ -187,16 +220,28 @@ public:
 		return p_mode == MODE_AUTOMATIC && (p_traits.writes_vertex || p_traits.writes_modelview);
 	}
 
+	// What follows a capture's displaced block: vertex()'s inputs in the same layout, or the RT_KEEP_* values of each copy.
+	enum RestBlock : uint8_t {
+		REST_NONE,
+		REST_INPUTS,
+		REST_KEPT,
+	};
+	static constexpr uint32_t KEPT_WORDS = 12; // RT_KEEP_0 to RT_KEEP_2.
+
+	static constexpr uint64_t rest_block_bytes(RestBlock p_kind, uint64_t p_block_bytes, uint64_t p_instances) {
+		return p_kind == REST_INPUTS ? p_block_bytes : (p_kind == REST_KEPT ? p_instances * KEPT_WORDS * 4u : 0u);
+	}
+
 	// float3 positions (instance * V + vertex), then the packed TBN block when the mesh has normals.
 	// Must match the deformed and merged MultiMesh vertex buffers BLASes are built from.
-	// With has_rest, a second block of the same layout follows: the vertex() inputs (VERTEX, NORMAL, TANGENT,
+	// With REST_INPUTS, a second block of the same layout follows: the vertex() inputs (VERTEX, NORMAL, TANGENT,
 	// BINORMAL) in the same capture space, which the hit interpolates and re-runs vertex() on for its varyings.
 	struct Layout {
 		uint32_t vertex_count = 0;
 		uint32_t instance_count = 1;
 		bool has_normal = false;
 		bool has_tangent = false; // Only stored together with the normal.
-		bool has_rest = false;
+		RestBlock rest_block = REST_NONE;
 		// A mesh part under MultiMesh records (RenderingServer.mesh_set_parts): the part records each record draws
 		// (thinned as raster thins them at the capture's level of detail); 0: not such a part.
 		uint32_t assembly_parts = 0;
@@ -211,11 +256,11 @@ public:
 		constexpr uint64_t position_bytes() const { return point_count() * 12u; }
 		// Bytes of the displaced block; the rest block, when present, starts here.
 		constexpr uint64_t block_bytes() const { return point_count() * (12u + tbn_stride()); }
-		constexpr uint64_t total_bytes() const { return block_bytes() * (has_rest ? 2u : 1u); }
+		constexpr uint64_t total_bytes() const { return block_bytes() + rest_block_bytes(rest_block, block_bytes(), instance_count); }
 	};
 
-	static constexpr bool needs_rest(const ShaderTraits &p_traits) {
-		return p_traits.keeps_vertex_outputs;
+	static constexpr RestBlock needed_rest_block(const ShaderTraits &p_traits) {
+		return p_traits.keeps_values ? REST_KEPT : (p_traits.keeps_vertex_outputs ? REST_INPUTS : REST_NONE);
 	}
 
 	struct Instances {
@@ -236,6 +281,8 @@ public:
 		DRAW_FLAG_REST = 1u << 2,
 		DRAW_FLAG_IN_REST = 1u << 3, // IN_RT_REST true: rest variant captures and the rest record pass.
 		DRAW_FLAG_RECORDS = 1u << 4, // The rest record pass: 16 words a copy, written by its vertex 0.
+		DRAW_FLAG_IN_CAGE = 1u << 5, // IN_RT_CAGE true: a tetrahedral cage's corners.
+		DRAW_FLAG_KEEP = 1u << 6, // RT_KEEP_0 to 2 at rest_position_offset, KEPT_WORDS a copy, written by its vertex 0.
 	};
 
 	// Must match RTCaptureDraw in rt_capture_inc.glsl (std430).
@@ -246,7 +293,7 @@ public:
 		uint32_t vertex_count = 0;
 		uint32_t flags = 0;
 		float dead_position[4] = {}; // Where culled instances and non-finite points collapse to.
-		uint32_t rest_position_offset = 0; // In words; read with DRAW_FLAG_REST.
+		uint32_t rest_position_offset = 0; // In words; read with DRAW_FLAG_REST or DRAW_FLAG_KEEP.
 		uint32_t rest_tbn_offset = 0; // In words.
 		// A capture of some owner records only: 1 + the first word of its owner record list in the capture records
 		// buffer (RenderRaytracing::capture_records_buffer); 0: the draw's record slots are the owner records.
@@ -263,7 +310,8 @@ public:
 		float fade_bias = 0.0f;
 		float pixel_per_metre = 0.0f;
 		float pixel = 0.0f;
-		// The dicing outside the view (RTDisplacementDicer::get_view_off_view()): its scale, and the view's sides.
+		// The dicing outside the view (RTDisplacementDicer::get_view_off_view()): its scale, and the view's sides. The rest
+		// record pass is never diced: there view_sides holds the main camera's position vertex() reads.
 		float off_view_scale = 0.0f;
 		float view_sides[4] = {};
 	};
@@ -283,7 +331,7 @@ public:
 		params.tbn_offset = uint32_t((p_arena_offset + p_layout.position_bytes()) / 4u);
 		params.vertex_count = p_layout.vertex_count;
 		params.flags = (p_layout.has_normal ? uint32_t(DRAW_FLAG_NORMAL) : 0u) | (p_layout.has_normal && p_layout.has_tangent ? uint32_t(DRAW_FLAG_TANGENT) : 0u) |
-				(p_layout.has_rest ? uint32_t(DRAW_FLAG_REST) : 0u);
+				(p_layout.rest_block == REST_INPUTS ? uint32_t(DRAW_FLAG_REST) : 0u) | (p_layout.rest_block == REST_KEPT ? uint32_t(DRAW_FLAG_KEEP) : 0u);
 		const uint64_t rest_base = uint64_t(p_arena_offset) + p_layout.block_bytes();
 		params.rest_position_offset = uint32_t(rest_base / 4u);
 		params.rest_tbn_offset = uint32_t((rest_base + p_layout.position_bytes()) / 4u);

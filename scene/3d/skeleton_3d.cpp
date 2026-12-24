@@ -420,11 +420,29 @@ void Skeleton3D::_notification(int p_what) {
 					E->skeleton_version = version;
 				}
 
-				for (uint32_t i = 0; i < bind_count; i++) {
-					uint32_t bone_index = E->skin_bone_indices_ptrs[i];
-					ERR_CONTINUE(bone_index >= (uint32_t)len);
-					rs->skeleton_bone_set_transform(skeleton, i, bonesptr[bone_index].global_pose * skin->get_bind_pose(i));
+				if (bind_count == 0) {
+					continue;
 				}
+				// All bones in one call: a call a bone was most of a skeleton's update.
+				Vector<float> transforms;
+				transforms.resize_uninitialized(bind_count * 12);
+				float *w = transforms.ptrw();
+				for (uint32_t i = 0; i < bind_count; i++, w += 12) {
+					const uint32_t bone_index = E->skin_bone_indices_ptrs[i];
+					Transform3D bone;
+					if (likely(bone_index < (uint32_t)len)) {
+						bone = bonesptr[bone_index].global_pose * skin->get_bind_pose(i);
+					} else {
+						ERR_PRINT(vformat("Skin bind #%d refers to bone %d of %d.", i, bone_index, len));
+					}
+					for (int row = 0; row < 3; row++) {
+						w[row * 4 + 0] = bone.basis.rows[row][0];
+						w[row * 4 + 1] = bone.basis.rows[row][1];
+						w[row * 4 + 2] = bone.basis.rows[row][2];
+						w[row * 4 + 3] = bone.origin[row];
+					}
+				}
+				rs->skeleton_set_bone_transforms(skeleton, transforms);
 			}
 
 			if (!modifiers.is_empty()) {
@@ -702,6 +720,11 @@ void Skeleton3D::_update_bone_global_pose(int p_bone) const {
 		Transform3D bone_pose = bone_enabled ? get_bone_pose(bone_idx) : get_bone_rest(bone_idx);
 
 		global_pose *= bone_pose;
+#ifndef DISABLE_DEPRECATED
+		if (global_pose_overridden) {
+			bone.pose_global_no_override = bone.parent >= 0 ? bones[bone.parent].pose_global_no_override * bone_pose : bone_pose;
+		}
+#endif // DISABLE_DEPRECATED
 #ifndef DISABLE_DEPRECATED
 		if (bone.global_pose_override_amount >= CMP_EPSILON) {
 			global_pose = global_pose.interpolate_with(bone.global_pose_override, bone.global_pose_override_amount);
@@ -1281,7 +1304,9 @@ void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
 		}
 
 #ifndef DISABLE_DEPRECATED
-		if (bone_enabled) {
+		if (!global_pose_overridden) {
+			// The same as global_pose: get_bone_global_pose_no_override() returns that.
+		} else if (bone_enabled) {
 			Transform3D pose = b.pose_cache;
 			if (b.parent >= 0) {
 				b.pose_global_no_override = bonesptr[b.parent].pose_global_no_override * pose;
@@ -1524,6 +1549,10 @@ void Skeleton3D::set_bone_global_pose_override(int p_bone, const Transform3D &p_
 	bones[p_bone].global_pose_override = p_pose;
 	bones[p_bone].global_pose_override_reset = !p_persistent;
 	_make_dirty();
+	if (!global_pose_overridden) {
+		global_pose_overridden = true;
+		_make_bone_global_poses_dirty(); // Every bone needs its pose without the override from now on.
+	}
 	_make_bone_global_pose_subtree_dirty(p_bone);
 }
 
@@ -1537,7 +1566,7 @@ Transform3D Skeleton3D::get_bone_global_pose_no_override(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Transform3D());
 	_force_update_all_dirty_bones();
-	return bones[p_bone].pose_global_no_override;
+	return global_pose_overridden ? bones[p_bone].pose_global_no_override : bones[p_bone].global_pose;
 }
 
 #ifndef PHYSICS_3D_DISABLED

@@ -92,9 +92,13 @@ public:
 	virtual ~Material();
 };
 
+class ShaderReplacement;
+
 class ShaderMaterial : public Material {
 	GDCLASS(ShaderMaterial, Material);
 	Ref<Shader> shader;
+	Ref<ShaderReplacement> shader_replacement; // set_shader_when_ready()'s, while it compiles
+	void _shader_replacement_ready();
 
 	mutable HashMap<StringName, StringName> remap_cache;
 	mutable HashMap<StringName, Variant> param_cache;
@@ -119,8 +123,13 @@ protected:
 	void _shader_changed();
 	void _check_material_rid() const;
 
+	// A material that draws with a second shader too (TerrainMaterial3D) passes its parameters on.
+	virtual void _shader_parameter_set(const StringName &p_param, const Variant &p_value) {}
+	const HashMap<StringName, Variant> &_get_shader_parameters() const { return param_cache; }
+
 public:
 	void set_shader(const Ref<Shader> &p_shader);
+	void set_shader_when_ready(const Ref<Shader> &p_shader);
 	Ref<Shader> get_shader() const;
 
 	void set_shader_parameter(const StringName &p_param, const Variant &p_value);

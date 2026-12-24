@@ -26,6 +26,8 @@ extends Node3D
 #   --test=near         the finer near field (docs/ideas/mud.md, stage 0; needs a GPU): a boot print's walls
 #                         sharper than on the main field, volume kept, dry sand still slumps to its repose
 #                         in 3 s, a print made outside the near field is there when the field arrives
+#   --test=buffers      the prints' video memory (needs a GPU): dry ground holds no water, mud or tile buffers, 64 prints
+#                       left behind come back as they were, the first water makes its buffers in a step like any other
 #   --test=mud          deep mud (docs/ideas/mud.md, stage 1): Bingham numbers (O'Brien and Julien 1988), a painted
 #                         mud layer only counts when wet, a boot sinks deeper in slurry than in stiff mud, a rut
 #                         in stiff mud keeps its walls and one in slurry closes (volume kept); with the PhysX
@@ -163,6 +165,7 @@ var adhesion := false
 var taa := false
 var sun_alt := 9.0
 var steps_test := false
+var buffers_test := false # --test=buffers: the prints' video memory
 var near_test := false
 var mud_test := false
 var clog_test := false
@@ -262,6 +265,7 @@ func _ready() -> void:
 		elif a.begins_with("--sun-alt="): sun_alt = float(a.substr(10))
 		elif a == "--test=steps": steps_test = true
 		elif a == "--test=near": near_test = true
+		elif a == "--test=buffers": buffers_test = true
 		elif a == "--test=mud": mud_test = true
 		elif a == "--test=clog": clog_test = true
 		elif a == "--test=balling": balling_test = true
@@ -430,6 +434,11 @@ func _ready() -> void:
 			await _run_trail_wear_tests()
 		if offpatch_test:
 			await _run_offpatch_tests()
+		print("RESULT: %d failed" % fails)
+		get_tree().quit(1 if fails > 0 else 0)
+		return
+	if buffers_test:
+		await _run_buffers_tests()
 		print("RESULT: %d failed" % fails)
 		get_tree().quit(1 if fails > 0 else 0)
 		return
@@ -917,6 +926,88 @@ func _max_slope_at(p: Vector3, half: float, t: float) -> float:
 			z += t
 		x += t
 	return worst
+
+
+func _buffer_mb() -> float:
+	return RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED) / 1048576.0
+
+
+# The prints' buffers (docs/ideas/vram-budget.md): what dry, firm ground holds, and that nothing changes when the rest
+# is made as it is first needed.
+func _run_buffers_tests() -> void:
+	near_on = true
+	var none := _buffer_mb()
+	await _setup("flat", GroundSurface3D.GROUND_SOIL, 0.6, 0.0)
+	surface.mud_layer = false
+	for i in 3:
+		await get_tree().physics_frame
+	surface.sync_deformation()
+	var dry := _buffer_mb()
+	# The two fields are 30 MB, the bench's own patch of ground about 40.
+	_check("dry ground holds the fields alone", dry - none < 90.0, "%.1f MB with the patch they lie on" % (dry - none))
+	# A print in each of the main field's 8 x 8 tiles, then the field goes 600 m off: every tile is kept.
+	var rect: Rect2 = surface.get_deform_rect()
+	var tile := rect.size.x / 8.0
+	var at: PackedVector3Array = []
+	var depth: PackedFloat32Array = []
+	for tz in 8:
+		for tx in 8:
+			at.append(Vector3(rect.position.x + (tx + 0.4) * tile, 0.0, rect.position.y + (tz + 0.6) * tile))
+			surface.press_box(at[-1], Vector2(0.3, 0.4), 0.1 * tx, 0.0, 0.03 + 0.001 * tz)
+	surface.sync_deformation()
+	for p in at:
+		depth.append(-surface.get_surface_height_at(p))
+	var probe := get_node("Probe") as Node3D
+	# A quarter of the field first, so that the room for kept tiles grows with tiles in it.
+	probe.global_position = Vector3(rect.size.x * 0.25, 0.0, 0.0)
+	for i in 4:
+		await get_tree().physics_frame
+	surface.sync_deformation()
+	var some := _buffer_mb()
+	probe.global_position = Vector3(600.0, 0.0, 0.0)
+	for i in 4:
+		await get_tree().physics_frame
+	surface.sync_deformation()
+	var kept := _buffer_mb()
+	probe.global_position = Vector3.ZERO
+	for i in 6:
+		await get_tree().physics_frame
+	surface.sync_deformation()
+	var worst := 0.0
+	for k in at.size():
+		worst = maxf(worst, absf(-surface.get_surface_height_at(at[k]) - depth[k]))
+	_check("64 prints left behind are there on return", worst < 0.0005, "%.3f mm off at most; the kept tiles take %.1f MB, then %.1f MB" % [worst * 1000.0, some - dry, kept - dry])
+	# The first water: a step that makes the buffers against the steps before and after it, the device waited for.
+	surface.standing_water = true
+	surface.runoff_time_scale = 0.0
+	var o := at[27]
+	var took: PackedFloat32Array = []
+	var before := _buffer_mb()
+	for k in 12:
+		if k == 6:
+			surface.add_water(o, 0.15, 0.003)
+		var t0 := Time.get_ticks_usec()
+		surface.settle(0.02, 0.02)
+		surface.sync_deformation()
+		took.append((Time.get_ticks_usec() - t0) / 1000.0)
+		await get_tree().physics_frame
+	var wet := _buffer_mb()
+	print("  steps with the first water at the seventh, ms: ", took)
+	var w := surface.get_standing_water_at(o)
+	var vol := _water_volume(o, 1.0).x
+	_check("the first water stands in its print", w > 0.005 and absf(vol - 0.003) < 0.0001, "%.1f mm, %.3f l of 3 l; its buffers take %.1f MB" % [w * 1000.0, vol * 1000.0, wet - before])
+	var dent := surface.get_surface_height_at(o)
+	# Away and back again, now with water in a kept tile.
+	probe.global_position = Vector3(600.0, 0.0, 0.0)
+	for i in 4:
+		await get_tree().physics_frame
+	surface.sync_deformation()
+	probe.global_position = Vector3.ZERO
+	for i in 6:
+		await get_tree().physics_frame
+	surface.sync_deformation()
+	var vol2 := _water_volume(o, 1.0).x
+	_check("a kept tile brings its water back", absf(vol2 - vol) < 0.00005 and absf(surface.get_surface_height_at(o) - dent) < 0.0005, "%.3f l, %.3f l before" % [vol2 * 1000.0, vol * 1000.0])
 
 
 func _run_near_tests() -> void:

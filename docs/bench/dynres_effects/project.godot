@@ -1,0 +1,11 @@
+; Dynamic resolution with the engine's own compositor effects (tools/precheck.sh).
+config_version=5
+
+[application]
+
+config/name="dynres_effects"
+run/main_scene="res://main.tscn"
+
+[physics]
+
+3d/physics_engine="PhysX"

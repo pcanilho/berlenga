@@ -24,6 +24,7 @@
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "modules/world/world_contracts.h"
 #include "scene/3d/camera_3d.h"
@@ -44,6 +45,7 @@ enum Mode {
 	MODE_LOAD = 4,
 };
 constexpr float WALL_BED = 60.0f; // over the shader's WALL (50): no road
+constexpr int PARALLEL_CELLS = 16384; // fewer are not worth waking the worker threads for
 constexpr int PUSH_BYTES = 80;
 constexpr int RECORD_BYTES = PUSH_BYTES + 8; // push constant, then the dispatch's groups in x and y
 
@@ -84,6 +86,7 @@ void StreetWater3D::set_resolution(int p_v) {
 	if (v != resolution) {
 		resolution = v;
 		placed = false;
+		_forget_readback();
 	}
 }
 
@@ -92,6 +95,7 @@ void StreetWater3D::set_cell(float p_v) {
 	if (v != cell) {
 		cell = v;
 		placed = false;
+		_forget_readback();
 	}
 }
 
@@ -145,7 +149,34 @@ Vector4 StreetWater3D::get_water_window() const {
 	return Vector4(float(origin.x * real_t(cell)), float(origin.y * real_t(cell)), resolution * cell, cell);
 }
 
+void StreetWater3D::shift_frame(const Vector3 &p_offset) {
+	shift_x += p_offset.x;
+	shift_z += p_offset.z;
+	// Whole windows out of the sum, which would grow without end on a long line and lose the cells' precision.
+	const double window = double(resolution) * cell;
+	const Vector2i out(int(Math::floor(shift_x / window)), int(Math::floor(shift_z / window)));
+	if (out == Vector2i()) {
+		return;
+	}
+	shift_x -= out.x * window;
+	shift_z -= out.y * window;
+	const Vector2i cells = out * resolution;
+	origin -= cells;
+	shifted_cells += cells;
+	const Vector3 back(out.x * window, 0.0, out.y * window);
+	for (KeyValue<int64_t, Body> &kv : spheres) {
+		kv.value.at -= back;
+	}
+	for (Pour &p : pours) {
+		p.at -= back;
+	}
+}
+
 Transform3D StreetWater3D::_frame_xform() const {
+	return _frame_node_xform().translated_local(Vector3(-shift_x, 0.0, -shift_z));
+}
+
+Transform3D StreetWater3D::_frame_node_xform() const {
 	if (!frame_path.is_empty() && is_inside_tree()) {
 		if (const Node3D *f = Object::cast_to<Node3D>(get_node_or_null(frame_path))) {
 			return f->get_global_transform();
@@ -161,8 +192,8 @@ float StreetWater3D::get_depth_at(const Vector3 &p_world_position) const {
 		return 0.0f;
 	}
 	const Vector3 l = _frame_xform().affine_inverse().xform(p_world_position);
-	const int cx = int(Math::floor(l.x / rb_cell));
-	const int cz = int(Math::floor(l.z / rb_cell));
+	const int cx = int(Math::floor(l.x / rb_cell)) + shifted_cells.x;
+	const int cz = int(Math::floor(l.z / rb_cell)) + shifted_cells.y;
 	if (cx - rb_origin.x < 0 || cz - rb_origin.y < 0 || cx - rb_origin.x >= n || cz - rb_origin.y >= n) {
 		return 0.0f;
 	}
@@ -172,8 +203,19 @@ float StreetWater3D::get_depth_at(const Vector3 &p_world_position) const {
 	return MAX(Math::half_to_float(h), 0.0f);
 }
 
-void StreetWater3D::_rt_on_readback(const PackedByteArray &p_data, int p_n, Vector2i p_origin, float p_cell) {
+// The window is laid out anew: the map read back, and any still on its way, no longer says where its cells lie.
+void StreetWater3D::_forget_readback() {
 	MutexLock lock(readback_mutex);
+	shifted_cells = Vector2i();
+	rb_layout++;
+	rb_n = 0;
+}
+
+void StreetWater3D::_rt_on_readback(const PackedByteArray &p_data, int p_n, Vector2i p_origin, float p_cell, int p_layout) {
+	MutexLock lock(readback_mutex);
+	if (p_layout != rb_layout) {
+		return;
+	}
 	rb_data = p_data;
 	rb_n = p_n;
 	rb_origin = p_origin;
@@ -311,22 +353,61 @@ void StreetWater3D::_frame(double p_delta) {
 			}
 			near.push_back(s);
 		}
-		for (int z = 0; z < r.h; z++) {
+		const auto put = [&](int p_k, const Vector3 &p_at, float p_h, float p_pond, bool p_inlet) {
+			if (Math::is_finite(p_h)) {
+				w[p_k] = float(fx_inv.xform(Vector3(p_at.x, p_h, p_at.z)).y - ref_y);
+				// (the flood's last tenth of a millimetre over flat ground is no puddle)
+				w[p_k + 1] = p_inlet ? -1.0f : (p_pond > 1e-4f ? prefill * p_pond : 0.0f);
+			} else {
+				w[p_k] = WALL_BED;
+				w[p_k + 1] = 0.0f;
+			}
+		};
+		// Streets alone: read off their grids, a large rectangle (the whole window, when it starts over) on every core.
+		LocalVector<RoadRelief3D::SurfaceSampler> roads;
+		for (Node *s : near) {
+			if (const RoadRelief3D *road = Object::cast_to<RoadRelief3D>(s)) {
+				roads.push_back(road->get_surface_sampler());
+			}
+		}
+		const bool threaded = roads.size() == near.size();
+		if (threaded) {
+			const auto row = [&](uint32_t p_z) {
+				for (int x = 0; x < r.w; x++) {
+					const Vector3 p = fx.xform(Vector3(corner_x + (r.x0 + x + 0.5f) * cell, center.y, corner_z + (r.z0 + int(p_z) + 0.5f) * cell));
+					float best = -Math::INF;
+					float pond = 0.0f;
+					bool inlet = false;
+					for (const RoadRelief3D::SurfaceSampler &road : roads) {
+						float h, road_pond;
+						bool road_inlet;
+						if (road.sample(p, h, road_pond, road_inlet) && h > best) {
+							best = h;
+							pond = road_pond;
+							inlet = road_inlet;
+						}
+					}
+					put(2 * (int(p_z) * r.w + x), p, best, pond, inlet);
+				}
+			};
+			if (r.w * r.h >= PARALLEL_CELLS) {
+				WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+				const auto task = [](void *p_row, uint32_t p_z) { (*static_cast<const decltype(row) *>(p_row))(p_z); };
+				pool->wait_for_group_task_completion(pool->add_native_group_task(task, const_cast<void *>(static_cast<const void *>(&row)), r.h, -1, true, SNAME("StreetWaterBed")));
+			} else {
+				for (int z = 0; z < r.h; z++) {
+					row(z);
+				}
+			}
+		}
+		for (int z = 0; z < r.h && !threaded; z++) {
 			for (int x = 0; x < r.w; x++) {
 				const Vector3 l(corner_x + (r.x0 + x + 0.5f) * cell, center.y, corner_z + (r.z0 + z + 0.5f) * cell);
 				const Vector3 p = fx.xform(l);
 				float pond;
 				bool inlet;
 				const float h = _bed_at(p, near, pond, inlet);
-				const int k = 2 * (z * r.w + x);
-				if (Math::is_finite(h)) {
-					w[k] = float(fx_inv.xform(Vector3(p.x, h, p.z)).y - ref_y);
-					// (the flood's last tenth of a millimetre over flat ground is no puddle)
-					w[k + 1] = inlet ? -1.0f : (pond > 1e-4f ? prefill * pond : 0.0f);
-				} else {
-					w[k] = WALL_BED;
-					w[k + 1] = 0.0f;
-				}
+				put(2 * (z * r.w + x), p, h, pond, inlet);
 			}
 		}
 		Push p;
@@ -418,25 +499,30 @@ void StreetWater3D::_frame(double p_delta) {
 	if (readback) {
 		last_readback = clock;
 	}
-	rs->call_on_render_thread(callable_mp(this, &StreetWater3D::_rt_frame).bind(n, records, items, loads, readback ? 1 : 0, origin, cell));
+	rs->call_on_render_thread(callable_mp(this, &StreetWater3D::_rt_frame).bind(n, records, items, loads, readback ? 1 : 0, origin + shifted_cells, cell, rb_layout));
 
-	if (map->get_texture_rd_rid() != tex_map && tex_map.is_valid()) {
-		map->set_texture_rd_rid(tex_map);
+	const RID newest = tex_map;
+	if (map->get_texture_rd_rid() != newest && newest.is_valid()) {
+		map->set_texture_rd_rid(newest);
+		rs->call_on_render_thread(callable_mp(this, &StreetWater3D::_rt_free_old_maps).bind(newest));
 	}
 	const Vector4 window = get_water_window();
+	const Transform3D node_inv = _frame_node_xform().affine_inverse();
+	const Vector2 shift(shift_x, shift_z);
 	for (int i = 0; i < materials.size(); i++) {
 		Ref<ShaderMaterial> m = materials[i];
 		if (m.is_valid()) {
 			m->set_shader_parameter(SNAME("street_water_map"), map);
 			m->set_shader_parameter(SNAME("street_water_window"), window);
-			m->set_shader_parameter(SNAME("street_water_frame"), fx_inv);
+			m->set_shader_parameter(SNAME("street_water_frame"), node_inv);
+			m->set_shader_parameter(SNAME("street_water_shift"), shift);
 		}
 	}
 	cost_ms = float(OS::get_singleton()->get_ticks_usec() - t0) / 1000.0f;
 }
 
 // Render thread.
-void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const PackedFloat32Array &p_items, const PackedFloat32Array &p_loads, int p_readback, Vector2i p_origin, float p_cell) {
+void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const PackedFloat32Array &p_items, const PackedFloat32Array &p_loads, int p_readback, Vector2i p_origin, float p_cell, int p_layout) {
 	RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
 	if (!rd || rt_failed) {
 		return;
@@ -460,11 +546,14 @@ void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const P
 	}
 	bool remake = false;
 	if (p_n != rt_n) {
-		for (RID *r : { &buf_state, &buf_flux, &tex_map }) {
+		for (RID *r : { &buf_state, &buf_flux }) {
 			if (r->is_valid()) {
 				rd->free_rid(*r);
 				*r = RID();
 			}
+		}
+		if (tex_map.is_valid()) {
+			old_maps.push_back(tex_map); // map still shows it: _rt_free_old_maps().
 		}
 		buf_state = rd->storage_buffer_create(p_n * p_n * 16);
 		buf_flux = rd->storage_buffer_create(p_n * p_n * 16);
@@ -524,9 +613,27 @@ void StreetWater3D::_rt_frame(int p_n, const PackedByteArray &p_records, const P
 	}
 	rd->compute_list_end();
 	if (p_readback) {
-		rd->texture_get_data_async(tex_map, 0, callable_mp(this, &StreetWater3D::_rt_on_readback).bind(p_n, p_origin, p_cell));
+		rd->texture_get_data_async(tex_map, 0, callable_mp(this, &StreetWater3D::_rt_on_readback).bind(p_n, p_origin, p_cell, p_layout));
 	}
 	RENDER_TIMESTAMP("< Street water");
+}
+
+// Frees the maps older than p_shown once map shows that one: freed earlier, they would take its texture with them. A newer
+// one stays, as the main thread may be about to show it.
+void StreetWater3D::_rt_free_old_maps(RID p_shown) {
+	RenderingDevice *rd = RenderingServer::get_singleton()->get_rendering_device();
+	const int64_t at = old_maps.find(p_shown);
+	if (!rd || (at < 0 && p_shown != tex_map)) {
+		return;
+	}
+	const uint32_t older = at < 0 ? old_maps.size() : uint32_t(at);
+	for (uint32_t i = 0; i < older; i++) {
+		rd->free_rid(old_maps[i]);
+	}
+	for (uint32_t i = older; i < old_maps.size(); i++) {
+		old_maps[i - older] = old_maps[i];
+	}
+	old_maps.resize(old_maps.size() - older);
 }
 
 void StreetWater3D::_rt_free() {
@@ -534,6 +641,7 @@ void StreetWater3D::_rt_free() {
 	if (!rd) {
 		return;
 	}
+	_rt_free_old_maps(tex_map);
 	for (RID *r : { &buf_state, &buf_flux, &tex_map, &buf_items, &buf_load }) {
 		if (r->is_valid()) {
 			rd->free_rid(*r);
@@ -561,6 +669,7 @@ void StreetWater3D::_release() {
 	}
 	placed = false;
 	MutexLock lock(readback_mutex);
+	rb_layout++; // One still being read back is not of the water the node comes back with.
 	rb_n = 0;
 	rb_data.clear();
 }
@@ -590,6 +699,8 @@ uniform sampler2D street_water_map : filter_linear, repeat_enable;
 uniform vec4 street_water_window = vec4(0.0, 0.0, 0.0, 1.0);
 // World to water space (StreetWater3D.frame_path's frame; identity without one).
 uniform mat4 street_water_frame = mat4(1.0);
+// What StreetWater3D.shift_frame() has moved the map along that frame (x and z).
+uniform vec2 street_water_shift = vec2(0.0);
 
 // The water at a world point: x depth (m), y z the water surface's slope along water space's x and z, w damp (0..1, where
 // water stood or rain falls). Zero outside the window, faded over its last cells.
@@ -597,7 +708,7 @@ vec4 street_water_sample(vec3 world) {
 	if (street_water_window.z <= 0.0) {
 		return vec4(0.0);
 	}
-	vec2 wp = (street_water_frame * vec4(world, 1.0)).xz;
+	vec2 wp = (street_water_frame * vec4(world, 1.0)).xz + street_water_shift;
 	vec2 rel = (wp - street_water_window.xy) / street_water_window.z;
 	float edge = min(min(rel.x, rel.y), min(1.0 - rel.x, 1.0 - rel.y));
 	if (edge <= 0.0) {
@@ -674,6 +785,7 @@ void StreetWater3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("submit_sphere", "owner", "world_position", "radius"), &StreetWater3D::submit_sphere);
 	ClassDB::bind_method(D_METHOD("clear_sphere", "owner"), &StreetWater3D::clear_sphere);
 	ClassDB::bind_method(D_METHOD("add_water", "world_position", "volume", "radius"), &StreetWater3D::add_water, DEFVAL(0.05f));
+	ClassDB::bind_method(D_METHOD("shift_frame", "offset"), &StreetWater3D::shift_frame);
 	ClassDB::bind_method(D_METHOD("reset"), &StreetWater3D::reset);
 	ClassDB::bind_method(D_METHOD("get_map"), &StreetWater3D::get_map);
 	ClassDB::bind_method(D_METHOD("get_water_window"), &StreetWater3D::get_water_window);

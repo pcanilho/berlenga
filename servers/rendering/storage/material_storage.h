@@ -45,6 +45,7 @@ public:
 
 	virtual void global_shader_parameter_set(const StringName &p_name, const Variant &p_value) = 0;
 	virtual void global_shader_parameter_set_override(const StringName &p_name, const Variant &p_value) = 0;
+	virtual void global_shader_parameter_set_region(const StringName &p_name, const Rect2 &p_region) {}
 	virtual Variant global_shader_parameter_get(const StringName &p_name) const = 0;
 	virtual RSE::GlobalShaderParameterType global_shader_parameter_get_type(const StringName &p_name) const = 0;
 
@@ -62,8 +63,10 @@ public:
 
 	virtual void shader_set_code(RID p_shader, const String &p_code) = 0;
 	virtual void shader_set_code_rt(RID p_shader, const String &p_code_rt) {}
+	virtual void shader_take_code(RID p_shader, RID p_from) { shader_set_code(p_shader, shader_get_code(p_from)); }
 	virtual void shader_set_builtin_standard_3d(RID p_shader, bool p_enabled) {}
 	virtual void shader_set_path_hint(RID p_shader, const String &p_path) = 0;
+	virtual void shader_set_region_gate(RID p_shader, int p_gate, const PackedStringArray &p_regions) {} // no gates: always in reach
 	virtual String shader_get_code(RID p_shader) const = 0;
 	virtual void get_shader_parameter_list(RID p_shader, List<PropertyInfo> *p_param_list) const = 0;
 
@@ -91,6 +94,10 @@ public:
 	virtual void material_set_next_pass(RID p_material, RID p_next_material) = 0;
 
 	virtual bool material_is_animated(RID p_material) = 0;
+	// Whether a caster's shape depends on where the main camera stands (a plant thinned or grown with distance).
+	virtual bool material_shadow_follows_camera(RID p_material) { return false; }
+	// Tells the instances whose shadow a parameter set since the last call shapes (kept shadow layers draw them again).
+	virtual void notify_shadow_shapes() {}
 	virtual bool material_casts_shadows(RID p_material) = 0;
 	virtual RSE::CullMode material_get_cull_mode(RID p_material) const = 0;
 
@@ -98,6 +105,7 @@ public:
 		PropertyInfo info;
 		int index;
 		Variant default_value;
+		bool shapes_shadow = false; // The caster's shape reads it: a kept shadow is stale once it changes.
 	};
 
 	virtual void material_get_instance_shader_parameters(RID p_material, List<InstanceShaderParam> *r_parameters) = 0;

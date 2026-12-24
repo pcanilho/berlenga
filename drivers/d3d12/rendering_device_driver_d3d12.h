@@ -465,6 +465,8 @@ private:
 		bool region_is_all = false;
 		LocalVector<AttachmentLayout> attachment_layouts;
 
+		bool full_rate_shading = false; // Berlenga: the shading rate combiners set now leave the image out.
+
 		const VertexFormatInfo *vf_info = nullptr;
 		D3D12_VERTEX_BUFFER_VIEW vertex_buffer_views[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {};
 		uint32_t vertex_buffer_count = 0;
@@ -721,6 +723,7 @@ public:
 	struct RenderPipelineInfo {
 		const VertexFormatInfo *vf_info = nullptr;
 		DynParams dyn_params;
+		bool full_rate_shading = false; // Berlenga: shades at 1x1 whatever the shading rate image says.
 	};
 
 	struct PipelineInfo {
@@ -738,10 +741,9 @@ public:
 
 	// ----- CACHE -----
 
-	virtual bool pipeline_cache_create(const Vector<uint8_t> &p_data) override final;
+	virtual bool pipeline_cache_create(const String &p_directory, uint64_t p_max_size) override final;
+	virtual void pipeline_cache_save(uint64_t p_min_growth, bool p_closing) override final;
 	virtual void pipeline_cache_free() override final;
-	virtual size_t pipeline_cache_query_size() override final;
-	virtual Vector<uint8_t> pipeline_cache_serialize() override final;
 
 	/*******************/
 	/**** RENDERING ****/

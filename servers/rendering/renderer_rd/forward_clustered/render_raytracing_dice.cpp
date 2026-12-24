@@ -202,6 +202,7 @@ void RTDisplacementDicer::_dice_free_job(DiceJob &r_job) {
 	_dice_free_rid(r_job.params);
 	_dice_free_rid(r_job.counters);
 	_dice_free_rid(r_job.records);
+	_dice_free_rid(r_job.triangle_bases);
 	_dice_free_clusters(r_job);
 	_dice_free_rid(r_job.cluster_list);
 	r_job.cluster_capacity = 0;
@@ -263,12 +264,52 @@ void RTDisplacementDicer::_dice_prune() {
 	}
 }
 
-void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record) {
+// Whether the surface is diced in this view: what _dice_prepare() checks before it makes or resizes a dice mesh. Reads
+// only, so captures are planned with it on worker threads.
+bool RTDisplacementDicer::_dice_takes(const void *p_surf, const Transform3D &p_transform, uint32_t p_record) const {
 	static const bool enabled = GLOBAL_GET("rendering/pathtracing/tessellated_displacement");
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	if (!enabled || !surf->shader || !surf->shader->rt_capture.displaces || surf->owner->mesh_instance.is_valid() ||
 			surf->primitive != RSE::PRIMITIVE_TRIANGLES) {
+		return false;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	void *source = surf->surface;
+	const uint64_t format = mesh_storage->mesh_surface_get_format(source);
+	if ((format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(format & RSE::ARRAY_FORMAT_NORMAL)) {
+		return false;
+	}
+	const uint32_t base = _dice_base_triangles(source);
+	if (base == 0) {
+		return false;
+	}
+	// A mesh instance is diced only while its triangles' edges span more than the dice rate at its nearest point, the
+	// rule the MultiMesh records already follow (_dice_select_records(), which chose p_record): elsewhere dicing adds no
+	// points, and the dice mesh would only copy the base (a valley's terrain chunks took 3.8 GB this way). A diced
+	// surface keeps its dice mesh down to half the rate, so one at the edge does not swap every frame.
+	// Nor is one whose relief has faded out at its nearest point (get_view_fade()).
+	if (p_record == UINT32_MAX) {
+		const AABB world_box = p_transform.xform(mesh_storage->mesh_surface_get_aabb(source));
+		if (_dice_view_distance(world_box) >= _dice_fade_distance(p_surf, p_transform.basis)) {
+			return false;
+		}
+		const DiceJob *existing = dice_jobs.getptr(DiceKey{ p_surf, p_record });
+		if (!(_dice_edge_pixels(world_box, base) > _dice_rate() * (existing && existing->surface ? 0.5f : 1.0f))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+uint32_t RTDisplacementDicer::_dice_base_triangles(void *p_mesh_surface) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(p_mesh_surface);
+	return (index_count > 0 ? index_count : mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface)) / 3;
+}
+
+void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &p_transform, uint32_t p_record) {
+	if (!_dice_takes(p_surf, p_transform, p_record)) {
 		return nullptr;
 	}
 	_dice_initialize();
@@ -276,36 +317,15 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 		return nullptr;
 	}
 
+	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
+			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surf);
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	void *source = surf->surface;
 	const uint64_t format = mesh_storage->mesh_surface_get_format(source);
-	if ((format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(format & RSE::ARRAY_FORMAT_NORMAL)) {
-		return nullptr;
-	}
-	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(source);
-	const uint32_t vertex_count = mesh_storage->mesh_surface_get_vertex_count(source);
-	const uint32_t base = (index_count > 0 ? index_count : vertex_count) / 3;
-	if (base == 0) {
-		return nullptr;
-	}
+	const uint32_t base = _dice_base_triangles(source);
 	const DiceKey dice_key{ p_surf, p_record };
 	DiceJob *existing = dice_jobs.getptr(dice_key);
-	const AABB world_box = p_transform.xform(mesh_storage->mesh_surface_get_aabb(source));
 	const float fade_distance = _dice_fade_distance(p_surf, p_transform.basis);
-	// A mesh instance is diced only while its triangles' edges span more than the dice rate at its nearest point, the
-	// rule the MultiMesh records already follow (_dice_select_records(), which chose p_record): elsewhere dicing adds no
-	// points, and the dice mesh would only copy the base (a valley's terrain chunks took 3.8 GB this way). A diced
-	// surface keeps its dice mesh down to half the rate, so one at the edge does not swap every frame.
-	// Nor is one whose relief has faded out at its nearest point (get_view_fade()).
-	if (p_record == UINT32_MAX) {
-		if (_dice_view_distance(world_box) >= fade_distance) {
-			return nullptr;
-		}
-		const float pixels = _dice_edge_pixels(world_box, base);
-		if (!(pixels > _dice_rate() * (existing && existing->surface ? 0.5f : 1.0f))) {
-			return nullptr;
-		}
-	}
 	// Another view this frame: the dice mesh as the first left it. Its raster draws and captures hold the mesh and its
 	// buffers until the frame ends, so it is only resized or made anew on a frame's first use.
 	if (existing && existing->surface && existing->last_frame == RSG::rasterizer->get_frame_number()) {
@@ -435,6 +455,8 @@ void *RTDisplacementDicer::_dice_prepare(const void *p_surf, const Transform3D &
 	// One record a sub-triangle; every sub-triangle takes at least one of the budget's triangles.
 	job.records = rd->storage_buffer_create(MAX(job.extra_triangles, 1u) * 16);
 	rd->set_resource_name(job.records, "RT dice records");
+	job.triangle_bases = rd->storage_buffer_create(uint32_t(triangle_capacity * 4));
+	rd->set_resource_name(job.triangle_bases, "RT dice triangle bases");
 	// One cluster per whole base triangle at most, and one per sub-triangle record.
 	const uint64_t cluster_capacity = uint64_t(base) + extra_triangles;
 	if ((clusters_wanted || cluster_check) && !templates_failed && cluster_capacity * DICE_CLUSTER_RECORD_SIZE + DICE_CLUSTER_RECORDS_OFFSET <= UINT32_MAX) {
@@ -472,6 +494,7 @@ Vector<RD::Uniform> RTDisplacementDicer::_dice_uniforms(const DiceJob &p_job) co
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, p_job.params));
 	// Without cluster templates the list is never written (cluster_capacity 0): any buffer.
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 9, p_job.cluster_list.is_valid() ? p_job.cluster_list : p_job.records));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 11, p_job.triangle_bases));
 	return uniforms;
 }
 
@@ -488,7 +511,7 @@ float RTDisplacementDicer::_dice_pixels_per_unit(const RenderDataRD *p_render_da
 }
 
 float RTDisplacementDicer::_dice_rate() const {
-	return MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_dice_rate")), 0.25f) * dice_rate_scale;
+	return MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_dice_rate"), 0.25f) * dice_rate_scale;
 }
 
 // The rate controller of NVIDIA's forest demo (vk_forest_ray_tracing, TerrainVk::applyTessellationRateAdaptation), on
@@ -506,7 +529,7 @@ void RTDisplacementDicer::_dice_update_rate() {
 	if (budget == 0) {
 		return;
 	}
-	const float base_rate = MAX(float(GLOBAL_GET("rendering/pathtracing/displacement_dice_rate")), 0.25f);
+	const float base_rate = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/displacement_dice_rate"), 0.25f);
 	const float coarsest = MAX(256.0f / base_rate, 1.0f);
 	const float carried = dice_stats_scale / dice_rate_scale;
 	const float usage = float(double(dice_stats_needed) / double(budget)) * carried * carried;
@@ -801,8 +824,23 @@ float RTDisplacementDicer::_dice_bound(const void *p_surf, const Basis &p_basis)
 }
 
 uint64_t RTDisplacementDicer::get_fade_stamp(const void *p_surf, const Basis &p_basis, const AABB &p_world_box) const {
+	if (dice_view_orthogonal) {
+		return 0;
+	}
+	// The camera's cell of p_size metres.
+	auto camera_cell = [&](float p_size) {
+		const Vector3 cell = (dice_view_camera / real_t(MAX(p_size, 1e-3f))).floor();
+		uint32_t h = hash_murmur3_one_64(uint64_t(int64_t(cell.x)));
+		h = hash_murmur3_one_64(uint64_t(int64_t(cell.y)), h);
+		h = hash_murmur3_one_64(uint64_t(int64_t(cell.z)), h);
+		return uint64_t(hash_fmix32(h)) + 2;
+	};
+	const float bound = _dice_bound(p_surf, p_basis);
+	if (Math::is_finite(bound) && bound > 0.0f && _dice_view_distance(p_world_box) < 2.0f * bound) {
+		return camera_cell(bound / 12.0f); // The relief gives way to the eye there (displacement_fade()).
+	}
 	const float end = _dice_fade_distance(p_surf, p_basis);
-	if (!Math::is_finite(end) || dice_view_orthogonal) {
+	if (!Math::is_finite(end)) {
 		return 0;
 	}
 	if (end <= 0.0f) {
@@ -817,11 +855,7 @@ uint64_t RTDisplacementDicer::get_fade_stamp(const void *p_surf, const Basis &p_
 	}
 	// A point's relief spans up to p = displacement_fade_start_pixels at `start`; moving the camera by d changes that by
 	// at most p d / start pixels, and the faded height by a few times as much.
-	const Vector3 cell = (dice_view_camera / real_t(MAX(start / 24.0f, 1e-3f))).floor();
-	uint32_t h = hash_murmur3_one_64(uint64_t(int64_t(cell.x)));
-	h = hash_murmur3_one_64(uint64_t(int64_t(cell.y)), h);
-	h = hash_murmur3_one_64(uint64_t(int64_t(cell.z)), h);
-	return uint64_t(hash_fmix32(h)) + 2;
+	return camera_cell(start / 24.0f);
 }
 
 void RTDisplacementDicer::get_view_fade(float r_fade[4]) const {
@@ -829,7 +863,7 @@ void RTDisplacementDicer::get_view_fade(float r_fade[4]) const {
 	const bool active = dice_fade_end > 0.0f && dice_view_px > 0.0f;
 	r_fade[0] = active ? 1.0f / range : 0.0f;
 	r_fade[1] = active ? -dice_fade_end / range : 0.0f;
-	const float pixel = active ? 1.0f / dice_view_px : 0.0f;
+	const float pixel = dice_view_px > 0.0f ? 1.0f / dice_view_px : 0.0f; // the fade off too: displacement_fade() eases at the eye
 	r_fade[2] = dice_view_orthogonal ? 0.0f : pixel;
 	r_fade[3] = dice_view_orthogonal ? pixel : 0.0f;
 }
@@ -1091,6 +1125,15 @@ bool RTDisplacementDicer::_dice_job_clusters(DiceJob &r_job) {
 		return false;
 	}
 	return true;
+}
+
+RID RTDisplacementDicer::get_triangle_bases(const void *p_dice_surface) const {
+	for (const KeyValue<DiceKey, DiceJob> &kv : dice_jobs) {
+		if (kv.value.surface == p_dice_surface) {
+			return kv.value.triangle_bases;
+		}
+	}
+	return RID();
 }
 
 RID RTDisplacementDicer::get_cluster_blas(const void *p_dice_surface, RID p_positions) {

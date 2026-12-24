@@ -59,6 +59,7 @@ class VegetationField3D : public Node3D, public WorldPlantColorProvider {
 	// wind can move its plants, from PlantGenerator::get_bend_bounds() at the weather's strongest wind.
 	double motion_bound_clock = 0.0;
 	float motion_bound_speed = -1.0f; // the speed the cached offsets hold for (stepped up to powers of 1.1)
+	float motion_bound_response = 1.0f; // and the wind response (VegetationMotionBound::wind_response())
 	HashMap<ObjectID, float> motion_offsets; // mesh -> get_bend_bounds() offset at motion_bound_speed
 	void _motion_bound_step(double p_delta);
 
@@ -666,7 +667,7 @@ private:
 	TypedArray<NodePath> cover_grass_layers; // More GrassField3D under cover_grass, top down (an undercoat).
 	float cover_cell = 4.0f;
 	// Plants past their range as real volume (docs/ideas/vegetation.md, "Far plants as volume"):
-	// a voxel shell per tile and species, from the range out to far_volume_range.
+	// leaf-like triangles, from the range out to far_volume_range. Not while streaming (far_reach, far_shell).
 	bool far_volume = true;
 	// Close-up bark (BarkDetail3D, ground detail): made and linked as an internal child when a species has trunks
 	// (tree_colliders), so every forest gets it; tests switch it off.
@@ -702,6 +703,7 @@ private:
 	static uint32_t _texture_look(const Ref<Texture2D> &p_texture);
 	void _free_far_shell();
 	Ref<StandardMaterial3D> _far_volume_mat() const;
+	Ref<StandardMaterial3D> _far_leaf_mat() const; // Of _far_leaf_mesh().
 	// Small species (PlantSpecies.detail_size > 0) drawn out to where they are still detail_pixels tall
 	// (vegetation_detail.h; docs/ideas/ground-detail-vegetation.md).
 	bool detail_reach = true;
@@ -710,7 +712,10 @@ private:
 	float detail_max_range = 40.0f;
 	float far_volume_cell = 0.3f;
 	Ref<StandardMaterial3D> far_volume_material;
-	Ref<ArrayMesh> _build_far_volume(const PlaceSetup &p_setup, const TileOut &p_tile, int p_species) const;
+	Ref<StandardMaterial3D> far_leaf_material;
+	HashMap<uint32_t, Ref<ArrayMesh>> far_leaf_meshes; // By size, colour and range.
+	Ref<ArrayMesh> _far_leaf_mesh(const Color &p_color, float p_half, float p_height, float p_begin) const;
+	MultiMeshInstance3D *_far_volume_node(const PlaceSetup &p_setup, const TileOut &p_tile, int p_species);
 	Ref<Texture2D> cover_texture;
 	struct CoverJob {
 		const PlaceSetup *setup = nullptr;
@@ -796,6 +801,7 @@ private:
 		float d0 = 0.0f; // m: where the streamed tail's inverse-square thinning starts (half the range)
 		float range = 0.0f;
 		float reach = 0.0f;
+		int field_species = -1; // The field's species it stands for
 		bool dry_rooted = false; // Takes no standing water: kept off open water, as placement keeps it.
 		float top = 0.0f; // m: the crown's top over the ground at scale 1 (skyline trees)
 		bool skyline = true; // Species meta far_skyline (true): a crown on the skyline is not thinned.
@@ -811,6 +817,7 @@ private:
 		Vector2 built_at;
 		Vector3 built_eye; // The eye the skyline trees were found from
 		bool built_eye_valid = false;
+		uint64_t near_key = 0; // Which streamed tiles over it drew which trees when it was built (_far_near_keys())
 		int trees = 0;
 		int skyline_trees = 0; // Kept because their crowns break the skyline
 	};
@@ -828,6 +835,9 @@ private:
 	float _tree_end() const;
 	float _far_tree_start(const FarTreeKind &p_kind) const;
 	float _far_known_start(const FarTreeKind &p_kind) const;
+	static float _far_known_end(const FarTreeKind &p_kind);
+	bool _streamed_draws(const Vector2 &p_xz, int p_field_species) const;
+	void _far_near_keys(HashMap<Vector3i, uint64_t> &r_keys) const;
 	void _far_tree_kinds();
 	bool _update_far_trees(const Vector2 &p_centre, uint64_t p_t0, uint64_t p_budget);
 	void _build_far_tree_tile(const Vector3i &p_key, const Vector2 &p_centre, float p_start, FarTreeTile &r_tile);
@@ -908,7 +918,7 @@ private:
 	};
 	struct StreamJob {
 		VegetationField3D *field = nullptr;
-		Vector2i tile;
+		Rect2i tiles; // A block of them where many are missing.
 		float density = 1.0f; // stream_setup.preview_density when queued
 		VegetationObstacles rocks; // The rock_field's stones round the tile (own_rocks), fetched before it starts.
 		bool own_rocks = false;
@@ -920,6 +930,7 @@ private:
 		SafeFlag done;
 		SafeFlag cancel;
 	};
+	static constexpr int STREAM_BLOCK_MAX = 4; // A job's tiles, each way.
 	static constexpr uint64_t STREAM_SLICE_USEC = 4000; // A tile job's slice (whole halo tiles: one can run longer).
 	void _stream_job_finish(StreamJob *p_job, bool p_cancel);
 	HashMap<Vector2i, StreamTile *> stream_tiles;
@@ -1011,8 +1022,23 @@ private:
 	float _heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const;
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
 	void _lazy_near_free(LazyNear &p_cell);
-	static void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	static void _write_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
+	// The plants of the cells drawn with a mesh that get_instances_near() or get_trunks_near() asked for. Games ask a few
+	// times a second, and a MultiMesh read back waits until the render thread has drawn everything queued.
+	struct CellRecords {
+		uint32_t version = 0; // MultiMesh::get_records_version() they are of.
+		LocalVector<Transform3D> xforms;
+		LocalVector<Color> customs;
+	};
+	mutable HashMap<ObjectID, CellRecords> cell_records; // By MultiMesh.
+	mutable HashSet<ObjectID> asked_meshes;
+	mutable uint32_t cell_records_sweep = 256; // Entries at which those of freed MultiMeshes go.
+	CellRecords &_keep_cell_records(const Ref<MultiMesh> &p_mm) const;
+	const CellRecords &_cell_records(const Ref<MultiMesh> &p_mm) const;
+	const LocalVector<Transform3D> &_cell_transforms(const Ref<MultiMesh> &p_mm, LocalVector<Transform3D> &r_swaying) const;
 	static AABB _rest_aabb(const Ref<Mesh> &p_mesh);
+	static void _declare_near_poses(const Ref<Mesh> &p_mesh, const Color &p_custom);
 	static void _declare_vertex_bound(const Ref<Mesh> &p_mesh);
 	bool impostors_traced = false;
 	double impostor_check = 0.0;
@@ -1225,7 +1251,10 @@ public:
 	float get_far_shade() const { return far_shade; }
 	Dictionary get_far_match_stats() const;
 	bool is_far_volume() const { return far_volume; }
-	void set_far_volume_range(float p_range) { far_volume_range = MAX(p_range, 0.0f); }
+	void set_far_volume_range(float p_range) {
+		far_volume_range = MAX(p_range, 0.0f);
+		far_leaf_meshes.clear(); // The drawn ones are held by their tiles.
+	}
 	float get_far_volume_range() const { return far_volume_range; }
 	void set_detail_reach(bool p_enabled) { detail_reach = p_enabled; }
 	bool get_detail_reach() const { return detail_reach; }
@@ -1249,7 +1278,10 @@ public:
 	float get_far_reach() const { return far_reach; }
 	// The share of a species' plants (by rank) kept p_distance from the camera (the plant shader's thinning).
 	static float _far_keep(float p_range, float p_reach, float p_distance);
-	void set_far_volume_cell(float p_cell) { far_volume_cell = CLAMP(p_cell, 0.05f, 4.0f); }
+	void set_far_volume_cell(float p_cell) {
+		far_volume_cell = CLAMP(p_cell, 0.05f, 4.0f);
+		far_leaf_meshes.clear();
+	}
 	float get_far_volume_cell() const { return far_volume_cell; }
 	float get_cover_cell() const { return cover_cell; }
 	Ref<Texture2D> get_cover_texture() const { return cover_texture; }

@@ -6,7 +6,7 @@
 
 #extension GL_EXT_samplerless_texture_functions : enable
 
-#ifdef MM_CULL_BATCHED
+#if defined(MM_CULL_BATCHED) || defined(MODE_PART_CULL)
 // One dispatch per run over every job (Vulkanised 2026, "GPU driven rendering"): each job starts on a workgroup of its
 // own, a workgroup finds its job by a binary search over the jobs' first workgroups, and reaches the MultiMesh's
 // records and states by device address instead of a set 1 bound per job.
@@ -38,6 +38,17 @@ RecordsRef records;
 StatesRef states;
 #define STATES_PRESENT (j.cull_flags + index / 4u < states_size)
 #define STATE_INDEX(m_index) min(m_index, max(states_size, 1u) - 1u)
+
+#elif defined(MODE_PART_CULL)
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer RecordsRef {
+	vec4 data[];
+};
+
+shared uint part_visible;
+shared uint part_hidden;
+shared uint part_visible_base;
+shared uint part_hidden_base;
 
 #elif defined(MODE_CULL) || defined(MODE_CLUSTER)
 
@@ -75,7 +86,11 @@ shared uint order_live[64];
 struct Job {
 	vec4 node[3]; // The drawing instance's transform, rows of a 3x4.
 	vec4 aabb_position; // The mesh's box; w: margin added to each side, in world units.
-	vec4 aabb_size;
+	vec4 aabb_size; // w: how far above its place a record may sit, in world units.
+	vec4 lod_position; // The mesh's box without its motion: a record's level of detail is measured to it.
+	vec4 lod_size;
+	vec4 near_position; // The box a record nearer to lod_eye than w is culled by (no far growth in it). w 0: none.
+	vec4 near_size; // w: how far below it.
 	vec4 planes[6]; // xyz: outward normal, w: d (outside where dot(n, p) > d).
 	uint count;
 	uint stride; // vec4s per record
@@ -101,14 +116,17 @@ struct Job {
 	uint visible_base;
 	// Several views in one job (single-pass shadow cascades, docs/ideas/shadow-caching.md): 0, the job's own view;
 	// else bits 0-23 the first JobView, bits 24-27 how many (2-4). Each view tests its own planes, receiver mask and
-	// LOD band; the records it keeps go to list_offset + band * count * views, the view beside each in CullListViews.
+	// LOD band; the records it keeps go to its band's list (band_start()), the view in the entry's bits 22-23.
 	uint views;
 	// Coverage-preserving shadow thinning (Cook et al. 2007): x blade width, y least keep fraction, z the view's shadow
 	// texel (world metres; 0: none), w 0. Kept when hash(record position) < p = clamp(x / z, y, 1).
 	vec4 shadow_thin;
 	// x: a mesh part's job (RenderingServer.mesh_set_parts, docs/ideas/plant-assemblies.md), the part records each kept
 	// record draws: its commands draw kept x x instances, from first instance x x the band's list start. 0: none.
+	// w: the surface's shadow-only levels (bits 0-7), and 1 + its PartJob when each part is tested on its own (bits 8-31).
+	// y: a multi-view job's views in each band, 4 bits a band (band_start()).
 	uvec4 assembly;
+	vec4 lod_light; // a lamp's shadow view: xyz the lamp, w its texel LOD multiplier (docs/ideas/lamp-shadow-lod.md); w 0: none
 };
 
 // A view of a multi-view job: its planes, LOD band edges ([1].w its shadow LOD floor) and receiver mask, in place
@@ -151,6 +169,10 @@ layout(set = 0, binding = 4, std430) restrict readonly buffer CommandCounters {
 }
 command_counters;
 
+// The Mobile renderer runs none of the passes below (MM_CULL_BASIC): without their buffers its passes read at most 7
+// storage buffers a stage, where some phones allow 8 or 16 (docs/ideas/mobile-multimesh-culling.md).
+#ifndef MM_CULL_BASIC
+
 // Two-phase prepass occlusion: the counters as phase 1 left them (copied before phase 2 appends after them).
 layout(set = 0, binding = 7, std430) restrict readonly buffer PhaseOneCounters {
 	uint data[];
@@ -182,11 +204,6 @@ layout(set = 0, binding = 10, std430) restrict buffer VisibleMarks {
 }
 visible_marks;
 
-// Multi-view jobs: the view of each list entry, at the entry's own index (the scene shader reads it at binding 48).
-layout(set = 0, binding = 11, std430) restrict buffer CullListViews {
-	uint data[];
-}
-cull_list_views;
 
 layout(set = 0, binding = 12, std430) restrict readonly buffer JobViews {
 	JobView data[];
@@ -209,6 +226,103 @@ layout(set = 0, binding = 13, std430) restrict readonly buffer BatchEntries {
 	BatchEntry data[];
 }
 batch_entries;
+
+// Mesh parts tested one by one (docs/ideas/moving-plants-stages.md, stage C; Unreal's Nanite Assemblies cull their parts
+// the same way, 5.6 on): after a record cull, each kept record's part records against the view and the depth pyramid.
+// MODE_PART_SETUP gives each part command a range of workgroups and a region of the list buffer, MODE_PART_CULL fills the
+// region (what shows from its front, what phase 1 hides from its back, for phase 2 to test again), and MODE_FILL draws it
+// from first instance PART_LIST_FLAG | region: the vertex stage reads there which record and part an instance is. A
+// command whose range did not fit draws every part of its kept records, as with the setting off.
+#define PART_LIST_FLAG 0x80000000u
+#define PART_UNCUT 0xFFFFFFFFu
+#define MM_BANDS 8u // MM_CULL_MAX_BANDS
+
+struct PartJob {
+	uvec2 records_address; // the owners' records, and the part's, by address
+	uvec2 parts_address;
+	uint records_size; // vec4s
+	uint parts_size;
+	uint custom_offset; // the part record's custom data, a vec4 in it (0xFFFFFFFF: none)
+	uint state_base; // the owners' instance states, this frame's half
+	vec4 box_centre; // the part mesh's box with every pose its shader gives it, w: growth in the owner record's space
+	vec4 box_half; // w: growth in the world's
+	uvec2 states_address;
+	uint states_size;
+	uint state_per;
+	vec4 lean; // x: the most a part turns about its plant's foot (0: it does not turn), y: its longest leaf card
+};
+
+#ifdef MODE_PART_CULL
+// A part that leans with its plant (RenderingServer.mesh_set_part_lean()), posed as PlantGenerator's plant_pose() does:
+// the turn about the plant's foot (weighted by the part's own custom data), how far its leaf cards reach past their rest
+// box by growing with distance and turning about their own bases, and what is done to the whole plant after. False: a
+// press, a rut, snow or fire shapes it, which only its vertices work out.
+bool part_lean(PartJob pj, vec4 s0, vec4 s1, vec4 s2, float weight, float size, float far, out mat3 r_turn, out float r_grow) {
+	r_turn = mat3(1.0);
+	r_grow = 0.0;
+	if (s1.x != 0.0 || s1.y != 0.0 || s1.w != 0.0 || s2.x != 0.0) {
+		return false;
+	}
+	float ws = length(s0.xz);
+	if (ws > 1e-4) {
+		vec2 wd = s0.xz / ws;
+		vec2 lean = wd * (s0.y + s2.z) + vec2(-wd.y, wd.x) * s2.w;
+		float len = length(lean);
+		if (len > 1e-6) {
+			float a = min(len, pj.lean.x) * clamp(weight, 0.0, 1.0);
+			vec3 axis = vec3(lean.y, 0.0, -lean.x) / len;
+			float s = sin(a);
+			float c = cos(a);
+			mat3 cross_axis = mat3(vec3(0.0, axis.z, -axis.y), vec3(-axis.z, 0.0, axis.x), vec3(axis.y, -axis.x, 0.0));
+			r_turn = mat3(1.0) * c + cross_axis * s + outerProduct(axis, axis) * (1.0 - c);
+		}
+	}
+	// A card c long is drawn g = 1 / sqrt(clamp(k c, 1/8, 1)) long and turned by up to turn: no corner leaves its rest
+	// place by more than c ((1 + turn) g - 1). The most over every card up to the longest.
+	float turn = 1.3 * min(0.1 * pow(ws / 6.0, 11.0 / 6.0), 0.25) + 0.1 * smoothstep(1.35, 1.35 * 1.3, ws);
+	float k = 935.0 / 4.0 * size / max(far, 0.01);
+	float card = pj.lean.y;
+	float small = min(card, 0.125 / k);
+	r_grow = small * ((1.0 + turn) * 2.8285 - 1.0);
+	float peak = min(card, 0.25 * (1.0 + turn) * (1.0 + turn) / k);
+	if (peak > small) {
+		r_grow = max(r_grow, (1.0 + turn) * sqrt(peak / k) - peak);
+	}
+	r_grow = max(r_grow, card * turn);
+	return true;
+}
+#endif
+
+layout(set = 0, binding = 16, std430) restrict readonly buffer PartJobs {
+	PartJob data[];
+}
+part_jobs;
+
+struct PartRange {
+	uint first_group; // its first workgroup, and first region slot / 64; PART_UNCUT: did not fit
+	uint items; // (record, part) pairs to test
+	uint fresh; // the first of them are every part of the records from first_record on, the rest what phase 1 hid
+	uint first_record;
+	uint visible;
+	uint hidden;
+	uint pad0;
+	uint pad1;
+};
+
+layout(set = 0, binding = 17, std430) restrict buffer PartRanges {
+	uint args[3]; // the indirect dispatch of MODE_PART_CULL
+	uint used; // workgroups given out
+	uint first; // the pass's first workgroup
+	uint capacity;
+	uint table_base; // in the list buffer: the range of each workgroup
+	uint region_base; // in the list buffer: 64 slots per workgroup
+	uint tested; // this frame's totals (RenderingServer.get_perf_feature_counters())
+	uint kept;
+	uint uncut;
+	uint pad;
+	PartRange ranges[]; // per command, then per phase 2 copy
+}
+part_ranges;
 
 uint receiver_orderable(float p_value) {
 	uint b = floatBitsToUint(p_value);
@@ -240,6 +354,8 @@ bool shadow_received(uint p_mask, vec3 p_centre, vec3 p_extent) {
 	return false;
 }
 
+#endif // MM_CULL_BASIC
+
 // Step 5: cluster culling. One job per culled draw of a mesh with clusters: the drawing instance, the view, and for a
 // MultiMesh the instance job whose band 0 list it reads (each surviving record x each cluster).
 struct ClusterJob {
@@ -255,11 +371,12 @@ struct ClusterJob {
 	// 1: backface cones, 2: against the depth pyramid, 4: re-culled against it for the colour pass, 8: a lone mesh's
 	// draws carry their cluster's first triangle as their first instance (the visibility resolve's triangle IDs), 16:
 	// clusters small on screen go to the software rasterizer in the camera's prepass (docs/ideas/software-raster.md), 32:
-	// that split tests each cluster's longest edge from the build (Cluster range.z) instead of the mean-edge estimate
+	// that split tests each cluster's longest edge from the build (Cluster range.z) instead of the mean-edge estimate, 64:
+	// a lone mesh of a joined draw (single-pass lamps): its jobs share count_slot and command_offset
 	uint flags;
 	uint band; // the instance job's LOD band whose list this job reads (its records drawn at this level)
 	uint counters; // first uint in ClusterCounts of the per cluster counts of records it survived in
-	uint cluster_list; // first entry in the list buffer of the per cluster lists (record_count each), MultiMesh only
+	uint cluster_list; // first entry in the list buffer of the per cluster lists (record_count each), MultiMesh only; flag 64: its place in the draw
 	float lod_threshold; // screen share a cluster's error may cover (0: original geometry only)
 	float lod_floor; // least distance x multiplier (the shadow LOD floor)
 	vec4 lod_eye; // xyz: the main camera, w: LOD distance multiplier
@@ -269,12 +386,26 @@ struct ClusterJob {
 	float displacement; // how far the shader can move a vertex past the rest pose (the mesh's custom AABB), mesh units
 	float sw_pixel_scale; // flag 16: pixels a world unit covers at view depth 1 (half the viewport height x projection)
 	float sw_max_edge; // flag 16: the longest estimated triangle edge, in pixels, the software rasterizer takes
+	vec4 lod_light; // Job.lod_light
 };
+
+#ifndef MM_CULL_BASIC
 
 layout(set = 0, binding = 5, std430) restrict readonly buffer ClusterJobs {
 	ClusterJob data[];
 }
 cluster_jobs;
+
+// The LOD distance of a group's sphere: from the camera times its multiplier, at least the cascade's texel floor, and
+// in a lamp's shadow at least that of the lamp's texel at the group. Each grows with its distance alone, so both sides
+// of a group boundary still agree and the cut stays closed.
+float cluster_lod_distance(ClusterJob p_job, vec3 p_centre, float p_radius) {
+	float d = max((distance(p_centre, p_job.lod_eye.xyz) - p_radius) * p_job.lod_eye.w, max(p_job.lod_floor, 1e-6));
+	if (p_job.lod_light.w > 0.0) {
+		d = max(d, (distance(p_centre, p_job.lod_light.xyz) - p_radius) * p_job.lod_light.w);
+	}
+	return d;
+}
 
 // Per job, the compacted indexed indirect commands (index count, records, first index, 0, first instance: where the
 // cluster's list of records sits, from the instance job's list).
@@ -299,6 +430,8 @@ layout(set = 0, binding = 15, std430) restrict buffer SoftwareRasterList {
 }
 sw_list;
 
+#endif // MM_CULL_BASIC
+
 // Clusters at most this radius on screen go to the software rasterizer: a thread's triangle box stays within 64 x 64.
 #define SW_RASTER_MAX_CLUSTER_RADIUS_PX 32.0
 
@@ -306,22 +439,23 @@ sw_list;
 
 /* SET 3: THE MESH'S CLUSTERS (MeshStorage, _mesh_build_clusters()) */
 
-struct Cluster {
-	vec4 sphere; // centre, radius
-	vec4 cone; // axis, cutoff (cos of the half angle)
-	vec4 apex;
-	uvec4 range; // first index, index count, longest triangle edge (float bits, mesh units; 0: not stored)
-	// Step 5c, cluster LOD: the bounds of the cluster's own group and of the finer group it was simplified from, and
-	// their errors (x: own, FLT_MAX when nothing coarser exists; y: finer, -1 for original geometry).
-	vec4 self_sphere;
-	vec4 refined_sphere;
-	vec4 errors;
-};
-
+// ClusterPack's rows and groups (encode_rows()), the ones cluster_compact.glsl reads on Mobile.
 layout(set = 3, binding = 0, std430) restrict readonly buffer Clusters {
-	Cluster data[];
+	uint data[];
 }
 clusters;
+
+#define CLUSTER_ROW(m_cluster) (4u + (m_cluster) * 10u)
+#define CLUSTER_GROUP(m_group) (clusters.data[1] + (m_group) * 5u)
+
+vec4 cluster_vec4(uint p_at) {
+	return uintBitsToFloat(uvec4(clusters.data[p_at], clusters.data[p_at + 1u], clusters.data[p_at + 2u], clusters.data[p_at + 3u]));
+}
+
+// First index and index count.
+uvec2 cluster_range(uint p_row) {
+	return uvec2(clusters.data[p_row + 5u], ((clusters.data[p_row + 6u] & 0xFFFFu) + 1u) * 3u);
+}
 
 #endif
 
@@ -333,7 +467,7 @@ layout(set = 2, binding = 0, rg32ui) uniform restrict readonly uimage2D visibili
 
 #endif
 
-#if defined(MODE_CULL) || defined(MODE_CLUSTER)
+#if defined(MODE_CULL) || defined(MODE_CLUSTER) || defined(MODE_PART_CULL)
 
 /* SET 2: THE DEPTH PYRAMID (step 2b) */
 
@@ -343,7 +477,7 @@ layout(set = 2, binding = 1, std140) uniform Occlusion {
 	mat4 view_projection; // as the prepass drew (depth corrected, jittered): clip z / w is the depth it wrote
 	vec2 pyramid_size; // half the depth buffer's size: level-0 texels per screen (depth_pyramid.glsl's mapping)
 	float pyramid_levels;
-	float enabled;
+	float footprint_texels; // the most texels a box covers on the level read, 2 or more; 0: no test
 }
 occlusion;
 
@@ -371,19 +505,22 @@ bool occluded(vec3 p_centre, vec3 p_extent) {
 	vec2 last = ceil(occlusion.pyramid_size) - 1.0;
 	vec2 t0 = clamp((lo * 0.5 + 0.5) * occlusion.pyramid_size - 1.0, vec2(0.0), last);
 	vec2 t1 = clamp((hi * 0.5 + 0.5) * occlusion.pyramid_size + 1.0, vec2(0.0), last);
+	// The finest level where the footprint is at most footprint_texels across. At two, the texels read cover up to four
+	// times a square's footprint and more of a tall plant's, and one gap anywhere in them shows the plant; at eight, little
+	// more than the footprint itself (Nanite's is under four). Level 0 is a power of two, so every level halves the one
+	// below exactly and level k's texel is level 0's >> k.
 	float span = max(t1.x - t0.x, t1.y - t0.y);
-	// The level where the footprint is at most two texels across, so four reads cover it. Every level halves the
-	// one below exactly (power-of-two level 0), so level k's texel is level 0's >> k.
-	int level = clamp(int(ceil(log2(max(span, 1.0)))), 0, int(occlusion.pyramid_levels) - 1);
+	int level = clamp(int(ceil(log2(max(span / (occlusion.footprint_texels - 1.0), 1.0)))), 0, int(occlusion.pyramid_levels) - 1);
 	ivec2 a = ivec2(t0) >> level;
 	ivec2 b = ivec2(t1) >> level;
-	float farthest = 1.0;
 	for (int y = a.y; y <= b.y; y++) {
 		for (int x = a.x; x <= b.x; x++) {
-			farthest = min(farthest, texelFetch(depth_pyramid, ivec2(x, y), level).r);
+			if (texelFetch(depth_pyramid, ivec2(x, y), level).r <= nearest) {
+				return false; // It may show here.
+			}
 		}
 	}
-	return nearest < farthest;
+	return true;
 }
 
 #endif
@@ -403,7 +540,7 @@ layout(push_constant, std430) uniform Params {
 	uint phase_two_commands; // MODE_FILL in RUN_PHASE_2: where the phase 2 copies of the commands start
 	uint visible_filter; // MODE_CULL after the prepass: 1 when this frame's marks are written (step 5j)
 	uint group_base; // MM_CULL_BATCHED: the run's workgroup this dispatch starts at (job: its first entry, command_count: entries)
-	uint pad2;
+	uint group_clusters; // MODE_CLUSTER, MODE_CLUSTER_FILL: command_count lone jobs from job on share a table of this many (0: one job)
 	uint pad3;
 }
 params;
@@ -436,6 +573,28 @@ uint assembly_thin_parts(uint word, uint level) {
 		parts = (parts * mul + 255u) >> 8u;
 	}
 	return parts;
+}
+
+// The part records a command's band keeps of each record. Levels count past the surface's shadow-only ones: those thin
+// nothing (MeshStorage::parts_thin_level()).
+uint assembly_band_parts(uvec4 assembly, uint band) {
+	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
+	uint shadow_only = assembly.w & 0xFFu;
+	return max(assembly_thin_parts(assembly.x, lod > shadow_only ? lod - shadow_only : 0u), 1u);
+}
+
+// Where a band's list starts, from the job's list_offset (RenderForwardClustered::_mm_job_band_start()). A record is in
+// one band of each view, so a multi-view job's band has room for the records times the views that reach it: 4 bits a band
+// in assembly.y. No view reaches the bands others end at, and most cascades span one or two.
+uint band_start(Job j, uint p_band) {
+	if (j.views == 0u) {
+		return p_band * j.count;
+	}
+	uint views = 0u;
+	for (uint b = 0u; b < p_band; b++) {
+		views += (j.assembly.y >> (b * 4u)) & 0xFu;
+	}
+	return views * j.count;
 }
 
 void main() {
@@ -492,16 +651,20 @@ void main() {
 	mat4 m = node * rec;
 
 	// The box in world space (Arvo 1990): centre moved, half extents through |M|.
-	vec3 half_size = j.aabb_size.xyz * 0.5;
-	vec3 centre = (m * vec4(j.aabb_position.xyz + half_size, 1.0)).xyz;
+	const bool is_near = distance(m[3].xyz, j.lod_eye.xyz) < j.near_position.w;
+	vec3 half_size = (is_near ? j.near_size.xyz : j.aabb_size.xyz) * 0.5;
+	vec3 centre = (m * vec4((is_near ? j.near_position.xyz : j.aabb_position.xyz) + half_size, 1.0)).xyz;
 	mat3 am = mat3(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz));
 	vec3 extent = am * half_size + vec3(j.aabb_position.w);
+	centre.y += (j.aabb_size.w - j.near_size.w) * 0.5; // On ground that heaved or sank.
+	extent.y += (j.aabb_size.w + j.near_size.w) * 0.5;
 
 	const uint view_count = j.views == 0u ? 1u : ((j.views >> 24u) & 0xFu);
 	for (uint view = 0u; view < view_count; view++) {
 		// The view's own bands (pad0 first, pad1 last): the LODs its own job would span from its instance LOD.
 		uvec2 view_bands = uvec2(0u, j.lod_bands - 1u);
 		float thin_texel = j.shadow_thin.z;
+#ifndef MM_CULL_BASIC
 		if (j.views != 0u) {
 			JobView jv = job_views.data[(j.views & 0xFFFFFFu) + view];
 			j.planes = jv.planes;
@@ -511,6 +674,7 @@ void main() {
 			view_bands = uvec2(jv.pad0, jv.pad1);
 			thin_texel = jv.texel.x;
 		}
+#endif
 		bool visible = true;
 		uint ordered_band = 0xFFFFFFFFu; // an ordered job's band for this record in this view, none when culled
 		uint ordered_entry = 0u;
@@ -534,10 +698,12 @@ void main() {
 				visible = false;
 			}
 		}
+#ifndef MM_CULL_BASIC
 		// Step 5f: in a masked directional cascade, a record whose shadow lands on nothing the camera sees.
 		if (visible && j.receiver_mask != 0xFFFFFFFFu && !shadow_received(j.receiver_mask, centre, extent)) {
 			visible = false;
 		}
+#endif
 		// Step 4: the instance's visibility range, per record. Measured to the record's origin, which every form of a
 		// plant (near, far, hull cells) shares, so a record fading out of one form fades into the next by the same amount.
 		// The fade rides in the list entry's top byte for the fragment's dither (scene_forward_clustered.glsl): bit 7 set
@@ -562,7 +728,7 @@ void main() {
 		// for the colour pass, and in the camera's two-phase prepass culled against last frame's pyramid (phase 1, which
 		// lists what it hides) then this frame's (phase 2, which appends what shows after phase 1's records).
 		bool opaque_run = (j.flags & 8u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || j.reject_offset != 0xFFFFFFFFu);
-		if (visible && ((j.flags & 1u) != 0u || opaque_run) && occlusion.enabled > 0.5 && occluded(centre, extent)) {
+		if (visible && ((j.flags & 1u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, extent)) {
 			visible = false;
 			if (params.run == RUN_PHASE_1 && (j.flags & 8u) != 0u && j.reject_offset != 0xFFFFFFFFu) {
 				uint r = atomicAdd(lists.data[j.reject_offset], 1u);
@@ -572,12 +738,21 @@ void main() {
 		if (visible) {
 			// The record's LOD, by the test the CPU runs per instance (RenderForwardClustered::_fill_render_list(): the
 			// distance to the nearest point of its box, times the multiplier, at least the floor), with the record's own
-			// scale on the mesh's error as the instance's scale is. The box carries the margin, so it errs finer.
+			// scale on the mesh's error as the instance's scale is. The mesh's own box, not the culling one: that holds
+			// the farthest any effect moves a vertex, and every plant within that reach counted as at the camera.
 			uint band = 0u;
 			if (j.lod_bands > 1u) {
-				vec3 gap = max(max((centre - extent) - j.lod_eye.xyz, j.lod_eye.xyz - (centre + extent)), vec3(0.0));
+				vec3 lod_half = j.lod_size.xyz * 0.5;
+				vec3 lod_centre = (m * vec4(j.lod_position.xyz + lod_half, 1.0)).xyz;
+				vec3 gap = max(abs(j.lod_eye.xyz - lod_centre) - am * lod_half, vec3(0.0));
 				float rec_scale = max(max(length(rec[0].xyz), length(rec[1].xyz)), length(rec[2].xyz));
-				float eff = max(length(gap) * j.lod_eye.w, j.lod_edge[1].w) / max(rec_scale, 1e-6);
+				float eff = max(length(gap) * j.lod_eye.w, j.lod_edge[1].w);
+				if (j.lod_light.w > 0.0) {
+					// A lamp's shadow: or by the lamp's own texel at the record's distance from it.
+					vec3 light_gap = max(max((centre - extent) - j.lod_light.xyz, j.lod_light.xyz - (centre + extent)), vec3(0.0));
+					eff = max(eff, length(light_gap) * j.lod_light.w);
+				}
+				eff /= max(rec_scale, 1e-6);
 				for (uint b = 1u; b < j.lod_bands; b++) {
 					if (eff < j.lod_edge[(b - 1u) >> 2u][(b - 1u) & 3u]) {
 						break;
@@ -590,38 +765,35 @@ void main() {
 			// or motion pass, whose depth test against the prepass's depth rejects every fragment it would draw (Haar and
 			// Aaltonen 2015 and Horizon Forbidden West's foliage prepass: what the prepass shows is all that is shaded).
 			bool kept = true;
+#ifndef MM_CULL_BASIC
 			if (params.visible_filter != 0u && j.visible_base != 0xFFFFFFFFu && ((j.flags & 1u) != 0u || params.run == RUN_RECULL)) {
 				uint key = j.visible_base + index;
 				kept = (visible_marks.data[key >> 5u] & (1u << (key & 31u))) != 0u;
 			}
+#endif
 			if (kept && (j.flags & MM_JOB_ORDERED) != 0u) {
 				ordered_band = band;
 				ordered_entry = index | (fade << 24u);
 			} else if (kept) {
 				uint slot = atomicAdd(counters.data[j.counter + band], 1u);
-				uint at = j.list_offset + band * j.count * view_count + slot;
-				lists.data[at] = index | (fade << 24u);
-				if (j.views != 0u) {
-					cull_list_views.data[at] = view;
-				}
+				lists.data[j.list_offset + band_start(j, band) + slot] = index | (j.views != 0u ? view << 22u : 0u) | (fade << 24u);
 			}
 		}
 		if ((j.flags & MM_JOB_ORDERED) != 0u) {
-			// Every band's slot of this record in this view, in record order: its entry in its band, a hole in the others.
-			// MODE_ORDER closes the holes without moving the order.
+			// Every band's slot of this record, in record order: its entry in its band, a hole in the others. MODE_ORDER
+			// closes the holes without moving the order. (An ordered job has one view: shadows are not blended.)
 			for (uint b = 0u; b < j.lod_bands; b++) {
-				lists.data[j.list_offset + b * j.count * view_count + view * j.count + index] = b == ordered_band ? ordered_entry : MM_LIST_HOLE;
+				lists.data[j.list_offset + b * j.count + index] = b == ordered_band ? ordered_entry : MM_LIST_HOLE;
 			}
 		}
 	}
 #elif defined(MODE_ORDER)
-	// One workgroup per ordered job (job: its index): each band's slots, view after view and record after record, are
+	// One workgroup per ordered job (job: its index): each band's slots, record after record, are
 	// compacted in place in that order, a chunk of 64 at a time (stable stream compaction: Billeter, Olsson and Assarsson
 	// 2009). Each entry's rank in its chunk is the number of live slots before it; a slot moves only down, into a chunk
 	// already read, so the pass needs no second buffer. The band's counter becomes the count kept.
 	Job j = jobs.data[params.job];
-	const uint view_count = j.views == 0u ? 1u : ((j.views >> 24u) & 0xFu);
-	const uint slots = j.count * view_count;
+	const uint slots = j.count;
 	const uint lane = gl_LocalInvocationID.x;
 	for (uint b = 0u; b < j.lod_bands; b++) {
 		const uint base = j.list_offset + b * slots;
@@ -640,9 +812,6 @@ void main() {
 			}
 			if (e != MM_LIST_HOLE) {
 				lists.data[base + kept + rank] = e;
-				if (j.views != 0u) {
-					cull_list_views.data[base + kept + rank] = i / j.count;
-				}
 			}
 			kept += live;
 			memoryBarrierBuffer();
@@ -653,8 +822,16 @@ void main() {
 		}
 	}
 #elif defined(MODE_CLUSTER)
-	ClusterJob cj = cluster_jobs.data[params.job];
+	uint job = params.job;
 	uint gid = gl_GlobalInvocationID.x;
+	if (params.group_clusters != 0u) {
+		job += gid / params.group_clusters;
+		gid %= params.group_clusters;
+		if (job >= params.job + params.command_count) {
+			return;
+		}
+	}
+	ClusterJob cj = cluster_jobs.data[job];
 	if (gid >= cj.record_count * cj.cluster_count) {
 		return;
 	}
@@ -676,32 +853,40 @@ void main() {
 		}
 		m = m * rec;
 	}
-	Cluster c = clusters.data[ci];
+	uint row = CLUSTER_ROW(ci);
+	vec4 sphere = cluster_vec4(row);
 	vec3 col_len = vec3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz));
 	float scale = max(max(col_len.x, col_len.y), col_len.z);
 	// Cluster LOD (step 5c): drawn when its own group is too coarse for the view and the finer group it came from
 	// fine enough (Karis 2021). Both sides of a group boundary read the same group bounds, so the cut has no cracks.
 	// The error measure is the one Godot's mesh LOD uses (RendererSceneCull: error over distance x multiplier
-	// against the screen threshold), from the main camera in every view, so shadows match what the camera draws.
-	if (c.errors.x < 3.0e38 || c.errors.y >= 0.0) {
-		bool coarse_enough_refined = false;
+	// against the screen threshold), from the main camera in every view, so shadows match what the camera draws, or
+	// coarser where a shadow map's own texel hides the difference (cluster_lod_distance()).
+	// Step 5c: the bounds and errors of the cluster's own group (FLT_MAX where nothing coarser exists) and of the finer
+	// one it was simplified from (none for original triangles).
+	uint own_group = CLUSTER_GROUP(clusters.data[row + 7u]);
+	float own_error = uintBitsToFloat(clusters.data[own_group + 4u]);
+	uint finer = clusters.data[row + 8u];
+	if (own_error < 3.0e38 || finer != 0xFFFFFFFFu) {
+		bool finer_fine_enough = false;
 		bool self_too_coarse = true;
 		if (cj.lod_threshold > 0.0) {
-			if (c.errors.x < 3.0e38) {
-				float d = distance((m * vec4(c.self_sphere.xyz, 1.0)).xyz, cj.lod_eye.xyz) - c.self_sphere.w * scale;
-				self_too_coarse = c.errors.x * scale / max(d * cj.lod_eye.w, max(cj.lod_floor, 1e-6)) > cj.lod_threshold;
+			if (own_error < 3.0e38) {
+				vec4 own_sphere = cluster_vec4(own_group);
+				self_too_coarse = own_error * scale / cluster_lod_distance(cj, (m * vec4(own_sphere.xyz, 1.0)).xyz, own_sphere.w * scale) > cj.lod_threshold;
 			}
-			if (c.errors.y >= 0.0) {
-				float d = distance((m * vec4(c.refined_sphere.xyz, 1.0)).xyz, cj.lod_eye.xyz) - c.refined_sphere.w * scale;
-				coarse_enough_refined = c.errors.y * scale / max(d * cj.lod_eye.w, max(cj.lod_floor, 1e-6)) <= cj.lod_threshold;
+			if (finer != 0xFFFFFFFFu) {
+				uint finer_group = CLUSTER_GROUP(finer);
+				vec4 finer_sphere = cluster_vec4(finer_group);
+				finer_fine_enough = uintBitsToFloat(clusters.data[finer_group + 4u]) * scale / cluster_lod_distance(cj, (m * vec4(finer_sphere.xyz, 1.0)).xyz, finer_sphere.w * scale) <= cj.lod_threshold;
 			}
 		}
-		if (!self_too_coarse || (c.errors.y >= 0.0 && !coarse_enough_refined)) {
+		if (!self_too_coarse || (finer != 0xFFFFFFFFu && !finer_fine_enough)) {
 			return; // Another level of the hierarchy draws this part.
 		}
 	}
-	vec3 centre = (m * vec4(c.sphere.xyz, 1.0)).xyz;
-	float radius = (c.sphere.w + cj.displacement) * scale + cj.eye.w;
+	vec3 centre = (m * vec4(sphere.xyz, 1.0)).xyz;
+	float radius = (sphere.w + cj.displacement) * scale + cj.eye.w;
 	bool visible = true;
 	for (uint p = 0u; p < cj.plane_count; p++) {
 		if (dot(cj.planes[p].xyz, centre) - cj.planes[p].w > radius) {
@@ -709,19 +894,19 @@ void main() {
 			break;
 		}
 	}
-	// Backfacing cluster (meshoptimizer's cone, apex form): only for an unmirrored, near uniform scale, where the
-	// cone carries over unchanged, and only when nothing moves the vertices (the job leaves the flag off then).
+	// Backfacing cluster (meshoptimizer's cone, tested from the sphere, without the cone's apex): only for an unmirrored,
+	// near uniform scale, where the cone carries over unchanged, and only when nothing moves the vertices (the job leaves
+	// the flag off then).
 	if (visible && (cj.flags & 1u) != 0u && cj.eye.w == 0.0 && determinant(mat3(m)) > 0.0 && min(min(col_len.x, col_len.y), col_len.z) > scale * 0.99) {
-		vec3 apex = (m * vec4(c.apex.xyz, 1.0)).xyz;
-		vec3 axis = normalize(mat3(m) * c.cone.xyz);
-		vec3 to_apex = apex - cj.eye.xyz;
-		float d = length(to_apex);
-		if (d > 1e-5 && dot(to_apex / d, axis) >= c.cone.w) {
+		ivec4 packed_cone = (ivec4(int(clusters.data[row + 4u])) << ivec4(24, 16, 8, 0)) >> 24;
+		vec4 cone = vec4(packed_cone) / 127.0;
+		vec3 to_centre = centre - cj.eye.xyz;
+		if (dot(to_centre, mat3(m) * cone.xyz / scale) >= cone.w * length(to_centre) + radius) {
 			visible = false;
 		}
 	}
 	bool opaque_run = (cj.flags & 4u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || cj.drawn_bits != 0xFFFFFFFFu);
-	if (visible && ((cj.flags & 2u) != 0u || opaque_run) && occlusion.enabled > 0.5 && occluded(centre, vec3(radius))) {
+	if (visible && ((cj.flags & 2u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, vec3(radius))) {
 		visible = false;
 	}
 	// Two-phase prepass: phase 1 marks the pairs it draws; phase 2 draws the pairs that show now and phase 1 did not
@@ -742,16 +927,18 @@ void main() {
 	if (visible && (cj.flags & 16u) != 0u && params.run != RUN_RECULL) {
 		float depth = dot(centre - cj.eye.xyz, -cj.planes[0].xyz);
 		bool in_front = dot(cj.planes[0].xyz, centre) - cj.planes[0].w < -radius;
+		uvec2 range = cluster_range(row);
+		float longest_edge = unpackHalf2x16(clusters.data[row + 6u]).y; // Mesh units.
 		float radius_px = radius * cj.sw_pixel_scale / max(depth, 1e-6);
-		float edge_px = radius_px * sqrt(6.2831853 / float(max(c.range.y / 3u, 1u)));
-		if ((cj.flags & 32u) != 0u && c.range.z != 0u) {
+		float edge_px = radius_px * sqrt(6.2831853 / float(range.y / 3u));
+		if ((cj.flags & 32u) != 0u && longest_edge > 0.0) {
 			// Nanite's test: the cluster's longest edge, projected at the cluster's nearest depth (conservative).
-			edge_px = uintBitsToFloat(c.range.z) * scale * cj.sw_pixel_scale / max(depth - radius, 1e-6);
+			edge_px = longest_edge * scale * cj.sw_pixel_scale / max(depth - radius, 1e-6);
 		}
 		if (in_front && radius_px <= SW_RASTER_MAX_CLUSTER_RADIUS_PX && edge_px <= cj.sw_max_edge) {
 			uint at = atomicAdd(sw_list.header[0], 1u);
 			if (at < sw_list.header[3]) {
-				sw_list.entries[at] = uvec4(params.job, c.range.x, c.range.y, 0u);
+				sw_list.entries[at] = uvec4(job, range, 0u);
 				return;
 			}
 		}
@@ -766,8 +953,16 @@ void main() {
 		}
 	}
 #elif defined(MODE_CLUSTER_FILL)
-	ClusterJob cj = cluster_jobs.data[params.job];
+	uint job = params.job;
 	uint ci = gl_GlobalInvocationID.x;
+	if (params.group_clusters != 0u) {
+		job += ci / params.group_clusters;
+		ci %= params.group_clusters;
+		if (job >= params.job + params.command_count) {
+			return;
+		}
+	}
+	ClusterJob cj = cluster_jobs.data[job];
 	if (ci >= cj.cluster_count) {
 		return;
 	}
@@ -775,17 +970,17 @@ void main() {
 	if (n == 0u) {
 		return;
 	}
-	Cluster c = clusters.data[ci];
+	uvec2 range = cluster_range(CLUSTER_ROW(ci));
 	uint at = cj.command_offset + atomicAdd(cluster_counts.data[cj.count_slot], 1u) * 5u;
-	cluster_commands.data[at + 0u] = c.range.y;
+	cluster_commands.data[at + 0u] = range.y;
 	cluster_commands.data[at + 1u] = n;
-	cluster_commands.data[at + 2u] = c.range.x;
+	cluster_commands.data[at + 2u] = range.x;
 	cluster_commands.data[at + 3u] = 0u;
 	// The vertex stage reads its record at the instance job's list offset + gl_InstanceIndex, so the first instance
 	// is how far the cluster's own list sits past it.
 	// A lone mesh for the visibility resolve (flag 8): the cluster's first triangle (the vertex stage's
-	// INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE).
-	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : ((cj.flags & 8u) != 0u ? c.range.x / 3u : 0u);
+	// INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE). One of a joined draw's lone meshes (flag 64): its place in the draw.
+	cluster_commands.data[at + 4u] = cj.instance_job != 0xFFFFFFFFu ? cj.cluster_list + ci * cj.record_count - jobs.data[cj.instance_job].list_offset : ((cj.flags & 64u) != 0u ? cj.cluster_list : ((cj.flags & 8u) != 0u ? range.x / 3u : 0u));
 #elif defined(MODE_MARK)
 	// Step 5j: one thread per pixel of the prepass's triangle IDs (job, command_count: the size). A GPU-culled record's
 	// key rides in y with bit 31 set (scene_forward_clustered.glsl).
@@ -794,12 +989,176 @@ void main() {
 		return;
 	}
 	uint y = imageLoad(visibility_ids, ivec2(px)).y;
-	if ((y & 0x80000000u) != 0u) {
+	if ((y & 0xC0000000u) == 0x80000000u) { // Both bits: the visibility resolve's own, never drawn again.
 		uint key = y & 0x7FFFFFFFu;
 		uint bit = 1u << (key & 31u);
 		if ((visible_marks.data[key >> 5u] & bit) == 0u) {
 			atomicOr(visible_marks.data[key >> 5u], bit);
 		}
+	}
+#elif defined(MODE_PART_SETUP)
+	// job: the first command of this dispatch; command_count: one past its last.
+	uint c = params.job + gl_GlobalInvocationID.x;
+	if (c >= params.command_count) {
+		return;
+	}
+	uint k = command_counters.data[c];
+	uvec4 assembly = jobs.data[k / MM_BANDS].assembly;
+	if ((assembly.w >> 8u) == 0u) {
+		return;
+	}
+	PartRange r = PartRange(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+	uint at = c;
+	uint records_kept = counters.data[k];
+	uint hidden = 0u;
+	if (params.run == RUN_PHASE_2) {
+		at = params.phase_two_commands + c;
+		r.first_record = phase_one_counters.data[k];
+		records_kept -= r.first_record;
+		hidden = part_ranges.ranges[c].first_group != PART_UNCUT ? part_ranges.ranges[c].hidden : 0u;
+	}
+	r.fresh = records_kept * assembly_band_parts(assembly, k % MM_BANDS);
+	r.items = r.fresh + hidden;
+	uint groups = (r.items + 63u) / 64u;
+	if (groups > 0u) {
+		const uint capacity = part_ranges.capacity;
+		uint first = PART_UNCUT;
+		if (groups <= capacity && part_ranges.used < capacity) {
+			first = atomicAdd(part_ranges.used, groups);
+			for (uint g = first; g < min(first + groups, capacity); g++) {
+				lists.data[part_ranges.table_base + g] = first + groups <= capacity ? at : PART_UNCUT;
+			}
+		}
+		r.first_group = first < capacity && first + groups <= capacity ? first : PART_UNCUT;
+		atomicAdd(part_ranges.uncut, r.first_group == PART_UNCUT ? r.items : 0u);
+	}
+	part_ranges.ranges[at] = r;
+#elif defined(MODE_PART_ARGS)
+	// One thread: the workgroups the setup before gave out.
+	if (gl_LocalInvocationID.x == 0u) {
+		// used is held at the capacity, where the passes of this frame's next phase carry on.
+		uint first = part_ranges.first + part_ranges.args[0];
+		uint used = min(part_ranges.used, part_ranges.capacity);
+		part_ranges.first = first;
+		part_ranges.used = used;
+		part_ranges.args[0] = used - first;
+	}
+#elif defined(MODE_PART_CULL)
+	if (gl_LocalInvocationID.x == 0u) {
+		part_visible = 0u;
+		part_hidden = 0u;
+	}
+	barrier();
+	const uint group = part_ranges.first + gl_WorkGroupID.x;
+	const uint at = lists.data[part_ranges.table_base + group];
+	// Every thread goes on to the barriers below; one with nothing to test keeps nothing.
+	const bool used = at != PART_UNCUT;
+	const PartRange r = part_ranges.ranges[used ? at : 0u];
+	const uint item = (group - r.first_group) * 64u + gl_LocalInvocationID.x;
+	const bool active_item = used && item < r.items;
+	uint raw = 0u;
+	bool visible = false;
+	bool hide = false;
+	if (active_item) {
+		const uint c = params.run == RUN_PHASE_2 ? at - params.phase_two_commands : at;
+		const uint k = command_counters.data[c];
+		const uint band = k % MM_BANDS;
+		const uint job = k / MM_BANDS;
+		const uvec4 assembly = jobs.data[job].assembly;
+		const uint parts = assembly.x & 0xFFFFFFu;
+		const uint per = assembly_band_parts(assembly, band);
+		const uint band_start = band * jobs.data[job].count;
+		// The instance index the draw would have without the list: the band's start x parts, then record x kept + part.
+		if (item < r.fresh) {
+			raw = band_start * parts + r.first_record * per + item;
+		} else {
+			const PartRange one = part_ranges.ranges[c];
+			raw = lists.data[part_ranges.region_base + (one.first_group + (one.items + 63u) / 64u) * 64u - 1u - (item - r.fresh)];
+		}
+		const uint rel = raw - band_start * parts;
+		const uint index = lists.data[jobs.data[job].list_offset + band_start + rel / per] & 0xFFFFFFu;
+		const PartJob pj = part_jobs.data[(assembly.w >> 8u) - 1u];
+		const uint stride = jobs.data[job].stride;
+		const uint part_stride = (assembly.x >> 24u) & 7u;
+		// Loads by address are not bounds-checked: every index clamped (MODE_CULL).
+		const uint ofs = min(jobs.data[job].base + index * stride, max(pj.records_size, 3u) - 3u);
+		const uint pofs = min((rel % per) * part_stride, max(pj.parts_size, 3u) - 3u);
+		RecordsRef records = RecordsRef(pj.records_address);
+		RecordsRef part_records = RecordsRef(pj.parts_address);
+		const vec4 last = vec4(0.0, 0.0, 0.0, 1.0);
+		mat4 rec = transpose(mat4(records.data[ofs + 0u], records.data[ofs + 1u], records.data[ofs + 2u], last));
+		mat4 part = transpose(mat4(part_records.data[pofs + 0u], part_records.data[pofs + 1u], part_records.data[pofs + 2u], last));
+		mat4 node = transpose(mat4(jobs.data[job].node[0], jobs.data[job].node[1], jobs.data[job].node[2], last));
+		mat4 m = node * rec;
+		mat4 mp = m * part;
+		// A thinned part grows about its own origin (assembly_part_rows()).
+		const float grown = sqrt(float(parts) / float(per));
+		vec3 rest = (part * vec4(pj.box_centre.xyz * grown, 1.0)).xyz;
+		vec3 centre = (m * vec4(rest, 1.0)).xyz;
+		bool known = true;
+		if (pj.lean.x > 0.0) {
+			RecordsRef states = RecordsRef(pj.states_address);
+			const uint sofs = min(pj.state_base + index * pj.state_per, max(pj.states_size, 3u) - 3u);
+			const vec4 s0 = states.data[sofs + 0u];
+			const vec4 s1 = states.data[sofs + 1u];
+			const vec4 s2 = states.data[sofs + 2u];
+			const float weight = pj.custom_offset != 0xFFFFFFFFu ? part_records.data[min((rel % per) * part_stride + pj.custom_offset, max(pj.parts_size, 1u) - 1u)].x : 1.0;
+			const float size = length(m[0].xyz);
+			const float part_size = length(part[0].xyz) * grown;
+			const float far = length(centre - jobs.data[job].lod_eye.xyz) + length(pj.box_half.xyz) * part_size * size;
+			mat3 turn;
+			float grow;
+			known = part_lean(pj, s0, s1, s2, weight, size, far, turn, grow);
+			mat3 posed = turn * mat3(part);
+			vec3 half_size = mat3(abs(posed[0]), abs(posed[1]), abs(posed[2])) * (pj.box_half.xyz * grown) + vec3(grow * part_size + 0.003);
+			rest = turn * rest;
+			// Kept above the ground by the plant's shader.
+			const float top = max(rest.y + half_size.y, 0.01);
+			const float bottom = rest.y - half_size.y;
+			rest.y = 0.5 * (top + bottom);
+			half_size.y = 0.5 * (top - bottom);
+			centre = (m * vec4(rest * s0.w, 1.0)).xyz - vec3(0.0, s1.z, 0.0);
+			m = mat4(m[0] * s0.w, m[1] * s0.w, m[2] * s0.w, m[3]);
+			mp = mat4(vec4(m[0].xyz * half_size.x, 0.0), vec4(m[1].xyz * half_size.y, 0.0), vec4(m[2].xyz * half_size.z, 0.0), last);
+		}
+		const vec3 half_axes = pj.lean.x > 0.0 ? vec3(1.0) : pj.box_half.xyz * grown;
+		vec3 extent = mat3(abs(mp[0].xyz), abs(mp[1].xyz), abs(mp[2].xyz)) * half_axes;
+		extent += mat3(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz)) * vec3(pj.box_centre.w) + vec3(pj.box_half.w);
+		visible = true;
+		// Not known: with its record, which was tested with room for any pose.
+		const uint plane_count = known ? jobs.data[job].plane_count : 0u;
+		for (uint p = 0u; visible && p < plane_count; p++) {
+			vec4 pl = jobs.data[job].planes[p];
+			visible = dot(pl.xyz, centre) - pl.w <= dot(abs(pl.xyz), extent);
+		}
+		// As the records are (MODE_CULL).
+		const uint flags = jobs.data[job].flags;
+		const bool two_phase = (flags & 8u) != 0u && jobs.data[job].reject_offset != 0xFFFFFFFFu;
+		const bool opaque_run = (flags & 8u) != 0u && params.run != RUN_FIRST && (params.run != RUN_PHASE_1 || two_phase);
+		if (visible && known && ((flags & 1u) != 0u || opaque_run) && occlusion.footprint_texels > 0.5 && occluded(centre, extent)) {
+			visible = false;
+			hide = params.run == RUN_PHASE_1 && two_phase;
+		}
+	}
+	uint slot = 0u;
+	if (visible) {
+		slot = atomicAdd(part_visible, 1u);
+	} else if (hide) {
+		slot = atomicAdd(part_hidden, 1u);
+	}
+	barrier();
+	if (gl_LocalInvocationID.x == 0u && used) {
+		part_visible_base = part_visible > 0u ? atomicAdd(part_ranges.ranges[at].visible, part_visible) : 0u;
+		part_hidden_base = part_hidden > 0u ? atomicAdd(part_ranges.ranges[at].hidden, part_hidden) : 0u;
+		atomicAdd(part_ranges.tested, min(r.items - item, 64u));
+		atomicAdd(part_ranges.kept, part_visible);
+	}
+	barrier();
+	const uint region = part_ranges.region_base + r.first_group * 64u;
+	if (visible) {
+		lists.data[region + part_visible_base + slot] = raw;
+	} else if (hide) {
+		lists.data[region + (r.items + 63u) / 64u * 64u - 1u - part_hidden_base - slot] = raw;
 	}
 #else
 	// job: the first command of this dispatch; command_count: one past its last.
@@ -810,10 +1169,30 @@ void main() {
 	uint k = command_counters.data[c];
 	// A mesh part's command draws each kept record's part records (Job.assembly), as many as its band's level keeps.
 	uvec4 assembly = jobs.data[k / 8u].assembly; // a job's counters: job x MM_CULL_MAX_BANDS (8) + band
-	uint band = k % 8u;
-	// Levels count past the surface's shadow-only ones (assembly.w): those thin nothing (MeshStorage::parts_thin_level()).
-	uint lod = band == 0u ? assembly.y : assembly.y + assembly.z + band;
-	uint per = max(assembly_thin_parts(assembly.x, lod > assembly.w ? lod - assembly.w : 0u), 1u);
+	uint per = assembly_band_parts(assembly, k % 8u);
+#ifndef MM_CULL_BASIC
+	if ((assembly.w >> 8u) != 0u) {
+		// Its parts were tested one by one: draw the list of those that show.
+		const bool phase_2 = params.run == RUN_PHASE_2;
+		uint at = phase_2 ? params.phase_two_commands + c : c;
+		PartRange r = part_ranges.ranges[at];
+		uint count = r.visible;
+		uint first_instance = PART_LIST_FLAG | (part_ranges.region_base + r.first_group * 64u);
+		if (r.first_group == PART_UNCUT) {
+			// Did not fit: every part, and in phase 2 every record's again if phase 1 hid parts one by one.
+			uint first = phase_2 && part_ranges.ranges[c].first_group == PART_UNCUT ? phase_one_counters.data[k] : 0u;
+			count = (counters.data[k] - first) * per;
+			first_instance = (k % 8u) * jobs.data[k / 8u].count * (assembly.x & 0xFFFFFFu) + first * per;
+		}
+		commands.data[at * 5u + 0u] = commands.data[c * 5u + 0u];
+		commands.data[at * 5u + 1u] = count;
+		commands.data[at * 5u + 2u] = commands.data[c * 5u + 2u];
+		commands.data[at * 5u + 3u] = commands.data[c * 5u + 3u];
+		commands.data[at * 5u + 4u] = first_instance;
+		return;
+	}
+#endif
+#ifndef MM_CULL_BASIC
 	if (params.run == RUN_PHASE_2) {
 		// Phase 2 of the prepass draws the records appended after phase 1's, by a copy of the command.
 		uint first = phase_one_counters.data[k];
@@ -823,8 +1202,9 @@ void main() {
 		commands.data[at + 2u] = commands.data[c * 5u + 2u];
 		commands.data[at + 3u] = commands.data[c * 5u + 3u];
 		commands.data[at + 4u] = commands.data[c * 5u + 4u] + first * per;
-	} else {
-		commands.data[c * 5u + 1u] = counters.data[k] * per;
+		return;
 	}
+#endif
+	commands.data[c * 5u + 1u] = counters.data[k] * per;
 #endif
 }
