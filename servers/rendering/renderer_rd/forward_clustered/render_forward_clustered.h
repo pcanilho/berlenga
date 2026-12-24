@@ -54,6 +54,7 @@
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/multimesh_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/oit_resolve.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/shadow_receiver_mask.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/compute_raster_emit.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/software_raster.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/software_raster_emit.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/visibility_stats.glsl.gen.h"
@@ -383,6 +384,11 @@ protected:
 		bool split_colors = false;
 		SceneShaderForwardClustered::ShaderData::ColorSplit color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE;
 
+		// Shadow passes: the elements the compute rasterizer drew (render_compute_raster.cpp), left out of the list, and
+		// its pass, laid over what the list drew. Null and -1: none.
+		const uint8_t *compute_raster_drawn = nullptr;
+		int compute_raster_pass = -1;
+
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, uint32_t p_color_pass_flags, bool p_no_gi, bool p_use_directional_soft_shadows, RID p_render_pass_uniform_set, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, SceneShaderForwardClustered::ShaderSpecialization p_base_specialization = {}, bool p_use_material_feedback = false) {
 			elements = p_elements;
 			element_info = p_element_info;
@@ -662,6 +668,8 @@ protected:
 			bool copy_only = false;
 			// Single-pass cascades: the ShadowViews buffer (shadow_views_buffers) this pass draws with, -1: none.
 			int shadow_views = -1;
+			// World units a texel of an orthographic pass (single-pass cascades: the finest), 0: a lamp's.
+			float texel = 0.0f;
 			bool shadow_records = false; // Single-pass lamps: and the records buffer (shadow_records_buffers) of that index.
 			// Grouped shadow copies (group_shadow_cache_copies): a lone copy into the atlas goes with the other atlas copies,
 			// and a pass drawn over such copies (single-pass cascades) after them.
@@ -1374,6 +1382,7 @@ public:
 	};
 
 protected:
+	static constexpr uint32_t MM_CULL_MAX_BANDS = 8;
 	struct MultiMeshCull {
 		MultimeshCullShaderRD shader;
 		RID shader_version;
@@ -1800,6 +1809,60 @@ protected:
 	bool _software_raster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cluster_job, uint32_t p_element, uint32_t &r_instance_flags);
 	void _software_raster_run(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, RID p_depth_texture, RID p_normal_roughness, RID p_resolve_uniform_set);
 	void _software_raster_stats_print();
+
+	// The compute rasterizer of the sun's shadow maps (docs/ideas/software-raster.md, "Moving plants",
+	// rendering/gpu_driven/shadow_compute_raster; render_compute_raster.cpp): the GPU-culled MultiMeshes of the
+	// orthographic shadow passes, whose material's own vertex stage scene_compute_raster.glsl runs per meshlet.
+	static constexpr uint32_t COMPUTE_RASTER_PACK_MAX = 16; // RASTER_PACK_MAX
+	struct ComputeRaster {
+		struct Draw {
+			RID pipeline;
+			RID material_uniform_set;
+			RID transforms_uniform_set;
+			RID meshlet_buffer;
+			uint32_t push[16]; // DrawCall with USE_COMPUTE_RASTER (scene_forward_clustered_inc.glsl).
+		};
+		struct Pass {
+			uint32_t draw_from = 0;
+			uint32_t draw_count = 0;
+			Rect2i rect;
+			RID rp_uniform_set;
+			RID views_buffer; // Single-pass cascades.
+		};
+		// Per pass of the frame, in order.
+		struct Target {
+			RID depth_buffer;
+			uint32_t depth_bytes = 0;
+			RID big_buffer; // The triangles too large for compute, and their indirect draw.
+		};
+		SoftwareRasterShaderRD args_shader;
+		RID args_version;
+		RID args_pipeline;
+		ComputeRasterEmitShaderRD emit_shader;
+		RID emit_version;
+		HashMap<RD::FramebufferFormatID, RID> emit_pipelines[2]; // Depth, large triangles.
+		bool initialized = false;
+		bool supported = false;
+		LocalVector<Target> targets;
+		LocalVector<Pass> passes;
+		LocalVector<Draw> draws;
+		LocalVector<uint32_t> draw_data; // The args pass's draws.
+		LocalVector<uint8_t> drawn; // Per element of the secondary list.
+		LocalVector<int> pass_of; // Per shadow pass, its entry in passes, -1: none.
+		RID draw_buffer; // draw_data
+		RID args_buffer; // Per draw, its dispatch.
+		RID instances_buffer; // Per draw, its instances and the first of them.
+		RID pass_buffer; // RasterPass per pass.
+		uint32_t draw_capacity = 0;
+		uint32_t pass_capacity = 0;
+		uint32_t stat_waiting = 0; // Draws whose pipeline was still compiling.
+		uint32_t stat_refused[4] = {}; // Per reason: material, mesh, large triangles, clusters.
+	} compute_raster;
+	bool _compute_raster_initialize();
+	bool _compute_raster_element(const SceneState::ShadowPass &p_pass, uint32_t p_element);
+	void _compute_raster_shadows();
+	void _compute_raster_emit(RD::DrawListID p_draw_list, RD::FramebufferFormatID p_framebuffer_format, int p_pass);
+	void _compute_raster_free();
 	// The checks the visibility resolve makes on an opaque element (_visibility_resolve_prepare()), and its element table
 	// entry (VISIBILITY_RESOLVE_ELEMENT_UINTS; the key words left 0): false when it is drawn forward. p_cluster_ids: the
 	// lone mesh draws by clusters with their first triangle as first instance, so the IDs index its cluster buffer.

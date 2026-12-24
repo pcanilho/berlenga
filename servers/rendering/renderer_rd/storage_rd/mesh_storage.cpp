@@ -116,6 +116,13 @@ MeshStorage::MeshStorage() {
 	// Not on a CPU device unless asked: nothing there draws them (render_forward_clustered.cpp, _mesh_shadows_supported).
 	const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
 	meshlets_enabled = bool(GLOBAL_GET("rendering/mesh_shading/meshlets")) && RD::get_singleton()->is_mesh_shading_supported() && (!cpu_device || bool(GLOBAL_GET("rendering/mesh_shading/cpu_devices")));
+	{
+		// The compute rasterizer reads them too; on a CPU device only when asked, as it draws nothing faster there.
+		const String env = OS::get_singleton()->get_environment("BERLENGA_COMPUTE_RASTER");
+		const bool wanted = env.is_empty() ? (bool(GLOBAL_GET("rendering/gpu_driven/shadow_compute_raster")) && !cpu_device) : env.to_int() != 0;
+		const RD *rd = RD::get_singleton();
+		compute_raster_enabled = wanted && OS::get_singleton()->get_current_rendering_method() == "forward_plus" && rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) && rd->has_feature(RD::SUPPORTS_BUFFER_INT64_ATOMICS) && rd->has_feature(RD::SUPPORTS_RASTER_SETS_IN_COMPUTE);
+	}
 	release_mesh_buffers = bool(GLOBAL_GET("rendering/streaming/geometry_streaming")) && bool(GLOBAL_GET("rendering/streaming/release_mesh_buffers"));
 
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
@@ -1884,8 +1891,9 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 		requested_storage_flag.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
 		requested_storage_flag.set_flag(RD::BUFFER_CREATION_AS_STORAGE_BIT);
 	}
-	// The mesh shading path fetches the vertices of meshlet surfaces by address (mesh_storage_meshlets.cpp).
-	if (meshlets_enabled && RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+	// The mesh shading path and the compute rasterizer fetch the vertices of meshlet surfaces by address
+	// (mesh_storage_meshlets.cpp).
+	if ((meshlets_enabled || compute_raster_enabled) && RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
 		as_storage_flag.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 		requested_storage_flag.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT);
 	}

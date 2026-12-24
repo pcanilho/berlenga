@@ -74,6 +74,15 @@ layout(push_constant, std430) uniform DrawCall {
 	uint mesh_pad_1;
 	uint mesh_pad_2;
 #endif
+#ifdef USE_COMPUTE_RASTER
+	uint raster_flags; // RASTER_FLAG_* (scene_compute_raster.glsl)
+	uvec2 meshlet_address; // The surface's meshlet buffer.
+	uvec2 raster_pass; // The pass's RasterPass.
+	uint meshlet_first;
+	uint meshlet_count;
+	uint raster_draw; // The draw's entry in the pass's RasterDraws.
+	uint raster_pack; // Copies per workgroup, over 1 only for a level of one small meshlet.
+#endif
 }
 draw_call;
 

@@ -47,6 +47,9 @@ static constexpr uint32_t MESHLET_MAX_TRIANGLES = 124;
 static constexpr float MESHLET_CONE_WEIGHT = 0.25f;
 static constexpr uint32_t MESHLET_RECORD_WORDS = 8;
 static constexpr uint32_t MESHLET_HEADER_WORDS = 16;
+// Without the mesh shading path only the compute rasterizer draws meshlets, of meshes a MultiMesh repeats: a surface of
+// more triangles (terrain, buildings) is drawn by its clusters or whole, and its meshlets would only take memory.
+static constexpr uint32_t MESHLET_COMPUTE_RASTER_MAX_TRIANGLES = 65536;
 
 struct MeshletJob {
 	uint64_t format = 0;
@@ -62,6 +65,7 @@ struct MeshletJob {
 	LocalVector<uint32_t> words;
 	LocalVector<uint32_t> lod_offsets;
 	LocalVector<uint32_t> lod_counts;
+	LocalVector<float> lod_edges; // Mean longest edge per level.
 };
 
 void MeshStorage::mesh_fetch_header(uint64_t p_format, uint32_t p_vertex_count, uint32_t *r_words) {
@@ -177,6 +181,17 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 
 		job->lod_offsets.push_back(all_meshlets.size());
 		job->lod_counts.push_back(uint32_t(count));
+		double edges = 0.0;
+		for (uint32_t t = 0; t + 2 < indices.size(); t += 3) {
+			float longest = 0.0f;
+			for (uint32_t c = 0; c < 3; c++) {
+				const float *a = reinterpret_cast<const float *>(reinterpret_cast<const uint8_t *>(positions) + indices[t + c] * position_stride);
+				const float *b = reinterpret_cast<const float *>(reinterpret_cast<const uint8_t *>(positions) + indices[t + (c + 1) % 3] * position_stride);
+				longest = MAX(longest, (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+			}
+			edges += Math::sqrt(longest);
+		}
+		job->lod_edges.push_back(float(edges / MAX(indices.size() / 3, 1u)));
 		for (size_t m = 0; m < count; m++) {
 			RendererMeshStorage::MeshletDesc d = meshlets[m];
 			uint32_t *mv = meshlet_vertices.ptr() + d.vertex_offset;
@@ -230,11 +245,15 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 }
 
 void MeshStorage::_meshlets_request(Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data) {
-	if (!meshlets_enabled || RendererMeshStorage::meshlet_funcs.build == nullptr) {
+	if ((!meshlets_enabled && !compute_raster_enabled) || RendererMeshStorage::meshlet_funcs.build == nullptr) {
 		return;
 	}
 	// Static triangle meshes only: skinned and blend-shape surfaces deform on the GPU and keep the vertex path.
 	if (p_data.primitive != RSE::PRIMITIVE_TRIANGLES || p_data.vertex_count == 0 || p_data.skin_data.size() || p_surface->blend_shape_buffer.is_valid() || (p_data.format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(p_data.format & RSE::ARRAY_FORMAT_VERTEX)) {
+		return;
+	}
+
+	if (!meshlets_enabled && uint32_t(p_data.index_count > 0 ? p_data.index_count : p_data.vertex_count) / 3 > MESHLET_COMPUTE_RASTER_MAX_TRIANGLES) {
 		return;
 	}
 
@@ -324,6 +343,12 @@ void MeshStorage::meshlets_process() {
 			for (uint32_t l = 0; l < job->lod_offsets.size(); l++) {
 				s->meshlet_lods[l].offset = job->lod_offsets[l];
 				s->meshlet_lods[l].count = job->lod_counts[l];
+				s->meshlet_lods[l].edge = job->lod_edges[l];
+				if (job->lod_counts[l] > 0) {
+					const uint32_t counts = job->words[MESHLET_HEADER_WORDS + job->lod_offsets[l] * MESHLET_RECORD_WORDS + 7];
+					s->meshlet_lods[l].vertices = counts & 0xFF;
+					s->meshlet_lods[l].triangles = (counts >> 8) & 0xFF;
+				}
 			}
 		}
 		memdelete(job);

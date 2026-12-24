@@ -16,6 +16,68 @@
 // facing from the sign of the area in framebuffer space (front: clockwise, as Forward+'s pipelines), depth z / w
 // interpolated linearly in screen space and clipped to [0, 1].
 
+#ifdef MODE_COMPUTE_RASTER_ARGS
+
+// The dispatches of scene_compute_raster.glsl from the GPU-culled draws they stand for: as many workgroups as the draw's
+// instances ask for, in rows of at most ROW_GROUPS (every device takes 65535 a dimension).
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#define ROW_GROUPS 65535u
+
+struct Draw {
+	uint command; // The draw's culled command: index count, instances, first index, vertex offset, first instance.
+	uint meshlets;
+	uint pack; // Copies per workgroup, over 1 only with one meshlet.
+	uint pad;
+};
+
+layout(set = 0, binding = 0, std430) restrict readonly buffer Commands {
+	uint data[];
+}
+commands;
+
+layout(set = 0, binding = 1, std430) restrict readonly buffer Draws {
+	Draw data[];
+}
+draws;
+
+layout(set = 0, binding = 2, std430) restrict writeonly buffer DispatchArgs {
+	uint data[];
+}
+dispatch_args;
+
+// Per draw, its instances and the first of them (scene_compute_raster.glsl, RasterDraws).
+layout(set = 0, binding = 3, std430) restrict writeonly buffer DrawInstances {
+	uvec2 data[];
+}
+draw_instances;
+
+layout(push_constant, std430) uniform Params {
+	uint count;
+	uint pad0;
+	uint pad1;
+	uint pad2;
+}
+params;
+
+void main() {
+	uint i = gl_GlobalInvocationID.x;
+	if (i >= params.count) {
+		return;
+	}
+	Draw d = draws.data[i];
+	uvec2 instances = uvec2(commands.data[d.command * 5u + 1u], commands.data[d.command * 5u + 4u]);
+	uint groups = d.pack > 1u ? (instances.x + d.pack - 1u) / d.pack : instances.x * d.meshlets;
+	uint rows = (groups + ROW_GROUPS - 1u) / ROW_GROUPS;
+	dispatch_args.data[i * 3u + 0u] = rows > 0u ? (groups + rows - 1u) / rows : 0u;
+	dispatch_args.data[i * 3u + 1u] = rows;
+	dispatch_args.data[i * 3u + 2u] = 1u;
+	draw_instances.data[i] = instances;
+}
+
+#else
+
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_shader_atomic_int64 : require
 #extension GL_EXT_buffer_reference : require
@@ -140,15 +202,14 @@ vec3 double_add_vec3(vec3 base_a, vec3 prec_a, vec3 base_b, vec3 prec_b, out vec
 }
 #endif
 
-// Top-left rule (y down, interior on the left of each edge a -> b): a top edge is horizontal with the interior below,
-// a left edge goes up. Samples exactly on any other edge belong to the neighbour.
-bool top_left(i64vec2 p_a, i64vec2 p_b) {
-	return (p_a.y == p_b.y && p_b.x > p_a.x) || p_b.y < p_a.y;
+// What a covered pixel writes (software_raster_inc.glsl): the depth over the cluster's slot and the triangle.
+uint64_t raster_payload;
+
+void raster_write(int p_x, int p_y, float p_depth) {
+	atomicMax(vis_buffer.data[p_y * params.size.x + p_x], (uint64_t(floatBitsToUint(p_depth)) << 32) | raster_payload);
 }
 
-int64_t edge(i64vec2 p_a, i64vec2 p_b, i64vec2 p_p) {
-	return (p_b.x - p_a.x) * (p_p.y - p_a.y) - (p_b.y - p_a.y) * (p_p.x - p_a.x);
-}
+#include "software_raster_inc.glsl"
 
 // Vertex reuse (MeshStorage _mesh_cluster_local_data()): the cluster's distinct vertices, transformed once each.
 #define SOFTWARE_RASTER_MAX_VERTICES 128
@@ -287,51 +348,10 @@ void main() {
 		area = -area;
 	}
 
-	// Pixels whose centre (px + 0.5) lies in the box, inside the target.
-	i64vec2 lo = min(min(v[0], v[1]), v[2]);
-	i64vec2 hi = max(max(v[0], v[1]), v[2]);
-	ivec2 p0 = max(ivec2((lo - 128 + 255) >> 8), ivec2(0));
-	ivec2 p1 = min(ivec2((hi - 128) >> 8), params.size - 1);
-	if (any(greaterThan(p0, p1))) {
-		return;
-	}
-	// Top-left rule: a sample on a non top-left edge is outside (bias -1 on the integer edge value).
-	int64_t bias0 = top_left(v[1], v[2]) ? 0 : -1;
-	int64_t bias1 = top_left(v[2], v[0]) ? 0 : -1;
-	int64_t bias2 = top_left(v[0], v[1]) ? 0 : -1;
-	// Edge steps per pixel (256 sub-pixel units).
-	i64vec2 d0 = i64vec2(-(v[2].y - v[1].y), v[2].x - v[1].x) * 256;
-	i64vec2 d1 = i64vec2(-(v[0].y - v[2].y), v[0].x - v[2].x) * 256;
-	i64vec2 d2 = i64vec2(-(v[1].y - v[0].y), v[1].x - v[0].x) * 256;
-	i64vec2 s = i64vec2(p0) * 256 + 128;
-	int64_t row0 = edge(v[1], v[2], s) + bias0;
-	int64_t row1 = edge(v[2], v[0], s) + bias1;
-	int64_t row2 = edge(v[0], v[1], s) + bias2;
-	float inv_area = 1.0 / float(area);
-	uint64_t payload = uint64_t(((slot + 1u) << 7u) | tri);
-	for (int y = p0.y; y <= p1.y; y++) {
-		int64_t e0 = row0;
-		int64_t e1 = row1;
-		int64_t e2 = row2;
-		for (int x = p0.x; x <= p1.x; x++) {
-			if (e0 >= 0 && e1 >= 0 && e2 >= 0) {
-				// Barycentrics from the edge values (without the bias), depth linear in screen space.
-				float b0 = float(e0 - bias0) * inv_area;
-				float b1 = float(e1 - bias1) * inv_area;
-				float b2 = float(e2 - bias2) * inv_area;
-				float depth = b0 * z[0] + b1 * z[1] + b2 * z[2];
-				if (depth > 0.0 && depth <= 1.0) {
-					atomicMax(vis_buffer.data[y * params.size.x + x], (uint64_t(floatBitsToUint(depth)) << 32) | payload);
-				}
-			}
-			e0 += d0.x;
-			e1 += d1.x;
-			e2 += d2.x;
-		}
-		row0 += d0.y;
-		row1 += d1.y;
-		row2 += d2.y;
-	}
+	raster_payload = uint64_t(((slot + 1u) << 7u) | tri);
+	raster_triangle_64(v, z, area, ivec2(0), params.size);
 }
 
 #endif // MODE_RASTER
+
+#endif // !MODE_COMPUTE_RASTER_ARGS

@@ -76,7 +76,6 @@ static uint64_t mesh_stat_take(SafeNumeric<uint64_t> &r_counter) {
 // PIPELINE_CPU_UBERSHADERS=1 in the environment keeps them on a CPU device, as on a GPU: with PIPELINE_STALL_LOG it
 // finds the draws whose pipelines were not precompiled (docs/ideas/pipeline-precompilation.md), on small scenes.
 // LOD levels one culled draw sorts its records into (step 3b); records past the last band draw at its LOD.
-static constexpr uint32_t MM_CULL_MAX_BANDS = 8;
 static constexpr uint64_t MM_CULL_MAX_BUFFER_BYTES = uint64_t(1) << 30; // Per MultiMesh cull buffer (_mm_cull_begin()).
 
 static bool _shader_may_discard(const RendererSceneRenderImplementation::SceneShaderForwardClustered::ShaderData *p_shader) {
@@ -671,6 +670,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		//request a redraw if one of the shaders uses TIME, or an animated MultiMesh plays
 		if (shader->uses_time || ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH && mesh_storage->multimesh_is_animation_playing(surf->owner->data->base))) {
 			should_request_redraw = true;
+		}
+
+		if (p_params->compute_raster_drawn && p_params->compute_raster_drawn[i]) {
+			i += element_info.repeat - 1;
+			continue; // _compute_raster_emit() lays it over the list.
 		}
 
 		// Mirroring flips the screen winding: either reverse the cull mode or the front face, see preserve_front_facing_when_mirrored.
@@ -1331,6 +1335,9 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 	}
 	if (p_params->visibility_resolve_keys) {
 		_visibility_resolve_draw(draw_list, fb_format, p_params);
+	}
+	if (p_params->compute_raster_pass >= 0) {
+		_compute_raster_emit(draw_list, fb_format, p_params->compute_raster_pass);
 	}
 	RD::get_singleton()->draw_list_end();
 }
@@ -8153,6 +8160,9 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 		shadow_pass.framebuffer = p_framebuffer;
 		shadow_pass.clear_depth = p_begin || p_clear_region;
 		shadow_pass.rect = p_rect;
+		if (p_projection.is_orthogonal() && p_rect.size.x > 0) {
+			shadow_pass.texel = 2.0f / (Math::abs(float(p_projection.columns[0][0])) * float(p_rect.size.x));
+		}
 
 		shadow_pass.uniform_buffer_index = uniform_buffer_index;
 
@@ -8584,6 +8594,10 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 	shadow_pass.rect = region;
 	shadow_pass.uniform_buffer_index = uniform_buffer_index;
 	shadow_pass.shadow_views = int(buffer_index);
+	for (uint32_t v = 0; v < p_count; v++) {
+		const float texel = 2.0f / (Math::abs(float(p_views[v].projection.columns[0][0])) * float(MAX(p_views[v].rect.size.x, 1)));
+		shadow_pass.texel = v == 0 ? texel : MIN(shadow_pass.texel, texel);
+	}
 	shadow_pass.after_copies = true; // over the cascades' layers copied into the atlas
 	scene_state.shadow_passes.push_back(shadow_pass);
 }
@@ -8882,6 +8896,7 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 }
 
 void RenderForwardClustered::_render_shadow_end() {
+	_compute_raster_shadows();
 	// Its own --gpu-profile timestamp: the shadow draws, until the next one.
 	RENDER_TIMESTAMP("Render Shadows");
 	RD::get_singleton()->draw_command_begin_label("Shadow Render");
@@ -8904,6 +8919,11 @@ void RenderForwardClustered::_render_shadow_end() {
 		}
 		RenderListParameters render_list_parameters(render_list[RENDER_LIST_SECONDARY].elements.ptr() + shadow_pass.element_from, render_list[RENDER_LIST_SECONDARY].element_info.ptr() + shadow_pass.element_from, shadow_pass.element_count, shadow_pass.flip_cull, shadow_pass.pass_mode, 0, true, false, shadow_pass.rp_uniform_set, false, Vector2(), shadow_pass.lod_distance_multiplier, shadow_pass.screen_mesh_lod_threshold, 1, shadow_pass.element_from);
 		render_list_parameters.base_specialization.shadow_views = shadow_pass.shadow_views >= 0;
+		const uint32_t pass_index = uint32_t(&shadow_pass - scene_state.shadow_passes.ptr());
+		if (pass_index < compute_raster.pass_of.size() && compute_raster.pass_of[pass_index] >= 0) {
+			render_list_parameters.compute_raster_pass = compute_raster.pass_of[pass_index];
+			render_list_parameters.compute_raster_drawn = compute_raster.drawn.ptr() + shadow_pass.element_from;
+		}
 		_render_list_with_draw_list(&render_list_parameters, shadow_pass.framebuffer, shadow_pass.clear_depth ? RD::DRAW_CLEAR_DEPTH : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, shadow_pass.rect);
 	};
 	const auto copy_pass = [&](SceneState::ShadowPass &shadow_pass) {
@@ -12137,6 +12157,7 @@ RenderForwardClustered::~RenderForwardClustered() {
 		if (mm_cull.sw_job_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(mm_cull.sw_job_buffer);
 		}
+		_compute_raster_free();
 		if (software_raster.vis_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(software_raster.vis_buffer);
 		}
