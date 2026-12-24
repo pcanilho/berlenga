@@ -166,7 +166,8 @@ field's 780 million in about 180 ms, so by that rate a patch is a quarter of a m
 **Plants that arrive.** VegetationField3D keeps the plants of several tiles in one MultiMesh, written when a tile comes or
 goes, and what was written counted as moving for 90 frames, as a shadow's casters do: up to 50 of them were drawn on every
 frame over a layer that could have held them. A MultiMesh now counts as moving for 8 frames, then waits for the layer's next
-drawing like a new one. `docs/bench/rain/arrivals_test.gd`: one written once was drawn 91 times, now 31. The layer is
+drawing like a new one, unless it had been written in the 90 frames before: one written again and again stays among the
+moving ones. `docs/bench/rain/arrivals_test.gd`: one written once was drawn 91 times, now 31. The layer is
 still drawn again for tiles at most once in 30 frames.
 
 `docs/bench/rain/shelter_test.gd`: rain and snow each draw it 8 times in 30 m, and stop on the same roofs.
