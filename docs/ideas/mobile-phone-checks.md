@@ -1,0 +1,59 @@
+# Mobile renderer: what only a phone can prove
+
+The Mobile renderer's features are checked for their pictures in the cloud (`docs/bench/mobile_smoke` against Forward+,
+`docs/bench/xr_smoke`, on software Vulkan, in the precheck). Software Vulkan says nothing about time, tile memory,
+heat or a phone's driver. This is the list of what is left, with the scene and the setting to change for each.
+
+Devices: one Android phone with Adreno 7xx or later, one with Mali-G7xx, one iPhone (A15 or later). Every scene runs
+with the Mobile renderer (`--rendering-method mobile`; in an export, `rendering/renderer/rendering_method.mobile`), in
+the phone's native resolution. Bench arguments go in the export's `command_line/extra_args`, after `--`. Read GPU time
+from Android GPU Inspector or an Xcode capture; `--gpu-profile` names the same passes in the log.
+
+## Cost: on against off, same scene
+
+| Question | Scene | Setting | Pass when |
+|---|---|---|---|
+| Does culling per instance save GPU time? | `docs/bench/vegetation --far-trees --raster` | `rendering/gpu_driven/multimesh_culling_mobile` true, false | the frame is shorter with it on; default on |
+| Do kept sun shadows save time, and is drawing them back in the pass cheaper than a copy? | `docs/bench/shadow_cache` | `--cached=1`, `--cached=0`, then `--cached=1 --mobile-restore=copy` | on beats off, and pass beats copy; default on, pass |
+| The same for lamps | `docs/bench/lamp_shadow_rate --still=40 --warm=100`, then with `--spot=1` | `--cached=1`, `--cached=0` | on beats off |
+| SSAO | `docs/bench/mobile_smoke --shots=lit,ssao --frames=600` | the two shots | 1 to 1.5 ms |
+| Volumetric fog | the same, `--shots=lit,fog` | the two shots; then `rendering/environment/volumetric_fog/mobile/volume_size` 32, 48, 64 | 1.5 to 2 ms at 48 |
+| SDFGI | the same, `--shots=lit,sdfgi` | the two shots; `rendering/global_illumination/sdfgi/mobile/cascade_size` 64, 128 | 1.5 to 2 ms at 64 |
+| Smoke shadows and six-way smoke | `docs/bench/smoke_shadows --shots=off,one,fourier,off --plumes=1 --particles=300 --mm-plumes=0` | the shots | One Layer adds 0.5 ms or less |
+| Animated crowds | `docs/bench/crowds --grid=32 --frames=600` | `--mode=crowd`, `--mode=static` | 1,024 figures at 60 fps |
+| Water reflections | `docs/bench/water_surface --view=beach --raster`, then `--view=sea_level` | `--water=screen_reflections:true`, `:false` | 1 to 1.5 ms with water on a third of the screen |
+| Which upscaler is cheaper | `docs/bench/mobile_smoke --native=0.75 --shots=lit --frames=600` | GSR 1 as is, FSR 1 with `Viewport.scaling_3d_mode` | the cheaper one becomes the phone rows' choice |
+
+The first and last runs of each pair must be on a cool phone, and in the order off, on, off, so heat does not count as
+cost.
+
+## Heat
+
+`docs/bench/vegetation --far-trees --raster` for 30 minutes with `rendering/quality/thermal/enabled` and
+`rendering/scaling_3d/dynamic_resolution` on, `rendering/scaling_3d/dynamic_resolution_target_fps` 60 and the
+environment variable `BERLENGA_DYNRES_LOG=1`; then the same with both off. Proven when the log shows the steps follow
+the phone's own thermal state, the frame rate holds nearer the target than with them off, and no step can be seen
+hunting up and down.
+
+## Drivers and tile memory
+
+| Question | Scene | Look for |
+|---|---|---|
+| Does each phone's driver draw what software Vulkan draws? | `docs/bench/mobile_smoke --shots=lit,far,fog,mist,msaa,ssao,glass,cutout,wire,ranges,smoke,smokelocal,sdfgi,glow,screen,fxaa` | its stills against a desktop run's (`tools/mobile_smoke_compare.py`), no errors in the log |
+| Does the sun's shadow in SDFGI scenes keep its strength? | the same, `--shots=sdfgi` | llvmpipe's optimiser darkens it, so the cloud runs with it off |
+| Does the depth prepass cost tile memory twice? | `--shots=msaa,glass` in the GPU capture | no store and load of the MSAA depth between the prepass and the opaque pass beyond the resolve SSAO reads |
+| Do kept shadows stay in tile memory? | `docs/bench/shadow_cache` in the capture | the cascade's pass opens with DONT_CARE, not LOAD |
+| Do detail levels past the first draw? | `docs/bench/vegetation --far-trees --raster` with `BERLENGA_MM_CULL_STATS=1` | more than one band above 0 (Adreno 5xx has no `drawIndirectFirstInstance` and keeps one) |
+| Storage buffers per stage | any scene with `--verbose` on an Android 7 or 8 phone with a Vulkan 1.0 driver (Adreno 5xx, Mali-T8xx) | "MultiMesh culling is off", and every plant drawn |
+
+## VR
+
+`docs/bench/xr_smoke` proves two views draw through Godot's own test interface. A headset is needed for the runtime's
+swapchain, foveation and frame timing: a standalone Android headset with OpenXR on, the same scene, then with SSAO,
+volumetric fog and MSAA 4x in turn.
+
+## Held back until then
+
+**Planar water reflections** (mobile-ssao-water.md, section 3) are not built. Water marches the screen and falls back to
+the probe or the sky. The planar pass (Ghost Recon Wildlands) replaces that march on flat water, so it is only worth
+its own compute passes if the march is what costs; the water row above decides it (agreed 23 Dec 2026).

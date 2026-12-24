@@ -10,9 +10,10 @@ extends Node3D
 #   --hat             load <name>_hat.hair in place of <name>.hair where there is one (same roots); <name>_hat
 #                     files are never loaded as grooms of their own
 #   --only=a,b        load only these grooms
-#   --check           numbers, no image (each pose held 1.5 s, --settle=S): roots and second points read back at rest, talk, blink and a
-#                     turned head bone, against the deformed triangles computed on the CPU; prints BIND lines
+#   --check           numbers, no image (each pose held 1.5 s, --settle=S): roots and second points read back at rest, talk, blink, a
+#                     turned head bone and one turned further by a skeleton modifier (as a look-at does), against the deformed triangles computed on the CPU; prints BIND lines
 #   --shape           no gravity, volume or strand collision: second points show the binding alone
+#   --body            the head is the body the hair collides with too (one skeleton, two skins read from it)
 #   --nobind          the control: the hair follows its node only
 #   --pose=NAME       rest (default), talk (jaw open, smile), blink (eyes shut, brows up)
 #   --view=NAME       face (default), mouth, brows: close-ups; --res=WxH (default 1920x1080)
@@ -31,6 +32,15 @@ const POSES := {
 	"talk": {"jawOpen": 0.6, "mouthSmileLeft": 0.5, "mouthSmileRight": 0.5},
 	"blink": {"eyeBlinkLeft": 1.0, "eyeBlinkRight": 1.0, "browInnerUp": 1.0},
 }
+
+# Turns the head bone after the animation, as a look-at modifier does: only what is drawn shows it.
+class Look extends SkeletonModifier3D:
+	var bone := -1
+
+	func _process_modification_with_delta(_delta: float) -> void:
+		var sk := get_skeleton()
+		sk.set_bone_pose_rotation(bone, sk.get_bone_pose_rotation(bone) * Quaternion(Vector3(0, 1, 0), deg_to_rad(40.0)))
+
 
 var args := {}
 var head: MeshInstance3D
@@ -51,6 +61,7 @@ var bones := PackedInt32Array()
 var weights := PackedFloat32Array()
 var stride := 0
 var shapes: Array = []
+var drawn: Array[Transform3D] = [] # the bones as drawn, modifiers and all
 
 
 func _ready() -> void:
@@ -294,6 +305,8 @@ func _attach() -> void:
 		if not args.has("nobind"):
 			h.binding_mesh = h.get_path_to(head)
 			h.binding_surface = surface
+		if args.has("body"):
+			h.collision_body = h.get_path_to(head)
 		hairs.append(h)
 		grooms.append(g)
 		names.append(nm)
@@ -371,7 +384,7 @@ func _deform(p_i: int, p_shape_w: PackedFloat32Array) -> Vector3:
 		var bone := head.skin.get_bind_bone(bi)
 		if bone < 0:
 			bone = skel.find_bone(head.skin.get_bind_name(bi))
-		p += (skel.global_transform * skel.get_bone_global_pose(bone) * head.skin.get_bind_pose(bi)) * v * wt
+		p += (skel.global_transform * drawn[bone] * head.skin.get_bind_pose(bi)) * v * wt
 		ws += wt
 	return p / ws
 
@@ -400,11 +413,18 @@ func _check() -> void:
 			fr.append(_tri_frame(tris[s], bary[s], PackedFloat32Array(), cache))
 		rest_frames.append(fr)
 	var turn_bone := skel.find_bone("head") if skel else -1
-	for label in ["rest", "talk", "blink", "turned"]:
+	if skel:
+		_keep_drawn()
+		skel.skeleton_updated.connect(_keep_drawn)
+	for label in ["rest", "talk", "blink", "turned", "looking"]:
 		var pw: Dictionary = POSES.get(label, POSES["talk"])
 		_pose(pw)
 		if label == "turned" and turn_bone >= 0:
 			skel.set_bone_pose_rotation(turn_bone, skel.get_bone_pose_rotation(turn_bone) * Quaternion(Vector3(0, 1, 0), deg_to_rad(20.0)))
+		if label == "looking" and turn_bone >= 0:
+			var look := Look.new()
+			look.bone = turn_bone
+			skel.add_child(look)
 		await _settle()
 		var w := rest_w.duplicate()
 		for k in pw:
@@ -415,6 +435,12 @@ func _check() -> void:
 			_report(label, gi, w, rest_frames[gi])
 	print("BIND check took %.1f s" % ((Time.get_ticks_msec() - t0) / 1000.0))
 	get_tree().quit()
+
+
+func _keep_drawn() -> void:
+	drawn.resize(skel.get_bone_count())
+	for b in drawn.size():
+		drawn[b] = skel.get_bone_global_pose(b)
 
 
 # After a pose change: at least 12 frames and 1.5 s of simulated time (--settle=S), so the strands' unpinned

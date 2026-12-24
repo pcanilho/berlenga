@@ -81,6 +81,8 @@ public:
 
 	/// Returns stride
 	virtual void mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) = 0;
+	// Render thread: starts the background builds of surfaces mesh_add_surface() made on another thread.
+	virtual void mesh_start_builds(RID p_mesh) {}
 
 	virtual int mesh_get_blend_shape_count(RID p_mesh) const = 0;
 

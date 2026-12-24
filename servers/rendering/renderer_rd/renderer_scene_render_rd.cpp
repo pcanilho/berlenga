@@ -401,8 +401,9 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 	// Dynamic resolution: only the rendered part (top left) is copied, and each level's mip of it, which lookups reach
 	// at the part's share of the UVs (multiview_uv(), scene_forward_clustered.glsl).
 	const Size2i rendered = rb->get_render_size();
-	const bool part = can_use_storage && rendered.x > 0 && rendered.y > 0 && rendered != size;
+	const bool part = rendered.x > 0 && rendered.y > 0 && rendered != size;
 	const Size2i copy_size = part ? rendered.min(size) : size;
+	const Vector2 share = Vector2(copy_size) / Vector2(size);
 
 	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 		RID texture = rb->get_internal_texture(v);
@@ -413,21 +414,21 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 			copy_effects->copy_to_rect(texture, dest, Rect2i(0, 0, copy_size.x, copy_size.y));
 		} else {
 			RID fb = FramebufferCacheRD::get_singleton()->get_cache(dest);
-			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, copy_size.x, copy_size.y));
+			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, copy_size.x, copy_size.y), false, false, false, false, RID(), false, false, false, false, part ? Rect2(Vector2(), share) : Rect2());
 		}
 
 		for (int i = 1; i < mipmaps; i++) {
 			RID source = dest;
 			dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, texture_name, v, i);
 			Size2i msize = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, texture_name, i);
-			if (part) {
+			if (part && can_use_storage) {
 				msize = Size2i(MAX(1, copy_size.x >> i), MAX(1, copy_size.y >> i)).min(msize);
 			}
 
 			if (can_use_storage) {
 				copy_effects->make_mipmap(source, dest, msize);
 			} else {
-				copy_effects->make_mipmap_raster(source, dest, msize);
+				copy_effects->make_mipmap_raster(source, dest, msize, share);
 			}
 		}
 	}
@@ -786,7 +787,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				source = rb->get_internal_texture(l);
 				dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, 1); // Level 1 is quarter res.
 
-				copy_effects->gaussian_glow_downsample_raster(source, dest, luminance_multiplier, source_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment));
+				copy_effects->gaussian_glow_downsample_raster(source, dest, luminance_multiplier, source_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment), spatial_part == Rect2i() ? Vector2(1, 1) : Vector2(spatial_part.size) / Vector2(source_size));
 
 				Size2i vp_size;
 				for (int i = 1; i < (max_glow_index + 1); i++) {
@@ -1544,7 +1545,17 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 
 			RID vrs_fb = FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, passes, p_render_buffers->get_view_count());
 
-			vrs->update_vrs_texture(vrs_fb, p_render_buffers->get_render_target());
+			// Dynamic resolution draws the render size's part of the internal-size buffers, at the origin: the source covers
+			// that part's texels, and is laid out again when the size moves, also where the update mode would not copy it.
+			const Size2i render_size = p_render_buffers->get_render_size();
+			const Size2i written_size = p_render_buffers->get_vrs_render_size();
+			Rect2i region;
+			if (render_size != p_render_buffers->get_internal_size()) {
+				region = Rect2i(Point2i(), vrs->get_vrs_texture_size(render_size));
+			}
+			if (vrs->update_vrs_texture(vrs_fb, p_render_buffers->get_render_target(), region, written_size != Size2i() && written_size != render_size)) {
+				p_render_buffers->set_vrs_render_size(render_size);
+			}
 		}
 	}
 }
@@ -1742,23 +1753,50 @@ void RendererSceneRenderRD::render_material(const Transform3D &p_cam_transform, 
 	material_bake_pass = false;
 }
 
-void RendererSceneRenderRD::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
-	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
-
-	ERR_FAIL_COND(!particles_storage->particles_collision_is_heightfield(p_collider));
-	Vector3 extents = particles_storage->particles_collision_get_extents(p_collider) * p_transform.basis.get_scale();
-	Projection cm;
-	cm.set_orthogonal(-extents.x, extents.x, -extents.z, extents.z, 0, extents.y * 2.0);
+static void _particle_collider_heightfield_view(RID p_collider, const Transform3D &p_transform, Transform3D &r_cam_transform, Projection &r_cam_projection) {
+	const Vector3 extents = RendererRD::ParticlesStorage::get_singleton()->particles_collision_get_extents(p_collider) * p_transform.basis.get_scale();
+	r_cam_projection.set_orthogonal(-extents.x, extents.x, -extents.z, extents.z, 0, extents.y * 2.0);
 
 	Vector3 cam_pos = p_transform.origin;
 	cam_pos.y += extents.y;
+	r_cam_transform.set_look_at(cam_pos, cam_pos - p_transform.basis.get_column(Vector3::AXIS_Y), -p_transform.basis.get_column(Vector3::AXIS_Z).normalized());
+}
 
+void RendererSceneRenderRD::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
+	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+	ERR_FAIL_COND(!particles_storage->particles_collision_is_heightfield(p_collider));
+
+	Projection cm;
 	Transform3D cam_xform;
-	cam_xform.set_look_at(cam_pos, cam_pos - p_transform.basis.get_column(Vector3::AXIS_Y), -p_transform.basis.get_column(Vector3::AXIS_Z).normalized());
+	_particle_collider_heightfield_view(p_collider, p_transform, cam_xform, cm);
+	_render_particle_collider_heightfield(particles_storage->particles_collision_get_heightfield_framebuffer(p_collider), cam_xform, cm, p_instances, true);
+}
 
-	RID fb = particles_storage->particles_collision_get_heightfield_framebuffer(p_collider);
+bool RendererSceneRenderRD::render_particle_collider_heightfield_cached(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_still, bool p_draw_still, const PagedArray<RenderGeometryInstance *> &p_moving, bool p_had_moving) {
+	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+	ERR_FAIL_COND_V(!particles_storage->particles_collision_is_heightfield(p_collider), false);
 
-	_render_particle_collider_heightfield(fb, cam_xform, cm, p_instances);
+	const RID fb = particles_storage->particles_collision_get_heightfield_framebuffer(p_collider);
+	bool created = false;
+	const RID still_fb = particles_storage->particles_collision_get_heightfield_still_framebuffer(p_collider, created);
+	if (still_fb.is_null()) {
+		return false;
+	}
+	const bool draw_still = p_draw_still || created;
+	if (!draw_still && !p_had_moving && p_moving.size() == 0) {
+		return true;
+	}
+	Projection cm;
+	Transform3D cam_xform;
+	_particle_collider_heightfield_view(p_collider, p_transform, cam_xform, cm);
+	if (draw_still) {
+		_render_particle_collider_heightfield(still_fb, cam_xform, cm, p_still, true);
+	}
+	particles_storage->particles_collision_copy_heightfield_still(p_collider);
+	if (p_moving.size() > 0) {
+		_render_particle_collider_heightfield(fb, cam_xform, cm, p_moving, false);
+	}
+	return true;
 }
 
 bool RendererSceneRenderRD::free(RID p_rid) {

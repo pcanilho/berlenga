@@ -45,6 +45,8 @@
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/server_wrap_mt_common.h"
 
+#include <atomic>
+
 class RenderingServerDefault : public RenderingServer {
 	GDSOFTCLASS(RenderingServerDefault, RenderingServer);
 
@@ -60,7 +62,7 @@ class RenderingServerDefault : public RenderingServer {
 
 	};
 
-	static int changes;
+	static inline std::atomic<bool> changes = false; // Set from any thread.
 	RID test_cube;
 
 	List<Callable> frame_drawn_callbacks;
@@ -109,13 +111,13 @@ public:
 
 #ifdef DEBUG_CHANGES
 	_FORCE_INLINE_ static void redraw_request() {
-		changes++;
+		changes.store(true, std::memory_order_relaxed);
 		_changes_changed();
 	}
 
 #else
 	_FORCE_INLINE_ static void redraw_request() {
-		changes++;
+		changes.store(true, std::memory_order_relaxed);
 	}
 #endif
 
@@ -349,6 +351,7 @@ public:
 	FUNC2(shader_set_code_rt, RID, const String &)
 	FUNC2(shader_set_builtin_standard_3d, RID, bool)
 	FUNC2(shader_set_path_hint, RID, const String &)
+	FUNC3(shader_set_region_gate, RID, int, const PackedStringArray &)
 	FUNC1RC(String, shader_get_code, RID)
 
 	FUNC2SC(get_shader_parameter_list, RID, List<PropertyInfo> *)
@@ -446,6 +449,9 @@ public:
 				RSG::mesh_storage->mesh_add_surface(mesh, p_surfaces[i]);
 			}
 			RSG::scene->mesh_generate_pipelines(mesh, using_server_thread);
+			if (!using_server_thread) {
+				command_queue.push(RSG::mesh_storage, &RendererMeshStorage::mesh_start_builds, mesh);
+			}
 		} else {
 			command_queue.push(RSG::mesh_storage, &RendererMeshStorage::mesh_initialize, mesh);
 			command_queue.push(RSG::mesh_storage, &RendererMeshStorage::mesh_set_blend_shape_count, mesh, p_blend_shape_count);
@@ -1093,9 +1099,11 @@ public:
 	FUNC2(instance_geometry_set_cast_shadows_setting, RID, RSE::ShadowCastingSetting)
 	FUNC2(instance_geometry_set_shadow_renderers, RID, BitField<RSE::ShadowRenderer>)
 	FUNC2(instance_geometry_set_rt_blas_update, RID, RSE::RTBlasUpdate)
+	FUNC2(instance_geometry_set_rt_travel, RID, double)
 	FUNC2(instance_set_rt_rest_variants, RID, const TypedArray<RID> &)
 	FUNC2(instance_geometry_set_material_override, RID, RID)
 	FUNC2(instance_geometry_set_material_overlay, RID, RID)
+	FUNC3(instance_geometry_set_color_material, RID, RID, RID)
 
 	FUNC6(instance_geometry_set_visibility_range, RID, float, float, float, float, RSE::VisibilityRangeFadeMode)
 	FUNC4(instance_geometry_set_lightmap, RID, RID, const Rect2 &, int)
@@ -1274,6 +1282,7 @@ public:
 	FUNC0RC(Vector<StringName>, global_shader_parameter_get_list)
 	FUNC2(global_shader_parameter_set, const StringName &, const Variant &)
 	FUNC2(global_shader_parameter_set_override, const StringName &, const Variant &)
+	FUNC2(global_shader_parameter_set_region, const StringName &, const Rect2 &)
 	FUNC1RC(RSE::GlobalShaderParameterType, global_shader_parameter_get_type, const StringName &)
 	FUNC1RC(Variant, global_shader_parameter_get, const StringName &)
 

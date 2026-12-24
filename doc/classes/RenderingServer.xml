@@ -1727,6 +1727,12 @@
 				[b]Note:[/b] When using the OpenGL rendering driver or when running in headless mode, this function always returns [code]null[/code].
 			</description>
 		</method>
+		<method name="get_perf_feature_counters" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Returns what the renderer's speed-ups did in the last drawn frame, by name, such as [code]cull_records[/code] and [code]cull_records_drawn[/code] ([MultiMesh] instances tested on the GPU, and kept), [code]rt_slots_kept[/code] (path traced entries carried over from the frame before) or [code]sky_specialized[/code]. A setting that is on but shows [code]0[/code] here does nothing in this scene. The counts are for profiling and may change between versions. [code]cull_records_drawn[/code] comes from the GPU: it is copied back for the frame after a call, so read it on a second call a few frames later.
+			</description>
+		</method>
 		<method name="get_rendering_info">
 			<return type="int" />
 			<param index="0" name="info" type="int" enum="RenderingServer.RenderingInfo" />
@@ -1888,6 +1894,16 @@
 				Overrides the global shader uniform [param name] with [param value]. Equivalent to the [ShaderGlobalsOverride] node.
 			</description>
 		</method>
+		<method name="global_shader_parameter_set_region">
+			<return type="void" />
+			<param index="0" name="name" type="StringName" />
+			<param index="1" name="region" type="Rect2" />
+			<description>
+				Tells the path tracer that no shader's [code]vertex()[/code] result depends on the global shader uniform [param name] outside [param region], a rectangle in world space whose x is the world's x and whose y is the world's z. Surfaces outside it keep their traced geometry when the uniform changes, or when its texture is rewritten; a surface the region reaches or leaves is updated. A region of size zero reaches nothing. By default a global shader uniform has no region: a change updates every surface whose [code]vertex()[/code] reads it.
+				For fields that lie over a part of the world only, such as footprints around the player.
+				[b]Note:[/b] Set the region together with the uniforms that place the field. It does not change what shaders read, and has no effect outside path tracing.
+			</description>
+		</method>
 		<method name="has_changed" qualifiers="const">
 			<return type="bool" />
 			<description>
@@ -2015,6 +2031,17 @@
 			<param index="1" name="scale" type="float" />
 			<description>
 				Sets the largest scale among the instances of the MultiMesh the instance draws. Equivalent to [member MultiMeshInstance3D.lod_record_scale].
+			</description>
+		</method>
+		<method name="instance_geometry_set_color_material">
+			<return type="void" />
+			<param index="0" name="instance" type="RID" />
+			<param index="1" name="material" type="RID" />
+			<param index="2" name="pick_material" type="RID" default="RID()" />
+			<description>
+				Sets a material the opaque color pass draws the instance's surfaces with, in place of their own. Their depth, shadows, material bakes and the path tracer keep their own material. Meant for a cheaper shader that gives the same picture: it has to place the vertices exactly as the instance's own material does. Until its pipelines are compiled the instance's own material is drawn. An empty [RID] removes it.
+				With [param pick_material], [param material] draws only the pixels [param pick_material] does not discard, and the instance's own material draws the rest. The pick is a depth-only draw that marks the highest bit of the stencil buffer. In a view with a depth prepass off, or with any material that uses the stencil, the instance's own material draws everything.
+				[b]Note:[/b] Only used by the Forward+ renderer, for opaque materials.
 			</description>
 		</method>
 		<method name="instance_geometry_set_material_overlay">
@@ -2744,7 +2771,7 @@
 			<param index="0" name="mesh" type="RID" />
 			<param index="1" name="enable" type="bool" />
 			<description>
-				If [param enable] is [code]false[/code], the mesh's surfaces draw by their discrete LODs instead of a cluster LOD hierarchy when [member ProjectSettings.rendering/gpu_driven/cluster_lod] is on (Forward+ only). Use it for a mesh whose shader moves or resizes its parts with distance, such as leaf cards that shrink out and grow their survivors to keep the covered area: the hierarchy's simplification measures the error of the rest shape, and its LODs would not match what the shader keeps. Surfaces that already have a hierarchy drop it.
+				If [param enable] is [code]false[/code], the mesh's surfaces draw by their discrete LODs instead of a cluster LOD hierarchy when [member ProjectSettings.rendering/gpu_driven/cluster_lod] is on (Forward+ only). Use it for a mesh whose shader moves or resizes its parts with distance, such as leaf cards that shrink out and grow their survivors to keep the covered area: the hierarchy's simplification measures the error of the rest shape, and its LODs would not match what the shader keeps. Surfaces that already have a hierarchy drop it and are cut into plain culling clusters instead, over the next frames.
 				If [param enable] is [code]true[/code], the hierarchy is also used under a material whose [code]vertex()[/code] writes [code]VERTEX[/code]. Use it for a mesh the shader only sways or nudges. Until this method is called, a mesh with no LODs of its own draws its original triangles under such a material: the errors are measured on the rest shape, so a flat grid that the shader raises to a heightfield or a water surface would be simplified away.
 			</description>
 		</method>
@@ -2761,7 +2788,7 @@
 			<param index="0" name="mesh" type="RID" />
 			<param index="1" name="multimeshes" type="RID[]" />
 			<description>
-				Sets parts of [param mesh]: multimeshes whose instances are placed in the mesh's own space, such as the leafy shoots of a tree or the leaves of a plant built from a few shared shapes (an assembly). Every instance of the mesh draws its parts with its own transform, layers, visibility, shadow casting, visibility range, level of detail bias and instance shader parameters, in raster and in the path tracer, without extra nodes. A multimesh of the mesh draws its parts under each of its instances: every instance draws every part instance, in one draw per part that is culled and given its level of detail per instance on the GPU (Forward+ only; the Mobile and Compatibility renderers draw parts of mesh instances only). A part shader reads the instance that owns it with the vertex built-ins [code]ASSEMBLY_MATRIX[/code] (the owner's transform, times its multimesh instance's) and [code]ASSEMBLY_CUSTOM[/code] (that multimesh instance's custom data), since a part's [code]MODEL_MATRIX[/code] includes its own part instance's transform and [code]INSTANCE_CUSTOM[/code] is the part instance's. Instance shader parameters set on the owner are passed to its parts as well. The mesh's bounds include its parts' as they are when this is called, so set the parts after their instances. For the path tracer, set each part multimesh with [method multimesh_set_rt_merged] so all instances of the mesh share one baked structure per part. An empty array removes the parts.
+				Sets parts of [param mesh]: multimeshes whose instances are placed in the mesh's own space, such as the leafy shoots of a tree or the leaves of a plant built from a few shared shapes (an assembly). Every instance of the mesh draws its parts with its own transform, layers, visibility, shadow casting, visibility range, level of detail bias and instance shader parameters, in raster and in the path tracer, without extra nodes. A multimesh of the mesh draws its parts under each of its instances: every instance draws every part instance, in one draw per part that is culled and given its level of detail per instance on the GPU (Forward+ only; the Mobile and Compatibility renderers draw parts of mesh instances only). A part shader reads the instance that owns it with the vertex built-ins [code]ASSEMBLY_MATRIX[/code] (the owner's transform, times its multimesh instance's) and [code]ASSEMBLY_CUSTOM[/code] (that multimesh instance's custom data), and its own transform in that owner's space with [code]ASSEMBLY_PART_MATRIX[/code] (identity for anything that is not a part, except that in the path tracer a multimesh traced as one merged copy gives its instance's own transform, with the node's in [code]ASSEMBLY_MATRIX[/code]), since a part's [code]MODEL_MATRIX[/code] includes its own part instance's transform and [code]INSTANCE_CUSTOM[/code] is the part instance's. Instance shader parameters set on the owner are passed to its parts as well. The mesh's bounds include its parts' as they are when this is called, so set the parts after their instances. For the path tracer, set each part multimesh with [method multimesh_set_rt_merged] so all instances of the mesh share one baked structure per part. An empty array removes the parts.
 			</description>
 		</method>
 		<method name="mesh_set_parts_ray_cards">
@@ -3391,7 +3418,7 @@
 			<param index="1" name="blade_width" type="float" />
 			<param index="2" name="keep_min" type="float" />
 			<description>
-				Coverage-preserving thinning of the [MultiMesh]'s records in directional shadow maps (GPU-driven culling, [member ProjectSettings.rendering/gpu_driven/shadow_thinning]): where a shadow texel is wider than [param blade_width] (world units), only a stable share [code]p = clamp(blade_width / texel, keep_min, 1)[/code] of the records casts, chosen by a hash of each record's position. The material widens what is kept by [code]1 / p[/code] in shadow passes (built-in [code]SHADOW_TEXEL[/code]), so the shadow's coverage stays. [param blade_width] [code]0[/code] turns it off.
+				Coverage-preserving thinning of the [MultiMesh]'s records in directional shadow maps (GPU-driven culling, [member ProjectSettings.rendering/gpu_driven/shadow_thinning]): where a shadow texel is wider than [param blade_width] (world units), only a stable share [code]p = clamp(blade_width / texel, keep_min, 1)[/code] of the records casts, chosen by a hash of each record's position. The material widens what is kept by [code]1 / p[/code] in shadow passes (built-in [code]SHADOW_TEXEL[/code], which is [code]0[/code] in every draw whose records are not thinned), so the shadow's coverage stays. [param blade_width] [code]0[/code] turns it off.
 			</description>
 		</method>
 		<method name="multimesh_set_visible_instances">
@@ -4127,6 +4154,17 @@
 				Sets the path hint for the specified shader. This should generally match the [Shader] resource's [member Resource.resource_path].
 			</description>
 		</method>
+		<method name="shader_set_region_gate">
+			<return type="void" />
+			<param index="0" name="shader" type="RID" />
+			<param index="1" name="gate" type="int" />
+			<param index="2" name="regions" type="PackedStringArray" />
+			<description>
+				Names the regions of the world a spatial shader's effect lives in, so draws out of their reach are compiled without it. In the shader, the effect is guarded by the built-in constant [code]REGION_REACH0[/code] to [code]REGION_REACH7[/code] of its [param gate], which is [code]false[/code] in the fragment function of an opaque draw none of [param regions] reaches, and [code]true[/code] in every other pass and stage and in the path tracer.
+				Each region is the name of a global shader parameter, with how to read it after a colon: [code]rect[/code] (the default) for a [Vector4] holding the corner's X and Z and the size along X and Z in meters, [code]square[/code] for a [Vector4] holding the corner's X and Z and one size, and [code]set[/code] for an effect that reaches everywhere while the parameter is set (a [Vector4] whose Z is above 0, a texture, a number other than 0). A size of 0 is no region. The effect must do nothing outside its regions. An empty array removes the gate.
+				[b]Note:[/b] Only the Forward+ renderer compiles effects out, and only with [member ProjectSettings.rendering/shading/region_gates]; elsewhere the constants are always [code]true[/code].
+			</description>
+		</method>
 		<method name="skeleton_allocate_data">
 			<return type="void" />
 			<param index="0" name="skeleton" type="RID" />
@@ -4593,6 +4631,7 @@
 			<description>
 				Returns the GPU time taken to render the last frame in milliseconds. To get a complete readout of GPU time spent to render the scene, sum the render times of all viewports that are drawn every frame. Unlike [method Engine.get_frames_per_second], this method accurately reflects GPU utilization even if framerate is capped via V-Sync or [member Engine.max_fps]. See also [method viewport_get_measured_render_time_cpu].
 				[b]Note:[/b] Requires measurements to be enabled on the specified [param viewport] using [method viewport_set_measure_render_time]. Otherwise, this method returns [code]0.0[/code].
+				[b]Note:[/b] On Metal, the GPU's clock is read where render, compute and copy passes end. Passes overlap on Apple GPUs, so a viewport's time is what it adds to the frame. MetalFX is not read, and its time shows with the pass after it. GPUs that can't read the clock there (some Macs and the simulators) report the time of the whole frame for the viewport drawn last, and 0 for the others.
 				[b]Note:[/b] When GPU utilization is low enough during a certain period of time, GPUs will decrease their power state (which in turn decreases core and memory clock speeds). This can cause the reported GPU time to increase if GPU utilization is kept low enough by a framerate cap (compared to what it would be at the GPU's highest power state). Keep this in mind when benchmarking using [method viewport_get_measured_render_time_gpu]. This behavior can be overridden in the graphics driver settings at the cost of higher power usage.
 			</description>
 		</method>

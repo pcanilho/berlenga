@@ -169,6 +169,7 @@ public:
 	virtual void shader_set_code_rt(RID p_shader, const String &p_code_rt) = 0;
 	virtual void shader_set_builtin_standard_3d(RID p_shader, bool p_enabled) = 0;
 	virtual void shader_set_path_hint(RID p_shader, const String &p_path) = 0;
+	virtual void shader_set_region_gate(RID p_shader, int p_gate, const PackedStringArray &p_regions) = 0;
 	virtual String shader_get_code(RID p_shader) const = 0;
 	virtual void get_shader_parameter_list(RID p_shader, List<PropertyInfo> *p_param_list) const = 0;
 	virtual Variant shader_get_parameter_default(RID p_shader, const StringName &p_param) const = 0;
@@ -843,9 +844,17 @@ public:
 	// Renderers that draw this instance's shadow while its cast shadows setting is not off.
 	virtual void instance_geometry_set_shadow_renderers(RID p_instance, BitField<RSE::ShadowRenderer> p_renderers) = 0;
 	virtual void instance_geometry_set_rt_blas_update(RID p_instance, RSE::RTBlasUpdate p_update) = 0;
+	// For geometry a simulation places in its vertex shader: how far its points have moved in all, in metres, in the
+	// instance's own space; negative: unknown. The path tracer then leaves it alone while it is still, and never traces
+	// its mesh unplaced: its first capture and build don't wait for the budgets.
+	virtual void instance_geometry_set_rt_travel(RID p_instance, double p_metres) = 0;
 	virtual void instance_set_rt_rest_variants(RID p_instance, const TypedArray<RID> &p_variants) = 0;
 	virtual void instance_geometry_set_material_override(RID p_instance, RID p_material) = 0;
 	virtual void instance_geometry_set_material_overlay(RID p_instance, RID p_material) = 0;
+	// Forward+: the camera's opaque colour pass draws the instance with this material; its depth, shadows, material bakes
+	// and the path tracer keep its own. For a cheaper shader that gives the same picture where the caller knows it does.
+	// Used once its pipelines are compiled, the instance's own until then.
+	virtual void instance_geometry_set_color_material(RID p_instance, RID p_material, RID p_pick_material = RID()) = 0;
 	virtual void instance_geometry_set_visibility_range(RID p_instance, float p_min, float p_max, float p_min_margin, float p_max_margin, RSE::VisibilityRangeFadeMode p_fade_mode) = 0;
 	virtual void instance_geometry_set_lightmap(RID p_instance, RID p_lightmap, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice) = 0;
 	virtual void instance_geometry_set_lod_bias(RID p_instance, float p_lod_bias) = 0;
@@ -1028,6 +1037,7 @@ public:
 
 	virtual void global_shader_parameter_set(const StringName &p_name, const Variant &p_value) = 0;
 	virtual void global_shader_parameter_set_override(const StringName &p_name, const Variant &p_value) = 0;
+	virtual void global_shader_parameter_set_region(const StringName &p_name, const Rect2 &p_region) = 0;
 
 	virtual Variant global_shader_parameter_get(const StringName &p_name) const = 0;
 	virtual RSE::GlobalShaderParameterType global_shader_parameter_get_type(const StringName &p_name) const = 0;
@@ -1070,6 +1080,7 @@ public:
 	virtual BitField<RSE::RenderingNotReadyReason> get_rendering_not_ready_reasons() = 0;
 	// Kept for projects written against the fork before the NVIDIA base had get_rendering_not_ready_reasons().
 	bool is_pathtracing_ready() { return get_rendering_not_ready_reasons().is_empty(); }
+	Dictionary get_perf_feature_counters() const;
 
 	virtual String get_video_adapter_name() const = 0;
 	virtual String get_video_adapter_vendor() const = 0;

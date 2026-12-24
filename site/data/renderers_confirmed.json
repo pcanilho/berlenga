@@ -53,7 +53,7 @@
 "hair#body-collision": "YYYN",
 "hair#custom-hair-shaders": "YYYN",
 "hair#deep-opacity-shadows": "NYYN",
-"hair#distance-lod": "NYYN",
+"hair#level-of-detail": "NYYN",
 "hair#far-hair-for-crowds": "YYYN",
 "hair#fibre-shading": "YNNN",
 "hair#grey-and-sun-bleached-hair": "YYYN",

@@ -242,3 +242,13 @@ and as MultiMesh tiles, under HLOD3D. Views at 200 m, 1 km and 3 km: originals o
 HLOD with impostors on. Raster frames at 100% crop (near views must be byte-identical, far within the impostor's
 error), objects, primitives and render CPU; path traced on and off must match (same geometry). GPU times and the
 1920 frames go to the PC (next-batch-impostors.md).
+
+## Shadows off, and instance colours (23 Dec 2026)
+
+- A source with its shadow off keeps it off in its far stand-in: merged meshes and impostors are split into a part that
+  casts and one that does not (before, a far group cast for all of them).
+- A MultiMesh's instance colours tint the merged copies (in their vertex colours) and the impostors (`instance_tint`).
+- An impostor's bake reads a converted material's unset parameters at the shader's own defaults.
+
+Test: `godot --headless --path docs/bench/hlod --script res://test.gd`. Render layers and `INSTANCE_CUSTOM` of merged
+sources are still not kept.

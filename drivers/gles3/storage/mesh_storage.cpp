@@ -2798,6 +2798,7 @@ void MeshStorage::_update_animated_multimeshes() {
 		_copy_bones(before_end * a->bone_count, 0, (pose_count - before_end) * a->bone_count);
 		glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 		glBindTexture(GL_TEXTURE_2D, 0);
+		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA); // Lamps draw their shadows again.
 	}
 	if (bound) {
 		glUseProgram(0);

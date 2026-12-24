@@ -418,6 +418,9 @@ private:
 		RID heightfield_texture;
 		RID heightfield_fb;
 		Size2i heightfield_fb_size;
+		// What stands still in the field, kept between updates (RendererSceneCull::render_particle_colliders()).
+		RID heightfield_still_texture;
+		RID heightfield_still_fb;
 		uint32_t heightfield_mask = (1 << 20) - 1;
 
 		RSE::ParticlesCollisionHeightfieldResolution heightfield_resolution = RSE::PARTICLES_COLLISION_HEIGHTFIELD_RESOLUTION_1024;
@@ -431,6 +434,7 @@ private:
 		bool active = false;
 	};
 
+	static void _particles_collision_free_heightfield(ParticlesCollision *p_particles_collision);
 	mutable RID_Owner<ParticlesCollision, true> particles_collision_owner;
 
 	mutable RID_Owner<ParticlesCollisionInstance> particles_collision_instance_owner;
@@ -629,6 +633,8 @@ public:
 	Vector3 particles_collision_get_extents(RID p_particles_collision) const;
 	virtual bool particles_collision_is_heightfield(RID p_particles_collision) const override;
 	RID particles_collision_get_heightfield_framebuffer(RID p_particles_collision) const;
+	RID particles_collision_get_heightfield_still_framebuffer(RID p_particles_collision, bool &r_created);
+	void particles_collision_copy_heightfield_still(RID p_particles_collision);
 	virtual uint32_t particles_collision_get_height_field_mask(RID p_particles_collision) const override;
 	virtual void particles_collision_set_height_field_mask(RID p_particles_collision, uint32_t p_heightfield_mask) override;
 	virtual uint32_t particles_collision_get_cull_mask(RID p_particles_collision) const override;

@@ -403,4 +403,9 @@ RTX 4090, 1,024 figures, 1920x1080 (23 Dec, tree 86980a23, mean over 150 frames)
 - That run has no usable frame time. The bench read `Performance.TIME_PROCESS`, the slowest frame of the last whole second:
   its 300 frames were over so soon that it held a start-up hitch. The bench now times each frame after a warm-up.
 
+`docs/bench/crowds/states.tscn` (23 Dec, in the precheck) puts 25 changes through a crowd on screen (clip, blend, rate, count,
+materials, eight-weight meshes, lamp shadows and others) and compares each with skeletons or a fresh crowd, on all three
+renderers. It found eight-weight crowds invisible on Forward+ and Mobile (the vertex layout counted four weights) and
+lamps' shadows standing still on Compatibility (the bones were written without telling the lights).
+
 Phone timing (the issue's 500-1,000 figures at 60 fps on a mid-range phone) waits for a device run.

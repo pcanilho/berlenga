@@ -230,6 +230,7 @@ struct BakeSurface {
 	float cut = -1.0f;
 	bool hashed = false; // alpha hash: the cut is a per-sample dither (so coverage is the alpha on average)
 	float base_alpha = 1.0f;
+	bool tinted = true; // the vertex colour, and with it a MultiMesh's instance colour, tints the albedo
 	bool wear = true; // the plant shader's wear in vertex alpha (yellow, then brown); not BaseMaterial3D's
 	Vector2 uv_scale = Vector2(1, 1);
 	Vector2 uv_offset;
@@ -357,6 +358,7 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 			}
 			if (!std_mat->get_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR)) {
 				s.colors = PackedColorArray();
+				s.tinted = false;
 			}
 			const Ref<Texture2D> tex = std_mat->get_texture(BaseMaterial3D::TEXTURE_ALBEDO);
 			if (tex.is_valid()) {
@@ -375,27 +377,29 @@ void gather_bake_surfaces(const Ref<Mesh> &p_mesh, LocalVector<BakeSurface> &r_s
 		if (!shader_declares(mat, "base_color") && shader_declares(mat, "albedo") && shader_declares(mat, "texture_albedo")) {
 			// A shader converted from a BaseMaterial3D (the trees' leaves and bark): its uniforms keep BaseMaterial3D's
 			// names, and its code says whether vertex colours tint the albedo.
-			const Color a = mat->get_shader_parameter(SNAME("albedo"));
+			// Uniforms the material never set are drawn at the shader's default.
+			const Color a = param_color(mat, SNAME("albedo"), Color(1, 1, 1));
 			s.base = to_linear(a);
 			s.base_alpha = a.a;
 			s.wear = false;
 			s.albedo = param_image(mat, SNAME("texture_albedo"));
-			const Variant us = mat->get_shader_parameter(SNAME("uv1_scale"));
-			const Variant uo = mat->get_shader_parameter(SNAME("uv1_offset"));
+			const Variant us = param_value(mat, SNAME("uv1_scale"));
+			const Variant uo = param_value(mat, SNAME("uv1_offset"));
 			if (us.get_type() == Variant::VECTOR3) {
 				s.uv_scale = Vector2(Vector3(us).x, Vector3(us).y);
 			}
 			if (uo.get_type() == Variant::VECTOR3) {
 				s.uv_offset = Vector2(Vector3(uo).x, Vector3(uo).y);
 			}
-			const Variant cut = mat->get_shader_parameter(SNAME("alpha_scissor_threshold"));
+			const Variant cut = param_value(mat, SNAME("alpha_scissor_threshold"));
 			if (cut.get_type() == Variant::FLOAT && mat->get_shader()->get_code().contains("ALPHA_SCISSOR_THRESHOLD")) {
 				s.cut = cut;
 			}
 			if (!mat->get_shader()->get_code().contains("albedo_tex *= COLOR")) {
 				s.colors = PackedColorArray();
+				s.tinted = false;
 			}
-			const Variant bl = mat->get_shader_parameter(SNAME("backlight"));
+			const Variant bl = param_value(mat, SNAME("backlight"));
 			if (bl.get_type() == Variant::COLOR) {
 				s.back = to_linear(Color(bl));
 			}
@@ -1037,6 +1041,14 @@ Ref<ArrayMesh> PlantGenerator::make_impostor_filtered(const Ref<Mesh> &p_mesh, i
 		mat->set_shader_parameter("impostor_shade", ImageTexture::create_from_image(shade_img));
 		mat->set_shader_parameter("has_shade", true);
 	}
+	if (p_filtered_light) {
+		// HLOD3D's impostors keep their sources' instance colours; a vegetation field packs none.
+		bool tinted = false;
+		for (const BakeSurface &s : surfaces) {
+			tinted = tinted || s.tinted;
+		}
+		mat->set_shader_parameter("instance_tint", tinted);
+	}
 	mat->set_shader_parameter("frames", float(frames));
 	Ref<Image> rect_img = Image::create_empty(frames, frames, false, Image::FORMAT_RGBAF);
 	for (int k = 0; k < frames * frames; k++) {
@@ -1169,6 +1181,8 @@ void fragment() {
 }
 
 Ref<Shader> PlantGenerator::_impostor_shader(bool p_filtered_light) {
+	static Mutex mutex; // Asked for on the workers that make plant sets.
+	MutexLock lock(mutex);
 	Ref<Shader> &cached = p_filtered_light ? impostor_shader_filtered : impostor_shader;
 	if (cached.is_valid()) {
 		return cached;
@@ -1195,6 +1209,7 @@ uniform bool depth_offset = true; // Off: the quad's own depth (cheaper, but it 
 // crown tone the texel takes (leaves, not bark).
 uniform sampler2D impostor_shade : hint_default_white, filter_linear_mipmap, repeat_disable;
 uniform bool has_shade = false;
+uniform bool instance_tint = false; // the instance colour tints the albedo, as it does the source's
 uniform bool hashed_cut = false; // cut by a stable hash, each pixel kept with the chance of its coverage, not at half
 
 varying vec2 v_quad; // metres on the quad, in the plant's space
@@ -1212,6 +1227,7 @@ varying flat vec3 v_d2;
 varying vec3 v_world;
 varying flat float v_scale;
 varying flat vec3 v_tone;
+varying flat vec3 v_tint;
 #ifdef FILTERED_LIGHT
 varying float v_spread; // the length of the mean normal (fragment to light)
 #endif
@@ -1331,6 +1347,7 @@ void vertex() {
 	float crown_v = float(crown_h & 1023u) / 1023.0;
 	float crown_u = float((crown_h >> 10u) & 1023u) / 1023.0;
 	v_tone = mix(vec3(1.12, 1.03, 0.72), vec3(0.82, 0.95, 1.16), crown_u) * mix(0.72, 1.18, crown_v);
+	v_tint = instance_tint ? COLOR.rgb : vec3(1.0);
 }
 
 vec4 frame_tex(sampler2D tex, vec2 f, vec2 uv, vec2 dx, vec2 dy) {
@@ -1398,7 +1415,7 @@ void fragment() {
 		albedo *= mix(vec3(1.0), v_tone, vec3(shade_s.y));
 		spread = vec3(s0.b, s1.b, s2.b);
 	}
-	albedo = vegetation_light_tint(albedo, v_light);
+	albedo = vegetation_light_tint(albedo * v_tint, v_light);
 	// The mean normal over the three frames, each its texel's mean (shorter where the leaves face every way).
 	vec3 n_mean = oct_decode(b0.xy) * (wn.x * spread.x) + oct_decode(b1.xy) * (wn.y * spread.y) + oct_decode(b2.xy) * (wn.z * spread.z) + vec3(0.0, 1e-4, 0.0);
 	vec3 n_local = normalize(n_mean);
