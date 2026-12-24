@@ -43,7 +43,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_TINY_CULLED,
 	PERF_RT_GRASS_COPIES, // Copies resting on shared variants (GrassField3D's blades).
 	PERF_RT_INLINE_SHADOWS,
-	PERF_RT_OMM_SURFACES, // Surfaces with a live opacity micromap.
+	PERF_RT_OMM_SURFACES, // Surfaces with an opacity micromap, waiting ones and failed ones too (rt_omm_built).
 	PERF_RT_OMM_KNOWN_PERCENT, // Micro-triangles that need no alpha test.
 	PERF_RT_LIGHT_MEMORY,
 	PERF_RT_RADIANCE_CELLS_PERCENT, // Radiance cache cells written lately, of a sample of the table.
@@ -88,6 +88,21 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CONTACT_MAPS_WORKER, // Of those, on a worker.
 	PERF_CONTACT_MAPS_WAITED, // Of those, not ready when they were due: the frame waited.
 	PERF_CONTACT_MAPS_FAR, // Not built: moves of the camera with the water nowhere near.
+	// How much of what it is for each of these reaches (tools/perf_reach.json).
+	PERF_RT_REORDERING, // Shader execution reordering: 2 through NVIDIA's extension, 1 through the EXT one, 0 none.
+	PERF_RT_OMM_BUILT, // Of rt_omm_surfaces, those whose micromap is built.
+	PERF_RT_GRASS_TILES, // Resting grass tiles traced.
+	PERF_RT_GRASS_PATCHES, // Of those, traced as one instance.
+	PERF_RT_PLANT_PARTS, // TLAS entries of plants' parts that could join their plant's BLAS.
+	PERF_RT_PLANT_PARTS_MERGED, // Of those, traced in it.
+	PERF_RT_PLANTS_MERGED, // The entries that stand for them.
+	PERF_RT_PARTS_SWAYED, // TLAS entries of resting parts the GPU moves by their plant's pose.
+	PERF_SHADOW_CASCADES, // Sun cascades there are: shadow_views of them are drawn, the rest kept.
+	PERF_SHADOW_THINNED_RECORDS, // Records of the culling jobs that thin what a shadow texel can't tell apart.
+	PERF_GROUND_DRAWS, // The landscape's draws.
+	PERF_GROUND_DRAWS_PAGE, // Of those, drawn whole with the page shader.
+	PERF_GROUND_DRAWS_SPLIT, // Of those, drawn with both, each on its own pixels.
+	PERF_GROUND_SERVED_PERCENT, // Of the sampled ground pixels, those a baked page serves, on either renderer.
 	PERF_FEATURE_MAX,
 };
 
@@ -97,6 +112,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_CULL = 1,
 	PERF_READBACK_RADIANCE = 2,
 	PERF_READBACK_PARTS = 4,
+	PERF_READBACK_PLANTS = 8, // Counted on the processor, but over every part.
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -107,6 +123,36 @@ inline bool perf_feature_take_readback(RenderingPerfReadback p_readback) {
 
 inline void perf_feature_set(RenderingPerfFeature p_feature, int64_t p_value) {
 	rendering_perf_features[p_feature].store(p_value, std::memory_order_relaxed);
+}
+
+// A frame can draw several scenes (small bakes, inset views): the counts that stand for one render are those of the
+// frame's largest by pixels times instances, at least half the largest of the frame before (dynamic resolution moves
+// it). Render thread only.
+struct RenderingPerfRender {
+	uint64_t frame = UINT64_MAX;
+	int64_t largest = 0; // Of this frame's renders so far.
+	int64_t largest_before = 0;
+	bool counted = false; // The render under way.
+};
+inline RenderingPerfRender rendering_perf_render;
+
+inline void perf_render_begin(uint64_t p_frame, int64_t p_size) {
+	RenderingPerfRender &r = rendering_perf_render;
+	if (r.frame != p_frame) {
+		r.frame = p_frame;
+		r.largest_before = r.largest;
+		r.largest = 0;
+	}
+	r.counted = p_size > 0 && p_size >= r.largest && p_size >= r.largest_before / 2;
+	r.largest = p_size > r.largest ? p_size : r.largest;
+}
+
+inline void perf_render_skip() { // A reflection probe's faces.
+	rendering_perf_render.counted = false;
+}
+
+inline bool perf_render_counted() {
+	return rendering_perf_render.counted;
 }
 
 inline void perf_feature_add(RenderingPerfFeature p_feature, int64_t p_value) {
@@ -170,12 +216,26 @@ inline Dictionary perf_features_get() {
 		"contact_maps_worker",
 		"contact_maps_waited",
 		"contact_maps_far",
+		"rt_reordering",
+		"rt_omm_built",
+		"rt_grass_tiles",
+		"rt_grass_patches",
+		"rt_plant_parts",
+		"rt_plant_parts_merged",
+		"rt_plants_merged",
+		"rt_parts_swayed",
+		"shadow_cascades",
+		"shadow_thinned_records",
+		"ground_draws",
+		"ground_draws_page",
+		"ground_draws_split",
+		"ground_served_percent",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS, std::memory_order_relaxed);
 	return counters;
 }

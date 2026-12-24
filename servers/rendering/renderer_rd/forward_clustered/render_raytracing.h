@@ -3428,6 +3428,7 @@ private:
 	uint64_t merged_bake_serial = 0; // RTMergedMMEntry::bake_serial.
 	uint64_t static_bake_serial = 0; // Another one with every bake of a merged entry that isn't a capture,
 	uint64_t plant_blas_serial = 0; // and its value when plant_blas was last held against it.
+	uint32_t plant_parts_merged = 0; // This view's: part entries traced in their plant's.
 	uint32_t plant_instances_saved = 0; // This view's: part entries left out of the TLAS, less the plants' own.
 	uint64_t plant_blas_triangles = 0; // Queued to build this frame.
 	uint32_t plant_blas_frame = UINT32_MAX;
@@ -3435,6 +3436,7 @@ private:
 	void _sweep_plant_blas();
 	void _drop_plant_blas(bool p_this_frame_only);
 	PlantBlas *_plant_blas_for(const PlantRun *p_run, uint32_t p_count, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list, bool &r_waits);
+	void _count_plant_parts(const RTPersistentInstances *p_persistent) const;
 	void _merge_plant_parts(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list);
 
 	// Decal volumes. Every instance shares one AABB BLAS spanning the decal's uv_local box.

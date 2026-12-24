@@ -48,6 +48,7 @@
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/rendering_compile_counters.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_rt_material_state.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/shader_types.h"
@@ -2261,6 +2262,7 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 	if (GLOBAL_GET("rendering/pathtracing/use_shader_execution_reordering") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER)) {
 		flags |= RT_FLAG_SER_ENABLED;
 	}
+	perf_feature_set(PERF_RT_REORDERING, !(flags & RT_FLAG_SER_ENABLED) ? 0 : (RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV) ? 2 : 1));
 
 	return rt_flags_pack(flags, sample_count, max_bounces);
 }

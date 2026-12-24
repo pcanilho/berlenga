@@ -325,12 +325,16 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		int cells = 0;
 		int cells_held = 0;
 		int cells_next = 0;
+		int ground_cells = 0;
+		int ground_served = 0;
 		for (const RequestCount &r : requests) {
 			const uint64_t v = r.request;
 			const int l1 = int(v >> 60);
 			if (l1 == 15) {
 				// Which shader the ground there needs (tm_vt_report).
 				ground_needs[report_path_traced(v)][report_need(v)] += r.cells;
+				ground_cells += r.cells;
+				ground_served += report_need(v) == 0 ? r.cells : 0;
 				if (report_path_traced(v)) {
 					const bool patch = report_patch(v);
 					ground_hits[patch][report_need(v) == 0] += r.cells;
@@ -366,6 +370,9 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 				const int *next = resident.getptr(coarser);
 				cells_next += (coarser == UINT64_MAX ? side < 0 : next && slots[*next].baked) ? r.cells : 0;
 			}
+		}
+		if (ground_cells > 0) {
+			perf_feature_set(PERF_GROUND_SERVED_PERCENT, 100 * ground_served / ground_cells);
 		}
 		requests.clear();
 		// A frame of ground reports alone (every other one) asked for no page: it neither fades the counts nor empties
