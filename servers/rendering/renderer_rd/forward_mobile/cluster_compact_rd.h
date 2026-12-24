@@ -47,9 +47,7 @@ class ClusterCompactRD {
 		uint32_t job;
 		uint32_t job_end;
 		uint32_t capacity;
-		uint32_t index_16;
 		uint32_t visible_offset;
-		uint32_t pad[3];
 	};
 
 	enum Mode {
@@ -62,7 +60,7 @@ class ClusterCompactRD {
 	static constexpr uint32_t COMMAND_UINTS = 13; // the gathered draw, the whole mesh's, the copy's workgroups
 	static constexpr uint32_t STATE_HEADER_UINTS = 4;
 	static constexpr uint32_t STATE_JOB_UINTS = 4;
-	static constexpr uint32_t VISIBLE_UINTS = 3;
+	static constexpr uint32_t VISIBLE_UINTS = 2;
 	// The gathered indices of a frame: a third of a million triangles at first, then what the frames before needed, up to
 	// eight million (32 MB). What does not fit is drawn whole.
 	static constexpr uint32_t INDICES_MIN = 1u << 20;
@@ -87,13 +85,10 @@ class ClusterCompactRD {
 	uint32_t index_capacity = 0;
 	uint32_t job_needed = 0;
 	uint32_t visible_needed = 0;
-	uint32_t index_needed = 0; // as the GPU counted it, some frames ago
-	bool reading = false;
+	uint32_t index_needed = 0; // the most any viewport took, as the GPU counted it some frames later
 
 	struct Source {
-		RID table;
-		RID index_buffer;
-		bool index_16 = false;
+		RID pack; // ClusterPack
 		bool shadow = false;
 	};
 	LocalVector<JobRD> jobs;

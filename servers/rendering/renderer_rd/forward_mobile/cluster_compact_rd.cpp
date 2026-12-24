@@ -58,7 +58,6 @@ void ClusterCompactRD::_state_read(const Vector<uint8_t> &p_data) {
 	if (!singleton) {
 		return;
 	}
-	singleton->reading = false;
 	if (p_data.size() >= int64_t(2 * sizeof(uint32_t))) {
 		singleton->index_needed = MAX(singleton->index_needed, reinterpret_cast<const uint32_t *>(p_data.ptr())[1]);
 	}
@@ -93,9 +92,8 @@ void ClusterCompactRD::begin() {
 		if (stats) {
 			_print_stats();
 		}
-		if (!reading) {
-			reading = rd->buffer_get_data_async(state_buffer, callable_mp_static(&ClusterCompactRD::_state_read), 0, STATE_HEADER_UINTS * sizeof(uint32_t)) == OK;
-		}
+		// Asked for by every viewport: the heaviest may be any of a frame's.
+		rd->buffer_get_data_async(state_buffer, callable_mp_static(&ClusterCompactRD::_state_read), 0, STATE_HEADER_UINTS * sizeof(uint32_t));
 	}
 	view_valid = false;
 	const auto grow = [](uint32_t p_needed, uint32_t p_floor, uint32_t p_most, uint32_t &r_capacity) {
@@ -142,12 +140,14 @@ void ClusterCompactRD::begin() {
 					uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, b, buffers[b]));
 				}
 			}
+			if (frame_sets[m].is_valid() && rd->uniform_set_is_valid(frame_sets[m])) {
+				rd->free_rid(frame_sets[m]); // One whose own buffers stayed outlives the others.
+			}
 			frame_sets[m] = rd->uniform_set_create(uniforms, shader.version_get_shader(shader_version, m), 0);
 		}
 	}
 	job_needed = 0;
 	visible_needed = 0;
-	index_needed = 0;
 	jobs.clear();
 	sources.clear();
 	whole_indices.clear();
@@ -186,9 +186,8 @@ void ClusterCompactRD::set_view(const Projection &p_projection, const Transform3
 
 uint32_t ClusterCompactRD::add(void *p_surface, uint32_t p_lod_index, const Transform3D &p_transform, float p_margin, bool p_back_faces_culled, bool p_lod, float p_lod_bias) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	RID index_array;
 	Source source;
-	const uint32_t clusters = mesh_storage->mesh_surface_get_clusters(p_surface, p_lod_index, index_array, source.table);
+	const uint32_t clusters = mesh_storage->mesh_surface_get_cluster_pack(p_surface, p_lod_index, source.pack);
 	if (clusters == 0) {
 		return 0;
 	}
@@ -197,7 +196,6 @@ uint32_t ClusterCompactRD::add(void *p_surface, uint32_t p_lod_index, const Tran
 	if (jobs.size() >= job_capacity || visible_used + clusters > visible_capacity || index_capacity == 0) {
 		return 0; // Drawn whole this frame; the buffers grow for the next.
 	}
-	source.index_buffer = mesh_storage->mesh_surface_get_cluster_index_buffer(p_surface, p_lod_index, source.index_16);
 	source.shadow = view_shadow;
 	JobRD job = view;
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(p_transform, job.node);
@@ -241,7 +239,7 @@ void ClusterCompactRD::dispatch() {
 	rd->compute_list_bind_compute_pipeline(list, pipelines[MODE_CULL]);
 	rd->compute_list_bind_uniform_set(list, frame_sets[MODE_CULL], 0);
 	for (uint32_t i = from; i < count; i++) {
-		rd->compute_list_bind_uniform_set(list, cache->get_cache(shader.version_get_shader(shader_version, MODE_CULL), 1, RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, sources[i].table)), 1);
+		rd->compute_list_bind_uniform_set(list, cache->get_cache(shader.version_get_shader(shader_version, MODE_CULL), 1, RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, sources[i].pack)), 1);
 		push.job = i;
 		rd->compute_list_set_push_constant(list, &push, sizeof(push));
 		rd->compute_list_dispatch_threads(list, jobs[i].cluster_count, 1, 1);
@@ -259,9 +257,8 @@ void ClusterCompactRD::dispatch() {
 	rd->compute_list_bind_compute_pipeline(list, pipelines[MODE_COPY]);
 	rd->compute_list_bind_uniform_set(list, frame_sets[MODE_COPY], 0);
 	for (uint32_t i = from; i < count; i++) {
-		rd->compute_list_bind_uniform_set(list, cache->get_cache(shader.version_get_shader(shader_version, MODE_COPY), 1, RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, sources[i].index_buffer)), 1);
+		rd->compute_list_bind_uniform_set(list, cache->get_cache(shader.version_get_shader(shader_version, MODE_COPY), 1, RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, sources[i].pack)), 1);
 		push.job = i;
-		push.index_16 = sources[i].index_16 ? 1 : 0;
 		push.visible_offset = jobs[i].visible_offset;
 		rd->compute_list_set_push_constant(list, &push, sizeof(push));
 		rd->compute_list_dispatch_indirect(list, command_buffer, (i * COMMAND_UINTS + 10) * sizeof(uint32_t));

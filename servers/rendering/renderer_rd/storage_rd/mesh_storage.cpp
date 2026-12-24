@@ -31,6 +31,7 @@
 #include "mesh_storage.h"
 
 #include "clas_pool.h"
+#include "cluster_pack.h"
 #include "geometry_page_raster.h"
 #include "geometry_streaming.h"
 #include "page_clas_records.h"
@@ -1459,6 +1460,22 @@ static void _mesh_cluster_local_data(const Vector<uint8_t> &p_indices, bool p_in
 }
 
 void MeshStorage::_cluster_build_run(ClusterBuild *p_build) {
+	_cluster_build_levels(p_build);
+	if (!p_build->pack) {
+		return;
+	}
+	for (uint32_t l = 0; l < p_build->levels.size(); l++) {
+		ClusterBuildLevel &level = p_build->levels[l];
+		level.pack = ClusterPack::encode(level.table, level.count, level.indices, p_build->index_16);
+		level.table = Vector<uint8_t>();
+		level.indices = Vector<uint8_t>();
+		if (level.pack.is_empty()) {
+			p_build->levels.resize(l); // This level and those past it are drawn whole.
+		}
+	}
+}
+
+void MeshStorage::_cluster_build_levels(ClusterBuild *p_build) {
 	ClusterBuild *build = p_build;
 	if (build->cancelled.is_set()) {
 		return;
@@ -1594,14 +1611,17 @@ void MeshStorage::process_cluster_builds() {
 				const ClusterBuildLevel &level = build->levels[l];
 				const uint32_t index_count = level.indices.size() / (build->index_16 ? 2 : 4);
 				Mesh::Surface::ClusterLevel &cl = s->cluster_levels[l];
+				if (cluster_builds_draw_only) {
+					cl.pack = RD::get_singleton()->storage_buffer_create(level.pack.size(), level.pack);
+					RD::get_singleton()->set_resource_name(cl.pack, "Mesh cluster pack");
+					cl.count = level.count;
+					continue;
+				}
 				// A hierarchy's index buffer is read by ray tracing too (cached levels' hit shading, BLAS builds), as
 				// the mesh's own index buffers are.
 				BitField<RD::BufferCreationBits> index_bits = cluster_index_flags;
 				if (build->dag && l == 0 && cluster_index_flags.has_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT)) {
 					index_bits.set_flag(RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
-					index_bits.set_flag(RD::BUFFER_CREATION_AS_STORAGE_BIT);
-				}
-				if (cluster_builds_draw_only) {
 					index_bits.set_flag(RD::BUFFER_CREATION_AS_STORAGE_BIT);
 				}
 				cl.index_buffer = RD::get_singleton()->index_buffer_create(index_count, build->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, level.indices, false, index_bits);
@@ -1620,7 +1640,7 @@ void MeshStorage::process_cluster_builds() {
 				cl.count = level.count;
 				cl.index_count = index_count;
 				cl.index_16 = build->index_16;
-				if (build->dag && l == 0 && !cluster_builds_draw_only) {
+				if (build->dag && l == 0) {
 					cl.table_host = level.table;
 				}
 			}
@@ -1671,6 +1691,10 @@ void MeshStorage::_cluster_builds_submit() {
 
 void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages) {
 	for (uint32_t j = 0; j < r_surface.cluster_level_count; j++) {
+		if (r_surface.cluster_levels[j].pack.is_valid()) {
+			RD::get_singleton()->free_rid(r_surface.cluster_levels[j].pack);
+			continue;
+		}
 		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].index_buffer); // Its index array goes with it.
 		RD::get_singleton()->free_rid(r_surface.cluster_levels[j].table);
 		if (r_surface.cluster_levels[j].local_buffer.is_valid()) {
@@ -1798,6 +1822,7 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 		return sw && (reuse.is_empty() ? bool(GLOBAL_GET("rendering/gpu_driven/software_raster_vertex_reuse")) : reuse == "1");
 	}();
 	build->local = !p_pages_only && cluster_local && !cluster_builds_draw_only;
+	build->pack = cluster_builds_draw_only;
 	build->vertex_bytes = _mesh_page_vertex_bytes(p_data.format);
 	if (p_pages_only) {
 		s->cluster_pages_build = build->id;

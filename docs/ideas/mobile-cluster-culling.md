@@ -10,6 +10,10 @@ is the same hierarchy drawn in a way every phone can run.
   frames a second on a Mali-G925 once drawn by clusters. It gives no cost for the culling itself.
 - Karis, "A Deep Dive into Nanite Virtualized Geometry" (SIGGRAPH 2021): the hierarchy's cut, a test per cluster.
 - Wihlidal, "Optimizing the Graphics Pipeline with Compute" (GDC 2016): what survives is copied into one index buffer.
+- Kuth, Oberberger, Kawala, Reitter, Michel, Chajdas and Meyer, "Towards Practical Meshlet Compression" (2024): indices
+  decoded on the GPU from bits that say which corners name a new vertex.
+- Cao, "NanoMesh" (Tencent, SIGGRAPH Advances 2024): clusters on phones, at most 128 triangles with 8-bit indices.
+- NVIDIA, vk_lod_clusters: compressed clusters in memory, attributes and references as short offsets.
 - Haar and Aaltonen, "GPU-Driven Rendering Pipelines" (SIGGRAPH 2015): clusters under one indirect draw.
 
 ## What is built
@@ -20,7 +24,7 @@ is the same hierarchy drawn in a way every phone can run.
    faces away.
 2. **Allocate**, one thread: each surface and view gets a range of the frame's index buffer. Where the buffer is full the
    mesh is drawn whole, as before, and the buffer is larger a few frames later (4 MB at first, 32 MB at most).
-3. **Copy**, a workgroup per cluster drawn: its indices into the range.
+3. **Copy**, a workgroup per cluster drawn: its indices, decoded from the packed clusters, into the range.
 
 Then one indirect draw a surface and view. No draw count written by the GPU, no draw per cluster, at most four storage
 buffers a pass: Vulkan 1.0 phones have no more. Shadow views are cut from the main camera's distance, at half a pixel of
@@ -55,10 +59,31 @@ Far away the levels already fit; near, where a tree fills the view and reaches p
 `docs/bench/mobile_parity --subject=plants`, a tree 20 m off with its crown above the frame: 3,349,214 to 348,673
 triangles for the camera, 5,303,725 to 1,999,311 for the shadows in the frames that draw most.
 
+## Memory
+
+Forward+ keeps the hierarchy as a table of 112 bytes a cluster and a second index buffer. On the Mobile renderer it is one
+packed buffer (`ClusterPack`, `cluster_pack.h`), and nothing else of it stays in graphics memory:
+
+- A bit per corner says whether it names a vertex for the first time; any other corner is a short count back (Kuth et al.).
+- The vertices are differences from the lowest of their run. A cluster of leaves takes them from all over the mesh, but a
+  leaf's own follow one another, so runs of a few near vertices take a few bits each.
+- Each cluster picks its own widths. The sphere and error that a group of clusters shares are stored once, the cone in 32
+  bits without its apex.
+
+Buffers of the whole scene with the tree above (3.05 million triangles), without clusters 177 MB:
+
+| Setting | Table and index buffer | Packed | Clusters add |
+|---|---|---|---|
+| Low | 268 MB | 202 MB | 25 MB, was 91 |
+| Medium | 277 MB | 211 MB | 34 MB, was 100 |
+| High | 282 MB | 216 MB | 39 MB, was 105 |
+
+What is left is the packed hierarchy (6.6 million triangles over all levels) and the frame's index buffer, which follows
+what is drawn. The pictures are the same to the pixel. The mesh's own index buffers stay: the whole-mesh path draws from
+them.
+
 ## Cost
 
-- Memory: the hierarchy's indices and table. That tree (3.05 million triangles) takes 277 MB of buffers at Medium instead
-  of 177 MB, as on desktop. The project setting takes it back where memory is short
-  (`rendering/gpu_driven/cluster_culling_mobile`).
+- Memory: see below.
 - The hierarchy is built on a worker thread when the mesh is loaded; until then the mesh is drawn whole.
 - Times need a phone: docs/ideas/mobile-phone-checks.md.
