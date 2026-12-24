@@ -198,6 +198,7 @@ private:
 		uint64_t used = 0; // the last frame it was wanted
 		uint64_t asked = 0; // the last frame the page feedback had it, 0 never
 		float priority = 0.0f; // its want's priority then (smaller first)
+		float worth = 0.0f; // what it serves, in texels of a bake a frame, 0 where nothing asks for it
 		bool baked = false;
 		bool stale = false; // baked, still read, but the material changed since: baked again when the budget allows
 	};
@@ -238,6 +239,8 @@ private:
 	static constexpr uint64_t FEEDBACK_KEEP = 90; // frames an ask is remembered
 	static constexpr uint64_t HELD_KEEP = 600; // frames after its last ask that a page in view gives way only to one that pays for its bake
 	static constexpr uint64_t FEEDBACK_CELL_PIXELS = 64; // a readback samples one pixel in so many
+	static constexpr float FEEDBACK_FADE = 0.9f; // of an ask's count, a readback
+	float feedback_hit_pixels = 0.0f; // the pixels a frame a faded count of one stands for
 	struct FeedbackEntry {
 		float hits = 0.0f; // decayed count of the cells that asked for it
 		uint64_t seen = 0; // the frame of the last readback that had it
@@ -245,12 +248,13 @@ private:
 	// The pixels a page not held has cost since it was first asked for: a full atlas gives it another asked-for page's
 	// place only once they would have paid for its bake (update()).
 	struct MissedEntry {
-		uint64_t pixels = 0; // shaded by the blend per pixel for want of it
+		uint64_t texels = 0; // what its pixels cost for want of it, in texels of a bake, less what the page that would go served
 		uint64_t since = 0; // the frame it was first asked for
 		uint64_t seen = 0; // the frame it was last asked for
 	};
 	HashMap<uint64_t, MissedEntry> missed;
-	void _missed_add(uint64_t p_key, uint64_t p_pixels, uint64_t p_frames);
+	void _missed_add(uint64_t p_key, uint64_t p_texels, uint64_t p_frames);
+	float place_worth = 0.0f; // the worth of the page that would go next, 0 while a place goes free
 	bool _missed_pays(uint64_t p_key) const;
 	// What a pixel left to the full shader costs, in texels of a bake: 257 ns (1.6 ms for 0.3% of 1920 x 1080 less, 4090,
 	// 24 Dec 2026) against 17.6 ns. Such pixels are scattered, so far more run than show, with the largest shader loaded for them.

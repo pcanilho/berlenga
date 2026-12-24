@@ -287,6 +287,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 	// Mobile: a readback covers each draw once in this many frames, with a pixel of each 4 x 4.
 	const uint64_t turns = pf->get_turns();
 	const uint64_t cell_pixels = turns > 1 ? FEEDBACK_CELL_PIXELS / 4 : FEEDBACK_CELL_PIXELS;
+	feedback_hit_pixels = (1.0f - FEEDBACK_FADE) * float(cell_pixels);
 	ground_reports.clear();
 	LocalVector<uint64_t> raw;
 	const uint64_t s = pf->take(feedback_serial, raw);
@@ -341,7 +342,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 				// Averaged over some ten readbacks the counts hold still; over four, about three pages a readback traded
 				// places in a full pool, a bake each, with the camera still. Not seen for five: out of view, its place is
 				// free for what came in.
-				kv.value.hits *= frame - kv.value.seen > (turns > 1 ? 5 * turns : 10) ? 0.5f : 0.9f;
+				kv.value.hits *= frame - kv.value.seen > (turns > 1 ? 5 * turns : 10) ? 0.5f : FEEDBACK_FADE;
 			}
 		}
 		for (const KeyValue<uint64_t, int> &kv : hits) {
@@ -352,6 +353,20 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		if (cells > 0) {
 			// What the pages not held cost since the readback before this one.
 			const uint64_t frames = CLAMP(frame - feedback_data_frame, turns, 4 * turns);
+			// Less what the page that would make room served meanwhile: a page worth no more than that one never pays, so two
+			// of a kind do not trade places for ever. Counted from nothing again each time it runs out (Page's cumulative
+			// sum test, 1954), so a page the view closes in on carries no old debt.
+			const uint64_t served = uint64_t(place_worth * float(frames));
+			if (served > 0) {
+				for (KeyValue<uint64_t, MissedEntry> &kv : missed) {
+					if (kv.value.texels > served) {
+						kv.value.texels -= served;
+					} else {
+						kv.value.texels = 0;
+						kv.value.since = frame - MIN(frames, frame);
+					}
+				}
+			}
 			const bool next = next_coarser();
 			for (const KeyValue<uint64_t, int> &kv : hits) {
 				const uint64_t pixels = uint64_t(kv.value) * cell_pixels * frames;
@@ -418,7 +433,7 @@ bool TerrainVirtualTexture::next_coarser() {
 	return GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/next_coarser");
 }
 
-void TerrainVirtualTexture::_missed_add(uint64_t p_key, uint64_t p_pixels, uint64_t p_frames) {
+void TerrainVirtualTexture::_missed_add(uint64_t p_key, uint64_t p_texels, uint64_t p_frames) {
 	if (resident.has(p_key)) {
 		return;
 	}
@@ -426,22 +441,22 @@ void TerrainVirtualTexture::_missed_add(uint64_t p_key, uint64_t p_pixels, uint6
 	if (e.since == 0) {
 		e.since = frame - MIN(p_frames, frame - 1);
 	}
-	e.pixels += p_pixels;
+	e.texels += p_texels;
 	e.seen = frame;
 }
 
 // Whether a page not held has earned a bake that costs another asked-for page its place. The bake shades each texel of
 // the slot with the same blend a pixel without the page runs (4090, 23 Dec 2026: 1.3 ms a page, 17.6 ns a texel, against
-// 13.5 ns a pixel of the ground pass). It pays once the pixels it missed come to as many (rent or buy, which never costs
-// more than twice the best choice made knowing what comes), or when they come so fast that they will within the time an
-// ask is remembered.
+// 13.5 ns a pixel of the ground pass). It pays once the pixels it missed, over those the other page
+// served, come to as many (rent or buy, which never costs more than twice the best choice made knowing what comes), or when
+// they come so fast that they will within the time an ask is remembered.
 bool TerrainVirtualTexture::_missed_pays(uint64_t p_key) const {
 	const MissedEntry *e = missed.getptr(p_key);
 	if (!e) {
 		return false;
 	}
 	const uint64_t bake = uint64_t(SLOT) * SLOT;
-	return e->pixels >= bake || e->pixels * FEEDBACK_KEEP >= bake * MAX(frame - e->since, uint64_t(1));
+	return e->texels >= bake || e->texels * FEEDBACK_KEEP >= bake * MAX(frame - e->since, uint64_t(1));
 }
 
 void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p_world, const Transform3D &p_camera, const Projection &p_projection, real_t p_viewport_height, real_t p_render_scale) {
@@ -544,6 +559,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 
 	LocalVector<Vector2> wants; // x priority, y index into want_keys
 	LocalVector<uint64_t> want_keys;
+	LocalVector<float> want_worth; // of the asked-for pages, which come first: what each serves, in texels of a bake a frame
 	HashSet<uint64_t> wanted; // each page once: a page the feedback asked for is not wanted again by distance
 	auto want = [&](uint64_t p_key, float p_priority) {
 		if (wanted.has(p_key)) {
@@ -579,9 +595,16 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				}
 			}
 		}
+		// Ranked by all that asks for it. Its worth counts the pixels of a missing page as _missed_add() does.
+		const auto want_asked = [&](uint64_t p_key, float p_hits, float p_next) {
+			if (!wanted.has(p_key)) {
+				want(p_key, 1.0f / (1.0f + p_hits + p_next));
+				want_worth.push_back((p_hits + p_next * float(BLEND_PIXEL_TEXELS)) * feedback_hit_pixels);
+			}
+		};
 		for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
 			const float *more = next_asks.getptr(kv.key);
-			want(kv.key, 1.0f / (1.0f + kv.value.hits + (more ? *more : 0.0f)));
+			want_asked(kv.key, kv.value.hits, more ? *more : 0.0f);
 		}
 		// The relief is read at the dice spacing (displacement_dice_rate pixels, coarser when the triangles run out), one
 		// or more levels above the page the pixel reads: the coarser pages over those from above come with them, their
@@ -599,11 +622,12 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				}
 			}
 			for (const KeyValue<uint64_t, float> &kv : parents) {
-				want(kv.key, 1.0f / (1.0f + kv.value));
+				const float *more = next_asks.getptr(kv.key);
+				want_asked(kv.key, kv.value, more ? *more : 0.0f);
 			}
 		}
 		for (const KeyValue<uint64_t, float> &kv : next_asks) {
-			want(kv.key, 1.0f / (1.0f + kv.value));
+			want_asked(kv.key, 0.0f, kv.value);
 		}
 	}
 
@@ -821,6 +845,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		if (s) {
 			slots[*s].used = frame;
 			slots[*s].priority = wants[i].x;
+			slots[*s].worth = uint32_t(wants[i].y) < want_worth.size() ? want_worth[uint32_t(wants[i].y)] : 0.0f;
 			if (feedback_active && wants[i].x <= 1.0f) {
 				slots[*s].asked = frame;
 			}
@@ -872,6 +897,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	// later, a bake a frame in a view at walking height (4090, 24 Dec 2026: 1.1 of 48 ms).
 	LocalVector<uint64_t> asked_lately; // per slot, once needed: when the page was last asked for, 0 not lately or out of view
 	bool all_asked = false;
+	place_worth = 0.0f;
 	bool full = false; // no slot for a missing page: none for any worth less either (the list is by worth)
 	for (uint32_t i = 0; i < missing.size() && baked < budget; i++) {
 		const uint64_t k = want_keys[uint32_t(missing[i].y)];
@@ -899,7 +925,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			}
 			// The page in view not asked for the longest gives way (never the coarsest level's), after those out of view
 			// or not asked for in HELD_KEEP frames, or any without page feedback: of these the least recently wanted, then
-			// the one worth the fewest pixels.
+			// the one that serves the least.
 			for (uint32_t j = 0; j < slots.size(); j++) {
 				const Slot &c = slots[j];
 				if (c.key == UINT64_MAX || (_key_level(c.key) == base && _key_side(c.key) < 0)) {
@@ -907,23 +933,29 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 				}
 				if (slot >= 0) {
 					const Slot &v = slots[slot];
-					if (asked_lately[j] != asked_lately[slot] ? asked_lately[j] > asked_lately[slot] : (c.used != v.used ? c.used > v.used : c.priority <= v.priority)) {
+					if (asked_lately[j] != asked_lately[slot]) {
+						if (asked_lately[j] > asked_lately[slot]) {
+							continue;
+						}
+					} else if (c.used != v.used ? c.used > v.used : (c.worth != v.worth ? c.worth > v.worth : c.priority <= v.priority)) {
 						continue;
 					}
 				}
 				slot = int(j);
 			}
-			// A page wanted now only for one worth clearly more (a margin against two pages trading places as the camera
-			// creeps).
-			if (slot < 0 || (slots[slot].used == frame && slots[slot].priority <= missing[i].x * 1.25f + 0.05f)) {
+			// One wanted now by distance only for one worth clearly more (a margin against two pages trading places as the
+			// camera creeps), one asked for not for the distance's sake.
+			const bool in_use = slot >= 0 && asked_lately[slot] > 0;
+			if (slot < 0 || (in_use ? missing[i].x > 1.0f : slots[slot].used == frame && slots[slot].priority <= missing[i].x * 1.25f + 0.05f)) {
 				// Every held page is worth as much: the rest wait (their pixels keep the blend per pixel). The stale
 				// pages held further down the list still bake again in place: with more pages wanted than the atlas
 				// holds, a break here left every page baked while the ground streamed in coarse never rebaked.
 				full = true;
 				continue;
 			}
-			if (asked_lately[slot] > 0) {
+			if (in_use) {
 				all_asked = true;
+				place_worth = slots[slot].worth;
 				if (missing[i].x >= 0.0f && !_missed_pays(k)) { // the coarsest level's always come
 					continue;
 				}
@@ -939,9 +971,10 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		slots[slot].key = k;
 		slots[slot].used = frame;
 		slots[slot].priority = missing[i].x >= 1e8f ? missing[i].x - 1e8f : missing[i].x; // a stale page's own
+		slots[slot].worth = uint32_t(missing[i].y) < want_worth.size() ? want_worth[uint32_t(missing[i].y)] : 0.0f;
 		slots[slot].asked = feedback_active && slots[slot].priority <= 1.0f ? frame : 0;
 		if (!asked_lately.is_empty()) {
-			asked_lately[slot] = frame; // this frame's bake: no other page takes its place at once
+			asked_lately[slot] = UINT64_MAX; // this frame's bake: no other page takes its place at once
 		}
 		slots[slot].baked = true; // in this frame's bakes, before anything draws
 		slots[slot].stale = false;

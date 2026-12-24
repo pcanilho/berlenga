@@ -742,6 +742,32 @@ log's spread and 800 places (a cell's counts Poisson, a share of the asked pages
 Pixels held: 99.99% or more in every row. Had pages out of view kept their places too, 3 to 5% of the pixels of a turning
 view would have waited for a page.
 
+#### What a trade takes away (24 Dec)
+
+The usual high view asks for more pages than the cache holds, and baked there too (0.1 to 1 page a frame, still camera). The
+price above counted only what the new page would save. What the page that makes room had saved until then was left out, so with
+two pages worth the same the one outside always paid in the end, went in, and the other started to pay: a trade for ever, a
+bake each time, and no pixel better off.
+
+Built: at every readback each waiting page's account loses what the page that would go next served in the meantime, and stops
+at zero. Two pages of a kind then never trade; one clearly worth more still comes in, after about as many frames as its gain
+needs to pay for the bake. This is the one-sided cumulative sum test (E. S. Page, Continuous Inspection Schemes, Biometrika
+1954), which finds a lasting change in a noisy count without a fixed window. A missing page's pixels read by the next coarser
+page count fifteenfold on both sides, as they did in the price: that is what they cost once the coarser page goes too.
+Between pages last asked for in the same frame the one that serves the least goes first.
+
+Simulated with the high view's spread of asks and 819 places (net_sim.py). The simulator trades more than the engine did
+before, so read the columns against each other:
+
+| Pages that leave a readback | Bakes a frame, price alone | Bakes a frame, price less what goes |
+| --- | --- | --- |
+| None, still | 13.6 | 0.33 |
+| 0.2% | 14.2 | 2.1 |
+| 1% | 14.9 | 8.2 |
+
+Pixels that run the whole blend fall from 0.21 to 0.10% (still); pixels that read the next coarser page rise from 0.33 to
+1.55%. Those are the pages of a few pixels that no longer take turns.
+
 ### Cheaper terrain hits for path-traced bounces (8 Dec)
 
 Ask (coordinator, from the register survey docs/ideas/pt-register-survey.md on the inline-shadow branch): the
