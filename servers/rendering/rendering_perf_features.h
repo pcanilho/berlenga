@@ -180,6 +180,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CUTOUT_SURFACES_SKIPPED, // Of those, drawn in the colour pass without testing the cut again.
 	PERF_GATED_SURFACES, // Opaque surfaces whose shader has an effect with regions (shader_set_region_gate()).
 	PERF_GATED_SURFACES_OFF, // Of those, drawn with at least one such effect left out.
+	PERF_NORMALS_SURFACES_COLOR, // Surfaces that the depth pass writing normals draws with their colour material (the ground from its pages).
 	PERF_CULL_RECORDS_PREPASS, // cull_records_drawn as the depth prepass had it: the colour pass draws fewer.
 	PERF_LAMP_LAYERS_TOTAL, // Lamp shadow views drawn over the run that have a kept layer.
 	PERF_LAMP_LAYERS_KEPT_TOTAL, // Of those, the layer kept: only what moves is drawn.
@@ -412,6 +413,7 @@ inline Dictionary perf_features_get() {
 		"cutout_surfaces_skipped",
 		"gated_surfaces",
 		"gated_surfaces_off",
+		"normals_surfaces_color",
 		"cull_records_prepass",
 		"lamp_layers_total",
 		"lamp_layers_kept_total",

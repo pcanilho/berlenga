@@ -2039,7 +2039,7 @@
 			<param index="1" name="material" type="RID" />
 			<param index="2" name="pick_material" type="RID" default="RID()" />
 			<description>
-				Sets a material the opaque color pass draws the instance's surfaces with, in place of their own. Their depth, shadows, material bakes and the path tracer keep their own material. Meant for a cheaper shader that gives the same picture: it has to place the vertices exactly as the instance's own material does. Until its pipelines are compiled the instance's own material is drawn. An empty [RID] removes it.
+				Sets a material the opaque color pass draws the instance's surfaces with, in place of their own. Their depth, shadows, material bakes and the path tracer keep their own material, but a depth pass that also writes normals and roughness (for ambient occlusion, reflections or GI) draws with [param material] too, unless there is a [param pick_material]. Meant for a cheaper shader that gives the same picture: it has to place the vertices exactly as the instance's own material does. Until its pipelines are compiled the instance's own material is drawn. An empty [RID] removes it.
 				With [param pick_material], [param material] draws only the pixels [param pick_material] does not discard, and the instance's own material draws the rest. The pick is a depth-only draw that marks the highest bit of the stencil buffer. In a view with a depth prepass off, or with any material that uses the stencil, the instance's own material draws everything.
 				[b]Note:[/b] Only used by the Forward+ renderer, for opaque materials.
 			</description>

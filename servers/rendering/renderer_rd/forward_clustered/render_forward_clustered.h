@@ -645,6 +645,7 @@ protected:
 		bool used_depth_first = false; // The opaque list holds a surface with GeometryInstanceSurfaceDataCache::depth_first.
 		bool used_stencil = false; // by any surface in the camera's lists
 		uint32_t color_splits = 0; // surfaces in the opaque list that share their pixels between two materials
+		uint32_t color_wholes = 0; // those that instance_geometry_set_color_material()'s draws whole
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -874,6 +875,9 @@ protected:
 		SceneShaderForwardClustered::MaterialData *get_color_material() const { return color_ready ? color_material : material; }
 		SceneShaderForwardClustered::ShaderData *get_color_shader() const { return color_ready ? color_material->shader_data : shader; }
 		RID get_color_uniform_set() const { return color_ready ? color_material->uniform_set : material_uniform_set; }
+		// It draws every pixel of the surface: a depth pass that writes normals and roughness takes them from it too. A split
+		// is decided per pixel after that pass, which then keeps the surface's own material.
+		bool is_color_whole() const { return color_ready && !pick_material; }
 
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
@@ -1066,7 +1070,8 @@ protected:
 		bool can_use_lightmap = false;
 		bool uses_oit = false; // blend_oit: drawn in the weighted blended OIT pass.
 		bool uses_screen_texture = false; // Drawn depth-only with its own material by the refraction second layer.
-		bool color_only = false; // color_material: no other pass draws it.
+		bool color_only = false; // color_material: no other pass draws it, but for color_normals.
+		bool color_normals = false; // with color_only: the depth pass that writes normals and roughness draws it (is_color_whole()).
 		SceneShaderForwardClustered::ShaderData::ColorSplit color_split = SceneShaderForwardClustered::ShaderData::COLOR_SPLIT_NONE; // with color_only
 	};
 
