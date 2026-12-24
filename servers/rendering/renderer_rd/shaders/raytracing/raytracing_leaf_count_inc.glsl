@@ -17,6 +17,8 @@
 #define RT_LEAF_COUNT_SUN_PROBES 11u // Those that only look for water, where none was found (caustics_by_need).
 #define RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT 12u // Photons not sent, for the same reason.
 #define RT_LEAF_COUNT_SUN_PHOTONS_WET 13u // Photons and probes that entered water.
+#define RT_LEAF_COUNT_MOTION_HITS 14u // Hits that ask where their point was last frame (camera hits, guide rays).
+#define RT_LEAF_COUNT_MOTION_LOOKUPS 15u // Times it was worked out: one a hit with hit_motion_once.
 
 #ifdef RT_LEAF_COUNT
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {

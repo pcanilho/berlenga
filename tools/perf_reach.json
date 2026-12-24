@@ -481,6 +481,9 @@
 	"rendering/pathtracing/hair": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/hit_motion_once": {
+		"uncounted": "compiled into every hit shader: BERLENGA_PT_LEAF_COUNT prints RT_HIT_MOTION_COUNT"
+	},
 	"rendering/pathtracing/ignore_raster_only_discards": {
 		"valley_pt": {
 			"rt_materials_discard_solid": 1
