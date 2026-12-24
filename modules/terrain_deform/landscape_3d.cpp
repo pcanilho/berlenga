@@ -27,6 +27,7 @@
 #include "core/math/geometry_2d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/object/script_instance.h"
 #include "core/os/os.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/sort_array.h"
@@ -5856,6 +5857,16 @@ void Landscape3D::set_source(const NodePath &p_path) {
 	}
 }
 
+void Landscape3D::set_height_image(const Ref<Image> &p_image) {
+	if (height_image == p_image) {
+		return;
+	}
+	height_image = p_image;
+	if (is_inside_tree() && source.is_empty()) {
+		_auto_connect();
+	}
+}
+
 void Landscape3D::set_auto_rebuild(bool p_enable) {
 	if (auto_rebuild == p_enable) {
 		return;
@@ -5866,33 +5877,91 @@ void Landscape3D::set_auto_rebuild(bool p_enable) {
 	}
 }
 
-// Follows the source generator's "generated", and queues a rebuild when it already has a result and nothing is drawn.
+// Follows the source's "generated" (a TerrainGenerator3D's, or a script's own signal of that name), and queues the first
+// build when there are heights and nothing is drawn.
 void Landscape3D::_auto_connect() {
 	_auto_disconnect();
+	update_configuration_warnings();
 	if (!auto_rebuild || !is_inside_tree()) {
 		return;
 	}
-	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(source.is_empty() ? nullptr : get_node_or_null(source));
-	if (!gen) {
-		return;
+	Node *src = source.is_empty() ? nullptr : get_node_or_null(source);
+	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src);
+	if (src && (gen || src->has_signal(SNAME("generated")))) {
+		src->connect(SNAME("generated"), callable_mp(this, &Landscape3D::_on_source_generated));
+		auto_source = src->get_instance_id();
 	}
-	gen->connect(SNAME("generated"), callable_mp(this, &Landscape3D::_on_source_generated));
-	gen->update_configuration_warnings(); // drawn now: no terrain node needed
-	auto_source = gen->get_instance_id();
-	if (gen->has_result() && chunks.is_empty()) {
-		_on_source_generated();
+	if (gen) {
+		gen->update_configuration_warnings(); // drawn now: no terrain node needed
+		if (gen->has_result() && chunks.is_empty()) {
+			_on_source_generated();
+		}
+	} else if ((src || height_image.is_valid()) && chunks.is_empty()) {
+		// Later, as the source's script may still fill its heights in _ready().
+		WorldProgress::call_soon(callable_mp(this, &Landscape3D::_auto_first_build));
 	}
 }
 
 void Landscape3D::_auto_disconnect() {
-	if (TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(auto_source))) {
+	if (Object *src = ObjectDB::get_instance(auto_source)) {
 		const Callable cb = callable_mp(this, &Landscape3D::_on_source_generated);
-		if (gen->is_connected(SNAME("generated"), cb)) {
-			gen->disconnect(SNAME("generated"), cb);
-			gen->update_configuration_warnings();
+		if (src->is_connected(SNAME("generated"), cb)) {
+			src->disconnect(SNAME("generated"), cb);
+			if (TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src)) {
+				gen->update_configuration_warnings();
+			}
 		}
 	}
 	auto_source = ObjectID();
+}
+
+// The first build from heights that no generator announces: any node with sample_heights(), or height_image. A source
+// with has_result() is waited for until it says so (its "generated" then builds).
+void Landscape3D::_auto_first_build() {
+	if (rebuild_pending || !auto_rebuild || !is_inside_tree() || !chunks.is_empty()) {
+		return; // built by a script meanwhile, or no longer wanted
+	}
+	if (!source.is_empty()) {
+		Node *src = get_node_or_null(source);
+		if (!src || Object::cast_to<TerrainGenerator3D>(src) || !_can_sample(src)) {
+			return; // the configuration warnings say so
+		}
+		if (src->has_method(SNAME("has_result")) && !bool(src->call(SNAME("has_result")))) {
+			return;
+		}
+	} else if (height_image.is_null() || height_image->is_empty()) {
+		return;
+	}
+	rebuild_pending = true;
+	_auto_rebuild();
+}
+
+// Whether a node can be asked for heights now: in the editor a script without @tool has the method but does not run.
+bool Landscape3D::_can_sample(const Node *p_source) {
+	const ScriptInstance *script = p_source->get_script_instance();
+	return p_source->has_method(SNAME("sample_heights")) && !(script && script->is_placeholder());
+}
+
+PackedStringArray Landscape3D::get_configuration_warnings() const {
+	PackedStringArray warnings = Node3D::get_configuration_warnings();
+	if (!is_inside_tree()) {
+		return warnings;
+	}
+	if (source.is_empty()) {
+		if (height_image.is_null() || height_image->is_empty()) {
+			warnings.push_back(RTR("There are no heights to draw: set source to a TerrainGenerator3D or another node with sample_heights(), or set height_image."));
+		}
+		return warnings;
+	}
+	const Node *src = get_node_or_null(source);
+	if (!src) {
+		warnings.push_back(RTR("The source node was not found."));
+	} else if (!src->has_method(SNAME("sample_heights"))) {
+		warnings.push_back(RTR("The source has no sample_heights(origin, spacing, size), so there are no heights to draw. Use a TerrainGenerator3D, or a script with that method."));
+	} else if (!_can_sample(src)) {
+		warnings.push_back(RTR("The source's script does not run in the editor, so the ground only shows in the running game. Add @tool to that script to see it here."));
+	}
+	return warnings;
 }
 
 void Landscape3D::_on_source_generated() {
@@ -7828,7 +7897,7 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_aabb"), &Landscape3D::get_aabb);
 	ClassDB::bind_method(D_METHOD("get_stats"), &Landscape3D::get_stats);
 
-	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "TerrainGenerator3D"), "set_source", "get_source");
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Node"), "set_source", "get_source");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_rebuild"), "set_auto_rebuild", "is_auto_rebuild");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "rebuild_button", PROPERTY_HINT_TOOL_BUTTON, "Rebuild,Reload", PROPERTY_USAGE_EDITOR), "", "get_rebuild_button");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "height_image", PROPERTY_HINT_RESOURCE_TYPE, "Image"), "set_height_image", "get_height_image");

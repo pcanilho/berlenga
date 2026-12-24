@@ -44,6 +44,9 @@ Built:
 - `Landscape3D.auto_rebuild` (on): rebuilds once its generator source has a result and each time it generates again
   (a script's own `rebuild()` first cancels the deferred one); a TerrainMaterial3D material is pointed at that
   generator (`use_generator`, new `get_generator`). Rebuild button.
+  A source that is not a generator (a script with `sample_heights()`), or `height_image` alone, builds once as the scene
+  starts and again at the source's own `generated` signal, if it has one (24 Dec). Checked by
+  `docs/bench/landscape_edits/plain_source_test.gd`. In the editor such a script needs `@tool`; the node warns if not.
 - `TerrainDataMap3D`: with `bake_on_ready` and a generator as height source, bakes once the generator has a result and
   again each time it generates, in the editor too. A queued bake is skipped when a script baked in the meantime.
 - `editor_preview` (on) on VegetationField3D (Populate and Clear buttons), GrassField3D and RockField3D (Rebuild
