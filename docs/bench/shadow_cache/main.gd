@@ -35,6 +35,8 @@ extends Node3D
 #                       updated always. The main view draws as few shadow objects as without it, and with `world` and `same`
 #                       the same shots
 #     --beside-to=F     it goes at frame F (0, never)
+#     --beside-jump=1   `same`: its camera jumps 30 m on every frame, so that it draws all its cascades on each (0)
+#     --second-sun=1    a second sun, which `same` does not see: the two views place their cascades differently (0)
 #     --splits=N        1, 2 or 4 cascades (4), --shadow-max=M (300), --size=N directional shadow size (4096)
 #     --rigged=N        rigged hazels (TreeGenerator, TreeWind3D bones) in --rigged-cells=C MultiMeshes over
 #                       --rigged-span=M metres round the start (0, 16, 2000), in a --rigged-wind=U m/s wind (10); their
@@ -42,6 +44,8 @@ extends Node3D
 #                       --tree-bound=0 clears it every frame (always moving casters, as before the bound)
 #   With the engine's --gpu-profile, per-pass GPU times each frame. The log ends with
 #   RESULT frame_ms=... and SHADOWS objects=... primitives=... draw_calls=... objects_p95=... objects_max=... (means over the frames after 100: casters count as moving for 90 frames after they are placed).
+
+const SECOND_SUN_LAYER := 1 << 1
 
 var args := {}
 var cam: Camera3D
@@ -54,6 +58,7 @@ var mm: MultiMesh
 var placed := 0
 var other_view: SubViewport # --other-view
 var beside: Node # --beside
+var jumping: Camera3D # --beside-jump
 var frame := 0
 var sums := [0.0, 0.0, 0.0]
 var counted := 0
@@ -122,6 +127,14 @@ func _build() -> void:
 	sun.directional_shadow_max_distance = float(args.get("shadow-max", "300"))
 	sun.rotation_degrees = Vector3(-38.0, 30.0, 0.0)
 	add_child(sun)
+	if int(args.get("second-sun", "0")) != 0:
+		var second := DirectionalLight3D.new()
+		second.shadow_enabled = true
+		second.light_energy = 0.4
+		second.directional_shadow_max_distance = sun.directional_shadow_max_distance
+		second.rotation_degrees = Vector3(-50.0, -60.0, 0.0)
+		second.layers = SECOND_SUN_LAYER
+		add_child(second)
 
 	var ground_mat := StandardMaterial3D.new()
 	ground_mat.albedo_color = Color(0.45, 0.42, 0.36)
@@ -324,7 +337,10 @@ func _build_beside(p_kind: String) -> void:
 		var camera := Camera3D.new()
 		camera.position = Vector3(0.0, 3.0, 0.0)
 		camera.rotation_degrees = Vector3(-10.0, 180.0, 0.0)
+		camera.cull_mask &= ~SECOND_SUN_LAYER
 		beside.add_child(camera)
+		if int(args.get("beside-jump", "0")) != 0:
+			jumping = camera
 		add_child(beside)
 	beside.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 
@@ -333,6 +349,9 @@ func _process(_delta: float) -> void:
 	if beside and frame > 0 and frame == int(args.get("beside-to", "0")):
 		beside.queue_free()
 		beside = null
+		jumping = null
+	if jumping:
+		jumping.position.x = 30.0 * (frame % 2)
 	if other_view:
 		var other := frame % 4 == int(args["other-view"])
 		other_view.render_target_update_mode = SubViewport.UPDATE_ONCE if other else SubViewport.UPDATE_DISABLED

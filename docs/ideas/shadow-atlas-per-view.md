@@ -22,8 +22,10 @@ So the established answer is state per view. Without pages, the pool is a set of
 - `ShadowViewSlots` (servers/rendering/storage) gives each viewport a slot when it first draws a sun with shadows, and takes it
   back after 60 frames without a draw. Eight slots, and slot 0, which is shared: by reflection probes, and by viewports
   when all eight are held. In the shared one the old rule holds: what another view has drawn over is drawn again.
-- A slot has an atlas (made at its first draw, freed with the slot), and each light has its kept cascades, its still layers
-  and its cascades' turns by measured cost per slot.
+- A slot has an atlas (made at its first draw, freed with the slot), and each light has its kept cascades, their places in the
+  atlas, its still layers and its cascades' turns by measured cost per slot. The places differ between views that see a
+  different number of suns: with one place for a light, the main view read its kept cascades where the other view had put its own
+  (found in review; `--second-sun=1 --beside=same --beside-jump=1`, up to 4,414 of 57,600 pixels on Mobile, now none).
 - Reflection probes no longer use still layers: each face looks another way, so each threw the last one's layer away, and the
   main view's too.
 - Compatibility keeps its single atlas.

@@ -104,7 +104,6 @@ private:
 			float bias_scale = 0.0;
 			float shadow_texel_size = 0.0;
 			float range_begin = 0.0;
-			Rect2 atlas_rect;
 			Vector2 uv_scale;
 		};
 
@@ -129,6 +128,9 @@ private:
 		uint32_t light_directional_index = 0;
 
 		Rect2 directional_rect;
+		// Where its cascades lie in each view's atlas. A cascade kept for a view stays where it was drawn, whatever number of
+		// suns another view sees.
+		Rect2 cascade_rects[ShadowViewSlots::MAX][RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
 
 		HashSet<RID> shadow_atlases; //shadow atlases where this light is registered
 
@@ -916,12 +918,12 @@ public:
 
 	_FORCE_INLINE_ void light_instance_set_directional_shadow_atlas_rect(RID p_light_instance, int p_index, const Rect2 p_atlas_rect) {
 		LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
-		li->shadow_transform[p_index].atlas_rect = p_atlas_rect;
+		li->cascade_rects[directional_shadow.view][p_index] = p_atlas_rect;
 	}
 
 	_FORCE_INLINE_ Rect2 light_instance_get_directional_shadow_atlas_rect(RID p_light_instance, int p_index) {
 		LightInstance *li = light_instance_owner.get_or_null(p_light_instance);
-		return li->shadow_transform[p_index].atlas_rect;
+		return li->cascade_rects[directional_shadow.view][p_index];
 	}
 
 	_FORCE_INLINE_ float light_instance_get_directional_shadow_split(RID p_light_instance, int p_index) {
