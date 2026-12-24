@@ -24382,6 +24382,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						// A shrub's flowers and pods (sized negative) thin stochastically as leaves do,
 						// survivors grown about their base by 1/sqrt(keep) (Cook et al. 2007); the other
 						// parts before big_end stay whole, those after it are LOD 0 only.
+						const int full = b.indices.size();
 						// Each kind of flower or pod (told by its triangle count) in its fewest faces once that moves it by no more than
 						// the level's error, measured on a sample.
 						Builder simple;
@@ -24397,7 +24398,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 							}
 						}
 						LocalVector<TreeLod> levels;
-						const int full = b.indices.size();
+						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
 							levels.push_back(level);
 						}
 						HashMap<int, float> simple_from;
@@ -24424,7 +24425,6 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 							levels.insert(at, own);
 						}
 						for (const TreeLod &level : levels) {
-						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
 							const float grow = 1.0f / Math::sqrt(level.keep);
 							PackedInt32Array idx;
 							for (uint32_t i = 0; i < part_count; i++) {
@@ -24441,6 +24441,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 								const float u = float((uint32_t(i) * 2654435761u) >> 8) / 16777216.0f;
 								if (u >= level.keep) {
 									continue;
+								}
 								const float *from = simple_from.getptr(pt.y);
 								const bool simpler = from && *from <= level.error;
 								if (!simpler && level.keep >= 1.0f) {
@@ -24451,7 +24452,6 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 								}
 								const Builder &src = simpler ? simple : b;
 								const Vector4i sp = simpler ? simple.parts[i] : pt;
-								}
 								const int v0 = b.verts.size();
 								const Vector3 pivot = b.verts[pt.z];
 								for (int v = 0; v < sp.w; v++) {
