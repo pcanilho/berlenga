@@ -1851,6 +1851,17 @@ void CaveNetwork3D::_gather(const AABB &p_box, FieldSource &r_src) const {
 	}
 }
 
+// The heights' normal over half a metre to each side. An entrance by the edge of the world reaches past it, where the
+// generator has no heights (NaN): the edge's go on there.
+static Vector3 cn_ground_normal(const TerrainGenerator3D *p_gen, const Vector3 &p) {
+	const Rect2 world = p_gen->get_result_rect();
+	const real_t e = 0.5;
+	auto height = [&](real_t p_x, real_t p_z) {
+		return p_gen->get_height(Vector3(CLAMP(p_x, world.position.x, world.get_end().x), p.y, CLAMP(p_z, world.position.y, world.get_end().y)));
+	};
+	return Vector3(height(p.x - e, p.z) - height(p.x + e, p.z), 2.0 * e, height(p.x, p.z - e) - height(p.x, p.z + e)).normalized();
+}
+
 // Surface nets (Gibson 1998, as in Lysenko's and Bartholomew's naive surface nets): the field at the corners of a
 // grid of mesh_cell, one vertex per cell the surface crosses (the mean of its edge crossings), one quad per grid edge
 // it crosses joining the four cells round that edge. Each chunk owns the edges that start inside it and samples one
@@ -2063,9 +2074,7 @@ void CaveNetwork3D::_mesh_chunk(const Vector3i &p_key, Chunk &r_chunk, real_t p_
 				continue;
 			}
 			const Vector3 &v = verts[i];
-			const real_t ge = 0.5;
-			const Vector3 gn = Vector3(gen->get_height(v - Vector3(ge, 0, 0)) - gen->get_height(v + Vector3(ge, 0, 0)), 2.0 * ge, gen->get_height(v - Vector3(0, 0, ge)) - gen->get_height(v + Vector3(0, 0, ge))).normalized();
-			verts[i] -= gn * (0.04 * (1.0 - Math::smoothstep(real_t(1.5), real_t(2.0), e)));
+			verts[i] -= cn_ground_normal(gen, v) * (0.04 * (1.0 - Math::smoothstep(real_t(1.5), real_t(2.0), e)));
 		}
 	}
 	// Quads on the edges this chunk owns (start sample in 0..N-1 on all three axes; a refined chunk also the P - 1
@@ -2150,10 +2159,8 @@ void CaveNetwork3D::_mesh_chunk(const Vector3i &p_key, Chunk &r_chunk, real_t p_
 						// normal from the heights, they showed as dark ragged flaps along an arch's edge against the
 						// sky. They are wall, so they take the wall's material.
 						const Vector3 qc = (verts[vi[0]] + verts[vi[1]] + verts[vi[2]] + verts[vi[3]]) * 0.25f;
-						const real_t ge = 0.5;
-						const Vector3 gnq = Vector3(gen->get_height(qc - Vector3(ge, 0, 0)) - gen->get_height(qc + Vector3(ge, 0, 0)), 2.0 * ge, gen->get_height(qc - Vector3(0, 0, ge)) - gen->get_height(qc + Vector3(0, 0, ge))).normalized();
 						const Vector3 outq = -(nq.dot(into) < 0.0f ? -nq : nq).normalized();
-						if (outq.dot(gnq) < 0.6f) {
+						if (outq.dot(cn_ground_normal(gen, qc)) < 0.6f) {
 							is_ground = false;
 						}
 					}
