@@ -221,7 +221,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_BUDGET_INSTANCES, // Instances in the ray list, for the captures' memory budget,
 	PERF_RT_BUDGET_WEIGHED, // and those it had to look into: the rest have nothing to capture, or rest anyway.
 	PERF_RT_BUDGET_WHOLE, // Frames that had to look again, into every one, over the run.
-	PERF_RT_CAGES_ASKED, // Instances asked for cage corners to capture: those the budget listed, or all of them.
+	PERF_RT_CAGES_ASKED, // Instances asked for cage corners to capture, in the last view drawn: those the budget listed, or all of them.
 	PERF_RT_CAGES_CAPTURED, // Surfaces whose corners were captured.
 	PERF_SCREEN_READERS, // Surfaces that read the screen (water, glass) tested against the camera's depth.
 	PERF_SCREEN_READERS_DRAWN, // Of those, some pixel sees and so drawn.
