@@ -51,7 +51,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CULL_UNCUT, // MultiMesh draws too light for a job, or past its buffers.
 	PERF_CLUSTER_JOBS,
 	PERF_CLUSTER_JOBS_ALONE, // Dispatches for one of them alone, over all runs: 0 with cluster_culling_batched.
-	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, in the last batched run (the colour pass's).
+	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, over the frame's batched runs.
 	PERF_CLUSTER_PAIRS_TESTED, // Of those, given a thread: the copies the instance cull kept. Read back, in 64s.
 	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases.
 	PERF_PARTS_DRAWN, // Of those, drawn.
@@ -82,6 +82,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_CULL = 1,
 	PERF_READBACK_RADIANCE = 2,
 	PERF_READBACK_PARTS = 4,
+	PERF_READBACK_CLUSTERS = 8,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -147,6 +148,6 @@ inline Dictionary perf_features_get() {
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_CLUSTERS, std::memory_order_relaxed);
 	return counters;
 }

@@ -4303,11 +4303,11 @@ void RenderForwardClustered::_mm_cull_perf_features() {
 	perf_feature_set(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs);
 	if (c.jobs_dispatched > 0 && perf_feature_take_readback(PERF_READBACK_CULL)) {
 		RD::get_singleton()->buffer_get_data_async(c.counter_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_counts_read), 0, c.jobs_dispatched * MM_CULL_MAX_BANDS * sizeof(uint32_t));
-		if (c.cluster_pairs > 0) {
-			RD::get_singleton()->buffer_get_data_async(c.cluster_batch_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_cluster_batch_read), 0, MultiMeshCull::CLUSTER_BATCH_HEADER_BYTES);
-		} else {
-			perf_feature_set(PERF_CLUSTER_PAIRS_TESTED, 0);
-		}
+	}
+	if (c.cluster_pairs == 0) {
+		perf_feature_set(PERF_CLUSTER_PAIRS_TESTED, 0);
+	} else if (perf_feature_take_readback(PERF_READBACK_CLUSTERS)) { // Not with the instance jobs': lone meshes have none.
+		RD::get_singleton()->buffer_get_data_async(c.cluster_batch_buffer, callable_mp_static(&RenderForwardClustered::_mm_cull_cluster_batch_read), 0, MultiMeshCull::CLUSTER_BATCH_HEADER_BYTES);
 	}
 }
 
@@ -4322,7 +4322,7 @@ void RenderForwardClustered::_mm_cull_counts_read(const Vector<uint8_t> &p_data)
 
 void RenderForwardClustered::_mm_cull_cluster_batch_read(const Vector<uint8_t> &p_data) {
 	if (p_data.size() >= int64_t(MultiMeshCull::CLUSTER_BATCH_HEADER_BYTES)) {
-		perf_feature_set(PERF_CLUSTER_PAIRS_TESTED, int64_t(reinterpret_cast<const uint32_t *>(p_data.ptr())[3]) * 64); // multimesh_cull.glsl's ClusterBatch
+		perf_feature_set(PERF_CLUSTER_PAIRS_TESTED, int64_t(reinterpret_cast<const uint32_t *>(p_data.ptr())[4]) * 64); // multimesh_cull.glsl's ClusterBatch.frame_groups
 	}
 }
 
@@ -6138,7 +6138,7 @@ void RenderForwardClustered::_mm_cluster_prepare(uint32_t p_from, bool p_occlusi
 	r_run.first_entry = c.cluster_batch_used;
 	r_run.entry_count = c.cluster_batch_entries.size();
 	r_run.fill_groups = fill_groups;
-	c.cluster_pairs = pairs;
+	c.cluster_pairs += pairs;
 	rd->buffer_update(c.cluster_batch_buffer, MultiMeshCull::CLUSTER_BATCH_HEADER_BYTES + c.cluster_batch_used * sizeof(MultiMeshCull::ClusterBatchEntry), c.cluster_batch_entries.size() * sizeof(MultiMeshCull::ClusterBatchEntry), c.cluster_batch_entries.ptr());
 	c.cluster_batch_used += c.cluster_batch_entries.size();
 }

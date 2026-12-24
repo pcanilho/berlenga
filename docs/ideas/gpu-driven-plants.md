@@ -820,7 +820,7 @@ own lists hold the copies that are left, so what was missing is the dispatch ove
 - Setting `rendering/gpu_driven/cluster_culling_batched` (every frame, on). Without buffer device addresses: as before.
 - Reach on the valley floor, default settings: all 275 cluster jobs in the batches, none alone; 23,345,249 pairs of the camera's
   become 248,156, and the clusters kept (272,974) and drawn (137,661) are the same. `get_perf_feature_counters()` has
-  `cluster_jobs_alone`, `cluster_pairs` and `cluster_pairs_tested` for the colour pass's run.
+  `cluster_jobs_alone`, `cluster_pairs` and `cluster_pairs_tested` summed over the frame's runs.
 - Not timed on a graphics card yet. No tree over the groups of a hierarchy: with the dropped copies gone, a run tests 250,000 pairs.
 
 ### Draw blocks: per-tile slot ranges (built, 9 Dec)

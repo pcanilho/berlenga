@@ -1669,7 +1669,7 @@ protected:
 			uint32_t pad[3];
 		};
 		static_assert(sizeof(ClusterBatchEntry) == 48);
-		static constexpr uint32_t CLUSTER_BATCH_HEADER_BYTES = 16;
+		static constexpr uint32_t CLUSTER_BATCH_HEADER_BYTES = 32;
 		RID pipeline_cluster_setup; // these three invalid without buffer device addresses
 		RID pipeline_cluster_batched;
 		RID pipeline_cluster_fill_batched;

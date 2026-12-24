@@ -270,6 +270,10 @@ struct ClusterBatchEntry {
 layout(set = 0, binding = 11, std430) restrict buffer ClusterBatch {
 	uint args[3]; // the indirect dispatch of MODE_CLUSTER
 	uint groups; // its workgroups in use
+	uint frame_groups; // the same, summed over the frame's runs, for the performance counters
+	uint pad0;
+	uint pad1;
+	uint pad2;
 	ClusterBatchEntry entries[];
 }
 cluster_batch;
@@ -930,6 +934,7 @@ void main() {
 		cluster_batch.args[1] = (total + CLUSTER_BATCH_ROW - 1u) / CLUSTER_BATCH_ROW;
 		cluster_batch.args[2] = min(total, 1u);
 		cluster_batch.groups = total;
+		cluster_batch.frame_groups = total + (params.job == 0u ? 0u : cluster_batch.frame_groups); // Entry 0 is the first run's.
 	}
 #elif defined(MODE_CLUSTER)
 #ifdef MM_CLUSTER_BATCHED
