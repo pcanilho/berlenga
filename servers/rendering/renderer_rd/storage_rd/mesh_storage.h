@@ -80,6 +80,15 @@ public:
 	// cluster c's are override_positions[3 * (cluster_position_first[c] + i)] for its i-th local vertex, numbered in
 	// first use by its indices, unless cluster_position_first[c] is INVALID_POSITIONS (or the vector is empty), when it
 	// reads the mesh's positions.
+	// What a mesh declares its shader's motion by (mesh_set_motion_bounds()): its custom AABB then holds every pose at any
+	// distance, so a cull adds no margin of its own.
+	struct MotionBounds {
+		AABB near_aabb; // Every pose nearer than near_distance to the main camera, where nothing has grown yet.
+		float near_distance = 0.0f;
+		float displacement = -1.0f; // The most one vertex moves, in the mesh's units. Negative: not declared.
+		Vector2 lift; // How far a whole copy may sit above and below where it is placed, in world units along Y.
+	};
+
 	// Leaf cards a mesh's shader shrinks out with distance (mesh_set_cluster_foliage_cards()): card triangles carry
 	// CUSTOM0 = (pivot, card length in mm + rank in [0, 1)), and a card is gone where its length x reach / rank is
 	// nearer than the camera; cards of rank min_rank or less never go. reach 0: no cards.
@@ -341,6 +350,7 @@ private:
 		// Foliage hierarchies for the geometry pages only (mesh_set_cluster_foliage()).
 		bool cluster_foliage = false;
 		ClusterCards cluster_cards; // mesh_set_cluster_foliage_cards()
+		MotionBounds motion_bounds; // mesh_set_motion_bounds()
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
 
@@ -759,6 +769,9 @@ public:
 	static void group_rt_bone_parts(const uint8_t *p_skin, uint32_t p_skin_stride, bool p_eight_weights, const uint8_t *p_indices, uint32_t p_index_count, bool p_index_16, Vector<uint8_t> &r_indices, LocalVector<Vector3i> &r_parts);
 	virtual void mesh_set_cluster_foliage(RID p_mesh, bool p_enable) override;
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) override;
+	virtual void mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) override;
+	// Null: the mesh declares none, and its custom AABB may leave some of its shader's motion out.
+	const MotionBounds *mesh_get_motion_bounds(RID p_mesh) const;
 	virtual void mesh_surface_set_lod_drop_distances(RID p_mesh, int p_surface, const Vector<Vector3> &p_levels) override;
 	virtual PackedStringArray mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) override;
 

@@ -1014,6 +1014,7 @@ private:
 	void _lazy_near_free(LazyNear &p_cell);
 	static void _fill_cell(const Ref<MultiMesh> &p_mm, const Ref<Mesh> &p_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs);
 	static AABB _rest_aabb(const Ref<Mesh> &p_mesh);
+	static void _declare_near_poses(const Ref<Mesh> &p_mesh, const Color &p_custom);
 	static void _declare_vertex_bound(const Ref<Mesh> &p_mesh);
 	bool impostors_traced = false;
 	double impostor_check = 0.0;

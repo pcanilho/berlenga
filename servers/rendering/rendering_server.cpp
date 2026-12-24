@@ -2401,6 +2401,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_lod", "mesh", "enable"), &RenderingServer::mesh_set_cluster_lod);
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_foliage", "mesh", "enable"), &RenderingServer::mesh_set_cluster_foliage);
 	ClassDB::bind_method(D_METHOD("mesh_set_cluster_foliage_cards", "mesh", "reach", "min_rank"), &RenderingServer::mesh_set_cluster_foliage_cards);
+	ClassDB::bind_method(D_METHOD("mesh_set_motion_bounds", "mesh", "near_aabb", "near_distance", "displacement", "lift"), &RenderingServer::mesh_set_motion_bounds, DEFVAL(Vector2()));
 	ClassDB::bind_method(D_METHOD("mesh_surface_set_lod_drop_distances", "mesh", "surface", "levels"), &RenderingServer::mesh_surface_set_lod_drop_distances);
 	ClassDB::bind_method(D_METHOD("mesh_get_custom_aabb", "mesh"), &RenderingServer::mesh_get_custom_aabb);
 	ClassDB::bind_method(D_METHOD("mesh_surface_remove", "mesh", "surface"), &RenderingServer::mesh_surface_remove);

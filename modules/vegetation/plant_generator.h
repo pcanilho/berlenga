@@ -60,6 +60,14 @@ public:
 	// Works out what both bounds need of the mesh and keeps it as its metadata, so they never read the mesh back from
 	// the GPU: from its surfaces' arrays while the caller still has them, else from one read here.
 	static void prime_sway(const Ref<Mesh> &p_mesh, const TypedArray<Array> *p_arrays = nullptr);
+	// The boxes get_pose_aabb() answers from, from its surfaces' arrays (prime_sway() calls it) or its shadow mesh's, added
+	// to what the mesh has.
+	static void prime_pose_boxes(const Ref<Mesh> &p_mesh, const TypedArray<Array> &p_arrays);
+	static AABB get_pose_aabb(const Ref<Mesh> &p_mesh, float p_distance = -1.0f);
+	// How far the plant shader follows heaved and dented ground, in metres (plant_pose()): GroundSurface3D's deepest mud,
+	// and a higher rim than a wheel or a dig throws up. The culling boxes allow for the same.
+	static constexpr float GROUND_LIFT = 0.5f;
+	static constexpr float GROUND_SINK = 3.0f;
 	// Streamed pages for a plant mesh (geometry streaming on): its foliage hierarchy, with the leaf cards kept out of
 	// the simplification and dropped by the card reduction's own rule while the material runs it.
 	static void set_cluster_foliage(const Ref<Mesh> &p_mesh);

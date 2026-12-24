@@ -75,9 +75,11 @@ shared uint order_live[64];
 struct Job {
 	vec4 node[3]; // The drawing instance's transform, rows of a 3x4.
 	vec4 aabb_position; // The mesh's box; w: margin added to each side, in world units.
-	vec4 aabb_size;
+	vec4 aabb_size; // w: how far above its place a record may sit, in world units.
 	vec4 lod_position; // The mesh's box without its motion: a record's level of detail is measured to it.
 	vec4 lod_size;
+	vec4 near_position; // The box a record nearer to lod_eye than w is culled by (no far growth in it). w 0: none.
+	vec4 near_size; // w: how far below it.
 	vec4 planes[6]; // xyz: outward normal, w: d (outside where dot(n, p) > d).
 	uint count;
 	uint stride; // vec4s per record
@@ -518,10 +520,13 @@ void main() {
 	mat4 m = node * rec;
 
 	// The box in world space (Arvo 1990): centre moved, half extents through |M|.
-	vec3 half_size = j.aabb_size.xyz * 0.5;
-	vec3 centre = (m * vec4(j.aabb_position.xyz + half_size, 1.0)).xyz;
+	const bool is_near = distance(m[3].xyz, j.lod_eye.xyz) < j.near_position.w;
+	vec3 half_size = (is_near ? j.near_size.xyz : j.aabb_size.xyz) * 0.5;
+	vec3 centre = (m * vec4((is_near ? j.near_position.xyz : j.aabb_position.xyz) + half_size, 1.0)).xyz;
 	mat3 am = mat3(abs(m[0].xyz), abs(m[1].xyz), abs(m[2].xyz));
 	vec3 extent = am * half_size + vec3(j.aabb_position.w);
+	centre.y += (j.aabb_size.w - j.near_size.w) * 0.5; // On ground that heaved or sank.
+	extent.y += (j.aabb_size.w + j.near_size.w) * 0.5;
 
 	const uint view_count = j.views == 0u ? 1u : ((j.views >> 24u) & 0xFu);
 	for (uint view = 0u; view < view_count; view++) {
