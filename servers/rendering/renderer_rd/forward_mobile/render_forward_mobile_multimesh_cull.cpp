@@ -724,12 +724,15 @@ uint32_t RenderForwardMobile::_cluster_element(const GeometryInstanceSurfaceData
 	// How far vertex() may carry a vertex past its cluster's rest bounds: as the MultiMesh cull grows its boxes.
 	const bool moves = shader->uses_vertex || shader->writes_modelview_or_projection;
 	float margin = 0.0f;
+	bool guessed = false;
 	if (moves) {
 		const RID mesh = inst->data->base;
 		const RendererRD::MeshStorage::MotionBounds *declared = inst->motion_bound >= 0.0f ? mesh_storage->mesh_get_motion_bounds(mesh) : nullptr; // By the mesh and for this instance's materials.
 		margin = (declared ? declared->displacement : 0.33f * float(mesh_storage->mesh_get_aabb(mesh, RID()).get_longest_axis_size())) * inst->lod_model_scale;
 		margin = MAX(margin, MAX(inst->motion_bound, mesh_storage->instance_get_declared_reach(mesh, false, inst->data->aabb, inst->transform)));
+		margin += declared ? MAX(declared->lift.x, declared->lift.y) : 0.0f;
+		guessed = !declared;
 	}
 	const bool lod = !moves || mesh_storage->mesh_surface_cluster_lod_holds(drawn);
-	return cluster_compact->add(drawn, p_lod_index, inst->transform, margin, shader->cull_mode == RSE::CULL_MODE_BACK && !inst->mirror, lod, inst->lod_bias);
+	return cluster_compact->add(drawn, p_lod_index, inst->transform, margin, guessed, shader->cull_mode == RSE::CULL_MODE_BACK && !inst->mirror, lod, inst->lod_bias);
 }

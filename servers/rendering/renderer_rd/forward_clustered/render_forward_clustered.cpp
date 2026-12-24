@@ -989,9 +989,15 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						float cull_margin = shader->mesh_cull_safe ? 0.0f : -1.0f;
 						if (page_draw && !shader->mesh_cull_safe && shader->mesh_bound_cull_safe) {
 							const RID base = surf->owner->data->base;
-							cull_margin = _mesh_declared_reach((surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) ? mesh_storage->multimesh_get_mesh(base) : base);
+							const bool multimesh = surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH;
+							// An override's own motion is only known if the instance declares it (as _mm_cluster_job()).
+							if (_part_poses_declared(surf->owner)) {
+								cull_margin = _mesh_declared_reach(multimesh ? mesh_storage->multimesh_get_mesh(base) : base);
+							} else if (!multimesh && surf->owner->motion_bound >= 0.0f && mesh_storage->mesh_get_motion_bounds(base)) {
+								cull_margin = MAX(_mesh_declared_reach(base), surf->owner->motion_bound);
+							}
 							// The node declares more room than its mesh does: how much of it is a copy's own is not known here.
-							if (mesh_storage->instance_get_declared_reach(base, surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH, surf->owner->data->aabb, surf->owner->transform) > 0.0f) {
+							if (mesh_storage->instance_get_declared_reach(base, multimesh, surf->owner->data->aabb, surf->owner->transform) > 0.0f) {
 								cull_margin = -1.0f;
 							}
 						}
