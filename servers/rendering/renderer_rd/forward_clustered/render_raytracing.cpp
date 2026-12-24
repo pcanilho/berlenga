@@ -11010,6 +11010,90 @@ static uint32_t _left_out_for_timing() {
 	return flags;
 }
 
+bool RenderRaytracing::holds_for_materials(const RenderDataRD *p_render_data, uint32_t p_rt_flags, RTMaterialHold &r_hold) {
+	if (!p_render_data->rt_instances || !shader->traces_before_linked()) {
+		return false;
+	}
+	if (r_hold.is_holding()) {
+		shader->poll_builds();
+	}
+	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->rt_instances;
+	const uint32_t count = instances.size();
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	const uint32_t slot_count = shader->get_hit_group_slot_count();
+	// A surface whose material no frame has traced yet: this frame's trace would only then ask for its hit shader.
+	const uint64_t new_surfaces = shader->get_new_material_surfaces();
+	const bool new_materials = r_hold.new_surfaces_seen != new_surfaces;
+	r_hold.new_surfaces_seen = new_surfaces;
+	if (!new_materials && !r_hold.is_holding() && shader->is_linking_done(p_rt_flags)) {
+		return r_hold.update(count, 0, 0, slot_count, now);
+	}
+
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	HashMap<RID, uint32_t> material_slots; // 0: the standard hit group, always linked.
+	const auto awaited_slot = [&](RID p_material, bool p_procedural) -> uint32_t {
+		if (p_material.is_null()) {
+			return 0;
+		}
+		HashMap<RID, uint32_t>::ConstIterator it = material_slots.find(p_material);
+		if (it) {
+			return it->value;
+		}
+		const uint32_t shader_id = material_storage->material_get_shader_id(p_material);
+		uint32_t slot = 0;
+		if (p_procedural) {
+			slot = shader_id != 0 ? shader->register_procedural_shader(shader_id, p_material) : 0;
+		} else if (SceneShaderRaytracing::material_has_hit_group(p_material) && !_debug_skip_custom_hit_group(p_material)) {
+			slot = shader->register_custom_shader(shader_id, p_material);
+		}
+		slot = shader->is_hit_group_awaited(slot, p_rt_flags) ? slot : 0;
+		material_slots.insert(p_material, slot);
+		return slot;
+	};
+
+	uint32_t waiting = 0;
+	uint32_t first_waiting_slot = UINT32_MAX;
+	for (uint32_t i = 0; i < count; i++) {
+		const RenderForwardClustered::GeometryInstanceForwardClustered *inst = static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
+		uint32_t lowest = UINT32_MAX;
+		if (inst->rt_procedural) {
+			const uint32_t slot = awaited_slot(inst->data->material_override, true);
+			lowest = slot != 0 ? slot : lowest;
+		}
+		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			const uint32_t slot = surf->rt_base_pass ? awaited_slot(_surface_material_rid(surf), false) : 0;
+			lowest = slot != 0 ? MIN(lowest, slot) : lowest;
+		}
+		waiting += lowest != UINT32_MAX ? 1 : 0;
+		first_waiting_slot = MIN(first_waiting_slot, lowest);
+	}
+
+	const bool was_holding = r_hold.is_holding();
+	const bool hold = r_hold.update(count, waiting, first_waiting_slot, shader->get_hit_group_slot_count(), now);
+	if (hold != was_holding) {
+		print_line(vformat("Path tracing: %s, %d of %d instances wait for their hit shaders.", hold ? "drawn raster meanwhile" : "traced from here on", waiting, count));
+	}
+	if (hold) {
+		shader->poll_builds();
+		// Nothing is traced, so nothing else tells what waits for the traced picture.
+		_flag_not_ready(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
+		if (p_render_data->render_info) {
+			p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_RT_PENDING_SURFACES] += waiting;
+		}
+	}
+	return hold;
+}
+
+void RenderRaytracing::forget_last_trace(const RenderDataRD *p_render_data) {
+	RTViewportState *state = _get_viewport_state(p_render_data);
+	if (state) {
+		state->light_reuse_history = false;
+		state->indirect_reuse_history = false;
+		state->caustics_history = false;
+		state->light_cache_history = false;
+	}
+}
+
 uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data) {
 	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags() | _left_out_for_timing();
 	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {

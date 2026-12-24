@@ -40,6 +40,7 @@
 #include "core/templates/vector.h"
 #include "servers/rendering/renderer_rd/bindless_block.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_build_budget.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_material_hold.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_clusters.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
@@ -4019,6 +4020,14 @@ public:
 	// without RT_FLAG_SCENE_NO_HAIR while one scatters light below its surface, and plus RT_FLAG_SCENE_NO_LOCAL_LIGHTS
 	// while only directional lights and the sky light the view: the traced variants' spec-constant elision bits.
 	uint32_t scene_elision_flags(const RenderDataRD *p_render_data);
+
+	// Whether to draw this frame raster because hit shaders of the view's materials are still being linked
+	// (RTMaterialHold). Registers the materials it finds, so they compile while nothing is traced yet.
+	bool holds_for_materials(const RenderDataRD *p_render_data, uint32_t p_rt_flags, RTMaterialHold &r_hold);
+
+	// A frame that isn't traced: what the next trace would reuse from the last one (reservoirs, caustics, the light grid)
+	// is no longer last frame's, and may be another scene's.
+	void forget_last_trace(const RenderDataRD *p_render_data);
 
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
 	BindlessBlock *get_bindless_block() const { return bindless_block; }

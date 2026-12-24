@@ -76,37 +76,37 @@ bind/0/name = &"shoulders"
 bind/0/bone = -1
 bind/0/pose = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
 
-[node name="Giant" type="Node3D" unique_id=2037993643]
+[node name="Giant" type="Node3D" unique_id=309123584]
 script = ExtResource("1_wlmej")
 
-[node name="Head" type="Node3D" parent="." unique_id=890844609]
+[node name="Head" type="Node3D" parent="." unique_id=1110416429]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 6, 0)
 
-[node name="Skull" type="MeshInstance3D" parent="Head" unique_id=1999556771]
+[node name="Skull" type="MeshInstance3D" parent="Head" unique_id=1231810829]
 transform = Transform3D(0.88, 0, 0, 0, 1.12, 0, 0, 0, 0.95, 0, 0, 0)
 mesh = SubResource("SphereMesh_3lv02")
 
-[node name="Nose" type="MeshInstance3D" parent="Head" unique_id=2065172444]
+[node name="Nose" type="MeshInstance3D" parent="Head" unique_id=1294887882]
 transform = Transform3D(1, 0, 0, 0, 0.9781476, 0.2079117, 0, -0.2079117, 0.9781476, 0, -0.1, 1.95)
 mesh = SubResource("PrismMesh_ew6nq")
 
-[node name="Brow" type="MeshInstance3D" parent="Head" unique_id=678038674]
+[node name="Brow" type="MeshInstance3D" parent="Head" unique_id=225839111]
 transform = Transform3D(1, 0, 0, 0, 0.9781476, -0.2079117, 0, 0.2079117, 0.9781476, 0, 0.72, 1.6)
 mesh = SubResource("BoxMesh_rdi4s")
 
-[node name="Mouth" type="MeshInstance3D" parent="Head" unique_id=986068611]
+[node name="Mouth" type="MeshInstance3D" parent="Head" unique_id=429068330]
 transform = Transform3D(1, 0, 0, 0, 0.9396926, -0.34202012, 0, 0.34202012, 0.9396926, 0, -1.18, 1.52)
 mesh = SubResource("BoxMesh_7tkvp")
 
-[node name="EyeRight" type="MeshInstance3D" parent="Head" unique_id=1215398285]
+[node name="EyeRight" type="MeshInstance3D" parent="Head" unique_id=2106783436]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.62, 0.28, 1.62)
 mesh = SubResource("SphereMesh_fju3p")
 
-[node name="EyeLeft" type="MeshInstance3D" parent="Head" unique_id=1866464635]
+[node name="EyeLeft" type="MeshInstance3D" parent="Head" unique_id=1930491526]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.62, 0.28, 1.62)
 mesh = SubResource("SphereMesh_hnf12")
 
-[node name="Hair" type="PhysXHair3D" parent="Head" unique_id=1768530265]
+[node name="Hair" type="PhysXHair3D" parent="Head" unique_id=1432923944]
 root_width = 0.025
 tip_width = 0.007
 melanin = 0.05
@@ -131,32 +131,32 @@ strand_collision = false
 cards_enabled = false
 weather_wetting = false
 
-[node name="ShadowOfMane" type="MeshInstance3D" parent="Head" unique_id=786597314]
+[node name="ShadowOfMane" type="MeshInstance3D" parent="Head" unique_id=457741492]
 transform = Transform3D(1, 0, 0, 0, 1.15, 0, 0, 0, 0.95, 0, -0.1, -0.35)
 cast_shadow = 3
 mesh = SubResource("SphereMesh_iinw2")
 
-[node name="ShadowOfBack" type="MeshInstance3D" parent="Head" unique_id=484919012]
+[node name="ShadowOfBack" type="MeshInstance3D" parent="Head" unique_id=1925123361]
 transform = Transform3D(1.05, 0, 0, 0, 1.6, 0, 0, 0, 0.6, 0, -2.2, -1.5)
 cast_shadow = 3
 mesh = SubResource("SphereMesh_1cxb5")
 
-[node name="ShadowOfBeard" type="MeshInstance3D" parent="Head" unique_id=1212739382]
+[node name="ShadowOfBeard" type="MeshInstance3D" parent="Head" unique_id=248541494]
 transform = Transform3D(1, 0, 0, 0, 1.5, 0, 0, 0, 0.5, 0, -2.6, 1.6)
 cast_shadow = 3
 mesh = SubResource("SphereMesh_opdwy")
 
-[node name="Bust" type="StaticBody3D" parent="." unique_id=18437407]
+[node name="Bust" type="StaticBody3D" parent="." unique_id=1370917346]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.2, -0.2)
 
-[node name="Mesh" type="MeshInstance3D" parent="Bust" unique_id=1632990267]
+[node name="Mesh" type="MeshInstance3D" parent="Bust" unique_id=203755785]
 transform = Transform3D(1.35, 0, 0, 0, 1, 0, 0, 0, 0.8, 0, 0, 0)
 mesh = SubResource("SphereMesh_27xgv")
 
-[node name="Shape" type="CollisionShape3D" parent="Bust" unique_id=1866719803]
+[node name="Shape" type="CollisionShape3D" parent="Bust" unique_id=1944056857]
 shape = SubResource("SphereShape3D_juhyd")
 
-[node name="Shoulders" type="Skeleton3D" parent="." unique_id=640357940]
+[node name="Shoulders" type="Skeleton3D" parent="." unique_id=346122687]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0.1)
 bones/0/name = "shoulders"
 bones/0/parent = -1
@@ -166,12 +166,12 @@ bones/0/position = Vector3(0, 0, 0)
 bones/0/rotation = Quaternion(0, 0, 0, 1)
 bones/0/scale = Vector3(1, 1, 1)
 
-[node name="Cloak" type="MeshInstance3D" parent="Shoulders" unique_id=452883086]
+[node name="Cloak" type="MeshInstance3D" parent="Shoulders" unique_id=483426070]
 material_override = ExtResource("5_e2uvk")
 skin = SubResource("Skin_fuiol")
 skeleton = NodePath("..")
 
-[node name="Cloth" type="PhysXSkinnedCloth3D" parent="Shoulders" unique_id=1600762714]
+[node name="Cloth" type="PhysXSkinnedCloth3D" parent="Shoulders" unique_id=1368499775]
 mesh_instance_path = NodePath("../Cloak")
 pin_height = -0.25
 max_distance = 1.6
