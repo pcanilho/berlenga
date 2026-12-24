@@ -50,7 +50,7 @@ struct GroundHeightQuery {
 
 	bool has_source() const { return deformer || data_map || generator || getter; }
 	// The ground height, NaN where nothing answers. r_relief: the drawn relief there, as relief_at gives it: its height,
-	// run-time edits included, and the ledges' share (0: no cliff or bank relief moves the ground there).
+	// run-time edits included, and the cliffs' share (0: no ledge moves the ground there; the banks' slumps may).
 	float height(Vector3 p_position, Vector2 *r_relief = nullptr) const;
 	// p_from: the node the path is relative to and whose world gives the ray space and y0.
 	static GroundHeightQuery make(const Node3D *p_from, const NodePath &p_source, uint32_t p_mask);

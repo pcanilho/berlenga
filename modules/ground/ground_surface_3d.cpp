@@ -4998,7 +4998,7 @@ void GroundSurface3D::_update_fine_tiles() {
 			}
 		}
 	}
-	if (!all && m.tiles > 0 && ground_valid && (int)ground_relief.size() == ground_n * ground_n && (cliff.x > 0.0f || bank.x > 0.0f)) {
+	if (!all && m.tiles > 0 && ground_valid && (int)ground_relief.size() == ground_n * ground_n && cliff.x > 0.0f) {
 		// The ledges go by the ground alone: found again when it, the patch's place or the relief changes, kept otherwise.
 		if (!m.ledges_found || m.ledges_merge != merge) {
 			m.ledges_found = true;
@@ -5010,7 +5010,9 @@ void GroundSurface3D::_update_fine_tiles() {
 			mark_fine = m.ledges.ptr();
 			mark_merged = m.ledge_free.ptr();
 			perf_feature_add(PERF_GROUND_LEDGE_SEARCHES, 1);
-			// Where the ledges' share is 0 at the lattice's points they move no vertex: the drawn weights are the same ones,
+			// Cliffs only: their beds and joints have sharp lips. The banks' slumps are a metre across or more (tm_bk_offset()),
+			// and the grid's quads of a few centimetres follow them within 2 mm. Where the cliffs' share is 0 at the lattice's
+			// points no ledge moves a vertex: the drawn weights are the same ones,
 			// filtered over metres (tm_cl_weights_at(), Landscape3D::_relief_weights_at()). The ground's own slope can't tell:
 			// it holds the terracettes, whose risers are as steep as a ledge on any grazed slope.
 			const float reach = ground_spacing;

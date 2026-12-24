@@ -297,15 +297,34 @@ func _initialize() -> void:
 	land.load_all_heights()
 	var least := 1.0
 	var foot := Vector3.INF
+	var deepest := 0.02
+	var bank := Vector3.INF
 	for z in range(-200, 201, 4):
 		for x in range(-200, 201, 4):
 			var p := Vector3(x, 0, z)
 			p.y = land.get_height(p)
-			var moved := land.get_cliff_point(p).distance_to(p)
-			if moved > 0.05 and moved < least:
-				least = moved
+			var share := WorldContracts.get_ground().cliff_share_at(p)
+			if share > 0.01 and share < least:
+				least = share
 				foot = p
-	check(foot.is_finite(), "ledges %.2f m deep at %s" % [least, foot])
+			# A bank: the drawn ground moves there too, but no cliff is near the patch.
+			var moved := land.get_cliff_point(p).distance_to(p)
+			if share == 0.0 and moved > deepest:
+				var clear := true
+				for dz in range(-10, 11, 2):
+					for dx in range(-10, 11, 2):
+						clear = clear and WorldContracts.get_ground().cliff_share_at(p + Vector3(dx, 0, dz)) == 0.0
+				if clear:
+					deepest = moved
+					bank = p
+	check(bank.is_finite(), "a bank's slumps %.2f m deep at %s" % [deepest, bank])
+	walker.position = bank
+	for i in 30:
+		await physics_frame
+	await create_timer(1.5).timeout # fine tiles stay a second
+	await frames(8)
+	check(ground.get_fine_tile_count() == 0, "a bank: %d fine tiles, the grid follows its slumps" % ground.get_fine_tile_count())
+	check(foot.is_finite(), "a cliff's share %.2f at %s" % [least, foot])
 	walker.position = foot
 	for i in 30:
 		await physics_frame

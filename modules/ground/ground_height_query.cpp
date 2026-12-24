@@ -92,7 +92,7 @@ float GroundHeightQuery::height(Vector3 p_position, Vector2 *r_relief) const {
 				const Vector2 rl = wg->relief_at(p);
 				h += (float)rl.x - (edited ? wg->edit_at(p) : 0.0f);
 				if (r_relief) {
-					*r_relief = rl;
+					*r_relief = Vector2(rl.x, rl.y > 0.0 ? wg->cliff_share_at(p) : 0.0f);
 				}
 			} else if (!edited) {
 				h += wg->edit_at(p);

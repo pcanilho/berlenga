@@ -7090,6 +7090,20 @@ Vector2 Landscape3D::contract_relief_at(const Vector3 &p_position, bool p_steps,
 	return r;
 }
 
+float Landscape3D::contract_cliff_share_at(const Vector3 &p_position) const {
+	const Transform3D xf = is_inside_tree() ? get_global_transform() : Transform3D();
+	RWLockRead hl(heights_lock);
+	if (!_has_heights()) {
+		return 0.0f;
+	}
+	const Vector3 p = xf.affine_inverse().xform(p_position);
+	const real_t fx = (p.x - origin.x) / spacing, fz = (p.z - origin.y) / spacing;
+	if (fx < 0.0 || fz < 0.0 || fx > real_t(gw - 1) || fz > real_t(gh - 1)) {
+		return NAN;
+	}
+	return cliff_relief > 0.0 ? (float)_relief_weights_at(fx, fz).x : 0.0f;
+}
+
 // What contract_relief_at reads besides the stored properties: the placement, the grid and its heights as read so far.
 void Landscape3D::contract_relief_state(void (*p_add)(void *p_user, const void *p_data, size_t p_size), void *p_user) const {
 	RWLockRead hl(heights_lock);
