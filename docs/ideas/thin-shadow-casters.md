@@ -77,8 +77,14 @@ none to run.
 
 On the RTX 4090 (meadow, build 9325ef9d, 24 Dec) all the frame's rays traced alone, with every surface solid, take 4.5
 to 5.2 ms, about 1.3 of them the sun's. The sun's share of the 22 to 26 ms trace was about 9 ms at the last split
-(build A30, less what thin casters saved since). How much of the difference is this waiting is not measured yet
-(pc-jobs/next-batch-ray-split.md: the trace at a share of 0.05, 0.25 and 1).
+(build A30, less what thin casters saved since). The same build at three shares (24 Dec):
+
+| share of the rays that filter | 0.05 | 0.25 | 1 |
+|---|---|---|---|
+| trace, ms | 19.7 | 22.5 | 25.9 |
+
+If the cost followed the number of filtering rays, 0.25 would cost a quarter of what 1 does over none. Read on down to
+no filtering (about 19 ms), it costs half: about 3.5 ms where 1.7 would do.
 
 **Technique: a coherence hint for shader execution reordering.** The random choice is made before the reorder and goes
 into the hint, so that hits whose shadow rays filter share groups:
