@@ -15392,7 +15392,7 @@ bool RTTlasBuilder::_add_merged_mm_surface(const PendingMMSurface &p_pending, co
 		}
 		// Kept from the build after its capture: this one's geometry may hold last capture's positions. A micromap is
 		// asked for every frame it is used (RenderRaytracing::_omm_request()), so a BLAS with one is gathered.
-		const bool settled = p_pending.bake.captured && p_pending.bake.capture_offset == RT_OFFSET_NONE && !p_pending.bake.omm && p_job.entry->omm_serial == 0 && !p_job.entry->cluster_instance;
+		const bool settled = p_pending.bake.captured && p_pending.bake.capture_offset == RT_OFFSET_NONE && p_job.entry->motion_frame != RSG::rasterizer->get_frame_number() && !p_pending.bake.omm && p_job.entry->omm_serial == 0 && !p_job.entry->cluster_instance;
 		variant.surf = settled ? p_pending.mm_surf : nullptr;
 		variant.generation = owner->rt_generation;
 		variant.entry = p_pending.capture_entry;
