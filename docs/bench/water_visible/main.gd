@@ -13,6 +13,8 @@ extends Node3D
 #     --hidden=N   frames behind the wall (20)
 #     --shown=N    frames past it before the still (1)
 #     --out=FILE   still (water_visible.png); FILE.hidden.png is the last frame behind the wall
+#     --beyond     only checks that a first dive 40 m past the simulated square of an open water gets the underwater
+#                  passes (WATER_BEYOND_RESULT)
 #     --deep       as --under, 25 m down in 40 m of water, below the caustics' reach: with --shown=5 the light on the floor
 #                  has to keep moving
 #     --awake      physics/physx_3d/water/rest_when_unseen off: the water steps every frame. Give both runs --hidden=120
@@ -77,6 +79,22 @@ func _shoot(path: String) -> void:
 	print("[water_visible] saved ", path)
 
 
+# A first dive 40 m past the simulated square of an open water: the underwater passes must come there too.
+func _dive_beyond(p_water: PhysXWaterSurface3D, p_cam: Camera3D) -> void:
+	p_cam.position = Vector3(48, -1.2, 0)
+	var shown := false
+	for i in 600:
+		await get_tree().process_frame
+		for c in p_water.get_children(true):
+			var m := c as MeshInstance3D
+			var over := m.material_override as ShaderMaterial if m != null and m.is_visible_in_tree() else null
+			shown = shown or (over != null and over.get_shader_parameter("underwater_active") == true)
+		if shown and i > 10:
+			break
+	print("WATER_BEYOND_RESULT ", "PASS" if shown else "FAIL: no underwater pass is drawn")
+	get_tree().quit(0 if shown else 1)
+
+
 func _run() -> void:
 	if args.has("msaa"):
 		get_viewport().msaa_3d = Viewport.MSAA_4X
@@ -109,10 +127,15 @@ func _run() -> void:
 		water.wind_speed = 15.0
 		water.fetch = 30000.0
 	water.underwater_caustic_shafts = args.has("under") or args.has("deep")
+	if args.has("beyond"):
+		water.render_extent = 160.0
 	add_child(water)
 	var cam := Camera3D.new()
 	add_child(cam)
 	cam.make_current()
+	if args.has("beyond"):
+		await _dive_beyond(water, cam)
+		return
 	if args.has("under") or args.has("deep"):
 		# One dive before it all: the underwater passes stay out of the picture until their shaders are compiled.
 		cam.position = Vector3(0, -1.2, 6)

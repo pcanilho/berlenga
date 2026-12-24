@@ -8573,15 +8573,17 @@ void PhysXWaterSurface3D::_update_underwater() {
 	// The waves reach a few amplitudes up; the near plane a little further.
 	const float reach = MAX(wave_amplitude * 4.0f, 2.0f) + (float)cam->get_near() * 2.0f;
 	// Compiled before the camera gets there: from the start where an earlier run went under, else once it comes close.
+	const bool wet_here = is_wet(cp);
 	bool ready = underwater_fog_material.is_valid();
 	if (!ready && features_settling == 0 && water_mesh.is_valid()) {
 		constexpr float CLOSE = 15.0f; // m: a few seconds' walk
-		const Vector2 from_edge = (Vector2(cp.x, cp.z) - grid_center).abs() - active_domain_size * 0.5f;
-		if (seen_underwater || (cp.y < level + reach + CLOSE && MAX(from_edge.x, from_edge.y) < CLOSE)) {
+		const Vector2 drawn = _open_beyond() ? Vector2(render_extent, render_extent) : active_domain_size;
+		const Vector2 from_edge = (Vector2(cp.x, cp.z) - grid_center).abs() - drawn * 0.5f;
+		const bool close = cp.y < level + reach + CLOSE && MAX(from_edge.x, from_edge.y) < CLOSE;
+		if (seen_underwater || close || (wet_here && cp.y <= level + reach)) {
 			ready = _underwater_ready();
 		}
 	}
-	const bool wet_here = is_wet(cp);
 	if (!ready || !wet_here || cp.y > level + reach) {
 		_set_underwater_shown(false);
 		return;
