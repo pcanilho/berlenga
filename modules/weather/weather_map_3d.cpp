@@ -40,6 +40,7 @@
 #include "scene/resources/environment.h"
 #include "scene/resources/sky.h"
 #include "servers/physics_3d/physics_server_3d.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 
 #include "modules/world/wide_float.h"
@@ -596,6 +597,24 @@ float WeatherMap3D::get_terrain_ground_at(Vector3 p_position) const {
 
 float WeatherMap3D::get_terrain_lee_at(Vector3 p_position) const {
 	return terrain_wind.sample_lee(Vector2(p_position.x, p_position.z));
+}
+
+// Whether the obstacles of the next bake are there: a rock field (RockField3D.request_obstacles) places the stones of a
+// new square on workers, and the old map serves until it is done.
+bool WeatherMap3D::_shelter_ready() const {
+	if (!shelter.valid || !shelter_enabled || !is_inside_tree()) {
+		return true;
+	}
+	const Vector3 c = _follow_position();
+	const Rect2 square(Vector2(c.x, c.z) - Vector2(shelter.extent, shelter.extent) * 0.5f, Vector2(shelter.extent, shelter.extent));
+	bool ready = true;
+	const Vector<Node *> nodes = get_tree()->get_nodes_in_group(SNAME("weather_shelter"));
+	for (Node *node : nodes) {
+		if (node->has_method(SNAME("request_obstacles"))) {
+			ready = bool(node->call(SNAME("request_obstacles"), square)) && ready;
+		}
+	}
+	return ready;
 }
 
 void WeatherMap3D::_bake_shelter() {
@@ -2107,7 +2126,7 @@ void WeatherMap3D::_notification(int p_what) {
 					shelter_mover_timer = 0.0f;
 					WEATHER_TIMED("check_shelter_movers", _check_shelter_movers());
 				}
-				if (shelter.needs_bake(Vector2(c.x, c.z), cur_wind_direction)) {
+				if (shelter.needs_bake(Vector2(c.x, c.z), cur_wind_direction) && _shelter_ready()) {
 					WEATHER_TIMED("bake_shelter", _bake_shelter());
 				}
 			}
@@ -5129,12 +5148,58 @@ float WeatherMap3D::get_cloud_density_at(Vector3 p_position) const {
 	return WeatherClouds::extinction_at(_cloud_state(), p_position);
 }
 
+namespace {
+
+// PERF_FEATURES' cloud_bakes, cloud_bakes_drawn and cloud_bake_us: the rounds, those whose clouds were drawn once for all
+// samples, and the workers' time.
+void count_cloud_bake(const WeatherClouds::CellTable &p_table) {
+	perf_feature_add(PERF_CLOUD_BAKES, 1);
+	if (p_table.size.x > 0) {
+		perf_feature_add(PERF_CLOUD_BAKES_DRAWN, 1);
+	}
+}
+
+struct CloudBakeTime {
+	const uint64_t from = OS::get_singleton()->get_ticks_usec();
+	~CloudBakeTime() { perf_feature_add(PERF_CLOUD_BAKE_US, OS::get_singleton()->get_ticks_usec() - from); }
+};
+
+} // namespace
+
 // One row of the cloud shadow: for each texel, the line through it along the sun crosses the cloud
 // layer, and the optical depth along it gives the sun's transmittance (Frostbite's cloud shadow
 // texture), stored sRGB-encoded as projectors are sampled. Clouds hardly absorb: what they scatter
 // mostly goes on forward, so the light under a cloud is its diffuse transmission in the two-stream
 // approximation, 1 / (1 + 3/4 (1 - g) tau) with g = 0.85 (Bohren 1987), not exp(-tau).
+void WeatherMap3D::ShadowBake::draw_cells() {
+	if (cells.drawn.is_set()) {
+		return;
+	}
+	MutexLock lock(cells.mutex);
+	if (cells.drawn.is_set()) {
+		return;
+	}
+	// Where the lines along the sun through the map's corners meet the layer's bottom and top, and there as far as the
+	// shear moves the samples.
+	Vector2 points[16];
+	int count = 0;
+	const float size = texel * resolution;
+	const Vector2 so = WeatherClouds::shear_offset(state, state.top_max, state.base_min);
+	for (int k = 0; k < 8; k++) {
+		const Vector3 p0 = axis_u * (corner.x + ((k & 1) ? size : 0.0f)) + axis_v * (corner.y + ((k & 2) ? size : 0.0f));
+		const Vector3 p = p0 + to_sun * ((((k & 4) ? state.top_max : state.base_min) - p0.y) / to_sun.y);
+		points[count++] = Vector2(p.x, p.z);
+		points[count++] = Vector2(p.x - so.x, p.z - so.y);
+	}
+	cells.table.build(state, points, count);
+	state.cell_table = &cells.table;
+	count_cloud_bake(cells.table);
+	cells.drawn.set();
+}
+
 void WeatherMap3D::ShadowBake::row(uint32_t p_row, void *) {
+	const CloudBakeTime time;
+	draw_cells();
 	const int n = resolution;
 	const float b = corner.y + (int(p_row) + 0.5f) * texel;
 	for (int x = 0; x < n; x++) {
@@ -5212,6 +5277,7 @@ void WeatherMap3D::_start_shadow_bake() {
 	}
 	ShadowBake &sb = *shadow_bake;
 	sb.state = _cloud_state();
+	sb.cells.drawn.clear();
 	sb.axis_u = basis.get_column(0);
 	sb.axis_v = -basis.get_column(1);
 	sb.to_sun = to_sun;
@@ -5287,6 +5353,7 @@ void WeatherMap3D::_start_sky_shadow_bake() {
 	sb.sky = true;
 	sb.steps = 16;
 	sb.state = _cloud_state();
+	sb.cells.drawn.clear();
 	sb.axis_u = basis.get_column(0);
 	sb.axis_v = -basis.get_column(1);
 	sb.to_sun = to_sun;
@@ -5357,13 +5424,52 @@ float WeatherMap3D::LightGridBake::above(int p_level, float p_x, float p_z) cons
 // One row of the level being baked. Each voxel's optical depth toward the sun out of the layer: its path up to
 // the next level's height, marched, plus the next level's (already baked) value where the path meets it. Off
 // the box's side, or from the top level, the path is marched the rest of the way (to 24 km).
+void WeatherMap3D::LightGridBake::draw_cells() {
+	if (cells.drawn.is_set()) {
+		return;
+	}
+	MutexLock lock(cells.mutex);
+	if (cells.drawn.is_set()) {
+		return;
+	}
+	// The box, and as far toward the sun as its paths run inside it, up to a sixth of its width (past it a sample draws
+	// its own cells).
+	Vector2 points[16];
+	int count = 0;
+	const float size = texel * kLightGridResolution;
+	const Vector2 so = WeatherClouds::shear_offset(state, state.top_max, state.base_min);
+	const Vector2 along = (Vector2(to_sun.x, to_sun.z) * ((y1 - y0) / to_sun.y)).limit_length(size / 6.0f);
+	for (int k = 0; k < 8; k++) {
+		const Vector2 p = corner + Vector2((k & 1) ? size : 0.0f, (k & 2) ? size : 0.0f) + ((k & 4) ? along : Vector2());
+		points[count++] = p;
+		points[count++] = p - so;
+	}
+	cells.table.build(state, points, count);
+	state.cell_table = &cells.table;
+	if (evolving) {
+		cells_ahead.table.build(state_ahead, points, count);
+		state_ahead.cell_table = &cells_ahead.table;
+	}
+	count_cloud_bake(cells.table);
+	cells.drawn.set();
+}
+
+// Whether there is cloud at a point, now or at the grid's last read.
+bool WeatherMap3D::LightGridBake::occupied_at(const Vector3 &p_pos) const {
+	return WeatherClouds::extinction_at(state, p_pos) > 0.0f || (evolving && WeatherClouds::extinction_at(state_ahead, p_pos) > 0.0f);
+}
+
 void WeatherMap3D::LightGridBake::row(uint32_t p_row, void *) {
+	const CloudBakeTime time;
+	draw_cells();
 	const int n = kLightGridResolution;
 	const float dy = (y1 - y0) / kLightGridLevels;
 	const float y = y0 + (level + 0.5f) * dy;
 	const float reach = dy / to_sun.y; // along the path, to the next level
 	const int steps = CLAMP(int(Math::ceil(reach / 128.0f)), 1, 16);
 	const float step = reach / steps;
+	// Neighbouring voxels share two of their lower faces' corners: the last voxel's, 0 or 1, -1 where it didn't look.
+	int8_t shared[2] = { -1, -1 };
 	for (int xi = 0; xi < n; xi++) {
 		const Vector3 p(corner.x + (xi + 0.5f) * texel, y, corner.y + (p_row + 0.5f) * texel);
 		float t = 0.0f;
@@ -5396,11 +5502,16 @@ void WeatherMap3D::LightGridBake::row(uint32_t p_row, void *) {
 			// Occupancy: the centre and the lower face's corners (Unreal samples voxel corners for its empty-space
 			// grid), now and at the grid's last read; the dilation in LightGridBake::build_skip covers what falls between.
 			const float yb = y0 + level * dy;
-			const Vector3 q[5] = { p, Vector3(p.x - 0.5f * texel, yb, p.z - 0.5f * texel), Vector3(p.x + 0.5f * texel, yb, p.z - 0.5f * texel), Vector3(p.x - 0.5f * texel, yb, p.z + 0.5f * texel), Vector3(p.x + 0.5f * texel, yb, p.z + 0.5f * texel) };
-			bool occ = sigma > 0.0f;
-			for (int k = 0; k < 5 && !occ; k++) {
-				occ = (k > 0 && WeatherClouds::extinction_at(state, q[k]) > 0.0f) || (evolving && WeatherClouds::extinction_at(state_ahead, q[k]) > 0.0f);
+			int8_t corners[4] = { shared[0], -1, shared[1], -1 };
+			bool occ = sigma > 0.0f || (evolving && WeatherClouds::extinction_at(state_ahead, p) > 0.0f);
+			for (int k = 0; k < 4 && !occ; k++) {
+				if (corners[k] < 0) {
+					corners[k] = occupied_at(Vector3(p.x + ((k & 1) ? 0.5f : -0.5f) * texel, yb, p.z + ((k & 2) ? 0.5f : -0.5f) * texel)) ? 1 : 0;
+				}
+				occ = corners[k] > 0;
 			}
+			shared[0] = corners[1];
+			shared[1] = corners[3];
 			occupied_w[(level * n + int(p_row)) * n + xi] = occ ? 1 : 0;
 		}
 		lit_w[(level * n + int(p_row)) * n + xi] = (1.0f - Math::exp(-sigma * texel)) / (1.0f + 0.75f * (1.0f - 0.85f) * t);
@@ -5458,6 +5569,7 @@ void WeatherMap3D::_start_light_grid_bake() {
 	}
 	LightGridBake &lb = *light_grid_bake;
 	lb.state = _cloud_state();
+	lb.cells.drawn.clear();
 	lb.to_sun = to_sun;
 	lb.texel = kLightGridExtent / kLightGridResolution;
 	const Vector3 c = _follow_position();
@@ -5998,9 +6110,14 @@ void WeatherMap3D::CoverMapBake::row(uint32_t p_row, void *) {
 		data_w[(int(p_row) * n + x) * 2 + 0] = WeatherClouds::cover_noise(cover_frame, corner_v + t + drift);
 		data_w[(int(p_row) * n + x) * 2 + 1] = WeatherClouds::cover_noise(cluster_frame, corner_u + t + cluster);
 	}
+	const size_t row_bytes = n * 2 * sizeof(float);
+	memcpy(bytes_w + p_row * row_bytes, data_w + p_row * n * 2, row_bytes);
 }
 
-void WeatherMap3D::_start_cover_map_bake(float p_evolve) {
+// p_ahead: for the sky's evolve a lead from now, while it reads the pair it has. Such a bake has seconds, so it runs on one
+// worker: on all of them at once it held up the frame's own tasks, one frame every kCoverMapLead seconds (RTX 4090, meadow:
+// 8 ms longer).
+void WeatherMap3D::_start_cover_map_bake(float p_evolve, bool p_ahead) {
 	if (!cover_map_bake) {
 		cover_map_bake = memnew(CoverMapBake);
 	}
@@ -6016,14 +6133,17 @@ void WeatherMap3D::_start_cover_map_bake(float p_evolve) {
 	const Vector2 v = WeatherClouds::wind_stretch(st, Vector2(c.x, c.z)) - st.drift;
 	cb.corner_u = (Vector2(Math::floor(u.x / h), Math::floor(u.y / h)) - Vector2(n / 2, n / 2)) * h;
 	cb.corner_v = (Vector2(Math::floor(v.x / h), Math::floor(v.y / h)) - Vector2(n / 2, n / 2)) * h;
-	cb.data.resize(n * n * 2);
+	cb.data.resize_uninitialized(n * n * 2);
 	cb.data_w = cb.data.ptrw();
+	cb.bytes.resize_uninitialized(n * n * 2 * sizeof(float));
+	cb.bytes_w = cb.bytes.ptrw();
 	cover_map_baking = CoverMap();
 	cover_map_baking.corner_u = cb.corner_u;
 	cover_map_baking.corner_v = cb.corner_v;
 	cover_map_baking.evolve = p_evolve;
 	cover_map_baking.scales = Vector2(st.cover_scale, st.shape_scale);
-	cover_map_task = WorkerThreadPool::get_singleton()->add_template_group_task(cover_map_bake, &CoverMapBake::row, (void *)nullptr, n, -1, true, String("Cloud cover map")); // high priority: as a low priority task it waited behind the long low priority jobs for minutes
+	cover_map_begun = OS::get_singleton()->get_ticks_usec();
+	cover_map_task = WorkerThreadPool::get_singleton()->add_template_group_task(cover_map_bake, &CoverMapBake::row, (void *)nullptr, n, p_ahead ? cover_map_workers : -1, true, String("Cloud cover map")); // high priority: as a low priority task it waited behind the long low priority jobs for minutes
 }
 
 void WeatherMap3D::_finish_cover_map_bake(bool p_discard) {
@@ -6035,12 +6155,20 @@ void WeatherMap3D::_finish_cover_map_bake(bool p_discard) {
 	if (p_discard) {
 		return;
 	}
+	print_verbose(vformat("Cloud cover map: %.1f ms, %d workers ahead of the sky, texture %s.", (OS::get_singleton()->get_ticks_usec() - cover_map_begun) / 1000.0, cover_map_workers, cover_map_spare.is_valid() ? "kept" : "new"));
 	const int n = kCoverMapResolution;
-	Vector<uint8_t> bytes;
-	bytes.resize(n * n * 2 * sizeof(float));
-	memcpy(bytes.ptrw(), cover_map_bake->data.ptr(), bytes.size());
-	cover_map_baking.texture = ImageTexture::create_from_image(Image::create_from_data(n, n, false, Image::FORMAT_RGF, bytes));
-	cover_map_baking.data = cover_map_bake->data; // shared; the next bake's ptrw() takes a copy of its own
+	// Handed over, not copied: 8 MB each. The next bake makes its own, and its worker is the first to touch them.
+	const Ref<Image> image = Image::create_from_data(n, n, false, Image::FORMAT_RGF, cover_map_bake->bytes);
+	cover_map_bake->bytes = Vector<uint8_t>();
+	cover_map_baking.data = cover_map_bake->data;
+	cover_map_bake->data = Vector<float>();
+	if (cover_map_spare.is_valid()) {
+		cover_map_baking.texture = cover_map_spare;
+		cover_map_spare.unref();
+		cover_map_baking.texture->update(image);
+	} else {
+		cover_map_baking.texture = ImageTexture::create_from_image(image);
+	}
 	cover_map_baking.valid = true;
 	cover_map_pending = cover_map_baking;
 }
@@ -6054,11 +6182,13 @@ void WeatherMap3D::_step_cover_map() {
 	if (!cloud_cover_map) {
 		return;
 	}
+	bool landed = false;
 	if (cover_map_task != WorkerThreadPool::INVALID_TASK_ID) {
 		if (!WorkerThreadPool::get_singleton()->is_group_task_completed(cover_map_task)) {
 			return;
 		}
 		_finish_cover_map_bake(false);
+		landed = true;
 	}
 	if (WeatherSkyMaterial::find_for(this).is_null()) {
 		return;
@@ -6066,6 +6196,10 @@ void WeatherMap3D::_step_cover_map() {
 	const float e = _cloud_evolve();
 	const float lead = e >= 0.0f ? time_scale * kCoverMapLead / MAX(cloud_lifetime, 1.0f) : 0.0f;
 	const bool still = lead <= 1e-6f;
+	if (landed && !still && cover_maps[0].valid && cover_maps[1].valid && cover_maps[1].evolve - e < 0.5f * lead) {
+		// A slow processor: over half the lead went by. The next one gets twice the workers, before the sky outruns a bake.
+		cover_map_workers = MIN(cover_map_workers * 2, WorkerThreadPool::get_singleton()->get_thread_count());
+	}
 	const Vector2 scales(cloud_scale, cloud_shape_scale);
 	CoverMap &m0 = cover_maps[0];
 	CoverMap &m1 = cover_maps[1];
@@ -6086,7 +6220,7 @@ void WeatherMap3D::_step_cover_map() {
 	}
 	if (still) {
 		if (!m1.valid || m1.scales != scales || m1.evolve != e || moved) {
-			_start_cover_map_bake(e);
+			_start_cover_map_bake(e, moved && m1.scales == scales && m1.evolve == e);
 		}
 		return;
 	}
@@ -6102,11 +6236,11 @@ void WeatherMap3D::_step_cover_map() {
 		cover_map_pending = CoverMap();
 		// The evolve now first, then one a lead past it: the pair brackets the sky's evolve as soon as both are in
 		// (a first bake a lead ahead left the sky without the map for that lead and two bakes, at twice the cost).
-		_start_cover_map_bake(e);
+		_start_cover_map_bake(e, false);
 		return;
 	}
 	if (!cover_map_pending.valid && cover_map_task == WorkerThreadPool::INVALID_TASK_ID) {
-		_start_cover_map_bake(m1.evolve + lead);
+		_start_cover_map_bake(m1.evolve + lead, m0.valid);
 	}
 }
 
@@ -6132,8 +6266,13 @@ void WeatherMap3D::_apply_cover_map(const Ref<WeatherSkyMaterial> &p_sky) {
 	} else {
 		p_sky->set_cloud_cover_map(Ref<Texture2D>(), Vector4(), Ref<Texture2D>(), Vector4(), size, 0.0f);
 	}
-	cover_map_retired[0].unref();
-	cover_map_retired[1].unref();
+	for (Ref<ImageTexture> &retired : cover_map_retired) {
+		// Frozen clouds have one map in both places: it is still read.
+		if (retired.is_valid() && retired != a.texture && retired != b.texture && cover_map_spare.is_null()) {
+			cover_map_spare = retired;
+		}
+		retired.unref();
+	}
 }
 
 // What the sky still draws without (benches wait on an empty list, as on get_rendering_not_ready_reasons()): the

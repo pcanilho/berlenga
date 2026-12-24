@@ -9,11 +9,20 @@
 //   SAMPLER_* (12 material samplers), rt_params, rt_depth_image, rt_prefiltered_dfg() (rt_dfg),
 //   DLSS-RR images (ifdef DLSS_RR_ENABLED)
 
-// Bounces the path made before this hit. In a bounce hit group (RT_BOUNCE_HIT_GROUP) a closest hit is always past
-// the camera's (see rt_ray_is_primary()), so it is at least 1 there and every first-hit branch compiles out.
-uint rt_hit_bounces(uint packed) {
-	return RT_BOUNCE_HIT_GROUP ? max(get_total_bounces(packed), 1u) : get_total_bounces(packed);
-}
+#include "raytracing_bounce_end_inc.glsl"
+
+// Whether this shader's surfaces can be hair. Where none can, the mask is a constant 0 and the compiler leaves out the
+// fibre scattering (raytracing_hair_inc.glsl) at every light sample, bounce and density. The drivers can't see it by
+// themselves: the mask comes to the lighting in a structure, beside values read from memory.
+#ifdef RT_SHARED_HIT_LIGHTING
+#define RT_HIT_HAIR true // One shader lights every material's hits.
+#elif !defined(RT_CUSTOM_HIT_GROUP)
+#define RT_HIT_HAIR (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR)) // BaseMaterial3D: while some live material has hair.
+#elif defined(HAIR_USED)
+#define RT_HIT_HAIR true
+#else
+#define RT_HIT_HAIR false // A shader that never writes HAIR.
+#endif
 
 // ============================================================================
 // HIT DATA
@@ -276,17 +285,6 @@ void rt_geometry_hit_report(in GeometryData geom, uint p_primitive, float p_worl
 	atomicMax(rt_geometry_hits.data[entries + entry * 2u + 1u], packed);
 }
 #endif
-// Primary-hit coverage per plant record (NVIDIA's forest demo, updatePixelCounter(); docs/ideas/mega-geometry-forest.md
-// item 8): a camera ray's first hit, or its first bounce's (a plant seen in a reflection or lighting what is seen), on
-// an entry the CPU counts (RenderRaytracing::coverage_register()) adds four pixels to its record's slot, on a quarter
-// pixel grid, as the demo counts both. Read back, it rests plants in view that are hidden. Header: the first
-// counted geometry row, the entry count, the slot count, a pad word, per entry its first slot (0xFFFFFFFF: none) and
-// copy divisor, then the counters. The stand-in holds no entries.
-layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {
-	uint data[];
-}
-rt_coverage;
-
 // Page feedback for virtual textures (PageFeedbackRD), the buffer the raster colour pass writes: one request per 8 x 8
 // pixel cell, up to 3840 x 2160. Only materials that write PAGE_FEEDBACK store to it (raytracing_custom_fragment_inc.glsl);
 // declared here so the default hit group, whose layout every pipeline takes, holds the binding. Coherent: a mirror's hit
@@ -296,33 +294,6 @@ layout(set = 0, binding = 63, std430) coherent buffer restrict RTPageFeedback {
 	uvec2 data[RT_PAGE_FEEDBACK_CELLS];
 }
 rt_page_feedback;
-
-void rt_count_primary_coverage(uint p_geometry_idx, uint p_primitive) {
-	if (rt_hit_bounces(payload.packed_bounces_flags) > 1u || !is_sample_zero(payload.packed_bounces_flags) ||
-			(payload.packed_bounces_flags & PEEL_RAY_FLAG) != 0u || ((RT_LAUNCH_ID.x | RT_LAUNCH_ID.y) & 1u) != 0u) {
-		return;
-	}
-	const uint first = rt_coverage.data[0];
-	const uint entries = rt_coverage.data[1];
-	if (p_geometry_idx < first || p_geometry_idx - first >= entries) {
-		return;
-	}
-	const uint e = 4u + (p_geometry_idx - first) * 2u;
-	const uint base = rt_coverage.data[e];
-	if (base == 0xFFFFFFFFu) {
-		return;
-	}
-	const uint divisor = rt_coverage.data[e + 1u];
-	const uint slot = base + instance_record(geometries[p_geometry_idx], p_primitive) / max(divisor, 1u);
-	const uint slots = rt_coverage.data[2];
-	if (slot >= slots) {
-		return;
-	}
-	const uint counter = 4u + entries * 2u + slot;
-	if (rt_coverage.data[counter] < 0xFFFFu) {
-		atomicAdd(rt_coverage.data[counter], 4u);
-	}
-}
 
 // Fetch vertex attributes and transform to world space.
 // Requires hitAttributeEXT HitAttribs and GeometryBuffer/MaterialBuffer bindings.
@@ -419,12 +390,12 @@ HitData compute_hit_data() {
 		rt_omm_shadow_footprint = get_total_bounces(payload.packed_bounces_flags) > 0u && rt_ray_is_diffuse(payload.packed_bounces_flags) ? 1e9 : rt_cone_width;
 #endif
 #ifdef RT_TEXTURE_STREAMING
-		if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u) {
+		if (RT_HIT_STEP != RT_HIT_STEP_LIGHT && (payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u) {
 			rt_streaming_report(h.geometry_idx);
 		}
 #endif
 #ifdef RT_GEOMETRY_HIT_STREAMING
-		if ((payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u && (geom.flags & FLAG_STREAMED_HIERARCHY) != 0u && rt_cone_width > 0.0 && get_total_bounces(payload.packed_bounces_flags) <= RT_GEOMETRY_HIT_DEPTH &&
+		if (RT_HIT_STEP != RT_HIT_STEP_LIGHT && (payload.packed_bounces_flags & SSS_PROBE_FLAG) == 0u && (geom.flags & FLAG_STREAMED_HIERARCHY) != 0u && rt_cone_width > 0.0 && get_total_bounces(payload.packed_bounces_flags) <= RT_GEOMETRY_HIT_DEPTH &&
 				(payload.packed_bounces_flags & CAUSTIC_PHOTON_FLAG) == 0u) {
 			rt_geometry_hit_report(geom, uint(RT_HIT_PRIMITIVE_ID), rt_cone_width);
 		}
@@ -511,9 +482,10 @@ vec3 rt_prev_triangle_object_pos(GeometryData geom, uint p_primitive_id, vec2 p_
 }
 
 // A plant's pose moves its parts and its cage's tets on the GPU (plant_poses.glsl), so their entries name the pose, as
-// -2 - pose: how it moved since last frame is a trace space matrix, counted from the motion transforms' end.
+// -2 - pose: how it moved since last frame is a trace space matrix, counted in pairs from the motion transforms' end (the
+// other of the pair: what the plant kept for its hits, raytracing_custom_fragment_inc.glsl).
 vec3 rt_posed_prev_world_pos(int p_motion_idx, vec3 p_world_pos) {
-	return (decode_prev_object_to_world(motion_transforms.length() + p_motion_idx + 1) * vec4(p_world_pos, 1.0)).xyz;
+	return (decode_prev_object_to_world(motion_transforms.length() + 2 * p_motion_idx + 3) * vec4(p_world_pos, 1.0)).xyz;
 }
 
 // Previous model matrix: compact motion entry if the instance moved, current transform otherwise. Copies written on the
@@ -686,7 +658,7 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 	material.emissive = m.emissive;
 	material.transmissivness = m.transmission;
 	material.subsurface = m.subsurface > 0.0 ? 1.0 : 0.0;
-	material.hair = m.hair;
+	material.hair = RT_HIT_HAIR ? m.hair : 0.0;
 	material.hairSigmaA = m.hair_sigma_a;
 	material.hairTangent = m.hair_tangent;
 	material.hairPlaneNormal = h.geometry_normal;
@@ -1340,7 +1312,7 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 #ifdef RT_STAGE_SHADE
 	return vec3(0.0); // never called in a shade kernel: its ray waits for the resume pass (shade_local_surface())
 #else
-	PathPayload saved_payload = payload;
+	PathPayloadKept saved_payload = rt_payload_keep(payload);
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
 	shadow_ps.radiance = vec3(0.0);
@@ -1356,12 +1328,12 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	hitObjectEXT hitObject;
 	hitObjectTraceRayEXT(hitObject, tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	vec3 visibility = hitObjectIsHitEXT(hitObject) ? vec3(0.0) : path_unpack(payload).throughput;
-	payload = saved_payload;
+	rt_payload_restore(payload, saved_payload);
 #else
 	traceRayEXT(tlas, flags, RT_SKY_VISIBILITY_MASK, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0, p_origin, 0.001, p_dir, 10000.0, 0);
 	// The miss shader copies the shadow ray's throughput to its radiance; a hit leaves it 0.
 	vec3 visibility = path_unpack(payload).radiance;
-	payload = saved_payload;
+	rt_payload_restore(payload, saved_payload);
 #endif
 	if (all(lessThanEqual(visibility, vec3(0.0)))) {
 		return vec3(0.0);
@@ -2217,14 +2189,6 @@ vec4 rt_rc_pre = vec4(0.0); // the cell's mean, w = 0 with too few samples
 uint rt_rc_pre_base = 0xffffffffu; // the cell's entry, ~0u when it has none
 bool rt_rc_pre_shiny = false;
 
-// Every bounce: a training path ends in the cache past its drawn depth (rt_rc_train_depth()), and also where the
-// bounce limits would end it, so the cell's light stands for the bounces cut there. Otherwise vertices the limit cuts
-// short would teach their cells less light than a full path brings (the cache came out darker than without it).
-bool rt_rc_training_ends(uint p_flags) {
-	uint b = rt_hit_bounces(p_flags);
-	return b > rt_rc_train_depth(RT_LAUNCH_ID.xy) || b >= RT_GET_MAX_BOUNCES() || get_diffuse_bounces(p_flags) >= MAX_DIFFUSE_BOUNCES;
-}
-
 bool rt_rc_end_before_material_lookup(HitData h, uint flags) {
 	if (!rt_rc_enabled()) {
 		return false;
@@ -2241,12 +2205,14 @@ bool rt_rc_end_before_material_lookup(HitData h, uint flags) {
 	bool every = rt_rc_every_bounce();
 	// Every bounce: the path's footprint here, the ray cone or, after a diffuse scatter, the segment (as
 	// rt_path_footprint(); the material has not set the cone yet), must cover half a cell, as SHaRC's voxel test.
+	// Short segments look in smaller cells (rt_rc_cell_size_for()).
 	float reach = every ? max(gl_HitTEXT, payload_cone_width(payload, rt_cone_eye_width()) + rt_cone_spread_angle() * gl_HitTEXT) : gl_HitTEXT;
-	if (bounces == 0u || (!every && bounces != 1u) || reach < 0.5 * rt_rc_cell_size(h.hit_pos) || rt_caustics_covers(h.hit_pos)) {
+	float cell = rt_rc_cell_size_for(h.hit_pos, reach);
+	if (bounces == 0u || (!every && bounces != 1u) || reach < 0.5 * cell || rt_caustics_covers(h.hit_pos)) {
 		return false;
 	}
 	rt_rc_pre_tried = true;
-	rt_rc_pre = rt_rc_lookup(h.hit_pos, h.geometry_normal, rt_rc_pre_base, rt_rc_pre_shiny);
+	rt_rc_pre = rt_rc_lookup(h.hit_pos, h.geometry_normal, cell, rt_rc_pre_base, rt_rc_pre_shiny);
 	// A training path traces in full, but with every bounce it ends in the cache (rt_rc_training_ends()).
 	bool trains = rt_rc_is_training_pixel(RT_LAUNCH_ID.xy) && !(every && rt_rc_training_ends(flags));
 	if (rt_rc_pre.w <= 0.0 || rt_rc_pre_shiny || (flags & RT_IR_DIFFUSE_FLAG) != 0u || trains ||
@@ -2283,22 +2249,12 @@ bool rt_rc_end_before_material(HitData h) {
 	if (!rt_orca_end_before_material(h, flags) && !rt_rc_end_before_material_lookup(h, flags)) {
 		return false;
 	}
-	// The payload's light alone changes (path_pack() would re-encode every field); the path ends.
-	vec2 rg = unpackHalf2x16(payload.packed_rt[0]);
-	vec2 bR = unpackHalf2x16(payload.packed_rt[1]);
-	vec2 GB = unpackHalf2x16(payload.packed_rt[2]);
-	vec3 radiance = max(vec3(rg.x, rg.y, bR.x), vec3(0.0));
-	vec3 throughput = max(vec3(bR.y, GB.x, GB.y), vec3(0.0));
+	vec3 radiance, throughput;
+	rt_rc_end_unpack(radiance, throughput);
 	if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
 		apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), false, radiance, throughput);
 	}
-	radiance = clamp(radiance + throughput * rt_rc_pre.rgb, vec3(0.0), vec3(65504.0));
-	throughput = clamp(throughput, vec3(0.0), vec3(65504.0));
-	payload.packed_rt[0] = packHalf2x16(radiance.rg);
-	payload.packed_rt[1] = packHalf2x16(vec2(radiance.b, throughput.r));
-	payload.packed_rt[2] = packHalf2x16(throughput.gb);
-	payload.packed_bounces_flags = set_path_terminated(flags) & ~(PEEL_SCENE_DEPTH_FLAG | CONE_WIDTH_FLAG);
-	payload.hit_t = gl_HitTEXT;
+	rt_rc_end_pack(radiance, throughput, rt_rc_pre.rgb, gl_HitTEXT, flags);
 	return true;
 }
 
@@ -2349,7 +2305,26 @@ void rt_hit_work_end(vec3 p_shown) {
 }
 #endif
 
+#ifdef RT_SHARED_HIT_LIGHTING
+#include "raytracing_hit_surface_inc.glsl"
+#endif
+
+bool rt_surface_own_normal = false; // The material gave the hit a geometry normal of its own (a rested grass copy).
+
 void shade_and_bounce(HitData h, MaterialResult m) {
+#ifdef RT_SHARED_HIT_LIGHTING
+	if (RT_HIT_STEP == RT_HIT_STEP_MATERIAL) {
+		if (rt_surface_store(h, rt_surface_own_normal, m)) {
+			rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID); // once a hit: not where the whole shader follows
+		} else {
+			payload.hit_t = -FULL_HIT_SCALE * gl_HitTEXT;
+		}
+		return;
+	}
+	if (RT_HIT_STEP == RT_HIT_STEP_WHOLE) {
+		rt_leaf_count(RT_LEAF_COUNT_WHOLE_LIGHT);
+	}
+#endif
 #if defined(RT_HIT_WORK) && RT_HIT_WORK == 3
 	rt_hit_work_end((m.albedo + m.emissive + m.backlight) * (0.6 + 0.4 * m.normal.y) + vec3(m.roughness + m.metalness + m.specular) * 0.01);
 	return;
@@ -2372,6 +2347,9 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	float ir_t_in = ps.hit_t; // a ReSTIR PT replay's distance to x3 (rt_pt_x2_eval())
 	// Every surface bounds this ray segment, even if it cannot continue the path.
 	ps.hit_t = gl_HitTEXT;
+	if (!RT_HIT_HAIR) {
+		m.hair = 0.0;
+	}
 	if (m.hair > 0.0 && !m.hair_strand) {
 		// Where on a fibre the path meets it: shells and cards have no fibres, so every path vertex
 		// draws its own offset, which averages over the fibre's width (the far-field view).

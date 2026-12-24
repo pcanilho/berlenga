@@ -276,8 +276,11 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE 4096u // rendering/pathtracing/opacity_micromap_2state_sky_visibility (RT_SKY_VISIBILITY_RAY_FLAGS)
 #define RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS 8192u // rendering/pathtracing/cheap_camera_hits
 #define RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS 16384u // rendering/pathtracing/diffuse_hit_groups
+#define RT_MATERIAL_FEATURE_CACHE_BEFORE_HIT 524288u // rendering/pathtracing/radiance_cache_before_hit (raytracing_hit_object_inc.glsl)
 #define RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT 65536u // rendering/pathtracing/ser_thin_shadow_hint (rt_thin_shadow_vertex_filters())
 #define RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT 131072u // rendering/pathtracing/thin_shadow_share_by_throughput (rt_thin_shadow_vertex_share())
+#define RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL 262144u // rendering/pathtracing/thin_shadow_light_by_material (lights_trace_thin_walk())
+#define RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED 1048576u // fire, mud or snow may lie on plants now: herbs ask their shader (rt_entry_thin_light())
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
@@ -295,7 +298,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_PLIGHT_BOUNCE 28 // one sky / bounce ray a block of this many cells across (1, 2, 4); 0: none
 #define RT_PARAM_PLIGHT_TILE 29 // pixels a cell across (8, more at large sizes)
 #define RT_PARAM_LIGHT_VISIBILITY 30 // 1: light selection reads and feeds the light visibility memory (raytracing_lights_inc.glsl)
-#define RT_PARAM_RADIANCE_CACHE 31 // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce) (raytracing_radiance_cache_inc.glsl)
+#define RT_PARAM_RADIANCE_CACHE 31 // 1: bounce paths read and train the radiance cache, 2: at every bounce (radiance_cache_every_bounce), plus radiance_cache_fine_levels (raytracing_radiance_cache_inc.glsl)
 #define RT_PARAM_BG_COLOR_R 32 // camera-ray background for color environments (linear, energy applied)
 #define RT_PARAM_BG_COLOR_G 33
 #define RT_PARAM_BG_COLOR_B 34
@@ -408,6 +411,12 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 // below the 8-bit normal quantization baked into offset_ray_origin).
 // Use PathState + path_pack/path_unpack for fp32 working copies.
 
+#ifdef RT_SHARED_HIT_LIGHTING
+#define RT_SURFACE_WORDS 12 // RT_LIBRARY_SURFACE_PAYLOAD_SIZE must hold them (rendering_device_driver_vulkan.cpp)
+#define RT_SURFACE_FLAGS 8 // the word that says what the others hold; the raygen clears it before each trace
+#define RT_SURFACE_READY 1u // a material step left a surface to light
+#endif
+
 struct PathPayload {
 	uint packed_rt[3]; // 12 bytes - radiance+throughput interleaved as fp16
 	uint packed_bounces_flags; //  4 bytes - flag bits 7-31 (below), [diffuse:3][total:4]
@@ -416,7 +425,39 @@ struct PathPayload {
 	uint oct_offset_nrm; //  4 bytes - packUnorm2x16(vec3_to_oct(offset normal))
 	uint oct_next_dir; //  4 bytes - packUnorm2x16(vec3_to_oct(next direction)); peel-ray input: SCENE_DEPTH, see path_pack_peel()
 	float bsdf_pdf; //  4 bytes - solid-angle density the ray's direction was drawn with at a vertex that also sampled emissive surfaces; 0: none (emission counts in full). Lowest bit: rt_sky_mark_pdf()
+#ifdef RT_SHARED_HIT_LIGHTING
+	uint surface[RT_SURFACE_WORDS]; // the surface a material step hands to the lighting step (raytracing_hit_surface_inc.glsl)
+#endif
 };
+
+// What a hit keeps of its payload across a ray of its own. The surface words are none of it: only the lighting step has read
+// them by then (rt_surface_load()), and 48 bytes a thread need not live across every shadow ray.
+#ifdef RT_SHARED_HIT_LIGHTING
+struct PathPayloadKept {
+	uvec4 a;
+	uvec4 b;
+	float bsdf_pdf;
+};
+PathPayloadKept rt_payload_keep(PathPayload p) {
+	return PathPayloadKept(uvec4(p.packed_rt[0], p.packed_rt[1], p.packed_rt[2], p.packed_bounces_flags),
+			uvec4(p.rng_state, floatBitsToUint(p.hit_t), p.oct_offset_nrm, p.oct_next_dir), p.bsdf_pdf);
+}
+void rt_payload_restore(inout PathPayload p, PathPayloadKept k) {
+	p.packed_rt[0] = k.a.x;
+	p.packed_rt[1] = k.a.y;
+	p.packed_rt[2] = k.a.z;
+	p.packed_bounces_flags = k.a.w;
+	p.rng_state = k.b.x;
+	p.hit_t = uintBitsToFloat(k.b.y);
+	p.oct_offset_nrm = k.b.z;
+	p.oct_next_dir = k.b.w;
+	p.bsdf_pdf = k.bsdf_pdf;
+}
+#else
+#define PathPayloadKept PathPayload
+#define rt_payload_keep(m_payload) m_payload
+#define rt_payload_restore(m_payload, m_kept) m_payload = m_kept
+#endif
 
 // Set by payload_set_cone_width(), cleared by path_pack(): oct_next_dir holds the ray cone's width
 // at the ray's origin (texture level of detail), not a direction. Bit 14.
@@ -642,6 +683,10 @@ const uint SHADOW_SIMILAR_MEDIUM_FLAG = (1u << 30);
 // Shadow ray output (on camera and guide rays the bit is GUIDE_LAST_FLAG): the ray filtered through a thin caster
 // (RT_BLEND_CLASS_THIN), so its light is divided by RT_PARAM_THIN_SHADOW_SHARE (rt_thin_shadow_weight()).
 const uint SHADOW_THIN_PASSED_FLAG = (1u << 10);
+
+// oct_offset_nrm of a shadow ray that asks what stopped it, before its trace; the closest hit puts the TLAS geometry
+// entry there (without invocation reordering, whose hit object tells the caller itself).
+#define RT_SHADOW_HIT_NONE 0xFFFFFFFFu
 // A light's shadow ray carries that share in hit_t (0: it does not filter through thin casters, or draws no share).
 // Returns it once the ray has passed one, else 0.
 float rt_thin_share_passed(PathState p_ps) {
@@ -718,6 +763,16 @@ layout(constant_id = 3) const bool RT_DIFFUSE_HIT_GROUP = false;
 const bool RT_DIFFUSE_HIT_GROUP = false;
 #endif
 
+// Two-step shading (raytracing_hit_surface_inc.glsl): what this closest hit does of the hit's work.
+#define RT_HIT_STEP_WHOLE 0u
+#define RT_HIT_STEP_MATERIAL 1u // the material alone; the surface goes into the payload
+#define RT_HIT_STEP_LIGHT 2u // the lighting alone, from that surface
+#if defined(RT_STAGE_CLOSEST_HIT) && !defined(RT_STAGE_SHADE) && defined(RT_SHARED_HIT_LIGHTING)
+layout(constant_id = 4) const uint RT_HIT_STEP = RT_HIT_STEP_WHOLE;
+#else
+const uint RT_HIT_STEP = RT_HIT_STEP_WHOLE;
+#endif
+
 // RAY_* shader built-ins. Shadow rays start from zeroed bounce state, so every query but RAY_IS_SHADOW excludes them.
 // Peel rays report the segment they peel: transparent layers seen by the camera are primary.
 bool rt_ray_is_primary(uint packed) {
@@ -729,7 +784,12 @@ bool rt_ray_is_primary(uint packed) {
 // past a diffuse scatter the diffuse ones (the bounce group again where a material has none).
 // The records' stride is four as well: geometry g of a BLAS takes the g-th slot after its instance's. The first
 // RT_SBT_DEFAULT_RECORDS are all the default material's hit group (slot 0).
+#ifdef RT_SHARED_HIT_LIGHTING
+#define RT_SBT_STRIDE 8u
+#define RT_SBT_RAY_TYPE_STEP 4u // plus a ray type: that hit group, ended with the material (RT_HIT_STEP_MATERIAL)
+#else
 #define RT_SBT_STRIDE 4u
+#endif
 #define RT_SBT_DEFAULT_RECORDS 256u
 #define RT_SBT_RAY_TYPE_BOUNCE 1u
 #define RT_SBT_RAY_TYPE_CHEAP 2u // the camera segment's first try; the camera's own hit group where a material has no cheap one

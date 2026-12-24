@@ -4,7 +4,7 @@
 
     python3 tools/perf_reach.py static [ROOT]             every speed-up that is on by default has an entry
     python3 tools/perf_reach.py check RUN_DIR [--only NAME ...]   the sentinel logs under RUN_DIR
-    python3 tools/perf_reach.py log NAME FILE             one log, as scene NAME
+    python3 tools/perf_reach.py log NAME FILE [--cloud]   one log, as scene NAME; --cloud: from a software driver
 
 Why: a setting's value does not prove that its code runs, or that it runs on what it is for. By 24 Dec the ground's page
 cache was merged on correct pictures and held a tenth of the pages path tracing wanted, the persistent slots kept 210 of
@@ -18,12 +18,15 @@ its work and the least (or most) they must reach in a scene:
     "a": "<=5"   the most, not the least
     "known": {"valley_pt": "what is wrong, who has it"}   printed, and not a failure until it is fixed
     "as_played": true    judged only in a log without GPU PROFILE lines, which keep async work on the main queue
+    "by_turns": "why"    a share of nothing is not judged: the timed frames can miss its turn
     "uncounted": "why"   on, with no counter: say what would show it
     "picture": "what"    a look, not a speed-up
 
 static fails for a speed-up without an entry, an entry whose setting is gone or off, and a counter the engine does not
-have. check and log fail for a counter past its limit, and for one the log does not print. Exit 1 on a failure, 2 when
-a log is missing or has no PERF_FEATURES line.
+have. check and log fail for a counter past its limit, and for one the log does not print. A log of phone_test has a line
+for each shot, and every one is judged. A cloud run is started with BERLENGA_SKIP_GPU=1 (raster) or =2 (path traced) and
+RD_ASYNC_COMPUTE=force, without which a software driver has no async groups, and BERLENGA_COMPUTE_RASTER=2, without which it
+draws no plants in compute. Exit 1 on a failure, 2 when a log is missing or has no PERF_FEATURES line.
 """
 
 import argparse
@@ -33,10 +36,13 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCENES = ("meadow_raster", "meadow_pt", "valley_raster", "valley_pt")
+SENTINELS = ("meadow_raster", "meadow_pt", "valley_raster", "valley_pt")
+# With what no sentinel launch draws: the raster scenes on the Mobile renderer, and docs/bench/mobile_smoke with --measure.
+SCENES = SENTINELS + ("meadow_mobile", "valley_mobile", "phone_test")
 # Where speed-ups live. A new group of settings belongs here.
 GROUPS = (
     "rendering/environment/sky/",
+    "rendering/forward_clustered/visibility_resolve",
     "rendering/gpu_driven/",
     "rendering/lights_and_shadows/",
     "rendering/mesh_lod/",
@@ -47,9 +53,17 @@ GROUPS = (
     "rendering/terrain/",
     "rendering/textures/stochastic_filtering",
     "rendering/textures/streaming/",
+    "rendering/transparency/cull_hidden_refraction",
 )
-WORDS = ("none", "known", "as_played", "uncounted", "picture")
+# Read back from the card, or of what a software driver lacks: 0 in a cloud count (BERLENGA_SKIP_GPU). A ground tile
+# takes the pages' shader once its drawn pixels have reported (Landscape3D::_update_page_shader()).
+CARD_ONLY = {"rt_reordering", "rt_omm_built", "rt_radiance_cells_percent", "rt_radiance_ready_percent", "rt_tiny_culled", "ground_served_percent",
+             "ground_draws_page", "cull_records_occluded", "cull_records_unmarked", "compute_shadow_ktris", "compute_camera_ktris"}
+# 0 on a driver with one queue unless the run has RD_ASYNC_COMPUTE=force.
+ASYNC = {"async_groups", "sky_compute", "sky_specialized"}
+WORDS = ("none", "known", "as_played", "by_turns", "uncounted", "picture")
 DEFINED = re.compile(r'GLOBAL_DEF\w*\(\s*(?:PropertyInfo\(\s*Variant::BOOL,\s*)?"(rendering/[^"]+)"[^;]*?,\s*(true|false)\s*\)\s*;')
+NUMBER = re.compile(r'GLOBAL_DEF\w*\(\s*PropertyInfo\(\s*Variant::(?:INT|FLOAT),\s*"(rendering/[^"]+)"[^;]*?,\s*(-?[\d.]+)f?\s*\)\s*;')
 KEY_VALUE = re.compile(r"(\w+)=(-?\d+)")
 
 
@@ -59,8 +73,9 @@ def load():
 
 
 def switches(root):
-    """Each boolean setting of GROUPS and whether it is on by default."""
+    """Each boolean setting of GROUPS and whether it is on by default, and each number of them and whether it isn't 0."""
     out = {}
+    numbers = {}
     for top in ("servers", "modules", "scene", "drivers", "core"):
         for directory, _dirs, files in os.walk(os.path.join(root, top)):
             for name in files:
@@ -73,7 +88,10 @@ def switches(root):
                 for m in DEFINED.finditer(text):
                     if m.group(1).startswith(GROUPS):
                         out[m.group(1)] = m.group(2) == "true"
-    return out
+                for m in NUMBER.finditer(text):
+                    if m.group(1).startswith(GROUPS):
+                        numbers[m.group(1)] = float(m.group(2)) != 0.0
+    return out, numbers
 
 
 def engine_counters(root):
@@ -84,16 +102,16 @@ def engine_counters(root):
 
 def check_static(root):
     features = load()
-    on = switches(root)
+    on, numbers = switches(root)
     have = engine_counters(root)
     problems = []
     for setting, default in sorted(on.items()):
         if default and setting not in features:
             problems.append("%s is on by default and has no entry: name its counter, or say why there is none" % setting)
-    for setting, entry in features.items():
-        if setting not in on:
+    for setting, entry in features.items():  # A number (a budget) may have an entry; it isn't asked for one.
+        if setting not in on and setting not in numbers:
             problems.append("%s: no such setting" % setting)
-        elif not on[setting]:
+        elif not on.get(setting, numbers.get(setting)):
             problems.append("%s is off by default: take its entry out" % setting)
         for word in entry:
             if word not in WORDS and word not in SCENES:
@@ -114,22 +132,22 @@ def check_static(root):
 
 
 def read_log(path):
-    """The last PERF_FEATURES line's counters (None: no line), and whether the log is of a profiled run."""
+    """The counters of each PERF_FEATURES line, and whether the log is of a profiled run."""
     with open(path, "rb") as f:
         raw = f.read()
     text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", errors="replace")
     lines = [line for line in text.splitlines() if "PERF_FEATURES frames=" in line]
-    return {k: int(v) for k, v in KEY_VALUE.findall(lines[-1])} if lines else None, "GPU PROFILE (" in text
+    return [{k: int(v) for k, v in KEY_VALUE.findall(line)} for line in lines], "GPU PROFILE (" in text
 
 
 def measure(rule, counters):
-    """The rule's value; None when the log lacks one of its counters."""
+    """The rule's value; None when the log lacks one of its counters, or counted nothing to take a share of."""
     names = rule.split("/")
     if any(n not in counters for n in names):
         return None
     if len(names) == 1:
         return counters[rule]
-    return counters[names[0]] / counters[names[1]] if counters[names[1]] else 0.0
+    return counters[names[0]] / counters[names[1]] if counters[names[1]] else None
 
 
 def limit_of(limit):
@@ -138,11 +156,12 @@ def limit_of(limit):
     return float(limit.removeprefix("<=") if most else limit), most
 
 
-def check_log(scene, path):
-    counters, profiled = read_log(path)
-    if counters is None:
+def check_log(scene, path, cloud=False):
+    lines, profiled = read_log(path)
+    if not lines:
         print("REACH %s: no PERF_FEATURES line in %s" % (scene, path))
         return 2
+    lines = lines if scene == "phone_test" else lines[-1:]
     failed = passed = 0
     for setting, entry in load().items():
         if scene not in entry:
@@ -151,16 +170,33 @@ def check_log(scene, path):
             print("REACH %s: not judged under --gpu-profile: %s" % (scene, setting))
             continue
         for rule, limit in entry[scene].items():
+            names = rule.split("/")
+            if cloud and CARD_ONLY.intersection(names):
+                print("REACH %s: needs a graphics card: %s %s" % (scene, setting, rule))
+                continue
             limit, most = limit_of(limit)
-            value = measure(rule, counters)
             known = entry.get("known", {}).get(scene)
-            if value is not None and (value <= limit if most else value >= limit):
+            missed = []
+            judged = 0
+            for i, counters in enumerate(lines):
+                value = measure(rule, counters)
+                if value is None and "by_turns" in entry and all(n in counters for n in names):
+                    continue
+                judged += 1
+                if value is not None and (value <= limit if most else value >= limit):
+                    continue
+                shown = ("not printed" if any(n not in counters for n in names) else "nothing counted") if value is None else "%g" % round(value, 3)
+                missed.append(shown + (" in shot %d of %d" % (i + 1, len(lines)) if len(lines) > 1 else ""))
+            if not judged:
+                print("REACH %s: not judged, its turn was not in the timed frames (%s): %s %s" % (scene, entry["by_turns"], setting, rule))
+                continue
+            if not missed:
                 passed += 1
                 if known:
                     print("REACH %s: reaches again, take its note out: %s (%s)" % (scene, setting, known))
                 continue
-            shown = "not printed" if value is None else "%g" % round(value, 3)
-            print("REACH %s: %s %s: %s %s, at %s %g%s" % (scene, "KNOWN" if known else "FAIL", setting, rule, shown, "most" if most else "least", limit, " (%s)" % known if known else ""))
+            hint = "; run it with RD_ASYNC_COMPUTE=force" if cloud and ASYNC.intersection(names) else ""
+            print("REACH %s: %s %s: %s %s, at %s %g%s%s" % (scene, "KNOWN" if known else "FAIL", setting, rule, ", ".join(missed), "most" if most else "least", limit, hint, " (%s)" % known if known else ""))
             failed += not known
     print("REACH %s: %d counts reached, %d failed" % (scene, passed, failed))
     return 1 if failed else 0
@@ -173,15 +209,16 @@ def main():
     p.add_argument("root", nargs="?", default=os.path.dirname(HERE))
     p = sub.add_parser("check")
     p.add_argument("run_dir")
-    p.add_argument("--only", nargs="*", default=SCENES, choices=SCENES)
+    p.add_argument("--only", nargs="*", default=SENTINELS, choices=SCENES)
     p = sub.add_parser("log")
     p.add_argument("scene", choices=SCENES)
     p.add_argument("file")
+    p.add_argument("--cloud", action="store_true")
     a = ap.parse_args()
     if a.mode == "static":
         return check_static(a.root)
     if a.mode == "log":
-        return check_log(a.scene, a.file)
+        return check_log(a.scene, a.file, a.cloud)
     results = []
     for scene in a.only:
         want = "SENT_%s.log" % scene

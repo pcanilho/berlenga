@@ -96,3 +96,30 @@ stay: the whole-mesh path draws from them.
 
 - The hierarchy is built on a worker thread when the mesh is loaded; until then the mesh is drawn whole.
 - Times need a phone: docs/ideas/mobile-phone-checks.md.
+
+## What waits in line holds no arrays (24 Dec)
+
+A surface's clusters are cut on a worker, a few at a time. Until its turn each held a copy of the surface's arrays, and
+so did each heavy surface until its detail levels were written to their file. A scene that grows or loads its plants
+adds hundreds of surfaces before its first frame, when nothing collected finished work: the valley's 22 plant sets kept
+about 630 MB of copies of what the device already held. On a phone both come out of one memory, and these copies are of
+the kind the system counts against the game.
+
+- **Clusters**: the line holds at most 32 MB of arrays (Unreal bounds its build queues by memory in the same way,
+  `FMemoryBoundQueuedThreadPoolWrapper`). A surface past that waits with nothing but its number. Its arrays stay in its
+  own vertex and index buffers and come back through the device's asynchronous downloads when the line has room, 4 MB a
+  frame, without stalling. A surface freed meanwhile costs nothing; intermediate meshes of a growing plant often are.
+  Checked by a hash of the arrays before and after for each of the valley's surfaces: the same bytes. Mobile only: the
+  desktop renderers' hierarchies name their page files by the arrays.
+- **Detail files**: a new surface also collects the finished files, not only a drawn frame, and more workers write while
+  more than 32 MB waits (up to half the pool).
+- With `--verbose` the line reports itself once it is empty: `MESH_CLUSTER_QUEUE`.
+
+The valley's plants, Mobile renderer, 4 cores, the engine's own memory:
+
+| | before | after |
+|---|---|---|
+| first launch, peak | 813 MB | 633 MB |
+| first launch, 120 frames later | 536 MB | 242 MB |
+| next launch, peak | 775 MB | 488 MB |
+| next launch, plants ready | 525 MB | 237 MB |

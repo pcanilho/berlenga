@@ -461,6 +461,72 @@ RADV, offline (`tools/rt_shader_stats`), the herb shader with the frame's flags:
 
 Light, rays and the path are about 12,500 of a camera hit, `fragment()` 7,200, the twist's wind 6,700.
 
+### The twist's wind is kept with the plant's pose
+
+How far a leaf twists (`plant_flutter_on()`) depends on the wind at the plant alone: one number a plant, yet every camera hit on
+a caged plant worked out gusts, eddies, shelter and terrain for it. It took them where the hit's tet put the plant's root, which the
+bend moves, so two leaves of one plant could disagree, and a plant without `INSTANCE_CUSTOM` drew its phase from that place too.
+The plant's `vertex()` already runs once a frame at the corners of its cage, so it writes the number, the plant's key and its scale
+there (`RT_KEEP_0`, as a grass blade keeps its values,
+[grass.md](grass.md), "A hit reads what its blade kept"). `plant_poses.glsl` puts it beside the plant's motion, in the pair of
+motion entries its pose has, and the hit finds it by the same pose number: no new binding or flag.
+
+- Leaf sprays (`RenderingServer.mesh_set_parts`) read their stem's.
+- A captured plant has the twist in its normals (`IN_SHAPED_HIT`), so its capture stores nothing more.
+- A plant traced where it stands without wind (out of view past the rest distance, or `sway_resting_parts` off) has no
+  pose: its leaves now stand still as well.
+
+RADV, offline, the shader of a bramble's leaves with the frame's flags (instructions / registers / spilled / memory reads):
+
+| hit | before | now |
+|---|---|---|
+| camera, leaf | 28,635 / 207 / 1,657 / 3,936 | 23,550 / 185 / 1,122 / 2,776 |
+| camera, stem | 26,226 / 193 / 1,098 / 2,836 | 21,389 / 185 / 611 / 1,775 |
+| bounce | 16,546 / 152 / 42 / 621 | the same: only camera hits twist |
+
+Checked with the cages bench (lavapipe, 400x225, 2 samples, wind 7 m/s, cages at full detail, a repeat gives the same
+pixels):
+
+- Brambles: old and new differ in 14,617 pixels, 4,018 of them by more than 4 of 255, with the same mean (131.299). Against
+  the same grove captured whole both are equally far off: 17.19 now, 17.20 before (mean absolute difference).
+- Brambles with `INSTANCE_CUSTOM`: 5,195 pixels, 1,718 by more than 4.
+- Bamboo crowns, whose sprays are parts: 183 pixels, 11 by more than 4. With the twist forced to 0 it is 13,149 and 7,850, so
+  the sprays do read their culm's values.
+- The plant pose bench passes: resting plants are off raster by 3% of the wind's sway, as before.
+
+## One shader for textured and plain leaves (24 Dec 2026)
+
+A plant's leaves carry textures, its stems, petals and fruit do not, and the two had a shader each that differed in one
+line. In raster that costs a few pipeline switches. For a path tracer it splits the hits: a graphics card shades 32 rays
+together only when they hit the same shader.
+
+What others do:
+
+- **What reordering sorts by.** NVIDIA's [Shader Execution Reordering whitepaper](https://d29g4g2dyqv443.cloudfront.net/sites/default/files/akamai/gameworks%2Fser-whitepaper.pdf):
+  the shader first, then the application's hint, then where the hit is. It also warns of one large shader with
+  many different cases, so only shaders that do the same work should become one.
+- **Few shaders.** id Software and NVIDIA on [Doom: The Dark Ages](https://developer.nvidia.com/blog/how-id-software-used-neural-rendering-and-path-tracing-in-doom-the-dark-ages):
+  "Keep your total shader count and complexity as low as possible for the best performance."
+- **One set for both renderers.** Capcom's [RE Engine path tracer](https://www.docswell.com/s/CAPCOM_RandD/5DM2NL-gdc2026-implementing-real-time-path-tracing-in-re-engine)
+  (GDC 2026) shades its hits with one set of material shaders, shared with raster, that find their textures by index.
+
+So the plants have one shader with a `textured` switch in the material. A plain surface asks no texture, and its normal map
+is the flat one, which gives back the vertex normal exactly. Instanced parts and spider silk keep shaders of their own:
+they place or cut their surface another way.
+
+Counted with rays traced offline through a grassy, planted slope (15,325 plants, 531,285 blades), for each 8 x 4 pixels:
+
+| Different hit shaders | Two plant shaders | One |
+|---|---|---|
+| Camera ray's hit | 2.39 | 1.92 |
+| First bounce | 3.71 | 3.17 |
+| Second bounce | 3.06 | 2.64 |
+
+The rest are the ground, the blades and the far shells, which do different work. The hit shader itself stays as large as the
+textured one was (25,950 to 26,107 instructions and 185 registers, RADV offline); a plain surface skips the texture part. The
+time on a graphics card is not measured yet. `rt_moving_shaders` in the `PERF_FEATURES` line counts the shaders of the moving plants in a real scene
+([perf-feature-audit.md](perf-feature-audit.md)).
+
 ## References
 
 - Rodwell (ed.), British Plant Communities, vol. 3: Grasslands and montane communities, Cambridge 1992 (MG5).

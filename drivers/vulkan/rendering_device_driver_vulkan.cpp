@@ -36,6 +36,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/os/os.h"
+#include "core/os/slow_call_trace.h"
 #include "core/os/thread.h"
 #include "core/templates/fixed_vector.h"
 #include "core/templates/safe_refcount.h"
@@ -2171,6 +2172,17 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 // VMA's own is 256 MB. For what no pool of _find_or_create_memory_pool() takes.
 static const uint64_t DEFAULT_BLOCK_SIZE = 32 * 1024 * 1024;
 
+// The allocator's own calls while SlowCallTrace is on: the driver can hold either until the card is done with other work.
+static VKAPI_ATTR VkResult VKAPI_CALL _traced_allocate_memory(VkDevice p_device, const VkMemoryAllocateInfo *p_info, const VkAllocationCallbacks *p_callbacks, VkDeviceMemory *r_memory) {
+	SlowGpuWait wait("driver allocating a block of memory", p_info->allocationSize);
+	return vkAllocateMemory(p_device, p_info, p_callbacks, r_memory);
+}
+
+static VKAPI_ATTR void VKAPI_CALL _traced_free_memory(VkDevice p_device, VkDeviceMemory p_memory, const VkAllocationCallbacks *p_callbacks) {
+	SlowGpuWait wait("driver freeing a block of memory");
+	vkFreeMemory(p_device, p_memory, p_callbacks);
+}
+
 Error RenderingDeviceDriverVulkan::_initialize_allocator() {
 	VmaAllocatorCreateInfo allocator_info = {};
 	allocator_info.physicalDevice = physical_device;
@@ -2189,6 +2201,12 @@ Error RenderingDeviceDriverVulkan::_initialize_allocator() {
 	// VK_EXT_memory_budget: VMA queries it through vkGetPhysicalDeviceMemoryProperties2(KHR),
 	// which it only imports by itself when told the API version is 1.1 or higher, so hand it over.
 	VmaVulkanFunctions vma_functions = {};
+	SlowCallTrace::enable_from_environment(); // The scene tree, which also calls it, comes after this.
+	if (SlowCallTrace::enabled) {
+		vma_functions.vkAllocateMemory = &_traced_allocate_memory;
+		vma_functions.vkFreeMemory = &_traced_free_memory;
+		allocator_info.pVulkanFunctions = &vma_functions;
+	}
 	memory_budget_support = false;
 	if (enabled_device_extension_names.has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
 		PFN_vkGetPhysicalDeviceMemoryProperties2KHR get_memory_properties_2 = vkGetPhysicalDeviceMemoryProperties2 ? vkGetPhysicalDeviceMemoryProperties2 : vkGetPhysicalDeviceMemoryProperties2KHR;
@@ -4194,9 +4212,9 @@ RDD::CommandQueueID RenderingDeviceDriverVulkan::command_queue_create(CommandQue
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 	if (swappy_frame_pacer_enable) {
-		VkQueue selected_queue;
-		vkGetDeviceQueue(vk_device, family_index, picked_queue_index, &selected_queue);
-		SwappyVk_setQueueFamilyIndex(vk_device, selected_queue, family_index);
+		// The very handle the frames are presented with, not one asked for again: the Android emulator's driver gives a new
+		// one each time, and Swappy presents nothing on a queue it doesn't know.
+		SwappyVk_setQueueFamilyIndex(vk_device, queue_family[picked_queue_index].queue, family_index);
 	}
 #endif
 
@@ -4295,8 +4313,11 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		submit_info.signalSemaphoreCount = signal_semaphores.size();
 		submit_info.pSignalSemaphores = signal_semaphores.ptr();
 
-		device_queue.submit_mutex.lock();
-		err = vkQueueSubmit(device_queue.queue, 1, &submit_info, vk_fence);
+		{
+			SlowGpuWait wait("driver taking a submission");
+			device_queue.submit_mutex.lock();
+			err = vkQueueSubmit(device_queue.queue, 1, &submit_info, vk_fence);
+		}
 		device_queue.submit_mutex.unlock();
 
 		if (err == VK_ERROR_DEVICE_LOST) {
@@ -4329,9 +4350,16 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		swapchains.clear();
 		image_indices.clear();
 
+#if defined(SWAPPY_FRAME_PACING_ENABLED)
+		bool swappy_paced = true; // Swappy knows only the swap chains it paces.
+#endif
+
 		for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
 			SwapChain *swap_chain = (SwapChain *)(p_swap_chains[i].id);
 			swapchains.push_back(swap_chain->vk_swapchain);
+#if defined(SWAPPY_FRAME_PACING_ENABLED)
+			swappy_paced = swappy_paced && swap_chain->swappy_paced;
+#endif
 			DEV_ASSERT(swap_chain->image_index < swap_chain->images.size());
 			image_indices.push_back(swap_chain->image_index);
 		}
@@ -4355,7 +4383,7 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 
 		device_queue.submit_mutex.lock();
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-		if (swappy_frame_pacer_enable) {
+		if (swappy_paced) {
 			err = SwappyVk_queuePresent(device_queue.queue, &present_info);
 		} else {
 			err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
@@ -4709,11 +4737,12 @@ void RenderingDeviceDriverVulkan::_swap_chain_release(SwapChain *swap_chain) {
 
 	if (swap_chain->vk_swapchain != VK_NULL_HANDLE) {
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-		if (swappy_frame_pacer_enable) {
+		if (swap_chain->swappy_paced) {
 			// Swappy has a bug where the ANativeWindow will be leaked if we call
 			// SwappyVk_destroySwapchain, so we must release it by hand.
 			SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, nullptr);
 			SwappyVk_destroySwapchain(vk_device, swap_chain->vk_swapchain);
+			swap_chain->swappy_paced = false;
 		}
 #endif
 		device_functions.DestroySwapchainKHR(vk_device, swap_chain->vk_swapchain, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SWAPCHAIN_KHR));
@@ -4932,33 +4961,18 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	swap_chain->extent = Size2i(extent.width, extent.height);
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-	if (swappy_frame_pacer_enable) {
+	// V-Sync off: frames as fast as they come, which is also how a benchmark sees what one takes. Swappy stays out of it:
+	// one that only holds nothing back still asks the screen for a rate, the one it started with.
+	swap_chain->swappy_paced = swappy_frame_pacer_enable && present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR;
+	bool swappy_asks_frame_rate = false;
+	if (swap_chain->swappy_paced) {
 		SwappyVk_initAndGetRefreshCycleDuration(get_jni_env(), static_cast<OS_Android *>(OS::get_singleton())->get_godot_java()->get_activity(), physical_device,
 				vk_device, swap_chain->vk_swapchain, &swap_chain->refresh_duration);
 		SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, static_cast<OS_Android *>(OS::get_singleton())->get_native_window());
-		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, swap_chain->refresh_duration);
-
-		enum SwappyModes {
-			PIPELINE_FORCED_ON,
-			AUTO_FPS_PIPELINE_FORCED_ON,
-			AUTO_FPS_AUTO_PIPELINE,
-		};
-
-		switch (swappy_mode) {
-			case PIPELINE_FORCED_ON:
-				SwappyVk_setAutoSwapInterval(true);
-				SwappyVk_setAutoPipelineMode(true);
-				break;
-			case AUTO_FPS_PIPELINE_FORCED_ON:
-				SwappyVk_setAutoSwapInterval(true);
-				SwappyVk_setAutoPipelineMode(false);
-				break;
-			case AUTO_FPS_AUTO_PIPELINE:
-				SwappyVk_setAutoSwapInterval(false);
-				SwappyVk_setAutoPipelineMode(false);
-				break;
-		}
+		_swappy_update_rate(swap_chain);
+		SwappyVk_isEnabled(swap_chain->vk_swapchain, &swappy_asks_frame_rate);
 	}
+	static_cast<OS_Android *>(OS::get_singleton())->set_frame_pacer_asks_frame_rate(swappy_asks_frame_rate);
 #endif
 
 	uint32_t image_count = 0;
@@ -5248,18 +5262,45 @@ bool RenderingDeviceDriverVulkan::swap_chain_get_hdr_output_supported(SwapChainI
 	return false;
 }
 
+#ifdef SWAPPY_FRAME_PACING_ENABLED
+void RenderingDeviceDriverVulkan::_swappy_update_rate(const SwapChain *p_swap_chain) {
+	enum SwappyModes {
+		PIPELINE_FORCED_ON,
+		AUTO_FPS_PIPELINE_FORCED_ON,
+		AUTO_FPS_AUTO_PIPELINE,
+	};
+
+	// Not from the refresh rate the screen has now: Swappy asks the screen for the rate this gives, so a phone that
+	// starts at 60 Hz would never leave it.
+	const float frame_rate = static_cast<OS_Android *>(OS::get_singleton())->get_preferred_frame_rate();
+	SwappyVk_setSwapIntervalNS(vk_device, p_swap_chain->vk_swapchain, frame_rate > 0.0f ? uint64_t(1000000000.0 / frame_rate) : p_swap_chain->refresh_duration);
+
+	// Swappy counts the time between two frames as work. Where frames are drawn only when something changes (the editor,
+	// low processor mode: no rate preferred), it would take the pauses for a slow project and lower the rate.
+	switch (frame_rate > 0.0f ? swappy_mode : uint8_t(PIPELINE_FORCED_ON)) {
+		case PIPELINE_FORCED_ON:
+			SwappyVk_setAutoSwapInterval(false);
+			SwappyVk_setAutoPipelineMode(false);
+			break;
+		case AUTO_FPS_PIPELINE_FORCED_ON:
+			SwappyVk_setAutoSwapInterval(true);
+			SwappyVk_setAutoPipelineMode(false);
+			break;
+		case AUTO_FPS_AUTO_PIPELINE:
+			SwappyVk_setAutoSwapInterval(true);
+			SwappyVk_setAutoPipelineMode(true);
+			break;
+	}
+}
+#endif
+
 void RenderingDeviceDriverVulkan::swap_chain_set_max_fps(SwapChainID p_swap_chain, int p_max_fps) {
 	DEV_ASSERT(p_swap_chain.id != 0);
 
 #ifdef SWAPPY_FRAME_PACING_ENABLED
-	if (!swappy_frame_pacer_enable) {
-		return;
-	}
-
-	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
-	if (swap_chain->vk_swapchain != VK_NULL_HANDLE) {
-		const uint64_t max_time = p_max_fps > 0 ? uint64_t((1000.0 * 1000.0 * 1000.0) / p_max_fps) : 0;
-		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, MAX(swap_chain->refresh_duration, max_time));
+	const SwapChain *swap_chain = (const SwapChain *)(p_swap_chain.id);
+	if (swap_chain->swappy_paced) {
+		_swappy_update_rate(swap_chain);
 	}
 #endif
 }
@@ -5504,6 +5545,9 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 		}
 	}
 
+	const uint32_t layout_key[] = { uint32_t(shader_refl.uniform_sets.size()), shader_refl.push_constant_size, uint32_t(shader_info.vk_push_constant_stages) };
+	shader_info.layout_hash = _pipeline_cache_key_add(0, layout_key, sizeof(layout_key));
+
 	// Set bindings.
 	static constexpr uint32_t VK_UNBOUNDED_DESCRIPTOR_COUNT = 128000;
 	Vector<Vector<VkDescriptorSetLayoutBinding>> vk_set_bindings;
@@ -5584,6 +5628,11 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 			}
 
 			vk_set_bindings.write[i].push_back(layout_binding);
+			const uint32_t binding_key[] = { i, layout_binding.binding, uint32_t(layout_binding.descriptorType), layout_binding.descriptorCount, uint32_t(layout_binding.stageFlags), uint32_t(uniform.unbounded) };
+			shader_info.layout_hash = _pipeline_cache_key_add(shader_info.layout_hash, binding_key, sizeof(binding_key));
+			if (layout_binding.pImmutableSamplers != nullptr) {
+				shader_info.layout_hash = _pipeline_cache_key_add(shader_info.layout_hash, layout_binding.pImmutableSamplers, sizeof(VkSampler));
+			}
 		}
 	}
 
@@ -5657,6 +5706,24 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 
 		shader_info.original_stage_size.push_back(decoded_spirv.size());
 		shader_info.spirv_hash = _pipeline_cache_key_add(shader_info.spirv_hash, decoded_spirv.ptr(), decoded_spirv.size());
+
+		switch (shader_refl.stages_vector[i]) {
+			case SHADER_STAGE_RAYGEN:
+			case SHADER_STAGE_ANY_HIT:
+			case SHADER_STAGE_CLOSEST_HIT:
+			case SHADER_STAGE_MISS:
+			case SHADER_STAGE_INTERSECTION:
+			case SHADER_STAGE_CALLABLE: {
+				SPIRVConstantBits constant_bits;
+				if (!constant_bits.parse((const uint32_t *)decoded_spirv.ptr(), decoded_spirv.size() / sizeof(uint32_t))) {
+					shader_info.stage_constant_bits.clear(); // Every bit counts, in every stage.
+				} else if (shader_info.stage_constant_bits.size() == uint32_t(i)) {
+					shader_info.stage_constant_bits.push_back(constant_bits);
+				}
+			} break;
+			default:
+				break;
+		}
 
 		if (moltenvk_msl32_fences_unsupported) {
 			_spirv_lower_msl32_memory_ops(decoded_spirv, shader_refl.stages_vector[i] == SHADER_STAGE_COMPUTE);
@@ -9127,6 +9194,7 @@ void RenderingDeviceDriverVulkan::command_trace_rays(CommandBufferID p_cmd_buffe
 // libraries are used. Keep in sync with raytracing_inc.glsl / raytracing_common_inc.glsl.
 #if VULKAN_RAYTRACING_ENABLED
 static const uint32_t RT_LIBRARY_MAX_PAYLOAD_SIZE = 36;
+static const uint32_t RT_LIBRARY_SURFACE_PAYLOAD_SIZE = 12 * 4; // RT_SURFACE_WORDS more with rendering/pathtracing/shared_hit_lighting.
 static const uint32_t RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE = 24;
 #endif
 
@@ -9152,6 +9220,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_get_or_build_hit_grou
 	key.intersection = _sub(p_hit_group.intersection_shader_index);
 	key.callable = _sub(p_callable_shader_index);
 	key.max_trace_recursion_depth = p_max_trace_recursion_depth;
+	key.layout_hash = ((const ShaderInfo *)p_layout_defining_shader.id)->layout_hash;
 
 	{
 		MutexLock lock(rt_hit_group_library_cache_mutex);
@@ -9321,12 +9390,84 @@ static VkPipeline _rt_create_empty_pipeline(VkDevice p_device, PFN_vkCreateRayTr
 }
 #endif
 
+RDD::PipelineSpecializationConstant RenderingDeviceDriverVulkan::_rt_read_constant(const PipelineShader &p_shader, const PipelineSpecializationConstant &p_constant) {
+	PipelineSpecializationConstant constant = p_constant;
+	const ShaderInfo *shader_info = (const ShaderInfo *)p_shader.shader.id;
+	if (shader_info->stage_constant_bits.size() != shader_info->vk_stages_create_info.size()) {
+		return constant; // A stage that couldn't be read.
+	}
+	for (uint32_t i = 0; i < shader_info->vk_stages_create_info.size(); i++) {
+		if (shader_info->vk_stages_create_info[i].stage & RD_STAGE_TO_VK_SHADER_STAGE_BITS[p_shader.shader_stage]) {
+			constant.int_value &= shader_info->stage_constant_bits[i].get_bits(constant.constant_id);
+			break;
+		}
+	}
+	return constant;
+}
+
 RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::raytracing_pipeline_create(VectorView<PipelineShader> p_shaders, VectorView<uint32_t> p_raygen_shader_indices, VectorView<uint32_t> p_miss_shader_indices, VectorView<HitGroup> p_hit_groups, VectorView<uint32_t> p_callable_shader_indices, uint32_t p_max_trace_recursion_depth, ShaderID p_layout_defining_shader) {
 #if VULKAN_RAYTRACING_ENABLED
 	static const bool empty_trace = OS::get_singleton()->get_environment("BERLENGA_EMPTY_TRACE") == "1";
 	if (empty_trace) {
 		return RaytracingPipelineID(_rt_create_empty_pipeline(vk_device, device_functions.CreateRaytracingPipelinesKHR, ((const ShaderInfo *)p_layout_defining_shader.id)->vk_pipeline_layout, p_raygen_shader_indices.size(), p_miss_shader_indices.size(), p_hit_groups.size(), p_callable_shader_indices.size(), p_max_trace_recursion_depth));
 	}
+	// Each stage with only the bits it reads of its specialization constants. The path tracer packs its settings and the
+	// scene's features into one constant for every hit group; with all of its bits, wet leaves coming close compiled two
+	// dozen materials again although only one shader asks for them.
+	LocalVector<LocalVector<PipelineSpecializationConstant>> read_constants;
+	read_constants.resize(p_shaders.size());
+	LocalVector<PipelineShader> read_shaders;
+	LocalVector<uint32_t> read_index; // Per shader of the caller, its place in read_shaders. Equal stages share one.
+	for (uint32_t i = 0; i < p_shaders.size(); i++) {
+		for (uint32_t k = 0; k < p_shaders[i].specialization_constants.size(); k++) {
+			read_constants[i].push_back(_rt_read_constant(p_shaders[i], p_shaders[i].specialization_constants[k]));
+		}
+		PipelineShader shader = p_shaders[i];
+		shader.specialization_constants = read_constants[i];
+		uint32_t place = 0;
+		for (; place < read_shaders.size(); place++) {
+			const PipelineShader &other = read_shaders[place];
+			bool equal = other.shader.id == shader.shader.id && other.shader_stage == shader.shader_stage && other.specialization_constants.size() == shader.specialization_constants.size();
+			for (uint32_t k = 0; equal && k < shader.specialization_constants.size(); k++) {
+				equal = other.specialization_constants[k] == shader.specialization_constants[k];
+			}
+			if (equal) {
+				break;
+			}
+		}
+		if (place == read_shaders.size()) {
+			read_shaders.push_back(shader);
+		}
+		read_index.push_back(place);
+	}
+	LocalVector<uint32_t> read_raygen_indices;
+	LocalVector<uint32_t> read_miss_indices;
+	LocalVector<uint32_t> read_callable_indices;
+	LocalVector<HitGroup> read_hit_groups;
+	for (uint32_t i = 0; i < p_raygen_shader_indices.size(); i++) {
+		read_raygen_indices.push_back(read_index[p_raygen_shader_indices[i]]);
+	}
+	for (uint32_t i = 0; i < p_miss_shader_indices.size(); i++) {
+		read_miss_indices.push_back(read_index[p_miss_shader_indices[i]]);
+	}
+	for (uint32_t i = 0; i < p_callable_shader_indices.size(); i++) {
+		read_callable_indices.push_back(read_index[p_callable_shader_indices[i]]);
+	}
+	for (uint32_t i = 0; i < p_hit_groups.size(); i++) {
+		HitGroup hit_group = p_hit_groups[i];
+		for (uint32_t *index : { &hit_group.closest_hit_shader_index, &hit_group.any_hit_shader_index, &hit_group.intersection_shader_index }) {
+			if (*index != UINT32_MAX) {
+				*index = read_index[*index];
+			}
+		}
+		read_hit_groups.push_back(hit_group);
+	}
+	p_shaders = read_shaders;
+	p_raygen_shader_indices = read_raygen_indices;
+	p_miss_shader_indices = read_miss_indices;
+	p_callable_shader_indices = read_callable_indices;
+	p_hit_groups = read_hit_groups;
+
 	// Own groups (raygen + miss only): deduped subset of p_shaders, remapped to fresh indices.
 	// Hit groups never end up here directly — each is content-cached as its own library below,
 	// so an unchanged hit group across calls is a cache hit, not a recompile.
@@ -9683,7 +9824,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_library_crea
 
 	VkRayTracingPipelineInterfaceCreateInfoKHR library_interface = {};
 	library_interface.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_INTERFACE_CREATE_INFO_KHR;
-	library_interface.maxPipelineRayPayloadSize = RT_LIBRARY_MAX_PAYLOAD_SIZE;
+	library_interface.maxPipelineRayPayloadSize = RT_LIBRARY_MAX_PAYLOAD_SIZE + (GLOBAL_GET("rendering/pathtracing/shared_hit_lighting") ? RT_LIBRARY_SURFACE_PAYLOAD_SIZE : 0);
 	library_interface.maxPipelineRayHitAttributeSize = RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE;
 
 	VkRayTracingPipelineCreateInfoKHR pipeline_create_info = {};
@@ -9824,7 +9965,7 @@ RDD::RaytracingPipelineID RenderingDeviceDriverVulkan::_rt_pipeline_link(VectorV
 
 	VkRayTracingPipelineInterfaceCreateInfoKHR library_interface = {};
 	library_interface.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_INTERFACE_CREATE_INFO_KHR;
-	library_interface.maxPipelineRayPayloadSize = RT_LIBRARY_MAX_PAYLOAD_SIZE;
+	library_interface.maxPipelineRayPayloadSize = RT_LIBRARY_MAX_PAYLOAD_SIZE + (GLOBAL_GET("rendering/pathtracing/shared_hit_lighting") ? RT_LIBRARY_SURFACE_PAYLOAD_SIZE : 0);
 	library_interface.maxPipelineRayHitAttributeSize = RT_LIBRARY_MAX_HIT_ATTRIBUTE_SIZE;
 
 	VkRayTracingPipelineCreateInfoKHR pipeline_create_info = {};
@@ -10207,6 +10348,9 @@ void RenderingDeviceDriverVulkan::timestamp_query_pool_free(QueryPoolID p_pool_i
 }
 
 void RenderingDeviceDriverVulkan::timestamp_query_pool_get_results(QueryPoolID p_pool_id, uint32_t p_query_count, uint64_t *r_results) {
+	// Vulkan leaves the results of queries that are not available as they are (VK_NOT_READY). They must read as 0, not as an
+	// older frame's.
+	memset(r_results, 0, sizeof(uint64_t) * p_query_count);
 	vkGetQueryPoolResults(vk_device, (VkQueryPool)p_pool_id.id, 0, p_query_count, sizeof(uint64_t) * p_query_count, r_results, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
 }
 
@@ -11107,6 +11251,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return physical_device_features.drawIndirectFirstInstance;
 		case SUPPORTS_STORAGE_IMAGE_WITHOUT_FORMAT:
 			return physical_device_features.shaderStorageImageReadWithoutFormat && physical_device_features.shaderStorageImageWriteWithoutFormat;
+		case SUPPORTS_PARTIAL_DEPTH_COPIES:
+			return true;
 		case SUPPORTS_IMAGE_ATOMIC_32_BIT:
 #if (defined(MACOS_ENABLED) || defined(APPLE_EMBEDDED_ENABLED))
 			// MoltenVK has previously had issues with 32-bit atomics on images.

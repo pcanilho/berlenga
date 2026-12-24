@@ -35,6 +35,8 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/resource_loader.h"
+#include "core/object/class_db.h"
 #include "core/version.h"
 #include "editor/export/editor_export_platform.h"
 #include "editor/file_system/editor_paths.h"
@@ -50,12 +52,54 @@ struct ModuleLibrary {
 
 } //namespace
 
+void PhysXExportPlugin::set_module_classes(const LocalVector<StringName> &p_before) {
+	LocalVector<StringName> now;
+	ClassDB::get_class_list(now);
+	module_classes.clear();
+	for (const StringName &name : now) {
+		module_classes.insert(name);
+	}
+	for (const StringName &name : p_before) {
+		module_classes.erase(name);
+	}
+}
+
+// Cloth, hair, fluids and the like run beside any physics engine, so a scene can need the module when the engine isn't PhysX.
+void PhysXExportPlugin::_export_file(const String &p_path, const String &p_type, const HashSet<String> &p_features) {
+	if (archs_without.is_empty() || p_type != "PackedScene") {
+		return;
+	}
+	HashSet<StringName> used;
+	ResourceLoader::get_classes_used(p_path, &used);
+	for (const StringName &name : used) {
+		if (module_classes.has(name)) {
+			scenes_without.push_back(vformat("%s (%s)", p_path, name));
+			break;
+		}
+	}
+}
+
+void PhysXExportPlugin::_export_end() {
+	const Ref<EditorExportPlatform> platform = get_export_platform();
+	if (!scenes_without.is_empty() && platform.is_valid()) {
+		constexpr int NAMED = 5;
+		const int more = scenes_without.size() - NAMED;
+		platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, "PhysX",
+				vformat("On %s devices these scenes lose their PhysX nodes, which have no 32-bit build: %s%s.", archs_without, String(", ").join(scenes_without.slice(0, NAMED)), more > 0 ? vformat(" and %d more", more) : String()));
+	}
+	archs_without = String();
+	scenes_without.clear();
+}
+
 void PhysXExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_debug, const String &p_path, int p_flags) {
 	// 32-bit Android templates hold no PhysX (config.py). Said here, or it would only show on such a phone.
+	archs_without = String();
+	scenes_without.clear();
 	for (const char *arch : { "arm32", "x86_32" }) {
 		if (!p_features.has("android") || !p_features.has(arch)) {
 			continue;
 		}
+		archs_without += archs_without.is_empty() ? String(arch) : String(" and ") + arch;
 		Vector<String> on_device; // what the setting reads there
 		on_device.push_back("android");
 		on_device.push_back("mobile");
@@ -64,7 +108,7 @@ void PhysXExportPlugin::_export_begin(const HashSet<String> &p_features, bool p_
 		const Ref<EditorExportPlatform> android = get_export_platform();
 		if (engine == "PhysX" && android.is_valid()) {
 			android->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, "PhysX",
-					vformat("PhysX 5 has no 32-bit build: on %s devices this game runs the default 3D physics engine, and the PhysX nodes are missing. Untick that architecture, or choose its engine with physics/3d/physics_engine.%s.", arch, arch));
+					vformat("PhysX 5 has no 32-bit build: on %s devices this game runs the default 3D physics engine. Untick that architecture, or choose its engine with physics/3d/physics_engine.%s.", arch, arch));
 		}
 	}
 

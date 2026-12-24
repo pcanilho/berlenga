@@ -416,6 +416,10 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 
 #include "../cloud_sky_inc.glsl"
 
+#ifdef GROUND_BOUNCE_USED
+#include "../ground_bounce_inc.glsl"
+#endif
+
 // sun_visibility(world_position) (spatial fragment and light): the first directional light's shadow,
 // with its projector (the cloud shadow), at any world position. One hardware PCF tap from the cascade
 // that covers the point; callers that march through a medium jitter their steps instead.
@@ -624,7 +628,9 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 layout(location = 1) out uvec2 visibility_id_output;
 #endif
 
-#endif //MODE_RENDER_NORMAL
+#elif defined(MODE_VISIBILITY_IDS)
+layout(location = 0) out uvec2 visibility_id_output; // The same IDs with no normals beside them.
+#endif //MODE_RENDER_NORMAL_ROUGHNESS
 #else // RENDER DEPTH
 
 #ifdef MODE_SEPARATE_SPECULAR
@@ -1100,6 +1106,11 @@ void fragment_shader(in SceneData scene_data) {
 #endif //LIGHT_VERTEX_USED
 	float directional_shadow_offset = 0.0; // DIRECTIONAL_SHADOW_OFFSET
 	float sun_shadow = 1.0; // SUN_SHADOW: multiplies the first directional light's shadow (a surface's own relief)
+#ifdef GROUND_BOUNCE_USED
+	vec4 ground_bounce = vec4(0.0); // GROUND_BOUNCE: the light the ground reflects onto the surface
+	float ground_sun = 1.0; // GROUND_SUN: the sun's share in it
+	float sky_visibility = 1.0; // SKY_VISIBILITY: the share of the sky's ambient light that reaches the surface
+#endif
 
 	mat3 model_normal_matrix;
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_NON_UNIFORM_SCALE)) {
@@ -1695,8 +1706,23 @@ void fragment_shader(in SceneData scene_data) {
 		}
 	}
 #endif // USE_LIGHTMAP
+	bool traced_reflection = false; // the ray traced GI tier gathered the reflected light (a bool: no vector register held)
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
+#endif
+#ifdef GROUND_BOUNCE_USED
+	// The sky's light past what hides it, and kept apart the light the ground gives instead. Any global illumination
+	// below brings its own of both and takes their place.
+	vec3 ground_light = vec3(0.0);
+	float ground_ao = 1.0;
+	float ground_share = 0.0; // what no global illumination or probe covers
+#ifndef USE_LIGHTMAP
+	ambient_light *= sky_visibility;
+	ground_share = pt_lit ? 0.0 : 1.0;
+	if (!pt_lit && ground_bounce.a > 0.0) {
+		ground_light = ground_radiance(ground_bounce.rgb, ground_sun, vertex, scene_data.directional_light_count, bool(scene_data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_CUBEMAP), scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a);
+	}
+#endif
 #endif
 #ifdef SIX_WAY_USED
 	six_way_t = normalize(tangent);
@@ -1750,6 +1776,9 @@ void fragment_shader(in SceneData scene_data) {
 
 	//lightmap
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP_CAPTURE)) { //has lightmap capture
+#ifdef GROUND_BOUNCE_USED
+		ground_share = 0.0;
+#endif
 		uint index = instances.data[instance_index].gi_offset;
 
 		// The world normal.
@@ -1821,6 +1850,9 @@ void fragment_shader(in SceneData scene_data) {
 #else
 
 	if (sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_SDFGI)) { //has lightmap capture
+#ifdef GROUND_BOUNCE_USED
+		ground_share = 0.0;
+#endif
 
 		//make vertex orientation the world one, but still align to camera
 		vec3 cam_pos = mat3(inv_view_matrix) * vertex;
@@ -1870,6 +1902,9 @@ void fragment_shader(in SceneData scene_data) {
 				//blend
 				if (cascade == sdfgi.max_cascades - 1) {
 					diffuse = mix(diffuse, ambient_light, blend);
+#ifdef GROUND_BOUNCE_USED
+					ground_share = blend;
+#endif
 					if (use_specular) {
 						indirect_specular_light = mix(specular, indirect_specular_light, blend);
 					}
@@ -1893,6 +1928,9 @@ void fragment_shader(in SceneData scene_data) {
 	}
 
 	if (sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
+#ifdef GROUND_BOUNCE_USED
+		ground_share = 0.0;
+#endif
 		uint index1 = instances.data[instance_index].gi_offset & 0xFFFF;
 		// Make vertex orientation the world one, but still align to camera.
 		vec3 cam_pos = mat3(inv_view_matrix) * vertex;
@@ -1969,7 +2007,14 @@ void fragment_shader(in SceneData scene_data) {
 #endif // USE_MULTIVIEW
 
 		ambient_light = mix(ambient_light, buffer_ambient.rgb, buffer_ambient.a);
+#ifdef GROUND_BOUNCE_USED
+		ground_share *= 1.0 - buffer_ambient.a;
+		// The specular occlusion below goes by the ambient light, now the gathered one: what is still the sky's
+		// reflection is hidden here as its light is.
+		indirect_specular_light *= mix(1.0, sky_visibility, buffer_ambient.a);
+#endif
 		indirect_specular_light = mix(indirect_specular_light, buffer_reflection.rgb, buffer_reflection.a);
+		traced_reflection = bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_RAYTRACED_GI) && buffer_reflection.a > 0.5;
 	}
 #endif // !USE_LIGHTMAP
 
@@ -1978,6 +2023,11 @@ void fragment_shader(in SceneData scene_data) {
 		float ssao = texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(buffer_uv, ViewIndex)).r;
 #else
 		float ssao = texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), buffer_uv).r;
+#endif
+#ifdef GROUND_BOUNCE_USED
+		ground_ao = ssao;
+		// Of the hidden sky and what hides it nearby, the darker one, not both: the ambient light has the first already.
+		ssao = min(ssao / max(mix(1.0, sky_visibility, ground_share), 1e-3), 1.0);
 #endif
 		ao = min(ao, ssao);
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, implementation_data.ssao_light_affect), implementation_data.ssao_ao_affect);
@@ -2080,6 +2130,9 @@ void fragment_shader(in SceneData scene_data) {
 #if !defined(USE_LIGHTMAP)
 		if (ambient_accum.a > 0.0) {
 			ambient_light = ambient_accum.rgb;
+#ifdef GROUND_BOUNCE_USED
+			ground_share *= max(1.0 - ambient_accum.a, 0.0); // a probe holds the ground
+#endif
 		}
 #endif
 	}
@@ -2140,9 +2193,25 @@ void fragment_shader(in SceneData scene_data) {
 		// 10.0 is a magic number, it gives the intended effect in most scenarios.
 		// Low enough for occlusion, high enough for reaction to lights and shadows.
 		specular_occlusion = max(min(reflective_f * specular_occlusion * 10.0, 1.0), specular_occlusion);
+		if (traced_reflection) {
+			// Light the gather's rays brought is what reaches the surface: dimming it again by how dark the surface is
+			// halved the reflections under blocks. The material's own occlusion, finer than any ray, still hides it
+			// (Lagarde and de Rousiers, "Moving Frostbite to Physically Based Rendering 3.0", 2014, listing 26).
+			float n_dot_v = clamp(dot(normal, view), 0.0, 1.0);
+			specular_occlusion = clamp(pow(n_dot_v + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+		}
 		indirect_specular_light *= specular_occlusion;
 #endif // BENT_NORMAL_MAP_USED
 #endif // SPECULAR_OCCLUSION_DISABLED
+#ifdef GROUND_BOUNCE_USED
+		// After the specular occlusion, which takes little ambient light for little sky to reflect: the ground's light
+		// must not bring the sky's reflection back where the ground hides it. The ground reflects there instead.
+		if (ground_share > 0.0 && ground_bounce.a > 0.0) {
+			vec3 ground_up = vec3(scene_data.view_matrix[0].y, scene_data.view_matrix[1].y, scene_data.view_matrix[2].y);
+			ambient_light += ground_light * (ground_bounce.a * ground_share * ground_ao);
+			indirect_specular_light = mix(indirect_specular_light, ground_light * ground_ao, ground_share * ground_reflection_share(dot(ground_up, reflect(-view, normal)), roughness, ground_bounce.a));
+		}
+#endif
 		ambient_light *= albedo.rgb;
 
 		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL)) {
@@ -3076,16 +3145,6 @@ void fragment_shader(in SceneData scene_data) {
 	}
 	normal_roughness_output_buffer.w = normal_roughness_output_buffer.w;
 
-#ifdef MODE_VISIBILITY_IDS
-	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
-	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
-	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
-	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
-	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
-	if ((visibility_record_interp & 0xC0000000u) == 0xC0000000u) {
-		visibility_id_output.y |= uint(gl_PrimitiveID) >> 8u; // A record the resolve shades: the rest of its triangle.
-	}
-#endif
 #ifdef MODE_RENDER_VOXEL_GI
 	if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
 		uint index1 = instances.data[instance_index].gi_offset & 0xFFFF;
@@ -3099,6 +3158,17 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 
 #endif //MODE_RENDER_NORMAL_ROUGHNESS
+
+#ifdef MODE_VISIBILITY_IDS
+	// x: 1 + the instance data index, the primitive's low byte on top; y: a culled record's key (bit 31 set), else the
+	// primitive (visibility_stats.glsl compares whole IDs; marks read y).
+	// A lone mesh's cluster draw (bits 31-30 = 01): its first triangle plus the draw's primitive, the surface's triangle.
+	uint visibility_primitive = (visibility_record_interp & 0xC0000000u) == 0x40000000u ? (visibility_record_interp & 0x3FFFFFFFu) + uint(gl_PrimitiveID) : uint(gl_PrimitiveID);
+	visibility_id_output = uvec2(((instance_index_interp & 0xFFFFFFu) + 1u) | ((visibility_primitive & 0xFFu) << 24u), (visibility_record_interp & 0x80000000u) != 0u ? visibility_record_interp : (visibility_primitive & 0x3FFFFFFFu));
+	if ((visibility_record_interp & 0xC0000000u) == 0xC0000000u) {
+		visibility_id_output.y |= uint(gl_PrimitiveID) >> 8u; // A record the resolve shades: the rest of its triangle.
+	}
+#endif
 
 //nothing happens, so a tree-ssa optimizer will result in no fragment shader :)
 #else

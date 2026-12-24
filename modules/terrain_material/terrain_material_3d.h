@@ -196,9 +196,11 @@ private:
 	bool grass_tint_enabled = true;
 	int page_draw = 0; // PageDraw
 	bool _page_material_allowed() const;
+	bool _always_pages() const;
 	bool vt_driven = false; // a Landscape3D drives a virtual texture with this material (TM_VT_ANY may drop the blend)
 	bool ground_patch = false; // The shader parameter ground_deform_patch: GroundSurface3D's copy (_shader_parameter_set()).
 	Ref<Shader> page_shader; // get_page_material()
+	bool page_shader_always = false; // built for rendering/terrain/virtual_texture/always_pages
 	Ref<ShaderMaterial> page_material;
 	Ref<Shader> pick_shader; // get_page_pick_material()
 	Ref<ShaderMaterial> pick_material;
@@ -255,6 +257,8 @@ private:
 	bool dirty = false;
 	ObjectID generator_id; // use_generator()'s: the ground colour contract reads its geology
 	bool ground_color_registered = false;
+	uint32_t ground_color_hash = 0; // of the values contract_ground_albedo_at() reads
+	void _ground_color_check(bool p_maps);
 
 	void _queue_update();
 	void _layer_changed();

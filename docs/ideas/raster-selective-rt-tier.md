@@ -104,7 +104,7 @@ Not in main and not needed for step 1: screen-space trace, irradiance probe volu
    emissive surfaces, bounced sun and lamps). Output: the irradiance at the gather normal (RGB) and the luma L1 SH of
    the incoming light (two RGBA16F images), and the hit distance (see Status: L0 + L1 alone was biased).
 4. **Temporal accumulation** (compute, quarter res): reproject by world position to the previous frame, reject on
-   plane distance and normal, blend with 1/(n+1) down to 1/32. The history is never clamped (see Status: a history-relative firefly cap
+   plane distance and normal (built so only since 24 Dec, see Status), blend with 1/(n+1) down to 1/32. The history is never clamped (see Status: a history-relative firefly cap
    took 25-40% of the shade's light).
 5. **Anti-firefly, then spatial filter** (compute, quarter res): NRD ReLAX's RCRS clamp (a block's luma to the range
    of its eight same-surface neighbours, `Shaders/RELAX_AntiFirefly.cs.hlsl`) on the history's output, not fed back.
@@ -260,3 +260,68 @@ later captures, MultiMesh merges and BLAS builds rewrite what the trace reads th
 of render_forward_clustered_pt.cpp); the gather had none, so the graph could run that work beside it. The gather now
 records the same barrier. Lavapipe runs work serially and never showed it (the meadow tier ran to the end there); the
 bench room is bit-identical with the barrier.
+
+**Light round edges (24 Dec, cloud, lavapipe).** Undersides of blocks came out up to a quarter brighter than path
+traced. Two faults, both at rough and dark surfaces:
+- The history was rejected by the distance from the camera alone (8% + 5 cm), not by plane distance and normal as
+  step 4 above says. The gathered pixel changes every frame, so even a still camera reads the history between blocks:
+  a recurrent blur (Zhdan, "ReBLUR", Ray Tracing Gems II, 2021) that over 32 frames reaches a few blocks, and here ran
+  round edges. Skipped frames (variable rate) blur as well and made it worse. At full resolution the reads fall on
+  the texel and the light was right, which gave it away. Now a tap must lie on the surface's plane (1% of the distance
+  + 1 cm, as the spatial filter) and face within 45 degrees (SVGF, Schied et al., HPG 2017; NRD's current ReBLUR and
+  ReLAX test plane distance and normal too), with SVGF's 3x3 search where all four fail (a block that spans an edge).
+  The history keeps its surface's normal and distance (one RGBA16F image a frame, two in all) and plane offset.
+- Grass, leaves and hair are narrower than a block: the pixel gathered from lands on another blade every frame, nothing
+  passes those tests and the light starts anew each time. Where all nine fail, the 16 nearest blocks at about the same
+  distance serve, without the normal: AC Shadows' cure for its vegetation (Leblanc and Conte, SIGGRAPH 2025 Advances,
+  "Vegetation disocclusion": no normal weight, relaxed test, 16 pixels for 4), which there goes by a material mask. A
+  wall that comes free behind a moving object may take the object's light this way for a few frames, as before.
+- Tried and dropped: reading the history at the block's own centre. It ends the blur, but still pictures turned blotchy.
+- The raster frame dims indirect specular by how dark the ambient light is (its stand-in for occlusion). The tier's
+  reflected light already is what reaches the surface, so it was dimmed twice. For the tier's share only the
+  material's AO counts now (Lagarde and de Rousiers 2014).
+- The rough reflection read from the L1 SH counted the part of its cosine lobe below the surface as black: under an even
+  sky it gives (1 + cos t) / 2 of the light at angle t from the normal. The raster BRDF term already leaves that part
+  out, so the SH is divided by it.
+- A pixel with no gathered neighbour on its surface no longer turns their light's direction to its own normal, which
+  could give black.
+
+| linear light, edges left out | before | after | tier, full res | path traced |
+|---|---|---|---|---|
+| blocks on a plane, undersides, no specular (x1000) | 5.4 | 4.2 | 4.1 | 4.4 |
+| blocks on terrain, undersides (x1000) | 13.5 | 12.5 | | 11.8 |
+| blocks on terrain, all shaded faces (x1000) | 17.6 | 17.3 | | 16.8 |
+| bench room, PSNR | 35.17 dB | 35.18 dB | | |
+
+What is left on a plain material is the diffuse model: the raster ambient is Lambert's, the path tracer's Burley's. With
+Lambert in both, undersides agree (3.9 and 3.9).
+
+| grass of 1 to 2 cm blades, software renderer | main | plane and normal test alone | with the 16 blocks |
+|---|---|---|---|
+| flicker of settled frames, sun and sky | 16% | 40% | 11% |
+| flicker, sky alone | 47% | 84% | 27% |
+
+| sky alone, Lambert, linear light (x1000) | before | after | path traced |
+|---|---|---|---|
+| floor | 23.7 | 24.4 | 25.0 |
+| grass | 9.0 | 10.8 | 15.0 |
+| grass, no specular | 6.5 | | 6.0 |
+
+What grass still lacks is specular at grazing angles, where the raster frame's own is below the path tracer's too.
+
+**No flash while a shader variant builds (24 Dec, cloud, lavapipe).** The gather runs in the path tracer's pipeline
+variants, and a scene change can ask for another one: shadow rays going inline after the first traced frame, or a
+material that brings a feature none had (hair or skin, snow, mud). The tier then dropped to the raster ambient until
+that variant was built (seconds), which showed as a flash. Now the last variant goes on gathering until the new one
+holds every material, picked as the path tracer picks its stand-in. It may also go on without the feature that has just
+come back: for a few seconds the gathered light misses that alone. Epic names the same aim for Unreal ("keep rendering
+the previous material while the new one is compiling", "Game engines and shader stuttering", 2025). The first
+frames gather without showing it until every material they met is built (rays pass through surfaces whose hit group is
+missing), at most 10 s. They must gather: that is what registers the materials and starts their build.
+Test: `docs/bench/rt_gi_switch`, a closed room where a variant is built mid-run. Run it twice: a second launch starts
+from recorded materials.
+
+| room's light, linear | before the switch | while the variant builds |
+|---|---|---|
+| raster ambient as fallback | 0.247 | 0.309 |
+| last variant kept | 0.247 | 0.247 to 0.248 |
