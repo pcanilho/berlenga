@@ -1,2 +1,2 @@
 ### Changed
-- Path tracing: while no gas volume is published and caustics would not run, the traced variant compiles the raygen without them, so it needs fewer registers and spills less.
+- Path tracing: gas volumes, water with its caustics, and subsurface scattering compile out of the ray generation shader while the scene has none, so it needs fewer registers and spills less.

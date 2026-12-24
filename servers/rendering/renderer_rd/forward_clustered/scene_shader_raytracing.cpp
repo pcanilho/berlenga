@@ -1003,6 +1003,7 @@ bool SceneShaderRaytracing::_entry_from_dict(const Dictionary &p_dict, CustomSha
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		*flags[i] = (bits & (1u << i)) != 0;
 	}
+	r_entry.uses_subsurface = r_entry.fragment_code.contains("sss_strength");
 	r_entry.render_mode_defines = p_dict["render_mode_defines"];
 	r_entry.alpha_texture_buffer_offset = (uint32_t)(int64_t)p_dict["alpha_texture_buffer_offset"];
 	return true;
@@ -1703,6 +1704,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	r_entry.rest_variants = rest_variants;
 	r_entry.vertex_code = gen_code.code.has("vertex") ? gen_code.code["vertex"] : String();
 	r_entry.fragment_code = gen_code.code.has("fragment") ? gen_code.code["fragment"] : String();
+	r_entry.uses_subsurface = r_entry.fragment_code.contains("sss_strength");
 	r_entry.fragment_globals = gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
 	if (p_is_procedural) {
 		r_entry.intersection_code = gen_code.code.has("intersection") ? gen_code.code["intersection"] : String();
@@ -2010,7 +2012,7 @@ static const struct {
 	{ "moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
 	{ "volume", SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME },
-	{ "caustics", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CAUSTICS },
+	{ "media", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA },
 };
 
 String SceneShaderRaytracing::_scene_features_path() const {

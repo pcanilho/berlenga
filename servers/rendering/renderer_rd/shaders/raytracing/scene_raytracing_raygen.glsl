@@ -2063,10 +2063,12 @@ void main() {
 			camera_t_far = max(composite_t_max - t_near, 0.001);
 		}
 		// Only a material that bounds a medium can put the camera in one.
-		camera_medium = (rt_material_feature(RT_MATERIAL_FEATURE_MEDIA) && !rt_path_resume) ? rt_camera_medium(camera_ray_origin) : 0u;
+		camera_medium = (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA) && rt_material_feature(RT_MATERIAL_FEATURE_MEDIA) && !rt_path_resume) ? rt_camera_medium(camera_ray_origin) : 0u;
 	}
 
 	const uint max_bounces = RT_GET_MAX_BOUNCES();
+	// Whether a path can travel in a medium (water): false folds the medium segments out of this shader.
+	const bool scene_media = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA);
 
 	// Indirect light reuse (raytracing_indirect_reuse_inc.glsl): off where the first bounce segment
 	// can scatter (gas volumes, a camera in a medium), since a reconnection would skip what lies on it.
@@ -2286,7 +2288,7 @@ void main() {
 			// closest hit (its material and its light samples) only to drop it. Same draw, same estimator below.
 			// Past the camera ray only (bounce 0 writes the guides of the surface it meets).
 			float pre_t_coll = -1.0;
-			if (!camera_segment && medium_code != 0u) {
+			if (scene_media && !camera_segment && medium_code != 0u) {
 				bool pre_in;
 				vec3 pre_sigma_t;
 				vec3 pre_albedo;
@@ -2413,7 +2415,7 @@ void main() {
 			vec3 medium_sigma_t = vec3(0.0);
 			vec3 medium_albedo = vec3(0.0);
 			float medium_g = 0.0;
-			if (medium_code != 0u) {
+			if (scene_media && medium_code != 0u) {
 				rt_medium_set(medium_code, medium_scatter_word, in_medium, medium_sigma_t, medium_albedo, medium_g);
 			}
 
@@ -2522,7 +2524,7 @@ void main() {
 			// over all three (spectral MIS, Wilkie et al. 2014; Miller, Georgiev and Jarosz 2019): a
 			// collision before the surface replaces it with a scattering event in the water.
 			vec3 medium_transmittance = vec3(1.0);
-			if (in_medium) {
+			if (scene_media && in_medium) {
 				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_far;
 				bool scatters = max(medium_albedo.r, max(medium_albedo.g, medium_albedo.b)) > 0.0;
 				// The medium this segment walks: the water's own, or past rendering/pathtracing/medium_max_scatter_events
@@ -2594,7 +2596,7 @@ void main() {
 				}
 			}
 			// The next segment starts in the medium the hit's continuation crossed into.
-			if ((ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) != 0u) {
+			if (scene_media && (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) != 0u) {
 				medium_code = floatBitsToUint(ps.bsdf_pdf);
 				medium_scatter_word = rt_medium_scatter_word(medium_code);
 				rt_medium_set(medium_code, medium_scatter_word, in_medium, medium_sigma_t, medium_albedo, medium_g);
@@ -2864,7 +2866,7 @@ void main() {
 			}
 			// Reconstruct the next ray origin from the current ray + hit distance, apply bias
 			vec3 hit_pos = ray_origin + ray_dir * ps.hit_t;
-			if ((ps.packed_bounces_flags & SSS_ENTER_FLAG) != 0u) {
+			if (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR) && (ps.packed_bounces_flags & SSS_ENTER_FLAG) != 0u) {
 				// Subsurface scattering: walk the medium under the surface, then go on from where the
 				// walk left it as from a white Lambertian surface (rt_sss_walk(), Cycles' Random Walk).
 				ps.packed_bounces_flags &= ~SSS_ENTER_FLAG;
@@ -2906,7 +2908,7 @@ void main() {
 			}
 			ray_origin = offset_ray_origin(hit_pos, ps.offset_normal, ps.hit_t);
 			ray_dir = ps.next_ray_dir;
-			if (in_medium) {
+			if (scene_media && in_medium) {
 				ray_origin = rt_medium_gap_start(hit_pos, ray_origin);
 			}
 		}
@@ -5066,7 +5068,7 @@ void main() {
 		m.medium |= RT_MEDIUM_CODE_SCATTER;
 		m.medium_scatter = rt_medium_scatter_pack(sigma_s / max(sigma_t, vec3(1e-6)), scattering_anisotropy);
 	}
-	m.subsurface = rt_material_feature(RT_MATERIAL_FEATURE_SUBSURFACE) ? clamp(sss_strength, 0.0, 1.0) : 0.0;
+	m.subsurface = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR) && rt_material_feature(RT_MATERIAL_FEATURE_SUBSURFACE) ? clamp(sss_strength, 0.0, 1.0) : 0.0;
 #ifdef SSS_MODE_SKIN
 	m.subsurface_skin = true;
 #else
@@ -5208,7 +5210,7 @@ void main() {
 	m.ior = (mat.flags & RT_MAT_FLAG_VOLUME) != 0u ? rt_material_ior(mat) : 0.0;
 	m.medium = RT_MEDIUM_CODE_GEOMETRY | h.geometry_idx;
 	m.medium_scatter = 0u;
-	m.subsurface = rt_material_feature(RT_MATERIAL_FEATURE_SUBSURFACE) ? material_subsurface(mat, muv) : 0.0;
+	m.subsurface = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_HAIR) && rt_material_feature(RT_MATERIAL_FEATURE_SUBSURFACE) ? material_subsurface(mat, muv) : 0.0;
 	m.subsurface_skin = rt_material_subsurface(mat).y > 0.5;
 	if ((mat.flags & RT_MAT_FLAG_TRANSMISSIVE) != 0u) {
 		// Refraction lets through 1 - alpha and draws the surface opaque, as raster.

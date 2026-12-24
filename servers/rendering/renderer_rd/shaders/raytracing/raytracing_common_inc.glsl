@@ -296,7 +296,7 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_FLAG_SCENE_NO_MUD (1u << 14)
 #define RT_FLAG_SCENE_NO_CANOPY_WET (1u << 15)
 #define RT_FLAG_SCENE_NO_MOVING_WET (1u << 16)
-#define RT_FLAG_SCENE_NO_HAIR (1u << 17)
+#define RT_FLAG_SCENE_NO_HAIR (1u << 17) // Neither Hair nor subsurface scattering: rt_sss_walk() folds away as well.
 // rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
 #define RT_FLAG_SKY_NEE_ENABLED (1u << 18)
 // The reuse passes' own variant (render_forward_clustered_pt.cpp): the trace's variant (this bit clear) folds the passes
@@ -321,7 +321,9 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_LIGHT_GRID_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (3u << 26)))
 #define RT_PATH_WAVEFRONT_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (2u << 26)))
 #define RT_FLAG_SCENE_NO_VOLUME (1u << 21) // No gas volume published lately: rt_volume_enabled() folds to false.
-#define RT_FLAG_SCENE_NO_CAUSTICS (1u << 22) // Caustics off or no medium: rt_caustics_enabled() folds to false.
+// No material bounds a medium (or refraction is off): a path never travels in water, and caustics find nothing to refract
+// into. The medium segments, their light and rt_caustics_enabled() fold away.
+#define RT_FLAG_SCENE_NO_MEDIA (1u << 22)
 #define RT_SCENE_ELIDES(m_flag) ((RT_FLAGS & (m_flag)) != 0u)
 
 // Unified TLAS masks: bit 0 = opaque camera lane, bit 1 = transparent camera

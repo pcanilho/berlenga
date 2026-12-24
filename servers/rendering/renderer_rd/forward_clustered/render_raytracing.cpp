@@ -9114,10 +9114,16 @@ uint32_t RenderRaytracing::scene_elision_flags() {
 	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
 		return flags;
 	}
-	// The same test as the caustics pass's (RT_PARAM_CAUSTICS_STATE): with it false the raygen's photon splats and
-	// caustic lookups are dead code, a quarter of its instructions.
-	if (!(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media())) {
-		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_CAUSTICS;
+	// The same tests as the features' own (RT_PARAM_CAUSTICS_STATE, RT_MATERIAL_FEATURE_MEDIA, m.subsurface): what folds
+	// out would have been skipped at run time.
+	// A water material counts from the frame it is loaded, before its first trace puts it in the cache that is scanned.
+	const RTBaseMaterialState used = RTBaseMaterialState::decode(RendererRD::MaterialStorage::get_singleton()->material_get_rt_state_bits_in_use());
+	if (!(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && (used.transmission_volume || _materials_bound_media()))) {
+		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA;
+	}
+	// Skin comes with hair, so the two share a bit.
+	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/subsurface_scattering") && _materials_scatter_below_surface()) {
+		flags &= ~uint32_t(SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR);
 	}
 	return flags;
 }
@@ -9128,16 +9134,33 @@ uint32_t RenderRaytracing::scene_elision_flags() {
 // Errs towards true: a custom shader whose entry is not known yet counts, and freed materials drop out on the next
 // scan, which any material change or rebuild triggers.
 bool RenderRaytracing::_materials_bound_media() {
+	_scan_material_media();
+	return media_scan_found;
+}
+
+// Whether any live material scatters light below its surface: BaseMaterial3D's Subsurf Scatter, or a shader writing
+// SSS_STRENGTH. Errs towards true the same way.
+bool RenderRaytracing::_materials_scatter_below_surface() {
+	const RTBaseMaterialState used = RTBaseMaterialState::decode(RendererRD::MaterialStorage::get_singleton()->material_get_rt_state_bits_in_use());
+	if (used.subsurface_scattering) {
+		return true;
+	}
+	_scan_material_media();
+	return subsurface_scan_found;
+}
+
+void RenderRaytracing::_scan_material_media() {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	const uint64_t version = material_storage->material_get_rt_version();
 	if (version == media_scan_material_version && material_rebuild_serial == media_scan_rebuild_serial) {
-		return media_scan_found;
+		return;
 	}
 	media_scan_material_version = version;
 	media_scan_rebuild_serial = material_rebuild_serial;
 	media_scan_found = false;
+	subsurface_scan_found = false;
 	const uint32_t slot_count = uint32_t(material_chunks.size()) * RT_CACHE_CHUNK_SIZE;
-	for (uint32_t slot = 0; slot < slot_count && !media_scan_found; slot++) {
+	for (uint32_t slot = 0; slot < slot_count && !(media_scan_found && subsurface_scan_found); slot++) {
 		const RTMaterialCacheEntry *entry = _find_material_cache_entry(slot);
 		if (!entry || !entry->ptr) {
 			continue;
@@ -9151,10 +9174,10 @@ bool RenderRaytracing::_materials_bound_media() {
 			media_scan_found = true;
 		} else if (mat->is_custom_shader) {
 			const SceneShaderRaytracing::CustomShaderEntry *custom = mat->rt_sbt_offset > 0 ? shader->get_custom_shader_entry(mat->rt_sbt_offset) : nullptr;
-			media_scan_found = !custom || custom->may_refract;
+			media_scan_found = media_scan_found || !custom || custom->may_refract;
+			subsurface_scan_found = subsurface_scan_found || !custom || custom->uses_subsurface;
 		}
 	}
-	return media_scan_found;
 }
 
 // A material texture swapped in place (texture streaming changes its mips): the cached RenderingDevice RIDs

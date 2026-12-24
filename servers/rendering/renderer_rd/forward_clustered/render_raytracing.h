@@ -3263,7 +3263,10 @@ private:
 	uint64_t media_scan_material_version = UINT64_MAX;
 	uint64_t media_scan_rebuild_serial = UINT64_MAX;
 	bool media_scan_found = true;
+	bool subsurface_scan_found = true; // Custom shaders only.
+	void _scan_material_media();
 	bool _materials_bound_media();
+	bool _materials_scatter_below_surface();
 	void _touch_material_entry(RTMaterialCacheEntry &r_entry, uint32_t p_slot, uint32_t p_frame);
 	bool _custom_shader_slot_current(RTMaterialCacheEntry &r_entry, RID p_material_rid, uint32_t p_frame);
 	void _refresh_custom_shader_slots();
@@ -3588,8 +3591,8 @@ public:
 #endif
 
 	SceneShaderRaytracing *get_shader() const { return shader; }
-	// SceneShaderRaytracing::compute_scene_elision_flags() plus RT_FLAG_SCENE_NO_CAUSTICS while caustics would not run
-	// (off, or no material bounds a medium): the traced variants' spec-constant elision bits.
+	// SceneShaderRaytracing::compute_scene_elision_flags() plus RT_FLAG_SCENE_NO_MEDIA while no material bounds a medium,
+	// and without RT_FLAG_SCENE_NO_HAIR while one scatters light below its surface: the traced variants' spec-constant elision bits.
 	uint32_t scene_elision_flags();
 
 	RID get_bindless_uniform_set() const { return bindless_uniform_set; }
