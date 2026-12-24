@@ -147,7 +147,7 @@ heath and six herbs, 8 m tiles, 80 m radius, 2 ms budget, 4 cloud cores, means o
 | Jump of 170 m | 29.0 s | 17.1 s | 0.34 s | 0.30 s | 0.72 s | 0.65 s |
 | Jump of 82 m | 11.4 s | 4.0 s | 0.18 s | 0.19 s | 0.40 s | 0.46 s |
 
-In one run of an earlier ten, the nine nearest tiles took 4.2 s after the last jump. It did not come back in these twelve.
+In one earlier run with blocks the nine nearest tiles took 4.2 s after the last jump. It did not come back in these six and is not explained.
 
 Measured (`--stream-cost`: 1 km map, trees with crowns over the 12-species oak floor from
 `make_floor()`, 16 m tiles, 200 m radius, running at 6 m/s, 4 cloud cores): about 600 tiles and
