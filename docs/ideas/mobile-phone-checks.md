@@ -28,6 +28,19 @@ The same script runs a phone on a cable: `export`, then `run`, with no other dev
 of each feature between two plain shots, `--heat=1800` the half hour. No `--verbose`: it names the Vulkan objects, and the
 Android 16 emulator's driver crashes on that (github.com/google/gfxstream/issues/199).
 
+## On real phones, for free
+
+`phone-test-device.yml` (by hand only) runs a scene in Firebase Test Lab's free plan: 5 tests a day on real phones, one
+phone is one test, 45 minutes at most (firebase.google.com/docs/test-lab/usage-quotas-pricing). It closes on 30 September
+2027. A lab takes an app and a test app and no commands, so `export-device` builds both: the scene as a release build,
+and `misc/dist/phone_test/device`, which starts it in its own process, waits for its last line and leaves the log, stills,
+report and `heat.csv` (thermal status, headroom, battery temperature, memory, every 5 s) where the lab can read them.
+`run-device` does the same on an attached phone, and the Android emulator's workflow rehearses it.
+
+`--times=240` draws every feature again after the stills, 240 frames each between two plain shots, which is what
+`tools/phone_test_report.py` takes a feature's cost from; `--heat=600` is ten minutes of the costly shot. The first pair:
+a Galaxy A35 (Mali, mid-range) and a Galaxy S25 (Adreno, high end). `phones: none` only prints the lab's phones.
+
 ## Cost: on against off, same scene
 
 | Question | Scene | Setting | Pass when |
