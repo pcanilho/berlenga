@@ -42,7 +42,7 @@
 #include <wrl/client.h>
 
 #ifdef DEV_ENABLED
-#define CUSTOM_INFO_QUEUE_ENABLED 0
+#define CUSTOM_INFO_QUEUE_ENABLED 1
 #endif
 
 class RenderingContextDriverD3D12;
