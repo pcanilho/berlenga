@@ -55,13 +55,13 @@ missing), first 12 frames in software rendering (`SHADER_COMPILE_LOG=1`):
 
 | Export | Shader variants compiled | Pack |
 | --- | --- | --- |
-| Headless | 279 | 0.25 MB |
-| Baked by an editor running Forward+ | 118 | 6.7 MB |
-| Baked by an editor running Mobile | 42 | 4.2 MB |
+| Headless | 269 | 0.25 MB |
+| Baked by an editor running Forward+ | 130 | 5.1 MB |
+| Baked by an editor running Mobile | 32 | 4.9 MB |
 | The same after `--record-shaders` | 0 | 6.0 MB |
 
 The whole export took 16 to 22 s on four cores, 4 s without baking. A build server without a GPU runs the export in `xvfb-run` with lavapipe
-(`mesa-vulkan-drivers`); `BAKE=1 tools/phone_test.sh` does so.
+(`mesa-vulkan-drivers`).
 
 ## What it does not cover
 
