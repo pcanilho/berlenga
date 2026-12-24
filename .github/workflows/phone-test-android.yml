@@ -4,7 +4,7 @@ name: Phone test (Android)
 on:
   push:
     branches: ["claude/phone-test-*"]
-    paths: [".github/workflows/phone-test-android.yml", "tools/phone_test.sh", "docs/bench/mobile_smoke/**", "misc/dist/phone_test/**"]
+    paths: [".github/workflows/phone-test-android.yml", "tools/phone_test.sh", "docs/bench/mobile_smoke/**", "servers/rendering/**", "misc/dist/phone_test/**"]
   workflow_dispatch:
 
 permissions:
@@ -89,7 +89,7 @@ jobs:
     name: Android emulator (${{ matrix.gpu }})
     needs: engine
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +97,9 @@ jobs:
     env:
       # The app around the engine library: its Android template.
       RELEASE: build-a7f97b69
-      SHOTS: lit,far,fog,mist,msaa,ssao,glass,screen
+      SHOTS: lit,far,fog,mist,msaa,ssao,glass,screen,dof,smaa,lens,night,hole,fading,ranges
+      # Scenes that check themselves and print PHONE_SCENE; one this commit does not have is left out.
+      SCENES: mobile_vrs phone_ground
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,7 +140,16 @@ jobs:
           ls "$ANDROID_HOME/emulator/lib64/vulkan" || true
 
       - name: Export
-        run: JAVA_HOME=$JAVA_HOME_21_X64 tools/phone_test.sh export out/smoke.apk --shots=$SHOTS --measure
+        run: |
+          export JAVA_HOME=$JAVA_HOME_21_X64
+          tools/phone_test.sh export out/smoke.apk --shots=$SHOTS --measure
+          for scene in $SCENES; do
+            [ -d "docs/bench/$scene" ] || continue
+            args=
+            # SwiftShader needs a small page cache.
+            [ "$scene" != phone_ground ] || args=--cache=8
+            SCENE=$scene tools/phone_test.sh export "out/$scene.apk" $args
+          done
 
       - name: Boot
         run: EMULATOR_LOG=out/emulator.log tools/phone_test.sh emulator ${{ matrix.gpu }}
@@ -152,6 +163,17 @@ jobs:
         run: |
           sed "s/^/  /" out/mobile_smoke_report.json
           xvfb-run -a tools/phone_test.sh compare out ${SHOTS//,/ }
+
+      - name: The scenes that check themselves
+        if: ${{ !cancelled() }}
+        run: |
+          failed=
+          for scene in $SCENES; do
+            [ -f "out/$scene.apk" ] || continue
+            SCENE=$scene tools/phone_test.sh run "out/$scene.apk" "out/$scene" 1800 || failed="$failed $scene"
+            grep -hoE "PHONE_SCENE .*" "out/$scene/log.txt" | tail -1 || true
+          done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
 
       - name: Keep the results
         if: always()

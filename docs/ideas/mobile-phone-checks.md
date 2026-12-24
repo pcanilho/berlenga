@@ -21,8 +21,8 @@ Moving Mobile Graphics 2026).
 | Where | Proves | Doesn't |
 |---|---|---|
 | Android emulator (`phone-test-android.yml`: SwiftShader and lavapipe) | the app installs, starts, draws the desktop's pictures, fits in memory | time, heat, Adreno's and Mali's drivers |
-| A Mac's graphics chip through Metal (`phone-test-ios.yml`) | the Mobile renderer's shaders and resources on Metal | an iPhone's tile memory and time |
-| iPhone simulator (same workflow) | the iOS app installs, starts and draws; with the Compatibility renderer, since the simulator's engine has no Metal | the Mobile renderer |
+| A Mac's graphics chip through the engine's own Metal driver (`phone-test-mac.yml`) | the Mobile renderer's shaders and resources on Metal | an iPhone's tile memory and time |
+| iPhone simulator (`phone-test-ios.yml`) | the iOS app installs, starts and draws; with the Compatibility renderer, since the simulator's engine has no Metal | the Mobile renderer |
 
 The same script runs a phone on a cable: `export`, then `run`, with no other device attached. `--measure` gives the times
 of each feature between two plain shots, `--heat=1800` the half hour. No `--verbose`: it names the Vulkan objects, and the
