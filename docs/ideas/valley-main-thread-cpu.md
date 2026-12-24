@@ -418,6 +418,8 @@ Built:
 4. ground/ripples/step_mode is Worker by default (round 10's double-buffered steps): they run beside rendering and land
    on a later tick, and the main thread never waits for them.
 5. Vegetation fields join a group the four nodes read.
+6. LeafFall3D gives each leaf a place in its MultiMesh for its life. Packed in order, every leaf after one that died was
+   drawn for a frame with its neighbour's last transform (9 of 9 in the vegetation bench's check, now 0).
 
 Checked with both unpackings run on the same read backs in one process (lavapipe, sloped sand; still ground, wind, a
 gale, rolling bodies, scripted presses): every array, live tile, owed second and depth bit-identical, and the ripple map
