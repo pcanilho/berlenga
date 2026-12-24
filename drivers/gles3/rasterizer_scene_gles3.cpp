@@ -3033,6 +3033,7 @@ void RasterizerSceneGLES3::render_scene(const Ref<RenderSceneBuffers> &p_render_
 			// (OVR_multiview), so each view is copied through framebuffers of its own layer.
 			GLuint source_color = 0;
 			GLuint source_depth = 0;
+			bool source_has_stencil = true;
 			if (rb->get_msaa_needs_resolve()) {
 				source_color = rb->get_msaa3d_color();
 				source_depth = rb->get_msaa3d_depth();
@@ -3043,27 +3044,20 @@ void RasterizerSceneGLES3::render_scene(const Ref<RenderSceneBuffers> &p_render_
 				GLES3::TextureStorage *texture_storage = GLES3::TextureStorage::get_singleton();
 				source_color = texture_storage->render_target_get_color(rb->get_render_target());
 				source_depth = texture_storage->render_target_get_depth(rb->get_render_target());
+				source_has_stencil = texture_storage->render_target_get_depth_has_stencil(rb->get_render_target());
 			}
 
-			GLuint fbos[2]; // Read and write.
-			glGenFramebuffers(2, fbos);
-			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[0]);
-			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[1]);
-			for (uint32_t v = 0; v < view_count; v++) {
-				GLbitfield mask = 0;
-				if (scene_state.used_screen_texture) {
-					glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, source_color, 0, v);
-					glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, backbuffer, 0, v);
-					mask |= GL_COLOR_BUFFER_BIT;
-				}
-				if (scene_state.used_depth_texture) {
-					glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, source_depth, 0, v);
-					glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, backbuffer_depth, 0, v);
-					mask |= GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
-				}
-				glBlitFramebuffer(0, 0, size.x, size.y, 0, 0, size.x, size.y, mask, GL_NEAREST);
+			if (scene_state.used_screen_texture) {
+				_blit_views(source_color, backbuffer, GL_COLOR_ATTACHMENT0, GL_COLOR_BUFFER_BIT, size, size, view_count);
 			}
-			glDeleteFramebuffers(2, fbos);
+			if (scene_state.used_depth_texture) {
+				if (source_has_stencil) {
+					_blit_views(source_depth, backbuffer_depth, GL_DEPTH_STENCIL_ATTACHMENT, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, size, size, view_count);
+				} else {
+					// The headset's own depth buffer: a blit needs both of one format.
+					_copy_depth_views(source_depth, backbuffer_depth, true, size, view_count);
+				}
+			}
 
 			if (scene_state.used_screen_texture) {
 				glActiveTexture(GL_TEXTURE0 + config->max_texture_image_units - 6);
@@ -3265,14 +3259,11 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
 
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo_rt);
 	} else if ((fbo_msaa_3d != 0 && msaa3d_needs_resolve) || (fbo_int != 0)) {
-		// TODO investigate if it's smarter to cache these FBOs
-		GLuint fbos[3]; // read, write and post
-		glGenFramebuffers(3, fbos);
+		// A headset's own depth buffer often has no stencil, and a blit needs both depth buffers of one format.
+		const bool target_has_stencil = texture_storage->render_target_get_depth_has_stencil(render_target);
 
 		// Resolve if needed.
 		if (fbo_msaa_3d != 0 && msaa3d_needs_resolve) {
-			GLuint read_color = rb->get_msaa3d_color();
-			GLuint read_depth = rb->get_msaa3d_depth();
 			GLuint write_color = 0;
 			GLuint write_depth = 0;
 
@@ -3284,15 +3275,14 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
 				write_depth = texture_storage->render_target_get_depth(render_target);
 			}
 
-			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[0]);
-			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[1]);
-
-			for (uint32_t v = 0; v < view_count; v++) {
-				glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, read_color, 0, v);
-				glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, read_depth, 0, v);
-				glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, write_color, 0, v);
-				glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, write_depth, 0, v);
-				glBlitFramebuffer(0, 0, internal_size.x, internal_size.y, 0, 0, internal_size.x, internal_size.y, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+			_blit_views(rb->get_msaa3d_color(), write_color, GL_COLOR_ATTACHMENT0, GL_COLOR_BUFFER_BIT, internal_size, internal_size, view_count);
+			if (fbo_int != 0 || target_has_stencil) {
+				_blit_views(rb->get_msaa3d_depth(), write_depth, GL_DEPTH_STENCIL_ATTACHMENT, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, internal_size, internal_size, view_count);
+			} else {
+				// Resolved in the back buffer, whose format is the multisampled one's.
+				rb->check_backbuffer(false, true);
+				_blit_views(rb->get_msaa3d_depth(), rb->get_backbuffer_depth(), GL_DEPTH_STENCIL_ATTACHMENT, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, internal_size, internal_size, view_count);
+				_copy_depth_views(rb->get_backbuffer_depth(), write_depth, false, internal_size, view_count);
 			}
 		}
 
@@ -3319,35 +3309,35 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
 
 			GLuint write_color = texture_storage->render_target_get_color(render_target);
 
+			// TODO investigate if it's smarter to cache this FBO
+			GLuint post_fbo = 0;
+			glGenFramebuffers(1, &post_fbo);
+
 			for (uint32_t v = 0; v < view_count; v++) {
 				if (glow_enabled) {
 					glow->process_glow(source_color, internal_size, glow_buffers, v, true);
 				}
 
-				glBindFramebuffer(GL_FRAMEBUFFER, fbos[2]);
+				glBindFramebuffer(GL_FRAMEBUFFER, post_fbo);
 				glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, write_color, 0, v);
-				post_effects->post_copy(fbos[2], target_size, source_color,
+				post_effects->post_copy(post_fbo, target_size, source_color,
 						read_depth, ssao_enabled, ssao_quality, ssao_strength, ssao_radius,
 						internal_size, p_render_data->luminance_multiplier, glow_buffers, glow_intensity,
 						srgb_white, v, true, bcs_spec_constants, p_render_data->render_buffers->scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST);
 			}
 
+			glDeleteFramebuffers(1, &post_fbo);
+
 			// Copy depth
 			GLuint write_depth = texture_storage->render_target_get_depth(render_target);
-
-			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[0]);
-			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[1]);
-
-			for (uint32_t v = 0; v < view_count; v++) {
-				glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, read_depth, 0, v);
-				glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, write_depth, 0, v);
-
-				glBlitFramebuffer(0, 0, internal_size.x, internal_size.y, 0, 0, target_size.x, target_size.y, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+			if (target_has_stencil) {
+				_blit_views(read_depth, write_depth, GL_DEPTH_STENCIL_ATTACHMENT, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, internal_size, target_size, view_count);
+			} else {
+				_copy_depth_views(read_depth, write_depth, false, target_size, view_count);
 			}
 		}
 
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo_rt);
-		glDeleteFramebuffers(3, fbos);
 	}
 
 	glActiveTexture(GL_TEXTURE2);
@@ -4452,6 +4442,66 @@ Ref<RenderSceneBuffers> RasterizerSceneGLES3::render_buffers_create() {
 	Ref<RenderSceneBuffersGLES3> rb;
 	rb.instantiate();
 	return rb;
+}
+
+void RasterizerSceneGLES3::_blit_views(GLuint p_source, GLuint p_dest, GLenum p_attachment, GLbitfield p_mask, const Size2i &p_source_size, const Size2i &p_dest_size, uint32_t p_view_count) {
+	GLuint fbos[2]; // Read and write.
+	glGenFramebuffers(2, fbos);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[0]);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[1]);
+	for (uint32_t v = 0; v < p_view_count; v++) {
+		glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, p_attachment, p_source, 0, v);
+		glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, p_attachment, p_dest, 0, v);
+		glBlitFramebuffer(0, 0, p_source_size.x, p_source_size.y, 0, 0, p_dest_size.x, p_dest_size.y, p_mask, GL_NEAREST);
+	}
+	glDeleteFramebuffers(2, fbos);
+}
+
+void RasterizerSceneGLES3::_copy_depth_views(GLuint p_source, GLuint p_dest, bool p_dest_has_stencil, const Size2i &p_dest_size, uint32_t p_view_count) {
+	// Read from GL: the post effects before the last copy set it behind scene_state's back.
+	const GLenum toggles[5] = { GL_BLEND, GL_SCISSOR_TEST, GL_STENCIL_TEST, GL_CULL_FACE, GL_DEPTH_TEST };
+	GLboolean enabled[5];
+	for (int i = 0; i < 5; i++) {
+		enabled[i] = glIsEnabled(toggles[i]);
+		glDisable(toggles[i]);
+	}
+	GLboolean depth_mask = GL_TRUE;
+	glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
+	GLint depth_function = GL_ALWAYS;
+	glGetIntegerv(GL_DEPTH_FUNC, &depth_function);
+
+	glEnable(GL_DEPTH_TEST); // Depth is only written with the test on.
+	glDepthMask(GL_TRUE);
+	glDepthFunc(GL_ALWAYS);
+	glViewport(0, 0, p_dest_size.x, p_dest_size.y);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, p_source);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+
+	GLuint fbo = 0;
+	glGenFramebuffers(1, &fbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+	const GLenum no_color = GL_NONE;
+	glDrawBuffers(1, &no_color);
+	glReadBuffer(GL_NONE);
+	for (uint32_t v = 0; v < p_view_count; v++) {
+		glFramebufferTextureLayer(GL_FRAMEBUFFER, p_dest_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, p_dest, 0, v);
+		GLES3::CopyEffects::get_singleton()->copy_depth_layer(v);
+	}
+	glDeleteFramebuffers(1, &fbo);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+
+	for (int i = 0; i < 5; i++) {
+		if (enabled[i]) {
+			glEnable(toggles[i]);
+		} else {
+			glDisable(toggles[i]);
+		}
+	}
+	glDepthMask(depth_mask);
+	glDepthFunc(GLenum(depth_function));
 }
 
 void RasterizerSceneGLES3::_render_buffers_debug_draw(Ref<RenderSceneBuffersGLES3> p_render_buffers, RID p_shadow_atlas, GLuint p_fbo) {

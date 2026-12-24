@@ -789,6 +789,11 @@ protected:
 	float screen_space_roughness_limiter_amount = 0.25;
 	float screen_space_roughness_limiter_limit = 0.18;
 
+	// Copies each view (texture array layer) through framebuffers of its own: OVR_multiview allows no blit from a
+	// framebuffer with several views, and one to it writes the first view only.
+	void _blit_views(GLuint p_source, GLuint p_dest, GLenum p_attachment, GLbitfield p_mask, const Size2i &p_source_size, const Size2i &p_dest_size, uint32_t p_view_count);
+	// The same for depth of another format, drawn. p_source has one sample. Leaves the viewport at p_dest_size.
+	void _copy_depth_views(GLuint p_source, GLuint p_dest, bool p_dest_has_stencil, const Size2i &p_dest_size, uint32_t p_view_count);
 	void _render_buffers_debug_draw(Ref<RenderSceneBuffersGLES3> p_render_buffers, RID p_shadow_atlas, GLuint p_fbo);
 
 	/* Camera Attributes */
