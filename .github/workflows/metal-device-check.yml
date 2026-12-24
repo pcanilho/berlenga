@@ -1,0 +1,75 @@
+name: Metal device check
+# Compiles a macOS template with the Metal driver (arm64, cross-compiled on an Intel runner; no PhysX libraries) and names
+# the runner's GPU. The virtual Intel GPU can't start the Metal driver, so nothing is drawn.
+on:
+  push:
+    branches: ["claude/metal-device-check-1798064740"]
+
+permissions: {}
+
+jobs:
+  metal:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26-intel, arch: arm64, key: arm15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The newest Xcode
+        run: |
+          x=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)
+          [ -z "$x" ] || sudo xcode-select -s "$x"
+          xcodebuild -version
+
+      - name: The GPU
+        run: |
+          system_profiler SPDisplaysDataType
+          cat > "$RUNNER_TEMP/probe.swift" <<'S'
+          import Foundation
+          import Metal
+          guard let d = MTLCreateSystemDefaultDevice() else { print("no Metal device"); exit(0) }
+          print("name", d.name, "unified", d.hasUnifiedMemory)
+          let families: [(String, MTLGPUFamily)] = [("apple5", .apple5), ("apple6", .apple6), ("apple7", .apple7), ("apple8", .apple8), ("mac2", .mac2), ("metal3", .metal3)]
+          for f in families { print(f.0, d.supportsFamily(f.1)) }
+          for c in d.counterSets ?? [] { print("counter set", c.name) }
+          print("stage boundary", d.supportsCounterSampling(.atStageBoundary), "draw", d.supportsCounterSampling(.atDrawBoundary))
+          S
+          swift "$RUNNER_TEMP/probe.swift"
+
+      - name: Restore build cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: metal-device-check-${{ matrix.key }}|${{ github.sha }}
+          restore-keys: |
+            metal-device-check-${{ matrix.key }}|
+            metal-device-check-arm|
+
+      - uses: ./.github/actions/godot-deps
+
+      - name: Setup Vulkan SDK
+        run: sh misc/scripts/install_vulkan_sdk_macos.sh
+
+      - name: Build
+        run: |
+          scons platform=macos arch=${{ matrix.arch }} disable_path_overrides=no target=template_debug optimize=none lto=none debug_symbols=no accesskit=no \
+            cache_path="$SCONS_CACHE" cache_limit=7 -j"$(sysctl -n hw.logicalcpu)"
+          ls -la bin/
+
+      - name: Save build cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: metal-device-check-${{ matrix.key }}|${{ github.sha }}
+        continue-on-error: true
