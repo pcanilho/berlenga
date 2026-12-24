@@ -884,6 +884,21 @@ public:
 	bool is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const;
 	// The hit groups ready in the variant's pipeline (is_hg_ready_in_bundle() of each), slot 0 included.
 	void get_ready_hit_groups(uint32_t p_rt_flags, LocalVector<uint8_t> &r_ready) const;
+	// Whether the material's hits run its own shader's code, not the standard hit group.
+	static bool material_has_hit_group(RID p_material);
+	// Render thread, as a surface is made: counts those whose material has a hit group no view has asked for yet.
+	static void note_surface_material(RID p_material);
+	uint64_t get_new_material_surfaces() const { return new_material_surfaces; }
+	// Whether a view traced with the variant leaves this hit group's surfaces out, or shows a stand-in's look, until a
+	// build lands: false once it is linked, and when it won't be (its shader or the last link failed).
+	bool is_hit_group_awaited(uint32_t p_slot_index, uint32_t p_rt_flags) const;
+	// No build for the materials that have arrived is due or running, for the variant or its light reuse passes': they
+	// are linked, or the link failed.
+	bool is_linking_done(uint32_t p_rt_flags) const;
+	// Hit groups are linked in the background while frames are drawn: views may show the scene without them.
+	bool traces_before_linked() const;
+	// A frame that isn't traced: installs the builds that finished and starts the next.
+	void poll_builds();
 	uint32_t get_ready_version() const { return ready_version; }
 	// A variant a traced view needs is building (RENDERING_NOT_READY_RT_SHADER_COMPILATION).
 	bool is_compiling();
@@ -1014,7 +1029,9 @@ private:
 	uint64_t last_slot_fill_usec = 0;
 	uint64_t last_slot_fill_tick = 0; // The same moment in traced frames (bundle_tick).
 	bool traced_once = false;
+	uint64_t new_material_surfaces = 1;
 	bool _before_first_cpu_trace() const;
+	static bool _waits_for_links();
 	static constexpr uint64_t CPU_SETTLE_TICKS = 6; // Traced frames without a new material before a CPU device links and traces.
 	uint64_t frames_quiet_since_fill = 0; // last_slot_fill_usec the frame count below runs from.
 	uint32_t frames_since_slot_fill = 0;

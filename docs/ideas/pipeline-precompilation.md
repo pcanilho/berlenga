@@ -477,6 +477,68 @@ surface: 280 ms to read and translate the two shaders, 780 ms waiting for their 
 
 Test: docs/bench/shader_replacement (raster, and `--pt`).
 
+## What a player sees while hit shaders compile (24 Dec)
+
+On a first launch, or after a driver update, a path traced view started as soon as its pipeline had raygen, miss and the
+standard hit group, seconds in. The scene's own materials were linked after that, in one build that takes seconds to
+minutes. Until then opaque ones showed a guessed look (_rt_infer_stand_in()), and those that discard or blend, so leaves,
+grass, glass and water, were missing.
+
+What others do:
+- **Unreal** (PSO precaching, 5.x documentation, read 24 Dec 2026): a loading screen waits for
+  `NumPrecompilesRemaining()`; in play a new object is not drawn until its pipelines are ready
+  (`r.PSOPrecache.ProxyCreationWhenPSOReady`), or, by `ProxyCreationDelayStrategy`, drawn with the default material.
+- **DirectX, Advanced Shader Delivery** (Microsoft, September 2026): compiled shaders come with the download. The page
+  doesn't mention ray tracing pipelines.
+- **RE ENGINE** (NVIDIA's interview with Capcom, 2026) traces with ray queries.
+- Nothing was found on what other shipped path traced games do while their hit shaders compile. The articles on Indiana
+  Jones and DOOM: The Dark Ages only say to keep hit shaders few and small.
+
+A list shipped with the project (above) and `RENDERING_NOT_READY_*` cover a game with a loading screen. This is for the
+rest: raster draws every material right, so it draws the view until the traced picture is whole.
+
+| When | Drawn |
+|---|---|
+| A view's first frames, any material waits | raster, until none does |
+| A quarter of the instances wait, or the view holds more than twice the instances it last showed whole (another scene) | raster, until none does |
+| A few materials arrive during play | traced; the new ones as before, until their build lands |
+
+- `RTMaterialHold` (render_raytracing_material_hold.h) decides, per view. A scene that never stops bringing materials is
+  traced once those of the hold's first second are linked and less than a quarter wait.
+- Materials used to be registered by the first traced frame, so a view drawn raster never learned of them.
+  `RenderRaytracing::holds_for_materials()` registers them from the first frame on, and the build starts with all of them.
+  Once whole, it walks the instances again only after a surface came whose hit shader nothing has asked for yet
+  (`SceneShaderRaytracing::note_surface_material()`), so a swapped scene is raster from its first frame.
+- A hit group that fails to compile or link is not waited for.
+- While a view is held, its waiting instances count as `RENDER_INFO_RT_PENDING_SURFACES` and
+  `RENDERING_NOT_READY_RT_PENDING_SURFACES` is set, so what waits for the traced picture (a loading screen, a capture)
+  still does.
+- After any frame that isn't traced, the next trace starts without last frame's reservoirs, caustics and transparents'
+  light grid: they may be another scene's (`RenderRaytracing::forget_last_trace()`). The radiance cache and the lights'
+  visibility forget by frames, so the frames drawn raster count for them too, and a cell that has forgotten drops the
+  samples of the last trace as well. A hold shorter than that (32 frames, 256 for ray traced GI) keeps the old light and
+  fades it, as any change of scene does.
+- In a landscape almost nothing is left to compile on the way. Counted over 420 m with every library the pipeline asks
+  for (`BERLENGA_RT_LIBRARY_LOG=1`, `BERLENGA_SKIP_GPU=2`): on a second launch 0, with small plants (14 materials) as with
+  trees and rocks (27). On a first launch 1, an opaque ground, which has a stand-in's look meanwhile. So a stand-in for
+  materials that cut out or blend isn't worth its guesses.
+- Not with `async_shader_compilation` off (each build holds its frame) nor on a CPU device, which holds its first trace
+  instead (below). `BERLENGA_PT_ASYNC_ON_CPU=1` treats a CPU device as a GPU, to test this without one.
+- The log says "Path tracing: drawn raster meanwhile, N of M instances wait for their hit shaders." and "traced from here
+  on".
+
+Checked on lavapipe with a floor and an opaque, a cut-out and a blended material:
+
+| | Before | Now |
+|---|---|---|
+| First launch, 39 s of hit shader compiles | the cut-out and the blended box missing, the opaque one pale | all three, raster, then all three traced |
+| The scene swapped for one with two new materials | not run | raster from its first frame, traced when both are linked |
+| One material arrives during play | traced | traced, never raster; it shows when linked (21 s) |
+| A scene under red lamps swapped for one under blue lamps, light reuse on | pixels still lit red in the first three traced frames: 5, 8, 12 of 57,600 | 0, 0, 0 |
+
+The cost: a first launch also compiles the raster pipelines of what is in view, and the light changes once, when the trace
+takes over. Not timed on a GPU.
+
 ## Bounce hit groups shared across variants (22 Dec, 4090 runs: 18 rebuilds in one launch)
 
 A path core switch (rendering/pathtracing/path_core) rebuilt every hit group's library: the camera's records were
