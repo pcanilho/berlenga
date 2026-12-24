@@ -894,14 +894,18 @@ public:
 			real_t turn = 0; // How far the camera may turn and the cascade still be kept.
 			bool masked = false; // Drawn without the casters its view's receivers don't need; another view may need them.
 			Vector3 direction;
-			// What the atlas and the light's rectangles in it were: another size, count or draw of the lights loses it.
+			// What its rectangle in the atlas follows from: another size, place among the lights or number of splits loses it.
 			real_t texture_size = 0;
-			uint32_t light_count = 0;
-			uint64_t atlas_draw = 0;
+			uint32_t light_count = 0; // 0: the atlas does not hold it.
+			int light_index = 0;
+			int splits = 0;
 			bool redraw = false; // Something in it started to move: drawn again next frame, without it.
 			bool movers_saved = false; // The copy without what moves is made.
 			bool movers_drawn = false; // The atlas holds what moved last frame.
 		} kept_cascades[4];
+		// The last draw into the shared atlas this light took part in, and the viewport it was for.
+		uint64_t atlas_draw = 0;
+		RID atlas_viewport;
 		// The camera of the last frame that set up the cascades, whichever it drew.
 		uint64_t kept_view_frame = 0;
 		Basis kept_view_basis;
@@ -1470,7 +1474,7 @@ public:
 	_FORCE_INLINE_ void _update_instance_lightmap_captures(Instance *p_instance) const;
 	void _unpair_instance(Instance *p_instance);
 
-	void _light_instance_setup_directional_shadow(int p_shadow_index, uint32_t p_shadow_count, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect);
+	void _light_instance_setup_directional_shadow(int p_shadow_index, uint32_t p_shadow_count, RID p_viewport, Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect);
 
 	_FORCE_INLINE_ bool _light_instance_update_shadow(Instance *p_instance, const Transform3D p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, bool p_cam_vaspect, RID p_shadow_atlas, Scenario *p_scenario, float p_screen_mesh_lod_threshold, uint32_t p_visible_layers = 0xFFFFFF);
 

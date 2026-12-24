@@ -27,6 +27,9 @@ extends Node3D
 #                       far_cascades_every_other_frame:false (every cascade drawn on every frame, the reference for the
 #                       cascades kept between frames; run at --fixed-fps 60 for far_cascades_kept_frames 4)
 #     --mover-from=F, --mover-to=F  the boxes slide only from frame F, and stop at frame F (0, never)
+#     --other-view=N    another world's view draws its own sun shadows into the shared atlas on every fourth frame (N, 0 to
+#                       3), which the main view skips: what the cascades kept from before held is gone. With --mover-to=0
+#                       (else each frame's copy under the boxes heals it), --speed=0.02 and --sun-turn=0.0002
 #     --splits=N        1, 2 or 4 cascades (4), --shadow-max=M (300), --size=N directional shadow size (4096)
 #     --rigged=N        rigged hazels (TreeGenerator, TreeWind3D bones) in --rigged-cells=C MultiMeshes over
 #                       --rigged-span=M metres round the start (0, 16, 2000), in a --rigged-wind=U m/s wind (10); their
@@ -44,6 +47,7 @@ var mover_x: Array[float] = []
 var per_frame: Array[int] = []
 var mm: MultiMesh
 var placed := 0
+var other_view: SubViewport # --other-view
 var frame := 0
 var sums := [0.0, 0.0, 0.0]
 var counted := 0
@@ -80,6 +84,8 @@ func _ready() -> void:
 	var res: PackedStringArray = args.get("res", "960x540").split("x")
 	get_window().size = Vector2i(int(res[0]), int(res[1]))
 	_build()
+	if args.has("other-view"):
+		_build_other_view()
 	last_usec = Time.get_ticks_usec()
 	RenderingServer.frame_post_draw.connect(_drawn)
 
@@ -268,7 +274,33 @@ func _place(f: int) -> void:
 	placed = f
 
 
+# Slabs over a floor, under a sun of their own.
+func _build_other_view() -> void:
+	other_view = SubViewport.new()
+	other_view.own_world_3d = true
+	other_view.size = Vector2i(64, 64)
+	other_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	var light := DirectionalLight3D.new()
+	light.shadow_enabled = true
+	light.rotation_degrees = Vector3(-60.0, 20.0, 0.0)
+	other_view.add_child(light)
+	var camera := Camera3D.new()
+	camera.position = Vector3(0.0, 2.0, 5.0)
+	other_view.add_child(camera)
+	for i in 401:
+		var slab := MeshInstance3D.new()
+		slab.mesh = BoxMesh.new()
+		slab.scale = Vector3(30.0, 1.0, 8.0) if i < 400 else Vector3(4000.0, 1.0, 4000.0)
+		slab.position = Vector3((i % 20) * 32.0 - 320.0, 1.0, -(i / 20) * 14.0) if i < 400 else Vector3(0.0, -1.0, 0.0)
+		other_view.add_child(slab)
+	add_child(other_view)
+
+
 func _process(_delta: float) -> void:
+	if other_view:
+		var other := frame % 4 == int(args["other-view"])
+		other_view.render_target_update_mode = SubViewport.UPDATE_ONCE if other else SubViewport.UPDATE_DISABLED
+		get_viewport().disable_3d = other
 	var now := Time.get_ticks_usec()
 	var vp := get_viewport().get_viewport_rid()
 	if frame > 100:
