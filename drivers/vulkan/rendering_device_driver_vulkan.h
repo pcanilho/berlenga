@@ -611,7 +611,7 @@ private:
 		uint32_t image_index = 0;
 #ifdef ANDROID_ENABLED
 		uint64_t refresh_duration = 0;
-		bool swappy_paced = true;
+		bool swappy_paced = false;
 #endif
 	};
 

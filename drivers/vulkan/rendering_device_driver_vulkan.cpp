@@ -4324,9 +4324,16 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		swapchains.clear();
 		image_indices.clear();
 
+#if defined(SWAPPY_FRAME_PACING_ENABLED)
+		bool swappy_paced = true; // Swappy knows only the swap chains it paces.
+#endif
+
 		for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
 			SwapChain *swap_chain = (SwapChain *)(p_swap_chains[i].id);
 			swapchains.push_back(swap_chain->vk_swapchain);
+#if defined(SWAPPY_FRAME_PACING_ENABLED)
+			swappy_paced = swappy_paced && swap_chain->swappy_paced;
+#endif
 			DEV_ASSERT(swap_chain->image_index < swap_chain->images.size());
 			image_indices.push_back(swap_chain->image_index);
 		}
@@ -4350,7 +4357,7 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 
 		device_queue.submit_mutex.lock();
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-		if (swappy_frame_pacer_enable) {
+		if (swappy_paced) {
 			err = SwappyVk_queuePresent(device_queue.queue, &present_info);
 		} else {
 			err = device_functions.QueuePresentKHR(device_queue.queue, &present_info);
@@ -4704,11 +4711,12 @@ void RenderingDeviceDriverVulkan::_swap_chain_release(SwapChain *swap_chain) {
 
 	if (swap_chain->vk_swapchain != VK_NULL_HANDLE) {
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-		if (swappy_frame_pacer_enable) {
+		if (swap_chain->swappy_paced) {
 			// Swappy has a bug where the ANativeWindow will be leaked if we call
 			// SwappyVk_destroySwapchain, so we must release it by hand.
 			SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, nullptr);
 			SwappyVk_destroySwapchain(vk_device, swap_chain->vk_swapchain);
+			swap_chain->swappy_paced = false;
 		}
 #endif
 		device_functions.DestroySwapchainKHR(vk_device, swap_chain->vk_swapchain, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SWAPCHAIN_KHR));
@@ -4927,21 +4935,18 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	swap_chain->extent = Size2i(extent.width, extent.height);
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
-	if (swappy_frame_pacer_enable) {
+	// V-Sync off: frames as fast as they come, which is also how a benchmark sees what one takes. Swappy stays out of it:
+	// one that only holds nothing back still asks the screen for a rate, the one it started with.
+	swap_chain->swappy_paced = swappy_frame_pacer_enable && present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR;
+	bool swappy_asks_frame_rate = false;
+	if (swap_chain->swappy_paced) {
 		SwappyVk_initAndGetRefreshCycleDuration(get_jni_env(), static_cast<OS_Android *>(OS::get_singleton())->get_godot_java()->get_activity(), physical_device,
 				vk_device, swap_chain->vk_swapchain, &swap_chain->refresh_duration);
-		// V-Sync off: frames as fast as they come, which is also how a benchmark sees what one takes. Swappy still asks for
-		// a rate then, the one the screen started with, so it gets no window to ask through.
-		swap_chain->swappy_paced = present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR;
-		SwappyVk_enableFramePacing(swap_chain->vk_swapchain, swap_chain->swappy_paced);
-		SwappyVk_enableBlockingWait(swap_chain->vk_swapchain, swap_chain->swappy_paced);
-		SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, swap_chain->swappy_paced ? static_cast<OS_Android *>(OS::get_singleton())->get_native_window() : nullptr);
+		SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, static_cast<OS_Android *>(OS::get_singleton())->get_native_window());
 		_swappy_update_rate(swap_chain);
-
-		bool swappy_enabled = false;
-		SwappyVk_isEnabled(swap_chain->vk_swapchain, &swappy_enabled);
-		static_cast<OS_Android *>(OS::get_singleton())->set_frame_pacer_asks_frame_rate(swappy_enabled && swap_chain->swappy_paced);
+		SwappyVk_isEnabled(swap_chain->vk_swapchain, &swappy_asks_frame_rate);
 	}
+	static_cast<OS_Android *>(OS::get_singleton())->set_frame_pacer_asks_frame_rate(swappy_asks_frame_rate);
 #endif
 
 	uint32_t image_count = 0;
@@ -5267,12 +5272,8 @@ void RenderingDeviceDriverVulkan::swap_chain_set_max_fps(SwapChainID p_swap_chai
 	DEV_ASSERT(p_swap_chain.id != 0);
 
 #ifdef SWAPPY_FRAME_PACING_ENABLED
-	if (!swappy_frame_pacer_enable) {
-		return;
-	}
-
-	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
-	if (swap_chain->vk_swapchain != VK_NULL_HANDLE) {
+	const SwapChain *swap_chain = (const SwapChain *)(p_swap_chain.id);
+	if (swap_chain->swappy_paced) {
 		_swappy_update_rate(swap_chain);
 	}
 #endif
