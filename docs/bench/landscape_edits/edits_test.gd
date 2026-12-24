@@ -92,6 +92,14 @@ func _count(v: VegetationField3D, at: Vector3, r: float) -> int:
 	return n
 
 
+# The path tracer's grass stand-ins under a node.
+func _ray_shells(n: Node) -> int:
+	var c := 1 if String(n.name).begins_with("RayShell") else 0
+	for child in n.get_children(true):
+		c += _ray_shells(child)
+	return c
+
+
 func _landscape(name: String) -> Landscape3D:
 	var ls := Landscape3D.new()
 	ls.name = name
@@ -288,6 +296,7 @@ func _initialize() -> void:
 	v.queue_free()
 
 	# Grass: a crater past the near blades has the far rings' tiles over it built again, in a settled still_shot field too.
+	OS.set_environment("BERLENGA_RAY_SHELL_SHOW", "1") # The stand-ins without a path tracer (headless).
 	var g := GrassField3D.new()
 	g.radius = 24.0
 	g.far_ring_range = 80.0
@@ -307,6 +316,83 @@ func _initialize() -> void:
 		if g.is_still_frozen():
 			break
 	check(settled and rings > 0 and g.get_tile_builds().y > rings, "far grass over a crater is built again (%d ring tiles, then %d more)" % [rings, g.get_tile_builds().y - rings])
+	# The far shell past the rings, and the path tracer's stand-ins for the near blades, drop the sward there as well.
+	var shell: int = g.get_shell_column_count()
+	var stand_ins: int = g.get_ray_shell_triangles()
+	land.add_crater(Vector3(0, 0, 160.0), 10.0)
+	land.add_crater(Vector3(8.0, 0, 0), 5.0)
+	land.flush_edits()
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen():
+			break
+	check(shell > 0 and g.get_shell_column_count() < shell, "the far shell leaves a crater bare (%d columns, then %d)" % [shell, g.get_shell_column_count()])
+	check(stand_ins > 0 and g.get_ray_shell_triangles() < stand_ins, "the path tracer's grass stand-ins do too (%d triangles, then %d)" % [stand_ins, g.get_ray_shell_triangles()])
+	# One wide enough to leave a stand-in's whole square bare: it comes back when the edit goes.
+	land.add_crater(Vector3(8.0, 0, 8.0), 20.0)
+	land.flush_edits()
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen():
+			break
+	var bare: int = g.get_ray_shell_triangles()
+	land.clear_edits()
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen():
+			break
+	check(bare < stand_ins and g.get_ray_shell_triangles() >= stand_ins, "and stand there again once the edits are cleared (%d triangles, %d, then %d)" % [stand_ins, bare, g.get_ray_shell_triangles()])
+	# A second field, whose map ends short of the first one's grass, leaves the first one's stand-ins to it.
+	var far_map := TerrainDataMap3D.new()
+	far_map.size = 32.0
+	far_map.resolution = 16
+	far_map.bake_on_ready = false
+	far_map.position = Vector3(400.0, 0, 0)
+	world.add_child(far_map)
+	far_map.height_source = far_map.get_path_to(gen)
+	far_map.bake()
+	var other := GrassField3D.new()
+	other.radius = 24.0
+	world.add_child(other)
+	other.set_process(false)
+	other.data_map = other.get_path_to(far_map)
+	g.data_map = g.get_path_to(dm)
+	g.still_shot = false
+	g.still_shot = true
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen() and i > 0:
+			break
+	stand_ins = g.get_ray_shell_triangles()
+	land.add_crater(Vector3(8.0, 0, 0), 5.0)
+	land.flush_edits()
+	var shells := _ray_shells(world)
+	other.update_at(Vector3.ZERO)
+	check(shells > 0 and _ray_shells(world) >= shells, "a second field's update deletes none of the first one's stand-ins (%d, then %d)" % [shells, _ray_shells(world)])
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen():
+			break
+	check(g.get_ray_shell_triangles() > stand_ins / 2 and g.get_ray_shell_triangles() < stand_ins, "a second field's shorter map leaves them be (%d triangles, then %d)" % [stand_ins, g.get_ray_shell_triangles()])
+	other.free()
+	far_map.free()
+	land.clear_edits()
+	# An opening in the terrain (a cave mouth) as well: found through the data map's generator.
+	g.data_map = g.get_path_to(dm)
+	g.still_shot = false
+	g.still_shot = true
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen() and i > 0:
+			break
+	shell = g.get_shell_column_count()
+	gen.add_hole(Transform3D(Basis().scaled(Vector3(12.0, 500.0, 12.0)), Vector3(160.0, 0, 0)))
+	for i in 400:
+		g.update_at(Vector3.ZERO)
+		if g.is_still_frozen():
+			break
+	check(shell > 0 and g.get_shell_column_count() < shell, "the far shell leaves an opening in the terrain bare (%d columns, then %d)" % [shell, g.get_shell_column_count()])
+	gen.clear_holes()
 	g.queue_free()
 	land.clear_edits()
 

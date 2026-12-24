@@ -56,7 +56,10 @@ do_project() {
 		work, platform, template, arguments = sys.argv[1:]
 		project = open(work + "/project.godot").read()
 		project = project.replace("[application]\n", '[application]\n\nconfig/icon="res://icon.png"', 1)
-		open(work + "/project.godot", "w").write(project + "\ntextures/vram_compression/import_etc2_astc=true\n")
+		if "[rendering]\n" not in project:
+		    project += "\n[rendering]\n"
+		project = project.replace("[rendering]\n", "[rendering]\n\ntextures/vram_compression/import_etc2_astc=true\n", 1)
+		open(work + "/project.godot", "w").write(project)
 		options = {
 		    "Android": '\n[preset.0.options]\n\ncustom_template/debug="%s"\ncommand_line/extra_args="--fixed-fps 30 -- %s"\n' % (template, arguments),
 		    "iOS": '\n[preset.1.options]\n\ncustom_template/debug="%s"\n' % template,

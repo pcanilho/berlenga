@@ -619,6 +619,9 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	// which size the path tracer's dispatches (render_forward_clustered_pt.cpp). No feature of either is turned on.
 	_register_requested_device_extension(VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME, false);
+	// NVIDIA's own spelling of shader execution reordering (2022): the path NVIDIA's titles and samples ship on (Indiana
+	// Jones, RTXPT). The path tracer prefers it where both are exposed (RenderingDeviceDriverVulkan::_ser_prefer_nv()).
+	_register_requested_device_extension(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME, false);
 	pipeline_stats_enabled = OS::get_singleton()->has_environment("BERLENGA_PIPELINE_STATS");
 	rt_library_log_enabled = OS::get_singleton()->has_environment("BERLENGA_RT_LIBRARY_LOG");
 	if (pipeline_stats_enabled) {
@@ -1028,6 +1031,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceVulkanMemoryModelFeatures memory_model_features = {};
 		VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_structure_features = {};
 		VkPhysicalDeviceRayTracingInvocationReorderFeaturesEXT raytracing_invocation_reorder_features = {};
+		VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV raytracing_invocation_reorder_nv_features = {};
 		VkPhysicalDeviceRayTracingPipelineFeaturesKHR raytracing_pipeline_features = {};
 		VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features = {};
 		VkPhysicalDeviceSynchronization2FeaturesKHR sync_2_features = {};
@@ -1140,6 +1144,12 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			raytracing_invocation_reorder_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_EXT;
 			raytracing_invocation_reorder_features.pNext = next_features;
 			next_features = &raytracing_invocation_reorder_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) {
+			raytracing_invocation_reorder_nv_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV;
+			raytracing_invocation_reorder_nv_features.pNext = next_features;
+			next_features = &raytracing_invocation_reorder_nv_features;
 		}
 
 		if (enabled_device_extension_names.has(VK_NV_RAY_TRACING_VALIDATION_EXTENSION_NAME)) {
@@ -1296,6 +1306,10 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 
 		if (enabled_device_extension_names.has(VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) {
 			raytracing_capabilities.invocation_reorder_support = raytracing_invocation_reorder_features.rayTracingInvocationReorder;
+		}
+
+		if (enabled_device_extension_names.has(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) {
+			raytracing_capabilities.invocation_reorder_nv_support = raytracing_invocation_reorder_nv_features.rayTracingInvocationReorder;
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_RAY_QUERY_EXTENSION_NAME)) {
@@ -1924,6 +1938,14 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		create_info_next = &ptlas_features;
 	}
 
+	VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV raytracing_invocation_reorder_nv_features = {};
+	if (raytracing_capabilities.raytracing_pipeline_support && raytracing_capabilities.invocation_reorder_nv_support) {
+		raytracing_invocation_reorder_nv_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV;
+		raytracing_invocation_reorder_nv_features.pNext = create_info_next;
+		raytracing_invocation_reorder_nv_features.rayTracingInvocationReorder = VK_TRUE;
+		create_info_next = &raytracing_invocation_reorder_nv_features;
+	}
+
 	VkPhysicalDeviceRayTracingLinearSweptSpheresFeaturesNV lss_features = {};
 	VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5_features = {};
 	if (raytracing_capabilities.linear_swept_spheres_support) {
@@ -2488,6 +2510,9 @@ Error RenderingDeviceDriverVulkan::initialize(uint32_t p_device_index, uint32_t 
 static const uint32_t SMALL_ALLOCATION_MAX_SIZE = 4096;
 
 VmaPool RenderingDeviceDriverVulkan::_find_or_create_small_allocs_pool(uint32_t p_mem_type_index) {
+	static BinaryMutex pools_mutex; // Buffers are created on loading threads too.
+	MutexLock lock(pools_mutex);
+
 	if (small_allocs_pools.has(p_mem_type_index)) {
 		return small_allocs_pools[p_mem_type_index];
 	}
@@ -10466,6 +10491,13 @@ uint64_t RenderingDeviceDriverVulkan::api_trait_get(ApiTrait p_trait) {
 	}
 }
 
+// Which spelling of shader execution reordering the path tracer's shaders use where the device has both: NVIDIA's
+// VK_NV_ray_tracing_invocation_reorder unless BERLENGA_PT_SER_EXTENSION=ext (or there is no NV one). Read once.
+bool RenderingDeviceDriverVulkan::_ser_prefer_nv(bool p_ext_available) {
+	static const String choice = OS::get_singleton()->get_environment("BERLENGA_PT_SER_EXTENSION").strip_edges().to_lower();
+	return !(p_ext_available && choice == "ext");
+}
+
 bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 	switch (p_feature) {
 		case SUPPORTS_HALF_FLOAT:
@@ -10515,8 +10547,12 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return shader_capabilities.shader_device_clock_is_supported;
 		case SUPPORTS_VERTEX_PIPELINE_STORES:
 			return physical_device_features.vertexPipelineStoresAndAtomics;
+		case SUPPORTS_FRAGMENT_PIPELINE_STORES:
+			return physical_device_features.fragmentStoresAndAtomics;
 		case SUPPORTS_RAYTRACING_INVOCATION_REORDER:
-			return raytracing_capabilities.raytracing_pipeline_support && raytracing_capabilities.invocation_reorder_support;
+			return raytracing_capabilities.raytracing_pipeline_support && (raytracing_capabilities.invocation_reorder_support || raytracing_capabilities.invocation_reorder_nv_support);
+		case SUPPORTS_RAYTRACING_INVOCATION_REORDER_NV:
+			return raytracing_capabilities.raytracing_pipeline_support && raytracing_capabilities.invocation_reorder_nv_support && _ser_prefer_nv(raytracing_capabilities.invocation_reorder_support);
 		case SUPPORTS_RAYTRACING_LINEAR_SWEPT_SPHERES:
 			return raytracing_capabilities.linear_swept_spheres_support;
 		case SUPPORTS_COMPUTE_SHADER_DERIVATIVES:

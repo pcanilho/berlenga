@@ -131,9 +131,12 @@ struct SceneData {
 
 // How much of a displacement of at most p_bound metres is kept at p_distance from the camera: all while the bound spans
 // rendering/pathtracing/displacement_fade_start_pixels or more on screen, none from displacement_fade_end_pixels down.
+// Right at the camera no point moves by more than half its distance from it. Collision knows nothing of the relief, so an
+// eye may stand nearer to a surface than the relief is high; one that never comes nearer than half the way cannot pass it.
 float displacement_fade(float p_bound, float p_distance, vec2 p_pixel, vec2 p_fade) {
 	float pixel = p_pixel.x * p_distance + p_pixel.y;
-	return p_fade.x > 0.0 && pixel > 0.0 ? clamp(p_bound / pixel * p_fade.x + p_fade.y, 0.0, 1.0) : 1.0;
+	float kept = p_fade.x > 0.0 && pixel > 0.0 ? clamp(p_bound / pixel * p_fade.x + p_fade.y, 0.0, 1.0) : 1.0;
+	return p_pixel.x > 0.0 ? min(kept, 0.5 * p_distance / max(p_bound, 1e-6)) : kept; // not in an orthogonal view
 }
 
 // How much coarser than the dice rate the ground at p_point (view space) is split for lying outside the view, for

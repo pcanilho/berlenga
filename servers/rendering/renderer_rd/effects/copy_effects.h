@@ -199,6 +199,7 @@ private:
 		COPY_TO_FB_FLAG_LINEAR = (1 << 6),
 		COPY_TO_FB_FLAG_NORMAL = (1 << 7),
 		COPY_TO_FB_FLAG_USE_SRC_SECTION = (1 << 8),
+		COPY_TO_FB_FLAG_DEPTH_PLANES = (1 << 9),
 	};
 
 	static const uint32_t COPY_TO_FB_FLAG_MODE_SHIFT = 28;
@@ -258,9 +259,11 @@ private:
 	};
 
 	enum OctmapDownsamplerMode {
-		DOWNSAMPLER_MODE_FLAG_RGB10_A2 = (1 << 0),
+		DOWNSAMPLER_MODE_RGBA16F,
+		DOWNSAMPLER_MODE_RGB10_A2,
+		DOWNSAMPLER_MODE_R11F_G11F_B10F,
 
-		DOWNSAMPLER_MODE_COMPUTE_MAX = (DOWNSAMPLER_MODE_FLAG_RGB10_A2 + 1),
+		DOWNSAMPLER_MODE_COMPUTE_MAX,
 		DOWNSAMPLER_MODE_RASTER_MAX = 1,
 	};
 
@@ -276,9 +279,10 @@ private:
 	enum OctmapFilterMode {
 		FILTER_MODE_FLAG_HIGH_QUALITY = (1 << 0),
 		FILTER_MODE_FLAG_ARRAY = (1 << 1),
-		FILTER_MODE_FLAG_RGB10_A2 = (1 << 2),
+		FILTER_MODE_RGB10_A2 = (1 << 2), // One format at most; neither is RGBA16F.
+		FILTER_MODE_R11F_G11F_B10F = (2 << 2),
 
-		FILTER_MODE_COMPUTE_MAX = ((FILTER_MODE_FLAG_HIGH_QUALITY | FILTER_MODE_FLAG_ARRAY | FILTER_MODE_FLAG_RGB10_A2) + 1),
+		FILTER_MODE_COMPUTE_MAX = (3 << 2),
 		FILTER_MODE_RASTER_MAX = (FILTER_MODE_FLAG_HIGH_QUALITY + 1),
 	};
 
@@ -311,6 +315,7 @@ private:
 	enum OctmapRoughnessMode {
 		ROUGHNESS_MODE_RGBA16F,
 		ROUGHNESS_MODE_RGB10_A2,
+		ROUGHNESS_MODE_R11F_G11F_B10F,
 		ROUGHNESS_MODE_MAX,
 	};
 
@@ -382,7 +387,9 @@ public:
 	void copy_depth_to_rect(RID p_source_rd_texture, RID p_dest_framebuffer, const Rect2i &p_rect, bool p_flip_y = false);
 	void copy_depth_to_rect_and_linearize(RID p_source_rd_texture, RID p_dest_texture, const Rect2i &p_rect, bool p_flip_y, float p_z_near, float p_z_far);
 	// p_src_section: the part of the source to read, in UV (dynamic resolution's render size inside the buffers); empty: all of it.
-	void copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_framebuffer, const Rect2i &p_rect, const Rect2 &p_src_section = Rect2());
+	// p_scaled: to another size, the depth between the source's texels taken on the surface they show; p_jitter_uv: the
+	// source's jitter, taken out then.
+	void copy_r32f_to_depth_fb(RID p_source_r32f, RID p_dest_depth_framebuffer, const Rect2i &p_rect, const Rect2 &p_src_section = Rect2(), bool p_scaled = false, const Vector2 &p_jitter_uv = Vector2());
 	// A depth texture written as it is over the whole viewport of an open draw list (depth test always, depth write),
 	// so what is drawn next in that list lands on it: a cached shadow put back inside the render pass that draws over it
 	// (docs/ideas/mobile-shadow-caching.md). The texture's texel (x, y) goes to the viewport's (x, y).

@@ -216,6 +216,9 @@ void RendererViewport::_snap_dlss_render_size(int p_target_width, int p_target_h
 	if (best_distance >= 0) {
 		// Always said: the frame then costs, and shows, less than the scale asked for (a benchmark must know).
 		print_line(vformat("DLSS%s: no mode takes a %dx%d render for a %dx%d output, rendering at %dx%d.", use_rr ? " Ray Reconstruction" : " Super Resolution", r_render_width, r_render_height, p_target_width, p_target_height, best.x, best.y));
+		// Once as a warning too, which the editor shows: a DLSS mode forced in the driver's profile does this, and the
+		// picture and the frame time are then another resolution's.
+		WARN_PRINT_ONCE(vformat("DLSS draws at %dx%d instead of the %dx%d asked for. An override in the NVIDIA driver profile can force this.", best.x, best.y, r_render_width, r_render_height));
 		r_render_width = best.x;
 		r_render_height = best.y;
 	}
@@ -1766,6 +1769,7 @@ void RendererViewport::viewport_set_transparent_background(RID p_viewport, bool 
 
 	RSG::texture_storage->render_target_set_transparent(viewport->render_target, p_enabled);
 	viewport->transparent_bg = p_enabled;
+	_configure_3d_render_buffers(viewport); // The color format depends on it (RenderSceneBuffersRD::get_base_data_format()).
 }
 
 void RendererViewport::viewport_set_global_canvas_transform(RID p_viewport, const Transform2D &p_transform) {
@@ -2008,6 +2012,7 @@ void RendererViewport::viewport_set_measure_render_time(RID p_viewport, bool p_e
 	ERR_FAIL_NULL(viewport);
 
 	viewport->measure_render_time = p_enable;
+	RSG::utilities->viewport_measured = RSG::utilities->viewport_measured || p_enable;
 }
 
 float RendererViewport::viewport_get_measured_render_time_cpu(RID p_viewport) const {
@@ -2062,7 +2067,7 @@ RID RendererViewport::viewport_find_from_screen_attachment(DisplayServerEnums::W
 	RID *rids = nullptr;
 	uint32_t rid_count = viewport_owner.get_rid_count();
 	rids = (RID *)alloca(sizeof(RID) * rid_count);
-	viewport_owner.fill_owned_buffer(rids);
+	rid_count = viewport_owner.fill_owned_buffer(rids, rid_count);
 	for (uint32_t i = 0; i < rid_count; i++) {
 		Viewport *viewport = viewport_owner.get_or_null(rids[i]);
 		if (viewport->viewport_to_screen == p_id) {

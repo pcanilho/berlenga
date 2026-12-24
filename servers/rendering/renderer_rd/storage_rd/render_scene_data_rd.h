@@ -73,6 +73,16 @@ public:
 	// the camera's LOD and the one whose error fits a texel (as a shadow map's own resolution picks the LOD for virtual
 	// shadow maps). 0: the camera's LOD only.
 	float shadow_lod_floor = 0.0;
+	// Shadow passes of a lamp (spot or omni): the same rule in perspective (docs/ideas/lamp-shadow-lod.md). A caster also
+	// takes the LOD whose error fits a texel of the lamp's map at its distance from the lamp: the LOD distance is at
+	// least the distance from shadow_lod_eye times shadow_lod_multiplier. 0: the camera's LOD only.
+	Vector3 shadow_lod_eye;
+	float shadow_lod_multiplier = 0.0;
+	// What the cluster hierarchy takes the floor and the multiplier above by: 2 where a mesh's discrete levels are held to
+	// half a texel (a whole mesh changes at once), 1 where both go by the same.
+	float shadow_cluster_lod_scale = 1.0;
+	// A directional light's kept shadow layer: no camera goes into it (render_shadow_append()'s LOD multiplier 0).
+	bool shadow_layer_kept = false;
 	// SHADOW_TEXEL (docs/ideas/grass-shadow-lod.md): the world size of one texel of the directional cascade this shadow
 	// pass draws (2 / (projection x scale * drawn width)); 0 outside directional shadow passes.
 	float shadow_texel = 0.0;
@@ -133,7 +143,7 @@ public:
 	virtual Projection get_view_projection(uint32_t p_view) const override;
 
 	RID create_uniform_buffer();
-	void update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw p_debug_mode, RID p_env, RID p_reflection_probe_instance, RID p_camera_attributes, bool p_pancake_shadows, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, float p_luminance_multiplier, bool p_opaque_render_buffers, bool p_apply_alpha_multiplier, const Vector3 &p_origin = Vector3());
+	void update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw p_debug_mode, RID p_env, RID p_reflection_probe_instance, RID p_camera_attributes, bool p_pancake_shadows, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, bool p_opaque_render_buffers, bool p_apply_alpha_multiplier, const Vector3 &p_origin = Vector3());
 	virtual RID get_uniform_buffer() const override;
 
 	static uint32_t get_uniform_buffer_size_bytes() { return sizeof(UBODATA); }

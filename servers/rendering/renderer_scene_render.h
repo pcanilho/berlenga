@@ -285,6 +285,8 @@ public:
 	// A raster frame that traces its diffuse GI (docs/ideas/raster-selective-rt-tier.md): the culler gathers the
 	// ray-traced instance lists for it but keeps the raster shadow work.
 	virtual bool raytraced_gi_is_used(RID p_env, RID p_viewport) const { return false; }
+	// The GPU leaves out the MultiMesh records whose sun shadows fall only where nothing seen receives them.
+	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const { return false; }
 
 	// Adjustment
 	void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction);
@@ -340,6 +342,8 @@ public:
 		bool receiver_masked = false;
 		float receiver_near = 0.0;
 		float receiver_far = 0.0;
+		float receiver_move = 0.0; // How far the camera may move while the cascade is kept (0: drawn every frame).
+		float receiver_grow = 0.0; // What the camera may move until a cascade kept for the next frame is drawn again.
 		float soft_expand = 0.0;
 		// A directional cascade: what an instance was culled against (outward normals). A renderer that culls inside an
 		// instance on the CPU (Compatibility's animated MultiMeshes) uses the same.
@@ -435,6 +439,10 @@ public:
 	// no pipeline compilation (one still compiling is queued at high priority).
 	virtual bool material_bake_is_ready(const PagedArray<RenderGeometryInstance *> &p_instances) { return true; }
 	virtual void render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) = 0;
+	// The same height field in two parts: p_still drawn into a layer of its own when p_draw_still, then p_moving over a
+	// copy of that layer. Without p_moving and p_had_moving (what the last update drew over it) the field is that copy
+	// already. False when the renderer keeps no such layer; nothing is drawn then.
+	virtual bool render_particle_collider_heightfield_cached(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_still, bool p_draw_still, const PagedArray<RenderGeometryInstance *> &p_moving, bool p_had_moving) { return false; }
 
 	virtual void set_scene_pass(uint64_t p_pass) = 0;
 	virtual void set_time(double p_time, double p_step) = 0;

@@ -76,6 +76,9 @@ void RenderingQuality::_register_engine_rows() {
 	row(GROUP_TEXTURES, "rendering/textures/streaming/max_resolution", 1024, 2048, keep, keep);
 	row(GROUP_TEXTURES, "rendering/textures/streaming/memory_budget_enabled", true, true, keep, keep);
 	row(GROUP_TEXTURES, "rendering/textures/streaming/memory_budget_mb", 1536, 3072, keep, keep);
+	// The ground's page cache, pages a side: Call of Duty's terrain ladder (Etienne, Advances 2023: 16, 22, 30; its Ultra
+	// is 42, 1.3 GB here). About 190, 360, 670 and 960 MB. Ground whose page has no slot takes the layer blend per pixel.
+	row(GROUP_TEXTURES, "rendering/terrain/virtual_texture/cache_pages", 16, 22, keep, 36);
 
 	// Geometry: the viewports' mesh LOD threshold scaled (raster and, with rendering/pathtracing/mesh_lod, the
 	// path tracer, which picks the same level). Ultra draws every mesh whole at every distance.
@@ -139,6 +142,8 @@ void RenderingQuality::_register_phone_rows() {
 	// Textures: a phone shares its 4-8 GB (2022-24 mid range; 4 GB from the Apple A14) with the system and the CPU.
 	// The desktop budgets (1.5 and 3 GB) would leave little; these keep about an eighth of 4 GB and a sixth of 6 GB.
 	row(GROUP_TEXTURES, "rendering/textures/streaming/memory_budget_mb", 512, 1024, keep, keep);
+	// The ground's page cache: 67, 90, 118 and 185 MB (docs/ideas/terrain-virtual-texture.md, "Pages on phones").
+	row(GROUP_TEXTURES, "rendering/terrain/virtual_texture/cache_pages", 12, 14, 16, 20);
 
 	// Shadows: Unreal's lowest shadow scalability caps a cascade at 512 texels (BaseScalability ShadowQuality@0,
 	// r.Shadow.MaxCSMResolution); the directional atlas holds the cascades two by two, so 1024.

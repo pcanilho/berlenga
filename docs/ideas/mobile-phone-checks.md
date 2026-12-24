@@ -40,6 +40,7 @@ Moving Mobile Graphics 2026).
 | SDFGI | the same, `--shots=lit,sdfgi` | the two shots; `rendering/global_illumination/sdfgi/mobile/cascade_size` 64, 128 | 1.5 to 2 ms at 64 |
 | Smoke shadows and six-way smoke | `docs/bench/smoke_shadows --shots=off,one,fourier,off --plumes=1 --particles=300 --mm-plumes=0` | the shots | One Layer adds 0.5 ms or less |
 | Animated crowds | `docs/bench/crowds --grid=32 --frames=600` | `--mode=crowd`, `--mode=static` | 1,024 figures at 60 fps |
+| The float color format | `docs/bench/mobile_smoke --shots=lit,glow --frames=600`, then `docs/bench/smoke_shadows --shots=off --plumes=1 --particles=300` for the look of layered smoke | `rendering/viewport/mobile_color_format` 2, 1 | no slower on Adreno; the smoke as grey as with 10 bits |
 | Water reflections | `docs/bench/water_surface --view=beach --raster`, then `--view=sea_level` | `--water=screen_reflections:true`, `:false` | 1 to 1.5 ms with water on a third of the screen |
 | Which upscaler is cheaper | `docs/bench/mobile_smoke --native=0.75 --shots=lit --frames=600` | GSR 1 as is, FSR 1 with `Viewport.scaling_3d_mode` | the cheaper one becomes the phone rows' choice |
 | What does a lower render size save with each post effect? | the same, `--shots=lit,smaa,dof,effect --frames=600` | `--part=1`, `--part=0.75` with `BERLENGA_DYNRES_FORCE=0.75` | the frame is shorter at 0.75 in every shot |

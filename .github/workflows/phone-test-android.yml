@@ -97,7 +97,7 @@ jobs:
     env:
       # The app around the engine library: its Android template.
       RELEASE: build-a7f97b69
-      SHOTS: lit,far,fog,mist,msaa,ssao,glass,screen,dof,smaa,lens,night
+      SHOTS: lit,far,fog,mist,msaa,ssao,glass,screen,dof,smaa,lens,night,hole,fading,ranges
       # Scenes that check themselves and print PHONE_SCENE; one this commit does not have is left out.
       SCENES: mobile_vrs phone_ground
     steps:
@@ -144,7 +144,11 @@ jobs:
           export JAVA_HOME=$JAVA_HOME_21_X64
           tools/phone_test.sh export out/smoke.apk --shots=$SHOTS --measure
           for scene in $SCENES; do
-            [ ! -d "docs/bench/$scene" ] || SCENE=$scene tools/phone_test.sh export "out/$scene.apk"
+            [ -d "docs/bench/$scene" ] || continue
+            args=
+            # SwiftShader needs a small page cache.
+            [ "$scene" != phone_ground ] || args=--cache=8
+            SCENE=$scene tools/phone_test.sh export "out/$scene.apk" $args
           done
 
       - name: Boot

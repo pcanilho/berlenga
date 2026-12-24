@@ -270,6 +270,7 @@ Ref<RenderSceneBuffers> RendererSceneRenderRD::render_buffers_create() {
 	rb->set_can_be_storage(_render_buffers_can_be_storage());
 	rb->set_max_cluster_elements(max_cluster_elements);
 	rb->set_preferred_data_format(_render_buffers_get_preferred_color_format());
+	rb->set_alpha_data_format(_render_buffers_get_alpha_color_format());
 	if (vrs) {
 		rb->set_vrs(vrs);
 	}
@@ -958,7 +959,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		if (using_scaling_pass || use_smaa) {
 			// If we use a spatial upscaler to upscale or SMAA to antialias we need to write our result into an intermediate buffer.
 			// Note that this is cached so we only create the texture the first time.
-			dest_fb_format = rb->get_base_data_format();
+			dest_fb_format = rb->get_display_data_format();
 			RID dest_texture = rb->create_texture(SNAME("Tonemapper"), SNAME("destination"), dest_fb_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
 			// (All the views in one pass, as the tonemapper's multiview pipelines draw them.)
 			dest_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), dest_texture);
@@ -1014,7 +1015,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 		RID dest_fb;
 		if (using_scaling_pass) {
-			rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_base_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
+			rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_display_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
 		}
 		if (rb->get_view_count() > 1) {
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
@@ -1034,7 +1035,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			RID source_texture = rb->get_texture(SNAME("Tonemapper"), SNAME("destination"));
 
 			if (using_scaling_pass) {
-				RID dest_texture = rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_base_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
+				RID dest_texture = rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_display_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
 				dest_fb = FramebufferCacheRD::get_singleton()->get_cache(dest_texture);
 			} else {
 				if (dest_is_msaa_2d) {
@@ -1373,6 +1374,14 @@ RID RendererSceneRenderRD::render_buffers_get_default_voxel_gi_buffer() {
 }
 
 RD::DataFormat RendererSceneRenderRD::_render_buffers_get_preferred_color_format() {
+	return RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+}
+
+RD::DataFormat RendererSceneRenderRD::_render_buffers_get_alpha_color_format() {
+	return RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+}
+
+RD::DataFormat RendererSceneRenderRD::_render_buffers_get_map_color_format() {
 	return RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 }
 
@@ -1809,23 +1818,50 @@ void RendererSceneRenderRD::render_material(const Transform3D &p_cam_transform, 
 	material_bake_pass = false;
 }
 
-void RendererSceneRenderRD::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
-	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
-
-	ERR_FAIL_COND(!particles_storage->particles_collision_is_heightfield(p_collider));
-	Vector3 extents = particles_storage->particles_collision_get_extents(p_collider) * p_transform.basis.get_scale();
-	Projection cm;
-	cm.set_orthogonal(-extents.x, extents.x, -extents.z, extents.z, 0, extents.y * 2.0);
+static void _particle_collider_heightfield_view(RID p_collider, const Transform3D &p_transform, Transform3D &r_cam_transform, Projection &r_cam_projection) {
+	const Vector3 extents = RendererRD::ParticlesStorage::get_singleton()->particles_collision_get_extents(p_collider) * p_transform.basis.get_scale();
+	r_cam_projection.set_orthogonal(-extents.x, extents.x, -extents.z, extents.z, 0, extents.y * 2.0);
 
 	Vector3 cam_pos = p_transform.origin;
 	cam_pos.y += extents.y;
+	r_cam_transform.set_look_at(cam_pos, cam_pos - p_transform.basis.get_column(Vector3::AXIS_Y), -p_transform.basis.get_column(Vector3::AXIS_Z).normalized());
+}
 
+void RendererSceneRenderRD::render_particle_collider_heightfield(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_instances) {
+	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+	ERR_FAIL_COND(!particles_storage->particles_collision_is_heightfield(p_collider));
+
+	Projection cm;
 	Transform3D cam_xform;
-	cam_xform.set_look_at(cam_pos, cam_pos - p_transform.basis.get_column(Vector3::AXIS_Y), -p_transform.basis.get_column(Vector3::AXIS_Z).normalized());
+	_particle_collider_heightfield_view(p_collider, p_transform, cam_xform, cm);
+	_render_particle_collider_heightfield(particles_storage->particles_collision_get_heightfield_framebuffer(p_collider), cam_xform, cm, p_instances, true);
+}
 
-	RID fb = particles_storage->particles_collision_get_heightfield_framebuffer(p_collider);
+bool RendererSceneRenderRD::render_particle_collider_heightfield_cached(RID p_collider, const Transform3D &p_transform, const PagedArray<RenderGeometryInstance *> &p_still, bool p_draw_still, const PagedArray<RenderGeometryInstance *> &p_moving, bool p_had_moving) {
+	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
+	ERR_FAIL_COND_V(!particles_storage->particles_collision_is_heightfield(p_collider), false);
 
-	_render_particle_collider_heightfield(fb, cam_xform, cm, p_instances);
+	const RID fb = particles_storage->particles_collision_get_heightfield_framebuffer(p_collider);
+	bool created = false;
+	const RID still_fb = particles_storage->particles_collision_get_heightfield_still_framebuffer(p_collider, created);
+	if (still_fb.is_null()) {
+		return false;
+	}
+	const bool draw_still = p_draw_still || created;
+	if (!draw_still && !p_had_moving && p_moving.size() == 0) {
+		return true;
+	}
+	Projection cm;
+	Transform3D cam_xform;
+	_particle_collider_heightfield_view(p_collider, p_transform, cam_xform, cm);
+	if (draw_still) {
+		_render_particle_collider_heightfield(still_fb, cam_xform, cm, p_still, true);
+	}
+	particles_storage->particles_collision_copy_heightfield_still(p_collider);
+	if (p_moving.size() > 0) {
+		_render_particle_collider_heightfield(fb, cam_xform, cm, p_moving, false);
+	}
+	return true;
 }
 
 bool RendererSceneRenderRD::free(RID p_rid) {
@@ -2262,8 +2298,8 @@ void RendererSceneRenderRD::init() {
 		// This path can be used to redirect certain devices to use the raster version of the effect, either due to performance, lack of capabilities, or driver errors.
 		bool use_raster_for_octmaps = false;
 
-		// Some devices may not support the A2B10G10R10 format as a storage image on the Mobile renderer.
-		if (!RD::get_singleton()->texture_is_format_supported_for_usage(_render_buffers_get_preferred_color_format(), RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT)) {
+		// Some devices may not support the Mobile renderer's 32-bit formats as a storage image.
+		if (!RD::get_singleton()->texture_is_format_supported_for_usage(_render_buffers_get_map_color_format(), RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT)) {
 			use_raster_for_octmaps = true;
 		}
 
@@ -2296,7 +2332,58 @@ void RendererSceneRenderRD::init() {
 	resolve_effects = memnew(RendererRD::Resolve(!can_use_storage));
 }
 
+// The clouds' sky visibility map from the shader globals (WeatherMap3D publishes them), its rect in r_data
+// (corner x, z, 1 / size, the height its visibility is for; then 1 when on). White without one.
+RID RendererSceneRenderRD::_cloud_sky_texture(float r_data[8]) {
+	for (int i = 0; i < 8; i++) {
+		r_data[i] = 0.0f;
+	}
+	RendererRD::MaterialStorage *ms = RendererRD::MaterialStorage::get_singleton();
+	static const StringName map_name = "weather_cloud_sky_map";
+	static const StringName rect_name = "weather_cloud_sky_rect";
+	const Variant rect_var = ms->global_shader_parameter_get_internal(rect_name);
+	const Vector4 rect = rect_var.get_type() == Variant::VECTOR4 ? Vector4(rect_var) : Vector4();
+	const Variant tex_var = ms->global_shader_parameter_get_internal(map_name);
+	RID tex;
+	if (tex_var.get_type() == Variant::RID) {
+		tex = tex_var;
+	} else if (tex_var.get_type() == Variant::OBJECT) {
+		Object *t = tex_var;
+		if (t) {
+			tex = t->call(SNAME("get_rid"));
+		}
+	}
+	RID rd = tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(tex) : RID();
+	if (rd.is_valid() && rect.z > 0.0f) {
+		r_data[0] = rect.x;
+		r_data[1] = rect.y;
+		r_data[2] = 1.0f / rect.z;
+		r_data[3] = rect.w;
+		r_data[4] = 1.0f;
+		return rd;
+	}
+	return RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
+}
+
+RID RendererSceneRenderRD::_update_cloud_sky() {
+	float sky_data[8];
+	const RID sky_texture = _cloud_sky_texture(sky_data);
+	if (!cloud_sky_buffer.is_valid()) {
+		cloud_sky_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(cloud_sky_data), Span<uint8_t>((const uint8_t *)cloud_sky_data, sizeof(cloud_sky_data)));
+	}
+	if (memcmp(sky_data, cloud_sky_data, sizeof(cloud_sky_data)) != 0) {
+		memcpy(cloud_sky_data, sky_data, sizeof(cloud_sky_data));
+		RD::get_singleton()->buffer_update(cloud_sky_buffer, 0, sizeof(cloud_sky_data), cloud_sky_data);
+	}
+	return sky_texture;
+}
+
 RendererSceneRenderRD::~RendererSceneRenderRD() {
+	if (cloud_sky_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(cloud_sky_buffer);
+		cloud_sky_buffer = RID();
+	}
+
 	if (forward_id_storage) {
 		memdelete(forward_id_storage);
 	}

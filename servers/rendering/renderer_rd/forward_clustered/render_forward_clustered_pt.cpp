@@ -207,19 +207,48 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// them as the setting turns off), and tracing a variant that still reads them crashed the device. A feature
 		// switched on may wait (its resources are made and simply not read), as may a left-out scene feature
 		// (elision bits, set = left out) that the scene still lacks. The sample mode and bounce fields are counts.
-		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
+		// Fog switched off is the exception: the scene data then holds a fog of zero density and a froxel length of 0,
+		// so a variant with fog compiled in reads no froxels and draws the frame without fog. Without it, a cut from
+		// a foggy street to a room was drawn raster until the room's variant was built.
+		const uint32_t fog_mask = SceneShaderRaytracing::RT_FLAG_FOG_ENABLED | SceneShaderRaytracing::RT_FLAG_VOLUMETRIC_FOG_ENABLED;
+		const uint32_t feature_mask = ((1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask & ~fog_mask;
 		const bool last_fits = last_traced_rt_flags != UINT32_MAX && last_traced_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(last_traced_rt_flags) &&
 				(last_traced_rt_flags & feature_mask & ~rt_flags) == 0 &&
 				(last_traced_rt_flags & elision_mask & ~rt_flags) == 0;
+		// The variant to trace with while this frame's is not there: the one that leaves nothing out, then the last one.
+		// The one that leaves nothing out stands by with the fog of the frames before, so when a cut changes the fog and
+		// brings in a feature the last variant left out, only that one holds the feature: it comes last, first with any
+		// fog compiled in that covers this frame's (it draws the frame exactly), then with fog left out for now.
+		// UINT32_MAX when nothing fits.
+		const auto find_stand_in = [&](bool p_complete) -> uint32_t {
+			const auto usable = [&](uint32_t p_variant) {
+				return p_complete ? rt_shader->is_pipeline_bundle_complete(p_variant) : rt_shader->is_pipeline_bundle_ready(p_variant);
+			};
+			if (full_rt_flags != rt_flags && usable(full_rt_flags)) {
+				return full_rt_flags;
+			}
+			if (last_fits && usable(last_traced_rt_flags)) {
+				return last_traced_rt_flags;
+			}
+			const uint32_t fogs[4] = { fog_mask, SceneShaderRaytracing::RT_FLAG_FOG_ENABLED, SceneShaderRaytracing::RT_FLAG_VOLUMETRIC_FOG_ENABLED, 0 };
+			for (const bool covers : { true, false }) {
+				for (const uint32_t fog : fogs) {
+					const uint32_t variant = (full_rt_flags & ~fog_mask) | fog;
+					if (((full_rt_flags & fog_mask & ~fog) == 0) == covers && variant != rt_flags && usable(variant)) {
+						return variant;
+					}
+				}
+			}
+			return UINT32_MAX;
+		};
 		if (rt_shader->request_pipeline_bundle(rt_flags)) {
 			// A variant that has just been built holds no material's hit group yet: its surfaces would stay out of
 			// the scene until its rebuild lands (seconds to minutes). Until then trace with a variant that holds
 			// them all, when one fits.
 			if (!rt_shader->is_pipeline_bundle_complete(rt_flags)) {
-				if (full_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_complete(full_rt_flags)) {
-					rt_flags = full_rt_flags;
-				} else if (last_fits && rt_shader->is_pipeline_bundle_complete(last_traced_rt_flags)) {
-					rt_flags = last_traced_rt_flags;
+				const uint32_t stand_in = find_stand_in(true);
+				if (stand_in != UINT32_MAX) {
+					rt_flags = stand_in;
 				}
 			}
 			// Keep the variant that leaves nothing out built, so a material that brings a left-out feature back (a
@@ -237,10 +266,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				rt_shader->request_pipeline_bundle(full_rt_flags);
 			}
 		} else {
-			if (full_rt_flags != rt_flags && rt_shader->is_pipeline_bundle_ready(full_rt_flags)) {
-				rt_flags = full_rt_flags;
-			} else if (last_fits) {
-				rt_flags = last_traced_rt_flags;
+			const uint32_t stand_in = find_stand_in(false);
+			if (stand_in != UINT32_MAX) {
+				rt_flags = stand_in;
 			} else {
 				use_rt = false;
 			}
@@ -1165,6 +1193,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 		}
 	}
+	// The traced depth's jitter, over the part of the buffers rendered this frame: what is tested against it at the output
+	// size is drawn without.
+	const Vector2 transparency_jitter_uv = p_render_data->scene_data->taa_jitter * 0.5f * (render_uv.has_area() ? render_uv.size : Size2(1, 1));
 	if (transparency_layer) {
 		Vector<Color> layer_clear;
 		layer_clear.push_back(Color(0, 0, 0, 0));
@@ -1172,7 +1203,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		RD::get_singleton()->draw_list_end();
 		if (particles_at_output) {
 			Size2i target = rb->get_target_size();
-			copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv);
+			copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv, true, transparency_jitter_uv);
 			RD::get_singleton()->draw_list_begin(_transparency_layer_fb(rb.ptr(), true), RD::DRAW_CLEAR_COLOR_0, layer_clear);
 			RD::get_singleton()->draw_list_end();
 		}
@@ -1289,7 +1320,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			Size2i target = rb->get_target_size();
 			if (!particles_at_output) {
 				// The traced depth at the output size (the particles' pass made it already).
-				copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv);
+				copy_effects->copy_r32f_to_depth_fb(raytracing->rt_get_depth_texture(rb.ptr()), _transparency_layer_fb(rb.ptr(), true, true), Rect2i(0, 0, target.x, target.y), render_uv, true, transparency_jitter_uv);
 			}
 			RID output_depth = rb->get_texture(RB_SCOPE_DLSS_RR, RB_TEX_TRANSPARENCY_DEPTH_OUTPUT);
 			RID multiply_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(1, rb->get_upscaled_texture(), RID(), RID(), output_depth);
@@ -1833,7 +1864,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	_rt_gi_ensure_gi_buffers(rb.ptr(), false);
 
 	RD::get_singleton()->draw_command_begin_label("Ray-Traced GI");
-	rd->capture_timestamp("RTGI Begin");
+	RENDER_TIMESTAMP_MEASURED("RTGI Begin");
 	_record_rt_captures(p_render_data, flags, p_samplers, p_uniform_buffer_index);
 	RTViewportState *rt_state = raytracing->build_tlas(p_render_data, flags, rt_capture_requests);
 	if (!rt_state) {
@@ -1857,7 +1888,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		_rt_gi_ensure_gi_buffers(rb.ptr(), true);
 		return false;
 	}
-	rd->capture_timestamp("RTGI Build");
+	RENDER_TIMESTAMP_MEASURED("RTGI Build");
 
 	{
 		RID bindless_set = raytracing->get_bindless_uniform_set();
@@ -1903,7 +1934,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		rd->raytracing_list_trace_rays(list, 0, rt_shader->get_hit_sbt(flags), (uint32_t)extent.x, (uint32_t)extent.y, 1);
 		rd->raytracing_list_end();
 	}
-	rd->capture_timestamp("RTGI Gather");
+	RENDER_TIMESTAMP_MEASURED("RTGI Gather");
 	// The path tracer's barrier after its trace (phase 3's end, top of this file), which the gather lacked: the
 	// captures and merges of later views and the plants' MultiMesh updates and BLAS builds of the next frame rewrite
 	// the vertex buffers and BLASes the gather's hits read through device addresses, which the graph cannot see.
@@ -2036,7 +2067,7 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 	// The block passes cover the reflection half too (the shader keeps each pass to its own half).
 	const Size2i extent(p_blocks.x, p_blocks.y * (p_reflections ? 2 : 1));
 	run(Pass{ 0, 0, 1, 0 }, raw0, raw1, prev0, prev1, cur0, cur1, extent);
-	rd->capture_timestamp("RTGI Temporal");
+	RENDER_TIMESTAMP_MEASURED("RTGI Temporal");
 	// Anti-firefly into the raw images (read already), then spatial: horizontal into temp, vertical back into the raw
 	// images. The history stays unclamped and unblurred, so it keeps the samples' whole energy.
 	run(Pass{ 3, 0, 1, 0 }, cur0, cur1, cur0, cur1, raw0, raw1, extent);
@@ -2047,10 +2078,10 @@ void RenderForwardClusteredPT::_rt_gi_denoise_and_resolve(const RenderDataRD *p_
 		run(Pass{ 1, 0, 1 << i, 0 }, final0, final1, final0, final1, temp0, temp1, extent);
 		run(Pass{ 1, 1, 1 << i, 0 }, temp0, temp1, temp0, temp1, raw0, raw1, extent);
 	}
-	rd->capture_timestamp("RTGI Spatial");
+	RENDER_TIMESTAMP_MEASURED("RTGI Spatial");
 	// Resolve over the drawn part (the internal size without dynamic resolution) into the GI ambient and reflection buffers.
 	run(Pass{ 2, 0, 1, 0 }, final0, final1, final0, final1, ambient, rb->get_texture(RB_SCOPE_GI, RB_TEX_REFLECTION), p_full);
-	rd->capture_timestamp("RTGI Resolve");
+	RENDER_TIMESTAMP_MEASURED("RTGI Resolve");
 }
 
 void RenderForwardClusteredPT::_composite_transparency(const RenderDataRD *p_render_data, bool p_particles_at_output) {
