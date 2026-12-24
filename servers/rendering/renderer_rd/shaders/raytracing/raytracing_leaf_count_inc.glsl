@@ -13,6 +13,10 @@
 #define RT_LEAF_COUNT_SHARED_LIGHT 7u // Path hits lit by the one lighting shader (shared_hit_lighting).
 #define RT_LEAF_COUNT_WHOLE_AGAIN 8u // Path hits whose material step asked for another shader.
 #define RT_LEAF_COUNT_WHOLE_LIGHT 9u // Hits lit by their own material's shader, of any ray.
+#define RT_LEAF_COUNT_SUN_PHOTONS 10u // Photons from the sun that look for water and light the caustics maps (caustics).
+#define RT_LEAF_COUNT_SUN_PROBES 11u // Those that only look for water, where none was found (caustics_by_need).
+#define RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT 12u // Photons not sent, for the same reason.
+#define RT_LEAF_COUNT_SUN_PHOTONS_WET 13u // Photons and probes that entered water.
 
 #ifdef RT_LEAF_COUNT
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {

@@ -423,6 +423,9 @@
 	"rendering/pathtracing/caustics": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/caustics_by_need": {
+		"uncounted": "decided per photon in the shader: BERLENGA_PT_LEAF_COUNT prints RT_SUN_PHOTON_COUNT"
+	},
 	"rendering/pathtracing/cheap_camera_hits": {
 		"valley_pt": {
 			"rt_materials_cheap": 1
