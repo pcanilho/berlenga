@@ -11458,7 +11458,7 @@ func _sky_shader_wait() -> void:
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
 		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "settle-max", "walk", "go", "seeds-aloft",
-		"still-shot"]
+		"still-shot", "split-plant-shader"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
@@ -11592,8 +11592,61 @@ func _hide_vegetation(p_hide: bool) -> void:
 	_log("cover, forest and grass fields %s" % ("hidden" if p_hide else "shown"))
 
 
+# --split-plant-shader on a later shot (not the first, which the launch draws): the plants' surfaces without textures (stems, petals, fruit) take a
+# copy of the plant shader that differs in a comment, so a path tracer sorts and shades their hits apart from the leaves',
+# with the same work a hit: what one shared shader saves, two shots in one launch. The next shot without it puts the
+# shader back. Proof: PLANT_SHADER_SPLIT counts the materials, and rt_moving_shaders is one higher in such a shot.
+var _split_plant_materials := {} # ShaderMaterial -> its own shader
+
+
+func _split_plant_shader(p_split: bool) -> void:
+	if p_split != _split_plant_materials.is_empty():
+		return
+	if not p_split:
+		for mat: ShaderMaterial in _split_plant_materials:
+			mat.shader = _split_plant_materials[mat]
+		print("PLANT_SHADER_SPLIT off materials=%d" % _split_plant_materials.size())
+		_split_plant_materials.clear()
+		return
+	var copies := {} # Shader -> its copy
+	var plants := 0
+	var kept_first := 0
+	for f in get_tree().root.find_children("*", "VegetationField3D", true, false):
+		var b: Biome = f.get("biome")
+		if b == null:
+			continue
+		for sp: PlantSpecies in b.species:
+			if sp == null:
+				continue
+			for m in sp.get_meshes() + sp.get_near_meshes():
+				var am := m as ArrayMesh
+				if am == null:
+					continue
+				for i in am.get_surface_count():
+					var mat := am.surface_get_material(i) as ShaderMaterial
+					# Only the shader of PlantGenerator's plants declares `textured`.
+					if mat == null or mat.shader == null or not mat.shader.code.contains("uniform bool textured"):
+						continue
+					plants += 1
+					if mat.get_shader_parameter("textured") == true or _split_plant_materials.has(mat):
+						continue
+					if i == 0:
+						kept_first += 1 # PlantGenerator.is_plant_mesh() knows a plant by its first surface's shader.
+						continue
+					if not copies.has(mat.shader):
+						var c: Shader = mat.shader.duplicate()
+						c.code = mat.shader.code + "\n// --split-plant-shader\n"
+						copies[mat.shader] = c
+					_split_plant_materials[mat] = mat.shader
+					mat.shader = copies[mat.shader]
+	print("PLANT_SHADER_SPLIT on materials=%d shaders=%d plant_surfaces=%d first_surfaces_left=%d" % [_split_plant_materials.size(), copies.size(), plants, kept_first])
+	if _split_plant_materials.is_empty():
+		push_error("--split-plant-shader changed nothing")
+
+
 # The shot's camera, light, sky and render mode, then every stream round the new camera.
 func _shot_setup() -> void:
+	_split_plant_shader(args.has("split-plant-shader"))
 	_hide_vegetation(args.has("hide-veg")) # before the streams settle: fields shown again fill up first
 	if clock != null:
 		var stand_view := args.has("stand-in") or (args.has("meadow-eye") and not args.has("hay"))
