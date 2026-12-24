@@ -23,7 +23,6 @@
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
-#include "servers/rendering/rendering_perf_features.h"
 
 // MultiMesh culling, LOD and range fades per record on the Mobile renderer (docs/ideas/mobile-multimesh-culling.md):
 // Forward+'s cull (docs/ideas/gpu-driven-plants.md, steps 2a, 3b and 4) in the same shader, without the passes Mobile
@@ -118,8 +117,7 @@ void RenderForwardMobile::_mm_cull_begin() {
 		}
 		print_line(vformat("MM_CULL mobile jobs=%d commands=%d instances=%d drawn=%d bands=%s camera_triangles=%d shadow_triangles=%d", c.jobs_dispatched, c.commands_dispatched, total, drawn, bands, triangles[0], triangles[1]));
 	}
-	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS);
-	perf_feature_set(PERF_CULL_UNCUT, c.uncut_draws);
+	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws);
 	c.uncut_draws = 0;
 	if (!_mm_cull_enabled()) {
 		return;

@@ -130,7 +130,7 @@ void InstanceStateRD::compile(Program &r_program, const String &p_code, const St
 	ShaderCompiler::GeneratedCode gen;
 	ShaderCompiler::IdentifierActions actions;
 	actions.entry_point_stages["instance_state"] = ShaderCompiler::STAGE_COMPUTE;
-	bool writes[4] = {};
+	bool writes[MAX_PER] = {};
 	for (int i = 0; i < 4; i++) {
 		actions.usage_flag_pointers["STATE_" + itos(i)] = &writes[i];
 	}
@@ -148,7 +148,7 @@ void InstanceStateRD::compile(Program &r_program, const String &p_code, const St
 		return; // No instance_state() (the word appears elsewhere), or it failed: vertex() works the values out itself.
 	}
 	uint32_t per = 0;
-	for (int i = 0; i < 4; i++) {
+	for (uint32_t i = 0; i < MAX_PER; i++) {
 		if (writes[i]) {
 			per = i + 1;
 		}
@@ -271,10 +271,14 @@ bool InstanceStateRD::_begin(const RenderDataRD *p_render_data) {
 	dispatches.clear();
 	candidates.clear();
 	records_left = 0;
-	perf_feature_set(PERF_STATE_RECORDS, 0);
-	perf_feature_set(PERF_STATE_RECORDS_LEFT, 0);
 	// Off: no state is written, so every vertex() works the values out itself (the A/B baseline).
-	return is_initialized() && p_render_data != nullptr && p_render_data->scene_data != nullptr && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state");
+	const bool on = is_initialized() && p_render_data != nullptr && p_render_data->scene_data != nullptr && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/instance_state");
+	if (!on) {
+		perf_feature_add_render(PERF_STATE_RECORDS, 0, RSG::rasterizer->get_frame_number());
+		perf_feature_add_render(PERF_STATE_RECORDS_WHOLE, 0, RSG::rasterizer->get_frame_number());
+		perf_feature_add_render(PERF_STATE_RECORDS_LEFT, 0, RSG::rasterizer->get_frame_number());
+	}
+	return on;
 }
 
 void InstanceStateRD::_add_candidates(const PagedArray<RenderGeometryInstance *> &p_instances) {
@@ -343,8 +347,10 @@ void InstanceStateRD::_gather_multimesh(RID p_multimesh, RID p_material, const T
 }
 
 void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t p_frame) {
-	perf_feature_set(PERF_STATE_RECORDS_LEFT, records_left);
 	if (dispatches.is_empty()) {
+		perf_feature_add_render(PERF_STATE_RECORDS, 0, p_frame);
+		perf_feature_add_render(PERF_STATE_RECORDS_WHOLE, 0, p_frame);
+		perf_feature_add_render(PERF_STATE_RECORDS_LEFT, records_left, p_frame);
 		return;
 	}
 
@@ -463,6 +469,7 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 	uint32_t stat_dispatches = 0;
 	uint32_t stat_batched = 0;
 	uint64_t records = 0;
+	uint64_t records_whole = 0; // Those with every vec4 in use: a grass blade keeps its pose and its colour's inputs.
 	for (const Dispatch &d : dispatches) {
 		records_left += d.count;
 	}
@@ -506,6 +513,7 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 			for (uint32_t k = i; k < end; k++) {
 				mesh_storage->multimesh_set_instance_state_written(dispatches[k].multimesh, p_frame);
 				records += dispatches[k].count;
+				records_whole += program.per == MAX_PER ? dispatches[k].count : 0;
 			}
 			stat_batched += end - i;
 			i = end;
@@ -527,12 +535,14 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 		rd->compute_list_dispatch_threads(compute_list, d.count, 1, 1);
 		mesh_storage->multimesh_set_instance_state_written(d.multimesh, p_frame);
 		records += d.count;
+		records_whole += program.per == MAX_PER ? d.count : 0;
 		stat_dispatches++;
 		i = end;
 	}
 	rd->compute_list_end();
-	perf_feature_set(PERF_STATE_RECORDS, records);
-	perf_feature_set(PERF_STATE_RECORDS_LEFT, records_left - records);
+	perf_feature_add_render(PERF_STATE_RECORDS, records, p_frame);
+	perf_feature_add_render(PERF_STATE_RECORDS_WHOLE, records_whole, p_frame);
+	perf_feature_add_render(PERF_STATE_RECORDS_LEFT, records_left - records, p_frame);
 	if (stats) {
 		print_line(vformat("INSTANCE_STATE jobs=%d batched=%d dispatches=%d records=%d left=%d", dispatches.size(), stat_batched, stat_dispatches, records, uint64_t(records_left) - records));
 	}

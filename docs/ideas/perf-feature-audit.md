@@ -26,6 +26,7 @@ The grass and landscape benches print one line after their timed frames, from `R
 | `cull_uncut` | few | most MultiMesh draws |
 | `mesh_parts` against `mesh_parts_drawn` | drawn well below | 0 with planted trees, shrubs or bamboo in view: bare plants (Mobile, until 24 Dec) |
 | `state_records` against `state_records_left` | left is 0 after the first frames | most are left, or 0 records with grass or plants in view |
+| `state_records_whole` | the grass blades in view: each keeps its pose and its colour's inputs | 0 with a grass field in view: every vertex works them out |
 | `cluster_jobs`, `prepass_two_phase`, `visible_record_filter` | above 0 when their settings are on | 0 |
 | `shadow_views_masked` against `shadow_views` | equal | below |
 | `sky_specialized` | 1 | 0: the large general sky shader is running |

@@ -4288,11 +4288,11 @@ bool RenderForwardClustered::supports_multimesh_record_ranges(uint32_t p_view_co
 // The last render's culling for RenderingServer.get_perf_feature_counters().
 void RenderForwardClustered::_mm_cull_perf_features() {
 	const MultiMeshCull &c = mm_cull;
-	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS);
-	perf_feature_set(PERF_CULL_UNCUT, c.uncut_draws);
-	perf_feature_set(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched);
-	perf_feature_set(PERF_PREPASS_TWO_PHASE, c.two_phase_ran);
-	perf_feature_set(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs);
+	multimesh_cull_jobs_perf_features(c.jobs.ptr(), c.jobs_dispatched, c.counter_buffer, MM_CULL_MAX_BANDS, c.uncut_draws);
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	perf_feature_add_render(PERF_CLUSTER_JOBS, c.cluster_jobs_dispatched, frame);
+	perf_feature_add_render(PERF_PREPASS_TWO_PHASE, c.two_phase_ran, frame);
+	perf_feature_add_render(PERF_VISIBLE_RECORD_FILTER, c.visible_filter_jobs, frame);
 }
 
 void RenderForwardClustered::_mm_cull_parts_read(const Vector<uint8_t> &p_data) {

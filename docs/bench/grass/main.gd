@@ -5467,6 +5467,7 @@ func _time_raster() -> void:
 	var wall := PackedFloat64Array()
 	var last := Time.get_ticks_usec()
 	var tb: Vector3i = grass.get_tile_builds() if grass else Vector3i()
+	var features_start := RenderingServer.get_perf_feature_counters()
 	for i in raster_time:
 		await RenderingServer.frame_post_draw
 		var now := Time.get_ticks_usec()
@@ -5479,6 +5480,7 @@ func _time_raster() -> void:
 	gpu.sort()
 	wall.sort()
 	print("GRASS_RASTER_TIME frames=%d gpu_median_ms=%.2f wall_median_ms=%.1f wall_min_ms=%.1f" % [gpu.size(), gpu[gpu.size() / 2], wall[wall.size() / 2], wall[0]])
+	print(_perf_features_report(features_start, raster_time))
 	RenderingServer.viewport_set_measure_render_time(vp, false)
 
 # --sr-preset=X / --rr-preset=X: the DLSS Super Resolution / Ray Reconstruction model preset ('?' = the driver's

@@ -21,6 +21,7 @@
 #include "core/object/callable_mp.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/rendering_perf_features.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 // A cull job's boxes, in the mesh's units. Culling: every pose, a mesh that declares its motion by its own boxes
 // (mesh_set_motion_bounds()), any other by its box grown by a third of its longest side, as wind and other vertex
@@ -79,22 +80,36 @@ static void _multimesh_cull_counts_read(const Vector<uint8_t> &p_data, const Pac
 		drawn += counts[i];
 		parts += int64_t(counts[i]) * p_parts[i];
 	}
-	perf_feature_set(PERF_CULL_RECORDS_DRAWN, drawn);
-	perf_feature_set(PERF_MESH_PARTS_DRAWN, parts);
+	perf_feature_add(PERF_CULL_RECORDS_DRAWN, drawn);
+	perf_feature_add(PERF_MESH_PARTS_DRAWN, parts);
 }
 
-void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_t p_job_count, RID p_counters, uint32_t p_max_bands) {
+void multimesh_cull_jobs_perf_features(const MultiMeshCullJobRD *p_jobs, uint32_t p_job_count, RID p_counters, uint32_t p_max_bands, uint32_t p_uncut_draws) {
 	typedef RendererRD::MeshStorage MeshStorage;
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	int64_t records = 0;
 	int64_t parts = 0;
 	for (uint32_t i = 0; i < p_job_count; i++) {
 		records += p_jobs[i].count;
 		parts += int64_t(p_jobs[i].count) * (p_jobs[i].assembly[0] & MeshStorage::ASSEMBLY_PART_COUNT_MASK);
 	}
-	perf_feature_set(PERF_CULL_RECORDS, records);
-	perf_feature_set(PERF_CULL_JOBS, p_job_count);
-	perf_feature_set(PERF_MESH_PARTS, parts);
-	if (p_job_count == 0 || !perf_feature_take_readback(PERF_READBACK_CULL)) {
+	perf_feature_add_render(PERF_CULL_RECORDS, records, frame);
+	perf_feature_add_render(PERF_CULL_JOBS, p_job_count, frame);
+	perf_feature_add_render(PERF_CULL_UNCUT, p_uncut_draws, frame);
+	perf_feature_add_render(PERF_MESH_PARTS, parts, frame);
+
+	// The counts of every render of one frame, added up as they arrive.
+	static uint64_t read_frame = UINT64_MAX;
+	static uint64_t last_frame = UINT64_MAX;
+	if (frame != last_frame) {
+		last_frame = frame;
+		if (perf_feature_take_readback(PERF_READBACK_CULL)) {
+			read_frame = frame;
+			perf_feature_set(PERF_CULL_RECORDS_DRAWN, 0);
+			perf_feature_set(PERF_MESH_PARTS_DRAWN, 0);
+		}
+	}
+	if (p_job_count == 0 || read_frame != frame) {
 		return;
 	}
 	PackedInt32Array band_parts;

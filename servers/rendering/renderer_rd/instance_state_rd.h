@@ -33,13 +33,15 @@ namespace RendererRD {
 // record per frame, for this frame and the previous one. Every pass's vertex() reads what it wrote.
 class InstanceStateRD {
 public:
+	static constexpr uint32_t MAX_PER = 4; // STATE_0 to STATE_3.
+
 	// A shader's instance_state(). Not valid when it has none.
 	struct Program {
 		bool valid = false;
 		RID version;
 		RID pipeline;
 		RID pipeline_batched; // INSTANCE_STATE_BATCHED: every MultiMesh of the material in one dispatch.
-		uint32_t per = 0; // STATE_n written: vec4s per record
+		uint32_t per = 0; // STATE_n written: vec4s per record, at most MAX_PER
 		bool cull = false; // writes CULL
 		uint32_t ubo_size = 0;
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
