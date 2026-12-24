@@ -58,5 +58,6 @@ protected:
 
 public:
 	static void set_module_classes(const LocalVector<StringName> &p_before); // those registered since p_before
+	static void clear_module_classes() { module_classes.reset(); } // before StringName goes
 	virtual String get_name() const override { return "PhysX"; }
 };
