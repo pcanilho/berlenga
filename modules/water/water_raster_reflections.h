@@ -726,13 +726,14 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 	const int N = 24;
 	float MAX_D = p_max_d;
 	float t_prev = 0.0;
-	float t_hit = -1.0;
 	// Whether the last step was in front of the scene: a step that lands behind it from there crossed a surface,
 	// thin window or not. Testing only a thickness window at each step made the hit depend on where the jittered
 	// step happened to land, so neighbouring pixels flipped between the mirrored beach and the sky (a checker of
 	// bright speckles over a cove without TAA to resolve it). A crossing is bisected below and kept if the
 	// refined point lies on the surface; one that passes behind a foreground edge refines onto the edge's depth
-	// jump and is dropped (McGuire and Mara 2014: hits from a crossing, not a sample, then refined).
+	// jump, and the ray passes behind it (McGuire and Mara 2014: hits from a crossing, not a sample, then refined).
+	// Nearer than this is in front of the whole ray (one turning back toward the eye can meet anything).
+	float cover = r.z <= 0.0 ? p_vtx.z + 0.15 : 0.0;
 	bool front_prev = true;
 	for (int i = 0; i < N; i++) {
 		float u = (float(i) + p_jitter) / float(N);
@@ -747,49 +748,50 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 			break;
 		}
 		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
-		float dz = b.z / b.w - q.z; // > 0: the scene there is nearer the eye than the ray
+		float sz = b.z / b.w;
+		// Something nearer the eye than the water itself (reeds, a bank's grass) can't be met by a ray that leaves the
+		// eye: it only covers this step. The step tells nothing, so the march goes on from the last one that did.
+		// Ending there gave the water under every blade the bare sky where its neighbours mirrored the mountain.
+		if (sz > cover) {
+			continue;
+		}
+		float dz = sz - q.z; // > 0: the scene there is nearer the eye than the ray
 		float thick = 0.15 + 0.12 * (t - t_prev) / max(-r.z, 0.1) + 0.05 * t;
 		if (dz > 0.0 && (dz < thick || front_prev)) {
-			t_hit = t;
-			break;
+			float lo = t_prev;
+			float hi = t;
+			float hit_dz = dz;
+			vec2 hit_uv = uv;
+			for (int k = 0; k < 6; k++) {
+				float m = 0.5 * (lo + hi);
+				vec3 qm = p_vtx + r * m;
+				vec4 cm = proj * vec4(qm, 1.0);
+				vec2 uvm = cm.xy / cm.w * 0.5 + 0.5;
+				vec4 bm = inv_proj * vec4(uvm * 2.0 - 1.0, textureLod(p_depth, uvm, 0.0).r, 1.0);
+				float szm = bm.z / bm.w;
+				// A covered point is never taken as the hit: its colour is the cover's.
+				if (szm > qm.z && szm <= cover) {
+					hi = m;
+					hit_dz = szm - qm.z;
+					hit_uv = uvm;
+				} else {
+					lo = m;
+				}
+			}
+			// The refined crossing must lie on the surface (within a thickness of a sixty-fourth of the stretch): at a
+			// foreground edge the ray stays behind a depth jump however far it is refined. There it passes behind,
+			// and the march goes on to what it meets further off.
+			if (hit_dz <= 0.15 + 0.12 * (t - t_prev) / max(-r.z, 0.1) + 0.05 * hi) {
+				vec2 e = min(hit_uv, 1.0 - hit_uv);
+				r_fade = smoothstep(0.0, 0.06, min(e.x, e.y)) * (1.0 - smoothstep(0.7 * MAX_D, MAX_D, hi));
+				r_seen = textureLod(p_screen, hit_uv, 0.0).rgb * p_exposure;
+				return true;
+			}
 		}
 		front_prev = dz <= 0.0;
 		t_prev = t;
 	}
-	if (t_hit < 0.0) {
-		return false;
-	}
-	float lo = t_prev;
-	float hi = t_hit;
-	for (int k = 0; k < 6; k++) {
-		float m = 0.5 * (lo + hi);
-		vec4 c = proj * vec4(p_vtx + r * m, 1.0);
-		vec2 uv = c.xy / c.w * 0.5 + 0.5;
-		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
-		if (b.z / b.w > (p_vtx + r * m).z) {
-			hi = m;
-		} else {
-			lo = m;
-		}
-	}
-	{
-		// The refined crossing must lie on the surface (within a thickness of a sixty-fourth of the stretch): at a
-		// foreground edge the ray stays behind a depth jump however far it is refined.
-		vec3 q = p_vtx + r * hi;
-		vec4 c = proj * vec4(q, 1.0);
-		vec2 uv = c.xy / c.w * 0.5 + 0.5;
-		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
-		float dz = b.z / b.w - q.z;
-		if (dz > 0.15 + 0.12 * (t_hit - t_prev) / max(-r.z, 0.1) + 0.05 * hi) {
-			return false;
-		}
-	}
-	vec4 c = proj * vec4(p_vtx + r * hi, 1.0);
-	vec2 huv = c.xy / c.w * 0.5 + 0.5;
-	vec2 e = min(huv, 1.0 - huv);
-	r_fade = smoothstep(0.0, 0.06, min(e.x, e.y)) * (1.0 - smoothstep(0.7 * MAX_D, MAX_D, hi));
-	r_seen = textureLod(p_screen, huv, 0.0).rgb * p_exposure;
-	return true;
+	return false;
 }
 
 vec4 water_screen_reflect(sampler2D p_screen, sampler2D p_depth, vec4 p_refl, vec3 p_n, vec3 p_vtx, vec2 p_uv, float p_surface, float p_jitter, mat4 proj, mat4 inv_proj, float p_exposure) {

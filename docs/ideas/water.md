@@ -1806,6 +1806,15 @@ the stacks, cliffs, hulls and far shore where the screen holds them, the sky pan
 `screen_reflections` uniform. Moonlight on raster water: `find_sun()` now picks the brightest shown directional light
 every second, so the moon takes over when a sky clock hides the sun.
 
+**Fixed (24 Dec): fans of sky behind reeds.** The march ended as a miss at the first silhouette it passed behind, so the
+water under every reed blade mirrored the bare sky where its neighbours mirrored the mountain. Now a step covered by
+something nearer the eye than the water itself is skipped (a ray leaving the eye can't meet it), and past any other
+silhouette the march goes on. Marching behind surfaces is an option of the kajiya renderer's depth march; the usual
+alternative, giving up to the probe or sky (Unity's URP and HDRP pages, read Dec 2026), is what drew the fans. It reads
+no more depth where nothing stands in front. Test: `docs/bench/water_surface/reeds_test.gd` (-s): the sky the reeds
+add to a lake that mirrors a dark hill, 22% of its pixels before and 0.2% after (lavapipe, 480 x 270). Not timed on a
+graphics card yet.
+
 ## Step 5j: multigrid flow bakes (11 Nov, audit item 10)
 
 The flow bakes solve a stream function: `div(grad(psi) / h) = 0` over the sea or lake's simulated square
