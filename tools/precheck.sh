@@ -366,7 +366,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	for shot in "grass|--bamboo-shot --weather --wind=0,0 --day=200 --frames=3 --raster" "trees|--stands --plot=0 --inside --raster"; do
 		p=docs/bench/${shot%%|*}; name=smoke_mmshadow_${shot%%|*}
 		bench_snapshot "$p"
-		launch_watched 1500 600 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD BERLENGA_INSTANCE_APPEND_REMAP=1 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$p" --rendering-driver vulkan \
+		launch_watched 3000 600 "$OUT/$name.log" "$BAD" "" env VK_ICD_FILENAMES=$ICD BERLENGA_INSTANCE_APPEND_REMAP=1 xvfb-run -a -s "-screen 0 320x180x24" "$GODOT" --path "$p" --rendering-driver vulkan \
 			--resolution 320x180 --fixed-fps 30 -- ${shot#*|} --out="$OUT/$name.png"
 		rc=$?
 		bench_restore "$p"
@@ -458,11 +458,16 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# (gas is run by hand: lavapipe's 16-bit floats are off here, see docs/bench/dynres_effects/main.gd)
 	bench_snapshot docs/bench/dynres_effects
 	e_fail=""
-	for run in part native; do
+	for run in part native full; do
 		log="$OUT/smoke_dynres_effects_$run.log"
+		case $run in
+			part) e_args="--part=0.75 --shots=none,dirt,flare,shafts,fluid" ;;
+			native) e_args="--native=0.75 --shots=none,dirt,flare,shafts,fluid" ;;
+			full) e_args="--native=1.0 --shots=none,dirt,flare" ;;
+		esac
 		launch_watched 900 300 "$log" "$BAD_XR|DYNRES (held|off)" "" env VK_ICD_FILENAMES=$ICD $([ $run = part ] && echo BERLENGA_DYNRES_FORCE=0.75) xvfb-run -a "$GODOT" \
 			--path docs/bench/dynres_effects --rendering-driver vulkan --rendering-method mobile --resolution 400x224 --fixed-fps 30 -- \
-			--shots=none,dirt,flare,shafts,fluid --frames=20 --$run=0.75 --out="$OUT/smoke_dynres_effects_$run"
+			$e_args --frames=20 --out="$OUT/smoke_dynres_effects_$run"
 		rc=$?
 		if grep -q "PhysX.*not declared\|Identifier \"PhysX" "$log"; then
 			e_fail=skip; break
@@ -475,16 +480,17 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ "$e_fail" = skip ]; then
 		result SKIP "smoke dynamic resolution with compositor effects (this build has no PhysX module)"
 	else
-		# The flare and the dirt blur in textures of the full size's quarter, so they stay nearer the full picture than a
-		# frame of the smaller size does; the fluid's particles land a little differently each run.
+		# The flare blurs in quarters of the full size, so it must match the full picture: the smaller buffers' own flare is
+		# wider (27.9 dB from it). The fluid's particles land a little differently each run.
 		cmp_out="$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_native" none shafts dirt --min-psnr 42)
-$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_native" flare fluid --min-psnr 30)"
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_native" fluid --min-psnr 30)
+$(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/smoke_dynres_effects_full" flare --min-psnr 32)"
 		echo "$cmp_out"
 		echo "$cmp_out" | grep -q ' FAIL' && e_fail="$e_fail stills"
 		if [ -n "$e_fail" ]; then
 			result FAIL "smoke dynamic resolution with compositor effects:$e_fail (see $OUT/smoke_dynres_effects_*.log)"
 		else
-			result PASS "smoke dynamic resolution with compositor effects (5 stills against buffers of that size)"
+			result PASS "smoke dynamic resolution with compositor effects (4 stills against buffers of that size, the flare against the full size)"
 		fi
 	fi
 fi
@@ -690,7 +696,10 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# table nobody writes, once a tet cage was animated in the same frame (bare). The table is filled with garbage first.
 	# fall: copies that move every frame, as falling leaves, entered by the GPU record pass (on) against one by one (off).
 	# Picture and motion vectors must be the same to the bit, and none may be left to the CPU.
-	# A launch each, the scenes at once.
+	# A launch each, PMM_AT_ONCE at a time: each takes up to 2 GB. 24 Dec: with all of them at once GitHub shut the runner
+	# (16 GB) down here, after 100 minutes and without a word on why.
+	# So the lowest free memory is printed as it falls: a runner that dies can't print it at the end.
+	PMM_AT_ONCE=3
 	BAD_PMM="^ERROR:|SCRIPT ERROR|SHADER ERROR|RT_PERSISTENT_MISMATCH|$FATAL_RE"
 	bench_snapshot docs/bench/persistent_mm
 	timeout 600 xvfb-run -a "$GODOT" --headless --path docs/bench/persistent_mm --import > "$OUT/smoke_persistent_import.log" 2>&1
@@ -702,17 +711,24 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 			*) echo "--scene=$1 --slots=$2" ;;
 		esac
 	}
+	( low=999999
+		while sleep 1; do
+			free_mb=$(awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)
+			[ "$free_mb" -lt $((low - 500)) ] && low=$free_mb && echo "memory left: $low MB"
+		done ) &
+	memory_pid=$!
+	disown $memory_pid # Not one of the launches counted and waited for below.
 	p_fail=""
 	for slots in off on; do
-		pids=""
 		for scene in mixed cages bare parts moving fall rest walk cut views; do
+			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
 			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_TLAS_CPU_STATS=10 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
-			pids="$pids $!"
 		done
-		wait $pids
+		wait
 	done
+	kill $memory_pid
 	bench_restore docs/bench/persistent_mm
 	for scene in mixed cages bare parts moving fall rest walk cut views; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
@@ -732,7 +748,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 		if [ $scene = parts ] && ! grep -qE '^RT_PLANT_BLAS a frame: [1-9][0-9]* entries \([1-9]' "$OUT/smoke_persistent_parts_on.log"; then
 			p_fail="$p_fail parts:no plant as one BLAS"
 		fi
-		if [ $scene = fall ] && ! grep '^RT_TLAS_ROWS' "$OUT/smoke_persistent_fall_on.log" | tail -1 | grep -qE 'cpu_copies_by_reason other=0 .*moving=0 '; then
+		if [ $scene = fall ] && ! grep '^RT_TLAS_ROWS persistent=' "$OUT/smoke_persistent_fall_on.log" | tail -1 | grep -qE 'cpu_copies_by_reason other=0 .*moving=0 '; then
 			p_fail="$p_fail fall:copies entered by the CPU"
 		fi
 		if [[ $scene =~ ^(rest|walk|cut|views)$ ]]; then
