@@ -4175,7 +4175,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			float cl_j = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
 			vec3 cl_b = normalize(tm_cl_n.xyz);
 			float cl_v;
-			if (TM_VT_ANY || (tm_vt && terrain_vt_sun.w > 0.5 TM_PATCH_MARCH)) {
+			if (TM_PAGE_HORIZON) {
 				cl_v = tm_cl_horizon_lit(cl_b, cl_ll, tm_cl_hz);
 			} else {
 				cl_v = tm_cl_shadow(tm_cl_p.xyz, cl_b, cl_kk, cl_ll, cl_fp, IN_BAKE_PASS ? 0.5 : cl_j, IN_BAKE_PASS);
@@ -5145,8 +5145,10 @@ TM_SC_TINT	sn = normalize(wn + dn);
 					sn = normalize(mix(pf_n, sn, smoothstep(0.7, 0.85, dot(pf_n, sn))));
 				}
 )", ground_deform_enabled ? "ground_deform_patch" : "false") : String());
-	// Its ledges' shadows are marched per pixel for the same reason.
-	c = c.replace("TM_PATCH_MARCH", ground_deform_enabled ? "&& !ground_deform_patch" : "");
+	// The ledges' shadow from the page's horizon, which belongs to the face the page holds: the ground drawn from pages alone
+	// marches it per pixel where its page holds another face (tm_vt_sample's reasons 2 and 3) or while pages without a
+	// horizon are left. With the blend per pixel to fall back on, the patch marches all of its own.
+	c = c.replace("TM_PAGE_HORIZON", always_pages ? "tm_vt && terrain_vt_sun.w > 0.5 && tm_vt_why < 1.5" : (ground_deform_enabled ? "TM_VT_ANY || (tm_vt && terrain_vt_sun.w > 0.5 && !ground_deform_patch)" : "TM_VT_ANY || (tm_vt && terrain_vt_sun.w > 0.5)"));
 	c = c.replace("TM_PATCH_SLOPE", ground_deform_enabled && patch_pages ? "\t\t\t\tif (ground_deform_patch && RAY_IS_PRIMARY && ground_deform_rect.z > 0.0) {\n\t\t\t\t\tvec2 vt_ps = tm_patch_slope(wp.xz);\n\t\t\t\t\tsn = normalize(sn + max(sn.y, 0.0) * vec3(vt_ps.x, 0.0, vt_ps.y));\n\t\t\t\t}\n" : "");
 	// Scree whose stones a pixel resolves: the page holds it without them (tm_vt_stones_apart()) and the shader that reads the
 	// page adds them; the path tracer's short camera hit has no code for them and asks for the whole one.
