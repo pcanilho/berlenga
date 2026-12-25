@@ -1068,7 +1068,28 @@ bool RenderForwardMobile::_screen_space_shadows_wanted(const RenderDataRD *p_ren
 	return RendererRD::LightStorage::get_singleton()->get_directional_light_to_light(0, to_light, shadow_opacity) && shadow_opacity > 0.001;
 }
 
-bool RenderForwardMobile::_process_screen_space_shadows(RenderDataRD *p_render_data) {
+// The thin casters' pixels the depth prepass marked, off the stencil and, with p_mask, into a texture: that, or null.
+RID RenderForwardMobile::_take_thin_casters(RenderDataRD *p_render_data, bool p_mask) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (!scene_state.used_thin_casters || rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED || rb->get_view_count() != 1 || (!p_mask && !scene_state.used_stencil)) {
+		return RID();
+	}
+	RID mask;
+	if (p_mask) {
+		if (!rb->has_texture(RB_SCOPE_MOBILE, RB_TEX_THIN_CASTERS)) {
+			rb->create_texture(RB_SCOPE_MOBILE, RB_TEX_THIN_CASTERS, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, rb->get_internal_size());
+		}
+		mask = rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_THIN_CASTERS);
+	}
+	if (!screen_space_shadows) {
+		screen_space_shadows = memnew(RendererRD::ScreenSpaceShadows);
+	}
+	RENDER_TIMESTAMP("Thin Shadow Casters");
+	screen_space_shadows->take_thin_casters(rb->get_depth_texture(), mask, p_render_data->render_region);
+	return mask;
+}
+
+bool RenderForwardMobile::_process_screen_space_shadows(RenderDataRD *p_render_data, RID p_thin_casters) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	Vector3 to_light;
 	float shadow_opacity = 0.0;
@@ -1084,7 +1105,7 @@ bool RenderForwardMobile::_process_screen_space_shadows(RenderDataRD *p_render_d
 	RENDER_TIMESTAMP("Screen Space Shadows");
 	RD::get_singleton()->draw_command_begin_label("Screen Space Shadows");
 	static const float thickness = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness");
-	screen_space_shadows->process(rb->get_depth_texture(), rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS), rb->get_render_size(), p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
+	screen_space_shadows->process(rb->get_depth_texture(), p_thin_casters, rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS), rb->get_render_size(), p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
 	RD::get_singleton()->draw_command_end_label();
 	return true;
 }
@@ -1880,11 +1901,12 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 			RD::get_singleton()->draw_command_end_label();
 
+			const RID thin_casters = _take_thin_casters(p_render_data, using_screen_space_shadows);
 			if (using_ssao) {
 				_process_ssao(p_render_data);
 			}
 			if (using_screen_space_shadows) {
-				_process_screen_space_shadows(p_render_data);
+				_process_screen_space_shadows(p_render_data, thin_casters);
 			}
 		}
 
@@ -3425,6 +3447,8 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 		scene_state.used_screen_texture = false;
 		scene_state.used_depth_texture = false;
 		scene_state.used_sss = false;
+		scene_state.used_stencil = false;
+		scene_state.used_thin_casters = false;
 		scene_state.sss_bounds = Rect2();
 		scene_state.used_lightmap = false;
 	}
@@ -3618,6 +3642,12 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 				}
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DEPTH_TEXTURE) {
 					scene_state.used_depth_texture = true;
+				}
+				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) {
+					scene_state.used_stencil = true;
+				}
+				if (surf->shader->thin_shadow_caster && !force_alpha && (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH)) {
+					scene_state.used_thin_casters = true;
 				}
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					scene_state.used_opaque_stencil = true;

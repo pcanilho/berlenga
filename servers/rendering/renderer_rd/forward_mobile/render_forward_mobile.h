@@ -44,6 +44,7 @@
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
 #define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
+#define RB_TEX_THIN_CASTERS SNAME("thin_casters")
 #define RB_TEX_SSS_DIFFUSE SNAME("sss_diffuse")
 #define RB_TEX_SSS_DIFFUSE_MSAA SNAME("sss_diffuse_msaa")
 
@@ -378,6 +379,8 @@ private:
 		bool used_depth_texture = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_stencil = false; // by any surface in the camera's lists
+		bool used_thin_casters = false; // an opaque surface of render_mode thin_shadow_caster
 		bool used_sss = false; // an opaque surface with split lighting is in view
 		Rect2 sss_bounds; // where on the screen, 0 to 1, over all views
 
@@ -549,7 +552,8 @@ protected:
 	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
 	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
-	bool _process_screen_space_shadows(RenderDataRD *p_render_data);
+	bool _process_screen_space_shadows(RenderDataRD *p_render_data, RID p_thin_casters);
+	RID _take_thin_casters(RenderDataRD *p_render_data, bool p_mask);
 
 	struct {
 		RSE::SubSurfaceScatteringQuality quality = RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED;

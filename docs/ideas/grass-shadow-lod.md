@@ -138,9 +138,17 @@ Raster turf round a crater showed black, blocky tufts where the path traced fram
 
 - **The wedges.** The contact shadows take every surface in the depth buffer for a slab 0.5% of its distance deep. At 10 m that is
   5 cm, thirty times a blade's width, so each blade shades a wedge behind it. The depth buffer says nothing about depth behind a
-  surface; what it does say is that the surface covers a pixel. A thickness of 0 now takes that: one pixel's width at that
-  distance, `2 / (|P11| * height)` of it. A value above 0 is a share of the distance as before. (Unity HDRP exposes one thickness
-  for the scene, Unreal switches contact shadows off by primitive; neither derives it.)
+  surface, so the material says it: surfaces with `render_mode thin_shadow_caster` count as one pixel deep, `2 / (|P11| * height)`
+  of the distance, and all others keep `screen_space_shadows_thickness`.
+- **Why not one pixel for everything.** That was tried first. Against a sharp 16K shadow map, stones on the ground, a person's feet and
+  a railing lost most of their contact shadow: they really are deeper than a pixel. Unreal likewise sets contact shadows by primitive,
+  with a flag in its G-buffer; Unity HDRP has one thickness for the scene.
+- **How a pixel knows.** The depth prepass writes stencil bit 0x40 for thin casters and clears it for everything else, so a stone in
+  front of a blade removes the mark. Materials' own stencil only acts in the colour passes, so the bit is free there. After the prepass
+  the marks go to an R8 mask and the bit is cleared. The march keeps the mark in the lowest bit of each depth it reads. A view without
+  thin casters takes the old path and pays nothing. Reflection probes have no stencil: everything there keeps the scene's thickness.
+- **Kept cascades.** The push follows the light's bias and the blur, so a sun whose `shadow_blur` changes, or a new filter quality, now
+  redraws the cascades that were kept.
 - **The lost shadows.** With the wedges gone turf came out too light: the shadow map had lost its short shadows. A receiver is moved
   towards the sun by the depth bias and along its normal by the normal bias, so a caster nearer than that casts nothing. Turf is
   3 to 7 cm high. Lower bias for all brings acne back on the ground. So the caster moves instead: `render_mode thin_shadow_caster`
@@ -162,6 +170,15 @@ light over 4 pixels, not where each blade lies:
 
 Twice the normal bias scores a little higher here but has no reason behind it, and darkens past the path traced mean.
 
-The crater scene of this table gave its grass no `data_map`, so the blades stood at height 0 (the same in every row). With one,
-a higher sun and more exposure (`view.gd -- --grass --both --only-after --exposure=3.4 --sun=-300:420:-120 --spp=16`) the means
-are 83.6 in raster and 88.8 path traced. Mobile at half size draws the same turf (87.0 against 85.5 in Forward+).
+The arms above were drawn with one pixel for every surface, and the crater scene gave its grass no `data_map`, so the blades stood at
+height 0 (the same in every row). Drawn again with one, a higher sun and more exposure (`view.gd -- --grass --only-after --exposure=3.4
+--sun=-300:420:-120 --spp=16`), casters moved by both in every raster row, against the path traced frame (mean 88.8, its turf 80.2):
+
+| | Blurred | Mean | Turf, blurred | Turf, mean |
+|---|---|---|---|---|
+| Everything 0.5% deep | 27.2 dB | 81.2 | 24.9 dB | 68.6 |
+| Everything one pixel deep | 29.9 dB | 83.6 | 28.7 dB | 73.5 |
+| Thin casters one pixel deep, the rest 0.5% (built) | 29.8 dB | 83.4 | 28.7 dB | 73.5 |
+
+The turf is the same as with one pixel for all, and stones, shoes and a railing on bare ground are the same, pixel for pixel, as with 0.5% for all
+(1280x720, four views). Raster turf is still darker than the path traced one, which adds the light passed on from blade to blade.

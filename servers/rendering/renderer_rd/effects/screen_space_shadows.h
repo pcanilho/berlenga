@@ -19,7 +19,9 @@
 #pragma once
 
 #include "core/math/projection.h"
+#include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_shadows.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/thin_caster_mask.glsl.gen.h"
 
 namespace RendererRD {
 
@@ -38,20 +40,34 @@ class ScreenSpaceShadows {
 		float shadow_contrast;
 		uint32_t ignore_edge_pixels;
 		float orthogonal_depth_scale;
-		uint32_t pad;
+		float thin_thickness;
 	};
 
 	ScreenSpaceShadowsShaderRD shader;
 	RID shader_version;
-	RID pipeline;
+	RID pipelines[2]; // Without and with thin casters in the view.
+
+	ThinCasterMaskShaderRD mask_shader;
+	RID mask_version;
+	PipelineCacheRD mask_pipelines[2]; // Into a mask, or only taking the marks off the stencil.
 
 public:
+	// A surface of render_mode thin_shadow_caster marks its pixels with this bit of the stencil in the camera's depth
+	// prepass, which materials' own stencil operations have no part in; every other surface clears it.
+	static constexpr uint32_t THIN_CASTER_STENCIL = 0x40;
+	// The operation for that in a depth prepass pipeline, where the framebuffer has a stencil and one sample.
+	static void mark_thin_caster(RD::FramebufferFormatID p_framebuffer_format, bool p_thin, RD::PipelineDepthStencilState &r_state);
+
 	ScreenSpaceShadows();
 	~ScreenSpaceShadows();
 
+	// After the prepass, before the colour pass: the marked pixels into `p_mask` (R8, may be null), and the marks off the
+	// stencil, for the materials that use it.
+	void take_thin_casters(RID p_depth, RID p_mask, const Rect2i &p_region);
+
 	// `p_projection`: the camera's clip projection as drawn (depth correction included); `p_to_light_view`: the
-	// direction towards the sun in view space.
-	void process(RID p_depth, RID p_output, const Size2i &p_size, const Projection &p_projection, const Vector3 &p_to_light_view, float p_surface_thickness, float p_contrast);
+	// direction towards the sun in view space; `p_thin_casters`: the mask of take_thin_casters(), if the view has any.
+	void process(RID p_depth, RID p_thin_casters, RID p_output, const Size2i &p_size, const Projection &p_projection, const Vector3 &p_to_light_view, float p_surface_thickness, float p_contrast);
 };
 
 } // namespace RendererRD

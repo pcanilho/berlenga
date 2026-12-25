@@ -241,7 +241,17 @@ void LightStorage::light_set_param(RID p_light, RSE::LightParam p_param, float p
 			light->version++;
 			light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
 		} break;
+		case RSE::LIGHT_PARAM_SHADOW_BLUR: {
+			if (light->type == RSE::LIGHT_DIRECTIONAL) {
+				// Part of the bias, by which its cascades push the thin casters (light_instance_get_directional_shadow_bias()).
+				light->version++;
+				light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
+			}
+		} break;
 		case RSE::LIGHT_PARAM_SIZE: {
+			if (light->type == RSE::LIGHT_DIRECTIONAL && (light->param[p_param] <= 0.0f) != (p_value <= 0.0f)) {
+				light->version++; // As the blur: without a size the filter quality's radius counts.
+			}
 			if ((light->param[p_param] > CMP_EPSILON) != (p_value > CMP_EPSILON)) {
 				//changing from no size to size and the opposite
 				light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT_SOFT_SHADOW_AND_PROJECTOR);
@@ -867,6 +877,16 @@ void LightStorage::light_instance_set_aabb(RID p_light_instance, const AABB &p_a
 	ERR_FAIL_NULL(light_instance);
 
 	light_instance->aabb = p_aabb;
+}
+
+void LightStorage::directional_shadow_quality_changed() {
+	for (const RID &rid : light_owner.get_owned_list()) {
+		Light *light = light_owner.get_or_null(rid);
+		if (light->type == RSE::LIGHT_DIRECTIONAL && light->param[RSE::LIGHT_PARAM_SIZE] <= 0.0f) {
+			light->version++;
+			light->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_LIGHT);
+		}
+	}
 }
 
 float LightStorage::light_instance_get_directional_shadow_bias(RID p_light_instance, int p_index) const {
