@@ -31,6 +31,9 @@
 #define RT_LEAF_COUNT_WATER_PROBES 25u // Rays from a point in water that look for its surface.
 #define RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY 28u // Photons' and medium probes' hits that reported before their material ran,
 #define RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE 29u // and those that ran it: glass, water, leaves that write TRANSMISSION.
+#define RT_LEAF_COUNT_SKY_RAYS_CAMERA 30u // Rays to the sky from the camera's hits.
+#define RT_LEAF_COUNT_SKY_SHARE_OUT 31u // Rays to the sky not traced (sky_ray_by_share).
+#define RT_LEAF_COUNT_SKY_NEED_OUT 32u // Hits that left the sky to their bounce (sky_light_sampling_by_need).
 
 #ifdef RT_LEAF_COUNT
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {

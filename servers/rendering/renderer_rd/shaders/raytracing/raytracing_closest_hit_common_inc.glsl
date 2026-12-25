@@ -1624,6 +1624,11 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	if (rt_emissive_count() > 0u) {
 		lit += lights_emissive_sample(hit_pos_offset, N, V, material, shadow_mask, rng_state);
 	}
+#ifdef RT_LEAF_COUNT
+	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active() && rt_sky_left_to_bounce(p_total_bounces, material)) {
+		rt_leaf_count(RT_LEAF_COUNT_SKY_NEED_OUT);
+	}
+#endif
 	// Under bounces only: every vertex that bounces sampled the sky here, or left it to its bounce
 	// (rt_sky_left_to_bounce()), which the miss shader's weight relies on.
 	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active() && !rt_sky_left_to_bounce(p_total_bounces, material)) {
@@ -1660,6 +1665,9 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 				rt_sky_req_origin = sky_origin;
 				rt_sky_req_dir = sky_dir;
 #else
+				if (p_total_bounces == 0u) {
+					rt_leaf_count(RT_LEAF_COUNT_SKY_RAYS_CAMERA);
+				}
 				lit += sky_light * rt_sky_visibility(sky_origin, sky_dir, rng_state);
 #endif
 			}
@@ -2804,8 +2812,13 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			trace_chance = rt_sky_ray_chance(sky_light, resolved_radiance - shadow_light_scale * rt_pt_cap_added);
 		}
 		if (trace_chance >= 1.0 || rand(resolve_rng) < trace_chance) {
+			if (total_bounces == 0u) {
+				rt_leaf_count(RT_LEAF_COUNT_SKY_RAYS_CAMERA);
+			}
 			vec3 visibility = rt_sky_visibility(rt_sky_req_origin, rt_sky_req_dir, resolve_rng);
 			sky_light *= trace_chance >= 1.0 ? visibility : vec3(1.0) - (vec3(1.0) - visibility) / trace_chance;
+		} else {
+			rt_leaf_count(RT_LEAF_COUNT_SKY_SHARE_OUT);
 		}
 		resolved_radiance += sky_light;
 	}
