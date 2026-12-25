@@ -565,6 +565,7 @@ static RTInstanceSource _rt_drawn_instances(const RTInstanceSource &p_source, bo
 	source.current_offset /= drawn.records_per_instance;
 	source.prev_offset /= drawn.records_per_instance;
 	source.trail_steps = 1;
+	source.several_records = drawn.records_per_instance > 1;
 	if (source.stride > 0xffu && (source.color_offset != UINT32_MAX || source.custom_offset != UINT32_MAX)) {
 		WARN_PRINT_ONCE("Path tracing ignores the instance COLOR and INSTANCE_CUSTOM of particle trails with more than 12 trail bind poses.");
 		source.color_offset = UINT32_MAX;
@@ -14900,6 +14901,7 @@ private:
 	// Per-instance color/custom data of a MultiMesh, as read by the hit shaders.
 	struct MMInstanceData {
 		uint64_t address = 0; // Zero when the MultiMesh has no color/custom data.
+		uint64_t transforms = 0; // The same records for their transforms, with or without such data; zero for 2D ones.
 		RID source;
 		uint32_t stride_bytes = 0;
 		uint32_t layout = 0;
@@ -17931,7 +17933,7 @@ void RTTlasBuilder::_reserve_split_records() {
 }
 
 void RTTlasBuilder::_push_split_records(const PendingMMSurface &p_pending, MMInstanceData &r_data) {
-	if (r_data.address == 0) {
+	if (r_data.address == 0 && r_data.transforms == 0) {
 		return;
 	}
 	const RTInstanceSource &source = p_pending.source;
@@ -17948,17 +17950,20 @@ void RTTlasBuilder::_push_split_records(const PendingMMSurface &p_pending, MMIns
 	for (uint32_t k = 0; k < captured.size(); k++) {
 		memcpy(state->split_records.ptr() + first + k * source.stride, records + (source.current_offset + captured[k]) * source.stride, source.stride * sizeof(float));
 	}
-	r_data.address = state->split_records_address + uint64_t(first) * sizeof(float);
+	const uint64_t packed = state->split_records_address + uint64_t(first) * sizeof(float);
+	r_data.address = r_data.address != 0 ? packed : 0;
+	r_data.transforms = r_data.transforms != 0 ? packed : 0;
 	r_data.source = state->split_records_buffer;
 }
 
 RTAssemblyRecords RTTlasBuilder::_make_assembly_records(const PendingMMSurface &p_pending, uint32_t p_owner_record) const {
 	RTAssemblyRecords records;
 	// A copy of owner record x part record (a capture or a far aggregate) puts both records' transforms back in the
-	// hit (assembly_owner_transform()), so both addresses are wanted even without colour or custom data.
+	// hit (assembly_owner_transform()), so both addresses are wanted even without colour or custom data. A rested
+	// part's hit puts its part record's back (RT_GEOM_FLAG_INSTANCE_XFORM), which 3D records without them have too.
 	const bool copies_hold_owner = p_owner_record == UINT32_MAX && p_pending.assembly_parts != 0;
 	const RTInstanceSource &part_source = p_pending.assembly_part;
-	if (part_source.gpu_buffer.is_valid() && (copies_hold_owner || part_source.color_offset != UINT32_MAX || part_source.custom_offset != UINT32_MAX)) {
+	if (part_source.gpu_buffer.is_valid() && (copies_hold_owner || part_source.stride >= 12 || part_source.color_offset != UINT32_MAX || part_source.custom_offset != UINT32_MAX)) {
 		RID part_buffer;
 		const uint64_t base = _rt_buffer_address(part_source.gpu_buffer, part_buffer);
 		if (base != 0) {
@@ -18077,7 +18082,12 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 bool RTTlasBuilder::_resolve_instance_data(const RTInstanceSource &p_source, MMInstanceData &r_data) {
 	r_data.stride_bytes = p_source.stride * sizeof(float);
 	r_data.layout = rt_pack_instance_data_layout(p_source.stride, p_source.color_offset, p_source.custom_offset);
-	if (p_source.color_offset == UINT32_MAX && p_source.custom_offset == UINT32_MAX) {
+	// The first field after the transform is at 12 in 3D records, at 8 in 2D ones.
+	const bool has_fields = p_source.color_offset != UINT32_MAX || p_source.custom_offset != UINT32_MAX;
+	// Of a plant drawn with several bones' records the hit takes its first bone's, while the layout can hold the stride
+	// (_rt_drawn_instances() drops the fields past that).
+	const bool has_transforms = !p_source.particles && p_source.stride >= 12 && MIN(p_source.color_offset, p_source.custom_offset) >= 12 && (has_fields || !p_source.several_records);
+	if (!has_fields && (!has_transforms || !p_source.gpu_buffer.is_valid())) {
 		return true;
 	}
 	ERR_FAIL_COND_V(!p_source.gpu_buffer.is_valid(), false);
@@ -18086,7 +18096,9 @@ bool RTTlasBuilder::_resolve_instance_data(const RTInstanceSource &p_source, MMI
 	ERR_FAIL_COND_V(p_source.color_offset != UINT32_MAX && p_source.color_offset + 4 > p_source.stride, false);
 	ERR_FAIL_COND_V(p_source.custom_offset != UINT32_MAX && p_source.custom_offset + 4 > p_source.stride, false);
 	// These addresses belong to the final viewport geometry, not the shared surface cache.
-	r_data.address = buffer_address + uint64_t(p_source.current_offset) * r_data.stride_bytes;
+	const uint64_t records = buffer_address + uint64_t(p_source.current_offset) * r_data.stride_bytes;
+	r_data.address = has_fields ? records : 0;
+	r_data.transforms = has_transforms ? records : 0;
 	return true;
 }
 
@@ -18108,20 +18120,19 @@ bool RTTlasBuilder::_bake_merged(const PendingMMSurface &p_pending, const Merged
 void RTTlasBuilder::_merged_geometry(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data, const RTSurfaceData &p_surf_data, RT_GeometryData &r_geometry, RTGeometrySources &r_sources) const {
 	r_geometry = p_surf_data.geometry;
 	r_sources = p_surf_data.sources;
-	if (p_instance_data.address != 0) {
-		r_geometry.instance_data_address = p_instance_data.address;
+	const uint64_t address = p_instance_data.address != 0 ? p_instance_data.address : p_instance_data.transforms;
+	if (address != 0) {
+		r_geometry.instance_data_address = address;
 		r_geometry.instance_data_primitive_divisor = p_surf_data.geometry.primitive_count / p_pending.source.count;
 		r_geometry.instance_data_layout = p_instance_data.layout;
 		r_sources.instance_data = p_instance_data.source;
-		// 3D records (the first field after the transform at 12, not 8) of plain instances, not particles or
-		// billboards: the hit shader can put each instance's own transform back. Captured copies too: their hit re-runs
+		// 3D records of plain instances, not particles or billboards: the hit shader can put each instance's own
+		// transform back, whether or not colours or custom data follow it. Captured copies too: their hit re-runs
 		// vertex() for its varyings on the rest inputs, which are in the node's space with the instance applied, and
 		// raster runs it with MODEL_MATRIX = node x instance (without, a captured grass blade read its tile's origin as
 		// its base and its height off the node: per-tile tint, softening and wetness, and a lighter base).
-		const RTInstanceSource &src = p_pending.source;
-		const uint32_t first_field = MIN(src.color_offset, src.custom_offset);
-		if (!src.particles && p_pending.bake.billboard_index == UINT32_MAX && first_field >= 12 && first_field != UINT32_MAX) {
-			r_geometry.flags |= RT_GEOM_FLAG_INSTANCE_XFORM;
+		if (p_instance_data.transforms != 0 && p_pending.bake.billboard_index == UINT32_MAX) {
+			r_geometry.flags |= RT_GEOM_FLAG_INSTANCE_XFORM | (p_pending.mm_surf->owner->assembly_single_owner || p_pending.source.several_records ? RT_GEOM_FLAG_SINGLE_OWNER : 0u);
 		}
 	}
 }

@@ -858,6 +858,8 @@ const uint FLAG_DICED = 65536u; // RT_GEOM_FLAG_DICED.
 // tile's slot, instance_data_primitive_divisor the triangles of a blade, rest_byte_offset how many entries before this
 // one the tile's first variant entry is. The other fields describe the patch's own triangles, for ray queries.
 const uint FLAG_REST_PATCH = 32768u;
+// The records are the parts of one mesh instance (RT_GEOM_FLAG_SINGLE_OWNER).
+const uint FLAG_SINGLE_OWNER = 131072u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

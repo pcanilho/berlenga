@@ -888,6 +888,10 @@ enum {
 	// instance_data_primitive_divisor a blade's triangles, and rest_byte_offset how many entries before this one the
 	// tile's first variant entry is (raytracing_rest_patch_inc.glsl).
 	RT_GEOM_FLAG_REST_PATCH = 32768u,
+	// With RT_GEOM_FLAG_INSTANCE_XFORM: the records are the parts of one mesh instance (RenderingServer.mesh_set_parts),
+	// which owns them, not copies of their own: ASSEMBLY_MATRIX is the node's and ASSEMBLY_PART_MATRIX the record's.
+	// Also of rigged plants, whose records are bones: raster gives them the node's too.
+	RT_GEOM_FLAG_SINGLE_OWNER = 131072u,
 };
 
 // Must match the hit shaders' read of an RT_GEOM_FLAG_ASSEMBLY entry (raytracing_hit_inc.glsl, assembly_records()).
@@ -1330,6 +1334,7 @@ struct RTInstanceSource {
 	uint32_t color_offset = UINT32_MAX; // Float offset of the instance color in a record; UINT32_MAX without colors.
 	uint32_t custom_offset = UINT32_MAX; // Float offset of INSTANCE_CUSTOM in a record; UINT32_MAX without custom data.
 	uint32_t trail_steps = 1; // Records per particle of a particle system with trails; particle_trails shaders read them all.
+	bool several_records = false; // Drawn with several records a copy (_rt_drawn_instances()): particle trails, instance bones.
 	uint64_t last_change = 0; // Changes whenever the records do.
 	Vector3 dead_position; // Node-space point dead particles collapse to; keeps BLAS bounds near the emitter.
 	bool particles = false; // Particle systems have no triangle cap and no CPU fallback.
