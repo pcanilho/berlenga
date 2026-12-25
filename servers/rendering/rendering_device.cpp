@@ -49,6 +49,7 @@
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_device_binds.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
 
@@ -10876,25 +10877,93 @@ void RenderingDevice::_execute_frame(bool p_present) {
 	}
 }
 
-void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
-	thread_local PackedByteArray packed_byte_array;
+// Of the arrays downloads leave to later ones (DownloadArrays): from how many bytes on they are kept (the allocator hands
+// out smaller ones at no cost worth saving), how many (those a reader still holds are among them, and a valley's waters hold
+// some fifty), for how many frames without a download that uses them, and how many bytes of them may lie idle: downloads
+// whose size changes every frame each leave one that no other can use.
+static constexpr uint32_t DOWNLOAD_ARRAY_SIZE_MIN = 16384;
+static constexpr uint32_t DOWNLOAD_ARRAYS_MAX = 128;
+static constexpr uint64_t DOWNLOAD_ARRAY_FRAMES_MAX = 120;
+static constexpr uint64_t DOWNLOAD_ARRAYS_IDLE_BYTES_MAX = 64 * 1024 * 1024;
 
+Vector<uint8_t> RenderingDevice::DownloadArrays::take(uint32_t p_size) {
+	Vector<uint8_t> data;
+	if (p_size >= DOWNLOAD_ARRAY_SIZE_MIN) {
+		perf_feature_add(PERF_DOWNLOADS_LARGE, 1);
+		for (uint32_t i = 0; i < kept.size(); i++) {
+			if (kept[i].data.size() == int64_t(p_size) && !kept[i].data.is_shared()) {
+				data = std::move(kept[i].data);
+				kept.remove_at_unordered(i);
+				perf_feature_add(PERF_DOWNLOADS_REUSED, 1);
+				return data;
+			}
+		}
+	}
+	data.resize_uninitialized(p_size);
+	return data;
+}
+
+void RenderingDevice::DownloadArrays::give(const Vector<uint8_t> &p_data, uint64_t p_frame) {
+	if (p_data.size() < int64_t(DOWNLOAD_ARRAY_SIZE_MIN)) {
+		return;
+	}
+	if (kept.size() >= DOWNLOAD_ARRAYS_MAX) {
+		uint32_t oldest = 0;
+		for (uint32_t i = 1; i < kept.size(); i++) {
+			if (kept[i].frame < kept[oldest].frame) {
+				oldest = i;
+			}
+		}
+		kept.remove_at_unordered(oldest);
+	}
+	kept.push_back({ p_data, p_frame });
+}
+
+void RenderingDevice::DownloadArrays::trim(uint64_t p_frame) {
+	uint64_t idle_bytes = 0; // Of those nobody else holds: letting go of the others frees nothing.
+	for (uint32_t i = kept.size(); i > 0; i--) {
+		if (p_frame - kept[i - 1].frame > DOWNLOAD_ARRAY_FRAMES_MAX) {
+			kept.remove_at_unordered(i - 1);
+		} else if (!kept[i - 1].data.is_shared()) {
+			idle_bytes += kept[i - 1].data.size();
+		}
+	}
+	while (idle_bytes > DOWNLOAD_ARRAYS_IDLE_BYTES_MAX) {
+		int64_t oldest = -1;
+		for (uint32_t i = 0; i < kept.size(); i++) {
+			if (!kept[i].data.is_shared() && (oldest < 0 || kept[i].frame < kept[oldest].frame)) {
+				oldest = i;
+			}
+		}
+		if (oldest < 0) {
+			break;
+		}
+		idle_bytes -= MIN(idle_bytes, uint64_t(kept[oldest].data.size())); // A reader may have let go of one since the sum.
+		kept.remove_at_unordered(oldest);
+	}
+}
+
+void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 	if (frames[p_frame].fence_signaled) {
 		GodotProfileZoneGroupedFirst(_profile_zone, "driver->fence_wait");
 		stall_gpu_wait_since_usec.set(OS::get_singleton()->get_ticks_usec());
 		driver->fence_wait(frames[p_frame].fence);
 		stall_gpu_wait_since_usec.set(0);
 		frames[p_frame].fence_signaled = false;
+		download_arrays.trim(frames_drawn);
 
 		// Flush any pending requests for asynchronous buffer downloads.
 		if (!frames[p_frame].download_buffer_get_data_requests.is_empty()) {
 			GodotProfileZoneGrouped(_profile_zone, "flush asynchronous buffer downloads");
 			for (uint32_t i = 0; i < frames[p_frame].download_buffer_get_data_requests.size(); i++) {
 				const BufferGetDataRequest &request = frames[p_frame].download_buffer_get_data_requests[i];
+				PackedByteArray packed_byte_array;
 				if (request.landed_size > 0) {
 					packed_byte_array = request.landed;
+					packed_byte_array.resize(request.size);
+				} else {
+					packed_byte_array = download_arrays.take(request.size);
 				}
-				packed_byte_array.resize(request.size);
 
 				uint32_t array_offset = request.landed_size;
 				for (uint32_t j = 0; j < request.frame_local_count; j++) {
@@ -10913,6 +10982,7 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 					downloads_landing = true;
 					request.callback.call(packed_byte_array);
 					downloads_landing = landing_already;
+					download_arrays.give(packed_byte_array, frames_drawn);
 				}
 			}
 
@@ -10927,10 +10997,13 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 			for (uint32_t i = 0; i < frames[p_frame].download_texture_get_data_requests.size(); i++) {
 				const TextureGetDataRequest &request = frames[p_frame].download_texture_get_data_requests[i];
 				uint32_t texture_size = get_image_format_required_size(request.format, request.width, request.height, request.depth, request.mipmaps);
+				PackedByteArray packed_byte_array;
 				if (!request.landed.is_empty()) {
 					packed_byte_array = request.landed;
+					packed_byte_array.resize(texture_size);
+				} else {
+					packed_byte_array = download_arrays.take(texture_size);
 				}
-				packed_byte_array.resize(texture_size);
 
 				// Find the block size of the texture's format.
 				uint32_t block_w = 0;
@@ -10974,6 +11047,7 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 					downloads_landing = true;
 					request.callback.call(packed_byte_array);
 					downloads_landing = landing_already;
+					download_arrays.give(packed_byte_array, frames_drawn);
 				}
 			}
 
