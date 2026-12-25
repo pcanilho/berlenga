@@ -223,9 +223,11 @@ if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 		assembly_part_matrix = rt_ixf;
 	} else {
 		assembly_matrix = read_model_matrix * rt_ixf; // A copy that is no part: its own, as in raster.
-		rt_instance_id = int(rt_instance_record);
 	}
 	rt_ixf = rt_assembly_owner * rt_ixf;
+	if (determinant(mat3(rt_ixf)) == 0.0) {
+		rt_ixf = mat4(1.0); // A copy scaled flat has no way back: vertex() runs in the node's space.
+	}
 	rt_ixf_inv3 = inverse(mat3(rt_ixf));
 	vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
 	// Normals by the inverse transpose of the instance's 3x3 (its own normal matrix), inverted.

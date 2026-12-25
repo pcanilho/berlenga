@@ -64,9 +64,12 @@ Left as it was:
   inputs (positions, offsets, most varyings) and differ only inside a triangle for strongly
   curved functions of the position. Unreal's three-corner evaluation would remove that at
   three times the cost per hit; not worth it until a shader shows the difference.
-- `MODEL_MATRIX` in `fragment()`, and `INSTANCE_ID`, of a MultiMesh traced as one entry per copy: the first is the
-  copy's (raster: the node's), the second 0. Merged MultiMeshes have both as raster does. None of the engine's own
-  materials reads either on a MultiMesh; one that wants the copy's axes in `fragment()` hands them on from `vertex()`.
+- `MODEL_MATRIX` in `fragment()` of a MultiMesh traced as one entry per copy is the copy's (raster: the node's; a
+  merged one has it as raster does), and `INSTANCE_ID` is 0 at every hit: a capture of some copies doesn't know their
+  numbers. None of the engine's own materials reads either there; one that wants the copy's axes in `fragment()` hands
+  them on from `vertex()`.
+- A plant drawn with several bones' records (instance bones) gives a hit its first bone's transform up to 12 bones, and
+  the node's space past that, where the row can't hold the stride.
 
 A shader whose varyings do not come from the vertex inputs needs neither the block nor its displacement at a hit
 (24 Dec 2026). `render_mode rt_vertex_hit_no_inputs` leaves the block out, `IN_SHAPED_HIT` is true where the surface went
@@ -83,12 +86,11 @@ the whole MultiMesh and `MODEL_MATRIX` the node's: world positions agreed with r
 space or from the copy's origin did not. Now every 3D record gives its transform, also for the copies a capture holds
 a part of, and for the parts of a plant without custom data (a tree's flowers).
 
-Three built-ins were off beside it, with custom data too, and follow raster now: `ASSEMBLY_MATRIX` of a copy that is no
+Two built-ins were off beside it, with custom data too, and follow raster now: `ASSEMBLY_MATRIX` of a copy that is no
 part is the copy's (`RT_GEOM_FLAG_SINGLE_OWNER` tells the parts of one mesh instance apart, whose owner is the node), so
-trees of a MultiMesh have their own crown tone, `INSTANCE_ID` is the copy's number, and `fragment()` gets the node's
-`MODEL_MATRIX`.
+trees of a MultiMesh have their own crown tone, and `fragment()` gets the node's `MODEL_MATRIX`.
 
-`docs/bench/displaced_varyings/copies_test.gd` draws 19 cases of these path traced and in raster and compares them: 7
+`docs/bench/displaced_varyings/copies_test.gd` draws 20 cases of these path traced and in raster and compares them: 6
 differed over half of their pixels, now none in any pixel worth counting (0.0%). In the Precheck.
 
 ## Check

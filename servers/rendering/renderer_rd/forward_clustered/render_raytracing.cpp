@@ -565,6 +565,7 @@ static RTInstanceSource _rt_drawn_instances(const RTInstanceSource &p_source, bo
 	source.current_offset /= drawn.records_per_instance;
 	source.prev_offset /= drawn.records_per_instance;
 	source.trail_steps = 1;
+	source.several_records = drawn.records_per_instance > 1;
 	if (source.stride > 0xffu && (source.color_offset != UINT32_MAX || source.custom_offset != UINT32_MAX)) {
 		WARN_PRINT_ONCE("Path tracing ignores the instance COLOR and INSTANCE_CUSTOM of particle trails with more than 12 trail bind poses.");
 		source.color_offset = UINT32_MAX;
@@ -18075,8 +18076,10 @@ bool RTTlasBuilder::_resolve_instance_data(const RTInstanceSource &p_source, MMI
 	r_data.stride_bytes = p_source.stride * sizeof(float);
 	r_data.layout = rt_pack_instance_data_layout(p_source.stride, p_source.color_offset, p_source.custom_offset);
 	// The first field after the transform is at 12 in 3D records, at 8 in 2D ones.
-	const bool has_transforms = !p_source.particles && p_source.stride >= 12 && MIN(p_source.color_offset, p_source.custom_offset) >= 12;
 	const bool has_fields = p_source.color_offset != UINT32_MAX || p_source.custom_offset != UINT32_MAX;
+	// Of a plant drawn with several bones' records the hit takes its first bone's, while the layout can hold the stride
+	// (_rt_drawn_instances() drops the fields past that).
+	const bool has_transforms = !p_source.particles && p_source.stride >= 12 && MIN(p_source.color_offset, p_source.custom_offset) >= 12 && (has_fields || !p_source.several_records);
 	if (!has_fields && (!has_transforms || !p_source.gpu_buffer.is_valid())) {
 		return true;
 	}
@@ -18122,7 +18125,7 @@ void RTTlasBuilder::_merged_geometry(const PendingMMSurface &p_pending, const MM
 		// raster runs it with MODEL_MATRIX = node x instance (without, a captured grass blade read its tile's origin as
 		// its base and its height off the node: per-tile tint, softening and wetness, and a lighter base).
 		if (p_instance_data.transforms != 0 && p_pending.bake.billboard_index == UINT32_MAX) {
-			r_geometry.flags |= RT_GEOM_FLAG_INSTANCE_XFORM | (p_pending.mm_surf->owner->assembly_single_owner ? RT_GEOM_FLAG_SINGLE_OWNER : 0u);
+			r_geometry.flags |= RT_GEOM_FLAG_INSTANCE_XFORM | (p_pending.mm_surf->owner->assembly_single_owner || p_pending.source.several_records ? RT_GEOM_FLAG_SINGLE_OWNER : 0u);
 		}
 	}
 }
