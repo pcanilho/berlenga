@@ -648,7 +648,9 @@ below it (Schultz et al. 2006, Mon. Wea. Rev. 134).
   else (Schneider 2015's cheap sample, by kind of cloud), and `wc_rag_extinction()` erodes it without the rest; under a closed deck,
   which counts in full, the search for the cloud above is left out. Software renderer, 480x270, 8 mm/h: `Sky Half Res
   (Reprojected)` 234 to 214 ms (164 without rain), `Sky Quarter Res` 412 to 331, the sky's cube 92 to 73. At most 0.7% of the
-  pixels differ, by 1 or 2 of 255 (rounding). Reading that noise ahead of the cover's as well gained nothing.
+  pixels differ, by 1 or 2 of 255 (rounding). In the raster
+  valley (rain in 24 of 24 timed frames) `Sky Half Res (Reprojected)` went from 389 to 342 ms a drawn frame, the untouched passes
+  within 2 to 6%. Reading that noise ahead of the cover's as well gained nothing.
 
 ## Lake-effect snow bands
 
