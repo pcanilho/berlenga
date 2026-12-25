@@ -135,6 +135,22 @@ lit in gas, haze and water. The valley floor by the river (docs/bench/landscape,
 Every segment that ends at a surface lights one point of the haze in front of it, however thin, so clear air sends more light rays
 than anything else there. `haze_ray_by_share` is the cure. No hit ended in the radiance cache before its shader.
 
+The same view on batch 9 with `haze_ray_by_share` (#1150) on, default settings, 320x180 (57,600 pixels), first whole frame:
+
+| A pixel | |
+|---|---|
+| Points lit in the haze, as before | 1.44 |
+| Light rays they send | 0.24 (83.5% left out) |
+| Rays to the sky from surfaces | 0.66 |
+| of them from the camera's hits, from later hits | 0.36, 0.30 |
+| Camera hits' sky rays left out by `sky_ray_by_share` | 0.25 (41% of what they ask for) |
+| Hits that left the sky to their bounce (`sky_light_sampling_by_need`) | **0** |
+
+So the sky's rays are now the largest group. Later hits have no rule yet, and keep theirs on purpose: the 4090 showed nothing to win
+there (pt-light-ray-cost.md). Open: why `sky_light_sampling_by_need` reached no hit. A clear July 11:00 sky measured even enough in the
+sky bench (1.87, the limit is 1.5). This view has a cloud cover of 0.25, and only its first whole frame was counted, so the sky may be
+less even here, or its evenness not known yet in that frame. Not told apart.
+
 ## Reading it
 
 - "+Bounce 2 Light" near the path tracer's time: the structures are the cost. Then: fewer boxes and triangles a ray.
