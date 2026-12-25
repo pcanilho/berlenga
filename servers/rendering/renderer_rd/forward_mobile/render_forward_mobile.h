@@ -981,6 +981,12 @@ public:
 		uint32_t part_range_commands = 0; // the command capacity part_range_buffer was made for
 		uint32_t part_group_capacity = 0;
 		uint64_t part_groups_needed = 0;
+		// Room for the shadow views' parts past part_group_capacity, as many workgroups as they were last counted to ask for:
+		// what the camera leaves of its own is little in a wood, and their worst case (every record of every cascade) far
+		// more than any frame takes.
+		uint32_t shadow_part_group_capacity = 0;
+		uint32_t shadow_part_groups_wanted = 0;
+		uint64_t shadow_parts_read_frame = 0;
 		LocalVector<uint64_t> job_occlusion_key; // which MultiMesh (and surface) a job is, from one frame to the next
 		RenderBufferDataForwardMobile *occlusion_data = nullptr; // while two_phase
 
@@ -1058,7 +1064,8 @@ public:
 	uint32_t _mm_cull_part_job(const GeometryInstanceForwardMobile *p_instance, const MultiMeshCullJobRD &p_job, float p_motion_margin, float p_room);
 	void _mm_parts_begin(bool p_remade);
 	bool _mm_cull_view_cuts(const AABB &p_box) const;
-	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, uint32_t p_from, uint32_t p_commands, RID p_occlusion_set);
+	static void _mm_shadow_parts_read(const Vector<uint8_t> &p_header);
+	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, uint32_t p_from, uint32_t p_commands, RID p_occlusion_set, bool p_shadows);
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer);
 	// Whether this render's opaque pass is drawn in two phases, before its jobs are made.
 	void _occlusion_begin(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, Ref<RenderBufferDataForwardMobile> p_data);
