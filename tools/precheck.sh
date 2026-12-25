@@ -34,7 +34,7 @@
 #                       the sky, and that weather haze keeps its thickness without volumetric fog), Mobile against Forward+;
 #                       then docs/bench/material_parity: every material feature and light option, Mobile against Forward+;
 #                       then docs/bench/crowds (states.tscn): animated MultiMeshes changed while on screen, on the three
-#                       renderers; then docs/bench/raster_switches: eight scenes drawn with each raster speed-up they could upset off
+#                       renderers; then docs/bench/raster_switches: twelve scenes drawn with each raster speed-up they could upset off
 #                       and on must match (tools/raster_switches.py);
 #                       then docs/bench/displaced_lod: surfaces a material raises keep every triangle under the cluster
 #                       LOD and the raster pages; then docs/bench/dice: a displaced MultiMesh diced from coarse copies
@@ -868,13 +868,15 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	# grass blades no cull had thinned were widened all the same; the camera cut-out's globals, set every frame, redrew
 	# the kept shadow of all it cuts; no lamp reached the last pixel row of some picture heights; leaves lit from behind
 	# got a contact shadow from themselves. 24 Dec: no scene here lacked ambient occlusion, so the prepass form of a view
-	# that reads no normals was never drawn (no_ao). Each scene is drawn with its switches off and on.
+	# that reads no normals was never drawn (no_ao); no single mesh shared its material with MultiMeshes the resolve took,
+	# which were then shaded as that mesh (shared). Each scene is drawn with its switches off and on.
 	r_fail=""
 	# A runner's own Python has neither (the pictures are compared with them).
 	python3 -c "import numpy, PIL" 2>/dev/null || python3 -m pip install --quiet numpy==2.5.5 pillow==13.0.0
 	for run in "changes|sun_cache|45|--changes --shots=116,124,132,140,148,156,164,172,180,188" "cutout|sun_cache|60|--cutout --shots=100,130" "edges|clusters|60|--edges --shots=20" \
 		"lifted|clusters,multimesh_culling,occlusion|50|--lifted --shots=20" "bare|contact_shadows|60|--bare --shots=20" "backlit|contact_shadows|60|--backlit --shots=20" \
 		"cases|visibility_resolve,resolve_and_software,prepass_compute_raster|60|--cases --shots=20" "displaced|visibility_resolve,visibility_resolve_multimesh,prepass_compute_raster|50|--displaced --shots=20" \
+		"shared|visibility_resolve,visibility_resolve_multimesh,prepass_compute_raster|50|--shared --shots=20" \
 		"blades|shadow_thinning,multimesh_culling|50|--blades=small --shots=20" \
 		"no_ao|visibility_resolve_multimesh,prepass_compute_raster|60|--no-ao --taa --shots=20"; do
 		IFS='|' read -r name switches least bench_args <<<"$run"
@@ -894,7 +896,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	if [ -n "$r_fail" ]; then
 		result FAIL "smoke raster speed-ups:$r_fail (see $OUT/raster_*/)"
 	else
-		result PASS "smoke raster speed-ups (11 scenes the same with each speed-up on and off, no colour work in a depth pass)"
+		result PASS "smoke raster speed-ups (12 scenes the same with each speed-up on and off, no colour work in a depth pass)"
 	fi
 fi
 
