@@ -812,6 +812,9 @@ jobs:
         with:
           platform: android
 
+      - name: Swappy (Android frame pacing)
+        run: python3 misc/scripts/install_swappy_android.py
+
       - name: Build
         run: |
           # The libraries land in platform/android/java/lib/libs/<debug|release>/<abi>/.
