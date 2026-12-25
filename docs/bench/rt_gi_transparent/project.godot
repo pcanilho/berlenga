@@ -1,0 +1,10 @@
+config_version=5
+
+[application]
+
+config/name="Transparent surfaces under ray traced GI"
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+raytraced_gi/enabled=true
