@@ -10879,10 +10879,12 @@ void RenderingDevice::_execute_frame(bool p_present) {
 
 // Of the arrays downloads leave to later ones (DownloadArrays): from how many bytes on they are kept (the allocator hands
 // out smaller ones at no cost worth saving), how many (those a reader still holds are among them, and a valley's waters hold
-// some fifty), and for how many frames without a download that uses them.
+// some fifty), for how many frames without a download that uses them, and how many bytes of them may lie idle: downloads
+// whose size changes every frame each leave one that no other can use.
 static constexpr uint32_t DOWNLOAD_ARRAY_SIZE_MIN = 16384;
 static constexpr uint32_t DOWNLOAD_ARRAYS_MAX = 128;
 static constexpr uint64_t DOWNLOAD_ARRAY_FRAMES_MAX = 120;
+static constexpr uint64_t DOWNLOAD_ARRAYS_IDLE_BYTES_MAX = 64 * 1024 * 1024;
 
 Vector<uint8_t> RenderingDevice::DownloadArrays::take(uint32_t p_size) {
 	Vector<uint8_t> data;
@@ -10918,10 +10920,26 @@ void RenderingDevice::DownloadArrays::give(const Vector<uint8_t> &p_data, uint64
 }
 
 void RenderingDevice::DownloadArrays::trim(uint64_t p_frame) {
+	uint64_t idle_bytes = 0; // Of those nobody else holds: letting go of the others frees nothing.
 	for (uint32_t i = kept.size(); i > 0; i--) {
 		if (p_frame - kept[i - 1].frame > DOWNLOAD_ARRAY_FRAMES_MAX) {
 			kept.remove_at_unordered(i - 1);
+		} else if (!kept[i - 1].data.is_shared()) {
+			idle_bytes += kept[i - 1].data.size();
 		}
+	}
+	while (idle_bytes > DOWNLOAD_ARRAYS_IDLE_BYTES_MAX) {
+		int64_t oldest = -1;
+		for (uint32_t i = 0; i < kept.size(); i++) {
+			if (!kept[i].data.is_shared() && (oldest < 0 || kept[i].frame < kept[oldest].frame)) {
+				oldest = i;
+			}
+		}
+		if (oldest < 0) {
+			break;
+		}
+		idle_bytes -= MIN(idle_bytes, uint64_t(kept[oldest].data.size())); // A reader may have let go of one since the sum.
+		kept.remove_at_unordered(oldest);
 	}
 }
 

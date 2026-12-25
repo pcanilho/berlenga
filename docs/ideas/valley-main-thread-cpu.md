@@ -515,10 +515,12 @@ Readback rings are the usual cure ([GpuReadbackBelt](https://ref.rerun.io/docs/r
 keeps its chunks on a free list; the staging buffers here are a ring already). `RenderingDevice::DownloadArrays` does the same for the arrays: it
 keeps the last 128 of 16 KB and more, and a download takes one of its size that nobody else holds. The array's reference
 count says so, so a reader need not hand anything back: one that swaps its last download for the new one goes round two or
-three arrays. An array unused for 120 frames is let go.
+three arrays. An array unused for 120 frames is let go, and of those nobody holds at most 64 MB stay: downloads whose size
+changes every frame each leave one that no other can use (60 of 4 to 5 MB left 268 MB before that limit, 68 MB with it).
 
 PERF_FEATURES counts `downloads_large` and `downloads_reused`. `docs/bench/large_downloads/reuse_test.gd` has readers that
-keep none, one and eight downloads, and compares all they keep with what went in, frames later.
+keep none, one and eight downloads, and compares all they keep with what went in, frames later. It also measures what downloads
+of a new size every frame leave.
 
 In the same walk 5,281 of 5,286 downloads in 600 frames landed in a kept array; 56 were kept at most (32, the first limit tried, gave 78%).
 A note on such recordings: glibc tidies all its small blocks at a large `malloc()` or `free()` (`malloc_consolidate()`), so when one large request goes, that
