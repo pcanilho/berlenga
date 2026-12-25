@@ -13,7 +13,7 @@ extends Node3D
 ## How fast the sheet leaves, as shares of the wheel's speed.
 @export var least_speed := 0.35
 @export var most_speed := 0.8
-@export var mist_density := 0.7
+@export var mist_density := 0.14
 
 var _thrown := 0.0
 var _mist := 0.0

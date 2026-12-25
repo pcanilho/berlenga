@@ -395,21 +395,21 @@ density = 0.0
 albedo = Color(0.9, 0.95, 1, 1)
 edge_fade = 0.6
 
-[node name="NightRally" type="Node3D" unique_id=1404692170 node_paths=PackedStringArray("buggy", "course", "ground", "snow")]
+[node name="NightRally" type="Node3D" unique_id=1896055516 node_paths=PackedStringArray("buggy", "course", "ground", "snow")]
 script = ExtResource("1_vivmo")
 buggy = NodePath("Buggy")
 course = NodePath("Course")
 ground = NodePath("Ground")
 snow = NodePath("Snow")
 
-[node name="Course" type="Path3D" parent="." unique_id=223920059]
+[node name="Course" type="Path3D" parent="." unique_id=284553375]
 curve = SubResource("Curve3D_kq58d")
 script = ExtResource("2_2cqfq")
 
-[node name="Environment" type="WorldEnvironment" parent="." unique_id=304401290]
+[node name="Environment" type="WorldEnvironment" parent="." unique_id=1552766607]
 environment = SubResource("Environment_jq2sk")
 
-[node name="Weather" type="WeatherMap3D" parent="." unique_id=846459615]
+[node name="Weather" type="WeatherMap3D" parent="." unique_id=864185010]
 extent = 512.0
 resolution = 32
 transition_time = 0.0
@@ -419,14 +419,14 @@ rain_rate = 6.0
 temperature = 2.0
 humidity = 0.95
 
-[node name="Ground" type="Landscape3D" parent="." unique_id=1091777912]
+[node name="Ground" type="Landscape3D" parent="." unique_id=1451440296]
 source = NodePath("../Course")
 spacing = 0.5
 material = SubResource("TerrainMaterial3D_rm4vd")
 collision_radius = 48.0
 collision_target = NodePath("../Buggy")
 
-[node name="Buggy" type="PhysXVehicle3D" parent="." unique_id=443398076 node_paths=PackedStringArray("built") instance=ExtResource("3_yaehf")]
+[node name="Buggy" type="PhysXVehicle3D" parent="." unique_id=951058973 node_paths=PackedStringArray("built") instance=ExtResource("3_yaehf")]
 mass = 870.0
 moment_of_inertia = Vector3(700, 760, 230)
 center_of_mass_mode = 1
@@ -449,11 +449,11 @@ front_anti_roll_stiffness = 3000.0
 script = ExtResource("4_074og")
 built = NodePath("Built")
 
-[node name="Mud" type="GroundSurface3D" parent="." unique_id=1918892301 node_paths=PackedStringArray("course")]
+[node name="Mud" type="GroundSurface3D" parent="." unique_id=1013945542 node_paths=PackedStringArray("course")]
 follow_target = NodePath("../Buggy")
 height_source = NodePath("../Course")
 snow_cover = NodePath("../Snow")
-moisture = 0.6
+moisture = 0.75
 deform_extent = 24.0
 deform_resolution = 256
 near_resolution = 256
@@ -466,66 +466,66 @@ course = NodePath("../Course")
 wallows = Array[Vector4]([Vector4(-5, 32, 11, 1), Vector4(-36, 20, 6, 0.5), Vector4(35, 2, 6, 0.5)])
 on_road = 0.15
 
-[node name="Snow" type="SnowCover3D" parent="." unique_id=1464005365 node_paths=PackedStringArray("course")]
+[node name="Snow" type="SnowCover3D" parent="." unique_id=1217019466 node_paths=PackedStringArray("course")]
 extent = 128.0
 height_source = NodePath("../Course")
 script = ExtResource("6_82xsv")
 course = NodePath("../Course")
 
-[node name="SnowSurface" type="SnowSurface3D" parent="." unique_id=1795848301]
+[node name="SnowSurface" type="SnowSurface3D" parent="." unique_id=1371686207]
 snow_cover = NodePath("../Snow")
 follow_target = NodePath("../Buggy")
 
-[node name="Stream" type="PhysXLiveWater3D" parent="." unique_id=499635058]
+[node name="Stream" type="PhysXLiveWater3D" parent="." unique_id=1457044116]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 14)
 size = Vector2(120, 16)
 fill_enabled = true
 fill_height = -0.4
 open_edges = false
 
-[node name="Rain" type="RainFall3D" parent="." unique_id=739492629]
+[node name="Rain" type="RainFall3D" parent="." unique_id=466815815]
 max_drops = 12000
 
-[node name="Spray" type="PhysXGroundGrains3D" parent="." unique_id=943532353]
+[node name="Spray" type="PhysXGroundGrains3D" parent="." unique_id=163284786]
 ground_surface = NodePath("../Mud")
 follow_target = NodePath("../Buggy")
 
-[node name="Stakes" type="MultiMeshInstance3D" parent="." unique_id=1215011097 node_paths=PackedStringArray("course")]
+[node name="Stakes" type="MultiMeshInstance3D" parent="." unique_id=1495894226 node_paths=PackedStringArray("course")]
 multimesh = SubResource("MultiMesh_b17eg")
 script = ExtResource("7_getpj")
 course = NodePath("../Course")
 
-[node name="Floodlights" type="Node3D" parent="." unique_id=1618440059]
+[node name="Floodlights" type="Node3D" parent="." unique_id=2051859735]
 
-[node name="Hairpin" type="Node3D" parent="Floodlights" unique_id=2036691996]
+[node name="Hairpin" type="Node3D" parent="Floodlights" unique_id=752806208]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3, 1.391688, 41)
 
-[node name="Mast" type="MeshInstance3D" parent="Floodlights/Hairpin" unique_id=42116698]
+[node name="Mast" type="MeshInstance3D" parent="Floodlights/Hairpin" unique_id=380800296]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.8, 0)
 mesh = SubResource("CylinderMesh_uatky")
 
-[node name="Head" type="Node3D" parent="Floodlights/Hairpin" unique_id=598792459]
+[node name="Head" type="Node3D" parent="Floodlights/Hairpin" unique_id=643772953]
 transform = Transform3D(0.7525767, -0.32334056, 0.5736543, 0, 0.871147, 0.49102247, -0.6585046, -0.36953208, 0.6556049, 0, 5.6, 0)
 
-[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=1593983016]
+[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=221629523]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0, 0)
 mesh = SubResource("BoxMesh_rqtf5")
 
-[node name="Glow0" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=565310010]
+[node name="Glow0" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=1561459237]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -0.35, 0, -0.09)
 cast_shadow = 0
 mesh = SubResource("QuadMesh_wu3dr")
 
-[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=1933197885]
+[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=249724209]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0, 0)
 mesh = SubResource("BoxMesh_cyx1q")
 
-[node name="Glow1" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=1669563801]
+[node name="Glow1" type="MeshInstance3D" parent="Floodlights/Hairpin/Head" unique_id=515873929]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0.35, 0, -0.09)
 cast_shadow = 0
 mesh = SubResource("QuadMesh_0dhbp")
 
-[node name="Light" type="SpotLight3D" parent="Floodlights/Hairpin/Head" unique_id=1509162232]
+[node name="Light" type="SpotLight3D" parent="Floodlights/Hairpin/Head" unique_id=1857786372]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
 light_color = Color(1, 0.86, 0.62, 1)
 light_energy = 16.0
@@ -535,35 +535,35 @@ spot_range = 34.0
 spot_angle = 38.0
 spot_angle_attenuation = 1.2
 
-[node name="Ford" type="Node3D" parent="Floodlights" unique_id=1699445616]
+[node name="Ford" type="Node3D" parent="Floodlights" unique_id=1356188134]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 43.5, 0.32491082, 5)
 
-[node name="Mast" type="MeshInstance3D" parent="Floodlights/Ford" unique_id=2023689717]
+[node name="Mast" type="MeshInstance3D" parent="Floodlights/Ford" unique_id=1995711818]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.8, 0)
 mesh = SubResource("CylinderMesh_jx0wj")
 
-[node name="Head" type="Node3D" parent="Floodlights/Ford" unique_id=1712982193]
+[node name="Head" type="Node3D" parent="Floodlights/Ford" unique_id=1904539284]
 transform = Transform3D(-0.68045104, -0.4045562, 0.61099964, 0, 0.8337951, 0.552074, -0.73279345, 0.37565935, -0.5673568, 0, 5.6, 0)
 
-[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=1029411908]
+[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=1319198989]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0, 0)
 mesh = SubResource("BoxMesh_kkkcx")
 
-[node name="Glow0" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=2034957986]
+[node name="Glow0" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=439391885]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -0.35, 0, -0.09)
 cast_shadow = 0
 mesh = SubResource("QuadMesh_34ol3")
 
-[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=991511297]
+[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=2092083239]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0, 0)
 mesh = SubResource("BoxMesh_c2n8d")
 
-[node name="Glow1" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=391550656]
+[node name="Glow1" type="MeshInstance3D" parent="Floodlights/Ford/Head" unique_id=811340351]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0.35, 0, -0.09)
 cast_shadow = 0
 mesh = SubResource("QuadMesh_wy5fy")
 
-[node name="Light" type="SpotLight3D" parent="Floodlights/Ford/Head" unique_id=1501932229]
+[node name="Light" type="SpotLight3D" parent="Floodlights/Ford/Head" unique_id=415417474]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
 light_color = Color(1, 0.86, 0.62, 1)
 light_energy = 16.0
@@ -573,35 +573,35 @@ spot_range = 34.0
 spot_angle = 38.0
 spot_angle_attenuation = 1.2
 
-[node name="SnowStretch" type="Node3D" parent="Floodlights" unique_id=1524222408]
+[node name="SnowStretch" type="Node3D" parent="Floodlights" unique_id=885161999]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 3.1331534, -26.5)
 
-[node name="Mast" type="MeshInstance3D" parent="Floodlights/SnowStretch" unique_id=519453854]
+[node name="Mast" type="MeshInstance3D" parent="Floodlights/SnowStretch" unique_id=1553712673]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.8, 0)
 mesh = SubResource("CylinderMesh_gx4rg")
 
-[node name="Head" type="Node3D" parent="Floodlights/SnowStretch" unique_id=1354479523]
+[node name="Head" type="Node3D" parent="Floodlights/SnowStretch" unique_id=1933071765]
 transform = Transform3D(-0.7163488, 0.3283662, -0.615646, 0, 0.8823401, 0.4706124, 0.69774234, 0.33712265, -0.63206327, 0, 5.6, 0)
 
-[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=1263083903]
+[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=1246423195]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0, 0)
 mesh = SubResource("BoxMesh_5dllo")
 
-[node name="Glow0" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=2082131062]
+[node name="Glow0" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=1458164565]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -0.35, 0, -0.09)
 cast_shadow = 0
 mesh = SubResource("QuadMesh_phcyf")
 
-[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=679315548]
+[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=500566839]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0, 0)
 mesh = SubResource("BoxMesh_birbe")
 
-[node name="Glow1" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=1431345941]
+[node name="Glow1" type="MeshInstance3D" parent="Floodlights/SnowStretch/Head" unique_id=357152430]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0.35, 0, -0.09)
 cast_shadow = 0
 mesh = SubResource("QuadMesh_f1p13")
 
-[node name="Light" type="SpotLight3D" parent="Floodlights/SnowStretch/Head" unique_id=1909600889]
+[node name="Light" type="SpotLight3D" parent="Floodlights/SnowStretch/Head" unique_id=322899210]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
 light_color = Color(1, 0.86, 0.62, 1)
 light_energy = 16.0
@@ -611,35 +611,35 @@ spot_range = 34.0
 spot_angle = 38.0
 spot_angle_attenuation = 1.2
 
-[node name="WestFord" type="Node3D" parent="Floodlights" unique_id=583266480]
+[node name="WestFord" type="Node3D" parent="Floodlights" unique_id=1674871436]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -45, 0.08278839, 22)
 
-[node name="Mast" type="MeshInstance3D" parent="Floodlights/WestFord" unique_id=1907972077]
+[node name="Mast" type="MeshInstance3D" parent="Floodlights/WestFord" unique_id=202971959]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.8, 0)
 mesh = SubResource("CylinderMesh_4obbf")
 
-[node name="Head" type="Node3D" parent="Floodlights/WestFord" unique_id=1384979338]
+[node name="Head" type="Node3D" parent="Floodlights/WestFord" unique_id=1050559553]
 transform = Transform3D(0.6017492, 0.43226212, -0.6716007, 0, 0.84088296, 0.54121715, 0.7986852, -0.32567698, 0.5060006, 0, 5.6, 0)
 
-[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/WestFord/Head" unique_id=430065690]
+[node name="Lamp0" type="MeshInstance3D" parent="Floodlights/WestFord/Head" unique_id=1436725395]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.35, 0, 0)
 mesh = SubResource("BoxMesh_ovcoh")
 
-[node name="Glow0" type="MeshInstance3D" parent="Floodlights/WestFord/Head" unique_id=203992006]
+[node name="Glow0" type="MeshInstance3D" parent="Floodlights/WestFord/Head" unique_id=174713210]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, -0.35, 0, -0.09)
 cast_shadow = 0
 mesh = SubResource("QuadMesh_ppx11")
 
-[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/WestFord/Head" unique_id=852429325]
+[node name="Lamp1" type="MeshInstance3D" parent="Floodlights/WestFord/Head" unique_id=2128182218]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.35, 0, 0)
 mesh = SubResource("BoxMesh_1yv1y")
 
-[node name="Glow1" type="MeshInstance3D" parent="Floodlights/WestFord/Head" unique_id=1290308006]
+[node name="Glow1" type="MeshInstance3D" parent="Floodlights/WestFord/Head" unique_id=1155960480]
 transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0.35, 0, -0.09)
 cast_shadow = 0
 mesh = SubResource("QuadMesh_5yh34")
 
-[node name="Light" type="SpotLight3D" parent="Floodlights/WestFord/Head" unique_id=2010767837]
+[node name="Light" type="SpotLight3D" parent="Floodlights/WestFord/Head" unique_id=653680762]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.2)
 light_color = Color(1, 0.86, 0.62, 1)
 light_energy = 16.0
@@ -649,9 +649,9 @@ spot_range = 34.0
 spot_angle = 38.0
 spot_angle_attenuation = 1.2
 
-[node name="Flares" type="Node3D" parent="." unique_id=447089917]
+[node name="Flares" type="Node3D" parent="." unique_id=1350978798]
 
-[node name="Smoke" type="PhysXFlow3D" parent="Flares" unique_id=1444861044]
+[node name="Smoke" type="PhysXFlow3D" parent="Flares" unique_id=1676523881]
 cell_size = 0.16
 max_blocks = 96
 buoyancy = 0.35
@@ -665,66 +665,66 @@ fire_light = false
 embers = false
 heat_shimmer = false
 
-[node name="Flare1" type="OmniLight3D" parent="Flares" unique_id=373678939]
+[node name="Flare1" type="OmniLight3D" parent="Flares" unique_id=1766594343]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 1.9050694, 37.2)
 light_color = Color(1, 0.13, 0.06, 1)
 light_volumetric_fog_energy = 3.0
 omni_range = 9.0
 script = ExtResource("8_ryguw")
 
-[node name="Stick" type="MeshInstance3D" parent="Flares/Flare1" unique_id=2131641847]
+[node name="Stick" type="MeshInstance3D" parent="Flares/Flare1" unique_id=1616562856]
 transform = Transform3D(0.9393727, -0.3428978, 0, 0.3428978, 0.9393727, 0, 0, 0, 1, 0, -0.12, 0)
 cast_shadow = 0
 mesh = SubResource("CylinderMesh_23xmf")
 
-[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare1" unique_id=50943578]
+[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare1" unique_id=1447015391]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
 flow = NodePath("../../Smoke")
 radius = 0.2
 velocity = Vector3(0, 1.6, 0)
 
-[node name="Flare2" type="OmniLight3D" parent="Flares" unique_id=639624490]
+[node name="Flare2" type="OmniLight3D" parent="Flares" unique_id=859159953]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 1.114623, 38.2)
 light_color = Color(1, 0.13, 0.06, 1)
 light_volumetric_fog_energy = 3.0
 omni_range = 9.0
 script = ExtResource("8_ryguw")
 
-[node name="Stick" type="MeshInstance3D" parent="Flares/Flare2" unique_id=638689628]
+[node name="Stick" type="MeshInstance3D" parent="Flares/Flare2" unique_id=672821136]
 transform = Transform3D(0.9393727, -0.3428978, 0, 0.3428978, 0.9393727, 0, 0, 0, 1, 0, -0.12, 0)
 cast_shadow = 0
 mesh = SubResource("CylinderMesh_23xmf")
 
-[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare2" unique_id=1674995914]
+[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare2" unique_id=1744634010]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
 flow = NodePath("../../Smoke")
 radius = 0.2
 velocity = Vector3(0, 1.6, 0)
 
-[node name="Flare3" type="OmniLight3D" parent="Flares" unique_id=1921560834]
+[node name="Flare3" type="OmniLight3D" parent="Flares" unique_id=1734848256]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11, 1.3608513, 36.6)
 light_color = Color(1, 0.13, 0.06, 1)
 light_volumetric_fog_energy = 3.0
 omni_range = 9.0
 script = ExtResource("8_ryguw")
 
-[node name="Stick" type="MeshInstance3D" parent="Flares/Flare3" unique_id=1505303368]
+[node name="Stick" type="MeshInstance3D" parent="Flares/Flare3" unique_id=1674588418]
 transform = Transform3D(0.9393727, -0.3428978, 0, 0.3428978, 0.9393727, 0, 0, 0, 1, 0, -0.12, 0)
 cast_shadow = 0
 mesh = SubResource("CylinderMesh_23xmf")
 
-[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare3" unique_id=591406748]
+[node name="Emitter" type="PhysXFlowEmitter3D" parent="Flares/Flare3" unique_id=950535710]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.15, 0)
 flow = NodePath("../../Smoke")
 radius = 0.2
 velocity = Vector3(0, 1.6, 0)
 
-[node name="StreamMist" type="FogVolume" parent="." unique_id=515304900]
+[node name="StreamMist" type="FogVolume" parent="." unique_id=557372567]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.4, 14)
 size = Vector3(110, 3, 13)
 material = SubResource("FogMaterial_swlj1")
 
-[node name="Splash" type="Node3D" parent="." unique_id=74705360 node_paths=PackedStringArray("buggy", "stream", "wheels", "sheets", "mist")]
+[node name="Splash" type="Node3D" parent="." unique_id=382939556 node_paths=PackedStringArray("buggy", "stream", "wheels", "sheets", "mist")]
 script = ExtResource("9_d13ii")
 buggy = NodePath("../Buggy")
 stream = NodePath("../Stream")
@@ -732,7 +732,7 @@ wheels = [NodePath("../Buggy/WheelFL"), NodePath("../Buggy/WheelFR"), NodePath("
 sheets = [NodePath("SheetFL"), NodePath("SheetFR"), NodePath("SheetRL"), NodePath("SheetRR")]
 mist = NodePath("Mist")
 
-[node name="SheetFL" type="GPUParticles3D" parent="Splash" unique_id=1591776570]
+[node name="SheetFL" type="GPUParticles3D" parent="Splash" unique_id=1114881332]
 cast_shadow = 0
 emitting = false
 amount = 900
@@ -742,7 +742,7 @@ visibility_aabb = AABB(-6, -2, -6, 12, 6, 12)
 process_material = SubResource("ParticleProcessMaterial_h6isl")
 draw_pass_1 = SubResource("SphereMesh_lwnsi")
 
-[node name="SheetFR" type="GPUParticles3D" parent="Splash" unique_id=447930770]
+[node name="SheetFR" type="GPUParticles3D" parent="Splash" unique_id=1502411891]
 cast_shadow = 0
 emitting = false
 amount = 900
@@ -752,7 +752,7 @@ visibility_aabb = AABB(-6, -2, -6, 12, 6, 12)
 process_material = SubResource("ParticleProcessMaterial_41lik")
 draw_pass_1 = SubResource("SphereMesh_lwnsi")
 
-[node name="SheetRL" type="GPUParticles3D" parent="Splash" unique_id=1551440683]
+[node name="SheetRL" type="GPUParticles3D" parent="Splash" unique_id=1121683286]
 cast_shadow = 0
 emitting = false
 amount = 350
@@ -762,7 +762,7 @@ visibility_aabb = AABB(-6, -2, -6, 12, 6, 12)
 process_material = SubResource("ParticleProcessMaterial_jbvwl")
 draw_pass_1 = SubResource("SphereMesh_lwnsi")
 
-[node name="SheetRR" type="GPUParticles3D" parent="Splash" unique_id=1331392842]
+[node name="SheetRR" type="GPUParticles3D" parent="Splash" unique_id=1232052781]
 cast_shadow = 0
 emitting = false
 amount = 350
@@ -772,39 +772,39 @@ visibility_aabb = AABB(-6, -2, -6, 12, 6, 12)
 process_material = SubResource("ParticleProcessMaterial_sn1fb")
 draw_pass_1 = SubResource("SphereMesh_lwnsi")
 
-[node name="Mist" type="FogVolume" parent="Splash" unique_id=1624322351]
+[node name="Mist" type="FogVolume" parent="Splash" unique_id=919553080]
 visible = false
 size = Vector3(6, 2.6, 7)
 shape = 0
 material = SubResource("FogMaterial_yvsr8")
 
-[node name="CameraPosts" type="Node3D" parent="." unique_id=1103255282]
+[node name="CameraPosts" type="Node3D" parent="." unique_id=340465479]
 
-[node name="SnowBank" type="Marker3D" parent="CameraPosts" unique_id=1138323634]
+[node name="SnowBank" type="Marker3D" parent="CameraPosts" unique_id=794836345]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -9, 4.0334787, -14.5)
 
-[node name="Descent" type="Marker3D" parent="CameraPosts" unique_id=1383837359]
+[node name="Descent" type="Marker3D" parent="CameraPosts" unique_id=616101680]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -33, 1.8306148, 0)
 
-[node name="WestFord" type="Marker3D" parent="CameraPosts" unique_id=1014808045]
+[node name="WestFord" type="Marker3D" parent="CameraPosts" unique_id=1581368959]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -33.5, 0.3, 15.5)
 
-[node name="MudClose" type="Marker3D" parent="CameraPosts" unique_id=18421946]
+[node name="MudClose" type="Marker3D" parent="CameraPosts" unique_id=238673039]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -13, 1.3737243, 28.6)
 
-[node name="Hairpin" type="Marker3D" parent="CameraPosts" unique_id=956445410]
+[node name="Hairpin" type="Marker3D" parent="CameraPosts" unique_id=654383771]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 1.8815037, 28.5)
 
-[node name="EastFord" type="Marker3D" parent="CameraPosts" unique_id=5370386]
+[node name="EastFord" type="Marker3D" parent="CameraPosts" unique_id=1817048807]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 31.6, 0.6035628, 9.5)
 
-[node name="Climb" type="Marker3D" parent="CameraPosts" unique_id=142505754]
+[node name="Climb" type="Marker3D" parent="CameraPosts" unique_id=1513078528]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 33, 3.0598464, -13)
 
-[node name="Crest" type="Marker3D" parent="CameraPosts" unique_id=453734385]
+[node name="Crest" type="Marker3D" parent="CameraPosts" unique_id=1632831806]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 16, 3.1218736, -15.5)
 
-[node name="Camera" type="Camera3D" parent="." unique_id=1056233335 node_paths=PackedStringArray("buggy", "course", "posts")]
+[node name="Camera" type="Camera3D" parent="." unique_id=1780394998 node_paths=PackedStringArray("buggy", "course", "posts")]
 current = true
 near = 0.1
 far = 220.0
@@ -813,19 +813,19 @@ buggy = NodePath("../Buggy")
 course = NodePath("../Course")
 posts = NodePath("../CameraPosts")
 
-[node name="Spruces" type="StaticBody3D" parent="." unique_id=960295731 node_paths=PackedStringArray("course", "keep_clear")]
+[node name="Spruces" type="StaticBody3D" parent="." unique_id=719067951 node_paths=PackedStringArray("course", "keep_clear")]
 script = ExtResource("11_0odxb")
 course = NodePath("../Course")
 keep_clear = [NodePath("../CameraPosts"), NodePath("../Floodlights"), NodePath("../Flares")]
 
-[node name="Driver" type="Node" parent="." unique_id=1951367002 node_paths=PackedStringArray("buggy", "course")]
+[node name="Driver" type="Node" parent="." unique_id=703654371 node_paths=PackedStringArray("buggy", "course")]
 script = ExtResource("12_lswn8")
 buggy = NodePath("../Buggy")
 course = NodePath("../Course")
 
-[node name="UI" type="CanvasLayer" parent="." unique_id=308103799]
+[node name="UI" type="CanvasLayer" parent="." unique_id=248302006]
 
-[node name="TouchWheel" type="Control" parent="UI" unique_id=904190408 node_paths=PackedStringArray("driver")]
+[node name="TouchWheel" type="Control" parent="UI" unique_id=241929446 node_paths=PackedStringArray("driver")]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0
@@ -834,7 +834,7 @@ mouse_filter = 2
 script = ExtResource("13_a6jrf")
 driver = NodePath("../../Driver")
 
-[node name="FramePace" type="Label" parent="UI" unique_id=1527323793]
+[node name="FramePace" type="Label" parent="UI" unique_id=750353977]
 modulate = Color(1, 1, 1, 0.6)
 offset_left = 24.0
 offset_top = 16.0
@@ -842,7 +842,7 @@ offset_right = 24.0
 offset_bottom = 16.0
 script = ExtResource("14_xuqvo")
 
-[node name="Tally" type="Node" parent="." unique_id=760640738 node_paths=PackedStringArray("buggy", "course", "mud", "snow_surface", "stream", "rain", "spray", "smoke", "splash")]
+[node name="Tally" type="Node" parent="." unique_id=872488518 node_paths=PackedStringArray("buggy", "course", "mud", "snow_surface", "stream", "rain", "spray", "smoke", "splash")]
 script = ExtResource("15_qsp4k")
 buggy = NodePath("../Buggy")
 course = NodePath("../Course")
