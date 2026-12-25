@@ -43,11 +43,10 @@ It holds two batches no graphics card has run, so the path traced scenes come fi
 | Path traced slope and usual view: gas and water code left out; the sun's rays that look for water sent everywhere, only near water, and off; the light cache read before the hit | What does each take off the 53 ms of tracing? | 11 (guess) |
 | Meadow path traced, light cache read before the hit | Do 3 to 5 ms go? | 12 (guess) |
 | Meadow path traced, its tracing split by leaving out bounces, sun and sky; then one lighting shader for all materials, twice | Where do 13.5 ms go, and does the shared shader win 3 or more? | 11 (guess) |
-| Meadow raster, async compute on and off without the profiler | Does it still pay? | 3 |
-| Meadow and valley raster with the profiler | Which passes changed? | 4 |
-| Meadow with ray traced light on the raster picture | At most 3 ms without reflections, 6 with? | 5 |
+| The valley with its trees, raster: as played, far trees off, big meshes drawn whole | Where do its 12 ms go, and which of the two draws the thin dark lines in the air? | 10 (guess) |
+| Valley raster with the profiler | Which passes changed? | 3 |
 
-Just under 2 hours. If time is left: the path traced slope without the plants' material code, the ray traced light in the valley, fewer rays for mirrors' motion, cluster tests by batch, levels of detail of plants, shadows of plant parts.
+Just under 2 hours. If time is left: the ray traced light and the async compute check in the meadow, the path traced slope without the plants' material code, the ray traced light in the valley, fewer rays for mirrors' motion, cluster tests by batch, levels of detail of plants, shadows of plant parts.
 
 ## Finding a loss without another build
 

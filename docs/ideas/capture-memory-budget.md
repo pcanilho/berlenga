@@ -139,6 +139,12 @@ So the copies of a MultiMesh are budgeted one by one, by the triangles that have
   keeps the shape continuous, as the geomorphs of terrain levels do (Hoppe 1998), where a dithered crossfade would trace two plants.
 - The motion vectors of a captured plant follow the plant, not its place in the list: when the set changes, last frame's points are
   copied to where each one is now, and a newcomer has no motion that frame.
+- Cost on the CPU: a MultiMesh of which only some copies are captured keeps no slot in the ray tracing structure
+  ([persistent-instances.md](persistent-instances.md)), so its captured surfaces are entered and their copies' records packed
+  again every frame. In the grass bench that is 115 surfaces of 52 MultiMeshes with 319 copies captured, and `tools/tlas_cpu_budget.json`
+  went from 172 to 253 instances written a frame for it. The triangle budget bounds the captured surfaces, not the copies on
+  cages of the same MultiMeshes, which are walked again too. The entries themselves seldom change: with the camera still the
+  chosen copies stay the same. So a slot can hold while the set does (next: then the limit goes back to 172).
 - What stays as before: a MultiMesh without cages (skinned, transparent, displaced, moving records), one whose cages are not
   built yet (it is captured whole and counts as pending), and a scene whose plants all fit.
 
