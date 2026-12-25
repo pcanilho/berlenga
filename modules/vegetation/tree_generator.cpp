@@ -23,10 +23,10 @@
 #include "tree_bark_detail.h"
 #include "vegetation_fire.h"
 
-#include "core/math/face3.h"
 #include "core/io/config_file.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/math/face3.h"
 #include "core/os/mutex.h"
 #include "core/templates/sort_array.h"
 #include "core/object/callable_mp.h"
@@ -27453,7 +27453,8 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		levels = with;
 	}
 	Builder reduced;
-	int reduced_as = -1;
+	int reduced_as = -1; // The drawing it holds,
+	bool reduced_in_place = false; // and whether on the leaves' own vertices.
 	for (uint32_t li = 0; li < levels.size(); li++) {
 		const TreeLod &level = levels[li];
 		int use = li < drawn_as.size() ? drawn_as[li] : -1;
@@ -27472,9 +27473,10 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 			}
 		}
 		const bool in_place = use >= 0 && drawings[use].shape == 1 && !drawings[use].twin && level.keep >= 1.0f && leaf_flat_of.is_empty();
-		if (use >= 0 && (use != reduced_as || !in_place)) {
+		if (use >= 0 && (use != reduced_as || !in_place || !reduced_in_place)) {
 			reduced = Builder();
 			reduced_as = use;
+			reduced_in_place = in_place;
 			for (uint32_t i = 0; i < count; i++) {
 				const Vector4i *twin = drawings[use].twin ? leaf_twin_of.getptr(int(i)) : nullptr;
 				const Vector4i *flat = twin ? nullptr : leaf_flat_of.getptr(int(i));

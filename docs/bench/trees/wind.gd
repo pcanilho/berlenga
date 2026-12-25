@@ -270,7 +270,11 @@ func _test_touch() -> void:
 		by_shape = maxf(by_shape, (a as Vector3).length())
 	_check(by_shape > 0.05, "hazel bends where a body's collision shape reaches it, 6 m off its origin: %.2f rad" % by_shape)
 	shaped.queue_free()
-	holder.queue_free()
+	wind.target = NodePath()
+	wind.rescan()
+	hazel = null
+	oak = null
+	holder.free() # At once: the tests run in one frame, and the next grows large trees.
 
 func _bounds(m: Mesh) -> AABB:
 	return m.get_aabb()
@@ -281,6 +285,8 @@ func _test_deadwood() -> void:
 		g.preset = p
 		g.seed = 2
 		var alive := g.generate()
+		var moss_alive := _surface_tris(alive, "moss")
+		alive = null # A near tree is hundreds of megabytes: hold one at a time.
 		var h0 := g.get_height()
 		var bark0: Color = g.bark_color
 		var tris := []
@@ -315,9 +321,9 @@ func _test_deadwood() -> void:
 		var log := g.generate()
 		var b := log.get_aabb()
 		_check(b.size.y < 4.0 and maxf(b.size.x, b.size.z) > h0 * 0.4, "%s log: lies %.1f m long, %.1f m high" % [name, maxf(b.size.x, b.size.z), b.size.y])
-		var moss_alive := _surface_tris(alive, "moss")
 		var moss_log := _surface_tris(log, "moss")
 		_check(moss_log > moss_alive and moss_log > 0, "%s: moss on the log (%d triangles) beyond the living tree's (%d)" % [name, moss_log, moss_alive])
+		log = null
 		g.fallen = false
 		g.fallen_branch = true
 		g.decay_class = 2
