@@ -6034,9 +6034,13 @@ void SnowCover3D::set_publish_shader_globals(bool p_enabled) {
 	publish_shader_globals = p_enabled;
 	if (p_enabled) {
 		_publish_globals();
+		_publish_world_globals();
 	} else if (active == this) {
 		// What was published stays, and its maps go on changing: nobody says any more whether they are bare.
 		EmptyEffectMaps::publish(SNAME("snow_near_lies"), true, true);
+		if (world) {
+			EmptyEffectMaps::publish(SNAME("snow_world_lies"), true, true);
+		}
 	}
 }
 
