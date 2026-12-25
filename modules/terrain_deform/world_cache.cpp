@@ -486,12 +486,12 @@ void note_result(const char *p_stage, const String &p_name, uint64_t p_start, bo
 }
 
 // Stores p_size bytes, from p_data or from p_file where that is null.
-void store_piece(const char *p_stage, const String &p_name, const uint8_t *p_data, const Ref<FileAccess> &p_file, uint64_t p_size) {
+bool store_piece(const char *p_stage, const String &p_name, const uint8_t *p_data, const Ref<FileAccess> &p_file, uint64_t p_size) {
 	if (p_size > MAX_RAW) {
-		return; // A piece no load would take.
+		return false; // A piece no load would take.
 	}
 	if (!make_shard(p_name)) {
-		return;
+		return false;
 	}
 	// Written beside its name and moved over it, so a reader never sees half a piece.
 	const String path = piece_path(p_stage, p_name);
@@ -500,7 +500,7 @@ void store_piece(const char *p_stage, const String &p_name, const uint8_t *p_dat
 	{
 		Ref<FileAccess> f = FileAccess::open(tmp, FileAccess::WRITE);
 		if (f.is_null()) {
-			return;
+			return false;
 		}
 		f->store_32(FILE_MAGIC);
 		f->store_64(p_size);
@@ -510,15 +510,20 @@ void store_piece(const char *p_stage, const String &p_name, const uint8_t *p_dat
 		if (packed >= 0) {
 			f->seek(HEADER_SIZE - 8);
 			f->store_32(uint32_t(packed));
+			f->flush();
+			if (f->get_error() != OK) { // (A full disk shows here.)
+				packed = -1;
+			}
 		}
 	}
 	if (packed < 0 || DirAccess::rename_absolute(tmp, path) != OK) {
 		DirAccess::remove_absolute(tmp);
-		return;
+		return false;
 	}
 	stored_count.increment();
 	note_store(p_stage, p_name, HEADER_SIZE + uint64_t(packed));
 	keep_budget(path, HEADER_SIZE + uint64_t(packed));
+	return true;
 }
 
 } // namespace
@@ -570,10 +575,8 @@ bool WorldCache::load_to_file(const char *p_stage, const String &p_name, const S
 	return hit;
 }
 
-void WorldCache::store(const char *p_stage, const String &p_name, const uint8_t *p_data, size_t p_size) {
-	if (is_enabled()) {
-		store_piece(p_stage, p_name, p_data, Ref<FileAccess>(), p_size);
-	}
+bool WorldCache::store(const char *p_stage, const String &p_name, const uint8_t *p_data, size_t p_size) {
+	return is_enabled() && store_piece(p_stage, p_name, p_data, Ref<FileAccess>(), p_size);
 }
 
 void WorldCache::store_file(const char *p_stage, const String &p_name, const String &p_path) {

@@ -2384,6 +2384,11 @@ class MockRocks extends Node3D:
 	var sizes := PackedFloat32Array()
 	var calls := 0
 	var widest := 0.0
+	var version := 0 # Bumped as RockField3D does when its stones are placed again.
+
+	func get_obstacles_version() -> int:
+		return version
+
 	func get_obstacles(rect: Rect2, min_size: float = 0.25) -> PackedVector4Array:
 		calls += 1
 		widest = maxf(widest, maxf(rect.size.x, rect.size.y))
@@ -2887,10 +2892,37 @@ func _rock_field_check() -> void:
 	var grass_same: bool = ga.size() > 1000 and ga == gb and gs[0].get_ring_blade_count() == gs[1].get_ring_blade_count()
 	res.append(["grass", ga.size(), gs[0].get_ring_blade_count(), grass_same, rocks.calls])
 	ok = ok and grass_same
+	# Fields on the same rocks share one list: a second sward there asks for nothing more, until the rocks are placed
+	# again.
+	var shared := []
+	for step in [1, 2]:
+		var before := rocks.calls
+		if step == 1:
+			var g := GrassField3D.new()
+			g.radius = 16.0
+			g.far_shell = false
+			g.rules = PlantSpecies.new()
+			add_child(g)
+			g.data_map = g.get_path_to(dm)
+			g.rock_field = g.get_path_to(rocks)
+			for i in 6:
+				g.update_at(Vector3(-20, 0, 25))
+				await get_tree().process_frame
+			ok = ok and _grass_blades(g) == gb and g.get_rock_chunk_count() == gs[1].get_rock_chunk_count()
+			g.free()
+		else:
+			rocks.version += 1
+			gs[1].rock_field = gs[1].get_path_to(rocks)
+			for i in 6:
+				gs[1].update_at(Vector3(-20, 0, 25))
+				await get_tree().process_frame
+		shared.append(rocks.calls - before)
+	ok = ok and shared[0] == 0 and shared[1] > 0 and _grass_blades(gs[1]) == gb
+	res.append(["shared list, calls of a second sward and after a change", shared[0], shared[1]])
 	for g in gs:
 		g.free()
 	rocks.free()
-	_check("rock_field: rocks fetched round each tile place exactly as the world-wide obstacles array (populated, streamed, litter drift, sward near and far rings)", ok, res)
+	_check("rock_field: rocks fetched round each tile place exactly as the world-wide obstacles array (populated, streamed, litter drift, sward near and far rings), and fields share them", ok, res)
 
 # A leaf's place in its kind's MultiMesh is its own while it lives: one that shifted would be drawn with a neighbour's
 # transform of the frame before, and its motion vector would point there.

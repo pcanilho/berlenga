@@ -5,15 +5,19 @@
 #   --by-need=0       every photon every frame (rendering/pathtracing/caustics_by_need off)
 #   --out=DIR         where the stills go
 #   --spp=N           path tracing samples (default 4)
+#   --shaders         the lawn is a ShaderMaterial, and a glass ball (ShaderMaterial, TRANSMISSION) and a refracting block
+#                     (StandardMaterial3D) stand at the pool: what a photon meets first decides whether its material runs
 #   --only=a,b        some of the shots: dry (no water within 300 m), edge (the pool's rim and the lawn), pool, moving (the
 #                     camera walks from the lawn to the pool, three stills on the way), cut (from the lawn straight to the
 #                     pool: 2 and 6 frames after), appears (the basin fills in view: 2, 18 and 40 frames after), sun
 #                     (the sun turns by 40 degrees over the pool: 2 and 20 frames after), far (the pond 90 m away)
-# BERLENGA_PT_LEAF_COUNT=N prints the photons sent and left out every N frames (RT_SUN_PHOTON_COUNT).
+# BERLENGA_PT_LEAF_COUNT=N prints the photons sent and left out every N frames (RT_SUN_PHOTON_COUNT), and how many of the
+# surfaces they met reported before their material ran (RT_SUN_PHOTON_HIT_COUNT).
 extends Node3D
 
 var out := ""
 var spp := 4
+var shaders := false
 var only: PackedStringArray = []
 var cam := Camera3D.new()
 var sun := DirectionalLight3D.new()
@@ -31,6 +35,8 @@ func _ready() -> void:
 			out = a.substr(6)
 		elif a.begins_with("--spp="):
 			spp = int(a.substr(6))
+		elif a == "--shaders":
+			shaders = true
 		elif a.begins_with("--only="):
 			only = a.substr(7).split(",")
 	_build()
@@ -84,6 +90,29 @@ func _lawn(holes: Array[Rect2], m: Material) -> void:
 	_box(Vector3(1600, 0.5, 400.0 - z), Vector3(0, -0.25, (400.0 + z) * 0.5), m)
 
 
+func _shader(code: String) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = Shader.new()
+	m.shader.code = "shader_type spatial;\n" + code
+	return m
+
+
+# --shaders: the lawn's material, and glass of both kinds at the pool's near edge.
+func _shader_lawn() -> ShaderMaterial:
+	var ball := MeshInstance3D.new()
+	ball.mesh = SphereMesh.new()
+	ball.material_override = _shader("void fragment() { ALBEDO = vec3(1.0); ROUGHNESS = 0.03; TRANSMISSION = 1.0; IOR = 1.5; }")
+	ball.position = Vector3(2.0, 0.7, 4.2)
+	add_child(ball)
+	var block := StandardMaterial3D.new()
+	block.refraction_enabled = true
+	block.refraction_scale = 0.05
+	block.roughness = 0.05
+	_box(Vector3(0.8, 0.8, 0.8), Vector3(0.2, 0.6, 4.2), block)
+	return _shader("varying vec3 at;\nvoid vertex() { at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }\n" +
+			"void fragment() { ALBEDO = vec3(0.35, 0.4, 0.25) * (0.8 + 0.2 * sin(at.x * 9.0) * sin(at.z * 9.0)); ROUGHNESS = 0.9; }")
+
+
 func _build() -> void:
 	var noise := FastNoiseLite.new()
 	noise.seed = 3
@@ -105,9 +134,10 @@ func _build() -> void:
 	water.transmission_ior = 1.33
 	water.transmission_attenuation_color = Color(0.6, 0.85, 0.9)
 	water.transmission_attenuation_distance = 4.0
-	var grass := StandardMaterial3D.new()
-	grass.albedo_color = Color(0.35, 0.4, 0.25)
-	grass.roughness = 0.9
+	var grass: Material = _shader_lawn() if shaders else StandardMaterial3D.new()
+	if grass is StandardMaterial3D:
+		grass.albedo_color = Color(0.35, 0.4, 0.25)
+		grass.roughness = 0.9
 	var tiles := StandardMaterial3D.new()
 	tiles.albedo_color = Color(0.75, 0.75, 0.72)
 	tiles.roughness = 0.8

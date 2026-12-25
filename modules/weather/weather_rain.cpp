@@ -23,6 +23,7 @@
 #include "weather_runoff_3d.h"
 
 #include "core/object/class_db.h"
+#include "scene/resources/empty_effect_maps.h"
 #include "servers/rendering/rendering_server.h"
 
 namespace {
@@ -376,6 +377,10 @@ void WeatherMap3D::_rain_upload() {
 	// A dry map stays the same update after update: uploaded only when it changes (a dirty check).
 	if (rain_texture.is_null() || rain_bytes != bytes) {
 		rain_bytes = bytes;
+		rain_lies = false;
+		for (int i = 0; i < n * n * 4 && !rain_lies; i++) {
+			rain_lies = w[i] != 0;
+		}
 		rain_image->set_data(n, n, false, Image::FORMAT_RGBAH, bytes);
 		if (rain_texture.is_null()) {
 			rain_texture = ImageTexture::create_from_image(rain_image);
@@ -392,6 +397,7 @@ void WeatherMap3D::_rain_upload() {
 	}
 	const Rect2 r = get_map_rect();
 	_set_global("weather_rain_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y), RSE::GLOBAL_VAR_TYPE_VEC4);
+	EmptyEffectMaps::publish(SNAME("weather_rain_lies"), true, rain_lies);
 	_set_global("weather_precip_phase", Vector4(cur_air_temperature, 0.0065f, cur_air_humidity, ground_height), RSE::GLOBAL_VAR_TYPE_VEC4);
 	_set_global("weather_warm_nose", Vector4(warm_nose_temperature, warm_nose_base, 0.0f, 0.0f), RSE::GLOBAL_VAR_TYPE_VEC4);
 }

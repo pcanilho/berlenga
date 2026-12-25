@@ -655,6 +655,7 @@ protected:
 		bool used_depth_first = false; // The opaque list holds a surface with GeometryInstanceSurfaceDataCache::depth_first.
 		bool used_stencil = false; // by any surface in the camera's lists
 		uint32_t color_splits = 0; // surfaces in the opaque list that share their pixels between two materials
+		uint32_t color_offers = 0; // Surfaces with a colour material, ready or not.
 		uint32_t color_wholes = 0; // those that instance_geometry_set_color_material()'s draws whole
 
 		struct ShadowPass {
@@ -759,6 +760,7 @@ protected:
 				uint32_t cull_bands : 4; // LOD bands of a culled MultiMesh draw: one indirect draw per LOD, lod_index the first
 				uint32_t cluster_bands : 4; // of those (or of a lone mesh's 1), how many from the first draw by clusters
 				uint32_t resolve_bits : 5; // a MultiMesh the visibility resolve shades: the bits its IDs give the triangle, 0: drawn
+				uint32_t joined_levels : 1; // the culled draw's commands name their levels in the surface's joined index array
 				uint32_t resolve_request : 1; // it could, once a worker has made its pipeline: drawn, and its draw asks for that
 			};
 			uint32_t value;
@@ -1021,6 +1023,7 @@ protected:
 				dirty_list_element(this) {}
 
 		virtual void _mark_dirty() override;
+		void update_multimesh_uniform_set(); // Its records, their instance state and its part's records (set 2).
 
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void reset_motion_vectors() override;
@@ -1841,6 +1844,8 @@ protected:
 	bool _mm_cull_visible_list(const RenderElementInfo &p_info, MultiMeshVisibleList &r_list) const;
 	// p_paged: the surface draws from its geometry pages (_pages_wanted()): one band, and no occlusion of whole records
 	// (the list must be final when the page traversal reads it; the task stage tests each cluster against the pyramid).
+	void *_mm_cull_drawn_surface(const GeometryInstanceSurfaceDataCache *p_surface) const;
+	bool _mm_cull_joins_levels(const GeometryInstanceSurfaceDataCache *p_surface) const;
 	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_job, uint32_t &r_band_levels, bool p_paged = false);
 	bool _mm_clusters_allowed(const GeometryInstanceSurfaceDataCache *p_surface) const;
 	// Step 5: the element's cluster job (1 + index, 0: none), for a mesh with clusters drawn at full detail.

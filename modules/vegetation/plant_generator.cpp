@@ -8870,9 +8870,10 @@ String PlantGenerator::shader_common_code() {
 	code += VegetationFire::WIND_CODE;
 	code += R"(
 global uniform sampler2D weather_state_map;
+global uniform bool weather_wet_lies;
 
 float weather_wetness_at(vec3 p_world_pos) {
-	if (weather_map_rect.z <= 0.0) {
+	if (weather_map_rect.z <= 0.0 || !weather_wet_lies) {
 		return 0.0;
 	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
@@ -8999,6 +9000,10 @@ void set_prime_mesh_stats(const Variant &p_value) {
 			}
 		} break;
 		case Variant::OBJECT: {
+			if (const Biome *biome = Object::cast_to<Biome>(p_value.get_validated_object())) {
+				set_prime_mesh_stats(biome->get_listed_species()); // A stand of TreeGenerator's.
+				return;
+			}
 			const PlantSpecies *sp = Object::cast_to<PlantSpecies>(p_value.get_validated_object());
 			if (sp && !sp->get_meshes().is_empty()) {
 				VegetationField3D::prime_mesh_stats(sp->get_meshes()[0]);

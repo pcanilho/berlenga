@@ -2992,7 +2992,7 @@ bool RenderingDeviceDriverVulkan::buffer_set_texel_format(BufferID p_buffer, Dat
 	BufferInfo *buf_info = (BufferInfo *)p_buffer.id;
 
 	DEV_ASSERT(!buf_info->vk_view);
-	DEV_ASSERT(buf_info->shared == nullptr); // Texel buffers are never ranges of a shared buffer.
+	DEV_ASSERT(buf_info->shared == nullptr && !buf_info->part); // Texel buffers are never ranges of another.
 
 	VkBufferViewCreateInfo view_create_info = {};
 	view_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO;
@@ -3024,6 +3024,10 @@ void RenderingDeviceDriverVulkan::buffer_free(BufferID p_buffer) {
 		}
 	}
 #endif
+	if (buf_info->part) {
+		VersatileResource::free(resources_allocator, buf_info);
+		return;
+	}
 	if (buf_info->shared != nullptr) {
 		_shared_buffer_range_free(buf_info);
 		VersatileResource::free(resources_allocator, buf_info);
@@ -3089,6 +3093,28 @@ String RenderingDeviceDriverVulkan::buffer_describe_device_address(uint64_t p_ad
 #else
 	return String();
 #endif
+}
+
+RDD::BufferID RenderingDeviceDriverVulkan::buffer_create_range(BufferID p_buffer, uint64_t p_offset, uint64_t p_size) {
+	const BufferInfo *whole = (const BufferInfo *)p_buffer.id;
+	ERR_FAIL_COND_V(whole->is_dynamic() || whole->part, BufferID());
+	ERR_FAIL_COND_V(p_offset % BUFFER_RANGE_ALIGNMENT != 0 || p_size == 0 || p_offset + p_size > whole->size, BufferID());
+
+	BufferInfo *buf_info = VersatileResource::allocate<BufferInfo>(resources_allocator);
+	buf_info->vk_buffer = whole->vk_buffer;
+	buf_info->offset = whole->offset + p_offset;
+	// As _buffer_create() rounds a size up: a shader reading 16-bit indices in pairs reads the last one's whole word.
+	buf_info->size = MIN(STEPIFY(p_size, uint64_t(16)), whole->size - p_offset);
+	buf_info->allocation.size = buf_info->size;
+	buf_info->part = true;
+	if (whole->device_address != 0) {
+		buf_info->device_address = whole->device_address + p_offset;
+#ifdef DEBUG_ENABLED
+		// The part at offset 0 takes the whole buffer's entry: an address names the part it falls in.
+		_addressed_buffer_add(buf_info->device_address, buf_info->size);
+#endif
+	}
+	return BufferID(buf_info);
 }
 
 uint64_t RenderingDeviceDriverVulkan::buffer_get_allocation_size(BufferID p_buffer) {
@@ -10912,7 +10938,7 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 				}
 			}
 #endif
-			if (buf_info->shared == nullptr) {
+			if (buf_info->shared == nullptr && !buf_info->part) {
 				_set_object_name(VK_OBJECT_TYPE_BUFFER, (uint64_t)buf_info->vk_buffer, p_name);
 			}
 			if (buf_info->vk_view) {
@@ -11249,6 +11275,10 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return buffer_device_address_support;
 		case SUPPORTS_DRAW_INDIRECT_COUNT:
 			return draw_indirect_count_support;
+		case SUPPORTS_BUFFER_RANGES:
+			return true;
+		case SUPPORTS_MULTI_DRAW_INDIRECT:
+			return physical_device_features.multiDrawIndirect;
 		case SUPPORTS_BUFFER_INT64_ATOMICS:
 			return buffer_int64_atomics_support;
 		case SUPPORTS_RASTER_SETS_IN_COMPUTE:

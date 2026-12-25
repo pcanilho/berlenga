@@ -4412,6 +4412,10 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_SUN_PROBES,
 	RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT,
 	RT_LEAF_COUNT_SUN_PHOTONS_WET,
+	RT_LEAF_COUNT_MOTION_HITS,
+	RT_LEAF_COUNT_MOTION_LOOKUPS,
+	RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY = 28, // 16 to 27: counters of changes not joined yet.
+	RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4434,6 +4438,13 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 		print_line(vformat("RT_SUN_PHOTON_COUNT sent from the sun to look for water %d (%d of them probes), left out %d (%.1f%%), entered water %d",
 				photons, c[RT_LEAF_COUNT_SUN_PROBES], c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT],
 				100.0 * c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] / (double(photons) + double(c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT])), c[RT_LEAF_COUNT_SUN_PHOTONS_WET]));
+	}
+	print_line(vformat("RT_HIT_MOTION_COUNT hits that ask where their point was last frame %d, times it was worked out %d (%.2f a hit)",
+			c[RT_LEAF_COUNT_MOTION_HITS], c[RT_LEAF_COUNT_MOTION_LOOKUPS], c[RT_LEAF_COUNT_MOTION_LOOKUPS] / MAX(1.0, double(c[RT_LEAF_COUNT_MOTION_HITS]))));
+	const double photon_hits = double(c[RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY]) + double(c[RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE]);
+	if (photon_hits > 0.0) {
+		print_line(vformat("RT_SUN_PHOTON_HIT_COUNT surfaces the photons met %d, reported before their material ran %d (%.1f%%)", uint64_t(photon_hits), c[RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY],
+				100.0 * c[RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY] / photon_hits));
 	}
 	if (SceneShaderRaytracing::rt_shared_hit_lighting()) {
 		const double lit = MAX(1.0, double(c[RT_LEAF_COUNT_SHARED_LIGHT]) + double(c[RT_LEAF_COUNT_WHOLE_LIGHT]));
@@ -11221,6 +11232,12 @@ uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data
 	}
 	if (local_lights_seen_usec == 0 || now - MIN(local_lights_seen_usec, now) > RTVolumes::ELISION_WINDOW_USEC) {
 		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS;
+	}
+	// Blended surfaces, as the last frames' acceleration structures held them: the first one to come is traced from its
+	// second frame, as a fire is.
+	const bool layers_lately = blended_layers_seen_usec != 0 && now - MIN(blended_layers_seen_usec, now) <= RTVolumes::ELISION_WINDOW_USEC;
+	if (!layers_lately && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/blended_layer_elision")) {
+		flags |= SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS;
 	}
 	// Skin comes with hair, so the two share a bit.
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/subsurface_scattering") && _materials_scatter_below_surface()) {
@@ -19876,6 +19893,10 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	SceneShaderRaytracing::get_singleton()->finalize_custom_shaders();
 
 	state->transparent_instance_count = tlas_transparent_instances.blass.size() + (state->persistent && state->persistent->active ? state->persistent->active_transparent : 0);
+	if (state->transparent_instance_count > 0) {
+		blended_layers_seen_usec = MAX(OS::get_singleton()->get_ticks_usec(), uint64_t(1));
+	}
+	perf_feature_set(PERF_RT_BLENDED_INSTANCES, state->transparent_instance_count);
 
 	if (p_render_data->environment.is_valid() &&
 			RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_debug_mode(p_render_data->environment) == SceneShaderRaytracing::RT_DEBUG_DYNAMIC_GEOMETRY) {
@@ -21472,7 +21493,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				}
 			}
 			RID contact_rd = contact_tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(contact_tex) : RID();
-			const bool has_contact = has_weather && contact_rd.is_valid() && crect.z > 0.0f;
+			const Variant contact_lies = ms->global_shader_parameter_get_internal(SNAME("weather_contact_lies"));
+			const bool has_contact = has_weather && (contact_lies.get_type() != Variant::BOOL || bool(contact_lies)) && contact_rd.is_valid() && crect.z > 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CONTACT_WET_MAP] = has_contact ? float(bindless_block->add_texture(contact_rd)) : 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CONTACT_WET_X] = crect.x;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CONTACT_WET_Z] = crect.y;
@@ -21694,7 +21716,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				}
 			}
 			RID snow_rd = snow_tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(snow_tex) : RID();
-			const bool has_snow = snow_rd.is_valid() && rect.z > 0.0f && rect.w > 0.0f;
+			// Both tiers bare (EmptyEffectMaps): no snowpack, as snow_cover_at() takes it.
+			const Variant near_lies = ms->global_shader_parameter_get_internal(SNAME("snow_near_lies"));
+			const Variant world_lies = ms->global_shader_parameter_get_internal(SNAME("snow_world_lies"));
+			const bool bare = near_lies.get_type() == Variant::BOOL && !bool(near_lies) && world_lies.get_type() == Variant::BOOL && !bool(world_lies);
+			const bool has_snow = snow_rd.is_valid() && !bare && rect.z > 0.0f && rect.w > 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_MAP] = has_snow ? float(bindless_block->add_texture(snow_rd)) : 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_RECT_X] = rect.x;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_RECT_Y] = rect.y;
@@ -21735,7 +21761,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 				}
 			}
 			RID world_rd = world_tex.is_valid() ? RendererRD::TextureStorage::get_singleton()->texture_get_rd_texture(world_tex) : RID();
-			const bool has_world = world_rd.is_valid() && wrect.z > 0.0f && wrect.w > 0.0f;
+			const bool has_world = world_rd.is_valid() && !bare && wrect.z > 0.0f && wrect.w > 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_MAP] = has_world ? float(bindless_block->add_texture(world_rd)) : 0.0f;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_X] = wrect.x;
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SNOW_WORLD_RECT_Y] = wrect.y;

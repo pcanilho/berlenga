@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "water_fft_rows.h"
+
 #include "core/math/vector2.h"
 #include "core/math/vector3.h"
 #include "core/math/vector4.h"
@@ -70,7 +72,7 @@ public:
 	RID shader_spectrum_init, pipeline_spectrum_init;
 	RID shader_spectrum_evolve, pipeline_spectrum_evolve;
 	RID shader_fft, pipeline_fft;
-	RID shader_fft_rows, pipeline_fft_rows; // the whole FFT of a line in shared memory (water_fft_rows.glsl)
+	WaterFFTRows fft_rows, fft_rows_sw; // a line's whole FFT in shared memory: the sea's grid, the surface waves'
 	RID buf_fft_rows_params, buf_fft_cols_params, uset_fft_rows, uset_fft_cols;
 	// Blit-to-texture: the only new shader shape in this module -- writes a
 	// storage buffer's contents into a real RD image2D (R32_SFLOAT), which

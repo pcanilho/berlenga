@@ -72,6 +72,7 @@ launch. A setting can be right in the meadow and cost the frame twice over down 
 | `cull_records_coarser` of `cull_records_drawn` | a fifth in a meadow | a few in a hundred: only a job shared by cascades still sorts its copies by level |
 | `cull_records_occluded`, `cull_records_unmarked` of `cull_records_prepass` | what the colour pass leaves out, by the depth over a plant's box and by the prepass's pixels (the visible-record filter). A run that skips drawing has no depth: 0, and marks that mean nothing | 0 |
 | `motion_copies_one_call` of `motion_copies` | the grass and the ground's plants, 9 in 10 copies of a meadow; not tree leaves, whose shader gives no `PREVIOUS_VERTEX` | 0: `vertex()` runs twice for every moving plant |
+| `effect_maps_empty` of `effect_maps` | most on a dry day without snow; none in a wet winter | 0 on a dry summer day: every material reads rain, frost and snow that are not there |
 | `gated_surfaces_off` of `gated_surfaces` | most, where wet, snowy or shored ground is in part of the view only | 0 |
 | `sky_frames_rested` of `sky_frames_total` (over the timed frames) | half | 0 |
 | `sky_frames_hidden_skipped` of `sky_frames_hidden_due` (over the timed frames) | all. Both can be 0 in a short run: 64 of every 320 frames draw the hidden sky too | 0 of some |
@@ -93,7 +94,7 @@ launch. A setting can be right in the meadow and cost the frame twice over down 
 | `ground_draws_page`, `ground_draws_split` of `ground_draws` | together nearly all, and no split with `always_pages` | both 0: the full ground shader draws everything |
 | `ground_served_percent` | above 90 | low: ground pixels find no baked page |
 | `ground_pages_percent` | 99 or 100 with `always_pages`, raster | lower: ground pixels run the full material |
-| `normals_surfaces_color` | with ambient occlusion, reflections or GI on, raster: near `ground_draws_page` (only what is in view counts) | 0: the depth pass that writes normals runs the full ground shader |
+| `normals_surfaces_color` of `normals_surfaces_offered` | with ambient occlusion, reflections or GI on, raster: equal (both 0 without them) | 0: the depth pass that writes normals runs the full ground shader |
 | `ground_pages_baked_total`, `ground_page_bursts_total` | walking: at most 3 bakes a frame, hardly any burst frames | bursts in most frames: the view asks for more than the cache holds, or `steady_bake_budget` is 0 |
 | `cloud_bakes_drawn` of `cloud_bakes` | equal | below: the sun is very low, or the clouds are drawn again at every sample |
 | `cloud_bake_us` | the workers' time on the clouds' shadow maps and light grid over the timed frames; falls with the frame rate, as rounds go by the clock | |

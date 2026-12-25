@@ -4092,6 +4092,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
 	GLOBAL_DEF("rendering/gpu_driven/visible_record_filter", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_lod", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_joined_draws", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_visibility_range", true);
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_coherence_hints", true);
@@ -4104,6 +4105,8 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/cheap_camera_hits", true);
 	GLOBAL_DEF("rendering/pathtracing/diffuse_hit_groups", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shared_hit_lighting", false);
+	GLOBAL_DEF_RST("rendering/pathtracing/hit_motion_once", true);
+	GLOBAL_DEF("rendering/pathtracing/blended_layer_elision", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/bounce_ray_rate", PROPERTY_HINT_RANGE, "0.125,1,0.015625"), 1.0);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
@@ -4175,6 +4178,7 @@ void RenderingServer::init() {
 	// Visibility-range fades of opaque surfaces drawn dithered in the opaque passes (Forward+), not blended.
 	GLOBAL_DEF("rendering/visibility_range/dithered_fade", true);
 	GLOBAL_DEF("rendering/shading/region_gates", true);
+	GLOBAL_DEF("rendering/shading/skip_empty_effect_maps", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels", PROPERTY_HINT_RANGE, "0,8,0.01,or_greater"), 0.25);
 	GLOBAL_DEF("rendering/mesh_lod/lod_change/shader_dropped_triangles", true);

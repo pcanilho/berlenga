@@ -231,6 +231,14 @@
 			"cull_records_drawn/cull_records": "<=0.7"
 		}
 	},
+	"rendering/gpu_driven/multimesh_joined_draws": {
+		"meadow_raster": {
+			"cull_level_draws_joined/cull_level_draws": 0.85
+		},
+		"valley_raster": {
+			"cull_level_draws_joined/cull_level_draws": 0.85
+		}
+	},
 	"rendering/gpu_driven/multimesh_lod": {
 		"meadow_raster": {
 			"cull_records_coarser/cull_records_drawn": 0.1
@@ -458,6 +466,9 @@
 	"rendering/pathtracing/back_lighting": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/blended_layer_elision": {
+		"uncounted": "on while rt_blended_instances is 0; the variant's flags (PT_DISPATCH, bit 14) say what was traced"
+	},
 	"rendering/pathtracing/bone_part_merge": {
 		"uncounted": "BERLENGA_BONE_PARTS_STATS"
 	},
@@ -524,6 +535,9 @@
 	},
 	"rendering/pathtracing/hair": {
 		"picture": "part of the picture"
+	},
+	"rendering/pathtracing/hit_motion_once": {
+		"uncounted": "compiled into every hit shader: BERLENGA_PT_LEAF_COUNT prints RT_HIT_MOTION_COUNT"
 	},
 	"rendering/pathtracing/ignore_raster_only_discards": {
 		"valley_pt": {
@@ -854,6 +868,16 @@
 			"gated_surfaces_off/gated_surfaces": 0.5
 		}
 	},
+	"rendering/shading/skip_empty_effect_maps": {
+		"valley_raster": {
+			"effect_maps": 5,
+			"effect_maps_empty/effect_maps": 0.5
+		},
+		"valley_pt": {
+			"effect_maps": 5,
+			"effect_maps_empty/effect_maps": 0.5
+		}
+	},
 	"rendering/streaming/mesh_levels": {
 		"uncounted": "Mobile: levels held of levels there are"
 	},
@@ -874,8 +898,11 @@
 	},
 	"rendering/terrain/virtual_texture/always_pages": {
 		"valley_raster": {
-			"ground_pages_percent": 99,
-			"normals_surfaces_color": 10
+			"ground_pages_percent": 99
+		},
+		"valley_ssao": {
+			"normals_surfaces_offered": 10,
+			"normals_surfaces_color/normals_surfaces_offered": 1
 		},
 		"none": {
 			"valley_pt": "raster only"

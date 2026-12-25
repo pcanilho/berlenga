@@ -412,6 +412,16 @@ bool RenderForwardMobile::_mm_cull_worth_job(const GeometryInstanceForwardMobile
 	return triangles >= uint64_t(MAX(GLOBAL_GET_CACHED(int, "rendering/gpu_driven/multimesh_culling_min_triangles"), 1));
 }
 
+// The surface whose levels a culled draw's commands count: a shadow view has its own.
+void *RenderForwardMobile::_mm_cull_drawn_surface(const GeometryInstanceSurfaceDataCache *p_surface) const {
+	return mm_cull.view_shadow && p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;
+}
+
+// Whether the surface's commands name their levels in its joined index array.
+bool RenderForwardMobile::_mm_cull_joins_levels(const GeometryInstanceSurfaceDataCache *p_surface) const {
+	return RendererRD::MeshStorage::get_singleton()->mesh_surface_has_joined_levels(_mm_cull_drawn_surface(p_surface)) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_joined_draws");
+}
+
 uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_levels) {
 	MultiMeshCull &c = mm_cull;
 	if (!c.view_valid) {
@@ -433,7 +443,7 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	const bool ranges = _mm_cull_record_ranges(inst);
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	// A shadow view draws the shadow mesh, with its own LODs (_fill_render_list(), _render_list_template()).
-	void *draw_surface = c.view_shadow && p_surface->surface_shadow ? p_surface->surface_shadow : p_surface->surface;
+	void *draw_surface = _mm_cull_drawn_surface(p_surface);
 	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(draw_surface, p_lod_index);
 	if (index_count == 0) {
 		return 0; // Not indexed.
@@ -632,10 +642,12 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 	if (job.assembly[3] >> 8) {
 		c.part_groups_needed += (uint64_t(job.count) * part_count + 63) / 64 + bands;
 	}
+	const bool joined_levels = _mm_cull_joins_levels(p_surface);
 	for (uint32_t b = 0; b < bands; b++) {
-		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(draw_surface, _mm_band_lod(p_lod_index, job.assembly[2], b)));
+		const uint32_t level = _mm_band_lod(p_lod_index, job.assembly[2], b);
+		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(draw_surface, level));
 		c.commands.push_back(0); // instance count, from the band's counter (MODE_FILL)
-		c.commands.push_back(0);
+		c.commands.push_back(joined_levels ? mesh_storage->mesh_surface_get_joined_first_index(draw_surface, level) : 0);
 		c.commands.push_back(0);
 		c.commands.push_back(b * job.count * MAX(part_count, 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);

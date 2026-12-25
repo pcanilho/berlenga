@@ -138,6 +138,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_HEIGHT_FIELD_WHOLE, // Of those, with all that stands still in it, not only what moves over a kept layer.
 	PERF_HEIGHT_FIELD_KTRIS, // Thousands of triangles sent for them, over the run.
 	PERF_SHELTER_IDLE, // Updates of RainFall3D and SnowFall3D that left theirs alone, nothing falling, over the run.
+	PERF_SNOW_FALL_ASLEEP, // Updates of SnowFall3D that ended there, no snow in the air, over the run,
+	PERF_SNOW_COVER_ASLEEP, // and of SnowCover3D that left out what only snow and ice read.
 	// Both.
 	PERF_ASYNC_GROUPS, // Pass groups run on an async compute queue, over the run.
 	PERF_ASYNC_BESIDE, // Main queue commands recorded beside them, over the run: none means no overlap.
@@ -203,6 +205,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CUTOUT_SURFACES_SKIPPED, // Of those, drawn in the colour pass without testing the cut again.
 	PERF_GATED_SURFACES, // Opaque surfaces whose shader has an effect with regions (shader_set_region_gate()).
 	PERF_GATED_SURFACES_OFF, // Of those, drawn with at least one such effect left out.
+	PERF_NORMALS_SURFACES_OFFERED, // Surfaces with a colour material (the ground) in the depth pass that writes normals.
 	PERF_NORMALS_SURFACES_COLOR, // Surfaces that the depth pass writing normals draws with their colour material (the ground from its pages).
 	PERF_CULL_RECORDS_PREPASS, // cull_records_drawn as the depth prepass had it: the colour pass draws fewer. 0: not culled again for it.
 	PERF_CULL_JOBS_RUN, // Culling jobs run for the frame, one again for each of its culls (two-phase prepass, colour pass).
@@ -258,8 +261,13 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_MATERIAL_FEATURES, // The RT_MATERIAL_FEATURE_* bits of the last trace.
 	PERF_RT_OMM_TWO_STATE, // The hit shaders were built to read micromaps two-state on indirect rays.
 	PERF_RT_SKY_AFTER_TRACE, // The sky was drawn after the trace and composited.
+	PERF_EFFECT_MAPS, // Weather, snow and mud maps published to the materials,
+	PERF_EFFECT_MAPS_EMPTY, // and those with nothing on them, which the materials skip.
 	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
 	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
+	PERF_RT_BLENDED_INSTANCES, // Instances with a blended surface in the last acceleration structure: 0 lets the path tracer leave their code out.
+	PERF_CULL_LEVEL_DRAWS, // Indirect draws of culled MultiMeshes that draw several levels of detail in a pass, one a level,
+	PERF_CULL_LEVEL_DRAWS_JOINED, // and those of them sent in one call with their MultiMesh's others.
 	PERF_FEATURE_MAX,
 };
 
@@ -442,6 +450,8 @@ inline Dictionary perf_features_get() {
 		"height_field_whole",
 		"height_field_ktris",
 		"shelter_idle",
+		"snow_fall_asleep",
+		"snow_cover_asleep",
 		"async_groups",
 		"async_beside",
 		"async_early",
@@ -504,6 +514,7 @@ inline Dictionary perf_features_get() {
 		"cutout_surfaces_skipped",
 		"gated_surfaces",
 		"gated_surfaces_off",
+		"normals_surfaces_offered",
 		"normals_surfaces_color",
 		"cull_records_prepass",
 		"cull_jobs_run",
@@ -559,8 +570,13 @@ inline Dictionary perf_features_get() {
 		"rt_material_features",
 		"rt_omm_two_state",
 		"rt_sky_after_trace",
+		"effect_maps",
+		"effect_maps_empty",
 		"rt_capture_draws",
 		"rt_capture_calls",
+		"rt_blended_instances",
+		"cull_level_draws",
+		"cull_level_draws_joined",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

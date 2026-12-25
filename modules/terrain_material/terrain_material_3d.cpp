@@ -548,6 +548,9 @@ uniform vec4 tm_tundra_cover_color : source_color = vec4(0.33, 0.31, 0.22, 1.0);
 		// wherever the cover is above zero (it is a product with the depth read here, or a crown's load).
 		c += R"(
 bool tm_snow_here(vec3 p) {
+	if (!snow_near_lies && !snow_world_lies) {
+		return false;
+	}
 	if (snow_world_rect.z > 0.0) {
 		vec2 wuv = (p.xz - snow_world_rect.xy) / snow_world_rect.zw;
 		if (all(greaterThanEqual(wuv, vec2(0.0))) && all(lessThanEqual(wuv, vec2(1.0))) && snow_map_bspline(snow_world_map, wuv).r > 0.0) {

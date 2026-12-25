@@ -80,7 +80,8 @@ public:
 	static bool load(const char *p_stage, const String &p_name, uint8_t *r_data, size_t p_size);
 	// The same for a piece of any length.
 	static bool load_any(const char *p_stage, const String &p_name, Vector<uint8_t> &r_data);
-	static void store(const char *p_stage, const String &p_name, const uint8_t *p_data, size_t p_size);
+	// Whether the piece was written: not with the cache off, for a piece no load would take, or on a full disk.
+	static bool store(const char *p_stage, const String &p_name, const uint8_t *p_data, size_t p_size);
 	// The same between a piece and a file at p_path, in steps of a megabyte: for pieces that a resource file holds, which
 	// are as large as the plants of a scene. An empty piece counts as missing.
 	static bool load_to_file(const char *p_stage, const String &p_name, const String &p_path);

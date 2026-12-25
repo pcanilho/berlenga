@@ -151,7 +151,7 @@ private:
 	Rect2 biome_map_rect;
 	int biome_channel = -1;
 	PackedVector4Array obstacles;
-	VegetationObstacles obstacle_grid;
+	VegetationObstacles obstacle_grid; // obstacles, and the rock_field's stones fetched so far (its rocks, set under rock_lock).
 	// A RockField3D whose stones the plants keep out of, fetched round each tile as it is placed (get_obstacles), in
 	// place of (or as well as) the obstacles array: no world-wide list of every stone.
 	NodePath rock_field;
@@ -162,9 +162,7 @@ private:
 	bool flower_drifts = true;
 	float rock_obstacle_min = 0.25f; // The smallest stone (its size) the plants keep out of.
 	float rock_footprint_max = 32.0f; // The widest stone footprint expected: tiles fetch rocks this far past their reach.
-	VegetationRockCache rock_cache;
-	VegetationObstacles rock_grid; // obstacles and every fetched stone, for get_litter_drift_at (under rock_lock).
-	mutable RWLock rock_lock;
+	mutable RWLock rock_lock; // obstacle_grid, which get_litter_drift_at reads on any thread.
 	Object *_get_rock_field() const;
 	Array paths; // Worn paths (VegetationPaths): Dictionaries of points, width, passes a year.
 	VegetationPaths path_grid; // paths and the world's game trails.
@@ -512,8 +510,10 @@ private:
 	bool _place_run(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks, PlaceRun &r_run, uint64_t p_deadline_usec) const;
 	// Main thread: the rock_field's stones (and the obstacles array's) within reach of placements in p_core, into
 	// r_grid. False without a rock_field.
+	Ref<VegetationRocks> _rock_store(Object *p_rocks);
 	bool _rocks_ready(const PlaceSetup &p_setup, const Rect2 &p_core); // Whether _rocks_for() answers without the frame waiting.
-	bool _rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid);
+	// p_share: the store itself, for a caller that places here and now; else a copy of the stones near, for a worker.
+	bool _rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, bool p_share, VegetationObstacles &r_grid);
 	// Draw blocks (raster): a streamed tile's records join one MultiMesh per species, variant and form for a block of
 	// draw_block_size metres, which the GPU culls, LODs and fades per record (docs/ideas/gpu-driven-plants.md,
 	// "Draw blocks"). r_blocks takes the tile's share (none passed: cells as before).
@@ -1245,7 +1245,7 @@ public:
 	bool is_climate_bare() const { return climate_bare; }
 	void set_rock_footprint_max(float p_radius);
 	float get_rock_footprint_max() const { return rock_footprint_max; }
-	int get_rock_chunk_count() const { return rock_cache.chunks.size(); }
+	int get_rock_chunk_count() const { return obstacle_grid.rocks.is_valid() ? obstacle_grid.rocks->get_chunk_count() : 0; }
 	void set_stone_tops(const PackedVector4Array &p_tops);
 	PackedVector4Array get_stone_tops() const { return stone_tops; }
 	void set_stone_top_normals(const PackedVector3Array &p_normals);

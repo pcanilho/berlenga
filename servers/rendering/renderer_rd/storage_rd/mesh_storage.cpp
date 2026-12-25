@@ -98,6 +98,9 @@ void MeshStorage::_mesh_name_buffers(Mesh *p_mesh, uint32_t p_surface) {
 			: p_mesh->path;
 	_mesh_name_surface_buffers(label, s->vertex_buffer, s->attribute_buffer, s->skin_buffer, s->index_buffer, s->blend_shape_buffer);
 	const String suffix = " [" + label + "]";
+	if (s->joined_index_buffer.is_valid()) {
+		RD::get_singleton()->set_resource_name(s->joined_index_buffer, "Mesh index, all levels" + suffix);
+	}
 	for (uint32_t i = 0; i < s->lod_count; i++) {
 		if (s->lods[i].index_buffer.is_valid()) {
 			RD::get_singleton()->set_resource_name(s->lods[i].index_buffer, "Mesh LOD index" + suffix);
@@ -2084,6 +2087,51 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	_cluster_builds_submit();
 }
 
+// The full mesh's index buffer and array and every level's, from index_count and lods[].index_count. Where the device
+// can, they are parts of one buffer (Surface::joined_index_buffer).
+void MeshStorage::_surface_create_index_buffers(Mesh::Surface *p_surface, RD::IndexBufferFormat p_format, const Vector<uint8_t> &p_indices, const LocalVector<Vector<uint8_t>> &p_lod_indices, BitField<RD::BufferCreationBits> p_flags) {
+	RD *rd = RD::get_singleton();
+	const uint32_t index_size = p_format == RD::INDEX_BUFFER_FORMAT_UINT16 ? 2 : 4;
+	const uint32_t lod_count = MIN(p_surface->lod_count, p_lod_indices.size());
+
+	// In indices, not bytes: a shadow mesh with the same levels has its own at the same places, whatever its format.
+	const uint64_t alignment = RD::BUFFER_RANGE_ALIGNMENT / sizeof(uint16_t);
+	uint64_t joined_count = p_surface->index_count;
+	bool join = lod_count > 0 && rd->has_feature(RD::SUPPORTS_BUFFER_RANGES);
+	for (uint32_t i = 0; i < lod_count; i++) {
+		joined_count = (joined_count + alignment - 1) / alignment * alignment;
+		p_surface->lods[i].joined_first_index = joined_count;
+		joined_count += p_surface->lods[i].index_count;
+		join = join && !p_lod_indices[i].is_empty();
+	}
+	if (join && joined_count * index_size <= UINT32_MAX) {
+		Vector<uint8_t> joined;
+		joined.resize_initialized(joined_count * index_size);
+		uint8_t *w = joined.ptrw();
+		memcpy(w, p_indices.ptr(), p_indices.size());
+		for (uint32_t i = 0; i < lod_count; i++) {
+			memcpy(w + uint64_t(p_surface->lods[i].joined_first_index) * index_size, p_lod_indices[i].ptr(), p_lod_indices[i].size());
+		}
+		p_surface->joined_index_buffer = rd->index_buffer_create(joined_count, p_format, joined, false, p_flags);
+	}
+	if (p_surface->joined_index_buffer.is_valid()) {
+		p_surface->joined_index_array = rd->index_array_create(p_surface->joined_index_buffer, 0, joined_count);
+		p_surface->index_buffer = rd->index_buffer_create_range(p_surface->joined_index_buffer, 0, p_surface->index_count);
+	} else {
+		p_surface->index_buffer = rd->index_buffer_create(p_surface->index_count, p_format, p_indices, false, p_flags);
+	}
+	p_surface->index_array = rd->index_array_create(p_surface->index_buffer, 0, p_surface->index_count);
+	for (uint32_t i = 0; i < lod_count; i++) {
+		Mesh::Surface::LOD &lod = p_surface->lods[i];
+		if (p_surface->joined_index_buffer.is_valid()) {
+			lod.index_buffer = rd->index_buffer_create_range(p_surface->joined_index_buffer, lod.joined_first_index, lod.index_count);
+		} else {
+			lod.index_buffer = rd->index_buffer_create(lod.index_count, p_format, p_lod_indices[i], false, p_flags);
+		}
+		lod.index_array = rd->index_array_create(lod.index_buffer, 0, lod.index_count);
+	}
+}
+
 void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
@@ -2265,10 +2313,8 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	if (new_surface.index_count && !s->levels) {
 		bool is_index_16 = new_surface.vertex_count <= 65536 && new_surface.vertex_count > 0;
 
-		s->index_buffer = RD::get_singleton()->index_buffer_create(new_surface.index_count, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, new_surface.index_data, false, requested_storage_flag);
 		s->index_buffer_size = new_surface.index_data.size();
 		s->index_count = new_surface.index_count;
-		s->index_array = RD::get_singleton()->index_array_create(s->index_buffer, 0, s->index_count);
 		if (mesh->rt_bone_parts && new_surface.skin_data.size() && new_surface.primitive == RSE::PRIMITIVE_TRIANGLES) {
 			const bool eight = new_surface.format & RSE::ARRAY_FLAG_USE_8_BONE_WEIGHTS;
 			Vector<uint8_t> parted;
@@ -2277,6 +2323,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 				s->rt_bone_part_index_buffer = RD::get_singleton()->index_buffer_create(new_surface.index_count, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, parted, false, requested_storage_flag);
 			}
 		}
+		LocalVector<Vector<uint8_t>> lod_indices;
 		if (new_surface.lods.size()) {
 			s->lods = memnew_arr(Mesh::Surface::LOD, new_surface.lods.size());
 			s->lod_count = new_surface.lods.size();
@@ -2284,15 +2331,15 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 
 			for (int i = 0; i < new_surface.lods.size(); i++) {
 				uint32_t indices = new_surface.lods[i].index_data.size() / (is_index_16 ? 2 : 4);
-				s->lods[i].index_buffer = RD::get_singleton()->index_buffer_create(indices, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, new_surface.lods[i].index_data, false, requested_storage_flag);
 				s->lods[i].index_buffer_size = new_surface.lods[i].index_data.size();
-				s->lods[i].index_array = RD::get_singleton()->index_array_create(s->lods[i].index_buffer, 0, indices);
 				s->lods[i].edge_length = new_surface.lods[i].edge_length;
 				s->lods[i].index_count = indices;
 				s->lods[i].matches_base = new_surface.lods[i].index_data == new_surface.index_data;
 				s->lods[i].draws_nothing = new_surface.primitive == RSE::PRIMITIVE_TRIANGLES && _lod_draws_nothing(new_surface.lods[i].index_data, is_index_16);
+				lod_indices.push_back(new_surface.lods[i].index_data);
 			}
 		}
+		_surface_create_index_buffers(s, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, new_surface.index_data, lod_indices, requested_storage_flag);
 	}
 
 	ERR_FAIL_COND_MSG(!new_surface.index_count && !new_surface.vertex_count, "Meshes must contain a vertex array, an index array, or both");
@@ -2483,6 +2530,9 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 		}
 		memdelete_arr(s.lods);
 	}
+	if (s.joined_index_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(s.joined_index_buffer); // After its parts.
+	}
 
 	if (s.blend_shape_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.blend_shape_buffer);
@@ -2598,6 +2648,7 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 	const uint8_t *r = p_data.ptr();
 
 	_recent_drop(mesh->surfaces[p_surface]);
+	mesh->surfaces[p_surface]->joined_index_edited = true;
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->index_buffer, p_offset, data_size, r);
 	_meshlets_drop(mesh->surfaces[p_surface]); // The bounds and meshlets no longer match; the surface keeps the vertex path.
 	_surface_free_clusters(*mesh->surfaces[p_surface]); // Nor do the clusters: the surface draws whole from now on.
@@ -2662,6 +2713,7 @@ RID MeshStorage::mesh_surface_get_index_buffer_rd_rid(RID p_mesh, int p_surface)
 	ERR_FAIL_COND_V(!const_cast<MeshStorage *>(this)->_levels_leave(mesh, p_surface), RID());
 	const_cast<MeshStorage *>(this)->_buffers_use(mesh->surfaces[p_surface]);
 	const_cast<MeshStorage *>(this)->_buffers_free_host(mesh->surfaces[p_surface]); // A script keeps the RID: never released.
+	mesh->surfaces[p_surface]->joined_index_edited = true; // It can be written from now on.
 	return mesh->surfaces[p_surface]->index_buffer;
 }
 
@@ -4360,15 +4412,10 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	multimesh->rd_readback_in_flight = false;
 	multimesh->rd_readback_again = false;
 
-	if (multimesh->state_buffer.is_valid()) {
-		// Sized by the record count; the next geometry update makes it again.
-		RD::get_singleton()->free_rid(multimesh->state_buffer);
-		multimesh->state_buffer = RID();
-		multimesh->state_per = 0;
-		multimesh->state_frame = UINT64_MAX;
-		multimesh->state_written_frame = UINT64_MAX;
-		multimesh->state_compute_set = RID(); // Cleared by dependency.
-	}
+	// Sized by the record count; the next geometry update asks for it again.
+	_multimesh_free_state(multimesh);
+	multimesh->state_wanted = false;
+	multimesh->state_per = 0;
 
 	if (multimesh->buffer.is_valid()) {
 		RD::get_singleton()->free_rid(multimesh->buffer);
@@ -4432,64 +4479,117 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 
 /* MultiMesh instance state (docs/ideas/gpu-driven-plants.md) */
 
-void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull) {
+void MeshStorage::multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull, bool p_previous) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);
-	if (multimesh->instances == 0) {
-		p_per = 0;
-		p_cull = false;
-	}
-	const bool need = p_per > 0 || p_cull;
-	if (multimesh->state_per == p_per && need == multimesh->state_buffer.is_valid()) {
+	const bool wanted = multimesh->instances > 0 && (p_per > 0 || p_cull);
+	const uint32_t per = wanted ? p_per : 0;
+	if (multimesh->state_wanted == wanted && multimesh->state_per == per && multimesh->state_previous == p_previous) {
 		return;
 	}
-	if (multimesh->state_buffer.is_valid()) {
-		RD::get_singleton()->free_rid(multimesh->state_buffer);
-		multimesh->state_buffer = RID();
+	const bool held = multimesh->state_buffer.is_valid();
+	_multimesh_free_state(multimesh);
+	multimesh->state_wanted = wanted;
+	multimesh->state_per = per;
+	multimesh->state_previous = p_previous;
+	if (held) {
+		_multimesh_state_sets_changed(multimesh);
 	}
-	multimesh->state_per = p_per;
-	multimesh->state_frame = UINT64_MAX;
-	multimesh->state_written_frame = UINT64_MAX;
-	multimesh->state_compute_set = RID(); // Cleared by dependency.
-	if (multimesh->cull_compute_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->cull_compute_set)) {
-		RD::get_singleton()->free_rid(multimesh->cull_compute_set); // It binds the state buffer (or the dummy).
-	}
-	multimesh->cull_compute_set = RID();
-	if (need) {
-		// Header, both halves, then CULL: one float per record.
-		const uint32_t instances = uint32_t(multimesh->instances);
-		const uint32_t size = (1 + 2 * instances * p_per + (instances + 3) / 4) * sizeof(float) * 4;
-		BitField<RD::BufferCreationBits> state_flags = 0;
-		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
-			state_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT); // The batched Instance State pass writes it by address.
-		}
-		multimesh->state_buffer = RD::get_singleton()->storage_buffer_create(size, {}, 0, state_flags);
-		RD::get_singleton()->set_resource_name(multimesh->state_buffer, "MultiMesh instance state");
-		// A zero header reads as no state until the first write.
-		RD::get_singleton()->buffer_clear(multimesh->state_buffer, 0, size);
-	}
-	if (multimesh->uniform_set_3d.is_valid() && RD::get_singleton()->uniform_set_is_valid(multimesh->uniform_set_3d)) {
-		RD::get_singleton()->free_rid(multimesh->uniform_set_3d);
-	}
-	multimesh->uniform_set_3d = RID();
-	// The sets its parts draw with bind the state buffer too (their records' instance state is this MultiMesh's): one
-	// made before the buffer existed binds the dummy, which stays valid, so it would never see the states.
-	for (const KeyValue<RID, RID> &kv : multimesh->assembly_uniform_sets) {
-		if (RD::get_singleton()->uniform_set_is_valid(kv.value)) {
-			RD::get_singleton()->free_rid(kv.value);
-		}
-	}
-	multimesh->assembly_uniform_sets.clear();
-	multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH);
 }
 
-bool MeshStorage::multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame) {
+void MeshStorage::_multimesh_create_state(RID p_rid, MultiMesh *p_multimesh) {
+	const uint32_t size = _multimesh_state_vec4s(p_multimesh) * sizeof(float) * 4;
+	BitField<RD::BufferCreationBits> state_flags = 0;
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+		state_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT); // The batched Instance State pass writes it by address.
+	}
+	p_multimesh->state_buffer = RD::get_singleton()->storage_buffer_create(size, {}, 0, state_flags);
+	RD::get_singleton()->set_resource_name(p_multimesh->state_buffer, "MultiMesh instance state");
+	// A zero header reads as no state until the first write; nothing past it is read before that.
+	RD::get_singleton()->buffer_clear(p_multimesh->state_buffer, 0, sizeof(float) * 4);
+	if (!p_multimesh->state_listed) {
+		p_multimesh->state_listed = true;
+		multimesh_states_held.push_back(p_rid);
+	}
+	_multimesh_state_sets_changed(p_multimesh);
+}
+
+void MeshStorage::_multimesh_free_state(MultiMesh *p_multimesh) {
+	if (p_multimesh->state_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_multimesh->state_buffer); // Its uniform sets go with it.
+		p_multimesh->state_buffer = RID();
+	}
+	p_multimesh->state_frame = UINT64_MAX;
+	p_multimesh->state_written_frame = UINT64_MAX;
+	p_multimesh->state_compute_set = RID();
+}
+
+// The sets its records are drawn and culled with bind the state buffer too, or the dummy, which stays valid: a set made
+// before the buffer existed would never see the states.
+void MeshStorage::_multimesh_state_sets_changed(MultiMesh *p_multimesh) {
+	RD *rd = RD::get_singleton();
+	if (p_multimesh->cull_compute_set.is_valid() && rd->uniform_set_is_valid(p_multimesh->cull_compute_set)) {
+		rd->free_rid(p_multimesh->cull_compute_set);
+	}
+	p_multimesh->cull_compute_set = RID();
+	if (p_multimesh->uniform_set_3d.is_valid() && rd->uniform_set_is_valid(p_multimesh->uniform_set_3d)) {
+		rd->free_rid(p_multimesh->uniform_set_3d);
+	}
+	p_multimesh->uniform_set_3d = RID();
+	for (const KeyValue<RID, RID> &kv : p_multimesh->assembly_uniform_sets) {
+		if (rd->uniform_set_is_valid(kv.value)) {
+			rd->free_rid(kv.value);
+		}
+	}
+	p_multimesh->assembly_uniform_sets.clear();
+	p_multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_STATE);
+}
+
+RID MeshStorage::multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
-	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid() || multimesh->state_frame == p_frame) {
-		return false;
+	if (multimesh == nullptr || !multimesh->state_wanted || !multimesh->buffer.is_valid() || multimesh->state_frame == p_frame) {
+		return RID();
+	}
+	if (!multimesh->state_buffer.is_valid()) {
+		_multimesh_create_state(p_multimesh, multimesh);
 	}
 	multimesh->state_frame = p_frame;
-	return true;
+	return multimesh->state_buffer;
+}
+
+void MeshStorage::multimesh_release_instance_states(uint64_t p_frame) {
+	if (multimesh_states_released_frame == p_frame) {
+		return;
+	}
+	multimesh_states_released_frame = p_frame;
+	for (uint32_t i = 0; i < multimesh_states_held.size();) {
+		MultiMesh *multimesh = multimesh_owner.get_or_null(multimesh_states_held[i]);
+		if (multimesh != nullptr && multimesh->state_buffer.is_valid()) {
+			if (p_frame - multimesh->state_frame <= STATE_KEEP_FRAMES) {
+				i++;
+				continue;
+			}
+			_multimesh_free_state(multimesh);
+			_multimesh_state_sets_changed(multimesh);
+		}
+		if (multimesh != nullptr) {
+			multimesh->state_listed = false;
+		}
+		multimesh_states_held.remove_at_unordered(i);
+	}
+}
+
+uint64_t MeshStorage::multimesh_get_instance_state_memory(uint32_t &r_held) const {
+	uint64_t bytes = 0;
+	r_held = 0;
+	for (const RID &rid : multimesh_states_held) {
+		const MultiMesh *multimesh = multimesh_owner.get_or_null(rid);
+		if (multimesh != nullptr && multimesh->state_buffer.is_valid()) {
+			bytes += uint64_t(_multimesh_state_vec4s(multimesh)) * sizeof(float) * 4;
+			r_held++;
+		}
+	}
+	return bytes;
 }
 
 void MeshStorage::multimesh_set_instance_state_written(RID p_multimesh, uint64_t p_frame) {
@@ -4510,7 +4610,7 @@ uint32_t MeshStorage::multimesh_get_instance_state_per(RID p_multimesh, uint64_t
 
 bool MeshStorage::multimesh_get_instance_state_layout(RID p_multimesh, MultiMeshStateLayout &r_layout) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
-	if (multimesh == nullptr || !multimesh->state_buffer.is_valid() || !multimesh->buffer.is_valid()) {
+	if (multimesh == nullptr || !multimesh->state_wanted || !multimesh->buffer.is_valid()) {
 		return false;
 	}
 	r_layout.records = multimesh->buffer;
@@ -4527,6 +4627,8 @@ bool MeshStorage::multimesh_get_instance_state_layout(RID p_multimesh, MultiMesh
 	r_layout.current_base = current * r_layout.stride;
 	r_layout.previous_base = previous * r_layout.stride;
 	r_layout.per = multimesh->state_per;
+	r_layout.cull_offset = _multimesh_state_cull_offset(multimesh);
+	r_layout.previous = multimesh->state_previous;
 	return true;
 }
 
@@ -4539,7 +4641,7 @@ bool MeshStorage::multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout
 	// index x bones), so a list entry must name an instance, never a bone. Per-record instance state has no per-instance
 	// meaning there.
 	const uint32_t bones = MAX(multimesh->bones_per_instance, 1u);
-	if (bones > 1 && multimesh->state_buffer.is_valid()) {
+	if (bones > 1 && multimesh->state_wanted) {
 		return false;
 	}
 	r_layout.records = multimesh->buffer;
@@ -4551,7 +4653,7 @@ bool MeshStorage::multimesh_get_cull_layout(RID p_multimesh, MultiMeshCullLayout
 	// The half the draw reads (_multimesh_get_motion_vectors_offsets()), in records.
 	r_layout.base = multimesh->motion_vectors_current_offset * record_stride;
 	// CULL flags (instance_state()): after the state's header and halves; ~0 with no state.
-	r_layout.cull_flags = multimesh->state_buffer.is_valid() ? 1 + 2 * uint32_t(multimesh->instances) * multimesh->state_per : 0xFFFFFFFF;
+	r_layout.cull_flags = multimesh->state_buffer.is_valid() ? _multimesh_state_cull_offset(multimesh) : 0xFFFFFFFF;
 	r_layout.shadow_thin_width = multimesh->shadow_thin_width;
 	r_layout.shadow_thin_keep_min = multimesh->shadow_thin_keep_min;
 	r_layout.motion_margin = 0.0f;
@@ -4985,7 +5087,7 @@ bool MeshStorage::multimesh_get_cull_buffers(RID p_multimesh, RID &r_records, RI
 	r_states = multimesh->state_buffer;
 	const uint32_t instances = uint32_t(multimesh->instances);
 	r_records_vec4s = instances * multimesh->stride_cache / 4 * (multimesh->motion_vectors_enabled ? 2 : 1);
-	r_states_vec4s = multimesh->state_buffer.is_valid() ? 1 + 2 * instances * multimesh->state_per + (instances + 3) / 4 : 0;
+	r_states_vec4s = multimesh->state_buffer.is_valid() ? _multimesh_state_vec4s(multimesh) : 0;
 	return true;
 }
 
@@ -6583,6 +6685,11 @@ void MeshStorage::_buffers_release(Mesh::Surface *p_surface) {
 		p_surface->lods[i].index_buffer = RID();
 		p_surface->lods[i].index_array = RID();
 	}
+	if (p_surface->joined_index_buffer.is_valid()) {
+		rd->free_rid(p_surface->joined_index_buffer);
+		p_surface->joined_index_buffer = RID();
+		p_surface->joined_index_array = RID();
+	}
 	p_surface->buffers_released = true;
 	buffer_stats.released++;
 	buffer_stats.released_bytes += p_surface->buffer_host->bytes;
@@ -6600,12 +6707,7 @@ void MeshStorage::_buffers_restore(Mesh::Surface *p_surface) {
 		p_surface->attribute_buffer = rd->vertex_buffer_create(host->attribute.size(), host->attribute, host->other_flags);
 	}
 	const RD::IndexBufferFormat format = host->index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32;
-	p_surface->index_buffer = rd->index_buffer_create(p_surface->index_count, format, host->index, false, host->other_flags);
-	p_surface->index_array = rd->index_array_create(p_surface->index_buffer, 0, p_surface->index_count);
-	for (uint32_t i = 0; i < p_surface->lod_count && i < host->lods.size(); i++) {
-		p_surface->lods[i].index_buffer = rd->index_buffer_create(p_surface->lods[i].index_count, format, host->lods[i], false, host->other_flags);
-		p_surface->lods[i].index_array = rd->index_array_create(p_surface->lods[i].index_buffer, 0, p_surface->lods[i].index_count);
-	}
+	_surface_create_index_buffers(p_surface, format, host->index, host->lods, host->other_flags);
 	// The meshlets' header holds the buffers' addresses (mesh_storage_meshlets.cpp).
 	LocalVector<RID> meshlet_buffers;
 	if (p_surface->meshlet_buffer.is_valid()) {

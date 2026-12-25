@@ -40,6 +40,7 @@
 
 #include "modules/world/world_contracts.h"
 
+#include <atomic>
 #include <initializer_list>
 
 // One weather state for a region of the world, after Guerrilla's Nubis weather map
@@ -1131,6 +1132,9 @@ private:
 	float _spray_sample(const Vector<float> &p_field, Vector3 p_position) const;
 	static void _bind_spray_methods();
 	Ref<Image> rain_image;
+	bool wet_lies = true; // What the uploaded maps hold anywhere (EmptyEffectMaps).
+	bool frost_lies = true;
+	bool rain_lies = true;
 	Vector<uint8_t> rain_bytes; // what the rain texture holds: the same bytes upload nothing
 	Ref<ImageTexture> rain_texture;
 	bool rain_global_added = false;
@@ -1145,8 +1149,11 @@ private:
 		uint16_t *state = nullptr;
 		uint16_t *frost = nullptr;
 		float storage = 1.0f;
+		std::atomic<bool> wet{ false }; // Some texel is wet, and some frosted or rimed.
+		std::atomic<bool> frosted{ false };
 	};
 	void _upload_row(uint32_t p_row, UploadPass *p_pass);
+	void _forget_lies(bool p_published);
 	static void _bind_rain_methods();
 
 protected:

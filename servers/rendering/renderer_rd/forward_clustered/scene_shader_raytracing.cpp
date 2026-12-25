@@ -1432,7 +1432,7 @@ static const struct {
 	{ "no_snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
 	{ "no_local_lights", SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS },
 	{ "no_ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
-	{ "no_mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
+	{ "no_blended_layers", SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS },
 	{ "no_canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
 	{ "no_moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "no_hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
@@ -1819,7 +1819,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 		r_entry.intersection_globals = gen_code.stage_globals[ShaderCompiler::STAGE_INTERSECTION];
 	}
 	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
-	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", RT_HAIR_USED_DEFINE, "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
+	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", RT_HAIR_USED_DEFINE, "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", "#define TRANSMISSION_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
 	if (discards_ignored && !detected_alpha_clip) {
 		r_entry.render_mode_defines += String(RT_DISCARDS_IGNORED_DEFINE) + "\n";
 	}
@@ -2197,7 +2197,7 @@ static const struct {
 	{ "snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
 	{ "local_lights", SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS },
 	{ "ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
-	{ "mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
+	{ "blended_layers", SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS },
 	{ "canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
 	{ "moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
@@ -2410,13 +2410,10 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (!used.ground_deform_patch && !used.ground_deform_terrain) {
 		flags |= RT_FLAG_SCENE_NO_GROUND;
 	}
-	if (!used.mud) {
-		flags |= RT_FLAG_SCENE_NO_MUD;
-	}
 	if (!used.wetness_canopy) {
 		flags |= RT_FLAG_SCENE_NO_CANOPY_WET;
 	}
-	if (!used.wetness_moving && !used.wetness_body) {
+	if (!used.wetness_moving && !used.wetness_body && !used.mud) { // All on what moves: they share a bit.
 		flags |= RT_FLAG_SCENE_NO_MOVING_WET;
 	}
 	if (!used.hair) {
@@ -2946,6 +2943,11 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool shadow_skip_unlit = bool(GLOBAL_GET("rendering/pathtracing/shadow_ray_skip_unlit"));
 	if (shadow_skip_unlit) {
 		inject_define(sources, "#define RT_SHADOW_SKIP_UNLIT\n");
+	}
+	// rendering/pathtracing/hit_motion_once: a hit finds where its point was last frame once, for all that ask.
+	static const bool hit_motion_once = bool(GLOBAL_GET("rendering/pathtracing/hit_motion_once"));
+	if (hit_motion_once) {
+		inject_define(sources, "#define RT_HIT_MOTION_ONCE\n");
 	}
 	// rendering/pathtracing/shadow_single_site: the closest hit traces its light samples' shadow rays from one place.
 	static const bool shadow_single_site = bool(GLOBAL_GET("rendering/pathtracing/shadow_single_site"));
@@ -4845,6 +4847,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["RT_KEEP_1"] = "rt_keep_1";
 		actions.renames["RT_KEEP_2"] = "rt_keep_2";
 		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["TRANSMISSION"] = "#define TRANSMISSION_USED\n";
 		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
 		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.renames["DISPLACEMENT"] = "rt_displacement";

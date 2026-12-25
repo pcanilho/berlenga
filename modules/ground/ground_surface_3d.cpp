@@ -41,6 +41,7 @@
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/physics/rigid_body_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
+#include "scene/resources/empty_effect_maps.h"
 #include "scene/resources/3d/capsule_shape_3d.h"
 #include "scene/resources/3d/sphere_shape_3d.h"
 #include "scene/3d/physics/static_body_3d.h"
@@ -6626,6 +6627,9 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 	if (pmud != plant_mud_published && (on || active == this)) {
 		_set_global("ground_plant_mud", pmud, RSE::GLOBAL_VAR_TYPE_BOOL); // the path tracer: herbs let less light through
 		plant_mud_published = pmud;
+	}
+	if (on || active == this) {
+		EmptyEffectMaps::publish(SNAME("plant_mud_lies"), on, pmud);
 	}
 	// Then, with coloured deposits (a debris fan's ash and char), their block (cover; linear colour; texel 5's tag
 	// 7.5): the ground shows the deposit in the colour the flow's sheet draws it with (material.cpp
