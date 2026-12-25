@@ -78,6 +78,13 @@ func _process(_delta: float) -> bool:
 		check(n + " mark on the beach under it", w.get_high_water_at(across(edge)).x > across(edge).y, w.get_high_water_at(across(edge)).x - across(edge).y)
 		check(n + " mark on the valley floor", is_inf(w.get_high_water_at(across(80.0)).x), w.get_high_water_at(across(80.0)).x)
 		check(n + " mark just past the rim", is_inf(w.get_high_water_at(across(45.0)).x), w.get_high_water_at(across(45.0)).x)
+	# Up 0.8 m in a flood: the beach under the water now keeps the mark it had.
+	var still: float = weir.water_level
+	var beach := across(10.0 + 0.5 * 0.8 / 0.1 + 10.0 * still)
+	var before: float = weir.get_high_water_at(beach).x
+	weir.water_level = still + 0.8
+	var during: float = weir.get_high_water_at(beach).x
+	check("flood mark on a beach the flood stands on, m over it", beach.y < LEVEL + weir.water_level and before > beach.y and during > beach.y, [before - beach.y, during - beach.y])
 	# 4 m/s over 200 m: waves of a few cm and half a metre long; four times that still runs up under half a metre.
 	var up: float = storm.get_high_water_at(across(10.0)).x - LEVEL
 	check("storm mark of a small lake, m", up > 0.0 and up < 0.5, up)

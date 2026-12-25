@@ -7112,6 +7112,7 @@ float PhysXWaterSurface3D::_level_for_inflow(float p_q_in) const {
 void PhysXWaterSurface3D::_flood_marks_update() {
 	if (!level_from_flows || outflows.is_empty() || !is_inside_tree()) {
 		flood_season = -Math::INF;
+		flood_base = Math::INF;
 		return;
 	}
 	float q_base = catchment_inflow;
@@ -7124,6 +7125,7 @@ void PhysXWaterSurface3D::_flood_marks_update() {
 		q_base += MAX(q, 0.0f);
 	}
 	flood_season = _level_for_inflow(MAX(q_base, 0.001f) * flood_peak_ratio);
+	flood_base = _level_for_inflow(MAX(q_base, 0.001f));
 	const float now = get_global_position().y + water_level;
 	if (rain_inflow > 0.0f && now > flood_storm) {
 		flood_storm = now;
@@ -7259,7 +7261,9 @@ bool PhysXWaterSurface3D::_off_its_shore(const Vector3 &p_world_pos, float p_awa
 		return false;
 	}
 	const float ground = g->height_at(p_world_pos);
-	return Math::is_finite(ground) && ground < get_global_position().y + water_level - 0.05f;
+	// A lake up in a flood still marks the beach it covers.
+	const float still = MIN(float(get_global_position().y + water_level), flood_base);
+	return Math::is_finite(ground) && ground < still - 0.05f;
 }
 
 Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const {

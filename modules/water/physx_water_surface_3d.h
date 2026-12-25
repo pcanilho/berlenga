@@ -1162,6 +1162,7 @@ private:
 	int flood_peak_day = 110;
 	double flood_clock = 0.0;
 	float flood_season = -Math::INF; // world y
+	float flood_base = Math::INF; // world y, the level its rivers' base flow keeps, no rain
 	float flood_storm = -Math::INF; // world y
 	double flood_storm_t = 0.0;
 	// The sea's strandline (no outlets, shore_waves on): the 2% wave run-up (Stockdon et al. 2006) of the year's storm

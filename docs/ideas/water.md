@@ -4119,7 +4119,8 @@ lakes answer `WorldWater.high_water_at` through `contract_water_high_water_at`.
   its outline, so a lake at 450 m marked a valley floor 325 m below it as flooded. Inundation maps count low ground only
   where it is connected to the water (NOAA, Detailed Method for Mapping Sea Level Rise Inundation, 2017).
   A lake keeps each ripple cell's distance to its outline (a vector distance transform, Danielsson 1980). Past the outline
-  its mark holds up to 100 m, never on ground below the still level (a rim keeps that dry), and a storm's only as far as the
+  its mark holds up to 100 m, never on ground below the still level (a rim keeps that dry; for a lake fed over a weir the
+  level its base flow keeps, so a beach under a flood keeps its mark), and a storm's only as far as the
   swash runs up a beach of that slope. A lake's storm also took the open sea's 11 s swell; it now takes its own wind
   sea's period, so a 200 m lake at 4 m/s keeps a mark 3 to 7 cm over the still level where it was 30 to 75 cm.
   Test: `docs/bench/water_surface/lake_marks_test.gd`.
