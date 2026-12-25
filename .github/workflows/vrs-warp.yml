@@ -88,7 +88,6 @@ jobs:
               grep -E "ID3D12" out/$name.log | sed 's/0x[0-9A-F]*/X/g' | grep -vE "Create |Destroy |Live " | cut -c1-600 | sort | uniq -c | sort -rn | head -15 || true
             done
           done
-          exit 0
           for method in mobile forward_plus; do
             for overlap in 1 0; do
               name=diag_${method}_$overlap
