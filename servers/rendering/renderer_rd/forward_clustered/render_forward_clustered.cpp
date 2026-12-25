@@ -1985,6 +1985,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		scene_state.color_splits = 0;
 	}
 	uint32_t lightmap_captures_used = 0;
+	const bool using_rtgi = p_using_opaque_gi && _rt_gi_wanted(p_render_data);
 
 	Plane near_plane = Plane(-p_render_data->scene_data->cam_transform.basis.get_column(Vector3::AXIS_Z), p_render_data->scene_data->cam_transform.origin);
 	near_plane.d += p_render_data->scene_data->cam_projection.get_z_near();
@@ -2323,7 +2324,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 						surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_TRANSPARENT;
 						render_list[RENDER_LIST_ALPHA].add_element(surf);
 					}
-					if (uses_gi) {
+					// The ray-traced GI buffers hold the light on what the depth prepass drew. A transparent surface that isn't in it
+					// would take the light of the one behind: it keeps the raster ambient light and reflections instead.
+					if (uses_gi || (using_rtgi && !surf->in_opaque_list)) {
 						surf->sort.uses_forward_gi = 1;
 					}
 				} else if (p_using_motion_pass && (uses_motion || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_MOTION_VECTOR))) {

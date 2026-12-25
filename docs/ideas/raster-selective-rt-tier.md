@@ -330,3 +330,19 @@ from recorded materials.
 |---|---|---|
 | raster ambient as fallback | 0.247 | 0.309 |
 | last variant kept | 0.247 | 0.247 to 0.248 |
+
+**Transparent surfaces keep the raster light (25 Dec, cloud, lavapipe).** The gathered light lies in screen buffers and
+belongs to the surface the depth prepass drew. Transparent surfaces read the same pixels, so water, glass and particles
+took the light and the reflections of whatever stood behind them. They now take the raster ambient light and
+reflections, as with the tier off; alpha surfaces with a depth prepass, which the buffers do hold, still take the
+gathered light. Test: `docs/bench/rt_gi_transparent`, panels half before a wall and half before the sky (linear light,
+largest channel apart):
+
+| panel | plain raster | tier, before | tier, now |
+|---|---|---|---|
+| matt | 2.8% | 14.4% | 2.8% |
+| glossy | 2.3% | 51.6% | 2.2% |
+
+Next, for transparents under a roof, which the raster ambient light over-lights: a froxel irradiance volume that shares
+the opaque surfaces' cache lookups, as id Tech 8 lights its particles and glass (Sousa, "Fast as Hell: idTech8 Global
+Illumination", SIGGRAPH 2025 Advances).
