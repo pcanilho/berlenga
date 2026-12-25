@@ -26,11 +26,15 @@ func _ready() -> void:
 func _physics_process(_delta: float) -> void:
 	_peak("mud moved, m3", mud.get_moved_volume().x)
 	_peak("snow pressed, m3", snow_surface.get_moved_volume().x)
-	_peak("mud and water grains in the air", spray.get_airborne_count())
+	# Wet clay and water each fly in a grains node of their own under the spray.
+	var clods := spray.get_mud_grains()
+	var drops := spray.get_water_grains()
+	_peak("mud clods in the air", clods.get_airborne_count() if clods else 0)
+	_peak("mud thrown, m3", clods.get_dug_volume() if clods else 0.0)
+	_peak("puddle drops in the air", drops.get_airborne_count() if drops else 0)
 	_peak("rain drops drawn", rain.get_visible_drops())
 	_peak("water in the stream, m3", stream.get_total_volume())
 	_peak("water the tyres threw, m3", splash.get_thrown_volume())
-	_peak("mud line on the body, m", buggy.get_body_mud_line())
 	_peak("mud splats on the body", buggy.get_mud_splat_count())
 	_peak("smoke running", 1.0 if smoke.is_running() else 0.0)
 	_peak("mud on the graphics chip", 1.0 if mud.is_gpu_active() else 0.0)
