@@ -1522,10 +1522,11 @@
   {
    "name": "Soft sun shadows",
    "settings": [
-    "DirectionalLight3D.light_angular_distance"
+    "DirectionalLight3D.light_angular_distance",
+    "rendering/lights_and_shadows/directional_shadow/receiver_plane_bias"
    ],
    "note": "",
-   "what": "on Forward+, shadows blur as wide as a sun of that size makes them, matching path tracing.",
+   "what": "on Forward+, shadows blur as wide as a sun of that size makes them, matching path tracing; the second setting keeps surfaces turned away from the sun free of speckle.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -6785,10 +6786,11 @@
     "raster_pages",
     "path_traced_pages",
     "hit_streaming",
-    "geometry_page_cache"
+    "geometry_page_cache",
+    "release_mesh_buffers"
    ],
    "note": "",
-   "what": "mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages.",
+   "what": "mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages. Meshes can give back their own GPU buffers while nothing else reads them.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Rendering"
@@ -6827,6 +6829,19 @@
    ],
    "note": "",
    "what": "clusters of tiny triangles are rasterized in compute.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Rendering"
+  },
+  {
+   "name": "Visibility buffer shading",
+   "settings": [
+    "rendering/forward_clustered/visibility_resolve",
+    "visibility_resolve_multimesh",
+    "rendering/gpu_driven/prepass_compute_raster"
+   ],
+   "note": "",
+   "what": "on Forward+, the depth prepass records which triangle each pixel shows, and the colour pass shades from that record once a pixel instead of drawing the triangles again; meshes and swaying plants each have their setting.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Rendering"
@@ -7022,6 +7037,18 @@
    ],
    "note": "",
    "what": "after a camera jump, new ray tracing geometry is built nearest first within a memory limit, and what is far appears over the next frames.",
+   "page": "open-worlds",
+   "title": "Open worlds",
+   "topic": "Path tracing"
+  },
+  {
+   "name": "Structure builds beside drawing",
+   "settings": [
+    "rendering/rendering_device/async_compute",
+    "async_compute_builds_beside_draws"
+   ],
+   "note": "",
+   "what": "where the GPU has a second compute queue, ray tracing structures build on it while the main queue draws.",
    "page": "open-worlds",
    "title": "Open worlds",
    "topic": "Path tracing"

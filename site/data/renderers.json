@@ -459,6 +459,7 @@
 "open-worlds#mesh-level-streaming-on-mobile": "NNYN",
 "open-worlds#paged-leaves": "NYNN",
 "open-worlds#software-rasterizer": "NYNN",
+"open-worlds#visibility-buffer-shading": "NYNN",
 "open-worlds#camera-relative-tracing": "YNNN",
 "open-worlds#persistent-instances": "YNNN",
 "open-worlds#off-screen-culling": "YNNN",
@@ -476,6 +477,7 @@
 "open-worlds#hidden-plants-rest": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
 "open-worlds#structure-memory-by-frame": "YNNN",
+"open-worlds#structure-builds-beside-drawing": "YNNN",
 "open-worlds#cluster-ray-tracing": "YNNN",
 "open-worlds#partitioned-ray-tracing-structures": "YNNN",
 "open-worlds#path-traced-culling": "YNNN",
@@ -3804,6 +3806,13 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Visibility buffer shading",
+"id": "visibility-buffer-shading",
+"r": "NYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Camera-relative tracing",
 "id": "camera-relative-tracing",
 "r": "YNNN"
@@ -3918,6 +3927,13 @@
 "title": "Open worlds",
 "name": "Structure memory by frame",
 "id": "structure-memory-by-frame",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Structure builds beside drawing",
+"id": "structure-builds-beside-drawing",
 "r": "YNNN"
 },
 {
