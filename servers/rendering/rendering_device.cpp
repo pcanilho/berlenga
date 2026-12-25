@@ -49,6 +49,7 @@
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_compile_counters.h"
 #include "servers/rendering/rendering_device_binds.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
 
@@ -5444,8 +5445,10 @@ RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p
 	buffer.driver_id = driver->buffer_create(buffer.size, buffer.usage, RDD::MEMORY_ALLOCATION_TYPE_GPU, frames_drawn);
 	ERR_FAIL_COND_V(!buffer.driver_id, RID());
 
-	// Vertex buffers are assumed to be immutable unless they don't have initial data or they've been marked for storage explicitly.
-	if (p_data.is_empty() || p_creation_bits.has_flag(BUFFER_CREATION_AS_STORAGE_BIT) || p_creation_bits.has_flag(BUFFER_CREATION_DYNAMIC_PERSISTENT_BIT)) {
+	// Vertex buffers are assumed to be immutable unless they don't have initial data. One made for storage is too, until a
+	// uniform set writes it (_buffer_make_mutable()): with ray tracing supported every mesh has such buffers, only to be read,
+	// and the draw graph would look them all up for every draw.
+	if (p_data.is_empty() || p_creation_bits.has_flag(BUFFER_CREATION_DYNAMIC_PERSISTENT_BIT)) {
 		buffer.draw_tracker = RDG::resource_tracker_create();
 		buffer.draw_tracker->buffer_driver_id = buffer.driver_id;
 	}
@@ -5530,17 +5533,16 @@ RID RenderingDevice::vertex_array_create(uint32_t p_vertex_count, VertexFormatID
 
 	VertexArray vertex_array;
 
-	if (p_offsets.is_empty()) {
-		vertex_array.offsets.resize_initialized(p_src_buffers.size());
-	} else {
-		ERR_FAIL_COND_V(p_offsets.size() != p_src_buffers.size(), RID());
-		vertex_array.offsets = p_offsets;
+	ERR_FAIL_COND_V(!p_offsets.is_empty() && p_offsets.size() != p_src_buffers.size(), RID());
+	static_assert(sizeof(RDD::BufferID) == sizeof(uint64_t));
+	vertex_array.buffers_and_offsets.resize_initialized(p_src_buffers.size() * 2);
+	for (int i = 0; i < p_offsets.size(); i++) {
+		vertex_array.buffers_and_offsets[p_src_buffers.size() + i] = p_offsets[i];
 	}
 
 	vertex_array.vertex_count = p_vertex_count;
 	vertex_array.description = p_vertex_format;
 	vertex_array.max_instances_allowed = 0xFFFFFFFF; // By default as many as you want.
-	vertex_array.buffers.resize(p_src_buffers.size());
 
 	HashSet<RID> unique_buffers;
 	unique_buffers.reserve(p_src_buffers.size());
@@ -5580,7 +5582,8 @@ RID RenderingDevice::vertex_array_create(uint32_t p_vertex_count, VertexFormatID
 			}
 		}
 
-		vertex_array.buffers.write[atf.binding] = buffer->driver_id;
+		vertex_array.buffers_and_offsets[atf.binding] = buffer->driver_id.id;
+		vertex_array.dynamic = vertex_array.dynamic || buffer->usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT);
 
 		if (unique_buffers.has(buf)) {
 			// No need to add dependencies multiple times.
@@ -6438,6 +6441,9 @@ RID RenderingDevice::uniform_set_create(const VectorView<RD::Uniform> &p_uniform
 	uniform_set.shader_set = p_shader_set;
 	uniform_set.shader_id = p_shader;
 	uniform_set.is_linear_pool = p_linear_pool;
+	for (const RDD::BoundUniform &bound : driver_uniforms) {
+		uniform_set.dynamic = uniform_set.dynamic || bound.is_dynamic();
+	}
 
 	// Store the original uniforms so the set can be re-created if a texture is replaced.
 	uniform_set.bound_uniforms.resize(uniform_count);
@@ -7557,7 +7563,7 @@ void RenderingDevice::draw_list_bind_render_pipeline(DrawListID p_list, RID p_re
 			set.pre_raster_bindings = pipeline->pre_raster_bindings[i];
 			if (set.bound && (set.pre_raster_bindings & ~set.pre_raster_tracked) != 0) {
 				// A set that stays bound, and this shader's vertex work reads more of it than the last one's.
-				const UniformSet *uniform_set = uniform_set_owner.get_or_null(set.uniform_set);
+				UniformSet *uniform_set = uniform_set_owner.get_or_null(set.uniform_set);
 				if (uniform_set != nullptr) {
 					_draw_list_track_uniform_set(i, uniform_set);
 				}
@@ -7602,6 +7608,7 @@ void RenderingDevice::draw_list_bind_uniform_set(DrawListID p_list, RID p_unifor
 	draw_list.state.sets[p_index].uniform_set_driver_id = uniform_set->driver_id; // Update set pointer.
 	draw_list.state.sets[p_index].bound = false; // Needs rebind.
 	draw_list.state.sets[p_index].uniform_set_format = uniform_set->format;
+	draw_list.state.sets[p_index].dynamic = uniform_set->dynamic;
 	draw_list.state.sets[p_index].uniform_set = p_uniform_set;
 
 #ifdef DEBUG_ENABLED
@@ -7642,7 +7649,11 @@ void RenderingDevice::draw_list_bind_vertex_array(DrawListID p_list, RID p_verte
 #endif
 	draw_list.validation.vertex_array_size = vertex_array->vertex_count;
 
-	draw_graph.add_draw_list_bind_vertex_buffers(vertex_array->buffers, vertex_array->offsets);
+	const uint32_t buffer_count = vertex_array->buffers_and_offsets.size() / 2;
+	const uint64_t *buffers = vertex_array->buffers_and_offsets.ptr();
+	draw_graph.add_draw_list_bind_vertex_buffers(Span<RDD::BufferID>(reinterpret_cast<const RDD::BufferID *>(buffers), buffer_count), Span<uint64_t>(buffers + buffer_count, buffer_count), vertex_array->dynamic);
+	draw_bind_counts.vertex_buffers += vertex_array->draw_trackers.size() + vertex_array->untracked_buffers.size();
+	draw_bind_counts.vertex_buffers_tracked += vertex_array->draw_trackers.size();
 
 	for (int i = 0; i < vertex_array->draw_trackers.size(); i++) {
 		draw_graph.add_draw_list_usage(vertex_array->draw_trackers[i], RDG::RESOURCE_USAGE_VERTEX_BUFFER_READ);
@@ -7882,6 +7893,7 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 	uint32_t first_set_index = 0;
 	uint32_t last_set_index = 0;
 	bool found_first_set = false;
+	bool any_dynamic = false; // Of the sets batched so far.
 
 	for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
 		if (draw_list.state.sets[i].pipeline_expected_format == 0) {
@@ -7910,7 +7922,8 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 				// All good, see if this requires re-binding.
 				if (valid_set_count > 0 && i - last_set_index > 1) {
 					// If the descriptor sets are not contiguous, bind the previous ones and start a new batch.
-					draw_graph.add_draw_list_bind_uniform_sets(draw_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count);
+					draw_graph.add_draw_list_bind_uniform_sets(draw_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count, any_dynamic);
+					any_dynamic = false;
 
 					first_set_index = i;
 					valid_set_count = 1;
@@ -7926,19 +7939,20 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 				_uniform_set_update_shared(uniform_set);
 				_uniform_set_update_clears(uniform_set);
 
+				any_dynamic = any_dynamic || draw_list.state.sets[i].dynamic;
 				_draw_list_track_uniform_set(i, uniform_set);
 				draw_list.state.sets[i].bound = true;
 
 				last_set_index = i;
 			} else {
-				draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+				draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i, draw_list.state.sets[i].dynamic);
 			}
 		}
 	}
 
 	// Bind the remaining batch.
 	if (descriptor_set_batching && valid_set_count > 0) {
-		draw_graph.add_draw_list_bind_uniform_sets(draw_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count);
+		draw_graph.add_draw_list_bind_uniform_sets(draw_list.state.pipeline_shader_driver_id, valid_descriptor_ids, first_set_index, valid_set_count, any_dynamic);
 	}
 
 	if (p_use_indices) {
@@ -8071,7 +8085,7 @@ void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_ind
 		}
 		if (!draw_list.state.sets[i].bound) {
 			// All good, see if this requires re-binding.
-			draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+			draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i, draw_list.state.sets[i].dynamic);
 
 			UniformSet *uniform_set = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
 			ERR_FAIL_NULL(uniform_set);
@@ -8123,9 +8137,20 @@ void RenderingDevice::_draw_list_draw_indirect(DrawListID p_list, bool p_use_ind
 }
 
 // Tells the draw graph of a bound set's resources, and which of them the vertex work reads: those alone are waited for before it.
-void RenderingDevice::_draw_list_track_uniform_set(uint32_t p_index, const UniformSet *p_uniform_set) {
+void RenderingDevice::_draw_list_track_uniform_set(uint32_t p_index, UniformSet *p_uniform_set) {
 	DrawList::SetState &set = draw_list.state.sets[p_index];
 	set.pre_raster_tracked = set.pre_raster_bindings;
+	draw_bind_counts.uniform_sets++;
+	const uint64_t list = draw_graph.get_draw_list_id();
+	if (p_uniform_set->tracked_draw_list != list) {
+		p_uniform_set->tracked_draw_list = list;
+		p_uniform_set->tracked_pre_raster = set.pre_raster_bindings;
+	} else if ((set.pre_raster_bindings & ~p_uniform_set->tracked_pre_raster) == 0) {
+		draw_bind_counts.uniform_sets_repeated++;
+		return; // An earlier draw of this list bound it: the draw graph knows its resources.
+	} else {
+		p_uniform_set->tracked_pre_raster |= set.pre_raster_bindings;
+	}
 	draw_graph.add_draw_list_usages(p_uniform_set->draw_trackers, p_uniform_set->draw_trackers_usage, p_uniform_set->draw_trackers_binding, set.pre_raster_bindings);
 }
 
@@ -8160,7 +8185,7 @@ bool RenderingDevice::_draw_list_prepare_mesh_tasks() {
 			continue;
 		}
 		if (!draw_list.state.sets[i].bound) {
-			draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
+			draw_graph.add_draw_list_bind_uniform_set(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i, draw_list.state.sets[i].dynamic);
 			UniformSet *uniform_set = uniform_set_owner.get_or_null(draw_list.state.sets[i].uniform_set);
 			ERR_FAIL_NULL_V(uniform_set, false);
 			_uniform_set_update_shared(uniform_set);
@@ -9526,6 +9551,7 @@ bool RenderingDevice::_uniform_set_make_mutable(UniformSet *p_uniform_set, RID p
 		// Uniform set has seen the resource but hasn't added its tracker yet.
 		p_uniform_set->draw_trackers.push_back(p_resource_tracker);
 		p_uniform_set->draw_trackers_usage.push_back(E->value);
+		p_uniform_set->tracked_draw_list = UINT64_MAX;
 		p_uniform_set->untracked_usage.remove(E);
 		return true;
 	}
@@ -10629,6 +10655,14 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 	if (unlikely(SlowCallTrace::enabled) && is_main_instance) {
 		SlowCallTrace::frame_uploads_done();
 	}
+
+	if (is_main_instance) {
+		perf_feature_set(PERF_DRAW_VERTEX_BUFFERS, draw_bind_counts.vertex_buffers);
+		perf_feature_set(PERF_DRAW_VERTEX_BUFFERS_TRACKED, draw_bind_counts.vertex_buffers_tracked);
+		perf_feature_set(PERF_DRAW_SETS, draw_bind_counts.uniform_sets);
+		perf_feature_set(PERF_DRAW_SETS_REPEATED, draw_bind_counts.uniform_sets_repeated);
+	}
+	draw_bind_counts = DrawBindCounts();
 
 	if (recording_settings_dirty.is_set()) {
 		recording_settings_dirty.clear();

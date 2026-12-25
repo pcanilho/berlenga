@@ -243,6 +243,10 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SHADOW_KEPT_MOVERS_TOTAL, // Kept sun cascades that drew only what moves over them, over the run.
 	PERF_CULL_LEVEL_DRAWS, // Indirect draws of culled MultiMeshes that draw several levels of detail in a pass, one a level,
 	PERF_CULL_LEVEL_DRAWS_JOINED, // and those of them sent in one call with their MultiMesh's others.
+	PERF_DRAW_VERTEX_BUFFERS, // Vertex buffers the draw lists of a frame bound, one mesh's several times over,
+	PERF_DRAW_VERTEX_BUFFERS_TRACKED, // and those of them the draw graph had to look up, as something may write them.
+	PERF_DRAW_SETS, // Uniform sets the draw lists of a frame bound,
+	PERF_DRAW_SETS_REPEATED, // and those of them whose resources the draw graph already knew the list reads.
 	PERF_FEATURE_MAX,
 };
 
@@ -527,6 +531,10 @@ inline Dictionary perf_features_get() {
 		"shadow_kept_movers_total",
 		"cull_level_draws",
 		"cull_level_draws_joined",
+		"draw_vertex_buffers",
+		"draw_vertex_buffers_tracked",
+		"draw_sets",
+		"draw_sets_repeated",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

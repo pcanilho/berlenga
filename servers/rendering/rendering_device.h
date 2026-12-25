@@ -913,15 +913,25 @@ private:
 		int vertex_count = 0;
 		uint32_t max_instances_allowed = 0;
 
-		Vector<RDD::BufferID> buffers; // Not owned, just referenced.
+		// The buffers (not owned, just referenced), then their offsets: a frame binds thousands of vertex arrays, none in the
+		// processor's caches, so each pointer followed costs a wait.
+		LocalVector<uint64_t> buffers_and_offsets;
+		bool dynamic = false; // Some buffer is a persistent one, bound at another offset every frame.
 		Vector<RDG::ResourceTracker *> draw_trackers; // Not owned, just referenced.
-		Vector<uint64_t> offsets;
 		Vector<int32_t> transfer_worker_indices;
 		Vector<uint64_t> transfer_worker_operations;
 		HashSet<RID> untracked_buffers;
 	};
 
 	RID_Owner<VertexArray, true> vertex_array_owner;
+
+	// What the draw lists of the frame being recorded bound (get_perf_feature_counters()).
+	struct DrawBindCounts {
+		uint32_t vertex_buffers = 0;
+		uint32_t vertex_buffers_tracked = 0;
+		uint32_t uniform_sets = 0;
+		uint32_t uniform_sets_repeated = 0;
+	} draw_bind_counts;
 
 	struct IndexBuffer : public Buffer {
 		uint32_t max_index = 0; // Used for validation.
@@ -1279,6 +1289,11 @@ private:
 		// Stored for uniform set re-creation during texture replacement.
 		LocalVector<Uniform> bound_uniforms;
 		bool is_linear_pool = false;
+
+		bool dynamic = false; // Some buffer is a persistent one, bound at another offset every frame.
+		// The last draw list that was told of the trackers, and which bindings it knows the vertex work reads.
+		uint64_t tracked_draw_list = UINT64_MAX;
+		uint64_t tracked_pre_raster = 0;
 	};
 
 	RID_Owner<UniformSet, true> uniform_set_owner;
@@ -2024,6 +2039,7 @@ private:
 			bool bound = false;
 			uint64_t pre_raster_bindings = 0; // What the pipeline's vertex work reads of it,
 			uint64_t pre_raster_tracked = 0; // and what the draw graph knows of since it was bound.
+			bool dynamic = false;
 		};
 
 		struct State {
@@ -2084,7 +2100,7 @@ private:
 	void _draw_list_start(const Rect2i &p_viewport);
 	void _draw_list_end(Rect2i *r_last_viewport = nullptr);
 	bool _draw_list_prepare_mesh_tasks();
-	void _draw_list_track_uniform_set(uint32_t p_index, const UniformSet *p_uniform_set);
+	void _draw_list_track_uniform_set(uint32_t p_index, UniformSet *p_uniform_set);
 
 public:
 	enum DrawFlags {
