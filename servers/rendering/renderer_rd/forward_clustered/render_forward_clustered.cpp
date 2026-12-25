@@ -3705,7 +3705,8 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 	vr.prepared = true;
 	const uint32_t element_words = MAX(count, 1u) * VISIBILITY_RESOLVE_ELEMENT_UINTS;
 
-	HashMap<uint64_t, uint32_t> batch_of; // material set and element bits -> batch
+	// Compared whole: a hash alone could shade one element with another's specialization.
+	HashMap<VisibilityResolve::BatchKey, uint32_t, VisibilityResolve::BatchKey> batch_of;
 	for (uint32_t i = 0; i < count; i++) {
 		vr.keys[i] = 0;
 		const GeometryInstanceSurfaceDataCache *surf = opaque.elements[i];
@@ -3731,8 +3732,7 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		}
 		const RID material_set = surf->get_color_material() ? surf->get_color_material()->get_visibility_resolve_uniform_set() : RID();
 
-		const uint64_t bits = _visibility_resolve_bits(surf, info, multimesh);
-		const uint64_t key = hash_murmur3_one_64(surf->get_color_uniform_set().get_id(), hash_murmur3_one_64(uint64_t(uintptr_t(shader)), bits));
+		const VisibilityResolve::BatchKey key = { shader, surf->get_color_uniform_set(), _visibility_resolve_bits(surf, info, multimesh) };
 		uint32_t batch;
 		if (const uint32_t *b = batch_of.getptr(key)) {
 			batch = *b;

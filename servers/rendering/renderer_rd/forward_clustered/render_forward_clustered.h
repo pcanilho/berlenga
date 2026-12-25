@@ -1888,6 +1888,18 @@ protected:
 			bool color_motion = false; // Writes motion vectors in the colour pass's second part (step 3i).
 			bool normals = false; // The normal-roughness resolve has pixels of it.
 		};
+		struct BatchKey {
+			const SceneShaderForwardClustered::ShaderData *shader = nullptr;
+			RID uniform_set;
+			uint64_t bits = 0; // _visibility_resolve_bits()
+
+			bool operator==(const BatchKey &p_other) const { return shader == p_other.shader && uniform_set == p_other.uniform_set && bits == p_other.bits; }
+			static uint32_t hash(const BatchKey &p_key) {
+				uint32_t h = hash_murmur3_one_64(uint64_t(uintptr_t(p_key.shader)));
+				h = hash_murmur3_one_64(p_key.uniform_set.get_id(), h);
+				return hash_fmix32(hash_murmur3_one_64(p_key.bits, h));
+			}
+		};
 		bool meshes = false; // the settings, where the view can: plain meshes, MultiMeshes
 		bool multimeshes = false;
 		bool list_records = false; // the camera's opaque list is being filled: its MultiMeshes are offered to the resolve
