@@ -1066,6 +1066,14 @@ SIGGRAPH 2026, Graphics Programming Conference 2025; no published ground times f
 Nothing is picked, so the depth-only pick, the stencil and the second draw go, as does the wait for reports before a tile
 changes shader. The blend stays for the bake and, in raster, until the first pages are ready.
 
+**The depth pass that writes normals (24 Dec).** Ambient occlusion, reflections and GI read the normals and roughness of the depth
+pass, which so runs each material's fragment shader. That pass kept the full ground shader, as it did under a split, where the
+page shader's pixels are only known after it: such a view paid for the blend once a pixel, whatever the colour pass saved. Nothing is
+split now, so where a colour material draws a whole surface the normals pass draws it with that material too
+(`RenderForwardClustered`, `is_color_whole()`), and the effects read the normals the colour is lit with. Pages, shadows and
+views without those effects are as before; Mobile has no such pass. `normals_surfaces_color` in the
+performance feature counters says how many surfaces it reached, and `view.gd --raster --ssao --patch --pages-check` fails if none.
+
 **Path traced camera hits.** The short hit shader (`cheap_camera_hits`) still draws what its own page holds. A hit it refuses
 (prints, scree in view, another face, a page not held) used to run a second shader with the whole blend; that shader now
 draws as the page shader does, the same page reads with the same things on top, and the blend leaves the path tracer. On RADV
