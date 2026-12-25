@@ -10877,9 +10877,16 @@ void RenderingDevice::_execute_frame(bool p_present) {
 	}
 }
 
+// Of the arrays downloads leave to later ones (DownloadArrays): from how many bytes on they are kept (the allocator hands
+// out smaller ones at no cost worth saving), how many (those a reader still holds are among them, and a valley's waters hold
+// some fifty), and for how many frames without a download that uses them.
+static constexpr uint32_t DOWNLOAD_ARRAY_SIZE_MIN = 16384;
+static constexpr uint32_t DOWNLOAD_ARRAYS_MAX = 128;
+static constexpr uint64_t DOWNLOAD_ARRAY_FRAMES_MAX = 120;
+
 Vector<uint8_t> RenderingDevice::DownloadArrays::take(uint32_t p_size) {
 	Vector<uint8_t> data;
-	if (p_size >= SIZE_MIN) {
+	if (p_size >= DOWNLOAD_ARRAY_SIZE_MIN) {
 		perf_feature_add(PERF_DOWNLOADS_LARGE, 1);
 		for (uint32_t i = 0; i < kept.size(); i++) {
 			if (kept[i].data.size() == int64_t(p_size) && !kept[i].data.is_shared()) {
@@ -10895,10 +10902,10 @@ Vector<uint8_t> RenderingDevice::DownloadArrays::take(uint32_t p_size) {
 }
 
 void RenderingDevice::DownloadArrays::give(const Vector<uint8_t> &p_data, uint64_t p_frame) {
-	if (p_data.size() < int64_t(SIZE_MIN)) {
+	if (p_data.size() < int64_t(DOWNLOAD_ARRAY_SIZE_MIN)) {
 		return;
 	}
-	if (kept.size() >= COUNT_MAX) {
+	if (kept.size() >= DOWNLOAD_ARRAYS_MAX) {
 		uint32_t oldest = 0;
 		for (uint32_t i = 1; i < kept.size(); i++) {
 			if (kept[i].frame < kept[oldest].frame) {
@@ -10912,7 +10919,7 @@ void RenderingDevice::DownloadArrays::give(const Vector<uint8_t> &p_data, uint64
 
 void RenderingDevice::DownloadArrays::trim(uint64_t p_frame) {
 	for (uint32_t i = kept.size(); i > 0; i--) {
-		if (p_frame - kept[i - 1].frame > FRAMES_MAX) {
+		if (p_frame - kept[i - 1].frame > DOWNLOAD_ARRAY_FRAMES_MAX) {
 			kept.remove_at_unordered(i - 1);
 		}
 	}

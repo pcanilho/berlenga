@@ -513,9 +513,13 @@ things round it were not:
 
 Readback rings are the usual cure ([GpuReadbackBelt](https://ref.rerun.io/docs/rust/head/re_renderer/allocator/gpu_readback_belt/struct.GpuReadbackBelt.html)
 keeps its chunks on a free list; the staging buffers here are a ring already). `RenderingDevice::DownloadArrays` does the same for the arrays: it
-keeps the last 32 of 16 KB and more, and a download takes one of its size that nobody else holds. The array's reference
+keeps the last 128 of 16 KB and more, and a download takes one of its size that nobody else holds. The array's reference
 count says so, so a reader need not hand anything back: one that swaps its last download for the new one goes round two or
 three arrays. An array unused for 120 frames is let go.
 
 PERF_FEATURES counts `downloads_large` and `downloads_reused`. `docs/bench/large_downloads/reuse_test.gd` has readers that
 keep none, one and eight downloads, and compares all they keep with what went in, frames later.
+
+In the same walk 5,281 of 5,286 downloads in 600 frames landed in a kept array; 56 were kept at most (32, the first limit tried, gave 78%).
+A note on such recordings: glibc tidies all its small blocks at a large `malloc()` or `free()` (`malloc_consolidate()`), so when one large request goes, that
+cost shows up under the next one. It is not saved, and Windows' heap does not have it.

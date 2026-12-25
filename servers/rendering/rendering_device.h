@@ -266,9 +266,6 @@ private:
 	// it was given; it is written again only once nobody else holds it, so a reader that swaps its last download for each new
 	// one goes round two arrays instead of taking and giving back megabytes at every download.
 	struct DownloadArrays {
-		static constexpr uint32_t SIZE_MIN = 16384; // Bytes; smaller ones cost the allocator nothing worth keeping.
-		static constexpr uint32_t COUNT_MAX = 32;
-		static constexpr uint64_t FRAMES_MAX = 120; // One no download has used for so long is let go.
 		struct Kept {
 			Vector<uint8_t> data;
 			uint64_t frame = 0;

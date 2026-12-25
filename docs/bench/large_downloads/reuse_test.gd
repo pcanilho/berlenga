@@ -6,7 +6,7 @@
 extends SceneTree
 
 const FRAMES := 200
-const REST := 140 # RenderingDevice::DownloadArrays::FRAMES_MAX is 120.
+const REST := 140 # DOWNLOAD_ARRAY_FRAMES_MAX in rendering_device.cpp is 120.
 const KEEPS: Array[int] = [0, 1, 8]
 const SIZES: Array[int] = [1 << 20, 3 << 18, 40000]
 
