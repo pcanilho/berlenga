@@ -40,7 +40,7 @@ struct MultiMeshCullJobRD {
 	uint32_t plane_count;
 	uint32_t list_offset;
 	uint32_t counter;
-	uint32_t flags; // 1: also against the depth pyramid; 16: keeps record order (blended pass, MODE_ORDER)
+	uint32_t flags; // 1: also against the depth pyramid; 16: keeps record order (blended pass, MODE_ORDER); 32: a shadow view's
 	uint32_t cull_flags; // the state's CULL flags (instance_state()), 0xFFFFFFFF: none
 	float state_time;
 	uint32_t lod_bands; // LOD levels the records are sorted into (step 3b), 1: all at the element's own

@@ -95,6 +95,21 @@ index from the list. A command that finds no room draws every part, as before.
   best case), leaves 6.8 M triangles against 7.4 M: 8%, for half as many cluster tests again. What is left mostly shows.
 - Counters: `parts_tested`, `parts_drawn` and `parts_uncut` in `RenderingServer.get_perf_feature_counters()`.
 
+### The same test in the shadow maps
+
+Setting `rendering/gpu_driven/part_culling_shadows` (on). A shadow view's records were already tested against its planes
+and, in the sun's masked cascades, against where the camera sees anything their shadow can fall on (Bittner et al. 2011,
+[Shadow Caster Culling for Efficient Shadow Mapping](https://www.cg.tuwien.ac.at/research/publications/2011/bittner-2011-scc/);
+Unreal's Virtual Shadow Maps do the same per cluster with a receiver mask, on by default since 5.7). Each part of the
+records kept now takes the same two tests. Parts have one job per cascade, so a part is tested against one view.
+
+- The shadow views' lists take the place of the prepass's, which has drawn by then, so the memory is the same.
+- After the shadow maps the colour pass tests the camera's parts again and leaves the shadow views' commands alone.
+- A cached layer has no mask (it serves later views): there only the planes cut.
+- Checked: 24 shrubs, 3 hazels and 10 bamboos in wind among walls, under a sun and an omni lamp, eight camera places, each
+  drawn off, on and off again with time stopped. On differs from off by at most 5 of 230,400 pixels, off from itself by at
+  most 15, with and without cached cascades. With 180 plants the parts' shadow triangles fell from 13.4 to 8.1 million.
+
 Sources: Epic, [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage) and
 [Dynamic Wind for Nanite Foliage](https://dev.epicgames.com/documentation/unreal-engine/dynamic-wind-for-nanite-foliage-in-unreal-engine)
 (5.9); Karis, [Nanite](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf)
