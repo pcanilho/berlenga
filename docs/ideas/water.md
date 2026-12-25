@@ -4793,7 +4793,8 @@ noise is the old one to 2 in 255; over 60 m of foam the mean cover is 98.98 agai
 before and after): boat 13.1% and 10.7%, beach from above 20.6% and 14.2%, by the pier 45.8% and 26.0%. The water
 covers 41%, 59% and 54%.
 
-**Next.** The water without its foam: "A pixel of surf works the wave out once" below.
+**Next.** The water without its foam: "A pixel of surf works the wave out once" below. The noise sum itself: "The foam's
+noise sum in one read".
 
 ## A pixel of surf works the wave out once (phones, 24 Dec)
 
@@ -4838,6 +4839,34 @@ crest it is not drawn; it comes in as it parts from the wave.
 
 A pier's step no longer counts as the slope a wave breaks over. It made the waves plunge along the pier and end there as if
 cut; now the curl dies down over the last three metres before a wall.
+
+## The foam's noise sum in one read (phones, 25 Dec)
+
+**Problem.** With the wave worked out once, a foam pixel of the demo's surf still costs 375 cycles on a Mali-G68, 130 of them
+the foam. It asks `wf_fbm()` 24 times, and each is three octaves: three gathers and their blends.
+
+**What others do.** Shipped seas read tiled foam textures (Sea of Thieves, SIGGRAPH 2018; Crest and Unreal's Water plugin), which
+show their repeat or lose the torn edges and bubbles. Baking the procedural function itself keeps them, if it repeats
+exactly. Noise with a lattice taken modulo its size does (Perlin 2002; Gustavson and McEwan, "Tiling simplex noise and flow
+noise in two and three dimensions", JCGT 2022), but turned octaves, which hide the grid, normally break the period.
+
+**Method.** The octaves are turned and scaled by matrices of whole numbers: ((2, -1), (1, 2)) is 2.24 times finer at 27
+degrees, ((1, -5), (5, 1)) is 5.1 times finer at 79 degrees. A whole-number matrix sends every period of the lattice to a
+period, so the sum repeats exactly every 32 cells. It is baked once at 1024 x 1024 in half floats with mipmaps (2.7 MB,
+rows on the worker threads), and `wf_fbm()` is one read.
+
+- **The level** is two finer than the pixel's own. At the pixel's own level the foam's holes and grain wash out; the thresholds
+  after the sum need its contrast. Two was picked over 1.5 (up to 5.5% of the pixels off in a grazing view) and 2.5.
+- **Up close**, where a pixel is under a quarter of a texel, the sum is worked out as before. There the straight lines between
+  texels would show in the relief and the torn edges. Both are the same function, so nothing marks the change. The path
+  tracer gives no pixel size and always works it out.
+- **No visible repeat**: the reads use scales from 0.5 to 38 and two turns, so their periods never line up.
+
+**Counts.** Loops written out, surf and foam, Mali-G68: 375 cycles before; 306 where every read finds the table, 390 where none
+does (the check and the mipmap level cost 15). Texture unit 113 to 85.
+
+**The look.** Seven views from 1.2 to 30 m: mean brightness within 2%. The foam's pattern is a new one, because its octaves turn
+by other angles; its size, contrast and density are the same.
 
 ## Caustic photons by need (path tracer, 24 Dec)
 

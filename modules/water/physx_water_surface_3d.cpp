@@ -1208,7 +1208,7 @@ float shore_train_white(ShoreTrain t, int i, vec2 world_xz, float th) {
 	// opens into lace rather than trailing as a smooth band.
 	float sect = flow_value_noise(world_xz * 0.09 + vec2(float(i) * 7.3, 0.0)) * 0.65 + flow_value_noise(world_xz * 0.31 - vec2(0.0, float(i) * 3.1)) * 0.35;
 	float spill = mix(0.3, 1.0, smoothstep(0.3, 0.62, sect));
-	float trail = 0.7 * exp(-behind * mix(5.0, 3.0, clamp(steep, 0.0, 1.0))) * mix(0.45, 1.0, smoothstep(0.3, 0.65, wf_fbm(world_xz * 0.45 + 2.7)));
+	float trail = 0.7 * exp(-behind * mix(5.0, 3.0, clamp(steep, 0.0, 1.0))) * mix(0.45, 1.0, smoothstep(0.3, 0.65, wf_fbm(world_xz * 0.45 + 2.7, WF_TABLE)));
 	// The roller on the crest is torn too: its turbulence leaves dark streaks of clear water running with the
 	// wave (a metre or so across, several long), so even fresh white water opens in places rather than
 	// reading as an even white band from a few tens of metres.
@@ -1217,10 +1217,10 @@ float shore_train_white(ShoreTrain t, int i, vec2 world_xz, float th) {
 	// wanders and no edge runs along a lattice: one lattice's threshold tore the band into blocks with edges along
 	// and across the wave (a comb of short parallel bars), and contour lines of it into an even hatching.
 	vec2 rq = vec2(dot(world_xz, dir) * 0.25, dot(world_xz, vec2(-dir.y, dir.x)) * 0.7);
-	rq += 2.4 * (vec2(wf_fbm(world_xz * 0.09 + vec2(2.3, float(i) * 4.7)), wf_fbm(world_xz * 0.09 - vec2(float(i) * 3.3, 7.9))) - 0.5);
+	rq += 2.4 * (vec2(wf_fbm(world_xz * 0.09 + vec2(2.3, float(i) * 4.7), WF_TABLE), wf_fbm(world_xz * 0.09 - vec2(float(i) * 3.3, 7.9), WF_TABLE)) - 0.5);
 	rq += vec2(float(i) * 5.1, 1.3);
 	float rn = 0.36 * wf_noise(rq) + 0.36 * wf_noise(wf_rot(rq) * 1.17 + 5.3) + 0.28 * wf_noise(wf_rot(wf_rot(rq)) * 2.6 - 2.1);
-	float torn = smoothstep(0.35, 0.65, wf_fbm(world_xz * 0.07 + vec2(float(i) * 9.1, 6.2)));
+	float torn = smoothstep(0.35, 0.65, wf_fbm(world_xz * 0.07 + vec2(float(i) * 9.1, 6.2), WF_TABLE));
 	// Only past about 15 m from the camera (as foam_at_with's view_dist): nearer, the foam's own holes and
 	// lace are resolved, and streaks cut in its amount meet the crisp edge as hard straight bars.
 	vec2 rel_c = world_xz - grid_center;
@@ -2450,7 +2450,7 @@ void fragment() {
 		// The edge itself ends in tongues a few decimetres wide, each its own length.
 		float side = dot(v_lip_sheet.xy - grid_center, vec2(-thrown.y, thrown.x));
 		float run = dot(v_lip_sheet.xy - grid_center, thrown);
-		float reach = mix(0.5, 1.05, smoothstep(0.28, 0.72, wf_fbm(vec2(side * 1.9, run * 0.6))));
+		float reach = mix(0.5, 1.05, smoothstep(0.28, 0.72, wf_fbm(vec2(side * 1.9, run * 0.6), WF_TABLE)));
 		float past = length(v_lip_sheet.zw) - 1.0 - reach;
 		lip_shown = (1.0 - smoothstep(-0.03, 0.05, past)) * mix(1.0, foam, smoothstep(-0.3, 0.0, past));
 #if defined(BREAKER_LIP_GPU) && !defined(RT)
