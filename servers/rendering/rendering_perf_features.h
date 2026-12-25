@@ -190,6 +190,10 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GRASS_TILES, // Tiles of blades built, near and far (GrassField3D).
 	PERF_GRASS_TILES_WORKER, // Of those, filled on a worker.
 	PERF_GRASS_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_GRASS_SHADE_GRIDS, // Tiles of blades that asked the undergrowth for its shade (GrassField3D.undergrowth_field),
+	PERF_GRASS_SHADE_GRIDS_KEPT, // and those whose ground was known from an earlier fill of the tile.
+	PERF_GRASS_FLOOD_MAPS, // Maps of the last flood's mark read round the camera,
+	PERF_GRASS_FLOOD_MAPS_DRY, // and those no water had reached: nothing is made or sampled.
 	PERF_CLOUD_BAKES, // Rounds of the clouds' shadow maps and light grid worked out on the processor, over the run,
 	PERF_CLOUD_BAKES_DRAWN, // those that drew each cloud once for the whole round (all but under a very low sun),
 	PERF_CLOUD_BAKE_US, // and the time the workers spent on them, in microseconds.
@@ -499,6 +503,10 @@ inline Dictionary perf_features_get() {
 		"grass_tiles",
 		"grass_tiles_worker",
 		"grass_tiles_waited",
+		"grass_shade_grids",
+		"grass_shade_grids_kept",
+		"grass_flood_maps",
+		"grass_flood_maps_dry",
 		"cloud_bakes",
 		"cloud_bakes_drawn",
 		"cloud_bake_us",

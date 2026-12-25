@@ -7162,6 +7162,31 @@ float PhysXWaterSurface3D::wave_runup(float p_height, float p_period, float p_sl
 	return 1.1f * (0.35f * b * hl + 0.5f * hl * Math::sqrt(0.563f * b * b + 0.004f));
 }
 
+// The run-up of the highest storm of the last year on a beach of this slope; r_lately: one that came during play.
+float PhysXWaterSurface3D::_storm_runup(float p_slope, bool &r_lately) const {
+	// The year's storm: storm_wave_ratio times the waves the shore gets now (its fetch caps a lake's).
+	const float h_now = sea_wave_h >= 0.0f ? sea_wave_h : swell_height / Math::SQRT2;
+	const float h0 = h_now * storm_wave_ratio;
+	r_lately = sea_storm_h > h0 && flood_clock - sea_storm_t < 365.0;
+	if (r_lately) {
+		return wave_runup(sea_storm_h, swell_period * Math::sqrt(sea_storm_h / MAX(h_now, 0.01f)), p_slope);
+	}
+	// Storm seas keep their steepness (about 1 in 25 offshore), so the period grows as the square root of the height.
+	return wave_runup(h0, swell_period * Math::sqrt(storm_wave_ratio), p_slope);
+}
+
+// The mark on the steepest beach, or the gentlest: wave_runup() grows with the slope in each of its two ranges.
+float PhysXWaterSurface3D::contract_water_high_water_top() const {
+	if (!is_inside_tree()) {
+		return -Math::INF;
+	}
+	if (!level_from_flows && shore_waves) {
+		bool lately;
+		return get_global_position().y + water_level + MAX(_storm_runup(0.0f, lately), _storm_runup(1.0f, lately));
+	}
+	return Math::is_finite(flood_season) ? MAX(flood_season, flood_storm) : -Math::INF;
+}
+
 Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const {
 	const Vector4 none(-Math::INF, -1.0f, 0.0f, 0.0f);
 	if (!p_world_pos.is_finite() || !is_inside_tree()) {
@@ -7200,17 +7225,9 @@ Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const
 			}
 		}
 		const float level = get_global_position().y + water_level;
-		// The year's storm: storm_wave_ratio times the waves the shore gets now (its fetch caps a lake's).
-		const float h_now = sea_wave_h >= 0.0f ? sea_wave_h : swell_height / Math::SQRT2;
-		const float h0 = h_now * storm_wave_ratio;
-		// Storm seas keep their steepness (about 1 in 25 offshore), so the period grows as the square root of the height.
-		float runup = wave_runup(h0, swell_period * Math::sqrt(storm_wave_ratio), slope);
-		float age = float(Math::posmod(doy - storm_day, 365));
-		if (sea_storm_h > h0 && flood_clock - sea_storm_t < 365.0) {
-			runup = wave_runup(sea_storm_h, swell_period * Math::sqrt(sea_storm_h / MAX(h_now, 0.01f)), slope);
-			age = float(flood_clock - sea_storm_t);
-		}
-		return Vector4(level + runup, age, up.x, up.y);
+		bool lately;
+		const float runup = _storm_runup(slope, lately);
+		return Vector4(level + runup, lately ? float(flood_clock - sea_storm_t) : float(Math::posmod(doy - storm_day, 365)), up.x, up.y);
 	}
 	if (!Math::is_finite(flood_season) || Math::abs(p_world_pos.x - grid_center.x) > 0.5f * active_domain_size.x ||
 			Math::abs(p_world_pos.z - grid_center.y) > 0.5f * active_domain_size.y) {

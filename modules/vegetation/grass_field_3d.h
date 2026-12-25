@@ -24,6 +24,7 @@
 #include "vegetation_obstacles.h"
 #include "modules/world/world_exclusion_3d.h"
 #include "vegetation_paths.h"
+#include "vegetation_sward.h"
 #include "water_current_bend.h"
 
 #include "modules/world/world_contracts.h"
@@ -348,6 +349,7 @@ private:
 	bool gpu_fill = true; // Fill tiles with the compute shader (stage 3a) when a RenderingDevice exists.
 	Ref<Image> height_image; // The data map's height channel, for the GPU fill.
 	Rect2 height_rect;
+	uint64_t height_bake = 0; // TerrainDataMap3D::get_bake_count() of height_image.
 
 	HashMap<Vector2i, Tile> tiles;
 	// Far rings (docs/ideas/grass.md, "Far grass"): past the near tiles, one set of blades out to far_ring_range,
@@ -471,6 +473,9 @@ private:
 	// A refresh with the camera still has 30 s to come: a quarter of that a frame.
 	static constexpr uint64_t FLOOD_REFRESH_BUDGET_USEC = 500;
 	static constexpr int FLOOD_MIN_CELLS = 16;
+	// Ground this far (m) above the highest mark a water can have left is not asked about: more than the ground map can
+	// be off by, or a crater deep.
+	static constexpr float FLOOD_CLEAR = 20.0f;
 	// The map again with the camera still: the high water moves with the tide and the sea state (minutes), so every
 	// 30 s (each cell may read the ground four times for the beach's slope).
 	static constexpr uint64_t FLOOD_REFRESH_USEC = 30000000;
@@ -738,6 +743,17 @@ private:
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 	};
 	LocalVector<TileFill *> fills;
+	// What the undergrowth's shade on a tile takes from the ground alone, kept between the tile's fills: a tile is filled
+	// again and again as the camera nears it. Key: the tile, and its ring level or -1 for a near tile. Bounded by
+	// SWARD_KEPT_MAX values (4 bytes each); past it the half longest unused goes, which costs one more look at the map.
+	struct SwardKept {
+		VegetationSwardGround ground;
+		uint64_t used = 0; // fill_clock of its last use.
+	};
+	static constexpr uint32_t SWARD_KEPT_MAX = 1 << 21;
+	HashMap<Vector3i, SwardKept> sward_kept;
+	uint32_t sward_kept_size = 0;
+	void _sward_shade(const Vector3i &p_key, const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade);
 	uint64_t fill_clock = 0; // Counts updates.
 	TileFill *_fill_begin(TerrainDataMap3D *p_map);
 	TileFill *_begin_near(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map);

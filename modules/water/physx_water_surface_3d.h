@@ -526,6 +526,7 @@ public:
 	// The water contract (WorldWater): this water's surface, -INF where it has none.
 	float contract_water_height_at(const Vector3 &p_position) const override;
 	Vector4 contract_water_high_water_at(const Vector3 &p_position) const override { return get_high_water_at(p_position); }
+	float contract_water_high_water_top() const override;
 	void contract_water_disturb(uint64_t p_owner, const Vector3 &p_position, float p_radius, float p_strength) override;
 	void contract_water_clear(uint64_t p_owner) override;
 	void contract_water_impulse(const Vector3 &p_position, float p_radius, float p_strength) override;
@@ -1065,6 +1066,7 @@ private:
 	Ref<ImageTexture> shore_ground_texture;
 	void _bake_shore_ground();
 	bool _shore_ground_at(float p_world_x, float p_world_z, float &r_ground) const;
+	float _storm_runup(float p_slope, bool &r_lately) const;
 	mutable SafeFlag swash_queried; // sample_swash() was called: keep the swash readback on // remeasure_seabed(): rays on the next tick, then in place
 	Ref<ShaderMaterial> water_material;
 	int water_type = 0; // WaterTypes::Type

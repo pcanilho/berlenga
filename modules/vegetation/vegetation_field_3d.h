@@ -25,6 +25,7 @@
 #include "vegetation_holes.h"
 #include "vegetation_obstacles.h"
 #include "vegetation_paths.h"
+#include "vegetation_sward.h"
 #include "modules/world/streaming_source_3d.h"
 #include "modules/world/world_exclusion_3d.h"
 
@@ -1410,6 +1411,15 @@ public:
 	};
 	void sward_begin(SwardRead &r_read) const;
 	float sward_at(const Vector3 &p_global_position, Color *r_litter, const SwardRead *p_read = nullptr) const;
+	// sward_at()'s shade on a grid of p_side x p_side points p_step apart from p_origin on (x first, then z). r_ground
+	// keeps what does not change between two calls for the same points: true if it was used, false if it was made. Main
+	// thread.
+	bool sward_grid(const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade, VegetationSwardGround &r_ground) const;
+
+private:
+	float _sward_point(const TerrainDataMap3D *p_map, const VegetationField3D *p_other, const Vector3 &p_pos, Color *r_litter, const SwardRead &p_read, const VegetationSwardGround *p_ground, uint32_t p_point) const;
+
+public:
 	float get_conifer_at(const Vector3 &p_global_position) const;
 	// Leaf fall from the placed crowns, 0 to 1, with a drift past their edges (PlantSpecies.RULE_LITTER).
 	static constexpr float LITTER_SPREAD = 6.0f; // Metres: the drift's e-folding distance past a crown's edge.
