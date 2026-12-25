@@ -68,11 +68,8 @@ ScreenSpaceShadows::~ScreenSpaceShadows() {
 }
 
 void ScreenSpaceShadows::mark_thin_caster(RD::FramebufferFormatID p_framebuffer_format, bool p_thin, RD::PipelineDepthStencilState &r_state) {
-	static const bool enabled = []() {
-		const String env = OS::get_singleton()->get_environment("BERLENGA_SCREEN_SPACE_SHADOWS");
-		return env.is_empty() ? bool(GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/screen_space_shadows")) : env != "0";
-	}();
-	if (!enabled || !RD::get_singleton()->framebuffer_format_has_stencil(p_framebuffer_format) || RD::get_singleton()->framebuffer_format_get_texture_samples(p_framebuffer_format, 0) != RD::TEXTURE_SAMPLES_1) {
+	// Whether or not contact shadows are on: they can be turned on while the game runs, a pipeline keeps its state.
+	if (!RD::get_singleton()->framebuffer_format_has_stencil(p_framebuffer_format) || RD::get_singleton()->framebuffer_format_get_texture_samples(p_framebuffer_format, 0) != RD::TEXTURE_SAMPLES_1) {
 		return;
 	}
 	RD::PipelineDepthStencilState::StencilOperationState op;
