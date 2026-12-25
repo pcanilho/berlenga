@@ -76,6 +76,19 @@ jobs:
           # Test branch only: the device is lost in Mobile's glow shot since batch 6. With and without pass overlap (#1048), then
           # with Direct3D's own checks on.
           powershell -Command "Add-WindowsCapability -Online -Name Tools.Graphics.DirectX~~~~0.0.1.0" || true
+          smoke=docs/bench/d3d12_smoke
+          "$godot" --headless --path $smoke --import > out/import2.log 2>&1 || true
+          for method in forward_plus mobile; do
+            for overlap in 1 0; do
+              name=smoke_${method}_$overlap
+              RD_PASS_OVERLAP=$overlap timeout 900 "$godot" --path $smoke --gpu-validation --rendering-driver d3d12 --rendering-method $method --audio-driver Dummy \
+                -- --out="$(cygpath -m "$PWD")/out/$name" --expect-rates > out/$name.log 2>&1 || true
+              echo "== $method overlap $overlap"; grep -E "D3D12_SMOKE (PASS|FAIL)" out/$name.log || true
+              grep -nE -m12 "ID3D12|Close failed" out/$name.log | grep -vE "Create |Destroy |Live |clear value" | cut -c1-700 || true
+              grep -E "ID3D12" out/$name.log | sed 's/0x[0-9A-F]*/X/g' | grep -vE "Create |Destroy |Live " | cut -c1-600 | sort | uniq -c | sort -rn | head -15 || true
+            done
+          done
+          exit 0
           for method in mobile forward_plus; do
             for overlap in 1 0; do
               name=diag_${method}_$overlap
