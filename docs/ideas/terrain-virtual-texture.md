@@ -1130,10 +1130,16 @@ and ranking changes no pixel once the pages are in.
 
 | `steady_bake_budget` | Pages baked a frame, mean and most | Cells on their own page | On the next coarser one | Most pages asked for | Frames with the full budget |
 | --- | --- | --- | --- | --- | --- |
-| 0, whole walk | 5.3, 16 | 93.9% | 5.7% | 2,309 | all |
-| 3, whole walk | 2.4, 3 | 89.6% | 8.7% | 2,334 | 0 of 1,800 |
-| 0, worst 120 frames | 10.7, 16 | 81.3% | 18.2% | 2,309 | all |
-| 3, worst 120 frames | 3.0, 3 | 49.3% | 37.2% | 2,334 | 0 |
+| 0, whole walk | 4.4, 16 | 94.4% | 5.3% | 2,306 | all |
+| 3, whole walk | 2.5, 16 | 89.1% | 9.3% | 2,231 | 30 of 1,800 |
+| 0, worst 120 frames | 11.6, 16 | 80.3% | 19.2% | 2,306 | all |
+| 3, worst 120 frames | 6.3, 16 | 62.5% | 30.3% | 2,231 | 30 |
+
+The 30 frames with the full budget are one steep stretch at the end of the walk; every other frame baked 3 at most. No stale page that a pixel asked for
+was left waiting. The sun's shadow in a page nobody looks at closely can lag a long walk by some seconds, since those share one bake a frame.
+
+**Pictures**, a walk of 14 m in 36 frames past a cliff (23 m/s, 480x270), 3 bakes a frame against a cache that has every page: in six stills
+24 to 102 of 129,600 pixels differ by more than 8 of 255, on a far cliff and at the picture's edge; the mean difference is 0.01 to 0.18 of 255.
 
 `get_perf_feature_counters` counts the bakes (`ground_pages_baked_total`) and the frames with the full budget (`ground_page_bursts_total`).
 
@@ -1222,3 +1228,38 @@ analysis and gather tasks), and id's software virtual textures did so on a job t
 Cloud, 2560x1440, the pages and requests of the 4090's log made up: the step goes from 4.7 to 1.5 ms. Crater stills in
 raster match to 2 pixels of 1 in 255; with a pool of 121 pages for 107 asked and the coarsest 81, a moving camera differs
 by up to 5 in 255 on the way and not at its end.
+
+**What the picture asked for, too (24 Dec).** While walking, `update()` still decoded the readback's counts, faded the old
+ones, and ranked the pages, their coarser pages and the relief's on the main thread. `_asks_gather()` now does it at the end
+of the same worker task, which is over before the next `update()` starts. It takes the frame it is gathered for
+(`asks_frame`), so the ages count as before; `invalidate()` and the getters wait for the worker first.
+
+Cloud, valley, the requests of a 2560x1440 view cast on the processor, both ways in turn every 120 frames of one run, the
+main thread's own processor time per frame:
+
+| | gathered in `update()` | on the worker |
+|---|---|---|
+| standing: the asks / with the search for missing pages after them | 0.39 to 0.48 / 0.45 to 0.56 ms | 0.05 to 0.06 / 0.14 to 0.18 ms |
+| walking, 2 to 3 bakes a frame: the same | 0.68 to 0.77 / 0.81 to 0.93 ms | 0.07 to 0.08 / 0.26 to 0.33 ms |
+
+The search after them takes about 0.1 ms longer, as another core filled the table it reads. Waiting for the worker takes
+0.001 ms. Same pages: worker and `update()` compared over 8,760 frames, the walk included, 7.9 million pages, none different.
+
+### After a camera cut (25 Dec)
+
+Counted the same way: the camera jumps from the valley's high view to its floor, where not one page it needs is held. Share of
+the asking cells that read their own page, the next coarser one, or something coarser still:
+
+| Frames after the cut | Own page | Next coarser | Coarser still |
+|---|---|---|---|
+| 2 | 2% | 0% | 98% |
+| 4 | 9% | 45% | 47% |
+| 8 | 37% | 44% | 20% |
+| 16 | 74% | 19% | 7% |
+| 30 | 95% | 4% | 1% |
+
+Two frames pass before the first request is back, then `bake_budget` (16) pages come in a frame, the most wanted first. Drawing
+the full material until they are in was considered in the review of `always_pages` and left out: it is the cost the pages
+replace, for all of the ground at once, in the frames that already pay for the bakes. Unreal does the same: raise the page budget at a
+teleport, and ask for the pages 10 to 15 frames ahead of a cut that is known (`RequestPreload()`, Epic on its forum, Nov 2025).
+Asking ahead is not built here.
