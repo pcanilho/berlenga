@@ -515,7 +515,9 @@ rest: raster draws every material right, so it draws the view until the traced p
   still does.
 - After any frame that isn't traced, the next trace starts without last frame's reservoirs, caustics and transparents'
   light grid: they may be another scene's (`RenderRaytracing::forget_last_trace()`). The radiance cache and the lights'
-  visibility forget by frames, so the frames drawn raster count for them too.
+  visibility forget by frames, so the frames drawn raster count for them too, and a cell that has forgotten drops the
+  samples of the last trace as well. A hold shorter than that (32 frames, 256 for ray traced GI) keeps the old light and
+  fades it, as any change of scene does.
 - In a landscape almost nothing is left to compile on the way. Counted over 420 m with every library the pipeline asks
   for (`BERLENGA_RT_LIBRARY_LOG=1`, `BERLENGA_SKIP_GPU=2`): on a second launch 0, with small plants (14 materials) as with
   trees and rocks (27). On a first launch 1, an opaque ground, which has a stand-in's look meanwhile. So a stand-in for

@@ -293,6 +293,16 @@ void rt_rc_resolve(uint p_thread, uint p_threads, float p_slower) {
 		}
 		float old_n = min(unpackHalf2x16(count).x, RT_RC_HISTORY) * (1.0 - 1.0 / (RT_RC_AGE_FRAMES * p_slower));
 		if (frame - rt_rc.data[base + 1u] > uint(float(RT_RC_STALE) * p_slower)) {
+			// Samples lie in a cell this old only after frames without a trace (RenderRaytracing::forget_last_trace()), in
+			// either accumulator: another scene's light, perhaps.
+			for (uint a = base + 2u; a < base + 10u; a += 4u) {
+				if (rt_rc.data[a + 3u] != 0u) {
+					rt_rc.data[a] = 0u;
+					rt_rc.data[a + 1u] = 0u;
+					rt_rc.data[a + 2u] = 0u;
+					rt_rc.data[a + 3u] = 0u;
+				}
+			}
 			old_n = 0.0;
 		}
 		uint acc = base + 2u + 4u * parity;
