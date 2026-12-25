@@ -1162,6 +1162,7 @@ private:
 	int flood_peak_day = 110;
 	double flood_clock = 0.0;
 	float flood_season = -Math::INF; // world y
+	float flood_base = Math::INF; // world y, the level its rivers' base flow keeps, no rain
 	float flood_storm = -Math::INF; // world y
 	double flood_storm_t = 0.0;
 	// The sea's strandline (no outlets, shore_waves on): the 2% wave run-up (Stockdon et al. 2006) of the year's storm
@@ -1170,6 +1171,20 @@ private:
 	int storm_day = 15;
 	float sea_storm_h = 0.0f; // m, the highest offshore wave height seen
 	float sea_wave_h = -1.0f; // m, the offshore wave height now (wind and fetch capped), read every 10 s
+	// How far a place lies from enclosed water's outline (m, 0 on the water), per ripple cell of its square: a flood's
+	// mark holds only where the water could get to from there. Empty on open water. Vegetation's threads read it.
+	struct ShoreReach {
+		PackedFloat32Array away;
+		Vector2 lo; // world xz of the square's low corner
+		Vector2 cell;
+		int n = 0;
+	};
+	ShoreReach shore_reach;
+	mutable SpinLock shore_reach_lock;
+	void _build_shore_reach();
+	static constexpr float MAX_SHORE = 100.0f; // m past the outline a flood or a storm's swash is looked for
+	float _outline_distance(const Vector3 &p_world_pos) const;
+	bool _off_its_shore(const Vector3 &p_world_pos, float p_away) const;
 	double sea_storm_t = 0.0;
 	double sea_check = 0.0;
 	float _level_for_inflow(float p_q_in) const; // world y where the outlets pass p_q_in
