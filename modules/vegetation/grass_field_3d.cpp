@@ -656,6 +656,7 @@ global uniform vec4 ground_deform_rect;
 global uniform sampler2D ground_deform_near_map;
 global uniform vec4 ground_deform_near_rect;
 global uniform sampler2D ground_wet_map;
+global uniform bool plant_mud_lies; // GroundSurface3D: some plant has mud on it (EmptyEffectMaps)
 #ifndef GROUND_WEAR_CODE
 #define GROUND_WEAR_CODE
 global uniform sampler2D ground_wear_map : filter_linear, repeat_disable;
@@ -679,6 +680,9 @@ float grass_ground_worn(vec2 p_xz, float p_resistance) {
 // Mud thrown or splashed onto the sward and the plants at p_xz (mud round 7): the share of their faces spattered and
 // the clay's linear colour, from the ground's wet map (its block tagged 6.5; GroundSurface3D::_wet_publish()).
 vec4 grass_ground_mud(vec2 p_xz) {
+	if (!plant_mud_lies) {
+		return vec4(0.0);
+	}
 	ivec2 ts = textureSize(ground_wet_map, 0);
 	if (ts.x < 5 || ts.y < 2) {
 		return vec4(0.0);
@@ -836,13 +840,14 @@ float grass_terracette_lift(vec3 root) {
 	return wc_terracette_step(p, grad, 0.5, share).x;
 }
 )";
-	code += "global uniform sampler2D weather_state_map;\nglobal uniform sampler2D weather_contact_map;\nglobal uniform vec4 weather_contact_rect;\nglobal uniform sampler2D weather_frost_map;\nglobal uniform sampler2D weather_spray_map;\nglobal uniform vec4 weather_spray_rect;\n";
+	code += "global uniform sampler2D weather_state_map;\nglobal uniform sampler2D weather_contact_map;\nglobal uniform vec4 weather_contact_rect;\nglobal uniform sampler2D weather_frost_map;\nglobal uniform sampler2D weather_spray_map;\nglobal uniform vec4 weather_spray_rect;\n"
+			"global uniform bool weather_wet_lies;\nglobal uniform bool weather_contact_lies;\nglobal uniform bool weather_frost_lies;\nglobal uniform bool weather_spray_lies;\n";
 	// The weather module declares its globals, so this compiles with or without a WeatherMap3D.
 	// Sea salt on the blades (WeatherMap3D sea_spray, G: 1 - exp(-salt / 10 g/m2)): salt spray burns leaf tips brown
 	// on the windward shore (Boyce 1954; foliar chloride necrosis), from a couple of grams per square metre.
 	code += R"(
 float grass_salt_burn(vec2 p_xz) {
-	if (weather_spray_rect.z <= 0.0) {
+	if (weather_spray_rect.z <= 0.0 || !weather_spray_lies) {
 		return 0.0;
 	}
 	vec2 uv = (p_xz - weather_spray_rect.xy) / weather_spray_rect.zw;
@@ -1361,9 +1366,9 @@ void vertex() {
 	if (weather_map_rect.z > 0.0) {
 		vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
 		vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-		v_wet = textureLod(weather_state_map, uv, 0.0).g;
+		v_wet = weather_wet_lies ? textureLod(weather_state_map, uv, 0.0).g : 0.0;
 		// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
-		v_frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
+		v_frost = weather_frost_lies ? smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r) : 0.0;
 	}
 }
 
@@ -2036,11 +2041,11 @@ void grass_blade_weather(vec3 base_w, out float wet, out float frost) {
 	if (weather_map_rect.z > 0.0) {
 		vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
 		vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-		wet = textureLod(weather_state_map, uv, 0.0).g;
+		wet = weather_wet_lies ? textureLod(weather_state_map, uv, 0.0).g : 0.0;
 		// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
-		frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
+		frost = weather_frost_lies ? smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r) : 0.0;
 	}
-	if (weather_contact_rect.z > 0.0) {
+	if (weather_contact_rect.z > 0.0 && weather_contact_lies) {
 		// Wet where water has been (WeatherMap3D contact wetness), easing out at its square's edge.
 		vec2 cuv = (base_w.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
 		vec2 ce = min(cuv, 1.0 - cuv);

@@ -4178,6 +4178,7 @@ void RenderingServer::init() {
 	// Visibility-range fades of opaque surfaces drawn dithered in the opaque passes (Forward+), not blended.
 	GLOBAL_DEF("rendering/visibility_range/dithered_fade", true);
 	GLOBAL_DEF("rendering/shading/region_gates", true);
+	GLOBAL_DEF("rendering/shading/skip_empty_effect_maps", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels", PROPERTY_HINT_RANGE, "0,8,0.01,or_greater"), 0.25);
 	GLOBAL_DEF("rendering/mesh_lod/lod_change/shader_dropped_triangles", true);

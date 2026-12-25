@@ -2321,6 +2321,34 @@ static void _rd_stages_and_access_to_d3d12(BitField<RDD::PipelineStageBits> p_st
 	}
 }
 
+// A global barrier can't name accesses on one side only: with D3D12_BARRIER_ACCESS_COMMON before it, any other access after
+// it fails the whole command list (debug layer message 1331). The generic memory accesses (what the graph asks for when it
+// doesn't know the writer) have no bit of their own here, so they take in every access on both sides.
+static void _rd_memory_barrier_to_d3d12(BitField<RDD::PipelineStageBits> p_src_stages, BitField<RDD::PipelineStageBits> p_dst_stages, const RDD::MemoryAccessBarrier &p_barrier, D3D12_GLOBAL_BARRIER &r_barrier) {
+	_rd_stages_and_access_to_d3d12(p_src_stages, RDD::TEXTURE_LAYOUT_MAX, p_barrier.src_access, r_barrier.SyncBefore, r_barrier.AccessBefore);
+	_rd_stages_and_access_to_d3d12(p_dst_stages, RDD::TEXTURE_LAYOUT_MAX, p_barrier.dst_access, r_barrier.SyncAfter, r_barrier.AccessAfter);
+
+	const BitField<RDD::BarrierAccessBits> accesses = p_barrier.src_access | p_barrier.dst_access;
+	const bool generic = accesses.has_flag(RDD::BARRIER_ACCESS_MEMORY_READ_BIT) || accesses.has_flag(RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT);
+	if (!generic && r_barrier.AccessBefore != D3D12_BARRIER_ACCESS_COMMON && r_barrier.AccessAfter != D3D12_BARRIER_ACCESS_COMMON) {
+		return;
+	}
+
+	// The stages as they are, not only those of the accesses that were named.
+	r_barrier.SyncBefore = D3D12_BARRIER_SYNC_NONE;
+	r_barrier.SyncAfter = D3D12_BARRIER_SYNC_NONE;
+	_rd_stages_to_d3d12(p_src_stages, r_barrier.SyncBefore);
+	_rd_stages_to_d3d12(p_dst_stages, r_barrier.SyncAfter);
+	if (r_barrier.SyncBefore == D3D12_BARRIER_SYNC_NONE) {
+		r_barrier.SyncBefore = D3D12_BARRIER_SYNC_ALL;
+	}
+	if (r_barrier.SyncAfter == D3D12_BARRIER_SYNC_NONE) {
+		r_barrier.SyncAfter = D3D12_BARRIER_SYNC_ALL;
+	}
+	r_barrier.AccessBefore = D3D12_BARRIER_ACCESS_COMMON;
+	r_barrier.AccessAfter = D3D12_BARRIER_ACCESS_COMMON;
+}
+
 static D3D12_BARRIER_LAYOUT _rd_texture_layout_to_d3d12_barrier_layout(RDD::TextureLayout p_texture_layout, D3D12_COMMAND_LIST_TYPE p_list_type) {
 	// Copy queues can only use COMMON or UNDEFINED layouts - they don't support COPY_SOURCE/COPY_DEST with enhanced barriers.
 	if (p_list_type == D3D12_COMMAND_LIST_TYPE_COPY) {
@@ -2396,9 +2424,7 @@ void RenderingDeviceDriverD3D12::command_pipeline_barrier(CommandBufferID p_cmd_
 
 	D3D12_GLOBAL_BARRIER global_barrier = {};
 	for (uint32_t i = 0; i < p_memory_barriers.size(); i++) {
-		const MemoryAccessBarrier &memory_barrier = p_memory_barriers[i];
-		_rd_stages_and_access_to_d3d12(p_src_stages, RDD::TEXTURE_LAYOUT_MAX, memory_barrier.src_access, global_barrier.SyncBefore, global_barrier.AccessBefore);
-		_rd_stages_and_access_to_d3d12(p_dst_stages, RDD::TEXTURE_LAYOUT_MAX, memory_barrier.dst_access, global_barrier.SyncAfter, global_barrier.AccessAfter);
+		_rd_memory_barrier_to_d3d12(p_src_stages, p_dst_stages, p_memory_barriers[i], global_barrier);
 		global_barriers.push_back(global_barrier);
 	}
 

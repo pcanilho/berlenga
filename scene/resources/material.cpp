@@ -641,6 +641,15 @@ void BaseMaterial3D::init_shaders() {
 		map_rect["type"] = "vec4";
 		map_rect["value"] = Vector4();
 		GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/weather_map_rect", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), map_rect);
+		{
+			// Whether anything lies on each of these maps (EmptyEffectMaps): true until a map's node says otherwise.
+			Dictionary lies;
+			lies["type"] = "bool";
+			lies["value"] = true;
+			for (const char *g : { "weather_wet_lies", "weather_frost_lies", "weather_rain_lies", "weather_contact_lies", "weather_spray_lies", "plant_mud_lies", "snow_near_lies", "snow_world_lies" }) {
+				GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, String("shader_globals/") + g, PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), lies);
+			}
+		}
 		// Its contact wetness (wet where water has been): a fine square round the camera.
 		GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/weather_contact_map", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), state_map);
 		GLOBAL_DEF(PropertyInfo(Variant::DICTIONARY, "shader_globals/weather_contact_rect", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR), map_rect);
@@ -820,10 +829,11 @@ void BaseMaterial3D::finish_shaders() {
 // hit shader.
 String BaseMaterial3D::get_frost_sampling_code() {
 	return R"(global uniform sampler2D weather_frost_map;
+global uniform bool weather_frost_lies; // something is frosted or rimed (EmptyEffectMaps), as the other maps' own
 
 // Hoarfrost on exposed surfaces (WeatherMap3D dew_and_frost), mm of water; 0 with no weather map.
 float weather_frost_at(vec3 p_world_pos) {
-	if (weather_map_rect.z <= 0.0) {
+	if (weather_map_rect.z <= 0.0 || !weather_frost_lies) {
 		return 0.0;
 	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_frost_map, 0));
@@ -834,7 +844,7 @@ float weather_frost_at(vec3 p_world_pos) {
 // Rime on twigs and edges (WeatherMap3D rime): mm along the horizontal way into the wind it grew from (x, z); zero
 // with no weather map.
 vec2 weather_rime_at(vec3 p_world_pos) {
-	if (weather_map_rect.z <= 0.0) {
+	if (weather_map_rect.z <= 0.0 || !weather_frost_lies) {
 		return vec2(0.0);
 	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_frost_map, 0));
@@ -844,11 +854,12 @@ vec2 weather_rime_at(vec3 p_world_pos) {
 
 global uniform sampler2D weather_spray_map;
 global uniform vec4 weather_spray_rect;
+global uniform bool weather_spray_lies;
 
 // Sea salt on surfaces (WeatherMap3D sea_spray) as 1 - exp(-g/m2 / 10), 0..1; 0 outside its square, easing out over
 // the square's outer twentieth.
 float weather_salt_at(vec3 p_world_pos) {
-	if (weather_spray_rect.z <= 0.0) {
+	if (weather_spray_rect.z <= 0.0 || !weather_spray_lies) {
 		return 0.0;
 	}
 	vec2 uv = (p_world_pos.xz - weather_spray_rect.xy) / weather_spray_rect.zw;
@@ -866,11 +877,13 @@ String BaseMaterial3D::get_wetness_functions_code(bool p_from_weather) {
 global uniform vec4 weather_map_rect;
 global uniform sampler2D weather_contact_map;
 global uniform vec4 weather_contact_rect;
+global uniform bool weather_wet_lies;
+global uniform bool weather_contact_lies;
 
 // Wet where water has been (WeatherMap3D contact wetness, 0..1); 0 outside its square, easing out
 // over the square's outer tenth so its edge never shows.
 float weather_contact_wetness_at(vec3 p_world_pos) {
-	if (weather_contact_rect.z <= 0.0) {
+	if (weather_contact_rect.z <= 0.0 || !weather_contact_lies) {
 		return 0.0;
 	}
 	vec2 uv = (p_world_pos.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
@@ -905,9 +918,13 @@ float weather_wetness_at(vec3 p_world_pos, float p_contact_shape) {
 	if (weather_map_rect.z <= 0.0) {
 		return 0.0;
 	}
+	float contact = weather_contact_wetness_at(p_world_pos) * p_contact_shape;
+	if (!weather_wet_lies) {
+		return max(contact, 0.0);
+	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
 	vec2 uv = clamp((p_world_pos.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-	return max(textureLod(weather_state_map, uv, 0.0).g, weather_contact_wetness_at(p_world_pos) * p_contact_shape);
+	return max(textureLod(weather_state_map, uv, 0.0).g, contact);
 }
 float weather_wetness_at(vec3 p_world_pos) {
 	return weather_wetness_at(p_world_pos, 1.0);
@@ -1032,12 +1049,13 @@ String BaseMaterial3D::get_rain_functions_code(bool p_from_weather) {
 		code += R"(
 global uniform sampler2D weather_rain_map; // precipitation mm/h, canopy wetness, canopy drip mm/h
 global uniform vec4 weather_rain_rect; // x, z, size; size 0 = no weather
+global uniform bool weather_rain_lies; // it rains, or canopies hold or drip water, somewhere on the map
 global uniform vec4 weather_precip_phase; // ground air temperature (C), lapse (K/m), humidity, ground height (m)
 global uniform vec4 weather_warm_nose; // warm layer aloft: peak (C, 0 none), base (m above the ground)
 global uniform vec4 weather_rain_fallback; // with no weather map: x the rain RainFall3D falls (mm/h liquid)
 
 vec4 weather_rain_sample(vec3 p_world_pos) {
-	if (weather_rain_rect.z <= 0.0) {
+	if (weather_rain_rect.z <= 0.0 || !weather_rain_lies) {
 		return vec4(0.0);
 	}
 	vec2 half_texel = 0.5 / vec2(textureSize(weather_rain_map, 0));
@@ -1154,6 +1172,8 @@ global uniform sampler2D snow_catch_map;
 global uniform vec4 snow_map_rect;
 global uniform sampler2D snow_world_map;
 global uniform vec4 snow_world_rect;
+global uniform bool snow_near_lies; // on the ground or in the crowns, anywhere in the near square; and in the world tier
+global uniform bool snow_world_lies;
 
 // A cover map read with a cubic B-spline (four bilinear taps, Sigg and Hadwiger 2005, GPU Gems 2 ch. 20), so a
 // cell's edge is a smooth curve, not the corners and straight runs of the bilinear read.
@@ -1248,6 +1268,9 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 	float crown = 0.0;
 	float crown_load = 0.0;
 	float cell = 1.0; // m, the cell of the map that answers (blended across the square's fade)
+	if (!snow_near_lies && !snow_world_lies) {
+		return vec4(0.0, 0.85, 0.0, 0.0); // both only when both are bare: the near square hides the world tier's snow
+	}
 	if (snow_world_rect.z > 0.0) {
 		vec2 wuv = (p_world_pos.xz - snow_world_rect.xy) / snow_world_rect.zw;
 		if (all(greaterThanEqual(wuv, vec2(0.0))) && all(lessThanEqual(wuv, vec2(1.0)))) {
@@ -1282,6 +1305,9 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 	if (!have) {
 		return vec4(0.0, 0.85, 0.0, 0.0);
 	}
+	if (s.r <= 0.0 && crown * crown_load <= 0.0) {
+		return vec4(0.0, s.g, clamp(s.b, 0.0, 1.0), 1.0); // bare here: the drifts below only scale the depth
+	}
 	// Snow-covered fraction from depth and density, Niu and Yang (2007):
 	// tanh(depth / (2.5 z0 (rho / rho_new)^m)), rho_new 100 kg/m3, m 1. Their z0 of 0.01 m is a model cell's: it
 	// holds the cell's spread of depths. Here that spread is drawn (snow_subgrid), so what is left is the ground's
@@ -1295,6 +1321,9 @@ vec4 snow_cover_at(vec3 p_world_pos) {
 // The snowpack's depth (m) and density (kg/m3) at a world position, (0, 0) where no pack answers: the near square
 // over the world tier, as snow_cover_at() reads them. For what the pack's weight does (plants pressed under it).
 vec2 snow_pack_at(vec3 p_world_pos) {
+	if (!snow_near_lies && !snow_world_lies) {
+		return vec2(0.0);
+	}
 	vec4 s = vec4(0.0);
 	if (snow_world_rect.z > 0.0) {
 		vec2 wuv = (p_world_pos.xz - snow_world_rect.xy) / snow_world_rect.zw;
