@@ -63,11 +63,11 @@ Paulo picked the grass shadow LOD (card, 9 Dec 13:34Z). Its first part, the scre
 
 - `servers/rendering/renderer_rd/effects/screen_space_shadows.{h,cpp}` and `shaders/effects/screen_space_shadows.glsl`,
   a GLSL port of Bend Studio's `bend_sss_gpu.h` with its `BuildDispatchList()` (thirdparty/bend_sss, Apache 2.0):
-  60 samples a pixel, 4 hard samples, 8 fading ones, thickness 0.005, contrast 4 (the original's starting values).
+  60 samples a pixel, 4 hard samples, 8 fading ones, thickness 0.005 (one pixel since 24 Dec, below), contrast 4 (the original's starting values).
 - Runs after the light buffers are written, before the opaque pass, from the depth pre-pass towards directional
   light 0 when it casts shadows; written to an R8 texture at the internal size. The scene shader multiplies it into
   light 0's shadow (set 1 binding 50; a 1x1 white texture when not made this frame). Not with MSAA or multiview.
-- Settings `rendering/lights_and_shadows/directional_shadow/screen_space_shadows` (on) and `..._thickness` (0.005);
+- Settings `rendering/lights_and_shadows/directional_shadow/screen_space_shadows` (on) and `..._thickness` (0, one pixel; 0.005 before 24 Dec);
   env `BERLENGA_SCREEN_SPACE_SHADOWS=0/1`.
 - Cloud check (shadow_cache bench, lavapipe, shot 120): against the same frame with a 16384 px 32-bit shadow map,
   the whole frame goes from 39.06 to 39.18 dB, and the 586 pixels it darkens are nearer the reference (mean error
@@ -131,3 +131,54 @@ up to 1 / keep_min (4) times as wide: a tile under 64 blades (too light for a cu
 shader now gives `SHADOW_TEXEL` only to draws that read a cull list, and the scene data gives none with the thinning
 off. Test: `tools/raster_switches.py --only shadow_thinning,multimesh_culling -- --blades --shots=20`: the small patches
 in front are the same with each switch, the large one behind differs by which blades cast, not by how dark it is.
+
+## Contact shadows one pixel deep, and thin casters clear of the bias (24 Dec)
+
+Raster turf round a crater showed black, blocky tufts where the path traced frame shows thin blades. Two faults hid each other:
+
+- **The wedges.** The contact shadows take every surface in the depth buffer for a slab 0.5% of its distance deep. At 10 m that is
+  5 cm, thirty times a blade's width, so each blade shades a wedge behind it. The depth buffer says nothing about depth behind a
+  surface, so the material says it: surfaces with `render_mode thin_shadow_caster` count as one pixel deep, `2 / (|P11| * height)`
+  of the distance, and all others keep `screen_space_shadows_thickness`.
+- **Why not one pixel for everything.** That was tried first. Against a sharp 16K shadow map, stones on the ground, a person's feet and
+  a railing lost most of their contact shadow: they really are deeper than a pixel. Unreal likewise sets contact shadows by primitive,
+  with a flag in its G-buffer; Unity HDRP has one thickness for the scene.
+- **How a pixel knows.** The depth prepass writes stencil bit 0x40 for thin casters and clears it for everything else, so a stone in
+  front of a blade removes the mark. Materials' own stencil only acts in the colour passes, so the bit is free there. After the prepass
+  the marks go to an R8 mask and the bit is cleared. The march keeps the mark in the lowest bit of each depth it reads. A view without
+  thin casters takes the old path and pays nothing. Reflection probes have no stencil: everything there keeps the scene's thickness.
+- **Kept cascades.** The push follows the light's bias and the blur, so a sun whose `shadow_blur` changes, or a new filter quality, now
+  redraws the cascades that were kept.
+- **The lost shadows.** With the wedges gone turf came out too light: the shadow map had lost its short shadows. A receiver is moved
+  towards the sun by the depth bias and along its normal by the normal bias, so a caster nearer than that casts nothing. Turf is
+  3 to 7 cm high. Lower bias for all brings acne back on the ground. So the caster moves instead: `render_mode thin_shadow_caster`
+  draws the surface into a directional light's shadow maps nearer to the light by the depth bias and the normal bias. Blades and
+  herbs use it: their own acne is hidden, since each is a pixel or two wide. Lamps' shadows are unchanged.
+
+Crater rim, 1920x1080, against the path traced frame (its mean 38.9, 3.85% black; the turf alone 42.3). "Blurred" compares the
+light over 4 pixels, not where each blade lies:
+
+| | PSNR | Blurred | Mean | Black | Turf, blurred | Turf, mean |
+|---|---|---|---|---|---|---|
+| No contact shadows | 23.2 dB | 29.0 dB | 43.2 | 1.3% | 25.3 dB | 52.8 |
+| 0.5% deep (before) | 23.3 dB | 33.6 dB | 39.1 | 7.3% | 34.2 dB | 43.7 |
+| One pixel deep, casters not moved | 23.5 dB | 31.6 dB | 41.3 | 3.8% | 29.3 dB | 48.2 |
+| Moved by the depth bias | 23.8 dB | 32.4 dB | 40.6 | 4.0% | 31.1 dB | 46.7 |
+| Moved by both (built) | 24.2 dB | 33.6 dB | 39.5 | 4.3% | 34.5 dB | 44.5 |
+| Moved by the depth and twice the normal bias | 24.5 dB | 33.8 dB | 37.9 | 4.6% | 36.7 dB | 40.4 |
+| Low bias for everything | 24.1 dB | 32.4 dB | 38.3 | 4.5% | 34.4 dB | 42.9 |
+
+Twice the normal bias scores a little higher here but has no reason behind it, and darkens past the path traced mean.
+
+The arms above were drawn with one pixel for every surface, and the crater scene gave its grass no `data_map`, so the blades stood at
+height 0 (the same in every row). Drawn again with one, a higher sun and more exposure (`view.gd -- --grass --only-after --exposure=3.4
+--sun=-300:420:-120 --spp=16`), casters moved by both in every raster row, against the path traced frame (mean 88.8, its turf 80.2):
+
+| | Blurred | Mean | Turf, blurred | Turf, mean |
+|---|---|---|---|---|
+| Everything 0.5% deep | 27.2 dB | 81.2 | 24.9 dB | 68.6 |
+| Everything one pixel deep | 29.9 dB | 83.6 | 28.7 dB | 73.5 |
+| Thin casters one pixel deep, the rest 0.5% (built) | 29.8 dB | 83.4 | 28.7 dB | 73.5 |
+
+The turf is the same as with one pixel for all, and stones, shoes and a railing on bare ground are the same, pixel for pixel, as with 0.5% for all
+(1280x720, four views). Raster turf is still darker than the path traced one, which adds the light passed on from blade to blade.

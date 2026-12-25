@@ -125,7 +125,8 @@ struct SceneData {
 	// The dicing outside the view (dice_off_view()): how much coarser at most (1 or less: no change), and the tangents
 	// between the view axis and its left, top, right and bottom sides.
 	float dice_off_view_scale;
-	float dice_pad;
+	// render_mode thin_shadow_caster: how far (m) a directional shadow pass moves it towards the light; 0 in other passes.
+	float thin_caster_push;
 	vec4 dice_view_sides;
 };
 

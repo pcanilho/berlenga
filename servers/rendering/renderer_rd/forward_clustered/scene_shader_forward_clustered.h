@@ -366,6 +366,8 @@ public:
 		// render_mode rt_thin_caster: BACKLIGHT passes only a small part of the light (a grass blade, a leaf), so the path
 		// tracer flags the uncut surface opaque and filters a share of the shadow rays through it.
 		bool rt_thin_caster = false;
+		// render_mode thin_shadow_caster: its pixels are marked for the screen-space sun shadows (ScreenSpaceShadows).
+		bool thin_shadow_caster = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
 		bool discard_only_camera_cutout = false;

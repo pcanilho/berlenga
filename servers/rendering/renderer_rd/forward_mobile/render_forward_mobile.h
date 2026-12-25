@@ -44,6 +44,7 @@
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
 #define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
+#define RB_TEX_THIN_CASTERS SNAME("thin_casters")
 #define RB_TEX_SSS_DIFFUSE SNAME("sss_diffuse")
 #define RB_TEX_SSS_DIFFUSE_MSAA SNAME("sss_diffuse_msaa")
 
@@ -196,6 +197,7 @@ private:
 	// camera's, for a cascade's texel LOD floor.
 	void _render_shadow_pass(RID p_light, RID p_shadow_atlas, int p_pass, const PagedArray<RenderGeometryInstance *> &p_instances, float p_lod_distance_multiplier = 0, float p_screen_mesh_lod_threshold = 0.0, bool p_open_pass = true, bool p_close_pass = true, bool p_clear_region = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Transform3D &p_main_cam_transform = Transform3D(), const RendererSceneRender::RenderShadowData *p_shadow_data = nullptr, const Size2i &p_viewport_size = Size2i());
 	void _render_shadow_begin();
+	float thin_caster_push = 0.0; // The shadow pass being set up (RenderSceneDataRD::thin_caster_push).
 	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Transform3D &p_main_cam_transform = Transform3D(), const Size2i &p_viewport_size = Size2i());
 	// Cached shadows (docs/ideas/mobile-shadow-caching.md): the last pass appended first takes `p_from` (a whole
 	// cached texture, or one layer of a cube) into its framebuffer's texture `p_to` at `p_to_pos`; an extra copy of its
@@ -377,6 +379,8 @@ private:
 		bool used_depth_texture = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_stencil = false; // by any surface in the camera's lists
+		bool used_thin_casters = false; // an opaque surface of render_mode thin_shadow_caster
 		bool used_sss = false; // an opaque surface with split lighting is in view
 		Rect2 sss_bounds; // where on the screen, 0 to 1, over all views
 
@@ -548,7 +552,8 @@ protected:
 	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
 	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
-	bool _process_screen_space_shadows(RenderDataRD *p_render_data);
+	bool _process_screen_space_shadows(RenderDataRD *p_render_data, RID p_thin_casters);
+	RID _take_thin_casters(RenderDataRD *p_render_data, bool p_mask);
 
 	struct {
 		RSE::SubSurfaceScatteringQuality quality = RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED;

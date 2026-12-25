@@ -1445,6 +1445,7 @@ void RendererSceneRenderRD::directional_soft_shadow_filter_set_quality(RSE::Shad
 
 	if (directional_shadow_quality != p_quality) {
 		directional_shadow_quality = p_quality;
+		const float last_radius = directional_shadow_quality_radius;
 
 		switch (directional_shadow_quality) {
 			case RSE::SHADOW_QUALITY_HARD: {
@@ -1479,6 +1480,9 @@ void RendererSceneRenderRD::directional_soft_shadow_filter_set_quality(RSE::Shad
 			} break;
 			case RSE::SHADOW_QUALITY_MAX:
 				break;
+		}
+		if (directional_shadow_quality_radius != last_radius && RendererRD::LightStorage::get_singleton()) {
+			RendererRD::LightStorage::get_singleton()->directional_shadow_quality_changed();
 		}
 		get_vogel_disk(directional_penumbra_shadow_kernel, directional_penumbra_shadow_samples);
 		get_vogel_disk(directional_soft_shadow_kernel, directional_soft_shadow_samples);

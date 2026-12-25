@@ -95,6 +95,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_world_coordinates = false;
 	uses_billboard_transform = false;
 	uses_particle_trails = false;
+	thin_shadow_caster = false;
 
 	int depth_drawi = DEPTH_DRAW_OPAQUE;
 
@@ -134,6 +135,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["unshaded"] = &unshaded;
 	actions.render_mode_flags["wireframe"] = &wireframe;
 	actions.render_mode_flags["particle_trails"] = &uses_particle_trails;
+	actions.render_mode_flags["thin_shadow_caster"] = &thin_shadow_caster;
 	actions.render_mode_flags["world_vertex_coords"] = &uses_world_coordinates;
 	for (const char *mode : { "billboard", "billboard_y", "billboard_particles", "fixed_size" }) {
 		actions.render_mode_flags[mode] = &uses_billboard_transform;
@@ -396,6 +398,10 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 
 		depth_stencil_state.front_op = op;
 		depth_stencil_state.back_op = op;
+	}
+
+	if (p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS) {
+		RendererRD::ScreenSpaceShadows::mark_thin_caster(p_pipeline_key.framebuffer_format_id, thin_shadow_caster, depth_stencil_state);
 	}
 
 	bool emulate_point_size_flag = uses_point_size && SceneShaderForwardMobile::singleton->emulate_point_size;
@@ -961,6 +967,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.render_mode_defines["cull_front"] = "#define DO_SIDE_CHECK\n";
 		actions.render_mode_defines["cull_disabled"] = "#define DO_SIDE_CHECK\n";
 		actions.render_mode_defines["particle_trails"] = "#define USE_PARTICLE_TRAILS\n";
+		actions.render_mode_defines["thin_shadow_caster"] = "#define THIN_SHADOW_CASTER\n";
 		actions.render_mode_defines["depth_prepass_alpha"] = "#define USE_OPAQUE_PREPASS\n";
 
 		actions.render_mode_defines["depth_draw_never"] = "#define DEPTH_DRAW_NEVER_USED\n";

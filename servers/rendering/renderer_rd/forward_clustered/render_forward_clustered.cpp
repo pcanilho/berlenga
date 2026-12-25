@@ -1981,6 +1981,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		scene_state.used_opaque_stencil = false;
 		scene_state.used_depth_first = false;
 		scene_state.used_stencil = false;
+		scene_state.used_thin_casters = false;
 		scene_state.color_splits = 0;
 	}
 	uint32_t lightmap_captures_used = 0;
@@ -2359,6 +2360,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) {
 					scene_state.used_stencil = true;
+				}
+				if (surf->shader->thin_shadow_caster && !force_alpha && (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH)) {
+					scene_state.used_thin_casters = true;
 				}
 				scene_state.color_splits += surf->is_color_split() && !surf->is_raster_diced() ? 1 : 0;
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
@@ -2924,7 +2928,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			// Over the part the frame drew (dynamic resolution's render size; the whole buffer without it): texel reads
 			// past it count as the far border, as past the buffer's edge.
 			const Size2i drawn = p_render_data->render_region != Rect2i() && _region_is_rendered_part(p_render_data, rb) ? p_render_data->render_region.size : size;
-			screen_space_shadows->process(rb->get_depth_texture(), rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name), drawn, p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
+			screen_space_shadows->process(rb->get_depth_texture(), rb_data->thin_casters_taken ? rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("thin_casters")) : RID(), rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, sss_name), drawn, p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
 			RD::get_singleton()->draw_command_end_label();
 			rb_data->screen_space_shadows_frame = RSG::rasterizer->get_frame_number();
 		}
@@ -3964,8 +3968,8 @@ bool RenderForwardClustered::_software_raster_element(GeometryInstanceSurfaceDat
 	r_instance_flags |= INSTANCE_DATA_FLAG_CLUSTER_TRIANGLE_BASE;
 
 	const uint32_t position_format = entry[8 + 3] >> 16;
-	if (!sw.active || entry[1] == 0 || (position_format != 0 && position_format != 3)) {
-		return true; // VISIBILITY_RESOLVE_FORMAT_R32G32B32_SFLOAT or _R16G16B16A16_UNORM (compressed) only
+	if (!sw.active || shader->thin_shadow_caster || entry[1] == 0 || (position_format != 0 && position_format != 3)) {
+		return true; // VISIBILITY_RESOLVE_FORMAT_R32G32B32_SFLOAT or _R16G16B16A16_UNORM (compressed) only; a thin caster marks its pixels in hardware
 	}
 	RSE::CullMode cull_mode = shader->cull_mode;
 	job.flags |= 16;
@@ -4077,6 +4081,7 @@ void RenderForwardClustered::_software_raster_run(const RenderDataRD *p_render_d
 			depth_state.enable_depth_test = true;
 			depth_state.enable_depth_write = true;
 			depth_state.depth_compare_operator = RD::COMPARE_OP_ALWAYS; // the rasterizer kept only what beat the prepass
+			RendererRD::ScreenSpaceShadows::mark_thin_caster(fb_format, false, depth_state);
 			sw.emit_pipelines[fb_format] = rd->render_pipeline_create(sw.emit_shader.version_get_shader(sw.emit_version, 0), fb_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_state, RD::PipelineColorBlendState::create_disabled(1), 0);
 			pipeline = sw.emit_pipelines.getptr(fb_format);
 		}
@@ -7291,6 +7296,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// then the colour pass against the final pyramid.
 	const bool mesh_occlusion = depth_pre_pass && !use_msaa && rb.is_valid() && rb_data.is_valid() && p_render_data->scene_data->view_count == 1 && !is_reflection_probe && _mesh_shadows_supported() && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes") && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/occlusion_culling") && _region_is_rendered_part(p_render_data, rb);
 
+	if (rb_data.is_valid()) {
+		rb_data->thin_casters_taken = false;
+	}
 	if (depth_pre_pass) { //depth pre pass
 		bool needs_pre_resolve = _needs_post_prepass_render(p_render_data, using_sdfgi || using_voxelgi);
 		if (needs_pre_resolve) {
@@ -7433,6 +7441,25 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 
 		mesh_hiz.phase = 0;
+
+		if (scene_state.used_thin_casters && !use_msaa && rb.is_valid() && !is_reflection_probe && p_render_data->scene_data->view_count == 1) {
+			const bool contact = rb_data.is_valid() && _screen_space_shadows_enabled();
+			if (contact || scene_state.used_stencil) {
+				RENDER_TIMESTAMP("Thin Shadow Casters");
+				RID mask;
+				if (contact) {
+					if (!rb->has_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("thin_casters"))) {
+						rb->create_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("thin_casters"), RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, rb->get_internal_size());
+					}
+					mask = rb->get_texture(RB_SCOPE_FORWARD_CLUSTERED, SNAME("thin_casters"));
+					rb_data->thin_casters_taken = true;
+				}
+				if (screen_space_shadows == nullptr) {
+					screen_space_shadows = memnew(RendererRD::ScreenSpaceShadows);
+				}
+				screen_space_shadows->take_thin_casters(rb->get_depth_texture(), mask, p_render_data->render_region);
+			}
+		}
 
 		RD::get_singleton()->draw_command_end_label();
 
@@ -8139,6 +8166,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 	RID render_texture;
 	float zfar;
 
+	thin_caster_push = 0.0f;
 	bool use_pancake = false;
 	bool render_cubemap = false;
 	bool finalize_cubemap = false;
@@ -8158,6 +8186,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		}
 
 		use_pancake = light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_PANCAKE_SIZE) > 0;
+		thin_caster_push = light_storage->light_instance_get_directional_shadow_bias(p_light, p_pass);
 		light_projection = light_storage->light_instance_get_shadow_camera(p_light, p_pass);
 		light_transform = light_storage->light_instance_get_shadow_transform(p_light, p_pass);
 
@@ -8298,6 +8327,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			_render_shadow_add_clear(p_framebuffer, p_rect);
 		}
 		ShadowViewPending view;
+		view.thin_caster_push = thin_caster_push;
 		view.light = p_light;
 		view.framebuffer = p_framebuffer;
 		view.rect = p_rect;
@@ -8333,6 +8363,7 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 		RID directional_texture = light_storage->directional_shadow_get_texture();
 		light_storage->light_instance_ensure_shadow_cache(p_light, atlas_rect.size, light_storage->directional_shadow_get_depth_format(), false, 1, true);
 		ShadowViewPending view;
+		view.thin_caster_push = thin_caster_push;
 		view.light = p_light;
 		view.framebuffer = render_fb;
 		view.rect = atlas_rect;
@@ -8579,6 +8610,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_main_cam_transform;
 	scene_data.shadow_pass = true;
+	scene_data.thin_caster_push = thin_caster_push;
 	scene_data.dice_spacing_per_metre = raster_dice_spacing_per_metre;
 	scene_data.dice_spacing = raster_dice_spacing;
 	memcpy(scene_data.dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
@@ -8821,6 +8853,7 @@ void RenderForwardClustered::_shadow_view_scene_data(const ShadowViewPending &p_
 	r_data.time_step = time_step;
 	r_data.main_cam_transform = p_view.main_cam_transform;
 	r_data.shadow_pass = true;
+	r_data.thin_caster_push = p_view.thin_caster_push;
 	r_data.dice_spacing_per_metre = raster_dice_spacing_per_metre;
 	r_data.dice_spacing = raster_dice_spacing;
 	memcpy(r_data.dice_fade, raster_dice_fade, sizeof(raster_dice_fade));
@@ -9433,6 +9466,7 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 		const ShadowViewPending &view = p_views[v];
 		mm_cull.lamp_moving_casters = view.moving_casters;
 		shadow_append_pages_only = true;
+		thin_caster_push = 0.0f; // A lamp's.
 		_render_shadow_append(view.framebuffer, *view.instances, view.projection, view.transform, view.zfar, 0, 0, view.reverse_cull_face, false, false, view.use_pancake, view.lod_distance_multiplier, view.screen_mesh_lod_threshold, view.rect, view.flip_y, false, false, false, view.render_info, view.viewport_size, view.main_cam_transform);
 		shadow_append_pages_only = false;
 		mm_cull.lamp_moving_casters = false;

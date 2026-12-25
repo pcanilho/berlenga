@@ -644,6 +644,10 @@ void vertex_shader(vec3 vertex_input,
 
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
 
+#if defined(MODE_RENDER_DEPTH) && defined(THIN_SHADOW_CASTER)
+	// Towards a directional shadow pass's light (orthogonal, so nothing moves sideways); 0 in every other pass.
+	VS_POSITION.z += projection_matrix[2][2] * scene_data.thin_caster_push;
+#endif
 #ifdef MODE_RENDER_DEPTH
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_PANCAKE_SHADOWS)) {
 		if (VS_POSITION.z >= 0.9999) {

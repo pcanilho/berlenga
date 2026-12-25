@@ -86,6 +86,10 @@ public:
 	// SHADOW_TEXEL (docs/ideas/grass-shadow-lod.md): the world size of one texel of the directional cascade this shadow
 	// pass draws (2 / (projection x scale * drawn width)); 0 outside directional shadow passes.
 	float shadow_texel = 0.0;
+	// render_mode thin_shadow_caster (docs/ideas/grass-shadow-lod.md): how far towards the light (m) a directional shadow
+	// pass moves such casters: the receivers' depth and normal bias, which are as long as a short blade and take its
+	// shadow away; 0 in other passes.
+	float thin_caster_push = 0.0;
 	// DISPLACEMENT_SPACING on raster dice draws: the dice rate's metres per metre of distance from the main camera
 	// (orthogonal views: dice_spacing, flat); 0 when nothing is diced (RenderForwardClusteredPT::_prepare_raster_dicing).
 	float dice_spacing_per_metre = 0.0;
@@ -273,7 +277,7 @@ private:
 		float dice_spacing;
 		float dice_fade[4];
 		float dice_off_view_scale;
-		float dice_pad;
+		float thin_caster_push; // render_mode thin_shadow_caster (see above); 0 outside directional shadow passes
 		float dice_view_sides[4];
 	};
 
