@@ -536,3 +536,26 @@ So a low priority task past the 30% may borrow a thread, up to half of them
 More tiles at once means they arrive in another order. A picture taken after everything has arrived can differ by a few
 pixels where the order counts (optimisation.md, "Ground cover tiles"). docs/bench/worker_pool/borrow_test.gd counts the
 tasks that run at once, how long frame tasks wait beside a full group, and that every item runs once.
+
+## Dry ground asks the water less often (24 December 2026)
+
+Half of the grass fields' step on a walk in the valley went into the trample map's water: is there a current here, and how
+deep? `WaterCurrentBend` asked at 34 x 34 places round the camera, every one of them four times a second, 77 a frame at
+60 frames a second. Nearly all of them were dry, and had been a quarter of a second before.
+
+The sweep now passes over a place that holds no bend and has no neighbour that does, seven times in eight. That is the
+narrow band of the level set methods (Adalsteinsson and Sethian 1995): a front can only move into the cells next to it. The
+eighth pass, every two seconds, finds water that comes from nowhere near, such as a flood over the whole field. Places the
+camera walks onto are read at once, as before.
+
+`docs/bench/vegetation/current_bend_test.gd`, reads a frame:
+
+| | Before | After |
+| --- | --- | --- |
+| At the edge of a stream | 77 | 30 |
+| Dry ground, standing | 77 | 10 |
+| Dry ground, walking 4 m/s | 79 | 12 |
+
+It also checks that the grass follows a stream that widens by 3 m within 0.8 s, a flood over all the ground within 2.3 s,
+and stands up when the water goes. In the valley walk (cloud, 60 steps a second) the trample part of the three grass fields
+fell from 0.37 to 0.11 ms a frame.

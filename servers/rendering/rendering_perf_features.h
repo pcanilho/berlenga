@@ -194,6 +194,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GRASS_SHADE_GRIDS_KEPT, // and those whose ground was known from an earlier fill of the tile.
 	PERF_GRASS_FLOOD_MAPS, // Maps of the last flood's mark read round the camera,
 	PERF_GRASS_FLOOD_MAPS_DRY, // and those no water had reached: nothing is made or sampled.
+	PERF_GRASS_CURRENT_READS, // Places the grass read the water at, to lie down in its current (WaterCurrentBend).
 	PERF_CLOUD_BAKES, // Rounds of the clouds' shadow maps and light grid worked out on the processor, over the run,
 	PERF_CLOUD_BAKES_DRAWN, // those that drew each cloud once for the whole round (all but under a very low sun),
 	PERF_CLOUD_BAKE_US, // and the time the workers spent on them, in microseconds.
@@ -507,6 +508,7 @@ inline Dictionary perf_features_get() {
 		"grass_shade_grids_kept",
 		"grass_flood_maps",
 		"grass_flood_maps_dry",
+		"grass_current_reads",
 		"cloud_bakes",
 		"cloud_bakes_drawn",
 		"cloud_bake_us",
