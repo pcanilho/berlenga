@@ -1188,7 +1188,7 @@ void fragment() {
 	ALBEDO = a;
 	ROUGHNESS = 0.95;
 	SPECULAR = spec;
-	AO = grass_ground_ao(wp); // The sky through the sward over it (raster only).
+	AO_GEOMETRY = grass_ground_ao(wp); // The sky through the sward over it (raster only).
 }
 """
 	gm.shader = gs

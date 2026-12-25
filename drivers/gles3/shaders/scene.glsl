@@ -2352,6 +2352,7 @@ void main() {
 	vec3 six_way_lbf = vec3(0.0);
 
 	float ao = 1.0;
+	float ao_geometry = 1.0; // AO_GEOMETRY: multiplies AO
 	float ao_light_affect = 0.0;
 
 	float alpha = 1.0;
@@ -2439,6 +2440,7 @@ void main() {
 	{
 #CODE : FRAGMENT
 	}
+	ao *= ao_geometry;
 
 	// Keep albedo values in positive number range as negative values "wraparound" into positive numbers resulting in wrong colors
 	albedo = max(albedo, vec3(0.0));

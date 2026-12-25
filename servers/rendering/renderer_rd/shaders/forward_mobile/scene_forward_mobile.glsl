@@ -1485,6 +1485,7 @@ void main() {
 #endif
 
 	float ao_highp = 1.0;
+	float ao_geometry = 1.0; // AO_GEOMETRY: multiplies AO
 	float ao_light_affect_highp = 0.0;
 
 	float alpha_highp = 1.0;
@@ -1618,7 +1619,7 @@ void main() {
 	half clearcoat_roughness = half(clearcoat_roughness_highp);
 	half anisotropy = half(anisotropy_highp);
 	hvec2 anisotropy_flow = hvec2(anisotropy_flow_highp);
-	half ao = half(ao_highp);
+	half ao = half(ao_highp * ao_geometry);
 	half ao_light_affect = half(ao_light_affect_highp);
 	half alpha = half(alpha_highp);
 	half normal_map_depth = half(normal_map_depth_highp);

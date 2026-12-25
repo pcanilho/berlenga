@@ -26437,7 +26437,7 @@ vec3 plant_wind(vec3 wp, float h) {
 		// The crown's own shade of the sky for raster's ambient light (trees.md 5bl): the path tracer traces it and
 		// shows AO only in its debug views.
 		code = code.insert(al + albedo_line.length(), R"(
-	AO = 1.0 - crown_occ;
+	AO_GEOMETRY = 1.0 - crown_occ;
 	AO_LIGHT_AFFECT = 0.0;)");
 	}
 	if (al >= 0) {

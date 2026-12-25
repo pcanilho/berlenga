@@ -99,6 +99,7 @@ vec3 bent_normal_map = vec3(0.5, 0.5, 1.0); // written by BENT_NORMAL_MAP, unuse
 float normal_map_depth = 1.0;
 float ao = 1.0;
 float ao_light_affect = 0.0;
+float ao_geometry = 1.0; // AO_GEOMETRY: raster only, the rays meet that geometry
 vec3 backlight = vec3(0.0);
 float transmission = 0.0; // TRANSMISSION: light let straight through, tinted by albedo (thin-walled).
 float ior = 0.0; // IOR: with TRANSMISSION, the IOR of the medium the surface bounds (below 1: thin).

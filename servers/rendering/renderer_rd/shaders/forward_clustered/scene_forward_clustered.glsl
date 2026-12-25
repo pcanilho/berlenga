@@ -1009,6 +1009,7 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 
 	float ao = 1.0;
+	float ao_geometry = 1.0; // AO_GEOMETRY: occlusion by geometry that ray-traced GI meets itself
 	float ao_light_affect = 0.0;
 
 	float alpha_highp = float(instances.data[instance_index].flags >> INSTANCE_FLAGS_FADE_SHIFT) / float(255.0);
@@ -2013,8 +2014,13 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 		indirect_specular_light = mix(indirect_specular_light, buffer_reflection.rgb, buffer_reflection.a);
 		traced_reflection = bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_RAYTRACED_GI) && buffer_reflection.a > 0.5;
+		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_RAYTRACED_GI)) {
+			ao_geometry = mix(ao_geometry, 1.0, buffer_ambient.a);
+		}
 	}
 #endif // !USE_LIGHTMAP
+
+	ao *= ao_geometry;
 
 	if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSAO)) {
 #ifdef USE_MULTIVIEW
@@ -3123,7 +3129,7 @@ void fragment_shader(in SceneData scene_data) {
 	normal_output_buffer.a = 0.0;
 	depth_output_buffer.r = -vertex.z;
 
-	orm_output_buffer.r = ao;
+	orm_output_buffer.r = ao * ao_geometry;
 	orm_output_buffer.g = roughness;
 	orm_output_buffer.b = metallic;
 	orm_output_buffer.a = sss_strength;

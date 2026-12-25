@@ -306,6 +306,9 @@ ShaderTypes::ShaderTypes() {
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BACKLIGHT"] = ShaderLanguage::TYPE_VEC3;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["AO"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["AO_LIGHT_AFFECT"] = ShaderLanguage::TYPE_FLOAT;
+	// Occlusion by geometry the rays meet too (the blades round a blade, a crown round its leaf), 1 by default. It
+	// multiplies AO, but ray-traced GI leaves it out: its rays found that geometry, and the light would be dimmed twice.
+	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["AO_GEOMETRY"] = ShaderLanguage::TYPE_FLOAT;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["EMISSION"] = ShaderLanguage::TYPE_VEC3;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT0"] = ShaderLanguage::TYPE_VEC4;
 	shader_modes[RSE::SHADER_SPATIAL].functions["fragment"].built_ins["BAKE_OUTPUT1"] = ShaderLanguage::TYPE_VEC4;

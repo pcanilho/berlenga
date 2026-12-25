@@ -1454,7 +1454,7 @@ void fragment() {
 	BACKLIGHT = ALBEDO * back;
 	// Sky light inside the canopy (Monsi and Saeki 1953), as the grass: raster ambient only.
 	float scatter = clamp(dot(ALBEDO, vec3(0.3, 0.59, 0.11)) * 1.7, 0.0, 0.95);
-	AO = exp(-0.7 * sqrt(1.0 - scatter) * crop_lai * (1.0 - v_hf));
+	AO_GEOMETRY = exp(-0.7 * sqrt(1.0 - scatter) * crop_lai * (1.0 - v_hf));
 }
 )";
 	} else {
@@ -2588,13 +2588,13 @@ void fragment() {
 	BACKLIGHT = ALBEDO * 0.7;
 	// Sky light inside the sward (Monsi and Saeki 1953): diffuse light falls off as
 	// exp(-k L) with the leaf area L above, k about 0.8 for upright blades, and light the blades
-	// scatter on slows that to k sqrt(1 - scattering) (Goudriaan 1977). In AO, so only the
-	// raster's ambient takes it: its shadow maps already darken the sun there, and the path
-	// tracer sees the blades themselves (it used to take this darkening in the albedo too).
+	// scatter on slows that to k sqrt(1 - scattering) (Goudriaan 1977). In AO_GEOMETRY, so only the
+	// raster's ambient takes it: its shadow maps already darken the sun there, and the rays of the path
+	// tracer and of ray-traced GI meet the blades themselves.
 	// L counts every layer above the point (Monsi and Saeki's cumulative leaf area, summed over the
 	// species of a mixed stand): an undercoat's blades stand under the taller field's leaves too.
 	float scatter = clamp(dot(ALBEDO, vec3(0.3, 0.59, 0.11)) * 1.7, 0.0, 0.95);
-	AO = exp(-0.8 * sqrt(1.0 - scatter) * (sward_lai * v_cut.x * (1.0 - v_t) + overstory_lai));
+	AO_GEOMETRY = exp(-0.8 * sqrt(1.0 - scatter) * (sward_lai * v_cut.x * (1.0 - v_t) + overstory_lai));
 }
 
 )";

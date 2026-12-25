@@ -1818,6 +1818,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["BACKLIGHT"] = "backlight";
 		actions.renames["AO"] = "ao";
 		actions.renames["AO_LIGHT_AFFECT"] = "ao_light_affect";
+		actions.renames["AO_GEOMETRY"] = "ao_geometry";
 		actions.renames["EMISSION"] = "emission";
 		actions.renames["EMISSION_INDIRECT"] = "emission_indirect";
 		actions.renames["TRANSMISSION"] = "transmission";

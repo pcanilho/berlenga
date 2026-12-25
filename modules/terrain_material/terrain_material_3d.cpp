@@ -4928,7 +4928,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	if (grass_tint_enabled) {
 		// The ground under the sward sees the sky through the blades (GrassField3D grass_ground_ao(): every layer's leaf
 		// area, where the blades are drawn). Raster only, as the sky occlusion: the path tracer meets the blades.
-		c += "#if !defined(RT)\n\tfloat sward_ao = mix(grass_ground_ao(wp), 1.0, tm_bare_g);\n\tAO *= sward_ao;\n";
+		c += "#if !defined(RT)\n\tfloat sward_ao = mix(grass_ground_ao(wp), 1.0, tm_bare_g);\n\tAO_GEOMETRY *= sward_ao;\n";
 		c += sky_occlusion_enabled ? "\tGROUND_BOUNCE.rgb *= sward_ao;\n#endif\n" : "#endif\n";
 	}
 	// Sand glitter on dry, open sand (not under grain cover, rain or snow). Under the path tracer the base specular

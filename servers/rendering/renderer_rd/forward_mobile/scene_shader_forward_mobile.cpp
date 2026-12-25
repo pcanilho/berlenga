@@ -825,6 +825,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["BACKLIGHT"] = "backlight_highp";
 		actions.renames["AO"] = "ao_highp";
 		actions.renames["AO_LIGHT_AFFECT"] = "ao_light_affect_highp";
+		actions.renames["AO_GEOMETRY"] = "ao_geometry";
 		actions.renames["EMISSION"] = "emission_highp";
 		actions.renames["EMISSION_INDIRECT"] = "emission_indirect";
 		actions.renames["TRANSMISSION"] = "transmission";
