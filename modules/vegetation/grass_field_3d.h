@@ -623,6 +623,7 @@ private:
 	uint32_t far_bake_serial = 0; // Bumped when a bake is freed, so a readback of it landing late is dropped.
 	float far_bake_sun_energy = 1.0f; // The scene sun's energy the far colour was baked under.
 	bool far_bake_queued = false;
+	static ObjectID far_bake_turn; // The field baking now.
 	bool far_baked = false;
 	bool far_bake = true; // Off: no bake, the far ground keeps the hand-matched colour (slow software-rendered scouts).
 	// Mean of each view, per sun elevation: sward at the four sun azimuths, white, black at the four.
@@ -654,6 +655,7 @@ private:
 	float _cover_share() const;
 	void _queue_far_bake();
 	void _far_bake_start();
+	bool _far_bake_elsewhere() const;
 	void _far_bake_step();
 	void _far_bake_free();
 

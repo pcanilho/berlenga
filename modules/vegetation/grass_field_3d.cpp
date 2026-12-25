@@ -7069,8 +7069,12 @@ constexpr float FAR_BAKE_ORTHO = 2.0f; // Metres across the image.
 constexpr float FAR_BAKE_CAM_DIST = 20.0f;
 constexpr int FAR_BAKE_SIZE = 96;
 constexpr int FAR_BAKE_AZIMUTHS = 4; // Sun behind, beside and facing the view: their mean.
-constexpr int FAR_BAKE_FRAMES = 3; // Frames each view renders before it is read (shadows, sky).
+static int _far_bake_frames() { static const int n = OS::get_singleton()->get_environment("GRASS_BAKE_FRAMES").is_empty() ? 1 : OS::get_singleton()->get_environment("GRASS_BAKE_FRAMES").to_int(); return n; }
+#define FAR_BAKE_FRAMES _far_bake_frames()
+constexpr int FAR_BAKE_WARM_FRAMES = 4; // More for the first view: the bake's world, its sky and its pipelines are new.
 } // namespace
+
+ObjectID GrassField3D::far_bake_turn;
 
 void GrassField3D::set_far_bake(bool p_enabled) {
 	if (far_bake == p_enabled) {
@@ -7087,11 +7091,21 @@ void GrassField3D::_queue_far_bake() {
 	_far_bake_free(); // A bake under way is of the old look: start again.
 }
 
+// One field bakes at a time: a bake is a view of its own, drawn every frame until it ends. A field that left the tree or
+// was paused half way doesn't hold the others up.
+bool GrassField3D::_far_bake_elsewhere() const {
+	const GrassField3D *g = ObjectDB::get_instance<GrassField3D>(far_bake_turn);
+	return g && g != this && g->far_bake_vp && g->is_inside_tree() && g->is_processing_internal() && g->can_process();
+}
+
 void GrassField3D::_far_bake_free() {
 	if (far_bake_vp) {
 		far_bake_vp->queue_free();
 	}
 	far_bake_vp = nullptr;
+	if (far_bake_turn == get_instance_id()) {
+		far_bake_turn = ObjectID();
+	}
 	far_bake_sun = nullptr;
 	far_bake_blades = nullptr;
 	far_bake_ground_mat.unref();
@@ -7279,6 +7293,7 @@ void GrassField3D::_far_bake_start() {
 	cam->set_current(true);
 
 	far_bake_vp = vp;
+	far_bake_turn = get_instance_id();
 	far_bake_sun = sun;
 	far_bake_blades = mmi;
 	far_bake_state = 0;
@@ -7327,7 +7342,20 @@ void GrassField3D::_far_bake_step() {
 	if (far_bake_state >= PER_ELEVATION * FAR_ELEVATIONS) {
 		return; // Every view drawn: waiting for the last readbacks (_far_bake_take()).
 	}
-	if (far_bake_wait == 0) {
+	if (far_bake_wait >= FAR_BAKE_FRAMES + (far_bake_state == 0 ? FAR_BAKE_WARM_FRAMES : 0)) {
+		// Read back without waiting: a synchronous get_image() stalls the main thread until the GPU has drawn the frame
+		// (a hitch of a frame's GPU time, or far more on a software device). The copy is issued on the render thread and
+		// lands a frame or two later (RenderingDevice::texture_get_data_async, the deferred readback every engine uses for
+		// GPU-to-CPU data: Unreal's FRHIGPUTextureReadback, Unity's AsyncGPUReadback). It is queued ahead of the next
+		// view's changes and the next draw, so it holds the frame drawn last, and the next view starts on this frame.
+		RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &GrassField3D::_far_bake_issue).bind(far_bake_vp->get_texture()->get_rid(), far_bake_serial, far_bake_state));
+		far_bake_wait = 0;
+		if (++far_bake_state >= PER_ELEVATION * FAR_ELEVATIONS) {
+			far_bake_vp->set_update_mode(SubViewport::UPDATE_DISABLED); // Nothing left to draw while the last copies land.
+			return;
+		}
+	}
+	if (far_bake_wait++ == 0) {
 		const int sub = far_bake_state % PER_ELEVATION;
 		const float elev = FAR_BAKE_ELEVATIONS_DEG[far_bake_state / PER_ELEVATION];
 		const bool bare = sub >= WHITE;
@@ -7339,18 +7367,6 @@ void GrassField3D::_far_bake_step() {
 		far_bake_blades->set_visible(!bare);
 		far_bake_sun->set_rotation_degrees(Vector3(-elev, 360.0f / FAR_BAKE_AZIMUTHS * azimuth, 0.0f));
 	}
-	if (++far_bake_wait <= FAR_BAKE_FRAMES + (far_bake_state == 0 ? 2 : 0)) {
-		return;
-	}
-	// Read back without waiting: a synchronous get_image() stalls the main thread until the GPU has drawn the frame
-	// (a hitch of a frame's GPU time, or far more on a software device). The copy is issued on the render thread and
-	// lands a frame or two later (RenderingDevice::texture_get_data_async, the deferred readback every engine uses for
-	// GPU-to-CPU data: Unreal's FRHIGPUTextureReadback, Unity's AsyncGPUReadback). The copy is queued on the render
-	// thread ahead of the next view's changes and the next draw, so it holds the frame get_image() read, and the next
-	// view starts on the same frame as before: the bake is unchanged, frame for frame.
-	RenderingServer::get_singleton()->call_on_render_thread(callable_mp(this, &GrassField3D::_far_bake_issue).bind(far_bake_vp->get_texture()->get_rid(), far_bake_serial, far_bake_state));
-	far_bake_state++;
-	far_bake_wait = 0; // The next process frame sets up the next view.
 }
 
 // On the render thread: copy the bake's frame as it stands and hand it back later.
@@ -7413,6 +7429,9 @@ void GrassField3D::_far_bake_take(const Ref<Image> &p_img, uint32_t p_serial, in
 		}
 	}
 	far_bake_view[p_view] = sum / float(img->get_width() * img->get_height());
+	if (OS::get_singleton()->has_environment("GRASS_BAKE_DUMP")) {
+		print_line(vformat("BAKE %s view %d mean %s frame %d", get_name(), p_view, far_bake_view[p_view], int64_t(Engine::get_singleton()->get_process_frames())));
+	}
 	if (++far_bake_landed < VIEWS) {
 		return; // More views to draw or land.
 	}
@@ -9799,7 +9818,7 @@ void GrassField3D::_notification(int p_what) {
 			phase(6);
 			if (far_bake_vp) {
 				_far_bake_step();
-			} else if (far_bake_queued && far_bake) {
+			} else if (far_bake_queued && far_bake && !_far_bake_elsewhere()) {
 				_far_bake_start();
 			}
 			phase(7);
