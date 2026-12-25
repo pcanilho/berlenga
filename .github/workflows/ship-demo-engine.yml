@@ -1,4 +1,4 @@
-name: Night rally engine (temporary)
+name: Ship demo engine (temporary)
 on:
   push:
     branches: [claude/project-thread-ue8044]
@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 env:
-  ENGINE: 356fe5679b7a1e5296dfac4393e553acda209258
+  ENGINE: 4301c6aef981c4aabc4c32a9fe086de87ebe4d58
 jobs:
   ios:
     name: iPhone release template (devices only)
@@ -48,38 +48,6 @@ jobs:
           unzip -l tpl/templates/ios.zip | grep -E "libgodot|MoltenVK.*\.a"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: night-rally-template-ios
+          name: ship-demo-template-ios
           path: tpl/
-          retention-days: 14
-  linux:
-    name: Linux x86_64 editor
-    runs-on: ubuntu-22.04
-    timeout-minutes: 340
-    env:
-      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.ENGINE }}
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.SCONS_CACHE }}
-          key: release-linux-x86_64-editor-single|da001eafcaf742caa450a33d27876b2dbd68b10e
-          restore-keys: release-linux-x86_64-editor-single|
-      - uses: ./.github/actions/apt-update
-      - run: sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin
-      - uses: ./.github/actions/godot-deps
-      - uses: ./.github/actions/physx-sdk
-      - name: Build
-        run: |
-          scons platform=linuxbsd arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
-          strip bin/godot.linuxbsd.editor.x86_64
-          bin/godot.linuxbsd.editor.x86_64 --version
-          mkdir pkg && cp bin/godot.linuxbsd.editor.x86_64 LICENSE.txt COPYRIGHT.txt pkg/
-          cp bin/*.so pkg/ 2>/dev/null || true
-          ls -la pkg
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: night-rally-linux-editor
-          path: pkg/
           retention-days: 14
