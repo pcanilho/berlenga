@@ -880,6 +880,18 @@ jobs:
           key: release-android-gradle-${{ hashFiles('platform/android/java/**/*.gradle', 'platform/android/java/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: release-android-gradle-
 
+      # Maven Central answers hosted runners with 429 for up to half an hour at times. Google's copy of it is asked
+      # first; files the copy lacks still come from Maven Central. Other errors of the copy stop Gradle, so the last
+      # two tries below go without it.
+      - name: Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
+          def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+          gradle.beforeSettings { it.pluginManagement.repositories { maven { url mirror } } }
+          gradle.allprojects { repositories { maven { url mirror } } }
+          EOF
+
       - name: Gradle (android_debug.apk, android_release.apk, android_source.zip)
         run: |
           find platform/android/java/lib/libs -name '*.so' | sort
@@ -890,6 +902,7 @@ jobs:
           cd platform/android/java
           # Maven Central rate-limits hosted runners (HTTP 429) now and then: retry with a pause.
           for attempt in 1 2 3 4; do
+            [ $attempt -lt 3 ] || rm -f ~/.gradle/init.d/maven-mirror.gradle
             ./gradlew generateGodotTemplates --no-daemon && break
             [ $attempt -lt 4 ] || exit 1
             echo "Gradle failed (attempt $attempt), retrying in $((attempt * 60)) s"
