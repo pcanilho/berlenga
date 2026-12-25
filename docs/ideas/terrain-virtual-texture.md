@@ -1244,3 +1244,22 @@ main thread's own processor time per frame:
 
 The search after them takes about 0.1 ms longer, as another core filled the table it reads. Waiting for the worker takes
 0.001 ms. Same pages: worker and `update()` compared over 8,760 frames, the walk included, 7.9 million pages, none different.
+
+### After a camera cut (25 Dec)
+
+Counted the same way: the camera jumps from the valley's high view to its floor, where not one page it needs is held. Share of
+the asking cells that read their own page, the next coarser one, or something coarser still:
+
+| Frames after the cut | Own page | Next coarser | Coarser still |
+|---|---|---|---|
+| 2 | 2% | 0% | 98% |
+| 4 | 9% | 45% | 47% |
+| 8 | 37% | 44% | 20% |
+| 16 | 74% | 19% | 7% |
+| 30 | 95% | 4% | 1% |
+
+Two frames pass before the first request is back, then `bake_budget` (16) pages come in a frame, the most wanted first. Drawing
+the full material until they are in was considered in the review of `always_pages` and left out: it is the cost the pages
+replace, for all of the ground at once, in the frames that already pay for the bakes. Unreal does the same: raise the page budget at a
+teleport, and ask for the pages 10 to 15 frames ahead of a cut that is known (`RequestPreload()`, Epic on its forum, Nov 2025).
+Asking ahead is not built here.
