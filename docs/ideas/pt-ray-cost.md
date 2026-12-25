@@ -117,6 +117,40 @@ tests is not its cost, a shaded hit is. Two things differ there: the hits spread
 shaders, each with its own copy of the lighting, and the shaders hold gas and water
 (`leave_out_for_timing`). Not told apart yet.
 
+## Counted: the valley floor's rays by kind
+
+24 Dec 2026. `BERLENGA_PT_LEAF_COUNT=N` also prints `RT_PATH_COUNT` every N frames: path segments, hits, sky rays, and the points
+lit in gas, haze and water. The valley floor by the river (docs/bench/landscape, clear weather, no plants, one sample a pixel,
+640x360, the processor's Vulkan, batch 8 with one light site):
+
+| A pixel | |
+|---|---|
+| Path segments: camera, bounces in air, bounces in water | 1.00, 0.89, 0.16 |
+| Segments that end at a surface | 1.43 |
+| Points lit in the air's haze, each a ray to the sun | **1.44** |
+| Rays to the sky from surfaces | 0.66 |
+| Points lit in water, each a ray to the lights and one that looks for the surface | 0.12 |
+| Points lit in simulated gas | under 0.001 |
+
+Every segment that ends at a surface lights one point of the haze in front of it, however thin, so clear air sends more light rays
+than anything else there. `haze_ray_by_share` is the cure. No hit ended in the radiance cache before its shader.
+
+The same view on batch 9 with `haze_ray_by_share` (#1150) on, default settings, 320x180 (57,600 pixels), first whole frame:
+
+| A pixel | |
+|---|---|
+| Points lit in the haze, as before | 1.44 |
+| Light rays they send | 0.24 (83.5% left out) |
+| Rays to the sky from surfaces | 0.66 |
+| of them from the camera's hits, from later hits | 0.36, 0.30 |
+| Camera hits' sky rays left out by `sky_ray_by_share` | 0.25 (41% of what they ask for) |
+| Hits that left the sky to their bounce (`sky_light_sampling_by_need`) | **0** |
+
+So the sky's rays are now the largest group. Later hits have no rule yet, and keep theirs on purpose: the 4090 showed nothing to win
+there (pt-light-ray-cost.md). Open: why `sky_light_sampling_by_need` reached no hit. A clear July 11:00 sky measured even enough in the
+sky bench (1.87, the limit is 1.5). This view has a cloud cover of 0.25, and only its first whole frame was counted, so the sky may be
+less even here, or its evenness not known yet in that frame. Not told apart.
+
 ## Reading it
 
 - "+Bounce 2 Light" near the path tracer's time: the structures are the cost. Then: fewer boxes and triangles a ray.

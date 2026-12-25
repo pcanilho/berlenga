@@ -4414,8 +4414,21 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_SUN_PHOTONS_WET,
 	RT_LEAF_COUNT_MOTION_HITS,
 	RT_LEAF_COUNT_MOTION_LOOKUPS,
-	RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY = 28, // 16 to 27: counters of changes not joined yet.
+	RT_LEAF_COUNT_PATH_CAMERA,
+	RT_LEAF_COUNT_PATH_BOUNCE,
+	RT_LEAF_COUNT_PATH_WATER,
+	RT_LEAF_COUNT_PATH_HITS,
+	RT_LEAF_COUNT_PATH_CACHED,
+	RT_LEAF_COUNT_SKY_RAYS,
+	RT_LEAF_COUNT_SCATTER_GAS,
+	RT_LEAF_COUNT_SCATTER_HAZE,
+	RT_LEAF_COUNT_SCATTER_WATER,
+	RT_LEAF_COUNT_WATER_PROBES,
+	RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY = 28, // 26 and 27: counters of changes not joined yet.
 	RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE,
+	RT_LEAF_COUNT_SKY_RAYS_CAMERA,
+	RT_LEAF_COUNT_SKY_SHARE_OUT,
+	RT_LEAF_COUNT_SKY_NEED_OUT,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4433,6 +4446,11 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 			c[RT_LEAF_COUNT_RAYS], c[RT_LEAF_COUNT_RAYGEN_RAYS], c[RT_LEAF_COUNT_THIN_RAYS], 100.0 * c[RT_LEAF_COUNT_THIN_RAYS] / rays, c[RT_LEAF_COUNT_BY_MATERIAL],
 			c[RT_LEAF_COUNT_THIN_SHADERS], c[RT_LEAF_COUNT_THIN_SHADERS] / rays, c[RT_LEAF_COUNT_OTHER_SHADERS], c[RT_LEAF_COUNT_OTHER_SHADERS] / rays,
 			c[RT_LEAF_COUNT_CUT_SHADERS], c[RT_LEAF_COUNT_CUT_SHADERS] / rays));
+	print_line(vformat("RT_PATH_COUNT path segments from the camera %d, bounces in air %d, in water %d; ended at a surface %d, in the radiance cache before its shader %d; rays to the sky from surfaces %d; points lit in gas %d, in haze %d, in water %d; rays that look for the water's surface %d",
+			c[RT_LEAF_COUNT_PATH_CAMERA], c[RT_LEAF_COUNT_PATH_BOUNCE], c[RT_LEAF_COUNT_PATH_WATER], c[RT_LEAF_COUNT_PATH_HITS], c[RT_LEAF_COUNT_PATH_CACHED],
+			c[RT_LEAF_COUNT_SKY_RAYS], c[RT_LEAF_COUNT_SCATTER_GAS], c[RT_LEAF_COUNT_SCATTER_HAZE], c[RT_LEAF_COUNT_SCATTER_WATER], c[RT_LEAF_COUNT_WATER_PROBES]));
+	print_line(vformat("RT_SKY_RAY_COUNT rays to the sky from surfaces %d, %d of them from the camera's hits; left out by share %d (sky_ray_by_share), sky left to the bounce %d (sky_light_sampling_by_need)",
+			c[RT_LEAF_COUNT_SKY_RAYS], c[RT_LEAF_COUNT_SKY_RAYS_CAMERA], c[RT_LEAF_COUNT_SKY_SHARE_OUT], c[RT_LEAF_COUNT_SKY_NEED_OUT]));
 	const uint32_t photons = c[RT_LEAF_COUNT_SUN_PHOTONS] + c[RT_LEAF_COUNT_SUN_PROBES];
 	if (photons + c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] > 0) {
 		print_line(vformat("RT_SUN_PHOTON_COUNT sent from the sun to look for water %d (%d of them probes), left out %d (%.1f%%), entered water %d",
