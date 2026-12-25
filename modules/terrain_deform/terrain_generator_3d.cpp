@@ -10976,8 +10976,11 @@ void TerrainGenerator3D::_bake_lips(bool p_same_rivers) {
 				pool.radius = MAX(MAX(0.35f * width, 3.0f * pool.depth), real_t(4.0));
 				const real_t s = MAX(face_at + throw_m, face_end + 0.5f * pool.radius);
 				pool.center = top + dir * s;
-				// The floor hangs from the ground where the pool lies (past the foot cell the bed may keep falling).
-				pool.foot = MIN(h_foot, _sample(heights, pool.center.x, pool.center.y));
+				// The floor hangs from the ground where the pool lies (past the foot cell the bed may keep falling). A pool
+				// centred past the world's edge hangs from the ground at that edge: there is none past it, and the part of
+				// the pool inside the world was a hole without a height.
+				const Vector2 bed = pool.center.clamp(result_rect.position, result_rect.get_end());
+				pool.foot = MIN(h_foot, _sample(heights, bed.x, bed.y));
 				pool.dir = dir;
 				pools.push_back(pool);
 			}
