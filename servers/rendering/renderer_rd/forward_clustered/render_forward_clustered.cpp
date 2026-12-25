@@ -4998,6 +4998,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 		}
 		const float scale = inst->lod_model_scale * inst->lod_bias;
 		float drop_scale = _lod_drop_scale(inst);
+		const float record_scale = inst->lod_far_record_scale();
 		if (c.view_lod_light_multiplier > 0.0f) {
 			// A lamp's shadow: the bands also go by the lamp's texel. A level's drop distance is one from the camera, which
 			// a distance from the lamp must not reach: such a mesh keeps the camera's bands, or its errors alone when the
@@ -5028,7 +5029,7 @@ uint32_t RenderForwardClustered::_mm_cull_element(GeometryInstanceSurfaceDataCac
 			if (edge < 0.0f && !c.view_shadow) {
 				continue;
 			}
-			if (mesh_storage->mesh_surface_get_lod_start(lod_surface, l, scale, c.view_lod_threshold, drop_scale, c.view_lod_multiplier, c.view_lod_floor) > far_distance) {
+			if (mesh_storage->mesh_surface_get_lod_start(lod_surface, l, scale * record_scale, c.view_lod_threshold, drop_scale * record_scale, c.view_lod_multiplier, c.view_lod_floor) > far_distance) {
 				break;
 			}
 			far_lod = l;
@@ -5269,6 +5270,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 	}
 	const bool ranges = _mm_cull_record_ranges(inst);
 	const float scale = inst->lod_model_scale * inst->lod_bias;
+	const float record_scale = inst->lod_far_record_scale();
 	const bool has_lod = v0.lod && mesh_storage->mesh_surface_has_lod(lod_surface);
 
 	// Each view's LOD range, as _mm_cull_element() takes it for that view alone.
@@ -5289,7 +5291,7 @@ uint32_t RenderForwardClustered::_mm_cull_multi_view_job(GeometryInstanceSurface
 				far_point[a] = Math::abs(p_views[v].eye[a] - lo) > Math::abs(p_views[v].eye[a] - hi) ? lo : hi;
 			}
 			uint32_t far_indices = 0;
-			const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale, MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor), p_views[v].lod_threshold, far_indices, false, _lod_drop_scale(inst), p_views[v].lod_multiplier, p_views[v].lod_floor);
+			const uint32_t far_lod = mesh_storage->mesh_surface_get_lod(lod_surface, scale * record_scale, MAX(float(p_views[v].eye.distance_to(far_point)) * p_views[v].lod_multiplier, p_views[v].lod_floor), p_views[v].lod_threshold, far_indices, false, _lod_drop_scale(inst) * record_scale, p_views[v].lod_multiplier, p_views[v].lod_floor);
 			if (far_lod > p_lods[v]) {
 				last_lod[v] = p_lods[v] + MIN(far_lod - p_lods[v] + 1, MM_CULL_MAX_BANDS) - 1;
 			}
