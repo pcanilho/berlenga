@@ -2,7 +2,7 @@ name: Night rally engine (temporary)
 on:
   push:
     branches: [claude/project-thread-ue8044]
-    paths: [".github/workflows/night-rally-engine.yml"]
+    paths: [".github/workflows/ship-demo-engine.yml"]
 permissions:
   contents: read
   actions: read
