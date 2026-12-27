@@ -132,6 +132,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_WATER_LIGHT_SENT, // Light values (sun, sky, lamps) the water nodes set on their materials, over the run,
 	PERF_WATER_LIGHT_KEPT, // and those the materials held already.
 	PERF_WATER_GRIDS_READ, // Wave grids read back from the GPU for heights on the CPU (two for each cascade of a water).
+	PERF_WATER_BATCH_PRODUCERS, // Waters there were at each batch of height reads (WorldWater::heights_at).
+	PERF_WATER_BATCH_ASKED, // Of those, asked: the rest have no water in the batch's box.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
 	PERF_STOCHASTIC_FILTERING,
@@ -457,6 +459,8 @@ inline Dictionary perf_features_get() {
 		"water_light_sent",
 		"water_light_kept",
 		"water_grids_read",
+		"water_batch_producers",
+		"water_batch_asked",
 		"sky_compute",
 		"sky_specialized",
 		"stochastic_filtering",

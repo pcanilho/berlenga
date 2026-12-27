@@ -621,3 +621,18 @@ same samples; the probe that tests the solver still gets separate arrays, made w
 
 Counter: `water_grids_read` (the landscape bench's PERF_FEATURES). Test: `docs/bench/water_surface/wave_height_test.gd`; its
 HEIGHTS lines are the same on a build without this change.
+
+## Water asked by the patch (24 December 2026)
+
+The ground patch round the camera, the grass in a current and the rain's stop heights each read the water at hundreds or
+thousands of places at once. Each place was put to every water in the world. "Rivers say no at once" (above) made one such
+answer cheap, but a valley's 13 rivers still gave it for each place: clean call stacks of the walk have 1.8% of the main
+thread there, and 1.3% more in the rain's grid, which asked each river 4,096 times each time it moved.
+
+A batch now asks each water once whether it may hold water anywhere in the batch's box, the broad phase before the narrow
+one. `PhysXRiver3D` answers from the outline it has already (its reach grows with the height above or below the river, so
+the box's farthest height decides); a water without an outline says it may. What is left is read in runs, so what every read
+needs (the transform, the snapshot) is taken once for 64 places on the main thread too, as the workers' runs did already.
+
+Counters: `water_batch_producers` and `water_batch_asked` (the landscape bench's PERF_FEATURES). Test:
+`docs/bench/river/reach_test.gd` holds 9,600 boxes against 64 places read in each refused one.
