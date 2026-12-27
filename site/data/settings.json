@@ -5404,6 +5404,17 @@
    "topic": "Light in water"
   },
   {
+   "name": "Shorter water shaders on phones",
+   "settings": [
+    "physics/physx_3d/water/settled_uniforms"
+   ],
+   "note": "",
+   "what": "water settings that keep still become constants in a second shader compiled in the background, on by default on phones; a scene without weather has no rain or gusts in it.",
+   "page": "water",
+   "title": "Water",
+   "topic": ""
+  },
+  {
    "name": "Water in VR",
    "settings": [],
    "note": "no setting",

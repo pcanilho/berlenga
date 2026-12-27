@@ -4985,6 +4985,5 @@ bubbles against the holes, and `foam_crisp` 1.
 
 **The normal's lookups, also only there.** The ripples' slope took four B-spline reads (sixteen taps) for its differences;
 the spline's own derivative takes eight (Sigg and Hadwiger 2005) and is exact. The shore waves' tangents looked the wave up
-again at three points 8 cm round the pixel: a phone keeps the wave it has and moves only its phase, which is what
-changes over a third of a 25 cm cell. With the demo's values written in, without rain: 18,900 instructions to 16,200, 301
-texture reads to 245.
+again at three points 8 cm round the pixel. Moving only the wave's phase there saved a seventh of the program, but the sun's
+glints at the foot of a pier went out, so the wave is looked up at all four points, in one loop with one copy of the lookup.
