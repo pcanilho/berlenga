@@ -173,7 +173,7 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 
   *A bare slope at 2 m, left without scans, right with scanned joints, fractures and grit.*
 
-- **Ground page cache** (`rendering/terrain/virtual_texture/enabled`, `cache_pages`, `page_shader`, `page_shader_split`, `next_coarser`, `patch_pages`): the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame. Ground whose pages are all held draws with a smaller shader; a page still missing shows the next coarser one meanwhile. The ground drawn round a character reads the pages too, wherever nothing has marked it.
+- **Ground page cache** (`rendering/terrain/virtual_texture/enabled`, `cache_pages`, `page_shader`, `page_shader_split`, `next_coarser`, `patch_pages`, `always_pages`, `steady_bake_budget`): the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame. Ground whose pages are all held draws with a smaller shader; a page still missing shows the next coarser one meanwhile. The ground drawn round a character reads the pages too, wherever nothing has marked it. With `always_pages` no ground runs the full material: stones, prints, mud and water are drawn on top of the pages, for path tracing's camera rays too. A walking camera bakes a few pages a frame, those that show the longest first.
 
 - **Ground pages by view** (`rendering/terrain/virtual_texture/feedback`): on Forward+, Mobile and path traced, the ground seen each frame names the pages it reads, and those pages load first; ground seen in a mirror or through water asks for its own.
 
@@ -204,4 +204,7 @@ Prints, ruts, mud, frozen ground and sand: [Prints, mud and sand]({{< relref "gr
 
 - **Terrain deformation** (`TerrainDeformer3D`, `TerrainBrush3D`): non-destructive height brushes (rivers, craters, plots) over Terrain3D or a height map; moving a brush restores the ground.
 - **Run-time edits** (`Landscape3D.edit_heights`, `add_crater`, `clear_edits`, `height_edits`): craters and trenches cut into the drawn ground while the game runs and are saved with the scene; collision, paths, rocks and plants follow. A crater takes the bowl, lip and ejecta of a surface burst, with turned soil and scorch on the ground.
+
+  ![A fresh crater in a lawn, raster vs path traced](media/terrain-crater.jpg)
+
 - **Edits other systems follow** (`WorldGround.ground_edited`): snow, weather, ground puddles, lakes and rivers read again only the edited area. Snow over a crater is thrown out or buried, a crater on a stream fills to its sill, and drifts fill the bowl over later storms.
