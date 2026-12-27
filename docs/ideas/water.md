@@ -4987,3 +4987,15 @@ bubbles against the holes, and `foam_crisp` 1.
 the spline's own derivative takes eight (Sigg and Hadwiger 2005) and is exact. The shore waves' tangents looked the wave up
 again at three points 8 cm round the pixel. Moving only the wave's phase there saved a seventh of the program, but the sun's
 glints at the foot of a pier went out, so the wave is looked up at all four points, in one loop with one copy of the lookup.
+
+**The shore's grids, smoothed beforehand.** The still-water depth and the shore waves (three textures) are baked a value a
+cell and drawn as a smooth cubic B-spline, four taps a read (Sigg and Hadwiger 2005, "Fast Third-Order Texture Filtering"):
+48 taps a pixel for the shore waves alone. They change only when the shore is baked again, so on the Mobile renderer the
+spline is worked out then, at three times the cells (twice from 257 cells a side, once from 385), and the pixel reads it
+with one bilinear tap. Between those texels the surface is straight for a third of a cell. The swash still reads the
+values cell by cell, from its own copy.
+
+Counted on one and the same shader of the ship demo's sea, four taps against one, with Mesa's compiler for the Adreno 830:
+15,052 to 14,293 instructions, 222 to 189 texture reads, and 48 to 32 registers, so six groups of pixels run at once
+instead of four. On a Mali-G68: 163.75 to 151.25 cycles of arithmetic, 41.75 to 35.75 of texture reads; its 312 of load and store,
+the bound, do not move. At 160 cells a side: 7 MB more video memory and about 8 ms of one processor core a bake.
