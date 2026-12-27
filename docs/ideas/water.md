@@ -4939,6 +4939,15 @@ does (the check and the mipmap level cost 15). Texture unit 113 to 85.
 **The look.** Seven views from 1.2 to 30 m: mean brightness within 2%. The foam's pattern is a new one, because its octaves turn
 by other angles; its size, contrast and density are the same.
 
+**What it reaches.** Over 99% of the foam's reads find the table in three views of the ship demo's harbour (720 lines).
+
+## The screen march's projection stepped (phones, 27 Dec)
+
+A ray's clip position is linear along it, so the raster sea's screen reflections work it out once and step it, as McGuire
+and Mara do ("Efficient GPU Screen-Space Ray Tracing", JCGT 2014), instead of a matrix a sample. A depth's view z takes the
+inverse projection's z and w rows only. 24 samples on a Mali-G68: 239 to 229 cycles. Same picture: at most 0.002% of
+the pixels differ by more than 3 of 255.
+
 ## Caustic photons by need (path tracer, 24 Dec)
 
 **Problem.** As soon as any material in a scene could bound a medium, every pixel sent the sun's photons: at 1080p one
