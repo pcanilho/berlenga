@@ -441,6 +441,12 @@ void PhysXFlow3D::_fill_scatter_ambient(FlowScatterRD::Params &r_params, const R
 	r_params.sky_inverse = scene->environment_get_sky_orientation(p_environment).inverse();
 }
 
+// Only Forward+'s opaque pass cone-traces the gas's light onto the surfaces around it: elsewhere its grid is work nobody
+// sees, and the gas out of view has no glow to show.
+static bool _glow_is_read() {
+	return OS::get_singleton()->get_current_rendering_method() == "forward_plus";
+}
+
 // Whether the gas can change this view's picture: its blocks' box, grown by what may move before the next step, swept
 // along the sun's rays (its shadow) and, where it glows, grown by its light's reach, against the view's sides.
 // True whenever in doubt.
@@ -466,7 +472,7 @@ bool PhysXFlow3D::_in_view(const Projection &p_inv_view_projection) {
 		MutexLock lock(scatter_mutex);
 		sun = cast_shadows && shadow_light.is_valid() && shadow_light_casts;
 		to_light = shadow_to_light;
-		glows = surface_glow && (traced_emission > 0.0f || !scatter_lights.is_empty()); // its own light, or lamps through it
+		glows = surface_glow && _glow_is_read() && (traced_emission > 0.0f || !scatter_lights.is_empty()); // its own light, or lamps through it
 	}
 	box = box.grow(MOVE_MARGIN + (glows ? GLOW_REACH : 0.0));
 	const Projection view_projection = p_inv_view_projection.inverse();
@@ -626,7 +632,7 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 		shadow.enabled = shadow_rid.is_valid();
 		// The gas's light onto the surfaces around it (and point and spot lights through it), with or without a sun.
 		FlowScatterRD::GlowMap glow;
-		glow.enabled = surface_glow && p_first_view;
+		glow.enabled = surface_glow && _glow_is_read() && p_first_view;
 		p_effect->get_scatter().run(p_rd, source, params, lights.ptr(), (int)lights.size(), p_depth, p_color, RID::from_uint64(out), atlas, p_size, &shadow, &glow);
 		if (glow.texture.is_valid()) {
 			// The opaque pass reads it from the next frame on (Forward+ only).
