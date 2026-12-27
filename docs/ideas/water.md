@@ -5052,11 +5052,9 @@ bubbles against the holes, and `foam_crisp` 1.
 
 **The normal's lookups, also only there.** The ripples' slope took four B-spline reads (sixteen taps) for its differences;
 the spline's own derivative takes eight (Sigg and Hadwiger 2005) and is exact. The shore waves' tangents looked the wave up
-<<<<<<< HEAD
 again at three points 8 cm round the pixel: a phone keeps the wave it has and moves only its phase, which is what
 changes over a third of a 25 cm cell. With the demo's values written in, without rain: 18,900 instructions to 16,200, 301
 texture reads to 245.
-=======
 again at three points 8 cm round the pixel. Moving only the wave's phase there saved a seventh of the program, but the sun's
 glints at the foot of a pier went out, so the wave is looked up at all four points, in one loop with one copy of the lookup.
 
@@ -5071,4 +5069,3 @@ Counted on one and the same shader of the ship demo's sea, four taps against one
 15,052 to 14,293 instructions, 222 to 189 texture reads, and 48 to 32 registers, so six groups of pixels run at once
 instead of four. On a Mali-G68: 163.75 to 151.25 cycles of arithmetic, 41.75 to 35.75 of texture reads; its 312 of load and store,
 the bound, do not move. At 160 cells a side: 7 MB more video memory and about 8 ms of one processor core a bake.
->>>>>>> 26248e80d0 (Water: smooth the shore's baked grids once, on a finer grid, on phones)
