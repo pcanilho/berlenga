@@ -273,6 +273,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_BLENDED_INSTANCES, // Instances with a blended surface in the last acceleration structure: 0 lets the path tracer leave their code out.
 	PERF_CULL_LEVEL_DRAWS, // Indirect draws of culled MultiMeshes that draw several levels of detail in a pass, one a level,
 	PERF_CULL_LEVEL_DRAWS_JOINED, // and those of them sent in one call with their MultiMesh's others.
+	PERF_RATE_TILES, // Tiles of the picture that adaptive shading rates (rendering/vrs/mode) chose a rate for.
+	PERF_RATE_TILES_COARSE, // Of those, shaded at less than one fragment a pixel, but for the surfaces that keep full rate.
+	PERF_RATE_SHADED_PERCENT, // Fragments a hundred pixels ask for at those rates. The three are 0 where the device has none.
 	PERF_FEATURE_MAX,
 };
 
@@ -291,6 +294,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_SCREEN_READERS = 512,
 	PERF_READBACK_RT_GI = 1024,
 	PERF_READBACK_MOTION = 2048, // As PLANTS: over every moving surface.
+	PERF_READBACK_RATES = 4096,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -587,12 +591,15 @@ inline Dictionary perf_features_get() {
 		"rt_blended_instances",
 		"cull_level_draws",
 		"cull_level_draws_joined",
+		"rate_tiles",
+		"rate_tiles_coarse",
+		"rate_shaded_percent",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS | PERF_READBACK_RT_GI | PERF_READBACK_MOTION, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS | PERF_READBACK_RT_GI | PERF_READBACK_MOTION | PERF_READBACK_RATES, std::memory_order_relaxed);
 	return counters;
 }

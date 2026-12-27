@@ -2837,6 +2837,15 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		OS::get_singleton()->load_shell_environment();
 	}
 
+	// Berlenga: defined before the graphics device is created, which picks between shading rates and a density map by it.
+	// Phones shade by content where they can (docs/ideas/adaptive-vrs.md), unless the project chose a mode of its own.
+	{
+		const PropertyInfo vrs_mode(Variant::INT, "rendering/vrs/mode", PROPERTY_HINT_ENUM, "Disabled,Texture,XR,Adaptive");
+		const bool chosen = ProjectSettings::get_singleton()->has_setting(vrs_mode.name);
+		GLOBAL_DEF(vrs_mode, 0);
+		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/vrs/mode.mobile", vrs_mode.hint, vrs_mode.hint_string), chosen ? int(ProjectSettings::get_singleton()->get_setting(vrs_mode.name)) : int(RSE::VIEWPORT_VRS_ADAPTIVE));
+	}
+
 	if (separate_thread_render == -1) {
 		separate_thread_render = (int)GLOBAL_DEF("rendering/driver/threads/thread_model", OS::RENDER_THREAD_SAFE) == OS::RENDER_SEPARATE_THREAD;
 	}
