@@ -2096,7 +2096,8 @@ void PhysXHair3D::_step(double p_delta) {
 		const Transform3D to_world = render_instance->get_global_transform();
 		const float diameter = MAX(to_world.xform(hair_bounds).size.length(), 1e-6f);
 		const float length_px = MAX(strand_mean_length * xform.basis.get_scale().x * hair_px / diameter, 1.0f);
-		const double wanted = lod_strands_per_pixel * 0.25 * Math::PI * hair_px * hair_px / length_px;
+		const float scale = MAX(GLOBAL_GET_CACHED(float, "physics/physx_3d/hair/strands_per_pixel_scale"), 0.0f);
+		const double wanted = scale * lod_strands_per_pixel * 0.25 * Math::PI * hair_px * hair_px / length_px;
 		const int least = MIN(LOD_STRANDS_MIN, groom_total);
 		const int keep = (int)CLAMP(wanted, (double)least, (double)groom_total);
 		const int cards = strand_total - groom_total;
