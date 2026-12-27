@@ -140,7 +140,7 @@ share: "ocean-swell.jpg"
   *Foam lighting: shore foam in shade is no longer bright white.*
 
 - **Finer water mesh up close** (`mesh_detail`).
-- **Boat wakes** (`PhysXWaterWake3D.dispersive`, `breaking_slope`): waves stepped with deep-water dispersion in Fourier space form the Kelvin pattern, a 19.5 degree wedge of transverse and diverging waves.
+- **Boat wakes** (`PhysXWaterWake3D.dispersive`, `breaking_slope`): waves stepped with deep-water dispersion in Fourier space form the Kelvin pattern, a 19.5 degree wedge of transverse and diverging waves. However many physics ticks a drawn frame covers, they take one GPU step.
 
   ![Wake heights from above at 4, 6 and 10 m/s, before and now](media/boat-wakes.jpg)
 
