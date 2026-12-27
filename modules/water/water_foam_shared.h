@@ -2,9 +2,13 @@
 
 #pragma once
 
+#include "water_foam_table.h"
+
 #include "core/object/worker_thread_pool.h"
+#include "core/os/os.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/shader.h"
+#include "servers/rendering/rendering_device.h"
 
 // White water's structure, shared by the sea (PhysXWaterSurface3D) and rivers (PhysXRiver3D) so the two cannot drift
 // apart: a sheet where fresh, draining into holes torn at three scales with strands along their borders, rafts and
@@ -14,6 +18,8 @@
 //   float cover = wf_structure(p, amount, footprint, streak_dir, stretch, detail_scale, crisp);
 // p in world metres, amount 0..1 (how much foam is left), footprint the pixel's size on the water (m; 0 under the
 // path tracer: full detail), drawn out along streak_dir by 1 + stretch.
+// The Mobile renderer reads the same pattern from a table worked out once (water_foam_table.h): written out, it was a fifth
+// of the sea's program there, and a phone's graphics processor reloads a program longer than its instruction cache.
 inline constexpr const char *WATER_FOAM_SHARED_GLSL = R"(
 // In a hit shader the pattern's loops stay loops: drivers inline every call and unroll short loops, so each place that
 // reads the pattern paid for 81 copies of the noise (docs/ideas/pt-code-size.md). Rasterization unrolls them as before.
@@ -21,6 +27,10 @@ inline constexpr const char *WATER_FOAM_SHARED_GLSL = R"(
 #define WF_KEEP [[dont_unroll]]
 #else
 #define WF_KEEP
+#endif
+
+#if CURRENT_RENDERER == RENDERER_MOBILE && !defined(RT)
+#define WF_TABLE_READ
 #endif
 
 // How many levels finer than the pixel wf_fbm() reads its table: at the pixel's own level the foam's holes and grain
@@ -103,6 +113,56 @@ mediump float wf_fbm(vec2 p, float lod) {
 	return r;
 }
 
+#ifdef WF_TABLE_READ
+// The pattern at WF_LEVELS amounts, four to a layer and the fourth again the next one's first, so one read holds the two
+// levels an amount lies between; over WF_TABLE_CELLS cells of q, with mip levels (water_foam_table.glsl).
+uniform sampler2DArray wf_table : filter_linear_mipmap, repeat_enable;
+#define WF_LEVELS 10.0
+#define WF_TABLE_CELLS 15.36
+#define WF_TABLE_TEXELS 1024.0
+
+vec2 wf_hash2(vec2 v) {
+	vec3 p3 = fract(vec3(v.xyx) * vec3(0.1031, 0.1030, 0.0973));
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+// Tiled without repeating (Heitz and Neyret 2018; Mikkelsen 2022, "Practical Real-Time Hex-Tiling"): hexagons, each from
+// its own place of the table and mirrored its own way (not turned: the pattern is drawn out along the streaks), with
+// narrow seams, as the torn sheet averaged over a wide one reads as fog.
+float wf_structure(vec2 p, float amount, float footprint, vec2 p_streak, float p_stretch, float p_detail_scale, float p_crisp) {
+	float a = clamp(amount, 0.0, 1.0);
+	if (a <= 0.0) {
+		return 0.0;
+	}
+	vec2 sd = dot(p_streak, p_streak) > 1e-6 ? normalize(p_streak) : vec2(1.0, 0.0);
+	vec2 q0 = p * p_detail_scale;
+	vec2 q = vec2(dot(q0, sd) / (1.0 + p_stretch), dot(q0, vec2(-sd.y, sd.x)));
+	const float SIDE = 7.0;
+	vec2 g = q / SIDE;
+	vec2 sk = vec2(g.x - g.y * 0.57735027, g.y * 1.15470054);
+	vec2 b = floor(sk);
+	vec2 f = sk - b;
+	float z = 1.0 - f.x - f.y;
+	float up = step(z, 0.0);
+	vec2 v[3] = { b + vec2(up), b + vec2(up, 1.0 - up), b + vec2(1.0 - up, up) };
+	vec3 w = up > 0.0 ? vec3(-z, 1.0 - f.y, 1.0 - f.x) : vec3(z, f.y, f.x);
+	w = w * w * w;
+	w = w * w * w * w;
+	w /= w.x + w.y + w.z;
+	float level = sqrt(a) * (WF_LEVELS - 1.0);
+	float layer = min(floor(level / 3.0), 2.0);
+	vec4 m = clamp(1.0 - abs(level - layer * 3.0 - vec4(0.0, 1.0, 2.0, 3.0)), 0.0, 1.0);
+	float lod = max(log2(max(footprint * p_detail_scale, 1e-6) * WF_TABLE_TEXELS / WF_TABLE_CELLS) - 1.0, 0.0);
+	vec4 s = vec4(0.0);
+	for (int i = 0; i < 3; i++) {
+		vec2 h = wf_hash2(v[i]);
+		vec2 at = (q - vec2(v[i].x + 0.5 * v[i].y, v[i].y * 0.8660254) * SIDE) * (step(0.5, fract(h * 37.0)) * 2.0 - 1.0);
+		s += w[i] * textureLod(wf_table, vec3(at / WF_TABLE_CELLS + h, layer), lod);
+	}
+	return dot(s, m);
+}
+#else
 // Holes torn in a foam sheet, one per feature of a jittered grid (Worley 1996), each its own size: the cover left
 // (1 where no hole), the nearest and second-nearest feature distances (for the strands along cell borders), in
 // cell units, and how far inside a hole the point lies (0 at its edge, 1 at its middle). Every feature in the 3x3 neighbourhood carves its own hole, so a hole wider than its cell runs
@@ -269,6 +329,7 @@ float wf_structure(vec2 p, float amount, float footprint, vec2 p_streak, float p
 	bubbles = mix(1.0, bubbles, 1.0 - 0.55 * max(p_crisp, 0.0));
 	return clamp(cover * density * bubbles, 0.0, 1.0);
 }
+#endif // WF_TABLE_READ
 
 // The bubbles' domes (the clumps' smooth height, as wf_structure's grain), their slope for the light to catch the
 // foam's grain; none past a few centimetres a pixel.
@@ -394,5 +455,8 @@ inline void water_foam_set_lattice(const Ref<Shader> &p_shader) {
 	if (p_shader->get_code().contains("sampler2D wf_lattice")) {
 		p_shader->set_default_texture_parameter("wf_lattice", water_foam_lattice());
 		p_shader->set_default_texture_parameter("wf_fbm_table", water_foam_fbm());
+		if (RD::get_singleton() != nullptr && OS::get_singleton()->get_current_rendering_method() == "mobile") {
+			p_shader->set_default_texture_parameter("wf_table", water_foam_table());
+		}
 	}
 }

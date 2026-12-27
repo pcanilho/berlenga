@@ -4997,3 +4997,27 @@ maps here already did it a lamp at a time: one pixel in sixteen probes while the
 **Limit.** Water that appears where the ground was dry has no caustics until a probe finds it (under 16 frames).
 Water that flows in from beside a wet tile has them at once. A puddle far smaller than a tile (1, 4 and 16 m) may be
 missed for a while; its share of the photons was too small to draw a line before.
+
+## The foam's pattern read from a table (phones, 27 Dec)
+
+**Problem.** The sea took 39 to 71 ms of a Galaxy S25's frame at half size, over ten times what its calculations
+account for. Mesa's compiler for that phone's Adreno 830 counts its pixel shader at 64,000 instructions. Qualcomm's spec
+sheet names a possible cost at each multiple of 2,000, one filling of the instruction cache, and its guide calls
+fitting it "usually critical". `wf_structure()` was 11,000 of them.
+
+**Method.** The pattern depends on three things: the place, how much foam is left, and the pixel's size. So it is
+worked out once, by the same text in a compute shader (`water_foam_table.glsl`): 15.36 cells a side at 1,024 texels, ten
+amounts in three RGBA layers (the fourth channel of a layer is again the first of the next, so one read holds both amounts to
+blend), and mip levels in place of the pixel's size. Hexagons from random places of the table, mirrored at random, keep it from
+repeating (Heitz and Neyret 2018, "High-Performance By-Example Noise using a Histogram-Preserving Blending Operator";
+Mikkelsen 2022, "Practical Real-Time Hex-Tiling"). Their seams are narrow: a wide blend averages torn foam into fog.
+17 MB of video memory, shared by every water.
+
+**Where.** The Mobile renderer only, seas and rivers. The path tracer, Forward+ and Compatibility work the pattern out as before.
+
+**Against the pattern itself.** Mean cover of 0 to 1 foam at 1.2 cm a pixel: 127.1 against 126.6 of 255; at 3 cm 128 against
+122. From 8 cm on the table is brighter (128 against 104, and 85 at 20 cm): its levels keep the mean of the near foam, which
+the pattern's own fades lose. Closer than 7 mm a pixel (about 3 m) torn edges are softer.
+
+The sea with the table: 9,200 instructions fewer. The table assumes the default `foam_detail_scale` for the size of the
+bubbles against the holes, and `foam_crisp` 1.

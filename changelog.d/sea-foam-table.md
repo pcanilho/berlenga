@@ -1,0 +1,1 @@
+- **Phones: the sea's foam pattern comes from a table.** The Mobile renderer works the pattern of torn foam out once and reads it, for seas and rivers, in place of a fifth of the water shader's instructions.
