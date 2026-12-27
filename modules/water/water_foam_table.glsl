@@ -8,7 +8,9 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
+#ifndef MODE_PATTERN
 layout(set = 0, binding = 2) uniform sampler2DArray source;
+#endif
 layout(set = 0, binding = 3, rgba8) uniform restrict writeonly image2DArray dest;
 
 #ifdef MODE_PATTERN

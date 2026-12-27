@@ -1407,13 +1407,49 @@ vec3 surface_offset(vec2 world_xz) {
 	return vec3(d.x, h, d.y);
 }
 
+#ifdef WATER_SHORT_PIXEL
+// shore_trains(), and the shore waves' tangents surface_normal_pixel() takes there, from the same four lookups as its own
+// but written once: each place that asks for the trains is a copy of them, a seventh of a phone's program. The wave itself
+// is looked up at every point: with only its phase moved, the sun's glints at the foot of a wall went out.
+bool shore_trains_tangents(vec2 world_xz, out ShoreTrain r_first, out ShoreTrain r_second, out vec3 r_tx, out vec3 r_tz) {
+	r_tx = vec3(0.0);
+	r_tz = vec3(0.0);
+	const float es = 0.08;
+	for (int i = 0; i < 4; i++) {
+		vec2 way = i == 0 ? vec2(0.0) : (i == 1 ? vec2(1.0, 0.0) : vec2(-0.5, i == 2 ? 0.8660254 : -0.8660254));
+		ShoreTrain a;
+		ShoreTrain b;
+		bool here = shore_trains(world_xz + es * way, a, b);
+		if (i == 0) {
+			r_first = a;
+			r_second = b;
+			if (!here) {
+				return false;
+			}
+			if (max(a.amp, b.amp) <= 0.0) {
+				break;
+			}
+		} else {
+			vec3 at = shore_offset(a, b, r_first.th + dot(r_first.g, es * way), r_second.th + dot(r_second.g, es * way)) / (1.5 * es);
+			r_tx += at * way.x;
+			r_tz += at * way.y;
+		}
+	}
+	return true;
+}
+#endif
+
 // Exact normal of the displaced surface at the point resting at world_xz:
 // tangents of P(x0) = x0 + s D(x0) + h(x0) from the FFT's own derivatives. The ripple layer has no FFT, so its slope
 // is a small central difference.
 // der and disp: ocean_deriv_all() and ocean_disp_all() at world_xz (the
 // fragment reads them once for the normal and the foam); fade and depth: fade_r() and depth_r() there; first and
-// second: shore_trains() there.
+// second: shore_trains() there, or on phones the tangents shore_trains_tangents() found with them.
+#ifdef WATER_SHORT_PIXEL
+vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float depth, vec3 shore_tx, vec3 shore_tz) {
+#else
 vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float depth, ShoreTrain first, ShoreTrain second) {
+#endif
 	vec2 rel = world_xz - grid_center;
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 	float s = -choppiness * fade;
@@ -1442,7 +1478,10 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float 
 	rz += (wake_height(wake_xz + vec2(0.0, ew)) - wake_height(wake_xz - vec2(0.0, ew))) / (2.0 * ew);
 	vec3 tx = vec3(1.0 + s * der.z, der.x * fade + rx, s * dxz);
 	vec3 tz = vec3(s * dxz, der.y * fade + rz, 1.0 + s * der.w);
-#ifdef WATER_HAS_SHORE_WAVES
+#ifdef WATER_SHORT_PIXEL
+	tx += shore_tx;
+	tz += shore_tz;
+#elif defined(WATER_HAS_SHORE_WAVES)
 	// The shore waves move points sideways as well as up (and fold the surface over in a plunging lip): their tangents by
 	// differences between three points 8 cm round this one (the fewest whose error falls with the square of the distance).
 	// The phase comes from its gradient, not from three lookups: a filter's 8 bits of position are too coarse for it.
@@ -1450,13 +1489,9 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float 
 		const float es = 0.08;
 		for (int i = 0; i < 3; i++) {
 			vec2 way = i == 0 ? vec2(1.0, 0.0) : vec2(-0.5, i == 1 ? 0.8660254 : -0.8660254);
-			ShoreTrain a = first;
-			ShoreTrain b = second;
-#ifndef WATER_SHORT_PIXEL
-			// (A phone keeps the wave it has: over 8 cm of a 25 cm grid only the phase changes much, and looking the wave up
-			// three times more was a seventh of the sea's program.)
+			ShoreTrain a;
+			ShoreTrain b;
 			shore_trains(world_xz + es * way, a, b);
-#endif
 			vec3 at = shore_offset(a, b, first.th + dot(first.g, es * way), second.th + dot(second.g, es * way)) / (1.5 * es);
 			tx += at * way.x;
 			tz += at * way.y;
@@ -1565,6 +1600,7 @@ float foam_at_with(vec2 world_xz, vec4 der, vec3 disp, float fade, float shore_w
 	// White water from the live flow (its velocity texture's b), fading out at the square's edge.
 #ifdef WATER_HAS_FLOW
 	if (WF_FLOW_FOAM_LIVE) {
+		vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 		vec2 a = abs(rel / ripple_domain_size);
 		amount = max(amount, texture(flow_tex, cuv_r).b * (1.0 - smoothstep(0.44, 0.5, max(a.x, a.y))));
 	}
@@ -2474,7 +2510,13 @@ void fragment() {
 	float rest_fade = fade_r(v_rest_xz, rest_uv);
 	ShoreTrain shore_first;
 	ShoreTrain shore_second;
+#ifdef WATER_SHORT_PIXEL
+	vec3 shore_tx;
+	vec3 shore_tz;
+	bool shore_here = shore_trains_tangents(v_rest_xz, shore_first, shore_second, shore_tx, shore_tz);
+#else
 	bool shore_here = shore_trains(v_rest_xz, shore_first, shore_second);
+#endif
 	// The pixel's size on the water where it is drawn (the path tracer has no derivatives: full detail there).
 	vec2 fw_drawn = fwidth(v_drawn_xz);
 	float contact_footprint = max(max(fw_drawn.x, fw_drawn.y), 1e-4);
@@ -2552,7 +2594,11 @@ void fragment() {
 			water_roughness = sqrt(sqrt(a * a + hidden_var + detail_variance * paw * (1.0 - shown)));
 		}
 #endif
+#ifdef WATER_SHORT_PIXEL
+		world_normal = surface_normal_pixel(v_rest_xz, der, disp, rest_fade, rest_depth, shore_tx, shore_tz);
+#else
 		world_normal = surface_normal_pixel(v_rest_xz, der, disp, rest_fade, rest_depth, shore_first, shore_second);
+#endif
 		// Wherever the band rises (the vertices' share, interpolated), not only under foam: an aged lace hole
 		// lifted onto the band's face showed as a dark notch with a hard rim.
 		if (roller_strength > 0.0 && (foam > 0.05 || v_roller > 0.005)) {
@@ -3132,12 +3178,13 @@ static String _water_wind_src() {
 	String c = WeatherMap3D::get_wind_shader_code();
 	c += R"(
 uniform bool cats_paws = true;
+uniform bool weather_possible = true; // set by the node
 float water_short_slope_var(float u10) {
 	return 0.0005 + (0.0025 + 0.00512 * u10) * smoothstep(0.7, 2.5, u10);
 }
 // Short-wave slope variance against the mean wind's, at a point of the surface (1: no weather, or no gust).
 float water_cats_paw(vec2 xz) {
-	if (!cats_paws || weather_map_rect.z <= 0.0) {
+	if (!cats_paws || !weather_possible || weather_map_rect.z <= 0.0) {
 		return 1.0;
 	}
 	vec2 m10 = textureLod(weather_wind_map, (xz - weather_map_rect.xy) / weather_map_rect.zw, 0.0).rg;
@@ -11263,8 +11310,12 @@ void PhysXWaterSurface3D::_update_settled(double p_delta) {
 	constexpr int WATCH_FRAMES = 60;
 	constexpr int MAX_RETURNS = 4; // then the scene keeps changing its water: the general shader stays
 	if (!GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/settled_uniforms") || settled_returns > MAX_RETURNS || !ShaderReplacement::is_wanted()) {
-		if (water_material.is_valid() && water_material->get_shader_parameter("rain_possible") == Variant(false)) {
-			water_material->set_shader_parameter("rain_possible", true); // no longer kept up to date
+		if (water_material.is_valid()) { // no longer kept up to date
+			for (const char *possible : { "rain_possible", "weather_possible" }) {
+				if (water_material->get_shader_parameter(possible) == Variant(false)) {
+					water_material->set_shader_parameter(possible, true);
+				}
+			}
 		}
 		_settled_undo();
 		return;
@@ -11272,10 +11323,14 @@ void PhysXWaterSurface3D::_update_settled(double p_delta) {
 	if (features_settling > 0 || variant_replacement.is_valid() || !_water_shader_is_own()) {
 		return;
 	}
-	// No weather and no RainFall3D: no rain to look for. The rings are the longest single piece of the shader.
-	const bool rain_possible = WorldContracts::weather()->has_provider() || WorldContracts::fallback_rain > 0.0f;
-	if (water_material->get_shader_parameter("rain_possible") != Variant(rain_possible)) {
-		water_material->set_shader_parameter("rain_possible", rain_possible);
+	// No weather: no gusts to look for, and with no RainFall3D either no rain, whose rings are the longest single piece
+	// of the shader.
+	const bool weather = WorldContracts::weather()->has_provider();
+	const Pair<const char *, bool> possible[] = { { "weather_possible", weather }, { "rain_possible", weather || WorldContracts::fallback_rain > 0.0f } };
+	for (const Pair<const char *, bool> &p : possible) {
+		if (water_material->get_shader_parameter(p.first) != Variant(p.second)) {
+			water_material->set_shader_parameter(p.first, p.second);
+		}
 	}
 	const Ref<Shader> now = water_material->get_shader();
 	if (now != settled_shader && now != general_shader) {
