@@ -598,6 +598,28 @@ What it found:
   Native mobile interface). Seen on the way: the fork's XR path logs uniform-set/texture-type errors on lavapipe
   with streaming OFF too (not this branch), so the 4090 line waits on that being fixed.
 
+## Every kind of prepass draws the pages (27 Dec)
+
+With the visible-record filter (on by default) one culled MultiMesh in view makes the prepass write triangle IDs, and
+with an upscaler the moving surfaces' prepass writes their motion vectors. Neither had a page version, so a paged
+surface fell back to the vertex path there, at the mesh's own level of detail, while the colour pass kept drawing its
+pages. The colour pass tests depth EQUAL: where the two surfaces are not the same to the bit, nothing is shaded. Seen
+as whole far tiles of rock in black, with specks of the right colour.
+
+Six page versions close it: IDs, motion, both, each without and with normal and roughness, in shader groups of their own
+that compile on first use. The fragment stage's `gl_PrimitiveID` then holds what the mesh stage writes, which it must
+([Vulkan, PrimitiveId](https://docs.vulkan.org/refpages/latest/refpages/source/PrimitiveId.html), VUID 04332). Unreal
+does the same by construction: Nanite's depth, velocity and shading all come from one visibility buffer.
+
+A page pipeline compiles on first use, and the two passes' are rarely ready in the same frame. So a surface goes to its
+pages only once the prepass has its pipeline and every colour draw had its own the last time; the colour pass then follows
+what the prepass drew (`_pages_pass_agrees()`). A colour draw that needs another specialization from one frame to the next
+keeps the last pipeline until the new one is compiled. The visibility resolve leaves paged surfaces out: a page triangle's
+number says nothing about the mesh's own index buffer.
+
+The gate now also runs with the IDs on and asks for the same stills (`ids_differing_px=0`; every rock was a hole before).
+Its bench takes `--prepass=normals,motion` for the other versions; `BERLENGA_VIS_STATS=1` makes any prepass write the IDs.
+
 ## Displaced surfaces and the error budget (23 Dec)
 
 Two faults seen on lavapipe in the rocks scene with raster pages on, both general:

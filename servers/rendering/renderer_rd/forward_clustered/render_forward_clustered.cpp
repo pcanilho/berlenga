@@ -933,7 +933,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			const uint32_t mesh_instances = surf->owner->instance_count > 1 ? surf->owner->instance_count : element_info.repeat;
 			const RDD::MeshShaderCapabilities &mesh_caps = RD::get_singleton()->get_mesh_shader_capabilities();
 			// Never a visibility-resolved element: the colour pass skipped those above (their prepass writes triangle IDs
-			// through the vertex path, as get_mesh_shader_version() has no visibility ID variant), so none is shaded twice.
+			// through the vertex path, as the meshlets have no visibility ID variant), so none is shaded twice.
 			// A mesh part under MultiMesh records (draw_call.assembly) stays on the vertex path: the mesh stage does not decode
 			// records x part records.
 			const bool mesh_pass_on = shadow_pass ? GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/shadow_passes") : GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes");
@@ -942,8 +942,16 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			// material that moves vertices still draws them (wind on paged leaves), only unculled.
 			// Multiview passes draw pages where the mesh stages may run in them (multiviewMeshShader); dual paraboloid
 			// shadow halves have their own page version.
+			// Every kind of prepass has one too: the colour pass tests depth EQUAL, and the pages' surface is not the vertex
+			// path's level of detail.
 			const bool page_draw = element_info.page_job != 0 && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) && page_raster && page_raster->is_job_ready(element_info.page_job) && (p_params->view_count == 1 || mesh_caps.multiview_supported) &&
 					SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags, true) != 0 && !emulate_point_size && !shader->uses_point_size;
+			// The passes that have to agree on it: the camera's prepass, and the colour pass that tests its depth.
+			constexpr bool page_prepass = p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI;
+			const bool page_color = p_pass_mode == PASS_MODE_COLOR && (p_color_pass_flags & (COLOR_PASS_FLAG_TRANSPARENT | COLOR_PASS_FLAG_OIT)) == 0 && scene_shader.depth_prepass_enabled && !pipeline_key.own_depth;
+			if (page_prepass && element_info.page_job != 0 && mesh_hiz.phase != 2 && mm_cull.prepass_phase != 2) {
+				surf->page_prepass = false; // Until it is drawn from them below.
+			}
 			if (page_draw) {
 				meshlet_address = page_raster->get_job_record_address(element_info.page_job);
 				meshlet_first = 0;
@@ -958,7 +966,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				continue;
 			}
 			if (page_draw || (_mesh_shadows_supported() && mesh_pass_on && !pipeline_specialization.shadow_views && element_info.cull_command == 0 && element_info.cluster_job == 0 && p_params->view_count == 1 && SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags) != 0 && !emulate_point_size && !shader->uses_point_size && surf->primitive == RSE::PRIMITIVE_TRIANGLES && surf->owner->mesh_instance.is_null() && !(surf->owner->assembly & ASSEMBLY_PART_COUNT_MASK) && !(surf->owner->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && mesh_storage->mesh_surface_get_meshlets(mesh_surface, element_info.lod_index, meshlet_address, meshlet_first, meshlet_count) && meshlet_count > 0 && shader->mesh_cull_safe && (uint64_t(meshlet_count) * mesh_instances + 31) / 32 <= MIN(uint64_t(mesh_caps.max_task_work_group_total_count), uint64_t(mesh_caps.max_task_work_group_count[0]) * mesh_caps.max_task_work_group_count[1]))) {
-				const SceneShaderForwardClustered::ShaderGroup mesh_group = page_draw ? (p_params->view_count > 1 ? SceneShaderForwardClustered::SHADER_GROUP_MESH_PAGES_MULTIVIEW : SceneShaderForwardClustered::SHADER_GROUP_MESH_PAGES) : SceneShaderForwardClustered::SHADER_GROUP_MESH;
+				const SceneShaderForwardClustered::ShaderGroup mesh_group = SceneShaderForwardClustered::ShaderData::get_mesh_shader_group(SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(pipeline_key.version, pipeline_key.color_pass_flags, page_draw));
 				if (!scene_shader.shader.is_group_enabled(mesh_group)) {
 					scene_shader.shader.enable_group(mesh_group);
 				}
@@ -973,6 +981,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 					mesh_key.cull_mode = cull_mode;
 					const uint32_t mesh_hash = mesh_key.hash();
 					RID mesh_pipeline = shader->pipeline_hash_map.get_pipeline(mesh_key, mesh_hash, _ubershaders_skipped(), RSE::PIPELINE_SOURCE_SPECIALIZATION);
+					if (page_draw && (page_prepass || page_color)) {
+						_pages_pass_agrees(surf, shader, mesh_key, mesh_hash, page_color, mesh_pipeline);
+					}
 					if (mesh_pipeline.is_valid()) {
 						RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, mesh_pipeline);
 						prev_shader = nullptr; // The vertex path rebinds its pipeline.
@@ -1081,6 +1092,12 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				}
 			} else if (!shader->mesh_cull_safe && _mesh_shadows_supported() && mesh_pass_on) {
 				mesh_stat_uncullable.increment();
+			}
+			if (page_draw && surf->owner->mesh_instance.is_null() && !mesh_storage->mesh_surface_buffers_resident(mesh_surface)) {
+				mesh_storage->mesh_surface_request_buffers(mesh_surface); // As above: off the pages, with its buffers released.
+				mesh_stat_released_skips.increment();
+				i += element_info.repeat - 1;
+				continue;
 			}
 			// An element phase 1 listed that the mesh path could not draw in phase 2 (its pipeline gone between the
 			// phases) falls through to a whole vertex draw: the meshlets phase 1 rejected must still draw this frame,
@@ -3785,7 +3802,7 @@ void RenderForwardClustered::_visibility_resolve_prepare(const RenderDataRD *p_r
 		// A MultiMesh was taken before the prepass, which drew it for the resolve: its entry is filled.
 		const bool multimesh = info.resolve_bits != 0;
 		if (!multimesh) {
-			if (!vr.meshes || info.cull_command != 0 || (info.cluster_job != 0 && !cluster_ids)) {
+			if (!vr.meshes || info.cull_command != 0 || info.page_job != 0 || (info.cluster_job != 0 && !cluster_ids)) {
 				continue;
 			}
 			if (!_visibility_resolve_element_ok(surf, info.uses_lightmap)) {
@@ -5101,6 +5118,46 @@ float RenderForwardClustered::_instance_motion_margin(const GeometryInstanceForw
 		}
 	}
 	return margin;
+}
+
+// The prepass and the colour pass, which tests its depth EQUAL, draw a paged surface from the same geometry, also while
+// one of their page pipelines still compiles: the prepass takes the pages once its own is ready and every colour draw had
+// its own the last time, and the colour pass follows what the prepass drew. A colour draw that needs another pipeline from
+// one frame to the next (a light with soft shadows comes near) keeps the last one until it is compiled, and waits for it
+// only where that one does not fit. Clears r_pipeline where the vertex path draws.
+void RenderForwardClustered::_pages_pass_agrees(const GeometryInstanceSurfaceDataCache *p_surface, SceneShaderForwardClustered::ShaderData *p_shader, const SceneShaderForwardClustered::ShaderData::PipelineKey &p_key, uint32_t p_hash, bool p_color, RID &r_pipeline) {
+	if (!p_color) {
+		if (mesh_hiz.phase != 2 && mm_cull.prepass_phase != 2) { // Phase 2 draws the rest of what phase 1 began.
+			p_surface->page_prepass = r_pipeline.is_valid() && p_surface->page_color_asked != 0 && p_surface->page_color_ready == p_surface->page_color_asked;
+			p_surface->page_color_asked = 0; // The colour draws of this frame ask anew: a surface's splits come and go.
+			p_surface->page_color_ready = 0;
+		}
+		if (!p_surface->page_prepass) {
+			r_pipeline = RID();
+		}
+		return;
+	}
+	const uint8_t split = uint8_t(1u << p_key.color_split);
+	uint32_t target = hash_murmur3_one_64(uint64_t(p_key.framebuffer_format_id));
+	target = hash_murmur3_one_32(p_key.color_pass_flags, target);
+	target = hash_murmur3_one_32(uint32_t(p_key.color_split) | (uint32_t(p_key.cull_mode) << 8) | (uint32_t(p_key.front_face) << 16), target);
+	p_surface->page_color_asked |= split;
+	if (r_pipeline.is_valid()) {
+		p_surface->page_color_ready |= split;
+		p_surface->page_color_pipeline = r_pipeline;
+		p_surface->page_color_target = target;
+	} else {
+		p_surface->page_color_ready &= uint8_t(~split);
+	}
+	if (!p_surface->page_prepass) {
+		r_pipeline = RID();
+	} else if (r_pipeline.is_null()) {
+		if (p_surface->page_color_target == target && RD::get_singleton()->render_pipeline_is_valid(p_surface->page_color_pipeline)) {
+			r_pipeline = p_surface->page_color_pipeline;
+		} else {
+			r_pipeline = p_shader->pipeline_hash_map.get_pipeline(p_key, p_hash, true, RSE::PIPELINE_SOURCE_SPECIALIZATION);
+		}
+	}
 }
 
 uint32_t RenderForwardClustered::_pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command, uint32_t p_cull_bands) {
