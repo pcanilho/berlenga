@@ -24,7 +24,7 @@ spec:
   - {k: "Runs on", v: "Android, iOS, Windows, Linux and macOS on Apple silicon"}
   - {k: "Shows", v: "[Physics](/features/physics/): cloth, destruction, soft bodies, vehicles, smoke, fire, liquid and sand. [Hair](/features/hair/), and [water](/features/water/) with breaking surf."}
 # The steps show once this version is out.
-needs: "v0.1.0"
+needs: "v0.1.1"
 computer:
   - "[Download](/getting-started/#download) the editor."
   - "Get the source code: [Code > Download ZIP](https://github.com/pcanilho/berlenga), or clone it."
