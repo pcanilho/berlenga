@@ -2626,3 +2626,29 @@ sky works its cells out itself.
 Check: `BERLENGA_SLOW_TICK_MS=1` with `docs/bench/weather/held_textures.gd` prints each weather step over 1 ms with its parts; the Precheck counts
 those with the cover map: 14 and 15 in a run before, 0 to 4 in six runs after, for 13 maps.
 Those left are the main thread put aside while it starts the worker, on four busy cores.
+
+## The Mobile renderer's passes from a small shader (27 Dec 2026)
+
+A Galaxy S25 (Adreno 830) lost its device the first time it drew the weather sky. The last frame's profile has 806 ms for the
+radiance map's half resolution pass, about 16,000 texels, where a texel marches 18 steps with 24 density reads on average. The
+same shader took it 28 s to compile, with the app standing still.
+
+An Adreno runs a shader from an instruction cache of 16 KB, and Qualcomm's guides call fitting it critical. The Mobile renderer
+draws these passes by raster (its phones have no derivatives in compute), so it had the general code, about 200,000 instructions
+by RADV's count, while Forward+ had the small one of 23 Dec.
+
+`rendering/environment/sky/mobile/specialized_passes` gives raster the same treatment, a step further: a version of the shader for
+each set of `hint_specialize` uniforms that a material leaves at their defaults, not only for all of them. A storm keeps its deep
+cumulus code and still loses the lake bands and the dust. Mesa does this inside its drivers (inlinable uniforms), and Crawford
+and O'Boyle measured it across engines (PACT 2019).
+
+Versions compile on a worker. Until the first is there the passes are cleared (air, no clouds) and the reprojection's history
+starts with the first clouds; when the weather changes the set, the version drawn so far stands in for the next, and only its new
+kinds of cloud are late. `get_rendering_not_ready_reasons()` reports the compiles, so a loading screen can wait for them.
+
+| lavapipe, Mobile, the default weather sky | general | small |
+| --- | --- | --- |
+| the four passes' pipelines | 27.1 s | 9.6 s |
+| picture after 140 frames, 480 x 222 | | every pixel the same |
+
+`BERLENGA_SKY_LAYER_VARIANTS=0` goes back. Not timed on the phone yet.
