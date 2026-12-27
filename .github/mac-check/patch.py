@@ -21,6 +21,11 @@ ALLOCATE = """			commands.data[i].whole[1] = 1u;
 		state.used += n;
 """
 COPY = "	bool drawn = k < state.jobs[params.job].clusters;\n	Visible v = visible_clusters.data[params.visible_offset + (drawn ? k : 0u)];\n"
+if variant in ("cull_nothing", "all_nothing"):
+    swap("	if (ci >= j.cluster_count) {\n		return;", "	if (true) {\n		return;")
+if variant == "all_nothing":
+    swap("	for (uint i = params.job; i < params.job_end; i++) {\n		uint n = state", "	for (uint i = params.job; i < 0u; i++) {\n		uint n = state")
+    swap(COPY, "	bool drawn = false;\n	Visible v = Visible(0u, 0u);\n")
 if variant == "no_draws":
     swap(ALLOCATE, ALLOCATE.replace("draw[1] = 1u", "draw[1] = 0u"))
 elif variant == "copy_nothing":
@@ -37,8 +42,6 @@ elif variant == "never_zero":
         b += "if (n > params.capacity - state.used) {\n" + ALLOCATE.replace("\t", "")
     swap(a, b)
     swap(COPY, " bool drawn = k<state.jobs[params.job].clusters;\nVisible v=drawn?visible_clusters.data[params.visible_offset+k]:Visible(0u,0u);\n")
-elif variant == "cull_nothing":
-    swap("	if (ci >= j.cluster_count) {\n		return;", "	if (true) {\n		return;")
 elif variant == "allocate_nothing":
     # Every draw and dispatch stays at zero.
     swap("	for (uint i = params.job; i < params.job_end; i++) {\n		uint n = state", "	for (uint i = params.job; i < 0u; i++) {\n		uint n = state")
@@ -49,6 +52,6 @@ elif variant == "nothing_zero":
     head = "	for (uint i = params.job; i < params.job_end; i++) {\n		uint n = state.jobs[i].indices;\n		state.needed += n;\n		if (n == 0u) {\n			continue; \n		}\n		if (n > params.capacity - state.used) {\n"
     swap(head + ALLOCATE, "	for (uint i = params.job; i < params.job_end; i++) {\ncommands.data[i].whole[1] = 1u;\ncommands.data[i].draw[0] = 3u;\ncommands.data[i].draw[1] = 1u;\ncommands.data[i].dispatch[0] = 1u;\ncommands.data[i].dispatch[2] = 1u;\ncontinue;\nuint n = 0u;\n")
     swap(COPY, "	bool drawn = false;\n	Visible v = Visible(0u, 0u);\n")
-elif variant not in ("as_is", "no_heaps"):
+elif variant not in ("as_is", "no_heaps", "cull_nothing", "all_nothing", "no_jobs", "api_checks", "shader_checks"):
     sys.exit("unknown")
 open(path, "wb").write(d)

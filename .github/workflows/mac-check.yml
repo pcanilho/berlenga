@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "cull_nothing"}, {"name": "allocate_nothing"}, {"name": "no_plane_loop"}, {"name": "nothing_zero"}, {"name": "no_heaps"}]
+        include: [{"name": "cull_nothing"}, {"name": "all_nothing"}, {"name": "no_jobs"}, {"name": "api_checks"}, {"name": "shader_checks"}]
     env:
       BUILD_RUN: "51681226800"
     steps:
