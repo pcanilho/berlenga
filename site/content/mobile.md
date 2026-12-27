@@ -32,7 +32,7 @@ Phones are supported but early: large scenes can be slow, so test on your own de
 
   ![A ship sails round a small harbour, through a boom of buoys and coloured smoke, brings down a stone tower and tears three sheets with its mast](media/ship-harbour.mp4)
 
-  *A lap of a small harbour in the Mobile renderer: floating crates and a jointed boom, smoke that parts round the ship, a tower broken by its cannon, sheets that tear on the mast, a giant with strand hair and a cloak, and a beacon whose fire and smoke are simulated, over curling surf. The project is [examples/ship_harbour](https://github.com/pcanilho/berlenga/tree/main/examples/ship_harbour).*
+  *A lap of a small harbour in the Mobile renderer: floating crates and a jointed boom, smoke that parts round the ship, a tower broken by its cannon, sheets that tear on the mast, a giant with strand hair and a cloak, and a beacon whose fire and smoke are simulated, over curling surf. More on [Ship harbour](../demos/ship-harbour/).*
 
 ## Display and device
 

@@ -1,40 +1,27 @@
 {{ define "main" }}
-<article class="demos">
-  {{ range $i, $d := .Params.demos }}{{ $src := printf "%s/tree/main/examples/%s" site.Params.repo .dir }}
-  <section class="x-open">
-    <div class="x-stage">
-      {{ if .layers }}{{ range .layers }}{{ if ne .n "sky" }}{{ if eq .n "ship" }}<div class="x-title x-l-title"><h1>{{ $.Title }}</h1></div>{{ end }}{{ end }}<img class="x-l x-l-{{ .n }}" src="{{ printf "media/%s" .img | relURL }}" alt="{{ .alt }}" decoding="async">{{ end }}
-      {{ else }}{{ with .hero }}<video class="x-l x-l-clip" data-lap muted loop playsinline preload="auto" poster="{{ printf "media/%s" .img | relURL }}" aria-label="{{ .alt }}"><source src="{{ printf "media/%s" .video | relURL }}" type="video/mp4"></video>{{ end }}
-      <div class="x-title x-l-title"><h1>{{ $.Title }}</h1></div>{{ end }}
-      <div class="x-foot"><p>{{ $.Params.lead }}</p><a class="x-cue" href="#{{ anchorize .t }}">{{ .t }} <span aria-hidden="true">↓</span></a></div>
+<article class="demos dm">
+  <section class="dm-open">
+    <h1>{{ .Title }}</h1>
+    <div class="dm-cut">
+      {{ range .Params.groups }}{{ $g := . }}{{ with index .demos 0 }}
+      <a class="dm-p{{ if .play }} play{{ end }}" href="{{ .u | relURL }}">
+        <span class="dm-m" style="--x:{{ .x }}%">{{ template "dm-media" . }}</span>
+        <span class="dm-t"><b>{{ $g.n }}</b><span>{{ .t }}</span><i>{{ if .play }}Open the demo{{ else }}{{ .l }}{{ end }} <span aria-hidden="true">→</span></i></span>
+      </a>
+      {{ end }}{{ end }}
     </div>
   </section>
-  <section class="x-intro" id="{{ anchorize .t }}">
-    <div class="x-in">
-      <h2>{{ .t }}</h2>
-      <p>{{ .text }}</p>
-      <div class="h-btns">{{ with .testflight }}<a class="btn primary" href="{{ . }}">Play on iPhone</a>{{ end }}<a class="btn" href="{{ $src }}">Source</a></div>
-    </div>
-  </section>
-  {{ $n := len .lap }}
-  <div class="x-lap">
-    {{ range $j, $c := .lap }}
-    <section class="x-ch" style="--i:{{ add $j 1 }};--x:{{ .x }}%">
-      <div class="x-pin"><video data-lap muted loop playsinline preload="none" poster="{{ printf "media/demos/%s.jpg" .v | relURL }}" aria-label="{{ .alt }}"><source src="{{ printf "media/demos/%s.mp4" .v | relURL }}" type="video/mp4"></video></div>
-      <div class="x-card"><p class="x-n">{{ add $j 1 }} / {{ $n }}</p><h3>{{ .t }}</h3><p>{{ .text }}</p><a href="{{ .u | relURL }}">{{ .l }} <span aria-hidden="true">→</span></a></div>
-    </section>
+  {{ range .Params.groups }}
+  <section class="dm-g" id="{{ .id }}">
+    <div class="dm-h"><h2>{{ .n }}</h2><p>{{ .on }}</p></div>
+    {{ range .demos }}
+    <a class="dm-d" href="{{ .u | relURL }}">
+      <span class="dm-s"><span class="dm-m" style="--x:{{ .x }}%">{{ template "dm-media" . }}</span></span>
+      <span class="dm-b"><small>{{ .tag }}</small><b>{{ .t }}</b><span>{{ .text }}</span><i>{{ .l }} <span aria-hidden="true">→</span></i></span>
+    </a>
     {{ end }}
-  </div>
-  <section class="x-more">
-    <div class="d-txt">
-      <div><h2>Try it</h2><p>{{ .cap }}</p><div class="h-btns">{{ with .testflight }}<a class="btn primary" href="{{ . }}">Play on iPhone</a>{{ end }}<a class="btn" href="{{ $src }}">Source</a></div></div>
-      <dl class="a-spec">{{ range .spec }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}{{ if .testflight }}{{ with .app }}<div><dt>iPhone app</dt><dd>{{ . }}</dd></div>{{ end }}{{ end }}{{ with .measured }}<div><dt>Measured</dt><dd>{{ . | markdownify }}</dd></div>{{ end }}</dl>
-    </div>
   </section>
   {{ end }}
-  <div class="x-more a-boxes">
-    <div class="a-box"><h2>On a computer</h2><ol>{{ range .Params.computer }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>
-    <div class="a-box"><h2>On your own phone</h2><ol>{{ range .Params.phone }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>
-  </div>
 </article>
 {{ end }}
+{{ define "dm-media" }}{{ if .clip }}<video data-lap muted loop playsinline preload="none" poster="{{ .img | relURL }}" aria-label="{{ .alt }}"><source src="{{ .clip | relURL }}" type="video/mp4"></video>{{ else }}<img src="{{ .img | relURL }}" alt="{{ .alt }}" decoding="async">{{ end }}{{ end }}
