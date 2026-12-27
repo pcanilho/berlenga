@@ -12,6 +12,7 @@ const ALLOWED := 0.1
 var boats: Array[RigidBody3D] = []
 var wakes: Array[PhysXWaterWake3D] = []
 var ticks := 0
+var judging := false
 
 
 func _initialize() -> void:
@@ -53,7 +54,8 @@ func _steer() -> void:
 func _process(_delta: float) -> bool:
 	if ticks < SECONDS * Engine.physics_ticks_per_second:
 		return false
-	if not RenderingServer.frame_post_draw.is_connected(_judge):
+	if not judging:
+		judging = true
 		RenderingServer.frame_post_draw.connect(_judge, CONNECT_ONE_SHOT) # this frame's ticks are in by then
 	return false
 

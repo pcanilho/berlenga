@@ -457,7 +457,9 @@ Files: modules/color_grade/*
  modules/water/water_contact_map.h
  modules/water/water_fall_sound.cpp
  modules/water/water_fall_sound.h
+ modules/water/water_fft_rows.cpp
  modules/water/water_fft_rows.glsl
+ modules/water/water_fft_rows.h
  modules/water/water_raster_reflections.cpp
  modules/water/water_raster_reflections.h
  modules/water/water_wake_modes.glsl
