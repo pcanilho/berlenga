@@ -792,7 +792,15 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 		if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
 			break;
 		}
-		vec2 b = to_z.xy * textureLod(p_depth, uv, 0.0).r + to_z.zw;
+		float depth = textureLod(p_depth, uv, 0.0).r;
+		// Nothing drawn there: the sky, which no ray passes behind (its depth is the camera's far plane, and that can be
+		// nearer than the range). The mirror's own sky stays.
+		if (depth <= 0.0) {
+			front_prev = true;
+			t_prev = t;
+			continue;
+		}
+		vec2 b = to_z.xy * depth + to_z.zw;
 		float sz = b.x / b.y;
 		// Something nearer the eye than the water itself (reeds, a bank's grass) can't be met by a ray that leaves the
 		// eye: it only covers this step. The step tells nothing, so the march goes on from the last one that did.
@@ -811,10 +819,11 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 				float m = 0.5 * (lo + hi);
 				float qzm = p_vtx.z + r.z * m;
 				vec2 uvm = (c0.xy + cr.xy * m) / (c0.w + cr.w * m) * 0.5 + 0.5;
-				vec2 bm = to_z.xy * textureLod(p_depth, uvm, 0.0).r + to_z.zw;
+				float depth_m = textureLod(p_depth, uvm, 0.0).r;
+				vec2 bm = to_z.xy * depth_m + to_z.zw;
 				float szm = bm.x / bm.y;
 				// A covered point is never taken as the hit: its colour is the cover's.
-				if (szm > qzm && szm <= cover) {
+				if (depth_m > 0.0 && szm > qzm && szm <= cover) {
 					hi = m;
 					hit_dz = szm - qzm;
 					hit_uv = uvm;
