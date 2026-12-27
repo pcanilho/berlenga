@@ -1134,6 +1134,7 @@ protected:
 				uint32_t use_extra_passes : 1; // rendering/shader_compiler/precompile_extra_passes
 				uint32_t use_refraction_second_layer : 1;
 				uint32_t use_transparency_layer : 1; // path tracing with DLSS Ray Reconstruction
+				uint32_t use_prepass_motion : 1; // moving surfaces write their motion vectors in the prepass
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
 			};
 		};
