@@ -5128,7 +5128,10 @@ float RenderForwardClustered::_instance_motion_margin(const GeometryInstanceForw
 void RenderForwardClustered::_pages_pass_agrees(const GeometryInstanceSurfaceDataCache *p_surface, SceneShaderForwardClustered::ShaderData *p_shader, const SceneShaderForwardClustered::ShaderData::PipelineKey &p_key, uint32_t p_hash, bool p_color, RID &r_pipeline) {
 	if (!p_color) {
 		if (mesh_hiz.phase != 2 && mm_cull.prepass_phase != 2) { // Phase 2 draws the rest of what phase 1 began.
-			p_surface->page_prepass = r_pipeline.is_valid() && p_surface->page_color_asked != 0 && p_surface->page_color_ready == p_surface->page_color_asked;
+			// A copy with no colour draw on record waits for one, unless its mesh's buffers were released: the vertex path has
+			// nothing to draw it from, so it takes the pages at once and its colour draw waits for the pipeline.
+			const bool agrees = p_surface->page_color_asked != 0 ? p_surface->page_color_ready == p_surface->page_color_asked : !RendererRD::MeshStorage::get_singleton()->mesh_surface_buffers_resident(p_surface->surface);
+			p_surface->page_prepass = r_pipeline.is_valid() && agrees;
 			p_surface->page_color_asked = 0; // The colour draws of this frame ask anew: a surface's splits come and go.
 			p_surface->page_color_ready = 0;
 		}
