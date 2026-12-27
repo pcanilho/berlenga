@@ -60,6 +60,8 @@
 #   tests    (~10 min)  the bench test suites that guard engine modules: docs/bench/vegetation --test on lavapipe (its
 #                       queries, streaming, LOD and draw blocks need a renderer), docs/bench/grass --test headless,
 #                       docs/bench/mist --test headless (when the ground mist forms and clears),
+#                       docs/bench/links --test and docs/bench/snow --test headless (the world's systems through
+#                       their contracts; snow), docs/bench/ground's puddles, buried stones and trails on lavapipe,
 #                       docs/bench/landscape_edits/edits_test.gd headless (run-time ground edits, ~1 min) and
 #                       docs/bench/landscape_edits/follow_test.gd headless (snow, weather, ground, rivers follow an edit),
 #                       docs/bench/landscape_edits/patch_tiles_test.gd (the ground patch's fine tiles, no cracks),
@@ -1489,6 +1491,13 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	BENCH_TEST="--forest --test --res=160x90" run_suite survey_forest SURVEY_FOREST docs/bench/survey_terrain 1
 	BENCH_TEST="--forest --test --no-tail --res=160x90" run_suite survey_forest_no_tail SURVEY_FOREST docs/bench/survey_terrain 1
 	run_suite grass GRASS docs/bench/grass 0
+	# The world's systems through their contracts, and snow: both had a red check for days with nothing running them (27 Dec).
+	run_suite links LINKS docs/bench/links 0
+	run_suite snow SNOW docs/bench/snow 0
+	# Water in ruts, buried stones and trails: the live water and the finer near ground need a renderer.
+	for part in puddles buried trails; do
+		BENCH_TEST="--test=$part" run_suite ground_$part GROUND docs/bench/ground 1
+	done
 	run_suite mist MIST docs/bench/mist 0
 	# Trees under snow, ice and avalanches: a change to the branches' stiffness on 1 December left them nearly rigid under
 	# snow, and nothing ran these until 23 December.

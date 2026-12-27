@@ -299,7 +299,8 @@ func _ready() -> void:
 		else:
 			await _run_tests()
 		print("SNOW CHECKS: ", "PASS" if fails == 0 else "%d FAILED" % fails)
-		get_tree().quit()
+		print("SNOW_RESULT ", "PASS" if fails == 0 else "FAIL")
+		get_tree().quit(1 if fails > 0 else 0)
 		return
 	_build_view()
 

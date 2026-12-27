@@ -72,6 +72,16 @@ TEST_CASE("[SceneTree][ImageTexture] set_image") {
 	CHECK(image_texture->get_format() == image_texture->get_image()->get_format());
 }
 
+TEST_CASE("[SceneTree][ImageTexture] update") {
+	Ref<Image> image = memnew(Image(4, 4, false, Image::FORMAT_RGB8));
+	image->fill(Color(1, 0, 0));
+	Ref<ImageTexture> image_texture = ImageTexture::create_from_image(image);
+	image->fill(Color(0, 0, 1));
+	CHECK_MESSAGE(image_texture->get_image()->get_pixel(1, 1).is_equal_approx(Color(1, 0, 0)), "The texture holds its own copy.");
+	image_texture->update(image);
+	CHECK_MESSAGE(image_texture->get_image()->get_pixel(1, 1).is_equal_approx(Color(0, 0, 1)), "The image read back is the last one written.");
+}
+
 TEST_CASE("[SceneTree][ImageTexture] set_size_override") {
 	Ref<Image> image = memnew(Image(16, 8, false, Image::FORMAT_RGB8));
 	Ref<ImageTexture> image_texture = ImageTexture::create_from_image(image);

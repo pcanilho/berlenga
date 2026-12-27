@@ -238,7 +238,9 @@ private:
 	struct LooseState {
 		float z = 0.0f; // its depth in the mud, m
 		float ref = NAN; // the undisturbed mud's height it rides
-		RID ground; // the terrain collider it passes through while in the mud
+		LocalVector<RID> grounds; // the terrain colliders it passes through while in the mud
+		Vector3 grounds_at; // where they were looked up, and when
+		uint64_t grounds_frame = 0; // 0: not yet
 		float push_down = 0.0f; // N, from a tyre driving it this step
 		float cap = 0.0f; // a tyre's floor over it (round 18.2)
 		uint64_t cap_frame = 0;
@@ -248,6 +250,8 @@ private:
 		float r = 0.0f; // its mesh's radius
 	};
 	HashMap<uint32_t, LooseState> loose_state;
+	void _loose_pass_grounds(RigidBody3D *p_body, float p_rc, LooseState &r_state);
+	void _loose_hold_grounds(RigidBody3D *p_body, LooseState &r_state);
 	struct LoosePending {
 		uint32_t id = 0;
 		Vector3 at;
