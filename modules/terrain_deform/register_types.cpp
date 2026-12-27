@@ -77,6 +77,9 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// holds (stones, prints, mud, water) is drawn on top. Off: the pixels a page does not fit take the blend, told apart as
 	// page_shader_split says.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/always_pages", true);
+	// The path tracer's short camera hit lays snow itself; off, a snowy hit is traced again with the longer shader. Read when the
+	// ground shader is built.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/short_hit_snow", true);
 	// The rest of the ground, with some pixels no page serves: that shader draws the pixels it can, the full one only the
 	// others, told apart by a depth-only draw and the stencil. Off: the full one draws all of such a tile.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/page_shader_split", true);
