@@ -178,9 +178,15 @@ float vertex_assembly_scale = 1.0;
 // The record a culled draw's instance draws, and its fade (Forward+'s scene_forward_clustered_vertex_inc.glsl).
 void cull_list_resolve() {
 	uint record_slot = uint(RAW_INSTANCE_INDEX);
+	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
 #ifdef ASSEMBLY_PARTS_SUPPORTED
 	uint parts = ASSEMBLY_PART_COUNT;
 	if (parts != 0u) {
+		// Parts tested one by one: the draw's instances are a list of the slots of those that show (multimesh_cull.glsl's
+		// PART_LIST_FLAG).
+		if (cull_list != 0u && (record_slot & 0x80000000u) != 0u) {
+			record_slot = cull_lists.data[record_slot & 0x7FFFFFFFu];
+		}
 		// Records x part records instances: the record's slot, then the part. The draw's first instance is its band's first
 		// slot times every part record, each record drawing the first assembly_band_parts of them.
 		uint kept = max(draw_call.assembly_band_parts, 1u);
@@ -190,7 +196,6 @@ void cull_list_resolve() {
 		vertex_assembly_scale = sqrt(float(parts) / float(kept));
 	}
 #endif
-	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
 	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
 	vertex_instance_index = int(cull_list != 0u ? entry & 0xFFFFFFu : record_slot);
 	record_fade_interp = entry >> 24u;
