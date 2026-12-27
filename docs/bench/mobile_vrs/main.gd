@@ -1,7 +1,8 @@
 # Berlenga. Mozilla Public License 2.0 (see COPYRIGHT.txt).
 # Adaptive variable rate shading (docs/ideas/adaptive-vrs.md, "Phones"): what each pixel was really shaded at, and what
 # it does to the picture. A smooth wall, a floor of fine and coarse detail, a clear sky, and one surface of each kind that must stay at 1x1:
-# alpha scissor, discard, a DEPTH writer and a screen reader (the last with the pass split it brings). The boxes and balls
+# alpha scissor, discard and a DEPTH writer. The glass shot adds a screen reader, with
+# the pass split it brings: 1x1 on Forward+, which peels it, and by the image on Mobile. The boxes and balls
 # carry the camera cut-out's discard as the ground does: coarse where the cut can't reach, 1x1 on the quad it can.
 #
 # Each shot runs the camera (still, turning, or moving) for some frames and saves the frame drawn with adaptive rates.
@@ -48,13 +49,18 @@ var _probing := false
 var _failed: PackedStringArray
 var _coarse := false
 var _cut_coarse := false
+var _reader_coarse := false
 var _added := 0
 
 func _arg(p_name: String, p_fallback: String) -> String:
 	return _args.get(p_name, p_fallback)
 
-# A lit surface; p_body sets ALBEDO, p_keep marks (blue) a surface that has to stay at 1x1, p_cut (half blue) one with the cut-out.
-func _material(p_body: String, p_keep := false, p_modes := "", p_uniforms := "", p_cut := false) -> ShaderMaterial:
+func _mobile() -> bool:
+	return RenderingServer.get_current_rendering_method() == "mobile"
+
+# A lit surface; p_body sets ALBEDO, p_keep marks (blue) a surface that has to stay at 1x1, p_cut (half blue) one with the cut-out,
+# p_reader (a quarter) one that reads the screen.
+func _material(p_body: String, p_keep := false, p_modes := "", p_uniforms := "", p_cut := false, p_reader := false) -> ShaderMaterial:
 	if _args.has("no-depth-test"):
 		p_modes += (", " if p_modes else "") + "depth_test_disabled, depth_draw_never"
 	var shader := Shader.new()
@@ -75,7 +81,7 @@ void fragment() {
 		EMISSION = rate(FRAGCOORD.xy) + vec3(0.0, 0.0, %s);
 	}
 }
-""" % ("0.8" if p_keep else ("0.4" if p_cut else "0.0"))
+""" % ("0.8" if p_keep else ("0.4" if p_cut else ("0.2" if p_reader else "0.0")))
 	var material := ShaderMaterial.new()
 	material.shader = shader
 	return material
@@ -154,7 +160,7 @@ func _ready() -> void:
 	vec2 bend = vec2(noise(UV * 9.0), noise(UV * 9.0 + 5.0)) * 0.03;
 	ALBEDO = vec3(0.0);
 	EMISSION = textureLod(screen, SCREEN_UV + bend, 0.0).rgb * vec3(0.8, 0.95, 0.9);
-	ALPHA = 1.0;""", true, "", "uniform sampler2D screen : hint_screen_texture, repeat_disable, filter_linear_mipmap;\n"))
+	ALPHA = 1.0;""", not _mobile(), "", "uniform sampler2D screen : hint_screen_texture, repeat_disable, filter_linear_mipmap;\n", false, _mobile()))
 	print("MOBILE_VRS %s %s %s" % [RenderingServer.get_current_rendering_method(), RenderingServer.get_video_adapter_name(), RenderingServer.get_current_rendering_driver_name()])
 	_next_shot()
 
@@ -241,6 +247,8 @@ func _judge(p_shot: String, p_rates: Image) -> void:
 		count[key] = count.get(key, 0) + 1
 		if c.b > 0.3 and c.b < 0.5 and w * h > 1:
 			_cut_coarse = true
+		if c.b > 0.14 and c.b < 0.26 and w * h > 1:
+			_reader_coarse = true
 		if c.b > 0.6 and _inside(data, i, p_rates.get_width() * 3):
 			kept += 1
 			kept_coarse += 1 if w * h > 1 else 0
@@ -251,6 +259,8 @@ func _judge(p_shot: String, p_rates: Image) -> void:
 		line += " %s=%.1f%%" % [key, 100.0 * count[key] / pixels]
 	print(line + " shaded=%.3f kept=%d kept_coarse=%d read=%.1f%%" % [fragments / maxi(pixels, 1), kept, kept_coarse, 300.0 * pixels / data.size()])
 	_coarse = _coarse or fragments < 0.999 * pixels
+	if p_shot == "glass" and _mobile() and _args.has("expect-coarse") and not _reader_coarse:
+		_failed.push_back("glass: no pixel of the screen reader was coarse")
 	if kept < 100:
 		_failed.push_back(p_shot + ": no full-rate surface in view")
 	if kept_coarse > 0:
