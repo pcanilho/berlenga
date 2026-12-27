@@ -898,6 +898,9 @@ bool SkyRD::_render_layer(SkyShaderData *p_shader_data, SkyMaterialData *p_mater
 			return false;
 		}
 	}
+	if (p_version == SKY_VERSION_HALF_RES || p_version == SKY_VERSION_QUARTER_RES) {
+		perf_feature_set(PERF_SKY_SPECIALIZED, variants && p_material->specialized_mask != 0);
+	}
 	// The render area is the band; the viewport stays the whole target so the directions are unchanged.
 	RD::DrawListID draw_list = rd->draw_list_begin(p_fb, p_flags, p_clear_colors, 1.0f, 0, Rect2(p_band));
 	if (p_band.has_area()) {
