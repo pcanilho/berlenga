@@ -1146,7 +1146,8 @@ jobs:
             git archive "$SHA" changelog.d | tar -x -C released
           fi
           python3 .github/scripts/changelog.py notes released-changelog.md released/changelog.d > changes.md
-          python3 .github/scripts/release_notes.py changes.md dist "$LABEL" "$SHA" "$GITHUB_REPOSITORY" > notes.md
+          python3 .github/scripts/release_notes.py changes.md dist "$LABEL" "$SHA" "$GITHUB_REPOSITORY" "docs/releases/$LABEL.md" > notes.md
+          cp changes.md "dist/berlenga-changes-$LABEL.md" # the notes link to it when the list is too long for them
 
           # Builds that never got a runner (macOS when GitHub's hosted capacity is short):
           # release-retry.yml re-runs them, so while attempts remain the release waits as a
@@ -1156,18 +1157,16 @@ jobs:
           state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq ".[] | select(.tag_name == \"$tag\") | if .draft then \"draft\" else \"published\" end" | head -1)
 
           shopt -s nullglob
-          files=(dist/*.zip dist/*.tpz)
+          files=(dist/*.zip dist/*.tpz "dist/berlenga-changes-$LABEL.md")
           if [ "$state" = published ]; then
             echo "$tag is already published (immutable); nothing to add."
             exit 0
           fi
           if [ -z "$state" ]; then
             gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "Berlenga $LABEL" --notes-file notes.md --generate-notes --draft
+              --title "Berlenga $LABEL" --notes-file notes.md --draft
           else
             gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" -f target_commitish="$SHA" --jq .body > generated.md
-            { echo; cat generated.md; } >> notes.md
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
           fi
           if [ -n "$unstarted" ] && [ "$ATTEMPT" -lt 3 ]; then
