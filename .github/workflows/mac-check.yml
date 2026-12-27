@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "cull_nothing"}, {"name": "all_nothing"}, {"name": "no_jobs"}, {"name": "api_checks"}, {"name": "shader_checks"}]
+        include: [{"name": "calls_a"}, {"name": "calls_b"}]
     env:
       BUILD_RUN: "51681226800"
     steps:
@@ -46,7 +46,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: Check
         run: |
-          .github/mac-check/pairs.sh dl out '${{ matrix.name }}'
+          .github/mac-check/calls.sh dl out '${{ matrix.name }}'
       - name: Upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
