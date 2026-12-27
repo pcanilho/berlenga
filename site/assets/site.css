@@ -610,7 +610,7 @@ body.demos-page .content{max-width:none;margin:0;padding:0 0 72px}
 .content .x-scene video{width:2px;height:2px;inset:auto auto 0 0;opacity:.01;pointer-events:none}
 .x-stage::after{z-index:2;content:"";position:absolute;inset:auto 0 0;height:34%;background:linear-gradient(to top,rgba(0,0,0,.6),rgba(0,0,0,0));pointer-events:none}
 .x-title{z-index:1;position:absolute;inset:0 0 auto;top:9%;text-align:center}
-.demos .x-title h1{font-size:clamp(84px,10.8vw,240px);word-spacing:1.9em;text-indent:.16em;white-space:nowrap;line-height:.95;letter-spacing:-.055em;font-weight:800;color:#fff}
+.demos .x-title h1{font-size:clamp(84px,10.6vw,240px);word-spacing:2.5em;text-indent:.3em;white-space:nowrap;line-height:.95;letter-spacing:-.055em;font-weight:800;color:#fff}
 .x-foot{position:absolute;z-index:3;left:50%;transform:translateX(-50%);bottom:30px;width:min(1120px,100%);box-sizing:border-box;padding:0 48px;display:flex;gap:16px 32px;justify-content:space-between;align-items:end}
 .x-foot p{margin:0;font-size:19px;max-width:32ch;text-wrap:balance}
 .demos .x-tag{color:#fff;font-weight:600;white-space:nowrap;padding:8px 0}
@@ -637,7 +637,7 @@ body.demos-page .content{max-width:none;margin:0;padding:0 0 72px}
 .d-txt{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:20px 48px;align-items:start}
 .demos .d-txt h2{font-size:30px}
 .d-txt p{margin:8px 0 0;max-width:46ch;color:var(--muted)}
-@media (min-width:861px) and (min-aspect-ratio:2.05/1){.demos .x-title h1{word-spacing:1.8em;font-size:10.4vw}}
+@media (min-width:861px) and (min-aspect-ratio:2.05/1){.demos .x-title h1{word-spacing:2.1em;font-size:10.4vw}}
 @media (max-width:860px){
   .x-foot{padding:0 16px;bottom:20px;flex-direction:column;align-items:flex-start}
   .x-foot p{font-size:min(18px,4.5vw);max-width:none}
