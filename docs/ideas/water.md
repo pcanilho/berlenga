@@ -4957,6 +4957,31 @@ and Mara do ("Efficient GPU Screen-Space Ray Tracing", JCGT 2014), instead of a 
 inverse projection's z and w rows only. 24 samples on a Mali-G68: 239 to 229 cycles. Same picture: at most 0.002% of
 the pixels differ by more than 3 of 255.
 
+## Settled uniforms (phones, 27 Dec)
+
+**Problem.** The sea's shader has some 140 uniforms and chooses between its features with them at run time. A GPU skips the
+branches a scene never takes, but gives every pixel registers for the hungriest one, and spills the rest to memory. A
+Galaxy S25 draws the ship demo's sea many times slower than its counted work explains.
+
+**What others do.** Drivers turn uniforms into constants when a shader branches on them (Mesa's
+[inlinable uniforms](https://android.googlesource.com/platform/external/mesa3d/+/4f144dc92ce/src/compiler/nir/nir_inline_uniforms.c),
+in radeonsi, Zink and lavapipe). Crawford and O'Boyle measured what a value known ahead saves in shipped shaders
+([Specialization Opportunities in Graphical Workloads](https://www.pure.ed.ac.uk/ws/files/140939179/Specialization_Opportunities_CRAWFORD_DOA09072019_AFV.pdf),
+PACT 2019). Phones' drivers cannot be relied on for it, so the node does it.
+
+**Method** (`water_settled_shader.h`, setting `physics/physx_3d/water/settled_uniforms`, on for phones).
+
+- The node watches its material's numbers and vectors. After three seconds those that never changed become constants in a
+  second source, compiled in the background (`ShaderReplacement`) with the general shader on screen.
+- One that changes after that is never a constant again: the general shader is back on the next frame, and a new second
+  source follows. After five such returns the general shader stays.
+- Rain is ruled out by the node (`rain_possible`): a scene with no weather map and no `RainFall3D` compiles without the
+  raindrop rings, close to half of the shader's instructions on an Adreno 830 with loops written out (Mesa's ir3).
+- Colours stay uniforms (the renderer converts them), and so do textures, arrays and the lips' and underwater materials.
+
+**Counts.** Ship demo, surf and foam, loops written out, Mali-G68: 640 cycles of arithmetic, 692 of load and store and 275 of
+texture as the phone runs it; 295, 296 and 108 with the constants in. Spilled bytes 586 to 418. Not timed on a phone yet.
+
 ## Caustic photons by need (path tracer, 24 Dec)
 
 **Problem.** As soon as any material in a scene could bound a medium, every pixel sent the sun's photons: at 1080p one
