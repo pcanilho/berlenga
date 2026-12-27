@@ -15,7 +15,7 @@ There are no beta or release-candidate tags for now.
 ## Cutting a release
 
 1. Check that main's Precheck is green on the commit.
-2. Write the highlights in `docs/releases/<version>.md` on main (optional). They open the release notes.
+2. Write the highlights in `docs/release-notes/<version>.md` on main (optional). They open the release notes.
 3. Tag that commit and push the tag:
 
    ```sh

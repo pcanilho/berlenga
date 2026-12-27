@@ -1146,7 +1146,7 @@ jobs:
             git archive "$SHA" changelog.d | tar -x -C released
           fi
           python3 .github/scripts/changelog.py notes released-changelog.md released/changelog.d > changes.md
-          python3 .github/scripts/release_notes.py changes.md dist "$LABEL" "$SHA" "$GITHUB_REPOSITORY" "docs/releases/$LABEL.md" > notes.md
+          python3 .github/scripts/release_notes.py changes.md dist "$LABEL" "$SHA" "$GITHUB_REPOSITORY" "docs/release-notes/$LABEL.md" > notes.md
           cp changes.md "dist/berlenga-changes-$LABEL.md" # the notes link to it when the list is too long for them
 
           # Builds that never got a runner (macOS when GitHub's hosted capacity is short):
