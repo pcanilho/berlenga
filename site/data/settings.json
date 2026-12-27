@@ -7808,6 +7808,17 @@
    "topic": ""
   },
   {
+   "name": "Fewer physics steps while frames are slow",
+   "settings": [
+    "physics/common/slow_frames_ticks_per_second"
+   ],
+   "note": "",
+   "what": "a slow frame no longer runs many steps to show the last one: the tick rate drops, and comes back once frames are fast. On by default on phones.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
    "name": "Phone limits for gas",
    "settings": [
     "physics/physx_3d/flow/max_blocks_limit",
