@@ -198,6 +198,11 @@ bool rt_capture_is_non_finite(vec3 p_v) {
 	return any(isinf(p_v)) || any(isnan(p_v));
 }
 
+// A copy raster draws nothing of: a dead particle (non-finite origin) or an unused copy of a pool (no extent).
+bool rt_capture_unused_copy(mat4 p_matrix) {
+	return rt_capture_is_non_finite(p_matrix[3].xyz) || mat3(p_matrix) == mat3(0.0);
+}
+
 // Writes one point (view-space position and TBN) into a block of the capture layout.
 void rt_capture_store_block(RTCaptureDraw p_draw, uint p_idx, uint p_position_offset, uint p_tbn_offset, vec3 p_vertex, vec3 p_normal, vec3 p_tangent, vec3 p_binormal, bool p_culled) {
 	vec4 v = vec4(p_vertex, 1.0);
@@ -242,7 +247,7 @@ float rt_capture_displacement_fade(float p_bound, float p_distance) {
 	return displacement_fade(p_bound, p_distance, vec2(draw.pixel_per_metre, draw.pixel), vec2(draw.fade_scale, draw.fade_bias));
 }
 
-// p_culled is set for instances the particle system hid with a non-finite transform. Their points collapse to
+// p_culled is set for copies raster draws nothing of (rt_capture_unused_copy()). Their points collapse to
 // dead_position: Vulkan requires primitives active at BLAS build time to stay active on refit, so they can't be NaN.
 // The p_rest_* inputs are vertex()'s inputs taken to view space by the transform raster applies after vertex().
 void rt_capture_store(vec3 p_vertex, vec3 p_normal, vec3 p_tangent, vec3 p_binormal, vec3 p_rest_vertex, vec3 p_rest_normal, vec3 p_rest_tangent, vec3 p_rest_binormal, bool p_culled) {

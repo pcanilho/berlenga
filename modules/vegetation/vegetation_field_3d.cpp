@@ -4856,7 +4856,9 @@ MultiMeshInstance3D *VegetationField3D::_cell_node(const PlaceSetup &p_setup, in
 bool VegetationField3D::_draw_blocks_wanted() const {
 	// Only where the renderer takes ranges, LOD and culling per record (RenderForwardClustered, steps 2, 3b and 4, and
 	// RenderForwardMobile under its own switch, docs/ideas/mobile-multimesh-culling.md; Compatibility never does);
-	// the path tracer keeps the tiles' cells (its merged BLASes are sized by them). Required, not an optimisation: a
+	// a view that traces rays, path traced or raster under ray traced GI, keeps the tiles' cells (its structures are
+	// sized by them, and a block's near and far form and its unused slots would all be traced: rays know no range per
+	// record). Required, not an optimisation: a
 	// block's node range ends at its centre + 0.75 x its span (_cell_node()), so only the per-record range test
 	// (multimesh_cull.glsl, step 4) ends each plant at its own reach, as its tile's cell did. A MultiMesh under 64
 	// records is not tested per record: the plant shader still shrinks each plant out by its own distance before
@@ -4868,7 +4870,7 @@ bool VegetationField3D::_draw_blocks_wanted() const {
 	} else if (rendering_method == "mobile") {
 		culls_records = GLOBAL_GET("rendering/gpu_driven/multimesh_culling_mobile");
 	}
-	return draw_block_size > 0.0f && !impostors_traced && culls_records && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_visibility_range")) && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_lod"));
+	return draw_block_size > 0.0f && !impostors_traced && !_rays_traced() && culls_records && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_visibility_range")) && bool(GLOBAL_GET("rendering/gpu_driven/multimesh_lod"));
 }
 
 VegetationField3D::BlockRef VegetationField3D::_draw_block_add(const Vector4i &p_key, const Ref<Mesh> &p_draw_mesh, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs) {
@@ -5210,7 +5212,7 @@ void VegetationField3D::_draw_blocks_flush(const PlaceSetup *p_setup) {
 		}
 	};
 	if (placed_setup_valid && !draw_blocks_active) {
-		// populate()'s blocks while path traced (_draw_blocks_split()): a cell per member.
+		// populate()'s blocks while rays trace them (_draw_blocks_split()): a cell per member.
 		for (const Vector4i &key : draw_blocks_dirty) {
 			DrawBlock *blk = draw_blocks.getptr(key);
 			if (!blk) {
@@ -5560,7 +5562,7 @@ void VegetationField3D::_draw_blocks_recommit() {
 	_draw_blocks_flush();
 }
 
-// A populated field's blocks taken apart (draw_blocks_active off: path traced, or a gpu_driven setting changed) or put
+// A populated field's blocks taken apart (draw_blocks_active off: rays trace it, or a gpu_driven setting changed) or put
 // together again, from the members they keep: the path tracer swaps a near mesh by its MultiMesh's centre and sizes its
 // merged structures by the cells.
 void VegetationField3D::_draw_blocks_split() {
@@ -11400,6 +11402,23 @@ bool VegetationField3D::_path_traced() const {
 	return env.is_valid() && env->is_pathtracing_enabled();
 }
 
+// Whether this field's plants are in a ray tracing scene: the path tracer's, or the one ray traced GI gathers from while
+// the picture stays raster (RenderForwardClusteredPT::raytraced_gi_is_used() and raytraced_gi_fits()).
+bool VegetationField3D::_rays_traced() const {
+	if (!is_inside_tree()) {
+		return false;
+	}
+	if (_path_traced()) {
+		return true;
+	}
+	if (!GLOBAL_GET_CACHED(bool, "rendering/raytraced_gi/enabled") || OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
+		return false;
+	}
+	const Viewport *vp = get_viewport();
+	const RenderingDevice *rd = RenderingDevice::get_singleton();
+	return vp && vp->is_using_pathtracing() && vp->get_msaa_3d() == Viewport::MSAA_DISABLED && rd && rd->has_feature(RenderingDevice::SUPPORTS_RAYTRACING_PIPELINE);
+}
+
 // The near swap's crossfade margins: both cells draw inside them, dithered in and out, which the
 // path tracer does not do; it would trace the plants there twice. Margins off while traced.
 void VegetationField3D::_set_swap_margins(bool p_traced) {
@@ -11761,8 +11780,8 @@ void VegetationField3D::_notification(int p_what) {
 				const bool traced = _path_traced();
 				if (traced != impostors_traced) {
 					_update_impostors(traced);
-				} else if (streaming && _draw_blocks_wanted() != draw_blocks_active) {
-					_draw_blocks_recommit(); // A gpu_driven setting changed.
+				} else if ((streaming || placed_setup_valid) && _draw_blocks_wanted() != draw_blocks_active) {
+					_draw_blocks_recommit(); // Ray traced GI was switched, or a gpu_driven setting changed.
 				}
 			}
 			slow_step.part("bounds_impostors");

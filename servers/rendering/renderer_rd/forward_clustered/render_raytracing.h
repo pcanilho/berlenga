@@ -1336,7 +1336,7 @@ struct RTInstanceSource {
 	uint32_t trail_steps = 1; // Records per particle of a particle system with trails; particle_trails shaders read them all.
 	bool several_records = false; // Drawn with several records a copy (_rt_drawn_instances()): particle trails, instance bones.
 	uint64_t last_change = 0; // Changes whenever the records do.
-	Vector3 dead_position; // Node-space point dead particles collapse to; keeps BLAS bounds near the emitter.
+	Vector3 dead_position; // Node-space point dead particles and unused copies collapse to; keeps BLAS bounds near the emitter, or the used copies.
 	bool particles = false; // Particle systems have no triangle cap and no CPU fallback.
 	bool world_space = false; // Records are already in world space; the TLAS instance uses identity.
 	bool instanced = false; // multimesh_set_rt_instanced(): one TLAS entry per record, never a merged BLAS.

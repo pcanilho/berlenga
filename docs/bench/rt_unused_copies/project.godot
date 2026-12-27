@@ -1,0 +1,10 @@
+config_version=5
+
+[application]
+
+config/name="Unused MultiMesh copies under rays"
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+raytraced_gi/enabled=true

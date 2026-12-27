@@ -5364,6 +5364,7 @@ void MeshStorage::_multimesh_re_create_aabb(MultiMesh *multimesh, const float *p
 		const Vector3 middle = mesh_aabb.position + half;
 		real_t reach_sq = 0.0;
 		real_t scale_sq = 0.0;
+		bool used = false;
 		Vector3 lo;
 		Vector3 hi;
 		for (int i = 0; i < p_instances; i++) {
@@ -5372,6 +5373,10 @@ void MeshStorage::_multimesh_re_create_aabb(MultiMesh *multimesh, const float *p
 			const Vector3 y(d[1], d[5], d[9]);
 			const Vector3 z(d[2], d[6], d[10]);
 			scale_sq = MAX(scale_sq, MAX(x.length_squared(), MAX(y.length_squared(), z.length_squared())));
+			if (!used && scale_sq > real_t(0.0)) {
+				used = true;
+				multimesh->used_origin = Vector3(d[3], d[7], d[11]);
+			}
 			const Vector3 m = x * middle.x + y * middle.y + z * middle.z;
 			const Vector3 u = x * half.x;
 			const Vector3 v = y * half.y;
@@ -6041,6 +6046,12 @@ AABB MeshStorage::_multimesh_get_custom_aabb(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, AABB());
 	return multimesh->custom_aabb;
+}
+
+// A place among the records that are drawn, from the last time the bounds were made.
+Vector3 MeshStorage::multimesh_get_used_origin(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh ? multimesh->used_origin : Vector3();
 }
 
 bool MeshStorage::multimesh_is_aabb_dirty(RID p_multimesh) const {

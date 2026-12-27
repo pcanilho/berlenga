@@ -650,7 +650,7 @@ private:
 	MultiMeshInstance3D *_draw_block_node(const PlaceSetup &p_setup, const Vector4i &p_key, const Ref<Mesh> &p_draw_mesh, float p_span, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs, const String &p_suffix);
 	bool _tree_blocks(const PlaceSpecies &p_species, const Ref<Mesh> &p_mesh) const; // Drawn per tree in blocks (heavy meshes, near swaps, crown hulls).
 	bool _hull_drawn(const PlaceSpecies &p_species, const Ref<Mesh> &p_mesh, float p_span) const;
-	void _draw_blocks_split(); // populate()'s blocks as a cell per member, while path traced.
+	void _draw_blocks_split(); // populate()'s blocks as a cell per member, while rays trace them (_rays_traced()).
 	// The block's slotted MultiMesh rebuilt with every member: each one's range with room to grow, spare after.
 	void _draw_block_build_slotted(const PlaceSetup &p_setup, DrawBlock &r_blk, const Vector4i &p_key, float p_span);
 	// A member written into a free range of the block's MultiMesh; false when none fits.
@@ -672,7 +672,7 @@ private:
 	void _draw_blocks_clear();
 	void _draw_block_node_added(MultiMeshInstance3D *p_node, int p_pass, const Ref<Mesh> &p_draw_mesh);
 	void _draw_block_node_free(MultiMeshInstance3D *p_node);
-	void _draw_blocks_recommit(); // Path tracing switched: every streamed tile's records back to cells, or into blocks.
+	void _draw_blocks_recommit(); // Path tracing or ray traced GI switched: every streamed tile's records back to cells, or into blocks.
 	Vector3 stream_eye; // The stream centre when tiles were last committed (skyline trees, trees.md 9c).
 	bool stream_eye_valid = false;
 	float quality_density = 1.0f; // rendering/vegetation/undergrowth_density as last applied
@@ -1217,6 +1217,7 @@ private:
 	Rect2 stand_dirty;
 	void _follow_stand(double p_delta);
 	bool _path_traced() const;
+	bool _rays_traced() const; // Path traced, or raster under the ray traced GI tier.
 	void _update_impostors(bool p_traced);
 	LocalVector<LocalVector<Vector3>> placements; // Per species, world positions.
 	// Live-view match of the far plant colour (far_match_view; vegetation_far_match.cpp): plants
