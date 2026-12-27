@@ -1912,6 +1912,12 @@ no more depth where nothing stands in front. Test: `docs/bench/water_surface/ree
 add to a lake that mirrors a dark hill, 22% of its pixels before and 0.2% after (lavapipe, 480 x 270). Not timed on a
 graphics card yet.
 
+**Fixed (27 Dec): a river's far reach mirrored the sky where hills stand.** Side by side the path traced river was dark and the raster
+one bright. The path tracer is right: from that camera the mirrored ray leaves the far water 4 to 7 degrees up, and the ground alone
+fills the mirror to 7 to 24 degrees, the trees more. The river's march gave up after 24 m. Its steps are now even across the screen,
+from the water to the screen's edge (perspective-correct, McGuire and Mara 2014), so the same 24 steps are centimetres long on near water
+and tens of metres on far water, and both rivers and seas march to 4 km.
+
 ## Step 5j: multigrid flow bakes (11 Nov, audit item 10)
 
 The flow bakes solve a stream function: `div(grad(psi) / h) = 0` over the sea or lake's simulated square

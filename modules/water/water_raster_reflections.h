@@ -741,9 +741,10 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 }
 
 // The mirror ray from view-space point p_vtx (normal p_n) marched over the screen's depth (screen_reflections):
-// steps growing with the square of their index (fine near the water, where contact matters), jittered per
-// pixel, a hit where the ray passes behind the depth by less than a thickness growing with distance, then five
-// halvings between the last two steps. Its Fresnel share (exact, air into water) blended over p_refl as
+// steps even across the screen up to its edge (perspective-correct, McGuire and Mara 2014: near water is walked in
+// centimetres and far water in metres, out to the hills behind it), jittered per pixel, a hit where the ray passes
+// behind the depth by less than a thickness growing with distance, then six halvings between the last two steps.
+// Its Fresnel share (exact, air into water) blended over p_refl as
 // water_raster_reflect() does (written for blend_mix); a miss or the screen's edge fades to the dark around.
 // The march alone: whether mirror ray r from p_vtx (view space) meets the screen's depth, the colour there and how
 // much of it to trust (faded at the screen's edge and at the march's range, p_max_d metres).
@@ -765,11 +766,24 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 	vec4 c0 = proj * vec4(p_vtx, 1.0);
 	vec4 cr = proj * vec4(r, 0.0);
 	vec4 to_z = vec4(inv_proj[2].zw, inv_proj[3].zw);
+	// Where the march ends: at its range, or short of the eye's plane for a ray that turns back. Its steps start 3 cm off the
+	// water and stop just inside the screen's edge, so the last one is never thrown away as outside. The clip w does the
+	// perspective: it is the same all along the ray for an orthogonal camera, whose steps are then even in metres.
+	float t_way = max((r.z > 0.0 ? min(MAX_D, max(-0.051 - p_vtx.z, 0.0) / r.z) : MAX_D) - 0.03, 0.0);
+	vec4 c_start = c0 + cr * 0.03;
+	vec4 c_end = c_start + cr * t_way;
+	vec2 s_start = c_start.xy / max(c_start.w, 1e-4);
+	vec2 s_way = c_end.xy / max(c_end.w, 1e-4) - s_start;
+	vec2 s_side = vec2(s_way.x < 0.0 ? -1.0 : 1.0, s_way.y < 0.0 ? -1.0 : 1.0);
+	vec2 s_exit = (0.999 * s_side - s_start) / (s_way + 1e-6 * s_side);
+	float u_end = clamp(min(s_exit.x, s_exit.y), 0.0, 1.0);
 	float cover = r.z <= 0.0 ? p_vtx.z + 0.15 : 0.0;
 	bool front_prev = true;
 	for (int i = 0; i < N; i++) {
-		float u = (float(i) + p_jitter) / float(N);
-		float t = 0.03 + MAX_D * u * u;
+		// The last step stands at the end itself: whether a far hill covers it says whether the ray met the hill, which a
+		// jittered step before it only finds in some of the pixels (a checker of hill and sky).
+		float u = i == N - 1 ? u_end : u_end * (float(i) + p_jitter) / float(N);
+		float t = 0.03 + t_way * u * c_start.w / mix(c_end.w, c_start.w, u);
 		float qz = p_vtx.z + r.z * t;
 		if (qz > -0.05) {
 			break;
