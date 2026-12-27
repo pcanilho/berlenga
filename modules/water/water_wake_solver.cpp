@@ -45,7 +45,7 @@
 
 namespace {
 constexpr int PARAMS_BYTES = 128; // ivec4 grid, vec4 wave, cell, foam, track, spread, prof_a, prof_b (std140)
-constexpr int READBACK_EVERY = 3; // physics ticks between height readbacks
+constexpr int READBACK_EVERY = 3; // physics ticks between height readbacks (at most one a step)
 constexpr int MODES_PC_BYTES = 32; // water_wake_modes.glsl: ivec4 grid, vec4 step
 constexpr int FFT_ROWS_MAX_N = 1024; // water_fft_rows.glsl's MAX_N
 
@@ -131,7 +131,7 @@ void WaterWakeSolverGPU::rt_build(Ref<WaterWakeSolverGPU> p_self, int p_n, bool 
 	buf_params = rd->uniform_buffer_create(PARAMS_BYTES);
 	buf_state_a = storage(rd, n * n * 16);
 	buf_state_b = storage(rd, n * n * 16);
-	buf_sources = storage(rd, MAX_SOURCES * 32);
+	buf_sources = storage(rd, (MAX_TICKS + MAX_TICKS * MAX_SOURCES) * 32);
 	// The wake shader always binds the FFT field (binding 5); the wave equation leaves it alone.
 	buf_spec_a = storage(rd, dispersive ? n * n * 8 : 16);
 
@@ -246,7 +246,7 @@ void WaterWakeSolverGPU::rt_step(Ref<WaterWakeSolverGPU> p_self, PackedByteArray
 	}
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, p_params.ptr());
 	if (!p_sources.is_empty()) {
-		rd->buffer_update(buf_sources, 0, MIN(p_sources.size(), MAX_SOURCES * 8) * 4, p_sources.ptr());
+		rd->buffer_update(buf_sources, 0, MIN(p_sources.size(), (MAX_TICKS + MAX_TICKS * MAX_SOURCES) * 8) * 4, p_sources.ptr());
 	}
 	const uint32_t groups = (uint32_t)((n + 7) / 8);
 	int32_t pass[4] = { 0, 0, 0, 0 };
@@ -370,6 +370,7 @@ void WaterWakeSolver::build(int p_cells, float p_size, bool p_dispersive) {
 		n = n2;
 	}
 	have_origin = false;
+	queued.clear();
 	if (gpu.is_null()) {
 		return; // no device (headless): the callable below would be built on a null object
 	}
@@ -380,13 +381,31 @@ void WaterWakeSolver::build(int p_cells, float p_size, bool p_dispersive) {
 	}
 }
 
-void WaterWakeSolver::step(double p_delta, const Vector2 &p_center, const Vector<Source> &p_sources, float p_wave_speed, float p_damping, float p_border_damping, float p_border_width, float p_foam_persistence, float p_foam_slope, float p_foam_slope_gain, const Vector2 &p_bow, const Vector2 &p_stern, float p_foam_spread, float p_foam_spread_falloff, float p_hull_half_beam, float p_hull_foam, const PackedFloat32Array &p_hull_profile) {
+void WaterWakeSolver::queue_tick(const Tick &p_tick) {
 	if (!is_built()) {
 		return;
 	}
+	if (!queued.is_empty()) {
+		const Tick &first = queued[0];
+		// The dip's line in time holds while the hull moves less than about its half-beam.
+		const float moved = MAX(p_tick.bow.distance_to(first.bow), p_tick.stern.distance_to(first.stern));
+		if (!dispersive || queued.size() >= WaterWakeSolverGPU::MAX_TICKS || p_tick.delta != first.delta || moved > MAX(first.hull_half_beam, 2.0f * get_cell_size())) {
+			flush();
+		}
+	}
+	queued.push_back(p_tick);
+}
+
+void WaterWakeSolver::flush() {
+	if (queued.is_empty() || !is_built()) {
+		return;
+	}
+	const Vector<Tick> ticks = queued;
+	queued.clear();
+	const Tick &last = ticks[ticks.size() - 1];
 	const float dx = get_cell_size();
-	const float dt = (float)CLAMP(p_delta, 1.0 / 240.0, 1.0 / 20.0);
-	const Vector2i new_origin((int)Math::floor(p_center.x / dx) - n / 2, (int)Math::floor(p_center.y / dx) - n / 2);
+	const float dt = CLAMP(last.delta, 1.0f / 240.0f, 1.0f / 20.0f);
+	const Vector2i new_origin((int)Math::floor(last.center.x / dx) - n / 2, (int)Math::floor(last.center.y / dx) - n / 2);
 	Vector2i shift;
 	if (have_origin) {
 		shift = new_origin - origin_cell;
@@ -397,50 +416,55 @@ void WaterWakeSolver::step(double p_delta, const Vector2 &p_center, const Vector
 	origin_cell = new_origin;
 	have_origin = true;
 
+	// Two vec4 per tick, then two per source (water_wake.glsl's Sources).
+	constexpr int HEAD = WaterWakeSolverGPU::MAX_TICKS * 8;
+	int source_count = 0;
+	for (const Tick &t : ticks) {
+		source_count += int(MIN(t.sources.size(), int64_t(WaterWakeSolverGPU::MAX_SOURCES)));
+	}
+	PackedFloat32Array src;
+	src.resize(HEAD + source_count * 8);
+	float *sw = src.ptrw();
+	memset(sw, 0, src.size() * sizeof(float));
+	float deepest = 0.0f;
+	int next = 0;
+	for (int i = 0; i < ticks.size(); i++) {
+		const Tick &t = ticks[i];
+		const int count = int(MIN(t.sources.size(), int64_t(WaterWakeSolverGPU::MAX_SOURCES)));
+		const float head[8] = { float(t.bow.x), float(t.bow.y), float(t.stern.x), float(t.stern.y), t.hull_foam, float(next), float(count), 0.0f };
+		memcpy(sw + i * 8, head, sizeof(head));
+		for (int j = 0; j < count; j++, next++) {
+			const Source &s = t.sources[j];
+			const float vals[8] = { float(s.world_xz.x), float(s.world_xz.y), s.radius, s.depth, s.foam, s.drift ? 1.0f : 0.0f, 0.0f, 0.0f };
+			memcpy(sw + HEAD + next * 8, vals, sizeof(vals));
+			deepest = MAX(deepest, s.depth);
+		}
+	}
+
 	PackedByteArray params;
 	params.resize(PARAMS_BYTES);
 	uint8_t *w = params.ptrw();
-	const int32_t grid[4] = { n, int32_t(MIN(p_sources.size(), int64_t(WaterWakeSolverGPU::MAX_SOURCES))), shift.x, shift.y };
+	const int32_t grid[4] = { n, int32_t(ticks.size()), shift.x, shift.y };
 	// The explicit scheme is stable up to 0.5; wave speed is capped to keep it there.
-	const float k = MIN(p_wave_speed * p_wave_speed * dt * dt / (dx * dx), 0.45f);
-	const float wave[4] = { k, p_damping * dt, p_border_damping * dt, p_border_width };
+	const float k = MIN(last.wave_speed * last.wave_speed * dt * dt / (dx * dx), 0.45f);
+	const float wave[4] = { k, last.damping * dt, last.border_damping * dt, last.border_width };
 	const Vector2 origin = get_origin();
 	const float cell[4] = { dx, CLAMP(6.0f * dt, 0.0f, 1.0f), float(origin.x), float(origin.y) };
 	memcpy(w, grid, 16);
 	memcpy(w + 16, wave, 16);
 	memcpy(w + 32, cell, 16);
-	const float foam[4] = { Math::exp(-dt / MAX(p_foam_persistence, 0.01f)), dt, p_foam_slope, p_foam_slope_gain };
+	const float foam[4] = { Math::exp(-dt / MAX(last.foam_persistence, 0.01f)), dt, last.foam_slope, last.foam_slope_gain };
 	memcpy(w + 48, foam, 16);
-	const float track[4] = { float(p_bow.x), float(p_bow.y), float(p_stern.x), float(p_stern.y) };
+	const float track[4] = { float(last.bow.x), float(last.bow.y), float(last.stern.x), float(last.stern.y) };
 	memcpy(w + 64, track, 16);
-	const float spread[4] = { p_foam_spread, p_foam_spread_falloff, p_hull_half_beam, p_hull_foam };
+	const float spread[4] = { last.foam_spread, last.foam_spread_falloff, last.hull_half_beam, deepest };
 	memcpy(w + 80, spread, 16);
 	float prof[8];
 	for (int i = 0; i < 8; i++) {
-		prof[i] = p_hull_profile.size() == 8 ? CLAMP(p_hull_profile[i], 0.0f, 1.0f) : -1.0f;
+		prof[i] = last.hull_profile.size() == 8 ? CLAMP(last.hull_profile[i], 0.0f, 1.0f) : -1.0f;
 	}
 	memcpy(w + 96, prof, 32);
 
-	// No sources leaves src empty: ptrw() is then null, and memset on a null pointer (even of 0 bytes) lets the
-	// compiler drop the null check where src is copied into the bound call below, which then crashed the first step
-	// after the last body stopped churning white water.
-	PackedFloat32Array src;
-	const int source_count = int(MIN(p_sources.size(), int64_t(WaterWakeSolverGPU::MAX_SOURCES)));
-	if (source_count > 0) {
-		src.resize(source_count * 8);
-	}
-	float *sw = source_count > 0 ? src.ptrw() : nullptr;
-	if (sw != nullptr) {
-		memset(sw, 0, src.size() * sizeof(float));
-	}
-	for (int i = 0; i < source_count; i++) {
-		sw[i * 8 + 0] = p_sources[i].world_xz.x;
-		sw[i * 8 + 1] = p_sources[i].world_xz.y;
-		sw[i * 8 + 2] = p_sources[i].radius;
-		sw[i * 8 + 3] = p_sources[i].depth;
-		sw[i * 8 + 4] = p_sources[i].foam;
-		sw[i * 8 + 5] = p_sources[i].drift ? 1.0f : 0.0f;
-	}
 	PackedByteArray modes;
 	if (dispersive) {
 		modes.resize(MODES_PC_BYTES);
@@ -448,11 +472,13 @@ void WaterWakeSolver::step(double p_delta, const Vector2 &p_center, const Vector
 		// Damping, and the grid filter: the shortest waves the grid holds lose 2/s more (k^4 below that). The exact
 		// step loses nothing on its own, where the explicit wave equation smears its waves as it goes, so it takes
 		// an eighth of the damping: at the default, the transverse waves still stand 50 m behind a boat.
-		const float ms[4] = { float(Math::TAU / size), dt, p_damping * 0.125f, 2.0f };
+		const float ms[4] = { float(Math::TAU / size), dt * float(ticks.size()), last.damping * 0.125f, 2.0f };
 		memcpy(modes.ptrw(), mg, 16);
 		memcpy(modes.ptrw() + 16, ms, 16);
 	}
-	const bool readback = (ticks++ % READBACK_EVERY) == 0;
+	const bool readback = steps == 0 || readback_ticks + ticks.size() >= READBACK_EVERY;
+	readback_ticks = readback ? 0 : readback_ticks + ticks.size();
+	steps++;
 	_dispatch(callable_mp(gpu.ptr(), &WaterWakeSolverGPU::rt_step).bind(gpu, params, src, modes, origin, readback));
 }
 

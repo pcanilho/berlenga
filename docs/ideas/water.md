@@ -1775,6 +1775,27 @@ Cost: two 256^2 complex FFTs and three 256^2 passes a step, about what one ocean
 (the GPU timing goes on the PC queue). The CPU side is unchanged.
 
 
+### A drawn frame's ticks in one step (27 Dec)
+
+The wake ran its whole step, four FFT passes among it, every physics tick: a phone at 15 fps did four rounds a frame.
+eWave (Tessendorf 2014) turns each wavelength by any time exactly, so only the hull's moving dip needs the ticks. The dip
+is taken as a straight line in time, T(t) = T0 + T' t, from the first tick's place to the last's; then h = T(t), h' = T'
+is an exact solution of the forced wave at every wavelength (the particular solution for a linear forcing), so the step
+takes it off the field, turns the rest by the frame's time and puts it back. Foam is still churned in tick by tick. A hull
+that moves more than half its beam within a frame steps more often. With one tick a frame it is the old step to the bit.
+
+`docs/bench/water_surface/wake_steps_test.gd`, an 8 m hull turning at 6 m/s for 8 s on lavapipe, one step a frame against
+one a tick (rms of the difference over the wake's own rms):
+
+| fps | GPU steps, before and now | height | hull foam |
+|---|---|---|---|
+| 60 | 480, 480 | 0 | 0 |
+| 30 | 481, 241 | 0.012 | 0.016 |
+| 15 | 483, 121 | 0.022 | 0.044 |
+| 7.5 | 488, 89 | 0.14 | 0.11 |
+
+`PhysXWaterWake3D.get_step_count()` counts the steps. The heights are read back at most once a step.
+
 ## Step 5i: raster reflections from above (11 Nov, bug)
 
 The raster surface seen from above was `unshaded`: a tint shaped by a fixed pseudo-light, with no sky and

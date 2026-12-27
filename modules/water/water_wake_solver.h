@@ -46,7 +46,8 @@ class WaterWakeSolverGPU : public RefCounted {
 	GDSOFTCLASS(WaterWakeSolverGPU, RefCounted);
 
 public:
-	static constexpr int MAX_SOURCES = 48;
+	static constexpr int MAX_SOURCES = 48; // a tick
+	static constexpr int MAX_TICKS = 8; // a dispersive step's (water_wake.glsl's MAX_TICKS)
 
 	RenderingDevice *rd = nullptr;
 	bool local = false;
@@ -75,7 +76,8 @@ public:
 
 	void rt_compile(Ref<WaterWakeSolverGPU> p_self);
 	void rt_build(Ref<WaterWakeSolverGPU> p_self, int p_n, bool p_dispersive);
-	// p_params: packed as the shader's Params; p_sources: 8 floats per source;
+	// p_params: packed as the shader's Params; p_sources: 8 floats per tick
+	// (MAX_TICKS of them), then 8 per source;
 	// p_modes: water_wake_modes.glsl's push constants (dispersive only).
 	void rt_step(Ref<WaterWakeSolverGPU> p_self, PackedByteArray p_params, PackedFloat32Array p_sources, PackedByteArray p_modes, Vector2 p_origin, bool p_readback);
 	void rt_on_readback(const PackedByteArray &p_data, Ref<WaterWakeSolverGPU> p_self, Vector2 p_origin);
@@ -83,8 +85,9 @@ public:
 	void rt_free_buffers();
 };
 
-// Front end: one moving wake grid. Call step() once per physics tick with the
-// world position it should be centered on.
+// Front end: one moving wake grid. Once per physics tick, queue_tick() with
+// the world position it should be centered on; flush() runs the GPU step of
+// the ticks queued since the last one.
 class WaterWakeSolver {
 	Ref<WaterWakeSolverGPU> gpu;
 	void _dispatch(const Callable &p_call) const;
@@ -94,7 +97,8 @@ class WaterWakeSolver {
 	bool dispersive = false;
 	bool have_origin = false;
 	Vector2i origin_cell; // grid origin in whole cells of the world
-	int ticks = 0;
+	int readback_ticks = 0; // since the heights were last read back
+	uint64_t steps = 0;
 
 public:
 	struct Source {
@@ -113,14 +117,38 @@ public:
 	// size growing with them to keep the cell size.
 	void build(int p_cells, float p_size, bool p_dispersive = false);
 	bool is_dispersive() const { return dispersive; }
-	// p_wave_speed m/s (wave equation only), p_damping and p_border_damping per second.
-	// p_foam_persistence: seconds foam takes to fade (to 1/e); p_foam_slope: wave
-	// slope past which wake waves foam, p_foam_slope_gain how much per second;
-	// foam is pushed out from the bow-stern line at p_foam_spread m/s, fading
-	// over p_foam_spread_falloff m. The hull churns p_hull_foam per
-	// second (at the bow) into a band just outside p_hull_half_beam.
-	void step(double p_delta, const Vector2 &p_center, const Vector<Source> &p_sources, float p_wave_speed, float p_damping, float p_border_damping, float p_border_width, float p_foam_persistence, float p_foam_slope, float p_foam_slope_gain, const Vector2 &p_bow, const Vector2 &p_stern, float p_foam_spread, float p_foam_spread_falloff, float p_hull_half_beam, float p_hull_foam, const PackedFloat32Array &p_hull_profile = PackedFloat32Array());
+	struct Tick {
+		float delta = 0.0f;
+		Vector2 center;
+		Vector<Source> sources;
+		float wave_speed = 2.2f; // m/s, wave equation only
+		float damping = 0.25f; // per second
+		float border_damping = 8.0f; // per second
+		float border_width = 4.0f; // cells
+		float foam_persistence = 4.0f; // seconds foam takes to fade (to 1/e)
+		float foam_slope = 0.3f; // wave slope past which wake waves foam
+		float foam_slope_gain = 4.0f; // how much per second
+		Vector2 bow;
+		Vector2 stern;
+		float foam_spread = 0.0f; // m/s foam is pushed out from the bow-stern line
+		float foam_spread_falloff = 1.0f; // m it fades over
+		float hull_half_beam = 1.0f;
+		float hull_foam = 0.0f; // churned per second (at the bow) into a band just outside the half-beam
+		PackedFloat32Array hull_profile;
+	};
 
+	// A drawn frame's ticks take one GPU step: its waves turn by the whole
+	// time at once, exactly, about a dip that moves from the first tick's
+	// place to the last's. A tick that doesn't fit (the wave equation, a hull
+	// that has moved too far for that line, a full queue) steps what waits first.
+	void queue_tick(const Tick &p_tick);
+	void flush();
+	uint64_t get_step_count() const { return steps; } // GPU steps so far
+
+private:
+	Vector<Tick> queued;
+
+public:
 	int get_cells() const { return n; }
 	float get_size() const { return size; }
 	float get_cell_size() const { return size / n; }

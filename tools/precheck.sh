@@ -1400,6 +1400,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	# The sea and its breaking lips fit an Adreno phone, which passes 28 vectors from a vertex to a pixel (25 Dec: the lips
 	# needed 29 on a Galaxy S25 and were not drawn).
 	BERLENGA_MAX_SHADER_VARYINGS=28 run_suite water_varyings VARYINGS docs/bench/water_surface 1 varyings_test.gd
+	# A frame's physics ticks take one GPU step of a boat's wake: the same wake as a step for each.
+	run_suite wake_steps WAKE docs/bench/water_surface 1 wake_steps_test.gd
 	# Cloth asks about its points in runs: a collider that only a few points reach must still stop them.
 	run_suite cloth_touch TOUCH docs/bench/cloth_touch 0 touch_test.gd
 	# Only a frame's last step writes the drawn cloth: one that stops before it must not keep an older picture.
