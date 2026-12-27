@@ -6048,10 +6048,13 @@ AABB MeshStorage::_multimesh_get_custom_aabb(RID p_multimesh) const {
 	return multimesh->custom_aabb;
 }
 
-// A place among the records that are drawn, from the last time the bounds were made.
+// A place among the records that are drawn: the middle of the box set for them, else from the last time it was made.
 Vector3 MeshStorage::multimesh_get_used_origin(RID p_multimesh) const {
 	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
-	return multimesh ? multimesh->used_origin : Vector3();
+	if (!multimesh) {
+		return Vector3();
+	}
+	return multimesh->custom_aabb != AABB() ? multimesh->custom_aabb.get_center() : multimesh->used_origin; // The records aren't read for a custom box.
 }
 
 bool MeshStorage::multimesh_is_aabb_dirty(RID p_multimesh) const {
