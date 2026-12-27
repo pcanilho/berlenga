@@ -1733,6 +1733,7 @@ public:
 	// This render's camera culls MultiMeshes per record on the GPU (raster, not path traced): widen by record_slack.
 	bool visibility_record_ranges = false;
 	float _visibility_record_slack(const Instance *p_instance) const;
+	bool _visibility_rays_in_range(const InstanceVisibilityData &p_vis_data, const Vector3 &p_camera_pos) const;
 	// A directional light's kept shadow layers draw a MultiMesh's records by their ranges from here: the camera where it
 	// last was SHADOW_RECORD_EYE_STEP away from it, so a still layer stays right and a page redraws once a step, only
 	// under the MultiMeshes with a range's edge among their records (_shadow_record_signature()) and the casters their

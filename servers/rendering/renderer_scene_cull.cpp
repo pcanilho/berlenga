@@ -4805,6 +4805,18 @@ float RendererSceneCull::_visibility_record_slack(const Instance *p_instance) co
 	return float(p_instance->transformed_aabb.size.length()) * 0.5f;
 }
 
+// Rays take a MultiMesh whole: no record of it picks its own form as raster's do (visibility_record_ranges). So the range
+// is tested at its centre, as for a path traced view, without the slack that keeps both forms while any record may need
+// one: every plant would be traced twice, and at full detail up to half a MultiMesh past its range. Without the margins
+// too: both forms of a plant draw there, dithered against each other, which rays don't do.
+bool RendererSceneCull::_visibility_rays_in_range(const InstanceVisibilityData &p_vis_data, const Vector3 &p_camera_pos) const {
+	if (!visibility_record_ranges || p_vis_data.record_slack <= 0.0f) {
+		return true;
+	}
+	const float dist = p_camera_pos.distance_to(p_vis_data.position);
+	return (p_vis_data.range_end <= 0.0f || dist <= p_vis_data.range_end) && (p_vis_data.range_begin <= 0.0f || dist >= p_vis_data.range_begin);
+}
+
 // What a kept shadow layer's pages count of a caster besides its version: the eye its records are measured from, while
 // a range's edge may lie among them (elsewhere they are all in, or all out, from any eye near).
 uint32_t RendererSceneCull::_shadow_record_signature(const InstanceVisibilityData &p_vis_data) const {
@@ -5648,6 +5660,9 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 			if (cull_data.cull->rt_gather && (idata.layer_mask & ((1 << 20) - 1))) {
 				// For off-frustum instances, also run LAYER_CHECK and VIS_CHECK to match raster gating.
 				bool rt_in_range = in_frustum || (LAYER_CHECK && cull_data.scenario->instance_aabbs[i].in_aabb(cull_data.cull->rt_aabb) && VIS_CHECK);
+				if (rt_in_range && idata.visibility_index != -1) {
+					rt_in_range = _visibility_rays_in_range(cull_data.scenario->instance_visibility[idata.visibility_index], cull_data.cam_transform.origin);
+				}
 				if (rt_in_range && !in_frustum && cull_data.cull->rt_min_size_ratio > 0.0) {
 					// Solid-angle culling of what the camera can't see: small far objects add little to
 					// shadows and reflections but cost TLAS instances (as Assassin's Creed Shadows' RT).

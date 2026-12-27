@@ -114,7 +114,7 @@ layout(push_constant, std430) uniform Params {
 	uint pose_word; // Where the per-record poses start in RecordTable.
 	uint kept; // 1: the jobs are kept ones, each with its group.
 	uint first_error; // Of these jobs, in Errors.
-	uint pad0;
+	uint avoid_inactive; // The driver mishandles inactive instances (RD::DriverWorkarounds::avoid_inactive_primitives).
 	uint pad1;
 }
 params;
@@ -211,7 +211,8 @@ void main() {
 			records.words[w + r * 4u + 3u] = floatBitsToUint(t_rows[r].w);
 		}
 		uint entry = (job.entry_base + lv.z + t + row_offset) & 0x00FFFFFFu;
-		uvec2 address = blas.addresses[tet];
+		// A copy the capture collapsed to a point (dead_position) has tets without extent: inactive, left out of the build.
+		uvec2 address = params.avoid_inactive == 0u && mat3(a) == mat3(0.0) ? uvec2(0u) : blas.addresses[tet];
 		if (params.record_words == 26u) {
 			for (uint b = 12u; b < 18u; b++) {
 				records.words[w + b] = 0u; // explicitAABB: unused (no explicit-box flag).

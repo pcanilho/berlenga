@@ -695,6 +695,7 @@ private:
 		// The farthest any record's mesh reaches from the record's origin (its basis applied to the mesh's box corners).
 		float reach = 0.0f;
 		float record_scale = 1.0f; // The longest axis of any record's basis.
+		Vector3 used_origin; // Of the first record that has an extent (a pool hides the copies it doesn't use without one).
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
@@ -1950,6 +1951,7 @@ public:
 	virtual AABB _multimesh_get_aabb(RID p_multimesh) override;
 	float instance_get_declared_reach(RID p_base, bool p_multimesh, const AABB &p_box, const Transform3D &p_transform);
 	virtual bool multimesh_is_aabb_dirty(RID p_multimesh) const override;
+	Vector3 multimesh_get_used_origin(RID p_multimesh) const;
 
 	virtual MultiMeshInterpolator *_multimesh_get_interpolator(RID p_multimesh) const override;
 

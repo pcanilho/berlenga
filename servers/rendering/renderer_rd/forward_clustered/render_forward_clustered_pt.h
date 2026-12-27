@@ -71,6 +71,8 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	uint32_t last_rt_gi_flags = UINT32_MAX; // the ray traced GI tier's
 	uint32_t rt_gi_warm_up_frames = 0; // frames gathered and not shown; UINT32_MAX: shown since
 	uint64_t rt_gi_warm_up_start = 0;
+	double rt_gi_ns_per_ray = 0.0; // The gather's GPU cost a launched ray on its last measured frame; 0: none yet.
+	uint32_t _rt_gi_band_rows(const Size2i &p_extent);
 
 	bool _setup_rt();
 	void _record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_traced_view);

@@ -5175,7 +5175,8 @@ func _crown_shade_check() -> void:
 
 # Trees in draw blocks (VegetationField3D.draw_block_size, docs/ideas/tree-draw-blocks.md): the draw-count gate. Four
 # species with near meshes, tile by tile (the reference) and in blocks: the same plants in a quarter of the draws or
-# fewer. Path traced, the blocks come apart into cells (one acceleration structure a cell) and go back after.
+# fewer. Path traced or under ray traced GI, the blocks come apart into cells (one acceleration structure a cell) and go
+# back after.
 func _tree_block_draws_check() -> void:
 	field.visible = false
 	var species: Array[PlantSpecies] = []
@@ -5243,6 +5244,18 @@ func _tree_block_draws_check() -> void:
 			for i in 3:
 				await get_tree().create_timer(0.3).timeout
 			row["back"] = nodes.call()
+			# Raster under ray traced GI: rays gather from the plants, so they come apart too, a populated field's and a
+			# streamed one's alike.
+			get_viewport().use_pathtracing = true
+			ProjectSettings.set_setting("rendering/raytraced_gi/enabled", true)
+			for i in 3:
+				await get_tree().create_timer(0.3).timeout
+			row["traced_gi"] = nodes.call()
+			ProjectSettings.set_setting("rendering/raytraced_gi/enabled", false)
+			for i in 3:
+				await get_tree().create_timer(0.3).timeout
+			row["back_gi"] = nodes.call()
+			get_viewport().use_pathtracing = false
 		got.append(row)
 		f.queue_free()
 		await get_tree().process_frame
@@ -5250,7 +5263,7 @@ func _tree_block_draws_check() -> void:
 	field.visible = true
 	var cells: Dictionary = got[0]
 	var blocks: Dictionary = got[1]
-	_check("trees in draw blocks: the same plants in a quarter of the draws, in cells while path traced", cells["plants"] > 500 and blocks["plants"] == cells["plants"] and blocks["draws"] > 0 and blocks["draws"] * 4 <= cells["draws"] and blocks["traced"] > blocks["nodes"] * 2 and blocks["back"] == blocks["nodes"], got)
+	_check("trees in draw blocks: the same plants in a quarter of the draws, in cells while rays trace them", cells["plants"] > 500 and blocks["plants"] == cells["plants"] and blocks["draws"] > 0 and blocks["draws"] * 4 <= cells["draws"] and blocks["traced"] > blocks["nodes"] * 2 and blocks["back"] == blocks["nodes"] and blocks["traced_gi"] == blocks["traced"] and blocks["back_gi"] == blocks["nodes"], got)
 
 # The plants as the sand's wind shelter (GroundSurface3D.wind_shelters, docs/ideas/sand.md "Dune
 # grass"): a dry sand surface under a 12 m/s wind carries less sand among the plants once the
