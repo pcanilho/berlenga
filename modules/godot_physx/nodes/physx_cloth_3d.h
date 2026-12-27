@@ -91,6 +91,8 @@ private:
 	void _couple_flow(double p_delta);
 	void _plan_eddies(const Vector3 &p_wind); // wind_turbulence's eddies across the cloth, when no Flow gas drives it
 	void _eddy_air();
+	Transform3D carry; // while a late step is taken in: how far the carrier has moved since
+	Transform3D _get_carrier() const;
 	bool eddies_on = false;
 	float drag = 1.0;
 	float lift = 0.2;
@@ -132,7 +134,8 @@ private:
 	XPBDClothSolver solver; // CPU fallback
 	// The CPU solver steps on a worker thread, every cloth's beside the others', as Unreal's Chaos Cloth and NvCloth's
 	// sample scheduler do: _step() hands it over during the physics tick, _gather() takes the result in before the
-	// tick ends (or as soon as something needs the cloth), so a still or a script sees no lag.
+	// tick ends (or as soon as something needs the cloth), so a still or a script sees no lag. With one_step_late (phones)
+	// the next step takes it in, so the main thread seldom waits: as Magica Cloth's delayed update does.
 	struct SolverTask {
 		WorkerThreadPool::TaskID id = WorkerThreadPool::INVALID_TASK_ID;
 		float delta = 0.0f;
@@ -141,6 +144,8 @@ private:
 		float eddies = 0.0f; // the eddies' speed (m/s), 0 = none
 		float eddy_time = 0.0f;
 		int torn = 0;
+		bool late = false;
+		Transform3D frame; // late: _get_carrier() as the step began
 		bool collide = false; // as it was when the step began: a script may switch it while the solver runs
 	} task;
 	static void _solver_task(void *p_cloth);
