@@ -11514,7 +11514,8 @@ void RenderForwardClustered::_update_global_pipeline_data_requirements_from_proj
 
 void RenderForwardClustered::_update_global_pipeline_data_requirements_from_light_storage() {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
-	global_pipeline_data_required.use_shadow_cubemaps = light_storage->get_shadow_cubemaps_used();
+	// A particle collider's height field is drawn as a cubemap's side, into the same format.
+	global_pipeline_data_required.use_shadow_cubemaps = light_storage->get_shadow_cubemaps_used() || RendererRD::ParticlesStorage::get_singleton()->get_heightfield_collisions_used();
 	global_pipeline_data_required.use_shadow_dual_paraboloid = light_storage->get_shadow_dual_paraboloid_used();
 }
 
