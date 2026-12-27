@@ -184,6 +184,7 @@ public:
 		uint64_t screen_space_shadows_frame = 0;
 		// Path tracing: whether the view is drawn raster until its materials' hit shaders are linked.
 		RTMaterialHold rt_material_hold;
+		bool thin_casters_taken = false; // This render's mask of them ("thin_casters") is written.
 
 		void ensure_specular();
 		bool has_specular() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SPECULAR); }
@@ -654,6 +655,7 @@ protected:
 		bool used_opaque_stencil = false;
 		bool used_depth_first = false; // The opaque list holds a surface with GeometryInstanceSurfaceDataCache::depth_first.
 		bool used_stencil = false; // by any surface in the camera's lists
+		bool used_thin_casters = false; // an opaque surface of render_mode thin_shadow_caster
 		uint32_t color_splits = 0; // surfaces in the opaque list that share their pixels between two materials
 		uint32_t color_offers = 0; // Surfaces with a colour material, ready or not.
 		uint32_t color_wholes = 0; // those that instance_geometry_set_color_material()'s draws whole
@@ -2099,6 +2101,7 @@ protected:
 			uint32_t stat_waiting = 0; // Elements whose pipeline was still compiling.
 			uint32_t stat_refused[5] = {}; // Per reason: material, mesh, large triangles, clusters, normals.
 			LocalVector<uint8_t> left; // Per element, why the hardware draws it (Left).
+			bool thin_casters = false; // A draw of the camera's is of render_mode thin_shadow_caster.
 			uint32_t stat_over_limit = 0; // Left to the hardware for the memory or the names they would take.
 
 			void begin(uint32_t p_elements) {
@@ -2120,6 +2123,7 @@ protected:
 				stat_waiting = 0;
 				memset(stat_refused, 0, sizeof(stat_refused));
 				stat_over_limit = 0;
+				thin_casters = false;
 			}
 		};
 		Work shadows;
@@ -2137,7 +2141,7 @@ protected:
 		RID args_pipelines[3]; // MODE_COMPUTE_RASTER_COUNT, _ARGS, _BASES.
 		ComputeRasterEmitShaderRD emit_shader;
 		RID emit_version;
-		HashMap<RD::FramebufferFormatID, RID> emit_pipelines[4]; // Depth, large triangles; the same with visibility IDs.
+		HashMap<RD::FramebufferFormatID, RID> emit_pipelines[6]; // Depth, large triangles; the same with visibility IDs; and those marking thin casters.
 		bool initialized = false;
 		bool supported = false;
 	} compute_raster;
