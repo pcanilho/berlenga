@@ -571,7 +571,7 @@ bool PhysXFlow3D::will_draw(const RenderingDevice *p_rd, const Projection &p_inv
 	return !p_only_view || _in_view(p_inv_view_projection);
 }
 
-void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view, bool p_last_view, const RID &p_behind, int p_divisor) {
+void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view, bool p_last_view, const RID &p_behind) {
 	if (grid == nullptr || p_rd != rd) {
 		return;
 	}
@@ -611,24 +611,35 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 	}
 	const bool shimmer_on = shimmer.kelvin > 0.0f;
 	FlowBackend::ScatterSource source;
-	const uint64_t out = FlowBackend::grid_render_rd(grid, p_view, p_projection, p_size.x, p_size.y, p_depth.get_id(), p_size.x, p_size.y, p_color.get_id(), (lights.is_empty() && !ambient_scattering && !sun_scattering && !cast_shadows && !shimmer_on) ? nullptr : &source, p_first_view);
-	stat_render_calls++;
-	stat_render_outputs += out != 0 ? 1 : 0;
+	// On its own texture (Mobile) one march draws the gas and its light; over the frame Flow's own does, and the
+	// scattering pass adds the light after.
+	const bool one_march = p_behind.is_valid();
+	uint64_t out = 0;
 	RID background;
-	if (diffuse_transmission && (ambient_scattering || sun_scattering) && out != 0 && out != p_color.get_id()) {
+	stat_render_calls++;
+	if (one_march) {
+		// (The sun's shadow map, below, dims the gas's own colour: Flow's march toward the sun from every cell isn't needed.)
+		bool sun_known = false;
+		if (cast_shadows || sun_scattering) {
+			MutexLock lock(scatter_mutex);
+			sun_known = shadow_light.is_valid() && !shadow_to_light.is_zero_approx();
+		}
+		out = FlowBackend::grid_light_rd(grid, &source, p_first_view && !sun_known) ? p_color.get_id() : 0;
+		background = diffuse_transmission && (ambient_scattering || sun_scattering) ? p_behind : RID();
+	} else {
+		out = FlowBackend::grid_render_rd(grid, p_view, p_projection, p_size.x, p_size.y, p_depth.get_id(), p_size.x, p_size.y, p_color.get_id(), (lights.is_empty() && !ambient_scattering && !sun_scattering && !cast_shadows && !shimmer_on) ? nullptr : &source, p_first_view);
+	}
+	stat_render_outputs += out != 0 ? 1 : 0;
+	if (!one_march && diffuse_transmission && (ambient_scattering || sun_scattering) && out != 0 && out != p_color.get_id()) {
 		// The frame behind the gas, before Flow's output replaces it: the scattering pass lets it through the gas
 		// by multiple scattering (diffuse transmission).
-		if (p_behind.is_valid()) {
-			background = p_behind;
-		} else {
-			background = p_effect->get_scatter().get_background_copy(p_rd, p_size);
-			p_effect->copy_texture(p_rd, p_color, background, p_size);
-		}
+		background = p_effect->get_scatter().get_background_copy(p_rd, p_size);
+		p_effect->copy_texture(p_rd, p_color, background, p_size);
 	}
 	if (out != 0 && out != p_color.get_id()) {
 		// Flow's output carries its transmittance in alpha (misc/physx_patches 0011), which the scattering pass
 		// reads; the frame keeps its own alpha.
-		p_effect->copy_texture(p_rd, RID::from_uint64(out), p_color, p_size, 1.0f, p_behind.is_valid() ? PhysXFlowRenderEffect::ALPHA_MULTIPLY : PhysXFlowRenderEffect::ALPHA_KEEP);
+		p_effect->copy_texture(p_rd, RID::from_uint64(out), p_color, p_size, 1.0f, true);
 	}
 	if ((!lights.is_empty() || ambient_scattering || sun_scattering || cast_shadows) && !source.valid) {
 		stat_scatter_no_source++;
@@ -673,7 +684,7 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 		params.shadow_steps = scattering_shadow_steps;
 		params.shadow_reach = scattering_shadow_reach;
 		params.shadows = receive != 0;
-		params.resolution_divisor = MAX((scattering_resolution == SCATTERING_RESOLUTION_FULL ? 1 : (scattering_resolution == SCATTERING_RESOLUTION_HALF ? 2 : 4)) / MAX(p_divisor, 1), 1);
+		params.resolution_divisor = scattering_resolution == SCATTERING_RESOLUTION_FULL ? 1 : (scattering_resolution == SCATTERING_RESOLUTION_HALF ? 2 : 4);
 		params.temporal = scattering_temporal;
 		params.background = background;
 		params.gas = get_instance_id();
@@ -698,17 +709,17 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 		FlowScatterRD::ShadowMap shadow;
 		RID shadow_rid;
 		bool shadow_casts = false;
-		if ((cast_shadows || sun_scattering) && p_first_view) {
+		if ((cast_shadows || sun_scattering) && (p_first_view || one_march)) {
 			MutexLock lock(scatter_mutex);
 			shadow_rid = shadow_light;
-			shadow_casts = cast_shadows && shadow_light_casts;
+			shadow_casts = p_first_view && cast_shadows && shadow_light_casts;
 			shadow.to_light = shadow_to_light;
 		}
 		shadow.enabled = shadow_rid.is_valid();
 		// The gas's light onto the surfaces around it (and point and spot lights through it), with or without a sun.
 		FlowScatterRD::GlowMap glow;
 		glow.enabled = surface_glow && _glow_is_read() && p_first_view;
-		p_effect->get_scatter().run(p_rd, source, params, lights.ptr(), (int)lights.size(), p_depth, p_color, RID::from_uint64(out), atlas, p_size, &shadow, &glow);
+		p_effect->get_scatter().run(p_rd, source, params, lights.ptr(), (int)lights.size(), p_depth, p_color, RID::from_uint64(out), atlas, p_size, &shadow, &glow, one_march);
 		if (glow.texture.is_valid()) {
 			// The opaque pass reads it from the next frame on (Forward+ only).
 			// The gas's single-scattering albedo, as the volume shadow's below.
