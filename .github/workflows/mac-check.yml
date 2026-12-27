@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "no_measure", "project": "smoke", "settings": "[rendering];gpu_driven/cluster_culling_mobile=false;gpu_driven/multimesh_culling_mobile=false;gpu_driven/occlusion_culling_mobile=false", "changes": "s/background_mode = 2/background_mode = 1/|s/(ssao@glow@shadow)_enabled = true/$1_enabled = false/|s/viewport_set_measure_render_time\\(.*true\\)/get_video_adapter_name()/"}, {"name": "no_vsync", "project": "smoke", "settings": "[rendering];gpu_driven/cluster_culling_mobile=false;gpu_driven/multimesh_culling_mobile=false;gpu_driven/occlusion_culling_mobile=false;[display];window/vsync/vsync_mode=0", "changes": "s/background_mode = 2/background_mode = 1/|s/(ssao@glow@shadow)_enabled = true/$1_enabled = false/"}, {"name": "no_ground", "project": "smoke", "settings": "[rendering];gpu_driven/cluster_culling_mobile=false;gpu_driven/multimesh_culling_mobile=false;gpu_driven/occlusion_culling_mobile=false", "changes": "s/background_mode = 2/background_mode = 1/|s/(ssao@glow@shadow)_enabled = true/$1_enabled = false/|s/^(size = Vector3\\(20, 0.2, 20\\))$/$1\\nvisible = false/"}, {"name": "ground_only", "project": "smoke", "settings": "[rendering];gpu_driven/cluster_culling_mobile=false;gpu_driven/multimesh_culling_mobile=false;gpu_driven/occlusion_culling_mobile=false", "changes": "s/background_mode = 2/background_mode = 1/|s/(ssao@glow@shadow)_enabled = true/$1_enabled = false/|s/^(mesh = SubResource\\(\"(box@sphere@sphere_plain@sphere_low@box_sub@cyl)\"\\))$/$1\\nvisible = false/"}, {"name": "boxes_only", "project": "smoke", "settings": "[rendering];gpu_driven/cluster_culling_mobile=false;gpu_driven/multimesh_culling_mobile=false;gpu_driven/occlusion_culling_mobile=false", "changes": "s/background_mode = 2/background_mode = 1/|s/(ssao@glow@shadow)_enabled = true/$1_enabled = false/|s/^(mesh = SubResource\\(\"(sphere@sphere_plain@sphere_low@box_sub@cyl)\"\\))$/$1\\nvisible = false/"}, {"name": "small", "project": "smoke", "settings": "[rendering];gpu_driven/cluster_culling_mobile=false;gpu_driven/multimesh_culling_mobile=false;gpu_driven/occlusion_culling_mobile=false;[display];window/size/viewport_width=960;window/size/viewport_height=540", "changes": "s/background_mode = 2/background_mode = 1/|s/(ssao@glow@shadow)_enabled = true/$1_enabled = false/"}, {"name": "upstream", "project": "smoke", "settings": "", "changes": "s/background_mode = 2/background_mode = 1/|s/(ssao@glow@shadow)_enabled = true/$1_enabled = false/"}]
+        include: [{"name": "as_is"}, {"name": "no_draws"}, {"name": "copy_nothing"}, {"name": "never_zero"}, {"name": "no_copies"}]
     env:
       BUILD_RUN: "51681226800"
     steps:
@@ -46,7 +46,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: Check
         run: |
-          .github/mac-check/one.sh dl out '${{ matrix.name }}' '${{ matrix.project }}' '${{ matrix.settings }}' '${{ matrix.changes }}'
+          .github/mac-check/pairs.sh dl out '${{ matrix.name }}'
       - name: Upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
