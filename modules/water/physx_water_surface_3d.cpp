@@ -1600,6 +1600,7 @@ float foam_at_with(vec2 world_xz, vec4 der, vec3 disp, float fade, float shore_w
 	// White water from the live flow (its velocity texture's b), fading out at the square's edge.
 #ifdef WATER_HAS_FLOW
 	if (WF_FLOW_FOAM_LIVE) {
+		vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 		vec2 a = abs(rel / ripple_domain_size);
 		amount = max(amount, texture(flow_tex, cuv_r).b * (1.0 - smoothstep(0.44, 0.5, max(a.x, a.y))));
 	}
