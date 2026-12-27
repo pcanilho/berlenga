@@ -80,6 +80,8 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// The path tracer's short camera hit lays snow itself; off, a snowy hit is traced again with the longer shader. Read when the
 	// ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/short_hit_snow", true);
+	// It also reads a coarser page itself where its own is not ready; off, such a hit is traced again too. Read as that one.
+	GLOBAL_DEF("rendering/terrain/virtual_texture/short_hit_coarser", true);
 	// The rest of the ground, with some pixels no page serves: that shader draws the pixels it can, the full one only the
 	// others, told apart by a depth-only draw and the stencil. Off: the full one draws all of such a tile.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/page_shader_split", true);
