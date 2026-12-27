@@ -13,6 +13,7 @@ extends Node
 #   nowater, nosmoke, nohair, noshadows
 #             "half" without the sea, Flow's smoke and fire, the hair, or the lights' shadows: what is gone is its cost, also
 #             inside a pass that --gpu-profile gives as one
+#   flat      "half" with every pixel shaded at the full rate (rendering/vrs/mode off)
 #
 # With --gpu-profile, "TIMES_AT <lap>/<stop>" in the log says which stop a table of passes belongs to.
 #
@@ -20,7 +21,7 @@ extends Node
 # "PHONE_SCENE <name> PASS".
 
 const SKIPPED_AFTER_STILL := 12
-const FIXED := {"free": 1.0, "apart": 1.0, "half": 0.5, "nowater": 0.5, "nosmoke": 0.5, "nohair": 0.5, "noshadows": 0.5} # Drawn scale.
+const FIXED := {"free": 1.0, "apart": 1.0, "half": 0.5, "nowater": 0.5, "nosmoke": 0.5, "nohair": 0.5, "noshadows": 0.5, "flat": 0.5} # Drawn scale.
 const LEFT_OUT := {"nowater": "PhysXWaterSurface3D", "nosmoke": "PhysXFlow3D", "nohair": "PhysXHair3D", "noshadows": "Light3D"}
 
 
@@ -65,6 +66,7 @@ var _stills := {}
 var _closest := INF
 var _skip := 0
 var _hidden: Array[Node] = []
+var _rates := -1 # The viewport's own shading rate mode.
 var _last := 0
 var _tick_began := 0
 var _physics := 0.0
@@ -227,6 +229,8 @@ func _move() -> void:
 		_stop = nearest
 		_seen[nearest] = true
 		if _lap < _laps.size():
+			var counts := _counters() # (Asks for the rates, which arrive some frames later: these are of the stop before.)
+			print("TIMES_RATES before this stop: %s%% of the shading, %s of %s tiles coarse" % [counts.get("rate_shaded_percent", "?"), counts.get("rate_tiles_coarse", "?"), counts.get("rate_tiles", "?")])
 			print("TIMES_AT %s/%s" % [_laps[_lap], _stop.title])
 	_closest = minf(_closest, away)
 	if _lap < _laps.size() and _laps[_lap] == "pictures" and away > _closest + 1.0 and not _stills.has(_stop.title):
@@ -240,7 +244,11 @@ func _move() -> void:
 func _next_lap() -> void:
 	print("PHONE_LAP %s done after %d s" % [_laps[_lap], (Time.get_ticks_msec() - _began) / 1000])
 	_bring_back()
+	if _rates < 0:
+		_rates = get_viewport().vrs_mode
 	_lap += 1
+	if _lap < _laps.size():
+		get_viewport().vrs_mode = Viewport.VRS_DISABLED if _laps[_lap] == "flat" else _rates
 	_skip = 30
 	if _lap == _laps.size():
 		_finish()
