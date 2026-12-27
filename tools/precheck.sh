@@ -1474,7 +1474,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	probe="$OUT/.class_probe.gd"
 	printf 'extends SceneTree\nfunc _init():\n\tprint("HAS_PHYSX ", ClassDB.class_exists("PhysXRiver3D"))\n\tquit()\n' >"$probe"
 	HAS_PHYSX=$(timeout 120 "$GODOT" --headless --script "$probe" 2>/dev/null | grep -m1 '^HAS_PHYSX' | cut -d' ' -f2)
-	# BENCH_TEST: the main scene's own arguments, where they are not --test.
+	# BENCH_TEST: the main scene's own arguments, where they are not --test. BENCH_ENGINE: the engine's, before them.
 	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test] [another argument beside --test]
 		local name=$1 tag=$2 proj=$3 gpu=$4 script=${5:-} rc log="$OUT/test_$1.log"
 		[ -f "$proj/project.godot" ] || { result SKIP "tests $name (no $proj on this tree)"; return; }
@@ -1488,7 +1488,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 		if [ "$gpu" = 1 ] && [ -n "$script" ]; then
 			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" --rendering-driver vulkan --resolution 64x64 --path "$proj" --script "$script"
 		elif [ "$gpu" = 1 ]; then
-			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" --path "$proj" -- ${BENCH_TEST:---test}
+			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" ${BENCH_ENGINE:-} --path "$proj" -- ${BENCH_TEST:---test}
 		elif [ -n "$script" ]; then
 			run_watched 1800 "$log" "$GODOT" --headless --path "$proj" --script "$script"
 		else
@@ -1532,8 +1532,12 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	run_suite links LINKS docs/bench/links 0
 	run_suite snow SNOW docs/bench/snow 0
 	# Water in ruts, buried stones and trails: the live water and the finer near ground need a renderer.
+	# The trail check times which spot holds water first, and the water is read back once a drawn frame: on a slow machine
+	# eight physics steps ran a frame, both spots were first seen wet at the same one, and it failed (27 Dec). One step a frame.
 	for part in puddles buried trails; do
-		BENCH_TEST="--test=$part" run_suite ground_$part GROUND docs/bench/ground 1
+		steady=""
+		[ $part = trails ] && steady="--fixed-fps 60"
+		BENCH_ENGINE="$steady" BENCH_TEST="--test=$part" run_suite ground_$part GROUND docs/bench/ground 1
 	done
 	run_suite mist MIST docs/bench/mist 0
 	# Trees under snow, ice and avalanches: a change to the branches' stiffness on 1 December left them nearly rigid under
