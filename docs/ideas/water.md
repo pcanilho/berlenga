@@ -5046,3 +5046,9 @@ the pattern's own fades lose. Closer than 7 mm a pixel (about 3 m) torn edges ar
 
 The sea with the table: 9,200 instructions fewer. The table assumes the default `foam_detail_scale` for the size of the
 bubbles against the holes, and `foam_crisp` 1.
+
+**The normal's lookups, also only there.** The ripples' slope took four B-spline reads (sixteen taps) for its differences;
+the spline's own derivative takes eight (Sigg and Hadwiger 2005) and is exact. The shore waves' tangents looked the wave up
+again at three points 8 cm round the pixel: a phone keeps the wave it has and moves only its phase, which is what
+changes over a third of a 25 cm cell. With the demo's values written in, without rain: 18,900 instructions to 16,200, 301
+texture reads to 245.

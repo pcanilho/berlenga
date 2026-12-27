@@ -980,6 +980,37 @@ vec4 grid_bspline(sampler2D p_tex, vec2 p_uv) {
 			g1.y * (g0.x * textureLod(p_tex, vec2(h0.x, h1.y), 0.0) + g1.x * textureLod(p_tex, vec2(h1.x, h1.y), 0.0));
 }
 
+#if CURRENT_RENDERER == RENDERER_MOBILE && !defined(RT)
+// A phone's graphics processor reloads a program longer than its instruction cache (docs/ideas/water.md).
+#define WATER_SHORT_PIXEL
+
+// The slope of grid_bspline()'s red per unit of uv, from the spline's own derivative: eight taps, where differences of the
+// height take sixteen.
+vec2 grid_bspline_slope(sampler2D p_tex, vec2 p_uv) {
+	vec2 sz = vec2(textureSize(p_tex, 0));
+	vec2 p = p_uv * sz - 0.5;
+	vec2 i = floor(p);
+	vec2 f = p - i;
+	vec2 f2 = f * f;
+	vec2 f3 = f2 * f;
+	vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+	vec2 w3 = f3 / 6.0;
+	vec2 g1 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0 + w3;
+	vec2 g0 = 1.0 - g1;
+	vec2 h0 = (i - 0.5 + w1 / g0) / sz;
+	vec2 h1 = (i + 1.5 + w3 / g1) / sz;
+	// The four weights' derivatives, the first two negative: each pair is one tap again, and both add up to d.
+	vec2 a1 = 2.0 * f - 1.5 * f2;
+	vec2 a3 = 0.5 * f2;
+	vec2 d = 0.5 + f - f2;
+	vec2 k0 = (i - 0.5 + a1 / d) / sz;
+	vec2 k1 = (i + 1.5 + a3 / d) / sz;
+	float x = g0.y * (textureLod(p_tex, vec2(k1.x, h0.y), 0.0).r - textureLod(p_tex, vec2(k0.x, h0.y), 0.0).r) + g1.y * (textureLod(p_tex, vec2(k1.x, h1.y), 0.0).r - textureLod(p_tex, vec2(k0.x, h1.y), 0.0).r);
+	float y = g0.x * (textureLod(p_tex, vec2(h0.x, k1.y), 0.0).r - textureLod(p_tex, vec2(h0.x, k0.y), 0.0).r) + g1.x * (textureLod(p_tex, vec2(h1.x, k1.y), 0.0).r - textureLod(p_tex, vec2(h1.x, k0.y), 0.0).r);
+	return vec2(x, y) * d * sz;
+}
+#endif
+
 // 0 inside the simulated square .. 1 past it -- only with open_sea_beyond (else the edge carries on outward).
 float beyond_w(vec2 world_xz) {
 	vec2 a = abs((world_xz - grid_center) / ripple_domain_size);
@@ -1388,9 +1419,15 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float 
 	float s = -choppiness * fade;
 	float dxz = disp.b;
 	const float e = 0.2;
+#ifdef WATER_SHORT_PIXEL
+	vec2 r_slope = grid_bspline_slope(ripple_height_tex, cuv_r) / ripple_domain_size;
+	float rx = r_slope.x;
+	float rz = r_slope.y;
+#else
 	vec2 du = vec2(e) / ripple_domain_size;
 	float rx = (grid_bspline(ripple_height_tex, cuv_r + vec2(du.x, 0.0)).r - grid_bspline(ripple_height_tex, cuv_r - vec2(du.x, 0.0)).r) / (2.0 * e);
 	float rz = (grid_bspline(ripple_height_tex, cuv_r + vec2(0.0, du.y)).r - grid_bspline(ripple_height_tex, cuv_r - vec2(0.0, du.y)).r) / (2.0 * e);
+#endif
 	// The ripple layer steps at the waterline (dry cells report their wet
 	// neighbours' mean), which the sun picked out as bright streaks along the
 	// shore; over the sand the swash film just follows the ground.
@@ -1413,9 +1450,13 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float 
 		const float es = 0.08;
 		for (int i = 0; i < 3; i++) {
 			vec2 way = i == 0 ? vec2(1.0, 0.0) : vec2(-0.5, i == 1 ? 0.8660254 : -0.8660254);
-			ShoreTrain a;
-			ShoreTrain b;
+			ShoreTrain a = first;
+			ShoreTrain b = second;
+#ifndef WATER_SHORT_PIXEL
+			// (A phone keeps the wave it has: over 8 cm of a 25 cm grid only the phase changes much, and looking the wave up
+			// three times more was a seventh of the sea's program.)
 			shore_trains(world_xz + es * way, a, b);
+#endif
 			vec3 at = shore_offset(a, b, first.th + dot(first.g, es * way), second.th + dot(second.g, es * way)) / (1.5 * es);
 			tx += at * way.x;
 			tz += at * way.y;
