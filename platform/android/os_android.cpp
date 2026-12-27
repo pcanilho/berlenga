@@ -603,6 +603,10 @@ Error OS_Android::shell_open(const String &p_uri) {
 	return godot_io_java->open_uri(p_uri);
 }
 
+Error OS_Android::shell_share_file(const String &p_path) {
+	return godot_io_java->share_file(p_path);
+}
+
 String OS_Android::get_resource_dir() const {
 #ifdef TOOLS_ENABLED
 	return OS_Unix::get_resource_dir();
