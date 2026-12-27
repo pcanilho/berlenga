@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "calls_a"}, {"name": "calls_b"}]
+        include: [{"name": "one_a"}, {"name": "one_b"}, {"name": "one_stats"}]
     env:
       BUILD_RUN: "51681226800"
     steps:
