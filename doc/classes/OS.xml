@@ -900,6 +900,15 @@
 				[b]Note:[/b] This method is implemented on Android, iOS, Web, Linux, macOS and Windows.
 			</description>
 		</method>
+		<method name="shell_share_file">
+			<return type="int" enum="Error" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Offers the file at [param path] to other apps through the system's share sheet, where the user chooses what to do with it, or closes it. [param path] may start with [code]user://[/code]. Returns [constant OK] once the sheet is asked for, which says nothing about what the user does with the file.
+				On Android the file has to be in the app's own directories, such as [code]user://[/code], or in shared storage.
+				[b]Note:[/b] This method is implemented on Android and iOS. Elsewhere it returns [constant ERR_UNAVAILABLE]; use [method shell_show_in_file_manager] there.
+			</description>
+		</method>
 		<method name="shell_show_in_file_manager">
 			<return type="int" enum="Error" />
 			<param index="0" name="file_or_dir_path" type="String" />

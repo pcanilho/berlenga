@@ -43,6 +43,7 @@ private:
 	jclass cls;
 
 	jmethodID _open_URI = nullptr;
+	jmethodID _share_file = nullptr;
 	jmethodID _get_cache_dir = nullptr;
 	jmethodID _get_data_dir = nullptr;
 	jmethodID _get_temp_dir = nullptr;
@@ -69,6 +70,7 @@ public:
 	jobject get_instance();
 
 	Error open_uri(const String &p_uri);
+	Error share_file(const String &p_path);
 	String get_cache_dir();
 	String get_temp_dir();
 	String get_user_data_dir(const String &p_user_dir);

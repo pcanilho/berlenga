@@ -4123,6 +4123,13 @@
 				Sets the default clear color which is used when a specific clear color has not been selected. See also [method get_default_clear_color].
 			</description>
 		</method>
+		<method name="set_frame_profiling_enabled">
+			<return type="void" />
+			<param index="0" name="enabled" type="bool" />
+			<description>
+				If [code]true[/code], the rendering of each frame is timed part by part. Read the parts with [method RenderingDevice.get_captured_timestamp_name] and [method RenderingDevice.get_captured_timestamp_gpu_time]; a part lasts until the next one. Taking the times costs a little itself, so turn this off again when done.
+			</description>
+		</method>
 		<method name="set_shader_time">
 			<return type="void" />
 			<param index="0" name="seconds" type="float" />

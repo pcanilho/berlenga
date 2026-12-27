@@ -118,6 +118,7 @@ public:
 	virtual String get_model_name() const override;
 
 	virtual Error shell_open(const String &p_uri) override;
+	virtual Error shell_share_file(const String &p_path) override;
 
 	virtual String get_user_data_dir(const String &p_user_dir) const override;
 

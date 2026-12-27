@@ -34,6 +34,7 @@ import org.godotengine.godot.error.Error;
 import org.godotengine.godot.input.GodotEditText;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -139,6 +140,32 @@ public class GodotIO {
 			return Error.OK.toNativeValue();
 		} catch (Exception e) {
 			Log.e(TAG, "Unable to open uri " + uriString, e);
+			return Error.FAILED.toNativeValue();
+		}
+	}
+
+	/**
+	 * Offers a file to other apps through Android's share sheet.
+	 */
+	public int shareFile(String filePath) {
+		try {
+			Context context = getContext();
+			Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", new File(filePath));
+			String type = context.getContentResolver().getType(uri);
+
+			Intent intent = new Intent(Intent.ACTION_SEND);
+			intent.setType(TextUtils.isEmpty(type) ? "application/octet-stream" : type);
+			intent.putExtra(Intent.EXTRA_STREAM, uri);
+			// The sheet's preview and the app chosen read the file through the clip data's permission.
+			intent.setClipData(ClipData.newRawUri(null, uri));
+			intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+			Intent chooser = Intent.createChooser(intent, null);
+			chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+			context.startActivity(chooser);
+			return Error.OK.toNativeValue();
+		} catch (Exception e) {
+			Log.e(TAG, "Unable to share file " + filePath, e);
 			return Error.FAILED.toNativeValue();
 		}
 	}

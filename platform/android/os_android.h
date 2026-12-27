@@ -178,6 +178,7 @@ public:
 	ANativeWindow *get_native_window() const;
 
 	virtual Error shell_open(const String &p_uri) override;
+	virtual Error shell_share_file(const String &p_path) override;
 
 	virtual Vector<String> get_system_fonts() const override;
 	virtual String get_system_font_path(const String &p_font_name, int p_weight = 400, int p_stretch = 100, bool p_italic = false) const override;

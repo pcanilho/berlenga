@@ -53,6 +53,7 @@ GodotIOJavaWrapper::GodotIOJavaWrapper(JNIEnv *p_env, jobject p_godot_io_instanc
 		}
 
 		_open_URI = p_env->GetMethodID(cls, "openURI", "(Ljava/lang/String;)I");
+		_share_file = p_env->GetMethodID(cls, "shareFile", "(Ljava/lang/String;)I");
 		_get_cache_dir = p_env->GetMethodID(cls, "getCacheDir", "()Ljava/lang/String;");
 		_get_temp_dir = p_env->GetMethodID(cls, "getTempDir", "()Ljava/lang/String;");
 		_get_data_dir = p_env->GetMethodID(cls, "getDataDir", "()Ljava/lang/String;");
@@ -97,6 +98,16 @@ Error GodotIOJavaWrapper::open_uri(const String &p_uri) {
 	} else {
 		return ERR_UNAVAILABLE;
 	}
+}
+
+Error GodotIOJavaWrapper::share_file(const String &p_path) {
+	ERR_FAIL_NULL_V(_share_file, ERR_UNAVAILABLE);
+	JNIEnv *env = get_jni_env();
+	ERR_FAIL_NULL_V(env, ERR_UNAVAILABLE);
+	jstring path = env->NewStringUTF(p_path.utf8().get_data());
+	const Error result = env->CallIntMethod(godot_io_instance, _share_file, path) ? ERR_CANT_OPEN : OK;
+	env->DeleteLocalRef(path);
+	return result;
 }
 
 String GodotIOJavaWrapper::get_cache_dir() {
