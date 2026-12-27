@@ -5294,6 +5294,21 @@ func _sand_shelter_check(spots: Array) -> void:
 # Streaming sources (docs/ideas/world-links.md): a StreamingSource3D far from the stream target gets the plants a
 # populated field has round it, at the field's radius (radius 0) or its own; one for other systems adds none; and
 # disabling it frees them. The sward the same: its near tiles round the source, gone with it.
+# Updates the sward until its tiles, filled on workers, stop changing (60 frames and 2 s without a new one, 2 min at most).
+func _sward_settled(g: GrassField3D, eye: Vector3) -> void:
+	var start := Time.get_ticks_msec()
+	var last := -1
+	var since := start
+	var still := 0
+	while Time.get_ticks_msec() - start < 120000 and (still < 60 or Time.get_ticks_msec() - since < 2000):
+		g.update_at(eye)
+		await get_tree().process_frame
+		still += 1
+		if g.get_tile_count() != last:
+			last = g.get_tile_count()
+			since = Time.get_ticks_msec()
+			still = 0
+
 func _streaming_source_check() -> void:
 	field.populate()
 	var full := []
@@ -5345,14 +5360,10 @@ func _streaming_source_check() -> void:
 	g.rules = PlantSpecies.new()
 	add_child(g)
 	g.data_map = g.get_path_to(dm)
-	for i in 40: # Tiles are filled on workers.
-		g.update_at(Vector3(-70, 0, -70))
-		await get_tree().process_frame
+	await _sward_settled(g, Vector3(-70, 0, -70))
 	var tiles_two := g.get_tile_count()
 	src.enabled = false
-	for i in 40: # Tiles are filled on workers.
-		g.update_at(Vector3(-70, 0, -70))
-		await get_tree().process_frame
+	await _sward_settled(g, Vector3(-70, 0, -70))
 	var tiles_one := g.get_tile_count()
 	ok = ok and tiles_one > 0 and tiles_two >= tiles_one * 2 - 2
 	_check("streaming sources: plants and sward load round a StreamingSource3D as round the stream target, at its radius, none for a source of other systems, freed when it goes",
