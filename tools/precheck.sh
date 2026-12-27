@@ -93,19 +93,23 @@
 #   --quick  static + clang only (the pre-commit hook)
 #   PRECHECK_ICD=FILE  the lavapipe ICD json to draw with (default: the distribution's, else /opt/lavapipe; Mesa 26.0
 #            and 26.1 are refused, their llvmpipe crashes the path tracer)
+#   --no-clang, --no-shaders, --smoke-part N  parts of the full check, to run it on several machines at once
 #   --keep-spv  keep every SPIR-V module in --out (default: only the invalid ones and failed sources, ~200 MB less)
 #   Bench projects are put back as they were after each launch (project.godot rewrites, new .uid files).
 #
 # Exit status 1 when any check fails; the summary at the end names each one.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
-QUICK=0; SMOKE=1; MEMORY=1; TESTS=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
+QUICK=0; CLANG=1; SHADERS=1; SMOKE_PART=""; SMOKE=1; MEMORY=1; TESTS=1; KEEP_SPV=0; BASE=""; GODOT="$ROOT/bin/godot.linuxbsd.editor.x86_64"; OUT="${TMPDIR:-/tmp}/precheck"
 # Bench projects whose live materials the shader pass compiles; DIR|ARGS passes ARGS to the project.
 PROJECTS="docs/bench/mesh_shading docs/bench/rt_gi|--shots=pt docs/bench/shadow_rays|--custom docs/bench/shadow_rays|--scene=forest|--custom docs/bench/materials docs/bench/ground_shader docs/bench/grass docs/bench/cloth_pt docs/bench/compute_raster docs/bench/water_surface"
 FRAMES=${PRECHECK_FRAMES:-3}
 while [ $# -gt 0 ]; do
 	case $1 in
 		--quick) QUICK=1 ;;
+		--no-clang) CLANG=0 ;;
+		--no-shaders) SHADERS=0 ;;
+		--smoke-part) SMOKE_PART=$2; shift ;;
 		--no-smoke) SMOKE=0 ;;
 		--no-memory) MEMORY=0 ;;
 		--no-tests) TESTS=0 ;;
@@ -121,7 +125,10 @@ while [ $# -gt 0 ]; do
 done
 mkdir -p "$OUT"
 declare -a RESULTS=(); FAILED=0
-result() { RESULTS+=("$(printf '%-6s %s' "$1" "$2")"); [ "$1" = PASS ] || [ "$1" = SKIP ] || FAILED=1; }
+# Whether this run draws a smoke test of part $1 (--smoke-part): 1 to 4, about as long each, one machine a part.
+smoke_part() { [ -z "$SMOKE_PART" ] || [ "$SMOKE_PART" = "$1" ]; }
+# Said at once too: a run stopped by its time limit never gets to the summary.
+result() { printf 'RESULT %-6s %s\n' "$1" "$2"; RESULTS+=("$(printf '%-6s %s' "$1" "$2")"); [ "$1" = PASS ] || [ "$1" = SKIP ] || FAILED=1; }
 
 # The lavapipe the launches draw with: PRECHECK_ICD when set, else the distribution's (mesa-vulkan-drivers), else
 # /opt/lavapipe. Mesa 26.0 and 26.1 are skipped: their llvmpipe reads a null buffer descriptor where a shader touches a
@@ -193,7 +200,9 @@ echo "== clang -fsyntax-only, single and double precision"
 if [ -z "$BASE" ]; then BASE=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1); fi
 CHANGED=$( { git diff --name-only --diff-filter=ACMR "$BASE" -- '*.cpp' '*.h' '*.hpp' '*.inc'; git diff --name-only --diff-filter=ACMR -- '*.cpp' '*.h'; } \
 	| sort -u | grep -vE '^(thirdparty|tests|platform/(windows|macos|ios|visionos|android|web))/|^drivers/(metal|apple|d3d12|coreaudio|coremidi|wasapi|winmidi)/' || true)
-if ! command -v clang++ >/dev/null; then
+if [ $CLANG = 0 ]; then
+	result SKIP "clang syntax (--no-clang)"
+elif ! command -v clang++ >/dev/null; then
 	result SKIP "clang syntax (clang++ not installed)"
 elif [ -z "$CHANGED" ]; then
 	result PASS "clang syntax (no C++ changed since ${BASE:0:10})"
@@ -240,6 +249,18 @@ if [ $QUICK = 0 ]; then
 		result FAIL "shader variants (${ICD_WHY:-lavapipe missing: apt-get install mesa-vulkan-drivers})"
 	else
 		echo "lavapipe: $ICD ($ICD_MESA)"
+		if [ $SHADERS = 0 ]; then
+			# The launches below expect the projects imported, which the shader pass does.
+			for entry in $PROJECTS; do
+				p=${entry%%|*}
+				[ -f "$p/project.godot" ] && [ ! -d "$p/.godot/imported" ] || continue
+				bench_snapshot "$p"
+				launch_watched 900 300 "$OUT/$(basename "$p").import.log" "$FATAL_RE" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path "$p" --import
+				bench_restore "$p"
+			done
+			result SKIP "shader variants (--no-shaders)"
+			PROJECTS=""
+		fi
 		# spirv-val as new as our glslang (a distribution's lags it and rejects newer capabilities).
 		SPIRV_VAL=$(tools/precheck_spirv_tools.sh 2>"$OUT/spirv_tools.log") || SPIRV_VAL=""
 		[ -n "$SPIRV_VAL" ] || result FAIL "spirv-val (could not build SPIRV-Tools; see $OUT/spirv_tools.log)"
@@ -298,7 +319,7 @@ fi
 
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ ! -f docs/bench/rt_gi/project.godot ]; then
 	result SKIP "smoke rt_gi tier + ReSTIR pt (no docs/bench/rt_gi on this tree)"
-elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; then
+elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; then
 	echo "== smoke: rt_gi tier + path traced shot with ReSTIR reuse on (lavapipe)"
 	# A crash, a script error, a pipeline or shader that failed, a uniform set the pipeline does not accept.
 	BAD='SCRIPT ERROR|Error compiling|PT_PIPELINE failed|SHADER_CHECK FAIL|Unable to retrieve SPIR-V|Failed to compile|Uniform set|is not compatible|was not provided|Validation Error|Program crashed|Segmentation fault|Aborted|RD lifetime:|ERROR: .*(pipeline|shader|uniform|binding)'
@@ -316,7 +337,7 @@ elif [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ]; t
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/geometry_streaming/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/geometry_streaming/project.godot ]; then
 	echo "== smoke: geometry streaming device self-tests (lavapipe)"
 	# The streaming pool's GPU passes checked against their host references (docs/ideas/geometry-streaming-pool.md):
 	# residency words and page loads, the CLAS pool allocator, GPU-written page CLAS records vs the driver's encoding.
@@ -334,7 +355,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/cluster_lod/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/cluster_lod/project.godot ]; then
 	echo "== smoke: path traced pages and hit streaming, cluster builds planned but not run (lavapipe)"
 	# Everything around the cluster builds runs without VK_NV_cluster_acceleration_structure: page requests, GPU-written
 	# CLAS records, level pool, persistent slots (docs/ideas/geometry-streaming-pool.md "Dry run"). The pixel error is
@@ -380,7 +401,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/grass/project.godot ] && [ -f docs/bench/trees/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 2 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/grass/project.godot ] && [ -f docs/bench/trees/project.godot ]; then
 	echo "== smoke: GPU-culled MultiMesh raster shadows, every shadow append on a new instance buffer (lavapipe)"
 	# 15 Dec crashes (JIT segfaults in the vertex stage, on lavapipe and the leaves thread's meadow): a shadow append that
 	# outgrew the instance buffer filled the earlier cascades' elements again under the current view (new cull jobs and
@@ -404,7 +425,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	done
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/shadow_receivers/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/shadow_receivers/project.godot ]; then
 	echo "== smoke: sun shadow casters nobody sees the shadow of, left out on both renderers (lavapipe)"
 	# The same frames with them and without, the camera walking and turning: past the 0.25 m that a kept cascade allows for at
 	# least, and in fog, which reads the shadows in the air.
@@ -424,7 +445,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_restore docs/bench/shadow_receivers
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/shadow_cache/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/shadow_cache/project.godot ]; then
 	echo "== smoke: a second view leaves the main view's kept sun shadows alone, on both renderers (lavapipe)"
 	# As many shadow objects drawn with a second view of the same world beside it, and with a reflection probe, as without.
 	BAD='SCRIPT ERROR|Program crashed|Segmentation fault|Aborted|Validation Error|RD lifetime:|Error compiling'
@@ -484,7 +505,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_restore docs/bench/shadow_cache
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/project.godot ]; then
 	echo "== smoke: under water with the second refraction layer (lavapipe)"
 	# 24 Dec: the raster view from under water crashed in lavapipe, and nothing drew it. The setting is on by default; it is
 	# written out so that this draws the layer whatever the default becomes.
@@ -503,7 +524,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/lips.gd ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/water_visible/lips.gd ]; then
 	echo "== smoke: a sea at rest while surf breaks far away (lavapipe)"
 	# 24 Dec: the distance to the breaking lips was taken to a box round the whole sea, so an unseen sea never rested.
 	p=docs/bench/water_visible
@@ -523,7 +544,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	bench_restore "$p"
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/instance_bones/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/instance_bones/project.godot ]; then
 	echo "== smoke: GPU-culled MultiMesh with instance bones against skinned meshes (lavapipe)"
 	# 15 Dec: the cull tested each bone record of a rigged MultiMesh (TreeWind3D trees) as an instance and listed
 	# record indices, so the draw skinned trees past the last one (bones x too many) and lost the kept ones. The camera
@@ -545,7 +566,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/xr_smoke/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/xr_smoke/project.godot ]; then
 	echo "== smoke: XR stereo multiview frame (Native mobile interface, lavapipe)"
 	# 15 Dec: the multiview path logged uniform set and texture type errors every frame (render pass set validated
 	# against a non-multiview shader, single-layer defaults, the blit's set made for the wrong mode) and nothing ran it.
@@ -570,7 +591,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	done
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/xr_smoke/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/xr_smoke/project.godot ]; then
 	echo "== smoke: dynamic resolution in VR (Mobile, both views, a part against views of that size)"
 	bench_snapshot docs/bench/xr_smoke
 	x_fail=""; cmp_out=""
@@ -600,7 +621,7 @@ $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_xr_dynres_part$up" "$OUT/smo
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dynres_effects/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dynres_effects/project.godot ]; then
 	echo "== smoke: dynamic resolution with the engine's own compositor effects (Mobile, a part against buffers of that size)"
 	# (gas is run by hand: lavapipe's 16-bit floats are off here, see docs/bench/dynres_effects/main.gd)
 	bench_snapshot docs/bench/dynres_effects
@@ -642,7 +663,7 @@ $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_dynres_effects_part" "$OUT/s
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_smoke/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 3 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_smoke/project.godot ]; then
 	echo "== smoke: Mobile renderer stills against Forward+, Compatibility errors (lavapipe, #613)"
 	# Nothing else drew with the Mobile renderer, so its breaks showed up only on a phone (PREV_TIME left unnamed, the
 	# sky's radiance slice in one draw list, #597). Forward+ on the same build is the reference: no stored images.
@@ -743,7 +764,7 @@ $(python3 tools/mobile_smoke_compare.py "$OUT/smoke_mobile_dynres_part" "$OUT/sm
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/sky_light/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/sky_light/project.godot ]; then
 	echo "== smoke: light from the sky and from reflection probes (Mobile against Forward+)"
 	BAD_L='SCRIPT ERROR|Error compiling|undeclared identifier|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer|octmap)'
 	bench_snapshot docs/bench/sky_light
@@ -770,7 +791,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/sky_fog/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/sky_fog/project.godot ]; then
 	echo "== smoke: fog over a sky drawn in several passes (Forward+, Mobile)"
 	# 24 Dec: each of the sky's passes laid the fog over its part, so a sky with a half and a quarter resolution pass (the
 	# weather's) lay behind three times the haze. The bench holds one pass, three passes and the fog's own arithmetic together.
@@ -794,7 +815,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/async_sky/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/async_sky/project.godot ]; then
 	echo "== smoke: clouds after a jump of the camera (Forward+, Mobile, path traced)"
 	# 24 Dec: a cut, a respawn or a bench's next viewpoint kept the clouds' history of the place before. Torn edges stood in the
 	# sky for a second, and Forward+ showed black 8x8 blocks where the ground had hidden the sky (it skips what is hidden).
@@ -846,7 +867,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_parity/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_parity/project.godot ]; then
 	echo "== smoke: every material feature and light option (Mobile against Forward+)"
 	BAD_M='SCRIPT ERROR|Error compiling|undeclared identifier|compilation error|failed to compile|Uniform set|is not compatible|was not provided|never supplied|Validation Error|Program crashed|Segmentation fault|Aborted|have itself as a dependency|ERROR: .*(pipeline|shader|uniform|binding|framebuffer)'
 	bench_snapshot docs/bench/material_parity
@@ -873,7 +894,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pipeline_formats/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pipeline_formats/project.godot ]; then
 	echo "== smoke: Mobile builds a world's pipelines only for its own views (lavapipe)"
 	# 24 Dec: the boot splash's transparent view and a 96 pixel helper texture made a game build every surface's
 	# pipelines three times over before its first frame.
@@ -895,7 +916,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_parity/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 2 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/mobile_parity/project.godot ]; then
 	echo "== smoke: hair, strands, HLOD impostors, see-through cards and weather haze, Mobile against Forward+ (lavapipe)"
 	bench_snapshot docs/bench/mobile_parity
 	p_fail=""
@@ -953,7 +974,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/crowds/states.tscn ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/crowds/states.tscn ]; then
 	echo "== smoke: animated crowds changed while on screen, on the three renderers (lavapipe)"
 	# 23 Dec: a figure with eight weights a vertex drew nothing on Forward+ and Mobile, and a playing crowd's lamp shadows
 	# stood still on Compatibility. Each case compares a crowd with its end state built afresh, or with skeletons.
@@ -979,7 +1000,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/raster_switches/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 3 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/raster_switches/project.godot ]; then
 	echo "== smoke: raster speed-ups leave the picture alone, on against off (lavapipe)"
 	# 23 Dec: kept sun shadows outlived a changed material, mesh or camera distance; the GPU culls and the visibility
 	# resolve cut what a material moves out of its box; contact shadows covered open ground in an orthographic view; the
@@ -1018,7 +1039,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/persistent_mm/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/persistent_mm/project.godot ]; then
 	echo "== smoke: persistent MultiMesh slots, on against off (lavapipe)"
 	# 23 Dec: slots that held tet cage jobs alone never queued them again, so every caged copy left the path tracer after
 	# the first frame; and an edited material never reached a kept slot. Each scene's still must match slots off exactly.
@@ -1117,7 +1138,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/plant_pose/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/plant_pose/project.godot ]; then
 	echo "== smoke: a plant that changes from its capture to its cage (lavapipe)"
 	# 24 Dec: a bamboo 8 m away jumped by 5 px on the frame it changed over.
 	bench_snapshot docs/bench/plant_pose
@@ -1131,7 +1152,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/terrain_shader_smoke/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/terrain_shader_smoke/project.godot ]; then
 	echo "== smoke: terrain ground shader with every overlay scan and surface slot (lavapipe)"
 	# 21 Dec: tm_ov_snow's call missed the scans' new relief argument; any terrain with a snow scan failed to compile, and
 	# only the 4090 prep found it. Every overlay's function is now generated and called here.
@@ -1146,7 +1167,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/color_split/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/color_split/project.godot ]; then
 	echo "== smoke: two materials sharing an instance's pixels, and region gates (lavapipe)"
 	BAD_CS='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
 	cs_fail=""
@@ -1165,7 +1186,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/displaced_lod/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/displaced_lod/project.godot ]; then
 	echo "== smoke: displaced surfaces under the cluster LOD and the raster pages (lavapipe)"
 	# The project settings turn mesh stages on for the CPU device. GALLIVM_PERF=nopt: whole draws and cluster draws then
 	# rasterize alike to the bit.
@@ -1182,7 +1203,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/leaf_cover/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/leaf_cover/project.godot ]; then
 	echo "== smoke: leaves drawn alike by the depth prepass and the colour passes (lavapipe)"
 	bench_snapshot docs/bench/leaf_cover
 	launch_watched 1200 600 "$OUT/smoke_leaf_cover.log" 'SCRIPT ERROR|SHADER ERROR|Program crashed|Segmentation fault|Aborted' "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/leaf_cover \
@@ -1197,7 +1218,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dice/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dice/project.godot ]; then
 	echo "== smoke: diced copies of a displaced MultiMesh against dense ones (lavapipe)"
 	# 144 copies, past the count the GPU cull takes: 23 Dec, the cull's list was read by record and most copies vanished.
 	bench_snapshot docs/bench/dice
@@ -1214,7 +1235,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dice/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 3 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/dice/project.godot ]; then
 	echo "== smoke: displacement fade, raster and path traced (lavapipe)"
 	# Dicing ground whose relief spans under a pixel cost the valley frame time for nothing seen (23 Dec).
 	bench_snapshot docs/bench/dice
@@ -1245,7 +1266,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_switches/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/material_switches/project.godot ]; then
 	echo "== smoke: every StandardMaterial3D switch on Forward+, Mobile and Compatibility (lavapipe)"
 	BAD_S='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Error compiling|failed to compile|Program crashed|Segmentation fault|Aborted|ERROR: .*(pipeline|shader|uniform)'
 	bench_snapshot docs/bench/material_switches
@@ -1270,7 +1291,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/copy_levels/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/copy_levels/project.godot ]; then
 	echo "== smoke: small copies of a big mesh take their own levels of detail (lavapipe)"
 	bench_snapshot docs/bench/copy_levels
 	c_fail=""
@@ -1290,7 +1311,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pairing/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pairing/project.godot ]; then
 	echo "== smoke: moving objects paired with lights, probes and decals, against brute force (lavapipe)"
 	# BERLENGA_PAIR_VALIDATE prints PAIR_MISMATCH for a pair missed or kept too long.
 	BAD_PAIR="^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE"
@@ -1312,7 +1333,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pending_hit_groups/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 3 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pending_hit_groups/project.godot ]; then
 	echo "== smoke: surfaces whose path tracing hit group is still compiling (lavapipe)"
 	# 23 Dec (4090): a coat with a shader of its own was plain white in a still taken while its hit group was linking.
 	BAD_P="^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE"
@@ -1339,7 +1360,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pipeline_precompile/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 2 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/pipeline_precompile/project.godot ]; then
 	echo "== smoke: a first launch builds the project's path tracing pipeline list at start-up (lavapipe)"
 	BAD_L="^ERROR:|SCRIPT ERROR|SHADER ERROR|$FATAL_RE"
 	bench_snapshot docs/bench/pipeline_precompile
@@ -1366,7 +1387,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [
 	fi
 fi
 
-if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && [ -x "$GODOT" ] && [ -f docs/bench/grass/project.godot ]; then
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -f docs/bench/grass/project.godot ]; then
 	echo "== smoke: no settled frame of the meadow reads back from a rendering server on its own thread (headless)"
 	# 23 Dec: 320 material_get_param() calls a frame made --render-thread separate 13 times slower than the default model.
 	bench_snapshot docs/bench/grass
