@@ -2561,11 +2561,20 @@ A shadow across deep water now darkens the water body itself; on the bench's ope
 now matches the path tracer's (median 58/109/107 against 45/112/116). Shallow water shows little change:
 there the bed's own light, already shadowed, dominates.
 
+27 Dec: 4 steps instead of 12, along the whole path, ending where equal shares of the light have been scattered
+(distance sampling by transmittance: Kulla and Fajardo, "Importance Sampling Techniques for Path Tracing in
+Participating Media", EGSR 2012). Each step is integrated in closed form, so unshadowed water gets the same light from
+any number of steps; even ones gave the first about a third of it, equal shares give each a quarter. On the ship example the
+picture stays within 49 dB of the 12 steps in its worst 128 px block (two shots of the same frame: 50.5 dB), and Arm's
+compiler counts 183 cycles of maths for a surf pixel on Mali-G68 where it was 220.
+
 Step 3 (15 Nov): waves shadowing themselves. `wave_shadows` (on): from each surface point the sun's ray is
 marched over the resting heights (6 jittered steps, far enough to climb 2.5 m); the length it spends inside
 crests in front dims the sun on foam and wet sand (Beer-Lambert) and removes the glitter on the lee sides
 (heightfield self-shadowing, as relief mapping's: Policarpo and Oliveira 2006, Tatarchuk 2006). Subtle on
 the bench's chop; it matters with swell at a low sun. Cost: six height lookups per pixel of water.
+Since 27 Dec only pixels whose result can show march: foam, wet sand, water that is not clear, and the glitter's own lobe
+(past exp(-7) of its peak nothing is left to dim). Same picture to 1 of 255.
 Raster caustics are not part of this: the caustic map (water_caustics_map.glsl) stores a tone-mapped
 focusing excess, not an energy-conserving ratio, and nothing draws it in raster today; making it physical
 first is its own piece of work.
