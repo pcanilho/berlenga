@@ -504,9 +504,6 @@
 	"rendering/pathtracing/curved_mirror_motion": {
 		"picture": "part of the picture"
 	},
-	"rendering/pathtracing/custom_shader_texture_lod": {
-		"picture": "mip levels of custom shaders' textures"
-	},
 	"rendering/pathtracing/diffuse_hit_groups": {
 		"valley_pt": {
 			"rt_materials_diffuse": 1
@@ -570,9 +567,6 @@
 			"meadow_pt": "only the sun lights it: this is for lamps",
 			"valley_pt": "only the sun lights it: this is for lamps"
 		}
-	},
-	"rendering/pathtracing/reflection_motion_after_paths": {
-		"uncounted": "a compile-time switch, printed at start-up; only with Ray Reconstruction"
 	},
 	"rendering/pathtracing/medium_free_flight_first": {
 		"uncounted": "only in water and smoke"
