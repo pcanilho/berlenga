@@ -1,0 +1,13 @@
+; Meshes, shadows, sky, ambient occlusion and glow on every renderer (issue 626).
+config_version=5
+
+[application]
+config/name="Berlenga Mac check"
+run/main_scene="res://main.tscn"
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+
+[rendering]
+textures/vram_compression/import_etc2_astc=true

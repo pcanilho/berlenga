@@ -1,0 +1,54 @@
+# Berlenga: a finished macOS build checked on a real Mac, nothing compiled. Test branches only, not for main.
+# A push to the "hosted" branch tries the script on GitHub's Intel Mac, one to the "intel" branch runs it on ours.
+name: Mac check
+on:
+  push:
+    branches: ["claude/mac-check-hosted-*", "claude/mac-check-intel-*"]
+
+permissions: {}
+
+jobs:
+  check:
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ${{ contains(github.ref_name, 'mac-check-intel') && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
+    timeout-minutes: 90
+    env:
+      BUILD_RUN: "51681226800"
+    steps:
+      - name: Keep the Mac awake
+        run: |
+          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 5400 > /dev/null 2>&1 &
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/mac-check
+            docs/bench/phone_physx
+      - name: Editor
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos
+          path: dl
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Export template
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: template-macos
+          path: dl
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Check
+        run: |
+          ls -R dl
+          echo "4.8.dev.berlenga-9d655df1" > dl/templates_version.txt
+          .github/mac-check/run.sh dl out
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-check
+          path: out
+          retention-days: 14
