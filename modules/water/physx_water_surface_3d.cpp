@@ -6047,8 +6047,8 @@ void PhysXWaterSurface3D::_update_breaker_spray(const LocalVector<Vector3> &p_po
 	if (breaker_spray->get_amount() != shore_spray_amount) {
 		breaker_spray->set_amount(shore_spray_amount);
 	}
-	Ref<Image> pts = Image::create_empty(POINTS, 1, false, Image::FORMAT_RGBF);
-	Ref<Image> dirs = Image::create_empty(POINTS, 1, false, Image::FORMAT_RGBF);
+	Ref<Image> pts = Image::create_empty(POINTS, 1, false, Image::FORMAT_RGBAF);
+	Ref<Image> dirs = Image::create_empty(POINTS, 1, false, Image::FORMAT_RGBAF);
 	float total = 0.0f;
 	for (float w : p_weights) {
 		total += w;
@@ -6691,8 +6691,8 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 		impact_cloud_node->set_amount(cloud_amount);
 	}
 	// Systematic resampling by weight into the emission points, spread along the face.
-	Ref<Image> img = Image::create_empty(POINTS, 1, false, Image::FORMAT_RGBF);
-	Ref<Image> nrm = Image::create_empty(POINTS, 1, false, Image::FORMAT_RGBF);
+	Ref<Image> img = Image::create_empty(POINTS, 1, false, Image::FORMAT_RGBAF);
+	Ref<Image> nrm = Image::create_empty(POINTS, 1, false, Image::FORMAT_RGBAF);
 	const float step = total / POINTS;
 	float next = step * impact_rng.randf();
 	float acc = 0.0f;
@@ -6845,7 +6845,7 @@ void PhysXWaterSurface3D::_update_crest_spray() {
 		crest_spray_node->set_amount(crest_spray_amount);
 	}
 	// Systematic resampling by weight into the emission points.
-	Ref<Image> img = Image::create_empty(POINTS, 1, false, Image::FORMAT_RGBF);
+	Ref<Image> img = Image::create_empty(POINTS, 1, false, Image::FORMAT_RGBAF);
 	const float step = total / POINTS;
 	float next = step * crest_rng.randf();
 	float acc = 0.0f;
@@ -9356,15 +9356,12 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 			_rain_inflow_update(get_physics_process_delta_time());
 			_sediment_update(get_physics_process_delta_time());
 			_update(get_physics_process_delta_time());
-			{
+			if (Engine::get_singleton()->is_last_physics_step()) {
 				// The lips are drawn geometry (and the spray's emission points, read by GPU particles at a rate): once a
 				// drawn frame, not once a tick. A slow frame runs several ticks before it is drawn (up to
-				// physics/common/max_physics_steps_per_frame), and only the last lips would be seen.
-				const uint64_t frame = Engine::get_singleton()->get_process_frames();
-				if (frame != breakers_frame) {
-					breakers_frame = frame;
-					_update_breakers();
-				}
+				// physics/common/max_physics_steps_per_frame), and only the last lips would be seen. On the last tick:
+				// they stand on the sea of the clock it is drawn at, and no later tick waits for the thread they are on.
+				_update_breakers();
 			}
 			_update_crest_spray();
 			_update_impact_spray();
@@ -10448,32 +10445,13 @@ void PhysXWaterSurface3D::_update_surface_top() {
 	if (water_material.is_null()) {
 		return;
 	}
-	float crests = 0.0f;
-	double variance = 0.0;
-	const auto add = [&](const Vector<float> &p_heights) {
-		const int count = p_heights.size();
-		const float *r = p_heights.ptr();
-		float top = 0.0f;
-		double sum2 = 0.0;
-		for (int i = 0; i < count; i++) {
-			top = MAX(top, r[i]);
-			sum2 += r[i] * r[i];
-		}
-		crests += top;
-		variance += sum2 / MAX(count, 1);
-	};
-	bool known = !cached_ripple_height.is_empty() && !cached_ocean_height.is_empty(); // Else no bound yet.
-	add(cached_ocean_height);
-	for (const WaveCascade *c : extra_cascades) {
-		known = known && !c->height.is_empty();
-		add(c->height);
+	// The grids change when a readback lands, at most once a drawn frame; a slow frame runs several ticks.
+	if (surface_top_stale) {
+		surface_top_stale = false;
+		_measure_surface_top();
 	}
-	// A cliff throws part of the waves back.
-	const float waves = MIN(1.25f * crests, 5.0f * Math::sqrt((float)variance)) * (1.0f + wave_reflection);
-	float ripples = 0.0f;
-	for (const float h : cached_ripple_height) {
-		ripples = MAX(ripples, h - _level());
-	}
+	const float waves = surface_top_waves * (1.0f + wave_reflection); // A cliff throws part of the waves back.
+	const float ripples = MAX(surface_top_ripples - _level(), 0.0f);
 	float wakes_top = 0.0f;
 	for (int i = 0; i < MAX_WAKES; i++) {
 		const PhysXWaterWake3D *wake = ObjectDB::get_instance<PhysXWaterWake3D>(wakes[i]);
@@ -10486,8 +10464,56 @@ void PhysXWaterSurface3D::_update_surface_top() {
 			water_material->set_shader_parameter(p_name, top);
 		}
 	};
-	send(SNAME("surface_top"), known ? _level() + waves + 1.25f * ripples + 0.05f : 1e6f);
+	send(SNAME("surface_top"), surface_top_known ? _level() + waves + 1.25f * ripples + 0.05f : 1e6f);
 	send(SNAME("wake_top"), wakes_top);
+}
+
+void PhysXWaterSurface3D::_measure_surface_top() {
+	float crests = 0.0f;
+	double variance = 0.0;
+	const auto add = [&](const Vector<float> &p_heights) {
+		const int count = p_heights.size();
+		const float *r = p_heights.ptr();
+		float top = 0.0f;
+		double sum2 = 0.0;
+		// In eight lanes, for the compiler to take four or eight at once: it may not reorder a plain sum.
+		constexpr int LANES = 8;
+		const int even = count - count % LANES;
+		for (int row = 0; row < even; row += 512) {
+			float tops[LANES] = {};
+			float sums[LANES] = {};
+			for (int i = row; i < MIN(row + 512, even); i += LANES) {
+				for (int k = 0; k < LANES; k++) {
+					const float h = r[i + k];
+					tops[k] = h > tops[k] ? h : tops[k];
+					sums[k] += h * h;
+				}
+			}
+			for (int k = 0; k < LANES; k++) {
+				top = MAX(top, tops[k]);
+				sum2 += sums[k];
+			}
+		}
+		for (int i = even; i < count; i++) {
+			top = MAX(top, r[i]);
+			sum2 += r[i] * r[i];
+		}
+		crests += top;
+		variance += sum2 / MAX(count, 1);
+	};
+	surface_top_known = !cached_ripple_height.is_empty() && !cached_ocean_height.is_empty(); // Else no bound yet.
+	add(cached_ocean_height);
+	for (const WaveCascade *c : extra_cascades) {
+		surface_top_known = surface_top_known && !c->height.is_empty();
+		add(c->height);
+	}
+	surface_top_waves = MIN(1.25f * crests, 5.0f * Math::sqrt((float)variance));
+	surface_top_ripples = -1e6f;
+	const int cells = cached_ripple_height.size();
+	const float *r = cached_ripple_height.ptr();
+	for (int i = 0; i < cells; i++) {
+		surface_top_ripples = MAX(surface_top_ripples, r[i]);
+	}
 }
 
 void PhysXWaterSurface3D::_refresh_cpu_cache() {
@@ -10504,7 +10530,9 @@ void PhysXWaterSurface3D::_refresh_cpu_cache() {
 		previous_ripple_height = cached_ripple_height;
 		previous_ripple_time = cached_ripple_time;
 		cached_ripple_time = ripple_time;
+		surface_top_stale = true;
 	}
+	surface_top_stale = surface_top_stale || ripple.size() != cached_ripple_height.size();
 	cached_ripple_height = ripple;
 	if (live_flow) {
 		solver.get_velocity_grid(cached_live_velocity);
@@ -10519,7 +10547,9 @@ void PhysXWaterSurface3D::_refresh_cpu_cache() {
 		previous_ocean_dz = cached_ocean_dz;
 		previous_ocean_time = cached_ocean_time;
 		cached_ocean_time = ocean_time;
+		surface_top_stale = true;
 	}
+	surface_top_stale = surface_top_stale || ocean.size() != cached_ocean_height.size();
 	cached_ocean_height = ocean;
 	cached_ocean_dx = ocean_dx;
 	solver.get_ocean_dz_grid(cached_ocean_dz);
@@ -10534,7 +10564,9 @@ void PhysXWaterSurface3D::_refresh_cpu_cache() {
 			c->previous_dz = c->dz;
 			c->previous_time = c->time;
 			c->time = t;
+			surface_top_stale = true;
 		}
+		surface_top_stale = surface_top_stale || h.size() != c->height.size();
 		c->height = h;
 		c->dx = dx;
 		c->solver.get_ocean_dz_grid(c->dz);
