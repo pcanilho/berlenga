@@ -144,6 +144,11 @@ The first two are unchanged code: their difference is the machine's noise.
   Test: `docs/bench/cloth_touch`.
 - Its drawn mesh is written once a picture, after the last physics step before it (24 Dec), not after every step: at two
   steps a frame a cloth of 1,000 points spends 0.07 ms a step on it instead of 0.11. Motion and picture are the same.
+- On phones a cloth's step is taken in when the next one begins, so the main thread does not wait for the solver
+  (27 Dec, `physics/physx_3d/cloth/one_step_late`, off on desktop). [Magica Cloth](https://magicasoft.jp/en/magica-cloth-physics-manager-2/)
+  offers the same as its delayed update and predicts the motion to hide it. Here the late cloth is carried along with its
+  anchor instead: on an anchor moving at 6 m/s and turning, the pinned edge is drawn exactly on it, and only the folds are
+  a sixtieth of a second old. The wind's eddies are worked out by the solver's worker too, the same cloth bit for bit.
 - The caustics map of `PhysXWaterSurface3D` was 2048 pixels wide on phones too, 32 MB written a frame.
   `physics/physx_3d/water/caustics_map_size` is 512 there now, with a grid to match. Desktop keeps 2048.
 - The liquid grid's block pool stays under 128 MB a buffer on phones, the storage buffer range Vulkan promises.

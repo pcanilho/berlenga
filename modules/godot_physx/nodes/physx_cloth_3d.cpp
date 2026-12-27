@@ -503,7 +503,18 @@ void PhysXCloth3D::_step(double p_delta) {
 	task.gravity = gravity;
 	task.wind = wind_now;
 	task.id = WorkerThreadPool::get_singleton()->add_native_task(&PhysXCloth3D::_solver_task, this, true, "PhysXCloth3D");
-	callable_mp(this, &PhysXCloth3D::_gather).call_deferred(); // the queue is flushed at the end of this tick
+	task.late = GLOBAL_GET_CACHED(bool, "physics/physx_3d/cloth/one_step_late");
+	if (task.late) {
+		task.frame = _get_carrier(); // the next step takes it in
+	} else {
+		callable_mp(this, &PhysXCloth3D::_gather).call_deferred(); // the queue is flushed at the end of this tick
+	}
+}
+
+// What the cloth hangs from: its anchor, else its own node.
+Transform3D PhysXCloth3D::_get_carrier() const {
+	const Node3D *anchor = pinned_index_cache.is_empty() ? nullptr : Object::cast_to<Node3D>(get_node_or_null(anchor_path));
+	return anchor != nullptr ? anchor->get_global_transform() : get_global_transform();
 }
 
 void PhysXCloth3D::_solver_task(void *p_cloth) {
@@ -538,7 +549,11 @@ void PhysXCloth3D::_gather() {
 #ifdef GODOT_PHYSX_FLOW
 	_step_burn(task.delta);
 #endif
+	// Taken in a step late, the cloth is drawn where its anchor has gone since: a sail stays on its mast, only its folds
+	// are a step old.
+	carry = task.late ? _get_carrier() * task.frame.affine_inverse() : Transform3D();
 	_update_mesh(!cutting && Engine::get_singleton()->is_last_physics_step());
+	carry = Transform3D();
 	if (task.torn > 0) {
 		const Transform3D inv = get_global_transform().affine_inverse();
 		const LocalVector<Vector3> at(solver.get_last_tears()); // a copy: a listener may change the cloth
@@ -994,7 +1009,7 @@ void PhysXCloth3D::_update_mesh(bool p_draw) {
 		return;
 	}
 
-	const Transform3D inv = get_global_transform().affine_inverse();
+	const Transform3D inv = get_global_transform().affine_inverse() * carry;
 	render_verts.resize(n);
 	render_normals.resize(n);
 	render_indices.resize(tri.size());
