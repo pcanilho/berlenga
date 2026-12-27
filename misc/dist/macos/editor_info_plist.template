@@ -11,7 +11,7 @@
 	<key>CFBundleIconFile</key>
 	<string>Berlenga.icns</string>
 	<key>CFBundleIdentifier</key>
-	<string>org.godotengine.godot</string>
+	<string>dev.berlenga.editor</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundlePackageType</key>
