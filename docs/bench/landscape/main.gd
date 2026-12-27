@@ -12080,9 +12080,12 @@ func _time_realtime() -> void:
 	_log(_perf_features_report(features_start, ms.size()))
 	_log(_ground_pixels_report(pixels_start))
 	if landscape != null:
-		# Since the start: the late ones are built on the way back to an earlier shot's place, before its timed frames.
+		# late: in this shot's timed frames, which none may be. Those before it (since the start) were built on the way to a
+		# shot's place, before its timed frames.
 		var land: Dictionary = landscape.get_stats()
-		_log("GROUND_MESHES built=%d late=%d (none may be late)" % [land.get("mesh_builds", 0), land.get("mesh_builds_late", 0)])
+		var late := int(land.get("mesh_builds_late", 0))
+		var late_before := int(pixels_start.get("mesh_builds_late", 0))
+		_log("GROUND_MESHES built=%d late=%d (none may be late) late_before=%d" % [int(land.get("mesh_builds", 0)) - int(pixels_start.get("mesh_builds", 0)), late - late_before, late_before])
 	for line in _ground_report(water_start):
 		_log(line)
 	for line in _world_step_report(self, world_start, ms.size()):
