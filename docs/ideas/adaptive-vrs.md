@@ -259,9 +259,14 @@ What Mobile does differently from Forward+:
 - **8x8 tiles on Arm**, 16x16 elsewhere, within what the device takes.
 - **Qualcomm.** The Vulkan driver took the density map there and dropped the attachment. The density map is read per bin,
   not per tile, so in Adaptive mode and outside OpenXR it now takes the attachment, where the device has one.
-- **1x1 always**: Forward+'s rule (alpha clip, discard, DEPTH writers, screen readers), MultiMesh records fading by their
-  own distance, and the tonemap subpass, which shares the colour pass's framebuffer and so its rate image: tonemapping
-  one pixel in four would lose the edges that coarse shading keeps.
+- **1x1 always**: alpha clip, discard, DEPTH writers, MultiMesh records fading by their own distance, and the tonemap
+  subpass, which shares the colour pass's framebuffer and so its rate image: tonemapping one pixel in four would lose the
+  edges that coarse shading keeps.
+- **Screen readers follow the image** (24 Dec): water and glass, their discards included. Forward+ keeps them at 1x1 because
+  it peels them, testing every pixel against the front layer's depth. Mobile draws them once, after all the opaque
+  surfaces and with no depth of their own drawn before, so a coarse discard leaves no hole. Gears 5 runs its screen-space
+  reflections and its translucency under the rate image too (Microsoft, "Moving Gears to Tier 2 Variable Rate Shading",
+  2021); World of Warcraft keeps 1x1 for alpha-tested foliage only, whose edges went black (Intel, 2024).
 - **The camera cut-out** (24 Dec). Mobile compiled its discard into every draw, so the ground, rocks and trees that carry
   it stayed at 1x1, and a tiler tested their depth late. It now tests each draw's reach as Forward+ does
   (`CameraCutoutReach`, shared) and drops the discard where the cut can't open. Several views keep it.
@@ -281,6 +286,39 @@ always 1x1 (above) is not taken off, so a scene with much of it saves less.
 | plants | 24% | 3% | 73% | 44% | 42.6 dB |
 | rain | 25% | 4% | 71% | 45% | 41.8 dB |
 | grass | 57% | 8% | 35% | 70% | 41.1 dB |
+
+**Two real scenes at the default settings** (24 Dec, 1560x720, 8x8 tiles, 2x2 at most, Mobile). The passes ran in the engine
+itself on a software driver without shading rates, on pictures shaded at full rate; the surfaces that keep 1x1 were drawn
+black in a second run and taken off. Seen from a ship on the sea with the camera moving, and in a dense meadow with it still.
+
+| scene | coarse pixels, water at 1x1 | water by the image | fragments a pixel | worst 128 pixel block |
+|---|---|---|---|---|
+| ship, along the quay | 37% | 55% | 0.75, now 0.64 | 43.4 dB |
+| ship, open side | 40% | 55% | 0.72, now 0.63 | 42.4 dB |
+| ship, at the gate | 40% | 54% | 0.73, now 0.65 | |
+| ship, far side | 37% | 49% | 0.76, now 0.69 | |
+| meadow, among the plants | 37% | the same | 0.73 | 43.0 dB |
+| meadow, from above | 34% | the same | 0.75 | 50.5 dB |
+
+- The sea is a third to two fifths of the ship's picture and its costliest material; about 40% of it now shades coarsely.
+- The meadow's share is its sky, a plain colour. Of the plants and the ground 12% is coarse among them and 3% from above:
+  leaves a few pixels wide need every pixel. Expect nothing there.
+- The blocks compare the picture with coarse fragments averaged. With one of the four pixels taken instead, as a surface that
+  marches through the screen may look, the worst is 39.5 to 40.4 dB on the ship and 40.1 dB in the meadow.
+
+**The setting was read too late** (24 Dec). The Vulkan driver chooses between the attachment and the density map while the device
+is made, and `rendering/vrs/mode` was defined after it. A project that set only `mode.mobile` got the density map on an
+Adreno, and Adaptive did nothing. Both are defined before the device now, and the shader baker reads the target's value.
+`mode.mobile` is Adaptive by default; a project that sets `mode` alone keeps that on phones (a headset's XR mode).
+
+`RenderingServer.get_perf_feature_counters()` has `rate_tiles`, `rate_tiles_coarse` and `rate_shaded_percent`: 0 where the device
+has no rates. They count tiles, not the surfaces in them that keep 1x1.
+
+**Mali-G68 (Galaxy A35): nothing to gain.** Its driver lists no VK_KHR_fragment_shading_rate (Vulkan 1.3.219, read on the phone).
+It lists VK_EXT_fragment_density_map with 32x32 texels, but Arm's own sample warns that "some devices report fragment density
+map support only for the trivial density (1,1)" (Khronos Vulkan Samples, fragment_density_map, 2025), and Arm announced
+variable rate shading with the generation after, Mali-G615 and G715 (2022). No phone has confirmed the first here. Adaptive
+makes no images and runs no passes on it, so it costs nothing either. What lowers shading there is dynamic resolution.
 
 docs/bench/mobile_vrs shows what each pixel was really shaded at (the derivative of FRAGCOORD in a coarse fragment is its
 size) and fails if a surface of the 1x1 list was coarse. .github/workflows/vrs-warp.yml runs it on WARP, Microsoft's

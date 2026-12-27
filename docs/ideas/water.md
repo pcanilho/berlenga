@@ -1603,12 +1603,46 @@ ones further up.
   kept as the opt-out). `swell` 0..1 for the first two. The spectrum init evaluates them per mode, the
   swell product normalised by a 64-point quadrature; regenerated in place like a wind change.
 - `water_fft_rows.glsl`: rows then columns, all four transforms of a step along z: 2 dispatches a step
-  per cascade. Same butterflies as `water_fft.glsl`, so the field is the same: the height map and the
-  rendered frame are bit-identical to the per-stage passes. Up to N = 1024 (shared memory); larger grids,
+  per cascade, the same field as `water_fft.glsl`. Radix 8 since 24 Dec, see "The waves' transform on a phone". Up to N = 1024 (shared memory); larger grids,
   and the project setting `physics/physx_3d/water/shared_memory_fft` off, take the per-stage passes. On by default since
   the RTX 4090 A/B (22 Dec, build 656fb6e0, valley S1 path traced): dispatches 1054 -> 514 and command lists
   446 -> 326 a frame, GPU 46.22 vs 46.76 ms and frame median 57.89 vs 57.64 ms (separate launches, noise), stills
   52 dB apart (same field).
+
+### The waves' transform on a phone (24 Dec 2026)
+
+The first shared memory version did one butterfly level at a time: every point was read twice and written once a
+level, 24 trips through shared memory for N = 256. A desktop GPU has a small fast memory for that. On Mali it is
+ordinary cached memory behind the load/store unit, so the trips were most of the cost.
+
+- **Method:** radix 8 Stockham (Govindaraju et al., "High Performance Discrete Fourier Transforms on Graphics
+  Processors", SC 2008) in its two tier form: a thread holds eight points in registers, works three levels out at
+  once, and shared memory only carries points between stages. Newest measurements: Bergach, "Beating vDSP",
+  arXiv:2603.27569 (2026), on an Apple GPU at N = 4096: radix 8 is a fifth faster than radix 4, and radix 16 needs
+  more registers than a thread should hold.
+- **N = 256** is 8 x 8 x 4: two trips, one write and one read each. N = 128 ends on a radix 2 stage, 512 is 8 x 8 x 8,
+  1024 is 8 x 8 x 8 x 2.
+- **A group takes 1024 points**, so 4 lines of 256. Before, a group always had 256 threads, and a 128 line left half
+  of them idle. On columns, neighbouring threads load neighbouring lines, which share a cache line.
+- **Built once per size** (`WaterFFTRows`): N is a constant in the shader, so strides, groups and stages are too. The
+  sea, the surface waves and the wake each hold one.
+- **Written out, not looped:** a register array indexed by a loop variable can go through the stack.
+
+Arm's offline compiler, Mali-G68, cycles a point at N = 256, loops counted whole:
+
+| | arithmetic | load/store, at worst |
+|---|---|---|
+| one level at a time | 5.9 | 28 |
+| radix 8 | 1.1 | 5.5 |
+
+Both keep every thread of a core busy: the new one needs exactly 32 registers, the most a thread may take before a core
+runs half as many. Radix 16 would pass that. The angles stay below pi, where Vulkan bounds the error of sin and cos.
+
+A sea of one 256 and one 128 cascade with a boat's wake transforms 917,504 points a step: at most 7.7 ms before, 1.3 ms
+now on that GPU. "At worst" assumes no two threads share a cache line. These are counts, not timings on a phone.
+
+`docs/bench/water_fft` checks every size from 8 to 1024 against the exact sum of a few waves: the largest error is
+0.6 millionths of the waves' height, 1.4 with one level at a time.
 
 ### Results (lavapipe, `docs/bench/water_surface --view=sea_top --height-out`, 3 cascades, 14 m/s)
 
@@ -1776,6 +1810,27 @@ path on this bench's sea at all, wake or not: a raster sun-specular question for
 Cost: two 256^2 complex FFTs and three 256^2 passes a step, about what one ocean cascade's FFT costs
 (the GPU timing goes on the PC queue). The CPU side is unchanged.
 
+
+### A drawn frame's ticks in one step (27 Dec)
+
+The wake ran its whole step, four FFT passes among it, every physics tick: a phone at 15 fps did four rounds a frame.
+eWave (Tessendorf 2014) turns each wavelength by any time exactly, so only the hull's moving dip needs the ticks. The dip
+is taken as a straight line in time, T(t) = T0 + T' t, from the first tick's place to the last's; then h = T(t), h' = T'
+is an exact solution of the forced wave at every wavelength (the particular solution for a linear forcing), so the step
+takes it off the field, turns the rest by the frame's time and puts it back. Foam is still churned in tick by tick. A hull
+that moves more than half its beam within a frame steps more often. With one tick a frame it is the old step to the bit.
+
+`docs/bench/water_surface/wake_steps_test.gd`, an 8 m hull turning at 6 m/s for 8 s on lavapipe, one step a frame against
+one a tick (rms of the difference over the wake's own rms):
+
+| fps | GPU steps, before and now | height | hull foam |
+|---|---|---|---|
+| 60 | 480, 480 | 0 | 0 |
+| 30 | 481, 241 | 0.012 | 0.016 |
+| 15 | 483, 121 | 0.022 | 0.044 |
+| 7.5 | 488, 89 | 0.14 | 0.11 |
+
+`PhysXWaterWake3D.get_step_count()` counts the steps. The heights are read back at most once a step.
 
 ## Step 5i: raster reflections from above (11 Nov, bug)
 
@@ -2506,11 +2561,20 @@ A shadow across deep water now darkens the water body itself; on the bench's ope
 now matches the path tracer's (median 58/109/107 against 45/112/116). Shallow water shows little change:
 there the bed's own light, already shadowed, dominates.
 
+27 Dec: 4 steps instead of 12, along the whole path, ending where equal shares of the light have been scattered
+(distance sampling by transmittance: Kulla and Fajardo, "Importance Sampling Techniques for Path Tracing in
+Participating Media", EGSR 2012). Each step is integrated in closed form, so unshadowed water gets the same light from
+any number of steps; even ones gave the first about a third of it, equal shares give each a quarter. On the ship example the
+picture stays within 49 dB of the 12 steps in its worst 128 px block (two shots of the same frame: 50.5 dB), and Arm's
+compiler counts 183 cycles of maths for a surf pixel on Mali-G68 where it was 220.
+
 Step 3 (15 Nov): waves shadowing themselves. `wave_shadows` (on): from each surface point the sun's ray is
 marched over the resting heights (6 jittered steps, far enough to climb 2.5 m); the length it spends inside
 crests in front dims the sun on foam and wet sand (Beer-Lambert) and removes the glitter on the lee sides
 (heightfield self-shadowing, as relief mapping's: Policarpo and Oliveira 2006, Tatarchuk 2006). Subtle on
 the bench's chop; it matters with swell at a low sun. Cost: six height lookups per pixel of water.
+Since 27 Dec only pixels whose result can show march: foam, wet sand, water that is not clear, and the glitter's own lobe
+(past exp(-7) of its peak nothing is left to dim). Same picture to 1 of 255.
 Raster caustics are not part of this: the caustic map (water_caustics_map.glsl) stores a tone-mapped
 focusing excess, not an energy-conserving ratio, and nothing draws it in raster today; making it physical
 first is its own piece of work.
@@ -4796,7 +4860,8 @@ noise is the old one to 2 in 255; over 60 m of foam the mean cover is 98.98 agai
 before and after): boat 13.1% and 10.7%, beach from above 20.6% and 14.2%, by the pier 45.8% and 26.0%. The water
 covers 41%, 59% and 54%.
 
-**Next.** The water without its foam: "A pixel of surf works the wave out once" below.
+**Next.** The water without its foam: "A pixel of surf works the wave out once" below. The noise sum itself: "The foam's
+noise sum in one read".
 
 ## A pixel of surf works the wave out once (phones, 24 Dec)
 
@@ -4855,6 +4920,68 @@ sea itself just fitted.
 - **Tested**: `BERLENGA_MAX_SHADER_VARYINGS=28` gives a desktop a phone's limit; `docs/bench/water_surface/varyings_test.gd`
   compiles every kind of the sea's shader under it (tools/precheck.sh).
 
+## The foam's noise sum in one read (phones, 25 Dec)
+
+**Problem.** With the wave worked out once, a foam pixel of the demo's surf still costs 375 cycles on a Mali-G68, 130 of them
+the foam. It asks `wf_fbm()` 24 times, and each is three octaves: three gathers and their blends.
+
+**What others do.** Shipped seas read tiled foam textures (Sea of Thieves, SIGGRAPH 2018; Crest and Unreal's Water plugin), which
+show their repeat or lose the torn edges and bubbles. Baking the procedural function itself keeps them, if it repeats
+exactly. Noise with a lattice taken modulo its size does (Perlin 2002; Gustavson and McEwan, "Tiling simplex noise and flow
+noise in two and three dimensions", JCGT 2022), but turned octaves, which hide the grid, normally break the period.
+
+**Method.** The octaves are turned and scaled by matrices of whole numbers: ((2, -1), (1, 2)) is 2.24 times finer at 27
+degrees, ((1, -5), (5, 1)) is 5.1 times finer at 79 degrees. A whole-number matrix sends every period of the lattice to a
+period, so the sum repeats exactly every 32 cells. It is baked once at 1024 x 1024 in half floats with mipmaps (2.7 MB,
+rows on the worker threads), and `wf_fbm()` is one read.
+
+- **The level** is two finer than the pixel's own. At the pixel's own level the foam's holes and grain wash out; the thresholds
+  after the sum need its contrast. Two was picked over 1.5 (up to 5.5% of the pixels off in a grazing view) and 2.5.
+- **Up close**, where a pixel is under a quarter of a texel, the sum is worked out as before. There the straight lines between
+  texels would show in the relief and the torn edges. Both are the same function, so nothing marks the change. The path
+  tracer gives no pixel size and always works it out.
+- **No visible repeat**: the reads use scales from 0.5 to 38 and two turns, so their periods never line up.
+
+**Counts.** Loops written out, surf and foam, Mali-G68: 375 cycles before; 306 where every read finds the table, 390 where none
+does (the check and the mipmap level cost 15). Texture unit 113 to 85.
+
+**The look.** Seven views from 1.2 to 30 m: mean brightness within 2%. The foam's pattern is a new one, because its octaves turn
+by other angles; its size, contrast and density are the same.
+
+**What it reaches.** Over 99% of the foam's reads find the table in three views of the ship demo's harbour (720 lines).
+
+## The screen march's projection stepped (phones, 27 Dec)
+
+A ray's clip position is linear along it, so the raster sea's screen reflections work it out once and step it, as McGuire
+and Mara do ("Efficient GPU Screen-Space Ray Tracing", JCGT 2014), instead of a matrix a sample. A depth's view z takes the
+inverse projection's z and w rows only. 24 samples on a Mali-G68: 239 to 229 cycles. Same picture: at most 0.002% of
+the pixels differ by more than 3 of 255.
+
+## Settled uniforms (phones, 27 Dec)
+
+**Problem.** The sea's shader has some 140 uniforms and chooses between its features with them at run time. A GPU skips the
+branches a scene never takes, but gives every pixel registers for the hungriest one, and spills the rest to memory. A
+Galaxy S25 draws the ship demo's sea many times slower than its counted work explains.
+
+**What others do.** Drivers turn uniforms into constants when a shader branches on them (Mesa's
+[inlinable uniforms](https://android.googlesource.com/platform/external/mesa3d/+/4f144dc92ce/src/compiler/nir/nir_inline_uniforms.c),
+in radeonsi, Zink and lavapipe). Crawford and O'Boyle measured what a value known ahead saves in shipped shaders
+([Specialization Opportunities in Graphical Workloads](https://www.pure.ed.ac.uk/ws/files/140939179/Specialization_Opportunities_CRAWFORD_DOA09072019_AFV.pdf),
+PACT 2019). Phones' drivers cannot be relied on for it, so the node does it.
+
+**Method** (`water_settled_shader.h`, setting `physics/physx_3d/water/settled_uniforms`, on for phones).
+
+- The node watches its material's numbers and vectors. After three seconds those that never changed become constants in a
+  second source, compiled in the background (`ShaderReplacement`) with the general shader on screen.
+- One that changes after that is never a constant again: the general shader is back on the next frame, and a new second
+  source follows. After five such returns the general shader stays.
+- Rain is ruled out by the node (`rain_possible`): a scene with no weather map and no `RainFall3D` compiles without the
+  raindrop rings, close to half of the shader's instructions on an Adreno 830 with loops written out (Mesa's ir3).
+- Colours stay uniforms (the renderer converts them), and so do textures, arrays and the lips' and underwater materials.
+
+**Counts.** Ship demo, surf and foam, loops written out, Mali-G68: 640 cycles of arithmetic, 692 of load and store and 275 of
+texture as the phone runs it; 295, 296 and 108 with the constants in. Spilled bytes 586 to 418. Not timed on a phone yet.
+
 ## Caustic photons by need (path tracer, 24 Dec)
 
 **Problem.** As soon as any material in a scene could bound a medium, every pixel sent the sun's photons: at 1080p one
@@ -4895,3 +5022,33 @@ maps here already did it a lamp at a time: one pixel in sixteen probes while the
 **Limit.** Water that appears where the ground was dry has no caustics until a probe finds it (under 16 frames).
 Water that flows in from beside a wet tile has them at once. A puddle far smaller than a tile (1, 4 and 16 m) may be
 missed for a while; its share of the photons was too small to draw a line before.
+
+## The foam's pattern read from a table (phones, 27 Dec)
+
+**Problem.** The sea took 39 to 71 ms of a Galaxy S25's frame at half size, over ten times what its calculations
+account for. Mesa's compiler for that phone's Adreno 830 counts its pixel shader at 64,000 instructions. Qualcomm's spec
+sheet names a possible cost at each multiple of 2,000, one filling of the instruction cache, and its guide calls
+fitting it "usually critical". `wf_structure()` was 11,000 of them.
+
+**Method.** The pattern depends on three things: the place, how much foam is left, and the pixel's size. So it is
+worked out once, by the same text in a compute shader (`water_foam_table.glsl`): 15.36 cells a side at 1,024 texels, ten
+amounts in three RGBA layers (the fourth channel of a layer is again the first of the next, so one read holds both amounts to
+blend), and mip levels in place of the pixel's size. Hexagons from random places of the table, mirrored at random, keep it from
+repeating (Heitz and Neyret 2018, "High-Performance By-Example Noise using a Histogram-Preserving Blending Operator";
+Mikkelsen 2022, "Practical Real-Time Hex-Tiling"). Their seams are narrow: a wide blend averages torn foam into fog.
+17 MB of video memory, shared by every water.
+
+**Where.** The Mobile renderer only, seas and rivers. The path tracer, Forward+ and Compatibility work the pattern out as before.
+
+**Against the pattern itself.** Mean cover of 0 to 1 foam at 1.2 cm a pixel: 127.1 against 126.6 of 255; at 3 cm 128 against
+122. From 8 cm on the table is brighter (128 against 104, and 85 at 20 cm): its levels keep the mean of the near foam, which
+the pattern's own fades lose. Closer than 7 mm a pixel (about 3 m) torn edges are softer.
+
+The sea with the table: 9,200 instructions fewer. The table assumes the default `foam_detail_scale` for the size of the
+bubbles against the holes, and `foam_crisp` 1.
+
+**The normal's lookups, also only there.** The ripples' slope took four B-spline reads (sixteen taps) for its differences;
+the spline's own derivative takes eight (Sigg and Hadwiger 2005) and is exact. The shore waves' tangents looked the wave up
+again at three points 8 cm round the pixel: a phone keeps the wave it has and moves only its phase, which is what
+changes over a third of a 25 cm cell. With the demo's values written in, without rain: 18,900 instructions to 16,200, 301
+texture reads to 245.

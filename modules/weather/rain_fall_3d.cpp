@@ -1198,6 +1198,7 @@ void RainFall3D::_publish_fallback(float p_rate) {
 		return;
 	}
 	published_fallback = p_rate;
+	WorldContracts::fallback_rain = p_rate;
 	RenderingServer::get_singleton()->global_shader_parameter_set(SNAME("weather_rain_fallback"), Vector4(p_rate, 0.0f, 0.0f, 0.0f));
 }
 
