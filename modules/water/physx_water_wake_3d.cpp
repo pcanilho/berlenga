@@ -93,6 +93,7 @@ void PhysXWaterWake3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_foam", "world_position", "radius", "amount_per_second", "drift"), &PhysXWaterWake3D::add_foam, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("sample_height", "world_pos"), &PhysXWaterWake3D::sample_height);
 	ClassDB::bind_method(D_METHOD("get_grid_origin"), &PhysXWaterWake3D::get_grid_origin);
+	ClassDB::bind_method(D_METHOD("get_step_count"), &PhysXWaterWake3D::get_step_count);
 	ClassDB::bind_method(D_METHOD("get_height_texture"), &PhysXWaterWake3D::get_height_texture);
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "water_surface_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "PhysXWaterSurface3D"), "set_water_surface_path", "get_water_surface_path");
@@ -288,9 +289,38 @@ void PhysXWaterWake3D::_physics_step(double p_delta) {
 	const Vector3 stern = bow - fwd * length;
 	// Dispersive waves are sharper and steeper than the wave equation's: they foam where they would break.
 	const float slope_foam = solver->is_dispersive() ? breaking_slope : foam_slope;
-	solver->step(p_delta, center, sources, wave_speed, damping, border_damping, border_cells, foam_persistence, slope_foam, foam_slope_gain,
-			Vector2(bow.x, bow.z), Vector2(stern.x, stern.z), foam_spread * MIN(speed_frac, 1.0f), MAX(beam * 3.0f, 2.0f), beam * 0.5f, bow_foam * speed_frac * in_water, hull_profile);
-	if (slot >= 0) {
+	WaterWakeSolver::Tick tick;
+	tick.delta = (float)p_delta;
+	tick.center = center;
+	tick.sources = sources;
+	tick.wave_speed = wave_speed;
+	tick.damping = damping;
+	tick.border_damping = border_damping;
+	tick.border_width = border_cells;
+	tick.foam_persistence = foam_persistence;
+	tick.foam_slope = slope_foam;
+	tick.foam_slope_gain = foam_slope_gain;
+	tick.bow = Vector2(bow.x, bow.z);
+	tick.stern = Vector2(stern.x, stern.z);
+	tick.foam_spread = foam_spread * MIN(speed_frac, 1.0f);
+	tick.foam_spread_falloff = MAX(beam * 3.0f, 2.0f);
+	tick.hull_half_beam = beam * 0.5f;
+	tick.hull_foam = bow_foam * speed_frac * in_water;
+	tick.hull_profile = hull_profile;
+	solver->queue_tick(tick);
+	// The drawn frame's ticks take one GPU step together, as the water's do.
+	if (water->get_step_mode() == PhysXWaterSurface3D::STEP_MODE_PER_TICK) {
+		_flush();
+	}
+}
+
+void PhysXWaterWake3D::_flush() {
+	if (solver == nullptr) {
+		return;
+	}
+	solver->flush();
+	PhysXWaterSurface3D *water = get_water_surface();
+	if (slot >= 0 && water != nullptr && solver->get_step_count() > 0) {
 		const Vector2 o = solver->get_origin();
 		water->set_wake_slot(slot, height_texture, Vector4(o.x, o.y, solver->get_size(), shore_grid_fade));
 	}
@@ -301,6 +331,7 @@ void PhysXWaterWake3D::_notification(int p_what) {
 		case NOTIFICATION_READY: {
 			if (!Engine::get_singleton()->is_editor_hint()) {
 				set_physics_process_internal(true);
+				set_process_internal(true);
 			}
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
@@ -309,6 +340,9 @@ void PhysXWaterWake3D::_notification(int p_what) {
 				_build();
 			}
 			_physics_step(get_physics_process_delta_time());
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			_flush();
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			_clear();
@@ -336,6 +370,10 @@ float PhysXWaterWake3D::sample_height(const Vector3 &p_world_pos) const {
 
 float PhysXWaterWake3D::get_highest() const {
 	return solver != nullptr ? solver->get_highest() : 0.0f;
+}
+
+int64_t PhysXWaterWake3D::get_step_count() const {
+	return solver != nullptr ? (int64_t)solver->get_step_count() : 0;
 }
 
 Vector2 PhysXWaterWake3D::get_grid_origin() const {
