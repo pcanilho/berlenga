@@ -33,6 +33,7 @@
 #include "water_body_contacts.h"
 #include "water_contact_map.h"
 #include "water_raster_reflections.h"
+#include "water_settled_shader.h"
 #include "water_solver.h"
 #include "water_wake_solver.h"
 
@@ -1107,6 +1108,18 @@ private:
 	uint32_t shader_features_pending = 0;
 	void _prepare_variant();
 	void _variant_ready();
+	// Phones: the settled uniforms as constants (physics/physx_3d/water/settled_uniforms). settled_shader draws in place of
+	// general_shader until one of them changes.
+	WaterSettledShader settled;
+	Ref<Shader> settled_shader;
+	Ref<Shader> general_shader;
+	Ref<ShaderReplacement> settled_replacement;
+	double settled_wait = 0.0; // seconds still to watch before the constants are made
+	int settled_wait_frames = 0;
+	int settled_returns = 0; // how often a constant changed after all
+	void _update_settled(double p_delta);
+	void _settled_ready();
+	void _settled_undo();
 	void _first_use_add(FirstUse &r_use, const String &p_defines, const Ref<Mesh> &p_mesh, bool p_traced) const;
 	Vector2 current;
 	float flow_period = 2.0f;
