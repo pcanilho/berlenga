@@ -1064,6 +1064,11 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 layout(early_fragment_tests) in;
 #endif
 
+#if defined(MODE_RENDER_MATERIAL) && !defined(DEPTH_USED)
+// The bake pass's margins (bake_margin_depth()). Never nearer than the surface, so hidden fragments still fail early.
+layout(depth_less) out float gl_FragDepth;
+#endif
+
 // All interpolators are intentionally kept at full precision as storageInputOutput16 is not
 // checked for support. Devices with Adreno GPUs don't usually support this capability.
 
@@ -3056,6 +3061,9 @@ void main() {
 
 #ifdef MODE_RENDER_MATERIAL
 
+#ifndef DEPTH_USED
+	gl_FragDepth = bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS) ? bake_margin_depth(gl_FragCoord.z, projection_matrix) : gl_FragCoord.z;
+#endif
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
 		albedo_output_buffer = bake_output0;
 		normal_output_buffer = bake_output1;

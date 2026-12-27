@@ -961,7 +961,7 @@ void Landscape3D::_apply_target() {
 			Tile &tl = tiles[d][ti];
 			const real_t tsize = chunk_quads * spacing * real_t(1 << d);
 			const Vector3 tc = _tile_corner(d, ti);
-			virtual_texture->invalidate_geometry(Rect2(tc.x, tc.z, tsize, tsize).grow(spacing), MAX(tl.geo + tl.cerr, real_t(spacing * 0.25)) + tl.vt_change);
+			virtual_texture->invalidate_geometry(Rect2(tc.x, tc.z, tsize, tsize).grow(spacing + MAX(cliff_relief, bank_relief)), MAX(tl.geo + tl.cerr, real_t(spacing * 0.25)) + tl.vt_change);
 			tl.vt_change = 0.0f;
 		}
 		td.mesh_key = key;
@@ -6472,6 +6472,7 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	virtual_texture->set_compress(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/compression"));
 	const bool side_pages = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/side_pages");
 	virtual_texture->set_side_pages(side_pages);
+	virtual_texture->set_side_margin(spacing + MAX(cliff_relief, bank_relief));
 	virtual_texture->set_paused(!GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads"));
 	virtual_texture->set_feedback(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/feedback"));
 	// A path traced view traces the ledges' shadows and reads no horizon: a moving sun then bakes no page again.
