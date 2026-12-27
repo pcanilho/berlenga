@@ -10548,23 +10548,24 @@ void PhysXWaterSurface3D::_update_surface_top() {
 	}
 	float crests = 0.0f;
 	double variance = 0.0;
-	const auto add = [&](const Vector<float> &p_heights) {
-		const int count = p_heights.size();
-		const float *r = p_heights.ptr();
+	const auto add = [&](const WaterOceanGrid &p_grid) {
+		const int count = p_grid.cells();
+		const float *r = p_grid.height();
 		float top = 0.0f;
 		double sum2 = 0.0;
 		for (int i = 0; i < count; i++) {
-			top = MAX(top, r[i]);
-			sum2 += r[i] * r[i];
+			const float h = r[i * WaterOceanGrid::STRIDE];
+			top = MAX(top, h);
+			sum2 += h * h;
 		}
 		crests += top;
 		variance += sum2 / MAX(count, 1);
 	};
-	bool known = !cached_ripple_height.is_empty() && !cached_ocean_height.is_empty(); // Else no bound yet.
-	add(cached_ocean_height);
+	bool known = !cached_ripple_height.is_empty() && !cached_ocean.is_empty(); // Else no bound yet.
+	add(cached_ocean);
 	for (const WaveCascade *c : extra_cascades) {
-		known = known && !c->height.is_empty();
-		add(c->height);
+		known = known && !c->grid.is_empty();
+		add(c->grid);
 	}
 	// A cliff throws part of the waves back.
 	const float waves = MIN(1.25f * crests, 5.0f * Math::sqrt((float)variance)) * (1.0f + wave_reflection);
