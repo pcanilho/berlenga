@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "as_is"}, {"name": "no_draws"}, {"name": "copy_nothing"}, {"name": "never_zero"}, {"name": "no_copies"}]
+        include: [{"name": "cull_nothing"}, {"name": "allocate_nothing"}, {"name": "no_plane_loop"}, {"name": "nothing_zero"}, {"name": "no_heaps"}]
     env:
       BUILD_RUN: "51681226800"
     steps:

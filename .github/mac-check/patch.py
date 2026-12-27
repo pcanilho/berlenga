@@ -37,6 +37,18 @@ elif variant == "never_zero":
         b += "if (n > params.capacity - state.used) {\n" + ALLOCATE.replace("\t", "")
     swap(a, b)
     swap(COPY, " bool drawn = k<state.jobs[params.job].clusters;\nVisible v=drawn?visible_clusters.data[params.visible_offset+k]:Visible(0u,0u);\n")
-elif variant != "as_is":
+elif variant == "cull_nothing":
+    swap("	if (ci >= j.cluster_count) {\n		return;", "	if (true) {\n		return;")
+elif variant == "allocate_nothing":
+    # Every draw and dispatch stays at zero.
+    swap("	for (uint i = params.job; i < params.job_end; i++) {\n		uint n = state", "	for (uint i = params.job; i < 0u; i++) {\n		uint n = state")
+elif variant == "no_plane_loop":
+    swap("p < j.plane_count; p++", "p < 5u; p++")
+elif variant == "nothing_zero":
+    # No draw without instances and no dispatch without workgroups: the mesh whole, three gathered indices, a copy that does nothing.
+    head = "	for (uint i = params.job; i < params.job_end; i++) {\n		uint n = state.jobs[i].indices;\n		state.needed += n;\n		if (n == 0u) {\n			continue; \n		}\n		if (n > params.capacity - state.used) {\n"
+    swap(head + ALLOCATE, "	for (uint i = params.job; i < params.job_end; i++) {\ncommands.data[i].whole[1] = 1u;\ncommands.data[i].draw[0] = 3u;\ncommands.data[i].draw[1] = 1u;\ncommands.data[i].dispatch[0] = 1u;\ncommands.data[i].dispatch[2] = 1u;\ncontinue;\nuint n = 0u;\n")
+    swap(COPY, "	bool drawn = false;\n	Visible v = Visible(0u, 0u);\n")
+elif variant not in ("as_is", "no_heaps"):
     sys.exit("unknown")
 open(path, "wb").write(d)
