@@ -605,3 +605,19 @@ of a new size every frame leave.
 In the same walk 5,281 of 5,286 downloads in 600 frames landed in a kept array; 56 were kept at most (32, the first limit tried, gave 78%).
 A note on such recordings: glibc tidies all its small blocks at a large `malloc()` or `free()` (`malloc_consolidate()`), so when one large request goes, that
 cost shows up under the next one. It is not saved, and Windows' heap does not have it.
+
+## The wave grids as they arrive (24 December 2026)
+
+What floats or stands in the water asks the CPU for its height, so each awake water reads its wave grids back from the GPU:
+two buffers of 256 x 256 cells for each cascade, two floats a cell. The callback took each buffer apart into two arrays
+(height and x displacement, z displacement and slope), and the water then took those. The arrays were shared between the
+solver and the water when the next readback came, so each write first copied the array it was about to overwrite. Clean call
+stacks of the valley walk (batch 8, cloud) have 4.7% of the main thread in the two callbacks and 1.6% in freeing the
+arrays, more than all the grass fields; the slope was only ever read by a test.
+
+Now the readback's own memory is the grid (`WaterOceanGrid`): held by reference, never written, read with a stride of two.
+The two floats a sample needs together, the height and the x displacement, also lie side by side. The same values reach the
+same samples; the probe that tests the solver still gets separate arrays, made when it asks.
+
+Counter: `water_grids_read` (the landscape bench's PERF_FEATURES). Test: `docs/bench/water_surface/wave_height_test.gd`; its
+HEIGHTS lines are the same on a build without this change.
