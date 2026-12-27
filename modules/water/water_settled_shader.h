@@ -23,9 +23,8 @@
 #include "scene/resources/shader.h"
 
 // A material's settled uniforms as constants. A water shader chooses at run time between features by its uniforms: the
-// ones a scene never uses still take registers and spill memory from every pixel, and a phone has few of either. Once the
-// material has been drawn for a while, each uniform that has not changed becomes a constant in a second source, for the
-// shader compiler to drop what it rules out. Drivers do the same where they can (Mesa's inlinable uniforms; Crawford and
+// ones a scene never uses still take registers and spill memory from every pixel, and a phone has few of either. Here
+// each uniform that keeps still becomes a constant in a second source, for the shader compiler to drop what it rules out. Drivers do the same where they can (Mesa's inlinable uniforms; Crawford and
 // O'Boyle, "Specialization Opportunities in Graphical Workloads", PACT 2019).
 // A uniform that changes later goes back to being one, for good. Docs: docs/ideas/water.md, "Settled uniforms".
 class WaterSettledShader {
@@ -52,6 +51,7 @@ public:
 	void clear();
 	// These stay uniforms: for good, or in a draft.
 	void leave_open(const StringName &p_name, bool p_for_good);
+	void leave_open_group(const String &p_prefix); // for good
 	// Notes the material's values. True when a constant of the source last made changed (p_first: the values to start from).
 	bool look(const Ref<ShaderMaterial> &p_material, bool p_first);
 	// The source with the uniforms that never changed as constants of the values last looked at.
