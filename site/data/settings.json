@@ -7836,6 +7836,17 @@
    "topic": ""
   },
   {
+   "name": "Gas at half resolution on phones",
+   "settings": [
+    "physics/physx_3d/flow/mobile_resolution_divisor"
+   ],
+   "note": "",
+   "what": "the Mobile renderer draws smoke and fire at half the resolution, only where they are, and keeps the edges of what stands in them.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
    "name": "Gas pushes bodies",
    "settings": [
     "PhysXFlow3D.push_bodies",

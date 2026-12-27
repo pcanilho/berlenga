@@ -220,6 +220,37 @@ grid's memory (69 MB down to 31 MB at 64 blocks); the picture is the same (at mo
 
 Considered and left out: Flow's 8-bit field formats. They hold 0 to 1, and our emitters put in smoke up to 20.
 
+### Drawing the gas (27 Dec)
+
+Measured on a Galaxy S25 at 1170 x 540: 20 to 22 ms where two smoke plumes stand close by, 8 to 11 ms with one, and about
+four times that at 2340 x 1080. So the cost is per pixel. Flow marches a ray for every pixel of the view, gas or not, with
+five depth reads each, and the Mobile renderer added a full precision copy of the frame before it and a full-screen draw
+after it.
+
+Now, on the Mobile renderer:
+
+- The gas is drawn at half the frame's resolution (`physics/physx_3d/flow/mobile_resolution_divisor`), light scattering
+  included, onto its own small texture: light added, and share of the frame let through.
+- Only the part of the view that the gas's blocks cover is drawn (each block projected and cut at the camera: one box
+  round them all held most of the view), through a projection onto that part, in steps of 16 texels so that textures are
+  seldom made anew.
+- Each low resolution texel takes the nearest or the farthest depth of the pixels it stands for, in a checkerboard, so both
+  sides of an edge have a texel nearby.
+- One draw blends it into the frame with the GPU's blend unit, over that part alone. A pixel takes the texels at its own
+  depth (joint bilateral upsampling), or else the one nearest to it in depth. The frame is no longer copied out and back.
+
+Cloud software GPU, half scale of 2340 x 1080, gas passes together: 364 to 108 ms at two plumes, 168 to 38 ms at a fire.
+The pictures differ by 50 dB, the largest differences being single pixels at a sail's lower edge. What is left is Flow's
+march (half), the scattering march (a quarter), Flow's own shading of the blocks and the blend.
+
+Sources: Cantlay, "High-Speed, Off-Screen Particles", GPU Gems 3, 2007; Kopf et al., "Joint Bilateral Upsampling", SIGGRAPH
+2007; Jansen and Bavoil, "Fast Rendering of Opacity-Mapped Particles", 2011 (nearest depth). Newest found: Mueller,
+"Smolder", SIGGRAPH 2026 (007 First Light) tried half and quarter resolution on consoles and went back to the full one, as
+its upsampling looked poor close to the camera; it says the cost follows the number of pixels. A phone can't pay that.
+Arm's clustered fog sample draws at a quarter of the resolution each way.
+
+With `heat_shimmer` on, the gas is still drawn at the frame's resolution: hot air bends all of what is behind it.
+
 ## Phone worker threads (22 Dec)
 
 A PhysX step ends when its last task does, so workers on slow cores stretch it. Unity's Android player classifies a
