@@ -13,11 +13,11 @@ jobs:
       contents: read
       actions: read
     runs-on: ${{ contains(github.ref_name, 'mac-check-intel') && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
-    timeout-minutes: 30
+    timeout-minutes: 22
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "calls_a"}, {"name": "calls_b"}, {"name": "one_a"}, {"name": "one_b"}]
+        include: [{"name": "env_1"}, {"name": "env_2"}, {"name": "env_3"}, {"name": "env_4"}]
     env:
       BUILD_RUN: "51681226800"
     steps:
