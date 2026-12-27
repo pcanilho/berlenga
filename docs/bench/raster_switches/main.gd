@@ -31,6 +31,7 @@
 #                    depth prepass that costs like the colour pass ran it for nothing (--gpu-profile shows both)
 #   --levels         MultiMeshes of meshes with levels of detail and a shadow mesh, their copies from near to far, so that
 #                    many levels are drawn at once (the default scene draws little but the finest)
+#   --shared         one material on a single mesh and on MultiMeshes with and without colours and custom data
 #   --displaced      tiles raised by a texture with mipmaps read in vertex(), single meshes and a MultiMesh
 extends Node3D
 
@@ -90,6 +91,8 @@ func _ready() -> void:
 		_displaced()
 	elif _args.has("levels"):
 		_levels()
+	elif _args.has("shared"):
+		_shared()
 	elif _args.has("changes"):
 		# What TIME animates may wait for its cascade's turn: not what this looks at.
 		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/swaying_casters_kept_from", 3)
@@ -494,6 +497,36 @@ void fragment() { ALBEDO = vec3(0.2, 0.6, 0.3); if (fract(UV.x * 24.0) < 0.3) { 
 		add_child(mmi)
 
 
+func _shared() -> void:
+	var one := _shader("""varying vec3 own;
+void vertex() { own = INSTANCE_CUSTOM.rgb; }
+void fragment() { ALBEDO = 0.6 * COLOR.rgb + 0.4 * own; }""")
+	var ground := PlaneMesh.new()
+	ground.size = Vector2(30, 30)
+	_add(ground, one, Vector3.ZERO)
+	var ball := SphereMesh.new()
+	ball.radial_segments = 24
+	ball.rings = 12
+	_add(ball, one, Vector3(0, 0.5, 2.5))
+	for row in 4:
+		var many := MultiMesh.new()
+		many.transform_format = MultiMesh.TRANSFORM_3D
+		many.use_colors = row % 2 == 1
+		many.use_custom_data = row >= 2
+		many.mesh = ball
+		many.instance_count = 7
+		for i in 7:
+			many.set_instance_transform(i, Transform3D(Basis(), Vector3(1.3 * (i - 3), 0.5, 1.0 - 1.6 * row)))
+			if many.use_colors:
+				many.set_instance_color(i, Color.from_hsv(i / 7.0, 0.7, 1.0))
+			if many.use_custom_data:
+				many.set_instance_custom_data(i, Color.from_hsv(0.5 + i / 14.0, 1.0, 1.0))
+		var balls := MultiMeshInstance3D.new()
+		balls.multimesh = many
+		balls.material_override = one
+		add_child(balls)
+
+
 func _shader(code: String) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = Shader.new()
@@ -742,6 +775,10 @@ func _place() -> void:
 	if _args.has("blades"):
 		_cam.position = Vector3(0, 4, 5)
 		_cam.rotation_degrees = Vector3(-42, 0, 0)
+		return
+	if _args.has("shared"):
+		_cam.position = Vector3(0.02 * _frame, 3.0, 7)
+		_cam.rotation_degrees = Vector3(-22, 0, 0)
 		return
 	if _args.has("displaced"):
 		_cam.position = Vector3(0.07 * _frame, 2.6, 6)
