@@ -243,6 +243,9 @@ func _move() -> void:
 
 func _next_lap() -> void:
 	print("PHONE_LAP %s done after %d s" % [_laps[_lap], (Time.get_ticks_msec() - _began) / 1000])
+	for wake in get_tree().root.find_children("*", "PhysXWaterWake3D", true, false):
+		if wake.has_method("get_step_count"):
+			print("TIMES_WAKE %s: %d rounds on the GPU by frame %d" % [wake.name, wake.call("get_step_count"), Engine.get_frames_drawn()])
 	_bring_back()
 	if _rates < 0:
 		_rates = get_viewport().vrs_mode
