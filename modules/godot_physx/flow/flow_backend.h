@@ -137,6 +137,15 @@ struct ScatterSource {
 	int layer_and_level = 0;
 	float world_min[3] = {};
 	float world_max[3] = {};
+	// grid_light_rd() only: the gas's own colour by temperature (Settings::colormap_rgb), as the last step set it.
+	float ramp[Settings::COLORMAP_POINTS][4] = {};
+	float temperature_range = 1.0f;
+	bool own_colour = false; // any of the ramp isn't black
+	bool self_shadow = false; // the gas toward the sun dims that colour: density.b, where p_offscreen made it
+	float self_shadow_least = 0.0f; // what is left of it at the least
+	float self_shadow_share = 1.0f; // of the gas's optical depth
+	float self_shadow_from = 0.0f; // the stretch toward the sun that counts, meters
+	float self_shadow_to = 0.0f;
 };
 
 // Draws a grid on RenderingDevice into Godot's frame with Flow's own ray
@@ -153,6 +162,10 @@ uint64_t grid_render_rd(Grid *p_grid, const float p_view[16], const float p_proj
 // atlas and sparse table the path tracer samples. They stay valid until
 // grid_render_rd_finish, which must follow in the same frame.
 bool grid_prepare_rd(Grid *p_grid, ScatterSource *r_source);
+// For a renderer of our own (FlowScatterRD::run() with p_draw): Flow's lighting pass where the gas has a colour that it dims
+// (p_offscreen, as above; a renderer that knows the gas toward the sun itself needs none), and r_source, but not Flow's ray
+// march. grid_render_rd_finish must follow, as above.
+bool grid_light_rd(Grid *p_grid, ScatterSource *r_source, bool p_offscreen);
 // Ends the render's Flow frame; call after the result has been copied (after
 // the last view's).
 void grid_render_rd_finish(Grid *p_grid);

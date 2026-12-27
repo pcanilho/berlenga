@@ -257,6 +257,33 @@ Sources: Cantlay, "High-Speed, Off-Screen Particles", GPU Gems 3, 2007; Kopf et 
 its upsampling looked poor close to the camera; it says the cost follows the number of pixels. A phone can't pay that.
 Arm's clustered fog sample draws at a quarter of the resolution each way.
 
+**One march (27 Dec).** The half resolution gas took two marches with the same samples: Flow's for its own colour and
+opacity, then the scattering pass for the light, blended over frames and upsampled onto the first. Now one march
+(`FlowScatterRD::run()` with `p_draw`) does all of it, straight into the gas's texture:
+
+- **Colour**: the temperature ramp, dimmed by the gas toward the sun over the stretch Flow's self-shadow counts (from one
+  step on, `shadow_steps` steps), taken from the sun's shadow map. So Flow's march toward the sun from every cell isn't run
+  either, except where no sun map is known.
+- **Light** taken anew once the gas since the last one hides 4% of the view: it costs far more than a step.
+- **Empty air** skipped by a distance map: per brick of 4 cells of the density atlas, how many bricks away the nearest gas
+  is, up to 4 (Chebyshev distance, one pass an axis). Only 9% of the pixels drawn at the two plumes held gas, and the steps
+  through empty blocks cost more than those in it. Kept until the gas steps; with several gases in view it is made for
+  each.
+- White noise and steps of 0.75 cells, as in Flow's march: gradient noise showed as a weave in the fire.
+
+| Cloud software GPU, same views | Two marches | One |
+| --- | --- | --- |
+| Two smoke plumes | 108 ms | 63 ms |
+| Fire on a tower | 38 ms | 10 ms |
+
+Against the exact picture (full resolution, scattering at full resolution, nothing blended over frames) the plumes are 53 dB
+away and the fire 43 dB, mostly softer grain and an edge a few percent darker. The two-pass picture with its blending over
+frames, the default elsewhere, is 44 dB from that exact picture at the plumes: the light at their sunlit edge lags. Not timed on
+a phone yet.
+
+Sources: Deakin and Knoll, "Accelerated Volume Rendering with Chebyshev Distance Maps", SIGGRAPH Asia 2019; lighting at a
+lower rate than density where it shows less: Mueller, "Smolder", SIGGRAPH 2026.
+
 With `heat_shimmer` on, the gas is still drawn at the frame's resolution: hot air bends all of what is behind it.
 
 ## Phone worker threads (22 Dec)

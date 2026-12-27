@@ -161,6 +161,18 @@ private:
 	};
 	MapSlot sun_slot;
 	MapSlot sky_slot;
+	RID draw_shader;
+	RID draw_pipeline;
+	RID colour_buffer; // the gas's own colour (ScatterSource::ramp), for the draw pass
+	// How far each brick of the density atlas is from gas (the draw pass skips that far), kept until the gas steps. Built in
+	// turns; the last is [1].
+	RID occupancy_shader;
+	RID occupancy_pipeline;
+	RID occupancy[2];
+	Vector3i occupancy_size;
+	uint64_t occupancy_gas = 0;
+	uint64_t occupancy_gas_steps = 0;
+	void _run_occupancy(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params);
 	RID glow_shader;
 	RID glow_pipeline;
 	RID glow_mip_shader;
@@ -208,6 +220,8 @@ public:
 	// then glow unshadowed).
 	// A texture the size of the frame for the frame behind the gas (Params::background), kept from frame to frame.
 	RID get_background_copy(RenderingDevice *p_rd, const Size2i &p_size);
-	void run(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, const Light *p_lights, int p_light_count, const RID &p_depth, const RID &p_color, const RID &p_coverage, const RID &p_shadow_atlas, const Size2i &p_size, ShadowMap *r_shadow = nullptr, GlowMap *r_glow = nullptr);
+	// p_draw: nothing drew the gas yet. One march draws it over p_color with its light: its own colour (p_source from
+	// grid_light_rd()), the light and what it lets through, with p_color's alpha times the last. p_coverage isn't read.
+	void run(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params, const Light *p_lights, int p_light_count, const RID &p_depth, const RID &p_color, const RID &p_coverage, const RID &p_shadow_atlas, const Size2i &p_size, ShadowMap *r_shadow = nullptr, GlowMap *r_glow = nullptr, bool p_draw = false);
 	void free(RenderingDevice *p_rd);
 };

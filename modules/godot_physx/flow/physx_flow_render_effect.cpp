@@ -74,7 +74,7 @@ layout(set = 0, binding = 1, rgba16f) uniform restrict image2D dst;
 layout(push_constant, std430) uniform Params {
 	ivec2 size;
 	float scale; // on rgb
-	float keep_alpha; // 1: the destination keeps its own alpha; 2: its alpha times the source's
+	float keep_alpha; // 1: the destination keeps its own alpha
 } params;
 
 void main() {
@@ -84,7 +84,7 @@ void main() {
 	}
 	vec4 c = texelFetch(src, p, 0);
 	if (params.keep_alpha > 0.5) {
-		c.a = imageLoad(dst, p).a * (params.keep_alpha > 1.5 ? c.a : 1.0);
+		c.a = imageLoad(dst, p).a;
 	}
 	imageStore(dst, p, vec4(c.rgb * params.scale, c.a));
 }
@@ -174,10 +174,19 @@ layout(push_constant, std430) uniform Params {
 layout(location = 0) out vec4 frag;
 const float SAME_SURFACE = 0.05; // of the distance
 void main() {
-	float d = texelFetch(depth_tex, ivec2(gl_FragCoord.xy), 0).r;
 	vec2 f = gl_FragCoord.xy / float(params.divisor) - vec2(params.origin) - 0.5;
 	ivec2 base = ivec2(floor(f));
 	vec2 w = f - vec2(base);
+	vec4 c[4];
+	float most = 0.0;
+	for (int k = 0; k < 4; k++) {
+		c[k] = texelFetch(low_gas, clamp(base + ivec2(k & 1, k >> 1), ivec2(0), params.size - 1), 0);
+		most = max(most, max(1.0 - c[k].a, max(c[k].r, max(c[k].g, c[k].b))));
+	}
+	if (most <= 0.0) {
+		discard; // no gas round here: most of the part
+	}
+	float d = texelFetch(depth_tex, ivec2(gl_FragCoord.xy), 0).r;
 	vec4 sum = vec4(0.0);
 	float total = 0.0;
 	vec4 closest = vec4(0.0, 0.0, 0.0, 1.0);
@@ -185,18 +194,17 @@ void main() {
 	for (int k = 0; k < 4; k++) {
 		ivec2 o = ivec2(k & 1, k >> 1);
 		ivec2 q = clamp(base + o, ivec2(0), params.size - 1);
-		vec4 c = texelFetch(low_gas, q, 0);
 		float dl = texelFetch(low_depth, q, 0).r;
 		// (Depth falls with the distance: a share of one is that share of the other.)
 		float gap = abs(dl - d) / max(max(dl, d), 1e-7);
 		if (gap < SAME_SURFACE) {
 			float weight = (o.x == 1 ? w.x : 1.0 - w.x) * (o.y == 1 ? w.y : 1.0 - w.y) + 1e-4;
-			sum += c * weight;
+			sum += c[k] * weight;
 			total += weight;
 		}
 		if (gap < closest_gap) {
 			closest_gap = gap;
-			closest = c;
+			closest = c[k];
 		}
 	}
 	vec4 gas = total > 0.0 ? sum / total : closest;
@@ -387,7 +395,7 @@ bool PhysXFlowRenderEffect::_ensure_copy_pipeline(RenderingDevice *p_rd) {
 	return true;
 }
 
-void PhysXFlowRenderEffect::copy_texture(RenderingDevice *p_rd, const RID &p_src, const RID &p_dst, const Size2i &p_size, float p_scale, AlphaMode p_alpha) {
+void PhysXFlowRenderEffect::copy_texture(RenderingDevice *p_rd, const RID &p_src, const RID &p_dst, const Size2i &p_size, float p_scale, bool p_keep_alpha) {
 	if (!_ensure_copy_pipeline(p_rd)) {
 		return;
 	}
@@ -402,7 +410,7 @@ void PhysXFlowRenderEffect::copy_texture(RenderingDevice *p_rd, const RID &p_src
 		int32_t size[2];
 		float scale;
 		float pad;
-	} push = { { p_size.x, p_size.y }, p_scale, (float)p_alpha };
+	} push = { { p_size.x, p_size.y }, p_scale, p_keep_alpha ? 1.0f : 0.0f };
 	const RD::ComputeListID list = p_rd->compute_list_begin();
 	p_rd->compute_list_bind_compute_pipeline(list, copy_pipeline);
 	p_rd->compute_list_bind_uniform_set(list, set, 0);
@@ -675,14 +683,15 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 					to_flow(y_flip * part_projection, projection_f);
 					const Projection inv_part_view_projection = (part_projection * world_to_camera).inverse();
 					for (PhysXFlow3D *flow : drawn) {
-						flow->render_rd(this, rd, view_f, projection_f, part.size, low_depth, low_gas, inv_part_view_projection, view_eye, render_data_rd != nullptr ? render_data_rd->lights : nullptr, render_data_rd != nullptr ? render_data_rd->shadow_atlas : RID(), render_data_rd != nullptr ? render_data_rd->environment : RID(), render_data_rd != nullptr ? render_data_rd->directional_light_count : 0u, scene->get_cam_transform().affine_inverse(), v == 0, v + 1 == view_count, low_behind, divisor);
+						flow->render_rd(this, rd, view_f, projection_f, part.size, low_depth, low_gas, inv_part_view_projection, view_eye, render_data_rd != nullptr ? render_data_rd->lights : nullptr, render_data_rd != nullptr ? render_data_rd->shadow_atlas : RID(), render_data_rd != nullptr ? render_data_rd->environment : RID(), render_data_rd != nullptr ? render_data_rd->directional_light_count : 0u, scene->get_cam_transform().affine_inverse(), v == 0, v + 1 == view_count, low_behind);
 					}
 					push.scale = 1.0f / luminance;
 					RENDER_TIMESTAMP("Gas blend");
 					_low_blend(rd, depth, color, push);
 					RENDER_TIMESTAMP("< Gas blend");
+					continue;
 				}
-				continue;
+				// (Its shaders or textures could not be made: at the frame's resolution, as follows.)
 			}
 			if (drawn.is_empty()) {
 				continue;
