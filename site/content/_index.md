@@ -35,7 +35,7 @@ description: "A game engine built on Godot, with Vulkan path tracing and DLSS Ra
 
 ## Features
 
-<p class="h-sub">Each feature is off or absent until you use it. A project without Berlenga nodes renders as in Godot.</p>
+<p class="h-sub">What each part does, how it works and the papers it follows. Each feature is off or absent until you use it: a project without Berlenga nodes renders as in Godot.</p>
 
 <div class="dm-cut h-cut">
 <a class="dm-p" href="path-tracing/"><span class="dm-m" style="--x:50%">{{< pic "media/home-lights.jpg" "A grid of street lamps, every one lit" "(max-width: 860px) 100vw, 40vw" >}}</span><span class="dm-t"><b>Path tracing</b><span>Vulkan path tracer with DLSS Ray Reconstruction.</span></span></a>
@@ -44,12 +44,6 @@ description: "A game engine built on Godot, with Vulkan path tracing and DLSS Ra
 <a class="dm-p" href="large-worlds/"><span class="dm-m" style="--x:30%">{{< pic "media/weather-ground-mist.jpg" "Mountains above ground mist in low sun" "(max-width: 860px) 100vw, 40vw" >}}</span><span class="dm-t"><b>Large worlds</b><span>Streaming, far stand-ins and editor tools.</span></span></a>
 <a class="dm-p" href="physx/"><span class="dm-m" style="--x:50%">{{< pic "media/physx-campfire.jpg" "A campfire at night" "(max-width: 860px) 100vw, 40vw" >}}</span><span class="dm-t"><b>PhysX</b><span>PhysX 5, Flow and Blast as nodes.</span></span></a>
 </div>
-
-## Technology
-
-<p class="h-sub">How the main systems work, with the papers they follow.</p>
-
-{{< tech-cards >}}
 
 ## Compared with Godot
 
