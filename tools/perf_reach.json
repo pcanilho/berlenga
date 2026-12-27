@@ -501,6 +501,9 @@
 	"rendering/pathtracing/curved_mirror_motion": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/custom_shader_texture_lod": {
+		"picture": "mip levels of custom shaders' textures"
+	},
 	"rendering/pathtracing/diffuse_hit_groups": {
 		"valley_pt": {
 			"rt_materials_diffuse": 1
