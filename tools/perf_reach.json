@@ -764,13 +764,13 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/sky_light_sampling_by_need": {
-		"uncounted": "1 while the sky is uneven"
+		"uncounted": "1 while the sky is uneven; hits that left the sky to their bounce: BERLENGA_PT_LEAF_COUNT prints RT_SKY_RAY_COUNT"
 	},
 	"rendering/pathtracing/sky_ray_at_end": {
 		"uncounted": "compiled into every hit shader"
 	},
 	"rendering/pathtracing/sky_ray_by_share": {
-		"uncounted": "sky rays traced of points"
+		"uncounted": "decided per hit in the shader: BERLENGA_PT_LEAF_COUNT prints RT_SKY_RAY_COUNT"
 	},
 	"rendering/pathtracing/specular_filtering": {
 		"picture": "part of the picture"
