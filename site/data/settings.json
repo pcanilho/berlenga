@@ -8017,6 +8017,17 @@
    "topic": ""
   },
   {
+   "name": "Cloth without waiting",
+   "settings": [
+    "physics/physx_3d/cloth/one_step_late"
+   ],
+   "note": "",
+   "what": "the processor takes a cloth's step in when the next begins, on by default on phones; sails and flags stay on what carries them.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
    "name": "Gas pushes bodies",
    "settings": [
     "PhysXFlow3D.push_bodies",
