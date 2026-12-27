@@ -156,7 +156,7 @@ def main():
     if double:
         out.append("- Double precision: the `-double` downloads are built with `precision=double` (Large World Coordinates). Use their export templates with their editor (they install as their own version, `.double`), and build GDExtensions for them with `precision=double`. Projects open in either.")
     if any("macOS" in r for r in rows):
-        out.append("- macOS: ad-hoc signed, not notarized. On first launch right-click Berlenga.app and choose Open, or run `xattr -cr Berlenga.app`.")
+        out.append("- macOS: ad-hoc signed, not notarized. If macOS refuses to open it, choose Open Anyway in System Settings > Privacy & Security (before macOS 15: right-click Berlenga.app and choose Open), or run `xattr -cr Berlenga.app`.")
     if exe_hashes:
         out += ["", "<details><summary>SHA-256 of the executables</summary>", "", "| File | SHA-256 |", "| --- | --- |"] + exe_hashes + ["", "</details>"]
     downloads = "\n".join(out)

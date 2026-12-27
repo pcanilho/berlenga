@@ -1605,6 +1605,7 @@ float foam_at_with(vec2 world_xz, vec4 der, vec3 disp, float fade, float shore_w
 	// White water from the live flow (its velocity texture's b), fading out at the square's edge.
 #ifdef WATER_HAS_FLOW
 	if (WF_FLOW_FOAM_LIVE) {
+		vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 		vec2 a = abs(rel / ripple_domain_size);
 		amount = max(amount, texture(flow_tex, cuv_r).b * (1.0 - smoothstep(0.44, 0.5, max(a.x, a.y))));
 	}
@@ -3067,7 +3068,14 @@ void fragment() {
 	v_wave_through = 1.0;
 	if (wave_shadows && raster_reflections && v_lip < 0.5) {
 		vec3 to_sun = -normalize(raster_sun_travel);
-		if (to_sun.y > 0.01) {
+		// Only where the sun shows on the surface: on foam and wet sand, on water that is not clear, and in the glitter,
+		// whose Beckmann lobe (water_raster_sun_light) is past exp(-7) of its peak elsewhere. Clear water's own light
+		// has its shadows already.
+		vec3 to_eye = normalize(CAMERA_POSITION_WORLD - (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
+		float nh = dot(sun_glint.xyz, normalize(to_sun + to_eye));
+		bool glitters = sun_glint.w > 0.0 && dot(sun_glint.xyz, to_sun) > 0.0 && nh > 0.0 && 1.0 - nh * nh < 7.0 * sun_a2 * nh * nh;
+		bool lit = foam * water_a + wet_a > 0.004 || dot(sun_body, vec3(1.0)) > 1e-4;
+		if (to_sun.y > 0.01 && (glitters || lit)) {
 			vec3 p0 = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 			float base_y = MODEL_MATRIX[3].y;
 			// Far enough for the ray to climb 2.5 m (a high crest's reach above a trough), at most 25 m.

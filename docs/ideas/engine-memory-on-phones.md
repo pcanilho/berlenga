@@ -67,3 +67,22 @@ The largest shares now: the shaders' code (160 MB) and, while pipelines compile,
 seconds), the landscape's heights (85), the erosion's tiles (84), the meshes' surface data (73), the terrain data maps (63).
 
 Not run on a phone.
+
+## Memory maps while pipelines compile (27 Dec 2026)
+
+A Galaxy A35 (Mali-G68) ended an app 25 seconds in, with memory to spare. Its crash report lists 65,485 memory maps and Linux
+gives a process 65,530 (`vm.max_map_count`). Nearly all were blocks of about 4 KB from the Mali compiler: Android's allocator
+(Scudo) keeps a region per block size, and once a region is full it gives every further block a map of its own. Three pipelines
+had just been refused within 11 ms, and a fourth was unrolling a loop when it got no map. A Galaxy S25 held 5,600 maps in the
+same scene.
+
+What fills the region is the working memory of several long shaders compiled side by side. Unreal's documentation says the same of
+its threads: up to 2 GB for each one that compiles, and fewer threads where that is too much
+([PSO Precaching](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine)).
+
+So on phones pipelines of big shaders are made one at a time, a mutex around the driver's call (`BigPipelineLock` in
+`rendering_device.cpp`). Big is a stage of 96 KB or more as SMOL-V: the Mobile renderer's ordinary materials have 67, a water
+surface 124 to 158, a weather sky 136. The ordinary ones still compile on every thread. `BERLENGA_BIG_PIPELINES_ONE_AT_A_TIME=1`
+does the same on a computer, and `--verbose` prints a line for each.
+
+Not run on the A35 yet.

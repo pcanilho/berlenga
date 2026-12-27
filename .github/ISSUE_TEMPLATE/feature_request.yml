@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a feature for Berlenga
+labels: [enhancement]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search [open and closed issues](https://github.com/pcanilho/berlenga/issues?q=is%3Aissue) first, in case it has been suggested before. A feature that Godot should have too is best suggested to [Godot](https://github.com/godotengine/godot-proposals).
+
+  - type: textarea
+    attributes:
+      label: What are you making, and what is in the way?
+      description: Describe the project and the problem or limitation you run into.
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: What should Berlenga do?
+      description: Describe the feature and how you would use it. Pictures, videos and links to papers or other engines help.
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Is there a way to do it today?
+      description: If a script, a shader or an addon can do part of it, say what it can't do.
