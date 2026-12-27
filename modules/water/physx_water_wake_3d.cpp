@@ -230,7 +230,8 @@ void PhysXWaterWake3D::_physics_step(double p_delta) {
 	const float speed = Vector2(vel.x, vel.z).length();
 	// Only while the hull sits in the water.
 	const float above = xf.origin.y - water->sample_height_excluding_wake(xf.origin, get_instance_id());
-	const float in_water = CLAMP(1.0f - above / MAX(beam, 0.5f), 0.0f, 1.0f);
+	// (A water that has not had its first step yet has no height: NaN.)
+	const float in_water = Math::is_finite(above) ? CLAMP(1.0f - above / MAX(beam, 0.5f), 0.0f, 1.0f) : 0.0f;
 	const float speed_frac = MIN(speed / reference_speed, 1.5f);
 	const float depth = (rest_depth + (wake_depth - rest_depth) * speed_frac) * in_water;
 
