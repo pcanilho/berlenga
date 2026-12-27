@@ -11767,6 +11767,13 @@ void VegetationField3D::_notification(int p_what) {
 					_stream_update(get_process_delta_time());
 					_draw_blocks_flush();
 				}
+				impostor_check -= get_process_delta_time();
+				if (impostor_check <= 0.0) {
+					impostor_check = 0.25;
+					if ((streaming || placed_setup_valid) && _draw_blocks_wanted() != draw_blocks_active) {
+						_draw_blocks_recommit(); // Ray traced GI was switched.
+					}
+				}
 				break;
 			}
 			slow_step.part("canopy_lands");

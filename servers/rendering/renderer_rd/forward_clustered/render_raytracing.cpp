@@ -18265,11 +18265,13 @@ void RTTlasBuilder::_enter_owner_records(const PendingMMSurface &p_pending, cons
 	const bool joins = !p_mark && p_pending.assembly_group != 0 && !p_pending.transparent && !p_pending.aggregate && !p_pending.ray_planes;
 	const RID merged = joins ? rt._shared_merged_mm_handle(p_pending.source, p_pending.surface_key) : RID();
 	const uint32_t emissive = rt.emissive_candidates.size();
+	uint32_t entered = 0;
 	for (uint32_t e = 0; e < entries; e++) {
 		const uint32_t r = listed ? owner_record_lists[p_pending.owner_first + e] : e;
 		if (_rt_mm_record_unused(owner_data + (owner.current_offset + r) * owner.stride)) {
 			continue;
 		}
+		entered++;
 		geom.instance_data_address = _push_assembly_records(p_pending, r, p_sources.instance_data);
 		const Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
 		const Transform3D prev_world = p_pending.prev_instance_transform * _rt_mm_record_transform(owner_data + (owner.prev_offset + r) * owner.stride);
@@ -18304,7 +18306,7 @@ void RTTlasBuilder::_enter_owner_records(const PendingMMSurface &p_pending, cons
 			rt.plant_parts.push_back(part);
 		}
 	}
-	_record_stats(_dirty_mark(), entries, uint32_t(MIN(uint64_t(p_geometry.primitive_count) * entries, uint64_t(UINT32_MAX))), 0);
+	_record_stats(_dirty_mark(), entered, uint32_t(MIN(uint64_t(p_geometry.primitive_count) * entered, uint64_t(UINT32_MAX))), 0);
 }
 
 // Lists the merges the kept slots' rested parts share for this frame's bakes: each once, through the surface of an entry

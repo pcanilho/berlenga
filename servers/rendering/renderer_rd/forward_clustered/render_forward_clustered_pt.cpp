@@ -2135,19 +2135,34 @@ void RenderForwardClusteredPT::_rt_gi_history_read(const PackedByteArray &p_data
 }
 
 static const char *rt_gi_trace_begin_name = "RTGI Trace Begin";
-static const String rt_gi_trace_end_name = "RTGI Trace End "; // followed by the rays launched
+static const String rt_gi_trace_end_name = "RTGI Trace End "; // followed by the rays launched and the content's first gather (rt_gi_content_change)
 
 // Rows of the gather's launch a dispatch may take, for rendering/pathtracing/max_dispatch_time_ms at the cost its last
 // measured frame had (timestamps, a few frames late). A dispatch past the system's watchdog (2 s on Windows) resets the
 // device, and a gather of one dispatch did in a scene whose rays grew slow over a few frames, each of them measured.
-// Never more rays than the device keeps in flight while the cost is unknown or has just jumped: the measure trails.
-uint32_t RenderForwardClusteredPT::_rt_gi_band_rows(const Size2i &p_extent) {
+// The path tracer's rule for what the measure can't know yet (_render_scene()): another pipeline (materials' hit groups
+// landing), a sharp change in what is traced, or a camera cut is a new, unmeasured cost, with never more rays a dispatch
+// than the device keeps in flight, until a gather made since has been timed.
+uint32_t RenderForwardClusteredPT::_rt_gi_band_rows(const Size2i &p_extent, const Transform3D &p_camera, RID p_pipeline, uint32_t p_flags) {
 	RD *rd = RD::get_singleton();
 	static const uint64_t max_rays = MAX((uint64_t)(int64_t)GLOBAL_GET("rendering/pathtracing/max_samples_per_dispatch"), (uint64_t)65536);
 	static const uint64_t first_cap = MAX(rd->limit_get(RD::LIMIT_CONCURRENT_INVOCATIONS), (uint64_t)16384);
 	const double max_dispatch_ns = MAX((double)GLOBAL_GET_CACHED(float, "rendering/pathtracing/max_dispatch_time_ms"), 1.0) * 1.0e6;
+	rt_gi_trace_count++;
+	RTTraceContent content;
+	content.primitives = raytracing->get_trace_primitives();
+	content.instances = raytracing->get_trace_instances();
+	content.camera = p_camera;
+	content.valid = true;
+	if (p_pipeline != rt_gi_content_pipeline || p_flags != rt_gi_content_flags || rt_trace_content_changed(rt_gi_content, content)) {
+		rt_gi_content_change = rt_gi_trace_count;
+		rt_gi_ns_per_ray = 0.0;
+	}
+	rt_gi_content = content;
+	rt_gi_content_pipeline = p_pipeline;
+	rt_gi_content_flags = p_flags;
+
 	uint64_t begin_ns = 0;
-	bool jumped = false;
 	const uint32_t count = rd->get_captured_timestamps_count();
 	for (uint32_t i = 0; i < count; i++) {
 		const String name = rd->get_captured_timestamp_name(i);
@@ -2156,16 +2171,14 @@ uint32_t RenderForwardClusteredPT::_rt_gi_band_rows(const Size2i &p_extent) {
 		} else if (begin_ns > 0 && name.begins_with(rt_gi_trace_end_name)) {
 			const uint64_t end_ns = rd->get_captured_timestamp_gpu_time(i);
 			const int64_t rays = name.get_slicec(' ', 3).to_int();
-			if (end_ns > begin_ns && rays > 0) {
-				const double ns = double(end_ns - begin_ns) / double(rays);
-				jumped = ns > 2.0 * rt_gi_ns_per_ray;
-				rt_gi_ns_per_ray = ns;
+			const uint64_t gathered = (uint64_t)name.get_slicec(' ', 4).to_int();
+			if (end_ns > begin_ns && rays > 0 && gathered == rt_gi_content_change) {
+				rt_gi_ns_per_ray = double(end_ns - begin_ns) / double(rays);
 			}
 			begin_ns = 0;
 		}
 	}
-	uint64_t cap = rt_gi_ns_per_ray > 0.0 ? uint64_t(MAX(max_dispatch_ns / rt_gi_ns_per_ray, 1.0)) : first_cap;
-	cap = CLAMP(jumped ? MIN(cap, first_cap) : cap, (uint64_t)4096, max_rays);
+	const uint64_t cap = CLAMP(rt_gi_ns_per_ray > 0.0 ? uint64_t(MAX(max_dispatch_ns / rt_gi_ns_per_ray, 1.0)) : first_cap, (uint64_t)4096, max_rays);
 	return (uint32_t)CLAMP(cap / (uint64_t)MAX(p_extent.x, 1), (uint64_t)1, (uint64_t)MAX(p_extent.y, 1));
 }
 
@@ -2313,7 +2326,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		const uint32_t render_word = render != full ? (uint32_t(render.x) | (uint32_t(render.y) << 16u)) : 0u;
 		uint32_t band[10] = { 0u, (uint32_t)extent.y, cutoff_bits, 0u, 0u, 0u, rate_bits, converged_rate < 1.0f ? max_frames : 0u, render_word, 0u }; // word 5: ORCA's phase, off
 		// Bands of rows, each a dispatch short enough for the system's watchdog, as the path tracer cuts its trace.
-		const uint32_t band_rows = _rt_gi_band_rows(extent);
+		const uint32_t band_rows = _rt_gi_band_rows(extent, p_render_data->scene_data->cam_transform, pipeline, flags);
 		static const bool dispatch_log = OS::get_singleton()->get_environment("BERLENGA_PT_DISPATCH_LOG") == "1";
 		if (dispatch_log) {
 			print_line(vformat("RTGI_DISPATCH frame %d: %dx%d rays, cost %.2f ns/ray, %.1f ms at that cost, %d dispatches of %d rows, flags 0x%x, instances %d, primitives %d",
@@ -2327,7 +2340,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 			rd->raytracing_list_trace_rays(list, 0, rt_shader->get_hit_sbt(flags), (uint32_t)extent.x, MIN(band_rows, (uint32_t)extent.y - y), 1);
 		}
 		rd->raytracing_list_end();
-		rd->capture_timestamp(rt_gi_trace_end_name + itos(int64_t(extent.x) * extent.y));
+		rd->capture_timestamp(rt_gi_trace_end_name + itos(int64_t(extent.x) * extent.y) + " " + itos(int64_t(rt_gi_content_change)));
 	}
 	RENDER_TIMESTAMP_MEASURED("RTGI Gather");
 	// The path tracer's barrier after its trace (phase 3's end, top of this file), which the gather lacked: the

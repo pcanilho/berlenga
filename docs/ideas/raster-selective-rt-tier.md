@@ -374,7 +374,8 @@ Now:
    to the middle of the MultiMesh's box, which the parked records stretch). Lavapipe before Mesa 27 loses other instances
    when some are inactive (`DriverWorkarounds::avoid_inactive_primitives`): there it stays in, as a point at the node.
 3. The gather is cut into bands of rows at the cost its last frames had (`rendering/pathtracing/max_dispatch_time_ms`), as
-   the path tracer cuts its trace. Slow rays then cost frames, not the device.
+   the path tracer cuts its trace. Slow rays then cost frames, not the device. The cost is timed a few frames late, so another
+   pipeline, a sharp change in what is traced or a camera cut puts it back to the small first cap at once.
 
 Counted in that view once every structure was in (`RTGI_DISPATCH`, 300 to 480 frames; the structures of a fresh view
 arrive over a few hundred frames, so an early count says nothing):
