@@ -2188,20 +2188,24 @@ void WaterSolver::configure(const Settings &p_settings) {
 }
 
 PackedFloat32Array WaterSolver::_pack_spheres() const {
+	int count = 0;
+	for (const SphereSlot &s : sphere_slots) {
+		count += int(s.enabled);
+	}
 	PackedFloat32Array out;
+	out.resize_initialized(count * SPHERE_FLOATS);
+	float *w = out.ptrw();
 	for (const SphereSlot &s : sphere_slots) {
 		if (!s.enabled) {
 			continue;
 		}
-		out.push_back(s.world_pos.x - settings.grid_center.x);
-		out.push_back(s.world_pos.z - settings.grid_center.y);
-		out.push_back(s.radius);
-		out.push_back(s.strength);
+		w[0] = s.world_pos.x - settings.grid_center.x;
+		w[1] = s.world_pos.z - settings.grid_center.y;
+		w[2] = s.radius;
+		w[3] = s.strength;
 		// Second vec4: white water churned in per second (WaterBodyContacts' Froude-gated foam).
-		out.push_back(s.foam);
-		out.push_back(0.0f);
-		out.push_back(0.0f);
-		out.push_back(0.0f);
+		w[4] = s.foam;
+		w += SPHERE_FLOATS;
 	}
 	return out;
 }
