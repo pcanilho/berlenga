@@ -500,6 +500,13 @@ bool PhysXFlow3D::_in_view(const Projection &p_inv_view_projection) {
 	return true;
 }
 
+bool PhysXFlow3D::will_draw(const RenderingDevice *p_rd, const Projection &p_inv_view_projection, bool p_only_view) {
+	if (grid == nullptr || p_rd != rd || traced_this_frame || idle.is_set()) {
+		return false;
+	}
+	return !p_only_view || _in_view(p_inv_view_projection);
+}
+
 void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view, bool p_last_view) {
 	if (grid == nullptr || p_rd != rd) {
 		return;

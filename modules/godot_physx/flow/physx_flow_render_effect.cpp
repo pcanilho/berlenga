@@ -416,6 +416,22 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 		// halved: the gas is drawn on a full-brightness RGBA16F copy then, written
 		// back after.
 		const bool direct = rd->texture_get_format(color).usage_bits & RD::TEXTURE_USAGE_STORAGE_BIT;
+		if (!direct) {
+			// Two passes over the whole frame, on phones each a trip through memory: only with gas in view.
+			bool draws = false;
+			for (PhysXFlow3D *flow : sorted) {
+				draws = draws || flow->will_draw(rd, inv_view_projection, view_count == 1);
+			}
+			if (!draws) {
+				if (v == 0) {
+					const RID backdrop = PhysXLightShaftsEffect::gas_backdrop(rd, whole);
+					if (backdrop.is_valid()) {
+						copy_texture(rd, color, backdrop, size);
+					}
+				}
+				continue;
+			}
+		}
 		RID target = color;
 		if (!direct) {
 			if (!work.is_valid() || work_size != whole) {
