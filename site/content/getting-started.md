@@ -16,11 +16,54 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 - **GDExtension API**: the files for building C++ and Rust extensions, see [C++ and Rust](#c-and-rust).
 - **Double precision** builds: for very large worlds, where single precision jitters far from the origin. Use double export templates with the double editor and build GDExtensions with `precision=double`; projects open in either.
 
+## First steps
+
+1. Unpack the editor and run it. It isn't signed: if Windows holds it back, choose More info, then Run anyway. The macOS step is above.
+2. Start a new project, or import a copy of a Godot 4 one.
+3. Select the scene's `WorldEnvironment` node and turn on `pathtracing_enabled` in its Environment ([Turn on path tracing](#turn-on-path-tracing)).
+4. Add a Berlenga node, such as `WeatherMap3D` or `Landscape3D`. The [feature pages](/) list them with their settings.
+
 ## Coming from Godot
 
 - **Projects**: Berlenga is Godot 4.8-dev. Godot 4 projects open as they would in a Godot 4.8 editor, and like any Godot upgrade the move is one-way once saved.
 - **Scripts and plugins**: GDScript, addons and GDExtensions built for Godot 4 work as in Godot 4.8. C# is not in the release builds.
 - **Look**: path tracing is off until you turn it on, so a plain project renders as in Godot. Berlenga's sky, weather, terrain, water and vegetation appear when their nodes are in the scene, and render in raster too.
+
+## Turn on path tracing
+
+Path tracing needs a Vulkan GPU with hardware ray tracing. It is set per `Environment`:
+
+- `pathtracing_enabled`: on.
+- `pathtracing_samples_per_pixel` (1) and `pathtracing_max_bounces` (3).
+- `pathtracing_denoiser`: Ray Reconstruction runs inside DLSS, so set the viewport's `scaling_3d_mode` to DLSS (`scaling_3d_scale` 1.0 gives DLAA). With any other scaling mode the path tracer runs without a denoiser.
+- `pathtracing_sky_shader_enabled`: camera rays see the sky shader exactly; needed for path-traced clouds.
+
+```gdscript
+var env := $WorldEnvironment.environment
+env.pathtracing_enabled = true
+env.pathtracing_samples_per_pixel = 1
+get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+get_viewport().scaling_3d_scale = 1.0
+```
+
+`Viewport.use_pathtracing = false` keeps a small render-to-texture viewport rasterized.
+
+## Settings
+
+Path tracer settings live under **Project Settings > Rendering > Pathtracing** (`rendering/pathtracing/...`). Each feature page names its setting or node property. [Open worlds]({{< relref "features/open-worlds" >}}) lists settings for large scenes. Every setting with its default: [Settings]({{< relref "settings" >}}).
+
+## Physics
+
+Choose `PhysX` or `Jolt Physics` in **Project Settings > Physics > 3D > Physics Engine**. See [Physics]({{< relref "features/physics" >}}).
+
+## Test scenes
+
+Small projects under [`examples`](https://github.com/pcanilho/berlenga/tree/main/examples) show how a scene is put together. Each area has a bench project under [`docs/bench`](https://github.com/pcanilho/berlenga/tree/main/docs/bench):
+
+```sh
+godot --path docs/bench/landscape
+godot --path docs/bench/open_world --gpu-profile -- --count=100000
+```
 
 ## C++ and Rust
 
@@ -71,42 +114,6 @@ Game code can be written in C++ ([godot-cpp](https://github.com/godotengine/godo
 - **DLSS**: the Streamline and DLSS classes are in every platform's API files but only work on Windows; on other platforms they give no DLSS.
 - **Precision**: single and double precision builds each have their own API files, `berlenga-gdextension-api-<version>.zip` and `berlenga-gdextension-api-double-<version>.zip`. For the double editor, build godot-cpp with `precision=double` or godot-rust with `double-precision`.
 - **After an editor update**: dump the new files and rebuild the extension.
-
-## Turn on path tracing
-
-Path tracing needs a Vulkan GPU with hardware ray tracing. It is set per `Environment`:
-
-- `pathtracing_enabled`: on.
-- `pathtracing_samples_per_pixel` (1) and `pathtracing_max_bounces` (3).
-- `pathtracing_denoiser`: Ray Reconstruction runs inside DLSS, so set the viewport's `scaling_3d_mode` to DLSS (`scaling_3d_scale` 1.0 gives DLAA). With any other scaling mode the path tracer runs without a denoiser.
-- `pathtracing_sky_shader_enabled`: camera rays see the sky shader exactly; needed for path-traced clouds.
-
-```gdscript
-var env := $WorldEnvironment.environment
-env.pathtracing_enabled = true
-env.pathtracing_samples_per_pixel = 1
-get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
-get_viewport().scaling_3d_scale = 1.0
-```
-
-`Viewport.use_pathtracing = false` keeps a small render-to-texture viewport rasterized.
-
-## Settings
-
-Path tracer settings live under **Project Settings > Rendering > Pathtracing** (`rendering/pathtracing/...`). Each feature page names its setting or node property. [Open worlds]({{< relref "features/open-worlds" >}}) lists settings for large scenes. Every setting with its default: [Settings]({{< relref "settings" >}}).
-
-## Physics
-
-Choose `PhysX` or `Jolt Physics` in **Project Settings > Physics > 3D > Physics Engine**. See [Physics]({{< relref "features/physics" >}}).
-
-## Test scenes
-
-Small projects under [`examples`](https://github.com/pcanilho/berlenga/tree/main/examples) show how a scene is put together. Each area has a bench project under [`docs/bench`](https://github.com/pcanilho/berlenga/tree/main/docs/bench):
-
-```sh
-godot --path docs/bench/landscape
-godot --path docs/bench/open_world --gpu-profile -- --count=100000
-```
 
 ## Build from source
 

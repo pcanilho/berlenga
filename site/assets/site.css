@@ -573,3 +573,20 @@ body.area-page .content{max-width:1120px;margin:0 auto}
 }
 .h-base{margin:10px 0 0;font-size:15px;color:var(--muted)}
 .h-stage .h-base{color:rgba(255,255,255,.88);text-shadow:0 1px 12px rgba(0,0,0,.45)}
+/* Phones: the comparison reads as a list, and links are easier to tap */
+@media (max-width:860px){
+  .h-table table,.h-table tbody,.h-table tr{display:block}
+  .h-table table{overflow:visible}
+  .h-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .h-table tr{padding:12px 14px;border-bottom:1px solid var(--line)}
+  .h-table tr:last-child{border-bottom:0}
+  .h-table tbody th{display:block;padding:0 0 4px;border:0}
+  .h-table td{display:grid;grid-template-columns:76px minmax(0,1fr);gap:10px;padding:2px 0;border:0}
+  .h-table td::before{content:attr(data-l);color:var(--muted);font-size:13px;line-height:1.75}
+  .h-cta .h-btns{margin-left:0}
+  .h-ref ul{gap:0}
+  .h-ref li a{display:inline-block;padding:5px 0}
+  .dl-alt{padding:6px 0}
+  .a-txt dd a,.foot a{display:inline-block;padding:5px 0;margin:-5px 0}
+}
+.content ol>li::before{display:none}

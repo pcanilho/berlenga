@@ -1,6 +1,6 @@
 {{ define "main" }}{{ $r := index hugo.Data "release" }}{{ $tag := .Params.tag }}{{ $date := "" }}
 {{ range (index hugo.Data "releases" | default slice) }}{{ if eq .tag_name $tag }}{{ $date = .published_at }}{{ end }}{{ end }}
-<article class="area">
+<article class="area" data-nosplit>
   <div class="a-head">
     <div>
       <p class="eyebrow"><a href="{{ "whats-new/" | relURL }}">Releases</a></p>

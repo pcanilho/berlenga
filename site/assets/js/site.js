@@ -244,6 +244,8 @@ function setupPair(img, probe) {
   });
 }
 document.querySelectorAll('.content img.zoomable').forEach((img) => {
+  // The home hero and release pages have no pairs, so skip loading their originals.
+  if (img.closest('.h-shot, [data-nosplit]')) return;
   // Find the split on the original frame: resized copies blur the divider.
   const go = () => {
     if (!img.dataset.full || img.naturalWidth >= +img.getAttribute('width')) { setupPair(img); return; }
@@ -471,7 +473,7 @@ document.querySelectorAll('[data-fade]').forEach(fig => {
   if (shots.length < 2) return;
   const dots = document.createElement('div'); dots.className = 'h-dots';
   fig.querySelector('.h-frame').append(dots);
-  let cur = 0, timer = null, hover = false, left = 7000, since = 0;
+  let cur = 0, timer = null, ahead = null, hover = false, left = 7000, since = 0;
   const bars = shots.map((s, i) => {
     const b = document.createElement('button'); b.type = 'button';
     b.setAttribute('aria-label', 'Show shot ' + (i + 1) + ': ' + s.dataset.area);
@@ -490,6 +492,10 @@ document.querySelectorAll('[data-fade]').forEach(fig => {
     const s = shots[i], ms = +s.dataset.ms || 7000; bars[i].style.setProperty('--ms', ms + 'ms'); cap.textContent = s.dataset.cap + ' ';
     const a = document.createElement('a'); a.href = s.dataset.href; a.textContent = s.dataset.area + ' \u2192'; cap.append(a);
     next(ms);
+    // Fetch the next clip shortly before its turn, not at page load.
+    clearTimeout(ahead);
+    const nv = shots[(i + 1) % shots.length].querySelector('video');
+    if (nv && !still) ahead = setTimeout(() => { nv.preload = 'auto'; }, Math.max(0, ms - 4000));
   }
   fig.addEventListener('mouseenter', () => { hover = true; fig.classList.add('paused'); clearTimeout(timer); left = Math.max(0, left - (Date.now() - since)); });
   fig.addEventListener('mouseleave', () => { hover = false; fig.classList.remove('paused'); next(left); });
