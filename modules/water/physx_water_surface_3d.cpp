@@ -2602,7 +2602,7 @@ void fragment() {
 	// Raindrop rings (rain_ripples(), docs/ideas/rain.md): the rain here (its share at the weather's reference
 	// ground height), its rings in the normal, its impacts finer than the pixel in the roughness. Foam damps them,
 	// as it damps the short waves.
-	if (rain_rings && v_lip < 0.5) {
+	if (rain_rings && rain_possible && v_lip < 0.5) {
 		float rr_rate = weather_rainfall_at(vec3(v_drawn_xz.x, weather_precip_phase.w, v_drawn_xz.y));
 		if (rr_rate > 0.0) {
 #if defined(RT)
@@ -3112,7 +3112,7 @@ float water_cats_paw(vec2 xz) {
 
 // The whole shader: head, the shared wind, the raster reflections (water_raster_reflections.h), tail.
 static const String &water_shader_src() {
-	static const String src = String(WATER_SHADER_SRC_HEAD) + BaseMaterial3D::get_rain_functions_code(true) + "\nuniform bool rain_rings = true;\n" + _water_wind_src() + WATER_RASTER_REFLECTIONS_GLSL + WATER_FOAM_SHARED_GLSL + WATER_SEDIMENT_GLSL + WATER_SHADER_SRC_TAIL;
+	static const String src = String(WATER_SHADER_SRC_HEAD) + BaseMaterial3D::get_rain_functions_code(true) + "\nuniform bool rain_rings = true;\nuniform bool rain_possible = true; // set by the node\n" + _water_wind_src() + WATER_RASTER_REFLECTIONS_GLSL + WATER_FOAM_SHARED_GLSL + WATER_SEDIMENT_GLSL + WATER_SHADER_SRC_TAIL;
 	return src;
 }
 
@@ -4956,7 +4956,7 @@ void PhysXWaterSurface3D::_make_breaker_material(const Ref<Shader> &p_shader) {
 	breaker_material.instantiate();
 	breaker_material->set_shader(p_shader);
 	List<PropertyInfo> uniforms;
-	water_material->get_shader()->get_shader_uniform_list(&uniforms);
+	(water_material->get_shader() == settled_shader ? general_shader : water_material->get_shader())->get_shader_uniform_list(&uniforms);
 	breaker_params.clear();
 	for (const PropertyInfo &pi : uniforms) {
 		breaker_params.push_back(pi.name);
@@ -9275,6 +9275,7 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 				_update_underwater();
 				_update_raster_reflections();
 				_update_water_clips(get_process_delta_time());
+				_update_settled(get_process_delta_time());
 				// The first step settles the shader's features; shown by the fourth frame whatever happens.
 				if (features_settling > 0 && --features_settling == 0 && mesh_instance != nullptr) {
 					mesh_instance->set_material_override(water_material);
@@ -11168,6 +11169,9 @@ bool PhysXWaterSurface3D::_water_shader_is_own() const {
 	if (water_material.is_null() || water_material->get_shader().is_null()) {
 		return false;
 	}
+	if (settled_shader.is_valid() && water_material->get_shader() == settled_shader) {
+		return true;
+	}
 	const String code = water_material->get_shader()->get_code();
 	if (code.ptr() != own_shader_code.ptr() || own_shader_features != shader_features) {
 		own_shader = code == _water_src();
@@ -11201,6 +11205,91 @@ void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
 	_variant_materials(materials);
 	for (VariantMaterial &m : materials) {
 		m.material->set_shader(water_shared_shader(m.defines + _water_src()));
+	}
+}
+
+// Watches the material's uniforms, and gives the surface a shader with those that keep still as constants. Compiled in
+// the background with the general shader on screen. The general one is back on the frame after a constant changed.
+void PhysXWaterSurface3D::_update_settled(double p_delta) {
+	constexpr double WATCH = 3.0; // s, long enough for the first bakes and readbacks to land
+	constexpr int WATCH_FRAMES = 60;
+	constexpr int MAX_RETURNS = 4; // then the scene keeps changing its water: the general shader stays
+	if (!GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/settled_uniforms") || settled_returns > MAX_RETURNS || !ShaderReplacement::is_wanted()) {
+		if (water_material.is_valid() && water_material->get_shader_parameter("rain_possible") == Variant(false)) {
+			water_material->set_shader_parameter("rain_possible", true); // no longer kept up to date
+		}
+		_settled_undo();
+		return;
+	}
+	if (features_settling > 0 || variant_replacement.is_valid() || !_water_shader_is_own()) {
+		return;
+	}
+	// No weather and no RainFall3D: no rain to look for. The rings are the longest single piece of the shader.
+	const bool rain_possible = WorldContracts::weather()->has_provider() || WorldContracts::fallback_rain > 0.0f;
+	if (water_material->get_shader_parameter("rain_possible") != Variant(rain_possible)) {
+		water_material->set_shader_parameter("rain_possible", rain_possible);
+	}
+	const Ref<Shader> now = water_material->get_shader();
+	if (now != settled_shader && now != general_shader) {
+		// A new general shader: its variant grew, or it is the first.
+		if (settled_replacement.is_valid()) {
+			settled_replacement->cancel();
+			settled_replacement.unref();
+		}
+		settled_shader.unref();
+		general_shader = now;
+		settled.read(now->get_code());
+		settled.look(water_material, true);
+		settled_wait = WATCH;
+		settled_wait_frames = WATCH_FRAMES;
+		return;
+	}
+	if (settled.look(water_material, false) && (settled_shader.is_valid() || settled_replacement.is_valid())) {
+		settled_returns++;
+		_settled_undo();
+		settled_wait = WATCH;
+		settled_wait_frames = WATCH_FRAMES;
+		return;
+	}
+	if (settled_shader.is_valid() || settled_replacement.is_valid()) {
+		return;
+	}
+	settled_wait -= p_delta;
+	if (--settled_wait_frames > 0 || settled_wait > 0.0) {
+		return;
+	}
+	const String code = settled.make();
+	Ref<Shader> shader = water_shared_shader_find(code);
+	const bool compiled = shader.is_valid();
+	if (!compiled) {
+		shader.instantiate();
+	}
+	settled_replacement.instantiate();
+	settled_replacement->add(shader, general_shader->get_rid(), compiled ? String() : code);
+	settled_replacement->start(callable_mp(this, &PhysXWaterSurface3D::_settled_ready));
+}
+
+void PhysXWaterSurface3D::_settled_ready() {
+	const Ref<ShaderReplacement> prepared = settled_replacement;
+	settled_replacement.unref();
+	if (water_material.is_null() || water_material->get_shader() != general_shader) {
+		return; // The next look starts over.
+	}
+	settled_shader = water_shared_shader_add(prepared->get_shader(0));
+	water_material->set_shader(settled_shader);
+	print_verbose(vformat("PhysXWaterSurface3D: %s draws with %d of %d uniforms as constants.", String(get_path()), settled.get_constants(), settled.get_uniforms()));
+}
+
+void PhysXWaterSurface3D::_settled_undo() {
+	if (settled_replacement.is_valid()) {
+		settled_replacement->cancel();
+		settled_replacement.unref();
+	}
+	if (settled_shader.is_valid()) {
+		if (water_material.is_valid() && water_material->get_shader() == settled_shader) {
+			water_material->set_shader(general_shader);
+		}
+		settled_shader.unref();
 	}
 }
 

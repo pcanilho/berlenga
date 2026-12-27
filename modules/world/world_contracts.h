@@ -1165,6 +1165,7 @@ public:
 
 	// The contract objects: never null.
 	static WorldWeather *weather();
+	static inline float fallback_rain = 0.0f; // mm/h a RainFall3D falls with no weather map (weather_rain_fallback)
 	static WorldWater *water();
 	static WorldGround *ground();
 	static WorldFire *fire();
