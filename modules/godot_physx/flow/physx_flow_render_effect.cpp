@@ -681,8 +681,9 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 					RENDER_TIMESTAMP("Gas blend");
 					_low_blend(rd, depth, color, push);
 					RENDER_TIMESTAMP("< Gas blend");
+					continue;
 				}
-				continue;
+				// (Its shaders or textures could not be made: at the frame's resolution, as follows.)
 			}
 			if (drawn.is_empty()) {
 				continue;
