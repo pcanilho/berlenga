@@ -2334,17 +2334,15 @@ static void _rd_memory_barrier_to_d3d12(BitField<RDD::PipelineStageBits> p_src_s
 		return;
 	}
 
-	// The stages as they are, not only those of the accesses that were named.
-	r_barrier.SyncBefore = D3D12_BARRIER_SYNC_NONE;
-	r_barrier.SyncAfter = D3D12_BARRIER_SYNC_NONE;
-	_rd_stages_to_d3d12(p_src_stages, r_barrier.SyncBefore);
-	_rd_stages_to_d3d12(p_dst_stages, r_barrier.SyncAfter);
-	if (r_barrier.SyncBefore == D3D12_BARRIER_SYNC_NONE) {
-		r_barrier.SyncBefore = D3D12_BARRIER_SYNC_ALL;
-	}
-	if (r_barrier.SyncAfter == D3D12_BARRIER_SYNC_NONE) {
-		r_barrier.SyncAfter = D3D12_BARRIER_SYNC_ALL;
-	}
+	// The stages as they are, not only those of the accesses that were named. The scope of storage clears can't go with
+	// D3D12_BARRIER_ACCESS_COMMON (the debug layer refuses it, whatever the specification's list says): all work includes it.
+	const auto any_access_scope = [](BitField<RDD::PipelineStageBits> p_stages) {
+		D3D12_BARRIER_SYNC sync = D3D12_BARRIER_SYNC_NONE;
+		_rd_stages_to_d3d12(p_stages, sync);
+		return sync == D3D12_BARRIER_SYNC_NONE || (sync & D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW) ? D3D12_BARRIER_SYNC_ALL : sync;
+	};
+	r_barrier.SyncBefore = any_access_scope(p_src_stages);
+	r_barrier.SyncAfter = any_access_scope(p_dst_stages);
 	r_barrier.AccessBefore = D3D12_BARRIER_ACCESS_COMMON;
 	r_barrier.AccessAfter = D3D12_BARRIER_ACCESS_COMMON;
 }
