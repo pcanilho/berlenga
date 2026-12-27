@@ -47,9 +47,13 @@
 #   --uncached       the lights keep no still part of their shadows (mobile/cached_shadows off), and nothing moves
 #   --out=PREFIX     stills PREFIX_<shot>.png (default user://mobile_smoke)
 #   --measure        PREFIX_report.json: times, draws, triangles and memory of each shot over the second half of its
-#                    frames, every shot between two plain ones (lit), so that heat does not count as a shot's cost.
-#                    With what each speed-up did (docs/ideas/perf-feature-audit.md), also as a PERF_FEATURES line a shot
+#                    frames, every shot between two plain ones (lit), so that heat does not count as a shot's cost
+#   --times=N        with --measure, once the stills are drawn: every shot again between two plain ones, N frames each and
+#                    without a still, whose times are steady enough to compare on a phone (rows marked timed)
 #   --heat=SECONDS   then the costly shot below for that long, one line of the report every 10 s
+#   --hints=SECONDS  then a plain shot, the costly one and that under dynamic resolution towards 30 fps (rows hints_lit,
+#                    hints_heat, hints_heat_scaled), each on, off, off, on for that long with Android's performance hints
+#                    (rows' hints), the first quarter of each not counted
 # tools/phone_test.sh exports this scene to a phone or an emulator and reads both back.
 extends Node3D
 
@@ -79,8 +83,9 @@ var _smoke_local: GPUParticles3D
 var _late_from := -1
 var _measured: Array[Dictionary] = []
 var _sample := {}
-var _features_start := {}
 var _heat_from := 0
+var _hints := true
+var _timed_from := -1 # The first of --times' shots, which only measure.
 var _attributes: CameraAttributesPractical
 var _compositor: Compositor
 var _backdrop: CanvasLayer
@@ -102,9 +107,15 @@ func _ready() -> void:
 				between.append_array(["lit", s])
 		between.append("lit")
 		_shots = between
+		if _args.has("times"):
+			_timed_from = _shots.size()
+			_shots.append_array(between)
 		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	if _args.has("heat"):
 		_shots.append("heat")
+	if _args.has("hints"):
+		_shots.append_array(["hints_lit", "hints_lit", "hints_lit", "hints_lit", "hints_heat", "hints_heat", "hints_heat", "hints_heat",
+				"hints_heat_scaled", "hints_heat_scaled", "hints_heat_scaled", "hints_heat_scaled"])
 
 	var scaled := _arg("part", _arg("native", ""))
 	if not scaled.is_empty():
@@ -123,10 +134,11 @@ func _ready() -> void:
 	_attributes.dof_blur_near_transition = 1.0
 	_attributes.dof_blur_far_distance = 7.0
 	_attributes.dof_blur_far_transition = 2.0
-	var effect: CompositorEffect = load("res://part_effect.gd").new()
-	effect.supports_dynamic_resolution = not _args.has("undeclared")
-	_compositor = Compositor.new()
-	_compositor.compositor_effects = [effect]
+	if "effect" in _shots: # (an engine from before dynamic resolution's effects can't load the script)
+		var effect: CompositorEffect = load("res://part_effect.gd").new()
+		effect.set("supports_dynamic_resolution", not _args.has("undeclared"))
+		_compositor = Compositor.new()
+		_compositor.compositor_effects = [effect]
 	for quadrant in 4: # One size, so a lamp keeps its map (and its kept layer) when the camera moves.
 		get_viewport().set_positional_shadow_atlas_quadrant_subdiv(quadrant, Viewport.SHADOW_ATLAS_QUADRANT_SUBDIV_4)
 
@@ -486,6 +498,16 @@ func _next_shot() -> void:
 		get_tree().quit()
 		return
 	var s := _shots[_shot]
+	if s.begins_with("hints"):
+		_heat_from = Time.get_ticks_msec()
+		_hints = (_shots.size() - _shot) % 4 in [0, 1]
+		ProjectSettings.set_setting("display/window/frame_pacing/android/performance_hints", _hints)
+		Engine.max_fps = 1000 if Engine.max_fps == 0 else 0 # The setting is read when this changes; both mean the screen's rate.
+		var by_time := s.ends_with("_scaled")
+		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution_target_fps", 30.0)
+		ProjectSettings.set_setting("rendering/scaling_3d/dynamic_resolution", by_time)
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_GSR if by_time else Viewport.SCALING_3D_MODE_BILINEAR
+		s = s.trim_prefix("hints_").trim_suffix("_scaled")
 	_cam.look_at_from_position(Vector3(0, 2.0, 5.5), Vector3(0, 0.6, -1.0))
 	_env.volumetric_fog_enabled = s in ["fog", "mist", "skyfog", "heat"]
 	_env.volumetric_fog_ambient_inject = 1.0 if s == "skyfog" else 0.0
@@ -540,7 +562,6 @@ func _measure() -> void:
 	var now := Time.get_ticks_usec()
 	if _sample.is_empty():
 		_sample = {frames = 0, late = 0, frame_ms = 0.0, slowest_ms = 0.0, cpu_ms = 0.0, gpu_ms = 0.0, draws = 0, shadow_draws = 0, triangles = 0, shadow_triangles = 0, last = now}
-		_features_start = RenderingServer.get_perf_feature_counters()
 		return
 	var ms := (now - int(_sample.last)) / 1000.0
 	_sample.last = now
@@ -567,26 +588,14 @@ func _end_measure(shot: String) -> void:
 	row.video_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0, 0.1)
 	row.texture_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED) / 1048576.0, 0.1)
 	row.buffer_mb = snappedf(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED) / 1048576.0, 0.1)
+	row.timed = _timed_from >= 0 and _shot >= _timed_from and not shot.begins_with("hints")
+	if shot.begins_with("hints"):
+		row.hints = _hints
 	row.heat = OS.get_thermal_state() # OS.ThermalState: 0 nominal to 3 critical, -1 unknown
 	row.seconds = snappedf(Time.get_ticks_msec() / 1000.0, 0.1)
-	row.features = _features(n)
 	_measured.append(row)
 	print("MOBILE_SMOKE measured ", JSON.stringify(row))
 	_sample = {}
-
-# What each speed-up did in the shot's last frame, the ones that count on (_total, sky_frames_) over its timed frames.
-func _features(frames: int) -> Dictionary:
-	var now := RenderingServer.get_perf_feature_counters()
-	var line := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
-	var reached := {}
-	for key: String in now:
-		var on := key.ends_with("_total") or key.begins_with("sky_frames_")
-		var value := int(now[key]) - (int(_features_start.get(key, 0)) if on else 0)
-		line.append("%s=%d" % [key, value])
-		if value != 0:
-			reached[key] = value
-	print(" ".join(line))
-	return reached
 
 func _write_report() -> void:
 	var size := get_viewport().get_visible_rect().size
@@ -620,7 +629,18 @@ func _process(_delta: float) -> void:
 		elif int(_sample.frame_ms) >= 10000:
 			_end_measure(shot)
 		return
-	if _args.has("measure") and _frame > int(_arg("frames", "24")) / 2:
+	if shot.begins_with("hints"):
+		var length := int(_arg("hints", "20").to_float() * 1000.0)
+		var passed := Time.get_ticks_msec() - _heat_from
+		if passed >= length / 4:
+			_measure()
+		if passed >= length:
+			_end_measure(shot)
+			_next_shot()
+		return
+	var timed := _timed_from >= 0 and _shot >= _timed_from
+	var frames := int(_arg("times", "240") if timed else _arg("frames", "24"))
+	if _args.has("measure") and _frame > frames / 2:
 		_measure()
 	if shot == "ranges":
 		# Casters count as moving for 90 frames after they arrive, and only still ones are kept.
@@ -637,10 +657,15 @@ func _process(_delta: float) -> void:
 	else:
 		_cam.fov = 75.0
 	RenderingServer.global_shader_parameter_set("camera_cutout", Vector4(0, 0.2, -1.0, 0.9 if shot == "hole" and _frame >= 12 else 0.0))
-	if shot == "ssao" and _frame == 12:
+	if shot == "ssao" and _frame == 12 and not timed:
 		_late_from = _draw_time_pipelines()
 		_add_late()
-	if _frame < int(_arg("frames", "24")) or (shot in ["ranges", "formsnear", "formsfar", "near", "farform"] and _frame < 134):
+	if timed:
+		if _frame >= frames:
+			_end_measure(shot)
+			_next_shot()
+		return
+	if _frame < frames or (shot in ["ranges", "formsnear", "formsfar", "near", "farform"] and _frame < 134):
 		return
 	# The still is of the frame before this one: an odd one, which keeps the far cascades of the frame before it.
 	if Engine.get_frames_drawn() % 2 == 1:
