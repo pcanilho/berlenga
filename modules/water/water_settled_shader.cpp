@@ -160,6 +160,14 @@ void WaterSettledShader::leave_open(const StringName &p_name, bool p_for_good) {
 	}
 }
 
+void WaterSettledShader::leave_open_group(const String &p_prefix) {
+	for (Uniform &u : uniforms) {
+		if (String(u.name).begins_with(p_prefix)) {
+			u.changes = true;
+		}
+	}
+}
+
 bool WaterSettledShader::look(const Ref<ShaderMaterial> &p_material, bool p_first) {
 	bool changed = false;
 	for (Uniform &u : uniforms) {

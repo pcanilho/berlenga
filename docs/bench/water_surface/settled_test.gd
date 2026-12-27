@@ -56,6 +56,20 @@ func _initialize() -> void:
 		await process_frame
 		general_drawn += int(_drawn() and not _code().contains("const float foam_crisp"))
 	_check("that one stays out", _code().contains("const float foam_crisp") and _code().contains("uniform float foam_detail_scale"))
+	# A dive: its passes are made from the same source.
+	camera.position.y = -0.7
+	var fog: ShaderMaterial
+	for i in FRAMES:
+		await process_frame
+		fog = _pass("UNDERWATER_FOG")
+		if fog:
+			break
+	_check("the underwater pass is made from the settled source", fog != null and fog.shader.code.contains("const float foam_crisp"))
+	_check("diving shows at once", bool(material.get_shader_parameter("underwater_active")))
+	material.set_shader_parameter("foam_crisp", 3.25)
+	code = await _wait("uniform float foam_crisp", "")
+	await process_frame
+	_check("a changed value reaches it too", fog != null and fog.shader.code.contains("uniform float foam_crisp") and fog.get_shader_parameter("foam_crisp") == 3.25)
 	_check("never drawn with the general shader (%d frames)" % general_drawn, general_drawn == 0)
 	_check("no shader error (%s)" % ("none" if errors.seen.is_empty() else errors.seen[0]), errors.seen.is_empty())
 	OS.remove_logger(errors)
@@ -74,11 +88,19 @@ func _drawn() -> bool:
 	return false
 
 
+func _pass(define: String) -> ShaderMaterial:
+	for child in water.get_children(true):
+		if child is MeshInstance3D and child.visible and child.material_override is ShaderMaterial:
+			if (child.material_override as ShaderMaterial).shader.code.begins_with("#define " + define):
+				return child.material_override
+	return null
+
+
 # Until the surface's shader holds this line.
-func _wait(line: String) -> String:
+func _wait(line: String, settled := "const float foam_crisp") -> String:
 	for i in FRAMES:
 		await process_frame
-		general_drawn += int(_drawn() and not _code().contains("const float foam_crisp"))
+		general_drawn += int(_drawn() and settled != "" and not _code().contains(settled))
 		if _code().contains(line):
 			break
 	return _code()

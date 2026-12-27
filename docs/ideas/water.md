@@ -4971,16 +4971,35 @@ PACT 2019). Phones' drivers cannot be relied on for it, so the node does it.
 
 **Method** (`water_settled_shader.h`, setting `physics/physx_3d/water/settled_uniforms`, on for phones).
 
-- The node watches its material's numbers and vectors. After three seconds those that never changed become constants in a
-  second source, compiled in the background (`ShaderReplacement`) with the general shader on screen.
-- One that changes after that is never a constant again: the general shader is back on the next frame, and a new second
-  source follows. After five such returns the general shader stays.
+- The node's numbers and vectors become constants of the source its shader is compiled from. The general source is never
+  compiled, unless the scene keeps changing its water: see "From the first frame" below.
 - Gusts are ruled out the same way (`weather_possible`: no weather map, no cat's paws): a fifth of the instructions left.
 - The shore waves' four lookups for a pixel (the wave, and its tangents 8 cm round it) share one call in a loop. With only
   the phase moved at the three outer points the glints at the foot of a pier went out, so the wave is looked up at each.
 - Rain is ruled out by the node (`rain_possible`): a scene with no weather map and no `RainFall3D` compiles without the
   raindrop rings, close to half of the shader's instructions on an Adreno 830 with loops written out (Mesa's ir3).
-- Colours stay uniforms (the renderer converts them), and so do textures, arrays and the lips' and underwater materials.
+- Colours stay uniforms (the renderer converts them), and so do textures and arrays.
+
+**From the first frame.** The settled shader used to follow three seconds after the general one. On a Galaxy S25's first
+start that came at second 53: the phone's driver built the general sea and its lips six times first, 7 to 13 s each, one
+after the other, and the harbour stood still for 20 s. So the general one is left out:
+
+- The surface waits undrawn, as it already did for its features, until a first settled shader is compiled. What the node
+  itself sets in its first frames stays a uniform in it (the clock, the wakes' places, the crest's threshold, the sky's
+  light, the lamps' count: measured in the ship demo). Three seconds later a last one takes in those that kept still.
+- A constant that changes becomes a uniform for good. The shader on screen stays until the one without that constant is
+  compiled, so the first change of a setting shows late by one short build and every later one at once. Going back to the
+  general shader on the next frame, as before, would now mean waiting for its compile. After eight such changes the general
+  one is compiled in the background and stays.
+- What a dive sets (`underwater_*`) is never a constant, so it shows in its own frame.
+- The lips and the underwater passes are built from the settled source too, and wait for it rather than be built twice.
+
+Other engines avoid the first-use wait by compiling ahead ([Unreal's PSO precaching](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine))
+or with ubershaders. Here the ubershader is the long build, so the scene's own short one goes first.
+
+Checked in the cloud with empty caches (ship demo, Mobile): the sea and its lips are built from four sources, all settled;
+before, five sources, three of them general. The sea is first drawn on frame 13. The surface's picture is the general
+shader's to the rounding; the lips' differs from it by as much as two frames of either do. Not timed on a phone yet.
 
 **Counts.** Ship demo, surf and foam, loops written out, Mali-G68: 640 cycles of arithmetic, 692 of load and store and 275 of
 texture as the phone runs it; 295, 296 and 108 with the constants in. Spilled bytes 586 to 418. Not timed on a phone yet.
