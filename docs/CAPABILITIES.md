@@ -82,6 +82,7 @@ in the scene.
 - **World cache** (`world/cache/enabled`): generated terrain, clouds and plants are stored and reloaded on the next launch.
 - **Geometry streaming** (`rendering/streaming/geometry_streaming`, opt-in): mesh detail loads in fixed pages into one memory pool, drawn by raster and path tracing.
 - **Software rasterizer** (`rendering/gpu_driven/software_raster`, opt-in): clusters of tiny triangles rasterized in compute.
+- **Visibility buffer shading** (`rendering/forward_clustered/visibility_resolve`, `visibility_resolve_multimesh`, opt-in): the colour pass shades each pixel once from the triangle the depth prepass recorded there.
 - **Paged leaves** (`rendering/gpu_driven/cluster_foliage_coverage_error`, opt-in): plant fields draw their leaves from streamed geometry pages.
 - **Far from the origin** (`rendering/pathtracing/relative_origin_grid`): camera-relative tracing; double precision editor and templates.
 

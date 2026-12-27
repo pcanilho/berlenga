@@ -42,10 +42,11 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Effects only where they reach** (`rendering/shading/region_gates`; `RenderingServer.shader_set_region_gate()`, `REGION_REACH0` to `REGION_REACH7` in shaders): on Forward+, effects such as snow, prints and crops are compiled out of the ground draws none of them reaches.
 - **Texture streaming** (`rendering/textures/streaming/enabled`): mip levels stream in by what is on screen, within a memory budget.
 - **Physics streaming** (`physics/physx_3d/streaming/statics_per_step`): static bodies enter over a few frames, nearest first.
-- **Geometry streaming** (`rendering/streaming/geometry_streaming`, off by default; `raster_pages`, `path_traced_pages`, `hit_streaming`, `geometry_page_cache`): mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages.
+- **Geometry streaming** (`rendering/streaming/geometry_streaming`, off by default; `raster_pages`, `path_traced_pages`, `hit_streaming`, `geometry_page_cache`, `release_mesh_buffers`): mesh detail loads in fixed pages into one memory pool as the view needs it, and the raster and path tracer draw from those pages. Meshes can give back their own GPU buffers while nothing else reads them.
 - **Mesh level streaming on Mobile** (`rendering/streaming/mesh_levels`, `mesh_level_budget_mb`, `mesh_level_cache`): the near levels of detail of heavy meshes, such as trees, wait in a file and load inside a memory budget when a view needs them.
 - **Paged leaves** (`rendering/gpu_driven/cluster_foliage_coverage_error`; with `rendering/streaming/raster_pages`): plant fields draw their leaves from streamed geometry pages, leaf cards included, and distant leaves keep their coverage.
 - **Software rasterizer** (`rendering/gpu_driven/software_raster`, off by default; `software_raster_edge_bound`, `software_raster_vertex_reuse`): clusters of tiny triangles are rasterized in compute.
+- **Visibility buffer shading** (`rendering/forward_clustered/visibility_resolve`, `visibility_resolve_multimesh`, off by default; `rendering/gpu_driven/prepass_compute_raster`): on Forward+, the depth prepass records which triangle each pixel shows, and the colour pass shades from that record once a pixel instead of drawing the triangles again; meshes and swaying plants each have their setting.
 
 ## Path tracing
 
@@ -66,6 +67,7 @@ Kilometres of world with tens of thousands of objects: streamed, drawn coarser w
 - **Hidden plants rest** (`rendering/pathtracing/coverage_rest`): plants almost wholly hidden behind others stop swaying until they show again.
 - **Compacted ray tracing structures** (`rendering/rendering_device/acceleration_structure/compaction`): static structures shrink in video memory.
 - **Structure memory by frame** (`rendering/pathtracing/blas_build_memory_budget_mb`): after a camera jump, new ray tracing geometry is built nearest first within a memory limit, and what is far appears over the next frames.
+- **Structure builds beside drawing** (`rendering/rendering_device/async_compute`, `async_compute_builds_beside_draws`): where the GPU has a second compute queue, ray tracing structures build on it while the main queue draws.
 - **Cluster ray tracing** (`rendering/pathtracing/cluster_acceleration_structures`, off by default; `cluster_lod`, `cluster_lod_pixel_error`, `cluster_lod_budget_mb`): RTX Mega Geometry cluster structures; each copy traces a cut of its mesh's cluster hierarchy at its screen error.
 - **Partitioned ray tracing structures** (`rendering/pathtracing/partitioned_tlas`, off by default; `partitioned_tlas_partition_instances`, `partitioned_tlas_zone_size`): the scene's top-level structure is split by ground area, and each frame rebuilds only the parts whose instances changed.
 - **Path traced culling** (`rendering/pathtracing/pt_only_culling`): path traced frames skip the raster-only culling work.
