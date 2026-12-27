@@ -69,7 +69,7 @@ Game code can be written in C++ ([godot-cpp](https://github.com/godotengine/godo
   ```
 
 - **DLSS**: the Streamline and DLSS classes are in every platform's API files but only work on Windows; on other platforms they give no DLSS.
-- **Precision**: release builds are single precision. For `precision=double`, build the editor with it, dump its files, and build godot-cpp with `precision=double` or godot-rust with `double-precision`.
+- **Precision**: single and double precision builds each have their own API files, `berlenga-gdextension-api-<version>.zip` and `berlenga-gdextension-api-double-<version>.zip`. For the double editor, build godot-cpp with `precision=double` or godot-rust with `double-precision`.
 - **After an editor update**: dump the new files and rebuild the extension.
 
 ## Turn on path tracing
