@@ -7,6 +7,8 @@ summary: "Android and iOS: the Mobile renderer, display, device and builds."
 
 Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. Pick Mobile in the renderer switch at the top to see every line it draws; this page gathers the ones made for phones.
 
+Phones are early support: large outdoor scenes don't run smoothly there yet, so test on your own devices. Known limits are on the [release page](../releases/0.1/).
+
 ## Rendering
 
 - **Volumetric fog on Mobile** (`rendering/environment/volumetric_fog/mobile/enabled`): the Mobile renderer draws the same froxel volumetric fog as Forward+. More on [Weather](../features/weather/#volumetric-fog-on-mobile).

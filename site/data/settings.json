@@ -5461,6 +5461,17 @@
    "topic": ""
   },
   {
+   "name": "Specialized sky passes on Mobile",
+   "settings": [
+    "rendering/environment/sky/mobile/specialized_passes"
+   ],
+   "note": "",
+   "what": "the Mobile renderer draws clouds with small versions of the sky shader made for the material's settings, compiled in the background; the image is the same.",
+   "page": "sky-and-clouds",
+   "title": "Sky and clouds",
+   "topic": ""
+  },
+  {
    "name": "Cloud shadows",
    "settings": [
     "sun_light",
