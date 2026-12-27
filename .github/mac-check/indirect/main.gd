@@ -67,7 +67,11 @@ func _make() -> void:
 	o.tex = rd.texture_create(tf, RDTextureView.new())
 	o.fb = rd.framebuffer_create([o.tex])
 	var fs := "void main() {}" if on("depth") else "layout(location=0) out vec4 c; void main() { c = vec4(1.0); }"
-	o.draw = _shader({RenderingDevice.SHADER_STAGE_VERTEX: "layout(location=0) in vec3 p; void main() { gl_Position = vec4(p, 1.0); }", RenderingDevice.SHADER_STAGE_FRAGMENT: fs})
+	o.draw = _shader({RenderingDevice.SHADER_STAGE_VERTEX: _vertex(), RenderingDevice.SHADER_STAGE_FRAGMENT: fs})
+	if on("ssbo") or on("all"):
+		var zero := PackedByteArray(); zero.resize(256)
+		o.data = rd.storage_buffer_create(256, zero)
+		o.draw_set = rd.uniform_set_create([_uniform(0, o.data)], o.draw, 0)
 	var ds := RDPipelineDepthStencilState.new()
 	var bl := RDPipelineColorBlendState.new()
 	if on("depth"):
@@ -75,6 +79,15 @@ func _make() -> void:
 	else:
 		bl.attachments.push_back(RDPipelineColorBlendStateAttachment.new())
 	o.pipe = rd.render_pipeline_create(o.draw, rd.framebuffer_get_format(o.fb), vf, RenderingDevice.RENDER_PRIMITIVE_TRIANGLES, RDPipelineRasterizationState.new(), RDPipelineMultisampleState.new(), ds, bl)
+# What the vertex stage reads: inst gl_InstanceIndex, vert gl_VertexIndex, push a push constant, ssbo a storage buffer, all of them.
+func _vertex() -> String:
+	var head := "layout(location=0) in vec3 p;"
+	var body := "vec3 q = p;"
+	if on("push") or on("all"): head += "layout(push_constant) uniform P { vec4 v; } pc;"; body += " q += pc.v.xyz;"
+	if on("inst") or on("all"): body += " q.x += float(gl_InstanceIndex);"
+	if on("vert") or on("all"): body += " q.y += gl_VertexIndex > 100 ? 1.0 : 0.0;"
+	if on("ssbo") or on("all"): head += "layout(set=0,binding=0,std430) restrict readonly buffer S { vec4 d[]; } s;"; body += " q += s.d[%s].xyz;" % ("gl_InstanceIndex" if on("all") else "0")
+	return head + " void main() { " + body + " gl_Position = vec4(q, 1.0); }"
 func _run(pipe: RID, s: RID, indirect: bool) -> void:
 	var l := rd.compute_list_begin()
 	rd.compute_list_bind_compute_pipeline(l, pipe)
@@ -92,6 +105,10 @@ func _frame() -> void:
 	rd.draw_list_bind_render_pipeline(l, o.pipe)
 	rd.draw_list_bind_vertex_array(l, o.va)
 	rd.draw_list_bind_index_array(l, o.gathered_array if on("gathered") else o.whole_array)
+	if o.has("draw_set"): rd.draw_list_bind_uniform_set(l, o.draw_set, 0)
+	if on("push") or on("all"):
+		var zero := PackedByteArray(); zero.resize(16)
+		rd.draw_list_set_push_constant(l, zero, 16)
 	if on("direct"): rd.draw_list_draw(l, true, 1)
 	else: rd.draw_list_draw_indirect(l, true, o.commands, 0, 1, 0)
 	if on("two"):
