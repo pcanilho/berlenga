@@ -137,6 +137,22 @@ render_mode cull_disabled;
 render_mode blend_mix, cull_disabled;
 #endif
 
+// The Compatibility renderer has no compute shaders, so the solver never runs there and none of its textures exist: the
+// surface draws what the CPU makes (shore waves, contact foam, the still depth). OpenGL ES 3 promises 16 textures a stage,
+// so the solver's aren't declared at all; their reads give what the empty ones held.
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY && !defined(RT)
+#define WATER_NO_SOLVER
+#define ocean_tex(m_tex, m_xz) vec4(0.0)
+#define cascade_tex(m_tex, m_domain, m_xz) vec4(0.0)
+#define solver_tex(m_tex, m_uv) vec4(0.0)
+#define solver_grid(m_tex, m_uv) vec4(0.0)
+#define ripple_height_at(m_uv) water_level
+#else
+#define solver_tex(m_tex, m_uv) texture(m_tex, m_uv)
+#define solver_grid(m_tex, m_uv) grid_bspline(m_tex, m_uv)
+#define ripple_height_at(m_uv) texture(ripple_height_tex, m_uv).r
+#endif
+
 // Feature variants (PhysXWaterSurface3D::_shader_variant()): the node compiles in only the features it has on, so a
 // feature it leaves off costs no compile time (the driver drops the code behind a constant false, as with Unity's
 // shader_feature keywords or Unreal's static switches). Each WF_ name is its uniform where the feature is compiled in
@@ -148,7 +164,7 @@ render_mode blend_mix, cull_disabled;
 #else
 #define WF_SHORE_WAVES_ENABLED false
 #endif
-#if defined(WATER_ALL_FEATURES) || defined(WATER_DETAIL)
+#if (defined(WATER_ALL_FEATURES) || defined(WATER_DETAIL)) && !defined(WATER_NO_SOLVER)
 #define WATER_HAS_DETAIL
 #define WF_DETAIL_ENABLED detail_enabled
 #define WF_DETAIL_GEOMETRY detail_geometry
@@ -165,8 +181,13 @@ render_mode blend_mix, cull_disabled;
 #if defined(WATER_ALL_FEATURES) || defined(WATER_FLOW)
 #define WATER_HAS_FLOW
 #define WF_FLOW_BAKED flow_baked
+#ifdef WATER_NO_SOLVER
+#define WF_FLOW_FOAM_LIVE false
+#define WF_FLOW_ADVECTED false
+#else
 #define WF_FLOW_FOAM_LIVE flow_foam_live
 #define WF_FLOW_ADVECTED flow_advected
+#endif
 #define WF_PLUME_ENABLED plume_enabled
 #else
 #define WF_FLOW_BAKED false
@@ -189,14 +210,20 @@ render_mode blend_mix, cull_disabled;
 #define WF_PER_PIXEL_NORMALS true
 #endif
 
+#ifndef WATER_NO_SOLVER
 uniform sampler2D ripple_height_tex : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D ocean_height_tex : hint_default_black, filter_linear, repeat_enable;
+#endif
 // Ocean chop multiplier over the ripple domain: 1 in deep water, fading to 0
 // at the waterline (set by PhysXWaterSurface3D when it has a seabed).
+#ifndef WATER_NO_SOLVER
 uniform sampler2D ocean_fade_tex : hint_default_white, filter_linear, repeat_disable;
+#endif
 // Choppy horizontal displacement (x, z) of the ocean layer; scaled by
 // choppiness (both set by PhysXWaterSurface3D).
+#ifndef WATER_NO_SOLVER
 uniform sampler2D ocean_disp_tex : hint_default_black, filter_linear, repeat_enable;
+#endif
 uniform float choppiness = 1.0;
 // The foam pass's Jacobian threshold (PhysXWaterSurface3D::foam_threshold),
 // for whitecaps where the cascades together fold the surface (very low: off).
@@ -207,7 +234,9 @@ uniform float roller_strength : hint_range(0.0, 2.0, 0.01) = 1.0;
 uniform vec2 roller_dir = vec2(0.0, 1.0); // the waves' (the wind's) direction
 // Ocean slopes and displacement derivatives (dh/dx, dh/dz, dDx/dx, dDz/dz),
 // straight from the FFT, for exact per-pixel normals and foam.
+#ifndef WATER_NO_SOLVER
 uniform sampler2D ocean_deriv_tex : hint_default_black, filter_linear, repeat_enable;
+#endif
 // true: normals and foam per pixel from ocean_deriv_tex (smooth crests at any
 // mesh density). false: per vertex, from finite differences of the displaced
 // mesh (set by PhysXWaterSurface3D::normal_mode).
@@ -220,6 +249,7 @@ uniform int wave_cascade_count = 1;
 uniform vec2 cascade_domain_1 = vec2(240.0);
 uniform vec2 cascade_domain_2 = vec2(1440.0);
 uniform vec2 cascade_domain_3 = vec2(8640.0);
+#ifndef WATER_NO_SOLVER
 uniform sampler2D cascade_height_1 : hint_default_black, filter_linear, repeat_enable;
 uniform sampler2D cascade_height_2 : hint_default_black, filter_linear, repeat_enable;
 uniform sampler2D cascade_height_3 : hint_default_black, filter_linear, repeat_enable;
@@ -232,12 +262,17 @@ uniform sampler2D cascade_deriv_3 : hint_default_black, filter_linear, repeat_en
 uniform sampler2D cascade_foam_1 : hint_default_black, filter_linear, repeat_enable;
 uniform sampler2D cascade_foam_2 : hint_default_black, filter_linear, repeat_enable;
 uniform sampler2D cascade_foam_3 : hint_default_black, filter_linear, repeat_enable;
+#endif
 // Detail waves (docs/ideas/water.md "Ocean detail"): a small tile of the short waves, for the per-pixel normal only.
 uniform bool detail_enabled = false;
+#ifndef WATER_NO_SOLVER
 uniform sampler2D detail_deriv_tex : hint_default_black, filter_linear, repeat_enable;
+#endif
 // Its height and sideways displacement, added to the geometry where the open sea mesh's step can carry them.
+#ifndef WATER_NO_SOLVER
 uniform sampler2D detail_height_tex : hint_default_black, filter_linear, repeat_enable;
 uniform sampler2D detail_disp_tex : hint_default_black, filter_linear, repeat_enable;
+#endif
 uniform bool detail_geometry = false;
 // The open sea mesh's vertex step at the camera (m) and its growth per ring (0: not that mesh).
 uniform float mesh_near_step = 0.0;
@@ -268,9 +303,11 @@ uniform float bubble_scattering : hint_range(0.0, 20.0, 0.1) = 4.0; // 1/m added
 // height) of trains 1 and 2, b = their phase gradients (k times the direction of
 // travel, world xz); omega = each train's angular frequency.
 uniform bool shore_waves_enabled = false;
+#if defined(WATER_HAS_SHORE_WAVES) || !defined(WATER_NO_SOLVER)
 uniform sampler2D shore_wave_tex_a : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D shore_wave_tex_b : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D shore_wave_tex_c : hint_default_black, filter_linear, repeat_disable;
+#endif
 uniform vec2 shore_wave_omega = vec2(0.785, 0.695);
 uniform float shore_curl = 1.0;
 #if defined(BREAKER_LIP_GPU)
@@ -297,17 +334,21 @@ uniform vec2 mesh_offset = vec2(0.0);
 // Moving wake grids (PhysXWaterWake3D), up to four: height textures and
 // their rects (xy world xz of the corner, z side length -- 0 = unused, w how
 // much the wake fades out over the shore ripple grid, 0..1).
+#ifndef WATER_NO_SOLVER
 uniform sampler2D wake_height_0 : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D wake_height_1 : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D wake_height_2 : hint_default_black, filter_linear, repeat_disable;
 uniform sampler2D wake_height_3 : hint_default_black, filter_linear, repeat_disable;
+#endif
 uniform vec4 wake_rect_0 = vec4(0.0);
 uniform vec4 wake_rect_1 = vec4(0.0);
 uniform vec4 wake_rect_2 = vec4(0.0);
 uniform vec4 wake_rect_3 = vec4(0.0);
 // White water round bodies breaking the surface (docs/ideas/water.md "White water round bodies in the water"): the
 // node's foam grid round the camera (b: foam 0..1, world-fixed) and its rect (xy corner, z side; 0 = none).
+#ifndef WATER_NO_SOLVER
 uniform sampler2D body_foam_tex : hint_default_black, filter_linear, repeat_disable;
+#endif
 uniform vec4 body_foam_rect = vec4(0.0);
 // Mean surface height (node-relative), what the ripple layer settles back to
 // past the edge of its domain when the surface is rendered further out.
@@ -344,7 +385,9 @@ uniform float pathtraced_glint_roughness : hint_range(0.0, 1.0) = 0.1;
 // Persistent whitecap foam (0..1) on the ocean grid, injected where the
 // waves fold and fading over the node's foam_persistence (set by
 // PhysXWaterSurface3D).
+#ifndef WATER_NO_SOLVER
 uniform sampler2D ocean_foam_tex : hint_default_black, filter_linear, repeat_enable;
+#endif
 // Foam albedo: fresh dense whitecaps measure about 0.5, flat across the visible (Dierssen 2019, Front. Earth Sci.
 // 7:14, stage A); sRGB 0.735 is linear 0.5 (docs/ideas/water-parameters.md).
 uniform vec4 foam_color : source_color = vec4(0.735, 0.735, 0.735, 0.95);
@@ -367,14 +410,18 @@ uniform float foam_streaks = 0.0;
 uniform vec2 foam_streak_dir = vec2(1.0, 0.0);
 // Shore foam (0..1) on the ripple grid: the foamy sheet where waves wash in
 // over the shallows (set by PhysXWaterSurface3D; needs a seabed).
+#ifndef WATER_NO_SOLVER
 uniform sampler2D shore_foam_tex : hint_default_black, filter_linear, repeat_disable;
+#endif
 // Shore foam is a thin sheet, not a whitecap: fainter, finer and lacier.
 uniform float shore_foam_strength : hint_range(0.0, 1.0) = 0.65;
 uniform float shore_foam_breakup : hint_range(0.0, 1.0) = 0.85;
 // Rock contact foam (docs/ideas/water.md "Rock contact foam"), set by PhysXWaterSurface3D from its contact map:
 // r = distance to where a body stands out of the water / 8 m, g = that face's steepness, b = wash over a rock
 // top under the surface.
+#if defined(WATER_HAS_CONTACT_FOAM) || !defined(WATER_NO_SOLVER)
 uniform sampler2D contact_foam_tex : hint_default_black, filter_linear, repeat_disable;
+#endif
 // Waves meeting cliffs and stacks (docs/ideas/water.md "Waves reflected off cliffs, sheltered behind stacks"), over the
 // contact map: reflected off steep faces up to wave_reflection (method of images), and the lee's wave-height factor in
 // the map's alpha (diffraction round the rock's edges) where wave_shelter.
@@ -406,7 +453,9 @@ uniform float shore_edge_softness : hint_range(0.0, 0.5, 0.005) = 0.08;
 uniform float swash_reach : hint_range(0.0, 1.0, 0.01) = 0.25;
 // Swash and wet sand from PhysXWaterSurface3D (swash_run_up, ...): r = how
 // high (m) above still water the last waves ran up, g = sand wetness.
+#ifndef WATER_NO_SOLVER
 uniform sampler2D swash_tex : hint_default_black, filter_linear, repeat_disable;
+#endif
 // Thickness (m) of the swash film over the sand -- just enough to stay above
 // the ground mesh.
 uniform float swash_film_thickness : hint_range(0.0, 0.2, 0.005) = 0.03;
@@ -512,7 +561,9 @@ uniform bool screen_reflections = true;
 // sun's irradiance at caustics_ref_depth under the waves over a flat surface's, scales the sun's share of the
 // bed's light. Set from PhysXWaterSurface3D (caustics_enabled); the path tracer finds its own.
 uniform bool caustics_on = false;
+#ifndef WATER_NO_SOLVER
 uniform sampler2D caustics_tex : filter_linear, repeat_disable;
+#endif
 uniform vec3 caustics_origin = vec3(0.0);
 uniform vec3 caustics_right = vec3(1.0, 0.0, 0.0);
 uniform vec3 caustics_up = vec3(0.0, 0.0, 1.0);
@@ -552,7 +603,9 @@ uniform sampler2D clear_depth : hint_depth_texture, filter_nearest, repeat_disab
 // when flow_baked). The waves and foam are carried along it with two-phase
 // flow (Vlachos 2010): two copies, each offset along the flow for one
 // flow_period and then restarted, blended so each restarts while unseen.
+#if defined(WATER_HAS_FLOW) || !defined(WATER_NO_SOLVER)
 uniform sampler2D flow_tex : hint_default_black, filter_linear, repeat_disable;
+#endif
 uniform bool flow_baked = false;
 uniform vec2 current = vec2(0.0);
 uniform float flow_period = 2.0;
@@ -560,10 +613,14 @@ uniform bool flow_foam_live = false; // flow_tex is the live velocity, with flow
 // Advected ripple coordinates over the simulated square (water_flow_offset.glsl): each phase's offset from plain
 // flow mapping after following the live flow's real paths. Phase A in rg, B in ba (m).
 uniform bool flow_advected = false;
+#ifndef WATER_NO_SOLVER
 uniform sampler2D flow_offset_tex : hint_default_black, filter_linear, repeat_disable;
+#endif
 
 // Plumes of rivers flowing in (RG m/s over the simulated square), added on top.
+#if defined(WATER_HAS_FLOW) || !defined(WATER_NO_SOLVER)
 uniform sampler2D plume_tex : hint_default_black, filter_linear, repeat_disable;
+#endif
 uniform bool plume_enabled = false;
 
 vec2 flow_at(vec2 world_xz) {
@@ -617,7 +674,7 @@ float flow_phases(vec2 world_xz, out vec2 o_a, out vec2 o_b) {
 	if (WF_FLOW_ADVECTED) {
 		vec2 rel = world_xz - grid_center;
 		vec2 a = abs(rel / ripple_domain_size);
-		vec4 d = texture(flow_offset_tex, clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0)));
+		vec4 d = solver_tex(flow_offset_tex, clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0)));
 		d *= 1.0 - smoothstep(0.46, 0.5, max(a.x, a.y));
 		o_a += d.xy;
 		o_b += d.zw;
@@ -682,6 +739,7 @@ vec4 tb_tex(sampler2D tex, vec2 uv, bool on) {
 	return s * inversesqrt(dot(w, w));
 }
 
+#ifndef WATER_NO_SOLVER
 // An ocean texture at world_xz, carried by the flow.
 vec4 ocean_tex(sampler2D tex, vec2 world_xz) {
 	vec2 o_a;
@@ -706,6 +764,7 @@ vec4 cascade_tex(sampler2D tex, vec2 domain, vec2 world_xz) {
 	}
 	return tb_tex(tex, uv - o_a / domain, tb) * w + tb_tex(tex, uv - o_b / domain, tb) * (1.0 - w);
 }
+#endif
 
 // All cascades summed (heights, displacements and their derivatives add; foam is the most of any).
 vec4 ocean_height_all_inc(vec2 world_xz) {
@@ -1047,7 +1106,12 @@ float lee_at(vec2 world_xz) {
 }
 
 float fade_r(vec2 world_xz, vec2 cuv_r) {
-	return mix(texture(ocean_fade_tex, cuv_r).r, 1.0, beyond_w(world_xz)) * lee_at(world_xz);
+#ifdef WATER_NO_SOLVER
+	float fade = texture(shore_depth_tex, cuv_r).g; // both from the CPU, in one texture
+#else
+	float fade = texture(ocean_fade_tex, cuv_r).r;
+#endif
+	return mix(fade, 1.0, beyond_w(world_xz)) * lee_at(world_xz);
 }
 
 // The ground at the terrain's own detail where it was baked (shore_ground_tex, heights relative to the surface's
@@ -1055,7 +1119,9 @@ float fade_r(vec2 world_xz, vec2 cuv_r) {
 // (a 16 m cell whose centre stood on a bar drew a whole shallow bay as dry sand).
 uniform bool shore_ground_on = false;
 uniform bool rt_full_anyhit = false; // the path tracer's any-hit runs the whole shoreline test everywhere (timing only)
+#if defined(WATER_HAS_SHORE_GROUND) || !defined(WATER_NO_SOLVER)
 uniform sampler2D shore_ground_tex : filter_linear, repeat_disable;
+#endif
 uniform vec4 shore_ground_rect = vec4(0.0, 0.0, 1.0, 1.0);
 
 float depth_r(vec2 world_xz, vec2 cuv_r) {
@@ -1085,6 +1151,9 @@ float depth_r(vec2 world_xz, vec2 cuv_r) {
 
 // All wakes at world_xz, everywhere (inside the shore ripple grid too).
 vec2 wake_sample(vec2 world_xz) {
+#ifdef WATER_NO_SOLVER
+	return vec2(0.0);
+#else
 	vec2 w = wake_one(wake_height_0, wake_rect_0, world_xz) + wake_one(wake_height_1, wake_rect_1, world_xz)
 			+ wake_one(wake_height_2, wake_rect_2, world_xz) + wake_one(wake_height_3, wake_rect_3, world_xz);
 	if (w == vec2(0.0)) {
@@ -1093,6 +1162,7 @@ vec2 wake_sample(vec2 world_xz) {
 	// Not over dry sand: the wake dies out over the last 30 cm of depth.
 	vec2 cuv_r = clamp((world_xz - grid_center) / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 	return w * smoothstep(0.0, 0.3, depth_r(world_xz, cuv_r));
+#endif
 }
 
 bool in_wake_rect(vec4 rect, vec2 world_xz) {
@@ -1364,7 +1434,7 @@ float wave_height_near(vec2 world_xz, vec2 sway, float fade, bool shore_here, Sh
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 	vec2 from_center = abs(rel / ripple_domain_size);
 	float inside = 1.0 - smoothstep(0.46, 0.5, max(from_center.x, from_center.y));
-	float h = mix(water_level, texture(ripple_height_tex, cuv_r).r, inside) + ocean_height_all(world_xz).r * fade;
+	float h = mix(water_level, ripple_height_at(cuv_r), inside) + ocean_height_all(world_xz).r * fade;
 #ifdef WATER_HAS_SHORE_WAVES
 	if (shore_here) {
 		vec4 a = texture(shore_wave_tex_a, cuv_r);
@@ -1385,7 +1455,7 @@ vec3 surface_offset(vec2 world_xz) {
 	// The ripple layer isn't periodic: past its domain, ease back to still water.
 	vec2 from_center = abs(rel / ripple_domain_size);
 	float inside = 1.0 - smoothstep(0.46, 0.5, max(from_center.x, from_center.y));
-	float ripple = mix(water_level, texture(ripple_height_tex, cuv_r).r, inside);
+	float ripple = mix(water_level, ripple_height_at(cuv_r), inside);
 	float h = ripple + ocean_height_all(world_xz).r * fade;
 	vec3 shore = shore_wave(world_xz);
 	h += shore.y;
@@ -1465,13 +1535,17 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float 
 	float dxz = disp.b;
 	const float e = 0.2;
 #ifdef WATER_SHORT_PIXEL
+#ifdef WATER_NO_SOLVER
+	vec2 r_slope = vec2(0.0);
+#else
 	vec2 r_slope = grid_bspline_slope(ripple_height_tex, cuv_r) / ripple_domain_size;
+#endif
 	float rx = r_slope.x;
 	float rz = r_slope.y;
 #else
 	vec2 du = vec2(e) / ripple_domain_size;
-	float rx = (grid_bspline(ripple_height_tex, cuv_r + vec2(du.x, 0.0)).r - grid_bspline(ripple_height_tex, cuv_r - vec2(du.x, 0.0)).r) / (2.0 * e);
-	float rz = (grid_bspline(ripple_height_tex, cuv_r + vec2(0.0, du.y)).r - grid_bspline(ripple_height_tex, cuv_r - vec2(0.0, du.y)).r) / (2.0 * e);
+	float rx = (solver_grid(ripple_height_tex, cuv_r + vec2(du.x, 0.0)).r - solver_grid(ripple_height_tex, cuv_r - vec2(du.x, 0.0)).r) / (2.0 * e);
+	float rz = (solver_grid(ripple_height_tex, cuv_r + vec2(0.0, du.y)).r - solver_grid(ripple_height_tex, cuv_r - vec2(0.0, du.y)).r) / (2.0 * e);
 #endif
 	// The ripple layer steps at the waterline (dry cells report their wet
 	// neighbours' mean), which the sun picked out as bright streaks along the
@@ -1770,7 +1844,7 @@ vec2 shore_pattern_uv(vec2 world_xz) {
 float shore_foam_at(vec2 world_xz, float footprint) {
 	vec2 q = world_xz * foam_detail_scale * 2.2 + 31.0;
 	float ns = 0.5 * foam_value_noise(q) + 0.5 * foam_value_noise(q * 2.3 - 11.0);
-	float shore = grid_bspline(shore_foam_tex, shore_pattern_uv(world_xz)).r * (1.0 - beyond_w(world_xz));
+	float shore = solver_grid(shore_foam_tex, shore_pattern_uv(world_xz)).r * (1.0 - beyond_w(world_xz));
 	float g = clamp(shore * (1.0 + shore_foam_breakup) - ns * shore_foam_breakup, 0.0, 1.0);
 	g = g * g * (3.0 - 2.0 * g);
 	if (g <= 0.0) {
@@ -1795,7 +1869,7 @@ float body_foam_at(vec2 world_xz, float footprint) {
 	if (edge <= 0.0) {
 		return 0.0;
 	}
-	float amount = min(texture(body_foam_tex, uv).b, 1.0) * smoothstep(0.0, 0.1, edge);
+	float amount = min(solver_tex(body_foam_tex, uv).b, 1.0) * smoothstep(0.0, 0.1, edge);
 	if (amount < 0.01) {
 		return 0.0;
 	}
@@ -1943,6 +2017,9 @@ vec3 uw_inscatter(float z0, vec3 d, float len) {
 // focus), faded where the bed lookup fades (the map's edge, far below the reference depth where the sun's disc blurs
 // it) and over the grid's last eighth.
 float uw_caustic_at(vec3 q, float z) {
+#ifdef WATER_NO_SOLVER
+	return 1.0;
+#else
 	if (!caustics_on || !underwater_caustic_shafts) {
 		return 1.0;
 	}
@@ -1963,6 +2040,7 @@ float uw_caustic_at(vec3 q, float z) {
 	vec2 x_in = abs(q.xz - r.xz * s - caustics_origin.xz);
 	fade *= 1.0 - smoothstep(0.875 * caustics_grid_half, caustics_grid_half, max(x_in.x, x_in.y));
 	return mix(1.0, e, fade);
+#endif
 }
 
 // uw_inscatter with the sun's shadows (docs/ideas/water.md, "Shadows in the water"): the sun's share marched
@@ -2476,7 +2554,7 @@ void fragment() {
 			} else
 #endif
 			{
-				ah_shore = shore_signal(v_rest_xz, water_time, ah_depth, grid_bspline(swash_tex, shore_pattern_uv(v_rest_xz)).r, shore_wave(v_rest_xz).y);
+				ah_shore = shore_signal(v_rest_xz, water_time, ah_depth, solver_grid(swash_tex, shore_pattern_uv(v_rest_xz)).r, shore_wave(v_rest_xz).y);
 			}
 		}
 		float ah_soft = max(shore_edge_softness, 1e-3) * mix(0.2, 1.0, smoothstep(-0.05, 0.1, ah_depth));
@@ -2818,7 +2896,7 @@ void fragment() {
 	// the edge change nothing, and are skipped (as the path tracer's any-hit does).
 	bool shallow_here = rest_depth < shore_wave_activity * (swash_reach + swash_edge_breakup) + max(0.6, 4.0 * max(shore_edge_softness, 1e-3));
 	bool at_edge = shallow_here && v_lip <= 0.5;
-	vec4 swash = shallow_here ? grid_bspline(swash_tex, shore_pattern_uv(v_rest_xz)) : vec4(0.0);
+	vec4 swash = shallow_here ? solver_grid(swash_tex, shore_pattern_uv(v_rest_xz)) : vec4(0.0);
 	float shore = v_lip > 0.5 ? 1.0 : (at_edge ? shore_signal(v_rest_xz, water_time, rest_depth, swash.r, shore_profile(shore_first, shore_first.th).x + shore_profile(shore_second, shore_second.th).x) : rest_depth);
 	// Shore foam belongs to the moving edge: full at it, thinning over the
 	// next ~0.6 m of depth, so the white sheet scallops with the edge instead
@@ -2897,7 +2975,7 @@ void fragment() {
 			vec3 l = bed_p + r * (caustics_ref_depth - z / max(-r.y, 0.05)) - caustics_origin;
 			vec2 cuv = vec2(dot(l, caustics_right), dot(l, caustics_up)) / caustics_half_extent * 0.5 + 0.5;
 			if (all(greaterThan(cuv, vec2(0.0))) && all(lessThan(cuv, vec2(1.0)))) {
-				vec2 c = texture(caustics_tex, cuv).rg;
+				vec2 c = solver_tex(caustics_tex, cuv).rg;
 				float e = c.r + (1.0 - clamp(c.g, 0.0, 1.0)); // the dry share of the texel lit evenly
 				// Faded out at the map's edge and on beds far below the reference depth, where the sun's
 				// half-degree disc blurs the real pattern away (the map holds one depth's sharpness).
@@ -3177,7 +3255,8 @@ void light() {
 // wind's scales the detail band's slopes and the roughness it hands over at distance.
 static String _water_wind_src() {
 #ifdef MODULE_WEATHER_ENABLED
-	String c = WeatherMap3D::get_wind_shader_code();
+	// The gusts roughen the detail band, which the solver makes: without it the wind's four maps aren't declared.
+	String c = "#ifndef WATER_NO_SOLVER\n" + WeatherMap3D::get_wind_shader_code();
 	c += R"(
 uniform bool cats_paws = true;
 uniform bool weather_possible = true; // set by the node
@@ -3195,6 +3274,7 @@ float water_cats_paw(vec2 xz) {
 	float u_local = length(w.xz) / max(weather_open_profile(2.0, z0), 1e-3);
 	return clamp(water_short_slope_var(u_local) / water_short_slope_var(length(m10)), 0.1, 4.0);
 }
+#endif
 )";
 	return c;
 #else
@@ -8173,6 +8253,9 @@ static Vector2 _tb_offset(int p_x, int p_y) {
 }
 
 float PhysXWaterSurface3D::_tile_blend_sample(const Vector<float> &p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const {
+	if (p_grid.is_empty()) {
+		return 0.0f; // Nothing read back yet, or no solver at all: its tile has no size either, and the height came out NaN.
+	}
 	// The finest cascade only, as the shader (the swell cascades are not blended).
 	if (!wave_tile_breakup || p_domain.x > cached_ocean_domain.x * 1.01f) {
 		return _bilinear_sample(p_grid, p_n, p_domain, p_world_x, p_world_z, true);
@@ -9802,6 +9885,34 @@ void PhysXWaterSurface3D::_update_cell_fade() {
 		fw[i] = WaterSolver::shallow_fade(cell_depth[i], shallow_fade_depth);
 	}
 	_bake_shore_waves(); // their refraction and breaking read the same depths
+	_push_still_depth();
+}
+
+// The Compatibility renderer has no solver to hold the still-water depth and the chop's fade: the material reads them from
+// one texture made here (r and g; WATER_NO_SOLVER in the shader), the values WaterSolverGPU::_rt_depth_bytes() uploads.
+void PhysXWaterSurface3D::_push_still_depth() {
+	const int n = grid_resolution;
+	if (water_material.is_null() || n <= 0 || OS::get_singleton()->get_current_rendering_method() != "gl_compatibility") {
+		return;
+	}
+	const int cells = n * n;
+	const bool per_cell = cell_depth.size() == cells;
+	Vector<uint8_t> bytes;
+	bytes.resize(cells * 2 * sizeof(float));
+	float *w = (float *)bytes.ptrw();
+	for (int i = 0; i < cells; i++) {
+		const float d = per_cell ? cell_depth[i] : depth;
+		w[i * 2 + 0] = d <= WaterSolver::WALL_DEPTH * 0.5f ? 100.0f : d;
+		w[i * 2 + 1] = WaterSolver::shallow_fade(d, shallow_fade_depth);
+	}
+	Ref<Image> image = Image::create_from_data(n, n, false, Image::FORMAT_RGF, bytes);
+	image->convert(Image::FORMAT_RGH); // OpenGL ES 3 filters half floats, not floats
+	if (still_depth_texture.is_valid() && still_depth_texture->get_width() == n) {
+		still_depth_texture->update(image);
+	} else {
+		still_depth_texture = ImageTexture::create_from_image(image);
+	}
+	water_material->set_shader_parameter("shore_depth_tex", still_depth_texture);
 }
 
 void PhysXWaterSurface3D::_configure_solver() {
@@ -10083,11 +10194,24 @@ void PhysXWaterSurface3D::_update(double p_delta) {
 		_configure_solver();
 		return;
 	}
-	if (!solver.has_device()) {
+	const bool has_device = solver.has_device();
+	if (has_device || OS::get_singleton()->get_current_rendering_method() == "gl_compatibility") {
+		_update_contact_foam();
+		_push_shore_wave_activity();
+	}
+	if (!has_device) {
+		// No solver (Compatibility, or a run without a renderer): what the CPU makes still follows the floor and the tide.
+		if (seabed_remeasure_pending) {
+			seabed_remeasure_pending = false;
+			if (seabed_from_floor) {
+				_sample_seabed();
+				_update_cell_fade();
+				_bake_flow();
+			}
+		}
+		_update_tide();
 		return;
 	}
-	_update_contact_foam();
-	_push_shore_wave_activity();
 	// (Waits for a solver still being built, whose depth textures don't exist yet.)
 	if (seabed_remeasure_pending && solver.is_available()) {
 		seabed_remeasure_pending = false;
