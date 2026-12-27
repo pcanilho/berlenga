@@ -5521,7 +5521,18 @@ RenderForwardMobile::RenderForwardMobile() {
 	// Only update these from the project setting at init time.
 	const bool root_hdr_render_target = GLOBAL_GET("rendering/viewport/hdr_2d");
 	root_pipeline_target = root_hdr_render_target ? PIPELINE_TARGET_HDR : PIPELINE_TARGET_LDR;
-	root_pipeline_data.color_passes = _pipeline_color_pass(true, root_pipeline_target, PIPELINE_VRS_NONE);
+	// Its rate image, as RenderSceneBuffersRD::configure() will give it one (the editor's root draws no 3D of its own).
+	const RSE::ViewportVRSMode root_vrs_mode = Engine::get_singleton()->is_editor_hint() ? RSE::VIEWPORT_VRS_DISABLED : RSE::ViewportVRSMode(int(GLOBAL_GET("rendering/vrs/mode")));
+	PipelineVRS root_pipeline_vrs = PIPELINE_VRS_NONE;
+	if (root_vrs_mode == RSE::VIEWPORT_VRS_ADAPTIVE) {
+		if (is_vrs_supported() && RendererRD::VRS::is_adaptive_supported()) {
+			const bool resolves_depth = global_pipeline_data_required.texture_samples != RD::TEXTURE_SAMPLES_1 && RD::get_singleton()->has_feature(RD::SUPPORTS_FRAMEBUFFER_DEPTH_RESOLVE);
+			root_pipeline_vrs = resolves_depth ? PIPELINE_VRS_DEPTH_RESOLVE : PIPELINE_VRS;
+		}
+	} else if (root_vrs_mode != RSE::VIEWPORT_VRS_DISABLED && is_vrs_supported()) {
+		root_pipeline_vrs = PIPELINE_VRS;
+	}
+	root_pipeline_data.color_passes = _pipeline_color_pass(true, root_pipeline_target, root_pipeline_vrs);
 
 	_mm_cull_init();
 	// Heavy meshes in a fixed budget (docs/ideas/mobile-mesh-streaming.md). The editor edits and bakes them whole.

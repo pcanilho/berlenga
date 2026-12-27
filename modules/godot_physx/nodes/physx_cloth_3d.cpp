@@ -511,10 +511,10 @@ void PhysXCloth3D::_step(double p_delta) {
 	}
 }
 
-// What the cloth hangs from: its anchor, else its own node.
+// Where the anchor its pinned points follow is. A cloth without one lives in the world, and nothing carries it.
 Transform3D PhysXCloth3D::_get_carrier() const {
 	const Node3D *anchor = pinned_index_cache.is_empty() ? nullptr : Object::cast_to<Node3D>(get_node_or_null(anchor_path));
-	return anchor != nullptr ? anchor->get_global_transform() : get_global_transform();
+	return anchor != nullptr ? anchor->get_global_transform() : Transform3D();
 }
 
 void PhysXCloth3D::_solver_task(void *p_cloth) {
