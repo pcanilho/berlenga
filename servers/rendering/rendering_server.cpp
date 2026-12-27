@@ -3947,6 +3947,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/environment/sky/skip_hidden", true);
 	GLOBAL_DEF("rendering/environment/sky/alternate_frames", true);
 	GLOBAL_DEF("rendering/environment/sky/specialized_compute", true);
+	GLOBAL_DEF("rendering/environment/sky/mobile/specialized_passes", true);
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2I, "rendering/environment/sky/far_panorama_size", PROPERTY_HINT_NONE, "suffix:px"), Vector2i(4096, 640));
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2, "rendering/environment/sky/far_panorama_elevation", PROPERTY_HINT_NONE, "suffix:°"), Vector2(-10.0, 35.0));
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/far_panorama_frames", PROPERTY_HINT_RANGE, "1,1024,1"), 64);
