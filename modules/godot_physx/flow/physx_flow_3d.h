@@ -521,6 +521,8 @@ public:
 	// Under path tracing, before the trace (render thread): prepares the grid and publishes it to the
 	// path tracer (RTVolumes). render_rd then only ends the Flow frame.
 	bool prepare_traced();
+	// Whether render_rd() has gas to draw in this view.
+	bool will_draw(const RenderingDevice *p_rd, const Projection &p_inv_view_projection, bool p_only_view);
 	void render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view = true, bool p_last_view = true);
 
 	PackedStringArray get_configuration_warnings() const override;
