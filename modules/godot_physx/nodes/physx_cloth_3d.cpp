@@ -303,7 +303,8 @@ static float _eddy_noise(const Vector3 &p_p, uint32_t p_seed) {
 // turbulence), at two scales near the size of a sheet, push its parts differently so it ripples and billows instead
 // of tilting as a plane. Gusts near the ground are about 0.3 to 0.5 of the mean speed (turbulence intensity), most of
 // it along the wind.
-void PhysXCloth3D::_eddy_air(const Vector3 &p_wind) {
+void PhysXCloth3D::_plan_eddies(const Vector3 &p_wind) {
+	task.eddies = 0.0f;
 	const bool has_flow = !flow_path.is_empty();
 	const float speed = p_wind.length();
 	if (has_flow || wind_turbulence <= 0.0f || speed < 0.05f) {
@@ -316,15 +317,22 @@ void PhysXCloth3D::_eddy_air(const Vector3 &p_wind) {
 		return;
 	}
 	eddies_on = true;
+	task.eddies = speed * wind_turbulence * 0.6f;
+	task.eddy_time = (float)wind_time;
+}
+
+// The air the planned eddies blow at each point: on the worker, ahead of the solver (six noises a point, on the main thread
+// a third of what a sheet in the wind cost it).
+void PhysXCloth3D::_eddy_air() {
 	const LocalVector<Vector3> &pos = solver.get_positions();
 	LocalVector<Vector3> air;
 	air.resize(pos.size());
-	const Vector3 drift = p_wind * (float)wind_time;
-	const float amp = speed * wind_turbulence * 0.6f;
+	const Vector3 drift = task.wind * task.eddy_time;
+	const float amp = task.eddies;
 	for (uint32_t i = 0; i < pos.size(); i++) {
 		const Vector3 q = pos[i] - drift;
 		const Vector3 q1 = q / 1.2f;
-		const Vector3 q2 = q / 0.45f + Vector3(0.0f, 0.0f, (float)wind_time * 0.7f);
+		const Vector3 q2 = q / 0.45f + Vector3(0.0f, 0.0f, task.eddy_time * 0.7f);
 		air[i] = Vector3(_eddy_noise(q1, 1u) + 0.5f * _eddy_noise(q2, 4u),
 						 0.6f * (_eddy_noise(q1, 2u) + 0.5f * _eddy_noise(q2, 5u)),
 						 _eddy_noise(q1, 3u) + 0.5f * _eddy_noise(q2, 6u)) *
@@ -486,7 +494,7 @@ void PhysXCloth3D::_step(double p_delta) {
 		solver.settings.water_height = -1.0e9f;
 		solver.settings.water_drag = 0.0f;
 	}
-	_eddy_air(wind_now);
+	_plan_eddies(wind_now);
 	task.collide = collision_enabled;
 	if (task.collide) {
 		pre_step_positions = solver.get_positions();
@@ -500,6 +508,9 @@ void PhysXCloth3D::_step(double p_delta) {
 
 void PhysXCloth3D::_solver_task(void *p_cloth) {
 	PhysXCloth3D *cloth = static_cast<PhysXCloth3D *>(p_cloth);
+	if (cloth->task.eddies > 0.0f) {
+		cloth->_eddy_air();
+	}
 	cloth->task.torn = cloth->solver.step(cloth->task.delta, cloth->task.gravity, cloth->task.wind);
 }
 

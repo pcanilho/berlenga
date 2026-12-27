@@ -89,7 +89,8 @@ private:
 	NodePath flow_path;
 	LocalVector<Vector3> flow_prev_positions; // world, last step, for the cloth's own velocity
 	void _couple_flow(double p_delta);
-	void _eddy_air(const Vector3 &p_wind); // wind_turbulence's eddies across the cloth, when no Flow gas drives it
+	void _plan_eddies(const Vector3 &p_wind); // wind_turbulence's eddies across the cloth, when no Flow gas drives it
+	void _eddy_air();
 	bool eddies_on = false;
 	float drag = 1.0;
 	float lift = 0.2;
@@ -137,6 +138,8 @@ private:
 		float delta = 0.0f;
 		Vector3 gravity;
 		Vector3 wind;
+		float eddies = 0.0f; // the eddies' speed (m/s), 0 = none
+		float eddy_time = 0.0f;
 		int torn = 0;
 		bool collide = false; // as it was when the step began: a script may switch it while the solver runs
 	} task;
