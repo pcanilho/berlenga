@@ -34,9 +34,9 @@
     </div>
   </section>
   {{ end }}
-  <div class="x-more a-boxes">
+  {{ if partial "published.html" .Params.needs }}<div class="x-more a-boxes">
     <div class="a-box"><h2>On a computer</h2><ol>{{ range .Params.computer }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>
     <div class="a-box"><h2>On your own phone</h2><ol>{{ range .Params.phone }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>
-  </div>
+  </div>{{ end }}
 </article>
 {{ end }}

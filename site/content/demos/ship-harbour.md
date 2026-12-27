@@ -20,8 +20,11 @@ lap:
   - {t: "Fire lights the surf", v: "lap-beacon", x: 60, text: "Fire and smoke are simulated on top of the beacon, and the swell curls over and breaks on the beach.", u: "features/water/", l: "Water", alt: "The ship passes a burning beacon over curling surf"}
 spec:
   - {k: "Renderer", v: "[Mobile](/mobile/)"}
+  - {k: "Needs", v: "Berlenga 0.1 or later"}
   - {k: "Runs on", v: "Android, iOS, Windows, Linux and macOS on Apple silicon"}
   - {k: "Shows", v: "[Physics](/features/physics/): cloth, destruction, soft bodies, vehicles, smoke, fire, liquid and sand. [Hair](/features/hair/), and [water](/features/water/) with breaking surf."}
+# The steps show once this version is out.
+needs: "v0.1.0"
 computer:
   - "[Download](/getting-started/#download) the editor."
   - "Get the source code: [Code > Download ZIP](https://github.com/pcanilho/berlenga), or clone it."
