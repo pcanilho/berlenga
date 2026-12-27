@@ -1613,6 +1613,9 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		// opaque pass. The opaque pass then loads that depth, so it can't share the post-process subpass's buffers.
 		// The screen-space sun shadows read the same prepass.
 		using_ssao = _ssao_wanted(p_render_data) && (!use_msaa || supports_depth_resolve);
+		if (use_msaa && !supports_depth_resolve && (_ssao_wanted(p_render_data) || (scene_state.used_sss && sss_settings.quality != RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED))) {
+			WARN_PRINT_ONCE("This GPU can't resolve multisampled depth in a render pass, so with 3D MSAA the Mobile renderer leaves out screen-space ambient occlusion and subsurface scattering. Turn 3D MSAA off to have them.");
+		}
 		using_screen_space_shadows = !use_msaa && _screen_space_shadows_wanted(p_render_data, using_ssao); // Not under MSAA, as in Forward+.
 		if (using_ssao || using_screen_space_shadows) {
 			using_subpass_post_process = false;

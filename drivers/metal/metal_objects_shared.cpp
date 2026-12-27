@@ -572,6 +572,10 @@ MTLFmtCaps MDSubpass::getRequiredFmtCapsForAttachmentAt(uint32_t p_index) const 
 		flags::set(caps, kMTLFmtCapsDSAtt);
 	}
 
+	if (depth_resolve_reference.attachment == p_index) {
+		flags::set(caps, kMTLFmtCapsResolve);
+	}
+
 	return caps;
 }
 
