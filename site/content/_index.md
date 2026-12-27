@@ -7,6 +7,7 @@ description: "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstructio
 <div>
 <h1><span>Berlenga</span></h1>
 <p class="h-lead">A Godot 4 fork with path tracing, procedural natural worlds and a linked weather simulation.</p>
+{{< release-line >}}
 </div>
 <div class="h-btns"><a class="btn primary" href="getting-started/#download" data-dl-hero>Download</a><a class="btn" href="getting-started/">Getting started</a><a class="btn" href="https://github.com/pcanilho/berlenga">Source</a></div>
 </section>

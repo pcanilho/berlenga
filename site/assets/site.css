@@ -538,3 +538,11 @@ body.area-page .content{max-width:1120px;margin:0 auto}
 .a-rtab table{display:table}
 .pf-side{display:none}
 @media (max-width:1100px){.pf-side{display:block}.pf-side .pf{display:flex;flex-wrap:wrap;border-radius:14px;margin:0 0 8px}}
+
+/* Release line on the home page, release pages */
+.h-rel{margin:12px 0 0;font-size:15px}
+.h-rel a{color:var(--muted)}
+.h-rel a:hover{color:var(--text)}
+.h-rel b{color:var(--text);font-weight:650;margin-right:6px}
+.a-head .h-btns{margin-top:18px}
+.a-dl{margin-top:48px}
