@@ -838,6 +838,15 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 			}
 		}
 		front_prev = dz <= 0.0;
+		// A ray that comes to the end of its range inside the picture has reached the pixel that shows its own direction. A
+		// hill or a wood drawn there covers the sky it would mirror, though the ray met it out of sight (behind a trunk, a
+		// ridge or a crown), so the mirror holds what is drawn there.
+		if (i == N - 1 && u_end >= 1.0 && dz > 0.0 && MAX_D >= 1000.0) {
+			vec2 e = min(uv, 1.0 - uv);
+			r_fade = smoothstep(0.0, 0.06, min(e.x, e.y));
+			r_seen = textureLod(p_screen, uv, 0.0).rgb * p_exposure;
+			return true;
+		}
 		t_prev = t;
 	}
 	return false;
