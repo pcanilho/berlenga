@@ -935,7 +935,11 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		}
 		const Vector3i p = _key_side_page(p_key);
 		const double lat = p.x * ps - b, y = p.y * ps - b, slab = p.z * ps - b;
-		return AABB(side < 2 ? Vector3(slab, y, lat) : Vector3(lat, y, slab), Vector3(SLOT * t, SLOT * t, SLOT * t));
+		AABB box(side < 2 ? Vector3(slab, y, lat) : Vector3(lat, y, slab), Vector3(SLOT * t, SLOT * t, SLOT * t));
+		const int axis = side < 2 ? 0 : 2;
+		box.position[axis] -= side_margin;
+		box.size[axis] += 2.0 * side_margin;
+		return box;
 	};
 
 	// How the camera moved a frame, averaged over some ten; a cut is no motion.
@@ -1586,7 +1590,10 @@ void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const
 			const real_t size = box.size.y;
 			cam.origin = box.get_center() + back * (size * 0.5);
 			const real_t half = size * 0.5;
-			proj.set_orthogonal(-half, half, -half, half, 0.0, size);
+			// The box is deeper than the slab by the margin on each side (set_side_margin): what lies there shows only
+			// where the slab holds nothing (the bake pass's bake_margin_depth()).
+			const real_t margin = MAX(((side < 2 ? box.size.x : box.size.z) - size) * 0.5, 0.0);
+			proj.set_orthogonal(-half, half, -half, half, -margin, size + margin);
 		}
 		rs->scenario_bake_material(p_scenario, p_material, box, cam, proj, rd_fb, Rect2i(0, 0, SLOT, SLOT));
 		// Debug: TERRAIN_VT_DUMP=<dir> writes the first side pages' bake layers 0 and 3 as PNGs.

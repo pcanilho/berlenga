@@ -613,6 +613,25 @@ So the lever is fewer such pixels. Most of them (0.6 to 0.7%) reported another f
 The largest of those changes are single black pixels of the blend that are gone. Not timed on a graphics card yet: by the
 figure above the valley's 0.6 to 0.7% would be worth about 3 ms, if they are of these two kinds there too.
 
+### Flat and smeared patches on near rock (27 Dec)
+
+Seen in the valley with the camera a few metres from a cliff: patches with curved, sharp edges, one flat colour path traced and
+long smears in raster. There the pixel's side page was held but empty, so it read the page from above, whose texels stretch down a
+steep face; path traced only a coarse one was held, one colour across the patch.
+
+Why empty: a page of the finest level is a slab 25 cm deep. The patch round a character follows the cliff relief every few
+centimetres, while the pages are baked from the landscape's mesh, whose vertices are a metre apart and whose relief moves up to
+80 cm. Where the two lie in different slabs, the pixel's own slab holds nothing. With the patch left out every such pixel was gone.
+
+Built: a side page's bake also takes what lies up to a grid cell and the relief's height outside its slab, on both sides, and shows
+it only where the slab itself is empty, the nearest first. One draw does it: the camera's near plane goes behind it, and the bake
+pass turns the depth of what is in front of the slab round (`bake_margin_depth()` in `scene_data_inc.glsl`). That depth is never
+nearer than the surface's own (`depth_less`), so hidden fragments are still thrown away before they are shaded. The pixel then
+reads a page of another depth, as `always_pages` already does: its colour, with the relief's own normal.
+
+Left out: asking for the neighbouring slab's page. It costs a second page and a search in every such pixel, and nobody asks for
+that page until the empty one has been read.
+
 ### Do the pages look right in the valley? (23 Dec)
 
 With the cache covering the view the valley's far cliffs changed: dark ledge lines and thin green bands where the blend
