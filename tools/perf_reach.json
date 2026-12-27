@@ -233,10 +233,13 @@
 	},
 	"rendering/gpu_driven/multimesh_joined_draws": {
 		"meadow_raster": {
+			"cull_level_draws_joined": 2000
+		},
+		"valley_floor": {
 			"cull_level_draws_joined/cull_level_draws": 0.85
 		},
-		"valley_raster": {
-			"cull_level_draws_joined/cull_level_draws": 0.85
+		"none": {
+			"valley_raster": "from up there each MultiMesh is at one level, so no draw has levels to join"
 		}
 	},
 	"rendering/gpu_driven/multimesh_lod": {
