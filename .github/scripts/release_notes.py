@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Release notes for the release workflow.
 
-  release_notes.py <changes.md> <dist dir> <version> <commit> <owner/repo>
+  release_notes.py <changes.md> <dist dir> <version> <commit> <owner/repo> [<highlights.md>]
 
 <changes.md> is the changelog's Unreleased entries (changelog.py notes). The dist dir
 holds the zips and each build's hashes-*.md (its executables' SHA-256). Prints the notes:
-the changes, then one table row per build with its download and the zip's SHA-256.
+the highlights if that file exists, the changes, then one table row per build with its
+download and the zip's SHA-256. GitHub refuses notes over 125,000 characters: a list of
+changes that does not fit is replaced by its counts and a link to the attached file
+berlenga-changes-<version>.md.
 """
 
 import glob
@@ -63,6 +66,23 @@ def sha256(path):
 
 REPO = VERSION = ""
 
+# GitHub's limit for a release's text is 125,000 characters.
+MAX_NOTES = 120000
+
+
+def summary(changes):
+    """The number of entries of each kind, and where to read them."""
+    counts = []
+    for line in changes.split("\n"):
+        if line.startswith("### "):
+            counts.append([line[4:].strip().lower(), 0])
+        elif line.startswith("- ") and counts:
+            counts[-1][1] += 1
+    listed = ", ".join(f"{n} {kind}" for kind, n in counts)
+    file = f"berlenga-changes-{VERSION}.md"
+    url = f"https://github.com/{REPO}/releases/download/v{VERSION}/{file}"
+    return f"## All changes\n\n{sum(n for _, n in counts)} entries ({listed}), too many to list here: [{file}]({url})."
+
 
 def row(name, runs, path):
     file = os.path.basename(path)
@@ -72,12 +92,16 @@ def row(name, runs, path):
 
 def main():
     global REPO, VERSION
-    if len(sys.argv) != 6:
+    if len(sys.argv) not in (6, 7):
         sys.exit(__doc__)
-    changes_path, dist, version, commit, repo = sys.argv[1:]
+    changes_path, dist, version, commit, repo = sys.argv[1:6]
     REPO, VERSION = repo, version
     with open(changes_path, encoding="utf-8") as f:
         changes = f.read().strip()
+    highlights = ""
+    if len(sys.argv) == 7 and os.path.exists(sys.argv[6]):
+        with open(sys.argv[6], encoding="utf-8") as f:
+            highlights = f.read().strip()
 
     rows = []
     for key, name, runs in BUILDS:
@@ -119,7 +143,7 @@ def main():
             double |= bool(tag)
     double |= any("double precision" in r for r in rows)
 
-    out = [changes, "", "## Downloads", "", f"Editor builds and export templates of Berlenga {version}, from commit {commit}.", ""]
+    out = ["## Downloads", "", f"Editor builds and export templates of Berlenga {version}, from commit {commit}.", ""]
     out += ["| Build | Runs | Download | SHA-256 of the file |", "| --- | --- | --- | --- |"] + rows
     out += [
         "",
@@ -135,7 +159,11 @@ def main():
         out.append("- macOS: ad-hoc signed, not notarized. On first launch right-click Berlenga.app and choose Open, or run `xattr -cr Berlenga.app`.")
     if exe_hashes:
         out += ["", "<details><summary>SHA-256 of the executables</summary>", "", "| File | SHA-256 |", "| --- | --- |"] + exe_hashes + ["", "</details>"]
-    print("\n".join(out))
+    downloads = "\n".join(out)
+    notes = "\n\n".join(p for p in (highlights, changes, downloads) if p)
+    if len(notes) > MAX_NOTES:
+        notes = "\n\n".join(p for p in (highlights, summary(changes), downloads) if p)
+    print(notes)
 
 
 if __name__ == "__main__":
