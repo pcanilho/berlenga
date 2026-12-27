@@ -614,7 +614,9 @@ does the same by construction: Nanite's depth, velocity and shading all come fro
 A page pipeline compiles on first use, and the two passes' are rarely ready in the same frame. So a surface goes to its
 pages only once the prepass has its pipeline and every colour draw had its own the last time; the colour pass then follows
 what the prepass drew (`_pages_pass_agrees()`). A colour draw that needs another specialization from one frame to the next
-keeps the last pipeline until the new one is compiled. The visibility resolve leaves paged surfaces out: a page triangle's
+keeps the last pipeline until the new one is compiled. A new copy of a mesh whose buffers were released has nothing else to
+be drawn from, so it takes the pages in its first frame (64 copies put in place of the bench's rocks: 128 draws skipped before, none
+now, and no buffers made again). The visibility resolve leaves paged surfaces out: a page triangle's
 number says nothing about the mesh's own index buffer.
 
 The gate now also runs with the IDs on and asks for the same stills (`ids_differing_px=0`; every rock was a hole before).
