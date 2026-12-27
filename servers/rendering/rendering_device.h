@@ -1044,6 +1044,7 @@ private:
 		BitField<RDD::PipelineStageBits> stage_bits = {};
 		Vector<uint32_t> set_formats;
 		Vector<uint64_t> pre_raster_bindings; // Of each set, a bit for each binding the vertex work names. The last bit: 63 and up.
+		uint32_t largest_stage_size = 0; // Bytes of the code handed to the driver.
 	};
 
 	String _shader_uniform_debug(RID p_shader, int p_set = -1);
@@ -2320,6 +2321,20 @@ private:
 	// the write side. GPU devices take neither.
 	RWLock cpu_device_pipeline_compile_lock;
 	bool _cpu_device_serializes_pipelines() const { return device.type == RenderingContextDriver::DEVICE_TYPE_CPU; }
+	// On a phone one big pipeline compiles at a time. A compiler that unrolls a long shader keeps up to gigabytes in blocks of
+	// a few kilobytes, and several at once end the app: by the memory, or before that by the 65,530 maps Linux gives a process
+	// (Android's allocator maps such blocks one by one once their size class is full). Unreal's documentation counts up
+	// to 2 GB for each thread that compiles and advises fewer threads ("PSO Precaching").
+	static constexpr uint32_t BIG_SHADER_STAGE_SIZE = 96 * 1024;
+	BinaryMutex big_pipeline_mutex;
+	bool big_pipelines_one_at_a_time = false;
+	class BigPipelineLock {
+		BinaryMutex *mutex = nullptr;
+
+	public:
+		BigPipelineLock(RenderingDevice *p_device, const Shader *p_shader);
+		~BigPipelineLock();
+	};
 	ConditionVariable transfer_worker_pool_condition;
 
 	TransferWorker *_acquire_transfer_worker(uint32_t p_transfer_size, uint32_t p_required_align, uint32_t &r_staging_offset);

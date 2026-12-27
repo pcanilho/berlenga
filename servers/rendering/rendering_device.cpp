@@ -5808,6 +5808,9 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 	shader->name.append_utf8(shader_container->shader_name);
 	shader->driver_id = shader_id;
 	shader->layout_hash = driver->shader_get_layout_hash(shader_id);
+	for (const RenderingShaderContainer::Shader &stage : shader_container->shaders) {
+		shader->largest_stage_size = MAX(shader->largest_stage_size, MAX(stage.code_decompressed_size, uint32_t(stage.code_compressed_bytes.size())));
+	}
 
 	for (int i = 0; i < shader->uniform_sets.size(); i++) {
 		uint32_t format = 0; // No format, default.
@@ -6461,6 +6464,21 @@ bool RenderingDevice::uniform_sets_have_linear_pools() const {
 /**** PIPELINES ****/
 /*******************/
 
+RenderingDevice::BigPipelineLock::BigPipelineLock(RenderingDevice *p_device, const Shader *p_shader) {
+	if (!p_device->big_pipelines_one_at_a_time || p_shader->largest_stage_size < BIG_SHADER_STAGE_SIZE) {
+		return;
+	}
+	mutex = &p_device->big_pipeline_mutex;
+	mutex->lock();
+	print_verbose(vformat("Pipeline of a big shader, one at a time: %s, %d KB.", p_shader->name, p_shader->largest_stage_size / 1024));
+}
+
+RenderingDevice::BigPipelineLock::~BigPipelineLock() {
+	if (mutex) {
+		mutex->unlock();
+	}
+}
+
 RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_framebuffer_format, VertexFormatID p_vertex_format, RenderPrimitive p_render_primitive, const PipelineRasterizationState &p_rasterization_state, const PipelineMultisampleState &p_multisample_state, const PipelineDepthStencilState &p_depth_stencil_state, const PipelineColorBlendState &p_blend_state, BitField<PipelineDynamicStateFlags> p_dynamic_state_flags, uint32_t p_for_render_pass, const Vector<PipelineSpecializationConstant> &p_specialization_constants) {
 	// Needs a shader.
 	Shader *shader = shader_owner.get_or_null(p_shader);
@@ -6608,6 +6626,7 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 	}
 
 	RenderPipeline pipeline;
+	BigPipelineLock big_pipeline_lock(this, shader);
 	if (_cpu_device_serializes_pipelines()) {
 		cpu_device_pipeline_compile_lock.read_lock();
 	}
@@ -6722,6 +6741,7 @@ RID RenderingDevice::compute_pipeline_create(RID p_shader, const Vector<Pipeline
 	}
 
 	ComputePipeline pipeline;
+	BigPipelineLock big_pipeline_lock(this, shader);
 	if (_cpu_device_serializes_pipelines()) {
 		cpu_device_pipeline_compile_lock.read_lock();
 	}
@@ -11116,6 +11136,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	}
 
 	device = context->device_get(device_index);
+	big_pipelines_one_at_a_time = OS::get_singleton()->has_feature("mobile") || OS::get_singleton()->has_environment("BERLENGA_BIG_PIPELINES_ONE_AT_A_TIME");
 	driver->set_is_main_device(singleton == this);
 	err = driver->initialize(device_index, frame_count);
 	ERR_FAIL_COND_V_MSG(err != OK, FAILED, "Failed to initialize driver for device.");
