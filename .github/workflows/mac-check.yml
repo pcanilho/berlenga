@@ -42,8 +42,6 @@ jobs:
           github-token: ${{ github.token }}
       - name: Check
         run: |
-          ls -R dl
-          echo "4.8.dev.berlenga-9d655df1" > dl/templates_version.txt
           .github/mac-check/run.sh dl out
       - name: Upload
         if: always()

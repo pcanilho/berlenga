@@ -36,6 +36,10 @@ say "== $(system_profiler SPDisplaysDataType | grep -E 'Chipset Model|Metal' | t
 ditto -x -k "$DL"/berlenga-macos-universal-*.zip "$W/ed" || { result FAIL "unpack the editor"; exit 1; }
 touch "$W/ed/_sc_"
 APP=$W/ed/Berlenga.app; G=$APP/Contents/MacOS/Godot
+# GitHub's Macs have a virtual graphics card on which MoltenVK's argument buffers abort; a real Mac runs as players do.
+if system_profiler SPDisplaysDataType | grep -q Paravirtual; then
+	export MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0; say "== virtual graphics card: argument buffers off"
+fi
 say "== $("$G" --version), $(lipo -archs "$G")"
 check editor_signature 60 - codesign --verify --deep --strict --verbose=2 "$APP"
 
@@ -61,9 +65,8 @@ check physx_editor 300 'PHONE_SCENE physx.*PASS' "$G" --path "$W/physx" --render
 
 # Export templates, where the template manager puts them.
 V=$("$G" --version | sed -E 's/^([0-9.]+\.[a-z]+[0-9]*)\..*/\1/')
-TV=$(cat "$DL/templates_version.txt" 2>/dev/null || echo "$V")
-T=$W/ed/editor_data/export_templates/$TV
-mkdir -p "$T"; cp "$DL/templates/macos.zip" "$T/"; echo "$TV" > "$T/version.txt"
+T=$W/ed/editor_data/export_templates/$V
+mkdir -p "$T"; cp "$DL/templates/macos.zip" "$T/"; echo "$V" > "$T/version.txt"; say "== export templates for $V"
 for p in smoke physx; do
 	cat > "$W/$p/export_presets.cfg" <<P
 [preset.0]
@@ -71,6 +74,8 @@ name="macOS"
 platform="macOS"
 runnable=true
 export_filter="all_resources"
+include_filter=""
+exclude_filter=""
 export_path=""
 
 [preset.0.options]
