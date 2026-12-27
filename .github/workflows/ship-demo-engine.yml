@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 env:
-  ENGINE: 20333849e4f5ea7fd57bbe688dad5d0040244f73
+  ENGINE: 19e45e0a6df99aebf9369eb66528fe55fafb61b6
 jobs:
   ios:
     name: iPhone release template (devices only)
