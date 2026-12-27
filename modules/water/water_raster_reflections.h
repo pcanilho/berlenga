@@ -760,29 +760,33 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 	// refined point lies on the surface; one that passes behind a foreground edge refines onto the edge's depth
 	// jump, and the ray passes behind it (McGuire and Mara 2014: hits from a crossing, not a sample, then refined).
 	// Nearer than this is in front of the whole ray (one turning back toward the eye can meet anything).
+	// The projection is linear along the ray, so its clip position is worked out once and stepped, and a depth's view z
+	// needs only the inverse's z and w rows, where x and y have no part (perspective, off-centre or orthogonal).
+	vec4 c0 = proj * vec4(p_vtx, 1.0);
+	vec4 cr = proj * vec4(r, 0.0);
+	vec4 to_z = vec4(inv_proj[2].zw, inv_proj[3].zw);
 	float cover = r.z <= 0.0 ? p_vtx.z + 0.15 : 0.0;
 	bool front_prev = true;
 	for (int i = 0; i < N; i++) {
 		float u = (float(i) + p_jitter) / float(N);
 		float t = 0.03 + MAX_D * u * u;
-		vec3 q = p_vtx + r * t;
-		if (q.z > -0.05) {
+		float qz = p_vtx.z + r.z * t;
+		if (qz > -0.05) {
 			break;
 		}
-		vec4 c = proj * vec4(q, 1.0);
-		vec2 uv = c.xy / c.w * 0.5 + 0.5;
+		vec2 uv = (c0.xy + cr.xy * t) / (c0.w + cr.w * t) * 0.5 + 0.5;
 		if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
 			break;
 		}
-		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
-		float sz = b.z / b.w;
+		vec2 b = to_z.xy * textureLod(p_depth, uv, 0.0).r + to_z.zw;
+		float sz = b.x / b.y;
 		// Something nearer the eye than the water itself (reeds, a bank's grass) can't be met by a ray that leaves the
 		// eye: it only covers this step. The step tells nothing, so the march goes on from the last one that did.
 		// Ending there gave the water under every blade the bare sky where its neighbours mirrored the mountain.
 		if (sz > cover) {
 			continue;
 		}
-		float dz = sz - q.z; // > 0: the scene there is nearer the eye than the ray
+		float dz = sz - qz; // > 0: the scene there is nearer the eye than the ray
 		float thick = 0.15 + 0.12 * (t - t_prev) / max(-r.z, 0.1) + 0.05 * t;
 		if (dz > 0.0 && (dz < thick || front_prev)) {
 			float lo = t_prev;
@@ -791,15 +795,14 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 			vec2 hit_uv = uv;
 			for (int k = 0; k < 6; k++) {
 				float m = 0.5 * (lo + hi);
-				vec3 qm = p_vtx + r * m;
-				vec4 cm = proj * vec4(qm, 1.0);
-				vec2 uvm = cm.xy / cm.w * 0.5 + 0.5;
-				vec4 bm = inv_proj * vec4(uvm * 2.0 - 1.0, textureLod(p_depth, uvm, 0.0).r, 1.0);
-				float szm = bm.z / bm.w;
+				float qzm = p_vtx.z + r.z * m;
+				vec2 uvm = (c0.xy + cr.xy * m) / (c0.w + cr.w * m) * 0.5 + 0.5;
+				vec2 bm = to_z.xy * textureLod(p_depth, uvm, 0.0).r + to_z.zw;
+				float szm = bm.x / bm.y;
 				// A covered point is never taken as the hit: its colour is the cover's.
-				if (szm > qm.z && szm <= cover) {
+				if (szm > qzm && szm <= cover) {
 					hi = m;
-					hit_dz = szm - qm.z;
+					hit_dz = szm - qzm;
 					hit_uv = uvm;
 				} else {
 					lo = m;
