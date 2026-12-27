@@ -208,14 +208,23 @@ private:
 			uint32_t mask = 0; // which of specialized_uniforms are constants
 			Mutex mutex; // the passes' tasks share the version
 			RID version;
+			uint64_t last_use = 0; // the frame it last drew in, or was asked for
 			Pass passes[SKY_VERSION_MAX];
 		};
+		// Each is several big pipelines, so only a few are kept. The longest unused goes for a new one; while all are in
+		// use, one more without constants, right for any material, draws the rest.
+		static constexpr uint32_t LAYER_VARIANTS_MAX = 4;
+		static constexpr uint64_t LAYER_VARIANT_UNUSED_FRAMES = 120;
 		LocalVector<LayerVariant *> layer_variants;
 		ShaderCompiler::GeneratedCode layer_code; // kept to compile the variants from, on the Mobile renderer
 		// The pass's pipeline: of the variant asked for, or, while that compiles, of the nearest finished one. Null if there is none.
 		bool is_layer_settled(SkyVersion p_version, uint32_t p_mask) const; // compiled, or never going to be
 		RID get_layer_pipeline(SkyVersion p_version, RD::FramebufferFormatID p_format, uint32_t p_mask);
 		void _make_layer_pipeline(LayerVariant::Pass *p_pass);
+		int _find_layer_variant(uint32_t p_mask) const;
+		int _find_unused_layer_variant() const;
+		uint32_t _get_layer_mask(uint32_t p_mask) const; // the one to draw with: the material's, or 0 while there is no room for it
+		void _free_layer_variant(LayerVariant *p_variant);
 		void clear_layer_variants();
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
 
