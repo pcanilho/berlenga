@@ -358,6 +358,45 @@ bool grid_prepare_rd(Grid *p_grid, ScatterSource *r_source) {
 	return r_source->valid;
 }
 
+bool grid_light_rd(Grid *p_grid, ScatterSource *r_source, bool p_offscreen) {
+	std::unique_lock<std::mutex> lock(device_mutex, std::try_to_lock);
+	if (!lock.owns_lock() || p_grid == nullptr || p_grid->rd_context == nullptr || r_source == nullptr) {
+		return false;
+	}
+	const bool self_shadow = p_grid->offscreen.shadow.enabled == NV_FLOW_TRUE;
+	if (p_offscreen && self_shadow) {
+		NvFlowGridParamsInterface &params_if = p_grid->loader->gridParamsInterface;
+		NvFlowGridParamsSnapshot *params_snapshot = params_if.getParamsSnapshot(p_grid->params, p_grid->last_time, 0llu);
+		NvFlowGridParamsDesc desc = {};
+		if (!params_if.mapParamsDesc(p_grid->params, params_snapshot, &desc)) {
+			return false;
+		}
+		p_grid->loader->gridInterface.offscreen(p_grid->context, p_grid->grid, &desc);
+		params_if.unmapParamsDesc(p_grid->params, params_snapshot);
+	}
+	fill_source(p_grid, r_source);
+	r_source->self_shadow = self_shadow;
+	r_source->self_shadow_least = p_grid->offscreen.shadow.minIntensity;
+	r_source->self_shadow_share = p_grid->offscreen.shadow.attenuation / MAX(p_grid->render.rayMarch.attenuation, 1e-6f);
+	const NvFlowShadowParams &shadow = p_grid->offscreen.shadow;
+	float cell = r_source->block_size_world[0] / float(r_source->level[0] + 1u);
+	for (int a = 1; a < 3; a++) {
+		cell = MIN(cell, r_source->block_size_world[a] / float(r_source->level[a] + 1u));
+	}
+	const float step = shadow.stepSizeScale * cell / UNITS_PER_METER;
+	r_source->self_shadow_from = shadow.stepOffsetScale * step;
+	r_source->self_shadow_to = r_source->self_shadow_from + float(shadow.numSteps) * step;
+	r_source->temperature_range = shadow.colormapXMax;
+	for (int i = 0; i < Settings::COLORMAP_POINTS; i++) {
+		const NvFlowFloat4 &c = p_grid->colormap_rgba[i];
+		r_source->ramp[i][0] = c.x;
+		r_source->ramp[i][1] = c.y;
+		r_source->ramp[i][2] = c.z;
+		r_source->own_colour = r_source->own_colour || c.x > 0.0f || c.y > 0.0f || c.z > 0.0f;
+	}
+	return r_source->valid;
+}
+
 void grid_render_rd_finish(Grid *p_grid) {
 	std::lock_guard<std::mutex> lock(device_mutex);
 	if (p_grid != nullptr && p_grid->rd_context != nullptr) {
