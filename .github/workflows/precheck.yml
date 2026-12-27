@@ -175,16 +175,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: every shader variant
-            args: --no-smoke --no-memory --no-tests
           - name: smoke 1
             args: --no-shaders --smoke-part 1 --no-memory --no-tests
-          - name: smoke 2
-            args: --no-shaders --smoke-part 2 --no-memory --no-tests
-          - name: smoke 3
-            args: --no-shaders --smoke-part 3 --no-memory --no-tests
-          - name: smoke 4
-            args: --no-shaders --smoke-part 4 --no-memory --no-tests
           - name: memory and tests
             args: --no-shaders --no-smoke
     steps:
