@@ -4109,7 +4109,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/pathtracing/hit_motion_once", true);
 	GLOBAL_DEF("rendering/pathtracing/blended_layer_elision", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
-	GLOBAL_DEF_RST("rendering/pathtracing/custom_shader_texture_lod", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/custom_shader_texture_lod", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/bounce_ray_rate", PROPERTY_HINT_RANGE, "0.125,1,0.015625"), 1.0);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/emissive_light_pool", true);
@@ -4140,6 +4140,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/caustics_by_need", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_probe_light_path", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_free_flight_first", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/reflection_motion_after_paths", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/medium_max_scatter_events", PROPERTY_HINT_RANGE, "-1,16,1"), -1);
 	GLOBAL_DEF("rendering/pathtracing/subsurface_scattering", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/subsurface_scattering_scale", PROPERTY_HINT_RANGE, "0.0001,1,0.0001,or_greater,suffix:m"), 0.01);
