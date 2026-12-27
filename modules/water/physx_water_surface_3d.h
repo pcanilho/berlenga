@@ -690,6 +690,7 @@ private:
 	Vector<float> shore_grad_z[SHORE_TRAINS];
 	float shore_omega[SHORE_TRAINS] = {};
 	Ref<ImageTexture> shore_wave_tex_a;
+	Ref<ImageTexture> shore_wave_cells; // tex_a as baked, where the shader's own is smoothed
 	Ref<ImageTexture> shore_wave_tex_b;
 	// Per ripple cell: how far each train is through breaking (its unbroken
 	// shoaled height over the breaker height 0.78 h: 1 at the break point,

@@ -640,6 +640,11 @@ public:
 	// The ocean layer's fade factor for a still-water depth (1 for a wall
 	// cell, so nothing shallow-water blends in along a wall).
 	static float shallow_fade(float p_depth, float p_fade_depth);
+	// Baked grids on the Mobile renderer: worked out once as the smooth surface the water shader otherwise makes of them
+	// at every read (its grid_bspline(), four taps), on a grid this many times finer. 0: the shader does it.
+	static int get_smooth_grid_factor(int p_resolution);
+	// p_from: p_resolution cells a side, p_channels floats each. r_to: the finer grid.
+	static void smooth_grid(const float *p_from, int p_resolution, int p_channels, int p_factor, float *r_to);
 	Vector2 get_domain_size() const { return settings.domain_size; }
 	Vector2 get_grid_center() const { return settings.grid_center; }
 	Vector2 get_ocean_domain_size() const { return settings.ocean_domain_size; }
