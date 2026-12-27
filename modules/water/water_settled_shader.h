@@ -37,20 +37,25 @@ class WaterSettledShader {
 		int to = 0;
 		Variant seen;
 		bool changes = false;
+		bool late = false; // may still change: no constant of a draft
+		bool constant = false; // of the source last made
 	};
 	LocalVector<Uniform> uniforms;
 	String source;
 	int constants = 0;
 
 public:
-	// The uniforms of a shader source that may become constants: single numbers and vectors, no textures or colours.
+	// The uniforms of a shader source that may become constants: single numbers and vectors, no textures or colours. Those
+	// that changed under an earlier source stay out.
 	void read(const String &p_source);
 	bool is_read() const { return !source.is_empty(); }
 	void clear();
-	// Notes the material's values. True when one that had not changed so far did (p_first: the values to start from).
+	// These stay uniforms: for good, or in a draft.
+	void leave_open(const StringName &p_name, bool p_for_good);
+	// Notes the material's values. True when a constant of the source last made changed (p_first: the values to start from).
 	bool look(const Ref<ShaderMaterial> &p_material, bool p_first);
 	// The source with the uniforms that never changed as constants of the values last looked at.
-	String make();
+	String make(bool p_draft = false);
 	int get_constants() const { return constants; }
 	int get_uniforms() const { return uniforms.size(); }
 };
