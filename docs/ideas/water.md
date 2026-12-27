@@ -4975,6 +4975,9 @@ PACT 2019). Phones' drivers cannot be relied on for it, so the node does it.
   second source, compiled in the background (`ShaderReplacement`) with the general shader on screen.
 - One that changes after that is never a constant again: the general shader is back on the next frame, and a new second
   source follows. After five such returns the general shader stays.
+- Gusts are ruled out the same way (`weather_possible`: no weather map, no cat's paws): a fifth of the instructions left.
+- The shore waves' four lookups for a pixel (the wave, and its tangents 8 cm round it) share one call in a loop. With only
+  the phase moved at the three outer points the glints at the foot of a pier went out, so the wave is looked up at each.
 - Rain is ruled out by the node (`rain_possible`): a scene with no weather map and no `RainFall3D` compiles without the
   raindrop rings, close to half of the shader's instructions on an Adreno 830 with loops written out (Mesa's ir3).
 - Colours stay uniforms (the renderer converts them), and so do textures, arrays and the lips' and underwater materials.
