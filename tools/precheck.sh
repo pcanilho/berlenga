@@ -1553,6 +1553,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	# On phones the sea's uniforms that keep still become constants of a second shader: it must come, hold what the scene
 	# rules out, and go when a value changes.
 	run_suite water_settled SETTLED docs/bench/water_surface 1 settled_test.gd
+	# A frame's physics ticks take one GPU step of a boat's wake: the same wake as a step for each.
+	run_suite wake_steps WAKE docs/bench/water_surface 1 wake_steps_test.gd
 	# Cloth asks about its points in runs: a collider that only a few points reach must still stop them.
 	run_suite cloth_touch TOUCH docs/bench/cloth_touch 0 touch_test.gd
 	# Only a frame's last step writes the drawn cloth: one that stops before it must not keep an older picture.

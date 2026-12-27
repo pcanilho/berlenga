@@ -4333,7 +4333,20 @@ void PhysXWaterSurface3D::_update_body_foam(double p_delta) {
 		sources.push_back(kv.value);
 	}
 	// Foam only: no dips, no hull, no pushing; the wave equation stays flat. The slope test never fires.
-	body_foam_solver->step(p_delta, center, sources, 1.0f, 4.0f, 8.0f, 4.0f, foam_persistence, 1e6f, 0.0f, center, center, 0.0f, 1.0f, 0.0f, 0.0f);
+	WaterWakeSolver::Tick tick;
+	tick.delta = (float)p_delta;
+	tick.center = center;
+	tick.sources = sources;
+	tick.wave_speed = 1.0f;
+	tick.damping = 4.0f;
+	tick.foam_persistence = foam_persistence;
+	tick.foam_slope = 1e6f;
+	tick.foam_slope_gain = 0.0f;
+	tick.bow = center;
+	tick.stern = center;
+	tick.hull_half_beam = 0.0f;
+	body_foam_solver->queue_tick(tick);
+	body_foam_solver->flush();
 	if (water_material.is_valid()) {
 		const Vector2 o = body_foam_solver->get_origin();
 		if (water_material->get_shader_parameter("body_foam_tex") != Variant(body_foam_texture)) {
