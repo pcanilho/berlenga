@@ -4839,6 +4839,19 @@ crest it is not drawn; it comes in as it parts from the wave.
 A pier's step no longer counts as the slope a wave breaks over. It made the waves plunge along the pier and end there as if
 cut; now the curl dies down over the last three metres before a wall.
 
+## What the vertices hand to the pixels (phones, 27 Dec)
+
+A GPU counts what passes from a vertex to a pixel in vectors of four, and a lone float takes a whole one. An Adreno 830
+passes 28, and the renderer keeps 15 for itself. The water's shader declared 13 of its own and its breaking lips one or two more:
+on a Galaxy S25 (25 Dec) the lips' material was refused ("29 used, maximum supported is 28") and they were not drawn. The
+sea itself just fitted.
+
+- **Packed**: the vertices' normal, places and six single values share three vectors. The sea uses 3 and the lips 5.
+- **Counted right**: a varying set in `fragment()` for `light()` never leaves the pixel, and the shader compiler already
+  made it a plain variable. The limit's check counted it all the same (5 of the water's 13).
+- **Tested**: `BERLENGA_MAX_SHADER_VARYINGS=28` gives a desktop a phone's limit; `docs/bench/water_surface/varyings_test.gd`
+  compiles every kind of the sea's shader under it (tools/precheck.sh).
+
 ## Caustic photons by need (path tracer, 24 Dec)
 
 **Problem.** As soon as any material in a scene could bound a medium, every pixel sent the sun's photons: at 1080p one

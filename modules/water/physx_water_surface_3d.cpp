@@ -441,19 +441,32 @@ uniform int water_clip_count = 0;
 uniform vec4 water_clip_bounds = vec4(0.0); // min xz, max xz round every capsule
 uniform sampler2D water_clip_tex : filter_nearest, repeat_disable;
 
-varying vec3 v_world_normal;
-varying float v_foam;
-varying vec2 v_rest_xz;
-varying vec2 v_drawn_xz; // world xz after the chop moved the vertex
+// What the vertices hand over, packed four to a vector: a phone's GPU counts vectors (28 on an Adreno 830, 15 of them the
+// renderer's own), and a lone float takes a whole one.
+varying vec4 v_normal_shore;
+varying vec4 v_xz;
+varying vec4 v_state;
+#define v_world_normal v_normal_shore.xyz
+// The shore swell's own crest at the vertex, as a share of its half height (0 off the shore waves, and under their
+// white water): a breaker's face steepens and thins as it rises, and passes the low sun's light through its top
+// (the green, lit face under the lip) as the chop's crests do.
+#define v_shore_crest v_normal_shore.w
+#define v_rest_xz v_xz.xy
+// World xz after the chop moved the vertex.
+#define v_drawn_xz v_xz.zw
+#define v_foam v_state.x
 // 1 on the breaking lips' sheet (vertex colour alpha 0), whose vertices are already in place.
-varying float v_lip;
+#define v_lip v_state.y
+// The roller's raise at the vertex, as a share of its cap (0 off it).
+#define v_roller v_state.z
+// The wave's height above still water at the vertex (m).
+#define v_crest v_state.w
 #if defined(BREAKER_LIP)
 // xy: where the water at this point of the lip left the crest (world), zw: the way it was thrown, its length 1 at the
 // crest to 2 at the jet's edge.
 varying vec4 v_lip_sheet;
 varying float v_lip_thick; // the sheet's thickness (m)
 #endif
-varying float v_roller; // the roller's raise at the vertex, as a share of its cap (0 off it)
 
 // The camera under water (raster; the path tracer starts its camera rays in the water instead). Set by
 // PhysXWaterSurface3D while the camera is near the water: whether it is under the surface, and the light
@@ -527,11 +540,6 @@ uniform float crest_glow : hint_range(0.0, 4.0) = 1.0;
 // The chop's rms height (m; the two shortest cascades, measured from their grids): the glow sits along the tops of
 // the chop's high crests (1.5 to 2.5 sigma up), where they are thin enough to pass light, not over whole faces.
 uniform float crest_sigma = 0.5;
-varying float v_crest;
-// The shore swell's own crest at the vertex, as a share of its half height (0 off the shore waves, and under their
-// white water): a breaker's face steepens and thins as it rises, and passes the low sun's light through its top
-// (the green, lit face under the lip) as the chop's crests do.
-varying float v_shore_crest;
 varying vec3 wr_crest;
 #if !defined(RT) && !defined(UNDERWATER_FOG) && !defined(UNDERWATER_SURFACE)
 uniform sampler2D clear_screen : hint_screen_texture, filter_linear, repeat_disable;

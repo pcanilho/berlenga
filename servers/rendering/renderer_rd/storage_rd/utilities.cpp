@@ -31,6 +31,7 @@
 #include "utilities.h"
 
 #include "core/os/frame_cpu_stats.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/environment/gi.h"
@@ -359,7 +360,10 @@ Size2i Utilities::get_maximum_viewport_size() const {
 }
 
 uint32_t Utilities::get_maximum_shader_varyings() const {
-	return RenderingDevice::get_singleton()->limit_get(RenderingDevice::LIMIT_MAX_SHADER_VARYINGS);
+	const uint32_t device_limit = RenderingDevice::get_singleton()->limit_get(RenderingDevice::LIMIT_MAX_SHADER_VARYINGS);
+	// A lower limit to test for on a desktop: 28 is an Adreno phone's.
+	static const uint32_t test_limit = OS::get_singleton()->get_environment("BERLENGA_MAX_SHADER_VARYINGS").to_int();
+	return test_limit > 0 ? MIN(test_limit, device_limit) : device_limit;
 }
 
 uint64_t Utilities::get_maximum_uniform_buffer_size() const {
