@@ -149,6 +149,9 @@ The first two are unchanged code: their difference is the machine's noise.
   offers the same as its delayed update and predicts the motion to hide it. Here the late cloth is carried along with its
   anchor instead: on an anchor moving at 6 m/s and turning, the pinned edge is drawn exactly on it, and only the folds are
   a sixtieth of a second old. The wind's eddies are worked out by the solver's worker too, the same cloth bit for bit.
+  On a 4-core cloud machine the ship demo's lap past its cloths, one step a frame, fell from 4.0 to 2.5 ms a step, twice
+  each; the wait for the solvers, 2.5 ms, was gone. A frame that owes several steps still waits between them. Test:
+  `docs/bench/cloth_touch/late_test.gd`.
 - The caustics map of `PhysXWaterSurface3D` was 2048 pixels wide on phones too, 32 MB written a frame.
   `physics/physx_3d/water/caustics_map_size` is 512 there now, with a grid to match. Desktop keeps 2048.
 - The liquid grid's block pool stays under 128 MB a buffer on phones, the storage buffer range Vulkan promises.
