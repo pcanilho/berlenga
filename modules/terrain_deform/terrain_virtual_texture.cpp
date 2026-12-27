@@ -311,16 +311,12 @@ const TerrainVirtualTexture::PageRange &TerrainVirtualTexture::_page_range_side(
 // level + 1 in its top 4 bits, 0 no request) and kept while asked for within the last FEEDBACK_KEEP frames: each readback
 // samples one pixel in 64, so a page seen by a few cells may miss a readback or two.
 void TerrainVirtualTexture::_feedback_take(int p_base) {
-	PageFeedbackRD *pf = PageFeedbackRD::get_singleton();
-	if (!pf) {
-		feedback_active = false;
-		return;
-	}
+	const uint64_t frame_due = asks_frame;
 	// Mobile: a readback covers each draw once in this many frames, with a pixel of each 4 x 4.
-	const uint64_t turns = pf->get_turns();
+	const uint64_t turns = asks_turns;
 	const uint64_t cell_pixels = turns > 1 ? FEEDBACK_CELL_PIXELS / 4 : FEEDBACK_CELL_PIXELS;
 	feedback_hit_pixels = (1.0f - FEEDBACK_FADE) * float(cell_pixels);
-	ground_reports.clear();
+	ground_reports_due.clear();
 	if (!requests.is_empty()) {
 		LocalVector<RequestCount> hits;
 		int cells = 0;
@@ -347,10 +343,10 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 					const bool patch = report_patch(v);
 					const int need = report_need(v);
 					ground_hits[patch][l1 == 15 ? (need == 0 ? HIT_PAGE : HIT_MIXED) : (need == 0 ? HIT_LAYERED : (need == 2 ? HIT_NO_PAGE : HIT_COARSER))] += r.cells;
-					ground_reports.push_back({ patch ? v ^ (uint64_t(1) << 26) : v, r.cells });
+					ground_reports_due.push_back({ patch ? v ^ (uint64_t(1) << 26) : v, r.cells });
 					continue;
 				}
-				ground_reports.push_back(r);
+				ground_reports_due.push_back(r);
 				continue;
 			}
 			if (l1 < 1 || l1 > p_base) {
@@ -399,17 +395,17 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 				// Averaged over some ten readbacks the counts hold still; over four, about three pages a readback traded
 				// places in a full pool, a bake each, with the camera still. Not seen for five: out of view, its place is
 				// free for what came in.
-				kv.value.hits *= frame - kv.value.seen > (turns > 1 ? 5 * turns : 10) ? 0.5f : FEEDBACK_FADE;
+				kv.value.hits *= frame_due - kv.value.seen > (turns > 1 ? 5 * turns : 10) ? 0.5f : FEEDBACK_FADE;
 			}
 		}
 		for (const RequestCount &r : hits) {
 			FeedbackEntry &e = feedback_keys[r.request];
 			e.hits += float(r.cells);
-			e.seen = frame;
+			e.seen = frame_due;
 		}
 		if (cells > 0) {
 			// What the pages not held cost since the readback before this one.
-			const uint64_t frames = CLAMP(frame - feedback_data_frame, turns, 4 * turns);
+			const uint64_t frames = CLAMP(frame_due - feedback_data_frame, turns, 4 * turns);
 			// Less what the page that would make room served meanwhile: a page worth no more than that one never pays, so two
 			// of a kind do not trade places for ever. Counted from nothing again each time it runs out (Page's cumulative
 			// sum test, 1954), so a page the view closes in on carries no old debt.
@@ -420,7 +416,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 						kv.value.texels -= served;
 					} else {
 						kv.value.texels = 0;
-						kv.value.since = frame - MIN(frames, frame);
+						kv.value.since = frame_due - MIN(frames, frame_due);
 					}
 				}
 			}
@@ -445,12 +441,12 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 			feedback_cells = cells;
 			feedback_cells_held = cells_held;
 			feedback_cells_next = cells_next;
-			feedback_data_frame = frame;
+			feedback_data_frame = frame_due;
 		}
 	}
 	LocalVector<uint64_t> gone;
 	for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
-		if (frame - kv.value.seen > FEEDBACK_KEEP) {
+		if (frame_due - kv.value.seen > FEEDBACK_KEEP) {
 			gone.push_back(kv.key);
 		}
 	}
@@ -459,7 +455,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 	}
 	gone.clear();
 	for (const KeyValue<uint64_t, MissedEntry> &kv : missed) {
-		if (resident.has(kv.key) || frame - kv.value.seen > FEEDBACK_KEEP) {
+		if (resident.has(kv.key) || frame_due - kv.value.seen > FEEDBACK_KEEP) {
 			gone.push_back(kv.key);
 		}
 	}
@@ -467,7 +463,7 @@ void TerrainVirtualTexture::_feedback_take(int p_base) {
 		missed.erase(k);
 	}
 	// No terrain requests lately (the path tracer draws no colour pass, or no ground in view): the distance rule.
-	feedback_active = feedback_data_frame > 0 && frame - feedback_data_frame <= FEEDBACK_KEEP && !feedback_keys.is_empty();
+	feedback_active = feedback_data_frame > 0 && frame_due - feedback_data_frame <= FEEDBACK_KEEP && !feedback_keys.is_empty();
 }
 
 // Whether this frame bakes up to bake_budget pages rather than steady_budget: for BURST_FRAMES after a readback in which
@@ -528,10 +524,10 @@ void TerrainVirtualTexture::_missed_add(uint64_t p_key, uint64_t p_texels, uint6
 	}
 	MissedEntry &e = missed[p_key];
 	if (e.since == 0) {
-		e.since = frame - MIN(p_frames, frame - 1);
+		e.since = asks_frame - MIN(p_frames, asks_frame - 1);
 	}
 	e.texels += p_texels;
-	e.seen = frame;
+	e.seen = asks_frame;
 }
 
 // Whether a page not held has earned a bake that costs another asked-for page its place. The bake shades each texel of
@@ -720,6 +716,65 @@ void TerrainVirtualTexture::_walk_pages(const WalkView &p_view) {
 	walk.valid = true;
 }
 
+// The pages the view asked for by the readbacks so far, most asked first (asked). _walk_run() runs it for the next update().
+void TerrainVirtualTexture::_asks_gather(int p_base) {
+	_feedback_take(p_base);
+	asked.clear();
+	if (!feedback_active) {
+		return;
+	}
+	// Each page once, the first ask's priority.
+	const auto want = [&](uint64_t p_key, float p_priority, float p_worth) {
+		if (!asked.has(p_key)) {
+			asked.insert(p_key, { p_priority, p_worth });
+		}
+	};
+	// A page not held adds its asks to the next coarser one's: that serves its pixels meanwhile, and those of up to
+	// three neighbours (Call of Duty's terrain adds a page's requests to its parents', Advances 2023). Once the page
+	// is in, the coarser one's place is the first to go.
+	HashMap<uint64_t, float> next_asks;
+	if (next_coarser()) {
+		for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+			const int *slot = resident.getptr(kv.key);
+			const uint64_t parent = slot && slots[*slot].baked ? UINT64_MAX : _next_coarser_key(kv.key, p_base);
+			if (parent != UINT64_MAX) {
+				next_asks[parent] += kv.value.hits;
+			}
+		}
+	}
+	// Ranked by all that asks for it. Its worth counts the pixels of a missing page as _missed_add() does.
+	const auto want_asked = [&](uint64_t p_key, float p_hits, float p_next) {
+		want(p_key, 1.0f / (1.0f + p_hits + p_next), (p_hits + p_next * float(BLEND_PIXEL_TEXELS)) * feedback_hit_pixels);
+	};
+	for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+		const float *more = next_asks.getptr(kv.key);
+		want_asked(kv.key, kv.value.hits, more ? *more : 0.0f);
+	}
+	// The relief is read at the dice spacing (displacement_dice_rate pixels, coarser when the triangles run out), one
+	// or more levels above the page the pixel reads: the coarser pages over those from above come with them, their
+	// asks added up (Call of Duty's terrain adds a page's requests to its parents', Advances 2023).
+	if (relief) {
+		HashMap<uint64_t, float> parents;
+		for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
+			if (_key_side(kv.key) >= 0) {
+				continue;
+			}
+			Vector2i p = _key_page(kv.key);
+			for (int l = _key_level(kv.key) + 1; l < MIN(_key_level(kv.key) + 1 + RELIEF_PARENTS, p_base); l++) {
+				p = Vector2i(p.x >> 1, p.y >> 1);
+				parents[_key(l, p)] += kv.value.hits;
+			}
+		}
+		for (const KeyValue<uint64_t, float> &kv : parents) {
+			const float *more = next_asks.getptr(kv.key);
+			want_asked(kv.key, kv.value, more ? *more : 0.0f);
+		}
+	}
+	for (const KeyValue<uint64_t, float> &kv : next_asks) {
+		want_asked(kv.key, 0.0f, kv.value);
+	}
+}
+
 void TerrainVirtualTexture::_walk_run(void *p_userdata) {
 	if (!requests_raw.is_empty()) {
 		perf_feature_set(PERF_GROUND_REQUESTS, requests_raw.size());
@@ -737,6 +792,9 @@ void TerrainVirtualTexture::_walk_run(void *p_userdata) {
 			requests.push_back({ kv.key, kv.value });
 		}
 	}
+	if (asks_ready) {
+		_asks_gather(walk_view.base);
+	}
 	if (walk_due) {
 		_walk_pages(walk_view);
 	}
@@ -750,7 +808,11 @@ void TerrainVirtualTexture::_walk_launch(const WalkView &p_view) {
 	walk_due = !walk.valid || !(p_view == walk.view);
 	walk_view = p_view;
 	perf_feature_add(walk_due ? PERF_GROUND_SEARCHES_WORKER : PERF_GROUND_SEARCHES_KEPT, 1);
-	if (walk_due || !requests_raw.is_empty()) {
+	// Old asks fade and go without a readback too.
+	asks_ready = pf && (!requests_raw.is_empty() || !feedback_keys.is_empty() || !missed.is_empty());
+	asks_frame = frame + 1;
+	asks_turns = pf ? pf->get_turns() : 1;
+	if (walk_due || asks_ready) {
 		walk_task = WorkerThreadPool::get_singleton()->add_template_task(this, &TerrainVirtualTexture::_walk_run, (void *)nullptr, true, SNAME("TerrainVirtualTextureWalk"));
 	}
 }
@@ -775,6 +837,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		feedback_keys.clear();
 		missed.clear();
 		requests.clear();
+		asks_ready = false;
 		if (published_ready) {
 			published_ready = false;
 			RS::get_singleton()->call_on_render_thread(callable_mp(gpu.ptr(), &TerrainVirtualTextureGPU::frame).bind(gpu, PackedInt32Array(), PackedFloat64Array(), PackedByteArray(), 0, PackedFloat32Array(), PackedFloat32Array(), p_scenario, p_material, Vector3i(atlas_pages, levels, compress), false, published_params2));
@@ -808,6 +871,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			cover--;
 		}
 		invalidate(Rect2(-1e9, -1e9, 2e9, 2e9));
+		asks_ready = false; // by the old levels
 		world = p_world;
 		const double extent = MAX(world.size.x, world.size.z);
 		levels = MAX_LEVELS;
@@ -878,72 +942,22 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 	motion_cam = cam;
 	motion = step.length_squared() > 16.0 ? Vector3() : motion + (step - motion) * 0.1;
 
-	asked.clear();
-	// Each page once, the first ask's priority.
-	auto want = [&](uint64_t p_key, float p_priority, float p_worth) {
-		if (!asked.has(p_key)) {
-			asked.insert(p_key, { p_priority, p_worth });
-		}
-	};
 	// The pages the view asked for (GPU feedback), most asked first: ahead of the distance rule's, whose in-view
 	// pages only take the slots left (a prefetch round the view; never evicting an asked-for page, their priority
 	// being far above the eviction margin). Out of the view the distance rule stays (path-traced bounces, shadows).
-	if (feedback && !paused) {
-		_feedback_take(base);
-		if (PageFeedbackRD *pf = PageFeedbackRD::get_singleton()) {
-			pf->request();
-		}
+	// Gathered since the last update() by its worker.
+	ground_reports.clear();
+	if (asks_ready && feedback) {
+		SWAP(ground_reports, ground_reports_due);
 	} else {
+		asked.clear();
 		feedback_active = false;
 	}
-	const float in_view_base = feedback_active ? 1000.0f : 0.0f;
-	if (feedback_active) {
-		// A page not held adds its asks to the next coarser one's: that serves its pixels meanwhile, and those of up to
-		// three neighbours (Call of Duty's terrain adds a page's requests to its parents', Advances 2023). Once the page
-		// is in, the coarser one's place is the first to go.
-		HashMap<uint64_t, float> next_asks;
-		if (next_coarser()) {
-			for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
-				const int *slot = resident.getptr(kv.key);
-				const uint64_t parent = slot && slots[*slot].baked ? UINT64_MAX : _next_coarser_key(kv.key, base);
-				if (parent != UINT64_MAX) {
-					next_asks[parent] += kv.value.hits;
-				}
-			}
-		}
-		// Ranked by all that asks for it. Its worth counts the pixels of a missing page as _missed_add() does.
-		const auto want_asked = [&](uint64_t p_key, float p_hits, float p_next) {
-			want(p_key, 1.0f / (1.0f + p_hits + p_next), (p_hits + p_next * float(BLEND_PIXEL_TEXELS)) * feedback_hit_pixels);
-		};
-		for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
-			const float *more = next_asks.getptr(kv.key);
-			want_asked(kv.key, kv.value.hits, more ? *more : 0.0f);
-		}
-		// The relief is read at the dice spacing (displacement_dice_rate pixels, coarser when the triangles run out), one
-		// or more levels above the page the pixel reads: the coarser pages over those from above come with them, their
-		// asks added up (Call of Duty's terrain adds a page's requests to its parents', Advances 2023).
-		if (relief) {
-			HashMap<uint64_t, float> parents;
-			for (const KeyValue<uint64_t, FeedbackEntry> &kv : feedback_keys) {
-				if (_key_side(kv.key) >= 0) {
-					continue;
-				}
-				Vector2i p = _key_page(kv.key);
-				for (int l = _key_level(kv.key) + 1; l < MIN(_key_level(kv.key) + 1 + RELIEF_PARENTS, base); l++) {
-					p = Vector2i(p.x >> 1, p.y >> 1);
-					parents[_key(l, p)] += kv.value.hits;
-				}
-			}
-			for (const KeyValue<uint64_t, float> &kv : parents) {
-				const float *more = next_asks.getptr(kv.key);
-				want_asked(kv.key, kv.value, more ? *more : 0.0f);
-			}
-		}
-		for (const KeyValue<uint64_t, float> &kv : next_asks) {
-			want_asked(kv.key, 0.0f, kv.value);
-		}
+	asks_ready = false;
+	if (feedback && PageFeedbackRD::get_singleton()) {
+		PageFeedbackRD::get_singleton()->request();
 	}
-
+	const float in_view_base = feedback_active ? 1000.0f : 0.0f;
 	// The coarsest level: the whole world, always.
 	{
 		const double ps = _page_size(base);
@@ -951,7 +965,10 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 		const int x1 = int(Math::floor((world.position.x + world.size.x) / ps)), z1 = int(Math::floor((world.position.z + world.size.z) / ps));
 		for (int z = z0; z <= z1; z++) {
 			for (int x = x0; x <= x1; x++) {
-				want(_key(base, Vector2i(x, z)), -1e9f, 0.0f);
+				const uint64_t k = _key(base, Vector2i(x, z));
+				if (!asked.has(k)) {
+					asked.insert(k, { -1e9f, 0.0f });
+				}
 			}
 		}
 	}
@@ -1089,8 +1106,8 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			edited = edited || slot.asked == frame;
 		} else if (slot.stale) {
 			// After every page that is missing, coarse to fine as the rest: the old page reads meanwhile.
-			// The coarsest level's own priority, below zero, would put it first.
-			missing.push_back({ slot.key, MAX(priority, 0.0f) + 1e8f });
+			// Those asked for (under 1) first. The coarsest level's own priority, below zero, would put all of it before them.
+			missing.push_back({ slot.key, (priority < 0.0f ? 1.0f : priority) + 1e8f });
 			stale_wanted++;
 		}
 	}
@@ -2040,6 +2057,7 @@ void TerrainVirtualTextureGPU::_downsample_free(RenderingDevice *p_rd) {
 }
 
 void TerrainVirtualTexture::invalidate(const Rect2 &p_rect) {
+	walk_finish(); // it reads which pages are baked
 	for (KeyValue<uint64_t, int> &kv : resident) {
 		if (_page_plan(kv.key).intersects(p_rect)) {
 			slots[kv.value].baked = false;
@@ -2196,6 +2214,7 @@ void TerrainVirtualTexture::clear() {
 	walk_finish();
 	walk.valid = false;
 	requests.clear();
+	asks_ready = false;
 	slots.clear();
 	free_slots.clear();
 	resident.clear();
