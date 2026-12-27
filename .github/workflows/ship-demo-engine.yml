@@ -7,51 +7,8 @@ permissions:
   contents: read
   actions: read
 env:
-  ENGINE: 19e45e0a6df99aebf9369eb66528fe55fafb61b6
+  ENGINE: e70c421ade7a09ccacfc4709f4c32fc99d0569d2
 jobs:
-  ios:
-    name: iPhone release template (devices only)
-    runs-on: macos-26-intel
-    timeout-minutes: 340
-    env:
-      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.ENGINE }}
-      # PR 1125: the libraries without an hour of Homebrew.
-      - run: |
-          git fetch -q --depth=1 origin 8e75ebcbcfa03a6fa234a1939bd9285d34b3fe28
-          git checkout FETCH_HEAD -- .github/actions/physx-sdk/action.yml modules/godot_physx/misc/build_physx.py
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.SCONS_CACHE }}
-          key: release-ios-templates|da001eafcaf742caa450a33d27876b2dbd68b10e
-          restore-keys: release-ios-templates|
-      - uses: ./.github/actions/godot-deps
-      - run: sh misc/scripts/install_vulkan_sdk_macos.sh
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: flow-generated
-          path: ${{ runner.temp }}/flow-generated
-          run-id: 51686514374
-          github-token: ${{ github.token }}
-      - uses: ./.github/actions/physx-sdk
-        with:
-          platform: ios
-          flow-generated: ${{ runner.temp }}/flow-generated
-      - name: Build
-        run: |
-          scons platform=ios arch=arm64 target=template_release generate_bundle=yes optimize=speed lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=14 astcenc_export_templates=yes etcpak_export_templates=yes $PHYSX_SCONS_ARGS
-          lipo -info bin/libgodot.ios.template_release.arm64.a
-          mkdir -p tpl/templates && cp bin/godot_ios.zip tpl/templates/ios.zip
-          unzip -l tpl/templates/ios.zip | grep -E "libgodot|MoltenVK.*\.a"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ship-demo-template-ios
-          path: tpl/
-          retention-days: 14
-
   linux:
     name: Linux x86_64 editor
     runs-on: ubuntu-22.04
