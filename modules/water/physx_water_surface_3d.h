@@ -1106,17 +1106,28 @@ private:
 	uint32_t shader_features_pending = 0;
 	void _prepare_variant();
 	void _variant_ready();
-	// Phones: the settled uniforms as constants (physics/physx_3d/water/settled_uniforms). settled_shader draws in place of
-	// general_shader until one of them changes.
+	// Phones: the settled uniforms as constants (physics/physx_3d/water/settled_uniforms). settled_shader draws from the first
+	// frame on; general_shader, the source it is made from, is compiled only if the uniforms keep changing.
 	WaterSettledShader settled;
 	Ref<Shader> settled_shader;
 	Ref<Shader> general_shader;
+	Ref<Shader> variant_general; // the general shader of the variant being made
 	Ref<ShaderReplacement> settled_replacement;
-	double settled_wait = 0.0; // seconds still to watch before the constants are made
+	bool settled_first = false; // the surface waits, undrawn, for its first settled shader
+	bool settled_draft = false; // made while some uniforms may still change: a last one follows
+	bool settled_dirty = false; // a constant changed: a shader without it is due
+	double settled_wait = 0.0; // seconds still to watch before the next one is made
 	int settled_wait_frames = 0;
 	int settled_returns = 0; // how often a constant changed after all
 	void _update_settled(double p_delta);
+	bool _settled_wanted() const;
+	void _settled_weather();
+	void _settled_read(const Ref<Shader> &p_general);
+	void _settled_start(bool p_draft);
 	void _settled_ready();
+	void _settled_draw(const Ref<Shader> &p_shader);
+	void _settled_general_ready();
+	void _show_surface();
 	void _settled_undo();
 	void _first_use_add(FirstUse &r_use, const String &p_defines, const Ref<Mesh> &p_mesh, bool p_traced) const;
 	Vector2 current;
