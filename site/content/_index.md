@@ -1,13 +1,14 @@
 ---
 title: "Berlenga"
-description: "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics."
+description: "A game engine built on Godot, with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics."
 ---
 
 <div class="h-stage">
 <section class="h-hero">
 <div>
 <h1><span>Berlenga</span></h1>
-<p class="h-lead">A Godot 4 fork with path tracing, procedural natural worlds and a linked weather simulation.</p>
+<p class="h-lead">A game engine with path tracing, procedural natural worlds and a linked weather simulation.</p>
+<p class="h-base">Built on Godot 4.8-dev. Your projects, GDScript and addons open as they are.</p>
 {{< release-line >}}
 </div>
 <div class="h-btns"><a class="btn primary" href="getting-started/#download" data-dl-hero>Download</a><a class="btn" href="getting-started/">Getting started</a><a class="btn src" href="https://github.com/pcanilho/berlenga">Source</a></div>
@@ -26,8 +27,8 @@ description: "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstructio
 </div>
 
 <dl class="h-facts">
-<div><dt>Based on</dt><dd>Godot 4.8-dev and <a href="https://github.com/NVIDIA-RTX/godot">NVIDIA-RTX/godot</a></dd></div>
-<div><dt>Projects</dt><dd>Godot 4 projects, GDScript and addons open as they are</dd></div>
+<div><dt>Built on</dt><dd>Godot 4.8-dev and <a href="https://github.com/NVIDIA-RTX/godot">NVIDIA-RTX/godot</a></dd></div>
+<div><dt>Scripting</dt><dd>GDScript, C++ and Rust</dd></div>
 <div><dt>Platforms</dt><dd>Windows and Linux; macOS raster only; games export to Android and iOS</dd></div>
 <div><dt>License</dt><dd><a href="license/">MPL 2.0 and MIT</a></dd></div>
 </dl>
