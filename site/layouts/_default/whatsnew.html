@@ -3,7 +3,7 @@
 <article class="whatsnew">
   <h1>{{ .Title }}</h1>
   <p class="lead">{{ .Params.summary }}</p>
-  {{ range site.Data.whatsnew }}
+  {{ range hugo.Data.whatsnew }}
   {{ $since := .since }}
   <section class="wn">
     {{ if .tag }}

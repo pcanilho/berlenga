@@ -1,14 +1,8 @@
 {{ define "main" }}
 <article class="area tech">
-  <div class="a-head">
-    <div>
-      <p class="eyebrow"><a href="{{ "tech/" | relURL }}">Technology</a></p>
-      <h1>{{ .Title }}</h1>
-      <p class="a-lead">{{ .Params.lead }}</p>
-    </div>
-    {{ with .Params.settings }}<dl class="a-spec">{{ range . }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}</dl>{{ end }}
-  </div>
-  {{ with .Params.hero }}<figure class="a-hero">{{ if .video }}<video autoplay muted loop playsinline preload="metadata" poster="{{ printf "media/%s" .poster | relURL }}" aria-label="{{ .alt }}"><source src="{{ printf "media/%s" .video | relURL }}" type="video/mp4"></video>{{ else }}{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 1160px) 100vw, 1120px" "eager" true) }}{{ end }}{{ with .cap }}<figcaption>{{ . }}</figcaption>{{ end }}</figure>{{ end }}
+  {{ partial "open.html" (dict "page" . "up" (dict "t" "Technology" "u" "tech/") "shots" (slice .Params.hero) "split" true) }}
+  {{ with .Params.hero.cap }}<p class="op-cap">{{ . }}</p>{{ end }}
+  {{ with .Params.settings }}<dl class="a-facts">{{ range . }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}</dl>{{ end }}
   <div class="t-body">
     <section class="t-how">
       <h2>How it works</h2>

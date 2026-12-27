@@ -36,7 +36,7 @@
 <link rel="stylesheet" href="{{ $css.RelPermalink }}">
 <link rel="stylesheet" href="{{ "pagefind/pagefind-ui.css" | relURL }}">
 </head>
-<body{{ if .IsHome }} class="home"{{ else if in (slice "areas" "releases" "demos") .Section }} class="area-page{{ if eq .Section "demos" }} demos-page{{ end }}"{{ end }}>
+<body{{ if .IsHome }} class="home"{{ else if in (slice "areas" "releases" "demos" "tech") .Section }} class="area-page{{ if eq .Section "demos" }} demos-page{{ end }}"{{ end }}>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <button class="iconbtn menu" aria-label="Open menu" aria-expanded="false" data-menu>

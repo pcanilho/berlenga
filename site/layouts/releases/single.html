@@ -1,18 +1,12 @@
 {{ define "main" }}{{ $r := index hugo.Data "release" }}{{ $tag := .Params.tag }}{{ $date := "" }}
 {{ range (index hugo.Data "releases" | default slice) }}{{ if eq .tag_name $tag }}{{ $date = .published_at }}{{ end }}{{ end }}
 <article class="area" data-nosplit>
-  <div class="a-head">
-    <div>
-      <p class="eyebrow"><a href="{{ "whats-new/" | relURL }}">Releases</a></p>
-      <h1>{{ .Title }}</h1>
-      <p class="a-lead">{{ .Params.lead }}</p>
-      <div class="h-btns"><a class="btn primary" href="#download">Download</a><a class="btn" href="{{ printf "%s/releases/tag/%s" site.Params.repo $tag }}">All changes</a></div>
-    </div>
-    <dl class="a-spec">{{ with $date }}<div><dt>Released</dt><dd>{{ (time .).Format "2 January 2006" }}</dd></div>{{ end }}{{ range .Params.spec }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}</dl>
-  </div>
-  {{ with .Params.hero }}<figure class="a-hero">{{ if .video }}<video class="clip" autoplay muted loop playsinline preload="metadata" poster="{{ printf "media/%s" .img | relURL }}" aria-label="{{ .alt }}"><source src="{{ printf "media/%s" .video | relURL }}" type="video/mp4"></video>{{ else }}{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 1160px) 100vw, 1120px" "eager" true) }}{{ end }}{{ with .cap }}<figcaption>{{ . }}</figcaption>{{ end }}</figure>{{ end }}
+  {{ $btns := printf `<div class="h-btns"><a class="btn primary" href="#download">Download</a><a class="btn" href="%s/releases/tag/%s">All changes</a></div>` site.Params.repo $tag | safeHTML }}
+  {{ partial "open.html" (dict "page" . "up" (dict "t" "Releases" "u" "whats-new/") "shots" (slice .Params.hero) "split" true "btns" $btns) }}
+  {{ with .Params.hero.cap }}<p class="op-cap">{{ . }}</p>{{ end }}
+  <dl class="a-facts">{{ with $date }}<div><dt>Released</dt><dd>{{ (time .).Format "2 January 2006" }}</dd></div>{{ end }}{{ range .Params.spec }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}</dl>
   {{ range .Params.rows }}
-  <section class="a-row" id="{{ anchorize .t }}">
+  <section class="a-row{{ if .cut }} cut{{ end }}" id="{{ anchorize .t }}">
     <div class="a-media">{{ if .video }}<video class="clip" autoplay muted loop playsinline preload="metadata" poster="{{ printf "media/%s" .img | relURL }}" aria-label="{{ .alt }}"><source src="{{ printf "media/%s" .video | relURL }}" type="video/mp4"></video>{{ else if strings.HasSuffix .img ".gif" }}<video class="clip" autoplay muted loop playsinline preload="metadata" aria-label="{{ .alt }}"><source src="{{ replaceRE `\.gif$` ".mp4" (printf "media/%s" .img) | relURL }}" type="video/mp4"></video>{{ else }}{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 860px) 100vw, 640px") }}{{ end }}{{ with .cap }}<p class="a-cap">{{ . }}</p>{{ end }}</div>
     <div class="a-txt">
       <h2>{{ .t }}</h2>

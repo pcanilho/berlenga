@@ -1,16 +1,9 @@
 {{ define "main" }}
 <article class="area">
-  <div class="a-head">
-    <div>
-      <p class="eyebrow"><a href="{{ "" | relURL }}#features">Features</a></p>
-      <h1>{{ .Title }}</h1>
-      <p class="a-lead">{{ .Params.lead }}</p>
-    </div>
-    {{ with .Params.spec }}<dl class="a-spec">{{ range . }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}</dl>{{ end }}
-  </div>
-  {{ with .Params.hero }}<figure class="a-hero">{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 1160px) 100vw, 1120px" "eager" true) }}{{ with .cap }}<figcaption>{{ . }}</figcaption>{{ end }}</figure>{{ end }}
+  {{ partial "open.html" (dict "page" . "up" (dict "t" "Features" "u" "/#features") "shots" .Params.open) }}
+  {{ with .Params.spec }}<dl class="a-facts">{{ range . }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}</dl>{{ end }}
   {{ range .Params.rows }}
-  <section class="a-row" id="{{ anchorize .t }}">
+  <section class="a-row{{ if .cut }} cut{{ end }}" id="{{ anchorize .t }}">
     <div class="a-media">{{ if strings.HasSuffix .img ".gif" }}<video class="clip" autoplay muted loop playsinline preload="metadata" aria-label="{{ .alt }}"><source src="{{ replaceRE `\.gif$` ".mp4" (printf "media/%s" .img) | relURL }}" type="video/mp4"></video>{{ else }}{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 860px) 100vw, 640px") }}{{ end }}{{ with .cap }}<p class="a-cap">{{ . }}</p>{{ end }}</div>
     <div class="a-txt">
       <h2>{{ .t }}</h2>
@@ -20,7 +13,7 @@
   </section>
   {{ end }}
   {{ $g := .Params.group }}{{ $stems := slice }}{{ range where (site.GetPage "/features").Pages "Params.group" $g }}{{ $stems = $stems | append .File.ContentBaseName }}{{ end }}
-  {{ $rows := slice }}{{ range (site.Data.renderers.rows | default slice) }}{{ if in $stems .page }}{{ $rows = $rows | append . }}{{ end }}{{ end }}
+  {{ $rows := slice }}{{ range (hugo.Data.renderers.rows | default slice) }}{{ if in $stems .page }}{{ $rows = $rows | append . }}{{ end }}{{ end }}
   {{ with $rows }}
   <section class="a-rtab" id="renderers">
     <h2>Renderer support</h2>
