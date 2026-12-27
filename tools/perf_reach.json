@@ -536,6 +536,9 @@
 	"rendering/pathtracing/hair": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/haze_ray_by_share": {
+		"uncounted": "BERLENGA_PT_LEAF_COUNT prints the haze's light rays left out"
+	},
 	"rendering/pathtracing/hit_motion_once": {
 		"uncounted": "compiled into every hit shader: BERLENGA_PT_LEAF_COUNT prints RT_HIT_MOTION_COUNT"
 	},

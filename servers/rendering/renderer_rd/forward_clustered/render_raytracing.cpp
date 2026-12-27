@@ -4425,7 +4425,9 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_SCATTER_HAZE,
 	RT_LEAF_COUNT_SCATTER_WATER,
 	RT_LEAF_COUNT_WATER_PROBES,
-	RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY = 28, // 26 and 27: counters of changes not joined yet.
+	RT_LEAF_COUNT_HAZE_LEFT_OUT,
+	RT_LEAF_COUNT_HAZE_RAYS,
+	RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY,
 	RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE,
 	RT_LEAF_COUNT_SKY_RAYS_CAMERA,
 	RT_LEAF_COUNT_SKY_SHARE_OUT,
@@ -4452,6 +4454,11 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 			c[RT_LEAF_COUNT_SKY_RAYS], c[RT_LEAF_COUNT_SCATTER_GAS], c[RT_LEAF_COUNT_SCATTER_HAZE], c[RT_LEAF_COUNT_SCATTER_WATER], c[RT_LEAF_COUNT_WATER_PROBES]));
 	print_line(vformat("RT_SKY_RAY_COUNT rays to the sky from surfaces %d, %d of them from the camera's hits; left out by share %d (sky_ray_by_share), sky left to the bounce %d (sky_light_sampling_by_need)",
 			c[RT_LEAF_COUNT_SKY_RAYS], c[RT_LEAF_COUNT_SKY_RAYS_CAMERA], c[RT_LEAF_COUNT_SKY_SHARE_OUT], c[RT_LEAF_COUNT_SKY_NEED_OUT]));
+	const uint32_t haze_rays = c[RT_LEAF_COUNT_HAZE_RAYS] + c[RT_LEAF_COUNT_HAZE_LEFT_OUT];
+	if (haze_rays > 0) {
+		print_line(vformat("RT_HAZE_RAY_COUNT light rays of the haze sent %d, left out %d (%.1f%%)", c[RT_LEAF_COUNT_HAZE_RAYS], c[RT_LEAF_COUNT_HAZE_LEFT_OUT],
+				100.0 * c[RT_LEAF_COUNT_HAZE_LEFT_OUT] / double(haze_rays)));
+	}
 	const uint32_t photons = c[RT_LEAF_COUNT_SUN_PHOTONS] + c[RT_LEAF_COUNT_SUN_PROBES];
 	if (photons + c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] > 0) {
 		print_line(vformat("RT_SUN_PHOTON_COUNT sent from the sun to look for water %d (%d of them probes), left out %d (%.1f%%), entered water %d",
@@ -21237,6 +21244,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
 				(thin_light_by_material ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL : 0u) |
 				(thin_light_covered ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED : 0u) |
+				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/haze_ray_by_share") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_HAZE_RAY_BY_SHARE : 0u) |
 				(thin_shadow_hint ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_SER_THIN_SHADOW_HINT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_share_by_throughput") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT : 0u) |
 				(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_before_hit") ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_CACHE_BEFORE_HIT : 0u) |

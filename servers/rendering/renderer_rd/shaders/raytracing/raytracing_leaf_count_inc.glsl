@@ -29,6 +29,8 @@
 #define RT_LEAF_COUNT_SCATTER_HAZE 23u // Points lit in the open air's haze.
 #define RT_LEAF_COUNT_SCATTER_WATER 24u // Points lit in water.
 #define RT_LEAF_COUNT_WATER_PROBES 25u // Rays from a point in water that look for its surface.
+#define RT_LEAF_COUNT_HAZE_LEFT_OUT 26u // Light rays of the haze not traced (haze_ray_by_share).
+#define RT_LEAF_COUNT_HAZE_RAYS 27u // Those traced.
 #define RT_LEAF_COUNT_SUN_PHOTON_HITS_EARLY 28u // Photons' and medium probes' hits that reported before their material ran,
 #define RT_LEAF_COUNT_SUN_PHOTON_HITS_WHOLE 29u // and those that ran it: glass, water, leaves that write TRANSMISSION.
 #define RT_LEAF_COUNT_SKY_RAYS_CAMERA 30u // Rays to the sky from the camera's hits.
