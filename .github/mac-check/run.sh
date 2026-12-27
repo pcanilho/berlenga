@@ -10,7 +10,7 @@ DL=$(cd "$1" && pwd); mkdir -p "$2"; OUT=$(cd "$2" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/../.." && pwd)
 W=$(mktemp -d "${TMPDIR:-/tmp}/berlenga-check.XXXXXX")
 S=$OUT/summary.txt; : > "$S"
-FAILED=0
+FAILED=0; VM=0; T0=$SECONDS
 say() { echo "$*" | tee -a "$S"; }
 result() { say "$1  $2"; [ "$1" = FAIL ] && FAILED=1; return 0; }
 limit() { local t=$1; shift; perl -e 'alarm shift; exec @ARGV or die' "$t" "$@"; } # macOS has no timeout(1)
@@ -19,12 +19,14 @@ BAD='^(SCRIPT |USER )?ERROR|mvk-error|Program crashed|handle_crash'
 # check NAME SECONDS PATTERN command...: exit code 0, PATTERN in the log (or - for none), no error line.
 check() {
 	local name=$1 t=$2 want=$3 rc errors; shift 3
+	local t0=$SECONDS
 	limit "$t" "$@" > "$OUT/$name.log" 2>&1; rc=$?
+	local took=$((SECONDS - t0))
 	errors=$(grep -cE "$BAD" "$OUT/$name.log")
 	if [ $rc -eq 0 ] && [ "$errors" -eq 0 ] && { [ "$want" = - ] || grep -qE "$want" "$OUT/$name.log"; }; then
-		result PASS "$name"
+		result PASS "$name ($took s)"
 	else
-		result FAIL "$name (exit code $rc, $errors error lines)"
+		result FAIL "$name (exit code $rc, $errors error lines, $took s)"
 		grep -E "$BAD" "$OUT/$name.log" | cut -c1-200 | sort | uniq -c | sort -rn | head -5 | tee -a "$S"
 	fi
 	grep -hE "METAL_SMOKE|PHONE_SCENE" "$OUT/$name.log" | sed 's/^/      /' | tee -a "$S"
@@ -38,7 +40,7 @@ touch "$W/ed/_sc_"
 APP=$W/ed/Berlenga.app; G=$APP/Contents/MacOS/Godot
 # GitHub's Macs have a virtual graphics card on which MoltenVK's argument buffers abort; a real Mac runs as players do.
 if system_profiler SPDisplaysDataType | grep -q Paravirtual; then
-	export MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0; say "== virtual graphics card: argument buffers off"
+	VM=1; export MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0; say "== virtual graphics card: argument buffers off"
 fi
 say "== $("$G" --version), $(lipo -archs "$G")"
 check editor_signature 60 - codesign --verify --deep --strict --verbose=2 "$APP"
@@ -50,11 +52,21 @@ check project_manager 180 - "$G" --project-manager --quit-after 300
 check editor_open 300 - "$G" --editor --path "$W/smoke" --quit-after 400
 check editor_reopen 300 - "$G" --editor --path "$W/smoke" --quit-after 400
 
-run() { local name=$1; shift; SMOKE_OUT=$OUT/$name.png check "$name" 300 'METAL_SMOKE' "$G" --path "$W/smoke" --verbose "$@"; }
+# The first start on a real card compiles every shader; OpenGL never gets there on the virtual one.
+run() { local name=$1 t=600; shift; [ $VM = 1 ] && t=90; SMOKE_OUT=$OUT/$name.png check "$name" $t 'METAL_SMOKE' "$G" --path "$W/smoke" --verbose "$@"; }
 run forward_plus_first --rendering-driver vulkan --rendering-method forward_plus
 run forward_plus_again --rendering-driver vulkan --rendering-method forward_plus
 run mobile --rendering-driver vulkan --rendering-method mobile
 run compatibility --rendering-driver opengl3 --rendering-method gl_compatibility
+# One sitting has to say why, too: if Forward+ fails, the same scene with one thing changed each time.
+if [ $VM = 0 ] && ! [ -s "$OUT/forward_plus_again.png" ] || grep -qE "^FAIL  forward_plus" "$S"; then
+	try() { local name=$1; shift; SMOKE_OUT=$OUT/$name.png limit 300 "$@" > "$OUT/$name.log" 2>&1
+		say "INFO  $name: exit code $?, $(grep -cE "$BAD" "$OUT/$name.log") error lines, picture $([ -s "$OUT/$name.png" ] && echo yes || echo no)"; }
+	FP=("$G" --path "$W/smoke" --verbose --rendering-driver vulkan --rendering-method forward_plus)
+	try why_no_argument_buffers env MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 "${FP[@]}"
+	try why_metal_log env MVK_CONFIG_LOG_LEVEL=4 MVK_CONFIG_DEBUG=1 "${FP[@]}"
+	try why_validation env "${FP[@]}" --gpu-validation
+fi
 if [ "$(uname -m)" = x86_64 ]; then
 	# Control for issue 626: with the rewrite of the memory barriers off, the old compile errors should come back.
 	BERLENGA_MVK_KEEP_MSL32_FENCES=1 SMOKE_OUT=$OUT/control_old_fences.png limit 300 "$G" --path "$W/smoke" --verbose \
@@ -92,7 +104,7 @@ P
 	check "signature_$p" 60 - codesign --verify --deep --strict --verbose=2 "$W/$p.app"
 	if [ $p = smoke ]; then
 		SMOKE_OUT=$OUT/exported_forward_plus.png check exported_forward_plus 300 METAL_SMOKE "$X" --verbose --rendering-driver vulkan --rendering-method forward_plus
-		SMOKE_OUT=$OUT/exported_compatibility.png check exported_compatibility 300 METAL_SMOKE "$X" --rendering-driver opengl3 --rendering-method gl_compatibility
+		SMOKE_OUT=$OUT/exported_compatibility.png check exported_compatibility $([ $VM = 1 ] && echo 90 || echo 300) METAL_SMOKE "$X" --rendering-driver opengl3 --rendering-method gl_compatibility
 	else
 		check exported_physx 300 'PHONE_SCENE physx.*PASS' "$X" --rendering-driver vulkan --rendering-method mobile -- --out="$OUT/physx_exported.png"
 	fi
@@ -107,5 +119,5 @@ for n in "Berlenga Mac check" phone_physx; do
 	done
 done
 rm -r "$W"
-say "== $(grep -c '^PASS' "$S") passed, $(grep -c '^FAIL' "$S") failed"
+say "== $(grep -c '^PASS' "$S") passed, $(grep -c '^FAIL' "$S") failed, $(((SECONDS - T0) / 60)) minutes"
 exit $FAILED
