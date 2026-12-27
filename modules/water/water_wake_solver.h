@@ -73,6 +73,7 @@ public:
 	// of cell 0's corner) they were computed at.
 	Mutex cache_mtx;
 	Vector<float> height_cache;
+	float height_top = 0.0f; // the highest of them
 	Vector2 cache_origin;
 
 	void rt_compile(Ref<WaterWakeSolverGPU> p_self);
@@ -132,6 +133,8 @@ public:
 	// Height (m) at world xz from the last readback (a few frames behind); 0
 	// outside the grid. The weight fades to 0 toward the grid's edge.
 	float sample_height(const Vector2 &p_world_xz) const;
+	// The highest the wake stands (m, 0 or more), from the same readback.
+	float get_highest() const;
 
 	WaterWakeSolver();
 	~WaterWakeSolver();
