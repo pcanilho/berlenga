@@ -365,7 +365,7 @@ bool RenderForwardMobile::_mm_cull_joins_levels(const GeometryInstanceSurfaceDat
 	return RendererRD::MeshStorage::get_singleton()->mesh_surface_has_joined_levels(_mm_cull_drawn_surface(p_surface)) && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_joined_draws");
 }
 
-uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_levels) {
+uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_levels, bool &r_joined_levels) {
 	MultiMeshCull &c = mm_cull;
 	if (!c.view_valid) {
 		return 0;
@@ -578,12 +578,12 @@ uint32_t RenderForwardMobile::_mm_cull_element(GeometryInstanceSurfaceDataCache 
 		return 0;
 	}
 	const uint32_t part_count = inst->get_part_count();
-	const bool joined_levels = _mm_cull_joins_levels(p_surface);
+	r_joined_levels = _mm_cull_joins_levels(p_surface);
 	for (uint32_t b = 0; b < bands; b++) {
 		const uint32_t level = _mm_band_lod(p_lod_index, job.assembly[2], b);
 		c.commands.push_back(b == 0 ? index_count : mesh_storage->mesh_surface_get_index_count(draw_surface, level));
 		c.commands.push_back(0); // instance count, from the band's counter (MODE_FILL)
-		c.commands.push_back(joined_levels ? mesh_storage->mesh_surface_get_joined_first_index(draw_surface, level) : 0);
+		c.commands.push_back(r_joined_levels ? mesh_storage->mesh_surface_get_joined_first_index(draw_surface, level) : 0);
 		c.commands.push_back(0);
 		c.commands.push_back(b * job.count * MAX(part_count, 1u)); // first instance: the band's list follows the one before
 		c.command_counters.push_back(job.counter + b);
