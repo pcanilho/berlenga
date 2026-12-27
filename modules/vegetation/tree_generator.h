@@ -26,8 +26,11 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/span.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
+
+struct TreeLod; // A level of a tree's ladder (tree_generator.cpp).
 
 // Trees and woody shrubs grown by a self-organizing growth model (docs/ideas/trees.md):
 // Palubicki et al., "Self-organizing Tree Models for Image Synthesis", SIGGRAPH 2009 (buds
@@ -462,6 +465,8 @@ private:
 	bool _stem_wood(const RigBone &p_bone) const;
 	PackedFloat32Array _rig_data() const;
 	Dictionary _bark_lods(const Builder &p_bark) const;
+	static void _small_levels(const Builder &p_b, int p_end, Dictionary &r_lods);
+	Dictionary _shoot_levels(Builder &r_shoot, const LocalVector<Vector4> &p_leaves, const Span<TreeLod> &p_lods, bool p_gorse) const;
 	static void _piece_levels(const Builder &p_parts, bool p_camera, Dictionary &r_lods);
 	static void _leaf_shadow_levels(Builder &r_leaves, PackedInt32Array &r_outline, PackedInt32Array &r_diamond);
 	Dictionary _leaf_lods(Builder &r_leaves, bool p_twins = true) const;
