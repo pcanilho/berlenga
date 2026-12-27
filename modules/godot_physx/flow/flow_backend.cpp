@@ -386,6 +386,35 @@ bool grid_block_bounds(Grid *p_grid, float r_min[3], float r_max[3]) {
 	return r_max[0] > r_min[0] && r_max[1] > r_min[1] && r_max[2] > r_min[2];
 }
 
+uint32_t grid_blocks(Grid *p_grid, float *r_corners, uint32_t p_max, float r_size[3]) {
+	if (p_grid == nullptr || p_grid->grid == nullptr) {
+		return 0;
+	}
+	NvFlowGridRenderData data = {};
+	p_grid->loader->gridInterface.getRenderData(p_grid->context, p_grid->grid, &data);
+	const NvFlowSparseParams &sp = data.sparseParams;
+	if (sp.layerCount == 0 || sp.locations == nullptr) {
+		return 0;
+	}
+	const NvFlowSparseLayerParams &layer = sp.layers[0];
+	const float inv = 1.0f / UNITS_PER_METER;
+	r_size[0] = layer.blockSizeWorld.x * inv;
+	r_size[1] = layer.blockSizeWorld.y * inv;
+	r_size[2] = layer.blockSizeWorld.z * inv;
+	uint32_t count = 0;
+	for (NvFlowUint64 i = 0; i < sp.locationCount && count < p_max; i++) {
+		const NvFlowInt4 &at = sp.locations[i];
+		if (at.w != layer.layerAndLevel) {
+			continue;
+		}
+		r_corners[count * 3 + 0] = (float)at.x * r_size[0];
+		r_corners[count * 3 + 1] = (float)at.y * r_size[1];
+		r_corners[count * 3 + 2] = (float)at.z * r_size[2];
+		count++;
+	}
+	return count;
+}
+
 uint32_t grid_active_blocks(Grid *p_grid) {
 	std::lock_guard<std::mutex> lock(device_mutex);
 	if (p_grid == nullptr || p_grid->grid == nullptr) {
