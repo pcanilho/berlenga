@@ -11312,7 +11312,7 @@ void PhysXWaterSurface3D::_update_settled(double p_delta) {
 		_settled_undo();
 		return;
 	}
-	if (features_settling > 0 || variant_replacement.is_valid() || !_water_shader_is_own()) {
+	if (!_water_shader_is_own()) {
 		return;
 	}
 	// No weather: no gusts to look for, and with no RainFall3D either no rain, whose rings are the longest single piece
@@ -11346,8 +11346,8 @@ void PhysXWaterSurface3D::_update_settled(double p_delta) {
 		settled_wait_frames = WATCH_FRAMES;
 		return;
 	}
-	if (settled_shader.is_valid() || settled_replacement.is_valid()) {
-		return;
+	if (settled_shader.is_valid() || settled_replacement.is_valid() || features_settling > 0 || variant_replacement.is_valid()) {
+		return; // drawn, being made, or about to be of another shader
 	}
 	settled_wait -= p_delta;
 	if (--settled_wait_frames > 0 || settled_wait > 0.0) {
