@@ -1918,6 +1918,11 @@ fills the mirror to 7 to 24 degrees, the trees more. The river's march gave up a
 from the water to the screen's edge (perspective-correct, McGuire and Mara 2014), so the same 24 steps are centimetres long on near water
 and tens of metres on far water, and both rivers and seas march to 4 km.
 
+A trunk or a crown before the hill left specks of sky in the mirror: the ray met the hill behind the trunk, where the screen holds no
+depth of it, and came out too far behind to count as a hit. Such a ray ends its 4 km behind the hill, and its last step stands on the
+pixel that shows the ray's own direction, so what is drawn there covers the sky it would mirror and is taken instead. In a test view
+of 160 trunks before a hill (lavapipe, 960 x 540) the bright pixels went from 385 to 13; trunks before the open sky mirror as before.
+
 ## Step 5j: multigrid flow bakes (11 Nov, audit item 10)
 
 The flow bakes solve a stream function: `div(grad(psi) / h) = 0` over the sea or lake's simulated square
