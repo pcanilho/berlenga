@@ -640,27 +640,27 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 	// Scattered along the path (closed form, as the underwater pass): depth grows as -t.y per metre.
 	vec3 a = st / mu;
 	vec3 ka = st - a * t.y;
-	// The sun's share marched in steps over the near water (shadows in the water: a cliff's or a cloud's shadow
-	// darkens the water body, not only its surface), each step lit as far as the light reached where its
-	// refracted ray entered the water (sun_visibility there), integrated in closed form within the step and
-	// jittered per pixel; past the march the last step's light carries on (as the underwater pass, #287).
-	const int STEPS = 12;
-	float reach = min(len, 4.0 / max(dot(st, vec3(1.0 / 3.0)), 1e-3));
-	float dt = reach / float(STEPS);
+	// The sun's share in steps along the whole path (shadows in the water: a cliff's or a cloud's shadow darkens the
+	// water body, not only its surface), each lit as far as the light reached where its refracted ray entered the
+	// water (sun_visibility there), integrated in closed form within the step and jittered per pixel. The steps end
+	// where equal shares of the light have been scattered (distance sampling by transmittance, Kulla and Fajardo
+	// 2012), so none counts for more than its share; unshadowed, any number of steps gives the same light.
+	const int STEPS = 4;
+	float far = min(len, 1e4);
+	float k_mean = max(dot(ka, vec3(1.0 / 3.0)), 1e-3);
+	float spent = (1.0 - exp(-k_mean * far)) / float(STEPS);
+	float s0 = 0.0;
+	vec3 e0 = vec3(1.0);
 	vec3 seg_sun = vec3(0.0);
 	vec3 vis = vec3(1.0);
 	for (int i = 0; i < STEPS; i++) {
-		float s0 = float(i) * dt;
-		float sj = s0 + p_jitter * dt;
-		float z = max(-t.y * sj, 0.0);
-		vis = sun_visibility(p_s + t * sj - p_sun_dir * (z / mu));
-		vec3 seg = mix(vec3(dt), (1.0 - exp(-ka * dt)) / ka, step(vec3(1e-4), abs(ka * dt)));
-		seg_sun += vis * exp(-ka * s0) * seg;
-	}
-	if (len > reach) {
-		float rest = min(len - reach, 1e4);
-		vec3 seg = mix(vec3(rest), (1.0 - exp(-ka * rest)) / ka, step(vec3(1e-4), abs(ka * rest)));
-		seg_sun += vis * exp(-ka * reach) * seg;
+		float sj = min(-log(1.0 - spent * (float(i) + p_jitter)) / k_mean, far);
+		float s1 = i + 1 < STEPS ? min(-log(1.0 - spent * float(i + 1)) / k_mean, far) : far;
+		vis = sun_visibility(p_s + t * sj - p_sun_dir * (max(-t.y * sj, 0.0) / mu));
+		vec3 e1 = exp(-ka * s1);
+		seg_sun += vis * mix(vec3(s1 - s0), (e0 - e1) / max(ka, vec3(1e-9)), step(vec3(1e-4), ka * (s1 - s0)));
+		s0 = s1;
+		e0 = e1;
 	}
 	vec3 kb = st - st * 1.2 * t.y;
 	vec3 seg_sky = mix(vec3(len), (1.0 - exp(-kb * len)) / kb, step(vec3(1e-4), abs(kb * len)));
