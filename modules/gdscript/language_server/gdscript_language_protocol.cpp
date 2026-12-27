@@ -231,7 +231,7 @@ Variant GDScriptLanguageProtocol::initialize(const Dictionary &p_params) {
 			// Show a general warning, which works for all clients.
 			LSP::ShowMessageParams params{
 				LSP::MessageType::Warning,
-				"The GDScript Language Server might not work correctly with other projects than the one opened in Godot."
+				"The GDScript Language Server might not work correctly with other projects than the one opened in Berlenga."
 			};
 			notify_client("window/showMessage", params.to_json());
 
