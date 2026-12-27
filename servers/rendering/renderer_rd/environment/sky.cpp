@@ -30,6 +30,7 @@
 
 #include "sky.h"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/math/math_defs.h"
 #include "core/object/callable_mp.h"
@@ -566,28 +567,62 @@ static int count_bits(uint32_t p_bits) {
 	return count;
 }
 
+int SkyRD::SkyShaderData::_find_layer_variant(uint32_t p_mask) const {
+	for (uint32_t i = 0; i < layer_variants.size(); i++) {
+		if (layer_variants[i]->mask == p_mask) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+int SkyRD::SkyShaderData::_find_unused_layer_variant() const {
+	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+	int oldest = -1;
+	for (uint32_t i = 0; i < layer_variants.size(); i++) {
+		const LayerVariant *v = layer_variants[i];
+		bool in_use = v->last_use + LAYER_VARIANT_UNUSED_FRAMES > frame;
+		for (const LayerVariant::Pass &pass : v->passes) {
+			in_use = in_use || pass.state.load(std::memory_order_acquire) == LayerVariant::Pass::COMPILING;
+		}
+		if (!in_use && (oldest < 0 || v->last_use < layer_variants[oldest]->last_use)) {
+			oldest = i;
+		}
+	}
+	return oldest;
+}
+
+uint32_t SkyRD::SkyShaderData::_get_layer_mask(uint32_t p_mask) const {
+	if (layer_variants.size() < LAYER_VARIANTS_MAX || _find_layer_variant(p_mask) >= 0 || _find_unused_layer_variant() >= 0) {
+		return p_mask;
+	}
+	return 0;
+}
+
 bool SkyRD::SkyShaderData::is_layer_settled(SkyVersion p_version, uint32_t p_mask) const {
 	if (layer_code.code.is_empty()) {
 		return true; // The general version draws them.
 	}
-	for (const LayerVariant *v : layer_variants) {
-		if (v->mask == p_mask) {
-			return v->passes[p_version].state.load(std::memory_order_acquire) >= LayerVariant::Pass::READY;
-		}
-	}
-	return false;
+	const int index = _find_layer_variant(_get_layer_mask(p_mask));
+	return index >= 0 && layer_variants[index]->passes[p_version].state.load(std::memory_order_acquire) >= LayerVariant::Pass::READY;
 }
 
 RID SkyRD::SkyShaderData::get_layer_pipeline(SkyVersion p_version, RD::FramebufferFormatID p_format, uint32_t p_mask) {
 	using Pass = LayerVariant::Pass;
-	LayerVariant *variant = nullptr;
-	for (LayerVariant *v : layer_variants) {
-		if (v->mask == p_mask) {
-			variant = v;
-			break;
-		}
-	}
+	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+	p_mask = _get_layer_mask(p_mask);
+	const int index = _find_layer_variant(p_mask);
+	LayerVariant *variant = index >= 0 ? layer_variants[index] : nullptr;
 	if (!variant) {
+		while (layer_variants.size() >= LAYER_VARIANTS_MAX) {
+			const int unused = _find_unused_layer_variant();
+			if (unused < 0) {
+				break; // The one without constants, on top.
+			}
+			print_verbose(vformat("Sky: the layer pipelines with %d uniforms as constants freed, unused.", count_bits(layer_variants[unused]->mask)));
+			_free_layer_variant(layer_variants[unused]);
+			layer_variants.remove_at(unused);
+		}
 		variant = memnew(LayerVariant);
 		variant->shader_data = this;
 		variant->mask = p_mask;
@@ -597,12 +632,17 @@ RID SkyRD::SkyShaderData::get_layer_pipeline(SkyVersion p_version, RD::Framebuff
 		}
 		layer_variants.push_back(variant);
 	}
+	variant->last_use = frame;
 	Pass &pass = variant->passes[p_version];
 	uint32_t state = pass.state.load(std::memory_order_acquire);
 	if (state != Pass::COMPILING && (state == Pass::NOT_ASKED || pass.format != p_format)) {
 		if (pass.task != WorkerThreadPool::INVALID_TASK_ID) {
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(pass.task);
 			pass.task = WorkerThreadPool::INVALID_TASK_ID;
+		}
+		if (pass.pipeline.is_valid()) {
+			RD::get_singleton()->free_rid(pass.pipeline);
+			pass.pipeline = RID();
 		}
 		pass.format = p_format;
 		pass.state.store(Pass::COMPILING, std::memory_order_relaxed);
@@ -618,19 +658,23 @@ RID SkyRD::SkyShaderData::get_layer_pipeline(SkyVersion p_version, RD::Framebuff
 		return pass.pipeline;
 	}
 	// Another one stands in: the closest, by how many of the uniforms it takes for constants wrongly, then by its size.
-	RID stand_in;
+	LayerVariant *stand_in = nullptr;
 	int least = INT32_MAX;
-	for (const LayerVariant *v : layer_variants) {
+	for (LayerVariant *v : layer_variants) {
 		const Pass &other = v->passes[p_version];
 		if (other.state.load(std::memory_order_acquire) == Pass::READY && other.format == p_format) {
 			const int off = 64 * count_bits(v->mask & ~p_mask) + count_bits(p_mask & ~v->mask);
 			if (off < least) {
 				least = off;
-				stand_in = other.pipeline;
+				stand_in = v;
 			}
 		}
 	}
-	return stand_in;
+	if (!stand_in) {
+		return RID();
+	}
+	stand_in->last_use = frame;
+	return stand_in->passes[p_version].pipeline;
 }
 
 void SkyRD::SkyShaderData::_make_layer_pipeline(LayerVariant::Pass *p_pass) {
@@ -664,18 +708,21 @@ void SkyRD::SkyShaderData::_make_layer_pipeline(LayerVariant::Pass *p_pass) {
 	pipeline_hash_map_rd_compilations_in_flight.decrement();
 }
 
+void SkyRD::SkyShaderData::_free_layer_variant(LayerVariant *p_variant) {
+	for (LayerVariant::Pass &pass : p_variant->passes) {
+		if (pass.task != WorkerThreadPool::INVALID_TASK_ID) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(pass.task);
+		}
+	}
+	if (p_variant->version.is_valid()) {
+		static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton)->sky.sky_shader.layer_shader.version_free(p_variant->version); // Its pipelines go with it.
+	}
+	memdelete(p_variant);
+}
+
 void SkyRD::SkyShaderData::clear_layer_variants() {
-	SkyShaderRD &shader = static_cast<RendererSceneRenderRD *>(RendererSceneRenderRD::singleton)->sky.sky_shader.layer_shader;
 	for (LayerVariant *v : layer_variants) {
-		for (LayerVariant::Pass &pass : v->passes) {
-			if (pass.task != WorkerThreadPool::INVALID_TASK_ID) {
-				WorkerThreadPool::get_singleton()->wait_for_task_completion(pass.task);
-			}
-		}
-		if (v->version.is_valid()) {
-			shader.version_free(v->version); // Its pipelines go with it.
-		}
-		memdelete(v);
+		_free_layer_variant(v);
 	}
 	layer_variants.clear();
 }
