@@ -6,7 +6,7 @@ group: "PhysX and characters"
 lead: "PhysX 5, Flow and Blast as Godot nodes: fire, smoke, fluids, cloth, breaking objects and strand hair."
 spec:
   - {k: "Libraries", v: "PhysX 5, Flow, Blast"}
-  - {k: "Platforms", v: "Windows and Linux"}
+  - {k: "Platforms", v: "Windows and Linux; on the CPU on macOS, Android and iOS"}
   - {k: "Weather", v: "Wind, rain and wetness reach every node"}
   - {k: "When absent", v: "Godot Physics or Jolt as usual"}
 rows:
