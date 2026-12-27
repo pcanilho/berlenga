@@ -564,3 +564,13 @@ if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
   if (!keys.includes(saved)) saved = '';
   apply(saved);
 }
+
+// Demos page: a clip plays while it is on screen, and loads a screen ahead.
+(() => {
+  const laps = [...document.querySelectorAll('video[data-lap]')];
+  if (!laps.length) return;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { laps.forEach(v => { v.controls = true; }); return; }
+  const near = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) { e.target.preload = 'auto'; near.unobserve(e.target); } }), { rootMargin: '100% 0px' });
+  const seen = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) e.target.play().catch(() => {}); else e.target.pause(); }), { threshold: 0.05 });
+  laps.forEach(v => { near.observe(v); seen.observe(v); });
+})();

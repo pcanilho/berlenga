@@ -36,7 +36,7 @@
 <link rel="stylesheet" href="{{ $css.RelPermalink }}">
 <link rel="stylesheet" href="{{ "pagefind/pagefind-ui.css" | relURL }}">
 </head>
-<body{{ if .IsHome }} class="home"{{ else if in (slice "areas" "releases") .Section }} class="area-page"{{ end }}>
+<body{{ if .IsHome }} class="home"{{ else if in (slice "areas" "releases" "demos") .Section }} class="area-page{{ if eq .Section "demos" }} demos-page{{ end }}"{{ end }}>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <button class="iconbtn menu" aria-label="Open menu" aria-expanded="false" data-menu>
@@ -51,6 +51,7 @@
   <nav class="links" aria-label="Project">
     <a href="{{ "tech/" | relURL }}">Technology</a>
     <a href="{{ "mobile/" | relURL }}">Mobile</a>
+    <a href="{{ "demos/" | relURL }}">Demos</a>
     <a href="{{ "getting-started/#download" | relURL }}">Download</a>
     <a href="{{ site.Params.repo }}/blob/main/CHANGELOG.md">Changelog</a>
     <a href="https://github.com/sponsors/pcanilho">Sponsor</a>
