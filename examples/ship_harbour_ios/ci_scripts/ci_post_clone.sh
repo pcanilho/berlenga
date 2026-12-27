@@ -43,7 +43,7 @@ else
 	chmod +x "$editor"
 	xattr -cr "$app"
 fi
-"$editor" --version
+"$editor" --headless --version
 
 echo "Exporting the demo"
 cp -R "$demo" "$work/demo"

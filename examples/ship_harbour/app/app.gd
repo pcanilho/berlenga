@@ -25,7 +25,7 @@ func _ready() -> void:
 	_open.pressed.connect(run_benchmark)
 	_run.get_node("Cancel").pressed.connect(_benchmark.cancel)
 	_results.again.connect(run_benchmark)
-	_results.closed.connect(_play)
+	_results.closed.connect(_sail)
 	_benchmark.progressed.connect(_on_progress)
 	_fit_safe_area()
 	get_tree().root.size_changed.connect(_fit_safe_area)
@@ -53,8 +53,7 @@ func _ready() -> void:
 		_copy_results()
 		get_tree().quit()
 	else:
-		await _fresh_world()
-		_play()
+		_sail()
 
 
 func run_benchmark() -> void:
@@ -77,18 +76,19 @@ func run_benchmark() -> void:
 		_run.hide()
 	_busy = false
 	if _benchmark.cancelled:
-		_curtain_up("Benchmark", "Stopped.", false)
-		await _fresh_world()
-		_play()
+		_sail()
 		return
 	_world.process_mode = Node.PROCESS_MODE_DISABLED
+	_world.get_node("UI").hide()
 	_results.show_result(_benchmark.result)
 
 
-func _play() -> void:
-	_curtain.hide()
+## Free play, in a new harbour: the benchmark has taken the helm of the old one.
+func _sail() -> void:
 	_results.hide()
-	_world.process_mode = Node.PROCESS_MODE_INHERIT
+	_curtain_up("Berlenga Mobile Demo: Harbour", "Casting off", false)
+	await _fresh_world()
+	_curtain.hide()
 	_open.show()
 
 
