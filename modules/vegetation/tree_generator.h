@@ -1173,7 +1173,6 @@ private:
 	void _prune_collisions();
 	void _measure();
 
-	static void _tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height = nullptr, float p_relief = 0.0f, float p_girth_r = -1.0f, bool p_soil_fade = true);
 	static Vector3 _leaf_tint(const Vector3 &p_base);
 	void _add_leaf(Builder &r_b, const Vector3 &p_base, const Vector3 &p_out, const Vector3 &p_up, float p_size, const Color &p_color);
 	// Species leaves (docs/ideas/trees.md section 2b): the detailed blade at LOD 0 and for the
@@ -1265,6 +1264,8 @@ private:
 	static void _shared_bark_put(int p_slot, BarkSet &r_set);
 	const BarkSet &_moss_set();
 	static BarkKind _bark_kind(Preset p_preset);
+	static float _bark_depth(BarkKind p_kind, float p_radius); // Share of a mature bole's bark depth.
+	static void _tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height = nullptr, float p_relief = 0.0f, float p_girth_r = -1.0f, bool p_soil_fade = true, BarkKind p_kind = BARK_SMOOTH, float p_relief_r = 0.0f);
 	static float _bark_tile_of(BarkKind p_kind) { return p_kind == BARK_CORK ? 1.2f : (p_kind == BARK_PINASTER ? 1.8f : BARK_TILE); } // Metres one tile of this family covers.
 	float _bark_tile() const { return _bark_tile_of(_bark_kind(preset)); }
 	static float _bark_headroom(BarkKind p_kind);

@@ -3181,6 +3181,27 @@ As built:
   path tracing read `source_color` vec3/vec4 defaults of custom shaders as linear, so their
   colours came out too bright; they are now converted to linear as raster does.
 
+### 2j. Bark as deep as the stem is thick (27 Dec, fix)
+
+**Fault.** Near willows in the river valley ended in a bare, black bar that stood over the crown. The leader is grown right
+(leaves to its top, a few millimetres thick there), and the far mesh drew it right. The near mesh's displaced tube (2a) took
+one furrow depth for the whole stem, from the radius at its foot. Where the furrows were deeper than the thin top is thick, the
+radius went below zero: the tube was turned inside out, centimetres wide. A stem under 9 cm kept a quarter of a bole's depth.
+
+**Measured.** Bark thickness follows the stem's radius up the same stem: with height, its exponent over the radius's is 0.81 in
+goat willow and 1.57 in aspen; with the tree's size, 0.93 and 0.90 (Konopka, Pajtik, Seben and Merganicova 2022, Plants 11(9):
+1148, Tables 3 and 4; 600 young trees of four broadleaves, to 2.5 m up). So in proportion.
+
+**Built.** `_bark_depth()`: a bole's full depth at 35 cm of radius, in proportion below; cork keeps its own fall (Pereira 2007).
+Each ring of the tube takes its own radius, never more than its stem's foot. Placed bark pieces (`bark_height()`) and climbers
+read the same rule, and so does the moss sleeve (5c), whose floor under the bark is also held within half the radius. Every species with deeply
+displaced bark had the fault, on leaders and on long limbs' ends.
+
+**Counted** over all 62 species, open and stand-grown: of 2.6M displaced vertices, 105,721 were inside out (25 of the 30 species
+with displaced bark; black poplar 7.6%, white willow 6.4%, spruce 0.1%) and 226,523 were cut deeper than half the radius. Now
+none of either in 6.0M over two seeds. Of the moss sleeve's shown corners on 11 mossy species, 95 of 625,218 lay
+past the stem's axis with the floor set at the foot, none now.
+
 ### 2f. Clear trunks on open-grown oaks (12 Nov; Paulo picked "Mix of both")
 
 Open-grown oaks came out as a broom of stems forking about a metre up: grown alone in full light
