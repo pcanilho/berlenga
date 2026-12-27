@@ -349,8 +349,8 @@ Illumination", SIGGRAPH 2025 Advances).
 
 **Rays that grew to 2 s, and a lost card (27 Dec).** On a valley floor full of plants the gather's rays went from 20 ms
 to 2.1 s a frame within 16 printed frames and Windows reset the device; the path tracer needs a small part of that in
-the same view. The structures took 9 to 12 ms throughout and no bad read was reported: slow rays, not a fault. What
-the two views gave their rays differed:
+the same view. The structures took 9 to 12 ms throughout and no bad read was reported: slow rays, not a fault,
+and they slowed step by step, as the structures of a fresh view arrive. What the two views gave their rays differed:
 
 - A path traced view takes the plants' draw blocks apart (`VegetationField3D.draw_block_size`,
   [tree-draw-blocks.md](tree-draw-blocks.md)); this tier left them, as the picture is raster. A block holds a near and a
@@ -366,7 +366,8 @@ the two views gave their rays differed:
 Now:
 
 1. While rays trace a field's plants, path traced or under this tier, the field keeps its tiles' cells (as path tracing
-   always had it). A MultiMesh that raster picks per record is ranged for the rays at its centre, as in a path traced view.
+   always had it). A MultiMesh that raster picks per record is ranged for the rays at its centre, as in a path traced view,
+   without the margins in which raster dithers a plant's two forms against each other.
 2. Any MultiMesh: a record of no extent is not traced. As a TLAS instance it gets no structure, which makes it inactive:
    "inactive" instances are not part of the build (Vulkan specification, "Inactive Primitives and Instances"). In a merged
    or captured BLAS it collapses to the origin of a record that is drawn, since a refit must keep a triangle active (not
@@ -374,6 +375,18 @@ Now:
    when some are inactive (`DriverWorkarounds::avoid_inactive_primitives`): there it stays in, as a point at the node.
 3. The gather is cut into bands of rows at the cost its last frames had (`rendering/pathtracing/max_dispatch_time_ms`), as
    the path tracer cuts its trace. Slow rays then cost frames, not the device.
+
+Counted in that view once every structure was in (`RTGI_DISPATCH`, 300 to 480 frames; the structures of a fresh view
+arrive over a few hundred frames, so an early count says nothing):
+
+| Rays' scene | Instances | Triangles |
+| --- | --- | --- |
+| Ray traced GI, blocks left whole | 335,528 | 2,128 million |
+| Ray traced GI, now | 116,405 | 403 million |
+| Path traced | 116,465 | 393 million |
+
+The counts explain a cost several times the path tracer's; the step to seconds would be the parked records' part. That
+part is not measured on a GPU yet.
 
 `BERLENGA_PT_DISPATCH_LOG=1` prints a line a frame with the rays, their cost, the dispatches and the instances and
 primitives traced. Test: `docs/bench/rt_unused_copies`.

@@ -4807,14 +4807,14 @@ float RendererSceneCull::_visibility_record_slack(const Instance *p_instance) co
 
 // Rays take a MultiMesh whole: no record of it picks its own form as raster's do (visibility_record_ranges). So the range
 // is tested at its centre, as for a path traced view, without the slack that keeps both forms while any record may need
-// one: every plant would be traced twice, and at full detail up to half a MultiMesh past its range.
+// one: every plant would be traced twice, and at full detail up to half a MultiMesh past its range. Without the margins
+// too: both forms of a plant draw there, dithered against each other, which rays don't do.
 bool RendererSceneCull::_visibility_rays_in_range(const InstanceVisibilityData &p_vis_data, const Vector3 &p_camera_pos) const {
 	if (!visibility_record_ranges || p_vis_data.record_slack <= 0.0f) {
 		return true;
 	}
 	const float dist = p_camera_pos.distance_to(p_vis_data.position);
-	return (p_vis_data.range_end <= 0.0f || dist <= p_vis_data.range_end + p_vis_data.range_end_margin) &&
-			(p_vis_data.range_begin <= 0.0f || dist >= p_vis_data.range_begin - p_vis_data.range_begin_margin);
+	return (p_vis_data.range_end <= 0.0f || dist <= p_vis_data.range_end) && (p_vis_data.range_begin <= 0.0f || dist >= p_vis_data.range_begin);
 }
 
 // What a kept shadow layer's pages count of a caster besides its version: the eye its records are measured from, while
