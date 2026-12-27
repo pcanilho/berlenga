@@ -137,7 +137,11 @@ const char *SCATTER_SHADER = R"(
 #[compute]
 #version 450
 
+#ifdef LIGHT_PASS
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#else
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#endif
 @PARAMS_BLOCK@
 
 // Flow's density atlas (r: temperature, b: sun light, a: smoke) and its
@@ -536,7 +540,14 @@ bool gas_ambient(out vec3 ambient, out vec3 ambient_down) {
 // The light a point of gas at pos (Flow units) scatters toward -dir (dir: from the eye toward the point), per
 // unit of its opacity: the lights, the sun and the sky around it. transmittance: how much of the gas between it
 // and the eye lets the view through (the march's), g: the anisotropy its phase functions take.
+// r_open (LIGHT_PASS): what is added where all of the view gets through, for a transmittance of 0.
+#ifdef LIGHT_PASS
+vec3 gas_in_light(vec3 pos, vec3 dir, float transmittance, float g, bool ambient_on, vec3 ambient, vec3 ambient_down, vec3 cell_inv, inout Accessor light_acc, out vec3 r_open) {
+	vec3 ground_open = vec3(0.0);
+	r_open = vec3(0.0);
+#else
 vec3 gas_in_light(vec3 pos, vec3 dir, float transmittance, float g, bool ambient_on, vec3 ambient, vec3 ambient_down, vec3 cell_inv, inout Accessor light_acc) {
+#endif
 	float upm = p.camera.w;
 	float sigma = p.misc.x / upm; // per Flow unit, per unit smoke
 	int light_count = p.counts.y;
@@ -671,6 +682,9 @@ vec3 gas_in_light(vec3 pos, vec3 dir, float transmittance, float g, bool ambient
 				// Of the ground the point sees, the part toward the camera (as far as the gas between them lets it see)
 				// is that ground, the rest the ground below it.
 				ground_light += directional_lights.data[i].color * (directional_lights.data[i].energy * fog_energy * ldir.y * mix(ground_sun_t, front_sun_t, transmittance) * p.sky_map.y) * p.ground.rgb;
+#ifdef LIGHT_PASS
+				ground_open += directional_lights.data[i].color * (directional_lights.data[i].energy * fog_energy * ldir.y * (front_sun_t - ground_sun_t) * p.sky_map.y) * p.ground.rgb;
+#endif
 			}
 #endif
 			float atten = sun_shadow(uint(i), vpos);
@@ -719,6 +733,9 @@ vec3 gas_in_light(vec3 pos, vec3 dir, float transmittance, float g, bool ambient
 			float od_around = (od_above + od_below) * SKY_OCCLUSION;
 			sky_t = ms_ambient(od_above * SKY_OCCLUSION * (1.0 - SKY_OPENING * transmittance), od_around);
 			ground_t = ms_ambient(od_below * SKY_OCCLUSION, od_around);
+#ifdef LIGHT_PASS
+			r_open = (ambient * ((ms_ambient(od_above * SKY_OCCLUSION * (1.0 - SKY_OPENING), od_around) - sky_t) * SKY_GAIN) + ground_open * ground_t) * 0.5;
+#endif
 		} else
 		if (shadow_steps > 0) {
 			float ds = p.misc.z * upm / float(shadow_steps);
@@ -740,18 +757,28 @@ vec3 gas_in_light(vec3 pos, vec3 dir, float transmittance, float g, bool ambient
 	return in_light;
 }
 
-#ifdef DRAW_PASS
+#if defined(DRAW_PASS) || defined(LIGHT_PASS)
 // The gas drawn in one march (run() with p_draw): its own colour as Flow's ray march has it (misc/physx_patches 0010),
 // and the light it scatters, from the same samples.
 layout(set = 0, binding = 13, std140) uniform GasColour {
 	vec4 ramp[RAMP_POINTS]; // rgb by temperature
 	vec4 conf; // x: 1 / the temperature range; y: 1 = the ramp isn't black; z: 1 = density.b dims it, 2 = the sun's map does; w: 1 = light to scatter
 	vec4 dim; // x: the least that is left of it; y: the share of the gas's optical depth that dims it; zw: from where to where toward the sun, meters
+	vec4 light_origin; // meters: the light grid's low corner; w: its voxel size
+	vec4 light_size; // xyz: its voxels in use
+	vec4 light_inv; // xyz: 1 / (its voxel size x its texture's size)
 } colour;
 
 // Per brick of BRICK cells of the density atlas, how many bricks away the nearest gas is, 0 where it holds some
 // (OCCUPANCY_SHADER).
 layout(set = 0, binding = 15) uniform sampler3D occupancy_tex;
+#endif
+
+#ifdef DRAW_PASS
+// The light the gas scatters toward the eye, per unit of its opacity (LIGHT_PASS), as base 2 logarithms: where none of the view
+// gets through to it, and where all of it does.
+layout(set = 0, binding = 10) uniform sampler3D light_tex;
+layout(set = 0, binding = 16) uniform sampler3D light_open_tex;
 
 vec3 own_colour(vec4 gas, vec3 pos) {
 	if (colour.conf.y < 0.5) {
@@ -777,10 +804,6 @@ vec3 own_colour(vec4 gas, vec3 pos) {
 	return c;
 }
 
-// The light is taken anew once the gas it stands for hides this much of the view: it changes little from step to step, and
-// costs far more than a step. (Lighting at a lower rate where it shows less: Mueller, "Smolder", SIGGRAPH 2026.)
-const float LIGHT_SHARE = 0.04;
-
 // Flow's own march steps three quarters of a cell, and fire shows a longer step.
 const float DRAW_STEP = 0.75;
 
@@ -795,9 +818,10 @@ float white_noise(ivec2 px) {
 vec3 march(ivec2 px, ivec2 frame_px, float depth, out float r_transmittance, out vec3 r_light) {
 	r_transmittance = 1.0;
 	r_light = vec3(0.0);
-#else
+#elif !defined(LIGHT_PASS)
 vec3 march(ivec2 px, ivec2 frame_px, float depth) {
 #endif
+#ifndef LIGHT_PASS
 	float upm = p.camera.w;
 	vec2 uv = (vec2(frame_px) + 0.5) / vec2(p.size.xy);
 
@@ -834,21 +858,20 @@ vec3 march(ivec2 px, ivec2 frame_px, float depth) {
 	step_len *= DRAW_STEP;
 #endif
 	float sigma = p.misc.x / upm; // per Flow unit, per unit smoke
+#ifndef DRAW_PASS
 	float g = p.misc.y;
+#endif
 
 	Accessor view_acc;
 	view_acc.location = ivec4(0x40000000);
 	view_acc.valid = false;
+#ifndef DRAW_PASS
 	Accessor light_acc;
 	light_acc.location = ivec4(0x40000000);
 	light_acc.valid = false;
 
 	vec3 ambient;
 	vec3 ambient_down;
-#ifdef DRAW_PASS
-	bool ambient_on = false; // (the sky is read once a ray meets gas)
-	bool ambient_known = false;
-#else
 	bool ambient_on = gas_ambient(ambient, ambient_down);
 #endif
 
@@ -856,8 +879,6 @@ vec3 march(ivec2 px, ivec2 frame_px, float depth) {
 	vec3 sum = vec3(0.0);
 #ifdef DRAW_PASS
 	vec3 own = vec3(0.0);
-	vec3 in_light = vec3(0.0);
-	float stands_for = 1.0;
 	bool scatters = colour.conf.w > 0.5;
 	ivec3 brick = ivec3(-1);
 	float empty = 0.0;
@@ -925,16 +946,10 @@ vec3 march(ivec2 px, ivec2 frame_px, float depth) {
 			float alpha = 1.0 - exp(-min(smoke, SMOKE_MAX) * sigma * dt);
 #ifdef DRAW_PASS
 			float shows = transmittance * alpha;
-			stands_for += shows;
-			if (scatters && stands_for > LIGHT_SHARE) {
-				if (!ambient_known) {
-					ambient_known = true;
-					ambient_on = gas_ambient(ambient, ambient_down);
-				}
-				in_light = gas_in_light(pos, dir, transmittance, g, ambient_on, ambient, ambient_down, cell_inv, light_acc);
-				stands_for = 0.0;
+			if (scatters) {
+				vec3 at = (pos / upm - colour.light_origin.xyz) * colour.light_inv.xyz;
+				sum += shows * exp2(mix(textureLod(light_tex, at, 0.0).rgb, textureLod(light_open_tex, at, 0.0).rgb, transmittance));
 			}
-			sum += shows * in_light;
 			own += shows * own_colour(gas, pos);
 #else
 			vec3 in_light = gas_in_light(pos, dir, transmittance, g, ambient_on, ambient, ambient_down, cell_inv, light_acc);
@@ -958,6 +973,7 @@ vec3 march(ivec2 px, ivec2 frame_px, float depth) {
 #endif
 	return opacity > 1e-4 ? sum * p.albedo.w / opacity : vec3(0.0);
 }
+#endif
 
 #ifdef SHADOW_PASS
 // The gas's volumetric shadow map from the sun (Params p plus the box below; Frostbite's volumetric shadow
@@ -1076,6 +1092,75 @@ void main() {
 	vec3 light = gas_in_light(center, vec3(0.0, -1.0, 0.0), 1.0, 0.0, false, vec3(0.0), vec3(0.0), cell_inv, la);
 	imageStore(glow_img, v, vec4(light * (alpha * p.albedo.w), alpha));
 }
+#elif defined(LIGHT_PASS)
+// The gas's light on a grid over it, which the march then reads at every step (an in-scattering lighting cache, as Unreal's
+// heterogeneous volumes keep; Nubis Cubed's light voxel grid, SIGGRAPH 2023). It changes slowly over the gas, and costs
+// far more than a step.
+const float LIGHT_LEAST = 1e-4;
+layout(set = 0, binding = 14, rgba16f) uniform restrict writeonly image3D light_img;
+layout(set = 0, binding = 16, rgba16f) uniform restrict writeonly image3D light_open_img;
+
+// Which of the 4 x 4 x 4 squares of two voxels each way round the group's voxels hold gas (one more than it on each side), and
+// the sky's light, the same for all.
+shared uint gas_near[2];
+shared vec3 sky_up;
+shared vec3 sky_down;
+
+void main() {
+	float upm = p.camera.w;
+	vec3 cell_inv = vec3(p.level[0].xyz + 1u) / p.block_size.xyz;
+	float vox = colour.light_origin.w;
+	if (gl_LocalInvocationIndex == 0u) {
+		gas_near[0] = 0u;
+		gas_near[1] = 0u;
+		vec3 up;
+		vec3 down;
+		gas_ambient(up, down);
+		sky_up = up;
+		sky_down = down;
+	}
+	barrier();
+	Accessor a;
+	a.location = ivec4(0x40000000);
+	a.valid = false;
+	// Up to four cells a time: one linear fetch between the (up to eight) bricks they lie in is below 1 where any holds gas.
+	vec3 square = colour.light_origin.xyz * upm * cell_inv + vec3(ivec3(gl_WorkGroupID) * 4 + (ivec3(gl_LocalInvocationID) - 1) * 2) * (vox * upm * cell_inv);
+	float wide = 2.0 * vox * upm * cell_inv.x;
+	int n = max(int(round(wide)) / BRICK, 1);
+	wide /= float(n);
+	bool near = false;
+	for (int i = 0; i < n * n * n && !near; i++) {
+		vec3 mid = square + (vec3(i % n, (i / n) % n, i / (n * n)) + 0.5) * wide;
+		accessor_update(a, ivec4(ivec3(floor(mid)) >> ivec3(BLOCK_DIM_BITS), p.counts.x));
+		near = a.valid && textureLod(occupancy_tex, (mid + vec3(a.offset)) / (float(BRICK) * vec3(textureSize(occupancy_tex, 0))), 0.0).r < 0.999;
+	}
+	if (near) {
+		atomicOr(gas_near[gl_LocalInvocationIndex >> 5u], 1u << (gl_LocalInvocationIndex & 31u));
+	}
+	barrier();
+	ivec3 v = ivec3(gl_GlobalInvocationID);
+	if (any(greaterThanEqual(v, ivec3(colour.light_size.xyz)))) {
+		return;
+	}
+	// Only where a step in gas may read it: with gas less than a voxel from its middle.
+	ivec3 first = (ivec3(gl_LocalInvocationID) + 1) >> 1;
+	uint around[2] = uint[](0u, 0u);
+	for (int k = 0; k < 8; k++) {
+		ivec3 s = first + (ivec3(k, k >> 1, k >> 2) & 1);
+		uint at = uint(s.x + s.y * 4 + s.z * 16);
+		around[at >> 5u] |= 1u << (at & 31u);
+	}
+	if (((around[0] & gas_near[0]) | (around[1] & gas_near[1])) == 0u) {
+		return;
+	}
+	vec3 center = (colour.light_origin.xyz + (vec3(v) + 0.5) * vox) * upm;
+	vec3 open;
+	vec3 light = gas_in_light(center, normalize(center - p.camera.xyz * upm + vec3(1e-4)), 0.0, p.misc.y, p.sky.w > 0.5, sky_up, sky_down, cell_inv, a, open);
+	// Kept as logarithms: light fades exponentially with the gas it crosses, much of it within a voxel, and the mean of two
+	// voxels' light would put a sunlit haze over the dense gas behind a plume's edge.
+	imageStore(light_img, v, vec4(log2(max(light, vec3(LIGHT_LEAST))), 1.0));
+	imageStore(light_open_img, v, vec4(log2(max(light + open, vec3(LIGHT_LEAST))), 1.0));
+}
 #elif defined(DRAW_PASS)
 layout(set = 0, binding = 3, rgba16f) uniform restrict image2D color_img;
 layout(set = 0, binding = 14) uniform sampler2D background_tex;
@@ -1152,7 +1237,7 @@ const char *OCCUPANCY_SHADER = R"(
 
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout(set = 0, binding = 0) uniform sampler3D src_tex; // the density atlas, or the last pass's distances
-layout(set = 0, binding = 1, r32f) uniform restrict writeonly image3D dst_img;
+layout(set = 0, binding = 1, r16f) uniform restrict writeonly image3D dst_img;
 layout(push_constant, std430) uniform Pass {
 	ivec4 axis; // xyz: the axis to look along; w: 1 = from the density atlas
 } pass;
@@ -1361,6 +1446,8 @@ void main() {
 constexpr uint32_t DIRECTIONAL_LIGHT_DATA_SIZE = 672;
 
 constexpr int OCCUPANCY_BRICK = 4; // cells each way; even
+constexpr int LIGHT_VOXELS = 64 * 64 * 64; // the light grid's, at most
+constexpr int LIGHT_SIDE = 128; // and each way
 
 constexpr uint32_t PARAMS_WORDS = 16 + 4 + 40 + 4 * 8 + 4 * 5 + 16 * 2 + 4 + 16 + 16 + 16 + 4;
 
@@ -1409,6 +1496,10 @@ bool FlowScatterRD::_ensure(RenderingDevice *p_rd) {
 	ERR_FAIL_COND_V(!draw_shader.is_valid(), false);
 	draw_pipeline = p_rd->compute_pipeline_create(draw_shader);
 	ERR_FAIL_COND_V(!draw_pipeline.is_valid(), false);
+	light_shader = compile(p_rd, SCATTER_SHADER, "gas light", sky_array, "LIGHT_PASS");
+	ERR_FAIL_COND_V(!light_shader.is_valid(), false);
+	light_pipeline = p_rd->compute_pipeline_create(light_shader);
+	ERR_FAIL_COND_V(!light_pipeline.is_valid(), false);
 	occupancy_shader = compile(p_rd, OCCUPANCY_SHADER, "occupancy");
 	ERR_FAIL_COND_V(!occupancy_shader.is_valid(), false);
 	occupancy_pipeline = p_rd->compute_pipeline_create(occupancy_shader);
@@ -1451,7 +1542,7 @@ bool FlowScatterRD::_ensure(RenderingDevice *p_rd) {
 	sky_state.repeat_v = RD::SAMPLER_REPEAT_MODE_CLAMP_TO_EDGE;
 	sky_sampler = p_rd->sampler_create(sky_state);
 	params_buffer = p_rd->uniform_buffer_create(PARAMS_WORDS * 4);
-	colour_buffer = p_rd->uniform_buffer_create(sizeof(FlowBackend::ScatterSource::ramp) + 8 * sizeof(float));
+	colour_buffer = p_rd->uniform_buffer_create(sizeof(FlowBackend::ScatterSource::ramp) + 20 * sizeof(float));
 	lights_buffer = p_rd->storage_buffer_create(MAX_LIGHTS * sizeof(Light));
 	failed = false;
 	return true;
@@ -1664,6 +1755,7 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 8, sun ? p_params.directional_buffer : directional_dummy));
 	const RID dir_atlas = (sun && p_params.directional_shadow_atlas.is_valid()) ? p_params.directional_shadow_atlas : ts->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_DEPTH);
 	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 9, Vector<RID>({ shadow_sampler, dir_atlas })));
+	RENDER_TIMESTAMP("Gas light maps");
 	if (r_shadow != nullptr && r_shadow->enabled) {
 		if (sun_map) {
 			_run_shadow(p_rd, uniforms, *r_shadow, sun_slot);
@@ -1681,25 +1773,34 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 		_run_glow(p_rd, p_source, uniforms, *r_glow);
 	}
 	if (p_draw) {
-		float colour[FlowBackend::Settings::COLORMAP_POINTS * 4 + 8] = {};
-		static_assert(sizeof(colour) == sizeof(p_source.ramp) + 8 * sizeof(float));
+		float colour[FlowBackend::Settings::COLORMAP_POINTS * 4 + 20] = {};
+		static_assert(sizeof(colour) == sizeof(p_source.ramp) + 20 * sizeof(float));
 		memcpy(colour, p_source.ramp, sizeof(p_source.ramp));
 		float *conf = colour + FlowBackend::Settings::COLORMAP_POINTS * 4;
 		conf[0] = 1.0f / MAX(p_source.temperature_range, 1e-6f);
 		conf[1] = p_source.own_colour ? 1.0f : 0.0f;
 		// (The sun's map holds the same depth of gas toward the sun as Flow's own march there.)
 		conf[2] = !p_source.self_shadow ? 0.0f : (sun_map ? 2.0f : 1.0f);
-		conf[3] = scatter ? 1.0f : 0.0f;
 		conf[4] = p_source.self_shadow_least;
 		conf[5] = p_source.self_shadow_share;
 		conf[6] = p_source.self_shadow_from;
 		conf[7] = p_source.self_shadow_to;
+		const Vector3i light_voxels = scatter ? _fit_light(p_rd, p_source, conf + 8) : Vector3i();
+		conf[3] = light_voxels.x > 0 ? 1.0f : 0.0f;
 		p_rd->buffer_update(colour_buffer, 0, sizeof(colour), colour);
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 13, colour_buffer));
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 14, Vector<RID>({ linear_sampler, p_params.background.is_valid() ? p_params.background : ts->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK) })));
+		RENDER_TIMESTAMP("Gas light grid");
 		_run_occupancy(p_rd, p_source, p_params);
 		ERR_FAIL_COND(!occupancy[1].is_valid());
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 15, Vector<RID>({ point_sampler, occupancy[1] })));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 15, Vector<RID>({ linear_sampler, occupancy[1] })));
+		if (light_voxels.x > 0) {
+			_run_light(p_rd, uniforms, light_voxels);
+		}
+		for (int i = 0; i < 2; i++) {
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, i == 0 ? 10 : 16, Vector<RID>({ linear_sampler, light_voxels.x > 0 ? light_grid[i] : ts->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_BLACK) })));
+		}
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 14, Vector<RID>({ linear_sampler, p_params.background.is_valid() ? p_params.background : ts->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK) })));
+		RENDER_TIMESTAMP("Gas march");
 		const RID draw_set = p_rd->uniform_set_create(uniforms, draw_shader, 0);
 		ERR_FAIL_COND(!draw_set.is_valid());
 		const RD::ComputeListID list = p_rd->compute_list_begin();
@@ -1763,6 +1864,78 @@ void FlowScatterRD::run(RenderingDevice *p_rd, const FlowBackend::ScatterSource 
 	}
 }
 
+// Places the light grid over the gas: a voxel for each of its cells, or for two, four or more of them each way where that
+// passes LIGHT_VOXELS or LIGHT_SIDE, on a lattice that stays put in the world. r_place: the shader's light_origin, light_size
+// and light_inv.
+Vector3i FlowScatterRD::_fit_light(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, float *r_place) {
+	constexpr float inv = 1.0f / FlowBackend::UNITS_PER_METER;
+	const Vector3 lo = Vector3(p_source.world_min[0], p_source.world_min[1], p_source.world_min[2]) * inv;
+	const Vector3 hi = Vector3(p_source.world_max[0], p_source.world_max[1], p_source.world_max[2]) * inv;
+	float cell = 1e30f;
+	for (int a = 0; a < 3; a++) {
+		cell = MIN(cell, p_source.block_size_world[a] / float(p_source.level[a] + 1u) * inv);
+	}
+	ERR_FAIL_COND_V(!(cell > 0.0f && cell < 1e29f) || !(hi - lo).is_finite(), Vector3i());
+	float vox = cell;
+	Vector3 first;
+	Vector3i voxels;
+	while (true) {
+		// (Half a voxel more each way: a step at the box's edge reads between two voxels.)
+		first = (lo / vox - Vector3(0.5, 0.5, 0.5)).floor();
+		const Vector3 count = (hi / vox + Vector3(0.5, 0.5, 0.5)).ceil() - first;
+		if (count[count.max_axis_index()] <= LIGHT_SIDE && count.x * count.y * count.z <= LIGHT_VOXELS) {
+			voxels = Vector3i(count).maxi(1);
+			break;
+		}
+		vox *= 2.0f;
+	}
+	// Grown in steps, never shrunk: a plume's box changes all the time, and several gases take turns.
+	Vector3i size = light_size;
+	for (int a = 0; a < 3; a++) {
+		size[a] = MAX(size[a], (voxels[a] + 15) / 16 * 16);
+	}
+	for (RID &r : light_grid) {
+		if (r.is_valid() && size == light_size) {
+			continue;
+		}
+		if (r.is_valid()) {
+			p_rd->free_rid(r);
+		}
+		RD::TextureFormat tf;
+		tf.texture_type = RD::TEXTURE_TYPE_3D;
+		tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+		tf.width = size.x;
+		tf.height = size.y;
+		tf.depth = size.z;
+		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		tf.clear_on_first_use = true; // (only the voxels near gas are written)
+		r = p_rd->texture_create(tf, RD::TextureView());
+		ERR_FAIL_COND_V(!r.is_valid(), Vector3i());
+	}
+	light_size = size;
+	for (int a = 0; a < 3; a++) {
+		r_place[a] = first[a] * vox;
+		r_place[4 + a] = voxels[a];
+		r_place[8 + a] = 1.0f / (vox * size[a]);
+	}
+	r_place[3] = vox;
+	return voxels;
+}
+
+void FlowScatterRD::_run_light(RenderingDevice *p_rd, const LocalVector<RD::Uniform> &p_uniforms, const Vector3i &p_voxels) {
+	LocalVector<RD::Uniform> uniforms(p_uniforms);
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 14, light_grid[0]));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 16, light_grid[1]));
+	const RID set = p_rd->uniform_set_create(uniforms, light_shader, 0);
+	ERR_FAIL_COND(!set.is_valid());
+	const RD::ComputeListID list = p_rd->compute_list_begin();
+	p_rd->compute_list_bind_compute_pipeline(list, light_pipeline);
+	p_rd->compute_list_bind_uniform_set(list, set, 0);
+	p_rd->compute_list_dispatch(list, (p_voxels.x + 3) / 4, (p_voxels.y + 3) / 4, (p_voxels.z + 3) / 4);
+	p_rd->compute_list_end();
+	p_rd->free_rid(set);
+}
+
 void FlowScatterRD::_run_occupancy(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params) {
 	const RID density = RID::from_uint64(p_source.density_rid);
 	const RD::TextureFormat atlas = p_rd->texture_get_format(density);
@@ -1774,7 +1947,7 @@ void FlowScatterRD::_run_occupancy(RenderingDevice *p_rd, const FlowBackend::Sca
 			}
 			RD::TextureFormat tf;
 			tf.texture_type = RD::TEXTURE_TYPE_3D;
-			tf.format = RD::DATA_FORMAT_R32_SFLOAT;
+			tf.format = RD::DATA_FORMAT_R16_SFLOAT;
 			tf.width = size.x;
 			tf.height = size.y;
 			tf.depth = size.z;
@@ -2057,7 +2230,7 @@ void FlowScatterRD::free(RenderingDevice *p_rd) {
 			*r = RID();
 		}
 	}
-	for (RID *r : { &pipeline, &shader, &upsample_pipeline, &upsample_shader, &scatter_texture, &linear_sampler, &point_sampler, &shadow_sampler, &sky_sampler, &params_buffer, &colour_buffer, &draw_pipeline, &draw_shader, &occupancy_pipeline, &occupancy_shader, &occupancy[0], &occupancy[1], &lights_buffer, &directional_dummy, &shadow_pipeline, &shadow_shader, &sun_slot.box_buffer, &sun_slot.texture, &sky_slot.box_buffer, &sky_slot.texture, &temporal_pipeline, &temporal_shader, &history[0], &history[1], &background_copy }) {
+	for (RID *r : { &pipeline, &shader, &upsample_pipeline, &upsample_shader, &scatter_texture, &linear_sampler, &point_sampler, &shadow_sampler, &sky_sampler, &params_buffer, &colour_buffer, &draw_pipeline, &draw_shader, &light_pipeline, &light_shader, &light_grid[0], &light_grid[1], &occupancy_pipeline, &occupancy_shader, &occupancy[0], &occupancy[1], &lights_buffer, &directional_dummy, &shadow_pipeline, &shadow_shader, &sun_slot.box_buffer, &sun_slot.texture, &sky_slot.box_buffer, &sky_slot.texture, &temporal_pipeline, &temporal_shader, &history[0], &history[1], &background_copy }) {
 		if (r->is_valid()) {
 			p_rd->free_rid(*r);
 			*r = RID();

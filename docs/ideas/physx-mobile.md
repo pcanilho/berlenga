@@ -256,7 +256,11 @@ opacity, then the scattering pass for the light, blended over frames and upsampl
 - **Colour**: the temperature ramp, dimmed by the gas toward the sun over the stretch Flow's self-shadow counts (from one
   step on, `shadow_steps` steps), taken from the sun's shadow map. So Flow's march toward the sun from every cell isn't run
   either, except where no sun map is known.
-- **Light** taken anew once the gas since the last one hides 4% of the view: it costs far more than a step.
+- **Light** worked out once a frame on a 3D grid over the gas, which every step then reads (an in-scattering lighting cache,
+  as Unreal's heterogeneous volumes keep; Nubis Cubed's light voxel grid). A voxel is one of the gas's cells, or two or
+  four each way where that takes more than 262,144 of them, and only those within reach of gas are lit. Two values a voxel,
+  for a view that is blocked and one that is open, both as logarithms: light fades exponentially, and the mean of a sunlit
+  voxel and the dark one behind it put a grey haze over the fire.
 - **Empty air** skipped by a distance map: per brick of 4 cells of the density atlas, how many bricks away the nearest gas
   is, up to 4 (Chebyshev distance, one pass an axis). Only 9% of the pixels drawn at the two plumes held gas, and the steps
   through empty blocks cost more than those in it. Kept until the gas steps; with several gases in view it is made for
@@ -265,16 +269,18 @@ opacity, then the scattering pass for the light, blended over frames and upsampl
 
 | Cloud software GPU, same views | Two marches | One |
 | --- | --- | --- |
-| Two smoke plumes | 108 ms | 63 ms |
+| Two smoke plumes | 108 ms | 48 ms |
 | Fire on a tower | 38 ms | 10 ms |
 
-Against the exact picture (full resolution, scattering at full resolution, nothing blended over frames) the plumes are 53 dB
-away and the fire 43 dB, mostly softer grain and an edge a few percent darker. The two-pass picture with its blending over
+Against the exact picture (full resolution, scattering at full resolution, nothing blended over frames) the plumes are 48 dB
+away and the fire 44 dB, mostly softer grain and an edge a few percent darker. The two-pass picture with its blending over
 frames, the default elsewhere, is 44 dB from that exact picture at the plumes: the light at their sunlit edge lags. Not timed on
-a phone yet.
+a phone yet; there the light was most of the cost (Galaxy S25, two plumes: about 16 of 17 ms, fitted to four laps at two
+resolutions), so the grid should save more than here. The profile lists the parts: "Gas light maps", "Gas light grid", "Gas march".
 
 Sources: Deakin and Knoll, "Accelerated Volume Rendering with Chebyshev Distance Maps", SIGGRAPH Asia 2019; lighting at a
-lower rate than density where it shows less: Mueller, "Smolder", SIGGRAPH 2026.
+lower rate than density where it shows less: Mueller, "Smolder", SIGGRAPH 2026; the light grid: Schneider, "Nubis Cubed",
+SIGGRAPH Advances 2023, and Unreal's [heterogeneous volumes](https://dev.epicgames.com/documentation/en-us/unreal-engine/heterogeneous-volumes-in-unreal-engine).
 
 With `heat_shimmer` on, the gas is still drawn at the frame's resolution: hot air bends all of what is behind it.
 

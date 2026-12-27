@@ -173,6 +173,13 @@ private:
 	uint64_t occupancy_gas = 0;
 	uint64_t occupancy_gas_steps = 0;
 	void _run_occupancy(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, const Params &p_params);
+	// The light the gas scatters, on a grid over it (the draw pass reads it at each step): [1] is what an open view adds.
+	RID light_shader;
+	RID light_pipeline;
+	RID light_grid[2];
+	Vector3i light_size;
+	Vector3i _fit_light(RenderingDevice *p_rd, const FlowBackend::ScatterSource &p_source, float *r_place);
+	void _run_light(RenderingDevice *p_rd, const LocalVector<RD::Uniform> &p_uniforms, const Vector3i &p_voxels);
 	RID glow_shader;
 	RID glow_pipeline;
 	RID glow_mip_shader;
