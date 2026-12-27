@@ -11339,15 +11339,23 @@ void PhysXWaterSurface3D::_update_settled(double p_delta) {
 		settled_wait_frames = WATCH_FRAMES;
 		return;
 	}
-	if (settled.look(water_material, false) && (settled_shader.is_valid() || settled_replacement.is_valid())) {
+	const bool made = settled_shader.is_valid() || settled_replacement.is_valid();
+	if (!made && (features_settling > 0 || variant_replacement.is_valid())) {
+		// Still setting up, or about to be of another shader: what is set now was set once, it does not keep changing.
+		settled.look(water_material, true);
+		settled_wait = WATCH;
+		settled_wait_frames = WATCH_FRAMES;
+		return;
+	}
+	if (settled.look(water_material, false) && made) {
 		settled_returns++;
 		_settled_undo();
 		settled_wait = WATCH;
 		settled_wait_frames = WATCH_FRAMES;
 		return;
 	}
-	if (settled_shader.is_valid() || settled_replacement.is_valid() || features_settling > 0 || variant_replacement.is_valid()) {
-		return; // drawn, being made, or about to be of another shader
+	if (made) {
+		return; // drawn, or being made
 	}
 	settled_wait -= p_delta;
 	if (--settled_wait_frames > 0 || settled_wait > 0.0) {
