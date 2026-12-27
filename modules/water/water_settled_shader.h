@@ -24,8 +24,9 @@
 
 // A material's settled uniforms as constants. A water shader chooses at run time between features by its uniforms: the
 // ones a scene never uses still take registers and spill memory from every pixel, and a phone has few of either. Here
-// each uniform that keeps still becomes a constant in a second source, for the shader compiler to drop what it rules out. Drivers do the same where they can (Mesa's inlinable uniforms; Crawford and
-// O'Boyle, "Specialization Opportunities in Graphical Workloads", PACT 2019).
+// each uniform that keeps still becomes a constant in a second source, for the shader compiler to drop what it rules out.
+// Drivers do the same where they can (Mesa's inlinable uniforms; Crawford and O'Boyle, "Specialization Opportunities in
+// Graphical Workloads", PACT 2019).
 // A uniform that changes later goes back to being one, for good. Docs: docs/ideas/water.md, "Settled uniforms".
 class WaterSettledShader {
 	struct Uniform {
