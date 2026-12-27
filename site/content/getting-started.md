@@ -23,6 +23,8 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 3. Select the scene's `WorldEnvironment` node and turn on `pathtracing_enabled` in its Environment ([Turn on path tracing](#turn-on-path-tracing)).
 4. Add a Berlenga node, such as `WeatherMap3D` or `Landscape3D`. The [feature pages](/) list them with their settings.
 
+Questions go to [Discussions](https://github.com/pcanilho/berlenga/discussions), also under Help > Community in the editor; bugs to [issues](https://github.com/pcanilho/berlenga/issues).
+
 ## Coming from Godot
 
 - **Projects**: Berlenga is Godot 4.8-dev. Godot 4 projects open as they would in a Godot 4.8 editor, and like any Godot upgrade the move is one-way once saved.
