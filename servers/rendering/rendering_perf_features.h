@@ -182,6 +182,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_DRAWS_SPLIT, // Of those, drawn with both, each on its own pixels.
 	PERF_GROUND_SERVED_PERCENT, // Of the sampled ground pixels, those a baked page serves, on either renderer.
 	PERF_GROUND_PAGES_PERCENT, // Of the raster ground's sampled pixels, those drawn from a page and not by the full material.
+	PERF_WATER_SKY_BAKES, // Pictures of the sky baked and read back for the water's mirror (one for all the water under it).
 	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
 	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
 	PERF_FAR_SHELL_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
@@ -500,6 +501,7 @@ inline Dictionary perf_features_get() {
 		"ground_draws_split",
 		"ground_served_percent",
 		"ground_pages_percent",
+		"water_sky_bakes",
 		"far_shell_tiles",
 		"far_shell_tiles_worker",
 		"far_shell_tiles_waited",
