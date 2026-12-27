@@ -179,7 +179,15 @@ void PhysXFlow3D::_rt_step() {
 	const double step_ms = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	float lo[3], hi[3];
 	const bool has_blocks = active > 0 && FlowBackend::grid_block_bounds(grid, lo, hi);
+	LocalVector<float> corners;
+	float block[3] = {};
+	if (has_blocks) {
+		corners.resize(active * 3);
+		corners.resize(FlowBackend::grid_blocks(grid, corners.ptr(), active, block) * 3);
+	}
 	MutexLock lock(step_mutex);
+	block_corners = corners;
+	block_size = Vector3(block[0], block[1], block[2]);
 	stat_step_ms = step_ms;
 	stat_steps++;
 	stat_active_blocks = active;
@@ -298,6 +306,7 @@ void PhysXFlow3D::_stop() {
 	last_smoke_source = nullptr;
 	gas_bounds = AABB();
 	block_bounds = AABB();
+	block_corners.clear();
 }
 
 void PhysXFlow3D::_fill_scatter_shadows(LocalVector<FlowScatterRD::Light> &r_lights, const PagedArray<RID> *p_instances, const RID &p_shadow_atlas, uint32_t p_flags) const {
@@ -500,6 +509,61 @@ bool PhysXFlow3D::_in_view(const Projection &p_inv_view_projection) {
 	return true;
 }
 
+bool PhysXFlow3D::shimmers() {
+	MutexLock lock(scatter_mutex);
+	return traced_shimmer_kelvin > 0.0f;
+}
+
+Rect2 PhysXFlow3D::get_view_share(const Projection &p_view_projection) {
+	const Rect2 whole(0, 0, 1, 1);
+	MutexLock lock(step_mutex);
+	if (block_corners.is_empty()) {
+		return whole; // no blocks known yet
+	}
+	// Block by block, each cut off at the camera: one box round them all would hold the air between two plumes, and the
+	// camera.
+	constexpr real_t NEAR = 0.05; // m
+	Point2 lo(1, 1);
+	Point2 hi(0, 0);
+	for (uint32_t b = 0; b + 2 < block_corners.size(); b += 3) {
+		const Vector3 corner(block_corners[b], block_corners[b + 1], block_corners[b + 2]);
+		Vector4 h[8];
+		int outside[5] = {};
+		for (int i = 0; i < 8; i++) {
+			const Vector3 c = corner + Vector3((i & 1) ? block_size.x : 0, (i & 2) ? block_size.y : 0, (i & 4) ? block_size.z : 0);
+			h[i] = p_view_projection.xform(Vector4(c.x, c.y, c.z, 1.0));
+			outside[0] += h[i].x < -h[i].w ? 1 : 0;
+			outside[1] += h[i].x > h[i].w ? 1 : 0;
+			outside[2] += h[i].y < -h[i].w ? 1 : 0;
+			outside[3] += h[i].y > h[i].w ? 1 : 0;
+			outside[4] += h[i].w <= NEAR ? 1 : 0;
+		}
+		if (outside[0] == 8 || outside[1] == 8 || outside[2] == 8 || outside[3] == 8 || outside[4] == 8) {
+			continue;
+		}
+		for (int i = 0; i < 8; i++) {
+			if (h[i].w > NEAR) {
+				const Point2 at(h[i].x / h[i].w * 0.5 + 0.5, h[i].y / h[i].w * 0.5 + 0.5);
+				lo = lo.min(at);
+				hi = hi.max(at);
+			}
+			for (int axis = 1; axis < 8; axis <<= 1) {
+				const Vector4 &from = h[i];
+				const Vector4 &to = h[i | axis];
+				if ((from.w > NEAR) != (to.w > NEAR)) {
+					const Vector4 cut = from + (to - from) * ((NEAR - from.w) / (to.w - from.w));
+					const Point2 at(cut.x / NEAR * 0.5 + 0.5, cut.y / NEAR * 0.5 + 0.5);
+					lo = lo.min(at);
+					hi = hi.max(at);
+				}
+			}
+		}
+	}
+	lo = lo.clampf(0, 1);
+	hi = hi.clampf(0, 1);
+	return hi.x > lo.x && hi.y > lo.y ? Rect2(lo, hi - lo) : Rect2();
+}
+
 bool PhysXFlow3D::will_draw(const RenderingDevice *p_rd, const Projection &p_inv_view_projection, bool p_only_view) {
 	if (grid == nullptr || p_rd != rd || traced_this_frame || idle.is_set()) {
 		return false;
@@ -507,7 +571,7 @@ bool PhysXFlow3D::will_draw(const RenderingDevice *p_rd, const Projection &p_inv
 	return !p_only_view || _in_view(p_inv_view_projection);
 }
 
-void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view, bool p_last_view) {
+void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view, bool p_last_view, const RID &p_behind, int p_divisor) {
 	if (grid == nullptr || p_rd != rd) {
 		return;
 	}
@@ -522,7 +586,7 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 	if (idle.is_set()) {
 		return; // no gas to draw
 	}
-	if (p_first_view && p_last_view && !_in_view(p_inv_view_projection)) {
+	if (!p_behind.is_valid() && p_first_view && p_last_view && !_in_view(p_inv_view_projection)) {
 		return; // neither the gas nor its shadow or glow reaches this view
 	}
 	seen_frame.set(Engine::get_singleton()->get_frames_drawn());
@@ -554,13 +618,17 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 	if (diffuse_transmission && (ambient_scattering || sun_scattering) && out != 0 && out != p_color.get_id()) {
 		// The frame behind the gas, before Flow's output replaces it: the scattering pass lets it through the gas
 		// by multiple scattering (diffuse transmission).
-		background = p_effect->get_scatter().get_background_copy(p_rd, p_size);
-		p_effect->copy_texture(p_rd, p_color, background, p_size);
+		if (p_behind.is_valid()) {
+			background = p_behind;
+		} else {
+			background = p_effect->get_scatter().get_background_copy(p_rd, p_size);
+			p_effect->copy_texture(p_rd, p_color, background, p_size);
+		}
 	}
 	if (out != 0 && out != p_color.get_id()) {
 		// Flow's output carries its transmittance in alpha (misc/physx_patches 0011), which the scattering pass
 		// reads; the frame keeps its own alpha.
-		p_effect->copy_texture(p_rd, RID::from_uint64(out), p_color, p_size, 1.0f, true);
+		p_effect->copy_texture(p_rd, RID::from_uint64(out), p_color, p_size, 1.0f, p_behind.is_valid() ? PhysXFlowRenderEffect::ALPHA_MULTIPLY : PhysXFlowRenderEffect::ALPHA_KEEP);
 	}
 	if ((!lights.is_empty() || ambient_scattering || sun_scattering || cast_shadows) && !source.valid) {
 		stat_scatter_no_source++;
@@ -605,7 +673,7 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 		params.shadow_steps = scattering_shadow_steps;
 		params.shadow_reach = scattering_shadow_reach;
 		params.shadows = receive != 0;
-		params.resolution_divisor = scattering_resolution == SCATTERING_RESOLUTION_FULL ? 1 : (scattering_resolution == SCATTERING_RESOLUTION_HALF ? 2 : 4);
+		params.resolution_divisor = MAX((scattering_resolution == SCATTERING_RESOLUTION_FULL ? 1 : (scattering_resolution == SCATTERING_RESOLUTION_HALF ? 2 : 4)) / MAX(p_divisor, 1), 1);
 		params.temporal = scattering_temporal;
 		params.background = background;
 		params.gas = get_instance_id();

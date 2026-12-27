@@ -232,6 +232,8 @@ private:
 	const uint8_t *last_smoke_source = nullptr; // the mapped readback they were copied from
 	AABB gas_bounds;
 	AABB block_bounds; // round the allocated blocks, every step (gas_bounds needs cpu_readback)
+	LocalVector<float> block_corners; // the blocks' own low corners, three each
+	Vector3 block_size;
 	bool blocks_full = false; // seen on the render thread, warned about on this one
 
 	// Stats.
@@ -523,7 +525,12 @@ public:
 	bool prepare_traced();
 	// Whether render_rd() has gas to draw in this view.
 	bool will_draw(const RenderingDevice *p_rd, const Projection &p_inv_view_projection, bool p_only_view);
-	void render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view = true, bool p_last_view = true);
+	// The share of the view the gas covers: 0 to 1 each way, from the picture's first row. Empty out of view.
+	Rect2 get_view_share(const Projection &p_view_projection);
+	bool shimmers();
+	// p_behind: p_color holds only the gas so far (rgb: its light; a: what it lets through), and this the frame behind it,
+	// both at p_divisor times fewer pixels each way than the frame.
+	void render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view = true, bool p_last_view = true, const RID &p_behind = RID(), int p_divisor = 1);
 
 	PackedStringArray get_configuration_warnings() const override;
 
