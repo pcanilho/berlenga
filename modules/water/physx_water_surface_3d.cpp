@@ -3056,9 +3056,8 @@ void fragment() {
 		if (screen_reflections) {
 			if (raster_reflections) {
 				// The scene in the mirror where the screen holds it (a stack, a cliff, a hull, the far shore), the sky
-				// elsewhere (docs/ideas/water.md "the scene mirrored in raster water"). Marched further than the
-				// river's: the sea's mirror holds headlands hundreds of metres off.
-				refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 240.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
+				// elsewhere (docs/ideas/water.md "the scene mirrored in raster water").
+				refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 4000.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 			} else {
 				refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, mirror, water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 			}

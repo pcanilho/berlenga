@@ -741,9 +741,10 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 }
 
 // The mirror ray from view-space point p_vtx (normal p_n) marched over the screen's depth (screen_reflections):
-// steps growing with the square of their index (fine near the water, where contact matters), jittered per
-// pixel, a hit where the ray passes behind the depth by less than a thickness growing with distance, then five
-// halvings between the last two steps. Its Fresnel share (exact, air into water) blended over p_refl as
+// steps even across the screen up to its edge (perspective-correct, McGuire and Mara 2014: near water is walked in
+// centimetres and far water in metres, out to the hills behind it), jittered per pixel, a hit where the ray passes
+// behind the depth by less than a thickness growing with distance, then six halvings between the last two steps.
+// Its Fresnel share (exact, air into water) blended over p_refl as
 // water_raster_reflect() does (written for blend_mix); a miss or the screen's edge fades to the dark around.
 // The march alone: whether mirror ray r from p_vtx (view space) meets the screen's depth, the colour there and how
 // much of it to trust (faded at the screen's edge and at the march's range, p_max_d metres).
@@ -753,6 +754,16 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 	const int N = 24;
 	float MAX_D = p_max_d;
 	float t_prev = 0.0;
+	// Where the march ends: at its range, or short of the eye's plane for a ray that turns back.
+	float t_end = r.z > 0.0 ? min(MAX_D, max(-0.05 - p_vtx.z, 0.0) / r.z) : MAX_D;
+	vec4 c_start = proj * vec4(p_vtx, 1.0);
+	vec4 c_end = proj * vec4(p_vtx + r * t_end, 1.0);
+	float w_start = max(c_start.w, 0.05);
+	float w_end = max(c_end.w, 0.05); // 1 at both ends for an orthogonal camera: even steps there
+	vec2 s_start = c_start.xy / max(c_start.w, 1e-4);
+	vec2 s_way = c_end.xy / max(c_end.w, 1e-4) - s_start;
+	vec2 s_exit = (vec2(s_way.x < 0.0 ? -1.0 : 1.0, s_way.y < 0.0 ? -1.0 : 1.0) - s_start) / (s_way + vec2(s_way.x < 0.0 ? -1e-6 : 1e-6, s_way.y < 0.0 ? -1e-6 : 1e-6));
+	float u_end = clamp(0.999 * min(s_exit.x, s_exit.y), 0.0, 1.0); // just inside the screen's edge
 	// Whether the last step was in front of the scene: a step that lands behind it from there crossed a surface,
 	// thin window or not. Testing only a thickness window at each step made the hit depend on where the jittered
 	// step happened to land, so neighbouring pixels flipped between the mirrored beach and the sky (a checker of
@@ -763,8 +774,10 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 	float cover = r.z <= 0.0 ? p_vtx.z + 0.15 : 0.0;
 	bool front_prev = true;
 	for (int i = 0; i < N; i++) {
-		float u = (float(i) + p_jitter) / float(N);
-		float t = 0.03 + MAX_D * u * u;
+		// The last step stands at the end itself: whether a far hill covers it says whether the ray met the hill, which a
+		// jittered step before it only finds in some of the pixels (a checker of hill and sky).
+		float u = i == N - 1 ? u_end : u_end * (float(i) + p_jitter) / float(N);
+		float t = max(t_end * u * w_start / mix(w_end, w_start, u), 0.03);
 		vec3 q = p_vtx + r * t;
 		if (q.z > -0.05) {
 			break;
@@ -774,7 +787,15 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 		if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
 			break;
 		}
-		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
+		float drawn = textureLod(p_depth, uv, 0.0).r;
+		if (drawn <= 0.0) {
+			// Nothing drawn there: the sky, which lies behind every ray. Its depth is the far plane's, and a ray that goes on
+			// past that would meet it as a surface.
+			front_prev = true;
+			t_prev = t;
+			continue;
+		}
+		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, drawn, 1.0);
 		float sz = b.z / b.w;
 		// Something nearer the eye than the water itself (reeds, a bank's grass) can't be met by a ray that leaves the
 		// eye: it only covers this step. The step tells nothing, so the march goes on from the last one that did.
@@ -794,10 +815,11 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 				vec3 qm = p_vtx + r * m;
 				vec4 cm = proj * vec4(qm, 1.0);
 				vec2 uvm = cm.xy / cm.w * 0.5 + 0.5;
-				vec4 bm = inv_proj * vec4(uvm * 2.0 - 1.0, textureLod(p_depth, uvm, 0.0).r, 1.0);
+				float drawn_m = textureLod(p_depth, uvm, 0.0).r;
+				vec4 bm = inv_proj * vec4(uvm * 2.0 - 1.0, drawn_m, 1.0);
 				float szm = bm.z / bm.w;
 				// A covered point is never taken as the hit: its colour is the cover's.
-				if (szm > qm.z && szm <= cover) {
+				if (drawn_m > 0.0 && szm > qm.z && szm <= cover) {
 					hi = m;
 					hit_dz = szm - qm.z;
 					hit_uv = uvm;
