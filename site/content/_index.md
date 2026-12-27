@@ -3,26 +3,27 @@ title: "Berlenga"
 description: "A Godot 4 fork with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics."
 ---
 
+<div class="h-stage">
 <section class="h-hero">
 <div>
 <h1><span>Berlenga</span></h1>
 <p class="h-lead">A Godot 4 fork with path tracing, procedural natural worlds and a linked weather simulation.</p>
 {{< release-line >}}
 </div>
-<div class="h-btns"><a class="btn primary" href="getting-started/#download" data-dl-hero>Download</a><a class="btn" href="getting-started/">Getting started</a><a class="btn" href="https://github.com/pcanilho/berlenga">Source</a></div>
+<div class="h-btns"><a class="btn primary" href="getting-started/#download" data-dl-hero>Download</a><a class="btn" href="getting-started/">Getting started</a><a class="btn src" href="https://github.com/pcanilho/berlenga">Source</a></div>
 </section>
-
 <figure class="h-reel h-fade" data-fade>
 <div class="h-frame">
-<div class="h-shot on" data-cap="Bamboo and grass in a gusting wind under a storm sky. Path traced, for desktops." data-area="Vegetation" data-href="features/vegetation/#ready-made-setups">{{< pic "media/home-bamboo.jpg" "Bamboo stems and meadow grass bending in the wind against a stormy evening sky" "(max-width: 1160px) 100vw, 1120px" "eager" >}}</div>
+<div class="h-shot on" data-cap="Bamboo and grass in a gusting wind under a storm sky. Path traced, for desktops." data-area="Vegetation" data-href="features/vegetation/#ready-made-setups">{{< pic "media/home-bamboo.jpg" "Bamboo stems and meadow grass bending in the wind against a stormy evening sky" "(max-width: 860px) 140vh, 100vw" "eager" >}}</div>
 <div class="h-shot" data-ms="15100" data-cap="Made for phones: a ship's lap past breaking stone, tearing cloth, strand hair, smoke, fire and surf. Mobile renderer, captured on a computer." data-area="Mobile" data-href="mobile/#physics"><video muted loop playsinline preload="metadata" poster="media/ship-harbour.jpg" aria-label="A ship sails round a small harbour, through a boom of buoys and coloured smoke, brings down a stone tower and tears three sheets with its mast"><source src="media/ship-harbour.mp4" type="video/mp4"></video></div>
 <div class="h-shot" data-cap="A generated valley in a world 4 by 5 km, under a moving sky. Raster." data-area="Terrain, rock and plants" data-href="terrain-rock-and-plants/"><video muted loop playsinline preload="auto" poster="media/home-loop.jpg" aria-label="A mountain range above a valley of grassland and trees, with clouds drifting over it"><source src="media/home-loop.mp4" type="video/mp4"></video></div>
-<div class="h-shot" data-cap="Surf over sand ripples. Raw renderer output, no denoiser." data-area="Weather and water" data-href="weather-and-water/">{{< pic "media/shore-surf.jpg" "Breaking waves open into torn lace foam over sand ripples in the shallows" "(max-width: 1160px) 100vw, 1120px" >}}</div>
-<div class="h-shot" data-cap="A generated coast: ridge, plain, river and sea in one world. Raster." data-area="Large worlds" data-href="large-worlds/">{{< pic "media/large-worlds-coast.jpg" "A coastal plain with trees and a river below a mountain ridge, the sea running to the horizon" "(max-width: 1160px) 100vw, 1120px" >}}</div>
-<div class="h-shot" data-cap="Cumulus over grassland, shaped by the weather map." data-area="Weather and water" data-href="weather-and-water/">{{< pic "media/sky-clouds.jpg" "Cumulus over grassland and mountains" "(max-width: 1160px) 100vw, 1120px" >}}</div>
+<div class="h-shot" data-cap="Surf over sand ripples. Raw renderer output, no denoiser." data-area="Weather and water" data-href="weather-and-water/">{{< pic "media/shore-surf.jpg" "Breaking waves open into torn lace foam over sand ripples in the shallows" "(max-width: 860px) 140vh, 100vw" >}}</div>
+<div class="h-shot" data-cap="A generated coast: ridge, plain, river and sea in one world. Raster." data-area="Large worlds" data-href="large-worlds/">{{< pic "media/large-worlds-coast.jpg" "A coastal plain with trees and a river below a mountain ridge, the sea running to the horizon" "(max-width: 860px) 140vh, 100vw" >}}</div>
+<div class="h-shot" data-cap="Cumulus over grassland, shaped by the weather map." data-area="Weather and water" data-href="weather-and-water/">{{< pic "media/sky-clouds.jpg" "Cumulus over grassland and mountains" "(max-width: 860px) 140vh, 100vw" >}}</div>
 </div>
 <figcaption>Bamboo and grass in a gusting wind under a storm sky. Path traced, for desktops. <a href="features/vegetation/#ready-made-setups">Vegetation &rarr;</a></figcaption>
 </figure>
+</div>
 
 <dl class="h-facts">
 <div><dt>Based on</dt><dd>Godot 4.8-dev and <a href="https://github.com/NVIDIA-RTX/godot">NVIDIA-RTX/godot</a></dd></div>

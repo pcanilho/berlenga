@@ -546,3 +546,28 @@ body.area-page .content{max-width:1120px;margin:0 auto}
 .h-rel b{color:var(--text);font-weight:650;margin-right:6px}
 .a-head .h-btns{margin-top:18px}
 .a-dl{margin-top:48px}
+
+/* Home: the showcase runs across the page, the name and buttons sit on it */
+.home{overflow-x:clip}
+.home .content{padding-top:0}
+.h-stage{--sh:clamp(440px,74vh,780px);position:relative;width:100vw;margin-left:calc(50% - 50vw)}
+.h-stage .h-frame{height:var(--sh);aspect-ratio:auto;border-radius:0}
+.h-stage .h-frame::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(to top,rgba(0,0,0,.82),rgba(0,0,0,.6) 32%,rgba(0,0,0,.18) 62%,rgba(0,0,0,0) 80%)}
+.content .h-stage .h-hero{position:absolute;z-index:2;left:50%;transform:translateX(-50%);width:min(1120px,100%);top:0;height:var(--sh);box-sizing:border-box;padding:0 48px 46px;align-items:end;align-content:end;pointer-events:none}
+.h-stage .h-hero a{pointer-events:auto}
+.h-stage .h-hero h1 span{background:none;color:#fff}
+.h-stage .h-lead,.h-stage .h-rel a,.h-stage .h-rel b{color:#fff}
+.h-stage .h-lead,.h-stage .h-rel,.h-stage h1{text-shadow:0 1px 12px rgba(0,0,0,.45)}
+.h-stage .h-rel a:hover{text-decoration:underline}
+.h-stage .btn{background:rgba(0,0,0,.4);border-color:rgba(255,255,255,.55);color:#fff}
+.h-stage .btn.primary{background:#fff;border-color:#fff;color:#14181d}
+.h-stage .h-dots{left:max(48px,calc(50% - 512px));bottom:18px}
+.h-stage figcaption{box-sizing:border-box;width:min(1120px,100%);margin:10px auto 0;padding:0 48px}
+@media (max-width:860px){
+  .h-stage{--sh:clamp(480px,76svh,680px)}
+  .content .h-stage .h-hero{padding:0 16px 44px;gap:18px}
+  .h-stage .h-frame::after{background:linear-gradient(to top,rgba(0,0,0,.85),rgba(0,0,0,.62) 45%,rgba(0,0,0,.38) 68%,rgba(0,0,0,0) 90%)}
+  .h-stage .h-btns .src{display:none}
+  .h-stage .h-dots{left:16px}
+  .h-stage figcaption{padding:0 16px}
+}
