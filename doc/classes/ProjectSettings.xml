@@ -2780,7 +2780,7 @@
 		<member name="physics/common/slow_frames_ticks_per_second" type="int" setter="" getter="" default="0">
 			Physics ticks per second while frames are slow. A slow frame has to simulate several ticks, which makes it slower still, and shows only the last. If this is above [code]0[/code] and below [member physics/common/physics_ticks_per_second], [member Engine.physics_ticks_per_second] drops to it once frames have been slow for a second, and comes back once they have been fast for two. With [member physics/common/physics_interpolation] on, slow is under 70% of the project's tick rate in frames per second (42 at 60 ticks) and fast is over 85%. With it off, slow is under 90% of this value, so that every frame still has a tick.
 			The most time one frame may simulate stays the same: [member physics/common/max_physics_steps_per_frame] at the project's own rate.
-			If [code]0[/code], the tick rate never changes. Use this if the game needs a fixed tick rate, for example for networking.
+			If [code]0[/code], the tick rate never changes. Use this if the game needs a fixed tick rate, for example for networking, or if a [method Node._physics_process] moves things by a fixed amount each tick instead of using [code]delta[/code]: those would run slower while frames are slow.
 		</member>
 		<member name="physics/common/slow_frames_ticks_per_second.mobile" type="int" setter="" getter="" default="30">
 			Mobile override for [member physics/common/slow_frames_ticks_per_second].
