@@ -4735,6 +4735,9 @@ void MeshStorage::_multimesh_free_animation(MultiMesh *multimesh) {
 	if (a->instances.is_valid()) {
 		RD::get_singleton()->free_rid(a->instances);
 	}
+	if (a->previous_placements.is_valid()) {
+		RD::get_singleton()->free_rid(a->previous_placements);
+	}
 	if (a->pose_list.is_valid()) {
 		RD::get_singleton()->free_rid(a->pose_list);
 	}
@@ -4799,11 +4802,12 @@ void MeshStorage::multimesh_set_baked_animation(RID p_multimesh, int p_bone_coun
 	animated_multimeshes.insert(p_multimesh);
 }
 
-void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) {
+void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances, const Vector<float> &p_previous_placements) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);
 	ERR_FAIL_NULL_MSG(multimesh->animation, "Set the MultiMesh's baked animation (multimesh_set_baked_animation()) first.");
 	ERR_FAIL_COND_MSG(p_instances.size() % 24 != 0, "Animated instances hold 24 floats each: placement (12), colour (4), custom data (4), playback (4).");
+	ERR_FAIL_COND_MSG(!p_previous_placements.is_empty() && p_previous_placements.size() != p_instances.size() / 2, "Previous placements hold 12 floats for each animated instance.");
 	MultiMesh::BakedAnimation *a = multimesh->animation;
 	const uint32_t count = p_instances.size() / 24;
 	const uint32_t bytes = p_instances.size() * sizeof(float);
@@ -4811,6 +4815,10 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		if (a->instances.is_valid()) {
 			RD::get_singleton()->free_rid(a->instances);
 			a->instances = RID();
+		}
+		if (a->previous_placements.is_valid()) {
+			RD::get_singleton()->free_rid(a->previous_placements);
+			a->previous_placements = RID();
 		}
 		a->instance_count = count;
 		if (count > 0) {
@@ -4822,18 +4830,22 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 	} else if (count > 0) {
 		RD::get_singleton()->buffer_update(a->instances, 0, bytes, p_instances.ptr());
 	}
+	a->interpolated = !p_previous_placements.is_empty();
+	if (a->interpolated && a->previous_placements.is_null()) {
+		a->previous_placements = RD::get_singleton()->storage_buffer_create(bytes / 2, p_previous_placements.span().reinterpret<uint8_t>());
+		RD::get_singleton()->set_resource_name(a->previous_placements, "MultiMesh animated instances' previous placements");
+		a->uniform_set = RID();
+		a->cards_set = RID();
+	} else if (a->interpolated) {
+		RD::get_singleton()->buffer_update(a->previous_placements, 0, bytes / 2, p_previous_placements.ptr());
+	}
 
-	// Culling bounds: every instance's placement of every baked pose.
+	// Culling bounds: every instance's placement of every baked pose, all the way from its previous one.
 	AABB aabb;
 	const float *d = p_instances.ptr();
 	for (uint32_t i = 0; i < count; i++) {
 		const float *r = d + i * 24;
-		Transform3D t;
-		t.basis.rows[0] = Vector3(r[0], r[1], r[2]);
-		t.basis.rows[1] = Vector3(r[4], r[5], r[6]);
-		t.basis.rows[2] = Vector3(r[8], r[9], r[10]);
-		t.origin = Vector3(r[3], r[7], r[11]);
-		const AABB box = t.xform(a->bounds);
+		const AABB box = MultiMeshPoseSchedule::blend_bounds(a->interpolated ? p_previous_placements.ptr() + i * 12 : r, r, a->bounds);
 		if (i == 0) {
 			aabb = box;
 		} else {
@@ -4841,7 +4853,7 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		}
 	}
 	a->aabb = aabb;
-	a->schedule.set_instances(p_instances);
+	a->schedule.set_instances(p_instances, p_previous_placements);
 	if (multimesh->custom_aabb == AABB()) {
 		multimesh->aabb = aabb;
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
@@ -4849,6 +4861,20 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 	_multimesh_fit_animation_cards(multimesh);
 	a->written = false;
 	a->cards_written = false;
+}
+
+void MeshStorage::multimesh_set_animated_instances_fraction(RID p_multimesh, float p_fraction) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	ERR_FAIL_NULL(multimesh->animation);
+	MultiMesh::BakedAnimation *a = multimesh->animation;
+	const float fraction = CLAMP(p_fraction, 0.0f, 1.0f);
+	if (a->interpolated && a->fraction != fraction) {
+		a->written = false;
+		a->cards_written = false;
+	}
+	a->fraction = fraction;
+	a->schedule.set_fraction(fraction);
 }
 
 void MeshStorage::multimesh_set_animation_time(RID p_multimesh, double p_time) {
@@ -4960,8 +4986,8 @@ bool MeshStorage::_multimesh_animation_cards_pass(MultiMesh *multimesh, uint32_t
 	}
 	if (a->cards_set.is_null() || a->cards_set_records != cards->buffer || !RD::get_singleton()->uniform_set_is_valid(a->cards_set)) {
 		Vector<RD::Uniform> uniforms;
-		const RID ids[5] = { cards->buffer, a->frames, a->clips, a->instances, a->clip_poses_buffer };
-		for (uint32_t i = 0; i < 5; i++) {
+		const RID ids[6] = { cards->buffer, a->frames, a->clips, a->instances, a->clip_poses_buffer, a->previous_placements.is_valid() ? a->previous_placements : a->instances };
+		for (uint32_t i = 0; i < 6; i++) {
 			if (i != 1) { // They have no bones.
 				uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, i, ids[i]));
 			}
@@ -4976,6 +5002,7 @@ bool MeshStorage::_multimesh_animation_cards_pass(MultiMesh *multimesh, uint32_t
 	r_push_constant.record_base = cards->motion_vectors_current_offset;
 	r_push_constant.time = float(a->time);
 	r_push_constant.previous_base = cards->motion_vectors_previous_offset;
+	r_push_constant.fraction = a->interpolated ? a->fraction : 1.0f;
 	cards->buffer_set = true;
 	cards->records_version++;
 	cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);
@@ -5023,7 +5050,7 @@ void MeshStorage::_update_animated_multimeshes() {
 	RD *rd = RD::get_singleton();
 	struct Pass {
 		RID uniform_set;
-		MultiMeshAnimationShader::PushConstant push_constant;
+		MultiMeshAnimationShader::PushConstant push_constant = {};
 		bool cards = false; // Of their far figures, one record each.
 	};
 	LocalVector<Pass> passes; // Buffers are made and written before the compute list opens.
@@ -5122,8 +5149,8 @@ void MeshStorage::_update_animated_multimeshes() {
 		}
 		if (a->uniform_set.is_null() || a->uniform_set_records != multimesh->buffer || !rd->uniform_set_is_valid(a->uniform_set)) {
 			Vector<RD::Uniform> uniforms;
-			const RID ids[5] = { multimesh->buffer, a->frames, a->clips, a->instances, a->pose_list };
-			for (uint32_t i = 0; i < 5; i++) {
+			const RID ids[6] = { multimesh->buffer, a->frames, a->clips, a->instances, a->pose_list, a->previous_placements.is_valid() ? a->previous_placements : a->instances };
+			for (uint32_t i = 0; i < 6; i++) {
 				RD::Uniform u;
 				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 				u.binding = i;
@@ -5144,6 +5171,7 @@ void MeshStorage::_update_animated_multimeshes() {
 		pass.push_constant.previous_base = multimesh->motion_vectors_previous_offset;
 		pass.push_constant.pose_count = a->poses.size();
 		pass.push_constant.use_list = in_order ? 0 : 1;
+		pass.push_constant.fraction = a->interpolated ? a->fraction : 1.0f;
 		passes.push_back(pass);
 
 		multimesh->buffer_set = true;

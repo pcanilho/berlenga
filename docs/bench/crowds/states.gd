@@ -13,7 +13,8 @@ const CASES := ["shrink", "grow", "empty", "unset", "rebake", "reload", "duplica
 		"swap_mesh", "omni", "spot", "far_time", "eight_weights", "cards", "cards_project", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho",
 		"cards_scaled", "cards_big_node", "cards_fewer", "cards_visible", "cards_move", "cards_off", "cards_back_on", "cards_reload",
 		"cards_override", "cards_few", "cards_faded", "cards_appear", "cards_refused", "cards_lod_bias",
-		"cards_material", "cards_lamp_map", "cards_rebaked"]
+		"cards_material", "cards_lamp_map", "cards_rebaked",
+		"between", "between_steps", "between_jump", "between_shown", "between_off", "between_bounds", "between_motion", "between_cards", "between_cards_steps"]
 const AGAINST_SKELETONS := ["held", "pingpong", "backward", "omni", "spot", "eight_weights"]
 # Far figures as cards (docs/ideas/crowd-impostors.md) against the mesh itself: not alike to the pixel, but as bright.
 const AGAINST_MESH := ["cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho", "cards_scaled", "cards_big_node", "cards_lamp_map"]
@@ -74,7 +75,7 @@ func _ready() -> void:
 		var p := _psnr(pictures[0], pictures[1])
 		var ok := p >= (24.0 if c in AGAINST_MESH else (38.0 if c in AGAINST_SKELETONS else 45.0))
 		var more := ""
-		if c.begins_with("cards"):
+		if c.contains("cards"):
 			ok = ok and cards_from[0] > 0.0 and (cards_from[1] > 0.0) == (not c in AGAINST_MESH)
 			if c in ["cards_off", "cards_override", "cards_few", "cards_refused"]: # Meshes, both of them.
 				ok = p >= 45.0 and cards_from[0] < 0.0 and cards_from[1] < 0.0
@@ -736,3 +737,149 @@ func _case_cards_faded(reference: bool) -> void:
 		for i in 144:
 			if (mi.global_transform * crowd.get_animated_instance_transform(i)).origin.distance_to(at) > 18.0:
 				crowd.set_animated_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ZERO), Vector3()))
+
+# Placements between two steps, which the GPU blends, against the same worked out here.
+
+func _step_placement(i: int, step: float, grows := 0.25) -> Transform3D:
+	# A step: 0.4 m aside, 80 degrees around, a quarter larger. In between, each axis goes straight from one end to the
+	# other but for its length: the angle doesn't go evenly.
+	var whole := floorf(step)
+	var part := step - whole
+	var turn := deg_to_rad(80.0)
+	var from := (0.7 + grows * whole) * (1.0 - part)
+	var to := (0.7 + grows * (whole + 1.0)) * part
+	var angle := whole * turn + atan2(to * sin(turn), from + to * cos(turn))
+	var at := _placement(i)
+	return Transform3D(at.basis * Basis(Vector3.UP, angle) * Basis.from_scale(Vector3.ONE * (from + to)), at.origin + Vector3(0.4 * step - 0.4, 0, 0))
+
+func _place_all(m: MultiMesh, step: float) -> void:
+	var cells := grid
+	grid = roundi(sqrt(m.get_animated_instance_count()))
+	for i in m.get_animated_instance_count():
+		m.set_animated_instance_transform(i, _step_placement(i, step, 0.0 if m == crowd else 0.25)) # Cards begin by the largest.
+	grid = cells
+
+func _case_between(reference: bool) -> void:
+	var m := _crowd(9)
+	_show(m)
+	_place_all(m, 0.3 if reference else 0.0)
+	if not reference:
+		m.advance_animated_instances()
+		_place_all(m, 1.0)
+		m.animated_instances_fraction = 0.3
+
+# Two steps, eight frames each, up to 0.7 of the second: nothing is set from the script but the fraction in between.
+func _walk_steps(m: MultiMesh) -> void:
+	_place_all(m, 0.0)
+	for f in 14:
+		if f % 8 == 0:
+			m.advance_animated_instances()
+			_place_all(m, f / 8 + 1.0)
+		m.animated_instances_fraction = f % 8 / 8.0
+		await _frames(1)
+	m.animated_instances_fraction = 0.7
+
+func _case_between_steps(reference: bool) -> void:
+	var m := _crowd(9)
+	_show(m)
+	if reference:
+		_place_all(m, 1.7)
+	else:
+		await _walk_steps(m)
+
+func _case_between_jump(reference: bool) -> void:
+	# One is set down elsewhere, two are new.
+	var m := _crowd(7)
+	_show(m)
+	for i in 7:
+		m.set_animated_instance_transform(i, _step_placement(i, 0.0))
+	if not reference:
+		await _frames(3)
+	m.advance_animated_instances()
+	m.animated_instances_fraction = 0.4
+	_fill(m, 7, 9)
+	for i in 9:
+		m.set_animated_instance_transform(i, _step_placement(i, 1.0))
+	m.reset_animated_instance_interpolation(4)
+	if reference:
+		m.reset_animated_instances_interpolation()
+		for i in [0, 1, 2, 3, 5, 6]:
+			m.set_animated_instance_transform(i, _step_placement(i, 0.4))
+
+func _case_between_shown(reference: bool) -> void:
+	# Taken over from a live skeleton, and handed to one: neither slides or grows there.
+	var m := _crowd(9)
+	_show(m)
+	var none := Transform3D(Basis.from_scale(Vector3.ZERO), Vector3(3, 0, 1))
+	m.set_animated_instance_transform(3, none)
+	if not reference:
+		await _frames(3)
+		m.advance_animated_instances()
+		m.animated_instances_fraction = 0.2
+	m.set_animated_instance_transform(3, _placement(3))
+	m.set_animated_instance_transform(5, none)
+
+func _case_between_off(reference: bool) -> void:
+	var m := _crowd(9)
+	_show(m)
+	_place_all(m, 0.0)
+	if not reference:
+		m.advance_animated_instances()
+		_place_all(m, 1.0)
+		m.animated_instances_fraction = 0.3
+		await _frames(4)
+		m.reset_animated_instances_interpolation()
+	_place_all(m, 1.0)
+
+func _case_between_bounds(reference: bool) -> void:
+	# Both ends of the step are out of view.
+	var m := _crowd(9)
+	_show(m)
+	if not reference:
+		for i in 9:
+			m.set_animated_instance_transform(i, _placement(i).translated(Vector3(-40, 0, 0)))
+		m.advance_animated_instances()
+		for i in 9:
+			m.set_animated_instance_transform(i, _placement(i).translated(Vector3(40, 0, 0)))
+		m.animated_instances_fraction = 0.5
+
+func _case_between_motion(reference: bool) -> void:
+	# The motion vectors themselves (Forward+), against figures placed anew every frame.
+	var viewport := get_viewport()
+	if RenderingServer.get_current_rendering_method() == "forward_plus":
+		viewport.use_taa = true
+		viewport.debug_draw = Viewport.DEBUG_DRAW_MOTION_VECTORS
+		world.tree_exited.connect(func():
+			viewport.use_taa = false
+			viewport.debug_draw = Viewport.DEBUG_DRAW_DISABLED)
+	var m := _crowd(9)
+	_show(m)
+	_place_all(m, 0.0)
+	await _frames(16 - Engine.get_frames_drawn() % 16) # Alike in how TAA shakes the camera.
+	if not reference:
+		m.advance_animated_instances()
+		_place_all(m, 1.0)
+	for f in 9:
+		if reference:
+			_place_all(m, f * 0.1)
+		else:
+			m.animated_instances_fraction = f * 0.1
+		if f == 8:
+			await RenderingServer.frame_post_draw
+			early = viewport.get_texture().get_image()
+		await _frames(1)
+
+func _case_between_cards(reference: bool) -> void:
+	_far_crowd(true)
+	_place_all(crowd, 0.3 if reference else 0.0)
+	if not reference:
+		crowd.advance_animated_instances()
+		_place_all(crowd, 1.0)
+		crowd.animated_instances_fraction = 0.3
+
+func _case_between_cards_steps(reference: bool) -> void:
+	_far_crowd(true)
+	if reference:
+		_place_all(crowd, 1.7)
+	else:
+		await _walk_steps(crowd)
