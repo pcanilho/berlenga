@@ -54,3 +54,16 @@ The valley slope at default settings, 400 frames after settling, old and new in 
 | RT Cage Transforms | 3.3 to 3.7 | 1.1 |
 | Instance State | 2.4 to 2.7 | 1.1 |
 
+- The path traced meadow, last frame: 4,935 of 4,973 address reads settled, 2,154 of 2,154 captured cages in place, 3,590 record
+  jobs kept and 0 sent. `tools/perf_reach.json` holds the first two to 0.9.
+- **While the camera walks** (8 m/s over the slope, 80 m, one run each): `render_cpu_ms` 105 to 86, RT Cage Transforms 8.0 to 1.6.
+  Slots are written each frame there, so all 13,829 record jobs are sent, though once and without their 288-byte copies in
+  the frame's list; the captured cages change places, so they are found by key as before; 8,886 of 9,229 address reads are
+  settled.
+- 0 px between before and after in 14 `persistent_mm` scenes, also with `BERLENGA_BUFFERS_APART=1`. The bench prints how often
+  each path was taken: `cages`, `mixed`, `bare`, `moving` and `fall` between them take all of them, resting and changing.
+- `BERLENGA_CAGE_JOBS_VALIDATE=1` over the slope, still and walking: no job on the GPU differs from a list made afresh.
+
+## Left
+
+- Sending only the record jobs that changed would need places that stay when a job goes.
