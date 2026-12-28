@@ -1,6 +1,8 @@
 // Which families and SIMD-group operations this Mac's Metal device has.
+import CoreGraphics
 import Metal
-let device = MTLCreateSystemDefaultDevice()!
+setvbuf(stdout, nil, _IONBF, 0)
+let device = MTLCopyAllDevices().first ?? MTLCreateSystemDefaultDevice()!
 print("device", device.name, "argument buffers tier", device.argumentBuffersSupport.rawValue)
 let families: [(String, MTLGPUFamily)] = [("apple4", .apple4), ("apple5", .apple5), ("apple6", .apple6), ("apple7", .apple7), ("mac2", .mac2), ("metal3", .metal3)]
 for (name, family) in families {

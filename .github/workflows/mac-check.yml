@@ -20,4 +20,4 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/mac-check
       - name: Check
-        run: swift .github/mac-check/families/main.swift
+        run: swiftc -o families .github/mac-check/families/main.swift && ./families
