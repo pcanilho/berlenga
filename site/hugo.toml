@@ -5,7 +5,7 @@ disableKinds = ["taxonomy", "term", "RSS"]
 enableRobotsTXT = true
 
 [params]
-description = "A game engine built on Godot, with Vulkan path tracing and DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics."
+description = "A game engine with Vulkan path tracing and DLSS Ray Reconstruction that works with Godot 4.8 projects. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics."
 tagline = "Path tracing and procedural natural worlds"
 repo = "https://github.com/pcanilho/berlenga"
 groups = ["Path tracing", "Terrain, rock and plants", "Weather and water", "Large worlds", "PhysX and characters"]

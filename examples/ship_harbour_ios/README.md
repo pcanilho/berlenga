@@ -25,12 +25,27 @@ account also change the bundle identifier and remove the Increased Memory Limit 
 
 Push only the tag. Don't make a GitHub release of it: the site's download page could take it for the newest engine.
 
+The script's export has no window, so the phone makes its own shaders at the first launch. To pack them with the demo, use
+an editor of the same engine version on a computer with a screen, or a virtual one with a software Vulkan driver. Linux
+will do. The first line writes `shaders.bin` into the demo, which Git leaves out:
+
+    berlenga --path examples/ship_harbour --record-shaders -- --benchmark --picture-checks
+    berlenga --path examples/ship_harbour --rendering-method mobile --export-pack iOS ship_harbour.pck
+    PCK=ship_harbour.pck examples/ship_harbour_ios/ci_scripts/ci_post_clone.sh
+
+Two project settings are there so that these shaders are the phone's. `physx_3d/water/settled_uniforms` is on for phones
+only by default, and a computer would record another sea. `environment/sky/async_compute` changes the sky's shaders, and
+an iPhone can't use it.
+
+The results say how many shaders the pack didn't hold.
+
 A TestFlight build stops working 90 days after its upload, so push a new tag before that even if nothing changed.
 
 The workflow uses Xcode 26.6, the version the release's iPhone library is built with.
 
-The export feature `picture_checks` in `ship_harbour/export_presets.cfg` adds a few seconds after the lap that check whether
-ambient occlusion shows, for test builds. Clear it before the app goes to the public.
+The export feature `picture_checks` in `ship_harbour/export_presets.cfg` adds half a minute after the lap that checks whether
+ambient occlusion shows and times the upscaler (`app/upscaling`, a copy of `docs/bench/mobile_upscaling`), for test builds.
+Clear it and remove that folder before the app goes to the public.
 
 ## What testers read
 
@@ -45,7 +60,7 @@ ambient occlusion shows, for test builds. Clear it before the app goes to the pu
 
 **What to test**
 
-> Charge the phone, turn Low Power Mode off and let it cool down. Tap Benchmark and leave the phone alone for about three
+> Charge the phone, turn Low Power Mode off and let it cool down. Tap Benchmark and leave the phone alone for about two
 > minutes. Then tap Share results and post the text in the project's GitHub Discussions if you like. Please say if the app
 > closes by itself, and at which stop.
 

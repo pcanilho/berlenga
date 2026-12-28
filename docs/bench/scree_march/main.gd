@@ -5,6 +5,8 @@ extends SceneTree
 #   godot --path docs/bench/scree_march --rendering-driver vulkan --script main.gd
 #   -- --source=PATH    the terrain material to run (the checkout's own if left out)
 #   -- --against=PATH   a second one to compare with it, for example from: git show main:modules/terrain_material/terrain_material_3d.cpp
+#   -- --hashed         works out every random value, as rendering/terrain/material/noise_from_table off does (Compatibility
+#                       always); without it a version that has the table reads it, from the engine's own material
 #   -- --out=DIR        writes a picture for each view and version
 #   -- --size=WxH       pixels (640x360)
 # Prints for each view the searches of the 27 cells, the hashes, the stones read and the march's steps, a pixel. With
@@ -21,6 +23,8 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(std430, set = 0, binding = 0) buffer Out { vec4 px[]; };
 layout(std430, set = 0, binding = 1) buffer Count { uint count[]; };
 layout(push_constant) uniform Params { ivec2 size; float dist; float angle; };
+layout(set = 0, binding = 2) uniform sampler2D tm_vn_table;
+layout(set = 0, binding = 3) uniform sampler2D tm_rd_near_list;
 const float tm_rock_detail_scale = 1.0;
 """
 const MAIN := """
@@ -59,9 +63,8 @@ void main() {
 	TmRdNear big = tm_rd_near_none(), chip = tm_rd_near_none();
 	vec3 p = wp;
 	float depth = 0.0, sun = 1.0, shade;
-	WARP
 	if (h > 0.002) {
-		p = tm_rd_pom(wp, n, v, h, 0.5, tm_rd_clamp(fp, 0.18), fp, l, cone, big, chip, WARP_ARG depth, sun);
+		p = tm_rd_pom(wp, n, v, h, 0.5, tm_rd_clamp(fp, 0.18), fp, l, cone, big, chip, depth, sun);
 	}
 	DETAIL
 	px[idx] = vec4(p - wp, fp);
@@ -74,6 +77,10 @@ void main() {
 }
 """
 
+var tables: Array[RID] = [] # the table's texture and the cell lists', on the local device
+var sampler: RID
+var hashed := false
+
 func _init() -> void:
 	var args := {"source": ProjectSettings.globalize_path("res://../../../modules/terrain_material/terrain_material_3d.cpp"), "size": "640x360"}
 	for a in OS.get_cmdline_user_args():
@@ -84,6 +91,8 @@ func _init() -> void:
 		printerr("FAIL: no rendering device")
 		quit(1)
 		return
+	hashed = args.has("hashed")
+	_make_tables(rd)
 	var ok := true
 	var first: Array = _run(rd, args.source, size, args.get("out", ""), "a")
 	ok = first.size() == VIEWS.size()
@@ -95,6 +104,31 @@ func _init() -> void:
 	print("OK" if ok else "FAIL")
 	quit(0 if ok else 1)
 
+# The two textures of the engine that runs this, copied to the local device (one texel where it has none).
+func _make_tables(rd: RenderingDevice) -> void:
+	sampler = rd.sampler_create(RDSamplerState.new())
+	var material := TerrainMaterial3D.new()
+	for parameter: String in ["tm_vn_table", "tm_rd_near_list"]:
+		var texture: Texture2D = material.get_shader_parameter(parameter)
+		var image := texture.get_image() if texture else Image.create_empty(1, 1, false, Image.FORMAT_RGBA8)
+		var format := RDTextureFormat.new()
+		format.width = image.get_width()
+		format.height = image.get_height()
+		format.format = RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM
+		format.usage_bits = RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_CAN_UPDATE_BIT
+		tables.append(rd.texture_create(format, RDTextureView.new(), [image.get_data()]))
+
+# The code between two marks replaced by one of the module's string constants, as _noise_from_table_code() does.
+func _from_table(code: String, text: String, name: String, constant: String) -> String:
+	var from := code.find("// %s: computed" % name)
+	var to := code.find("// %s: end" % name)
+	var at := text.find("%s = R\"(" % constant)
+	if from < 0 or to < 0 or at < 0:
+		return code
+	at = text.find("(", at) + 1
+	var table := text.substr(at, text.find("\n)\";", at) - at)
+	return code.substr(0, from) + RegEx.create_from_string("uniform sampler2D [^\\n]*").sub(table, "") + "\n" + code.substr(to)
+
 # The stones' functions out of the module's source, with a counter in each of the four that cost.
 func _shader(path: String) -> String:
 	var text := FileAccess.get_file_as_string(path)
@@ -103,18 +137,24 @@ func _shader(path: String) -> String:
 	if from < 0 or to < 0:
 		printerr("No stones in ", path)
 		return ""
+	var source := text
 	text = text.substr(from, to - from)
 	var joints := RegEx.create_from_string("\\n\\)\"(;[\\s\\S]*?c \\+= |\\s*)R\"\\(") # where one string literal ends and the next begins
 	text = joints.sub(text, "\n", true)
+	if not hashed and source.contains("tm_vn_table_code = "):
+		var noise := _from_table("// tm_vn: computed\n// tm_vn: end\n", source, "tm_vn", "tm_vn_table_code")
+		text = _from_table(text, source, "tm_rd_near_cell", "tm_rd_near_cell_table_code")
+		text = _from_table(text, source, "tm_rd_near", "tm_rd_near_list_code")
+		var at := text.find("// tm_rd_noise: computed")
+		text = noise + text.substr(0, at) + "float tm_rd_noise(vec3 p) {\n\treturn tm_vn(p);\n}\n" + text.substr(text.find("// tm_rd_noise: end"))
 	for c: Array in [["vec3 tm_rd_hash3(vec3 p) {", "n_hash"], ["TmRdNear tm_rd_near(vec3 p) {", "n_search"], ["out float se) {\n\tfloat h2", "n_stone"], ["for (int m = 0; m < 160; m++) {", "n_step"]]:
 		if text.count(c[0]) != 1:
 			printerr("Not found once: ", c[0])
 			return ""
 		text = text.replace(c[0], c[0].replace("{", "{ %s++; " % c[1]))
 	var main := MAIN
-	var warp := text.contains("struct TmRdWarp")
-	main = main.replace("WARP_ARG", "warp," if warp else "").replace("WARP", "TmRdWarp warp = tm_rd_warp_none();" if warp else "")
-	main = main.replace("DETAIL", "vec3 stone, sn = tm_rock_detail(p, n, n, 0.0, 1.0, 1.0, dx, dy, big, chip, warp, shade, stone);\n\tvec3 color = tm_rd_stone_color(p, fp, stone);" if warp
+	var with_stone := text.contains("vec3 tm_rd_stone_color(vec3 p, float wmax, vec3 stone_at)") # the colour takes the normal's stone
+	main = main.replace("DETAIL", "vec3 stone, sn = tm_rock_detail(p, n, n, 0.0, 1.0, 1.0, dx, dy, big, chip, shade, stone);\n\tvec3 color = tm_rd_stone_color(p, fp, stone);" if with_stone
 			else "vec3 sn = tm_rock_detail(p, n, n, 0.0, 1.0, 1.0, dx, dy, big, chip, shade);\n\tvec3 color = tm_rd_stone_color(p, fp, big, chip);")
 	return HEAD + "uint n_search = 0u, n_hash = 0u, n_stone = 0u, n_step = 0u;\n" + text + main
 
@@ -141,6 +181,13 @@ func _run(rd: RenderingDevice, path: String, size: Vector2i, out: String, versio
 			u.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
 			u.binding = b
 			u.add_id([pixels, count][b])
+			uniforms.append(u)
+		for b in 2:
+			var u := RDUniform.new()
+			u.uniform_type = RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE
+			u.binding = b + 2
+			u.add_id(sampler)
+			u.add_id(tables[b])
 			uniforms.append(u)
 		var params := PackedInt32Array([size.x, size.y]).to_byte_array()
 		params.append_array(PackedFloat32Array([view[0], deg_to_rad(view[1])]).to_byte_array())

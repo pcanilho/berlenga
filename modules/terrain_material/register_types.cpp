@@ -146,4 +146,7 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 }
 
 void uninitialize_terrain_material_module(ModuleInitializationLevel p_level) {
+	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+		TerrainMaterial3D::free_shared();
+	}
 }

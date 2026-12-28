@@ -833,6 +833,78 @@ No hit moves by a pixel; at most 5 of 230,400 pixels differ by more than 8 of 25
 starts from the last step above the stones, which no longer knows the chips). In the engine (`slope.tscn` of that bench,
 a slope of scree, 640 x 360): 0 pixels by more than 8 of 255 in raster, 2 path traced. Not timed on a graphics card yet.
 
+With the random values and the cells to search read from tables (the next section), no hash is left and the searches fall as
+much: 16.6 to 9.9, 18.5 to 10.0, 8.3 to 5.6, 12.5 to 7.3 and 1.65 to 1.59 a pixel in the five views. `--hashed` counts without them.
+
 Built and dropped: keeping the corners of the warp's noise between samples took another quarter of the hashes, but a noise
 read from a table needs two texel reads and nothing kept. Kept for the gravel too, it saved 7 more hashes a pixel.
 Next, not built: leaping across an empty cell to its border instead of stepping through it.
+
+## The ground's random values from a table (28 Dec 2026)
+
+**Why.** Nsight on the 4090's valley floor: a group of the ground's pixels runs about 32,000 instructions, and its largest
+wait is for shader code. A count of every function in that view shows where: four in five pixels of the ground round the
+player work out the scree's loose stones. Such a pixel calls the random function `tm_rd_hash3()` 352 times, `tm_rd_noise()` 18
+times (eight corners each) and the search for the nearest stones 7 times (27 cells each).
+
+Nsight's samples by shader line, the same view on the 4090, in percent of the whole frame (`tools/nsight.py shaders`; only the
+hottest lines are listed, so each figure is a lower bound):
+
+| Functions | Where | Percent of the frame |
+| --- | --- | --- |
+| `tm_rd_near_cell`, `tm_rd_hash3`, `tm_rd_near_pick`, `tm_rd_stone1`, `tm_rd_near` | the ground's pixels | 10.0 |
+| `tm_rd_noise` | the ground's pixels | 0.6 |
+| `tm_cl_noise`, `tm_cl_hash` | the ground patch's vertices, three passes | 11.4 |
+| `tm_cl_hash` | the ground's pixels | 0.2 |
+
+The first two rows are what the table replaces, the last two what the section's end does. Path traced, the same
+stones' functions hold 3.6 percent of the floor's samples in the ground's two hit shaders, again a lower bound.
+
+**Established.** Random values from a small table instead of a hash: Perlin's own permutation table, and value noise read from
+one 2D table with each height of the lattice shifted (Quilez). Olano's Modified Noise (2005) gives the reason: the hash is most
+of the noise's cost. Unreal's Noise node offers its texture forms for the same reason and warns that they repeat.
+
+**What we do.** `rendering/terrain/material/noise_from_table` (on, read when the ground shader is built).
+
+- One table of 512 x 512 random values, each byte value equally often. A texel holds the four corners round its cell, the next
+  texel the four above them. 2 MB for every ground material together.
+- Noise (`tm_vn()`, `tm_rd_noise()`): two reads without filtering and three blends, about 30 operations where the hash took
+  about 280. The blend is done in the shader. The texture unit's own has 256 steps, which show as bands where a slope is taken
+  from the noise.
+- The stones' and joints' cells (`tm_rd_near_cell()`): one read gives a cell's point and its hash.
+- Repeats: the noise after 512 cells on level ground and never within 69 in any direction. The shift between heights,
+  (37, 178), was searched for that; the often used (37, 239) repeats after 45. The stones after 256 cells on level ground
+  (115 m) and never within 36.
+
+**Ten cells instead of 27.** The search for the stones nearest to a point (`tm_rd_near()`) read all 27 cells round it and sorted
+them, about six times a pixel. Most can never matter: a cell on the far side of the point's own is almost never among the
+nearest. Worley (1996) skips such cells by their distance, which makes a group of pixels wait for its slowest one. Colour
+quantisation has the other cure, a sorted list of candidates for each box of the grid, made beforehand (Heckbert 1982, locally
+sorted search). Since the stones' cells come from the table, there are only 512 x 256 different ones, so that is what we do:
+
+- For each octant of each cell, the ten cells whose points are nearest to the octant's middle, and how near the eleventh can
+  be. 8 MB, made once on all cores when the first ground material is built (half a second of work on one core).
+- A search reads 12 texels where it read 27, and 16 with the four points it keeps where that was 31.
+- Against all 27 cells, over a million random points: the nearest two are the same in 99.97 percent. Two still pictures of a
+  scree field differ in 0.004 and 0.05 percent of their pixels, slivers at a stone's foot.
+- Fewer cells were tried: with eight, 0.27 percent of the points find a wrong stone, with six 1.8.
+- Forward+ and the path tracer. Mobile keeps the 27 cells: 8 MB is much for a phone.
+
+**What stays hashed.** The noises the processor also works out must agree with it: the cliffs' relief
+(`tm_cl_noise`), terracettes and bare patches (`wc_vn`). Compatibility keeps every hash, it has no texture unit left.
+
+**The picture changes, the look does not.** The same places have other random values: other stones, a trail's edge that lies a
+little differently. Range, mean and scale are the same.
+
+**The hashes that stay, eight at once.** `tm_cl_noise()` and `wc_vn()` hashed a cell's corners one after another in a loop.
+Now the lattice's products are worked out once and the eight hashes as two vectors: about 100 operations a call where the loop
+ran about 570, and the same values (largest difference 3e-7 over four million points). A cliff's pixel near the player calls
+`tm_cl_noise()` 22 times. A vertex of the ground patch on a cliff calls it over 100 times in every pass that draws the patch,
+because `tm_cl_scale()` samples the relief eleven times: the 11.4 percent above. The loop was there to keep the code short; the vectors add about 50
+instructions a call.
+
+**Noise that can't matter is left out.** One sample of the relief (`tm_cl_offset_nj()`, `Landscape3D::_cliff_offset()`) called
+the noise nine times. Two of the four calls for its roughness had a weight of zero on every face past about 35 degrees, so on every cliff of a
+full relief. And the beds above and below were worked out everywhere, though they only show in the lip between two beds: their
+base and joint block, cheap to get, bound the step and so the lip's height, and past it their noise is skipped. Over three
+million points that leaves 6.1 calls of nine, the offset within 1.1e-6 m, and 18% less time on the processor (375 ns a sample against 456).

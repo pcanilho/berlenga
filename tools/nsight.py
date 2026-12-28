@@ -29,7 +29,8 @@ import sys
 import threading
 import time
 
-from run_slot import write_override
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) # python -I leaves this folder out
+from run_slot import write_override # noqa: E402
 
 WINDOWS = os.name == "nt"
 
