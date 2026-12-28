@@ -11378,6 +11378,7 @@ void PhysXWaterSurface3D::_settled_replace(const Ref<Shader> &p_general, const C
 	LocalVector<VariantMaterial> materials;
 	_variant_materials(materials);
 	settled_replacement.instantiate();
+	settled_replacement_general = p_general.is_valid();
 	settled_replacement_defines.clear();
 	for (const VariantMaterial &m : materials) {
 		const String code = m.defines + source;
@@ -11552,12 +11553,13 @@ void PhysXWaterSurface3D::_settled_undo() {
 		return;
 	}
 	if (ShaderReplacement::is_wanted()) {
-		if (settled_replacement.is_valid() && settled_replacement->get_shader(0)->get_code() == general_shader->get_code()) {
+		if (settled_replacement.is_valid() && settled_replacement_general) {
 			return; // on its way
 		}
 		if (settled_replacement.is_valid()) {
 			settled_replacement->cancel();
 		}
+		print_verbose(vformat("PhysXWaterSurface3D: %s goes back to its general shader.", String(get_path())));
 		_settled_replace(general_shader, callable_mp(this, &PhysXWaterSurface3D::_settled_general_ready));
 		return;
 	}

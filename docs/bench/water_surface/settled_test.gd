@@ -1,7 +1,8 @@
 # The sea's settled shader (physics/physx_3d/water/settled_uniforms): uniforms that keep still are constants of the
 # shader from the first frame drawn on, a scene with no weather has neither rain nor gusts in it, and changing one of them
 # makes a shader without it. The general shader, long to compile on a phone, is never drawn.
-# godot --path docs/bench/water_surface --script settled_test.gd
+# After too many changes the general shader stays: it is made once, however long the workers take to get to it.
+# godot --verbose --path docs/bench/water_surface --script settled_test.gd
 extends SceneTree
 
 const FRAMES := 1200
@@ -10,9 +11,13 @@ const FRAMES := 1200
 class Errors:
 	extends Logger
 	var seen: PackedStringArray = []
+	var returns := 0 # to the general shader, which only --verbose tells
 
 	func _log_error(_function: String, _file: String, _line: int, code: String, rationale: String, _notify: bool, _type: int, _traces: Array[ScriptBacktrace]) -> void:
 		seen.append(rationale if rationale != "" else code)
+
+	func _log_message(message: String, _error: bool) -> void:
+		returns += int(message.contains("goes back to its general shader"))
 
 
 var water: PhysXWaterSurface3D
@@ -71,10 +76,42 @@ func _initialize() -> void:
 	await process_frame
 	_check("a changed value reaches it too", fog != null and fog.shader.code.contains("uniform float foam_crisp") and fog.get_shader_parameter("foam_crisp") == 3.25)
 	_check("never drawn with the general shader (%d frames)" % general_drawn, general_drawn == 0)
+	await _too_many_changes(errors)
 	_check("no shader error (%s)" % ("none" if errors.seen.is_empty() else errors.seen[0]), errors.seen.is_empty())
 	OS.remove_logger(errors)
 	print("SETTLED_RESULT %s" % ("PASS" if fails == 0 else "FAIL"))
 	quit(fails)
+
+
+# A new constant changes every half second, with every worker busy for the last ones: the general shader waits its turn.
+func _too_many_changes(errors: Errors) -> void:
+	if not OS.is_stdout_verbose():
+		_check("counts returns to the general shader (needs --verbose)", false)
+		return
+	var material := water.water_material as ShaderMaterial
+	var constants := RegEx.create_from_string("(?m)^const float (foam_\\w+|\\w+_strength|\\w+_scale) = ([-0-9.e]+)").search_all(_code())
+	var last := "uniform float " + constants[-1].get_string(1) # never changed, so only the general shader has it
+	var busy := -1
+	for i in constants.size():
+		if errors.returns > 0:
+			break
+		if i == 5:
+			busy = WorkerThreadPool.add_group_task(func(_n: int) -> void: OS.delay_msec(4000), OS.get_processor_count() * 2, -1, false)
+		var constant := constants[i].get_string(1)
+		material.set_shader_parameter(constant, float(constants[i].get_string(2)) + 0.01)
+		await create_timer(0.5).timeout
+	for i in 60:
+		await process_frame
+	_check("more than 8 changes start the general shader once (%d)" % errors.returns, errors.returns == 1)
+	if busy >= 0:
+		WorkerThreadPool.wait_for_group_task_completion(busy)
+	for i in FRAMES:
+		await process_frame
+		if _code().contains(last):
+			break
+	for i in 30:
+		await process_frame
+	_check("then the general shader is drawn", _code().contains(last) and _drawn() and errors.returns == 1)
 
 
 func _code() -> String:
