@@ -106,16 +106,21 @@ func _time_upscaling() -> void:
 	_world.autopilot.process_mode = Node.PROCESS_MODE_DISABLED
 	var harbour_check := UpscalerCheck.new()
 	add_child(harbour_check)
-	await harbour_check.run()
-	_benchmark.result.notes = harbour_check.to_text()
+	await harbour_check.run(_benchmark)
+	var stopped := _benchmark.cancelled
+	_benchmark.result.notes = "\nThe comparison of the upscalers was stopped.\n" if stopped else harbour_check.to_text()
 	_benchmark.result.save()
 	harbour_check.queue_free()
 	_world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
+	if stopped:
+		_benchmark.cancelled = false # The lap is complete, so its results are shown.
+		return
 	var upscaling: Node = load("res://app/upscaling/times.gd").new()
 	upscaling.heavy = false # The harbour is heavier.
 	add_child(upscaling)
 	_world.hide()
 	await upscaling.run()
+	_benchmark.cancelled = false # As above.
 	_benchmark.result.notes += upscaling.to_text()
 	_benchmark.result.save()
 	upscaling.queue_free()
