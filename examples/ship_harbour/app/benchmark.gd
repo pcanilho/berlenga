@@ -12,10 +12,19 @@ const VERSION := 1
 const RENDER_LINES := 540
 const SETTLE_TIME := 3.0
 const TIME_LIMIT := 300.0
-const WARM_UP_TIME := 1.2
+const WARM_UP_TIME := 0.7
+## At the tower: the shot flies, the tower breaks and the dust rises.
+const WARM_UP_SHOT_TIME := 2.5
 const WARM_UP_FRAMES := 8
 ## Longest wait at one stop for the shaders it still compiles, in seconds.
-const WARM_UP_LIMIT := 10.0
+const WARM_UP_LIMIT := 30.0
+## A frame longer than this many milliseconds is a hitch, and the results name it.
+const HITCH_MS := 50.0
+const PIPELINES: Array[Performance.Monitor] = [
+	Performance.PIPELINE_COMPILATIONS_CANVAS, Performance.PIPELINE_COMPILATIONS_MESH,
+	Performance.PIPELINE_COMPILATIONS_SURFACE, Performance.PIPELINE_COMPILATIONS_DRAW,
+	Performance.PIPELINE_COMPILATIONS_SPECIALIZATION,
+]
 const SAMPLE_FRAMES := 30
 ## Timings arrive a few frames late, so the first ones after switching on or off belong to other frames.
 const SAMPLE_LAG := 5
@@ -31,6 +40,17 @@ var _saved := {}
 var _last := 0
 var _sample_left := 0
 var _sampled := {}
+var _pipelines := 0
+## Which stops had their content in the last frame.
+var _awake := {}
+var _work_start := 0
+var _work_ms := 0.0
+
+
+func _ready() -> void:
+	get_tree().physics_frame.connect(_on_work_started)
+	get_tree().process_frame.connect(_on_work_started)
+	RenderingServer.frame_pre_draw.connect(_on_work_done)
 
 
 func cancel() -> void:
@@ -41,7 +61,8 @@ static func _compiling() -> bool:
 	return RenderingServer.get_rendering_not_ready_reasons() & RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION != 0
 
 
-## Puts the ship at every stop for a moment, so that all shaders are compiled and all files read before the lap.
+## Puts the ship at every stop until nothing is left to compile there, so the shaders are ready and the files read
+## before it sets off. The world is worn afterwards: make a new one.
 func warm_up(world: Node3D) -> void:
 	cancelled = false
 	_take_over(world)
@@ -60,12 +81,19 @@ func warm_up(world: Node3D) -> void:
 		ship.look_at_from_position(at, ahead, Vector3.UP, true)
 		ship.reset_physics_interpolation()
 		var start := Time.get_ticks_msec()
-		var until := start + int(WARM_UP_TIME * 1000.0)
+		var shoots: bool = stop == world.tower_stop
+		var until := start + int((WARM_UP_SHOT_TIME if shoots else WARM_UP_TIME) * 1000.0)
+		var soaked := false
 		var frames := 0
 		while Time.get_ticks_msec() < until or frames < WARM_UP_FRAMES or stop.content == null:
 			await get_tree().process_frame
 			frames += 1
-			if frames == WARM_UP_FRAMES / 2 and stop == world.tower_stop:
+			if stop.content and not soaked:
+				# Cloth that falls into the sea looks wet, which is another shader.
+				soaked = true
+				for cloth: PhysXCloth3D in stop.content.find_children("*", "PhysXCloth3D", true, false):
+					cloth.wetness = 1.0
+			if frames == WARM_UP_FRAMES / 2 and shoots:
 				ship.fire_at(stop.global_position + Vector3(0, 2, 0))
 			if _compiling() and Time.get_ticks_msec() < start + int(WARM_UP_LIMIT * 1000.0):
 				until = Time.get_ticks_msec() + 200
@@ -91,6 +119,10 @@ func run(world: Node3D) -> void:
 	result.heat_start = OS.get_thermal_state()
 	_sampled.clear()
 	_sample_left = 0
+	_pipelines = _count_pipelines()
+	_awake.clear()
+	for stop: Stop in get_tree().get_nodes_in_group("stops"):
+		_awake[stop] = stop.content != null
 	var ship: Ship = world.ship
 	var route: Path3D = world.autopilot.route
 	var length := route.curve.get_baked_length()
@@ -103,7 +135,11 @@ func run(world: Node3D) -> void:
 		await get_tree().process_frame
 		var now := Time.get_ticks_usec()
 		var stop := Stop.nearest(get_tree())
-		_measure(stop, (now - _last) / 1000.0)
+		var ms := (now - _last) / 1000.0
+		var events := _events()
+		if ms > HITCH_MS:
+			result.add_hitch((now - start) / 1e6, ms, stop.title, events)
+		_measure(stop, ms)
 		_last = now
 		var here := route.curve.get_closest_offset(route.to_local(ship.global_position))
 		sailed += wrapf(here - was, -length * 0.5, length * 0.5)
@@ -131,11 +167,48 @@ func _measure(stop: Stop, ms: float) -> void:
 			result.add_parts(stop.title, _read_parts())
 		return
 	var gpu := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
-	result.add_frame(stop.title, ms, gpu, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
+	var draw := RenderingServer.get_frame_setup_time_cpu() + RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid())
+	result.add_frame(stop.title, ms, gpu, _work_ms + draw, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
 	if _can_time_parts() and not _sampled.has(stop) and absf(stop.route_distance()) < 3.0:
 		_sampled[stop] = true
 		_sample_left = SAMPLE_FRAMES + SAMPLE_LAG
 		RenderingServer.call("set_frame_profiling_enabled", true)
+
+
+## What happened in the last frame that could have held it.
+func _events() -> PackedStringArray:
+	var events := PackedStringArray()
+	var pipelines := _count_pipelines()
+	if pipelines > _pipelines:
+		events.append("%d shaders compiled" % (pipelines - _pipelines))
+	_pipelines = pipelines
+	for stop: Stop in _awake:
+		var awake := stop.content != null
+		if awake != _awake[stop]:
+			events.append("%s %s" % [stop.title, "made" if awake else "removed"])
+			_awake[stop] = awake
+	if _sample_left > 0:
+		events.append("parts being timed")
+	return events
+
+
+static func _count_pipelines() -> int:
+	var count := 0
+	for monitor in PIPELINES:
+		count += int(Performance.get_monitor(monitor))
+	return count
+
+
+## The processor's part of a frame: physics steps and scripts from here to _on_work_done(), then the drawing, which the
+## engine times itself. Waiting for the graphics chip or the screen isn't in it.
+func _on_work_started() -> void:
+	if _work_start == 0:
+		_work_start = Time.get_ticks_usec()
+
+
+func _on_work_done() -> void:
+	_work_ms = (Time.get_ticks_usec() - _work_start) / 1000.0 if _work_start else 0.0
+	_work_start = 0
 
 
 ## Milliseconds on the graphics chip by the engine's own name for each step of a frame.

@@ -16,6 +16,8 @@ const PART_NAMES := {
 	"Drawing the scene and the sea": ["opaque", "transparent", "sky", "depth"],
 }
 const OTHER := "Everything else"
+## So that a phone with many long frames still gets a text one can send.
+const HITCHES_SHOWN := 30
 const HEAT := {
 	OS.THERMAL_STATE_UNKNOWN: "not reported",
 	OS.THERMAL_STATE_NOMINAL: "normal",
@@ -34,13 +36,17 @@ var heat_end := OS.THERMAL_STATE_UNKNOWN
 var average_fps := 0.0
 ## The mean rate of the slowest hundredth of the frames.
 var slowest_fps := 0.0
-## Stop title to {frames: PackedFloat32Array, gpu: float, physics: float}, in the order they were passed.
+## Stop title to {frames: PackedFloat32Array, gpu: float, cpu: float, physics: float}, in the order they were passed.
 ## physics is the slowest physics step of the last second, not what a frame spends on physics.
 var stops := {}
 ## Part to milliseconds in an average measured frame, dearest first. Empty where the phone doesn't report them.
 var parts: Dictionary[String, float] = {}
 var gpu_ms := 0.0
 var fps_by_second := PackedInt32Array()
+## Frames that held the picture, in the order they came: {second: float, ms: float, stop: String, events: String}.
+var hitches: Array[Dictionary] = []
+## Shader variants compiled from their source since the app started, -1 where the engine doesn't count them.
+var shaders_built := -1
 ## Goes at the end of the text as it is.
 var notes := ""
 
@@ -50,11 +56,12 @@ var _second_ms := 0.0
 var _second_frames := 0
 
 
-func add_frame(stop: String, ms: float, gpu: float, physics: float) -> void:
+func add_frame(stop: String, ms: float, gpu: float, cpu: float, physics: float) -> void:
 	if not stops.has(stop):
-		stops[stop] = {frames = PackedFloat32Array(), gpu = 0.0, physics = 0.0}
+		stops[stop] = {frames = PackedFloat32Array(), gpu = 0.0, cpu = 0.0, physics = 0.0}
 	stops[stop].frames.append(ms)
 	stops[stop].gpu += gpu
+	stops[stop].cpu += cpu
 	stops[stop].physics += physics
 	_second_ms += ms
 	_second_frames += 1
@@ -62,6 +69,10 @@ func add_frame(stop: String, ms: float, gpu: float, physics: float) -> void:
 		fps_by_second.append(roundi(_second_frames * 1000.0 / _second_ms))
 		_second_ms = 0.0
 		_second_frames = 0
+
+
+func add_hitch(second: float, ms: float, stop: String, events: PackedStringArray) -> void:
+	hitches.append({second = second, ms = ms, stop = stop, events = ", ".join(events) if events else "cause not known"})
 
 
 func add_parts(_stop: String, measured: Dictionary[String, float]) -> void:
@@ -83,6 +94,7 @@ static func part_name(step: String) -> String:
 
 
 func finish() -> void:
+	shaders_built = RenderingServer.get_perf_feature_counters().get("shader_variants_compiled", -1)
 	var all := PackedFloat32Array()
 	for title: String in stops:
 		var stop: Dictionary = stops[title]
@@ -90,6 +102,7 @@ func finish() -> void:
 		stop.fps = _mean_fps(stop.frames)
 		stop.slowest = _slowest_fps(stop.frames)
 		stop.gpu /= maxi(stop.frames.size(), 1)
+		stop.cpu /= maxi(stop.frames.size(), 1)
 		stop.physics /= maxi(stop.frames.size(), 1)
 		gpu_ms += stop.gpu * stop.frames.size()
 	average_fps = _mean_fps(all)
@@ -133,12 +146,23 @@ func to_text() -> String:
 	text += _line("Temperature", heat())
 	text += _line("Time", "%d s" % roundi(seconds))
 
-	text += "\n%-26s%6s%8s%8s%9s\n" % ["Stop", "fps", "slowest", "GPU ms", "step ms"]
+	text += "\n%-26s%6s%8s%8s%8s%9s\n" % ["Stop", "fps", "slowest", "GPU ms", "CPU ms", "step ms"]
 	for title: String in stops:
 		var stop: Dictionary = stops[title]
 		var gpu := "%.1f" % stop.gpu if stop.gpu > 0.0 else "-"
-		text += "%-26s%6.1f%8.1f%8s%9.1f\n" % [title, stop.fps, stop.slowest, gpu, stop.physics]
+		text += "%-26s%6.1f%8.1f%8s%8.1f%9.1f\n" % [title, stop.fps, stop.slowest, gpu, stop.cpu, stop.physics]
 	text += "step ms: the slowest physics step of the last second, averaged.\n"
+
+	text += "\nFrames over %d ms\n" % roundi(Benchmark.HITCH_MS)
+	if hitches.is_empty():
+		text += "None.\n"
+	for hitch in hitches.slice(0, HITCHES_SHOWN):
+		text += "%6.1f s%7d ms  %s: %s\n" % [hitch.second, roundi(hitch.ms), hitch.stop, hitch.events]
+	if hitches.size() > HITCHES_SHOWN:
+		text += "and %d more\n" % (hitches.size() - HITCHES_SHOWN)
+
+	if shaders_built >= 0:
+		text += "\nShaders the export didn't hold, built on the phone since the app started: %d\n" % shaders_built
 
 	text += "\nGPU ms by part, average of the stops\n"
 	if parts.is_empty():

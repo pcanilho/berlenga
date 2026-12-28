@@ -25,12 +25,20 @@ account also change the bundle identifier and remove the Increased Memory Limit 
 
 Push only the tag. Don't make a GitHub release of it: the site's download page could take it for the newest engine.
 
+To export with the shaders already made for the phone, record them first with an editor of the same engine version. It writes
+`shaders.bin` into the demo, which Git leaves out:
+
+    berlenga --path examples/ship_harbour --record-shaders -- --benchmark --picture-checks
+
+The results say how many shaders the export didn't hold.
+
 A TestFlight build stops working 90 days after its upload, so push a new tag before that even if nothing changed.
 
 The workflow uses Xcode 26.6, the version the release's iPhone library is built with.
 
-The export feature `picture_checks` in `ship_harbour/export_presets.cfg` adds a few seconds after the lap that check whether
-ambient occlusion shows, for test builds. Clear it before the app goes to the public.
+The export feature `picture_checks` in `ship_harbour/export_presets.cfg` adds half a minute after the lap that checks whether
+ambient occlusion shows and times the upscaler (`app/upscaling`, a copy of `docs/bench/mobile_upscaling`), for test builds.
+Clear it and remove that folder before the app goes to the public.
 
 ## What testers read
 
@@ -45,7 +53,7 @@ ambient occlusion shows, for test builds. Clear it before the app goes to the pu
 
 **What to test**
 
-> Charge the phone, turn Low Power Mode off and let it cool down. Tap Benchmark and leave the phone alone for about three
+> Charge the phone, turn Low Power Mode off and let it cool down. Tap Benchmark and leave the phone alone for about two
 > minutes. Then tap Share results and post the text in the project's GitHub Discussions if you like. Please say if the app
 > closes by itself, and at which stop.
 
