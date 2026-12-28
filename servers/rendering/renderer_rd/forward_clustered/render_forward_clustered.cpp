@@ -8182,7 +8182,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			perf_feature_set(PERF_PAGE_CLUSTERS_HIDDEN, 0);
 		} else if (perf_feature_take_readback(PERF_READBACK_PAGE_CLUSTERS)) {
 			mesh_hiz.count_pages = true;
-			RD::get_singleton()->buffer_clear(mesh_hiz.recheck_args, mesh_hiz.slot_capacity * 16, 16);
+			// Without last frame's pyramid the prepass ran in one phase and left an older frame's records.
+			const uint32_t from = mesh_hiz.prev_texture.is_valid() ? mesh_hiz.slot_capacity * 16 : 0;
+			RD::get_singleton()->buffer_clear(mesh_hiz.recheck_args, from, (mesh_hiz.slot_capacity + 1) * 16 - from);
 		}
 	}
 
