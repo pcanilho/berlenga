@@ -401,10 +401,10 @@ jobs:
           flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
 
       - name: Build (x86_64)
+        if: false
         run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Build (arm64)
-        if: false
         run: scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
@@ -419,7 +419,7 @@ jobs:
         if: ${{ !inputs.apple_check }}
         run: |
           label=$LABEL
-          cp bin/godot.macos.editor.x86_64 bin/godot.macos.editor.universal # Intel only, for Paulo's Mac
+          cp bin/godot.macos.editor.arm64 bin/godot.macos.editor.universal # Apple silicon only
           cp -R misc/dist/macos_tools.app Berlenga.app
           mkdir -p Berlenga.app/Contents/MacOS
           cp bin/godot.macos.editor.universal Berlenga.app/Contents/MacOS/Godot
@@ -428,7 +428,7 @@ jobs:
           mkdir pkg
           mv Berlenga.app pkg/
           cp LICENSE.txt COPYRIGHT.txt pkg/
-          ditto -c -k pkg "berlenga-macos-intel-$label.zip"
+          ditto -c -k pkg "berlenga-macos-arm64-$label.zip"
           echo "- Berlenga.app/Contents/MacOS/Godot (universal): $(shasum -a 256 bin/godot.macos.editor.universal | cut -d' ' -f1)" > hashes-macos.md
 
       - name: Upload
@@ -437,7 +437,7 @@ jobs:
         with:
           name: macos
           path: |
-            berlenga-macos-intel-*.zip
+            berlenga-macos-arm64-*.zip
             hashes-macos.md
           retention-days: ${{ inputs.build_only && 14 || 3 }}
 
