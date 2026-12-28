@@ -959,6 +959,11 @@
 			"ground_shaders_noise_table_total": 1
 		}
 	},
+	"rendering/terrain/material/relief_scale_from_map": {
+		"valley_raster": {
+			"ground_shaders_scale_map_total": 1
+		}
+	},
 	"rendering/terrain/virtual_texture/bounce_coarser": {
 		"uncounted": "bounce hits served by a page, of ground bounce hits"
 	},

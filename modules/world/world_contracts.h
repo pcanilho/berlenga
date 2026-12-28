@@ -778,6 +778,12 @@ public:
 	// (0..1, the cliff and bank weights). x NAN where the producer does not reach. p_steps: with the terracettes' steps
 	// (WorldContracts::terracette_step); false for placers that add the step at their own roots, as the GPU's do.
 	virtual Vector2 contract_relief_at(const Vector3 &p_position, bool p_steps = true, bool p_recess = true) const = 0; // p_recess false: without the cliff kit's recess
+	// contract_relief_at, and in r_limits how far the relief may push the ground out there before it folds over itself (m; x the
+	// cliffs', y the banks'), for a mesh that takes the same relief in its own vertices. 0: that relief doesn't move the point.
+	virtual Vector2 contract_relief_and_limits_at(const Vector3 &p_position, Vector2 &r_limits) const {
+		r_limits = Vector2();
+		return contract_relief_at(p_position);
+	}
 	// For results cached by what they read (the world cache): the node whose stored properties set the relief, and
 	// the rest of its state through p_add (called for each piece of bytes). A provider that returns null here is not
 	// cached against, so its readers compute.
@@ -945,6 +951,8 @@ public:
 	// p_recess false: the relief without the cliff kit's recess (for the kit itself, which is fitted to the unrecessed
 	// face). The relief producer applies the recess (recess_at) when p_recess is true.
 	Vector2 relief_at(const Vector3 &p_position, bool p_steps = true, bool p_recess = true) const;
+	// relief_at(), and the scales' limits there (WorldReliefProvider::contract_relief_and_limits_at).
+	Vector2 relief_and_limits_at(const Vector3 &p_position, Vector2 &r_limits) const;
 	// The run-time height edits at the point's xz (m, + raised; 0 none): the part of relief_at's x the ground's edits
 	// make (Landscape3D.edit_heights). For readers that add relief_at's x only where its share is over 0.
 	float edit_at(const Vector3 &p_position) const;

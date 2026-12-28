@@ -191,6 +191,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_PAGES_PERCENT, // Of the raster ground's sampled pixels, those drawn from a page and not by the full material.
 	PERF_GROUND_SHADERS, // Ground shaders written, over the run,
 	PERF_GROUND_SHADERS_TABLE, // and those whose noise reads the table (noise_from_table).
+	PERF_GROUND_SHADERS_SCALE_MAP, // Of those too, the ones whose near ground reads its relief's limits from a map (relief_scale_from_map).
 	PERF_WATER_SKY_BAKES, // Pictures of the sky baked and read back for the water's mirror (one for all the water under it).
 	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
 	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
@@ -538,6 +539,7 @@ inline Dictionary perf_features_get() {
 		"ground_pages_percent",
 		"ground_shaders_total",
 		"ground_shaders_noise_table_total",
+		"ground_shaders_scale_map_total",
 		"water_sky_bakes",
 		"far_shell_tiles",
 		"far_shell_tiles_worker",

@@ -109,6 +109,9 @@ void initialize_terrain_material_module(ModuleInitializationLevel p_level) {
 		// The landscape's grid-node normals under that patch (GroundSurface3D publishes them): ENO xz, central xz.
 		{ "ground_deform_land_n", "sampler2D" },
 		{ "ground_deform_land_rect", "vec4" },
+		// What the reliefs' scales are held to under it (GroundSurface3D; R the cliffs', G the banks', m), over
+		// ground_deform_height_rect.
+		{ "ground_deform_relief_scale", "sampler2D" },
 		// Landscape3D's bank relief for the same patch (x metres).
 		{ "terrain_bank_relief", "vec4" },
 		// The climate for bare soil: TerrainDataMap3D's climate map (G precipitation m a year), else the weather's

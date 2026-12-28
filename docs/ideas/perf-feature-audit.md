@@ -95,6 +95,7 @@ launch. A setting can be right in the meadow and cost the frame twice over down 
 | `ground_served_percent` | above 90 | low: ground pixels find no baked page |
 | `ground_pages_percent` | 99 or 100 with `always_pages`, raster | lower: ground pixels run the full material |
 | `ground_shaders_noise_table_total` of `ground_shaders_total` | equal, or one short a material without rock detail | 0: `noise_from_table` is off, every random value is hashed |
+| `ground_shaders_scale_map_total` of `ground_shaders_total` | equal, but for materials without ground deformation | 0: `relief_scale_from_map` is off, or no material has the near ground: each of its vertices samples the cliffs' relief 11 times more in every pass |
 | `normals_surfaces_color` of `normals_surfaces_offered` | with ambient occlusion, reflections or GI on, raster: equal (both 0 without them) | 0: the depth pass that writes normals runs the full ground shader |
 | `normals_after_depth` | with reflections, indirect lighting or GI on, raster: 1 | 0: each hidden layer of leaves runs its whole material for the normals ([normals-after-depth.md](normals-after-depth.md)) |
 | `ssao_normals_from_depth` | with ambient occlusion and none of those, raster: 1 | 0: every visible pixel runs its material once more, for normals only the occlusion reads ([normals-after-depth.md](normals-after-depth.md)) |
