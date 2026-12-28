@@ -351,6 +351,13 @@ static String get_full_version_string() {
 	return String(GODOT_VERSION_FULL_BUILD) + hash;
 }
 
+// What `--version` prints. Tools read the compatible Godot version from it, so it starts with that also in a
+// release, which has its own version at the end: "4.8.dev.berlenga-1.2.3.custom_build.<hash>".
+static String get_tool_version_string() {
+	const String hash = String(GODOT_VERSION_HASH);
+	return String(GODOT_VERSION_BASE_CONFIG "." GODOT_VERSION_BUILD) + (hash.is_empty() ? String() : "." + hash.left(9));
+}
+
 #if defined(TOOLS_ENABLED) && defined(MODULE_GDSCRIPT_ENABLED)
 static Vector<String> get_files_with_extension(const String &p_root, const String &p_extension) {
 	Vector<String> paths;
@@ -1261,7 +1268,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			goto error;
 
 		} else if (arg == "--version") {
-			print_line(get_full_version_string());
+			print_line(get_tool_version_string());
 			exit_err = ERR_HELP; // Hack to force an early exit in `main()` with a success code.
 			goto error;
 
