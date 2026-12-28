@@ -48,6 +48,7 @@
 #define RB_TEX_THIN_CASTERS SNAME("thin_casters")
 #define RB_TEX_SSS_DIFFUSE SNAME("sss_diffuse")
 #define RB_TEX_SSS_DIFFUSE_MSAA SNAME("sss_diffuse_msaa")
+#define RB_TEX_SHADE_ONCE_DEPTH SNAME("shade_once_depth")
 
 class ClusterBuilderRD;
 class ClusterBuilderSharedDataRD;
@@ -111,6 +112,8 @@ private:
 		RID get_motion_vectors_fb();
 		// Split lighting: the light under skin (its strength in the alpha), tested against the main pass's depth.
 		RID get_sss_fb();
+		// What a surface shaded once keeps (render_mode shade_once): its varyings, and a depth buffer of its own.
+		RID get_shade_once_fb(const SceneShaderForwardMobile::ShaderData *p_shader, Vector<RID> &r_textures);
 		// The camera's depth prepass (screen-space ambient occlusion): the main pass's depth buffer, resolved into the
 		// single-sample depth texture when MSAA is on.
 		RID get_depth_prepass_fb();
@@ -221,6 +224,8 @@ private:
 		bool use_material_feedback = false;
 		bool sss_split = false; // PASS_MODE_COLOR: surfaces with split lighting draw their reflections only
 		bool sss_diffuse = false; // only those surfaces, and the rest of their light
+		int shade_once_element = -1; // Drawn from what the pass before kept of it (render_mode shade_once),
+		bool shade_once_write = false; // which is this pass: only that element, its varyings.
 		// Two-phase occlusion: MM_CULL_PHASE_ONE draws all but the records it left to phase two, MM_CULL_PHASE_TWO only
 		// those that show, MM_CULL_PHASE_ALL both (a pass after them; the same as one where the frame has one phase).
 		MultiMeshCullPhase cull_phase = MM_CULL_PHASE_ALL;
@@ -243,6 +248,12 @@ private:
 			use_material_feedback = p_use_material_feedback;
 		}
 	};
+
+	// Surfaces with render_mode shade_once (docs/ideas/shade-once.md): one a view has its varyings kept in textures, then
+	// each pixel shaded once. Returns its place in the alpha list, or -1.
+	int _shade_once_pick(const RenderDataRD *p_render_data) const;
+	void _shade_once_keep(const RenderDataRD *p_render_data, RenderBufferDataForwardMobile *p_buffers, const RenderListParameters &p_params);
+	Vector<RID> shade_once_textures; // Of the view being drawn, for its transparent pass's set.
 
 	/* Render shadows */
 

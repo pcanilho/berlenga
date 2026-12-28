@@ -36,6 +36,8 @@
 
 class ShaderCompiler {
 public:
+	static constexpr uint32_t SHADE_ONCE_MAX_TARGETS = 4; // Every Vulkan device draws to four at once.
+
 	enum Stage {
 		STAGE_VERTEX,
 		STAGE_FRAGMENT,
@@ -111,6 +113,10 @@ public:
 		HashSet<StringName> vertex_reads;
 		HashSet<StringName> fragment_reads;
 		bool uses_vertex_varyings = false; // A varying vertex() can write reaches the fragment stage.
+		// render_mode shade_once: channels of each target its varyings are kept in, the first's depth included (0: not kept).
+		uint32_t shade_once_targets = 0;
+		uint32_t shade_once_half_mask = 0; // Bit n: 16-bit floats are enough for target n (all its varyings are mediump or lowp).
+		bool shade_once_depth_pair = false; // The first target has a second channel, for a varying left over.
 	};
 
 	struct DefaultIdentifierActions {
@@ -133,6 +139,10 @@ public:
 		// lane of the pixel quad that worked them out (lane = corner) and interpolate them like the rasterizer (smooth:
 		// perspective barycentrics; flat: the first corner's).
 		bool emit_varying_resolve_macros = false;
+		// render_mode shade_once (Mobile): defines SHADE_ONCE_USED and writes shade_once_from_inputs(), shade_once_load() and
+		// shade_once_store(), which take the varyings from the rasterizer, take them from textures, and keep them there. A
+		// shader whose varyings can't be kept (integers, flat, matrices, arrays, too many) gets none and is drawn as usual.
+		bool emit_shade_once = false;
 		bool apply_luminance_multiplier = false;
 		bool check_multiview_samplers = false;
 		// Wrap screen texture lookups to pick the peeled copy per sample (Forward+ two-layer refraction).

@@ -282,6 +282,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RATE_TILES, // Tiles of the picture that adaptive shading rates (rendering/vrs/mode) chose a rate for.
 	PERF_RATE_TILES_COARSE, // Of those, shaded at less than one fragment a pixel, but for the surfaces that keep full rate.
 	PERF_RATE_SHADED_PERCENT, // Fragments a hundred pixels ask for at those rates. The three are 0 where the device has none.
+	PERF_SHADE_ONCE_ASKED, // Surfaces drawn whose shader asks for render_mode shade_once (Mobile),
+	PERF_SHADE_ONCE_DRAWN, // and those that shaded each of their pixels once.
 	PERF_FEATURE_MAX,
 };
 
@@ -606,6 +608,8 @@ inline Dictionary perf_features_get() {
 		"rate_tiles",
 		"rate_tiles_coarse",
 		"rate_shaded_percent",
+		"shade_once_asked",
+		"shade_once_drawn",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

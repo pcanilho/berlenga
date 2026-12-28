@@ -4704,6 +4704,9 @@
 		<member name="rendering/shading/region_gates" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], the Forward+ renderer compiles an effect of a spatial shader out of a draw none of the effect's regions reaches (see [method RenderingServer.shader_set_region_gate]). The picture is the same; turn it off to compare the cost.
 		</member>
+		<member name="rendering/shading/shade_once/enabled" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the Mobile renderer draws a surface whose spatial shader has [code]render_mode shade_once[/code] in two steps: its varyings into textures, then one triangle that runs [code]fragment()[/code] once a pixel. For a finely tessellated surface with a costly shader, such as the open sea of [PhysXWaterSurface3D] (which asks for it by itself), this saves the pixels that neighboring small triangles shade again. Only the nearest layer of the surface is drawn. One surface per view, without 3D MSAA and in views for one eye; the rest is drawn as usual. In [code]fragment()[/code], [code]NORMAL[/code] starts as the triangle's own; pass a smoothed normal in a varying. The other renderers ignore the render mode.
+		</member>
 		<member name="rendering/shading/skip_empty_effect_maps" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], materials skip a weather, snow or mud map while nothing lies on it anywhere: on a dry summer day no pixel and no path traced hit reads rain, frost, salt or snow that is not there. The nodes that write the maps (such as WeatherMap3D and SnowCover3D) check them when they change, so an effect shows in the same frame it turns up. The picture is the same; turn it off to compare the cost.
 		</member>

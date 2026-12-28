@@ -169,7 +169,8 @@ public:
 				uint32_t instance_state_per : 3; // vec4s per record of the MultiMesh's instance state, written this frame; 0: none.
 				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
 				uint32_t assembly : 1; // A mesh part (draw_call.assembly).
-				uint32_t padding_3 : 11;
+				uint32_t padding_3 : 10;
+				uint32_t shade_once : 1; // One triangle that shades the varyings kept in textures (render_mode shade_once).
 			};
 		};
 	};
@@ -301,6 +302,11 @@ public:
 		bool uses_tangent = false;
 		bool writes_tangent = false;
 		bool uses_particle_trails = false;
+		// render_mode shade_once, with varyings that can be kept: SHADER_VERSION_LIGHTMAP_COLOR_PASS writes them.
+		bool shade_once = false;
+		uint32_t shade_once_targets = 0; // What they are kept in, 0 where the render modes need the usual draw.
+		uint32_t shade_once_half_mask = 0;
+		bool shade_once_depth_pair = false;
 		bool thin_shadow_caster = false; // Its pixels are marked for the screen-space sun shadows (ScreenSpaceShadows).
 		bool uses_normal_map = false;
 		bool uses_bent_normal_map = false;

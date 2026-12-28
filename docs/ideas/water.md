@@ -5009,6 +5009,7 @@ in radeonsi, Zink and lavapipe). Crawford and O'Boyle measured what a value know
 PACT 2019). Phones' drivers cannot be relied on for it, so the node does it.
 
 **Method** (`water_settled_shader.h`, setting `physics/physx_3d/water/settled_uniforms`, on for phones).
+The sea's repeated shading at its triangles' edges is taken away apart from this: [shade-once.md](shade-once.md).
 
 - The node watches its material's numbers and vectors. After three seconds those that never changed become constants in a
   second source, compiled in the background (`ShaderReplacement`) with the general shader on screen.

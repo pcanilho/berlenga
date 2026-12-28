@@ -291,6 +291,11 @@ bool sc_assembly() {
 	return (sc_packed_3() & 1048576U) != 0;
 }
 
+// The draw is one triangle that shades what shade_once_buffers kept.
+bool sc_shade_once() {
+	return (sc_packed_3() & 2147483648U) != 0;
+}
+
 // The froxel volumetric fog (rendering/environment/volumetric_fog/mobile/enabled).
 bool sc_use_volumetric_fog() {
 	return ((sc_packed_1() >> 31) & 1U) != 0;
@@ -512,6 +517,9 @@ layout(set = 1, binding = 33) uniform texture2D ao_buffer;
 // Screen-space sun shadows of the first directional light (ScreenSpaceShadows), read where sc_use_screen_space_shadows().
 // Two eyes have none, but declare it: their depth prepass is drawn with the set made for one view.
 layout(set = 1, binding = 38) uniform texture2D screen_space_shadow;
+
+// The varyings kept for a surface shaded once (render_mode shade_once), read where sc_shade_once().
+layout(set = 1, binding = 39) uniform texture2D shade_once_buffers[SHADE_ONCE_MAX_TARGETS];
 
 layout(set = 1, binding = 11) uniform sampler decal_sampler;
 

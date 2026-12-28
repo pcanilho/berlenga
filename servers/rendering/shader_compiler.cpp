@@ -1094,6 +1094,11 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			varying_names.sort_custom<StringName::AlphCompare>(); //ensure order is deterministic so the same shader is always produced
 			String resolve_save;
 			String resolve_interpolate;
+			const bool shade_once = p_default_actions.emit_shade_once && !p_default_actions.suppress_varying_io && pnode->render_modes.has("shade_once");
+			bool shade_once_fits = shade_once;
+			LocalVector<String> shade_once_full; // Channels to keep as 32-bit floats.
+			LocalVector<String> shade_once_half;
+			String shade_once_copies;
 
 			for (int k = 0; k < varying_names.size(); k++) {
 				const StringName &varying_name = varying_names[k];
@@ -1166,7 +1171,23 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						r_gen_code.stage_globals[STAGE_FRAGMENT] += "layout(location=" + itos(index) + ") ";
 					}
 					r_gen_code.stage_globals[STAGE_VERTEX] += interp_mode + "out " + vcode;
-					r_gen_code.stage_globals[STAGE_FRAGMENT] += interp_mode + "in " + vcode;
+					if (shade_once) {
+						// A copy fragment() reads, which main() fills from the rasterizer or from the textures.
+						r_gen_code.stage_globals[STAGE_FRAGMENT] += interp_mode + "in " + type_str + " SHADE_ONCE_IN(" + name_str + ")" + vcode.substr(type_str.length() + 1 + name_str.length());
+						const int channels = varying.type >= SL::TYPE_FLOAT && varying.type <= SL::TYPE_VEC4 ? varying.type - SL::TYPE_FLOAT + 1 : 0;
+						if (channels == 0 || varying.array_size > 0 || varying.interpolation == SL::INTERPOLATION_FLAT) {
+							shade_once_fits = false;
+						} else {
+							r_gen_code.stage_globals[STAGE_FRAGMENT] += "#ifdef SHADE_ONCE\n" + type_str + " " + name_str + ";\n#endif\n";
+							shade_once_copies += "\t" + name_str + " = SHADE_ONCE_IN(" + name_str + ");\n";
+							const bool half = varying.precision == SL::PRECISION_LOWP || varying.precision == SL::PRECISION_MEDIUMP;
+							for (int c = 0; c < channels; c++) {
+								(half ? shade_once_half : shade_once_full).push_back(name_str + (channels > 1 ? "." + String::chr("xyzw"[c]) : String()));
+							}
+						}
+					} else {
+						r_gen_code.stage_globals[STAGE_FRAGMENT] += interp_mode + "in " + vcode;
+					}
 				}
 
 				index += inc;
@@ -1175,6 +1196,50 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 			if (p_default_actions.emit_varying_resolve_macros && p_default_actions.suppress_varying_io && !resolve_save.is_empty()) {
 				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_SHARE()" + resolve_save + "\n");
 				r_gen_code.defines.push_back("#define VISIBILITY_RESOLVE_VARYINGS_INTERPOLATE(VR_BARY_)" + resolve_interpolate + "\n");
+			}
+
+			if (shade_once_fits) {
+				// Depth (negative on back faces) alone in the first target, or with a channel that would need a target of its own.
+				String pair;
+				for (LocalVector<String> *channels : { &shade_once_half, &shade_once_full }) {
+					if (pair.is_empty() && channels->size() % 4 == 1) {
+						pair = (*channels)[channels->size() - 1];
+						channels->resize(channels->size() - 1);
+					}
+				}
+				const uint32_t full_targets = Math::division_round_up(shade_once_full.size(), 4u);
+				const uint32_t targets = 1 + full_targets + Math::division_round_up(shade_once_half.size(), 4u);
+				if (targets <= SHADE_ONCE_MAX_TARGETS) {
+					String outputs = "layout(location = 0) out highp vec2 shade_once_out_0;\n";
+					String store = "\tshade_once_out_0 = vec2(p_depth, " + (pair.is_empty() ? String("0.0") : pair) + ");\n";
+					String load = "\thighp vec4 t = texelFetch(sampler2D(shade_once_buffers[0], SAMPLER_NEAREST_CLAMP), p_pixel, 0);\n\thighp float depth = t.x;\n";
+					if (!pair.is_empty()) {
+						load += "\t" + pair + " = t.y;\n";
+					}
+					for (uint32_t t = 1; t < targets; t++) {
+						const LocalVector<String> &channels = t <= full_targets ? shade_once_full : shade_once_half;
+						const uint32_t first = (t <= full_targets ? t - 1 : t - 1 - full_targets) * 4;
+						const String index = itos(t);
+						outputs += "layout(location = " + index + ") out highp vec4 shade_once_out_" + index + ";\n";
+						load += "\tt = texelFetch(sampler2D(shade_once_buffers[" + index + "], SAMPLER_NEAREST_CLAMP), p_pixel, 0);\n";
+						store += "\tshade_once_out_" + index + " = vec4(";
+						for (uint32_t c = 0; c < 4; c++) {
+							const bool used = first + c < channels.size();
+							store += String(c > 0 ? ", " : "") + (used ? channels[first + c] : String("0.0"));
+							if (used) {
+								load += "\t" + channels[first + c] + " = t." + String::chr("xyzw"[c]) + ";\n";
+							}
+						}
+						store += ");\n";
+						if (t > full_targets) {
+							r_gen_code.shade_once_half_mask |= 1u << t;
+						}
+					}
+					r_gen_code.shade_once_targets = targets;
+					r_gen_code.shade_once_depth_pair = !pair.is_empty();
+					r_gen_code.defines.push_back("#define SHADE_ONCE_USED\n");
+					r_gen_code.stage_globals[STAGE_FRAGMENT] += "#ifdef SHADE_ONCE\nvoid shade_once_from_inputs() {\n" + shade_once_copies + "}\nhighp float shade_once_load(ivec2 p_pixel) {\n" + load + "\treturn depth;\n}\n#endif\n#ifdef SHADE_ONCE_WRITE\n" + outputs + "void shade_once_store(highp float p_depth) {\n" + store + "}\n#endif\n";
+				}
 			}
 
 			if (!p_default_actions.suppress_varying_io && var_frag_to_light.size() > 0) {

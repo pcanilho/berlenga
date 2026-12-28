@@ -1,0 +1,100 @@
+# Shade each pixel once on phones (`render_mode shade_once`)
+
+Mobile renderer. A finely tessellated, costly, see-through surface (the open sea) is drawn twice: first its varyings
+alone, into textures, then one triangle over the screen that runs `fragment()` once a pixel with the varyings read back.
+Setting `rendering/shading/shade_once/enabled` (on). `PhysXWaterSurface3D`'s surface asks for it by itself.
+
+## The cost it takes away
+
+A GPU shades in blocks of 2x2 pixels, and a triangle that covers one pixel of a block pays for four. A phone's sea is a
+grid of 128x128 cells; at 1170x540 a cell is about 8 pixels wide and far fewer high, so most blocks lie on an edge and
+are shaded again by the neighbouring triangle. The sea's pixel program is hundreds of cycles long, which makes this the
+largest single waste of a frame on a mid-range phone.
+
+Measured in the cloud (lavapipe, `examples/ship_harbour`, 1170x540, the sea alone = frame less the frame without it):
+with 16x16 cells instead of 128x128 the same pixels cost 41 to 48% less. The waves need the fine grid, so the grid stays
+and the repeated shading goes.
+
+A depth prepass doesn't help: the triangles share edges, not depth. What the surface hides of itself (waves behind a
+crest) is a smaller, second waste; it goes too.
+
+## What others do
+
+- **Visibility buffer** (Burns and Hunt, JCGT 2013; Nanite, SIGGRAPH 2021 and "Nanite GPU Driven Materials", GDC 2024):
+  keep a triangle's number a pixel, fetch and interpolate its three vertices when shading. Forward+ here has one
+  ([visibility-buffer.md](visibility-buffer.md)). The sea's vertices aren't in a buffer: `vertex()` reads some ten
+  textures for each, so a pixel would run it three times.
+- **Deferred attribute interpolation** (Schied and Dachsbacher, HPG 2015): keep the attributes and their derivatives once
+  a triangle, in a table. Pays when a triangle covers many pixels; here it covers a few.
+- **Deferred shading's own first step**, taken before the material instead of after it: let the rasterizer
+  interpolate, and keep what it gives. The G-buffer is then the varyings, not the material. Unreal's Single Layer Water
+  ([docs](https://dev.epicgames.com/documentation/unreal-engine/single-layer-water-shading-model-in-unreal-engine))
+  likewise treats water as one layer, shaded in a pass of its own.
+- **Hardware**: Arm's fragment prepass (Immortalis-G925, 2024) and Adreno's LRZ remove hidden pixels, not repeated blocks,
+  and small triangles make that removal weaker too (Arm, Mobile Best Practices, Vulkanised 2025).
+
+The third is built: no vertex work a pixel, no table, and the sea has 13 channels of varyings.
+
+## How it works
+
+1. **Keep Varyings.** The surface is drawn with its own `vertex()` into up to four textures and a depth buffer of its own
+   (cleared, never stored). The fragment stage runs `fragment()` for its `discard`s only; the driver's compiler drops
+   everything else (Arm's compiler on Mali-G68: 1.4 cycles for the sea). The nearest layer stays.
+   - Target 0: depth (32-bit float), negative on back faces, 0 where there is nothing. A varying channel that would need
+     a target for itself goes beside it.
+   - Then the varyings, four channels a target: `mediump` and `lowp` ones as 16-bit floats, the rest as 32-bit.
+   - The sea: RG32F, RGBA32F and two RGBA16F, 40 bytes a pixel.
+2. **Shade.** At the surface's place in the back-to-front list, one triangle: a pixel with nothing kept, or behind the
+   scene's depth, is discarded after two texture reads. The rest get their varyings, `VERTEX` from the depth, `FRONT_FACING`
+   and `FRAGCOORD`, and run the same code, with the same lights, fog and blending. `dFdx()` and its kin work across the
+   pixels of the one triangle.
+
+No shader version is added: the material's lightmap version, which such a surface has no use for, does step 1, and a
+specialization constant of the colour version does step 2. The material needs a depth texture; the renderer copies one
+for it.
+
+It draws as usual, with the same shader, where it can't: 3D MSAA, two eyes, a reflection probe, debug views, a MultiMesh,
+varyings that are integers, `flat`, matrices or arrays, more than four targets, or shaders with `depth_draw_always`,
+stencil, points or their own `DEPTH`. One surface a view: the one with the most vertices.
+
+`NORMAL` starts as the triangle's own normal: a smoothed one is the material's to pass in a varying, as the sea does.
+
+## Picture
+
+Off, a frame is the same to the bit as before. On, two things change:
+
+- Waves behind a crest no longer show through it: before, the sea's triangles blended in the grid's order, and foam from
+  behind lay over the water in front in some directions.
+- Where two layers meet, the 2x2 block's derivatives span both, so a texture there may read a smaller level for a pixel.
+  Not visible at full crop in the ship demo.
+
+## Measured
+
+Cloud (lavapipe, 1170x540, ms of the sea alone, off and on):
+
+| View | Off | On | Saved |
+| --- | --- | --- | --- |
+| Beside the boat | 194 | 134 | 31% |
+| Beach from above | 305 | 188 | 38% |
+| From the quay | 97 | 68 | 30% |
+
+The first pass is 11 to 22 ms of that. On a phone it is two trips of 40 bytes a
+pixel through memory, about 50 MB for a screen of water.
+
+Phones: not timed yet. The row is in [mobile-phone-checks.md](mobile-phone-checks.md).
+
+## Checks
+
+- `docs/bench/shade_once` (`--rendering-method mobile`): ten views and cases, off against on, and the counters
+  `shade_once_asked` and `shade_once_drawn` (`RenderingServer.get_perf_feature_counters()`).
+
+## Next, if the phones ask for it
+
+- Read the varyings from tile memory (a subpass input) instead of from textures, so nothing leaves the chip.
+- Derive the drawn position from the depth instead of keeping it: 8 bytes less.
+- Two eyes: textures with two layers.
+
+Sources: [Burns and Hunt 2013](https://jcgt.org/published/0002/02/04/paper.pdf),
+[Schied and Dachsbacher 2015](https://cg.ivd.kit.edu/publications/2015/dais/DAIS.pdf),
+[Arm, Mobile Best Practices, Vulkanised 2025](https://www.vulkan.org/user/pages/09.events/vulkanised-2025/T18-Pete-Harris-Arm-MobileBestPractices.pdf),
+[Arm, the fragment prepass, 2024](https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/immortalis-g925-the-fragment-prepass).

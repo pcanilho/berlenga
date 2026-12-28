@@ -232,6 +232,11 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_screen_texture_mipmaps = gen_code.uses_screen_texture_mipmaps;
 	uses_screen_texture = gen_code.uses_screen_texture;
 	uses_depth_texture = gen_code.uses_depth_texture || uses_scene_depth;
+	shade_once = gen_code.shade_once_targets > 0;
+	shade_once_targets = depth_draw != DEPTH_DRAW_ALWAYS && depth_test == DEPTH_TEST_ENABLED && !writes_depth && !wireframe && !uses_point_size && !uses_particle_trails && stencil_referencei == -1 && blend_mode != BLEND_MODE_OIT ? gen_code.shade_once_targets : 0;
+	shade_once_half_mask = gen_code.shade_once_half_mask;
+	shade_once_depth_pair = gen_code.shade_once_depth_pair;
+	uses_depth_texture = uses_depth_texture || shade_once_targets > 0; // It tests the kept depth against the scene's.
 	uses_normal_texture = gen_code.uses_normal_roughness_texture;
 	uses_normal |= uses_normal_map;
 	uses_normal |= uses_bent_normal_map;
@@ -458,6 +463,14 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 		} else {
 			// Unknown pipeline version.
 		}
+	}
+
+	if (shade_once && p_pipeline_key.version == SHADER_VERSION_LIGHTMAP_COLOR_PASS) {
+		// The nearest surface's varyings, as they are.
+		blend_state = RD::PipelineColorBlendState::create_disabled(shade_once_targets);
+		depth_stencil_state.enable_depth_write = true;
+		multisample_state.enable_alpha_to_coverage = false;
+		multisample_state.enable_alpha_to_one = false;
 	}
 
 	// Convert the specialization from the key to pipeline specialization constants.
@@ -806,8 +819,8 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.renames["IN_CLUSTER_PAGES"] = "false"; // Until the cluster page fetch draws (geometry streaming step 4).
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
-		actions.renames["FRAGCOORD"] = "gl_FragCoord";
-		actions.renames["FRONT_FACING"] = "gl_FrontFacing";
+		actions.renames["FRAGCOORD"] = "SHADER_FRAGCOORD";
+		actions.renames["FRONT_FACING"] = "SHADER_FRONT_FACING";
 		actions.renames["NORMAL_MAP"] = "normal_map_highp";
 		actions.renames["NORMAL_MAP_DEPTH"] = "normal_map_depth_highp";
 		actions.renames["BENT_NORMAL_MAP"] = "bent_normal_map_highp";
@@ -1026,6 +1039,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 
 		actions.apply_luminance_multiplier = true; // apply luminance multiplier to screen texture
 		actions.check_multiview_samplers = true;
+		actions.emit_shade_once = true;
 
 		compiler.initialize(actions);
 	}

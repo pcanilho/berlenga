@@ -3871,6 +3871,7 @@ void RenderingServer::init() {
 	// The Mobile renderer's cached sun and lamp shadows (docs/ideas/mobile-shadow-caching.md);
 	// restore 0 writes a cached layer's depth inside the moving casters' render pass, 1 copies it in first as Forward+ does.
 	GLOBAL_DEF("rendering/lights_and_shadows/mobile/cached_shadows", true);
+	GLOBAL_DEF("rendering/shading/shade_once/enabled", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/mobile/screen_space_shadows", PROPERTY_HINT_ENUM, "Disabled,With Depth Prepass,Always"), 1);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/lights_and_shadows/mobile/cached_shadow_restore", PROPERTY_HINT_ENUM, "Draw In Pass,Copy"), 0);
 

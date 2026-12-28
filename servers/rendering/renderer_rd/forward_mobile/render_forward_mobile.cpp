@@ -258,6 +258,35 @@ RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForw
 	return FramebufferCacheRD::get_singleton()->get_cache_multipass(textures, Vector<RD::FramebufferPass>({ pass }), view_count);
 }
 
+static constexpr uint32_t SHADE_ONCE_USAGE = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+static constexpr RD::DataFormat SHADE_ONCE_DEPTH_FORMAT = RD::DATA_FORMAT_D32_SFLOAT;
+
+static RD::DataFormat _shade_once_format(const SceneShaderForwardMobile::ShaderData *p_shader, uint32_t p_target) {
+	if (p_target == 0) {
+		return p_shader->shade_once_depth_pair ? RD::DATA_FORMAT_R32G32_SFLOAT : RD::DATA_FORMAT_R32_SFLOAT;
+	}
+	return (p_shader->shade_once_half_mask & (1u << p_target)) ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : RD::DATA_FORMAT_R32G32B32A32_SFLOAT;
+}
+
+RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForwardMobile::get_shade_once_fb(const SceneShaderForwardMobile::ShaderData *p_shader, Vector<RID> &r_textures) {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+
+	const Size2i size = render_buffers->get_internal_size();
+	r_textures.clear();
+	for (uint32_t i = 0; i < p_shader->shade_once_targets; i++) {
+		const RD::DataFormat format = _shade_once_format(p_shader, i);
+		r_textures.push_back(render_buffers->create_texture(RB_SCOPE_MOBILE, "shade_once_" + itos(i) + "_" + itos(format), format, SHADE_ONCE_USAGE, RD::TEXTURE_SAMPLES_1, size, 1));
+	}
+	RD::FramebufferPass pass;
+	for (int i = 0; i < r_textures.size(); i++) {
+		pass.color_attachments.push_back(i);
+	}
+	pass.depth_attachment = r_textures.size();
+	Vector<RID> attachments = r_textures;
+	attachments.push_back(render_buffers->create_texture(RB_SCOPE_MOBILE, RB_TEX_SHADE_ONCE_DEPTH, SHADE_ONCE_DEPTH_FORMAT, RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, size, 1, 1, true, true));
+	return FramebufferCacheRD::get_singleton()->get_cache_multipass(attachments, Vector<RD::FramebufferPass>({ pass }), 1);
+}
+
 RID RendererSceneRenderImplementation::RenderForwardMobile::RenderBufferDataForwardMobile::get_motion_vectors_fb() {
 	ERR_FAIL_NULL_V(render_buffers, RID());
 
@@ -767,6 +796,17 @@ RID RenderForwardMobile::_setup_render_pass_uniform_set(RenderListType p_render_
 			}
 		}
 		u.append_id(texture);
+		uniforms.push_back(u);
+	}
+
+	{
+		RD::Uniform u;
+		u.binding = 39;
+		u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		const RID none = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+		for (uint32_t i = 0; i < ShaderCompiler::SHADE_ONCE_MAX_TARGETS; i++) {
+			u.append_id(p_render_list == RENDER_LIST_ALPHA && i < shade_once_textures.size() ? shade_once_textures[i] : none);
+		}
 		uniforms.push_back(u);
 	}
 
@@ -1535,6 +1575,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	}
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 
+	// _shade_once_pick() counts them, where the frame has a transparent pass of its own.
+	perf_feature_add_render(PERF_SHADE_ONCE_ASKED, 0, RSG::rasterizer->get_frame_number());
+	perf_feature_add_render(PERF_SHADE_ONCE_DRAWN, 0, RSG::rasterizer->get_frame_number());
+
 	// Plants hidden behind others (docs/ideas/mobile-occlusion-culling.md): the opaque list in two phases where it pays.
 	_occlusion_begin(p_render_data, rb, rb_data);
 	_fill_instance_data(RENDER_LIST_OPAQUE);
@@ -2189,6 +2233,17 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 				render_list_params.framebuffer_format = fb_format;
 				render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
 
+				if (rb_data.is_valid()) {
+					render_list_params.shade_once_element = _shade_once_pick(p_render_data);
+					if (render_list_params.shade_once_element >= 0) {
+						_shade_once_keep(p_render_data, rb_data.ptr(), render_list_params);
+						rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, radiance_texture, samplers, true);
+						render_list_params.render_pass_uniform_set = rp_uniform_set;
+						shade_once_textures.clear();
+						RENDER_TIMESTAMP("Render Transparent");
+					}
+				}
+
 				const bool only_sss = render_list_params.element_count == 0 && !use_msaa;
 				draw_list = RD::get_singleton()->draw_list_begin(framebuffer, use_msaa ? RD::DRAW_IGNORE_COLOR_1 : RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, only_sss ? Rect2(sss_rect) : Rect2(p_render_data->render_region), breadcrumb);
 				if (add_sss_light) {
@@ -2228,6 +2283,58 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	}
 
 	_render_buffers_debug_draw(p_render_data);
+}
+
+int RenderForwardMobile::_shade_once_pick(const RenderDataRD *p_render_data) const {
+	const Ref<RenderSceneBuffersRD> &rb = p_render_data->render_buffers;
+	// Several samples a pixel differ in their varyings, and two eyes would need two of each texture.
+	const bool possible = GLOBAL_GET_CACHED(bool, "rendering/shading/shade_once/enabled") && rb->get_view_count() == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED;
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RenderList &list = render_list[RENDER_LIST_ALPHA];
+	int picked = -1;
+	uint32_t picked_vertices = 0;
+	uint32_t asked = 0;
+	for (uint32_t i = 0; i < list.elements.size(); i++) {
+		const GeometryInstanceSurfaceDataCache *surf = list.elements[i];
+		if (surf->shader->shade_once_targets == 0) {
+			continue;
+		}
+		asked++;
+		const RenderElementInfo &info = list.element_info[i];
+		if (!possible || surf->owner->data->base_type != RSE::INSTANCE_MESH || surf->owner->instance_count != 1 || info.cull_command != 0 || info.cluster_job != 0 || (surf->primitive != RSE::PRIMITIVE_TRIANGLES && surf->primitive != RSE::PRIMITIVE_TRIANGLE_STRIP)) {
+			continue;
+		}
+		// The textures hold one surface: the finest, whose small triangles shade the most pixels again.
+		const uint32_t vertices = mesh_storage->mesh_surface_get_vertex_count(surf->surface);
+		if (vertices > picked_vertices) {
+			picked_vertices = vertices;
+			picked = i;
+		}
+	}
+	perf_feature_add_render(PERF_SHADE_ONCE_ASKED, asked, RSG::rasterizer->get_frame_number());
+	perf_feature_add_render(PERF_SHADE_ONCE_DRAWN, picked >= 0 ? 1 : 0, RSG::rasterizer->get_frame_number());
+	return picked;
+}
+
+void RenderForwardMobile::_shade_once_keep(const RenderDataRD *p_render_data, RenderBufferDataForwardMobile *p_buffers, const RenderListParameters &p_params) {
+	RD::get_singleton()->draw_command_begin_label("Keep Varyings");
+	RENDER_TIMESTAMP("Keep Varyings");
+
+	const int element = p_params.shade_once_element;
+	const RID fb = p_buffers->get_shade_once_fb(p_params.elements[element]->shader, shade_once_textures);
+	RenderListParameters params = p_params;
+	params.shade_once_write = true;
+	params.framebuffer_format = RD::get_singleton()->framebuffer_get_format(fb);
+	params.use_material_feedback = false;
+
+	// Of the varyings only the first texture needs clearing: its depth says where the rest hold something.
+	const Vector<Color> clear = { Color(0, 0, 0, 0) };
+	const BitField<RD::DrawFlags> flags = RD::DRAW_CLEAR_COLOR_0 | RD::DRAW_IGNORE_COLOR_1 | RD::DRAW_IGNORE_COLOR_2 | RD::DRAW_IGNORE_COLOR_3 | RD::DRAW_CLEAR_DEPTH;
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(fb, flags, clear, 0.0f, 0, Rect2(p_render_data->render_region));
+	_render_list(draw_list, params.framebuffer_format, &params, element, element + 1);
+	RD::get_singleton()->draw_list_end();
+
+	RD::get_singleton()->draw_command_end_label();
 }
 
 /* these are being called from RendererSceneRenderRD::_pre_opaque_render */
@@ -4042,6 +4149,16 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			pipeline_specialization.instance_state_per = mesh_storage->multimesh_get_instance_state_per(surf->owner->data->base, frame_number);
 		}
 
+		// Its varyings kept by one pipeline whatever light falls on it, then one triangle that shades them.
+		const bool shade_once_write = p_params->shade_once_write;
+		const bool shade_once_draw = !shade_once_write && int(i) == p_params->shade_once_element;
+		if (shade_once_write) {
+			const uint32_t cutout_off = pipeline_specialization.camera_cutout_off;
+			pipeline_specialization = {};
+			pipeline_specialization.camera_cutout_off = cutout_off;
+		}
+		pipeline_specialization.shade_once = shade_once_draw;
+
 		//request a redraw if one of the shaders uses TIME, or an animated MultiMesh plays
 		if (shader->uses_time || ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) && surf->owner->data->base_type == RSE::INSTANCE_MULTIMESH && mesh_storage->multimesh_is_animation_playing(surf->owner->data->base))) {
 			should_request_redraw = true;
@@ -4066,7 +4183,9 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		switch (p_params->pass_mode) {
 			case PASS_MODE_COLOR:
 			case PASS_MODE_COLOR_TRANSPARENT: {
-				if (element_info.uses_lightmap) {
+				if (shade_once_write) {
+					pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
+				} else if (element_info.uses_lightmap && !shader->shade_once) {
 					pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
 				} else {
 					pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
@@ -4103,7 +4222,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 
 		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
 
-		const RD::PolygonCullMode cull_mode = shader->get_cull_mode_from_cull_variant(cull_variant);
+		const RD::PolygonCullMode cull_mode = shade_once_draw ? RD::POLYGON_CULL_DISABLED : shader->get_cull_mode_from_cull_variant(cull_variant);
 		RD::VertexFormatID vertex_format = -1;
 		RID pipeline_rd;
 		RID vertex_array_rd;
@@ -4231,7 +4350,9 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 
 			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
 
-			if (element_info.cull_command != 0) {
+			if (shade_once_draw) {
+				RD::get_singleton()->draw_list_draw(draw_list, false, 1, 3);
+			} else if (element_info.cull_command != 0) {
 				// Culled per record (docs/ideas/mobile-multimesh-culling.md): an indirect draw per LOD band, its instance
 				// count from the band's survivors, its first instance where the band's list starts.
 				const uint32_t first = element_info.cull_command - 1;
@@ -4996,6 +5117,24 @@ static RD::FramebufferFormatID _get_depth_prepass_framebuffer_format_for_pipelin
 	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, passes, p_view_count);
 }
 
+// The format of RenderBufferDataForwardMobile::get_shade_once_fb().
+static RD::FramebufferFormatID _get_shade_once_framebuffer_format_for_pipeline(const SceneShaderForwardMobile::ShaderData *p_shader) {
+	Vector<RD::AttachmentFormat> attachments;
+	RD::AttachmentFormat attachment;
+	RD::FramebufferPass pass;
+	attachment.usage_flags = SHADE_ONCE_USAGE;
+	for (uint32_t i = 0; i < p_shader->shade_once_targets; i++) {
+		attachment.format = _shade_once_format(p_shader, i);
+		attachments.push_back(attachment);
+		pass.color_attachments.push_back(i);
+	}
+	attachment.format = SHADE_ONCE_DEPTH_FORMAT;
+	attachment.usage_flags = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+	attachments.push_back(attachment);
+	pass.depth_attachment = p_shader->shade_once_targets;
+	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, Vector<RD::FramebufferPass>({ pass }), 1);
+}
+
 // The format of RenderBufferDataForwardMobile::get_sss_fb().
 static RD::FramebufferFormatID _get_sss_framebuffer_format_for_pipeline(bool p_can_be_storage, RD::TextureSamples p_samples, uint32_t p_view_count) {
 	const bool multisampling = p_samples > RD::TEXTURE_SAMPLES_1;
@@ -5112,8 +5251,14 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 		pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, samples, target_samples, use_vrs, vrs == PIPELINE_VRS_DEPTH_RESOLVE, use_post_pass, use_hdr, 1);
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
-		if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
+		if (p_global.use_lightmaps && p_surface.can_use_lightmap && !p_surface.shader->shade_once) {
 			pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
+			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+		}
+
+		if (p_surface.shader->shade_once_targets > 0 && samples == RD::TEXTURE_SAMPLES_1 && GLOBAL_GET_CACHED(bool, "rendering/shading/shade_once/enabled")) {
+			pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
+			pipeline_key.framebuffer_format_id = _get_shade_once_framebuffer_format_for_pipeline(p_surface.shader);
 			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 		}
 
@@ -5124,7 +5269,7 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 			pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, samples, target_samples, use_vrs, false, use_post_pass, use_hdr, view_count);
 			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
-			if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
+			if (p_global.use_lightmaps && p_surface.can_use_lightmap && !p_surface.shader->shade_once) {
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW;
 				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 			}
@@ -5139,7 +5284,7 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 			pipeline_key.framebuffer_format_id = _get_sss_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(samples), view_count);
 			pipeline_key.version = view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
 			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
-			if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
+			if (p_global.use_lightmaps && p_surface.can_use_lightmap && !p_surface.shader->shade_once) {
 				pipeline_key.version = view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
 				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 			}
@@ -5579,6 +5724,7 @@ RenderForwardMobile::RenderForwardMobile() {
 		//lightmaps
 		scene_state.max_lightmaps = MAX_LIGHTMAPS;
 		defines += "\n#define MAX_LIGHTMAP_TEXTURES " + itos(scene_state.max_lightmaps) + "\n";
+		defines += "\n#define SHADE_ONCE_MAX_TARGETS " + itos(ShaderCompiler::SHADE_ONCE_MAX_TARGETS) + "\n";
 		defines += "\n#define MAX_LIGHTMAPS " + itos(scene_state.max_lightmaps) + "\n";
 
 		scene_state.lightmap_buffer = RD::get_singleton()->storage_buffer_create(sizeof(LightmapData) * scene_state.max_lightmaps);
