@@ -34,7 +34,7 @@ extends Node3D
 #   --lod-bias=B       mesh LOD bias on the figures (LOD runs)
 #   --pt=SPP           path traced at SPP samples a pixel (Forward+)
 #   --inside           the camera stands in the middle of the crowd, most of it out of view (per-figure culling)
-#   --passes           print one frame's GPU timestamps, ms from its start (CROWD_PASS)
+#   --passes           the GPU time of every pass, ms a frame over the frames that count (CROWD_PASS); costs a little
 #   --warmup=S         seconds played before the frames that count (default 2; 0 with --out or --check-ref): start-up
 #                      hitches last longer than a few hundred fast frames
 # Prints CROWD_COST over the last half of the frames, or as many past the warm-up: frame_ms is the median time from one
@@ -80,6 +80,7 @@ var gpu_all_ms := 0.0
 var gpu_all_samples := 0
 var warmup := -1.0
 var passes := false
+var pass_ms := {}
 var start_us := 0
 var last_us := 0
 var frame_ms: Array[float] = []
@@ -114,7 +115,9 @@ func _ready() -> void:
 		elif a.begins_with("--blend="): blend = float(a.substr(8))
 		elif a == "--taa": taa = true
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
-		elif a == "--passes": passes = true
+		elif a == "--passes":
+			passes = true
+			RenderingServer.set_frame_profiling_enabled(true)
 		elif a.begins_with("--warmup="): warmup = float(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--check-ref="): check_ref = a.substr(12)
@@ -513,6 +516,8 @@ func _process(delta: float) -> void:
 		frame_ms.sort()
 		var last := frame_ms.size() - 1
 		var gpu_all := "%.3f" % (gpu_all_ms / gpu_all_samples) if gpu_all_samples > 0 else "-"
+		for pass_name in pass_ms:
+			print("CROWD_PASS %-40s %.3f" % [pass_name, pass_ms[pass_name] / gpu_all_samples])
 		print("CROWD_COST mode=%s figures=%d frame_ms=%.3f frame_p99=%.3f frame_max=%.3f cpu_ms=%.3f gpu_ms=%.3f gpu_all_ms=%s script_ms=%.3f draws=%.0f tris=%.0f samples=%d" % [mode, grid * grid, frame_ms[last / 2], frame_ms[int(last * 0.99)], frame_ms[last], cpu_ms / samples, gpu_ms / samples, gpu_all, script_ms / samples, draws / samples, tris / samples, samples])
 	if mm and samples > 0:
 		var bone_bytes := 80 if RenderingServer.get_rendering_device() else 48
@@ -542,9 +547,10 @@ func _sample_gpu_frame(rd: RenderingDevice, count: bool) -> void:
 	if count and begin >= 0 and i_last > 0:
 		gpu_all_ms += (rd.get_captured_timestamp_gpu_time(i_last) - begin) / 1.0e6
 		gpu_all_samples += 1
-	if count and passes and samples == 5:
-		for i in i_last + 1:
-			print("CROWD_PASS ", rd.get_captured_timestamp_name(i), " ", (rd.get_captured_timestamp_gpu_time(i) - begin) / 1.0e6)
+	if count and passes and begin >= 0:
+		for i in i_last:
+			var pass_name := rd.get_captured_timestamp_name(i)
+			pass_ms[pass_name] = pass_ms.get(pass_name, 0.0) + (rd.get_captured_timestamp_gpu_time(i + 1) - rd.get_captured_timestamp_gpu_time(i)) / 1.0e6
 
 func _check_ref() -> void:
 	var a := get_viewport().get_texture().get_image()
