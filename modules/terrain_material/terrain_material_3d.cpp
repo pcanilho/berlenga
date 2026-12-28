@@ -4196,7 +4196,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		TmRdNear rd_big = tm_rd_near_none(), rd_chip = tm_rd_near_none(); // the stones' cells: the march leaves them to the normal and the colour
 		// Joints and beds on bare faces steeper than about 45 degrees (full past 57); gentler rock keeps the
 		// generator's own detail.
-		float rd_face = tm_vt ? 0.0 : clamp(w[0], 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.72, wn.y));
+		float rd_face = TM_VT_ANY || tm_vt ? 0.0 : clamp(w[0], 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.72, wn.y));
 		float rd_scree = clamp(w[1], 0.0, 1.0) * (1.0 - smoothstep(0.02, 0.25, tm_sand_all)) * (tm_vt ? tm_stones_apart : 1.0);
 		// Inside scree_blocks_distance real stones (RockField3D's scree) lie on the talus: the shader keeps only their
 		// bed of gravel and fines there, and its parallax blocks take over past it, over the last fifth.
@@ -4381,7 +4381,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// The bare ground under the cover, for the stand's trails and rooting (below).
 	c += "\tvec3 tm_stand_bare = albedo;\n";
 	if (grass_tint_enabled) {
-		c += "\tvec3 tm_turf_less = albedo;\n\talbedo = mix(grass_ground(wp, albedo), albedo, tm_bare_g);\n"; // no turf on the bare patches (the blades skip them too)
+		c += "\tvec3 tm_turf_less = albedo;\n\tvec4 tm_grass = grass_ground_state(wp);\n\tif (tm_bare_g < 1.0) {\n\t\talbedo = mix(grass_ground_at(wp, albedo, tm_grass, max(length(tm_view_v) * tm_pix, tm_lod_fp)), albedo, tm_bare_g);\n\t}\n"; // no turf on the bare patches (the blades skip them too)
 		// Moraine till keeps its stones above the turf: the scree layer's tallest blocks stand out of the sward
 		// (a grassed moraine is soil and grass with boulders through it, not a meadow).
 		// Without a scree height map there are no blocks to pick out: the till keeps the stones' share as a tint.
@@ -4700,7 +4700,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	c += "\tfloat metallic = 0.0;\n\tfloat specular = 0.5 * tm_gc_spec;\n";
 	if (grass_tint_enabled) {
 		// The sward hides the soil's sheen (GrassField3D): without it the meadow past the blades reads pale grey.
-		c += "\tspecular = mix(grass_ground_specular(wp, specular), specular, tm_bare_g);\n";
+		c += "\tspecular = mix(grass_ground_specular_at(wp, specular, tm_grass), specular, tm_bare_g);\n";
 	}
 	if (far_blend_enabled) {
 		// Past far_start the cover map hides the sheen by its cover share, as the sward does near.
@@ -5041,7 +5041,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	if (grass_tint_enabled) {
 		// The ground under the sward sees the sky through the blades (GrassField3D grass_ground_ao(): every layer's leaf
 		// area, where the blades are drawn). Raster only, as the sky occlusion: the path tracer meets the blades.
-		c += "#if !defined(RT)\n\tfloat sward_ao = mix(grass_ground_ao(wp), 1.0, tm_bare_g);\n\tAO *= sward_ao;\n";
+		c += "#if !defined(RT)\n\tfloat sward_ao = mix(grass_ground_ao_at(wp, tm_grass.x), 1.0, tm_bare_g);\n\tAO *= sward_ao;\n";
 		c += sky_occlusion_enabled ? "\tGROUND_BOUNCE.rgb *= sward_ao;\n#endif\n" : "#endif\n";
 	}
 	// Sand glitter on dry, open sand (not under grain cover, rain or snow). Under the path tracer the base specular
