@@ -12746,18 +12746,25 @@ bool RenderForwardClustered::_shader_replacement_ready(RID p_shader, RID p_repla
 	RendererRD::MaterialStorage::ShaderData *from_data = material_storage->shader_get_data(p_replaced_shader, &from_type);
 	RendererRD::MaterialStorage::ShaderType to_type = RendererRD::MaterialStorage::SHADER_TYPE_MAX;
 	RendererRD::MaterialStorage::ShaderData *to_data = material_storage->shader_get_data(p_shader, &to_type);
-	if (!from_data || !to_data) {
+	if (!to_data) {
 		return true;
 	}
+	// The new one first, whatever became of the old one: "ready" also says that freeing it waits for nothing.
 	const Pair<ShaderRD *, RID> compiled = to_data->get_native_shader_and_version();
 	if (compiled.first && compiled.second.is_valid() && !compiled.first->version_is_compile_finished(compiled.second)) {
 		return false;
 	}
-	if (from_type != RendererRD::MaterialStorage::SHADER_TYPE_3D || to_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
+	if (to_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
 		return true; // Skies, fog and particles hold no pipelines per surface.
 	}
-	ShaderData *from = static_cast<ShaderData *>(from_data);
 	ShaderData *to = static_cast<ShaderData *>(to_data);
+	if (to->pipeline_hash_map.is_compiling()) {
+		return false;
+	}
+	if (!from_data || from_type != RendererRD::MaterialStorage::SHADER_TYPE_3D) {
+		return true; // Nothing to stand in for: freed meanwhile, or the new one isn't wanted any more.
+	}
+	ShaderData *from = static_cast<ShaderData *>(from_data);
 	if (from == to || from->version.is_null() || to->version.is_null()) {
 		return true;
 	}
@@ -12768,7 +12775,7 @@ bool RenderForwardClustered::_shader_replacement_ready(RID p_shader, RID p_repla
 		return true; // It failed to compile and said so: nothing will get better by waiting.
 	}
 	// The old one's too: freeing it waits for them.
-	if (from->pipeline_hash_map.is_compiling() || to->pipeline_hash_map.is_compiling()) {
+	if (from->pipeline_hash_map.is_compiling()) {
 		return false;
 	}
 
@@ -12804,11 +12811,11 @@ bool RenderForwardClustered::_shader_ready_for_mesh(RID p_shader, RID p_mesh, bo
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	SceneShaderForwardClustered::ShaderData *shader = type == RendererRD::MaterialStorage::SHADER_TYPE_3D ? static_cast<SceneShaderForwardClustered::ShaderData *>(data) : nullptr;
+	if (shader && shader->pipeline_hash_map.is_compiling()) {
+		return false; // Even if the mesh is gone: freeing the shader waits for them.
+	}
 	if (!shader || shader->version.is_null() || !shader->is_valid() || !mesh_storage->owns_mesh(p_mesh)) {
 		return true;
-	}
-	if (shader->pipeline_hash_map.is_compiling()) {
-		return false;
 	}
 	const uint32_t surface_count = mesh_storage->mesh_get_surface_count(p_mesh);
 	for (uint32_t i = 0; i < surface_count; i++) {
