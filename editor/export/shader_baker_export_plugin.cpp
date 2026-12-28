@@ -433,6 +433,10 @@ uint64_t ShaderBakerExportPlugin::_get_customization_configuration_hash() const 
 }
 
 void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID p_version) {
+	if (shader_container_driver == "metal" && p_shader->needs_compute_derivatives()) {
+		return; // Only this editor's GPU can run it.
+	}
+
 	const int64_t variant_count = p_shader->get_variant_count();
 	const int64_t group_count = p_shader->get_group_count();
 	LocalVector<ShaderGroupItem> group_items;

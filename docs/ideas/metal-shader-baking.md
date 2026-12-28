@@ -70,3 +70,15 @@ for shaders as an iPhone does: same driver name, half precision, atomics on imag
 - That run can't use Metal shaders, so it compiled each one from source and drew the scene: the new fallback at work.
 - The Linux export of the same project still compiles 0 variants at launch.
 - Not measured: the time saved on an iPhone, and `shader_variants_compiled` there.
+- **Apple's compiler** (GitHub Mac, Metal 3.1, iOS 17) compiled 2,421 of 2,425 baked stages of these projects, of variants
+  of them and of a crowd scene. The other 4 were the sky's compute passes, whose derivatives Metal doesn't have in compute shaders.
+  No Apple device asks for them; the baker leaves them out now.
+
+## What depends on the GPU must not be in a key
+
+The baker runs on another GPU than the player's. Three times a shader's key held an answer of the editor's GPU, and phones
+missed the baked file without an error (they compile it themselves, so only the first launch is slower):
+
+- `NO_SUBGROUP_ARITHMETIC`: `ShaderRD::device_define()` keeps such a line out of what is baked.
+- The weather sky's table was compiled in only on GPUs without compute derivatives. Now the project setting alone decides.
+- `--record-shaders` on a computer used the computer's project settings: `--record-shaders-for ios` uses the phone's.

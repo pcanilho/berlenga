@@ -746,10 +746,7 @@ Vector<String> ShaderRD::version_build_variant_stage_sources(RID p_version, int 
 	Version *version = version_owner.get_or_null(p_version);
 	ERR_FAIL_NULL_V(version, Vector<String>());
 
-	if (version->dirty) {
-		_initialize_version(version);
-	}
-
+	// A version not compiled yet stays so (dirty): marked as compiled here, it would never compile for this launch.
 	CompileData compile_data;
 	compile_data.version = version;
 	compile_data.group = variant_to_group[p_variant];

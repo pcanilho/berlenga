@@ -169,6 +169,7 @@ private:
 	static inline Mutex shader_versions_embedded_set_mutex;
 
 	bool checked_by_provider = false;
+	bool compute_derivatives_needed = false;
 	// Every live ShaderRD, for the offline variant check (check_all_variants()).
 	static inline LocalVector<ShaderRD *> all_shaders;
 	static inline Mutex all_shaders_mutex;
@@ -336,6 +337,9 @@ public:
 	// A shader whose stage sources are only templates until its owner fills them in (the path tracer's raygen
 	// shader): the check leaves its raw variants to the owner's provider.
 	void set_checked_by_provider(bool p_enable) { checked_by_provider = p_enable; }
+	// Metal has no derivatives in compute shaders: the shader baker leaves such a shader out for it.
+	void set_needs_compute_derivatives(bool p_enable) { compute_derivatives_needed = p_enable; }
+	bool needs_compute_derivatives() const { return compute_derivatives_needed; }
 	static int check_all_variants(const String &p_dump_dir = String());
 
 	static Vector<RD::ShaderStageSPIRVData> compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, bool p_raster_set_layouts = false, const RenderingShaderContainerFormat *p_target_format = nullptr);
