@@ -33,6 +33,8 @@ extends Node3D
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
 #                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg[=N] adds DLSS frame generation
 #                     at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --stop-gpu-ms=N   quits (code 3, GPU_STOP in the log) once three frames in a row after the setup took the GPU over
+#                     N ms: for a run that checks something that has lost a card before
 #   --time-walk=S     with --realtime: the camera walks S m/s through the timed frames, level and at its own height over the
 #                     ground, then goes back for the still. What streams and follows it is timed too, which a camera
 #                     standing still never shows. REALTIME_WALK: metres, the longest frame, frames over twice the median;
@@ -270,6 +272,17 @@ func _arg_num(p_key: String, p_default: float) -> float:
 	if not args.has(p_key) or String(args[p_key]) == "" or OS.get_cmdline_user_args().has("--" + p_key):
 		return p_default
 	return float(args[p_key])
+
+
+var _slow_gpu_frames := 0
+
+# --stop-gpu-ms=N
+func _stop_on_slow_gpu() -> void:
+	var gpu_ms := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+	_slow_gpu_frames = _slow_gpu_frames + 1 if gpu_ms > float(args["stop-gpu-ms"]) else 0
+	if _slow_gpu_frames == 3:
+		_log("GPU_STOP three frames in a row over %s ms, the last %.1f ms" % [args["stop-gpu-ms"], gpu_ms])
+		get_tree().quit(3)
 
 
 # The same for a flag that takes an optional word (--mounds or --mounds=ants).
@@ -888,6 +901,9 @@ func _ready() -> void:
 			await _forest_settle()
 			_log("foot cam %.1f,%.1f,%.1f look %.1f,%.1f,%.1f" % [fp.x, fp.y, fp.z, near.x, near.y + 0.35, near.z])
 	_log("setup done in %d ms" % (Time.get_ticks_msec() - t_start))
+	if args.has("stop-gpu-ms"):
+		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+		RenderingServer.frame_post_draw.connect(_stop_on_slow_gpu)
 	if args.has("dump-ground-shader") and terrain_mat is ShaderMaterial and terrain_mat.shader != null:
 		# --dump-ground-shader=PATH: the ground material's generated shader code as set up (compile-time work).
 		var df := FileAccess.open(String(args["dump-ground-shader"]), FileAccess.WRITE)
@@ -11490,8 +11506,8 @@ func _timing_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "hide-water", "far-trees", "settle-max", "walk", "go", "seeds-aloft",
-		"still-shot"]
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "hide-water", "ssao", "far-trees", "settle-max", "walk", "go", "seeds-aloft",
+		"still-shot", "split-plant-shader"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
@@ -11626,6 +11642,63 @@ func _hide_vegetation(p_hide: bool) -> void:
 	_log("cover, forest and grass fields %s" % ("hidden" if p_hide else "shown"))
 
 
+# --split-plant-shader on a later shot (not the first, which the launch draws): the plants' surfaces without textures (stems, petals, fruit) take a
+# copy of the plant shader with one constant more, so a path tracer sorts and shades their hits apart from the leaves',
+# with the same work a hit: what one shared shader saves, two shots in one launch. The next shot without it puts the
+# shader back. The compiled code must differ (a comment is not enough): equal code shares one hit shader. Proof: with
+# BERLENGA_RT_LIBRARY_LOG=1, new RT_LIBRARY lines with new spirv values after PLANT_SHADER_SPLIT on. rt_moving_shaders is
+# no proof: it counts shader objects, also those that share a hit shader.
+var _split_plant_materials := {} # ShaderMaterial -> its own shader
+const SPLIT_PLANT_LINE := "vec3 albedo = base_color * COLOR.rgb;"
+
+
+func _split_plant_shader(p_split: bool) -> void:
+	if p_split != _split_plant_materials.is_empty():
+		return
+	if not p_split:
+		for mat: ShaderMaterial in _split_plant_materials:
+			mat.shader = _split_plant_materials[mat]
+		print("PLANT_SHADER_SPLIT off materials=%d" % _split_plant_materials.size())
+		_split_plant_materials.clear()
+		return
+	var copies := {} # Shader -> its copy
+	var plants := 0
+	var kept_first := 0
+	for f in get_tree().root.find_children("*", "VegetationField3D", true, false):
+		var b: Biome = f.get("biome")
+		if b == null:
+			continue
+		for sp: PlantSpecies in b.species:
+			if sp == null:
+				continue
+			for m in sp.get_meshes() + sp.get_near_meshes():
+				var am := m as ArrayMesh
+				if am == null:
+					continue
+				for i in am.get_surface_count():
+					var mat := am.surface_get_material(i) as ShaderMaterial
+					# Only the shader of PlantGenerator's plants declares `textured`.
+					if mat == null or mat.shader == null or not mat.shader.code.contains("uniform bool textured"):
+						continue
+					plants += 1
+					if mat.get_shader_parameter("textured") == true or _split_plant_materials.has(mat):
+						continue
+					if i == 0:
+						kept_first += 1 # PlantGenerator.is_plant_mesh() knows a plant by its first surface's shader.
+						continue
+					if not copies.has(mat.shader):
+						var c: Shader = mat.shader.duplicate()
+						c.code = mat.shader.code.replace(SPLIT_PLANT_LINE, SPLIT_PLANT_LINE.replace(";", " * 0.99999;"))
+						if c.code == mat.shader.code:
+							push_error("--split-plant-shader: the plants' shader no longer has the line it changes")
+						copies[mat.shader] = c
+					_split_plant_materials[mat] = mat.shader
+					mat.shader = copies[mat.shader]
+	print("PLANT_SHADER_SPLIT on materials=%d shaders=%d plant_surfaces=%d first_surfaces_left=%d" % [_split_plant_materials.size(), copies.size(), plants, kept_first])
+	if _split_plant_materials.is_empty():
+		push_error("--split-plant-shader changed nothing")
+
+
 var _water_hidden := false
 # --hide-water, of one shot: the sea, lakes and rivers not drawn, for what a frame's water costs in all.
 func _hide_water(p_hide: bool) -> void:
@@ -11640,12 +11713,14 @@ func _hide_water(p_hide: bool) -> void:
 
 # The shot's camera, light, sky and render mode, then every stream round the new camera.
 func _shot_setup() -> void:
+	_split_plant_shader(args.has("split-plant-shader"))
 	_hide_water(args.has("hide-water"))
 	_hide_vegetation(args.has("hide-veg")) # before the streams settle: fields shown again fill up first
 	var far_on: bool = args.get("far-trees", "1") != "0" # --far-trees=0 of one shot
 	if veg != null and veg.streaming and veg.far_trees != far_on:
 		veg.far_trees = far_on
 		_log("far trees %s" % ("shown" if far_on else "hidden"))
+	env.ssao_enabled = args.has("ssao")
 	if clock != null:
 		var stand_view := args.has("stand-in") or (args.has("meadow-eye") and not args.has("hay"))
 		clock.time_of_day = float(args.get("time", "12.5" if stand_view else "16.5"))
@@ -11691,7 +11766,9 @@ func _shot_setup() -> void:
 	if veg != null and veg.streaming:
 		await _forest_settle()
 	var sw := 0
-	get_viewport().disable_3d = true
+	# Path traced, the view keeps drawing while the plants come in: undrawn, their geometry was all built in the one
+	# frame that followed, over 9 GB of it on the valley's floor, and the device was lost.
+	get_viewport().disable_3d = args.has("raster")
 	# The camera has just jumped, and the cover notices in its own process step: until then it still calls itself idle,
 	# and the shot was drawn with the plants of the last view, or none.
 	for i in 4:
@@ -11773,9 +11850,25 @@ func _shot_capture() -> void:
 			_log("near tree meshes: waited %d frames" % nb)
 	if _shot_now.has("time-frames") and args.has("realtime"):
 		await _time_realtime()
+	elif not env.pathtracing_enabled and ProjectSettings.get_setting("rendering/raytraced_gi/enabled", false):
+		# Ray-traced GI shows the raster ambient light until its shaders and surfaces are built, then fills its history.
+		# The world's clock (wind, clouds) stands still meanwhile: the picture is of the moment one without it shows.
+		Engine.time_scale = 0.0
+		var gi_waited := 0
+		while gi_waited < 400 and not RenderingServer.call("is_pathtracing_ready"):
+			await get_tree().process_frame
+			gi_waited += 1
+		for i in int(ProjectSettings.get_setting("rendering/raytraced_gi/temporal_max_frames", 32)):
+			await get_tree().process_frame
+		RenderingServer.get_perf_feature_counters() # Asks for the GPU's own counts, back a few frames later.
+		for i in 4:
+			await get_tree().process_frame
+		_log("ray traced GI: ready after %d frames" % gi_waited)
+		_log(_perf_features_report({}, 1))
 	await RenderingServer.frame_post_draw
 	var out: String = args["out"]
 	get_viewport().get_texture().get_image().save_png(out)
+	Engine.time_scale = 1.0
 	_log("saved %s (%d primitives in the frame)" % [out, int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))])
 
 
@@ -11913,6 +12006,8 @@ func _time_realtime() -> void:
 			seed_down.release_at(cam.global_position + Vector3(srng.randf_range(-20, 20), srng.randf_range(0, 8), srng.randf_range(-20, 20)), i % 3, 1)
 		_log("SEEDS_ALOFT start aloft=%d" % seed_down.get_aloft_count())
 	var world_start := _world_step_counts(self)
+	var rain_mm_h := PackedFloat64Array()
+	var rain_drops := 0
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
 		if walk and i > 0:
@@ -11934,6 +12029,9 @@ func _time_realtime() -> void:
 		split["render_cpu"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid))
 		split["setup_cpu"].append(RenderingServer.get_frame_setup_time_cpu())
 		split["gpu"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+		if rainfall != null:
+			rain_mm_h.append(rainfall.get_rainfall_rate())
+			rain_drops += rainfall.get_visible_drops()
 		if not ab_nodes.is_empty() and i % ab_block >= 3:
 			ab_gpu[ab_on].append(split["gpu"][split["gpu"].size() - 1])
 			ab_wall[ab_on].append(ms[ms.size() - 1])
@@ -11954,6 +12052,13 @@ func _time_realtime() -> void:
 		v.sort()
 		parts.append("%s_ms=%.2f %s_p95=%.2f" % [k, v[v.size() / 2], k, v[mini(v.size() - 1, int(v.size() * 0.95))]])
 	_log("REALTIME_CPU " + " ".join(parts))
+	if rainfall != null and weather != null and not rain_mm_h.is_empty():
+		# What rained through the timed frames. A rain rate alone makes no rain: WeatherMap3D lets it fall under the thick
+		# cloud only, and a clear sky's shot was timed for a wet one with no drop in the air.
+		rain_mm_h.sort()
+		var at := cam.global_position
+		_log("REALTIME_RAIN fell=%d of %d mm_h=%.2f min=%.2f drops=%d drips_s=%.0f wetness=%.2f canopy=%.2f" % [rain_mm_h.size() - rain_mm_h.bsearch(0.01), rain_mm_h.size(), rain_mm_h[rain_mm_h.size() / 2], rain_mm_h[0], rain_drops / rain_mm_h.size(),
+				rainfall.get_drip_rate(), weather.get_wetness_at(at), weather.get_canopy_wetness_at(at)])
 	if not ab_nodes.is_empty():
 		for abn in ab_nodes:
 			abn.visible = true
@@ -11991,9 +12096,12 @@ func _time_realtime() -> void:
 	_log(_perf_features_report(features_start, ms.size()))
 	_log(_ground_pixels_report(pixels_start))
 	if landscape != null:
-		# Since the start: the late ones are built on the way back to an earlier shot's place, before its timed frames.
+		# late: in this shot's timed frames, which none may be. Those before it (since the start) were built on the way to a
+		# shot's place, before its timed frames.
 		var land: Dictionary = landscape.get_stats()
-		_log("GROUND_MESHES built=%d late=%d (none may be late)" % [land.get("mesh_builds", 0), land.get("mesh_builds_late", 0)])
+		var late := int(land.get("mesh_builds_late", 0))
+		var late_before := int(pixels_start.get("mesh_builds_late", 0))
+		_log("GROUND_MESHES built=%d late=%d (none may be late) late_before=%d" % [int(land.get("mesh_builds", 0)) - int(pixels_start.get("mesh_builds", 0)), late - late_before, late_before])
 	for line in _ground_report(water_start):
 		_log(line)
 	for line in _world_step_report(self, world_start, ms.size()):
@@ -12064,10 +12172,18 @@ const PERF_TOTALS := ["rt_slot_resets", "rt_budget_whole", "rt_plans", "rt_plans
 		"ground_moves", "ground_moves_ahead", "ground_heights_ahead", "ground_heights_on_workers", "obstacle_cells_worker", "obstacle_cells_main", "relief_moves", "relief_moves_spread",
 		"contact_maps", "contact_maps_worker", "contact_maps_waited", "contact_maps_far",
 		"height_field_draws", "height_field_whole", "height_field_ktris", "shelter_idle",
+		"water_batch_producers", "water_batch_asked",
+		"water_grids_read",
+		"water_sky_bakes",
+		"snow_fall_asleep", "snow_cover_asleep",
 		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "ground_pages_baked_total", "ground_page_bursts_total", "water_light_sent", "water_light_kept",
 		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
+		"downloads_large", "downloads_reused",
+		"grass_current_reads",
+		"grass_shade_grids", "grass_shade_grids_kept", "grass_flood_maps", "grass_flood_maps_dry",
+		"plant_kinds_looked", "plant_kinds_built",
 		"grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
-		"shadow_views_total", "shadow_cascades_total", "shadow_near_layers_total", "shadow_near_layers_kept_total", "shadow_far_layers_total", "shadow_far_layers_kept_total", "shadow_turns_total", "shadow_turns_masked_total", "shadow_kept_movers_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_due", "sky_frames_hidden_skipped"]
+		"shadow_views_total", "shadow_cascades_total", "shadow_near_layers_total", "shadow_near_layers_kept_total", "shadow_far_layers_total", "shadow_far_layers_kept_total", "shadow_turns_total", "shadow_turns_masked_total", "shadow_kept_movers_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_due", "sky_frames_hidden_skipped", "buffer_reads", "buffer_reads_aside"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])
 	var now := RenderingServer.get_perf_feature_counters()

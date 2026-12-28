@@ -154,4 +154,60 @@ TEST_CASE("[SceneTree][TreeGenerator] A broom's pods take fewer faces with dista
 	CHECK(surfaces == 1);
 }
 
+TEST_CASE("[SceneTree][TreeGenerator] Bark is never deeper than half its stem is thick") {
+	for (int kind = 0; kind < TreeGenerator::BARK_MAX; kind++) {
+		float bole = 0.0f; // The deepest furrow on a mature bole.
+		for (float radius : { 0.5f, 0.2f, 0.08f, 0.03f, 0.01f, 0.004f }) {
+			float deepest = 0.0f;
+			for (int i = 0; i < 64; i++) {
+				for (int j = 0; j < 64; j++) {
+					const float height = TreeGenerator::bark_height(TreeGenerator::BarkKind(kind), Math::TAU * i / 64.0f, radius * Math::TAU * j / 64.0f, radius);
+					deepest = MAX(deepest, -height);
+				}
+			}
+			CAPTURE(kind);
+			CAPTURE(radius);
+			// The drawn relief varies along a stem by up to a third (_tube()'s macro_relief).
+			CHECK(1.35f * deepest < 0.5f * radius);
+			bole = MAX(bole, deepest);
+		}
+		if (kind == TreeGenerator::BARK_FURROWED) {
+			CHECK(bole > 0.01f); // And a mature bole keeps its furrows.
+		}
+	}
+}
+
+// #1176: furrows cut deeper than a thin leader is thick turned it inside out, into a thick black bar over the crown.
+TEST_CASE("[SceneTree][TreeGenerator] Displaced bark isn't inside out on a stem's thin top") {
+	Ref<TreeGenerator> willow;
+	willow.instantiate();
+	willow->set_preset(TreeGenerator::PRESET_WHITE_WILLOW);
+	willow->set_seed(1);
+	willow->set_forest_shade(0.6f);
+	const Ref<ArrayMesh> mesh = willow->generate();
+	REQUIRE(mesh.is_valid());
+	int surfaces = 0;
+	for (int s = 0; s < mesh->get_surface_count(); s++) {
+		if (mesh->surface_get_name(s) != "bark") {
+			continue;
+		}
+		surfaces++;
+		const Array arrays = mesh->surface_get_arrays(s);
+		const PackedVector3Array vertices = arrays[Mesh::ARRAY_VERTEX];
+		const PackedVector3Array normals = arrays[Mesh::ARRAY_NORMAL];
+		const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+		double all = 0.0, inside_out = 0.0;
+		for (int i = 0; i + 2 < indices.size(); i += 3) {
+			const int a = indices[i], b = indices[i + 1], c = indices[i + 2];
+			const Vector3 face = (vertices[c] - vertices[a]).cross(vertices[b] - vertices[a]);
+			all += face.length();
+			if (face.dot(normals[a] + normals[b] + normals[c]) < 0.0) {
+				inside_out += face.length();
+			}
+		}
+		CHECK(inside_out < 0.0005 * all); // 0.0001 at crooks and forks; 0.0020 with the fault.
+	}
+	CHECK(surfaces == 1);
+}
+
 } // namespace TestTreeSmallParts

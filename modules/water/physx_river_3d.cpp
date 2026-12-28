@@ -792,8 +792,8 @@ void fragment() {
 	vec4 refl = water_raster_reflect_ex(base_rgb * (1.0 - foam), a0, world_normal, v_world, CAMERA_POSITION_WORLD, edge * (1.0 - foam), rough_eff, unlit_rgb * (1.0 - foam), sun_body, sun_glint, sun_a2, sky_part, sky_f);
 	if (screen_reflections) {
 		if (raster_reflections) {
-			// The banks in the mirror where the screen holds them, the sky elsewhere.
-			refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 24.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
+			// The banks and the hills behind them in the mirror where the screen holds them, the sky elsewhere.
+			refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 4000.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 		} else {
 			refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, edge * (1.0 - foam), water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 		}
@@ -1123,6 +1123,7 @@ void PhysXRiver3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_ground_edit_builds"), &PhysXRiver3D::get_ground_edit_builds);
 	ClassDB::bind_method(D_METHOD("sample_height", "world_pos"), &PhysXRiver3D::sample_height);
 	ClassDB::bind_static_method("PhysXRiver3D", D_METHOD("get_lookup_counts"), &PhysXRiver3D::get_lookup_counts);
+	ClassDB::bind_method(D_METHOD("may_hold_water_in", "box"), &PhysXRiver3D::contract_water_may_hold_in);
 	ClassDB::bind_method(D_METHOD("has_lookup_outline"), &PhysXRiver3D::has_lookup_outline);
 	ClassDB::bind_method(D_METHOD("sample_flow", "world_pos"), &PhysXRiver3D::sample_flow);
 	ClassDB::bind_method(D_METHOD("sample_depth", "world_pos"), &PhysXRiver3D::sample_depth);
@@ -5660,6 +5661,25 @@ Vector4 PhysXRiver3D::get_high_water_at(const Vector3 &p_world_pos) const {
 
 float PhysXRiver3D::contract_water_height_at(const Vector3 &p_position) const {
 	return sample_height(p_position);
+}
+
+// As _may_hold() for every place of a box (world): the outline of the whole river, then of its stretches.
+bool PhysXRiver3D::contract_water_may_hold_in(const AABB &p_box) const {
+	LocateFrame frame;
+	if (!_locate_frame(frame)) {
+		return false; // not built: no place has its water
+	}
+	const ReadBuild &rb = *frame.build;
+	const AABB local = frame.inv.xform(p_box).grow(0.01f); // rounding
+	if (!rb.reach.holds_in(local)) {
+		return false;
+	}
+	for (const Reach &r : rb.reaches) {
+		if (r.holds_in(local)) {
+			return true;
+		}
+	}
+	return rb.reaches.is_empty();
 }
 
 void PhysXRiver3D::contract_water_heights_at(const Vector3 *p_positions, int p_count, float *r_heights) const {

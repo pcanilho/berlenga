@@ -543,12 +543,55 @@ void SnowFall3D::_update_ground(Vector3 p_center) {
 	ground_valid = true;
 }
 
+// What the weather asks for at p_center: the falling and the blowing snow's shares of their particles, and what they
+// are made of. Returns the ground (or the pack) under it.
+Vector3 SnowFall3D::_read_weather(const Vector3 &p_center) {
+	const SnowCover3D *cover = _cover();
+	const WorldWeather *weather = WorldContracts::weather()->has_provider() ? WorldContracts::weather() : nullptr;
+
+	// Falling.
+	cur_rate = snowfall_rate_override >= 0.0f ? snowfall_rate_override : (cover ? cover->get_snowfall_rate_at(p_center) : 0.0f);
+	const float volume = fall_extent.x * fall_extent.y * fall_extent.z;
+	const float t_air = cover ? cover->get_air_temperature_at(p_center) : (weather ? weather->air_temperature_at(p_center) : -5.0f);
+	const float rh = weather ? weather->air_humidity_at(p_center) : 0.85f;
+	// Aggregates near 0 C carry the same water in fewer, larger flakes.
+	cur_aggregate = sleet_enabled ? aggregate_factor(MIN(t_air, 0.0f)) : 1.0f;
+	const float wanted = flake_number_density(cur_rate, min_flake_size) * density_scale * volume / cur_aggregate;
+	cur_ratio = falling_enabled ? CLAMP(wanted / MAX(max_flakes, 1), 0.0f, 1.0f) : 0.0f;
+	// Under a warm layer aloft (WeatherMap3D.warm_nose_temperature) the flakes melted up there reach the
+	// ground as rain, supercooled in cold air near the ground: freezing rain. The weather's rain share over the
+	// plain split (none where a deep cold layer refreezes them to pellets).
+	const float nose = weather ? MAX(weather->rain_share_at(p_center) - WeatherMap3D::rain_fraction(t_air, rh), 0.0f) : 0.0f;
+	cur_melt = sleet_enabled ? MAX(melted_share(t_air, rh), nose) : nose;
+
+	// Blowing: the wind at 10 m over the ground under the camera against the threshold of dry snow.
+	const Vector3 base(p_center.x, cover ? cover->get_ground_height_at(p_center) : p_center.y - 2.0f, p_center.z);
+	const float temp = cover ? cover->get_air_temperature_at(base) : (weather ? weather->air_temperature_at(base) : -5.0f);
+	cur_threshold = threshold_wind_override >= 0.0f ? threshold_wind_override : blowing_threshold(temp);
+	cur_wind10 = weather ? weather->wind_at(base, 10.0f).length() : 0.0f;
+	cur_blow = blowing_enabled && temp < 0.0f ? CLAMP(saltation_flux_ratio(cur_wind10, cur_threshold) * blowing_strength, 0.0f, 1.0f) : 0.0f;
+	return base;
+}
+
 void SnowFall3D::_update(double p_delta) {
 	if (!is_inside_tree()) {
 		return;
 	}
-	_ensure_children();
 	const Vector3 center = _follow_position();
+	const Vector3 base = _read_weather(center);
+	turb_clock += p_delta;
+	ground_accum += p_delta;
+	// Particle i shows from a share of (i + 0.5) / amount: below half a particle there is none. Rain at 12 C is still a
+	// ten millionth snow by the weather's split, and a haze may stand without a flake drawn.
+	const bool still = cur_ratio * max_flakes < 0.5f && cur_blow * max_blowing < 0.5f && (!falling_enabled || get_extinction() <= HAZE_MIN);
+	if (still && air_empty && shelter_live <= 0.0 && (!shelter || shelter_placed)) {
+		// Nothing in the air, and the update that emptied it has told the shaders and the haze: they are told again, and
+		// the ground read again, in the update that brings the next flake.
+		perf_feature_add(PERF_SNOW_FALL_ASLEEP, 1);
+		perf_feature_add(PERF_SHELTER_IDLE, shelter != nullptr);
+		return;
+	}
+	_ensure_children();
 	Vector3 eye = center;
 	float pixel_angle = 0.001f;
 	if (get_viewport()) {
@@ -558,21 +601,11 @@ void SnowFall3D::_update(double p_delta) {
 			pixel_angle = drawn_pixel_angle(get_viewport(), cam, eye.distance_to(center));
 		}
 	}
-	ground_accum += p_delta;
 	if (!ground_valid || ground_accum > 2.0 || Vector2(center.x - ground_center.x, center.z - ground_center.z).length() > 4.0f) {
 		ground_accum = 0.0;
 		_update_ground(center);
 	}
 	SnowCover3D *cover = _cover();
-	const WorldWeather *weather = WorldContracts::weather()->has_provider() ? WorldContracts::weather() : nullptr;
-
-	// Falling.
-	cur_rate = snowfall_rate_override >= 0.0f ? snowfall_rate_override : (cover ? cover->get_snowfall_rate_at(center) : 0.0f);
-	const float volume = fall_extent.x * fall_extent.y * fall_extent.z;
-	// Aggregates near 0 C carry the same water in fewer, larger flakes.
-	const float agg_now = sleet_enabled ? aggregate_factor(MIN(cover ? cover->get_air_temperature_at(center) : (weather ? weather->air_temperature_at(center) : -5.0f), 0.0f)) : 1.0f;
-	const float wanted = flake_number_density(cur_rate, min_flake_size) * density_scale * volume / agg_now;
-	cur_ratio = falling_enabled ? CLAMP(wanted / MAX(max_flakes, 1), 0.0f, 1.0f) : 0.0f;
 	fall->set_global_transform(Transform3D(Basis(), center));
 	fall_process->set_shader_parameter("box_center", center);
 	fall_process->set_shader_parameter("box_size", fall_extent);
@@ -584,28 +617,11 @@ void SnowFall3D::_update(double p_delta) {
 	fall_process->set_shader_parameter("lambda", flake_size_slope(MAX(cur_rate, 0.01f)));
 	fall_process->set_shader_parameter("dm_min", snow_melted_diameter(min_flake_size));
 	fall_process->set_shader_parameter("size_scale", flake_size_scale);
-	{
-		const float t_air = cover ? cover->get_air_temperature_at(center) : (weather ? weather->air_temperature_at(center) : -5.0f);
-		const float rh = weather ? weather->air_humidity_at(center) : 0.85f;
-		// Under a warm layer aloft (WeatherMap3D.warm_nose_temperature) the flakes melted up there reach the
-		// ground as rain, supercooled in cold air near the ground: freezing rain. The weather's rain share over the
-		// plain split (none where a deep cold layer refreezes them to pellets).
-		const float nose = weather ? MAX(weather->rain_share_at(center) - WeatherMap3D::rain_fraction(t_air, rh), 0.0f) : 0.0f;
-		cur_melt = sleet_enabled ? MAX(melted_share(t_air, rh), nose) : nose;
-		cur_aggregate = sleet_enabled ? aggregate_factor(MIN(t_air, 0.0f)) : 1.0f;
-		fall_process->set_shader_parameter("aggregate", cur_aggregate);
-		fall_process->set_shader_parameter("melt", cur_melt);
-	}
+	fall_process->set_shader_parameter("aggregate", cur_aggregate);
+	fall_process->set_shader_parameter("melt", cur_melt);
 	fall_process->set_shader_parameter("streak_time", streak_time);
 	blow_process->set_shader_parameter("streak_time", streak_time);
 
-	// Blowing: the wind at 10 m over the ground under the camera against the threshold of dry snow.
-	const float ground_y = ground_valid && cover ? cover->get_ground_height_at(center) : center.y - 2.0f;
-	const Vector3 base(center.x, ground_y, center.z);
-	const float temp = cover ? cover->get_air_temperature_at(base) : (weather ? weather->air_temperature_at(base) : -5.0f);
-	cur_threshold = threshold_wind_override >= 0.0f ? threshold_wind_override : blowing_threshold(temp);
-	cur_wind10 = weather ? weather->wind_at(base, 10.0f).length() : 0.0f;
-	cur_blow = blowing_enabled && temp < 0.0f ? CLAMP(saltation_flux_ratio(cur_wind10, cur_threshold) * blowing_strength, 0.0f, 1.0f) : 0.0f;
 	blow->set_global_transform(Transform3D(Basis(), base));
 	blow_process->set_shader_parameter("box_center", base);
 	blow_process->set_shader_parameter("eye", eye);
@@ -638,7 +654,6 @@ void SnowFall3D::_update(double p_delta) {
 	const float turb = turbulence * (rough_map ? rough_map->get_sigma_u(cur_wind10) : 0.0f);
 	fall_process->set_shader_parameter("turb_sigma", turb);
 	blow_process->set_shader_parameter("turb_sigma", turb);
-	turb_clock += p_delta;
 	fall_process->set_shader_parameter("turb_time", float(Math::fmod(turb_clock, 3600.0)));
 	blow_process->set_shader_parameter("turb_time", float(Math::fmod(turb_clock, 3600.0)));
 	_push_haze(WeatherMap3D::get_active());
@@ -651,7 +666,7 @@ void SnowFall3D::_update(double p_delta) {
 	}
 	// While flakes fall or blow (and a few seconds after) the shelter is brought up to date every frame, so they
 	// stop on whatever stands under them now; with nothing in the air nothing reads it.
-	if (cur_ratio > 0.0f || cur_blow > 0.0f) {
+	if (cur_ratio * max_flakes >= 0.5f || cur_blow * max_blowing >= 0.5f) {
 		shelter_live = 10.0;
 	} else {
 		shelter_live = MAX(shelter_live - p_delta, 0.0);
@@ -676,6 +691,7 @@ void SnowFall3D::_update(double p_delta) {
 			shelter_placed = true;
 		}
 	}
+	air_empty = still;
 }
 
 void SnowFall3D::_push_haze(WeatherMap3D *p_weather) {
@@ -687,7 +703,7 @@ void SnowFall3D::_push_haze(WeatherMap3D *p_weather) {
 	const float fall_sigma = falling_enabled ? get_extinction() : 0.0f;
 	auto changed = [](float a, float b) { return Math::abs(a - b) > 0.02f * MAX(Math::abs(b), 1e-4f); };
 	if (changed(fall_sigma, pushed_fall)) {
-		if (fall_sigma > 1e-5f) {
+		if (fall_sigma > HAZE_MIN) {
 			// Flakes fall at about 1 m/s: softer veils, slanted further downwind (WeatherMap3D rain_curtains).
 			p_weather->set_precipitation_extinction(this, fall_sigma, 0.0f, 0.97f, Vector3(), 0.0f, 1.0f);
 		} else {

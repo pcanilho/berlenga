@@ -536,3 +536,103 @@ So a low priority task past the 30% may borrow a thread, up to half of them
 More tiles at once means they arrive in another order. A picture taken after everything has arrived can differ by a few
 pixels where the order counts (optimisation.md, "Ground cover tiles"). docs/bench/worker_pool/borrow_test.gd counts the
 tasks that run at once, how long frame tasks wait beside a full group, and that every item runs once.
+
+## Dry ground asks the water less often (24 December 2026)
+
+Half of the grass fields' step on a walk in the valley went into the trample map's water: is there a current here, and how
+deep? `WaterCurrentBend` asked at 34 x 34 places round the camera, every one of them four times a second, 77 a frame at
+60 frames a second. Nearly all of them were dry, and had been a quarter of a second before.
+
+The sweep now passes over a place that holds no bend and has no neighbour that does, seven times in eight. That is the
+narrow band of the level set methods (Adalsteinsson and Sethian 1995): a front can only move into the cells next to it. The
+eighth pass, every two seconds, finds water that comes from nowhere near, such as a flood over the whole field. Places the
+camera walks onto are read at once, as before.
+
+`docs/bench/vegetation/current_bend_test.gd`, reads a frame:
+
+| | Before | After |
+| --- | --- | --- |
+| At the edge of a stream | 77 | 30 |
+| Dry ground, standing | 77 | 10 |
+| Dry ground, walking 4 m/s | 79 | 12 |
+
+It also checks that the grass follows a stream that widens by 3 m within 0.8 s, a flood over all the ground within 2.3 s,
+and stands up when the water goes. In the valley walk (cloud, 60 steps a second) the trample part of the three grass fields
+fell from 0.37 to 0.11 ms a frame.
+
+## One sky for all the water (24 December 2026)
+
+A water surface mirrors the sky from a small picture of it (128 x 64, `WaterRasterReflections`), baked on the card, read
+back and summed for the light it sends on level water. Every river, lake and sea kept its own, although they lie under the
+same sky: the valley's 17 or so waters were made in the same frame, so each 240th frame baked, read back, summed and
+uploaded about 17 equal pictures in one frame. In the cloud that is about 0.9 ms of the main thread for each (an estimate
+from call stacks).
+
+Unreal's sky light works from one capture of the scene's sky, which everything it lights reads. `_sky_bake()` does the same:
+one bake for each sky, asked for by the first water that needs it in the frame it is due, held by all of them as one texture
+that is updated in place.
+
+- A water that comes later (a lake dug in the editor, a river streamed in) takes the picture there is, with no bake.
+- Under a new sky the water keeps the last picture until the new sky's lands, as before.
+- A black picture is read again every 10 frames and taken after three, as before, counted once for the sky and not by each water.
+- A sky no water asked for in 3,600 frames is let go when the next new one comes.
+
+Counter: `water_sky_bakes` (the landscape bench's PERF_FEATURES). Test: `docs/bench/water_surface/sky_bake_test.gd`.
+
+## What the GPU sends back lands in memory used before (24 December 2026)
+
+A recording of the walk through the valley (cloud, main thread) put 7.6% in `RenderingDevice::_stall_for_frame()`, where
+asynchronous downloads are copied out of the staging memory into the array a callback gets. That copy is needed. Two
+things round it were not:
+
+- One array served all downloads. When a callback kept it, as the wave grids and the ground's print field do so as not to copy it, the
+  next `resize()` made a new one and first copied the old download into it, only for the new one to be written over that.
+- Every large array was taken from the allocator and given back. On Windows a block of about 1 MB and more comes straight from
+  the system, page by page and zeroed: about 175 us a MB on first touch (B. Dawson's figure, used in
+  A. Kapoulkine, [A queue of page faults](https://zeux.io/2014/12/21/page-fault-queue/), 2014).
+
+Readback rings are the usual cure ([GpuReadbackBelt](https://ref.rerun.io/docs/rust/head/re_renderer/allocator/gpu_readback_belt/struct.GpuReadbackBelt.html)
+keeps its chunks on a free list; the staging buffers here are a ring already). `RenderingDevice::DownloadArrays` does the same for the arrays: it
+keeps the last 128 of 16 KB and more, and a download takes one of its size that nobody else holds. The array's reference
+count says so, so a reader need not hand anything back: one that swaps its last download for the new one goes round two or
+three arrays. An array unused for 120 frames is let go, and of those nobody holds at most 64 MB stay: downloads whose size
+changes every frame each leave one that no other can use (60 of 4 to 5 MB left 268 MB before that limit, 68 MB with it).
+
+PERF_FEATURES counts `downloads_large` and `downloads_reused`. `docs/bench/large_downloads/reuse_test.gd` has readers that
+keep none, one and eight downloads, and compares all they keep with what went in, frames later. It also measures what downloads
+of a new size every frame leave.
+
+In the same walk 5,281 of 5,286 downloads in 600 frames landed in a kept array; 56 were kept at most (32, the first limit tried, gave 78%).
+A note on such recordings: glibc tidies all its small blocks at a large `malloc()` or `free()` (`malloc_consolidate()`), so when one large request goes, that
+cost shows up under the next one. It is not saved, and Windows' heap does not have it.
+
+## The wave grids as they arrive (24 December 2026)
+
+What floats or stands in the water asks the CPU for its height, so each awake water reads its wave grids back from the GPU:
+two buffers of 256 x 256 cells for each cascade, two floats a cell. The callback took each buffer apart into two arrays
+(height and x displacement, z displacement and slope), and the water then took those. The arrays were shared between the
+solver and the water when the next readback came, so each write first copied the array it was about to overwrite. Clean call
+stacks of the valley walk (batch 8, cloud) have 4.7% of the main thread in the two callbacks and 1.6% in freeing the
+arrays, more than all the grass fields; the slope was only ever read by a test.
+
+Now the readback's own memory is the grid (`WaterOceanGrid`): held by reference, never written, read with a stride of two.
+The two floats a sample needs together, the height and the x displacement, also lie side by side. The same values reach the
+same samples; the probe that tests the solver still gets separate arrays, made when it asks.
+
+Counter: `water_grids_read` (the landscape bench's PERF_FEATURES). Test: `docs/bench/water_surface/wave_height_test.gd`; its
+HEIGHTS lines are the same on a build without this change.
+
+## Water asked by the patch (24 December 2026)
+
+The ground patch round the camera, the grass in a current and the rain's stop heights each read the water at hundreds or
+thousands of places at once. Each place was put to every water in the world. "Rivers say no at once" (above) made one such
+answer cheap, but a valley's 13 rivers still gave it for each place: clean call stacks of the walk have 1.8% of the main
+thread there, and 1.3% more in the rain's grid, which asked each river 4,096 times each time it moved.
+
+A batch now asks each water once whether it may hold water anywhere in the batch's box, the broad phase before the narrow
+one. `PhysXRiver3D` answers from the outline it has already (its reach grows with the height above or below the river, so
+the box's farthest height decides); a water without an outline says it may. What is left is read in runs, so what every read
+needs (the transform, the snapshot) is taken once for 64 places on the main thread too, as the workers' runs did already.
+
+Counters: `water_batch_producers` and `water_batch_asked` (the landscape bench's PERF_FEATURES). Test:
+`docs/bench/river/reach_test.gd` holds 9,600 boxes against 64 places read in each refused one.

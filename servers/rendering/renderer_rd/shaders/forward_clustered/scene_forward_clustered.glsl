@@ -182,6 +182,11 @@ vec4 fs_frag_coord;
 #define FS_FRONT_FACING gl_FrontFacing
 #endif
 
+#if defined(MODE_RENDER_MATERIAL) && !defined(DEPTH_USED)
+// The bake pass's margins (bake_margin_depth()). Never nearer than the surface, so hidden fragments still fail early.
+layout(depth_less) out float gl_FragDepth;
+#endif
+
 /* Varyings */
 
 #if !defined(MODE_RENDER_DEPTH) && (defined(PAGE_FEEDBACK_USED) || (defined(TEXTURE_STREAMING) && (defined(UV_USED) || defined(STREAMING_UV_USED))))
@@ -2579,7 +2584,7 @@ void fragment_shader(in SceneData scene_data) {
 
 				if (i == 0u) {
 					shadow *= sun_shadow; // SUN_SHADOW
-#ifndef USE_MULTIVIEW
+#if !defined(USE_MULTIVIEW) && !defined(SCREEN_SPACE_SHADOWS_DISABLED)
 					// Screen-space sun shadows (the 1x1 white stand-in when off). They are the depth pre-pass's surface's: in the
 					// transparent pass (opaque_prepass_threshold above 0) only what the pre-pass drew takes them, or a
 					// snowflake or a pane would stand in the shadow of whatever is behind it.
@@ -3109,6 +3114,9 @@ void fragment_shader(in SceneData scene_data) {
 
 #ifdef MODE_RENDER_MATERIAL
 
+#ifndef DEPTH_USED
+	gl_FragDepth = bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS) ? bake_margin_depth(gl_FragCoord.z, projection_matrix) : gl_FragCoord.z;
+#endif
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
 		albedo_output_buffer = bake_output0;
 		normal_output_buffer = bake_output1;

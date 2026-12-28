@@ -776,6 +776,21 @@ uint32_t SceneShaderRaytracing::register_custom_shader(uint32_t /*p_shader_id*/,
 	return _register_slot(_material_source_hash(p_material), RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material), /*p_is_procedural=*/false);
 }
 
+bool SceneShaderRaytracing::material_has_hit_group(RID p_material) {
+	const RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	return !material_storage->material_is_builtin_standard_3d(p_material) || material_storage->material_requires_custom_rt_hit_group(p_material);
+}
+
+void SceneShaderRaytracing::note_surface_material(RID p_material) {
+	if (singleton == nullptr || p_material.is_null() || !material_has_hit_group(p_material)) {
+		return; // Without a path tracer there is no view to tell.
+	}
+	HashMap<SourceHash128, uint32_t, SourceHash128Hasher>::ConstIterator it = singleton->source_hash_to_slot.find(_material_source_hash(p_material));
+	if (it == singleton->source_hash_to_slot.end() || singleton->hit_group_slots[it->value].reserved) {
+		singleton->new_material_surfaces++;
+	}
+}
+
 uint32_t SceneShaderRaytracing::register_procedural_shader(uint32_t /*p_shader_id*/, RID p_material) {
 	return _register_slot(_material_source_hash(p_material), RendererRD::MaterialStorage::get_singleton()->material_get_shader_code_rt(p_material), /*p_is_procedural=*/true);
 }
@@ -1417,7 +1432,7 @@ static const struct {
 	{ "no_snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
 	{ "no_local_lights", SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS },
 	{ "no_ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
-	{ "no_mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
+	{ "no_blended_layers", SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS },
 	{ "no_canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
 	{ "no_moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "no_hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
@@ -1755,6 +1770,16 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	actions.function_renames["dFdxFine"] = "rt_dfd";
 	actions.function_renames["dFdyCoarse"] = "rt_dfd";
 	actions.function_renames["dFdyFine"] = "rt_dfd";
+	// Texture level of detail by ray cones (raytracing_custom_texture_inc.glsl): texture() becomes textureGrad() with
+	// the hit's mesh UV footprint, scaled through the coordinate math (NVIDIA's ShaderCompiler texture footprints).
+	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/custom_shader_texture_lod")) {
+		actions.texture_gradients = { { "UV", "rt_uv_ddx", "rt_uv_ddy" }, { "UV2", "rt_uv2_ddx", "rt_uv2_ddy" } };
+		actions.texture_explicit_gradients = true;
+		actions.texture_gradients_pre_vertex = true; // UV is the mesh UV; vertex() reruns per hit.
+		// Coordinates that are not a known affine function of UV keep the base level: never blurrier than today.
+		actions.texture_unknown_base_level = true;
+		actions.texture_debug_macro = "RT_TEXTURE_DEBUG";
+	}
 	int blend_modei = RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
 	actions.render_mode_values["blend_add"] = Pair<int *, int>(&blend_modei, RendererRD::MaterialStorage::ShaderData::BLEND_MODE_ADD);
 	actions.render_mode_values["blend_mix"] = Pair<int *, int>(&blend_modei, RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX);
@@ -1804,7 +1829,7 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 		r_entry.intersection_globals = gen_code.stage_globals[ShaderCompiler::STAGE_INTERSECTION];
 	}
 	// Render modes and usages the raygen's custom path tests with #ifdef; the rest are raster-only.
-	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", RT_HAIR_USED_DEFINE, "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
+	static const char *rt_render_mode_defines[] = { "#define HAIR_CARDS", "#define HAIR_STRANDS", "#define SSS_MODE_SKIN", RT_HAIR_USED_DEFINE, "#define PAGE_FEEDBACK_USED", "#define RT_KEEP_USED", "#define TRANSMISSION_USED", RT_CHEAP_HIT_USED_DEFINE, RT_DIFFUSE_HIT_USED_DEFINE };
 	if (discards_ignored && !detected_alpha_clip) {
 		r_entry.render_mode_defines += String(RT_DISCARDS_IGNORED_DEFINE) + "\n";
 	}
@@ -1863,6 +1888,33 @@ bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_
 		return false;
 	}
 	return b.live_ready_mask[p_slot_index];
+}
+
+bool SceneShaderRaytracing::is_hit_group_awaited(uint32_t p_slot_index, uint32_t p_rt_flags) const {
+	if (p_slot_index == 0 || p_slot_index >= hit_group_slots.size() || p_slot_index >= RT_SBT_SLOTS || hit_group_slots[p_slot_index].state == HGState::Failed) {
+		return false;
+	}
+	if (_needs_passes(p_rt_flags) && is_hit_group_awaited(p_slot_index, ir_pass_flags(p_rt_flags))) {
+		return true;
+	}
+	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+	if (it == pipeline_bundles.end()) {
+		return !failed_async_variants.has(p_rt_flags);
+	}
+	const PipelineBundle &bundle = it->value;
+	if (bundle.link_failed || (p_slot_index < bundle.per_hg_states.size() && bundle.per_hg_states[p_slot_index] == HGState::Failed)) {
+		return false;
+	}
+	return !is_hg_ready_in_bundle(p_slot_index, p_rt_flags);
+}
+
+bool SceneShaderRaytracing::traces_before_linked() const {
+	return async_compilation_enabled && !_waits_for_links();
+}
+
+void SceneShaderRaytracing::poll_builds() {
+	_drain_finished_builds();
+	_start_next_build_if_idle();
 }
 
 void SceneShaderRaytracing::get_ready_hit_groups(uint32_t p_rt_flags, LocalVector<uint8_t> &r_ready) const {
@@ -1928,6 +1980,21 @@ bool SceneShaderRaytracing::is_pipeline_bundle_settled(uint32_t p_rt_flags) cons
 	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
 }
 
+bool SceneShaderRaytracing::is_linking_done(uint32_t p_rt_flags) const {
+	if (_needs_passes(p_rt_flags) && !is_linking_done(ir_pass_flags(p_rt_flags))) {
+		return false;
+	}
+	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+	if (it == pipeline_bundles.end()) {
+		return failed_async_variants.has(p_rt_flags);
+	}
+	if (!it->value.initial_pipeline_built || it->value.dirty) {
+		return false;
+	}
+	MutexLock lock(compile_lane.mutex);
+	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
+}
+
 bool SceneShaderRaytracing::holds_first_trace(uint32_t p_rt_flags) const {
 	if (!_before_first_cpu_trace()) {
 		return false;
@@ -1945,8 +2012,14 @@ bool SceneShaderRaytracing::holds_first_trace(uint32_t p_rt_flags) const {
 }
 
 bool SceneShaderRaytracing::_before_first_cpu_trace() const {
-	static const bool cpu_device = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU;
-	return cpu_device && async_compilation_enabled && !traced_once;
+	return _waits_for_links() && async_compilation_enabled && !traced_once;
+}
+
+// A CPU device takes minutes for what a GPU's driver compiles in the background, and its raster pipelines take as long.
+// BERLENGA_PT_ASYNC_ON_CPU=1 (environment) treats it as a GPU, to test what a player sees meanwhile.
+bool SceneShaderRaytracing::_waits_for_links() {
+	static const bool waits = RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && OS::get_singleton()->get_environment("BERLENGA_PT_ASYNC_ON_CPU") != "1";
+	return waits;
 }
 
 bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) const {
@@ -2134,7 +2207,7 @@ static const struct {
 	{ "snow", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SNOW },
 	{ "local_lights", SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS },
 	{ "ground", SceneShaderRaytracing::RT_FLAG_SCENE_NO_GROUND },
-	{ "mud", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MUD },
+	{ "blended_layers", SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS },
 	{ "canopy_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_CANOPY_WET },
 	{ "moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
@@ -2347,13 +2420,10 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (!used.ground_deform_patch && !used.ground_deform_terrain) {
 		flags |= RT_FLAG_SCENE_NO_GROUND;
 	}
-	if (!used.mud) {
-		flags |= RT_FLAG_SCENE_NO_MUD;
-	}
 	if (!used.wetness_canopy) {
 		flags |= RT_FLAG_SCENE_NO_CANOPY_WET;
 	}
-	if (!used.wetness_moving && !used.wetness_body) {
+	if (!used.wetness_moving && !used.wetness_body && !used.mud) { // All on what moves: they share a bit.
 		flags |= RT_FLAG_SCENE_NO_MOVING_WET;
 	}
 	if (!used.hair) {
@@ -2883,6 +2953,11 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool shadow_skip_unlit = bool(GLOBAL_GET("rendering/pathtracing/shadow_ray_skip_unlit"));
 	if (shadow_skip_unlit) {
 		inject_define(sources, "#define RT_SHADOW_SKIP_UNLIT\n");
+	}
+	// rendering/pathtracing/hit_motion_once: a hit finds where its point was last frame once, for all that ask.
+	static const bool hit_motion_once = bool(GLOBAL_GET("rendering/pathtracing/hit_motion_once"));
+	if (hit_motion_once) {
+		inject_define(sources, "#define RT_HIT_MOTION_ONCE\n");
 	}
 	// rendering/pathtracing/shadow_single_site: the closest hit traces its light samples' shadow rays from one place.
 	static const bool shadow_single_site = bool(GLOBAL_GET("rendering/pathtracing/shadow_single_site"));
@@ -4466,6 +4541,10 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 						"RT Pipeline Build");
 			}
 			// If async is disabled, the task is parked here unstarted; _drain_lane_inline_main_thread() runs it.
+		} else {
+			// Its base stages don't compile, and asking again each frame won't change that.
+			kv.value.dirty = false;
+			kv.value.link_failed = true;
 		}
 	}
 }
@@ -4582,13 +4661,6 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		defines += "\n#define RT_INLINE_SHADOWS_ONLY\n";
 		WARN_PRINT("BERLENGA_RT_INLINE_SHADOWS_ONLY=1: shadow rays never use the pipeline; custom shaders' shadows are approximate.");
 	}
-	// BERLENGA_PT_GAS_WALK=1..4 (environment, read at startup), a debug aid: how shadow and sky rays walk through simulated
-	// gas (rt_volume_transmittance(), raytracing_volume_inc.glsl).
-	const int64_t gas_walk = OS::get_singleton()->get_environment("BERLENGA_PT_GAS_WALK").strip_edges().to_int();
-	if (gas_walk >= 1 && gas_walk <= 4) {
-		defines += vformat("\n#define RT_GAS_WALK %d\n", gas_walk);
-	}
-	print_line(vformat("Path tracing: shadow rays walk through gas in form %d (BERLENGA_PT_GAS_WALK).", gas_walk >= 1 && gas_walk <= 4 ? gas_walk : 0));
 	// BERLENGA_RT_RADIANCE_OPAQUE=1 (environment, read at startup), timing only: camera and bounce rays take every
 	// candidate as opaque (no any-hit for them; cut-outs drawn solid), shadow rays unchanged. Measures what an opaque
 	// open sea for those rays could save (docs/ideas/water.md, "An opaque open sea per ray type").
@@ -4639,6 +4711,14 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
+	// Raygen looks up how a sharp reflection moves, once the pixel's paths are traced, not every closest hit. The
+	// environment variable BERLENGA_PT_REFLECTION_MOTION_LATE=0/1 overrides it for A/B launches.
+	const String reflection_motion_late = OS::get_singleton()->get_environment("BERLENGA_PT_REFLECTION_MOTION_LATE");
+	const bool motion_after_paths = reflection_motion_late.is_empty() ? bool(GLOBAL_GET("rendering/pathtracing/reflection_motion_after_paths")) : reflection_motion_late == "1";
+	print_line(vformat("Path tracing: a sharp reflection's motion is looked up %s.", motion_after_paths ? "after the paths" : "in the closest hit"));
+	if (motion_after_paths) {
+		defines += "\n#define RT_REFLECTION_MOTION_LATE\n";
+	}
 	// At most this many scattering events in water a path with its own phase function (-1: no limit); past them the
 	// path walks the similar medium (scene_raytracing_raygen.glsl rt_medium_similar()).
 	// The environment variable BERLENGA_MEDIUM_MAX_SCATTER overrides it, for A/B launches that cannot rely on an
@@ -4655,6 +4735,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/opacity_micromaps") && GLOBAL_GET("rendering/pathtracing/opacity_micromap_2state_indirect") &&
 			RD::get_singleton()->get_opacity_micromap_capabilities().supported) {
 		defines += "\n#define RT_OMM_2STATE_INDIRECT\n";
+		perf_feature_set(PERF_RT_OMM_TWO_STATE, 1);
 	} else if (OS::get_singleton()->has_environment("BERLENGA_RT_OMM_2STATE_EMULATE")) {
 		// Debug: a device without micromaps draws what the two-state form would (raytracing_any_hit_body_inc.glsl), at the
 		// micro-triangle size the bake would take. Pictures only; it costs time rather than saving it.
@@ -4784,6 +4865,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["RT_KEEP_1"] = "rt_keep_1";
 		actions.renames["RT_KEEP_2"] = "rt_keep_2";
 		actions.usage_defines["RT_KEEP_0"] = "#define RT_KEEP_USED\n";
+		actions.usage_defines["TRANSMISSION"] = "#define TRANSMISSION_USED\n";
 		actions.usage_defines["RT_KEEP_1"] = "@RT_KEEP_0";
 		actions.usage_defines["RT_KEEP_2"] = "@RT_KEEP_0";
 		actions.renames["DISPLACEMENT"] = "rt_displacement";

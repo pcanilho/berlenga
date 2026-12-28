@@ -89,7 +89,9 @@ private:
 		uint32_t records_address[2]; // Batched only (rendering/gpu_driven/instance_state_batched).
 		uint32_t states_address[2];
 		uint32_t first_group; // The job's first workgroup in its batch.
-		uint32_t pad[3];
+		uint32_t cull_offset; // vec4 where the CULL flags start in the states
+		uint32_t previous; // 1: the previous frame's half is written too
+		uint32_t pad;
 	};
 	static_assert(sizeof(Params) == 160);
 	struct Dispatch {

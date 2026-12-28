@@ -41,6 +41,7 @@
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/physics/rigid_body_3d.h"
 #include "scene/3d/physics/collision_shape_3d.h"
+#include "scene/resources/empty_effect_maps.h"
 #include "scene/resources/3d/capsule_shape_3d.h"
 #include "scene/resources/3d/sphere_shape_3d.h"
 #include "scene/3d/physics/static_body_3d.h"
@@ -434,6 +435,11 @@ float GroundSurface3D::_edge_distance(float p_x, float p_z) const {
 	return MIN(MIN(p_x - r.position.x, r.position.x + r.size.x - p_x), MIN(p_z - r.position.y, r.position.y + r.size.y - p_z));
 }
 
+Vector3 GroundSurface3D::_land_reliefs() {
+	const Vector4 bank = Landscape3D::get_last_bank_relief();
+	return Vector3(Landscape3D::get_last_cliff_relief().x, bank.x, bank.y);
+}
+
 void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	_ahead_finish();
 	const GroundHeightQuery q = _height_query();
@@ -533,6 +539,9 @@ void GroundSurface3D::_sample_ground(Vector2i p_origin, int p_n) {
 	ahead_valid = ahead; // what it holds past a corner is for the next step
 	ground = next;
 	ground_relief = next_relief;
+	if (!keep) {
+		ground_relief_of = _land_reliefs();
+	}
 	ground_lack = lack;
 	ground_lacking = lacking;
 	ground_retry_usec = OS::get_singleton()->get_ticks_usec();
@@ -3103,6 +3112,73 @@ void GroundSurface3D::_loose_scour(const Vector3 &p_at, float p_rc, const Stream
 	}
 }
 
+// The terrain's colliders under a loose stone (the ground's collision layers) are passed through while it lies in the
+// mud. Looked up again as it goes and twice a second: it crosses from one terrain tile to the next, and a tile's
+// collider can arrive after it. Five rays, under its middle and its sides, for a stone across two tiles' seam. Never a
+// hidden stone, another loose one or a moving body: taken for the terrain, one of those left the stone lying on the
+// terrain's collider, above the mud.
+void GroundSurface3D::_loose_pass_grounds(RigidBody3D *p_body, float p_rc, LooseState &r_state) {
+	const Vector3 at = p_body->get_global_position();
+	const uint64_t frame = Engine::get_singleton()->get_physics_frames();
+	const uint64_t again = MAX(Engine::get_singleton()->get_physics_ticks_per_second() / 2, 1);
+	if (r_state.grounds_frame != 0 && frame < r_state.grounds_frame + again && at.distance_squared_to(r_state.grounds_at) < p_rc * p_rc) {
+		return;
+	}
+	PhysicsDirectSpaceState3D *space = p_body->get_world_3d().is_valid() ? p_body->get_world_3d()->get_direct_space_state() : nullptr;
+	if (!space) {
+		return;
+	}
+	r_state.grounds_frame = MAX(frame, uint64_t(1));
+	r_state.grounds_at = at;
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	PhysicsDirectSpaceState3D::RayParameters rp;
+	rp.collision_mask = ground_collision_mask;
+	rp.exclude.insert(p_body->get_rid());
+	LocalVector<RID> found;
+	static const Vector2 around[5] = { Vector2(0, 0), Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1) };
+	for (const Vector2 &o : around) {
+		const Vector2 q = Vector2(at.x, at.z) + o * p_rc;
+		const float g = _ground_at(q.x, q.y);
+		rp.from = Vector3(q.x, g + 2.0f, q.y);
+		rp.to = Vector3(q.x, g - 2.0f, q.y);
+		for (int tries = 0; tries < 8; tries++) {
+			PhysicsDirectSpaceState3D::RayResult rr;
+			if (!space->intersect_ray(rp, rr) || !rr.rid.is_valid()) {
+				break;
+			}
+			const Node *hit = Object::cast_to<Node>(rr.collider);
+			// A wall, a rock or a deck over it stands off the ground's height: it still stops the stone.
+			if (Math::abs(rr.position.y - g) < 0.15f && ps->body_get_mode(rr.rid) == PhysicsServer3D::BODY_MODE_STATIC && !(hit && hit->is_in_group(SNAME("ground_buried")))) {
+				if (!found.has(rr.rid)) {
+					found.push_back(rr.rid);
+				}
+				break;
+			}
+			rp.exclude.insert(rr.rid);
+		}
+	}
+	for (const RID &g : r_state.grounds) {
+		if (!found.has(g)) {
+			ps->body_remove_collision_exception(p_body->get_rid(), g);
+		}
+	}
+	for (const RID &g : found) {
+		if (!r_state.grounds.has(g)) {
+			ps->body_add_collision_exception(p_body->get_rid(), g);
+		}
+	}
+	r_state.grounds = found;
+}
+
+// Off the mud the terrain's colliders hold it again.
+void GroundSurface3D::_loose_hold_grounds(RigidBody3D *p_body, LooseState &r_state) {
+	for (const RID &g : r_state.grounds) {
+		PhysicsServer3D::get_singleton()->body_remove_collision_exception(p_body->get_rid(), g);
+	}
+	r_state.grounds.clear();
+	r_state.grounds_frame = 0;
+}
+
 void GroundSurface3D::_loose_update(float p_delta) {
 	// Stones read back from the deposits (round 19.2), placed once the field is up: as they lay, at their depth.
 	if (!loose_pending.is_empty() && field.valid && ground_valid && is_inside_tree()) {
@@ -3182,28 +3258,11 @@ void GroundSurface3D::_loose_update(float p_delta) {
 					_loose_scour(Vector3(at.x, g0, at.z), rc, sp, c, ls, dt);
 				}
 			}
-			if (ls.ground.is_valid()) {
-				PhysicsServer3D::get_singleton()->body_remove_collision_exception(rb->get_rid(), ls.ground);
-				ls.ground = RID();
-			}
+			_loose_hold_grounds(rb, ls);
 			ls.ref = NAN;
 			continue;
 		}
-		// The terrain's collider under it (the ground's collision layers): passed through while it lies in the mud.
-		if (!ls.ground.is_valid() && rb->get_world_3d().is_valid()) {
-			if (PhysicsDirectSpaceState3D *space = rb->get_world_3d()->get_direct_space_state()) {
-				PhysicsDirectSpaceState3D::RayParameters rp;
-				rp.from = Vector3(at.x, g0 + 2.0f, at.z);
-				rp.to = Vector3(at.x, g0 - 2.0f, at.z);
-				rp.collision_mask = ground_collision_mask;
-				rp.exclude.insert(rb->get_rid());
-				PhysicsDirectSpaceState3D::RayResult rr;
-				if (space->intersect_ray(rp, rr) && rr.rid.is_valid()) {
-					ls.ground = rr.rid;
-					PhysicsServer3D::get_singleton()->body_add_collision_exception(rb->get_rid(), ls.ground);
-				}
-			}
-		}
+		_loose_pass_grounds(rb, rc, ls);
 		Vector3 v = rb->get_linear_velocity();
 		Vector2 vh(v.x, v.z);
 		const float base = g0 - c.max_dent; // the firm base under the layer
@@ -5477,6 +5536,13 @@ void GroundSurface3D::_follow(Vector3 p_center) {
 		if (Landscape3D::get_last_cliff_relief() != land_grid || Landscape3D::get_last_bank_relief() != land_bank) {
 			_update_land_normals();
 		}
+		// The heights and the cliffs' share under the patch were read with the old relief, and stay as long as the player
+		// does: cliffs turned on got no fine triangles for their ledges, and heights kept terracettes that had gone.
+		const Vector3 reliefs = _land_reliefs();
+		if (reliefs != ground_relief_of) {
+			ground_relief_of = reliefs;
+			_on_ground_edited(Rect2(Vector2(ground_origin) * ground_spacing, Vector2(ground_n, ground_n) * ground_spacing));
+		}
 	}
 	const Vector2 c = r.position + r.size * 0.5f;
 	const bool patch_moved = moved || c != center || (mesh_instance && mesh_instance->get_global_position() != Vector3(c.x, 0, c.y));
@@ -6272,6 +6338,7 @@ void GroundSurface3D::_water_sample(float p_share) {
 	if (water_row >= rows) {
 		return;
 	}
+	const WorldWaterGlance glance; // a map drawn over half a second
 	const WorldWeather *wm = _weather();
 	LocalVector<Node *> sources;
 	_water_source_nodes(sources);
@@ -6625,6 +6692,9 @@ void GroundSurface3D::_wet_publish(bool p_on) {
 	if (pmud != plant_mud_published && (on || active == this)) {
 		_set_global("ground_plant_mud", pmud, RSE::GLOBAL_VAR_TYPE_BOOL); // the path tracer: herbs let less light through
 		plant_mud_published = pmud;
+	}
+	if (on || active == this) {
+		EmptyEffectMaps::publish(SNAME("plant_mud_lies"), on, pmud);
 	}
 	// Then, with coloured deposits (a debris fan's ash and char), their block (cover; linear colour; texel 5's tag
 	// 7.5): the ground shows the deposit in the colour the flow's sheet draws it with (material.cpp

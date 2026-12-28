@@ -356,8 +356,9 @@ func _ready() -> void:
 	await _snow_roughness_tests()
 	await _shadow_budget_tests()
 	await _flicker_tests()
-	_relief_contract_tests()
+	await _relief_contract_tests()
 	print("links: %d passed, %d failed, %d skipped" % [passes, fails, skips])
+	print("LINKS_RESULT ", "PASS" if fails == 0 else "FAIL")
 	get_tree().quit(1 if fails > 0 else 0)
 
 
@@ -2737,6 +2738,8 @@ func _high_water_tests() -> void:
 	await get_tree().physics_frame
 
 func _relief_contract_tests() -> void:
+	# The landscape of the test before is only freed at the end of the frame; until then it answers for the ground.
+	await get_tree().process_frame
 	WorldContracts.clear_overrides()
 	var none: Vector2 = WorldContracts.get_ground().relief_at(Vector3(10, 0, 10))
 	var stub := GDScript.new()

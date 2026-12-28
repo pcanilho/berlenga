@@ -465,6 +465,31 @@ the two ways against each other blade for blade, with a burn, a keep-out area, s
 tiles are on their way. PERF_FEATURES counts `grass_tiles`, `grass_tiles_worker` and
 `grass_tiles_waited`.
 
+### The undergrowth's shade, kept per tile (24 Dec 2026)
+
+A tile is filled again each time the camera has come a quarter of its size nearer, with more blades on the same ground. Each
+fill asked the undergrowth field (`undergrowth_field`) for its shade on up to 33 x 33 points, and each point read some twenty
+fields of the ground map for the species' rules. Over a 1,200 frame walk through the valley 1,428 of 1,830 fills of far
+tiles, and two of three near ones, asked about a tile that had been asked about before.
+
+Unreal's landscape does not ask twice either: each landscape component bakes the density of its grass types once into grass
+data of its own (`FLandscapeComponentGrassData`), and the instances are built from that as often as the view wants them; it
+is thrown away when the ground or its layers change. Here `VegetationField3D::sward_grid()` keeps, per tile
+(`VegetationSwardGround`), how well the ground suits each species that shades the sward: what the map and the rules alone
+decide. What changes in play is asked again at every fill: the crowns' shade, root pits, the stand, burn and sand context, and
+the species' density. What is kept says what it was made for: the map and its bake (`TerrainDataMap3D::get_bake_count()`), a
+hash of the rules (`PlantSpecies::hash_site_rules()`) and the points, and is made anew when one differs. Species the ground
+suits nowhere in the tile take no room. A field keeps at most 2 million values (8 MB).
+
+The blades are the same: a walk that compared every value with a fresh one found no difference (2,223,141 points; 5,120 of 7,453 fills used what was kept).
+`tile_fill_test.gd` (case 6) compares refilled tiles with a new field's after the undergrowth's patches, slopes, density or the
+ground changed; a unit test (`test_sward_rules.h`) changes every property of PlantSpecies and wants the hash to follow
+whatever changes the suitability. That test found that a field kept the ground heights of its first bake: blades stood at the
+old heights after the ground was baked again. They are read again after each bake now.
+
+PERF_FEATURES counts `grass_shade_grids` and `grass_shade_grids_kept`; and `grass_flood_maps` and `grass_flood_maps_dry` for
+the flood marks ([water.md](water.md), "High-water marks").
+
 ### GPU grass per frame, checked again (6 Dec 2026)
 
 Asked whether to switch to Ghost of Tsushima's scheme (no stored blades, regenerated every frame). Newest sources:

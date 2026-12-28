@@ -1,0 +1,27 @@
+{{ define "main" }}
+<article class="demos dm">
+  <section class="dm-open">
+    <h1>{{ .Title }}</h1>
+    <div class="dm-cut">
+      {{ range .Params.groups }}{{ $g := . }}{{ with index .demos 0 }}
+      <a class="dm-p{{ if .play }} play{{ end }}" href="{{ .u | relURL }}">
+        <span class="dm-m" style="--x:{{ .x }}%">{{ template "dm-media" . }}</span>
+        <span class="dm-t"><b>{{ $g.n }}</b><span>{{ .t }}</span><i>{{ if .play }}Open the demo{{ else }}{{ .l }}{{ end }} <span aria-hidden="true">→</span></i></span>
+      </a>
+      {{ end }}{{ end }}
+    </div>
+  </section>
+  {{ range .Params.groups }}
+  <section class="dm-g" id="{{ .id }}">
+    <div class="dm-h"><h2>{{ .n }}</h2><p>{{ .on }}</p></div>
+    {{ range .demos }}
+    <a class="dm-d" href="{{ .u | relURL }}">
+      <span class="dm-s"><span class="dm-m" style="--x:{{ .x }}%">{{ template "dm-media" . }}</span></span>
+      <span class="dm-b"><small>{{ .tag }}</small><b>{{ .t }}</b><span>{{ .text }}</span><i>{{ .l }} <span aria-hidden="true">→</span></i></span>
+    </a>
+    {{ end }}
+  </section>
+  {{ end }}
+</article>
+{{ end }}
+{{ define "dm-media" }}{{ if .clip }}<video data-lap muted loop playsinline preload="none" poster="{{ .img | relURL }}" aria-label="{{ .alt }}"><source src="{{ .clip | relURL }}" type="video/mp4"></video>{{ else }}<img src="{{ .img | relURL }}" alt="{{ .alt }}" decoding="async">{{ end }}{{ end }}

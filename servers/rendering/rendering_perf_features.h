@@ -93,11 +93,12 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_STATE_RECORDS_WHOLE, // Of them, those that keep all four vec4s: a grass blade's whole pose and colour.
 	PERF_STATE_RECORDS_LEFT, // Those whose vertices worked it out: a buffer or a material not ready, parts of two shaders.
 	PERF_CLUSTER_JOBS,
+	PERF_CLUSTER_JOBS_GUESSED, // Of those, with a margin of a third of their mesh: vertex() moves it and no one declared how far (mesh_set_motion_bounds()).
 	PERF_CLUSTER_JOBS_TESTED, // Cluster jobs over all the frame's runs, so one tested before and after the prepass counts twice.
 	PERF_CLUSTER_JOBS_BATCHED, // Of those, in a run's one dispatch (cluster_culling_batched); the others take one each.
 	PERF_CLUSTER_PAIRS, // Every copy times its mesh's clusters, over the frame's batched runs.
 	PERF_CLUSTER_PAIRS_TESTED, // Of those, given a thread: the copies the instance cull kept. Read back, in 64s.
-	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases, and in the shadow maps.
+	PERF_PARTS_TESTED, // Mesh parts tested one by one in the camera's prepass, both phases, and in the shadow maps. Mobile: in its last counted frame.
 	PERF_PARTS_DRAWN, // Of those, drawn.
 	PERF_PARTS_UNCUT, // Drawn with their whole record, past the lists' room.
 	PERF_SHADOW_PARTS, // Parts of the records offered to the shadow views' cull.
@@ -130,6 +131,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_LEDGE_SEARCHES, // and those that searched the ground for ledges again.
 	PERF_WATER_LIGHT_SENT, // Light values (sun, sky, lamps) the water nodes set on their materials, over the run,
 	PERF_WATER_LIGHT_KEPT, // and those the materials held already.
+	PERF_WATER_GRIDS_READ, // Wave grids read back from the GPU for heights on the CPU (two for each cascade of a water).
+	PERF_WATER_BATCH_PRODUCERS, // Waters there were at each batch of height reads (WorldWater::heights_at).
+	PERF_WATER_BATCH_ASKED, // Of those, asked: the rest have no water in the batch's box.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
 	PERF_STOCHASTIC_FILTERING,
@@ -137,6 +141,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_HEIGHT_FIELD_WHOLE, // Of those, with all that stands still in it, not only what moves over a kept layer.
 	PERF_HEIGHT_FIELD_KTRIS, // Thousands of triangles sent for them, over the run.
 	PERF_SHELTER_IDLE, // Updates of RainFall3D and SnowFall3D that left theirs alone, nothing falling, over the run.
+	PERF_SNOW_FALL_ASLEEP, // Updates of SnowFall3D that ended there, no snow in the air, over the run,
+	PERF_SNOW_COVER_ASLEEP, // and of SnowCover3D that left out what only snow and ice read.
 	// Both.
 	PERF_ASYNC_GROUPS, // Pass groups run on an async compute queue, over the run.
 	PERF_ASYNC_BESIDE, // Main queue commands recorded beside them, over the run: none means no overlap.
@@ -154,6 +160,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_OBSTACLE_CELLS_MAIN, // The same in get_obstacles(), the frame waiting for them.
 	PERF_RELIEF_MOVES, // Times Landscape3D's relief map stepped.
 	PERF_RELIEF_MOVES_SPREAD, // Of those, drawn over the frames before.
+	PERF_WATER_STEPS, // Frames in which a sea or lake had a step due, summed over the bodies of water (PhysXWaterSurface3D),
+	PERF_WATER_STEPS_RESTED, // and those in which it rested, as no view saw it and nobody needed it.
 	PERF_CONTACT_MAPS, // Contact maps the waters built.
 	PERF_CONTACT_MAPS_WORKER, // Of those, on a worker.
 	PERF_CONTACT_MAPS_WAITED, // Of those, not ready when they were due: the frame waited.
@@ -177,12 +185,22 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_DRAWS_SPLIT, // Of those, drawn with both, each on its own pixels.
 	PERF_GROUND_SERVED_PERCENT, // Of the sampled ground pixels, those a baked page serves, on either renderer.
 	PERF_GROUND_PAGES_PERCENT, // Of the raster ground's sampled pixels, those drawn from a page and not by the full material.
+	PERF_WATER_SKY_BAKES, // Pictures of the sky baked and read back for the water's mirror (one for all the water under it).
 	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
 	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
 	PERF_FAR_SHELL_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_PLANT_KINDS_LOOKED, // Species of streamed plant tiles looked at for a change, over the frames (VegetationField3D).
+	PERF_PLANT_KINDS_BUILT, // Species of a tile put into the scene, or put in again with more of their plants.
 	PERF_GRASS_TILES, // Tiles of blades built, near and far (GrassField3D).
 	PERF_GRASS_TILES_WORKER, // Of those, filled on a worker.
 	PERF_GRASS_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
+	PERF_GRASS_SHADE_GRIDS, // Tiles of blades that asked the undergrowth for its shade (GrassField3D.undergrowth_field),
+	PERF_GRASS_SHADE_GRIDS_KEPT, // and those whose ground was known from an earlier fill of the tile.
+	PERF_GRASS_FLOOD_MAPS, // Maps of the last flood's mark read round the camera,
+	PERF_GRASS_FLOOD_MAPS_DRY, // and those no water had reached: nothing is made or sampled.
+	PERF_GRASS_CURRENT_READS, // Places the grass read the water at, to lie down in its current (WaterCurrentBend).
+	PERF_DOWNLOADS_LARGE, // Asynchronous downloads from the GPU of 16 KB or more, over the run,
+	PERF_DOWNLOADS_REUSED, // and those that landed in an array an earlier one had left.
 	PERF_CLOUD_BAKES, // Rounds of the clouds' shadow maps and light grid worked out on the processor, over the run,
 	PERF_CLOUD_BAKES_DRAWN, // those that drew each cloud once for the whole round (all but under a very low sun),
 	PERF_CLOUD_BAKE_US, // and the time the workers spent on them, in microseconds.
@@ -198,6 +216,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_CUTOUT_SURFACES_SKIPPED, // Of those, drawn in the colour pass without testing the cut again.
 	PERF_GATED_SURFACES, // Opaque surfaces whose shader has an effect with regions (shader_set_region_gate()).
 	PERF_GATED_SURFACES_OFF, // Of those, drawn with at least one such effect left out.
+	PERF_NORMALS_SURFACES_OFFERED, // Surfaces with a colour material (the ground) in the depth pass that writes normals.
+	PERF_NORMALS_SURFACES_COLOR, // Surfaces that the depth pass writing normals draws with their colour material (the ground from its pages).
 	PERF_CULL_RECORDS_PREPASS, // cull_records_drawn as the depth prepass had it: the colour pass draws fewer. 0: not culled again for it.
 	PERF_CULL_JOBS_RUN, // Culling jobs run for the frame, one again for each of its culls (two-phase prepass, colour pass).
 	PERF_CULL_DISPATCHES, // The dispatches that ran them: batched, a few for all.
@@ -217,10 +237,14 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_PAGES_COARSER_PERCENT, // Those the page one level coarser serves meanwhile.
 	PERF_GROUND_PAGES_BAKED, // Ground pages baked, over the run,
 	PERF_GROUND_PAGE_BURSTS, // and the frames that could bake bake_budget of them and not steady_bake_budget.
+	PERF_BUFFER_READS, // Buffers (meshes, most of them) read back from the card in the middle of a frame, over the run.
+	PERF_BUFFER_READS_ASIDE, // Of those, copied on the transfer queue: the others waited for every frame in flight.
 	PERF_SHADER_VARIANTS_COMPILED, // Since the start: shader variants compiled from source, neither baked nor cached.
 	PERF_RT_BUDGET_INSTANCES, // Instances in the ray list, for the captures' memory budget,
 	PERF_RT_BUDGET_WEIGHED, // and those it had to look into: the rest have nothing to capture, or rest anyway.
 	PERF_RT_BUDGET_WHOLE, // Frames that had to look again, into every one, over the run.
+	PERF_RT_CAGES_ASKED, // Instances asked for cage corners to capture, in the last view drawn: those the budget listed, or all of them.
+	PERF_RT_CAGES_CAPTURED, // Surfaces whose corners were captured.
 	PERF_SCREEN_READERS, // Surfaces that read the screen (water, glass) tested against the camera's depth.
 	PERF_SCREEN_READERS_DRAWN, // Of those, some pixel sees and so drawn.
 	PERF_SHADING_BARRIERS, // Barriers that wait for fragments, since the start.
@@ -241,6 +265,23 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_SHADOW_TURNS_TOTAL, // Of shadow_views_total, those of cascades drawn only every few frames.
 	PERF_SHADOW_TURNS_MASKED_TOTAL, // Of those, drawn without the casters nothing seen receives, until the next turn.
 	PERF_SHADOW_KEPT_MOVERS_TOTAL, // Kept sun cascades that drew only what moves over them, over the run.
+	PERF_RT_CAGE_JOBS_KEPT, // Plant copies on animated cages whose jobs stay on the GPU between frames.
+	PERF_RT_CAGE_JOBS_SENT, // Of those, sent again this frame: their level changed, or a neighbour's.
+	PERF_PREPASS_DRAWS, // Surfaces the camera's depth pass draws.
+	PERF_PREPASS_DRAWS_MATERIAL, // Of those, running their whole material for normals and roughness.
+	PERF_RT_MATERIAL_FEATURES, // The RT_MATERIAL_FEATURE_* bits of the last trace.
+	PERF_RT_OMM_TWO_STATE, // The hit shaders were built to read micromaps two-state on indirect rays.
+	PERF_RT_SKY_AFTER_TRACE, // The sky was drawn after the trace and composited.
+	PERF_EFFECT_MAPS, // Weather, snow and mud maps published to the materials,
+	PERF_EFFECT_MAPS_EMPTY, // and those with nothing on them, which the materials skip.
+	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
+	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
+	PERF_RT_BLENDED_INSTANCES, // Instances with a blended surface in the last acceleration structure: 0 lets the path tracer leave their code out.
+	PERF_CULL_LEVEL_DRAWS, // Indirect draws of culled MultiMeshes that draw several levels of detail in a pass, one a level,
+	PERF_CULL_LEVEL_DRAWS_JOINED, // and those of them sent in one call with their MultiMesh's others.
+	PERF_RATE_TILES, // Tiles of the picture that adaptive shading rates (rendering/vrs/mode) chose a rate for.
+	PERF_RATE_TILES_COARSE, // Of those, shaded at less than one fragment a pixel, but for the surfaces that keep full rate.
+	PERF_RATE_SHADED_PERCENT, // Fragments a hundred pixels ask for at those rates. The three are 0 where the device has none.
 	PERF_FEATURE_MAX,
 };
 
@@ -259,6 +300,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_SCREEN_READERS = 512,
 	PERF_READBACK_RT_GI = 1024,
 	PERF_READBACK_MOTION = 2048, // As PLANTS: over every moving surface.
+	PERF_READBACK_RATES = 4096,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -378,6 +420,7 @@ inline Dictionary perf_features_get() {
 		"state_records_whole",
 		"state_records_left",
 		"cluster_jobs",
+		"cluster_jobs_guessed",
 		"cluster_jobs_tested",
 		"cluster_jobs_batched",
 		"cluster_pairs",
@@ -415,6 +458,9 @@ inline Dictionary perf_features_get() {
 		"ground_ledge_searches",
 		"water_light_sent",
 		"water_light_kept",
+		"water_grids_read",
+		"water_batch_producers",
+		"water_batch_asked",
 		"sky_compute",
 		"sky_specialized",
 		"stochastic_filtering",
@@ -422,6 +468,8 @@ inline Dictionary perf_features_get() {
 		"height_field_whole",
 		"height_field_ktris",
 		"shelter_idle",
+		"snow_fall_asleep",
+		"snow_cover_asleep",
 		"async_groups",
 		"async_beside",
 		"async_early",
@@ -437,6 +485,8 @@ inline Dictionary perf_features_get() {
 		"obstacle_cells_main",
 		"relief_moves",
 		"relief_moves_spread",
+		"water_steps",
+		"water_steps_rested",
 		"contact_maps",
 		"contact_maps_worker",
 		"contact_maps_waited",
@@ -459,12 +509,22 @@ inline Dictionary perf_features_get() {
 		"ground_draws_split",
 		"ground_served_percent",
 		"ground_pages_percent",
+		"water_sky_bakes",
 		"far_shell_tiles",
 		"far_shell_tiles_worker",
 		"far_shell_tiles_waited",
+		"plant_kinds_looked",
+		"plant_kinds_built",
 		"grass_tiles",
 		"grass_tiles_worker",
 		"grass_tiles_waited",
+		"grass_shade_grids",
+		"grass_shade_grids_kept",
+		"grass_flood_maps",
+		"grass_flood_maps_dry",
+		"grass_current_reads",
+		"downloads_large",
+		"downloads_reused",
 		"cloud_bakes",
 		"cloud_bakes_drawn",
 		"cloud_bake_us",
@@ -480,6 +540,8 @@ inline Dictionary perf_features_get() {
 		"cutout_surfaces_skipped",
 		"gated_surfaces",
 		"gated_surfaces_off",
+		"normals_surfaces_offered",
+		"normals_surfaces_color",
 		"cull_records_prepass",
 		"cull_jobs_run",
 		"cull_dispatches",
@@ -499,10 +561,14 @@ inline Dictionary perf_features_get() {
 		"ground_pages_coarser_percent",
 		"ground_pages_baked_total",
 		"ground_page_bursts_total",
+		"buffer_reads",
+		"buffer_reads_aside",
 		"shader_variants_compiled",
 		"rt_budget_instances",
 		"rt_budget_weighed",
 		"rt_budget_whole",
+		"rt_cages_asked",
+		"rt_cages_captured",
 		"screen_readers",
 		"screen_readers_drawn",
 		"shading_barriers",
@@ -523,12 +589,29 @@ inline Dictionary perf_features_get() {
 		"shadow_turns_total",
 		"shadow_turns_masked_total",
 		"shadow_kept_movers_total",
+		"rt_cage_jobs_kept",
+		"rt_cage_jobs_sent",
+		"prepass_draws",
+		"prepass_draws_material",
+		"rt_material_features",
+		"rt_omm_two_state",
+		"rt_sky_after_trace",
+		"effect_maps",
+		"effect_maps_empty",
+		"rt_capture_draws",
+		"rt_capture_calls",
+		"rt_blended_instances",
+		"cull_level_draws",
+		"cull_level_draws_joined",
+		"rate_tiles",
+		"rate_tiles_coarse",
+		"rate_shaded_percent",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS | PERF_READBACK_RT_GI | PERF_READBACK_MOTION, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS | PERF_READBACK_RT_GI | PERF_READBACK_MOTION | PERF_READBACK_RATES, std::memory_order_relaxed);
 	return counters;
 }

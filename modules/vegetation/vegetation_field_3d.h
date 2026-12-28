@@ -25,10 +25,10 @@
 #include "vegetation_holes.h"
 #include "vegetation_obstacles.h"
 #include "vegetation_paths.h"
-#include "modules/world/streaming_source_3d.h"
-#include "modules/world/world_exclusion_3d.h"
+#include "vegetation_sward.h"
 
 #include "core/object/worker_thread_pool.h"
+#include "core/os/condition_variable.h"
 #include "core/os/rw_lock.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
@@ -36,6 +36,9 @@
 #include "scene/3d/node_3d.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
+
+#include "modules/world/streaming_source_3d.h"
+#include "modules/world/world_exclusion_3d.h"
 
 class MultiMesh;
 class MultiMeshInstance3D;
@@ -151,7 +154,7 @@ private:
 	Rect2 biome_map_rect;
 	int biome_channel = -1;
 	PackedVector4Array obstacles;
-	VegetationObstacles obstacle_grid;
+	VegetationObstacles obstacle_grid; // obstacles, and the rock_field's stones fetched so far (its rocks, set under rock_lock).
 	// A RockField3D whose stones the plants keep out of, fetched round each tile as it is placed (get_obstacles), in
 	// place of (or as well as) the obstacles array: no world-wide list of every stone.
 	NodePath rock_field;
@@ -162,9 +165,7 @@ private:
 	bool flower_drifts = true;
 	float rock_obstacle_min = 0.25f; // The smallest stone (its size) the plants keep out of.
 	float rock_footprint_max = 32.0f; // The widest stone footprint expected: tiles fetch rocks this far past their reach.
-	VegetationRockCache rock_cache;
-	VegetationObstacles rock_grid; // obstacles and every fetched stone, for get_litter_drift_at (under rock_lock).
-	mutable RWLock rock_lock;
+	mutable RWLock rock_lock; // obstacle_grid, which get_litter_drift_at reads on any thread.
 	Object *_get_rock_field() const;
 	Array paths; // Worn paths (VegetationPaths): Dictionaries of points, width, passes a year.
 	VegetationPaths path_grid; // paths and the world's game trails.
@@ -238,7 +239,8 @@ private:
 		float reach = 0.0f; // Streaming: where its thinned tail ends (range times far_reach); otherwise the range.
 		LocalVector<Ref<Mesh>> meshes;
 		LocalVector<Ref<Mesh>> near_meshes;
-		// Whether its first mesh is over HEAVY_TRIANGLES, counted once a frame (_heavy_cell() asks for every tile).
+		// Whether its first mesh is over HEAVY_TRIANGLES, counted every HEAVY_COUNT_FRAMES (_heavy_cell()): a tree of
+		// many parts takes longer to count than all the tiles to look over, and changes with the season at most.
 		mutable bool heavy = false;
 		mutable uint64_t heavy_frame = UINT64_MAX;
 		Pattern pattern;
@@ -259,6 +261,7 @@ private:
 		LocalVector<PackedFloat32Array> deadwood_pits; // Per variant: the root pit (tree_root_pit: centre, radius, depth in mesh space) of an uprooted tree; empty if none.
 		float deadwood_reach = 0.0f; // How far its logs reach from the plant's origin (times its largest scale); 0: not deadwood.
 		LocalVector<PackedFloat32Array> root_stones; // Per variant: the stone its roots grow over (tree_root_stone: centre, half extents in mesh space); empty if none.
+		bool canopy_after = false; // A later species adds crowns, logs or root stones, which leaf drifts are read from.
 		float stone_reach = 0.0f; // How far a root stone reaches from the plant's origin (times its largest scale); 0: none.
 		float frontal = 0.0f; // m2 a plant shows the wind at scale 1 (PlantSpecies.wind_frontal_area).
 		bool wind_flag = false; // Meta "wind_flag": +X turned down the prevailing wind (flagged trees, krummholz).
@@ -268,6 +271,7 @@ private:
 		float fall_water = 0.0f; // Meta "fall_to_water": that share turned +X toward the water (beaver-felled stems, trees.md 5au).
 		float far_hull_range = 0.0f; // Meta "far_hull_range" (trees, trees.md 9b): past it each variant's mesh meta tree_far_hull is drawn instead.
 		float far_top = 0.0f; // Trees (far_widen): the first mesh's top, for the skyline test (trees.md 9c).
+		bool density_scaled = false; // Thinned by the quality levels (PlantSpecies.density_scaling).
 		bool far_widen = false; // Meta "far_widen" (trees, trees.md 9a): the far tail's survivors widened in their transforms per tile.
 		float clone_scale = 0.0f; // Meta "clone_scale" (m; aspen, trees.md 5bf): one variant per clone, clones as jittered cells this wide.
 		bool bare_cover = false; // A plant of the cover (herb, grass, shrub; not a tree, not a bare-ground species): none on the climate's bare soil.
@@ -489,6 +493,51 @@ private:
 	static constexpr float EDGE_CLOSED = 0.35f; // Canopy species' summed density times suitability that counts as forest.
 	Rect2 _update_stand(PlaceSetup &r_setup, const Rect2 &p_area) const;
 	// p_rocks: the rocks round these tiles (a rock_field's), read in place of p_setup.obstacles.
+	// The top edge of a steep drop near a point (_bank_edge()).
+	struct BankEdge {
+		float drop = 0.0f;
+		Vector2 dir;
+		float ahead = 0.0f;
+		float face = 0.0f;
+	};
+	// What one species leaves to the later ones on one tile of ground, each with the pattern point it came from.
+	struct GroundTile {
+		struct Plant {
+			Vector2 from;
+			Placed placed;
+		};
+		struct Tree {
+			Vector2 from;
+			Crown crown;
+		};
+		struct Wood {
+			Vector2 from;
+			Deadwood wood;
+		};
+		LocalVector<Plant> plants;
+		LocalVector<Tree> trees;
+		LocalVector<Wood> wood;
+		bool is_empty() const { return plants.is_empty() && trees.is_empty() && wood.is_empty(); }
+	};
+	// The ground streamed tiles are placed over, shared by their jobs: a species' plants on a tile of it are the same
+	// whichever job places them, so each is placed once (docs/ideas/vegetation-lod-streaming.md, "Shared ground").
+	struct StreamGround {
+		struct Species {
+			BinaryMutex mutex;
+			ConditionVariable placed; // A tile claimed by one job is in.
+			HashMap<Vector2i, GroundTile *> tiles; // nullptr: a job is placing it. Its plants never change once in.
+			HashMap<Vector2, BankEdge> banks; // RULE_BANK_EDGE at a point: over 300 height reads each.
+		};
+		LocalVector<Species *> species;
+		GroundTile bare; // Every tile with nothing on it.
+		SafeNumeric<uint64_t> placed_count; // get_stream_ground_stats()
+		SafeNumeric<uint64_t> shared_count;
+		SafeNumeric<uint64_t> alone_count;
+		void erase(Species &r_species, const Vector2i &p_tile);
+		bool claim(int p_species, const Vector2i &p_tile);
+		StreamGround(uint32_t p_species);
+		~StreamGround();
+	};
 	// What one species of _place() leaves to the next, so a placement can stop between species and go on (_place_run()).
 	struct PlaceRun {
 		bool started = false;
@@ -505,13 +554,28 @@ private:
 		LocalVector<Deadwood> local_deadwood;
 		HashMap<Vector2i, LocalVector<int>> local_deadwood_grid;
 		HashMap<Vector2i, float> drift_cache;
+		// next_species' halo where its ground is shared: each tile's plants, and those that are this run's own (cut off by its reach).
+		StreamGround *ground = nullptr;
+		int halo_species = -1; // The species the next three are of.
+		bool halo_in = false; // Every tile of it round the run's own is in: they are taken, and its own placed, in rows.
+		LocalVector<const GroundTile *> halo_tiles;
+		LocalVector<GroundTile *> own_tiles;
+		void free_own_tiles();
+		~PlaceRun() { free_own_tiles(); }
 	};
+	// The next tile of a shared halo for this run to place, claimed for all when r_claimed; -1: every tile is in.
+	static int _ground_next(PlaceRun &r_run, int p_species, const Rect2i &p_halo_tiles, const Rect2i &p_core, const Rect2 &p_reach, float p_tile_size, bool &r_claimed);
+	static void _ground_store(PlaceRun &r_run, int p_species, const Vector2i &p_tile, int p_index, bool p_claimed, GroundTile *p_ground);
+	static BankEdge _ground_bank(StreamGround *p_ground, int p_species, const TerrainDataMap3D *p_map, const Vector2 &p_xz, bool p_face);
+	bool _ground_shared(const PlaceSetup &p_setup, int p_species) const;
 	void _place(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks = nullptr) const;
 	bool _place_run(const PlaceSetup &p_setup, const Rect2i &p_tiles, bool p_halo, LocalVector<TileOut> &r_tiles, const VegetationObstacles *p_rocks, PlaceRun &r_run, uint64_t p_deadline_usec) const;
 	// Main thread: the rock_field's stones (and the obstacles array's) within reach of placements in p_core, into
 	// r_grid. False without a rock_field.
+	Ref<VegetationRocks> _rock_store(Object *p_rocks);
 	bool _rocks_ready(const PlaceSetup &p_setup, const Rect2 &p_core); // Whether _rocks_for() answers without the frame waiting.
-	bool _rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, VegetationObstacles &r_grid);
+	// p_share: the store itself, for a caller that places here and now; else a copy of the stones near, for a worker.
+	bool _rocks_for(const PlaceSetup &p_setup, const Rect2 &p_core, bool p_share, VegetationObstacles &r_grid);
 	// Draw blocks (raster): a streamed tile's records join one MultiMesh per species, variant and form for a block of
 	// draw_block_size metres, which the GPU culls, LODs and fades per record (docs/ideas/gpu-driven-plants.md,
 	// "Draw blocks"). r_blocks takes the tile's share (none passed: cells as before).
@@ -586,7 +650,7 @@ private:
 	MultiMeshInstance3D *_draw_block_node(const PlaceSetup &p_setup, const Vector4i &p_key, const Ref<Mesh> &p_draw_mesh, float p_span, const LocalVector<Transform3D> &p_xforms, const LocalVector<Color> &p_customs, const String &p_suffix);
 	bool _tree_blocks(const PlaceSpecies &p_species, const Ref<Mesh> &p_mesh) const; // Drawn per tree in blocks (heavy meshes, near swaps, crown hulls).
 	bool _hull_drawn(const PlaceSpecies &p_species, const Ref<Mesh> &p_mesh, float p_span) const;
-	void _draw_blocks_split(); // populate()'s blocks as a cell per member, while path traced.
+	void _draw_blocks_split(); // populate()'s blocks as a cell per member, while rays trace them (_rays_traced()).
 	// The block's slotted MultiMesh rebuilt with every member: each one's range with room to grow, spare after.
 	void _draw_block_build_slotted(const PlaceSetup &p_setup, DrawBlock &r_blk, const Vector4i &p_key, float p_span);
 	// A member written into a free range of the block's MultiMesh; false when none fits.
@@ -608,9 +672,11 @@ private:
 	void _draw_blocks_clear();
 	void _draw_block_node_added(MultiMeshInstance3D *p_node, int p_pass, const Ref<Mesh> &p_draw_mesh);
 	void _draw_block_node_free(MultiMeshInstance3D *p_node);
-	void _draw_blocks_recommit(); // Path tracing switched: every streamed tile's records back to cells, or into blocks.
+	void _draw_blocks_recommit(); // Path tracing or ray traced GI switched: every streamed tile's records back to cells, or into blocks.
 	Vector3 stream_eye; // The stream centre when tiles were last committed (skyline trees, trees.md 9c).
 	bool stream_eye_valid = false;
+	float quality_density = 1.0f; // rendering/vegetation/undergrowth_density as last applied
+	void _follow_quality_density();
 	// p_edge_hides: past the map's edge nothing is known, so a line that leaves the map before the ground rises over it
 	// counts as hidden (the far band, whose trees reach the map's edge).
 	static bool _on_skyline(const TerrainDataMap3D *p_map, const Vector3 &p_eye, const Vector3 &p_top, bool p_edge_hides = false);
@@ -939,14 +1005,22 @@ private:
 	float stream_radius = 200.0f;
 	float stream_budget_msec = 2.0f;
 	float stream_maps_radius = 96.0f;
+	struct TileSpecies { // One species in a tile. Side by side, as every tile's are looked over each frame.
+		int species = 0;
+		bool committed = false;
+		float keep = 1.0f; // The share of its plants (by rank) the tile's cells hold.
+		float density = 1.0f; // The undergrowth share (quality_density) its cells were built at.
+		float cell = 0.0f; // The heavy-mesh cell size its cells were cut at (0: not heavy).
+		Vector3 eye; // The stream centre its skyline trees were judged from (trees.md 9c).
+		LocalVector<MultiMeshInstance3D *> nodes;
+		LocalVector<BlockRef> blocks; // Its records in draw blocks.
+	};
 	struct StreamTile {
 		TileOut out;
-		LocalVector<LocalVector<MultiMeshInstance3D *>> nodes; // Per species.
-		LocalVector<LocalVector<BlockRef>> blocks; // Per species: its records in draw blocks.
-		LocalVector<bool> committed;
-		LocalVector<float> committed_keep; // Per species: the share of its plants (by rank) the tile's cells hold.
-		LocalVector<Vector3> committed_eye; // Per species: the stream centre its skyline trees were judged from (trees.md 9c).
-		LocalVector<float> committed_cell; // Per species: the heavy-mesh cell size its cells were cut at (0: not heavy).
+		// The species with plants here, and those with crowns (_streamed_draws() asks for them wherever the tile is in
+		// their reach): some 15 of a biome's 130. The others have nothing to add, thin out or free.
+		LocalVector<TileSpecies> held;
+		bool shows(int p_species) const;
 		bool stale = false; // Placed before the ground (holes) or burn ages changed: its replacement is on the way.
 		bool preview = false; // Placed at the edit preview's density: placed again in full once the edit stops.
 		uint64_t flood_key = 0; // The flood marks over it when placed (_flood_key), for species that read them.
@@ -958,16 +1032,35 @@ private:
 		VegetationObstacles rocks; // The rock_field's stones round the tile (own_rocks), fetched before it starts.
 		bool own_rocks = false;
 		LocalVector<TileOut> out;
-		PlaceRun run; // Where the placement stopped between slices.
-		Mutex mutex; // Guards task and prev_task.
-		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID; // The slice the main thread waits for last.
-		WorkerThreadPool::TaskID prev_task = WorkerThreadPool::INVALID_TASK_ID; // The slice that queued it, waited for by it.
-		SafeFlag done;
-		SafeFlag cancel;
+		PlaceRun *run = nullptr; // Where the placement stopped between slices; made and freed on the workers.
+		StreamGround *ground = nullptr; // stream_ground when queued.
+		real_t order = 0.0; // _stream_order(), kept up to date while the job waits in stream_queue.
+		SafeFlag done; // No worker touches the job any more.
+		SafeFlag cancel; // Its tiles are no longer wanted: `out` is not whole.
+	};
+	// A worker's turns at the jobs: each takes the nearest waiting job, runs one slice of it and queues the next turn.
+	struct StreamRunner {
+		VegetationField3D *field = nullptr;
+		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID; // The turn queued last.
+		WorkerThreadPool::TaskID prev_task = WorkerThreadPool::INVALID_TASK_ID; // The turn that queued it, waited for by it.
+		bool ended = false;
 	};
 	static constexpr int STREAM_BLOCK_MAX = 4; // A job's tiles, each way.
 	static constexpr uint64_t STREAM_SLICE_USEC = 4000; // A tile job's slice (whole halo tiles: one can run longer).
-	void _stream_job_finish(StreamJob *p_job, bool p_cancel);
+	Mutex stream_queue_mutex; // Guards stream_queue, every job's order and every runner.
+	LocalVector<StreamJob *> stream_queue; // Jobs no worker is at.
+	LocalVector<StreamRunner *> stream_runners;
+	static void _stream_run(void *p_runner);
+	void _stream_runners_start();
+	void _stream_runners_reap(bool p_wait);
+	void _stream_job_cancel(StreamJob *p_job);
+	StreamGround *stream_ground = nullptr; // What new jobs share; replaced when the setup or the ground under it changes.
+	LocalVector<StreamGround *> stream_ground_old; // Replaced ones that jobs still read.
+	uint32_t stream_ground_trim = 0; // The species _stream_ground_trim() looks at next; past the last: at rest.
+	Vector2 stream_ground_trim_at; // Where the centre was when it last began.
+	static constexpr float STREAM_GROUND_TRIM = 32.0f; // How far the centre moves before it begins again (m).
+	void _stream_ground_reset();
+	void _stream_ground_trim(const Vector2 &p_centre);
 	HashMap<Vector2i, StreamTile *> stream_tiles;
 	LocalVector<StreamJob *> stream_jobs;
 	PlaceSetup stream_setup;
@@ -998,11 +1091,10 @@ private:
 	};
 	StreamMapsJob *stream_maps_job = nullptr;
 	LocalVector<StreamTile *> stream_graveyard; // Freed tiles the maps job may still read.
-	static void _stream_job(void *p_job);
 	static void _stream_maps_job(void *p_job);
 	void _stream_maps_finish();
 	void _stream_update(double p_delta);
-	void _stream_free_species(StreamTile *p_tile, int p_species);
+	void _stream_free_species(TileSpecies &r_held);
 	void _stream_clear();
 	void _stream_publish(const Vector2 &p_centre);
 	Vector3 _stream_centre() const;
@@ -1013,6 +1105,11 @@ private:
 	// The order a tile is placed or committed in, lower first: the best priority of the views reaching it, then the
 	// share of that view's reach; past every reach (kept by the hysteresis), after them by margin.
 	real_t _stream_order(const Rect2 &p_rect) const;
+	void _stream_read_ahead();
+	Vector2 stream_ahead; // Where the viewing camera looks, flat; zero: no direction counts.
+	real_t stream_ahead_angle = Math::PI; // Half its angle of view, with a margin.
+	bool _stream_behind(const Rect2 &p_rect) const;
+	Vector2 stream_ahead_from;
 	Vector3 _stream_nearest_eye(const Rect2 &p_rect) const;
 	LocalVector<MultiMeshInstance3D *> generated;
 	// Far cells drawing impostors (PlantGenerator.make_impostor): raster only, so under path
@@ -1053,6 +1150,7 @@ private:
 	// Species whose mesh has more triangles than this are drawn in cells of HEAVY_CELL metres near the camera, so
 	// each cell picks its own mesh LOD, coarser with the tile's distance (_heavy_cell(); _commit_species()).
 	static constexpr int64_t HEAVY_TRIANGLES = 50000;
+	static constexpr uint64_t HEAVY_COUNT_FRAMES = 64;
 	static constexpr float HEAVY_CELL = 16.0f;
 	float _heavy_cell(const PlaceSpecies &p_species, const Vector2i &p_tile, float p_tile_size) const;
 	void _lazy_near_drop(MultiMeshInstance3D *p_far);
@@ -1119,6 +1217,7 @@ private:
 	Rect2 stand_dirty;
 	void _follow_stand(double p_delta);
 	bool _path_traced() const;
+	bool _rays_traced() const; // Path traced, or raster under the ray traced GI tier.
 	void _update_impostors(bool p_traced);
 	LocalVector<LocalVector<Vector3>> placements; // Per species, world positions.
 	// Live-view match of the far plant colour (far_match_view; vegetation_far_match.cpp): plants
@@ -1232,7 +1331,7 @@ public:
 	bool is_climate_bare() const { return climate_bare; }
 	void set_rock_footprint_max(float p_radius);
 	float get_rock_footprint_max() const { return rock_footprint_max; }
-	int get_rock_chunk_count() const { return rock_cache.chunks.size(); }
+	int get_rock_chunk_count() const { return obstacle_grid.rocks.is_valid() ? obstacle_grid.rocks->get_chunk_count() : 0; }
 	void set_stone_tops(const PackedVector4Array &p_tops);
 	PackedVector4Array get_stone_tops() const { return stone_tops; }
 	void set_stone_top_normals(const PackedVector3Array &p_normals);
@@ -1353,6 +1452,8 @@ public:
 	void set_stream_maps_radius(float p_radius) { stream_maps_radius = MAX(p_radius, 8.0f); }
 	float get_stream_maps_radius() const { return stream_maps_radius; }
 	int get_stream_tile_count() const { return stream_tiles.size(); }
+	TypedArray<Vector2i> get_stream_tiles() const;
+	Dictionary get_stream_ground_stats() const;
 	bool is_stream_idle() const { return stream_idle; }
 	void set_still_shot(bool p_enabled) {
 		still_shot = p_enabled;
@@ -1401,6 +1502,15 @@ public:
 	};
 	void sward_begin(SwardRead &r_read) const;
 	float sward_at(const Vector3 &p_global_position, Color *r_litter, const SwardRead *p_read = nullptr) const;
+	// sward_at()'s shade on a grid of p_side x p_side points p_step apart from p_origin on (x first, then z). r_ground
+	// keeps what does not change between two calls for the same points: true if it was used, false if it was made. Main
+	// thread.
+	bool sward_grid(const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade, VegetationSwardGround &r_ground) const;
+
+private:
+	float _sward_point(const TerrainDataMap3D *p_map, const VegetationField3D *p_other, const Vector3 &p_pos, Color *r_litter, const SwardRead &p_read, const VegetationSwardGround *p_ground, uint32_t p_point) const;
+
+public:
 	float get_conifer_at(const Vector3 &p_global_position) const;
 	// Leaf fall from the placed crowns, 0 to 1, with a drift past their edges (PlantSpecies.RULE_LITTER).
 	static constexpr float LITTER_SPREAD = 6.0f; // Metres: the drift's e-folding distance past a crown's edge.

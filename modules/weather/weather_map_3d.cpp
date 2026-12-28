@@ -32,6 +32,7 @@
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/light_3d.h"
 #include "scene/3d/visual_instance_3d.h"
+#include "scene/resources/empty_effect_maps.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/viewport.h"
 #include "scene/main/window.h"
@@ -1664,6 +1665,8 @@ void WeatherMap3D::_upload_row(uint32_t p_row, UploadPass *p_pass) {
 	uint16_t *w = p_pass->wind;
 	uint16_t *s = p_pass->state;
 	uint16_t *fp = p_pass->frost;
+	bool any_wet = false;
+	bool any_frost = false;
 	for (int i = int(p_row) * n; i < int(p_row + 1) * n; i++) {
 		// The night's drainage wind in the shaders' wind (taken as the 10 m wind they scale down to the plants): its
 		// speed at 2 m over the open log law's share there.
@@ -1689,6 +1692,14 @@ void WeatherMap3D::_upload_row(uint32_t p_row, UploadPass *p_pass) {
 		const bool rimed = rime && cell_rime_x.size() == n * n && cell_rime_z.size() == n * n;
 		fp[i * 4 + 2] = Math::make_half_float(rimed ? cell_rime_x[i] : 0.0f);
 		fp[i * 4 + 3] = Math::make_half_float(rimed ? cell_rime_z[i] : 0.0f);
+		any_wet = any_wet || s[i * 4 + 1] != 0;
+		any_frost = any_frost || ((fp[i * 4 + 0] | fp[i * 4 + 2] | fp[i * 4 + 3]) & 0x7fff) != 0; // rime melts to -0 as well
+	}
+	if (any_wet) {
+		p_pass->wet.store(true, std::memory_order_relaxed);
+	}
+	if (any_frost) {
+		p_pass->frosted.store(true, std::memory_order_relaxed);
 	}
 }
 
@@ -1712,6 +1723,8 @@ void WeatherMap3D::_upload() {
 		// About 2 ms of half-float packing a weather update on the main thread before: rows on the worker pool.
 		WorkerThreadPool::GroupID task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &WeatherMap3D::_upload_row, &up, n, -1, true, String("WeatherMap3D upload"));
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(task);
+		wet_lies = up.wet.load();
+		frost_lies = up.frosted.load();
 		wind_image->set_data(n, n, false, Image::FORMAT_RGBAH, wd);
 		state_image->set_data(n, n, false, Image::FORMAT_RGBAH, sd);
 		frost_image->set_data(n, n, false, Image::FORMAT_RGBAH, fd);
@@ -1769,6 +1782,8 @@ void WeatherMap3D::_publish_globals() {
 		_set_global("weather_gusts", gust_texture->get_rid(), RSE::GLOBAL_VAR_TYPE_SAMPLER2D);
 	}
 	_set_global("weather_map_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y), RSE::GLOBAL_VAR_TYPE_VEC4);
+	EmptyEffectMaps::publish(SNAME("weather_wet_lies"), true, wet_lies);
+	EmptyEffectMaps::publish(SNAME("weather_frost_lies"), true, frost_lies);
 	_set_global("weather_wind_info", Vector4(cur_wind_direction.x, cur_wind_direction.y, gust_sigma_scale, z0), RSE::GLOBAL_VAR_TYPE_VEC4);
 	_set_global("weather_ground_height", ground_height, RSE::GLOBAL_VAR_TYPE_FLOAT);
 	climate_published = Vector4();
@@ -2078,6 +2093,7 @@ void WeatherMap3D::_notification(int p_what) {
 					RenderingServer::get_singleton()->global_shader_parameter_set(name, Vector4());
 				}
 				published_rects.clear();
+				_forget_lies(false);
 				if (publish_shader_globals && wind_texture.is_valid()) { // published with the maps (_publish_globals)
 					RenderingServer::get_singleton()->global_shader_parameter_set("weather_climate", Vector4());
 					RenderingServer::get_singleton()->global_shader_parameter_set("weather_climate_july", Vector4());
@@ -2166,19 +2182,8 @@ void WeatherMap3D::_notification(int p_what) {
 			}
 			WEATHER_TIMED("step_cover_map", _step_cover_map());
 			WEATHER_TIMED("apply_near_ground", _apply_near_ground(float(dt)));
-			sky_vis_timer += dt;
-			haze_due += float(dt);
-			if (drawn_next) {
-				WEATHER_TIMED("apply_haze", _apply_haze());
-				// Before the others: it moves the sky's clouds to this step, and they copy them from the sky.
-				WEATHER_TIMED("update_sky_reprojection_layer", _update_sky_reprojection_layer());
-				WEATHER_TIMED("update_shafts", _update_shafts());
-				WEATHER_TIMED("update_sky_view_table", _update_sky_view_table());
-				WEATHER_TIMED("update_cloud_cell_mask", _update_cloud_cell_mask());
-				WEATHER_TIMED("update_cloud_sky_vis", _update_cloud_sky_vis());
-			}
-			WEATHER_TIMED("update_contact", _update_contact(wdt));
-			WEATHER_TIMED("tracks_step", _tracks_step(float(dt)));
+			// Before what is baked from the sky's clouds below (the cells' mask and table, the sky's visibility): it moves them on
+			// in their evolution. After them, the sky was drawn with a table of the step before in that frame, a few times a second.
 			if (update_clock >= period) {
 				WEATHER_TIMED("update_cells", _update_cells(update_accum));
 				update_accum = 0.0;
@@ -2191,6 +2196,23 @@ void WeatherMap3D::_notification(int p_what) {
 				gust_texture->update(gust_image);
 				WEATHER_TIMED("publish_globals", _publish_globals());
 			}
+			sky_vis_timer += dt;
+			haze_due += float(dt);
+			if (drawn_next) {
+				WEATHER_TIMED("apply_haze", _apply_haze());
+				// Before the others: it moves the sky's clouds to this step, and they copy them from the sky.
+				WEATHER_TIMED("update_sky_reprojection_layer", _update_sky_reprojection_layer());
+				WEATHER_TIMED("update_shafts", _update_shafts());
+				WEATHER_TIMED("update_sky_view_table", _update_sky_view_table());
+				WEATHER_TIMED("update_cloud_cell_mask", _update_cloud_cell_mask());
+				WEATHER_TIMED("update_cloud_sky_vis", _update_cloud_sky_vis());
+				Ref<WeatherSkyMaterial> sky = WeatherSkyMaterial::find_for(this);
+				if (sky.is_valid()) {
+					sky->release_replaced_textures(); // the copies of its parameters above were the last to read them
+				}
+			}
+			WEATHER_TIMED("update_contact", _update_contact(wdt));
+			WEATHER_TIMED("tracks_step", _tracks_step(float(dt)));
 		} break;
 	}
 }
@@ -3957,6 +3979,7 @@ void WeatherMap3D::_update_lake_effect(float p_dt) {
 		le.begin_water(center);
 	}
 	if (le.is_sampling()) {
+		const WorldWaterGlance glance;
 		const WorldWater *water = WorldContracts::water();
 		const int n = le.resolution;
 		const int rows = MAX(1, 2048 / n);
@@ -4585,6 +4608,7 @@ void WeatherMap3D::set_contact_wetness_enabled(bool p_enabled) {
 	contact_wetness_enabled = p_enabled;
 	if (!p_enabled && contact_global_added) {
 		_set_global("weather_contact_rect", Vector4(), RSE::GLOBAL_VAR_TYPE_VEC4);
+		EmptyEffectMaps::publish(SNAME("weather_contact_lies"), false, true);
 	}
 }
 
@@ -4677,12 +4701,22 @@ void WeatherMap3D::_update_contact(double p_weather_dt) {
 	}
 	const Rect2 r = contact.rect();
 	_set_global("weather_contact_rect", Vector4(r.position.x, r.position.y, r.size.x, r.size.y), RSE::GLOBAL_VAR_TYPE_VEC4);
+	EmptyEffectMaps::publish(SNAME("weather_contact_lies"), true, !contact.is_dry());
+}
+
+// The maps are gone, or stay as published while nobody says any more whether they are empty.
+void WeatherMap3D::_forget_lies(bool p_published) {
+	for (const StringName &name : { SNAME("weather_wet_lies"), SNAME("weather_frost_lies"), SNAME("weather_rain_lies"), SNAME("weather_contact_lies"), SNAME("weather_spray_lies") }) {
+		EmptyEffectMaps::publish(name, p_published, true);
+	}
 }
 
 void WeatherMap3D::set_publish_shader_globals(bool p_enabled) {
 	publish_shader_globals = p_enabled;
 	if (p_enabled) {
 		_publish_globals();
+	} else if (active == this) {
+		_forget_lies(true);
 	}
 }
 
@@ -5086,7 +5120,9 @@ WeatherClouds::State WeatherMap3D::_cloud_state() const {
 		o[2] = s.radius;
 		o[3] = s.cloud_cover * env;
 		st.storm_id[st.storm_count - 1] = s.id;
-		st.storm_base[st.storm_count - 1] = s.cloud_base;
+		// Its base takes over from the map's in its first quarter: at once, every cloud within four radii jumped to it
+		// when it was born, and back when it was gone.
+		st.storm_base[st.storm_count - 1] = s.cloud_base > 0.0f ? Math::lerp(st.base_height, s.cloud_base, Math::smoothstep(0.0f, 0.25f, env)) : 0.0f;
 		st.storm_rain[st.storm_count - 1] = s.rain_rate * env;
 		st.storm_outflow[st.storm_count - 1] = s.fire ? 0.0f : s.outflow;
 		st.storm_deep[st.storm_count - 1] = s.deep;
@@ -6112,6 +6148,12 @@ void WeatherMap3D::CoverMapBake::row(uint32_t p_row, void *) {
 	}
 	const size_t row_bytes = n * 2 * sizeof(float);
 	memcpy(bytes_w + p_row * row_bytes, data_w + p_row * n * 2, row_bytes);
+	if (rows_left.decrement() == 0) {
+		// A new texture each time: its 8 MB go up from this thread, on the transfer queue. Writing them into one that
+		// exists is the main thread's work, a few milliseconds of one frame (texture_update()).
+		texture = ImageTexture::create_from_image(Image::create_from_data(n, n, false, Image::FORMAT_RGF, bytes));
+		bytes = Vector<uint8_t>();
+	}
 }
 
 // p_ahead: for the sky's evolve a lead from now, while it reads the pair it has. Such a bake has seconds, so it runs on one
@@ -6137,6 +6179,7 @@ void WeatherMap3D::_start_cover_map_bake(float p_evolve, bool p_ahead) {
 	cb.data_w = cb.data.ptrw();
 	cb.bytes.resize_uninitialized(n * n * 2 * sizeof(float));
 	cb.bytes_w = cb.bytes.ptrw();
+	cb.rows_left.set(n);
 	cover_map_baking = CoverMap();
 	cover_map_baking.corner_u = cb.corner_u;
 	cover_map_baking.corner_v = cb.corner_v;
@@ -6152,23 +6195,16 @@ void WeatherMap3D::_finish_cover_map_bake(bool p_discard) {
 	}
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(cover_map_task);
 	cover_map_task = WorkerThreadPool::INVALID_TASK_ID;
-	if (p_discard) {
-		return;
-	}
-	print_verbose(vformat("Cloud cover map: %.1f ms, %d workers ahead of the sky, texture %s.", (OS::get_singleton()->get_ticks_usec() - cover_map_begun) / 1000.0, cover_map_workers, cover_map_spare.is_valid() ? "kept" : "new"));
-	const int n = kCoverMapResolution;
-	// Handed over, not copied: 8 MB each. The next bake makes its own, and its worker is the first to touch them.
-	const Ref<Image> image = Image::create_from_data(n, n, false, Image::FORMAT_RGF, cover_map_bake->bytes);
-	cover_map_bake->bytes = Vector<uint8_t>();
+	// Taken, so that the next bake makes its own, and its worker is the first to touch them.
+	cover_map_baking.texture = cover_map_bake->texture;
+	cover_map_bake->texture.unref();
 	cover_map_baking.data = cover_map_bake->data;
 	cover_map_bake->data = Vector<float>();
-	if (cover_map_spare.is_valid()) {
-		cover_map_baking.texture = cover_map_spare;
-		cover_map_spare.unref();
-		cover_map_baking.texture->update(image);
-	} else {
-		cover_map_baking.texture = ImageTexture::create_from_image(image);
+	if (p_discard) {
+		cover_map_baking = CoverMap();
+		return;
 	}
+	print_verbose(vformat("Cloud cover map: %.1f ms, %d workers ahead of the sky.", (OS::get_singleton()->get_ticks_usec() - cover_map_begun) / 1000.0, cover_map_workers));
 	cover_map_baking.valid = true;
 	cover_map_pending = cover_map_baking;
 }
@@ -6204,7 +6240,6 @@ void WeatherMap3D::_step_cover_map() {
 	CoverMap &m0 = cover_maps[0];
 	CoverMap &m1 = cover_maps[1];
 	if (cover_map_pending.valid && (still || !m1.valid || e >= m1.evolve)) {
-		cover_map_retired[0] = m0.texture;
 		m0 = still ? cover_map_pending : m1;
 		m1 = cover_map_pending;
 		cover_map_pending = CoverMap();
@@ -6229,8 +6264,6 @@ void WeatherMap3D::_step_cover_map() {
 	// fallback noises drawing meanwhile.
 	const bool jumped = m1.valid && ((m0.valid && e < m0.evolve) || e > m1.evolve + 2.0f * lead);
 	if (!m1.valid || m1.scales != scales || jumped) {
-		cover_map_retired[0] = m0.texture;
-		cover_map_retired[1] = m1.texture;
 		m0 = CoverMap();
 		m1 = CoverMap();
 		cover_map_pending = CoverMap();
@@ -6265,13 +6298,6 @@ void WeatherMap3D::_apply_cover_map(const Ref<WeatherSkyMaterial> &p_sky) {
 		cover_map_applied = true;
 	} else {
 		p_sky->set_cloud_cover_map(Ref<Texture2D>(), Vector4(), Ref<Texture2D>(), Vector4(), size, 0.0f);
-	}
-	for (Ref<ImageTexture> &retired : cover_map_retired) {
-		// Frozen clouds have one map in both places: it is still read.
-		if (retired.is_valid() && retired != a.texture && retired != b.texture && cover_map_spare.is_null()) {
-			cover_map_spare = retired;
-		}
-		retired.unref();
 	}
 }
 

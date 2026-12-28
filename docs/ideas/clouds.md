@@ -641,6 +641,16 @@ below it (Schultz et al. 2006, Mon. Wea. Rev. 134).
   of its scale, thresholded, raised under a cloud or a deck; their top and bottom wander with the same noise, so
   no straight walls; the cumulus wisps erode them. Bench `--humidity=H`.
 - Raster and PT match (640).
+- Cost (24 Dec): the rags make the layer 410 m deeper, and rain or humid air hangs them under every cloud. In rain a ray took 87
+  steps instead of 30 (`cloud_debug_cost`, cover 0.95), its cloud samples only 4.9 instead of 3.2: most of the added steps are
+  short ones through a rag that the erosion then removes, or through the clear air beside it. Each searched the cells twice
+  and read the shape noise first. Under the bases and their sag nothing but a rag can be, so its own noise is read before all
+  else (Schneider 2015's cheap sample, by kind of cloud), and `wc_rag_extinction()` erodes it without the rest; under a closed deck,
+  which counts in full, the search for the cloud above is left out. Software renderer, 480x270, 8 mm/h: `Sky Half Res
+  (Reprojected)` 234 to 214 ms (164 without rain), `Sky Quarter Res` 412 to 331, the sky's cube 92 to 73. At most 0.7% of the
+  pixels differ, by 1 or 2 of 255 (rounding). In the raster
+  valley (rain in 24 of 24 timed frames) `Sky Half Res (Reprojected)` went from 389 to 342 ms a drawn frame, the untouched passes
+  within 2 to 6%. Reading that noise ahead of the cover's as well gained nothing.
 
 ## Lake-effect snow bands
 
@@ -2404,6 +2414,34 @@ Measured on lavapipe, on against off:
 - The cloud pass with the board in front: about 125 ms to 50 ms, the air pass about halved, with a third of the view
   still sky.
 
+### After a jump of the camera (24 Dec 2026)
+
+Two pictures of a 4090 run, each taken after the camera had been put elsewhere, showed torn cloud edges, and black squares of
+8 x 8 pixels past a ridge. Both are the reprojected half resolution pass:
+
+- The history followed the camera however far it went. 600 m to the side under a layer 1500 m up, it bent the clouds of the old
+  place over the new view and kept them for a second. Unreal and Unity drop the history at a camera cut, which their games or
+  cameras announce. Here a move of over 50 m in a frame, by which the layer also moves more than a sixteenth of the picture, starts the
+  history again. A fast flight's slow frame stays under it, and a turn alone never counts: the history is right there. The clouds'
+  own drift counts as well. Under a fast weather clock (`--drift=200`, metres a frame) the history starts again on every frame and
+  the sky is one frame's pixels, interpolated: soft, 39 dB from the settled sky. Followed at that speed, the history was torn, 28 to 29 dB.
+- The mask of the hidden sky is read where a pixel's direction was, the history where its cloud was. After a jump these
+  are different places: a pixel could be left out as hidden and have its history off the screen, so nothing was drawn at
+  all. Hidden sky is now skipped only while the layer moves by no more than a block of the mask, and a pixel without
+  history shows the nearest edge of it and starts anew.
+
+`docs/bench/async_sky --jump=F` (640x360, lavapipe, still clouds), the first frame after the jump against the settled sky of a
+camera that was there from the start:
+
+| | before | now |
+|---|---|---|
+| Forward+ | 24.3 dB, 869 black pixels | 38.1 dB, none |
+| Mobile | 30.2 dB | 37.8 dB |
+| path traced (320x180) | 30.1 dB | 33.7 dB |
+
+A slow walk (`--move=0.1`) and a turn of 9 degrees a frame past the ridge (`--whip`) give the same picture to the bit as before.
+The Precheck repeats the three rows.
+
 ## Two frames' rays together, every second frame (23 Dec 2026)
 
 RTX 4090, 1920x1080 to 1440p, the tree of 22 Dec: the screen's cloud pass costs 2.7 to 3.1 ms in the meadow and the valley, raster and
@@ -2501,7 +2539,7 @@ longer every 90 frames (five shots, 13 of 13 such frames; none with the clock st
   many. The first bake and those after a jump of the camera's or the clock's still take all of them: the sky has no map until then.
 - High priority stays. As a low priority task it waited for minutes behind the long jobs.
 - The bake writes the texture's bytes on the worker and hands them over; the main thread copied 8 MB twice.
-- The texture a pair lets go of takes the next map, where each bake made a new one.
+- The texture a pair lets go of takes the next map, where each bake made a new one. (No longer: see "The cover map goes up from its worker".)
 
 The values are the same. `--verbose` prints each bake's time, its workers and whether the texture was kept.
 
@@ -2518,3 +2556,99 @@ Mobile on lavapipe, 320x148, clear sky beside the sun, the step from one column 
 |---|---|---|
 | before, frame 200 | 6.9 | 0.3 |
 | after, frame 200 | 0.9 | 0.8 |
+
+## The fog over the sky, once (24 Dec 2026)
+
+The same weather gave Forward+ a sky up to half again as bright toward the sun as Mobile's. By design the two split the
+haze differently: on Forward+ the froxels draw its first 1.5 km and the sky's air the rest, on Mobile, without froxels, the sky
+draws all of it. The sum should agree.
+
+Measured on a clear sky (sun 45 degrees up, 32 km visibility, the green channel in linear light, 27 directions), against the
+haze's own arithmetic: the sky's part fits on both. A bare fog box of the same density in front of a white wall dims it as
+exp(-density x distance) says, to 2.5%. The sky behind the froxels was dimmed by three times that: `sky_finish()` laid the
+environment's fog over the output of every sky pass, and WeatherSkyMaterial's air goes through three (quarter resolution, half
+resolution, the screen). Godot's shader does the same.
+
+The fog is now added in the screen's pass only, which holds the whole sky. A sky shader's own `FOG` still applies in the
+passes that write it. The environment's exponential fog at a `fog_sky_affect` between 0 and 1 had the same fault, on Mobile too.
+
+| | before | now |
+|---|---|---|
+| the sky behind the froxels, share left at 40 degrees up (0.893 by the arithmetic) | 0.722 | 0.897 |
+| Forward+ sky over Mobile sky, 27 directions | 1.08 to 1.52 | 0.92 to 1.07 |
+
+What is left has two known causes: the froxels scatter with Henyey-Greenstein and the sky with Cornette-Shanks (at g 0.6, 27%
+apart straight at the sun), and the froxels take the sun's light as the scene sets it, not dimmed by the haze above.
+
+`docs/bench/sky_fog` draws one even sky in one pass and in three behind each fog; the Precheck runs it on both renderers. The
+engine before fails it: 0.35 of the sky left for 0.61 behind the froxels, 0.24 for 0.50 behind the exponential fog.
+
+## The sky holds the textures it reads (24 Dec 2026)
+
+The valley's test pictures of an RTX 4090 had clouds in squares where the settled sky has none, with a resting camera, only in the shots
+taken after the weather had run. The bench stops the weather and draws one more frame for the picture.
+
+Stopped weather needs one cover map, not a pair, so `_step_cover_map()` lets both bakes go at once. It kept the older one until the sky had
+its successor and dropped the newer one. The sky hears of either at the next push, up to a quarter of a second later (`update_rate`), and a
+sampler whose texture is freed reads its white default: full cover everywhere. The reprojection takes the few pixels it draws in such a frame
+into the whole block, so they became squares. While the weather runs the pair hands over in turn and nothing is freed early.
+
+`WeatherSkyMaterial` now holds each cloud texture it was given until the next one comes, whatever its maker does with it: the cover map's
+two, the light grid's two, the skip grid, the shadow map and the wave and lake fields.
+
+The cells' table (`cloud_cell_table`) copies the sky's cloud uniforms, the cover map with them, and it was made before the push of the same
+physics step. So in a push frame it could still read the map the push took away. While the weather ran it was also baked for the evolve
+before the push, and the sky, which takes the table only at its own evolve, worked every cell out itself in those frames, up to four a
+second. The push now comes first.
+
+Check: `docs/bench/weather/held_textures.gd` stops running weather four times and asks each frame that the textures given to the sky and
+the table are alive and that the table has the sky's evolve (a minute on lavapipe, no sky drawn; in the Precheck's tests as
+`held_textures`). Without either change the sky's two maps are freed in 11 and 22 of 251 frames. With the first alone the table's are freed
+in 2 and 2 of 243 and it is late in 4 of 290. With both, none.
+
+## The cover map goes up from its worker (24 Dec 2026)
+
+Every three seconds a new cover map landed, and the main thread wrote its 8 MB into the texture the pair had let go of: a physics step
+of 1.5 to 5 ms on a cloud processor, a long frame every 90. Writing into a texture that exists is ordered with the frames that read it, so it
+belongs to the frame. A new texture is nobody's yet: the engine makes it on the calling thread and sends its texels over the transfer queue
+([Khronos' Vulkan tutorial](https://docs.vulkan.org/tutorial/latest/Synchronization/Transfer_Queues_Streaming/02_non_blocking_uploads.html) and Unity's
+[asynchronous texture upload](https://docs.unity3d.com/Manual/AsyncTextureUpload.html) do the same).
+
+The worker that bakes the last row now makes the texture, and the main thread takes over the reference. The spare texture is gone, 8 MB
+less held, and so is the list of retired ones, since the sky's material holds what it reads. The texels are the same.
+
+The cells' table, the shafts, the sky-view table and the sky's visibility copy the material's parameters once a step. A script that sets
+something of the weather in `_process` pushes the sky on to the next maps after that, and the copies would read freed ones for a frame. So
+the material also keeps the textures it has let go of until the step's copies are taken anew (`release_replaced_textures()`). The check pushes
+every frame half of the time: 2 of 223 frames without this, none with it. In such a frame the table is still of the evolve before, and the
+sky works its cells out itself.
+
+Check: `BERLENGA_SLOW_TICK_MS=1` with `docs/bench/weather/held_textures.gd` prints each weather step over 1 ms with its parts; the Precheck counts
+those with the cover map: 14 and 15 in a run before, 0 to 4 in six runs after, for 13 maps.
+Those left are the main thread put aside while it starts the worker, on four busy cores.
+
+## The Mobile renderer's passes from a small shader (27 Dec 2026)
+
+A Galaxy S25 (Adreno 830) lost its device the first time it drew the weather sky. The last frame's profile has 806 ms for the
+radiance map's half resolution pass, about 16,000 texels, where a texel marches 18 steps with 24 density reads on average. The
+same shader took it 28 s to compile, with the app standing still.
+
+An Adreno runs a shader from an instruction cache of 16 KB, and Qualcomm's guides call fitting it critical. The Mobile renderer
+draws these passes by raster (its phones have no derivatives in compute), so it had the general code, about 200,000 instructions
+by RADV's count, while Forward+ had the small one of 23 Dec.
+
+`rendering/environment/sky/mobile/specialized_passes` gives raster the same treatment, a step further: a version of the shader for
+each set of `hint_specialize` uniforms that a material leaves at their defaults, not only for all of them. A storm keeps its deep
+cumulus code and still loses the lake bands and the dust. Mesa does this inside its drivers (inlinable uniforms), and Crawford
+and O'Boyle measured it across engines (PACT 2019).
+
+Versions compile on a worker. Until the first is there the passes are cleared (air, no clouds) and the reprojection's history
+starts with the first clouds; when the weather changes the set, the version drawn so far stands in for the next, and only its new
+kinds of cloud are late. `get_rendering_not_ready_reasons()` reports the compiles, so a loading screen can wait for them.
+
+| lavapipe, Mobile, the default weather sky | general | small |
+| --- | --- | --- |
+| the four passes' pipelines | 27.1 s | 9.6 s |
+| picture after 140 frames, 480 x 222 | | every pixel the same |
+
+`BERLENGA_SKY_LAYER_VARIANTS=0` goes back. Not timed on the phone yet.

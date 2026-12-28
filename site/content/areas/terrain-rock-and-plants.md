@@ -9,6 +9,10 @@ spec:
   - {k: "Catalogues", v: "[Plant species](../features/plant-species/), [Rock types](../features/rock-types/), [Habitats](../features/habitats/)"}
   - {k: "Editor", v: "Generate, sculpt, paint masks, draw rivers"}
   - {k: "When absent", v: "Nothing changes in your scene"}
+open:
+  - {img: "home-loop.jpg", video: "home-loop.mp4", x: 30, alt: "A mountain range above a valley of grassland and trees"}
+  - {img: "rocks-sea-cave.jpg", x: 50, alt: "A sea cave opening onto surf"}
+  - {img: "trees-roots.jpg", x: 45, alt: "Mossy roots of an old tree among fallen leaves"}
 rows:
   - t: "Mountain generation"
     img: "terrain-geology.jpg"
@@ -30,6 +34,7 @@ rows:
     links: [{t: "Rocks", u: "features/rocks/#cliff-pillars"}, {t: "Rock types", u: "features/rock-types/"}]
   - t: "Plants placed by habitat"
     img: "tall-meadow.jpg"
+    cut: true
     alt: "A tall meadow of mixed grasses and flowers"
     text: "Species are placed by slope, wetness, soil, climate and distance to water, the same for a given seed."
     set: "`VegetationField3D`, `Biome`, `PlantSpecies`"

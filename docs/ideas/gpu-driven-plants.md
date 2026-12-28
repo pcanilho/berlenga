@@ -96,6 +96,7 @@ MultiMesh takes one with `RenderingServer.multimesh_set_state_material()` (`Mult
   formulas both ways, so the picture does not change.
 - Buffer per MultiMesh, set 2 binding 1 beside the records: a header vec4 (vec4s per record, records, valid), then
   the current half, then the previous half.
+  Held only while something draws the MultiMesh (mobile-instance-state.md, "Memory").
 - PlantGenerator's plant shader moves `plant_wind()`, ground opened, snow pack, fire state, far scale and the
   resonant amplitude into its state shader. Each `vertex()` keeps only the bend.
 - GrassField3D's blade wind waits for step 3: the blade's wind height and natural frequency come from its height
@@ -938,6 +939,100 @@ fails when a vertex leaves its box: change it with the shader.
 
 A field of 1,600 plants behind a wall: the picture is the same to the bit, the camera's triangles 602,000 to 383,000 after
 the occlusion test, the sun's cascades 4.84 to 3.53 and 7.45 to 4.48 million (levels as of 24 Dec, bent poses too).
+
+### The box a landscape's cluster is culled by (24 Dec)
+
+The landscape draws its blocks by clusters, and its material eases relief in and out in `vertex()`. Nobody had said how far, so
+each cluster's sphere grew by 0.33 of the block's longest side: 85 m on a block 256 m wide, more than the cluster itself. The
+camera and the sun's cascades then kept clusters far outside their view and behind ridges.
+
+`Landscape3D` now declares the way its vertices go (`RenderingServer.mesh_set_motion_bounds()`), as Unreal's Max World Position
+Offset Displacement does for Nanite's clusters: 1 m for the skirt under `GroundSurface3D`'s patch and half a terracette's rise,
+and on a block with cliffs the relief measured as the block is built and what is left of it as it eases back. The ground's one
+material is an override, and a mesh declares for its own materials only; an instance that states its own motion
+(`instance_geometry_set_motion_bound()`), as the landscape's do, now keeps the declaration under an override, in Forward+
+and Mobile. Another material on the landscape gets the old margin, or none if it has no `vertex()`.
+
+Counted in `docs/bench/landscape_edits` (`view.gd --raster --only-after --uplift=2`, cliffs, 480 x 270), thousand triangles after the cull:
+
+| View | A third of the block | Declared |
+| --- | --- | --- |
+| Camera | 57 | 28 |
+| Sun, its largest draw | 42 | 28 |
+| Sun, the five others | 115 | 117 |
+
+The valley's floor looking up a slope at default settings (`docs/bench/landscape`, 640 x 360), the last frames of each:
+
+| | A third of the block | Declared |
+| --- | --- | --- |
+| Clusters kept, all views, a frame that draws one far cascade | 10,169 of 1.98 M | 6,937 of 1.92 M |
+| Camera, thousand triangles | 374 to 377 | 293 |
+| Sun, the far cascade whose turn it is | 484 | 185 |
+
+No cluster job there guesses its margin (0 of 184), and `tools/perf_reach.json` fails the valley past 5%.
+
+Mobile, the cliff scene: camera 83 to 60 thousand triangles, the sun's in the usual frame 124 to 113, the same picture to the bit.
+On a machine with four cores the default pool has one low-priority worker, and a long shader compile kept the clusters from
+being built for minutes: count with `threading/worker_pool/low_priority_thread_ratio=0.8` and more threads in override.cfg.
+
+In the cliff scene the picture is the same to the bit. A view that covers its blocks whole gains nothing, and two grew by one or two thousand:
+the blocks' boxes now hold the eased relief, so a few more blocks pass the coarse test.
+
+`cluster_jobs_guessed` in the performance feature counters says how many cluster jobs still have the guessed margin.
+
+### One call for all levels (24 Dec)
+
+A culled MultiMesh draws each level of detail its records use with an indirect draw of its own, and before each came a bind,
+as every level had its own index buffer. Walking through the valley (Forward+, defaults, 2560x1440) a frame drew 2,849
+surfaces with 7,296 such commands, over the depth pass's two phases, the shadows and the two colour passes. Recording them
+was 37% of the time the render thread spends on the view (cloud profile), and the render graph then handles each again.
+
+**Known technique**: keep the meshes' indices in one buffer and send draws that differ only in their arguments as one
+multi-draw indirect.
+
+- **Bevy 0.16** (2025): a mesh allocator packs vertices and indices of many meshes into slabs, so that a bin of meshes is one
+  multi-draw. Activision's Caldera scene went from 33.6 to 10.2 ms a frame with it and the rest of its GPU-driven path.
+- **Unity 6.2** (2025): the levels of a mesh are ranges of its one index buffer (`MeshLodRange`), which the GPU Resident
+  Drawer draws indirectly.
+
+**Built**: a surface with levels makes one index buffer, the full mesh and then each level. The buffers per level stay, as
+parts of it: `RenderingDevice::index_buffer_create_range()` makes an index buffer that has its own size and address in the
+memory of another. So the path tracer, the clusters, the compute rasterizer and reads back see what they saw. A level's
+command names its place through its first index. All of a MultiMesh's commands then go in one call.
+
+- A level starts at a multiple of 128 indices, whatever the index format: the depth pass draws the same commands from the
+  shadow mesh, which can have 16-bit indices where the full one has 32.
+- Still a call per level: levels drawn by clusters (their count comes from the GPU), mesh parts and what the visibility
+  resolve shades (push constants per level). These too no longer bind an index buffer per level.
+- A surface whose indices can be written by itself (`mesh_surface_update_index_region()`, or its index buffer handed to a
+  script) goes back to its levels' own buffers, as the render graph tracks writes to a part, not to the whole.
+- Surfaces whose near levels stream from a file (Mobile) keep separate buffers, as do Direct3D 12 and Metal, whose drivers
+  have no parts of buffers yet.
+
+Setting `rendering/gpu_driven/multimesh_joined_draws`. Counters `cull_level_draws` (commands of draws with more than one
+level) and `cull_level_draws_joined` (of those, sent in one call).
+
+**Counted** (cloud, valley walk at 4 m/s, defaults): 4,300 to 5,100 of 4,530 to 5,460 level draws a frame go in joined calls,
+93 to 95%; the rest are mesh parts. Standing before the plants have arrived: all of 4,478.
+In the raster meadow: 2,369 of 11,757; the rest are mesh parts, which are drawn one by one.
+
+**Processor time** (cloud, 2560x1440, graphics card's work left out, seven walks of the same 27 m in one launch, the setting on
+and off in turn; medians, ms a frame):
+
+| | on | off | on | off | on | off |
+|---|---|---|---|---|---|---|
+| Depth prepass, both phases | 3.44 | 4.09 | 3.42 | 4.17 | 3.53 | 4.14 |
+| Opaque passes | 1.41 | 1.66 | 1.41 | 1.69 | 1.43 | 1.67 |
+| Render graph, compile and record | 6.93 | 8.95 | 8.13 | 9.78 | 8.28 | 10.74 |
+
+The driver's own time per call is not in these figures: the cloud run leaves the calls out. Not timed on the 4090 yet.
+
+**Pictures**: `tools/raster_switches.py --only joined_draws` (Forward+) differs from the plain run no more than a second plain
+run does; the same scene on Mobile is equal to the pixel. The validation layers report nothing.
+
+Picture test: `tools/raster_switches.py --only joined_draws --min 45 -- --levels`. Its copies stand from 3 to 113 m away, so many
+levels are drawn at once, and with every first index forced to 0 it falls to 15 dB. The default scene draws little but the
+finest level and passes that broken build.
 
 ### Later: visibility buffer
 

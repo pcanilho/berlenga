@@ -98,9 +98,11 @@ public:
 		// (RenderRaytracing::scene_elision_flags()). The hit shaders keep the directional lights and the sky.
 		RT_FLAG_SCENE_NO_LOCAL_LIGHTS = (1 << 12),
 		RT_FLAG_SCENE_NO_GROUND = (1 << 13), // Ground Deform (patch and terrain), with its sand grain glints.
-		RT_FLAG_SCENE_NO_MUD = (1 << 14), // Mud (a vehicle's body mud).
+		// Not a material feature: no blended surface was in view of the paths lately (RenderRaytracing::scene_elision_flags()).
+		// Leaves the ray generation's walk through blended layers out, a quarter of its code, and the hits' part of it.
+		RT_FLAG_SCENE_NO_BLENDED_LAYERS = (1 << 14),
 		RT_FLAG_SCENE_NO_CANOPY_WET = (1 << 15), // wetness_canopy (a leaf's intercepted water and beads).
-		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // wetness_moving (slipstream and wiper) and wetness_body (a body's own water).
+		RT_FLAG_SCENE_NO_MOVING_WET = (1 << 16), // A moving body's: wetness_moving (slipstream and wiper), wetness_body (its own water) and Mud (a vehicle's).
 		RT_FLAG_SCENE_NO_HAIR = (1 << 17), // Neither BaseMaterial3D Hair (shader HAIR is not elided) nor subsurface scattering.
 		RT_FLAG_SKY_NEE_ENABLED = (1 << 18), // rendering/pathtracing/sky_light_sampling (raytracing_sky_nee_inc.glsl).
 		// Indirect light reuse's passes after the trace, in a variant of their own (render_forward_clustered_pt.cpp): the
@@ -125,7 +127,7 @@ public:
 		RT_FLAG_SCENE_NO_VOLUME = (1 << 21),
 		RT_FLAG_SCENE_NO_MEDIA = (1 << 22),
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_LOCAL_LIGHTS | RT_FLAG_SCENE_NO_GROUND |
-				RT_FLAG_SCENE_NO_MUD | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
+				RT_FLAG_SCENE_NO_BLENDED_LAYERS | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
 				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_MEDIA,
 	};
 
@@ -251,6 +253,7 @@ public:
 	// rendering/pathtracing/thin_shadow_share_by_throughput: after a bounce fewer shadow rays filter through thin casters.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL = 262144; // rendering/pathtracing/thin_shadow_light_by_material.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED = 1048576; // Not a setting: fire, mud or snow may lie on herbs, so their shader tells their light.
+	static constexpr uint32_t RT_MATERIAL_FEATURE_HAZE_RAY_BY_SHARE = 2097152; // rendering/pathtracing/haze_ray_by_share.
 	static constexpr uint32_t RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT = 131072;
 	// rendering/pathtracing/radiance_cache_before_hit: with shader execution reordering, raygen ends bounces in the radiance
 	// cache before their hit program starts.
@@ -884,6 +887,21 @@ public:
 	bool is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const;
 	// The hit groups ready in the variant's pipeline (is_hg_ready_in_bundle() of each), slot 0 included.
 	void get_ready_hit_groups(uint32_t p_rt_flags, LocalVector<uint8_t> &r_ready) const;
+	// Whether the material's hits run its own shader's code, not the standard hit group.
+	static bool material_has_hit_group(RID p_material);
+	// Render thread, as a surface is made: counts those whose material has a hit group no view has asked for yet.
+	static void note_surface_material(RID p_material);
+	uint64_t get_new_material_surfaces() const { return new_material_surfaces; }
+	// Whether a view traced with the variant leaves this hit group's surfaces out, or shows a stand-in's look, until a
+	// build lands: false once it is linked, and when it won't be (its shader or the last link failed).
+	bool is_hit_group_awaited(uint32_t p_slot_index, uint32_t p_rt_flags) const;
+	// No build for the materials that have arrived is due or running, for the variant or its light reuse passes': they
+	// are linked, or the link failed.
+	bool is_linking_done(uint32_t p_rt_flags) const;
+	// Hit groups are linked in the background while frames are drawn: views may show the scene without them.
+	bool traces_before_linked() const;
+	// A frame that isn't traced: installs the builds that finished and starts the next.
+	void poll_builds();
 	uint32_t get_ready_version() const { return ready_version; }
 	// A variant a traced view needs is building (RENDERING_NOT_READY_RT_SHADER_COMPILATION).
 	bool is_compiling();
@@ -1014,7 +1032,9 @@ private:
 	uint64_t last_slot_fill_usec = 0;
 	uint64_t last_slot_fill_tick = 0; // The same moment in traced frames (bundle_tick).
 	bool traced_once = false;
+	uint64_t new_material_surfaces = 1;
 	bool _before_first_cpu_trace() const;
+	static bool _waits_for_links();
 	static constexpr uint64_t CPU_SETTLE_TICKS = 6; // Traced frames without a new material before a CPU device links and traces.
 	uint64_t frames_quiet_since_fill = 0; // last_slot_fill_usec the frame count below runs from.
 	uint32_t frames_since_slot_fill = 0;

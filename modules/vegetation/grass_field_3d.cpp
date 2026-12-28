@@ -656,6 +656,7 @@ global uniform vec4 ground_deform_rect;
 global uniform sampler2D ground_deform_near_map;
 global uniform vec4 ground_deform_near_rect;
 global uniform sampler2D ground_wet_map;
+global uniform bool plant_mud_lies; // GroundSurface3D: some plant has mud on it (EmptyEffectMaps)
 #ifndef GROUND_WEAR_CODE
 #define GROUND_WEAR_CODE
 global uniform sampler2D ground_wear_map : filter_linear, repeat_disable;
@@ -679,6 +680,9 @@ float grass_ground_worn(vec2 p_xz, float p_resistance) {
 // Mud thrown or splashed onto the sward and the plants at p_xz (mud round 7): the share of their faces spattered and
 // the clay's linear colour, from the ground's wet map (its block tagged 6.5; GroundSurface3D::_wet_publish()).
 vec4 grass_ground_mud(vec2 p_xz) {
+	if (!plant_mud_lies) {
+		return vec4(0.0);
+	}
 	ivec2 ts = textureSize(ground_wet_map, 0);
 	if (ts.x < 5 || ts.y < 2) {
 		return vec4(0.0);
@@ -764,7 +768,7 @@ float grass_mud_apply(vec4 p_mud, vec3 p_w, float p_up, inout vec3 r_albedo) {
 void GrassField3D::_build_material() {
 	// Meadow blades: past the path tracer's rest distance each blade may be traced as one of a few shared rest shapes
 	// (get_rest_variant_custom()), not a capture of its own (docs/ideas/grass.md, "Rest variants").
-	String code = crop == CROP_NONE ? "shader_type spatial;\nrender_mode cull_disabled, rt_thin_caster, rt_vertex_rest_variants;\n\n" : "shader_type spatial;\nrender_mode cull_disabled, rt_thin_caster;\n\n";
+	String code = crop == CROP_NONE ? "shader_type spatial;\nrender_mode cull_disabled, thin_shadow_caster, rt_thin_caster, rt_vertex_rest_variants;\n\n" : "shader_type spatial;\nrender_mode cull_disabled, thin_shadow_caster, rt_thin_caster;\n\n";
 	code += "// GrassField3D blades (docs/ideas/grass.md): quadratic Bezier bent by the wind, after Ghost of Tsushima.\n";
 	code += "uniform vec3 base_color : source_color;\nuniform vec3 tip_color : source_color;\nuniform vec3 dry_color : source_color;\n";
 	code += "uniform vec3 rt_thin_caster_light; // _update_thin_light(); declared so that copied materials keep it.\n";
@@ -836,13 +840,14 @@ float grass_terracette_lift(vec3 root) {
 	return wc_terracette_step(p, grad, 0.5, share).x;
 }
 )";
-	code += "global uniform sampler2D weather_state_map;\nglobal uniform sampler2D weather_contact_map;\nglobal uniform vec4 weather_contact_rect;\nglobal uniform sampler2D weather_frost_map;\nglobal uniform sampler2D weather_spray_map;\nglobal uniform vec4 weather_spray_rect;\n";
+	code += "global uniform sampler2D weather_state_map;\nglobal uniform sampler2D weather_contact_map;\nglobal uniform vec4 weather_contact_rect;\nglobal uniform sampler2D weather_frost_map;\nglobal uniform sampler2D weather_spray_map;\nglobal uniform vec4 weather_spray_rect;\n"
+			"global uniform bool weather_wet_lies;\nglobal uniform bool weather_contact_lies;\nglobal uniform bool weather_frost_lies;\nglobal uniform bool weather_spray_lies;\n";
 	// The weather module declares its globals, so this compiles with or without a WeatherMap3D.
 	// Sea salt on the blades (WeatherMap3D sea_spray, G: 1 - exp(-salt / 10 g/m2)): salt spray burns leaf tips brown
 	// on the windward shore (Boyce 1954; foliar chloride necrosis), from a couple of grams per square metre.
 	code += R"(
 float grass_salt_burn(vec2 p_xz) {
-	if (weather_spray_rect.z <= 0.0) {
+	if (weather_spray_rect.z <= 0.0 || !weather_spray_lies) {
 		return 0.0;
 	}
 	vec2 uv = (p_xz - weather_spray_rect.xy) / weather_spray_rect.zw;
@@ -1361,9 +1366,9 @@ void vertex() {
 	if (weather_map_rect.z > 0.0) {
 		vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
 		vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-		v_wet = textureLod(weather_state_map, uv, 0.0).g;
+		v_wet = weather_wet_lies ? textureLod(weather_state_map, uv, 0.0).g : 0.0;
 		// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
-		v_frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
+		v_frost = weather_frost_lies ? smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r) : 0.0;
 	}
 }
 
@@ -2036,11 +2041,11 @@ void grass_blade_weather(vec3 base_w, out float wet, out float frost) {
 	if (weather_map_rect.z > 0.0) {
 		vec2 half_texel = 0.5 / vec2(textureSize(weather_state_map, 0));
 		vec2 uv = clamp((base_w.xz - weather_map_rect.xy) / weather_map_rect.zw, half_texel, 1.0 - half_texel);
-		wet = textureLod(weather_state_map, uv, 0.0).g;
+		wet = weather_wet_lies ? textureLod(weather_state_map, uv, 0.0).g : 0.0;
 		// Hoarfrost (WeatherMap3D dew_and_frost): a few tenths of a millimetre frost the sward over.
-		frost = smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r);
+		frost = weather_frost_lies ? smoothstep(0.0, 0.3, textureLod(weather_frost_map, uv, 0.0).r) : 0.0;
 	}
-	if (weather_contact_rect.z > 0.0) {
+	if (weather_contact_rect.z > 0.0 && weather_contact_lies) {
 		// Wet where water has been (WeatherMap3D contact wetness), easing out at its square's edge.
 		vec2 cuv = (base_w.xz - weather_contact_rect.xy) / weather_contact_rect.zw;
 		vec2 ce = min(cuv, 1.0 - cuv);
@@ -4030,6 +4035,22 @@ void GrassField3D::_crop_uniforms(const Ref<ShaderMaterial> &p_material) const {
 	p_material->set_shader_parameter("crop_lai", density * 4.0f * cs.leaf_length * leaf_scale * 2.0f * cs.leaf_width * 0.75f);
 }
 
+// The quality levels' grass (rendering/vegetation/grass_density): the share of the blades each tile keeps, the first ones
+// by the same blue-noise rank its distance levels thin by, each wider so the sward covers as much ground. Tiles built at
+// another share are replaced nearest first, a few a frame. Crops keep their stand: their ears are not widened up close.
+void GrassField3D::_follow_quality_density() {
+	const float share = crop == CROP_NONE ? CLAMP(float(GLOBAL_GET_CACHED(float, "rendering/vegetation/grass_density")), 0.05f, 1.0f) : 1.0f;
+	if (share == quality_density) {
+		return;
+	}
+	print_verbose(vformat("GrassField3D \"%s\": quality density %.2f -> %.2f.", get_name(), quality_density, share));
+	quality_density = share;
+	generation++;
+	ring_mesh_near.unref(); // Their bounds hold the widest blade.
+	ring_mesh_far.unref();
+	_ray_shells_changed(Rect2(-1e7f, -1e7f, 2e7f, 2e7f));
+}
+
 void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map) {
 	const float keep = 1.0f / float(1 << p_lod);
 	const float cell = 1.0f / Math::sqrt(MAX(density, 0.01f));
@@ -4074,7 +4095,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 	// Worn paths: the walkers a year each blade gets, which thin the blades and shorten and lay over the ones left.
 	const bool trodden = !path_grid.is_empty() && trample_resistance > 0.0f && path_grid.any_in(Rect2(x0, z0, tile_size, tile_size).grow(path_grid.max_reach));
 	// Wider blades where fewer remain, so the field keeps its coverage at a distance.
-	const float width = blade_width / Math::sqrt(keep);
+	const float width = blade_width / Math::sqrt(keep * quality_density);
 	// Crops are CPU-built for now (farmland stage 1).
 	const bool tile_excluded = !exclusions.is_empty() && exclusions.any_in(Rect2(x0, z0, tile_size, tile_size));
 	LocalVector<Transform3D> xforms;
@@ -4158,7 +4179,7 @@ void GrassField3D::_build_tile(const Vector2i &p_tile, int p_lod, TerrainDataMap
 				// The rank decides which blades a coarser level keeps: the same ones, so nothing
 				// pops. A blue-noise mask instead of a hash: every threshold keeps an even spread,
 				// so thinned grass has no clumps and gaps.
-				const float rank = blue_rank(ix, iz);
+				const float rank = blue_rank(ix, iz) / quality_density;
 				if (rank >= keep) {
 					continue;
 				}
@@ -4307,6 +4328,7 @@ GrassField3D::TileFill *GrassField3D::_fill_begin(TerrainDataMap3D *p_map) {
 	TileFill *job = memnew(TileFill);
 	job->field = this;
 	job->generation = generation;
+	job->share = quality_density;
 	job->map = p_map;
 	job->rules = rules;
 	if (job->rules.is_null()) {
@@ -4318,7 +4340,8 @@ GrassField3D::TileFill *GrassField3D::_fill_begin(TerrainDataMap3D *p_map) {
 	job->to_local = get_global_transform().affine_inverse();
 	if (p_map) {
 		const Rect2 map_rect = p_map->get_map_rect();
-		if (height_image.is_null() || height_rect != map_rect) {
+		if (height_image.is_null() || height_rect != map_rect || height_bake != p_map->get_bake_count()) {
+			height_bake = p_map->get_bake_count();
 			height_image = p_map->get_channel_image(TerrainDataMap3D::CHANNEL_HEIGHT);
 			height_rect = map_rect;
 		}
@@ -4427,29 +4450,54 @@ void GrassField3D::_fill_drop() {
 }
 
 // What a near tile's fill needs from the main thread.
+// The undergrowth's shade on the sward (VegetationField3D::sward_grid()) over a tile; r_shade stays empty without an
+// undergrowth.
+void GrassField3D::_sward_shade(const Vector3i &p_key, const Vector3 &p_origin, float p_step, int p_side, LocalVector<float> &r_shade) {
+	const VegetationField3D *under = _get_undergrowth();
+	if (!under) {
+		return;
+	}
+	if (sward_kept_size > SWARD_KEPT_MAX) {
+		LocalVector<uint64_t> uses;
+		for (const KeyValue<Vector3i, SwardKept> &kv : sward_kept) {
+			uses.push_back(kv.value.used);
+		}
+		uses.sort();
+		const uint64_t oldest = uses[uses.size() / 2];
+		LocalVector<Vector3i> drop;
+		for (const KeyValue<Vector3i, SwardKept> &kv : sward_kept) {
+			if (kv.value.used <= oldest) {
+				drop.push_back(kv.key);
+				sward_kept_size -= kv.value.ground.size();
+			}
+		}
+		for (const Vector3i &k : drop) {
+			sward_kept.erase(k);
+		}
+	}
+	SwardKept &kept = sward_kept[p_key];
+	kept.used = fill_clock;
+	sward_kept_size -= kept.ground.size();
+	const bool known = under->sward_grid(p_origin, p_step, p_side, r_shade, kept.ground);
+	sward_kept_size += kept.ground.size();
+	perf_feature_add(PERF_GRASS_SHADE_GRIDS, 1);
+	perf_feature_add(PERF_GRASS_SHADE_GRIDS_KEPT, known);
+}
+
 GrassField3D::TileFill *GrassField3D::_begin_near(const Vector2i &p_tile, int p_lod, TerrainDataMap3D *p_map) {
 	TileFill *job = _fill_begin(p_map);
 	job->tile = p_tile;
 	job->lod = p_lod;
 	const float keep = 1.0f / float(1 << p_lod);
 	// Wider blades where fewer remain, so the field keeps its coverage at a distance.
-	job->width = blade_width / Math::sqrt(keep);
+	job->width = blade_width / Math::sqrt(keep * job->share);
 	const float cell = 1.0f / Math::sqrt(MAX(density, 0.01f));
 	const float x0 = p_tile.x * tile_size;
 	const float z0 = p_tile.y * tile_size;
 	const Rect2 rect(x0, z0, tile_size, tile_size);
 	// The undergrowth's shade on the sward (bracken, bramble), on a 1 m grid: the blades thin out under their stands.
 	const int lg = int(Math::ceil(tile_size)) + 1;
-	if (const VegetationField3D *under = _get_undergrowth()) {
-		VegetationField3D::SwardRead read;
-		under->sward_begin(read);
-		job->sward.resize(lg * lg);
-		for (int gz = 0; gz < lg; gz++) {
-			for (int gx = 0; gx < lg; gx++) {
-				job->sward[gz * lg + gx] = under->sward_at(Vector3(x0 + gx, 0.0f, z0 + gz), nullptr, &read);
-			}
-		}
-	}
+	_sward_shade(Vector3i(p_tile.x, p_tile.y, -1), Vector3(x0, 0.0f, z0), 1.0f, lg, job->sward);
 	// Worn paths: the walkers a year each blade gets, on a fine grid, which thin the blades and shorten and lay over the
 	// ones left.
 	if (!path_grid.is_empty() && trample_resistance > 0.0f && path_grid.any_in(rect.grow(path_grid.max_reach))) {
@@ -4521,7 +4569,7 @@ void GrassField3D::_fill_near(TileFill &r_job) const {
 				sym_block = ix >> 6;
 				sym = blue_block_sym(ix, iz);
 			}
-			const float rank = blue_rank_sym(ranks, ix, iz, sym);
+			const float rank = blue_rank_sym(ranks, ix, iz, sym) / r_job.share;
 			if (rank >= keep) {
 				continue;
 			}
@@ -4794,7 +4842,7 @@ Ref<ArrayMesh> GrassField3D::_make_ring_mesh(int p_segments) const {
 	m->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 	// Bent and widened in the shader: bounds for the tallest blade at the widest.
 	const float h = MAX(blade_height.x, blade_height.y) * 1.1f;
-	const float wd = blade_width * Math::sqrt(RING_BASE_SHARE) * RING_WIDEN_MAX * 1.5f + h;
+	const float wd = blade_width * Math::sqrt(RING_BASE_SHARE / quality_density) * RING_WIDEN_MAX * 1.5f + h;
 	m->set_custom_aabb(AABB(Vector3(-wd, -0.05f, -wd), Vector3(2.0f * wd, h + 0.1f, 2.0f * wd)));
 	m->surface_set_material(0, material);
 	return m;
@@ -5126,7 +5174,7 @@ void GrassField3D::_build_ring_tile(const Vector3i &p_key, float p_near, Terrain
 	const float min_neg_log_rank = p_near > ring_start ? 2.0f * Math::log2(p_near / ring_start) : 0.0f;
 	const int level = p_key.z;
 	// The base density: the near tiles' coarsest level (a quarter, RING_BASE_SHARE), its cell fitted to the tile.
-	const float base_density = MAX(density, 0.01f) / RING_BASE_SHARE;
+	const float base_density = MAX(density, 0.01f) * quality_density / RING_BASE_SHARE;
 	const int n = MAX(int(Math::ceil(RING_TILE * Math::sqrt(base_density))), 1);
 	const float cell0 = RING_TILE / float(n);
 	const float width0 = blade_width * Math::sqrt(MAX(density, 0.01f) / base_density);
@@ -5273,16 +5321,8 @@ GrassField3D::TileFill *GrassField3D::_begin_ring(const Vector3i &p_key, float p
 	job->inside = true;
 	const float sg_step = MAX(size / 32.0f, FILL_SUIT_STEP);
 	const int sg_n = int(Math::ceil(size / sg_step)) + 1;
-	const VegetationField3D *under = p_map ? _get_undergrowth() : nullptr;
-	if (under) {
-		VegetationField3D::SwardRead read;
-		under->sward_begin(read);
-		job->sward.resize(sg_n * sg_n);
-		for (int j = 0; j < sg_n; j++) {
-			for (int i = 0; i < sg_n; i++) {
-				job->sward[j * sg_n + i] = under->sward_at(Vector3(rect.position.x + i * sg_step, job->ground_y, rect.position.y + j * sg_step), nullptr, &read);
-			}
-		}
+	if (p_map) {
+		_sward_shade(p_key, Vector3(rect.position.x, job->ground_y, rect.position.y), sg_step, sg_n, job->sward);
 	}
 	job->rocks = !obstacle_grid.is_empty();
 	if (job->rocks) {
@@ -5311,7 +5351,7 @@ void GrassField3D::_fill_ring(TileFill &r_job) const {
 	const float ring_start = MAX(r_job.ring_start, 1.0f);
 	const float min_neg_log_rank = r_job.near_d > ring_start ? 2.0f * Math::log2(r_job.near_d / ring_start) : 0.0f;
 	// The base density: the near tiles' coarsest level (a quarter, RING_BASE_SHARE), its cell fitted to the tile.
-	const float base_density = MAX(density, 0.01f) / RING_BASE_SHARE;
+	const float base_density = MAX(density, 0.01f) * r_job.share / RING_BASE_SHARE;
 	const int n = MAX(int(Math::ceil(RING_TILE * Math::sqrt(base_density))), 1);
 	const float cell0 = RING_TILE / float(n);
 	const float width0 = blade_width * Math::sqrt(MAX(density, 0.01f) / base_density);
@@ -5519,7 +5559,7 @@ void GrassField3D::_commit_ring(const TileFill &p_job, RingTile &r_tile) {
 	mm->set_instance_count(p_job.count);
 	// The records never reach the CPU before the first frame: give culling the tile's box, grown by the widest blade.
 	const float top = MAX(blade_height.x, blade_height.y) * 1.5f + 0.2f;
-	const float grow = blade_width * Math::sqrt(RING_BASE_SHARE) * RING_WIDEN_MAX * 1.5f + top + _hay_reach();
+	const float grow = blade_width * Math::sqrt(RING_BASE_SHARE / p_job.share) * RING_WIDEN_MAX * 1.5f + top + _hay_reach();
 	const AABB world_box(Vector3(rect.position.x - grow, p_job.y_min - 0.2f, rect.position.y - grow), Vector3(size + 2.0f * grow, p_job.y_max - p_job.y_min + top + 0.2f, size + 2.0f * grow));
 	mm->set_custom_aabb(p_job.to_local.xform(world_box));
 	RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&grass_fill_rt).bind(mm->get_rid(), p_job.in, p_job.count));
@@ -6789,13 +6829,25 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 			uint64_t slow_cpu_us = 0;
 			Vector3 slow_pos;
 			const uint64_t cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
+			// The ground's heights on the map's cells: a water that never reached near a cell's lowest ground is not asked.
+			// The lowest of the cells round it too, as a blade takes its mark from the four nearest.
+			const TerrainDataMap3D *ground = data_map.is_empty() ? nullptr : Object::cast_to<TerrainDataMap3D>(get_node_or_null(data_map));
+			const Rect2 ground_rect = ground && ground->is_baked() ? ground->get_map_rect() : Rect2();
 			while (fs.row < FLOOD_N) {
 				const int x = fs.col;
 				const int y = fs.row;
 				const Vector3 pos((fs.pending_origin.x + x + 0.5f) * FLOOD_CELL, fs.pending_y, (fs.pending_origin.y + y + 0.5f) * FLOOD_CELL);
 				const uint64_t read_t = slow_ms > 0.0f ? OS::get_singleton()->get_ticks_usec() : 0;
 				const uint64_t read_cpu_t = slow_ms > 0.0f ? thread_cpu_usec() : 0;
-				const Vector4 hw = water->high_water_at(pos);
+				float least = -Math::INF;
+				if (ground_rect.has_point(Vector2(pos.x - FLOOD_CELL, pos.z - FLOOD_CELL)) && ground_rect.has_point(Vector2(pos.x + FLOOD_CELL, pos.z + FLOOD_CELL))) {
+					least = Math::INF;
+					for (int k = 0; k < 9; k++) {
+						least = MIN(least, ground->get_height_at(pos + Vector3((k % 3 - 1) * FLOOD_CELL, 0.0f, (k / 3 - 1) * FLOOD_CELL)));
+					}
+					least -= FLOOD_CLEAR;
+				}
+				const Vector4 hw = water->high_water_at(pos, least);
 				if (slow_ms > 0.0f) {
 					const uint64_t read_us = OS::get_singleton()->get_ticks_usec() - read_t;
 					if (read_us > slow_us) {
@@ -6825,6 +6877,8 @@ void GrassField3D::_flood_step(const Vector3 &p_center, bool p_force) {
 				fs.row = -1;
 				fs.origin = fs.pending_origin;
 				fs.any = fs.pending_any;
+				perf_feature_add(PERF_GRASS_FLOOD_MAPS, 1);
+				perf_feature_add(PERF_GRASS_FLOOD_MAPS_DRY, !fs.any);
 				fs.serial++;
 				if (fs.any) {
 					_flood_finish(fs.cells, fs.texture);
@@ -10074,6 +10128,7 @@ void GrassField3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			_follow_blade_shadows();
+			_follow_quality_density();
 			if (Engine::get_singleton()->is_editor_hint()) {
 				// Editor preview: the blades round the editor's view, in the season's look; no trampling, lodging,
 				// floods or far bake.
@@ -10325,15 +10380,14 @@ void GrassField3D::set_obstacles(const PackedVector4Array &p_obstacles) {
 void GrassField3D::_rebuild_obstacle_grid() {
 	PackedVector4Array all = obstacles;
 	all.append_array(mound_obstacles);
-	rock_cache.gather_all(all);
 	obstacle_grid.build(all);
 }
 
-// The rock field's stones are fetched again from scratch, as the tiles are built again.
+// The rock field's stones are looked up again, as the tiles are built again (from the store of another field that read
+// them since the rocks were last placed, if there is one).
 void GrassField3D::set_rock_field(const NodePath &p_path) {
 	rock_field = p_path;
-	rock_cache.clear();
-	_rebuild_obstacle_grid();
+	obstacle_grid.rocks.unref();
 	rebuild();
 }
 
@@ -10346,11 +10400,21 @@ void GrassField3D::set_rock_footprint_max(float p_radius) {
 	rock_footprint_max = MAX(p_radius, 0.0f);
 }
 
+// The stones of a rock field as the plant fields share them.
+Ref<VegetationRocks> GrassField3D::_rock_store(Object *p_rocks) {
+	Ref<VegetationRocks> &store = obstacle_grid.rocks;
+	if (store.is_null() || !store->reads(p_rocks, rock_obstacle_min)) {
+		store = VegetationRocks::for_field(p_rocks, rock_obstacle_min);
+	}
+	return store;
+}
+
 bool GrassField3D::_rocks_ready(const Rect2 &p_rect) {
 	if (rock_field.is_empty() || !is_inside_tree()) {
 		return true;
 	}
-	return rock_cache.ready(get_node_or_null(rock_field), p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f));
+	Node *rf = get_node_or_null(rock_field);
+	return !rf || !rf->has_method(SNAME("get_obstacles")) || _rock_store(rf)->ready(rf, p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f));
 }
 
 void GrassField3D::_rocks_for(const Rect2 &p_rect) {
@@ -10363,12 +10427,10 @@ void GrassField3D::_rocks_for(const Rect2 &p_rect) {
 	}
 	// A blade tests the rocks within OBSTACLE_MARGIN of its root (and a tile, within its half diagonal of its centre):
 	// every stone whose centre is within the widest footprint of the rect.
-	PackedVector4Array fresh;
-	if (rock_cache.fetch(rf, p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f), rock_obstacle_min, &fresh)) {
-		if (rock_cache.max_radius > rock_footprint_max) {
-			WARN_PRINT_ONCE(vformat("GrassField3D: a stone %.1f m wide at its foot, wider than rock_footprint_max (%.1f m): raise it.", rock_cache.max_radius, rock_footprint_max));
-		}
-		obstacle_grid.add(fresh); // Main thread: the tiles are built here.
+	const Ref<VegetationRocks> store = _rock_store(rf);
+	store->fetch(rf, p_rect.grow(rock_footprint_max + OBSTACLE_MARGIN + 1.0f));
+	if (store->get_max_radius() > rock_footprint_max) {
+		WARN_PRINT_ONCE(vformat("GrassField3D: a stone %.1f m wide at its foot, wider than rock_footprint_max (%.1f m): raise it.", store->get_max_radius(), rock_footprint_max));
 	}
 }
 

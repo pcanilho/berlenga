@@ -86,6 +86,8 @@ class SnowFall3D : public Node3D {
 	Ref<ImageTexture> ground_texture;
 	Vector3 ground_center;
 	bool ground_valid = false;
+	static constexpr float HAZE_MIN = 1e-5f; // per m: thinner falling snow is no haze
+	bool air_empty = false; // the last whole update had no flake falling and none blowing
 	double ground_accum = 0.0;
 
 	float cur_rate = 0.0f;
@@ -111,6 +113,7 @@ class SnowFall3D : public Node3D {
 	SnowCover3D *_cover() const;
 	Vector3 _follow_position() const;
 	void _ensure_children();
+	Vector3 _read_weather(const Vector3 &p_center);
 	void _update_ground(Vector3 p_center);
 	void _update(double p_delta);
 

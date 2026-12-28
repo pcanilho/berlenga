@@ -3,8 +3,8 @@ name: Precheck
 # tracing stages included, compiled offline on lavapipe and validated; the changed C++ in single and double
 # precision; and Windows, Web and Android builds.
 #
-# A pull request runs only the static checks (about a minute). The full check holds up to four machines, one of them for
-# two to three hours, so it runs once for a batch and not on every push: on main, on batch branches
+# A pull request runs only the static checks (about a minute). The full check holds up to nine machines for about an
+# hour, so it runs once for a batch and not on every push: on main, on batch branches
 # (claude/main-batch-*), on the PC integration branch, and when started by hand on any branch:
 #   gh api -X POST repos/pcanilho/berlenga/actions/workflows/precheck.yml/dispatches -f ref=<branch>
 # It then shows on the branch's pull request, and a newer push to the branch cancels it. To keep a run whatever is
@@ -111,12 +111,12 @@ jobs:
           python3 tools/check_instance_matrix.py --self-test
           python3 tools/check_instance_matrix.py .
 
-  shaders:
-    name: every shader variant + clang (linux, lavapipe)
+  linux:
+    name: linux editor + clang
     needs: static
     if: needs.static.outputs.full == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 90
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
     steps:
@@ -158,6 +158,65 @@ jobs:
           key: precheck-linux-editor-v2|${{ github.sha }}
         continue-on-error: true
 
+      - name: Pack the editor
+        run: tar -cf "$RUNNER_TEMP/editor.tar" bin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: precheck-linux-editor
+          path: ${{ runner.temp }}/editor.tar
+          retention-days: 1
+
+      # Here, as it needs what the build generated.
+      - name: tools/precheck.sh, clang
+        run: |
+          base=${{ github.event.pull_request.base.sha || '' }}
+          [ -n "$base" ] || base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1)
+          tools/precheck.sh --no-shaders --no-smoke --no-memory --no-tests --base "$base" --out "$RUNNER_TEMP/precheck"
+
+  # The launches on lavapipe, about an hour a machine. On one machine they took up to five, and a run stopped by its time
+  # limit says nothing about what it had finished.
+  shaders:
+    name: ${{ matrix.name }} (linux, lavapipe)
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: every shader variant
+            args: --no-smoke --no-memory --no-tests
+          - name: smoke 1
+            args: --no-shaders --smoke-part 1 --no-memory --no-tests
+          - name: smoke 2
+            args: --no-shaders --smoke-part 2 --no-memory --no-tests
+          - name: smoke 3
+            args: --no-shaders --smoke-part 3 --no-memory --no-tests
+          - name: smoke 4
+            args: --no-shaders --smoke-part 4 --no-memory --no-tests
+          - name: memory and tests
+            args: --no-shaders --no-smoke
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0
+
+      - uses: ./.github/actions/apt-update
+      - name: Install build dependencies, lavapipe, SPIR-V tools
+        run: |
+          sudo apt-get install -y build-essential pkg-config libx11-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libpulse-dev libudev-dev libxi-dev libxrandr-dev libwayland-dev wayland-protocols libwayland-bin clang mesa-vulkan-drivers xvfb spirv-tools
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: precheck-linux-editor
+          path: ${{ runner.temp }}
+      - run: tar -xf "$RUNNER_TEMP/editor.tar"
+
       - name: Pinned SPIR-V validator cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -168,13 +227,13 @@ jobs:
         run: |
           base=${{ github.event.pull_request.base.sha || '' }}
           [ -n "$base" ] || base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD~1)
-          tools/precheck.sh --base "$base" --out "$RUNNER_TEMP/precheck"
+          tools/precheck.sh --no-clang ${{ matrix.args }} --base "$base" --out "$RUNNER_TEMP/precheck"
 
       - name: Upload logs and failed shader sources
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: precheck-logs
+          name: precheck-logs-${{ strategy.job-index }}
           path: |
             ${{ runner.temp }}/precheck/*.log
             ${{ runner.temp }}/precheck/clang/

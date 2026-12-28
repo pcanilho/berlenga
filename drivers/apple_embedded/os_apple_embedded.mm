@@ -397,6 +397,35 @@ Error OS_AppleEmbedded::shell_open(const String &p_uri) {
 	return OK;
 }
 
+Error OS_AppleEmbedded::shell_share_file(const String &p_path) {
+	UIViewController *controller = GDTAppDelegateService.viewController;
+	ERR_FAIL_NULL_V(controller, ERR_UNAVAILABLE);
+	NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:p_path.utf8().get_data()]];
+	ERR_FAIL_NULL_V(url, ERR_INVALID_PARAMETER);
+
+	void (^show)(void) = ^{
+		if (controller.presentedViewController) {
+			return; // Tapped twice.
+		}
+		UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[ url ] applicationActivities:nil];
+		// An iPad shows it as a popover, and raises an exception unless it is told where.
+		UIPopoverPresentationController *popover = sheet.popoverPresentationController;
+		if (popover) {
+			CGRect bounds = controller.view.bounds;
+			popover.sourceView = controller.view;
+			popover.sourceRect = CGRectMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds), 1, 1);
+			popover.permittedArrowDirections = UIPopoverArrowDirection(0);
+		}
+		[controller presentViewController:sheet animated:YES completion:nil];
+	};
+	if ([NSThread isMainThread]) {
+		show();
+	} else {
+		dispatch_async(dispatch_get_main_queue(), show);
+	}
+	return OK;
+}
+
 String OS_AppleEmbedded::get_user_data_dir(const String &p_user_dir) const {
 	static String ret;
 	if (ret.is_empty()) {
