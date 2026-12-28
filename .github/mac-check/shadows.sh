@@ -25,7 +25,8 @@ try() {
 	env SMOKE_OUT="$OUT/$n.png" "$@" perl -e 'alarm shift; exec @ARGV or die' 150 "$G" --path "$W/smoke" --verbose \
 		--rendering-driver vulkan --rendering-method "$method" > "$OUT/$n.log" 2>&1; rc=$?
 	say "$([ $rc = 0 ] && echo DONE || echo FAIL)  $n (exit code $rc, $((SECONDS - t0)) s) $(grep -ohE 'fps=.*' "$OUT/$n.log")"
-	if grep -qE "GPU wait|Caused GPU" "$OUT/$n.log"; then say "== graphics card timeout, stopping"; end 1; fi
+	# 142: our own time limit, which a hung card can reach without a word in the log.
+	if [ $rc = 142 ] || grep -qE "GPU wait|Caused GPU|mvk-error" "$OUT/$n.log"; then say "== graphics card timeout, stopping"; end 1; fi
 }
 R='[rendering]'
 try as_it_is mobile ''
