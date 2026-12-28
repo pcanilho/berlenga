@@ -19,7 +19,7 @@ run() { # NAME EDITOR METHOD [ENV...]: the project $P
 }
 for e in new; do
 	d=$NEW; [ $e = old ] && d=$OLD
-	ditto -x -k "$d"/berlenga-macos-universal-*.zip "$W/$e" || say "FAIL  unpack $e"
+	ditto -x -k "$d"/berlenga-macos-*.zip "$W/$e" || say "FAIL  unpack $e"
 	touch "$W/$e/_sc_"
 done
 cp -R "$HERE/ssao" "$HERE/upscale" "$W/"
