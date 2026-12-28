@@ -43,7 +43,7 @@ var stops := {}
 var parts: Dictionary[String, float] = {}
 var gpu_ms := 0.0
 var fps_by_second := PackedInt32Array()
-## Frames that held the picture, in the order they came: {second: float, ms: float, stop: String, events: String}.
+## Frames that held the picture, in the order they came: {second: float, ms: float, cpu: float, stop: String, events: String}.
 var hitches: Array[Dictionary] = []
 ## Shader variants compiled from their source since the app started, -1 where the engine doesn't count them.
 var shaders_built := -1
@@ -71,8 +71,8 @@ func add_frame(stop: String, ms: float, gpu: float, cpu: float, physics: float) 
 		_second_frames = 0
 
 
-func add_hitch(second: float, ms: float, stop: String, events: PackedStringArray) -> void:
-	hitches.append({second = second, ms = ms, stop = stop, events = ", ".join(events) if events else "cause not known"})
+func add_hitch(second: float, ms: float, cpu: float, stop: String, events: PackedStringArray) -> void:
+	hitches.append({second = second, ms = ms, cpu = cpu, stop = stop, events = ", ".join(events) if events else "nothing noted"})
 
 
 func add_parts(_stop: String, measured: Dictionary[String, float]) -> void:
@@ -153,11 +153,11 @@ func to_text() -> String:
 		text += "%-26s%6.1f%8.1f%8s%8.1f%9.1f\n" % [title, stop.fps, stop.slowest, gpu, stop.cpu, stop.physics]
 	text += "step ms: the slowest physics step of the last second, averaged.\n"
 
-	text += "\nFrames over %d ms\n" % roundi(Benchmark.HITCH_MS)
+	text += "\nFrames over %d ms, and what happened in them\n" % roundi(Benchmark.HITCH_MS)
 	if hitches.is_empty():
 		text += "None.\n"
 	for hitch in hitches.slice(0, HITCHES_SHOWN):
-		text += "%6.1f s%7d ms  %s: %s\n" % [hitch.second, roundi(hitch.ms), hitch.stop, hitch.events]
+		text += "%6.1f s%6d ms, CPU %d  %s: %s\n" % [hitch.second, roundi(hitch.ms), roundi(hitch.cpu), hitch.stop, hitch.events]
 	if hitches.size() > HITCHES_SHOWN:
 		text += "and %d more\n" % (hitches.size() - HITCHES_SHOWN)
 

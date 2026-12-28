@@ -9,6 +9,7 @@ const TITLE := "Berlenga Mobile Demo: Harbour"
 var _scene: PackedScene
 var _world: Node3D
 var _busy := false
+var _checking := false
 
 @onready var _benchmark: Benchmark = $Benchmark
 @onready var _open: Button = $UI/Open
@@ -145,6 +146,8 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED and _busy:
 		# Time spent in the background would count as slow frames.
 		_benchmark.cancel()
+	elif what == NOTIFICATION_APPLICATION_PAUSED and _checking:
+		_benchmark.result.notes += "\nThe app was in the background during the checks: don't count their times.\n"
 
 
 ## Keeps the text clear of the camera cut-out and the round corners.
@@ -171,6 +174,7 @@ func _checks_picture() -> bool:
 
 
 func _check_picture() -> void:
+	_checking = true
 	_curtain_up("Benchmark", "Checking the picture", false)
 	var check := SSAOCheck.new()
 	add_child(check)
@@ -188,6 +192,7 @@ func _check_picture() -> void:
 	_benchmark.result.save()
 	upscaling.queue_free()
 	_world.show()
+	_checking = false
 	_curtain.hide()
 
 

@@ -7,7 +7,7 @@ extends Node
 signal progressed(share: float)
 
 ## Change it whenever the lap or the settings change: results compare only within one version.
-const VERSION := 1
+const VERSION := 2
 ## The 3D picture's height in pixels, whatever the screen has, so phones can be compared.
 const RENDER_LINES := 540
 const SETTLE_TIME := 3.0
@@ -138,7 +138,7 @@ func run(world: Node3D) -> void:
 		var ms := (now - _last) / 1000.0
 		var events := _events()
 		if ms > HITCH_MS:
-			result.add_hitch((now - start) / 1e6, ms, stop.title, events)
+			result.add_hitch((now - start) / 1e6, ms, _cpu_ms(), stop.title, events)
 		_measure(stop, ms)
 		_last = now
 		var here := route.curve.get_closest_offset(route.to_local(ship.global_position))
@@ -167,8 +167,7 @@ func _measure(stop: Stop, ms: float) -> void:
 			result.add_parts(stop.title, _read_parts())
 		return
 	var gpu := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
-	var draw := RenderingServer.get_frame_setup_time_cpu() + RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid())
-	result.add_frame(stop.title, ms, gpu, _work_ms + draw, Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
+	result.add_frame(stop.title, ms, gpu, _cpu_ms(), Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0)
 	if _can_time_parts() and not _sampled.has(stop) and absf(stop.route_distance()) < 3.0:
 		_sampled[stop] = true
 		_sample_left = SAMPLE_FRAMES + SAMPLE_LAG
@@ -199,8 +198,13 @@ static func _count_pipelines() -> int:
 	return count
 
 
-## The processor's part of a frame: physics steps and scripts from here to _on_work_done(), then the drawing, which the
-## engine times itself. Waiting for the graphics chip or the screen isn't in it.
+## The processor's part of the last frame: physics steps and scripts from _on_work_started() to _on_work_done(), then the
+## drawing, which the engine times itself. Waiting for the graphics chip or the screen isn't in it.
+func _cpu_ms() -> float:
+	return _work_ms + RenderingServer.get_frame_setup_time_cpu() \
+			+ RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid())
+
+
 func _on_work_started() -> void:
 	if _work_start == 0:
 		_work_start = Time.get_ticks_usec()
