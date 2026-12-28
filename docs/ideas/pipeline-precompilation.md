@@ -635,3 +635,34 @@ What changed:
 - On any device with async compilation off, only the variant the current frame uses is rebuilt. The last frame's variant
   counted as in use for one frame more, so a scene start whose features had just changed rebuilt two variants, 141 to
   157 s each on a PC with an RTX 4090, one of them never traced.
+
+## Shaders asked for while 3D is off (28 Dec)
+
+A landscape made behind a loading screen (`Viewport.disable_3d`) froze for 31.5 s at its first 3D frame, on a machine with
+an RTX 4090 and an empty driver cache. The refraction second layer waited for the water's depth pipeline
+(PIPELINE_STALL_LOG: `precompiled 1`): asked for ahead, but in that same frame. The surfaces of instances ask for
+their pipelines in `_update_dirty_geometry_pipelines()`, which only drawing a scene called. While nothing draws 3D
+nothing was asked for, and `RENDERING_NOT_READY_PIPELINE_COMPILATION` was clear, so the loading screen ended at once.
+
+What others do: Unreal asks when a component registers, whether or not it is drawn, and a loading screen waits for
+`NumPrecompilesRemaining()` (PSO precaching, above). Godot 4.4 asks for a mesh's own materials when it is loaded, but
+for an instance's (a material override) when it is first drawn.
+
+Now, once a frame:
+- `geometry_instances_prepare_undrawn()` readies changed instances if no scene was drawn since the last frame.
+- `scene_prepare_undrawn()`: a viewport with a camera and 3D off says what its settings will need. Motion vectors (TAA
+  or a temporal upscaler) need their own colour pipelines, SSR, SSAO, SSIL and SDFGI their own prepass.
+
+Still found only at the first drawn frame: what the culled scene tells (lightmaps, VoxelGI, a material that reads
+normals or scatters light under its surface), and motion vectors in the prepass.
+
+Checked on lavapipe with cold caches (docs/bench/refraction_peel, `--loading`, `PIPELINE_CPU_UBERSHADERS=1`), longest
+wait of a draw for its pipeline in the first two frames:
+
+| | Before | After |
+|---|---|---|
+| No anti-aliasing | 804 ms | none |
+| TAA | 2,008 ms | none |
+
+The still is the same to the byte without anti-aliasing, in Forward+ and Mobile. With TAA it differs less than two runs
+of the same build do. The 31.5 s case has not been timed again on the 4090 yet.

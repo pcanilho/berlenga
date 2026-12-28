@@ -128,6 +128,9 @@ public:
 	virtual void camera_set_compositor(RID p_camera, RID p_compositor);
 	virtual void camera_set_use_vertical_aspect(RID p_camera, bool p_enable);
 	virtual bool is_camera(RID p_camera) const;
+	virtual void camera_prepare_undrawn(RID p_camera, RID p_scenario, bool p_motion_vectors, bool p_transparent_bg) override {
+		scene_render->scene_prepare_undrawn(_render_get_environment(p_camera, p_scenario), p_motion_vectors, p_transparent_bg);
+	}
 
 	/* OCCLUDER API */
 

@@ -12679,7 +12679,27 @@ void RenderForwardClustered::_update_dirty_geometry_surfaces() {
 	}
 }
 
+void RenderForwardClustered::geometry_instances_prepare_undrawn() {
+	if (!dirty_geometry_instances_updated) {
+		_update_dirty_geometry_instances();
+	}
+	dirty_geometry_instances_updated = false;
+}
+
+void RenderForwardClustered::scene_prepare_undrawn(RID p_environment, bool p_motion_vectors, bool p_transparent_bg) {
+	// The same conditions as in _render_scene(), as far as they follow from settings. What only the culled scene tells
+	// (lightmaps, VoxelGI, a material reading normals) is still found at the first drawn frame.
+	if (p_motion_vectors) {
+		scene_shader.enable_advanced_shader_group();
+		global_pipeline_data_required.use_motion_vectors = true;
+	}
+	if (p_environment.is_valid() && ((environment_get_ssr_enabled(p_environment) && !p_transparent_bg) || environment_get_ssao_enabled(p_environment) || environment_get_ssil_enabled(p_environment) || environment_get_sdfgi_enabled(p_environment))) {
+		global_pipeline_data_required.use_normal_and_roughness = true;
+	}
+}
+
 void RenderForwardClustered::_update_dirty_geometry_instances() {
+	dirty_geometry_instances_updated = true;
 	_update_dirty_geometry_surfaces();
 	_update_dirty_geometry_pipelines();
 }

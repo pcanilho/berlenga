@@ -7585,6 +7585,7 @@ void RendererSceneCull::update() {
 		update_dirty_instances();
 	}
 	FRAME_CPU_SCOPE(SETUP_PARTICLE_COLLIDERS);
+	scene_render->geometry_instances_prepare_undrawn();
 	render_particle_colliders();
 }
 

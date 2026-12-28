@@ -8,6 +8,9 @@ extends Node3D
 #     --clip       the water cuts itself out per pixel, as the sea does at river mouths
 #     --rock       a block standing in the pool, so refracted lookups cross what covers the water
 #     --msaa       4x MSAA
+#     --taa        temporal anti-aliasing
+#     --loading    the scene is made while the viewport draws no 3D, until its shaders are compiled, as behind a loading
+#                  screen; then times the first two drawn frames. With PIPELINE_STALL_LOG=1 no draw may wait there.
 #     --scale=S    3D resolution scale (1)
 #     --quads=N    blended quads that do not read the screen (3000)
 #     --frames=N   frames timed (60), after --settle=N (30)
@@ -62,10 +65,20 @@ void fragment() {
 
 
 func _run() -> void:
+	if args.has("loading"):
+		# As a loading screen does: the scene is made while the viewport draws no 3D (--loading), after the engine's
+		# splash, whose own 3D picture has every waiting surface ask for its shaders.
+		while get_tree().root.get_children(true).any(func(n: Node) -> bool: return n.is_class("BootSplash")):
+			await get_tree().process_frame
+		get_viewport().disable_3d = true
+		for i in 4:
+			await RenderingServer.frame_post_draw
+		_log("LOADING starts")
 	var quads := int(args.get("quads", "3000"))
 	var frames := int(args.get("frames", "60"))
 	var settle := int(args.get("settle", "30"))
 
+	get_viewport().use_taa = args.has("taa")
 	if args.has("msaa"):
 		get_viewport().msaa_3d = Viewport.MSAA_4X
 	get_viewport().scaling_3d_scale = float(args.get("scale", "1"))
@@ -168,6 +181,20 @@ func _run() -> void:
 		s.position = Vector3(rng.randf_range(-10, 10), rng.randf_range(0.5, 4), rng.randf_range(-8, 6))
 		add_child(s)
 
+	if args.has("loading"):
+		# No 3D until every shader asked for is ready, then the first frames drawn.
+		var from := Time.get_ticks_usec()
+		var clear := 0
+		while clear < 8:
+			await RenderingServer.frame_post_draw
+			var busy := RenderingServer.get_rendering_not_ready_reasons() & RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+			clear = 0 if busy else clear + 1
+		_log("LOADING ends")
+		var shown := Time.get_ticks_usec()
+		get_viewport().disable_3d = false
+		for i in 2:
+			await RenderingServer.frame_post_draw
+		_log("LOADING %.2f s undrawn, first two frames drawn %.2f s" % [(shown - from) / 1e6, (Time.get_ticks_usec() - shown) / 1e6])
 	for i in settle:
 		await RenderingServer.frame_post_draw
 	var t := Time.get_ticks_usec()
