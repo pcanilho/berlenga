@@ -6104,6 +6104,9 @@ bool RenderRaytracing::_step_cage_build(CageBuild *p_build, LocalVector<RID> &r_
 			RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 			mesh = mesh_storage->mesh_allocate();
 			mesh_storage->mesh_initialize(mesh);
+			// Only rays read it: with clusters it would be streamed, and its buffers and the BLASes built from them freed
+			// as undrawn (rendering/streaming/release_mesh_buffers).
+			mesh_storage->mesh_set_no_clusters(mesh);
 			mesh_storage->mesh_add_surface(mesh, level.pieces);
 		}
 		p_build->uploaded_bytes += _cage_level_bytes(level);
@@ -6746,6 +6749,7 @@ void RenderRaytracing::_finish_cage_surface(CageBuild &p_build, RTCageSurface &r
 	ERR_FAIL_COND(RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&corner_points, RSE::PRIMITIVE_TRIANGLES, _rt_cage_corner_arrays(arrays, corners, source_vertex_count), Array(), Dictionary(), flags) != OK);
 	r_cage.point_mesh = mesh_storage->mesh_allocate();
 	mesh_storage->mesh_initialize(r_cage.point_mesh);
+	mesh_storage->mesh_set_no_clusters(r_cage.point_mesh); // As the pieces.
 	mesh_storage->mesh_add_surface(r_cage.point_mesh, corner_points);
 	r_cage.built = true;
 	String levels;

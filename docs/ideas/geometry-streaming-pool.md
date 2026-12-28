@@ -574,6 +574,10 @@ What it found:
 - Compressed meshes (unorm16 positions) never took the page path, though pages hold their positions as floats.
 - With `release_mesh_buffers`, a copy falling back to full detail while its level loads took a cached BLAS that RD had
   freed with the released buffers: path tracing skipped that frame. The cache now checks the BLAS still exists.
+- (28 Dec) A tet cage's piece mesh of 4,096 triangles or more got clusters and pages like any mesh. No draw asks for it, so
+  `release_mesh_buffers` freed its buffers, and with them the cage's BLASes, once no kept instance had traced the cage for 60
+  frames; the cage itself stays for 120. In between, each BLAS compaction logged "Instance references a BLAS that is not valid" for
+  every tet (36,535 lines in the river valley), and an instance that came back found no BLAS. The pieces get no clusters now.
 - Page-built levels ignored the page pool's pressure. They now coarsen with `quality_scale()`, as the raster's and the
   captured copies' cuts do.
 
