@@ -24,6 +24,9 @@ extends Node3D
 #   --out=FILE    save the last frame
 #   --async-builds  cages built on worker threads, landing over a few frames (rendering/pathtracing/tet_cage_async_build,
 #                 the engine default); without it each cage lands in the frame that starts it, so launches repeat
+#   --frames=N    the last frame (default 90)
+#   --away=F      the grove is hidden from frame F until 10 frames before the last, and new meshes come meanwhile: their
+#                 BLASes are compacted, so the addresses of the cages no instance traces are written again too
 #   --clusters=0|1  captured surfaces traced from cluster BLASes rebuilt every frame (default 1, where the GPU has
 #                 them) or from refitted BLASes under the update budget (0)
 # Prints CAGE_BENCH: mean frame time over frames 60 to 90 and memory at frame 90.
@@ -46,6 +49,9 @@ var fov := 75.0
 var triangles := -1
 var tint := false
 var walk := 0.0
+var last := 90
+var away := 0
+var grove_nodes: Array[Node3D] = []
 var cam: Camera3D
 
 
@@ -56,6 +62,8 @@ func _init() -> void:
 		elif a.begins_with("--loose="): n_loose = int(a.substr(8))
 		elif a.begins_with("--spp="): spp = int(a.substr(6))
 		elif a.begins_with("--out="): out = a.substr(6)
+		elif a.begins_with("--frames="): last = int(a.substr(9))
+		elif a.begins_with("--away="): away = int(a.substr(7))
 		elif a == "--async-builds": async_builds = true
 		elif a.begins_with("--clusters="): ProjectSettings.set_setting("rendering/pathtracing/cluster_acceleration_structures", a.substr(11) != "0")
 		elif a.begins_with("--budget="): budget_mb = int(a.substr(9))
@@ -125,11 +133,13 @@ void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25) * COLOR.rgb; ROUGHNESS = 0.6; }
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	add_child(mmi)
+	grove_nodes.push_back(mmi)
 	for i in n_loose:
 		var mi := MeshInstance3D.new()
 		mi.mesh = grove
 		mi.position = Vector3(rng.randf_range(-8, 8), stand, rng.randf_range(near, far))
 		add_child(mi)
+		grove_nodes.push_back(mi)
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(60, 60)
@@ -159,9 +169,19 @@ void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25) * COLOR.rgb; ROUGHNESS = 0.6; }
 func _process(_delta: float) -> void:
 	frames += 1
 	cam.position.z = 4.0 + walk * minf(frames / 88.0, 1.0)
-	if frames == 60:
+	if away > 0 and (frames == away or frames == last - 10):
+		for node in grove_nodes:
+			node.visible = frames != away
+	if away > 0 and frames > away and frames % 5 == 0:
+		var mi := MeshInstance3D.new()
+		var sphere := SphereMesh.new()
+		sphere.radius = 0.1 + 0.001 * frames
+		mi.mesh = sphere
+		mi.position = Vector3(-2.0 + 0.02 * frames, 0.5, -1.0)
+		add_child(mi)
+	if frames == last - 30:
 		t0 = Time.get_ticks_usec()
-	if frames == 90:
+	if frames == last:
 		var rd := RenderingServer.get_rendering_device()
 		print("CAGE_BENCH mode=%s mm=%d loose=%d frame_ms=%.2f video_mb=%.1f buffer_mb=%.1f" % [mode, n_mm, n_loose,
 				(Time.get_ticks_usec() - t0) / 30000.0, RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1e6,
