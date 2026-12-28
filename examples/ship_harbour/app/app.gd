@@ -121,7 +121,7 @@ func _fresh_world() -> void:
 
 func _on_progress(share: float) -> void:
 	_bar.value = share
-	_run_progress.text = "Benchmark %d%%" % roundi(share * 100.0)
+	_run_progress.text = "Benchmark, one lap: %d%%" % roundi(share * 100.0)
 
 
 func _curtain_up(title: String, message: String, bar: bool) -> void:
