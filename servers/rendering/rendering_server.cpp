@@ -3949,12 +3949,16 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/environment/sky/march_segments_share", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/compute_group", PROPERTY_HINT_ENUM, "8x8,8x4,4x4"), 2);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_resolution", PROPERTY_HINT_ENUM, "Full,Half"), 0);
+	GLOBAL_DEF("rendering/environment/sky/reprojection_resolution.mobile", 1);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_block", PROPERTY_HINT_ENUM, "4x4,8x8,16x16 Settled"), 1);
 	GLOBAL_DEF("rendering/environment/sky/far_panorama", false);
 	GLOBAL_DEF("rendering/environment/sky/skip_hidden", true);
 	GLOBAL_DEF("rendering/environment/sky/alternate_frames", true);
 	GLOBAL_DEF("rendering/environment/sky/specialized_compute", true);
 	GLOBAL_DEF("rendering/environment/sky/mobile/specialized_passes", true);
+	GLOBAL_DEF_RST("rendering/environment/sky/mobile/quarter_res_table", true);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::VECTOR2I, "rendering/environment/sky/mobile/quarter_res_table_size", PROPERTY_HINT_NONE, "suffix:px"), Vector2i(384, 192));
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/mobile/quarter_res_table_frames", PROPERTY_HINT_RANGE, "1,64,1"), 32);
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2I, "rendering/environment/sky/far_panorama_size", PROPERTY_HINT_NONE, "suffix:px"), Vector2i(4096, 640));
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2, "rendering/environment/sky/far_panorama_elevation", PROPERTY_HINT_NONE, "suffix:°"), Vector2(-10.0, 35.0));
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/far_panorama_frames", PROPERTY_HINT_RANGE, "1,1024,1"), 64);

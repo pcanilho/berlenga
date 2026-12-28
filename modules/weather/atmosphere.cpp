@@ -639,7 +639,7 @@ vec4 atmo_scatter(float cam_h, vec3 rd, vec3 l0, vec3 e0, vec3 l1, vec3 e1, floa
 const float ATMO_LUT_W = 256.0;
 const float ATMO_LUT_H = 128.0;
 
-vec2 atmo_view_lut_uv(vec3 rd, float cam_h) {
+vec2 atmo_view_table_uv(vec3 rd, float cam_h, float table_h) {
 	float r = atmo_radii.x + max(cam_h, 1.0);
 	float beta = acos(clamp(sqrt(max(r * r - atmo_radii.x * atmo_radii.x, 0.0)) / r, -1.0, 1.0));
 	float zh = PI - beta; // the horizon's angle from the zenith
@@ -651,14 +651,18 @@ vec2 atmo_view_lut_uv(vec3 rd, float cam_h) {
 		v = 0.5 + 0.5 * sqrt(clamp((z - zh) / max(beta, 1e-6), 0.0, 1.0));
 	}
 	float u = atan(rd.z, rd.x) / (2.0 * PI) + 0.5;
-	return vec2(u, (v * (ATMO_LUT_H - 1.0) + 0.5) / ATMO_LUT_H);
+	return vec2(u, (v * (table_h - 1.0) + 0.5) / table_h);
 }
 
-vec3 atmo_view_lut_dir(vec2 uv, float cam_h) {
+vec2 atmo_view_lut_uv(vec3 rd, float cam_h) {
+	return atmo_view_table_uv(rd, cam_h, ATMO_LUT_H);
+}
+
+vec3 atmo_view_table_dir(vec2 uv, float cam_h, float table_h) {
 	float r = atmo_radii.x + max(cam_h, 1.0);
 	float beta = acos(clamp(sqrt(max(r * r - atmo_radii.x * atmo_radii.x, 0.0)) / r, -1.0, 1.0));
 	float zh = PI - beta;
-	float v = clamp((uv.y * ATMO_LUT_H - 0.5) / (ATMO_LUT_H - 1.0), 0.0, 1.0);
+	float v = clamp((uv.y * table_h - 0.5) / (table_h - 1.0), 0.0, 1.0);
 	float z;
 	if (v < 0.5) {
 		float c = 1.0 - 2.0 * v;
@@ -669,6 +673,10 @@ vec3 atmo_view_lut_dir(vec2 uv, float cam_h) {
 	}
 	float lon = (uv.x - 0.5) * 2.0 * PI;
 	return vec3(sin(z) * cos(lon), cos(z), sin(z) * sin(lon));
+}
+
+vec3 atmo_view_lut_dir(vec2 uv, float cam_h) {
+	return atmo_view_table_dir(uv, cam_h, ATMO_LUT_H);
 }
 )";
 

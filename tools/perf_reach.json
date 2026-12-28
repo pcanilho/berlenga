@@ -77,6 +77,9 @@
 		},
 		"by_turns": "64 of every 320 frames draw the hidden part too"
 	},
+	"rendering/environment/sky/mobile/quarter_res_table": {
+		"uncounted": "Mobile: sky_table_texels is what the table's band drew (2,304 of 73,728 a frame at the defaults), but no sentinel launch runs on Mobile yet"
+	},
 	"rendering/environment/sky/mobile/specialized_passes": {
 		"uncounted": "Mobile: sky_specialized is 1 where the small versions draw, and --verbose names each as it is made, but no sentinel launch runs on Mobile yet"
 	},
