@@ -2,5 +2,6 @@
 *.pck
 *.xcframework
 Images.xcassets
+Launch Screen.storyboard
 build
 xcuserdata

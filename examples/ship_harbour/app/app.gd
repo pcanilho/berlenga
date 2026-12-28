@@ -8,9 +8,11 @@ const TITLE := "Berlenga Mobile Demo: Harbour"
 
 var _world: Node3D
 var _busy := false
+var _upscaler_chosen := 0
 
 @onready var _benchmark: Benchmark = $Benchmark
 @onready var _open: Button = $UI/Open
+@onready var _upscaler: Button = $UI/Upscaler
 @onready var _run: Control = $UI/Run
 @onready var _run_progress: Label = $UI/Run/Progress
 @onready var _curtain: Control = $UI/Curtain
@@ -30,6 +32,8 @@ func _ready() -> void:
 	_fit_safe_area()
 	get_tree().root.size_changed.connect(_fit_safe_area)
 	_open.hide()
+	_upscaler.hide()
+	_upscaler.pressed.connect(func() -> void: _choose_upscaler((_upscaler_chosen + 1) % UpscalerCheck.UPSCALERS.size()))
 	_run.hide()
 	_results.hide()
 	_go.hide()
@@ -65,6 +69,8 @@ func run_benchmark() -> void:
 	_busy = true
 	_results.hide()
 	_open.hide()
+	_upscaler.hide()
+	_choose_upscaler(0, true)
 	_benchmark.cancelled = false
 	_run_progress.text = "Benchmark, one lap: back to the berth"
 	_run.show()
@@ -75,7 +81,7 @@ func run_benchmark() -> void:
 	if not _benchmark.cancelled:
 		_on_progress(0.0)
 		await _benchmark.run(_world)
-	if _times_upscaling() and not _benchmark.cancelled:
+	if checks_upscalers() and not _benchmark.cancelled:
 		await _time_upscaling()
 	_run.hide()
 	_busy = false
@@ -88,27 +94,50 @@ func run_benchmark() -> void:
 
 
 ## Test builds have the feature `picture_checks` in their export preset; `-- --picture-checks` asks for it too.
-func _times_upscaling() -> bool:
+static func checks_upscalers() -> bool:
 	return OS.has_feature("picture_checks") or "--picture-checks" in OS.get_cmdline_user_args()
 
 
-## A copy of docs/bench/mobile_upscaling, for as long as test builds measure it on phones.
+## The upscalers in the harbour, then in a copy of docs/bench/mobile_upscaling, which also compares still views.
 func _time_upscaling() -> void:
-	_run_progress.text = "Benchmark: the lap is done, timing the upscalers"
+	_run_progress.text = "Benchmark: the lap is done, comparing the upscalers for a minute"
+	await _world.start_over()
+	await _benchmark.settle(_world)
+	_world.autopilot.process_mode = Node.PROCESS_MODE_DISABLED
+	var harbour_check := UpscalerCheck.new()
+	add_child(harbour_check)
+	await harbour_check.run()
+	_benchmark.result.notes = harbour_check.to_text()
+	_benchmark.result.save()
+	harbour_check.queue_free()
+	_world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
 	var upscaling: Node = load("res://app/upscaling/times.gd").new()
+	upscaling.heavy = false # The harbour is heavier.
 	add_child(upscaling)
 	_world.hide()
 	await upscaling.run()
-	_benchmark.result.notes = upscaling.to_text()
+	_benchmark.result.notes += upscaling.to_text()
 	_benchmark.result.save()
 	upscaling.queue_free()
 	_world.show()
 
 
+## Test builds have a button that goes through the upscalers, to judge the picture by eye. The benchmark's lap is always
+## with the first.
+func _choose_upscaler(index: int, for_lap := false) -> void:
+	if not checks_upscalers():
+		return
+	if not for_lap:
+		_upscaler_chosen = index
+	var upscaler: String = UpscalerCheck.UPSCALERS.keys()[index]
+	UpscalerCheck.choose(get_viewport(), upscaler)
+	_upscaler.text = "Upscaler: %s" % upscaler
+
+
 ## Everything that is done once, before the ship sets off: every stop is shown until all it needs is compiled, and the
 ## sea until its shader is the one it keeps. The visits wear the breakable stops, so those are made again.
 func _rehearse() -> void:
-	await _benchmark.warm_up(_world)
+	await _benchmark.warm_up(_world, checks_upscalers())
 	_prepare(0.95, "Casting off")
 	await _world.start_over()
 	await _benchmark.settle(_world, true)
@@ -126,6 +155,8 @@ func _sail() -> void:
 	_world.process_mode = Node.PROCESS_MODE_INHERIT
 	_world.get_node("UI").show()
 	_open.show()
+	_upscaler.visible = checks_upscalers()
+	_choose_upscaler(_upscaler_chosen)
 
 
 func _load() -> void:
