@@ -45,6 +45,7 @@
 
 #define RB_SCOPE_MOBILE SNAME("mobile")
 #define RB_TEX_SCREEN_SPACE_SHADOWS SNAME("screen_space_shadows")
+#define RB_TEX_THIN_CASTERS SNAME("thin_casters")
 #define RB_TEX_SSS_DIFFUSE SNAME("sss_diffuse")
 #define RB_TEX_SSS_DIFFUSE_MSAA SNAME("sss_diffuse_msaa")
 
@@ -134,6 +135,7 @@ private:
 			bool counted = false; // this frame
 			uint32_t count_turn = 0;
 			uint64_t read_frame = 0;
+			uint64_t parts_read_frame = 0;
 			struct Member {
 				bool in = false;
 				uint64_t frame = 0; // of the last count
@@ -147,6 +149,9 @@ private:
 				};
 				LocalVector<Job> jobs;
 				LocalVector<uint32_t> triangles; // per counter, of one record
+				LocalVector<uint32_t> part_triangles; // of one of its parts, over the surfaces
+				LocalVector<uint32_t> part_counts; // the surfaces that counted each hidden part
+				uint32_t parts_from = 0; // where the parts' counters start
 				uint64_t enough = 0;
 				bool every = false; // every MultiMesh took part
 			};
@@ -154,6 +159,7 @@ private:
 			uint32_t next_read = 0;
 		} occlusion;
 		void occlusion_read(const Vector<uint8_t> &p_counts, uint32_t p_read);
+		void parts_read(const Vector<uint8_t> &p_header);
 
 		// The froxel fog's light clusters (lights only); made the first time this viewport draws volumetric fog.
 		ClusterBuilderRD *fog_cluster_builder = nullptr;
@@ -248,6 +254,7 @@ private:
 	uint64_t secondary_list_frame = UINT64_MAX; // The frame whose elements render_list[RENDER_LIST_SECONDARY] holds.
 	uint32_t _fill_secondary_list(const RenderDataRD &p_render_data, PassMode p_pass_mode);
 	RenderListParameters _secondary_list_parameters(uint32_t p_from, bool p_reverse_cull, PassMode p_pass_mode, RID p_render_pass_uniform_set);
+	float thin_caster_push = 0.0; // The shadow pass being set up (RenderSceneDataRD::thin_caster_push).
 	void _render_shadow_append(RID p_framebuffer, const PagedArray<RenderGeometryInstance *> &p_instances, const Projection &p_projection, const Transform3D &p_transform, float p_zfar, float p_bias, float p_normal_bias, bool p_use_dp, bool p_use_dp_flip, bool p_use_pancake, float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, const Rect2i &p_rect = Rect2i(), bool p_flip_y = false, bool p_clear_region = true, bool p_begin = true, bool p_end = true, RenderingServerTypes::RenderInfo *p_render_info = nullptr, const Transform3D &p_main_cam_transform = Transform3D(), const Size2i &p_viewport_size = Size2i());
 	// Cached shadows (docs/ideas/mobile-shadow-caching.md): the last pass appended first takes `p_from` (a whole
 	// cached texture, or one layer of a cube) into its framebuffer's texture `p_to` at `p_to_pos`; an extra copy of its
@@ -432,6 +439,8 @@ private:
 		bool used_depth_texture = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_stencil = false; // by any surface in the camera's lists
+		bool used_thin_casters = false; // an opaque surface of render_mode thin_shadow_caster
 		bool used_sss = false; // an opaque surface with split lighting is in view
 		Rect2 sss_bounds; // where on the screen, 0 to 1, over all views
 
@@ -561,7 +570,8 @@ private:
 			};
 			uint32_t value;
 		};
-		uint32_t cluster_job; // 1 + the ClusterCompactRD job drawing it, 0: none.
+		uint32_t cluster_job : 31; // 1 + the ClusterCompactRD job drawing it, 0: none.
+		uint32_t joined_levels : 1; // The culled draw's commands name their levels in the surface's joined index array.
 	};
 
 	static_assert(std::is_trivially_destructible_v<RenderElementInfo>);
@@ -604,7 +614,8 @@ protected:
 	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
 	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
-	bool _process_screen_space_shadows(RenderDataRD *p_render_data);
+	bool _process_screen_space_shadows(RenderDataRD *p_render_data, RID p_thin_casters);
+	RID _take_thin_casters(RenderDataRD *p_render_data, bool p_mask);
 
 	struct {
 		RSE::SubSurfaceScatteringQuality quality = RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED;
@@ -786,6 +797,7 @@ protected:
 				dirty_list_element(this) {}
 
 		virtual void _mark_dirty() override;
+		void update_multimesh_uniform_set(); // Its records, their instance state and its part's records (set 2).
 
 		virtual void set_scenario(RID p_scenario) override;
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
@@ -892,8 +904,8 @@ public:
 		bool color_only = false; // color_material: no other pass draws it.
 	};
 
-	// A color pass's framebuffer: with the post-process subpass or without, its color format and its rate image. A bit each
-	// in color_passes (_pipeline_color_pass()).
+	// A color pass's framebuffer: with the post-process subpass (into a render target of so many samples) or without, its
+	// color format and its rate image. A bit each in color_passes (_pipeline_color_pass()), by the view's own samples.
 	enum PipelineTarget {
 		PIPELINE_TARGET_LDR,
 		PIPELINE_TARGET_ALPHA, // A transparent viewport, in the alpha color format.
@@ -906,18 +918,20 @@ public:
 		PIPELINE_VRS_DEPTH_RESOLVE, // MSAA under Adaptive rates, which keep the depth.
 		PIPELINE_VRS_MAX
 	};
-	static constexpr uint32_t PIPELINE_COLOR_PASS_MAX = 2 * PIPELINE_TARGET_MAX * PIPELINE_VRS_MAX;
-	static constexpr uint32_t _pipeline_color_pass(bool p_subpass_post_pass, PipelineTarget p_target, PipelineVRS p_vrs) {
-		return 1u << (uint32_t(p_subpass_post_pass) + 2 * (uint32_t(p_target) + PIPELINE_TARGET_MAX * uint32_t(p_vrs)));
+	static constexpr uint32_t PIPELINE_SAMPLES_MAX = RD::TEXTURE_SAMPLES_8 + 1; // As RSE::ViewportMSAA.
+	static constexpr uint32_t PIPELINE_POST_PASS_MAX = 1 + PIPELINE_SAMPLES_MAX;
+	static constexpr uint32_t PIPELINE_COLOR_PASS_MAX = PIPELINE_POST_PASS_MAX * PIPELINE_TARGET_MAX * PIPELINE_VRS_MAX;
+	static_assert(PIPELINE_COLOR_PASS_MAX <= 64);
+	static constexpr uint64_t _pipeline_color_pass(bool p_subpass_post_pass, RD::TextureSamples p_target_samples, PipelineTarget p_target, PipelineVRS p_vrs) {
+		const uint32_t post_pass = p_subpass_post_pass ? 1 + uint32_t(p_target_samples) : 0;
+		return uint64_t(1) << (post_pass + PIPELINE_POST_PASS_MAX * (uint32_t(p_target) + PIPELINE_TARGET_MAX * uint32_t(p_vrs)));
 	}
 
 	struct GlobalPipelineData {
 		union {
-			uint64_t key;
+			uint32_t flags = 0;
 
 			struct {
-				uint32_t texture_samples : 3;
-				uint32_t target_samples : 3;
 				uint32_t use_reflection_probes : 1;
 				uint32_t use_lightmaps : 1;
 				uint32_t use_multiview : 1;
@@ -925,12 +939,35 @@ public:
 				uint32_t use_32_bit_shadows : 1;
 				uint32_t use_shadow_cubemaps : 1;
 				uint32_t use_shadow_dual_paraboloid : 1;
-				uint32_t use_depth_prepass : 1; // screen-space ambient occlusion
-				uint32_t use_sss : 1; // the light under skin, in its own target for the blur
+				uint32_t use_depth_prepass : PIPELINE_SAMPLES_MAX; // screen-space ambient occlusion: a bit for each of the views' samples
+				uint32_t use_sss : PIPELINE_SAMPLES_MAX; // the light under skin, in its own target for the blur: likewise
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
-				uint32_t color_passes; // _pipeline_color_pass()
 			};
 		};
+		uint64_t color_passes[PIPELINE_SAMPLES_MAX] = {}; // _pipeline_color_pass(), by RD::TextureSamples
+
+		bool has_color_passes() const {
+			uint64_t any = 0;
+			for (uint64_t passes : color_passes) {
+				any |= passes;
+			}
+			return any != 0;
+		}
+		void add(const GlobalPipelineData &p_data) {
+			flags |= p_data.flags;
+			for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX; i++) {
+				color_passes[i] |= p_data.color_passes[i];
+			}
+		}
+		bool operator==(const GlobalPipelineData &p_data) const {
+			for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX; i++) {
+				if (color_passes[i] != p_data.color_passes[i]) {
+					return false;
+				}
+			}
+			return flags == p_data.flags;
+		}
+		bool operator!=(const GlobalPipelineData &p_data) const { return !(*this == p_data); }
 	};
 
 	/* MultiMesh culling per record (docs/ideas/mobile-multimesh-culling.md) */
@@ -944,9 +981,10 @@ public:
 	// MODE_CULL: set 0's six, the records and their states. Many phones allow exactly 8 a stage: one more here turns the culling off there.
 	static constexpr uint32_t MM_CULL_STORAGE_BUFFERS = 8;
 	// The counter buffer's parts, each job_capacity x MM_CULL_MAX_BANDS counters (multimesh_cull.glsl, MM_CULL_BASIC).
-	static constexpr uint32_t MM_CULL_COUNTER_PARTS = 4;
+	static constexpr uint32_t MM_CULL_COUNTER_PARTS = 5;
 	static constexpr uint32_t MM_CULL_HIDDEN_PART = 2;
 	static constexpr uint32_t MM_CULL_REJECT_PART = 3;
+	static constexpr uint32_t MM_CULL_HIDDEN_PARTS_PART = 4; // mesh parts, of records that show
 
 	struct MultiMeshCull {
 		MultimeshCullShaderRD shader;
@@ -976,8 +1014,33 @@ public:
 		bool two_phase = false; // this render's camera jobs keep what phase one hides; its commands have a phase two copy
 		bool two_phase_ran = false; // some job does: phase two must follow
 		bool two_phase_tested = false; // phase one had a pyramid to test against
-		uint32_t two_phase_jobs = 0; // the camera's jobs and commands
-		uint32_t two_phase_commands = 0;
+		uint32_t camera_jobs = 0; // the camera's jobs and commands
+		uint32_t camera_commands = 0;
+		// Mesh parts tested one by one, of the MultiMeshes in two phases (Forward+'s rendering/gpu_driven/part_culling): the
+		// parts' passes and the fill that draws their lists, with a set of their own. Without device addresses: none.
+		MultimeshCullShaderRD parts_shader;
+		RID parts_shader_version;
+		RID pipeline_part_setup;
+		RID pipeline_part_args;
+		RID pipeline_part_cull;
+		RID pipeline_part_fill;
+		RID parts_set;
+		RID part_job_buffer;
+		RID part_range_buffer;
+		uint32_t part_jobs_dispatched = 0;
+		LocalVector<MultiMeshCullPartJobRD> part_jobs;
+		LocalVector<RID> part_buffers; // reached by address
+		uint32_t part_job_capacity = 0;
+		uint32_t part_job_needed = 0;
+		uint32_t part_range_commands = 0; // the command capacity part_range_buffer was made for
+		uint32_t part_group_capacity = 0;
+		uint64_t part_groups_needed = 0;
+		// Room for the shadow views' parts past part_group_capacity, as many workgroups as they were last counted to ask for:
+		// what the camera leaves of its own is little in a wood, and their worst case (every record of every cascade) far
+		// more than any frame takes.
+		uint32_t shadow_part_group_capacity = 0;
+		uint32_t shadow_part_groups_wanted = 0;
+		uint64_t shadow_parts_read_frame = 0;
 		LocalVector<uint64_t> job_occlusion_key; // which MultiMesh (and surface) a job is, from one frame to the next
 		RenderBufferDataForwardMobile *occlusion_data = nullptr; // while two_phase
 
@@ -1048,10 +1111,18 @@ public:
 	bool _mm_cull_record_ranges(const GeometryInstanceForwardMobile *p_instance) const;
 	bool _mm_cull_worth_job(const GeometryInstanceForwardMobile *p_instance, uint32_t p_index_count) const;
 	// The element's first command + 1 (0: drawn directly), its list offset and its bands.
-	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_levels);
+	void *_mm_cull_drawn_surface(const GeometryInstanceSurfaceDataCache *p_surface) const;
+	bool _mm_cull_joins_levels(const GeometryInstanceSurfaceDataCache *p_surface) const;
+	uint32_t _mm_cull_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t &r_list_offset, uint32_t &r_bands, uint32_t &r_band_levels, bool &r_joined_levels);
 	static float _lod_drop_scale(const GeometryInstanceForwardMobile *p_instance);
 	static uint32_t _mm_band_lod(uint32_t p_lod_index, uint32_t p_levels, uint32_t p_band);
 	void _mm_cull_dispatch(bool p_shadows);
+	// 1 + the job that tests each of p_instance's parts, 0 where they are drawn with their record.
+	uint32_t _mm_cull_part_job(const GeometryInstanceForwardMobile *p_instance, const MultiMeshCullJobRD &p_job, float p_motion_margin, float p_room);
+	void _mm_parts_begin(bool p_remade);
+	bool _mm_cull_view_cuts(const AABB &p_box) const;
+	static void _mm_shadow_parts_read(const Vector<uint8_t> &p_header);
+	void _mm_parts_dispatch(RD::ComputeListID p_list, uint32_t p_run, uint32_t p_from, uint32_t p_commands, RID p_occlusion_set, bool p_shadows);
 	RID _mm_cull_occlusion_set(RID p_pyramid, RID p_uniform_buffer);
 	// Whether this render's opaque pass is drawn in two phases, before its jobs are made.
 	void _occlusion_begin(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, Ref<RenderBufferDataForwardMobile> p_data);
@@ -1079,9 +1150,14 @@ public:
 	HashMap<RID, WorldPipelineData> world_pipeline_data; // By scenario.
 	PipelineTarget root_pipeline_target = PIPELINE_TARGET_LDR;
 	// What the views in the main viewport's format draw with, for meshes and worlds that nothing has drawn yet. Its color
-	// passes are a guess until such a view has drawn.
+	// passes are a guess until such a view has drawn. Of views that differ in samples, the largest counts.
 	GlobalPipelineData root_pipeline_data = {};
 	bool root_pipeline_data_drawn = false;
+	RD::TextureSamples root_pipeline_samples = RD::TEXTURE_SAMPLES_1;
+	uint64_t root_pipeline_frame = 0;
+	int64_t root_pipeline_pixels = 0; // Of this frame's largest so far, and of the frame's before.
+	int64_t root_pipeline_pixels_before = 0;
+	bool _draws_as_root(PipelineTarget p_target, RD::TextureSamples p_samples, const Size2i &p_size);
 	GlobalPipelineData _pipeline_data_for(RID p_scenario) const;
 	// The bake pass's framebuffer format (material_bake_prepare()), for the pipelines of materials writing BAKE_OUTPUT.
 	RD::FramebufferFormatID material_bake_framebuffer_format = RD::INVALID_ID;

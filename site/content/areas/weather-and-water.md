@@ -9,6 +9,10 @@ spec:
   - {k: "Read by", v: "Every shader, raster and path traced"}
   - {k: "Season", v: "From the date and the climate"}
   - {k: "When absent", v: "Nothing changes in your scene"}
+open:
+  - {img: "sky-clouds.jpg", x: 60, alt: "Cumulus over grassland and mountains"}
+  - {img: "shore-surf.jpg", x: 50, alt: "Surf breaking in sections onto a sandy beach"}
+  - {img: "snow-rut-walls.jpg", x: 60, alt: "A deep rut through snow"}
 rows:
   - t: "Weather map"
     img: "weather-map.jpg"
@@ -24,6 +28,7 @@ rows:
     links: [{t: "Weather", u: "features/weather/#wet-surfaces-and-puddles"}]
   - t: "Clouds"
     img: "sky-clouds.jpg"
+    cut: true
     alt: "Cumulus over grassland and mountains"
     text: "Cloud cover, type and storms come from the weather map, in raster and path traced."
     set: "`WeatherSkyMaterial`"
@@ -36,6 +41,7 @@ rows:
     links: [{t: "Snow", u: "features/snow/#snow-cover"}]
   - t: "Open sea"
     img: "ocean-swell.jpg"
+    cut: true
     alt: "Deep open sea under overcast sky"
     text: "Long swell under wind chop, with whitecaps that follow the wind speed."
     set: "`PhysXWaterSurface3D.wave_cascades`"

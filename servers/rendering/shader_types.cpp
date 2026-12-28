@@ -503,6 +503,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("world_vertex_coords") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("ensure_correct_normals") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("shadows_disabled") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("screen_space_shadows_disabled") }); // no screen-space sun shadows on it (a surface whose depth is a stand-in); the shadow map still applies
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("ambient_light_disabled") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("shadow_to_opacity") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("vertex_lighting") });
@@ -525,6 +526,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_vertex_rest_variants") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_opacity_albedo") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_thin_caster") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("thin_shadow_caster") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_blas"), { "auto", "refit", "rebuild" } });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("read") });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("write") });

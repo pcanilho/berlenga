@@ -43,6 +43,9 @@ void GodotPhysXProjectSettings::register_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/stabilization"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/simulation/cpu_worker_threads", PROPERTY_HINT_RANGE, U"0,32,1"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/cloth/tearing"), true);
+	// Each CPU cloth's step is taken in when the next one begins, not waited for within its own.
+	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/cloth/one_step_late"), false);
+	GLOBAL_DEF("physics/physx_3d/cloth/one_step_late.mobile", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/streaming/statics_per_step", PROPERTY_HINT_RANGE, U"0,65536,1,or_greater"), 1024);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/simulation/max_depenetration_velocity", PROPERTY_HINT_RANGE, "0,100,0.1,suffix:m/s"), 0.0);
 	// Limits on every PhysXFlow3D grid (0: none). Phones: sized by memory traffic (docs/ideas/physx-mobile.md, "Phone sizes").
@@ -54,6 +57,9 @@ void GodotPhysXProjectSettings::register_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/simulation", PROPERTY_HINT_ENUM, "Auto,Flow,Puffs"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/max_puffs", PROPERTY_HINT_RANGE, "16,2048,1,or_greater"), 256);
 	GLOBAL_DEF("physics/physx_3d/flow/max_puffs.mobile", 128);
+	// Times every PhysXHair3D's lod_strands_per_pixel. Phones: docs/ideas/hair.md, "Fewer strands on phones".
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/physx_3d/hair/strands_per_pixel_scale", PROPERTY_HINT_RANGE, "0.1,4,0.05,or_greater"), 1.0);
+	GLOBAL_DEF("physics/physx_3d/hair/strands_per_pixel_scale.mobile", 0.5);
 #ifdef GODOT_PHYSX_GPU
 	GLOBAL_DEF(PropertyInfo(Variant::BOOL, "physics/physx_3d/simulation/gpu_dynamics"), true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/soft_body/mode", PROPERTY_HINT_ENUM, "Auto,CPU,GPU"), 0);

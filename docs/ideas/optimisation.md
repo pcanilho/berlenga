@@ -491,6 +491,14 @@ Stage 2 adds four more bits on the same rules (bits 14 to 17): `RT_FLAG_SCENE_NO
 (BaseMaterial3D Hair, its mask, melanin and strand frame; a custom shader's `HAIR` keeps the fibre lobe). The
 Nsight trace backs the method: occupancy is set by the register file (76% allocated, 14 to 15 of 48 warps).
 
+Since 24 Dec mud shares `_NO_MOVING_WET`, as both are on what moves, and bit 14 is `RT_FLAG_SCENE_NO_BLENDED_LAYERS`
+(`rendering/pathtracing/blended_layer_elision`): no traced instance had a blended surface for five minutes. It is not a
+material's bit but what the acceleration structure held (`rt_blended_instances` in `PERF_FEATURES`), so a blended surface
+that comes into such a scene is traced from its second frame, as gas is. RADV, offline, the meadow's flags with Ray
+Reconstruction: the ray generation shader goes from 46,200 to 33,700 instructions, 266 to 256 registers and 2,900 to 2,100
+memory reads (its walk through the layers keeps two whole path states across the trace), the lighting step from 21,900 to
+about 20,600 and 197 to 185 registers. The meadow holds none.
+
 Not elided: wetness itself (rain is on in most scenes), subsurface, clear coat and the base specular's own
 normal (`SPECULAR_NORMAL`, which custom shaders can write). Each is a candidate once the PC trace shows its cost.
 

@@ -40,10 +40,49 @@ resident after the first frames become 1,915.
    without a table at all, and Go 1.24 starts with a single group of 8 ([Go](https://github.com/golang/go/issues/54766)). Reading
    takes the same time. A table that passes three elements is filled 60 ns slower, once.
 5. **The ground's collision heights twice**, once as the floats a shape was made from and once in PhysX. Only PhysX's stay.
+6. **The stones as obstacles for plants** (with plants on). The rock field kept the list of every stone a plant field ever asked
+   for, 78 MB for the valley, until a rebuild. It now keeps 16 MB, the 512 m squares asked for lately; the others come back from the
+   world cache (without one it keeps them all). The plant fields' own copies are a change of their own (one list for all of them, 76 to 25 MB).
+7. **The cliff blocks**, 80 MB for the valley's cliffs. They are kept to 16 MB the same way: the 32 m squares read longest ago go, and
+   come back whole from the world cache when a mesh or a cell of rocks reads there again.
+
+## The valley on the Mobile renderer
+
+The same valley with its plants, `--rendering-method mobile` on a software renderer, right after set-up:
+
+| | |
+|---|---|
+| Textures | 108 MB |
+| Buffers | 137 MB |
+| Video memory, all of it | 292 MB |
+| Counted by the engine | 1,015 MB (1,112 before cuts 6 and 7) |
+
+About 1.3 GB together, below the 2.25 GB that Google Play allows on a phone with 4 GB. The driver's own copies of the pipelines come
+on top. The software renderer's reach 10 GB here and end the run before the first picture, so later frames, and the driver's part,
+need a real phone.
 
 ## What is left
 
-The largest shares now: the stones' own lists (165 MB), PhysX's height fields (90), the landscape's heights (85), the erosion's
-tiles (84), the cliff blocks (80), the stones as obstacles for plants (75), the terrain data maps (105).
+The largest shares now: the shaders' code (160 MB) and, while pipelines compile, its parsed form (127, given back after three idle
+seconds), the landscape's heights (85), the erosion's tiles (84), the meshes' surface data (73), the terrain data maps (63).
 
 Not run on a phone.
+
+## Memory maps while pipelines compile (27 Dec 2026)
+
+A Galaxy A35 (Mali-G68) ended an app 25 seconds in, with memory to spare. Its crash report lists 65,485 memory maps and Linux
+gives a process 65,530 (`vm.max_map_count`). Nearly all were blocks of about 4 KB from the Mali compiler: Android's allocator
+(Scudo) keeps a region per block size, and once a region is full it gives every further block a map of its own. Three pipelines
+had just been refused within 11 ms, and a fourth was unrolling a loop when it got no map. A Galaxy S25 held 5,600 maps in the
+same scene.
+
+What fills the region is the working memory of several long shaders compiled side by side. Unreal's documentation says the same of
+its threads: up to 2 GB for each one that compiles, and fewer threads where that is too much
+([PSO Precaching](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine)).
+
+So on phones pipelines of big shaders are made one at a time, a mutex around the driver's call (`BigPipelineLock` in
+`rendering_device.cpp`). Big is a stage of 96 KB or more as SMOL-V: the Mobile renderer's ordinary materials have 67, a water
+surface 124 to 158, a weather sky 136. The ordinary ones still compile on every thread. `BERLENGA_BIG_PIPELINES_ONE_AT_A_TIME=1`
+does the same on a computer, and `--verbose` prints a line for each.
+
+Not run on the A35 yet.

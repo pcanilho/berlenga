@@ -736,10 +736,11 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 #endif
 #endif
 
-// Raygen (the transparent pass's light cache) has no geometry tables: it traces its shadow rays.
-#ifndef RT_LIGHTS_TRACE_SHADOWS_ONLY
+// Raygen (the transparent pass's light cache) traces its shadow rays, unless rendering/pathtracing/raygen_inline_shadows.
+// With RT_RAYGEN_READS_GEOMETRY it has the geometry tables and takes the alpha test for its reflections' motion.
+#if !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY) || defined(RT_RAYGEN_READS_GEOMETRY)
 #include "raytracing_shadow_query_inc.glsl"
-#ifdef USE_RAY_QUERY_SHADOWS
+#if defined(USE_RAY_QUERY_SHADOWS) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
 #include "raytracing_shadow_inline_inc.glsl"
 #endif
 #endif
@@ -1619,6 +1620,19 @@ uint rt_pt_cap_req = RT_PT_CAP_NONE;
 float rt_relief_sun_visibility = 1.0;
 // PREMUL_ALPHA_FACTOR: scales all the light a premultiplied layer sends back, which its alpha does not.
 float rt_premul_factor = 1.0;
+
+// Chance of a shadow ray per share of the light: 1 is the least that keeps the sum positive, more trades rays for noise.
+#define RT_SHADOW_RAY_SHARE_SCALE 2.0
+
+// rendering/pathtracing/sky_ray_by_share and haze_ray_by_share: the chance that a light sample's visibility ray is
+// traced, from the share of the light the ray decides on. The visibility's control variate is 1, unblocked (Clarberg and
+// Akenine-Moller, "Exploiting Visibility Correlation in Direct Illumination", 2008): without the ray the sample counts
+// in full, with it what is blocked comes off, divided by the chance, so the mean is exact. A chance no smaller than the
+// share of every channel keeps the sum from going below 0.
+float rt_shadow_ray_chance(vec3 p_light, vec3 p_other_light) {
+	vec3 share = p_light / max(p_light + max(p_other_light, vec3(0.0)), vec3(1e-20));
+	return min(RT_SHADOW_RAY_SHARE_SCALE * max(share.r, max(share.g, share.b)), 1.0);
+}
 
 // Unweighted contribution of one light, one shadow ray: a directional light when p_directional, else an omni or
 // spot light. r_visible: the shadow ray's outcome (1 through, 0 blocked), -1 when none was traced.

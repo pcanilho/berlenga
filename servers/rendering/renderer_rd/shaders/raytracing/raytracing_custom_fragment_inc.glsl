@@ -125,7 +125,7 @@ if ((rt_geom.flags & FLAG_ASSEMBLY) != 0u) {
 }
 #ifdef RT_USES_INSTANCE_CUSTOM
 instance_custom = fetch_instance_custom(rt_geom, rt_instance_record);
-assembly_custom = fetch_instance_custom(rt_geom_owner, rt_owner_record);
+assembly_custom = (rt_geom.flags & FLAG_SINGLE_OWNER) != 0u ? vec4(0.0) : fetch_instance_custom(rt_geom_owner, rt_owner_record);
 #endif
 read_model_matrix = mat4(RT_OBJECT_TO_WORLD) * rt_rest_shape_inverse;
 // Matches the rasterizer's uniform-scale case; instance scale flags that would
@@ -210,6 +210,8 @@ mat3 rt_node_modelview_normal_matrix = rt_modelview_normal_matrix;
 vec3 rt_node_normal = normal;
 vec3 rt_node_tangent = tangent;
 vec3 rt_node_binormal = binormal;
+mat4 rt_node_model_matrix = read_model_matrix;
+mat3 rt_node_model_normal_matrix = model_normal_matrix;
 if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 	// A part's copy: its part record (in the owner record when the copy holds that too); else the copy's record.
 	rt_ixf = (rt_geom.flags & FLAG_ASSEMBLY) != 0u ? fetch_record_transform(rt_geom, rt_instance_record) : fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
@@ -217,8 +219,15 @@ if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 	rt_ixf[0].xyz *= rt_part_scale;
 	rt_ixf[1].xyz *= rt_part_scale;
 	rt_ixf[2].xyz *= rt_part_scale;
-	assembly_part_matrix = rt_ixf;
+	if ((rt_geom.flags & (FLAG_ASSEMBLY | FLAG_SINGLE_OWNER)) != 0u) {
+		assembly_part_matrix = rt_ixf;
+	} else {
+		assembly_matrix = read_model_matrix * rt_ixf; // A copy that is no part: its own, as in raster.
+	}
 	rt_ixf = rt_assembly_owner * rt_ixf;
+	if (determinant(mat3(rt_ixf)) == 0.0) {
+		rt_ixf = mat4(1.0); // A copy scaled flat has no way back: vertex() runs in the node's space.
+	}
 	rt_ixf_inv3 = inverse(mat3(rt_ixf));
 	vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
 	// Normals by the inverse transpose of the instance's 3x3 (its own normal matrix), inverted.
@@ -284,6 +293,10 @@ if (rt_captured) {
 
 // Run vertex shader (computes varyings, may modify built-ins).
 /* RT_CUSTOM_VERTEX_CALL */
+
+// fragment() has the node's own MODEL_MATRIX, as in raster: only vertex() sees a merged copy's.
+read_model_matrix = rt_node_model_matrix;
+model_normal_matrix = rt_node_model_normal_matrix;
 
 if (rt_captured) {
 	vertex = rt_captured_vertex;

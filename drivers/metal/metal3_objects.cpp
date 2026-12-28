@@ -1245,7 +1245,15 @@ void MDCommandBuffer::render_next_subpass() {
 		ERR_FAIL_NULL_MSG(tex, "Frame buffer depth / stencil texture is null.");
 		if (attachment.type & MDAttachmentType::Depth) {
 			MTL::RenderPassDepthAttachmentDescriptor *da = desc->depthAttachment();
-			if (attachment.configureDescriptor(da, pf, subpass, tex, render.is_rendering_entire_area, false, false, false)) {
+			// The nearest sample (depth is reversed), as the Vulkan driver resolves it.
+			const bool has_resolve = subpass.depth_resolve_reference.attachment != RDD::AttachmentReference::UNUSED;
+			if (has_resolve) {
+				MTL::Texture *resolve_tex = fb.get_texture(subpass.depth_resolve_reference.attachment);
+				ERR_FAIL_NULL_MSG(resolve_tex, "Frame buffer depth resolve texture is null.");
+				da->setResolveTexture(resolve_tex);
+				da->setDepthResolveFilter(MTL::MultisampleDepthResolveFilterMax);
+			}
+			if (attachment.configureDescriptor(da, pf, subpass, tex, render.is_rendering_entire_area, has_resolve, has_resolve, false)) {
 				da->setClearDepth(render.clear_values[idx].depth);
 			}
 		}

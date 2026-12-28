@@ -505,6 +505,10 @@ Lavdas 1996 (USDA Forest Service GTR SRS-6); Achtemeier 2005 (Int. J. Wildland F
    per cell), the drainage wind's counterpart. Reader: `wind_at` (1 to 3 m/s upslope by midday), the clouds
    (cumulus forming first over ridges and peaks where the upslope flows meet; Whiteman 2000, ch. 13; Banta 1990).
    Per cell: Prandtl's flow with the sign of the surface's heating; the clouds' cover raised over ridgelines.
+   A storm's own cloud base (these cumulus, fire clouds) takes over from the map's over the first quarter of its growth
+   (24 Dec; `WeatherMap3D::_cloud_state()`). At full strength from its birth, the base for kilometres round jumped 787 m
+   between two pushes on a sunny day over a 250 m hill, and back when the cloud was gone; now it moves 14 m at most in 10 s.
+   Check: `docs/bench/weather/storm_base.gd`, headless, in the Precheck's tests.
 3. Late frost in the hollows browns new leaves (built 22 Nov). Source: the air temperature at the canopy (now with the cold pools)
    against the trees' and plants' leaf-out stage (season forcing). Reader: TreeGenerator leaf colour and the
    vegetation's leaf season, a frost-damage share that lasts weeks until a second flush (Augspurger 2009 on false

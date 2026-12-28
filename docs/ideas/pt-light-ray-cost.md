@@ -325,3 +325,29 @@ Proposed fix:
   the arena shrinks there: not shown yet.
 - The meadow check is `pc-jobs/next-batch-meadow-memory.md`: rt_geometry against its 1 GB bar on the 4090, and the
   meadow's own row census.
+
+## The haze's rays by their share (24 Dec 2026)
+
+WeatherMap3D's haze (`traced_haze`, on) lights every stretch of every path at one point, with a shadow ray to the sun. In
+a grass meadow under a clear sky that is most of the light rays: 14,525 of 23,014 a frame at 160x90, against 8,489 from all
+the surfaces met. Near the eye the haze scatters about a thousandth of the light, so most of those rays decide nothing.
+
+What others do: fog in Unreal's MegaLights and in most games is lit on a coarse grid (froxels), which is what the traced
+haze replaced for its sharp shafts. NVIDIA's RTX Volumetrics (2025) resamples the light with ReSTIR; the pages found give
+no ray counts. No source found leaves such rays out, so this is the sky ray's method above (Clarberg and Akenine-Moller
+2008) at a point in the air.
+
+Built: `rendering/pathtracing/haze_ray_by_share` (on, followed at run time), in `rt_volume_direct()`. share = the haze's
+unblocked light over it and what the path holds already; chance min(2 share, 1); without the ray the light counts in
+full, with it what is blocked comes off over the chance. Where the path itself scatters in the haze, what lies beyond is
+not counted as held. Paths that train the radiance cache, ORCA's first pass and ReSTIR PT keep every ray.
+
+- The same meadow: 6,816 sent, 7,718 left out (53%). It has 6,036 pixels of open sky, which keep theirs, so of the
+  rays on the way to a surface about nine in ten are gone. `BERLENGA_PT_LEAF_COUNT` prints `RT_HAZE_RAY_COUNT`.
+- `docs/bench/haze_ray` (a slatted roof, deep shade, sunlit ground, sky; lavapipe, 192 frames of 4 samples): the mean is
+  0.0019% off (2 standard errors 0.015), each quarter of the pixels by brightness within its error, noise the same
+  (30.6% a frame both ways). Haze 30 times thicker: 0.0006% (0.0063), noise 9.0 and 9.1%.
+- Not timed on a graphics card.
+- Tried and left out: folding the lamps' code out of `rt_volume_direct()` in scenes without lamps. Fewer instructions
+  (27,226 to 25,876), but 250 registers instead of 187 on RADV.
+- Next: the open sky's rays. The sky is drawn after the trace, so its light isn't known when the share is taken.

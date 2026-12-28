@@ -95,7 +95,8 @@ layout(push_constant, std430) uniform Params {
 	uint row_offset; // Persistent instance rows before this frame's: added to every custom index.
 	uint group_base; // Of this dispatch, when the jobs' workgroups take several.
 	uint pose_word; // Where the per-record poses start in RecordTable: these copies have none.
-	uint pad[2];
+	uint avoid_inactive; // The driver mishandles inactive instances (RD::DriverWorkarounds::avoid_inactive_primitives).
+	uint pad;
 }
 params;
 
@@ -165,6 +166,13 @@ void main() {
 		}
 	}
 
+	// An unused copy of a pool: no extent, and often parked far away. An instance without a structure is inactive, so the
+	// build leaves it out; with mask 0 alone it still stretched the TLAS's bounds, and its transform has no inverse.
+	bool unused = mat3(world) == mat3(0.0);
+	if (unused) {
+		world[3] = node[3]; // Where it must stay in: a point among the others.
+	}
+
 	bool mirrored = determinant(mat3(world)) < 0.0;
 	mat4 rows = transpose(world);
 	uint r = job.record_first + index;
@@ -188,6 +196,10 @@ void main() {
 	entry = (entry + params.row_offset) & 0x00FFFFFFu;
 	uint sbt_flags = job.sbt_flags_word[mirrored ? 1 : 0];
 	uint mask_word = culled ? 0u : (tiny ? job.tiny_mask_word : job.mask_word);
+	if (unused && params.avoid_inactive == 0u) {
+		address = uvec2(0u);
+		mask_word = 0u;
+	}
 	if (params.record_words == 26u) {
 		for (uint b = 12u; b < 18u; b++) {
 			records.words[w + b] = 0u; // explicitAABB: unused (no explicit-box flag).

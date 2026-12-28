@@ -54,6 +54,9 @@ def entries(body):
             out.setdefault(kind, [])
         elif line.startswith("- ") and kind:
             out[kind].append(line.rstrip())
+        elif line.startswith("  ") and line.strip() and kind and out[kind]:
+            # an entry wrapped over several lines is one entry
+            out[kind][-1] += " " + line.strip()
     return {k: v for k, v in out.items() if v}
 
 

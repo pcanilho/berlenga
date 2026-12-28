@@ -335,15 +335,38 @@ public:
 			r_heights[i] = contract_water_height_at(p_positions[i]);
 		}
 	}
+	// False only when contract_water_height_at answers nowhere in the box: a batch of reads then leaves this producer out
+	// (WorldWater::heights_at). True is always right, and what a producer without an outline says.
+	virtual bool contract_water_may_hold_in(const AABB &p_box) const { return true; }
 	// The last flood's high-water mark over the point: x the highest surface it reached (m, world), y the days since
 	// that peak, z and w the flow's direction at the peak (unit, x and z; zero if not known); (-INF, -1, 0, 0) where
 	// this producer kept none. Readers: wrack lines, silt lines, flood-scoured plants.
 	virtual Vector4 contract_water_high_water_at(const Vector3 &p_position) const { return Vector4(-Math::INF, -1.0f, 0.0f, 0.0f); }
+	// No mark of this water is higher than this anywhere (m, world); INF where it can't say without looking.
+	virtual float contract_water_high_water_top() const { return Math::INF; }
 	// A load entering this water at the point (kg/s of each), from runoff, banks or a landslide; it carries it on.
 	virtual void contract_water_add_sediment(const Vector3 &p_position, float p_mineral_kg_s, float p_ash_kg_s) {}
 	// A load dropped into this water at once (kg of each): a debris flow's or a landslide's fines, a bank's collapse.
 	virtual void contract_water_add_sediment_mass(const Vector3 &p_position, float p_mineral_kg, float p_ash_kg) {}
 	virtual ~WorldWaterProvider() {}
+};
+
+// A reader that only draws a slow map from the water (wet ground, bent grass, spray) glances: while no view sees that
+// water, it may answer with heights and a flow a few frames old, instead of being kept in full motion for the
+// reader. What floats, swims or is moved by the water must not: it needs every step.
+class WorldWaterGlance {
+	static inline thread_local int depth = 0;
+
+public:
+	static bool is_active() { return depth > 0; }
+	explicit WorldWaterGlance(bool p_on = true) :
+			on(p_on) { depth += on; }
+	~WorldWaterGlance() { depth -= on; }
+	WorldWaterGlance(const WorldWaterGlance &) = delete;
+	WorldWaterGlance &operator=(const WorldWaterGlance &) = delete;
+
+private:
+	bool on;
 };
 
 class WorldWater : public RefCounted {
@@ -401,7 +424,9 @@ public:
 	// The last flood's high-water mark: x the highest surface reached there (m, world), y days since that peak, z and
 	// w the peak flow's direction (unit x, z; zero if not known); (-INF, -1, 0, 0) where no producer kept one. The
 	// highest mark of all producers answers.
-	Vector4 high_water_at(const Vector3 &p_position) const;
+	Vector4 high_water_at(const Vector3 &p_position) const { return high_water_at(p_position, -Math::INF); }
+	// The same for a reader that has no use for marks below p_least (m, world): a water with none above it is not asked.
+	Vector4 high_water_at(const Vector3 &p_position, float p_least) const;
 	// A load entering the water that answers at the point (kg/s of mineral and of ash); none there: it is lost.
 	void add_sediment(const Vector3 &p_position, float p_mineral_kg_s, float p_ash_kg_s);
 	// A load dropped into that water at once (kg of mineral and of ash): mixed into the water around the point.

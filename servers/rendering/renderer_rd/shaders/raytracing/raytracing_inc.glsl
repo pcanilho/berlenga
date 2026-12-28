@@ -272,7 +272,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_BOUNCE_LIGHT_SELECTION 512u // rendering/pathtracing/bounce_light_selection
 #define RT_MATERIAL_FEATURE_SER_TERMINATION_HINT 1024u // rendering/pathtracing/ser_termination_hint
 #define RT_MATERIAL_FEATURE_SPECULAR_FILTERING 2048u // rendering/pathtracing/specular_filtering: footprint NDF filtering (shade_and_bounce())
-#define RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE 32768u // rendering/pathtracing/sky_ray_by_share (rt_sky_ray_chance())
+#define RT_MATERIAL_FEATURE_SKY_RAY_BY_SHARE 32768u // rendering/pathtracing/sky_ray_by_share (rt_shadow_ray_chance())
 #define RT_MATERIAL_FEATURE_SKY_VISIBILITY_2STATE 4096u // rendering/pathtracing/opacity_micromap_2state_sky_visibility (RT_SKY_VISIBILITY_RAY_FLAGS)
 #define RT_MATERIAL_FEATURE_CHEAP_CAMERA_HITS 8192u // rendering/pathtracing/cheap_camera_hits
 #define RT_MATERIAL_FEATURE_DIFFUSE_HIT_GROUPS 16384u // rendering/pathtracing/diffuse_hit_groups
@@ -281,6 +281,7 @@ vec2 rt_lss_barycentrics(float p_u) {
 #define RT_MATERIAL_FEATURE_THIN_SHARE_BY_THROUGHPUT 131072u // rendering/pathtracing/thin_shadow_share_by_throughput (rt_thin_shadow_vertex_share())
 #define RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL 262144u // rendering/pathtracing/thin_shadow_light_by_material (lights_trace_thin_walk())
 #define RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED 1048576u // fire, mud or snow may lie on plants now: herbs ask their shader (rt_entry_thin_light())
+#define RT_MATERIAL_FEATURE_HAZE_RAY_BY_SHARE 2097152u // rendering/pathtracing/haze_ray_by_share (rt_volume_direct())
 
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
@@ -660,6 +661,10 @@ const uint GUIDE_MIRROR_FLAG = (1u << 12); //!< Hit output: replaceable mirror, 
 // Set by a replaceable primary mirror; the path's next singular hit writes the replacement and clears it.
 // Still set after that bounce, raygen falls back to a guide ray walk.
 const uint DLSS_RR_REPLACE_PENDING_FLAG = (1u << 13);
+// Output of the camera ray's hit and of its first layer's, cleared by raygen: the surface is sharp, and raygen owes the
+// pixel its specular motion (dlss_rr_hand_over_specular_motion()); the layer's guides took the pixel's motion over.
+const uint DLSS_RR_SHARP_FLAG = (1u << 10);
+const uint DLSS_RR_LAYER_MOTION_FLAG = (1u << 11);
 
 // Sample 0 flag (bit 24) - only write DLSS RR outputs on first sample
 const uint SAMPLE_ZERO_FLAG = (1u << 24);
@@ -858,6 +863,8 @@ const uint FLAG_DICED = 65536u; // RT_GEOM_FLAG_DICED.
 // tile's slot, instance_data_primitive_divisor the triangles of a blade, rest_byte_offset how many entries before this
 // one the tile's first variant entry is. The other fields describe the patch's own triangles, for ray queries.
 const uint FLAG_REST_PATCH = 32768u;
+// The records are the parts of one mesh instance (RT_GEOM_FLAG_SINGLE_OWNER).
+const uint FLAG_SINGLE_OWNER = 131072u;
 
 // ============================================================================
 // RANDOM NUMBER GENERATION - PCG (Permuted Congruential Generator)

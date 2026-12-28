@@ -295,9 +295,14 @@ Error EditorExportPlatformIOS::_export_icons(const Ref<EditorExportPreset> &p_pr
 					Ref<Image> new_img = Image::create_empty(side_size, side_size, false, Image::FORMAT_RGBA8);
 					new_img->fill(boot_bg_color);
 					_blend_and_rotate(new_img, img, false);
+					new_img->convert(Image::FORMAT_RGB8);
 					err = new_img->save_png(p_iconset_dir + exp_name);
 				} else {
 					img->resize(side_size, side_size, (Image::Interpolation)(p_preset->get("application/icon_interpolation").operator int()));
+					if (info.force_opaque) {
+						// The App Store refuses an icon whose file has an alpha channel, even a fully opaque one.
+						img->convert(Image::FORMAT_RGB8);
+					}
 					err = img->save_png(p_iconset_dir + exp_name);
 				}
 				if (err) {
@@ -319,14 +324,22 @@ Error EditorExportPlatformIOS::_export_icons(const Ref<EditorExportPreset> &p_pr
 					Ref<Image> new_img = Image::create_empty(side_size, side_size, false, Image::FORMAT_RGBA8);
 					new_img->fill(boot_bg_color);
 					_blend_and_rotate(new_img, img, false);
+					new_img->convert(Image::FORMAT_RGB8);
 					err = new_img->save_png(p_iconset_dir + exp_name);
 				} else if (img->get_width() != side_size || img->get_height() != side_size) {
 					if (resize_waning) {
 						add_message(EXPORT_MESSAGE_WARNING, TTR("Export Icons"), vformat("Icon (%s): '%s' has incorrect size %s and was automatically resized to %s.", info.preset_key, icon_path, img->get_size(), Vector2i(side_size, side_size)));
 					}
 					img->resize(side_size, side_size, (Image::Interpolation)(p_preset->get("application/icon_interpolation").operator int()));
+					if (info.force_opaque) {
+						// The App Store refuses an icon whose file has an alpha channel, even a fully opaque one.
+						img->convert(Image::FORMAT_RGB8);
+					}
 					err = img->save_png(p_iconset_dir + exp_name);
-				} else if (!icon_path.ends_with(".png")) {
+				} else if (!icon_path.ends_with(".png") || (info.force_opaque && img->get_format() != Image::FORMAT_RGB8)) {
+					if (info.force_opaque) {
+						img->convert(Image::FORMAT_RGB8);
+					}
 					err = img->save_png(p_iconset_dir + exp_name);
 				} else {
 					err = da->copy(icon_path, p_iconset_dir + exp_name);

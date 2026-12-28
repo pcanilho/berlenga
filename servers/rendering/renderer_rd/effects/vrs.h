@@ -120,7 +120,10 @@ private:
 	} adaptive_shader;
 
 	bool adaptive_available = false;
-	RID adaptive_stats_buffer; // BERLENGA_VRS_STATS: tiles per rate texel value
+	static constexpr uint32_t RATE_VALUES = 16; // Of a tile in the rate image.
+	static void _rates_counted(const PackedByteArray &p_counts);
+	uint64_t rated_frame = 0; // The renderer's frame adaptive_rate() last wrote a view's rates in.
+	RID adaptive_stats_buffer; // Tiles per rate texel value, for BERLENGA_VRS_STATS and the performance counters.
 	bool adaptive_stats = false;
 	RID adaptive_moved_buffer; // ADAPTIVE_MOVE's result, read by the ADAPTIVE_RATE after it
 	uint32_t adaptive_moved_tiles = 0;
@@ -140,6 +143,7 @@ public:
 	// Berlenga: Adaptive mode. Off where the device lacks what the two passes need: a viewport in Adaptive mode then
 	// gets no rate attachment.
 	void set_adaptive_available(bool p_available) { adaptive_available = p_available; }
+	static bool is_adaptive_supported(); // By the device: what set_adaptive_available() is given.
 	bool is_adaptive_available() const;
 	// End of frame N: per rate tile, the estimated error of half-rate shading from the tonemapped image. p_source_size is
 	// the size, at the source's origin, over which it shows the part drawn this frame (get_render_size()).
@@ -153,6 +157,8 @@ public:
 	// p_moved: the camera moved and there is no depth. The tiles are carried forward by the depths adaptive_keep_depth()
 	// kept, or shade at full rate if it did not run in frame N.
 	void adaptive_rate(const Ref<RenderSceneBuffersRD> &p_render_buffers, RID p_depth, const Projection &p_reprojection, bool p_full_rate = false, bool p_assume_far = false, bool p_moved = false);
+	// Once a frame, before its views: the counters of a frame that rated none are 0, not those of the last that did.
+	void update_rate_counters();
 };
 
 } // namespace RendererRD

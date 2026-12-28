@@ -338,39 +338,39 @@ func _ready() -> void:
 		await _run_rut_guidance_tests()
 		await _run_needle_tests()
 		await _run_needle_radiation_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if ice_test:
 		await _run_ice_tests()
 		await _run_plant_mud_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if pudhelp_test:
 		await _run_puddle_helper_tests()
 		await _run_world_puddle_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if ruts_test:
 		await _run_ruts_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if tracked_test:
 		await _run_tracked_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if muddy_test:
 		await _run_muddy_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if legs_test:
 		await _run_legs_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if clog_test or treads_test or slides_test or gullies_test or winch_test or flakes_test or pressure_test or subsoil_test or mats_test or debris_test or fans_test or fords_test or camber_test or mudwave_test or wear_test or buried_test or silt_test or offpatch_test or carry_test or trackdust_test or stream_test or fordcar_test or trails_test or parked_test or relief_test or balling_test or peat_test or frozenbog_test or mudcrust_test or arches_test:
@@ -434,53 +434,53 @@ func _ready() -> void:
 			await _run_trail_wear_tests()
 		if offpatch_test:
 			await _run_offpatch_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if buffers_test:
 		await _run_buffers_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if near_test:
 		await _run_near_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if crack_test:
 		await _run_crack_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if puddle_test:
 		await _run_puddle_tests()
 		await _run_seal_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if shelter_test:
 		await _run_shelter_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if avalanche_test:
 		await _run_avalanche_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if infill_test:
 		await _run_infill_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if fringe_test:
 		await _run_fringe_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if steps_test:
 		await _run_steps_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if view == "avalanche":
@@ -491,64 +491,64 @@ func _ready() -> void:
 		return
 	if soil_params_test:
 		_run_soil_params_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if shallow_mud_test:
 		await _run_shallow_mud_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if drift_test:
 		await _run_drift_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if splash_test:
 		await _build_wade()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if runoff_test:
 		await _run_runoff_tests()
 	if rain_test:
 		await _run_rain_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if burnscar_test:
 		await _run_burnscar_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if sanddata_test:
 		await _run_sanddata_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if water_test:
 		await _run_water_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if wind_test:
 		await _run_wind_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if grains_test:
 		await _run_grains_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if soil_test:
 		await _run_soil_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if test:
 		await _run_tests()
-		print("RESULT: %d failed" % fails)
+		print("RESULT: %d failed\nGROUND_RESULT %s" % [fails, "PASS" if fails == 0 else "FAIL"])
 		get_tree().quit(1 if fails > 0 else 0)
 		return
 	if view == "ruts":

@@ -601,26 +601,23 @@ float flow_value_noise(vec2 p) {
 // The two phases' offsets at world_xz and the first one's weight (1 and no
 // offsets in still water). Noise in the phase keeps the restarts from
 // pulsing across the whole surface at once.
-float flow_phases(vec2 world_xz, out vec2 o_a, out vec2 o_b) {
+float flow_phases(vec2 world_xz, out vec4 r_offsets) {
 	vec2 f = flow_at(world_xz);
-	o_a = vec2(0.0);
-	o_b = vec2(0.0);
+	r_offsets = vec4(0.0);
 	if (dot(f, f) < 1e-8) {
 		return 1.0;
 	}
 	float t = water_time / max(flow_period, 0.05) + flow_value_noise(world_xz * 0.05);
 	float p_a = fract(t);
 	float p_b = fract(t + 0.5);
-	o_a = f * (p_a - 0.5) * flow_period;
-	o_b = f * (p_b - 0.5) * flow_period;
+	r_offsets = f.xyxy * (vec2(p_a, p_b).xxyy - 0.5) * flow_period;
 #ifdef WATER_HAS_FLOW
 	if (WF_FLOW_ADVECTED) {
 		vec2 rel = world_xz - grid_center;
 		vec2 a = abs(rel / ripple_domain_size);
 		vec4 d = texture(flow_offset_tex, clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0)));
 		d *= 1.0 - smoothstep(0.46, 0.5, max(a.x, a.y));
-		o_a += d.xy;
-		o_b += d.zw;
+		r_offsets += d;
 	}
 #endif
 	return 1.0 - abs(1.0 - 2.0 * p_a);
@@ -682,70 +679,108 @@ vec4 tb_tex(sampler2D tex, vec2 uv, bool on) {
 	return s * inversesqrt(dot(w, w));
 }
 
-// An ocean texture at world_xz, carried by the flow.
-vec4 ocean_tex(sampler2D tex, vec2 world_xz) {
-	vec2 o_a;
-	vec2 o_b;
-	float w = flow_phases(world_xz, o_a, o_b);
-	vec2 uv = world_xz / ocean_domain_size + 0.5; // wraps: the FFT ocean is periodic, anchored to the world
-	if (w >= 1.0) {
-		return tb_tex(tex, uv, tile_blend);
+// A wave tile of p_domain metres read at world_xz, carried by the flow: o and w are flow_phases()'s offsets and weight,
+// which every tile at one point shares.
+vec4 wave_tex(sampler2D tex, vec2 p_domain, vec2 world_xz, bool tb, vec4 o, float w) {
+	vec2 uv = world_xz / p_domain + 0.5; // wraps: the FFT ocean is periodic, anchored to the world
+#if defined(RT)
+	// One texture read in a loop over the two phases and the three corners: a hit shader holds a copy of this for every
+	// place that reads the waves (docs/ideas/pt-code-size.md).
+	vec4 sum = vec4(0.0);
+	WF_KEEP for (int i = 0; i < 2; i++) {
+		vec2 at = w >= 1.0 ? uv : uv - (i == 0 ? o.xy : o.zw) / p_domain;
+		vec2 v0 = vec2(0.0);
+		vec2 v1 = vec2(0.0);
+		vec2 v2 = vec2(0.0);
+		vec3 c = vec3(1.0, 0.0, 0.0);
+		if (tb) {
+			tb_triangle(at * TB_LATTICE, v0, v1, v2, c);
+			c *= inversesqrt(dot(c, c));
+		}
+		c *= w >= 1.0 ? 1.0 : (i == 0 ? w : 1.0 - w);
+		WF_KEEP for (int k = 0; k < 3; k++) {
+			sum += texture(tex, tb ? at + tb_offset(k == 0 ? v0 : (k == 1 ? v1 : v2)) : at) * c[k];
+			if (!tb) {
+				break;
+			}
+		}
+		if (w >= 1.0) {
+			break;
+		}
 	}
-	return tb_tex(tex, uv - o_a / ocean_domain_size, tile_blend) * w + tb_tex(tex, uv - o_b / ocean_domain_size, tile_blend) * (1.0 - w);
+	return sum;
+#else
+	if (w >= 1.0) {
+		return tb_tex(tex, uv, tb);
+	}
+	return tb_tex(tex, uv - o.xy / p_domain, tb) * w + tb_tex(tex, uv - o.zw / p_domain, tb) * (1.0 - w);
+#endif
+}
+
+// An ocean texture at world_xz.
+vec4 ocean_tex(sampler2D tex, vec2 world_xz) {
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	return wave_tex(tex, ocean_domain_size, world_xz, tile_blend, o, w);
+}
+
+// Tiling and blending on a cascade: the detail tile; not the swell cascades.
+bool cascade_blends(vec2 p_domain) {
+	return tile_blend && p_domain.x < ocean_domain_size.x * 1.01;
 }
 
 // The same for a larger cascade's tile.
 vec4 cascade_tex(sampler2D tex, vec2 domain, vec2 world_xz) {
-	vec2 o_a;
-	vec2 o_b;
-	float w = flow_phases(world_xz, o_a, o_b);
-	vec2 uv = world_xz / domain + 0.5;
-	bool tb = tile_blend && domain.x < ocean_domain_size.x * 1.01; // the detail tile; not the swell cascades
-	if (w >= 1.0) {
-		return tb_tex(tex, uv, tb);
-	}
-	return tb_tex(tex, uv - o_a / domain, tb) * w + tb_tex(tex, uv - o_b / domain, tb) * (1.0 - w);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	return wave_tex(tex, domain, world_xz, cascade_blends(domain), o, w);
 }
 
 // All cascades summed (heights, displacements and their derivatives add; foam is the most of any).
 vec4 ocean_height_all_inc(vec2 world_xz) {
-	vec4 v = ocean_tex(ocean_height_tex, world_xz);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	vec4 v = wave_tex(ocean_height_tex, ocean_domain_size, world_xz, tile_blend, o, w);
 	if (wave_cascade_count > 1) {
-		v += cascade_tex(cascade_height_1, cascade_domain_1, world_xz);
+		v += wave_tex(cascade_height_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w);
 	}
 	if (wave_cascade_count > 2) {
-		v += cascade_tex(cascade_height_2, cascade_domain_2, world_xz);
+		v += wave_tex(cascade_height_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w);
 	}
 	if (wave_cascade_count > 3) {
-		v += cascade_tex(cascade_height_3, cascade_domain_3, world_xz);
+		v += wave_tex(cascade_height_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w);
 	}
 	return v;
 }
 
 vec4 ocean_disp_all_inc(vec2 world_xz) {
-	vec4 v = ocean_tex(ocean_disp_tex, world_xz);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	vec4 v = wave_tex(ocean_disp_tex, ocean_domain_size, world_xz, tile_blend, o, w);
 	if (wave_cascade_count > 1) {
-		v += cascade_tex(cascade_disp_1, cascade_domain_1, world_xz);
+		v += wave_tex(cascade_disp_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w);
 	}
 	if (wave_cascade_count > 2) {
-		v += cascade_tex(cascade_disp_2, cascade_domain_2, world_xz);
+		v += wave_tex(cascade_disp_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w);
 	}
 	if (wave_cascade_count > 3) {
-		v += cascade_tex(cascade_disp_3, cascade_domain_3, world_xz);
+		v += wave_tex(cascade_disp_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w);
 	}
 	return v;
 }
 
 vec4 ocean_deriv_all_inc(vec2 world_xz) {
-	vec4 v = ocean_tex(ocean_deriv_tex, world_xz);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	vec4 v = wave_tex(ocean_deriv_tex, ocean_domain_size, world_xz, tile_blend, o, w);
 	if (wave_cascade_count > 1) {
-		v += cascade_tex(cascade_deriv_1, cascade_domain_1, world_xz);
+		v += wave_tex(cascade_deriv_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w);
 	}
 	if (wave_cascade_count > 2) {
-		v += cascade_tex(cascade_deriv_2, cascade_domain_2, world_xz);
+		v += wave_tex(cascade_deriv_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w);
 	}
 	if (wave_cascade_count > 3) {
-		v += cascade_tex(cascade_deriv_3, cascade_domain_3, world_xz);
+		v += wave_tex(cascade_deriv_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w);
 	}
 	return v;
 }
@@ -786,27 +821,29 @@ float far_shown(int i, float footprint) {
 }
 
 vec4 ocean_deriv_filtered_inc(vec2 world_xz, float footprint, out vec4 r_all, out float r_hidden) {
-	vec4 d0 = ocean_tex(ocean_deriv_tex, world_xz);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	vec4 d0 = wave_tex(ocean_deriv_tex, ocean_domain_size, world_xz, tile_blend, o, w);
 	float s0 = far_shown(0, footprint);
 	r_all = d0;
 	vec4 f = d0 * s0;
 	r_hidden = cascade_variance.x * (1.0 - s0);
 	if (wave_cascade_count > 1) {
-		vec4 d = cascade_tex(cascade_deriv_1, cascade_domain_1, world_xz);
+		vec4 d = wave_tex(cascade_deriv_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w);
 		float sh = far_shown(1, footprint);
 		r_all += d;
 		f += d * sh;
 		r_hidden += cascade_variance.y * (1.0 - sh);
 	}
 	if (wave_cascade_count > 2) {
-		vec4 d = cascade_tex(cascade_deriv_2, cascade_domain_2, world_xz);
+		vec4 d = wave_tex(cascade_deriv_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w);
 		float sh = far_shown(2, footprint);
 		r_all += d;
 		f += d * sh;
 		r_hidden += cascade_variance.z * (1.0 - sh);
 	}
 	if (wave_cascade_count > 3) {
-		vec4 d = cascade_tex(cascade_deriv_3, cascade_domain_3, world_xz);
+		vec4 d = wave_tex(cascade_deriv_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w);
 		float sh = far_shown(3, footprint);
 		r_all += d;
 		f += d * sh;
@@ -867,73 +904,117 @@ vec3 mirror_jacobian(float a, float b, float c, vec2 n) {
 }
 
 vec4 ocean_height_all(vec2 world_xz) {
-	vec4 v = ocean_height_all_inc(world_xz);
-	vec2 m, n;
-	float kr = reflect_at(world_xz, m, n);
-	if (kr > 0.0) {
-		v.r += kr * ocean_height_all_inc(m).r;
+	// The point and its mirror image through one call (compilers inline each).
+	vec4 v = vec4(0.0);
+	vec2 at = world_xz;
+	vec2 n;
+	float kr = 0.0;
+	WF_KEEP for (int k = 0; k < 2; k++) {
+		vec4 h = ocean_height_all_inc(at);
+		if (k == 0) {
+			v = h;
+			kr = reflect_at(world_xz, at, n);
+			if (kr <= 0.0) {
+				break;
+			}
+		} else {
+			v.r += kr * h.r;
+		}
 	}
 	return v;
 }
 
 vec4 ocean_disp_all(vec2 world_xz) {
-	vec4 v = ocean_disp_all_inc(world_xz);
-	vec2 m, n;
-	float kr = reflect_at(world_xz, m, n);
-	if (kr > 0.0) {
-		vec4 dm = ocean_disp_all_inc(m);
-		vec4 jm = ocean_deriv_all_inc(m);
-		vec3 j = mirror_jacobian(jm.z, jm.w, dm.b, n);
-		v.rg += kr * mirror_vec(dm.rg, n);
-		v.b += kr * j.z;
+	vec4 v = vec4(0.0);
+	vec2 at = world_xz;
+	vec2 n;
+	float kr = 0.0;
+	WF_KEEP for (int k = 0; k < 2; k++) {
+		vec4 d = ocean_disp_all_inc(at);
+		if (k == 0) {
+			v = d;
+			kr = reflect_at(world_xz, at, n);
+			if (kr <= 0.0) {
+				break;
+			}
+		} else {
+			vec4 jm = ocean_deriv_all_inc(at);
+			vec3 j = mirror_jacobian(jm.z, jm.w, d.b, n);
+			v.rg += kr * mirror_vec(d.rg, n);
+			v.b += kr * j.z;
+		}
 	}
 	return v;
 }
 
 vec4 ocean_deriv_all(vec2 world_xz) {
-	vec4 v = ocean_deriv_all_inc(world_xz);
-	vec2 m, n;
-	float kr = reflect_at(world_xz, m, n);
-	if (kr > 0.0) {
-		vec4 jm = ocean_deriv_all_inc(m);
-		vec3 j = mirror_jacobian(jm.z, jm.w, ocean_disp_all_inc(m).b, n);
-		v.xy += kr * mirror_vec(jm.xy, n);
-		v.zw += kr * j.xy;
+	vec4 v = vec4(0.0);
+	vec2 at = world_xz;
+	vec2 n;
+	float kr = 0.0;
+	WF_KEEP for (int k = 0; k < 2; k++) {
+		vec4 d = ocean_deriv_all_inc(at);
+		if (k == 0) {
+			v = d;
+			kr = reflect_at(world_xz, at, n);
+			if (kr <= 0.0) {
+				break;
+			}
+		} else {
+			vec3 j = mirror_jacobian(d.z, d.w, ocean_disp_all_inc(at).b, n);
+			v.xy += kr * mirror_vec(d.xy, n);
+			v.zw += kr * j.xy;
+		}
 	}
 	return v;
 }
 
 vec4 ocean_deriv_filtered(vec2 world_xz, float footprint, out vec4 r_all, out float r_hidden) {
-	vec4 f = ocean_deriv_filtered_inc(world_xz, footprint, r_all, r_hidden);
-	vec2 m, n;
-	float kr = reflect_at(world_xz, m, n);
-	if (kr > 0.0) {
-		vec4 all_m;
-		float hidden_m;
-		vec4 f_m = ocean_deriv_filtered_inc(m, footprint, all_m, hidden_m);
-		float c_m = ocean_disp_all_inc(m).b;
-		vec3 jf = mirror_jacobian(f_m.z, f_m.w, c_m, n);
-		vec3 ja = mirror_jacobian(all_m.z, all_m.w, c_m, n);
-		f.xy += kr * mirror_vec(f_m.xy, n);
-		f.zw += kr * jf.xy;
-		r_all.xy += kr * mirror_vec(all_m.xy, n);
-		r_all.zw += kr * ja.xy;
-		// The reflected waves' hidden slopes add their variance.
-		r_hidden += kr * kr * hidden_m;
+	vec4 f = vec4(0.0);
+	r_all = vec4(0.0);
+	r_hidden = 0.0;
+	vec2 at = world_xz;
+	vec2 n;
+	float kr = 0.0;
+	WF_KEEP for (int k = 0; k < 2; k++) {
+		vec4 all_k;
+		float hidden_k;
+		vec4 f_k = ocean_deriv_filtered_inc(at, footprint, all_k, hidden_k);
+		if (k == 0) {
+			f = f_k;
+			r_all = all_k;
+			r_hidden = hidden_k;
+			kr = reflect_at(world_xz, at, n);
+			if (kr <= 0.0) {
+				break;
+			}
+		} else {
+			float c_m = ocean_disp_all_inc(at).b;
+			vec3 jf = mirror_jacobian(f_k.z, f_k.w, c_m, n);
+			vec3 ja = mirror_jacobian(all_k.z, all_k.w, c_m, n);
+			f.xy += kr * mirror_vec(f_k.xy, n);
+			f.zw += kr * jf.xy;
+			r_all.xy += kr * mirror_vec(all_k.xy, n);
+			r_all.zw += kr * ja.xy;
+			// The reflected waves' hidden slopes add their variance.
+			r_hidden += kr * kr * hidden_k;
+		}
 	}
 	return f;
 }
 
 float ocean_foam_all(vec2 world_xz) {
-	float f = ocean_tex(ocean_foam_tex, world_xz).r;
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	float f = wave_tex(ocean_foam_tex, ocean_domain_size, world_xz, tile_blend, o, w).r;
 	if (wave_cascade_count > 1) {
-		f = max(f, cascade_tex(cascade_foam_1, cascade_domain_1, world_xz).r);
+		f = max(f, wave_tex(cascade_foam_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w).r);
 	}
 	if (wave_cascade_count > 2) {
-		f = max(f, cascade_tex(cascade_foam_2, cascade_domain_2, world_xz).r);
+		f = max(f, wave_tex(cascade_foam_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w).r);
 	}
 	if (wave_cascade_count > 3) {
-		f = max(f, cascade_tex(cascade_foam_3, cascade_domain_3, world_xz).r);
+		f = max(f, wave_tex(cascade_foam_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w).r);
 	}
 	return min(f, 1.0); // (tiling and blending can lift a whitecap past 1)
 }
@@ -1628,14 +1709,13 @@ float foam_at_with(vec2 world_xz, vec4 der, vec3 disp, float fade, float shore_w
 		amount *= mix(1.2, 0.85, smoothstep(0.4, 1.4, jac));
 	}
 	// The structure is carried with the foam (the same two phases as the current).
-	vec2 o_a;
-	vec2 o_b;
-	float w = flow_phases(world_xz, o_a, o_b);
+	vec4 o;
+	float w = flow_phases(world_xz, o);
 	float footprint = 0.002 * view_dist + 0.002;
 	// Through one call: compilers inline each, and the structure is most of this shader's code.
 	float f = 0.0;
 	for (int k = 0; k < 2; k++) {
-		float f_k = foam_structure(world_xz - (k == 0 ? o_a : o_b), amount, footprint);
+		float f_k = foam_structure(world_xz - (k == 0 ? o.xy : o.zw), amount, footprint);
 		if (w >= 1.0) {
 			f = f_k;
 			break;
@@ -1656,9 +1736,10 @@ float bubbles_under(vec2 world_xz, vec3 d, vec3 n) {
 	// Three depths through the plume. The plume is dense only under fresh breaking (its large bubbles rise out
 	// within a few seconds, while the thin surface lace lingers), so only strong foam above reads as a plume.
 	float b = 0.0;
-	b += ocean_foam_all(world_xz + step_xz * bubble_depth * 0.4);
-	b += ocean_foam_all(world_xz + step_xz * bubble_depth * 1.0);
-	b += ocean_foam_all(world_xz + step_xz * bubble_depth * 1.8);
+	const vec3 depth = vec3(0.4, 1.0, 1.8);
+	WF_KEEP for (int k = 0; k < 3; k++) {
+		b += ocean_foam_all(world_xz + step_xz * bubble_depth * depth[k]);
+	}
 	// At grazing views the surface mirrors the sky and the plume's light hardly gets out.
 	return smoothstep(0.12, 0.6, b / 3.0) * smoothstep(0.15, 0.4, -d.y);
 }
@@ -1678,13 +1759,15 @@ vec2 foam_noise_grad(vec2 p) {
 // metres of the sea at once, in a gale) would get no roller. The chop's crest (the two shortest cascades,
 // up to a couple of hundred metres) and the swell's are counted each from its own mean.
 float roller_crest(vec2 world_xz) {
-	float h_short = ocean_tex(ocean_height_tex, world_xz).r + cascade_tex(cascade_height_1, cascade_domain_1, world_xz).r;
+	vec4 o;
+	float w = flow_phases(world_xz, o);
+	float h_short = wave_tex(ocean_height_tex, ocean_domain_size, world_xz, tile_blend, o, w).r + wave_tex(cascade_height_1, cascade_domain_1, world_xz, cascade_blends(cascade_domain_1), o, w).r;
 	float h_long = 0.0;
 	if (wave_cascade_count > 2) {
-		h_long += cascade_tex(cascade_height_2, cascade_domain_2, world_xz).r;
+		h_long += wave_tex(cascade_height_2, cascade_domain_2, world_xz, cascade_blends(cascade_domain_2), o, w).r;
 	}
 	if (wave_cascade_count > 3) {
-		h_long += cascade_tex(cascade_height_3, cascade_domain_3, world_xz).r;
+		h_long += wave_tex(cascade_height_3, cascade_domain_3, world_xz, cascade_blends(cascade_domain_3), o, w).r;
 	}
 	return max(h_short, 0.0) + max(h_long, 0.0);
 }
@@ -3068,9 +3151,8 @@ void fragment() {
 		if (screen_reflections) {
 			if (raster_reflections) {
 				// The scene in the mirror where the screen holds it (a stack, a cliff, a hull, the far shore), the sky
-				// elsewhere (docs/ideas/water.md "the scene mirrored in raster water"). Marched further than the
-				// river's: the sea's mirror holds headlands hundreds of metres off.
-				refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 240.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
+				// elsewhere (docs/ideas/water.md "the scene mirrored in raster water").
+				refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 4000.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 			} else {
 				refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, mirror, water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 			}
@@ -3080,7 +3162,14 @@ void fragment() {
 	v_wave_through = 1.0;
 	if (wave_shadows && raster_reflections && v_lip < 0.5) {
 		vec3 to_sun = -normalize(raster_sun_travel);
-		if (to_sun.y > 0.01) {
+		// Only where the sun shows on the surface: on foam and wet sand, on water that is not clear, and in the glitter,
+		// whose Beckmann lobe (water_raster_sun_light) is past exp(-7) of its peak elsewhere. Clear water's own light
+		// has its shadows already.
+		vec3 to_eye = normalize(CAMERA_POSITION_WORLD - (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz);
+		float nh = dot(sun_glint.xyz, normalize(to_sun + to_eye));
+		bool glitters = sun_glint.w > 0.0 && dot(sun_glint.xyz, to_sun) > 0.0 && nh > 0.0 && 1.0 - nh * nh < 7.0 * sun_a2 * nh * nh;
+		bool lit = foam * water_a + wet_a > 0.004 || dot(sun_body, vec3(1.0)) > 1e-4;
+		if (to_sun.y > 0.01 && (glitters || lit)) {
 			vec3 p0 = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
 			float base_y = MODEL_MATRIX[3].y;
 			// Far enough for the ray to climb 2.5 m (a high crest's reach above a trough), at most 25 m.
@@ -4131,7 +4220,7 @@ float PhysXWaterSurface3D::contract_water_height_at(const Vector3 &p_position) c
 	if (_rest_depth_at(p_position.x - grid_center.x, p_position.z - grid_center.y) + (h - rest_y) <= 0.0f) {
 		return -Math::INF; // the world asks every body of water about every place: only an answer is a read
 	}
-	read_outside.set();
+	_note_read();
 	return h;
 }
 
@@ -4252,7 +4341,20 @@ void PhysXWaterSurface3D::_update_body_foam(double p_delta) {
 		sources.push_back(kv.value);
 	}
 	// Foam only: no dips, no hull, no pushing; the wave equation stays flat. The slope test never fires.
-	body_foam_solver->step(p_delta, center, sources, 1.0f, 4.0f, 8.0f, 4.0f, foam_persistence, 1e6f, 0.0f, center, center, 0.0f, 1.0f, 0.0f, 0.0f);
+	WaterWakeSolver::Tick tick;
+	tick.delta = (float)p_delta;
+	tick.center = center;
+	tick.sources = sources;
+	tick.wave_speed = 1.0f;
+	tick.damping = 4.0f;
+	tick.foam_persistence = foam_persistence;
+	tick.foam_slope = 1e6f;
+	tick.foam_slope_gain = 0.0f;
+	tick.bow = center;
+	tick.stern = center;
+	tick.hull_half_beam = 0.0f;
+	body_foam_solver->queue_tick(tick);
+	body_foam_solver->flush();
 	if (water_material.is_valid()) {
 		const Vector2 o = body_foam_solver->get_origin();
 		if (water_material->get_shader_parameter("body_foam_tex") != Variant(body_foam_texture)) {
@@ -4928,8 +5030,8 @@ static _FORCE_INLINE_ _BilinearCell _bilinear_cell(int p_n, Vector2 p_domain, fl
 	return { z0 * p_n + x0, z0 * p_n + x1, z1 * p_n + x0, z1 * p_n + x1, fx, fz };
 }
 
-static _FORCE_INLINE_ float _bilinear_read(const float *p_grid, const _BilinearCell &p_c) {
-	return Math::lerp(Math::lerp(p_grid[p_c.i00], p_grid[p_c.i10], p_c.fx), Math::lerp(p_grid[p_c.i01], p_grid[p_c.i11], p_c.fx), p_c.fz);
+static _FORCE_INLINE_ float _bilinear_read(const float *p_grid, const _BilinearCell &p_c, int p_stride = 1) {
+	return Math::lerp(Math::lerp(p_grid[p_c.i00 * p_stride], p_grid[p_c.i10 * p_stride], p_c.fx), Math::lerp(p_grid[p_c.i01 * p_stride], p_grid[p_c.i11 * p_stride], p_c.fx), p_c.fz);
 }
 
 float PhysXWaterSurface3D::_shore_wave_set(float p_theta, int p_train) const {
@@ -5175,6 +5277,9 @@ void PhysXWaterSurface3D::_breakers_kick() {
 	j.to_local = get_global_transform().affine_inverse();
 	// Read once here: the node's transform is not read from other threads.
 	j.origin_y = get_global_position().y;
+	const Viewport *vp = get_viewport();
+	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
+	j.eye = cam != nullptr ? cam->get_global_position() : get_global_position();
 	j.winding = _front_winding();
 	j.enabled = shore_waves && shore_wave_curl > 0.0f && is_inside_tree() && !Engine::get_singleton()->is_editor_hint();
 	_breakers_read_settings();
@@ -5236,6 +5341,8 @@ void PhysXWaterSurface3D::_breakers_compute() {
 	j.points = 0;
 	j.vertices = 0;
 	j.triangles = 0;
+	j.nearest = INFINITY;
+	j.box = AABB();
 	const int n = grid_resolution;
 	bool ready = j.enabled && cell_depth.size() == n * n && shore_iribarren.size() == n * n;
 	for (int t = 0; ready && t < SHORE_TRAINS; t++) {
@@ -5303,6 +5410,10 @@ void PhysXWaterSurface3D::_breakers_compute() {
 	const bool gpu = j.gpu;
 	const float winding = j.winding;
 	const float origin_y = j.origin_y;
+	// Where the rings stand (their crests) and the highest of their waves: what is drawn stays within a few heights.
+	AABB crests;
+	bool crests_any = false;
+	float highest = 0.0f;
 
 	// This wave's height, stage and surf similarity at grid-relative p for train t (the material's
 	// shore_per_wave()): each wave breaks at its own place.
@@ -5317,25 +5428,13 @@ void PhysXWaterSurface3D::_breakers_compute() {
 		_shore_per_wave(r, r_height, r_stage);
 		r_xi = _bilinear_read(shore_iribarren.ptr(), p_cell) / Math::sqrt(MAX(r, 0.05f));
 	};
-	// Where two fronts of a train meet (round the end of a pier) their crests cross at an angle and neither throws a
-	// clean lip: it tapers off toward the meeting line. Along a single front the phase climbs by the local wave
-	// number k (|grad phase| = k(h), the eikonal equation); where two meet, by less. k from Eckart's explicit form
-	// of the dispersion relation (within 5%).
-	auto single_front = [&](int p_t, const _BilinearCell &p_cell, float p_grad) {
-		const float deep = shore_omega[p_t] * shore_omega[p_t] / g;
-		const float h = MAX(_bilinear_read(cell_depth.ptr(), p_cell), 0.05f);
-		const float k = deep / Math::sqrt(Math::tanh(deep * h));
-		return Math::smoothstep(0.6f, 0.9f, p_grad / k);
-	};
 	// How much lip there is at grid-relative p for train t (add_ring's own measure), without the surface.
 	auto alive_at = [&](int p_t, const Vector2 &p_rel) {
 		const float inside = 1.0f - Math::smoothstep(0.46f, 0.5f, float(MAX(Math::abs(p_rel.x / dom.x), Math::abs(p_rel.y / dom.y))));
 		float height, stage, xi_w;
-		const _BilinearCell cell = cell_at(p_rel);
-		wave_at(p_t, cell, height, stage, xi_w);
+		wave_at(p_t, cell_at(p_rel), height, stage, xi_w);
 		const float s = CLAMP(stage - 0.95f, 0.0f, 1.0f);
-		const float grad = Vector2(_bilinear_read(shore_grad_x[p_t].ptr(), cell), _bilinear_read(shore_grad_z[p_t].ptr(), cell)).length();
-		const float w = plunge_of(xi_w) * vary_at(p_rel.x + grid_center.x, p_rel.y + grid_center.y) * inside * single_front(p_t, cell, grad);
+		const float w = plunge_of(xi_w) * vary_at(p_rel.x + grid_center.x, p_rel.y + grid_center.y) * inside;
 		return w * Math::smoothstep(0.0f, 0.45f, s) * (1.0f - Math::smoothstep(0.75f, 1.0f, s));
 	};
 	// One cross-section at grid-relative p for train t, appended as a ring of RING vertices. Returns the outer
@@ -5351,7 +5450,7 @@ void PhysXWaterSurface3D::_breakers_compute() {
 		const float s = CLAMP(stage - 0.95f, 0.0f, 1.0f);
 		Vector2 gv(_bilinear_read(shore_grad_x[p_t].ptr(), cell), _bilinear_read(shore_grad_z[p_t].ptr(), cell));
 		const float k = gv.length();
-		const float w = plunge_of(xi_w) * vary * inside * single_front(p_t, cell, k);
+		const float w = plunge_of(xi_w) * vary * inside;
 		const float grow = Math::smoothstep(0.0f, 0.45f, s);
 		const float sink = Math::smoothstep(0.5f, 0.85f, s);
 		const float alive = w * grow * (1.0f - Math::smoothstep(0.75f, 1.0f, s));
@@ -5361,6 +5460,14 @@ void PhysXWaterSurface3D::_breakers_compute() {
 		const float crest_y = _sample_height_at(Vector3(wx, 0.0f, wz), ObjectID(), origin_y);
 		const Vector3 crest(wx, Math::is_finite(crest_y) ? crest_y : origin_y + _level(), wz);
 		const Vector3 crest_local = to_local.xform(crest);
+		if (crests_any) {
+			crests.expand_to(crest);
+		} else {
+			crests = AABB(crest, Vector3());
+			crests_any = true;
+		}
+		highest = MAX(highest, height);
+		j.nearest = MIN(j.nearest, (float)j.eye.distance_to(crest));
 		const Vector3 up_local = to_local.basis.xform(up).normalized();
 		// Tangents along the crest: the path tracer's hit rebuilds the vertex frame from normal and tangent.
 		const Vector3 along_local = to_local.basis.xform(up.cross(dir)).normalized();
@@ -5848,6 +5955,9 @@ void PhysXWaterSurface3D::_breakers_compute() {
 		j.has_mesh = RenderingServer::get_singleton()->mesh_create_surface_data_from_arrays(&j.surface, RSE::PRIMITIVE_TRIANGLES, arrays) == OK;
 	}
 	j.points = crest_points;
+	// The jet lands at most two heights ahead of its crest and its splash-up under two and a half more (add_ring(), the
+	// lip shader); the 2 m are for a root moved onto the surface as drawn (breakers_gpu_root).
+	j.box = to_local.xform(crests.grow(5.0f * highest + 2.0f));
 	j.vertices = crest_points > 0 ? (gpu ? vert_count : verts.size()) : 0;
 	j.triangles = crest_points > 0 ? (gpu ? index_count / 3 : indices.size() / 3) : 0;
 	j.spray_rate = spray_rate;
@@ -5888,7 +5998,10 @@ void PhysXWaterSurface3D::_breakers_apply() {
 			breaker_mesh->add_surface(sd.format, Mesh::PrimitiveType(sd.primitive), sd.vertex_data, sd.attribute_data, sd.skin_data, sd.vertex_count, sd.index_data, sd.index_count, sd.aabb, sd.blend_shape_data, sd.bone_aabbs, sd.lods, sd.uv_scale);
 			const bool ready = _breaker_ready();
 			if (ready) {
-				breaker_instance->set_material_override(_breaker_material());
+				const Ref<Material> mat = _breaker_material();
+				if (breaker_instance->get_material_override() != mat) {
+					breaker_instance->set_material_override(mat);
+				}
 			}
 			breaker_instance->set_visible(ready);
 		} else {
@@ -5896,6 +6009,8 @@ void PhysXWaterSurface3D::_breakers_apply() {
 		}
 	}
 	breaker_stat_points = j.points;
+	breaker_nearest = j.nearest;
+	breaker_nearest_from = j.eye;
 	breaker_stat_vertices = j.vertices;
 	breaker_stat_triangles = j.triangles;
 	breaker_stat_spray_rate = j.spray_rate;
@@ -5970,9 +6085,6 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 		breaker_gpu_capacity = cap;
 		breaker_gpu_mesh_samples = samples;
 		breaker_gpu_mesh_splash = breaker_gpu_splash;
-		// The rings land anywhere on the simulated square, up to a few metres above or below the water.
-		const Vector2 half = active_domain_size * 0.5f;
-		breaker_instance->set_custom_aabb(AABB(Vector3(-half.x, -20.0f, -half.y), Vector3(half.x * 2.0f, 40.0f, half.y * 2.0f)));
 	}
 	if (!_breaker_ready() || (!p_visible && breaker_rings_tex.is_valid())) {
 		breaker_instance->set_visible(false); // Nothing breaks: no records to send, no material to keep in step.
@@ -6003,7 +6115,13 @@ void PhysXWaterSurface3D::_breakers_apply_gpu(bool p_visible) {
 		sm->set_shader_parameter("lip_root_on_surface", breaker_gpu_root);
 		sm->set_shader_parameter("lip_splash", breaker_gpu_splash);
 	}
-	breaker_instance->set_material_override(mat);
+	if (breaker_instance->get_material_override() != mat) {
+		breaker_instance->set_material_override(mat); // Setting it again updates the instance all the same.
+	}
+	if (p_visible) {
+		// Round this tick's rings, not the whole simulated square: lips off the view or behind a hill are not drawn.
+		breaker_instance->set_custom_aabb(j.box);
+	}
 	breaker_instance->set_visible(p_visible);
 }
 
@@ -6291,7 +6409,7 @@ void PhysXWaterSurface3D::_update_crest_sheets(float p_dt) {
 	const float wind_f = Math::smoothstep(12.0f, 20.0f, wind_speed);
 	const Viewport *vp = get_viewport();
 	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
-	if (!crest_sheets || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean_height.is_empty()) {
+	if (!crest_sheets || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean.is_empty()) {
 		if (sheet_instance != nullptr) {
 			sheet_instance->set_visible(false);
 		}
@@ -6505,20 +6623,18 @@ void PhysXWaterSurface3D::set_crest_spray_amount(int p_amount) {
 
 float PhysXWaterSurface3D::_ocean_jacobian_at(float p_x, float p_z, float p_fade, Vector3 &r_point) const {
 	struct Layer {
-		const Vector<float> *height;
-		const Vector<float> *dx;
-		const Vector<float> *dz;
+		const WaterOceanGrid *grid;
 		int n;
 		Vector2 domain;
 	};
 	Layer layers[MAX_WAVE_CASCADES];
 	int count = 0;
-	layers[count++] = { &cached_ocean_height, &cached_ocean_dx, &cached_ocean_dz, cached_ocean_n, cached_ocean_domain };
+	layers[count++] = { &cached_ocean, cached_ocean_n, cached_ocean_domain };
 	for (const WaveCascade *c : extra_cascades) {
 		if (count >= MAX_WAVE_CASCADES) {
 			break;
 		}
-		layers[count++] = { &c->height, &c->dx, &c->dz, c->n, c->cached_domain };
+		layers[count++] = { &c->grid, c->n, c->cached_domain };
 	}
 	Vector2 oa, ob;
 	const float w = _flow_phases(p_x, p_z, oa, ob);
@@ -6527,17 +6643,18 @@ float PhysXWaterSurface3D::_ocean_jacobian_at(float p_x, float p_z, float p_fade
 	Vector2 d;
 	for (int l = 0; l < count; l++) {
 		const Layer &L = layers[l];
-		if (L.height->is_empty() || L.dx->size() != L.height->size() || L.dz->size() != L.height->size() || L.n <= 0) {
+		if (!L.grid->has_displacement() || L.n <= 0) {
 			continue;
 		}
 		// One cell either side: each layer's own resolution sets its slopes.
 		const float e = MAX(L.domain.x, L.domain.y) / L.n;
-		auto at = [&](const Vector<float> &g, float x, float z) { return _ocean_flow_sample(g, x, z, w, oa, ob, L.n, L.domain); };
-		h += at(*L.height, p_x, p_z);
-		d += Vector2(at(*L.dx, p_x, p_z), at(*L.dz, p_x, p_z));
-		dxx += (at(*L.dx, p_x + e, p_z) - at(*L.dx, p_x - e, p_z)) / (2.0f * e);
-		dzz += (at(*L.dz, p_x, p_z + e) - at(*L.dz, p_x, p_z - e)) / (2.0f * e);
-		dxz += (at(*L.dx, p_x, p_z + e) - at(*L.dx, p_x, p_z - e)) / (2.0f * e);
+		const float *height = L.grid->height(), *dx = L.grid->dx(), *dz = L.grid->dz();
+		auto at = [&](const float *g, float x, float z) { return _ocean_flow_sample(g, x, z, w, oa, ob, L.n, L.domain); };
+		h += at(height, p_x, p_z);
+		d += Vector2(at(dx, p_x, p_z), at(dz, p_x, p_z));
+		dxx += (at(dx, p_x + e, p_z) - at(dx, p_x - e, p_z)) / (2.0f * e);
+		dzz += (at(dz, p_x, p_z + e) - at(dz, p_x, p_z - e)) / (2.0f * e);
+		dxz += (at(dx, p_x, p_z + e) - at(dx, p_x, p_z - e)) / (2.0f * e);
 	}
 	r_point = Vector3(p_x + grid_center.x + s * d.x, _level() + h * p_fade, p_z + grid_center.y + s * d.y);
 	return (1.0f + s * dxx) * (1.0f + s * dzz) - s * s * dxz * dxz;
@@ -6566,7 +6683,7 @@ void PhysXWaterSurface3D::_impact_spray_off() {
 void PhysXWaterSurface3D::_update_impact_spray() {
 	const Viewport *vp = get_viewport();
 	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
-	if (!impact_spray || !contact_foam || !contact_shown || contact_map.get_map().sites.is_empty() || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean_height.is_empty()) {
+	if (!impact_spray || !contact_foam || !contact_shown || contact_map.get_map().sites.is_empty() || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean.is_empty()) {
 		_impact_spray_off();
 		return;
 	}
@@ -6613,9 +6730,13 @@ void PhysXWaterSurface3D::_update_impact_spray() {
 			continue;
 		}
 		const float eta = surface - level;
-		const float rise = _own_vertical_speed(at);
-		// A crest arriving: the water up by a good part of the crest height and still rising.
-		const float arrival = Math::smoothstep(0.15f, 0.6f, eta / (0.5f * hs)) * Math::smoothstep(0.0f, 0.4f, rise);
+		// A crest arriving: the water up by a good part of the crest height and still rising (its speed costs as much to
+		// find as its height, so only where the water is up).
+		const float up = Math::smoothstep(0.15f, 0.6f, eta / (0.5f * hs));
+		if (up <= 0.0f) {
+			continue;
+		}
+		const float arrival = up * Math::smoothstep(0.0f, 0.4f, _own_vertical_speed(at));
 		if (arrival <= 0.0f) {
 			continue;
 		}
@@ -6763,7 +6884,7 @@ void PhysXWaterSurface3D::_update_crest_spray() {
 	const float wind_f = Math::smoothstep(9.0f, 20.0f, wind_speed);
 	const Viewport *vp = get_viewport();
 	const Camera3D *cam = vp != nullptr ? vp->get_camera_3d() : nullptr;
-	if (!crest_spray || wind_f <= 0.0f || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean_height.is_empty()) {
+	if (!crest_spray || wind_f <= 0.0f || cam == nullptr || Engine::get_singleton()->is_editor_hint() || cached_ocean.is_empty()) {
 		crest_spray_rate = 0.0f;
 		if (crest_spray_node != nullptr) {
 			crest_spray_node->set_emitting(false);
@@ -6986,6 +7107,7 @@ void fragment() {
 Dictionary PhysXWaterSurface3D::get_breaker_stats() const {
 	Dictionary d;
 	d["crest_points"] = breaker_stat_points;
+	d["nearest"] = breaker_stat_points > 0 ? breaker_nearest : INFINITY; // m from the camera
 	d["vertices"] = breaker_stat_vertices;
 	d["triangles"] = breaker_stat_triangles;
 	d["spray_rate"] = breaker_stat_spray_rate;
@@ -7501,6 +7623,7 @@ float PhysXWaterSurface3D::_level_for_inflow(float p_q_in) const {
 void PhysXWaterSurface3D::_flood_marks_update() {
 	if (!level_from_flows || outflows.is_empty() || !is_inside_tree()) {
 		flood_season = -Math::INF;
+		flood_base = Math::INF;
 		return;
 	}
 	float q_base = catchment_inflow;
@@ -7513,6 +7636,7 @@ void PhysXWaterSurface3D::_flood_marks_update() {
 		q_base += MAX(q, 0.0f);
 	}
 	flood_season = _level_for_inflow(MAX(q_base, 0.001f) * flood_peak_ratio);
+	flood_base = _level_for_inflow(MAX(q_base, 0.001f));
 	const float now = get_global_position().y + water_level;
 	if (rain_inflow > 0.0f && now > flood_storm) {
 		flood_storm = now;
@@ -7537,6 +7661,122 @@ float PhysXWaterSurface3D::wave_runup(float p_height, float p_period, float p_sl
 	return 1.1f * (0.35f * b * hl + 0.5f * hl * Math::sqrt(0.563f * b * b + 0.004f));
 }
 
+// The run-up of the highest storm of the last year on a beach of this slope; r_lately: one that came during play.
+float PhysXWaterSurface3D::_storm_runup(float p_slope, bool &r_lately) const {
+	// The year's storm: storm_wave_ratio times the waves the shore gets now (its fetch caps a lake's).
+	// Enclosed water has no swell from outside: its own wind sea's height and its short period.
+	const bool enclosed = surface_mesh.is_valid();
+	const float h_now = sea_wave_h >= 0.0f ? sea_wave_h : (enclosed ? _shore_height() : swell_height / Math::SQRT2);
+	const float period = enclosed ? _shore_period() : swell_period;
+	const float h0 = h_now * storm_wave_ratio;
+	r_lately = sea_storm_h > h0 && flood_clock - sea_storm_t < 365.0;
+	if (r_lately) {
+		return wave_runup(sea_storm_h, period * Math::sqrt(sea_storm_h / MAX(h_now, 0.01f)), p_slope);
+	}
+	// Storm seas keep their steepness (about 1 in 25 offshore), so the period grows as the square root of the height.
+	return wave_runup(h0, period * Math::sqrt(storm_wave_ratio), p_slope);
+}
+
+// The mark on the steepest beach, or the gentlest: wave_runup() grows with the slope in each of its two ranges.
+float PhysXWaterSurface3D::contract_water_high_water_top() const {
+	if (!is_inside_tree()) {
+		return -Math::INF;
+	}
+	if (!level_from_flows && shore_waves) {
+		bool lately;
+		return get_global_position().y + water_level + MAX(_storm_runup(0.0f, lately), _storm_runup(1.0f, lately));
+	}
+	return Math::is_finite(flood_season) ? MAX(flood_season, flood_storm) : -Math::INF;
+}
+
+// Distance of each ripple cell from the footprint: a vector distance transform (Danielsson 1980), two sweeps.
+void PhysXWaterSurface3D::_build_shore_reach() {
+	ShoreReach reach;
+	const int n = grid_resolution;
+	if (footprint_mask.size() == n * n) {
+		reach.n = n;
+		reach.cell = active_domain_size / (real_t)n;
+		reach.lo = grid_center - active_domain_size * 0.5f;
+		LocalVector<Vector2> to; // cells to the nearest one on the water
+		to.resize(n * n);
+		for (int i = 0; i < n * n; i++) {
+			to[i] = footprint_mask[i] ? Vector2() : Vector2(1e4f, 1e4f);
+		}
+		auto take = [&](int p_x, int p_z, int p_dx, int p_dz) {
+			const int x = p_x + p_dx;
+			const int z = p_z + p_dz;
+			if (x < 0 || z < 0 || x >= n || z >= n) {
+				return;
+			}
+			const Vector2 v = to[z * n + x] + Vector2(p_dx, p_dz);
+			if (v.length_squared() < to[p_z * n + p_x].length_squared()) {
+				to[p_z * n + p_x] = v;
+			}
+		};
+		for (int sweep = 0; sweep < 2; sweep++) {
+			const int s = sweep == 0 ? 1 : -1;
+			for (int k = 0; k < n; k++) {
+				const int z = s > 0 ? k : n - 1 - k;
+				for (int j = 0; j < n; j++) {
+					const int x = s > 0 ? j : n - 1 - j;
+					take(x, z, -s, 0);
+					take(x, z, 0, -s);
+					take(x, z, -s, -s);
+					take(x, z, s, -s);
+				}
+				for (int j = n - 1; j >= 0; j--) {
+					take(s > 0 ? j : n - 1 - j, z, s, 0);
+				}
+			}
+		}
+		reach.away.resize(n * n);
+		float *w = reach.away.ptrw();
+		for (int i = 0; i < n * n; i++) {
+			// The shore runs somewhere in the first dry cell: that one still counts as at the water.
+			w[i] = MAX(float((to[i] * reach.cell).length()) - float(reach.cell.length()), 0.0f);
+		}
+	}
+	shore_reach_lock.lock();
+	shore_reach = reach;
+	shore_reach_lock.unlock();
+}
+
+// Metres from the outline of enclosed water, 0 on it and on open water.
+float PhysXWaterSurface3D::_outline_distance(const Vector3 &p_world_pos) const {
+	shore_reach_lock.lock();
+	const ShoreReach reach = shore_reach;
+	shore_reach_lock.unlock();
+	if (reach.n == 0) {
+		return 0.0f;
+	}
+	const Vector2 p(p_world_pos.x, p_world_pos.z);
+	const Vector2 hi = reach.lo + reach.cell * reach.n;
+	const Vector2 in = p.clamp(reach.lo, hi);
+	const int x = CLAMP(int((in.x - reach.lo.x) / reach.cell.x), 0, reach.n - 1);
+	const int z = CLAMP(int((in.y - reach.lo.y) / reach.cell.y), 0, reach.n - 1);
+	return reach.away[z * reach.n + x] + float(p.distance_to(in));
+}
+
+// A place enclosed water can't get to: far from its outline, or on ground past the shore lower than the still level,
+// which a rim keeps dry (inundation maps leave out low ground not connected to the water: NOAA, Detailed Method for
+// Mapping Sea Level Rise Inundation, 2017). The square round a high lake also holds the valley below it.
+bool PhysXWaterSurface3D::_off_its_shore(const Vector3 &p_world_pos, float p_away) const {
+	if (p_away <= 0.0f) {
+		return false;
+	}
+	if (p_away > MAX_SHORE) {
+		return true;
+	}
+	const WorldGround *g = WorldContracts::ground();
+	if (g == nullptr || !g->has_provider()) {
+		return false;
+	}
+	const float ground = g->height_at(p_world_pos);
+	// A lake up in a flood still marks the beach it covers.
+	const float still = MIN(float(get_global_position().y + water_level), flood_base);
+	return Math::is_finite(ground) && ground < still - 0.05f;
+}
+
 Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const {
 	const Vector4 none(-Math::INF, -1.0f, 0.0f, 0.0f);
 	if (!p_world_pos.is_finite() || !is_inside_tree()) {
@@ -7547,6 +7787,11 @@ Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const
 		// The sea's strandline: the still level plus the storm's run-up on the beach's slope there, swashing up it.
 		const float reach = MAX(render_extent, 0.5f * MAX(active_domain_size.x, active_domain_size.y));
 		if (Math::abs(p_world_pos.x - grid_center.x) > reach || Math::abs(p_world_pos.z - grid_center.y) > reach) {
+			return none;
+		}
+		// Past the shore of enclosed water only as far as the swash runs up a beach of this slope.
+		const float away = _outline_distance(p_world_pos);
+		if (_off_its_shore(p_world_pos, away)) {
 			return none;
 		}
 		Vector2 up(0.0f, 0.0f);
@@ -7575,20 +7820,18 @@ Vector4 PhysXWaterSurface3D::get_high_water_at(const Vector3 &p_world_pos) const
 			}
 		}
 		const float level = get_global_position().y + water_level;
-		// The year's storm: storm_wave_ratio times the waves the shore gets now (its fetch caps a lake's).
-		const float h_now = sea_wave_h >= 0.0f ? sea_wave_h : swell_height / Math::SQRT2;
-		const float h0 = h_now * storm_wave_ratio;
-		// Storm seas keep their steepness (about 1 in 25 offshore), so the period grows as the square root of the height.
-		float runup = wave_runup(h0, swell_period * Math::sqrt(storm_wave_ratio), slope);
-		float age = float(Math::posmod(doy - storm_day, 365));
-		if (sea_storm_h > h0 && flood_clock - sea_storm_t < 365.0) {
-			runup = wave_runup(sea_storm_h, swell_period * Math::sqrt(sea_storm_h / MAX(h_now, 0.01f)), slope);
-			age = float(flood_clock - sea_storm_t);
+		bool lately;
+		const float runup = _storm_runup(slope, lately);
+		if (away * MAX(slope, 0.005f) > runup) {
+			return none;
 		}
-		return Vector4(level + runup, age, up.x, up.y);
+		return Vector4(level + runup, lately ? float(flood_clock - sea_storm_t) : float(Math::posmod(doy - storm_day, 365)), up.x, up.y);
 	}
 	if (!Math::is_finite(flood_season) || Math::abs(p_world_pos.x - grid_center.x) > 0.5f * active_domain_size.x ||
 			Math::abs(p_world_pos.z - grid_center.y) > 0.5f * active_domain_size.y) {
+		return none;
+	}
+	if (_off_its_shore(p_world_pos, _outline_distance(p_world_pos))) {
 		return none;
 	}
 	if (Math::is_finite(flood_storm) && flood_storm > flood_season && flood_clock - flood_storm_t < 365.0) {
@@ -8172,10 +8415,10 @@ static Vector2 _tb_offset(int p_x, int p_y) {
 	return Vector2((float)(h & 65535u), (float)(h >> 16u)) * (1.0f / 65536.0f);
 }
 
-float PhysXWaterSurface3D::_tile_blend_sample(const Vector<float> &p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const {
+float PhysXWaterSurface3D::_tile_blend_sample(const float *p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const {
 	// The finest cascade only, as the shader (the swell cascades are not blended).
 	if (!wave_tile_breakup || p_domain.x > cached_ocean_domain.x * 1.01f) {
-		return _bilinear_sample(p_grid, p_n, p_domain, p_world_x, p_world_z, true);
+		return _bilinear_read(p_grid, _bilinear_cell(p_n, p_domain, p_world_x, p_world_z, true), WaterOceanGrid::STRIDE);
 	}
 	// uv as the shader has it (world / domain + 0.5), on the lattice of TB_LATTICE = 2 rows per tile.
 	const float px = (p_world_x / p_domain.x + 0.5f) * 2.0f;
@@ -8199,26 +8442,24 @@ float PhysXWaterSurface3D::_tile_blend_sample(const Vector<float> &p_grid, int p
 	float sum = 0.0f;
 	for (int i = 0; i < 3; i++) {
 		const Vector2 o = _tb_offset(vx[i], vy[i]) * p_domain;
-		sum += w[i] * _bilinear_sample(p_grid, p_n, p_domain, p_world_x + o.x, p_world_z + o.y, true);
+		sum += w[i] * _bilinear_read(p_grid, _bilinear_cell(p_n, p_domain, p_world_x + o.x, p_world_z + o.y, true), WaterOceanGrid::STRIDE);
 	}
 	return sum / Math::sqrt(MAX(w[0] * w[0] + w[1] * w[1] + w[2] * w[2], 1e-6f));
 }
 
-float PhysXWaterSurface3D::_ocean_flow_sample(const Vector<float> &p_grid, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n, Vector2 p_domain) const {
-	const int n = p_n < 0 ? cached_ocean_n : p_n;
-	const Vector2 domain = p_n < 0 ? cached_ocean_domain : p_domain;
+float PhysXWaterSurface3D::_ocean_flow_sample(const float *p_grid, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n, Vector2 p_domain) const {
 	const float wx = p_x + grid_center.x, wz = p_z + grid_center.y;
-	const float a = _tile_blend_sample(p_grid, n, domain, wx - p_offset_a.x, wz - p_offset_a.y);
+	const float a = _tile_blend_sample(p_grid, p_n, p_domain, wx - p_offset_a.x, wz - p_offset_a.y);
 	if (p_weight >= 1.0f) {
 		return a;
 	}
-	return a * p_weight + _tile_blend_sample(p_grid, n, domain, wx - p_offset_b.x, wz - p_offset_b.y) * (1.0f - p_weight);
+	return a * p_weight + _tile_blend_sample(p_grid, p_n, p_domain, wx - p_offset_b.x, wz - p_offset_b.y) * (1.0f - p_weight);
 }
 
 Vector2 PhysXWaterSurface3D::_tile_blend_sample2(const float *p_a, const float *p_b, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const {
 	if (!wave_tile_breakup || p_domain.x > cached_ocean_domain.x * 1.01f) {
 		const _BilinearCell c = _bilinear_cell(p_n, p_domain, p_world_x, p_world_z, true);
-		return Vector2(_bilinear_read(p_a, c), _bilinear_read(p_b, c));
+		return Vector2(_bilinear_read(p_a, c, WaterOceanGrid::STRIDE), _bilinear_read(p_b, c, WaterOceanGrid::STRIDE));
 	}
 	// As _tile_blend_sample(), term by term.
 	const float px = (p_world_x / p_domain.x + 0.5f) * 2.0f;
@@ -8244,8 +8485,8 @@ Vector2 PhysXWaterSurface3D::_tile_blend_sample2(const float *p_a, const float *
 	for (int i = 0; i < 3; i++) {
 		const Vector2 o = _tb_offset(vx[i], vy[i]) * p_domain;
 		const _BilinearCell c = _bilinear_cell(p_n, p_domain, p_world_x + o.x, p_world_z + o.y, true);
-		sum_a += w[i] * _bilinear_read(p_a, c);
-		sum_b += w[i] * _bilinear_read(p_b, c);
+		sum_a += w[i] * _bilinear_read(p_a, c, WaterOceanGrid::STRIDE);
+		sum_b += w[i] * _bilinear_read(p_b, c, WaterOceanGrid::STRIDE);
 	}
 	const float norm = Math::sqrt(MAX(w[0] * w[0] + w[1] * w[1] + w[2] * w[2], 1e-6f));
 	return Vector2(sum_a / norm, sum_b / norm);
@@ -8263,7 +8504,7 @@ Vector2 PhysXWaterSurface3D::_ocean_flow_sample2(const float *p_a, const float *
 
 Vector3 PhysXWaterSurface3D::sample_flow(Vector3 p_world_pos) const {
 	if (live_flow && is_wet(p_world_pos)) {
-		read_outside.set();
+		_note_read();
 	}
 	return _own_flow(p_world_pos);
 }
@@ -9513,9 +9754,9 @@ void PhysXWaterSurface3D::_rebuild() {
 	if (water_material.is_null()) {
 		_seed_shader_features();
 		if (OS::get_singleton()->get_current_rendering_method() == "forward_plus") {
-			// A few texel fetches, on for a sea over generated ground and off for a lake beside it: compiled into both,
-			// they share one shader rather than build the same one twice.
-			shader_features |= SHADER_FEATURE_SHORE_GROUND;
+			// On for a sea over generated ground, with rocks and bodies in it, and off for a lake beside it: compiled into
+			// both, they share one shader rather than build the same one twice.
+			shader_features |= SHADER_FEATURE_SHORE_GROUND | SHADER_FEATURE_CONTACT_FOAM;
 		}
 		if (!_per_pixel_normals_shown()) {
 			// From the first shader on: joining later it would wait for a second one, and until that is there the
@@ -9585,6 +9826,7 @@ void PhysXWaterSurface3D::_rebuild() {
 
 	const Vector3 origin = get_global_position();
 	grid_center = Vector2(origin.x, origin.z) + local_center;
+	_build_shore_reach();
 
 	water_material->set_shader_parameter("ripple_domain_size", active_domain_size);
 	water_material->set_shader_parameter("ocean_domain_size", ocean_domain_size);
@@ -9847,7 +10089,7 @@ void PhysXWaterSurface3D::_configure_solver() {
 	}
 
 	previous_ripple_height.clear();
-	previous_ocean_height.clear();
+	previous_ocean = WaterOceanGrid();
 	frames_since_refresh = REFRESH_EVERY_FRAMES; // force an immediate CPU cache refresh on the next _update()
 	_bake_flow();
 }
@@ -10130,6 +10372,12 @@ void PhysXWaterSurface3D::_update(double p_delta) {
 	}
 }
 
+void PhysXWaterSurface3D::_note_read() const {
+	if (!WorldWaterGlance::is_active()) {
+		read_outside.set();
+	}
+}
+
 void PhysXWaterSurface3D::_frame_update() {
 	if (water_time_dirty) {
 		water_time_dirty = false;
@@ -10157,6 +10405,8 @@ void PhysXWaterSurface3D::_frame_update() {
 			p_do(detail_cascade->solver);
 		}
 	};
+	perf_feature_add(PERF_WATER_STEPS, 1);
+	perf_feature_add(PERF_WATER_STEPS_RESTED, awake_reason == nullptr);
 	if (awake_reason == nullptr) {
 		const bool refresh = ++rest_frame >= WaterSolver::REST_REFRESH_STEPS;
 		each_solver([&](WaterSolver &r_solver) { r_solver.flush_rest(refresh, scenario, box); });
@@ -10192,10 +10442,9 @@ bool PhysXWaterSurface3D::_lips_near_camera() const {
 	const float height = MAX((float)vp->get_visible_rect().size.y, 1.0f);
 	const float lag = float(WaterSolver::REST_REFRESH_STEPS + 3) * MIN((float)get_process_delta_time(), 0.1f);
 	const float reach = cam->get_projection() == Camera3D::PROJECTION_ORTHOGONAL ? INFINITY : lag * height / (2.0f * Math::tan(Math::deg_to_rad((float)cam->get_fov()) * 0.5f));
-	const AABB placed = breaker_instance->get_custom_aabb(); // the lips shaped on the GPU
-	const AABB lips = breaker_instance->get_global_transform().xform(placed.has_volume() ? placed : breaker_instance->get_aabb());
-	const Vector3 eye = cam->get_global_position();
-	return eye.distance_to(eye.clamp(lips.position, lips.get_end())) < reach;
+	// Measured to the rings themselves when they were built, up to a rest's steps ago: since then the camera has come
+	// nearer by no more than it has moved.
+	return breaker_nearest - (float)cam->get_global_position().distance_to(breaker_nearest_from) < reach;
 }
 
 // What keeps the water from resting, or null.
@@ -10450,23 +10699,24 @@ void PhysXWaterSurface3D::_update_surface_top() {
 	}
 	float crests = 0.0f;
 	double variance = 0.0;
-	const auto add = [&](const Vector<float> &p_heights) {
-		const int count = p_heights.size();
-		const float *r = p_heights.ptr();
+	const auto add = [&](const WaterOceanGrid &p_grid) {
+		const int count = p_grid.cells();
+		const float *r = p_grid.height();
 		float top = 0.0f;
 		double sum2 = 0.0;
 		for (int i = 0; i < count; i++) {
-			top = MAX(top, r[i]);
-			sum2 += r[i] * r[i];
+			const float h = r[i * WaterOceanGrid::STRIDE];
+			top = MAX(top, h);
+			sum2 += h * h;
 		}
 		crests += top;
 		variance += sum2 / MAX(count, 1);
 	};
-	bool known = !cached_ripple_height.is_empty() && !cached_ocean_height.is_empty(); // Else no bound yet.
-	add(cached_ocean_height);
+	bool known = !cached_ripple_height.is_empty() && !cached_ocean.is_empty(); // Else no bound yet.
+	add(cached_ocean);
 	for (const WaveCascade *c : extra_cascades) {
-		known = known && !c->height.is_empty();
-		add(c->height);
+		known = known && !c->grid.is_empty();
+		add(c->grid);
 	}
 	// A cliff throws part of the waves back.
 	const float waves = MIN(1.25f * crests, 5.0f * Math::sqrt((float)variance)) * (1.0f + wave_reflection);
@@ -10509,60 +10759,51 @@ void PhysXWaterSurface3D::_refresh_cpu_cache() {
 	if (live_flow) {
 		solver.get_velocity_grid(cached_live_velocity);
 	}
-	Vector<float> ocean;
-	Vector<float> ocean_dx;
+	WaterOceanGrid ocean;
 	double ocean_time = cached_ocean_time;
-	solver.get_ocean_height_grid(ocean, ocean_dx, cached_ocean_n, cached_ocean_domain, &ocean_time);
+	solver.get_ocean_grid(ocean, cached_ocean_n, cached_ocean_domain, &ocean_time);
 	if (ocean_time != cached_ocean_time) {
-		previous_ocean_height = cached_ocean_height;
-		previous_ocean_dx = cached_ocean_dx;
-		previous_ocean_dz = cached_ocean_dz;
+		previous_ocean = cached_ocean;
 		previous_ocean_time = cached_ocean_time;
 		cached_ocean_time = ocean_time;
 	}
-	cached_ocean_height = ocean;
-	cached_ocean_dx = ocean_dx;
-	solver.get_ocean_dz_grid(cached_ocean_dz);
+	cached_ocean = ocean;
 	for (WaveCascade *c : extra_cascades) {
-		Vector<float> h;
-		Vector<float> dx;
+		WaterOceanGrid grid;
 		double t = c->time;
-		c->solver.get_ocean_height_grid(h, dx, c->n, c->cached_domain, &t);
+		c->solver.get_ocean_grid(grid, c->n, c->cached_domain, &t);
 		if (t != c->time) {
-			c->previous_height = c->height;
-			c->previous_dx = c->dx;
-			c->previous_dz = c->dz;
+			c->previous = c->grid;
 			c->previous_time = c->time;
 			c->time = t;
 		}
-		c->height = h;
-		c->dx = dx;
-		c->solver.get_ocean_dz_grid(c->dz);
+		c->grid = grid;
 	}
 	_update_surface_top();
 	// The chop's rms height as simulated (the two shortest cascades, as v_crest; separate bands, so their
 	// variances add), for the crest glow. Measured, not taken from the spectrum's formula: the grids hold what the swell, spreading and the
 	// resolved bands actually made. A few times a second is plenty for a sea that changes over minutes.
-	if (--sigma_countdown <= 0 && !cached_ocean_height.is_empty()) {
+	if (--sigma_countdown <= 0 && !cached_ocean.is_empty()) {
 		sigma_countdown = 32;
 		double var = 0.0;
-		auto add = [&var](const Vector<float> &p_h) {
-			const int count = p_h.size();
+		auto add = [&var](const WaterOceanGrid &p_grid) {
+			const int count = p_grid.cells();
 			if (count == 0) {
 				return;
 			}
-			const float *r = p_h.ptr();
+			const float *r = p_grid.height();
 			double sum = 0.0, sum2 = 0.0;
 			for (int i = 0; i < count; i++) {
-				sum += r[i];
-				sum2 += (double)r[i] * r[i];
+				const float h = r[i * WaterOceanGrid::STRIDE];
+				sum += h;
+				sum2 += (double)h * h;
 			}
 			const double mean = sum / count;
 			var += MAX(sum2 / count - mean * mean, 0.0);
 		};
-		add(cached_ocean_height);
+		add(cached_ocean);
 		if (!extra_cascades.is_empty()) {
-			add(extra_cascades[0]->height);
+			add(extra_cascades[0]->grid);
 		}
 		const float sigma = Math::sqrt((float)var);
 		if (sigma > 0.0f && water_material.is_valid() && Math::abs(sigma - measured_sigma) > 0.02f * MAX(measured_sigma, 0.01f)) {
@@ -10607,26 +10848,24 @@ float PhysXWaterSurface3D::_ocean_fade_at(float p_x, float p_z) const {
 // ripple grid never slides the waves a boat rides.)
 float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_z, float p_fade) const {
 	struct Layer {
-		const Vector<float> *height;
-		const Vector<float> *dx;
-		const Vector<float> *dz;
+		const WaterOceanGrid *grid;
 		int n;
 		Vector2 domain;
 	};
 	Layer layers[MAX_WAVE_CASCADES];
 	int count = 0;
 	if (p_previous) {
-		layers[count++] = { &previous_ocean_height, &previous_ocean_dx, &previous_ocean_dz, cached_ocean_n, cached_ocean_domain };
+		layers[count++] = { &previous_ocean, cached_ocean_n, cached_ocean_domain };
 	} else {
-		layers[count++] = { &cached_ocean_height, &cached_ocean_dx, &cached_ocean_dz, cached_ocean_n, cached_ocean_domain };
+		layers[count++] = { &cached_ocean, cached_ocean_n, cached_ocean_domain };
 	}
 	for (const WaveCascade *c : extra_cascades) {
 		if (count >= MAX_WAVE_CASCADES) {
 			break;
 		}
 		// A cascade without a previous readback yet stands still (adds no speed).
-		const bool prev = p_previous && c->previous_height.size() == c->height.size();
-		layers[count++] = prev ? Layer{ &c->previous_height, &c->previous_dx, &c->previous_dz, c->n, c->cached_domain } : Layer{ &c->height, &c->dx, &c->dz, c->n, c->cached_domain };
+		const bool prev = p_previous && c->previous.cells() == c->grid.cells();
+		layers[count++] = prev ? Layer{ &c->previous, c->n, c->cached_domain } : Layer{ &c->grid, c->n, c->cached_domain };
 	}
 	Vector2 p0(p_x, p_z);
 	const float s = -choppiness * p_fade;
@@ -10639,8 +10878,8 @@ float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_
 			Vector2 d;
 			for (int l = 0; l < count; l++) {
 				const Layer &L = layers[l];
-				if (L.dx->size() == L.height->size() && L.dz->size() == L.height->size() && !L.height->is_empty()) {
-					d += _ocean_flow_sample2(L.dx->ptr(), L.dz->ptr(), p0.x, p0.y, w, oa, ob, L.n, L.domain);
+				if (L.grid->has_displacement()) {
+					d += _ocean_flow_sample2(L.grid->dx(), L.grid->dz(), p0.x, p0.y, w, oa, ob, L.n, L.domain);
 				}
 			}
 			p0 = Vector2(p_x, p_z) - d * s;
@@ -10649,14 +10888,16 @@ float PhysXWaterSurface3D::_ocean_height_at(bool p_previous, float p_x, float p_
 	float h = 0.0f;
 	for (int l = 0; l < count; l++) {
 		const Layer &L = layers[l];
-		h += _ocean_flow_sample(*L.height, p0.x, p0.y, w, oa, ob, L.n, L.domain);
+		if (!L.grid->is_empty()) {
+			h += _ocean_flow_sample(L.grid->height(), p0.x, p0.y, w, oa, ob, L.n, L.domain);
+		}
 	}
 	return h * p_fade;
 }
 
 float PhysXWaterSurface3D::sample_vertical_speed(Vector3 p_world_pos) const {
 	if (is_wet(p_world_pos)) {
-		read_outside.set();
+		_note_read();
 	}
 	return _own_vertical_speed(p_world_pos);
 }
@@ -10679,7 +10920,7 @@ float PhysXWaterSurface3D::_own_vertical_speed(const Vector3 &p_world_pos) const
 		speed += rate;
 	}
 	const double ocean_dt = cached_ocean_time - previous_ocean_time;
-	if (ocean_dt > 0.0 && !cached_ocean_height.is_empty() && previous_ocean_height.size() == cached_ocean_height.size()) {
+	if (ocean_dt > 0.0 && !cached_ocean.is_empty() && previous_ocean.cells() == cached_ocean.cells()) {
 		const float fade = _ocean_fade_at(x, z);
 		speed += (_ocean_height_at(false, x, z, fade) - _ocean_height_at(true, x, z, fade)) / (float)ocean_dt;
 	}
@@ -10724,7 +10965,7 @@ float PhysXWaterSurface3D::_sample_height_excluding_wake_bind(Vector3 p_world_po
 float PhysXWaterSurface3D::sample_height_excluding_wake(Vector3 p_world_pos, ObjectID p_wake) const {
 	const float h = _sample_height_at(p_world_pos, p_wake, _origin_y());
 	if (Math::is_finite(h)) {
-		read_outside.set();
+		_note_read();
 	}
 	return h;
 }

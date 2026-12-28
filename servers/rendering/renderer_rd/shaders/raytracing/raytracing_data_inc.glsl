@@ -300,9 +300,10 @@ bool rt_material_ground_terrain(MaterialData p_mat) {
 	return ((p_mat.subsurface >> 30u) & 1u) != 0u;
 }
 
-// BaseMaterial3D Mud: a vehicle's body mud from the instance uniforms (docs/ideas/mud.md, stage 3b).
+// BaseMaterial3D Mud: a vehicle's body mud from the instance uniforms (docs/ideas/mud.md, stage 3b). Shares the moving
+// surfaces' elision bit.
 bool rt_material_mud(MaterialData p_mat) {
-	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MUD)) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MOVING_WET)) {
 		return false;
 	}
 	return (p_mat.subsurface >> 31u) != 0u;

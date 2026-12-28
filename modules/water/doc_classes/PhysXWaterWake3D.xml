@@ -37,6 +37,12 @@
 				The wake's texture, as the water material draws it: red the height (m), green the hull foam, blue the propeller foam (0 to 1).
 			</description>
 		</method>
+		<method name="get_step_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				GPU steps taken so far. With the water's [member PhysXWaterSurface3D.step_mode] at [constant PhysXWaterSurface3D.STEP_MODE_PER_FRAME] and [member dispersive] on, a drawn frame takes one however many physics ticks it covers (more only when the body moves further than half its beam within the frame).
+			</description>
+		</method>
 		<method name="sample_height" qualifiers="const">
 			<return type="float" />
 			<param index="0" name="world_pos" type="Vector3" />

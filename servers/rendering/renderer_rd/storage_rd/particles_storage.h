@@ -445,6 +445,7 @@ private:
 
 	static void _particles_collision_free_heightfield(ParticlesCollision *p_particles_collision);
 	mutable RID_Owner<ParticlesCollision, true> particles_collision_owner;
+	bool heightfield_collisions_used = false; // Since the start: the renderers make the height field's pipelines ahead.
 
 	mutable RID_Owner<ParticlesCollisionInstance> particles_collision_instance_owner;
 
@@ -643,6 +644,7 @@ public:
 	virtual AABB particles_collision_get_aabb(RID p_particles_collision) const override;
 	Vector3 particles_collision_get_extents(RID p_particles_collision) const;
 	virtual bool particles_collision_is_heightfield(RID p_particles_collision) const override;
+	bool get_heightfield_collisions_used() const { return heightfield_collisions_used; }
 	RID particles_collision_get_heightfield_framebuffer(RID p_particles_collision) const;
 	RID particles_collision_get_heightfield_still_framebuffer(RID p_particles_collision, bool &r_created);
 	void particles_collision_copy_heightfield_still(RID p_particles_collision);

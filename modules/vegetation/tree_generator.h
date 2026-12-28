@@ -26,8 +26,11 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/span.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
+
+struct TreeLod; // A level of a tree's ladder (tree_generator.cpp).
 
 // Trees and woody shrubs grown by a self-organizing growth model (docs/ideas/trees.md):
 // Palubicki et al., "Self-organizing Tree Models for Image Synthesis", SIGGRAPH 2009 (buds
@@ -462,6 +465,8 @@ private:
 	bool _stem_wood(const RigBone &p_bone) const;
 	PackedFloat32Array _rig_data() const;
 	Dictionary _bark_lods(const Builder &p_bark) const;
+	static void _small_levels(const Builder &p_b, int p_end, Dictionary &r_lods);
+	Dictionary _shoot_levels(Builder &r_shoot, const LocalVector<Vector4> &p_leaves, const Span<TreeLod> &p_lods, bool p_gorse) const;
 	static void _piece_levels(const Builder &p_parts, bool p_camera, Dictionary &r_lods);
 	static void _leaf_shadow_levels(Builder &r_leaves, PackedInt32Array &r_outline, PackedInt32Array &r_diamond);
 	Dictionary _leaf_lods(Builder &r_leaves, bool p_twins = true) const;
@@ -1168,7 +1173,6 @@ private:
 	void _prune_collisions();
 	void _measure();
 
-	static void _tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height = nullptr, float p_relief = 0.0f, float p_girth_r = -1.0f, bool p_soil_fade = true);
 	static Vector3 _leaf_tint(const Vector3 &p_base);
 	void _add_leaf(Builder &r_b, const Vector3 &p_base, const Vector3 &p_out, const Vector3 &p_up, float p_size, const Color &p_color);
 	// Species leaves (docs/ideas/trees.md section 2b): the detailed blade at LOD 0 and for the
@@ -1260,6 +1264,8 @@ private:
 	static void _shared_bark_put(int p_slot, BarkSet &r_set);
 	const BarkSet &_moss_set();
 	static BarkKind _bark_kind(Preset p_preset);
+	static float _bark_depth(BarkKind p_kind, float p_radius); // Share of a mature bole's bark depth.
+	static void _tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height = nullptr, float p_relief = 0.0f, float p_girth_r = -1.0f, bool p_soil_fade = true, BarkKind p_kind = BARK_SMOOTH, float p_relief_r = 0.0f);
 	static float _bark_tile_of(BarkKind p_kind) { return p_kind == BARK_CORK ? 1.2f : (p_kind == BARK_PINASTER ? 1.8f : BARK_TILE); } // Metres one tile of this family covers.
 	float _bark_tile() const { return _bark_tile_of(_bark_kind(preset)); }
 	static float _bark_headroom(BarkKind p_kind);
