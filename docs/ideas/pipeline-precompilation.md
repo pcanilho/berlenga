@@ -693,3 +693,21 @@ screen ending at the first "ready". Longest wait of a draw for its pipeline in t
 
 The still is the same to the byte with and without SSAO, and in Mobile. With TAA it differs less than two runs of the same
 build do. The 31.5 s case has not been timed again on the 4090 yet.
+
+## Reading a shader's text (28 Dec)
+
+A first start of the valley on the 4090 spent 12.7 s in `shader_set_code` and 12.2 s in `shader_set_code_rt`, 101 calls
+each, on the main thread: about 120 ms per call. This part runs on every start, cold or warm, because no cache holds the
+text's parse. (31 of the calls were one ground shader being written again and again, fixed separately.) A sampling
+profile of the 430,000 character ground shader showed where the time went, and none of it was the language itself:
+
+- Each identifier was built one character at a time, then compared with every keyword in turn. Now it is cut out in one
+  piece and looked up in a hash table.
+- The parser peeks and steps back, and read most tokens twice or more. The last four tokens are kept.
+- Each function call compared its name with all built-in overloads, twice. The first overload now comes from a hash table,
+  and a name that isn't built in skips the search.
+
+Samples in the text compiler, 25 compiles, twice each: 1,068 before, 554 after. Checked by damaging real shaders in 1,500
+seeded ways: every message and line number is the same as before. The compiled shaders of the crowds scene and the ground
+have the same cache keys (303 files). What is left is mostly string building in `_dump_node_code`, and the second
+compile for the `RT` text, which also runs when nothing is path traced, because each surface asks for its result.
