@@ -1,2 +1,2 @@
 ### Added
-- Crowds: the far figures of an animated `MultiMesh` are drawn as lit cards of six triangles that keep their walk (`AnimatedImpostor`, `MultiMesh.impostor`, `impostor_pixels`, `impostor_fade`), on Forward+, Mobile and Compatibility. The import of a crowd animation bakes them along (`crowd_animation/impostor`).
+- Crowds: the far figures of an animated `MultiMesh` are drawn as lit cards of six triangles that keep their walk (`AnimatedImpostor`, `MultiMesh.impostor`, `impostor_pixels`, `impostor_fade`), on Forward+, Mobile and Compatibility. Chosen per crowd: `crowd_animation/impostor` in the import, or an `AnimatedImpostor` in the `MultiMesh`. They begin at `rendering/mesh_lod/lod_change/crowd_impostor_pixels`.

@@ -1594,7 +1594,8 @@ public:
 	HashMap<RID, RID> mesh_ray_cards; // Mesh -> the MultiMesh of its parts' cards (mesh_set_parts_ray_cards).
 	struct CrowdImpostor {
 		RID cards;
-		float pixels_per_metre = 0.0f;
+		float pixels = -1.0f; // < 0: the project's.
+		float height = 1.0f;
 		bool fade = true;
 		float distance = -1.0f; // As last worked out: the largest of its instances'. < 0: none are cards.
 	};
@@ -1608,7 +1609,7 @@ public:
 	void _instance_set_assembly_group(Instance *p_instance, uint32_t p_group);
 	void _mesh_parts_changed(RID p_mesh);
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes);
-	virtual void multimesh_set_impostor(RID p_multimesh, RID p_cards, const PackedInt32Array &p_clip_poses, float p_pixels_per_metre, bool p_fade);
+	virtual void multimesh_set_impostor(RID p_multimesh, RID p_cards, const PackedInt32Array &p_clip_poses, float p_pixels, float p_height, bool p_fade);
 	virtual float multimesh_get_impostor_distance(RID p_multimesh) const;
 	virtual void multimesh_impostor_free(RID p_multimesh);
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;

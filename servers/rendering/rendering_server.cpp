@@ -2542,7 +2542,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("multimesh_get_animation_time", "multimesh"), &RenderingServer::multimesh_get_animation_time);
 	ClassDB::bind_method(D_METHOD("multimesh_set_animation_speed", "multimesh", "speed"), &RenderingServer::multimesh_set_animation_speed);
 	ClassDB::bind_method(D_METHOD("multimesh_get_animation_posed_count", "multimesh"), &RenderingServer::multimesh_get_animation_posed_count);
-	ClassDB::bind_method(D_METHOD("multimesh_set_impostor", "multimesh", "cards", "clip_poses", "pixels_per_metre", "fade"), &RenderingServer::multimesh_set_impostor);
+	ClassDB::bind_method(D_METHOD("multimesh_set_impostor", "multimesh", "cards", "clip_poses", "pixels", "height", "fade"), &RenderingServer::multimesh_set_impostor);
 	ClassDB::bind_method(D_METHOD("multimesh_get_impostor_distance", "multimesh"), &RenderingServer::multimesh_get_impostor_distance);
 	ClassDB::bind_method(D_METHOD("multimesh_set_bones_per_instance", "multimesh", "bones"), &RenderingServer::multimesh_set_bones_per_instance);
 	ClassDB::bind_method(D_METHOD("multimesh_get_bones_per_instance", "multimesh"), &RenderingServer::multimesh_get_bones_per_instance);
@@ -4188,6 +4188,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/shading/skip_empty_effect_maps", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels", PROPERTY_HINT_RANGE, "0,8,0.01,or_greater"), 0.25);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/crowd_impostor_pixels", PROPERTY_HINT_RANGE, "0,256,0.5,or_greater"), 16.0);
 	GLOBAL_DEF("rendering/mesh_lod/lod_change/shader_dropped_triangles", true);
 	GLOBAL_DEF("rendering/pathtracing/persistent_instances", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_scale", PROPERTY_HINT_RANGE, "0.25,64,0.01"), 2.0);

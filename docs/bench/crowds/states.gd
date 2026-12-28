@@ -10,7 +10,7 @@ extends "main.gd"
 
 const CASES := ["shrink", "grow", "empty", "unset", "rebake", "reload", "duplicate", "custom_box", "visible", "hidden_one",
 		"move", "colors", "overlay", "cutout", "world_vertex", "second_view", "held", "pingpong", "backward", "speed_change",
-		"swap_mesh", "omni", "spot", "far_time", "eight_weights", "cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho",
+		"swap_mesh", "omni", "spot", "far_time", "eight_weights", "cards", "cards_project", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho",
 		"cards_scaled", "cards_big_node", "cards_fewer", "cards_visible", "cards_move", "cards_off", "cards_back_on", "cards_reload",
 		"cards_override", "cards_few", "cards_faded"]
 const AGAINST_SKELETONS := ["held", "pingpong", "backward", "omni", "spot", "eight_weights"]
@@ -480,6 +480,20 @@ func _far_crowd(as_cards: bool, count := 144, mesh: Mesh = card_mesh, animation 
 
 func _case_cards(reference: bool) -> void:
 	_far_crowd(not reference)
+
+func _case_cards_project(reference: bool) -> void:
+	# The project's size, changed while the crowd is drawn.
+	_far_crowd(true)
+	if not reference:
+		const SETTING := "rendering/mesh_lod/lod_change/crowd_impostor_pixels"
+		var before: float = ProjectSettings.get_setting(SETTING)
+		crowd.impostor_pixels = -1.0
+		ProjectSettings.set_setting(SETTING, 0.0)
+		await _frames(4)
+		if crowd.get_impostor_distance() >= 0.0:
+			crowd.impostor_pixels = 0.0 # Fails: none asked for, some drawn.
+		ProjectSettings.set_setting(SETTING, 32.0)
+		world.tree_exited.connect(func(): ProjectSettings.set_setting(SETTING, before))
 
 func _case_cards_cut(reference: bool) -> void:
 	_far_crowd(not reference)

@@ -1105,8 +1105,8 @@ void RendererSceneCull::mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_mult
 // Crowd cards (docs/ideas/crowd-impostors.md): a crowd's far figures are records of a second MultiMesh, drawn by an
 // internal instance beside each instance of the crowd. Every figure is in one or the other by its own distance, as any
 // MultiMesh with a visibility range picks its records.
-void RendererSceneCull::multimesh_set_impostor(RID p_multimesh, RID p_cards, const PackedInt32Array &p_clip_poses, float p_pixels_per_metre, bool p_fade) {
-	const bool valid = p_cards.is_valid() && p_pixels_per_metre > 0.0f;
+void RendererSceneCull::multimesh_set_impostor(RID p_multimesh, RID p_cards, const PackedInt32Array &p_clip_poses, float p_pixels, float p_height, bool p_fade) {
+	const bool valid = p_cards.is_valid() && p_pixels != 0.0f && p_height > 0.0f;
 	if (!valid && !crowd_impostors.has(p_multimesh)) {
 		return;
 	}
@@ -1115,7 +1115,8 @@ void RendererSceneCull::multimesh_set_impostor(RID p_multimesh, RID p_cards, con
 	if (valid) {
 		CrowdImpostor &impostor = crowd_impostors[p_multimesh];
 		impostor.cards = p_cards;
-		impostor.pixels_per_metre = p_pixels_per_metre;
+		impostor.pixels = p_pixels;
+		impostor.height = p_height;
 		impostor.fade = p_fade;
 	} else {
 		crowd_impostors.erase(p_multimesh);
@@ -1155,6 +1156,7 @@ void RendererSceneCull::_update_crowd_cards() {
 		return;
 	}
 	const bool used = _crowd_cards_used();
+	const float project_pixels = GLOBAL_GET_CACHED(float, "rendering/mesh_lod/lod_change/crowd_impostor_pixels");
 	LocalVector<RendererViewport::View3D> viewports;
 	RSG::viewport->get_3d_views(viewports);
 	for (KeyValue<RID, CrowdImpostor> &E : crowd_impostors) {
@@ -1165,7 +1167,8 @@ void RendererSceneCull::_update_crowd_cards() {
 		}
 		const int figures = RSG::mesh_storage->multimesh_get_instance_count(E.value.cards); // A record a figure.
 		// Fewer are drawn whole (_visibility_record_slack()), where one distance would have to do for all.
-		const bool enough = used && figures >= 64;
+		const float figure_pixels = E.value.pixels < 0.0f ? project_pixels : E.value.pixels;
+		const bool enough = used && figures >= 64 && figure_pixels > 0.0f;
 		const float scale = RSG::mesh_storage->multimesh_get_animation_scale(E.key);
 		for (Instance *instance : *drawn) {
 			if (instance->crowd_cards != Instance::CROWD_CARDS_MESH || instance->part_instances.is_empty()) {
@@ -1180,7 +1183,7 @@ void RendererSceneCull::_update_crowd_cards() {
 				const float pixels = Math::abs(_get_camera_projection(camera, viewport.size).columns[1][1]) * viewport.size.height * 0.5f; // A metre's, a metre off.
 				const Basis &basis = instance->transform.basis;
 				const float largest = scale * Math::sqrt(MAX(basis.get_column(0).length_squared(), MAX(basis.get_column(1).length_squared(), basis.get_column(2).length_squared())));
-				const float metre = largest * pixels * instance->lod_bias / E.value.pixels_per_metre;
+				const float metre = largest * pixels * instance->lod_bias * E.value.height / figure_pixels;
 				if (camera->type == Camera::ORTHOGONAL) {
 					distance = metre < 1.0f ? MAX(distance, 1e-3f) : float(Instance::CROWD_CARDS_NEVER);
 				} else {

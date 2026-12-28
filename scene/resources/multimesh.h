@@ -72,7 +72,7 @@ private:
 	void _baked_animation_changed();
 	// Cards for its far figures (docs/ideas/crowd-impostors.md), in a MultiMesh of its own that the server fills.
 	Ref<Resource> impostor;
-	float impostor_pixels = 32.0;
+	float impostor_pixels = -1.0; // The project's.
 	bool impostor_fade = true;
 	RID impostor_cards;
 	int impostor_cards_count = 0;
