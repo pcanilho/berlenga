@@ -543,8 +543,8 @@ Built (`rendering/pathtracing/inline_shadow_rays_auto_thin_casters`, on, read ev
   shader has the cut now only where ground can be bare (`WorldContracts::ground_can_be_bare()`: the climate's rain, July at the
   sward's highest point, a frost map shown). Elsewhere the bare share is exactly 0, so the picture is the same.
 - A blended or refracting surface asks its shader even if it is back-lit: its light is not all its shadow
-  (`CustomShaderEntry::whole_surface`). Taken as told, a field of half transparent leaves came out 12 % darker; with the rays
-  kept traced its mean is within 0.03 % (`--leaf-material --half`).
+  (`CustomShaderEntry::whole_surface`). Taken as told, a field of half transparent leaves came out 12 % darker; asking
+  again it differs in 0 pixels from the traced picture (`--leaf-material --half`).
 - Still asking their shader: cut-out leaves, water spray, and a BaseMaterial3D with a backlight texture (the simple crowns of
   far trees, climbers' leaves).
 
