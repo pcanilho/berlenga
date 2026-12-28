@@ -41,6 +41,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_GPU_RECORDS, // Records the GPU writes, which the tiny far cull does not test.
 	PERF_RT_TINY_TESTED,
 	PERF_RT_TINY_CULLED,
+	PERF_RT_SUN_CLEARANCE_PERCENT, // Of the air within the haze's reach, above everything that casts a shadow there (sun_clearance_map).
 	PERF_RT_GRASS_COPIES, // Copies resting on shared variants (GrassField3D's blades).
 	PERF_RT_INLINE_SHADOWS,
 	PERF_RT_OMM_SURFACES, // Surfaces with an opacity micromap, waiting ones and failed ones too (rt_omm_built).
@@ -373,6 +374,7 @@ inline Dictionary perf_features_get() {
 		"rt_gpu_records",
 		"rt_tiny_tested",
 		"rt_tiny_culled",
+		"rt_sun_clearance_percent",
 		"rt_grass_copies",
 		"rt_inline_shadows",
 		"rt_omm_surfaces",

@@ -793,7 +793,9 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/sun_clearance_map": {
-		"uncounted": "BERLENGA_PT_LEAF_COUNT prints the haze's light rays above everything that casts a shadow"
+		"meadow_pt": {
+			"rt_sun_clearance_percent": 50
+		}
 	},
 	"rendering/pathtracing/sway_resting_parts": {
 		"meadow_pt": {

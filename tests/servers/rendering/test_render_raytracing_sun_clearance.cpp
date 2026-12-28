@@ -44,41 +44,43 @@ TEST_CASE("[RenderRaytracing] The sun clearance map never clears a point that so
 	const LocalVector<AABB> boxes = _scene(random);
 	const Vector3 origin(64, 0, -128);
 	const Vector3 eye(30, 12, -90);
-	const float reach = 1500.0f;
 	RTSunClearance map;
-	for (const float elevation : { 4.0f, 20.0f, 50.0f, 89.9f }) {
-		for (const float radius : { 0.0f, 0.0047f, 0.04f }) {
-			const float azimuth = random.randf() * float(Math::TAU);
-			const Vector3 sun(Math::cos(Math::deg_to_rad(elevation)) * Math::cos(azimuth), Math::sin(Math::deg_to_rad(elevation)), Math::cos(Math::deg_to_rad(elevation)) * Math::sin(azimuth));
-			bool changed = false;
-			REQUIRE(map.build(boxes, origin, eye, sun, radius, reach, changed));
-			CHECK(changed);
-			REQUIRE(map.build(boxes, origin, eye, sun, radius, reach, changed));
-			CHECK_FALSE(changed);
-			const Vector3 side = sun.cross(Vector3(1, 0, 0)).normalized();
-			const Vector3 other = sun.cross(side);
-			int clear = 0;
-			int free = 0;
-			int wrong = 0;
-			for (int i = 0; i < 20000; i++) {
-				const float turn = random.randf() * float(Math::TAU);
-				const float up = random.randf();
-				const Vector3 view = Vector3(Math::cos(turn), up, Math::sin(turn)).normalized();
-				const Vector3 point = eye + view * (random.randf() * reach);
-				const float edge = random.randf() * float(Math::TAU);
-				const Vector3 ray = sun * Math::cos(radius) + (side * Math::cos(edge) + other * Math::sin(edge)) * Math::sin(radius);
-				bool shaded = false;
-				for (const AABB &box : boxes) {
-					shaded = shaded || (box.size != Vector3() && box.intersects_ray(point, ray));
+	// Casters may reach MARGIN out of their boxes, which a low sun carries far.
+	for (const float reach : { 300.0f, 1500.0f }) {
+		for (const float elevation : { 4.0f, 10.0f, 20.0f, 50.0f, 89.9f }) {
+			for (const float radius : { 0.0f, 0.0047f, 0.04f }) {
+				const float azimuth = random.randf() * float(Math::TAU);
+				const Vector3 sun(Math::cos(Math::deg_to_rad(elevation)) * Math::cos(azimuth), Math::sin(Math::deg_to_rad(elevation)), Math::cos(Math::deg_to_rad(elevation)) * Math::sin(azimuth));
+				bool changed = false;
+				REQUIRE(map.build(boxes, origin, eye, sun, radius, reach, changed));
+				CHECK(changed);
+				REQUIRE(map.build(boxes, origin, eye, sun, radius, reach, changed));
+				CHECK_FALSE(changed);
+				const Vector3 side = sun.cross(Vector3(1, 0, 0)).normalized();
+				const Vector3 other = sun.cross(side);
+				int clear = 0;
+				int free = 0;
+				int wrong = 0;
+				for (int i = 0; i < 20000; i++) {
+					const float turn = random.randf() * float(Math::TAU);
+					const float up = random.randf();
+					const Vector3 view = Vector3(Math::cos(turn), up, Math::sin(turn)).normalized();
+					const Vector3 point = eye + view * (random.randf() * reach);
+					const float edge = random.randf() * float(Math::TAU);
+					const Vector3 ray = sun * Math::cos(radius) + (side * Math::cos(edge) + other * Math::sin(edge)) * Math::sin(radius);
+					bool shaded = false;
+					for (const AABB &box : boxes) {
+						shaded = shaded || (box.size != Vector3() && box.grow(RTSunClearance::MARGIN).intersects_ray(point, ray));
+					}
+					const bool says_clear = map.is_clear(point - origin);
+					free += shaded ? 0 : 1;
+					clear += says_clear ? 1 : 0;
+					wrong += says_clear && shaded ? 1 : 0;
 				}
-				const bool says_clear = map.is_clear(point - origin);
-				free += shaded ? 0 : 1;
-				clear += says_clear ? 1 : 0;
-				wrong += says_clear && shaded ? 1 : 0;
-			}
-			CHECK(wrong == 0);
-			if (elevation > 10.0f && radius < 0.01f) {
-				CHECK(clear > free * 3 / 4);
+				CHECK(wrong == 0);
+				if (reach > 1000.0f && elevation > 10.0f && radius < 0.01f) { // Nearer by, the scene fills most of the view.
+					CHECK(clear > free * 3 / 4);
+				}
 			}
 		}
 	}
@@ -96,6 +98,7 @@ TEST_CASE("[RenderRaytracing] The sun clearance map leaves every ray without a s
 	CHECK_FALSE(map.is_clear(Vector3(0, 6, 0)));
 	CHECK(map.is_clear(Vector3(0, 7.5, 0)));
 	CHECK(map.is_clear(Vector3(100, 1, 0)));
+	CHECK(map.open_share(0.0f, 1000.0f) > 0.99f);
 	boxes.push_back(AABB(Vector3(0, 0, 0), Vector3(Math::INF, 1, 1)));
 	CHECK_FALSE(map.build(boxes, Vector3(), Vector3(), Vector3(0, 1, 0), 0.0f, 1000.0f, changed));
 	boxes.clear();

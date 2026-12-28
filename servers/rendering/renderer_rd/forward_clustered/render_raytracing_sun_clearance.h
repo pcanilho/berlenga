@@ -66,9 +66,11 @@ struct RTSunClearance {
 			if (!box.is_finite()) {
 				return false;
 			}
-			floor_height = MIN(floor_height, float(box.position.y - p_origin.y));
-			top = MAX(top, float(box.position.y + box.size.y - p_origin.y) + MARGIN);
-			boxes.push_back(box);
+			// Grown on every side before it slides along the light: what stands above the box shades further out than it.
+			const AABB grown = box.grow(MARGIN);
+			floor_height = MIN(floor_height, float(grown.position.y - p_origin.y));
+			top = MAX(top, float(grown.position.y + grown.size.y - p_origin.y));
+			boxes.push_back(grown);
 		}
 		if (top < floor_height) {
 			floor_height = 0.0f; // Nothing casts a shadow.
@@ -92,7 +94,7 @@ struct RTSunClearance {
 			const Vector3 from = box.position - p_origin;
 			const float bottom = float(from.y);
 			const float highest = bottom + float(box.size.y);
-			const float grow = MARGIN + (highest - floor_height) * spread;
+			const float grow = (highest - floor_height) * spread;
 			int begin[2];
 			int end[2];
 			for (int i = 0; i < 2; i++) {
@@ -102,11 +104,10 @@ struct RTSunClearance {
 				begin[i] = MAX(_cell(float(from[axis]) - MAX(low, high) - grow, i), 0);
 				end[i] = MIN(_cell(float(from[axis] + box.size[axis]) - MIN(low, high) + grow, i), SIZE - 1);
 			}
-			const float height = highest + MARGIN;
 			for (int z = begin[1]; z <= end[1]; z++) {
 				float *row = scratch.ptr() + z * SIZE;
 				for (int x = begin[0]; x <= end[0]; x++) {
-					row[x] = MAX(row[x], height);
+					row[x] = MAX(row[x], highest);
 				}
 			}
 		}
@@ -115,6 +116,15 @@ struct RTSunClearance {
 			SWAP(heights, scratch);
 		}
 		return true;
+	}
+
+	// How much of the columns of air over the cells, from p_eye_height up to p_reach over it, the map calls clear.
+	float open_share(float p_eye_height, float p_reach) const {
+		double open = 0.0;
+		for (const float height : heights) {
+			open += CLAMP(1.0f - (height - p_eye_height) / p_reach, 0.0f, 1.0f);
+		}
+		return float(open / double(SIZE * SIZE));
 	}
 
 	// As rt_sun_is_clear() (scene_raytracing_raygen.glsl) tells it, for a point relative to the origin.
