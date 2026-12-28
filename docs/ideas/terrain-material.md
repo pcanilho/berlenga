@@ -807,3 +807,31 @@ a pixel, counted: 109 -> 16 at 2 m, 49 -> 8.5 at 40 m. Not measured on a GPU yet
 Looked at and left: projective displacement mapping (2025, arXiv 2502.02011) and the other recent displacement methods
 march a height texture; these stones have none, and baking them (a 3D field cut by the ground's slope) would change them.
 With RockField3D's scree the shader's stones start only past `scree_blocks_distance`; without it they reach the camera.
+
+### Fewer searches and hashes (28 Dec 2026)
+
+A 4090 capture of the path-traced valley floor put about a tenth of the frame's shader samples in these stones, their
+hottest lines in the search and its hash. Four cuts, all of them reads that could not change the picture:
+
+- **Empty space under a height bound** (the idea of Tevs, Ihrke and Seidel 2008, maximum mipmaps, with one bound for the
+  whole layer). A chip stands at most 0.45 of the stones' height, so while the ray is above that (toward the sun: above it
+  by the penumbra) the chips' cells are neither searched nor read. They were most of the searches.
+- **The sun's march stops in full shadow.** Later samples can only darken.
+- **The warp's noise corners are held** (`TmRdWarp`), as the points are: 24 hashes a sample, the same ones nearly always.
+- **The colour takes the stone the normal read** at the same point instead of reading it again.
+
+`docs/bench/scree_march` runs the functions out of the module's source and counts, a pixel at 640 x 360:
+
+| view | searches | hashes | stones read |
+| --- | --- | --- | --- |
+| 2 m, 50 degrees | 14.4 to 8.5 | 737 to 403 | 104 to 73 |
+| 2 m, 15 degrees | 14.5 to 7.4 | 715 to 359 | 125 to 81 |
+| 8 m, 30 degrees | 7.6 to 5.1 | 410 to 229 | 47 to 34 |
+| 8 m, 10 degrees | 11.9 to 7.0 | 581 to 319 | 69 to 47 |
+| 40 m, 30 degrees | 1.6 to 1.5 | 119 to 82 | 2.8 to 2.5 |
+
+No hit moves by a pixel; at most 6 of 230,400 pixels differ by more than 8 of 255 (the linear guess after the bisection
+starts from the last step above the stones, which no longer knows the chips). Not timed on a graphics card yet.
+
+Next, not built: leaping across an empty cell to its border instead of stepping through it, and holding the gravel's
+noise corners for the normal's four taps (96 of the hashes left up close).
