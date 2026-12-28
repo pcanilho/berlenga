@@ -507,6 +507,9 @@
 			"rt_bounce_unlit_percent": 25
 		}
 	},
+	"rendering/pathtracing/camera_medium_once": {
+		"uncounted": "one answer a frame for every pixel: BERLENGA_PT_LEAF_COUNT prints RT_CAMERA_MEDIUM_COUNT"
+	},
 	"rendering/pathtracing/caustics": {
 		"picture": "part of the picture"
 	},
@@ -732,6 +735,9 @@
 	},
 	"rendering/pathtracing/radiance_cache_every_bounce": {
 		"uncounted": "the ray cost view"
+	},
+	"rendering/pathtracing/radiance_cache_under_caustics": {
+		"uncounted": "decided per path hit in the shader: BERLENGA_PT_LEAF_COUNT prints RT_RADIANCE_CACHE_COUNT"
 	},
 	"rendering/pathtracing/refraction": {
 		"picture": "part of the picture"
