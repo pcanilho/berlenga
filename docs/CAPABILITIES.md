@@ -151,6 +151,7 @@ in the scene.
 - **Particle fluids** (`PhysXParticleFluid3D`): pours, splashes, foam and bubbles.
 - **Animated crowds** (`MultiMesh.baked_animation`, `BakedBoneAnimation`): baked animations played on hundreds of figures in one MultiMesh, with root motion, on every renderer.
 - **Far crowd figures as cards** (`crowd_animation/impostor`, `MultiMesh.impostor`; off by default): small, far figures of a crowd draw as lit cards that keep their animation and shadows.
+- **Crowds between steps** (`MultiMesh.advance_animated_instances()`): a crowd moved in simulation steps draws smoothly in between, blended on the GPU.
 - **Strand hair** (`PhysXHair3D`, `binding_mesh`): simulated strands bound to a deforming mesh, raster and path traced.
 
 ## Tools and platforms

@@ -121,6 +121,12 @@ uint32_t RenderForwardMobile::_mark_moving(RenderListType p_render_list) {
 	return moving;
 }
 
+void RenderForwardMobile::_ensure_gsr2() {
+	if (gsr2 == nullptr) {
+		gsr2 = memnew(RendererRD::GSR2);
+	}
+}
+
 void RenderForwardMobile::_upscale_temporally(const RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_reverse_cull, const SceneShaderForwardMobile::ShaderSpecialization &p_base_specialization) {
 	RD *rd = RD::get_singleton();
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
@@ -129,9 +135,7 @@ void RenderForwardMobile::_upscale_temporally(const RenderDataRD *p_render_data,
 	RenderBufferDataForwardMobile::Upscaling &state = rb_data->upscaling;
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 
-	if (gsr2 == nullptr) {
-		gsr2 = memnew(RendererRD::GSR2);
-	}
+	_ensure_gsr2();
 
 	// What moves by itself.
 	RID object_motion;

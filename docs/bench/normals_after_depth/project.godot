@@ -1,0 +1,11 @@
+; Precheck smoke (tools/precheck.sh): see main.gd.
+config_version=5
+
+[application]
+
+config/name="Normals after depth"
+run/main_scene="res://main.tscn"
+
+[rendering]
+
+anti_aliasing/quality/use_debanding=false

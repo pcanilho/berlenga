@@ -468,6 +468,7 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 	rd->draw_command_begin_label("Instance State");
 	RD::ComputeListID compute_list = rd->compute_list_begin();
 	RID bound_pipeline;
+	const bool states_grouped = mesh_storage->are_instance_states_grouped();
 	const auto bind_pipeline = [&](RID p_pipeline) {
 		if (p_pipeline != bound_pipeline) {
 			rd->compute_list_bind_compute_pipeline(compute_list, p_pipeline);
@@ -512,7 +513,9 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 				// Reached by address: declared so the frame graph orders the records' upload before and the passes'
 				// state reads after.
 				rd->compute_list_add_buffer_usage(compute_list, dispatches[k].records, false);
-				rd->compute_list_add_buffer_usage(compute_list, dispatches[k].states, true);
+				if (k == i || !states_grouped) {
+					rd->compute_list_add_buffer_usage(compute_list, dispatches[k].states, true);
+				}
 			}
 			const Dispatch &last = dispatches[end - 1];
 			const uint32_t groups = last.params.first_group + (last.count + 63) / 64;
@@ -554,6 +557,7 @@ void InstanceStateRD::_dispatch(const RenderSceneDataRD *p_scene_data, uint64_t 
 		i = end;
 	}
 	rd->compute_list_end();
+	mesh_storage->multimesh_clear_unwritten_states();
 	perf_feature_add_render(PERF_STATE_RECORDS, records, p_frame);
 	perf_feature_add_render(PERF_STATE_RECORDS_WHOLE, records_whole, p_frame);
 	perf_feature_add_render(PERF_STATE_RECORDS_LEFT, records_left - records, p_frame);

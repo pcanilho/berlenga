@@ -1142,6 +1142,7 @@ private:
 	bool _settled_wanted() const;
 	void _settled_weather();
 	void _settled_read(const Ref<Shader> &p_general);
+	void _settled_leave_possible();
 	void _settled_start(bool p_draft);
 	void _settled_ready();
 	void _settled_draw(const Ref<Shader> &p_shader);

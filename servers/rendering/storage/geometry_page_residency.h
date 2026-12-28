@@ -69,7 +69,7 @@ public:
 
 	struct Stats {
 		uint32_t resident = 0;
-		uint32_t working_set = 0; // Resident pages used within min_age_frames, plus the pages waiting.
+		uint32_t working_set = 0; // Resident pages used within min_age_frames and those above them, plus the pages waiting.
 		uint64_t loads = 0; // Totals since creation.
 		uint64_t evictions = 0;
 	};
@@ -119,6 +119,7 @@ private:
 	bool _is_parent_of(const Surface &p_surface, uint32_t p_parent, uint32_t p_page) const;
 	void _set_resident(uint32_t p_surface, uint32_t p_page, uint32_t p_slot);
 	void _set_evicted(uint32_t p_surface, uint32_t p_page);
+	void _touch_parents();
 
 public:
 	void configure(const Settings &p_settings);

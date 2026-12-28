@@ -29,6 +29,12 @@
    "about": "If `true` and `rendering/pathtracing/scene_feature_elision` is on, the path tracer's shaders are built without the walk through blended surfaces (glass without transmission, smoke cards, alpha blending) while no traced instance has had one for five minutes."
   },
   {
+   "name": "rendering/pathtracing/blended_layer_probe",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, each step of a path first asks with a small ray query whether a blended surface (glass without transmission, smoke cards, alpha blending) lies in front of what it hit, and walks through the layers only where one does."
+  },
+  {
    "name": "rendering/pathtracing/coverage_rest",
    "type": "bool",
    "default": "true",
@@ -265,6 +271,12 @@
    "title": "Lighting"
   },
   {
+   "name": "rendering/pathtracing/inline_shadow_rays_auto_thin_casters",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, `rendering/pathtracing/inline_shadow_rays_auto` also makes shadow rays inline where grass blades and leaves cast shadows, as long as each of their materials tells the light it lets through (`rendering/pathtracing/thin_shadow_light_by_material`): the ray then walks from leaf to leaf without running a shader, and the traced shadow ray leaves the hit shaders."
+  },
+  {
    "name": "rendering/pathtracing/light_reuse",
    "type": "bool",
    "default": "false",
@@ -343,6 +355,22 @@
    "type": "int",
    "default": "3",
    "about": "How many caustics maps cover the water, as shadow cascades do: each is 4 times wider than the one before around the same centre (`rendering/pathtracing/caustics_area`, then 4 and 16 times it: 16, 64 and 256 m by default).",
+   "page": "water",
+   "title": "Water"
+  },
+  {
+   "name": "rendering/pathtracing/caustics_lookup_by_tile",
+   "type": "bool",
+   "default": "false",
+   "about": "If `true`, a surface first asks one bit of a coarse grid whether any photon of `rendering/pathtracing/caustics` landed near it, and reads the caustics maps only where one did.",
+   "page": "water",
+   "title": "Water"
+  },
+  {
+   "name": "rendering/pathtracing/caustics_own_pass",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true`, the photons of `rendering/pathtracing/caustics` are traced in a pass of their own before the camera's paths (`PT Caustic Photons` in the GPU profile), instead of at the start of every pixel's path.",
    "page": "water",
    "title": "Water"
   },
@@ -867,6 +895,12 @@
    "title": "Physics (PhysX 5)"
   },
   {
+   "name": "rendering/pathtracing/simulated_gas_elision",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/scene_feature_elision` is on, the path tracer's shaders are built without the simulated smoke's code (its sparse blocks, temperature and glow) while no PhysXFlow3D has been traced for five minutes."
+  },
+  {
    "name": "rendering/pathtracing/sky_after_trace",
    "type": "bool",
    "default": "true",
@@ -923,7 +957,7 @@
   {
    "name": "rendering/pathtracing/medium_max_scatter_events",
    "type": "int",
-   "default": "-1",
+   "default": "1",
    "about": "The most times a path may scatter inside a scattering medium (water whose material sets `SCATTERING`) with the medium's own phase function.",
    "page": "water",
    "title": "Water"
@@ -5535,7 +5569,7 @@
     "physics/physx_3d/water/settled_uniforms"
    ],
    "note": "",
-   "what": "water settings that keep still are constants of the shader from the first frame on, which also makes it shorter to compile, and a scene without weather has no rain or gusts in it. The first change of a setting shows after a short compile in the background.",
+   "what": "water settings that keep still are constants of the shader from the first frame on, which also makes it shorter to compile, and a scene without weather has no rain or gusts in it. The same scene asks for the same shader on every run and machine, so shaders baked ahead fit. The first change of a setting shows after a short compile in the background.",
    "page": "water",
    "title": "Water",
    "topic": "Light in water"
@@ -5613,7 +5647,7 @@
     "rendering/pathtracing/medium_max_scatter_events"
    ],
    "note": "",
-   "what": "past the cap, paths in water go on scattering in the similar medium, keeping its multiple scattering.",
+   "what": "past the first event, paths in water go on in the similar medium: fewer events, less noise, the multiple scattering kept.",
    "page": "water",
    "title": "Water",
    "topic": "Light in water"
@@ -5635,6 +5669,8 @@
    "settings": [
     "rendering/pathtracing/caustics",
     "caustics_by_need",
+    "caustics_own_pass",
+    "caustics_lookup_by_tile",
     "caustics_enabled",
     "foam_shade",
     "physics/physx_3d/water/caustics_map_size"
@@ -7605,7 +7641,7 @@
     "application/boot_splash/show_progress"
    ],
    "note": "",
-   "what": "the splash keeps drawing while the main scene loads on a thread, with a progress line and phase label through warm-up, and hands over to the game's own loading screen.",
+   "what": "the splash keeps drawing while the main scene loads on a thread, with a progress line and phase label through warm-up, scaled to the window and the display's density, and hands over to the game's own loading screen.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7849,7 +7885,8 @@
    "name": "Shader list for exports",
    "settings": [
     "rendering/shader_compiler/shader_cache/project_list",
-    "--record-shaders"
+    "--record-shaders",
+    "--record-shaders-for ios"
    ],
    "note": "",
    "what": "playing through a project records the shaders it writes at run time, such as those of terrain, grass and skies, and the export bakes them, so players' devices don't compile them.",
@@ -8070,6 +8107,17 @@
    ],
    "note": "",
    "what": "caps on every Flow grid, on by default on phones; cells grow until the gas fits.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
+   "name": "Gas at half resolution on phones",
+   "settings": [
+    "physics/physx_3d/flow/mobile_resolution_divisor"
+   ],
+   "note": "",
+   "what": "the Mobile renderer draws smoke and fire at half the resolution, only where they are, and keeps the edges of what stands in them.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""
@@ -8624,6 +8672,30 @@
    ],
    "note": "",
    "what": "a figure smaller than this on screen draws as a flat card baked for each pose and view, with its clip still playing, lit by the scene and casting shadows. Path traced views keep the mesh.",
+   "page": "characters",
+   "title": "Characters",
+   "topic": ""
+  },
+  {
+   "name": "Own shader on crowd cards",
+   "settings": [
+    "AnimatedImpostor.material",
+    "#include \"berlenga/crowd_card.gdshaderinc\""
+   ],
+   "note": "",
+   "what": "a project's shader draws the cards, for baked lamps or a look per figure. The include cuts and places the card and fills in the figure's colour, normal and roughness.",
+   "page": "characters",
+   "title": "Characters",
+   "topic": ""
+  },
+  {
+   "name": "Crowds between steps",
+   "settings": [
+    "MultiMesh.advance_animated_instances()",
+    "animated_instances_fraction"
+   ],
+   "note": "",
+   "what": "a crowd moved in simulation steps draws smoothly in between. The GPU blends the two placements, for meshes and cards; `reset_animated_instance_interpolation()` lets a figure jump.",
    "page": "characters",
    "title": "Characters",
    "topic": ""

@@ -34,7 +34,9 @@ extends Node3D
 #   --lod-bias=B       mesh LOD bias on the figures (LOD runs)
 #   --pt=SPP           path traced at SPP samples a pixel (Forward+)
 #   --inside           the camera stands in the middle of the crowd, most of it out of view (per-figure culling)
-#   --passes           print one frame's GPU timestamps, ms from its start (CROWD_PASS)
+#   --steps=N          a simulation of N steps a second walks every figure; the GPU blends its places in between
+#   --no-between       with --steps: the script blends them itself, every frame
+#   --passes           the GPU time of every pass, ms a frame over the frames that count (CROWD_PASS); costs a little
 #   --warmup=S         seconds played before the frames that count (default 2; 0 with --out or --check-ref): start-up
 #                      hitches last longer than a few hundred fast frames
 # Prints CROWD_COST over the last half of the frames, or as many past the warm-up: frame_ms is the median time from one
@@ -80,6 +82,13 @@ var gpu_all_ms := 0.0
 var gpu_all_samples := 0
 var warmup := -1.0
 var passes := false
+var steps := 0.0
+var between := true
+var step_due := 0.0
+var set_calls := 0
+var walk_starts: Array[Transform3D] = []
+var walk_ends: Array[Transform3D] = []
+var pass_ms := {}
 var start_us := 0
 var last_us := 0
 var frame_ms: Array[float] = []
@@ -108,13 +117,17 @@ func _ready() -> void:
 		elif a.begins_with("--pose-px="): ProjectSettings.set_setting("rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels", float(a.substr(10)))
 		elif a.begins_with("--pan="): pan = float(a.substr(6))
 		elif a.begins_with("--tick="): tick = float(a.substr(7))
+		elif a.begins_with("--steps="): steps = float(a.substr(8))
+		elif a == "--no-between": between = false
 		elif a.begins_with("--grid="): grid = int(a.substr(7))
 		elif a.begins_with("--fps="): bake_fps = float(a.substr(6))
 		elif a.begins_with("--time="): freeze = float(a.substr(7))
 		elif a.begins_with("--blend="): blend = float(a.substr(8))
 		elif a == "--taa": taa = true
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
-		elif a == "--passes": passes = true
+		elif a == "--passes":
+			passes = true
+			RenderingServer.set_frame_profiling_enabled(true)
 		elif a.begins_with("--warmup="): warmup = float(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--check-ref="): check_ref = a.substr(12)
@@ -490,6 +503,8 @@ func _process(delta: float) -> void:
 	if rd:
 		_sample_gpu_frame(rd, warm and samples > 0)
 		rd.capture_timestamp("crowd_frame")
+	if mm and steps > 0.0:
+		_walk(delta)
 	if n > frames / 2 and warm:
 		if samples > 0:
 			frame_ms.append((t0 - last_us) / 1000.0)
@@ -513,6 +528,10 @@ func _process(delta: float) -> void:
 		frame_ms.sort()
 		var last := frame_ms.size() - 1
 		var gpu_all := "%.3f" % (gpu_all_ms / gpu_all_samples) if gpu_all_samples > 0 else "-"
+		for pass_name in pass_ms:
+			print("CROWD_PASS %-40s %.3f" % [pass_name, pass_ms[pass_name] / gpu_all_samples])
+		if steps > 0.0:
+			print("CROWD_STEPS frames=%d placements_sent=%d" % [n, set_calls])
 		print("CROWD_COST mode=%s figures=%d frame_ms=%.3f frame_p99=%.3f frame_max=%.3f cpu_ms=%.3f gpu_ms=%.3f gpu_all_ms=%s script_ms=%.3f draws=%.0f tris=%.0f samples=%d" % [mode, grid * grid, frame_ms[last / 2], frame_ms[int(last * 0.99)], frame_ms[last], cpu_ms / samples, gpu_ms / samples, gpu_all, script_ms / samples, draws / samples, tris / samples, samples])
 	if mm and samples > 0:
 		var bone_bytes := 80 if RenderingServer.get_rendering_device() else 48
@@ -542,9 +561,31 @@ func _sample_gpu_frame(rd: RenderingDevice, count: bool) -> void:
 	if count and begin >= 0 and i_last > 0:
 		gpu_all_ms += (rd.get_captured_timestamp_gpu_time(i_last) - begin) / 1.0e6
 		gpu_all_samples += 1
-	if count and passes and samples == 5:
-		for i in i_last + 1:
-			print("CROWD_PASS ", rd.get_captured_timestamp_name(i), " ", (rd.get_captured_timestamp_gpu_time(i) - begin) / 1.0e6)
+	if count and passes and begin >= 0:
+		for i in i_last:
+			var pass_name := rd.get_captured_timestamp_name(i)
+			pass_ms[pass_name] = pass_ms.get(pass_name, 0.0) + (rd.get_captured_timestamp_gpu_time(i + 1) - rd.get_captured_timestamp_gpu_time(i)) / 1.0e6
+
+func _walk(delta: float) -> void:
+	step_due += delta * steps
+	if step_due >= 1.0:
+		step_due -= floorf(step_due)
+		mm.advance_animated_instances()
+		var way := Vector3(0, 0, 1.4 / steps)
+		for i in grid * grid:
+			var at := mm.get_animated_instance_transform(i) if walk_ends.is_empty() else walk_ends[i]
+			mm.set_animated_instance_transform(i, at.translated_local(way))
+		set_calls += 1
+		if not between:
+			walk_ends.assign(range(grid * grid).map(func(i): return mm.get_animated_instance_transform(i)))
+			walk_starts.assign(walk_ends.map(func(t): return t.translated_local(-way)))
+	if between:
+		mm.animated_instances_fraction = step_due
+	elif not walk_ends.is_empty():
+		mm.reset_animated_instances_interpolation()
+		for i in walk_ends.size():
+			mm.set_animated_instance_transform(i, walk_starts[i].interpolate_with(walk_ends[i], step_due))
+		set_calls += 1
 
 func _check_ref() -> void:
 	var a := get_viewport().get_texture().get_image()

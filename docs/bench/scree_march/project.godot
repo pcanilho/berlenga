@@ -1,0 +1,6 @@
+config_version=5
+
+[application]
+
+config/name="Scree march check"
+run/main_scene="res://slope.tscn"

@@ -44,6 +44,7 @@
 #include "core/object/callable_mp.h"
 #include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
+#include "servers/rendering/renderer_rd/settled_reads_test.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -114,6 +115,20 @@ MeshStorage *MeshStorage::get_singleton() {
 	return singleton;
 }
 
+// The mesh shading page variant (docs/ideas/geometry-streaming-pool.md, step 4): 128-vertex, 128-triangle clusters; no
+// meshlets needed. Not on a CPU device unless asked (lavapipe emulates the stages), so the cloud benches keep their timings.
+bool MeshStorage::geometry_pages_drawable() {
+	static const bool drawable = []() {
+		const RD *rd = RD::get_singleton();
+		if (rd->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && !bool(GLOBAL_GET("rendering/mesh_shading/cpu_devices"))) {
+			return false;
+		}
+		const RDD::MeshShaderCapabilities &caps = rd->get_mesh_shader_capabilities();
+		return caps.supported && caps.task_supported && caps.max_output_vertices >= 128 && caps.max_output_primitives >= 128 && caps.max_task_payload_size >= 36 && caps.max_task_work_group_invocations >= 32 && caps.max_mesh_work_group_invocations >= 32 && rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
+	}();
+	return drawable;
+}
+
 MeshStorage::MeshStorage() {
 	singleton = this;
 
@@ -131,7 +146,16 @@ MeshStorage::MeshStorage() {
 		compute_raster_enabled = wanted && OS::get_singleton()->get_current_rendering_method() == "forward_plus" && rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) && rd->has_feature(RD::SUPPORTS_BUFFER_INT64_ATOMICS) && rd->has_feature(RD::SUPPORTS_RASTER_SETS_IN_COMPUTE);
 		compute_raster_camera = compute_raster_enabled && camera;
 	}
-	release_mesh_buffers = bool(GLOBAL_GET("rendering/streaming/geometry_streaming")) && bool(GLOBAL_GET("rendering/streaming/release_mesh_buffers"));
+	if (bool(GLOBAL_GET("rendering/streaming/geometry_streaming"))) {
+		// The pool is made at its full size (256 MB at least): not where neither the raster nor the path tracer can read
+		// it. raster_pages may be switched while running, so it isn't asked here.
+		const bool traced = RD::get_singleton()->get_cluster_acceleration_structure_capabilities().supported && (bool(GLOBAL_GET("rendering/streaming/path_traced_pages")) || bool(GLOBAL_GET("rendering/streaming/hit_streaming")));
+		stream_geometry = traced || geometry_pages_drawable();
+		if (!stream_geometry) {
+			print_verbose("Geometry streaming: nothing on this device can read the pages (no mesh shaders, or too small ones); meshes stay whole.");
+		}
+	}
+	release_mesh_buffers = stream_geometry && bool(GLOBAL_GET("rendering/streaming/release_mesh_buffers"));
 
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
 	{
@@ -305,6 +329,9 @@ MeshStorage::MeshStorage() {
 	if (!OS::get_singleton()->get_environment("BERLENGA_PAGE_CLAS_RECORDS_SELFTEST").is_empty()) {
 		PageClasRecords::self_test(RD::get_singleton()); // docs/ideas/geometry-streaming-pool.md step 5d
 	}
+	if (!OS::get_singleton()->get_environment("BERLENGA_SETTLED_READS_SELFTEST").is_empty()) {
+		settled_reads_self_test(RD::get_singleton()); // docs/ideas/settled-buffers.md
+	}
 }
 
 MeshStorage::~MeshStorage() {
@@ -342,6 +369,9 @@ MeshStorage::~MeshStorage() {
 
 	RD::get_singleton()->free_rid(default_rd_storage_buffer);
 	RD::get_singleton()->free_rid(instance_state_dummy_buffer);
+	if (instance_state_group != UINT32_MAX) {
+		RD::get_singleton()->buffer_group_free(instance_state_group);
+	}
 
 	singleton = nullptr;
 }
@@ -1971,6 +2001,7 @@ void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_f
 
 PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) {
 	PackedStringArray paths;
+	// The setting alone: the card an export is made on says nothing about the player's.
 	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
 	static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
 	static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
@@ -2038,8 +2069,7 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	build->pages_only = p_pages_only;
 	build->foliage_coverage_error = foliage_coverage_error;
 	build->cards = p_pages_only ? p_mesh->cluster_cards : ClusterCards();
-	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
-	build->stream = geometry_streaming_on && !cluster_builds_draw_only;
+	build->stream = stream_geometry && !cluster_builds_draw_only;
 	// The editor writes page files where an export packs them (GeometryPagesExportPlugin), so a shipped game finds
 	// every surface the editor drew without writing its own first.
 	static const String geometry_page_cache = Engine::get_singleton()->is_editor_hint() ? ProjectSettings::get_singleton()->globalize_path(GEOMETRY_PAGES_SHIPPED_DIR) : String(GLOBAL_GET("rendering/streaming/geometry_page_cache"));
@@ -2481,8 +2511,7 @@ void MeshStorage::_surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p
 			_surface_start_cluster_build(p_mesh, s, p_mesh_rid, p_surface, data, false);
 		}
 		// A foliage hierarchy is only for the geometry pages: without streaming nothing reads it.
-		static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
-		if (p_mesh->cluster_foliage && !p_mesh->clusters_off && cluster_mesh && geometry_streaming_on) {
+		if (p_mesh->cluster_foliage && !p_mesh->clusters_off && cluster_mesh && stream_geometry) {
 			_surface_start_cluster_build(p_mesh, s, p_mesh_rid, p_surface, data, true);
 		}
 	}
@@ -3129,7 +3158,6 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 	}
 	mesh->cluster_foliage = p_enable;
 	static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
-	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
 	for (uint32_t i = 0; i < mesh->surface_count; i++) {
 		Mesh::Surface *s = mesh->surfaces[i];
 		// Whatever pages hierarchy the surface had (or waits for) goes; a foliage one is built in its place, or the
@@ -3147,7 +3175,7 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 			}
 		}
 		s->cluster_pages_build = 0;
-		if (p_enable && geometry_streaming_on && s->primitive == RSE::PRIMITIVE_TRIANGLES && s->index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
+		if (p_enable && stream_geometry && s->primitive == RSE::PRIMITIVE_TRIANGLES && s->index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
 			// Its arrays left the host when it was added: read them back without stalling the frame (mesh_get_surface()
 			// waits for every frame in flight), as plants are flagged while cells stream in.
 			_foliage_readback_start(mesh, p_mesh, i);
@@ -4508,8 +4536,13 @@ void MeshStorage::_multimesh_create_state(RID p_rid, MultiMesh *p_multimesh) {
 	}
 	p_multimesh->state_buffer = RD::get_singleton()->storage_buffer_create(size, {}, 0, state_flags);
 	RD::get_singleton()->set_resource_name(p_multimesh->state_buffer, "MultiMesh instance state");
-	// A zero header reads as no state until the first write; nothing past it is read before that.
-	RD::get_singleton()->buffer_clear(p_multimesh->state_buffer, 0, sizeof(float) * 4);
+	// One pass writes every state and the draws read them together: the frame graph follows them as one.
+	if (instance_state_group == UINT32_MAX) {
+		instance_state_group = RD::get_singleton()->buffer_group_create();
+	}
+	RD::get_singleton()->buffer_join_group(p_multimesh->state_buffer, instance_state_group);
+	// A zero header reads as no state; the pass writes it with the first state, or multimesh_clear_unwritten_states().
+	multimesh_states_new.push_back(p_rid);
 	if (!p_multimesh->state_listed) {
 		p_multimesh->state_listed = true;
 		multimesh_states_held.push_back(p_rid);
@@ -4580,6 +4613,16 @@ void MeshStorage::multimesh_release_instance_states(uint64_t p_frame) {
 		}
 		multimesh_states_held.remove_at_unordered(i);
 	}
+}
+
+void MeshStorage::multimesh_clear_unwritten_states() {
+	for (const RID &rid : multimesh_states_new) {
+		const MultiMesh *multimesh = multimesh_owner.get_or_null(rid);
+		if (multimesh != nullptr && multimesh->state_buffer.is_valid() && multimesh->state_written_frame == UINT64_MAX) {
+			RD::get_singleton()->buffer_clear(multimesh->state_buffer, 0, sizeof(float) * 4);
+		}
+	}
+	multimesh_states_new.clear();
 }
 
 uint64_t MeshStorage::multimesh_get_instance_state_memory(uint32_t &r_held) const {
@@ -4692,6 +4735,9 @@ void MeshStorage::_multimesh_free_animation(MultiMesh *multimesh) {
 	if (a->instances.is_valid()) {
 		RD::get_singleton()->free_rid(a->instances);
 	}
+	if (a->previous_placements.is_valid()) {
+		RD::get_singleton()->free_rid(a->previous_placements);
+	}
 	if (a->pose_list.is_valid()) {
 		RD::get_singleton()->free_rid(a->pose_list);
 	}
@@ -4756,11 +4802,12 @@ void MeshStorage::multimesh_set_baked_animation(RID p_multimesh, int p_bone_coun
 	animated_multimeshes.insert(p_multimesh);
 }
 
-void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) {
+void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances, const Vector<float> &p_previous_placements) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL(multimesh);
 	ERR_FAIL_NULL_MSG(multimesh->animation, "Set the MultiMesh's baked animation (multimesh_set_baked_animation()) first.");
 	ERR_FAIL_COND_MSG(p_instances.size() % 24 != 0, "Animated instances hold 24 floats each: placement (12), colour (4), custom data (4), playback (4).");
+	ERR_FAIL_COND_MSG(!p_previous_placements.is_empty() && p_previous_placements.size() != p_instances.size() / 2, "Previous placements hold 12 floats for each animated instance.");
 	MultiMesh::BakedAnimation *a = multimesh->animation;
 	const uint32_t count = p_instances.size() / 24;
 	const uint32_t bytes = p_instances.size() * sizeof(float);
@@ -4768,6 +4815,10 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		if (a->instances.is_valid()) {
 			RD::get_singleton()->free_rid(a->instances);
 			a->instances = RID();
+		}
+		if (a->previous_placements.is_valid()) {
+			RD::get_singleton()->free_rid(a->previous_placements);
+			a->previous_placements = RID();
 		}
 		a->instance_count = count;
 		if (count > 0) {
@@ -4779,18 +4830,22 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 	} else if (count > 0) {
 		RD::get_singleton()->buffer_update(a->instances, 0, bytes, p_instances.ptr());
 	}
+	a->interpolated = !p_previous_placements.is_empty();
+	if (a->interpolated && a->previous_placements.is_null()) {
+		a->previous_placements = RD::get_singleton()->storage_buffer_create(bytes / 2, p_previous_placements.span().reinterpret<uint8_t>());
+		RD::get_singleton()->set_resource_name(a->previous_placements, "MultiMesh animated instances' previous placements");
+		a->uniform_set = RID();
+		a->cards_set = RID();
+	} else if (a->interpolated) {
+		RD::get_singleton()->buffer_update(a->previous_placements, 0, bytes / 2, p_previous_placements.ptr());
+	}
 
-	// Culling bounds: every instance's placement of every baked pose.
+	// Culling bounds: every instance's placement of every baked pose, all the way from its previous one.
 	AABB aabb;
 	const float *d = p_instances.ptr();
 	for (uint32_t i = 0; i < count; i++) {
 		const float *r = d + i * 24;
-		Transform3D t;
-		t.basis.rows[0] = Vector3(r[0], r[1], r[2]);
-		t.basis.rows[1] = Vector3(r[4], r[5], r[6]);
-		t.basis.rows[2] = Vector3(r[8], r[9], r[10]);
-		t.origin = Vector3(r[3], r[7], r[11]);
-		const AABB box = t.xform(a->bounds);
+		const AABB box = MultiMeshPoseSchedule::blend_bounds(a->interpolated ? p_previous_placements.ptr() + i * 12 : r, r, a->bounds);
 		if (i == 0) {
 			aabb = box;
 		} else {
@@ -4798,13 +4853,28 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		}
 	}
 	a->aabb = aabb;
-	a->schedule.set_instances(p_instances);
+	a->schedule.set_instances(p_instances, p_previous_placements);
 	if (multimesh->custom_aabb == AABB()) {
 		multimesh->aabb = aabb;
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 	}
+	_multimesh_fit_animation_cards(multimesh);
 	a->written = false;
 	a->cards_written = false;
+}
+
+void MeshStorage::multimesh_set_animated_instances_fraction(RID p_multimesh, float p_fraction) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	ERR_FAIL_NULL(multimesh->animation);
+	MultiMesh::BakedAnimation *a = multimesh->animation;
+	const float fraction = CLAMP(p_fraction, 0.0f, 1.0f);
+	if (a->interpolated && a->fraction != fraction) {
+		a->written = false;
+		a->cards_written = false;
+	}
+	a->fraction = fraction;
+	a->schedule.set_fraction(fraction);
 }
 
 void MeshStorage::multimesh_set_animation_time(RID p_multimesh, double p_time) {
@@ -4855,6 +4925,21 @@ void MeshStorage::_multimesh_free_animation_cards(MultiMesh *multimesh) {
 	a->cards_written = false;
 }
 
+// The cards stand where the figures do: in the same frame, or a crowd that appears lacks them for one.
+void MeshStorage::_multimesh_fit_animation_cards(MultiMesh *multimesh) {
+	const MultiMesh::BakedAnimation *a = multimesh->animation;
+	MultiMesh *cards = multimesh_owner.get_or_null(a->cards);
+	if (cards && cards->custom_aabb == AABB() && cards->aabb != a->aabb) {
+		cards->aabb = a->aabb;
+		cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+	}
+}
+
+RID MeshStorage::multimesh_get_animation_cards(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh && multimesh->animation && multimesh_owner.owns(multimesh->animation->cards) ? multimesh->animation->cards : RID();
+}
+
 void MeshStorage::multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	if (multimesh == nullptr || multimesh->animation == nullptr) {
@@ -4875,6 +4960,7 @@ void MeshStorage::multimesh_set_animation_cards(RID p_multimesh, RID p_cards, co
 	a->clip_poses = p_clip_poses;
 	a->clip_poses_buffer = RD::get_singleton()->storage_buffer_create(p_clip_poses.size() * sizeof(int), p_clip_poses.span().reinterpret<uint8_t>());
 	RD::get_singleton()->set_resource_name(a->clip_poses_buffer, "MultiMesh impostor poses");
+	_multimesh_fit_animation_cards(multimesh);
 }
 
 // Readies this frame's pass over the cards of a crowd's figures. False: nothing to write.
@@ -4885,10 +4971,7 @@ bool MeshStorage::_multimesh_animation_cards_pass(MultiMesh *multimesh, uint32_t
 	if (cards == nullptr || figures == 0 || cards->buffer.is_null() || uint32_t(cards->instances) < figures) {
 		return false;
 	}
-	if (cards->custom_aabb == AABB() && cards->aabb != a->aabb) {
-		cards->aabb = a->aabb;
-		cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
-	}
+	_multimesh_fit_animation_cards(multimesh); // Allocated again, or its custom box taken off.
 	if (a->cards_written && a->cards_set_records == cards->buffer && a->cards_figures == figures) {
 		return false;
 	}
@@ -4903,8 +4986,8 @@ bool MeshStorage::_multimesh_animation_cards_pass(MultiMesh *multimesh, uint32_t
 	}
 	if (a->cards_set.is_null() || a->cards_set_records != cards->buffer || !RD::get_singleton()->uniform_set_is_valid(a->cards_set)) {
 		Vector<RD::Uniform> uniforms;
-		const RID ids[5] = { cards->buffer, a->frames, a->clips, a->instances, a->clip_poses_buffer };
-		for (uint32_t i = 0; i < 5; i++) {
+		const RID ids[6] = { cards->buffer, a->frames, a->clips, a->instances, a->clip_poses_buffer, a->previous_placements.is_valid() ? a->previous_placements : a->instances };
+		for (uint32_t i = 0; i < 6; i++) {
 			if (i != 1) { // They have no bones.
 				uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, i, ids[i]));
 			}
@@ -4919,6 +5002,7 @@ bool MeshStorage::_multimesh_animation_cards_pass(MultiMesh *multimesh, uint32_t
 	r_push_constant.record_base = cards->motion_vectors_current_offset;
 	r_push_constant.time = float(a->time);
 	r_push_constant.previous_base = cards->motion_vectors_previous_offset;
+	r_push_constant.fraction = a->interpolated ? a->fraction : 1.0f;
 	cards->buffer_set = true;
 	cards->records_version++;
 	cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);
@@ -4966,7 +5050,7 @@ void MeshStorage::_update_animated_multimeshes() {
 	RD *rd = RD::get_singleton();
 	struct Pass {
 		RID uniform_set;
-		MultiMeshAnimationShader::PushConstant push_constant;
+		MultiMeshAnimationShader::PushConstant push_constant = {};
 		bool cards = false; // Of their far figures, one record each.
 	};
 	LocalVector<Pass> passes; // Buffers are made and written before the compute list opens.
@@ -5065,8 +5149,8 @@ void MeshStorage::_update_animated_multimeshes() {
 		}
 		if (a->uniform_set.is_null() || a->uniform_set_records != multimesh->buffer || !rd->uniform_set_is_valid(a->uniform_set)) {
 			Vector<RD::Uniform> uniforms;
-			const RID ids[5] = { multimesh->buffer, a->frames, a->clips, a->instances, a->pose_list };
-			for (uint32_t i = 0; i < 5; i++) {
+			const RID ids[6] = { multimesh->buffer, a->frames, a->clips, a->instances, a->pose_list, a->previous_placements.is_valid() ? a->previous_placements : a->instances };
+			for (uint32_t i = 0; i < 6; i++) {
 				RD::Uniform u;
 				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 				u.binding = i;
@@ -5087,6 +5171,7 @@ void MeshStorage::_update_animated_multimeshes() {
 		pass.push_constant.previous_base = multimesh->motion_vectors_previous_offset;
 		pass.push_constant.pose_count = a->poses.size();
 		pass.push_constant.use_list = in_order ? 0 : 1;
+		pass.push_constant.fraction = a->interpolated ? a->fraction : 1.0f;
 		passes.push_back(pass);
 
 		multimesh->buffer_set = true;

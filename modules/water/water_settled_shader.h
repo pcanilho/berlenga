@@ -37,7 +37,8 @@ class WaterSettledShader {
 		int to = 0;
 		Variant seen;
 		bool changes = false;
-		bool late = false; // may still change: no constant of a draft
+		bool late = false; // set once the scene runs: no constant of a draft
+		bool arrived = false; // that value came; the next one is a change
 		bool constant = false; // of the source last made
 	};
 	LocalVector<Uniform> uniforms;
@@ -55,7 +56,9 @@ public:
 	void leave_open_group(const String &p_prefix); // for good
 	// Notes the material's values. True when a constant of the source last made changed (p_first: the values to start from).
 	bool look(const Ref<ShaderMaterial> &p_material, bool p_first);
-	// The source with the uniforms that never changed as constants of the values last looked at.
+	// The source with the uniforms that never changed as constants of the values last looked at. Only switches, whole
+	// numbers and numbers of up to four digits: the same scene must give the same source on every run and every machine, or
+	// a list of shaders compiled ahead misses it.
 	String make(bool p_draft = false);
 	int get_constants() const { return constants; }
 	int get_uniforms() const { return uniforms.size(); }

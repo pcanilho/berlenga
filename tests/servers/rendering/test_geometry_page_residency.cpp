@@ -183,6 +183,33 @@ TEST_CASE("[GeometryPageResidency] Pages in use are kept; the request waits and 
 	CHECK(residency.quality_scale() == doctest::Approx(1.0f));
 }
 
+TEST_CASE("[GeometryPageResidency] Pages above the drawn ones count as used, so a full pool lowers the detail") {
+	GeometryPageResidency residency;
+	residency.configure(make_settings(15, 64, 4));
+	const uint32_t surface = add_tree(residency, 63);
+	const uint32_t drawn[] = { 31, 62, 47 }; // With the pages above them: 15.
+
+	residency.begin_frame(1);
+	for (uint32_t page : drawn) {
+		residency.request(surface, page, 1.0f);
+	}
+	CHECK(residency.plan().loads.size() == 15);
+
+	for (uint64_t f = 2; f < 80; f++) {
+		residency.begin_frame(f);
+		for (uint32_t page : drawn) {
+			residency.touch(surface, page); // Only the finest pages are drawn; the 12 above them stay for them.
+		}
+		residency.request(surface, 55, 1.0f); // Needs 13, 27 and 55: no room.
+		const GeometryPageResidency::Plan plan = residency.plan();
+		CHECK(plan.loads.is_empty());
+		CHECK(plan.evictions.is_empty());
+		CHECK(plan.waiting == 3);
+	}
+	CHECK(residency.get_stats().working_set == 18);
+	CHECK(residency.quality_scale() > 3.0f);
+}
+
 TEST_CASE("[GeometryPageResidency] Removing a surface frees its slots") {
 	GeometryPageResidency residency;
 	residency.configure(make_settings(4));

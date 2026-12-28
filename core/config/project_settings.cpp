@@ -1479,6 +1479,12 @@ void ProjectSettings::store_global_class_list(const Array &p_classes) {
 	global_class_list = p_classes;
 }
 
+void ProjectSettings::add_custom_features(const Vector<String> &p_features) {
+	for (const String &feature : p_features) {
+		custom_features.insert(feature.strip_edges());
+	}
+}
+
 bool ProjectSettings::has_custom_feature(const String &p_feature) const {
 	return custom_features.has(p_feature);
 }

@@ -4,6 +4,7 @@ extends Node3D
 #
 #   godot --path docs/bench/blended_arrival --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- [options]
 #   --elide=on|off   the setting (on)
+#   --probe=on|off   rendering/pathtracing/blended_layer_probe (on): the stills must match at every frame
 #   --stays          the panes are there from the start and never leave
 #   --out=PREFIX     stills: PREFIX_<frame>.png
 # Prints rt_blended_instances and rt_features_left_out at each still. Stills with the setting on and off must match but
@@ -23,6 +24,7 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--elide="): ProjectSettings.set_setting("rendering/pathtracing/blended_layer_elision", a.substr(8) != "off")
+		elif a.begins_with("--probe="): ProjectSettings.set_setting("rendering/pathtracing/blended_layer_probe", a.substr(8) != "off")
 		elif a == "--stays": stays = true
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR

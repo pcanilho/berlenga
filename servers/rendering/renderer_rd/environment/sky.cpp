@@ -386,7 +386,9 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	compute_group = -1;
 	compute_code.clear();
 	compute_defines.clear();
-	if (scene_singleton->sky.sky_compute.supported && (uses_half_res || uses_quarter_res)) {
+	// A sky with the table (QUARTER_RES_TABLE) has no compute passes: they would draw its quarter resolution pass over the screen.
+	const bool has_table = scene_singleton->sky.quarter_table_size.x > 0 && uses_quarter_res_table && uses_quarter_res;
+	if (scene_singleton->sky.sky_compute.supported && !has_table && (uses_half_res || uses_quarter_res)) {
 		for (const KeyValue<String, String> &E : gen_code.code) {
 			compute_code[E.key] = SkyComputeShaderRD::convert_code(E.value);
 		}
@@ -1552,13 +1554,12 @@ void SkyRD::init() {
 		sky_modes.push_back("\n#define USE_QUARTER_RES_PASS\n#define USE_MULTIVIEW\n"); // Quarter res multiview
 
 		// The Mobile renderer's quarter resolution pass as a table of directions, for the sky shaders that read
-		// QUARTER_RES_TABLE. Not beside the compute passes, which draw it over the screen.
+		// QUARTER_RES_TABLE. The same on every GPU: the define is in the shaders' keys, and an export bakes them for another.
 		String raster_defines = defines;
 		{
-			const bool compute = bool(GLOBAL_GET("rendering/environment/sky/async_compute")) && RD::get_singleton()->has_feature(RD::SUPPORTS_COMPUTE_SHADER_DERIVATIVES);
 			const String env = OS::get_singleton()->get_environment("BERLENGA_SKY_TABLE");
 			const bool wanted = env.is_empty() ? bool(GLOBAL_GET("rendering/environment/sky/mobile/quarter_res_table")) : env.to_int() != 0;
-			if (wanted && !compute && OS::get_singleton()->get_environment("RD_SKY_ASYNC").is_empty() && OS::get_singleton()->get_current_rendering_method() == "mobile") {
+			if (wanted && OS::get_singleton()->get_environment("RD_SKY_ASYNC").is_empty() && OS::get_singleton()->get_current_rendering_method() == "mobile") {
 				quarter_table_size = Size2i(Vector2i(GLOBAL_GET("rendering/environment/sky/mobile/quarter_res_table_size"))).clampi(32, 2048);
 				raster_defines += vformat("\n#define SKY_QUARTER_RES_TABLE vec2(%d.0, %d.0)\n", quarter_table_size.x, quarter_table_size.y);
 			}
@@ -1584,6 +1585,7 @@ void SkyRD::init() {
 				compute_modes.push_back("\n#define USE_QUARTER_RES_PASS\n"); // SKY_COMPUTE_VERSION_QUARTER_RES
 				compute_modes.push_back("\n#define USE_CUBEMAP_PASS\n#define USE_HALF_RES_PASS\n"); // SKY_COMPUTE_VERSION_OCTMAP_HALF_RES
 				compute_modes.push_back("\n#define USE_PANORAMA_PASS\n#define USE_HALF_RES_PASS\n"); // SKY_COMPUTE_VERSION_PANORAMA
+				sky_compute.shader.set_needs_compute_derivatives(true);
 				sky_compute.shader.initialize(compute_modes, defines);
 				sky_compute.supported = true;
 				sky_compute.main_queue = env == "compute";

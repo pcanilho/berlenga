@@ -185,6 +185,7 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 		ERR_FAIL_MSG("Shader type " + mode_string + " not supported in Dummy renderer.");
 	}
 	ShaderCompiler::IdentifierActions actions;
+	shader->uniforms.clear();
 	actions.uniforms = &shader->uniforms;
 	ShaderCompiler::GeneratedCode gen_code;
 

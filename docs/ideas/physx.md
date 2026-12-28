@@ -416,6 +416,16 @@ sheets of glass 5 mm apart or in one plane not at all, and `docs/bench/water_sur
 than two runs of the old way differ (about 350 pixels of 230,400 by more than 4). With reused pixels painted red, nearly
 all of the beach, sea and river is reused. 4090 times pending.
 
+Round 6 (28 Dec 2026): the colour code in the depth-only pass. An Nsight capture on a 4090 (raster valley floor, 1920x1080)
+gave the front depth pass 0.73 ms and the front layer's colour 0.87 ms. The depth pass writes no colour, yet ran 25,800
+instructions for each 32 pixels it wrote, against 28,500 in the colour pass: the driver had kept the material's colour
+code, whose result nothing reads. The same shader once took the driver half a minute to compile on a first start.
+Now the engine leaves that code out itself, for every material and both renderers, as Unreal prunes a depth-only
+material's graph: the shader compiler puts `#ifndef MATERIAL_ONLY_CUTS` round what `fragment()` does after its last
+statement that may discard or write `DEPTH`, functions it calls included, and the depth-only variants define that.
+Materials that cut by their alpha keep all of their code there, and so do depth passes that also write normals.
+For a shader of your own: put the discards first, and depth-only passes and shadows stop there.
+
 ### MPM fluid: spray, foam and bubbles
 
 Technique: Ihmsen, Akinci, Akinci and Teschner 2012, "Unified spray, foam

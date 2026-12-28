@@ -101,6 +101,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 		RID capture_shader;
 		RID output;
 		RID capture_set;
+		bool states_read = false; // rt_capture_reads names the instance states' group.
 	};
 	// What a capture's vertices read of their draw. Mirrors RTCaptureCall in rt_capture_inc.glsl.
 	struct RTCaptureCall {
