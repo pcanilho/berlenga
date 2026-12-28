@@ -377,6 +377,12 @@ int PhysXClothBurn::get_burnt_count() const {
 	return n;
 }
 
+HashMap<String, Ref<Shader>> PhysXClothBurn::shaders;
+
+void PhysXClothBurn::free_shared() {
+	shaders.clear();
+}
+
 // The cloth's material with the burn read from vertex colours: scorched brown ahead of the flame, black char behind,
 // the burning edge glowing (a dull red to orange blackbody).
 RID PhysXClothBurn::get_material(const Ref<Material> &p_base) {
@@ -394,6 +400,10 @@ RID PhysXClothBurn::get_material(const Ref<Material> &p_base) {
 	BaseMaterial3D::flush_changes();
 	String code = RenderingServer::get_singleton()->shader_get_code(base->get_shader_rid());
 	const String albedo_line = "	ALBEDO = albedo.rgb * albedo_tex.rgb;\n";
+	if (const Ref<Shader> *made = shaders.getptr(code)) {
+		return _use_shader(base, *made);
+	}
+	const String base_code = code;
 	const int al = code.find(albedo_line);
 	const int vx = code.find("void vertex() {");
 	const int fr = code.find("void fragment() {");
@@ -465,17 +475,22 @@ float cloth_burn_noise(vec2 p) {
 	Ref<Shader> sh;
 	sh.instantiate();
 	sh->set_code(code);
+	shaders.insert(base_code, sh);
+	return _use_shader(base, sh);
+}
+
+RID PhysXClothBurn::_use_shader(const Ref<BaseMaterial3D> &p_base, const Ref<Shader> &p_shader) {
 	Ref<ShaderMaterial> m;
 	m.instantiate();
-	m->set_shader(sh);
+	m->set_shader(p_shader);
 	List<PropertyInfo> plist;
-	sh->get_shader_uniform_list(&plist);
-	const RID base_rid = base->get_rid();
+	p_shader->get_shader_uniform_list(&plist);
+	const RID base_rid = p_base->get_rid();
 	for (const PropertyInfo &pi : plist) {
 		Variant v = RenderingServer::get_singleton()->material_get_param(base_rid, pi.name);
 		if (v.get_type() == Variant::RID) {
 			for (int t = 0; t < BaseMaterial3D::TEXTURE_MAX; t++) {
-				const Ref<Texture2D> tex = base->get_texture(BaseMaterial3D::TextureParam(t));
+				const Ref<Texture2D> tex = p_base->get_texture(BaseMaterial3D::TextureParam(t));
 				if (tex.is_valid() && tex->get_rid() == RID(v)) {
 					v = tex;
 					break;
