@@ -228,8 +228,12 @@ the near field's own tiles, and a tile is fine only with one of these on it:
 - wind ripples that show, by blocks of 16 cells;
 - open drying cracks (`desiccation_cracks`): the vertices carry their slots, rims and curls as finely as the field's texels
   lie, and the shading only what is finer, so on coarser triangles they would be missing from both;
-- ground steep enough for the landscape's ledges (a normal's y under 0.80; ledges start at 0.766), when cliff or bank
-  relief is on, as far round as the relief is filtered.
+- the landscape's ledges, when cliff relief is on: where the relief contract (`WorldGround.cliff_share_at`, asked at the
+  25 cm lattice's points with any relief) gives the cliffs a share over 0. At 0 no ledge moves a vertex. First this went by the
+  ground's slope, a normal's y under 0.80, and 4.2 m round it: the lattice holds the terracettes, whose risers are as steep, so
+  a grassy valley slope kept all 64 tiles fine for ledges it has none of. Then it went by cliffs and banks together, which kept
+  56 of the 64 beside the valley's stream. Banks don't count now: their smallest slumps and hummocks are 0.7 to 0.9 m across
+  (`tm_bk_offset()`), and a chord of 6 cm misses such a curve by under 2 mm for each metre of `bank_relief`.
 
 A tile stays fine for a second after that. The rest is the coarse grid, a sixteenth of the triangles, and the coarse
 quads next to a fine tile are fanned to the fine vertices on their edge, so the two share every vertex and no crack can
@@ -249,11 +253,45 @@ to 205,504 (counted without ripples); perfectly even ground would take about 20,
 Choosing the triangles again takes the main thread 1 to 2.5 ms on the cloud machine, when a print reaches a new square
 metre or the patch moves; a frame with no change about 0.04 ms.
 
+**By distance (24 Dec).** In the valley's usual high view the bench counted 1.08 million triangles for a patch the camera looks
+at from 130 m: all 64 tiles fine, for the ledges of a 74 degree slope. Two causes:
+- The patch hides once its spacing is under half a pixel, measured to one box round all its ground. On a cliff that box is tens
+  of metres tall and holds the air beside the wall, camera included. Now the distance goes to the nearest of boxes of 4 x 4 lattice cells.
+- What asks for fine tiles never asked how large they are on screen. A tile whose grid quads span two pixels or less
+  draws the grid's now; the pixel's normal holds what is finer. Two pixels is the default size Unreal's Nanite tessellation dices to
+  (`r.Nanite.DicingRate`). At the default spacing, 1440 lines and 60 degrees that is from 39 m on, so nothing changes on foot.
+
 Settings `ground/patch/fine_triangles_where_marked` and `ground/patch/large_triangles_where_even` (on, read every
 frame). `GroundSurface3D.get_patch_triangle_count()` and `get_fine_tile_count()` tell what is drawn. Test: `docs/bench/landscape_edits/patch_tiles_test.gd` (every inside edge
 has a triangle on both sides, bare, with prints in one tile, across four and at the rim, and on a crater's wall).
 Pictures: `view.gd --raster --patch --ab=ground/patch/fine_triangles_where_marked,ground/patch/large_triangles_where_even`.
 The landscape bench prints after its timed frames what both did there: `GROUND_PATCH shown=1 triangles=… triangles_all_fine=…`
-(`shown=0`: hidden, none of them drawn)
+(`shown=0`: hidden, none of them drawn; `in_view=0`: outside the camera's view, or its cull box is)
 and what each square metre stays fine for (`get_patch_stats()`), and `GROUND_WATER steps=… of=…`, the puddle steps run of
 those that could have over the timed frames and what kept the water running (`get_gpu_water_stats()`).
+
+## Where the patch steps on (24 Dec 2026)
+
+On foot the patch moves on by a tile every few metres, and that physics step was the longest of a walk: about 15 ms on
+the cloud's four cores in the valley in rain. Clipmap terrain (Losasso and Hoppe 2004) and the paged ground of today's
+open worlds keep such a move small by the same three rules, now followed here:
+
+- **What is known stays.** The windows of heights, cells, wear, water and ripples move in place (`ground_shift.h`), a
+  `memmove` a row, instead of being copied into a new array.
+- **What comes in is read before it is needed.** The heights of the tile a walk comes to next were already read a few a
+  step. They are now read on a worker while the physics step goes on, and the step ends them. The main thread never
+  waits for a task that has not begun: points nobody has taken by then are read there and then, eight at a time. A
+  height source that is a script, that a `TerrainDeformer3D` edits in play or that needs a ray is always read on the main
+  thread.
+- **What can wait does.** The water over the new strip is asked over the half second after the move, a second at most
+  for a patch that moves all the time. The soil under both print fields is packed for the graphics card once, not once
+  for each.
+
+Valley in rain, 400 frames at 4 m/s on the cloud's four cores, median of the steps that move the patch, before and after:
+the move itself 9.2 to 5.6 ms (print field windows 2.3 to 0.9, cell windows 1.7 to 0.4), the water asked with it 2.0 to
+0.6. Reading ahead no longer shows as a part of its own (it was 0.9 ms in one frame of five). The second walk also had
+the stones on and slower frames in general. A step that fills the patch for the first time costs what it did.
+
+Counted by `ground_heights_ahead` and `ground_heights_on_workers`. `BERLENGA_SLOW_TICK_MS=6` prints the parts of every
+step longer than 6 ms. `docs/bench/ground/walk_cells_test.gd` checks that a walked patch holds what a fresh one would,
+with `-- --map` for heights read on workers.

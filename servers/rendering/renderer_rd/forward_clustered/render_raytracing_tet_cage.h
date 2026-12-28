@@ -54,8 +54,9 @@ struct RTTetCage {
 	// the nearest vertex's bone weights).
 	LocalVector<uint32_t> cage_nearest_vertex;
 
-	// Micro meshes. A piece vertex lies on one source triangle: its rest position, that triangle and its
-	// barycentric coordinates there (attributes interpolate from the source triangle).
+	// Micro meshes. A piece vertex: its rest position, a source triangle it lies on and its barycentric coordinates
+	// there (attributes interpolate from the source triangle). Pieces of any tet and triangle share the vertices they
+	// have on the mesh's own vertices and edges, so a cage has about as many vertices as its mesh, not three a triangle.
 	LocalVector<Vector3> positions;
 	LocalVector<uint32_t> vertex_source_triangle;
 	LocalVector<Vector3> vertex_barycentric;

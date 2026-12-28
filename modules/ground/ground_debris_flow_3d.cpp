@@ -538,11 +538,7 @@ AABB GroundDebrisFlow3D::_body_box(RigidBody3D *p_body) {
 		if (!cs || cs->get_shape().is_null()) {
 			continue;
 		}
-		Ref<ArrayMesh> m = cs->get_shape()->get_debug_mesh();
-		if (m.is_null()) {
-			continue;
-		}
-		const AABB a = cs->get_transform().xform(m->get_aabb());
+		const AABB a = cs->get_transform().xform(cs->get_shape()->get_debug_bounds());
 		box = any ? box.merge(a) : a;
 		any = true;
 	}
@@ -729,7 +725,6 @@ void GroundDebrisFlow3D::_deposit(Body &p_body) {
 	}
 	// The flow's own mesh stays: it is the deposit until the ground shows it.
 }
-
 
 void GroundDebrisFlow3D::_update_mesh(Body &p_body) {
 	Body &b = p_body;

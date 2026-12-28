@@ -118,6 +118,7 @@ public:
 	virtual String get_model_name() const override;
 
 	virtual Error shell_open(const String &p_uri) override;
+	virtual Error shell_share_file(const String &p_path) override;
 
 	virtual String get_user_data_dir(const String &p_user_dir) const override;
 
@@ -131,6 +132,10 @@ public:
 
 	virtual String get_unique_id() const override;
 	virtual String get_processor_name() const override;
+
+#ifdef IOS_ENABLED
+	virtual void add_frame_delay(bool p_can_draw, bool p_wake_for_events) override;
+#endif
 
 	virtual void vibrate_handheld(int p_duration_ms = 500, float p_amplitude = -1.0) override;
 

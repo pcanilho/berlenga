@@ -103,6 +103,7 @@ class RenderingDeviceDriverD3D12 : public RenderingDeviceDriver {
 
 	struct MiscFeaturesSupport {
 		bool depth_bounds_supported = false;
+		bool partial_depth_copies_supported = false;
 	};
 
 	struct SamplerCapabilities {
@@ -571,7 +572,7 @@ private:
 		CPUDescriptorHeapPool::Allocation rtv_alloc;
 		CPUDescriptorHeapPool::Allocation dsv_alloc; // Used only for depth-stencil attachments.
 
-		TightLocalVector<TextureID> attachments; // Color and depth-stencil. Used if not screen.
+		TightLocalVector<TextureID> attachments; // Color and depth-stencil, null for the shading rate image. Used if not screen.
 		TextureID vrs_attachment;
 	};
 

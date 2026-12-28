@@ -156,3 +156,22 @@ new variant then compiled again. Now the surface carries no material while its f
 anyway), and stage `water_shader_features_v1` keeps each surface's final feature bits (key: code, node path, main
 scene, the run's arguments less output paths and frame counts), so a later run starts from them. Exact either way:
 a compiled-in feature draws nothing until the node sets its uniform.
+
+## Pieces as streams (24 Dec)
+
+A plant set is stored through a resource file. Storing it read that file whole, then packed it into a second buffer of
+the same size; loading held the packed piece and the whole unpacked file. On a phone, where a game's own memory is what
+the system limits, those copies set the peak of a launch. The cache now moves a piece between its file and where the
+data lives in steps of 1 MB with zstd's streaming calls (`ZSTD_compressStream2`, `ZSTD_decompressStream`), as Unreal's
+`FCompressedBufferReader` reads its derived data block by block. `WorldCache::store_file()` and `load_to_file()` go from file
+to file; `store()`, `load()` and `load_any()` keep their buffer and lose the packed one. The frames are the same format:
+builds before and after read each other's pieces, and a damaged piece is a miss.
+
+One woodland floor set (156 MB unpacked), Mobile renderer, peak of the engine's own memory:
+
+| | whole copies | streams |
+|---|---|---|
+| first launch, grown and stored | 468 MB | 263 MB |
+| second launch, loaded | 357 MB | 208 MB |
+
+Storing and loading take the same time; pieces are 0 to 4 % larger.

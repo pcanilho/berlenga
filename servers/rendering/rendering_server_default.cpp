@@ -176,7 +176,9 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 	if (create_thread) {
 		callable_mp(this, &RenderingServerDefault::_run_post_draw_steps).call_deferred();
 	} else {
+		FrameCpuStats::pass("(after the draw: who waited for the frame)");
 		_run_post_draw_steps();
+		FrameCpuStats::pass("(after the draw: the frame's times and memory)");
 	}
 
 	if (RSG::utilities->get_captured_timestamps_count()) {
@@ -188,6 +190,7 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 
 		uint64_t base_cpu = RSG::utilities->get_captured_timestamp_cpu_time(0);
 		uint64_t base_gpu = RSG::utilities->get_captured_timestamp_gpu_time(0);
+		uint64_t last_gpu = base_gpu;
 		for (uint32_t i = 0; i < RSG::utilities->get_captured_timestamps_count(); i++) {
 			uint64_t time_cpu = RSG::utilities->get_captured_timestamp_cpu_time(i);
 			uint64_t time_gpu = RSG::utilities->get_captured_timestamp_gpu_time(i);
@@ -197,6 +200,14 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 			if (name.begins_with("vp_") || name.begins_with(">vp_") || name.begins_with("<vp_")) {
 				RSG::viewport->handle_timestamp(name, time_cpu, time_gpu);
 			}
+
+			// One that the GPU has not written (0) reads as no time since the one before it.
+			if (time_gpu == 0) {
+				time_gpu = last_gpu;
+			} else if (base_gpu == 0) {
+				base_gpu = time_gpu;
+			}
+			last_gpu = time_gpu;
 
 			if (RSG::utilities->capturing_timestamps) {
 				new_profile.write[i].gpu_msec = double((time_gpu - base_gpu) / 1000) / 1000.0;

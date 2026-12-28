@@ -8,5 +8,5 @@
 {{ end }}
 </div>
 {{ end }}
-<section class="h-cta"><div><h2>Download Berlenga</h2><p>Editor builds and export templates for Windows and Linux, built from main. macOS editor, raster only.</p></div><div class="h-btns"><a class="btn primary" href="{{ "getting-started/#download" | relURL }}">Download</a><a class="btn" href="{{ site.Params.repo }}/blob/main/CHANGELOG.md">Changelog</a></div></section>
+<section class="h-cta"><div><h2>Download Berlenga</h2><p>{{ $v := "" }}{{ with index hugo.Data "release" }}{{ with .tag_name }}{{ if hasPrefix . "v" }}{{ $v = strings.TrimPrefix "v" . }}{{ end }}{{ end }}{{ end }}{{ if $v }}Version {{ $v }}: the editor for Windows, Linux and macOS (raster only), and export templates for those, the Web, Android and iOS.{{ else }}Editor builds and export templates for Windows and Linux, built from main. macOS editor, raster only.{{ end }}</p></div><div class="h-btns"><a class="btn primary" href="{{ "getting-started/#download" | relURL }}">Download</a><a class="btn" href="{{ site.Params.repo }}/blob/main/CHANGELOG.md">Changelog</a></div></section>
 {{ end }}

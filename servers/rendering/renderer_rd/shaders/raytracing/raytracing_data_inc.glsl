@@ -190,9 +190,9 @@ struct MaterialData {
 	uint hair_crown_xy; // fp16x2 hair_crown, object space.
 	uint hair_crown_z; // fp16 in bits 0-15; BaseMaterial3D snow_amount (16-23) and snow_max_slope / 90 (24-31), see rt_material_snow().
 	uint shadow_opacity; // fp16 alpha_scissor_threshold in bits 0-15; bit 16: shadows test the albedo alpha, see rt_material_albedo_opacity().
-	uint reserved0; // std430 rounds the struct to its vec4 alignment (C++ RT_MaterialData::reserved).
-	uint reserved1;
-	uint reserved2;
+	uint thin_light; // With RT_BLEND_CLASS_THIN: the light the surface lets through, see rt_entry_thin_light().
+	uint thin_light_worn; // With RT_THIN_LIGHT_VERTEX_COLOR: at vertex alpha RT_THIN_LIGHT_WORN_ALPHA.
+	uint thin_light_dead; // And at 0.
 };
 
 // Bindless index of a MaterialData *_texture.
@@ -300,9 +300,10 @@ bool rt_material_ground_terrain(MaterialData p_mat) {
 	return ((p_mat.subsurface >> 30u) & 1u) != 0u;
 }
 
-// BaseMaterial3D Mud: a vehicle's body mud from the instance uniforms (docs/ideas/mud.md, stage 3b).
+// BaseMaterial3D Mud: a vehicle's body mud from the instance uniforms (docs/ideas/mud.md, stage 3b). Shares the moving
+// surfaces' elision bit.
 bool rt_material_mud(MaterialData p_mat) {
-	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MUD)) {
+	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MOVING_WET)) {
 		return false;
 	}
 	return (p_mat.subsurface >> 31u) != 0u;

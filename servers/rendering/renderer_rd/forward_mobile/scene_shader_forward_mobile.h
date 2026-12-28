@@ -301,6 +301,7 @@ public:
 		bool uses_tangent = false;
 		bool writes_tangent = false;
 		bool uses_particle_trails = false;
+		bool thin_shadow_caster = false; // Its pixels are marked for the screen-space sun shadows (ScreenSpaceShadows).
 		bool uses_normal_map = false;
 		bool uses_bent_normal_map = false;
 		bool wireframe = false;

@@ -87,6 +87,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_discard = false;
 	rt_opacity_albedo = false;
 	rt_thin_caster = false;
+	thin_shadow_caster = false;
 	uses_roughness = false;
 	uses_normal = false;
 	uses_tangent = false;
@@ -188,6 +189,7 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["rt_vertex_rest_variants"] = &rt_capture.rest_variants;
 	actions.render_mode_flags["rt_opacity_albedo"] = &rt_opacity_albedo;
 	actions.render_mode_flags["rt_thin_caster"] = &rt_thin_caster;
+	actions.render_mode_flags["thin_shadow_caster"] = &thin_shadow_caster;
 	actions.render_mode_values["rt_blas_auto"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_AUTO);
 	actions.render_mode_values["rt_blas_refit"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REFIT);
 	actions.render_mode_values["rt_blas_rebuild"] = Pair<int *, int>(&rt_blasi, RSE::RT_BLAS_UPDATE_REBUILD);
@@ -520,11 +522,8 @@ bool SceneShaderForwardClustered::ShaderData::is_animated() const {
 }
 
 bool SceneShaderForwardClustered::ShaderData::casts_shadows() const {
-	bool has_read_screen_alpha = uses_screen_texture || uses_depth_texture || uses_normal_texture;
-	bool has_base_alpha = (uses_alpha && (!uses_alpha_clip || uses_alpha_antialiasing)) || has_read_screen_alpha;
-	bool has_alpha = has_base_alpha || uses_blend_alpha;
-
-	return !has_alpha || (uses_depth_prepass_alpha && !(depth_draw == DEPTH_DRAW_DISABLED || depth_test != DEPTH_TEST_ENABLED));
+	// What the shadow passes draw: the surfaces _geometry_instance_add_surface_with_material() gives FLAG_PASS_SHADOW.
+	return !uses_alpha_pass() || uses_depth_in_alpha_pass();
 }
 
 RenderingServerTypes::ShaderNativeSourceCode SceneShaderForwardClustered::ShaderData::get_native_source_code() const {
@@ -606,6 +605,8 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 				return SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_MOTION + (p_ubershader ? 1 : 0);
 			}
 			return p_ubershader ? SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS_UBERSHADER : SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS;
+		case PIPELINE_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS:
+			return ((p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS) ? SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS_MOTION : SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS) + (p_ubershader ? 1 : 0);
 		default: {
 			DEV_ASSERT(false && "Unknown pipeline version.");
 			return 0;
@@ -620,6 +621,18 @@ uint16_t SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(Pipeli
 	// Page draws also cover the omni lights' dual paraboloid halves and multiview (XR) passes.
 	if (p_pipeline_version == PIPELINE_VERSION_DEPTH_PASS_DP) {
 		return SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP;
+	}
+	// A prepass that writes triangle IDs or motion vectors (one view only).
+	if (p_pipeline_version != PIPELINE_VERSION_COLOR_PASS) {
+		const bool ids = p_pipeline_version == PIPELINE_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS || p_pipeline_version == PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS;
+		const bool motion = p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
+		if (ids || motion) {
+			const bool normals = p_pipeline_version == PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS || p_pipeline_version == PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS;
+			if (!ids && !normals && p_pipeline_version != PIPELINE_VERSION_DEPTH_PASS) {
+				return 0;
+			}
+			return SHADER_VERSION_MESH_PAGES_PREPASS + (ids ? (motion ? 4 : 0) : 2) + (normals ? 1 : 0);
+		}
 	}
 	PipelineVersion base = p_pipeline_version;
 	uint32_t flags = p_color_pass_flags;
@@ -651,9 +664,22 @@ uint16_t SceneShaderForwardClustered::ShaderData::get_mesh_shader_version(Pipeli
 	return version - SHADER_VERSION_MESH_DEPTH_PASS + (multiview ? SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS : SHADER_VERSION_MESH_PAGES_DEPTH_PASS);
 }
 
+SceneShaderForwardClustered::ShaderGroup SceneShaderForwardClustered::ShaderData::get_mesh_shader_group(uint16_t p_mesh_shader_version) {
+	if (p_mesh_shader_version < SHADER_VERSION_MESH_PAGES_DEPTH_PASS) {
+		return SHADER_GROUP_MESH;
+	}
+	if (p_mesh_shader_version < SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS) {
+		return SHADER_GROUP_MESH_PAGES;
+	}
+	if (p_mesh_shader_version < SHADER_VERSION_MESH_PAGES_PREPASS) {
+		return SHADER_GROUP_MESH_PAGES_MULTIVIEW;
+	}
+	return ShaderGroup(SHADER_GROUP_MESH_PAGES_IDS + (p_mesh_shader_version - SHADER_VERSION_MESH_PAGES_PREPASS) / 2);
+}
+
 uint16_t SceneShaderForwardClustered::ShaderData::_get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags) {
 	if (p_pipeline_version != PIPELINE_VERSION_COLOR_PASS && (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS)) {
-		// A prepass that writes motion vectors (PR 441 step 3h) has no mesh-shader variant: vertex path.
+		// A prepass that writes motion vectors (PR 441 step 3h) has no meshlet variant (its pages do): vertex path.
 		return 0;
 	}
 	switch (p_pipeline_version) {
@@ -771,6 +797,10 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 		depth_stencil_state.enable_stencil = true;
 		depth_stencil_state.front_op = op;
 		depth_stencil_state.back_op = op;
+	}
+
+	if (p_pipeline_key.color_split == COLOR_SPLIT_NONE && (p_pipeline_key.version == PIPELINE_VERSION_DEPTH_PASS || p_pipeline_key.version == PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS || p_pipeline_key.version == PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS || p_pipeline_key.version == PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI)) {
+		RendererRD::ScreenSpaceShadows::mark_thin_caster(p_pipeline_key.framebuffer_format_id, thin_shadow_caster, depth_stencil_state);
 	}
 
 	const bool depth_pre_pass_enabled = SceneShaderForwardClustered::singleton->depth_prepass_enabled;
@@ -899,6 +929,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 		// Prepass with motion vectors (step 3h): the velocity attachment after the version's own outputs.
 		switch (p_pipeline_key.version) {
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS:
+			case PIPELINE_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS:
 				blend_state = RD::PipelineColorBlendState::create_disabled(2);
 				break;
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS:
@@ -917,6 +948,9 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VISIBILITY_IDS:
 				// A second attachment holds triangle IDs (docs/ideas/visibility-buffer.md).
 				blend_state = RD::PipelineColorBlendState::create_disabled(2);
+				break;
+			case PIPELINE_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS:
+				blend_state = RD::PipelineColorBlendState::create_disabled(1);
 				break;
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI:
 			case PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW:
@@ -987,7 +1021,7 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 	}();
 	const int64_t pl_ms = int64_t(OS::get_singleton()->get_ticks_msec() - pl_t0);
 	if (slow_pipe_ms >= 0 && pl_ms > slow_pipe_ms) {
-		static const char *version_names[PIPELINE_VERSION_MAX] = { "depth", "depth_dp", "depth_normal_roughness", "depth_normal_roughness_voxel_gi", "depth_material", "depth_sdf", "depth_multiview", "depth_normal_roughness_multiview", "depth_normal_roughness_voxel_gi_multiview", "color", "rt_capture" };
+		static const char *version_names[PIPELINE_VERSION_MAX] = { "depth", "depth_dp", "depth_normal_roughness", "depth_normal_roughness_voxel_gi", "depth_material", "depth_sdf", "depth_multiview", "depth_normal_roughness_multiview", "depth_normal_roughness_voxel_gi_multiview", "color", "rt_capture", "depth_normal_roughness_visibility_ids", "depth_visibility_ids" };
 		const int v = int(p_pipeline_key.version);
 		print_line(vformat("SLOW PIPELINE %d ms: %s pass, color flags %d, ubershader %d, shader '%s' (%d chars) '%s'", pl_ms, v >= 0 && v < PIPELINE_VERSION_MAX && version_names[v] ? version_names[v] : "?", int(p_pipeline_key.color_pass_flags), int(p_pipeline_key.ubershader), path.is_empty() ? String("<generated>") : path, code.length(), code.substr(0, 120).replace("\n", " ").replace("\t", " ")));
 	}
@@ -1082,7 +1116,9 @@ SceneShaderForwardClustered::ShaderData::~ShaderData() {
 		MutexLock lock(SceneShaderForwardClustered::singleton_mutex);
 		shader_list_element.remove_from_list();
 	}
-	SceneShaderForwardClustered::singleton->instance_state_pass.free_program(instance_state);
+	if (SceneShaderForwardClustered::singleton) {
+		SceneShaderForwardClustered::singleton->instance_state_pass.free_program(instance_state);
+	}
 	_free_visibility_resolve();
 	_free_compute_raster();
 
@@ -1634,6 +1670,14 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 				shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_PREPASS_MOTION, String("\n#define UBERSHADER\n") + modes[m], false));
 			}
 		}
+		// SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS and SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS_MOTION, each then its ubershader.
+		DEV_ASSERT(shader_versions.size() == SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS);
+		for (int m = 0; m < 2; m++) {
+			const ShaderGroup group = m ? SHADER_GROUP_DEPTH_VISIBILITY_IDS_MOTION : SHADER_GROUP_DEPTH_VISIBILITY_IDS;
+			const String mode = String("\n#define MODE_RENDER_DEPTH\n#define MODE_VISIBILITY_IDS\n") + (m ? "#define MOTION_VECTORS\n#define MOTION_VECTOR_LOCATION 1\n" : "");
+			shader_versions.push_back(ShaderRD::VariantDefine(group, mode, false));
+			shader_versions.push_back(ShaderRD::VariantDefine(group, "\n#define UBERSHADER\n" + mode, false));
+		}
 		// SHADER_VERSION_MESH_DEPTH_PASS to SHADER_VERSION_MESH_MAX.
 		const String mesh_define = "\n#define USE_MESH_SHADING\n";
 		shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH, mesh_define + "#define MODE_RENDER_DEPTH\n", false));
@@ -1663,6 +1707,18 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH_PAGES_MULTIVIEW, text, false));
 		}
 		DEV_ASSERT(shader_versions.size() == SHADER_VERSION_MESH_PAGES_MAX);
+		// SHADER_VERSION_MESH_PAGES_PREPASS to SHADER_VERSION_MESH_PAGES_PREPASS_MAX.
+		for (int i = 0; i < 6; i++) {
+			const bool normals = i & 1;
+			const bool ids = i / 2 != 1;
+			const bool motion = i / 2 != 0;
+			String text = mesh_define + "#define MODE_RENDER_DEPTH\n#define MESH_PAGES\n";
+			text += normals ? "#define MODE_RENDER_NORMAL_ROUGHNESS\n" : "";
+			text += ids ? "#define MODE_VISIBILITY_IDS\n" : "";
+			text += motion ? "#define MOTION_VECTORS\n#define MOTION_VECTOR_LOCATION " + itos(int(normals) + int(ids)) + "\n" : String();
+			shader_versions.push_back(ShaderRD::VariantDefine(SHADER_GROUP_MESH_PAGES_IDS + i / 2, text, false));
+		}
+		DEV_ASSERT(shader_versions.size() == SHADER_VERSION_MESH_PAGES_PREPASS_MAX);
 
 		Vector<uint64_t> dynamic_buffers;
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
@@ -1689,6 +1745,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			for (int m = 0; m < 3; m++) {
 				shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_MOTION + m * 2 + 1, false);
 			}
+			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS + 1, false);
+			shader.set_variant_enabled(SHADER_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS_MOTION + 1, false);
 		}
 
 		if (RendererCompositorRD::get_singleton()->is_xr_enabled()) {
@@ -1853,6 +1911,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["sun_direction"] = "sun_direction";
 		actions.renames["relief_sun_direction"] = "relief_sun_direction";
 		actions.renames["SUN_SHADOW"] = "sun_shadow";
+		actions.renames["GROUND_BOUNCE"] = "ground_bounce";
+		actions.renames["GROUND_SUN"] = "ground_sun";
+		actions.renames["SKY_VISIBILITY"] = "sky_visibility";
 		actions.renames["POSITIONAL_SHADOW_OFFSET"] = "positional_shadow_offset";
 
 		actions.renames["NODE_POSITION_WORLD"] = "read_model_matrix[3].xyz";
@@ -1893,6 +1954,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["ANISOTROPY_FLOW"] = "@ANISOTROPY";
 		actions.usage_defines["AO"] = "#define AO_USED\n";
 		actions.usage_defines["AO_LIGHT_AFFECT"] = "#define AO_USED\n";
+		actions.usage_defines["GROUND_BOUNCE"] = "#define GROUND_BOUNCE_USED\n";
+		actions.usage_defines["GROUND_SUN"] = "@GROUND_BOUNCE";
+		actions.usage_defines["SKY_VISIBILITY"] = "@GROUND_BOUNCE";
 		actions.usage_defines["UV"] = "#define UV_USED\n";
 		actions.usage_defines["STREAMING_UV"] = "#define STREAMING_UV_USED\n";
 		actions.usage_defines["PAGE_FEEDBACK"] = "#define PAGE_FEEDBACK_USED\n";
@@ -1955,6 +2019,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.render_mode_defines["cull_front"] = "#define DO_SIDE_CHECK\n";
 		actions.render_mode_defines["cull_disabled"] = "#define DO_SIDE_CHECK\n";
 		actions.render_mode_defines["particle_trails"] = "#define USE_PARTICLE_TRAILS\n";
+		actions.render_mode_defines["thin_shadow_caster"] = "#define THIN_SHADOW_CASTER\n";
 		actions.render_mode_defines["depth_prepass_alpha"] = "#define USE_OPAQUE_PREPASS\n";
 
 		actions.render_mode_defines["depth_draw_never"] = "#define DEPTH_DRAW_NEVER_USED\n";
@@ -1982,6 +2047,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.render_mode_defines["specular_toon"] = "#define SPECULAR_TOON\n";
 		actions.render_mode_defines["specular_disabled"] = "#define SPECULAR_DISABLED\n";
 		actions.render_mode_defines["shadows_disabled"] = "#define SHADOWS_DISABLED\n";
+		actions.render_mode_defines["screen_space_shadows_disabled"] = "#define SCREEN_SPACE_SHADOWS_DISABLED\n";
 		actions.render_mode_defines["ambient_light_disabled"] = "#define AMBIENT_LIGHT_DISABLED\n";
 		actions.render_mode_defines["shadow_to_opacity"] = "#define USE_SHADOW_TO_OPACITY\n";
 		actions.render_mode_defines["unshaded"] = "#define MODE_UNSHADED\n";
@@ -2105,7 +2171,11 @@ void fragment() {
 	}
 
 	{
-		default_vec4_xform_buffer = RD::get_singleton()->storage_buffer_create(256);
+		BitField<RD::BufferCreationBits> xform_flags = 0;
+		if (RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS)) {
+			xform_flags.set_flag(RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT); // Captures without records name it.
+		}
+		default_vec4_xform_buffer = RD::get_singleton()->storage_buffer_create(256, Span<uint8_t>(), 0, xform_flags);
 		default_material_feedback_buffer = RD::get_singleton()->storage_buffer_create(256);
 		depth_prepass_material_feedback_buffer = RD::get_singleton()->storage_buffer_create(256);
 		Vector<RD::Uniform> uniforms;
@@ -2176,6 +2246,13 @@ void SceneShaderForwardClustered::enable_oit_shader_group(bool p_needs_multiview
 
 void SceneShaderForwardClustered::enable_visibility_ids_shader_group() {
 	shader.enable_group(SHADER_GROUP_VISIBILITY_IDS);
+}
+
+void SceneShaderForwardClustered::enable_depth_visibility_ids_shader_group(bool p_motion) {
+	shader.enable_group(SHADER_GROUP_DEPTH_VISIBILITY_IDS);
+	if (p_motion) {
+		shader.enable_group(SHADER_GROUP_DEPTH_VISIBILITY_IDS_MOTION);
+	}
 }
 
 void SceneShaderForwardClustered::enable_prepass_motion_shader_group() {

@@ -68,7 +68,10 @@ template <typename TKey, typename TValue,
 		typename Allocator = DefaultTypedAllocator<HashMapElement<TKey, TValue>>>
 class HashMap : private Allocator {
 public:
-	static constexpr uint32_t MIN_CAPACITY_INDEX = 2; // Use a prime.
+	static constexpr uint32_t MIN_CAPACITY_INDEX = 0; // Use a prime.
+	// Most maps hold one to three elements (an object's metadata, a signal's connections, an instance's dependencies), so the
+	// first table is small. One that outgrows it goes straight to this size.
+	static constexpr uint32_t GROWN_CAPACITY_INDEX = 2;
 	static constexpr float MAX_OCCUPANCY = 0.75;
 	static constexpr uint32_t EMPTY_HASH = 0;
 	using KV = KeyValue<TKey, TValue>; // Type alias for easier access to KeyValue.
@@ -229,7 +232,7 @@ private:
 
 		if (_size + 1 > MAX_OCCUPANCY * capacity) {
 			ERR_FAIL_COND_V_MSG(_capacity_idx + 1 == HASH_TABLE_SIZE_MAX, nullptr, "Hash table maximum capacity reached, aborting insertion.");
-			_resize_and_rehash(_capacity_idx + 1);
+			_resize_and_rehash(MAX(_capacity_idx + 1, (uint32_t)GROWN_CAPACITY_INDEX));
 		}
 
 		HashMapElement<TKey, TValue> *elem = Allocator::new_allocation(HashMapElement<TKey, TValue>(p_key, p_value));

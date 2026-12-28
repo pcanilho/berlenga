@@ -90,6 +90,21 @@ if (rt_keep_address != 0ul) {
 	rt_keep_0 = uvec4(rt_kept.v[0], rt_kept.v[1], rt_kept.v[2], rt_kept.v[3]);
 	rt_keep_1 = uvec4(rt_kept.v[4], rt_kept.v[5], rt_kept.v[6], rt_kept.v[7]);
 	rt_keep_2 = uvec4(rt_kept.v[8], rt_kept.v[9], rt_kept.v[10], rt_kept.v[11]);
+} else if (!rt_in_any_hit && (rt_geom.flags & FLAG_CAPTURED) == 0u) {
+	// A plant on its tetrahedral cage, or a mesh part that sways with it: what vertex() kept at the cage's corners, next to
+	// the plant's motion (plant_poses.glsl). Its entry names the pose as -2 - pose, or, for a tet, the cage record table.
+	int rt_keep_pose = -2 - motion_indices[rt_geometry_idx];
+	uint rt_pose_row = uint(RT_INSTANCE_ID) - rt_cage_records.z;
+	if (rt_keep_pose < 0 && rt_rest_tiles.z != 0u && uint(RT_INSTANCE_ID) >= rt_cage_records.z) {
+		uint64_t rt_pose_table = uint64_t(rt_cage_records.y) << 32ul | uint64_t(rt_cage_records.x);
+		rt_keep_pose = int(Uint32Buffer(rt_pose_table + (uint64_t(rt_rest_tiles.z) + uint64_t(rt_pose_row)) * 4ul).v[0]) - 1;
+	}
+	if (rt_keep_pose >= 0) {
+		InstanceMotionData rt_kept_pose = motion_transforms[motion_transforms.length() - 2 - 2 * rt_keep_pose];
+		rt_keep_0 = floatBitsToUint(vec4(rt_kept_pose.prev_xform[0], rt_kept_pose.prev_xform[1], rt_kept_pose.prev_xform[2], rt_kept_pose.prev_xform[3]));
+		rt_keep_1 = floatBitsToUint(vec4(rt_kept_pose.prev_xform[4], rt_kept_pose.prev_xform[5], rt_kept_pose.prev_xform[6], rt_kept_pose.prev_xform[7]));
+		rt_keep_2 = floatBitsToUint(vec4(rt_kept_pose.prev_xform[8], rt_kept_pose.prev_xform[9], rt_kept_pose.prev_xform[10], rt_kept_pose.prev_xform[11]));
+	}
 }
 #endif
 // ASSEMBLY_CUSTOM as raster gives it: a mesh part's owner record's (FLAG_ASSEMBLY), else the MultiMesh record's own.
@@ -110,7 +125,7 @@ if ((rt_geom.flags & FLAG_ASSEMBLY) != 0u) {
 }
 #ifdef RT_USES_INSTANCE_CUSTOM
 instance_custom = fetch_instance_custom(rt_geom, rt_instance_record);
-assembly_custom = fetch_instance_custom(rt_geom_owner, rt_owner_record);
+assembly_custom = (rt_geom.flags & FLAG_SINGLE_OWNER) != 0u ? vec4(0.0) : fetch_instance_custom(rt_geom_owner, rt_owner_record);
 #endif
 read_model_matrix = mat4(RT_OBJECT_TO_WORLD) * rt_rest_shape_inverse;
 // Matches the rasterizer's uniform-scale case; instance scale flags that would
@@ -195,6 +210,8 @@ mat3 rt_node_modelview_normal_matrix = rt_modelview_normal_matrix;
 vec3 rt_node_normal = normal;
 vec3 rt_node_tangent = tangent;
 vec3 rt_node_binormal = binormal;
+mat4 rt_node_model_matrix = read_model_matrix;
+mat3 rt_node_model_normal_matrix = model_normal_matrix;
 if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 	// A part's copy: its part record (in the owner record when the copy holds that too); else the copy's record.
 	rt_ixf = (rt_geom.flags & FLAG_ASSEMBLY) != 0u ? fetch_record_transform(rt_geom, rt_instance_record) : fetch_instance_transform(rt_geom, uint(RT_HIT_PRIMITIVE_ID));
@@ -202,8 +219,15 @@ if ((rt_geom.flags & FLAG_INSTANCE_XFORM) != 0u) {
 	rt_ixf[0].xyz *= rt_part_scale;
 	rt_ixf[1].xyz *= rt_part_scale;
 	rt_ixf[2].xyz *= rt_part_scale;
-	assembly_part_matrix = rt_ixf;
+	if ((rt_geom.flags & (FLAG_ASSEMBLY | FLAG_SINGLE_OWNER)) != 0u) {
+		assembly_part_matrix = rt_ixf;
+	} else {
+		assembly_matrix = read_model_matrix * rt_ixf; // A copy that is no part: its own, as in raster.
+	}
 	rt_ixf = rt_assembly_owner * rt_ixf;
+	if (determinant(mat3(rt_ixf)) == 0.0) {
+		rt_ixf = mat4(1.0); // A copy scaled flat has no way back: vertex() runs in the node's space.
+	}
 	rt_ixf_inv3 = inverse(mat3(rt_ixf));
 	vertex = rt_ixf_inv3 * (vertex - rt_ixf[3].xyz);
 	// Normals by the inverse transpose of the instance's 3x3 (its own normal matrix), inverted.
@@ -269,6 +293,10 @@ if (rt_captured) {
 
 // Run vertex shader (computes varyings, may modify built-ins).
 /* RT_CUSTOM_VERTEX_CALL */
+
+// fragment() has the node's own MODEL_MATRIX, as in raster: only vertex() sees a merged copy's.
+read_model_matrix = rt_node_model_matrix;
+model_normal_matrix = rt_node_model_normal_matrix;
 
 if (rt_captured) {
 	vertex = rt_captured_vertex;

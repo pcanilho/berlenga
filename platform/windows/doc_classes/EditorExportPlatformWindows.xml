@@ -99,7 +99,7 @@
 			If [code]true[/code], a console wrapper executable is exported alongside the main executable, which allows running the project with enabled console output.
 		</member>
 		<member name="shader_baker/enabled" type="bool" setter="" getter="">
-			If [code]true[/code], shaders will be compiled and embedded in the application. This option is only supported when using the Forward+ and Mobile renderers.
+			If [code]true[/code] (the default), shaders are compiled and embedded in the application, which shortens its first launch on every device. This option is only supported when using the Forward+ and Mobile renderers. The editor that exports must run the target's renderer (see [code]--rendering-method[/code]) and not [code]--headless[/code]; the export warns when it doesn't.
 			[b]Note:[/b] When exporting as a dedicated server, the shader baker is always disabled since no rendering is performed.
 		</member>
 		<member name="ssh_remote_deploy/cleanup_script" type="String" setter="" getter="">

@@ -24,6 +24,7 @@
 #include "core/os/mutex.h"
 
 #include "core/templates/hash_set.h"
+#include "core/templates/safe_refcount.h"
 #include "climate_recipe.h"
 
 #include "core/templates/local_vector.h"
@@ -551,7 +552,22 @@ private:
 	LocalVector<uint8_t> sky_horizon; // TerrainSky::DIRECTIONS per node
 	LocalVector<float> sky_sh; // 9 per node: the seen sky's harmonics over the whole sky's first
 	float sky_full[9] = { 1, 0, 0, 0, 0, 0, 0, 0, 0 }; // the whole sky's harmonics over its first
+	float sky_below = 0.0f; // the mean light of the sky's lower half, over the same
 	Ref<Texture2DArray> sky_texture; // three layers of RGBA half: harmonics 0-3, 4-7, 8
+	// The level ground's albedo (WorldGroundColorProvider) over the sky grid's rectangle: the light the ground reflects
+	// (docs/ideas/terrain-material.md, "Light from the ground"). Filled a slice a frame once a provider answers, and again
+	// when its colours change.
+	static constexpr int GROUND_ALBEDO_SIDE = 257; // texels a side at most
+	static constexpr int GROUND_ALBEDO_FIRST = 4096; // texels a frame while the world comes in (about 10 us each on one thread)
+	static constexpr int GROUND_ALBEDO_SLICE = 512; // and later, when its colours change
+	Ref<ImageTexture> ground_albedo_texture;
+	LocalVector<Color> ground_albedo; // being filled
+	int ground_albedo_done = 0; // texels of it
+	Vector2i ground_albedo_size;
+	uint32_t ground_albedo_version = 0; // WorldContracts::get_ground_color_version() of the last fill
+	double ground_albedo_wait = 0.0;
+	static void _ground_albedo_node(void *p_self, uint32_t p_index);
+	void _ground_albedo_poll(double p_delta);
 	double last_sky_msec = 0.0;
 	double last_sky_light_msec = 0.0;
 	// Large worlds (docs/ideas/steep-ranges.md, "Sky occlusion near the camera"): when the whole world at sky_cell
@@ -927,11 +943,37 @@ public:
 	// the ground and the hole list, so all of those go in too.
 	template <typename F>
 	void hash_result(const F &p_add) const {
+		_hash_place(p_add);
+		_hash_layers(p_add);
+		// Nests: their ground is read through this one's.
+		for (const TerrainGenerator3D *nest : nest_list) {
+			const real_t w = nest->nest_w_world;
+			p_add(&w, sizeof(w));
+			nest->hash_result(p_add);
+		}
+	}
+	// The same as a short name: the layers, some hundred MB in a large world (over a second), are gone through once after
+	// each change (generate(), touch-ups, holes, a cleared result) and the name kept. For keys made while the world runs.
+	// Any thread, outside a change (between the signals changing and generated).
+	String get_result_key() const;
+
+private:
+	mutable Mutex result_key_mutex;
+	mutable String result_key; // The layers' alone.
+	mutable uint32_t result_key_for = 0; // The serial it was worked out at.
+	SafeNumeric<uint32_t> result_serial{ 1 }; // Counts changes of the layers.
+	void _result_changed() { result_serial.increment(); }
+
+	template <typename F>
+	void _hash_place(const F &p_add) const {
 		const int32_t dims[] = { nx, ny, tile_lazy ? 1 : 0 }; // on-demand droplet tiles: far reads lack their cut
 		p_add(dims, sizeof(dims));
 		const Rect2 rr = get_result_rect();
 		const double place[] = { double(rr.position.x), double(rr.position.y), double(rr.size.x), double(rr.size.y), double(cell_size) };
 		p_add(place, sizeof(place));
+	}
+	template <typename F>
+	void _hash_layers(const F &p_add) const {
 		auto grid = [&](const auto &p_v) {
 			const uint64_t n = p_v.size();
 			p_add(&n, sizeof(n));
@@ -984,12 +1026,6 @@ public:
 		for (const Hole &h : holes) {
 			p_add(&h.box, sizeof(h.box));
 		}
-		// Nests: their ground is read through this one's.
-		for (const TerrainGenerator3D *nest : nest_list) {
-			const real_t w = nest->nest_w_world;
-			p_add(&w, sizeof(w));
-			nest->hash_result(p_add);
-		}
 		// The sculpt layers' painted maps, finer than the grids (get_height reads them).
 		for (const SculptFine &f : sculpt_fine) {
 			const real_t v[] = { f.rect.position.x, f.rect.position.y, f.rect.size.x, f.rect.size.y, f.scale };
@@ -1003,6 +1039,7 @@ public:
 		}
 	}
 
+public:
 	void set_size(const Vector2 &p_size);
 	Vector2 get_size() const { return size; }
 	void set_cell_size(real_t p_size);

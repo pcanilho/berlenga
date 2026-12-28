@@ -226,6 +226,8 @@ private:
 		RDG::ResourceTracker *draw_tracker = nullptr;
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
+		int32_t contents_worker_index = -1; // As transfer_worker_index, but kept when a frame uses the buffer. -1: made empty.
+		bool is_range = false; // A part of another buffer, whose memory it uses (index_buffer_create_range()).
 		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 		CreationSite creation_site; // Stands in for the name in that log until there is one.
 	};
@@ -261,6 +263,23 @@ private:
 		uint32_t landed_size = 0; // Bytes of it that have landed.
 	};
 	Vector<uint8_t> download_landed;
+
+	// The arrays large asynchronous downloads landed in, for the next ones of the same size. A callback may keep the array
+	// it was given; it is written again only once nobody else holds it, so a reader that swaps its last download for each new
+	// one goes round two arrays instead of taking and giving back megabytes at every download.
+	struct DownloadArrays {
+		struct Kept {
+			Vector<uint8_t> data;
+			uint64_t frame = 0;
+		};
+		LocalVector<Kept> kept;
+
+		// An array of p_size bytes with anything in it.
+		Vector<uint8_t> take(uint32_t p_size);
+		void give(const Vector<uint8_t> &p_data, uint64_t p_frame);
+		void trim(uint64_t p_frame);
+	};
+	DownloadArrays download_arrays;
 
 public:
 	struct BufferUpdateRange {
@@ -510,6 +529,18 @@ public:
 		Vector<uint8_t> landed; // As in BufferGetDataRequest, each region in its place.
 	};
 
+	// A callback may ask for the next download. The lists it would go into are being read out then, and the frame's commands
+	// may not have begun, so it is recorded once they have.
+	struct DownloadAskedLanding {
+		RID rid;
+		Callable callback;
+		uint32_t offset_or_layer = 0;
+		uint32_t size = 0;
+		bool texture = false;
+	};
+	LocalVector<DownloadAskedLanding> downloads_asked_landing;
+	bool downloads_landing = false;
+
 public:
 	struct TextureView {
 		DataFormat format_override = DATA_FORMAT_MAX; // // Means, use same as format.
@@ -574,6 +605,7 @@ private:
 	VRSMethod vrs_method = VRS_METHOD_NONE;
 	DataFormat vrs_format = DATA_FORMAT_MAX;
 	Size2i vrs_texel_size;
+	bool vrs_attachment_drawable = true; // Berlenga: see vrs_is_attachment_drawable().
 	Size2i vrs_max_fragment_size = Size2i(1, 1); // Berlenga: the coarsest fragment the rate attachment can ask for.
 
 	static RDG::ResourceUsage _vrs_usage_from_method(VRSMethod p_method);
@@ -585,6 +617,7 @@ public:
 	VRSMethod vrs_get_method() const;
 	DataFormat vrs_get_format() const;
 	Size2i vrs_get_texel_size() const;
+	bool vrs_is_attachment_drawable() const { return vrs_attachment_drawable; } // Berlenga: the rate image can also be a color attachment (not on Direct3D 12).
 	Size2i vrs_get_max_fragment_size() const { return vrs_max_fragment_size; }
 
 	/*********************/
@@ -784,6 +817,7 @@ public:
 	TextureSamples framebuffer_format_get_texture_samples(FramebufferFormatID p_format, uint32_t p_pass = 0);
 	// The pass's color attachments (blend states must cover them).
 	uint32_t framebuffer_format_get_color_attachment_count(FramebufferFormatID p_format, uint32_t p_pass = 0);
+	bool framebuffer_format_has_stencil(FramebufferFormatID p_format, uint32_t p_pass = 0);
 
 	RID framebuffer_create(const Vector<RID> &p_texture_attachments, FramebufferFormatID p_format_check = INVALID_ID, uint32_t p_view_count = 1);
 	RID framebuffer_create_multipass(const Vector<RID> &p_texture_attachments, const Vector<FramebufferPass> &p_passes, FramebufferFormatID p_format_check = INVALID_ID, uint32_t p_view_count = 1);
@@ -959,6 +993,10 @@ public:
 	RID vertex_array_create(uint32_t p_vertex_count, VertexFormatID p_vertex_format, const Vector<RID> &p_src_buffers, const Vector<uint64_t> &p_offsets = Vector<uint64_t>());
 
 	RID index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, Span<uint8_t> p_data = {}, bool p_use_restart_indices = false, BitField<BufferCreationBits> p_creation_bits = 0, CreationSite p_site = CreationSite::current());
+	// A part of an immutable index buffer as an index buffer of its own, in the same memory: draws can take the whole and
+	// everything else the part. p_first_index is at a multiple of BUFFER_RANGE_ALIGNMENT bytes. Freed before p_index_buffer,
+	// or with it. Updating a part does not hold back draws from the whole. Only with SUPPORTS_BUFFER_RANGES.
+	RID index_buffer_create_range(RID p_index_buffer, uint32_t p_first_index, uint32_t p_index_count, CreationSite p_site = CreationSite::current());
 	RID _index_buffer_create(uint32_t p_index_count, IndexBufferFormat p_format, const Vector<uint8_t> &p_data, bool p_use_restart_indices = false, BitField<BufferCreationBits> p_creation_bits = 0) {
 		return index_buffer_create(p_index_count, p_format, p_data, p_use_restart_indices, p_creation_bits, CreationSite::script());
 	}
@@ -1029,6 +1067,8 @@ private:
 		uint32_t layout_hash = 0;
 		BitField<RDD::PipelineStageBits> stage_bits = {};
 		Vector<uint32_t> set_formats;
+		Vector<uint64_t> pre_raster_bindings; // Of each set, a bit for each binding the vertex work names. The last bit: 63 and up.
+		uint32_t largest_stage_size = 0; // Bytes of the code handed to the driver.
 	};
 
 	String _shader_uniform_debug(RID p_shader, int p_set = -1);
@@ -1248,6 +1288,7 @@ private:
 		LocalVector<AttachableTexture> attachable_textures; // Used for validation.
 		Vector<RDG::ResourceTracker *> draw_trackers;
 		Vector<RDG::ResourceUsage> draw_trackers_usage;
+		LocalVector<uint32_t> draw_trackers_binding; // Shorter than the trackers when some came later: those count as read by any stage.
 		HashMap<RID, RDG::ResourceUsage> untracked_usage;
 		LocalVector<SharedTexture> shared_textures_to_update;
 		LocalVector<RID> pending_clear_textures;
@@ -1315,6 +1356,7 @@ private:
 		RDD::ShaderID shader_driver_id;
 		uint32_t shader_layout_hash = 0;
 		Vector<uint32_t> set_formats;
+		Vector<uint64_t> pre_raster_bindings;
 		RDD::PipelineID driver_id;
 		BitField<RDD::PipelineStageBits> stage_bits = {};
 		uint32_t push_constant_size = 0;
@@ -1337,6 +1379,7 @@ private:
 		RDD::ShaderID shader_driver_id;
 		uint32_t shader_layout_hash = 0;
 		Vector<uint32_t> set_formats;
+		Vector<uint64_t> pre_raster_bindings;
 		RDD::PipelineID driver_id;
 		uint32_t push_constant_size = 0;
 		uint32_t local_group_size[3] = { 0, 0, 0 };
@@ -1999,6 +2042,8 @@ private:
 			RDD::UniformSetID uniform_set_driver_id;
 			RID uniform_set;
 			bool bound = false;
+			uint64_t pre_raster_bindings = 0; // What the pipeline's vertex work reads of it,
+			uint64_t pre_raster_tracked = 0; // and what the draw graph knows of since it was bound.
 		};
 
 		struct State {
@@ -2059,6 +2104,7 @@ private:
 	void _draw_list_start(const Rect2i &p_viewport);
 	void _draw_list_end(Rect2i *r_last_viewport = nullptr);
 	bool _draw_list_prepare_mesh_tasks();
+	void _draw_list_track_uniform_set(uint32_t p_index, const UniformSet *p_uniform_set);
 
 public:
 	enum DrawFlags {
@@ -2112,6 +2158,9 @@ public:
 	void draw_list_set_line_width(DrawListID p_list, float p_width);
 	void draw_list_set_push_constant(DrawListID p_list, const void *p_data, uint32_t p_data_size);
 
+	// A storage buffer the draws reach by device address rather than through a uniform set: declared so the frame graph
+	// orders them after its writes. Counts as a read in the vertex stage (before rasterization), not in the fragment stage alone.
+	void draw_list_add_buffer_read(DrawListID p_list, RID p_buffer);
 	void draw_list_draw(DrawListID p_list, bool p_use_indices, uint32_t p_instances = 1, uint32_t p_procedural_vertices = 0);
 	void draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset = 0, uint32_t p_draw_count = 1, uint32_t p_stride = 0);
 	// Indexed indirect draws, as many as the uint32 at p_count_offset in the same buffer says (at most p_max_draw_count).
@@ -2299,13 +2348,27 @@ private:
 	// the write side. GPU devices take neither.
 	RWLock cpu_device_pipeline_compile_lock;
 	bool _cpu_device_serializes_pipelines() const { return device.type == RenderingContextDriver::DEVICE_TYPE_CPU; }
+	// On a phone one big pipeline compiles at a time. A compiler that unrolls a long shader keeps up to gigabytes in blocks of
+	// a few kilobytes, and several at once end the app: by the memory, or before that by the 65,530 maps Linux gives a process
+	// (Android's allocator maps such blocks one by one once their size class is full). Unreal's documentation counts up
+	// to 2 GB for each thread that compiles and advises fewer threads ("PSO Precaching").
+	static constexpr uint32_t BIG_SHADER_STAGE_SIZE = 96 * 1024;
+	BinaryMutex big_pipeline_mutex;
+	bool big_pipelines_one_at_a_time = false;
+	class BigPipelineLock {
+		BinaryMutex *mutex = nullptr;
+
+	public:
+		BigPipelineLock(RenderingDevice *p_device, const Shader *p_shader);
+		~BigPipelineLock();
+	};
 	ConditionVariable transfer_worker_pool_condition;
 
 	TransferWorker *_acquire_transfer_worker(uint32_t p_transfer_size, uint32_t p_required_align, uint32_t &r_staging_offset);
 	void _release_transfer_worker(TransferWorker *p_transfer_worker);
 	void _end_transfer_worker(TransferWorker *p_transfer_worker);
 	void _submit_transfer_worker(TransferWorker *p_transfer_worker, VectorView<RDD::SemaphoreID> p_signal_semaphores = VectorView<RDD::SemaphoreID>());
-	void _wait_for_transfer_worker(TransferWorker *p_transfer_worker);
+	void _wait_for_transfer_worker(TransferWorker *p_transfer_worker, const char *p_reason = "transfer worker fence (resource upload)");
 	void _flush_barriers_for_transfer_worker(TransferWorker *p_transfer_worker);
 	void _check_transfer_worker_operation(uint32_t p_transfer_worker_index, uint64_t p_transfer_worker_operation);
 	void _check_transfer_worker_buffer(Buffer *p_buffer);
@@ -2315,6 +2378,11 @@ private:
 	void _submit_transfer_workers(RDD::CommandBufferID p_draw_command_buffer = RDD::CommandBufferID());
 	void _submit_transfer_barriers(RDD::CommandBufferID p_draw_command_buffer);
 	void _wait_for_transfer_workers();
+	struct BufferRead {
+		Buffer *buffer = nullptr;
+		RDD::BufferCopyRegion region;
+	};
+	bool _read_buffers_aside(const LocalVector<BufferRead> &p_reads, RDD::BufferID p_dst);
 	void _free_transfer_workers();
 
 	/***********************/
@@ -2579,6 +2647,7 @@ private:
 	bool async_builds_settings_follow = false; // rendering/rendering_device/async_compute_builds_beside_draws unless RD_ASYNC_BUILDS_BESIDE_DRAWS is set.
 	bool async_quiet_settings_follow = false; // rendering/rendering_device/async_compute_quiet_main_queue unless RD_ASYNC_QUIET is set.
 	bool engine_order_settings_follow = false; // rendering/rendering_device/engine_order unless RD_ENGINE_ORDER is set.
+	bool pass_overlap_settings_follow = false; // rendering/rendering_device/pass_overlap unless RD_PASS_OVERLAP is set.
 	bool frame_overlap_settings_follow = false; // rendering/rendering_device/async_compute_frame_overlap unless RD_FRAME_OVERLAP is set.
 	SafeFlag recording_settings_dirty;
 	void _on_project_settings_changed();

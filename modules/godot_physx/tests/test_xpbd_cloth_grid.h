@@ -112,6 +112,30 @@ TEST_CASE("[Modules][PhysX] A tear opens a few vertices a step") {
 	}
 }
 
+// A script that opens many rips in one tick pays for the folds once, in the step that follows, and a cut that meets no
+// cloth costs nothing.
+TEST_CASE("[Modules][PhysX] Many cuts in a tick work the folds out once") {
+	XPBDClothSolver solver;
+	solver.settings.bend_model = XPBDClothSolver::BEND_ISOMETRIC;
+	solver.settings.bend_rigidity = 1.0e-4f;
+	solver.build_grid(9, 9, Vector2(0.8, 0.8));
+	solver.reset(Transform3D());
+	const int built = solver.get_bend_builds();
+	const int indices = solver.get_indices().size();
+	for (int i = 0; i < 3; i++) {
+		const float x = -0.25f + 0.2f * i;
+		CHECK(solver.tear(Vector2(x, -1.0f), Vector2(x, 0.013f)) > 0);
+	}
+	CHECK((int)solver.get_indices().size() < indices);
+	CHECK(solver.get_bend_builds() == built);
+	const Vector3 gravity(0, -9.8f, 0);
+	solver.step(1.0f / 60.0f, gravity, Vector3());
+	CHECK(solver.get_bend_builds() == built + 1);
+	CHECK(solver.tear(Vector2(50, 50), Vector2(60, 60)) == 0);
+	solver.step(1.0f / 60.0f, gravity, Vector3());
+	CHECK(solver.get_bend_builds() == built + 1);
+}
+
 // A wet cloth carries its water's weight (refresh_masses after the density rises): the same wind blows it out less,
 // and its pins hold.
 TEST_CASE("[Modules][PhysX] Heavier cloth blows out less and keeps its pins") {

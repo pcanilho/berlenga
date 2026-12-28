@@ -9,10 +9,10 @@ spec:
   - {k: "Far objects", v: "`HLOD3D`"}
   - {k: "Quality", v: "`rendering/quality/level`"}
   - {k: "Editor", v: "Long builds show their progress"}
-hero:
-  img: "large-worlds-coast.jpg"
-  alt: "A coastal plain with trees and a river below a mountain ridge, the sea running to the horizon"
-  cap: "A generated coast: ridge, plain, river and sea in one world. Raster."
+open:
+  - {img: "large-worlds-coast.jpg", x: 50, alt: "A coastal plain below a mountain ridge, the sea running to the horizon"}
+  - {img: "weather-ground-mist.jpg", x: 40, alt: "Mountains above ground mist in low sun"}
+  - {img: "terrain-coast-guide.jpg", x: 50, alt: "A bay below a mountain range"}
 rows:
   - t: "Streamed ground"
     img: "landscape3d.jpg"
@@ -22,6 +22,7 @@ rows:
     links: [{t: "Open worlds", u: "features/open-worlds/#ground-lod-tree"}]
   - t: "Streamed plants and rock"
     img: "tall-meadow.jpg"
+    cut: true
     alt: "A meadow placed in cells round the camera"
     text: "Plants, grass and rocks are placed in cells round the camera on worker threads."
     set: "`VegetationField3D.streaming`"
@@ -34,6 +35,7 @@ rows:
     links: [{t: "Level design", u: "features/level-design/#sculpt-layers"}]
   - t: "Coasts and guides"
     img: "terrain-coast-guide.jpg"
+    cut: true
     alt: "A bay with beaches below a mountain range"
     text: "Draw a bay, a shore or an island; rivers run into it and beaches form where you set them."
     set: "`TerrainGuide3D`"

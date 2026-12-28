@@ -9,6 +9,11 @@ extends Node3D
 #   --face-grove  the camera looks at the grove, so the budget rests columns in view
 #   --budget=MB   rendering/pathtracing/vertex_capture_memory_budget_mb (default 0, automatic): a small one rests the
 #                 columns in view past the budget's distance too
+#   --triangles=N rendering/pathtracing/vertex_capture_triangle_budget (default: the engine's; 0 no limit): with --mode=rest
+#                 --near=1.5 --face-grove the nearest columns of the grove stay captured and the others take their cages.
+#                 --mode=full is the reference
+#   --tint        each column of the grove has a colour of its own, to see that a hit reads its own copy's record
+#   --walk=M      the camera walks M metres into the grove by the last frame, so the captured columns change on the way
 #   --mm=N        MultiMesh columns behind the camera (default 300)
 #   --loose=N     MeshInstance3D columns behind the camera (default 60)
 #   --spp=N       path tracing samples (default 1)
@@ -38,6 +43,10 @@ var wind := 7.0
 var near := 8.0
 var far := 20.0
 var fov := 75.0
+var triangles := -1
+var tint := false
+var walk := 0.0
+var cam: Camera3D
 
 
 func _init() -> void:
@@ -51,6 +60,9 @@ func _init() -> void:
 		elif a.begins_with("--clusters="): ProjectSettings.set_setting("rendering/pathtracing/cluster_acceleration_structures", a.substr(11) != "0")
 		elif a.begins_with("--budget="): budget_mb = int(a.substr(9))
 		elif a == "--face-grove": face_grove = true
+		elif a.begins_with("--triangles="): triangles = int(a.substr(12))
+		elif a == "--tint": tint = true
+		elif a.begins_with("--walk="): walk = float(a.substr(7))
 		elif a.begins_with("--plant="): plant = int(a.substr(8))
 		elif a.begins_with("--wind="): wind = float(a.substr(7))
 		elif a.begins_with("--near="): near = float(a.substr(7))
@@ -61,6 +73,8 @@ func _init() -> void:
 	ProjectSettings.set_setting("rendering/pathtracing/tet_cage_async_build", async_builds)
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_rest_distance", 0.0 if mode == "full" else 1.0)
 	ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_memory_budget_mb", budget_mb)
+	if triangles >= 0:
+		ProjectSettings.set_setting("rendering/pathtracing/vertex_capture_triangle_budget", triangles)
 
 
 func _ready() -> void:
@@ -72,7 +86,7 @@ void vertex() {
 	float h = VERTEX.y + 1.0;
 	VERTEX.x += 0.2 * h * h * sin(TIME * 2.0 + NODE_POSITION_WORLD.x);
 }
-void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25); ROUGHNESS = 0.6; }
+void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25) * COLOR.rgb; ROUGHNESS = 0.6; }
 """ % ("rt_vertex_far_rigid" if mode == "rigid" else "rt_vertex_far_rest")
 	var mat := ShaderMaterial.new()
 	mat.shader = sh
@@ -101,10 +115,13 @@ void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25); ROUGHNESS = 0.6; }
 	rng.seed = 7
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = tint
 	mm.mesh = grove
 	mm.instance_count = n_mm
 	for i in n_mm:
 		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rng.randf() * TAU), Vector3(rng.randf_range(-8, 8), stand, rng.randf_range(near, far))))
+		if tint:
+			mm.set_instance_color(i, Color.from_hsv(fmod(i * 0.618, 1.0), 0.8, 1.0))
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	add_child(mmi)
@@ -122,7 +139,7 @@ void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25); ROUGHNESS = 0.6; }
 	sun.rotation_degrees = Vector3(-25, 180, 0)
 	sun.shadow_enabled = true
 	add_child(sun)
-	var cam := Camera3D.new()
+	cam = Camera3D.new()
 	cam.fov = fov
 	cam.look_at_from_position(Vector3(0, 1.2, 4.0), Vector3(0, 1.0, 14.0) if face_grove else Vector3(0, 1.0, 0))
 	add_child(cam)
@@ -141,6 +158,7 @@ void fragment() { ALBEDO = vec3(0.2, 0.6, 0.25); ROUGHNESS = 0.6; }
 
 func _process(_delta: float) -> void:
 	frames += 1
+	cam.position.z = 4.0 + walk * minf(frames / 88.0, 1.0)
 	if frames == 60:
 		t0 = Time.get_ticks_usec()
 	if frames == 90:

@@ -109,6 +109,9 @@ jobs:
             -o "$RUNNER_TEMP/physx_smoke"
           qemu-aarch64-static "$RUNNER_TEMP/physx_smoke"
 
+      - name: Swappy (Android frame pacing)
+        run: python3 misc/scripts/install_swappy_android.py
+
       - name: Build the Android template with godot_physx (arm64)
         run: |
           scons platform=android arch=arm64 target=template_debug optimize=speed lto=none debug_symbols=no \

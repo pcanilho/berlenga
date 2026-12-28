@@ -47,6 +47,24 @@ kept loops (docs/ideas/terrain-virtual-texture.md, "The ground shader's size") w
    made 5.6 position, 8.7 frame and 3.9 index reads (counted on lavapipe) where 3, 3 and 1 do. `compute_hit_data()`
    now keeps the corners, and `rt_triangle_shape()` takes the lift and the curvature before the material runs.
 5. CUSTOM0-3 of four floats are read as vectors; the other formats share one decoder in a kept loop.
+6. A material that can't be hair leaves the fibre scattering out (`RT_HIT_HAIR`, raytracing_closest_hit_common_inc.glsl):
+   a shader that never writes HAIR, and BaseMaterial3D while no live material has hair. Drivers can't drop it by
+   themselves: the hair mask comes to the lighting in a structure, beside values read from memory. A usage define the
+   includes test has to be put right after `#version` (`stage_defines`): among the material's other defines it comes too
+   late, and simulated strands lost their fibres.
+7. The water's foam pattern (water_foam_shared.h) keeps its loops in hit shaders: the noise's octaves and the nine cells
+   around a point. Every place that reads the pattern paid for 81 copies of the noise. Raster shaders are as before.
+8. The water reads its waves at 85 places, and each held up to six texture reads (two phases of the current, three
+   corners of tiling and blending). In hit shaders they are one read in a kept loop (`wave_tex()`), the current's phases
+   are worked out once a point, and a point and its mirror image at a steep face go through one call. A read waits on the
+   one before it only where a tile blends or a current runs; a swell tile in still water is one read, as before.
+9. A sea and a lake beside it share one shader: the foam against rocks and bodies is compiled into both.
+
+7. A hit works out where its point was last frame once (`rendering/pathtracing/hit_motion_once`, on, restart). The motion
+   vector, the lights' reuse, Ray Reconstruction's guides and indirect reuse each did it, and every one of those calls was a
+   copy of the same reads: the instance's motion, a plant's pose, a deformed triangle's last corners. Off, each does it
+   again, for an A/B in one build. `BERLENGA_PT_LEAF_COUNT=N` prints `RT_HIT_MOTION_COUNT`.
+8. The segment's fog has one call for a transparent layer and an opaque hit.
 
 `rendering/terrain/material/compact_shader_loops` off drops the marks from the ground's code, for an A/B in one build.
 
@@ -62,6 +80,29 @@ RADV, offline, the frame's own variant (`tools/rt_shader_stats`):
 | StandardMaterial3D, before | 54,600 | 4,050 |
 | after reading the triangle once | 48,400 | 3,230 |
 
+| StandardMaterial3D with Ray Reconstruction, the meadow's flags, before 7 and 8 | 48,800 | 3,250 |
+| after | 40,000 | 1,720 |
+| the shared lighting step ([pt-shared-hit-lighting.md](pt-shared-hit-lighting.md)) before 7 and 8 | 28,500 | 1,710 |
+| after | 21,900 | 670 |
+
+7 and 8 also take the lighting step's memory reads from 4,260 to 1,980, its registers from 235 to 197 and its scratch from
+25,600 to 16,384 bytes. Ray Reconstruction's own share was found by leaving parts out one at a time, with
+`DLSS_RR_ENABLED` defined: without it the sizes in the cloud miss about a third of what the 4090 runs. Checked on
+lavapipe with the guides forced on, moving instances, plant parts, walked grass and mirrors: the four guide images are
+bit-identical to the build before, the picture too but for one pixel in 57,600 (1 of 255, the fog's rounding).
+
+Leaving the fibre scattering out takes 5.3 and 5.7% of the instructions off two plain shader materials' hits (SPIR-V, all
+calls inlined, the frame's flags folded in). Path traced stills on lavapipe: a hair head 0 px different, simulated
+strands through a shader's HAIR outputs 666 px where two runs of the build before differ in 2,147.
+
+The foam's kept loops take the sea's hit shader from 190,872 to 158,334 instructions, 17% (SPIR-V, all calls inlined,
+the frame's flags folded in; its any-hit has no foam and stays at 40,316). A path traced storm sea on lavapipe: 146 of
+57,600 pixels differ, equal means.
+
+The waves' reads take a stormy sea's hit shader from 168,497 to 100,747 instructions, 40%, and its any-hit from 43,695 to
+18,909 (counted the same way). That scene's ray tracing pipeline builds in 67 s instead of 106 s on lavapipe. Path traced
+stills: 137 of 57,600 pixels differ, equal means. Raster: 28, where two runs of the build before differ in 63.
+
 The vector reads of CUSTOM0-3 take about 4,600 more from the terrain's, measured apart. Path traced stills against the
 build before, same frame: 82.5 dB with the kept loops, 70.1 dB with the triangle read once too, equal means.
 
@@ -71,3 +112,7 @@ is not a limit and this line of work stops.
 
 A loop only helps where its body is worth more than its overhead and does not wait on memory in turn. A vectorised
 noise (four hashes at a time, no loop) was tried and dropped: smaller SPIR-V, but 257,500 RADV instructions.
+
+Since then the stall has a name (Nsight, meadow, 24 Dec): "no instruction" is 22.9 % of the threads' waiting, twelve times the
+next. The lighting that every material's hit shader repeats can now be one shader:
+[pt-shared-hit-lighting.md](pt-shared-hit-lighting.md).

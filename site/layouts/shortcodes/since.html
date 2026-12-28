@@ -1,0 +1,1 @@
+{{- /* Words that hold only once a release is out: {{< since "v0.1.1" >}}...{{< /since >}} */ -}}{{- if partial "published.html" (.Get 0) }}{{ .Inner | .Page.RenderString }}{{ end -}}

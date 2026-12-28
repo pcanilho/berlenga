@@ -50,7 +50,7 @@ Adapt: feed the pass from **our** cone, not theirs. Ours is anisotropic (footpri
 follows bounces (eye spread plus `RAY_PATH_FOOTPRINT` after diffuse scatters), handles triplanar and caustic
 photons. Theirs is isotropic and stops after primary and mirror segments. Keep the mipmap bias of the render
 buffers' samplers (bindings 16-27) as now.
-Setting: `rendering/pathtracing/custom_shader_texture_lod` (on). Risk: blur where a shader's coordinate math is
+Setting: `rendering/pathtracing/custom_shader_texture_lod` (off until it is compared on a real card). Risk: blur where a shader's coordinate math is
 misread; the 100% crop raster vs PT check guards detail. Cost: ~500 lines (compiler pass + tests) plus hit shader
 glue. 4090: trace time on meadow and valley, on vs off.
 

@@ -34,9 +34,8 @@
 #include "flow_context_rd.h"
 
 #include "core/error/error_macros.h"
-#include "core/object/callable_mp.h"
 #include "core/string/ustring.h"
-#include "servers/rendering/rendering_server.h"
+#include "core/variant/variant.h"
 
 #define PNANOVDB_C
 #include "nvflow/nanovdb/PNanoVDB.h"
@@ -259,10 +258,6 @@ void release_library() {
 #endif
 	delete library;
 	library = nullptr;
-	// The shared pipelines go with the last Flow node, on the render thread (after its queued grid work).
-	if (RenderingServer::get_singleton() != nullptr) {
-		RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&FlowContextRD::free_shared_pipelines));
-	}
 }
 
 Grid *grid_create_rd(RenderingDevice *p_rd, uint32_t p_max_blocks) {

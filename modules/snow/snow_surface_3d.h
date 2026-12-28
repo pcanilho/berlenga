@@ -240,6 +240,7 @@ class SnowSurface3D : public Node3D {
 	LocalVector<Vector2i> crumble_pending; // world tiles seeded for the GPU field, not pulled yet
 	int _crumble(double p_delta, bool p_gpu);
 	void _update_collision();
+	void _place_collision(const Vector<real_t> &p_heights, int p_width, float p_spacing, Vector2 p_center);
 	void _upload_deform();
 	void _upload_ground();
 	void _update_material();

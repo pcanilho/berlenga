@@ -44,6 +44,9 @@
 #import "drivers/apple_embedded/display_server_apple_embedded.h"
 #import "drivers/apple_embedded/godot_view_apple_embedded.h"
 #import "drivers/apple_embedded/godot_view_controller.h"
+#ifdef IOS_ENABLED
+#import "drivers/apple_embedded/steady_frame_rate.h"
+#endif
 #ifdef SDL_ENABLED
 #include "drivers/sdl/joypad_sdl.h"
 #endif
@@ -394,6 +397,35 @@ Error OS_AppleEmbedded::shell_open(const String &p_uri) {
 	return OK;
 }
 
+Error OS_AppleEmbedded::shell_share_file(const String &p_path) {
+	UIViewController *controller = GDTAppDelegateService.viewController;
+	ERR_FAIL_NULL_V(controller, ERR_UNAVAILABLE);
+	NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:p_path.utf8().get_data()]];
+	ERR_FAIL_NULL_V(url, ERR_INVALID_PARAMETER);
+
+	void (^show)(void) = ^{
+		if (controller.presentedViewController) {
+			return; // Tapped twice.
+		}
+		UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[ url ] applicationActivities:nil];
+		// An iPad shows it as a popover, and raises an exception unless it is told where.
+		UIPopoverPresentationController *popover = sheet.popoverPresentationController;
+		if (popover) {
+			CGRect bounds = controller.view.bounds;
+			popover.sourceView = controller.view;
+			popover.sourceRect = CGRectMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds), 1, 1);
+			popover.permittedArrowDirections = UIPopoverArrowDirection(0);
+		}
+		[controller presentViewController:sheet animated:YES completion:nil];
+	};
+	if ([NSThread isMainThread]) {
+		show();
+	} else {
+		dispatch_async(dispatch_get_main_queue(), show);
+	}
+	return OK;
+}
+
 String OS_AppleEmbedded::get_user_data_dir(const String &p_user_dir) const {
 	static String ret;
 	if (ret.is_empty()) {
@@ -556,6 +588,15 @@ String OS_AppleEmbedded::get_processor_name() const {
 #endif
 	return OS::get_processor_name();
 }
+
+#ifdef IOS_ENABLED
+void OS_AppleEmbedded::add_frame_delay(bool p_can_draw, bool p_wake_for_events) {
+	// The sleep that holds Engine.max_fps is no work.
+	const uint64_t wait_start = get_ticks_usec();
+	OS_Unix::add_frame_delay(p_can_draw, p_wake_for_events);
+	SteadyFrameRate::get_singleton()->add_wait((get_ticks_usec() - wait_start) / 1000000.0);
+}
+#endif
 
 Vector<String> OS_AppleEmbedded::get_system_fonts() const {
 	HashSet<String> font_names;
