@@ -99,5 +99,25 @@ to be won back by the 64% of pixels not shaded, which a scene that is limited by
 `docs/bench/mobile_upscaling/times.gd` measures modes inside another app and returns the times as text: the whole frame, then
 the motion vectors and the upscaler apart.
 
-Open: GPU times on an iPhone (MetalFX) and on Android phones, and the picture on Apple hardware. The Metal code is type-checked
-only.
+### GSR 2 on an iPhone 17 Pro Max (28 December 2026, `times.gd` in a release app, 2868x1320 from 60%)
+
+| GPU ms | first run | second run, warm |
+| --- | --- | --- |
+| Whole frame, full size | 1.20 | 2.60 |
+| Whole frame, GSR 2 | 3.54 | 4.54 |
+| Motion Vectors | 0.32 | 0.30 |
+| GSR 2 Convert | 0.29 | 0.38 |
+| GSR 2 Upscale | 2.18 | 2.88 |
+
+- The still view goes from 27.1 dB (27.2 in the second run) on the third frame to 29.2, where full size has 28.9 and 29.2 and
+  bilinear 26.6 and 26.7. So the jitter and the history are right on Apple's GPU.
+- The upscaling costs 2.8 to 3.6 ms, and this scene is too cheap for the pixels it saves to pay that back. A scene at full
+  size needs roughly 5 ms of work by the pixel to come out even. `--heavy` in `main.gd` is such a scene, and `times.gd` now
+  runs both.
+- MetalFX was asked for and GSR 2 ran: **the exported app did not link MetalFX**, so the engine found none of its classes and
+  took the phone for one without it. metal-cpp looks its classes up by name, so nothing in the library asks the linker for
+  the framework. The Xcode project names it now, as a weak link: iOS 14 and 15 don't have it.
+- MetalFX encodes its passes itself, out of reach of the driver's timestamps. While timestamps are taken, a copy of one pixel
+  of its output follows, and the time that ends is MetalFX's.
+
+Open: the picture and the times of MetalFX on an iPhone, the heavy scene, and GPU times on Android phones.

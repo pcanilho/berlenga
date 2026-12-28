@@ -525,6 +525,9 @@ public:
 
 	void begin_timestamps(MDTimestampPool *p_pool) override;
 	void write_timestamp(MDTimestampPool *p_pool, uint32_t p_index) override;
+	/// After an encoder this class didn't make, such as a MetalFX scaler's, that wrote `p_written`: gives it a time of its
+	/// own while timestamps are taken.
+	void time_external_pass(MTL::Texture *p_written);
 
 	void bind_pipeline(RDD::PipelineID p_pipeline) override;
 
@@ -572,6 +575,7 @@ private:
 	MTL::RenderCommandEncoder *_make_render_encoder(MTL::RenderPassDescriptor *p_desc);
 	MTL::ComputeCommandEncoder *_make_compute_encoder();
 	MTL::BlitCommandEncoder *_make_blit_encoder();
+	NS::SharedPtr<MTL::Buffer> external_pass_pixel; // What time_external_pass() copies.
 	MTL::RenderCommandEncoder *get_new_render_encoder_with_descriptor(MTL::RenderPassDescriptor *p_desc);
 
 public:

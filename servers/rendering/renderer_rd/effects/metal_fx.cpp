@@ -67,6 +67,7 @@ void MFXSpatialEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_bu
 	MTLFX::SpatialScaler *s = static_cast<MTLFX::SpatialScaler *>(scaler);
 	MTL3::MDCommandBuffer *cmd = (MTL3::MDCommandBuffer *)(p_command_buffer.id);
 	s->encodeToCommandBuffer(cmd->get_command_buffer());
+	cmd->time_external_pass(dst_texture);
 	obj->retain_resource(scaler);
 
 	CallbackArgs::free(&p_userdata);
@@ -218,6 +219,7 @@ void MFXTemporalEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_b
 	MTLFX::TemporalScaler *s = static_cast<MTLFX::TemporalScaler *>(scaler);
 	MTL3::MDCommandBuffer *cmd = (MTL3::MDCommandBuffer *)(p_command_buffer.id);
 	s->encodeToCommandBuffer(cmd->get_command_buffer());
+	cmd->time_external_pass(dst_texture);
 	obj->retain_resource(scaler);
 
 	CallbackArgs::free(&p_userdata);
