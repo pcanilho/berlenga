@@ -14,7 +14,9 @@ berlenga-changes-<version>.md.
 import glob
 import hashlib
 import os
+import subprocess
 import sys
+import tempfile
 import zipfile
 
 def template_platforms(path):
@@ -64,6 +66,30 @@ def sha256(path):
     return h.hexdigest()
 
 
+def fix_template_versions(dist, version):
+    """Name in each .tpz the version its editor asks for.
+
+    The editor looks for templates in the folder of its own version (4.8.dev, 4.8.dev.double). The
+    workflow of v0.1.1 wrote 4.8.dev.berlenga-0.1.1, so an editor never found what it had installed.
+    A tag runs the workflow of its own commit, this script comes from main.
+    """
+    for path in sorted(glob.glob(os.path.join(dist, "*.tpz"))):
+        with zipfile.ZipFile(path) as z:
+            named = z.read("templates/version.txt").decode().strip()
+        wanted = named.replace(f".berlenga-{version}", "")
+        if wanted == named:
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(os.path.join(tmp, "templates"))
+            with open(os.path.join(tmp, "templates", "version.txt"), "w", encoding="utf-8") as f:
+                f.write(wanted + "\n")
+            subprocess.run(["zip", "-q", os.path.abspath(path), "templates/version.txt"], cwd=tmp, check=True)
+        with zipfile.ZipFile(path) as z:
+            if z.read("templates/version.txt").decode().strip() != wanted:
+                sys.exit(f"{path}: could not set the template version")
+        print(f"{os.path.basename(path)}: templates for {wanted}, was {named}", file=sys.stderr)
+
+
 REPO = VERSION = ""
 
 # GitHub's limit for a release's text is 125,000 characters.
@@ -96,6 +122,7 @@ def main():
         sys.exit(__doc__)
     changes_path, dist, version, commit, repo = sys.argv[1:6]
     REPO, VERSION = repo, version
+    fix_template_versions(dist, version)
     with open(changes_path, encoding="utf-8") as f:
         changes = f.read().strip()
     highlights = ""
