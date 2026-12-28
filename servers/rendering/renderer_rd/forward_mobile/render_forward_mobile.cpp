@@ -4037,8 +4037,12 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			mesh_surface = surf->surface_shadow;
 
 		} else {
-			pipeline_specialization.use_light_projector = inst->use_projector;
-			pipeline_specialization.use_light_soft_shadows = inst->use_soft_shadow;
+			// These two come from every light whose range meets the instance, the counts below only from those in view. With
+			// none in view the features draw nothing, and asking for them anyway is one more pipeline per material,
+			// compiled in the middle of play when a light goes out of view.
+			const bool lit = inst->omni_light_count > 0 || inst->spot_light_count > 0 || inst->area_light_count > 0;
+			pipeline_specialization.use_light_projector = lit && inst->use_projector;
+			pipeline_specialization.use_light_soft_shadows = lit && inst->use_soft_shadow;
 			pipeline_specialization.omni_lights = SceneShaderForwardMobile::shader_count_for(inst->omni_light_count);
 			pipeline_specialization.spot_lights = SceneShaderForwardMobile::shader_count_for(inst->spot_light_count);
 			pipeline_specialization.area_lights = SceneShaderForwardMobile::shader_count_for(inst->area_light_count);
