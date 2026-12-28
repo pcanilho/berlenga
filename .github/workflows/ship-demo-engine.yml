@@ -5,44 +5,12 @@ on:
     paths: [".github/workflows/ship-demo-engine.yml"]
 permissions:
   contents: read
-  actions: read
 jobs:
-  mac:
-    name: Start the release candidate's Mac app
-    runs-on: macos-26-intel
-    timeout-minutes: 30
+  probe:
+    name: Is Paulo's Mac there
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: macos
-          path: dl
-          run-id: 52190405065
-          github-token: ${{ github.token }}
-      - name: Start it
-        run: |
-          mkdir app shots && ditto -x -k dl/berlenga-macos-universal-*.zip app
-          APP=$(find app -maxdepth 2 -name '*.app' | head -1); BIN="$APP/Contents/MacOS/Godot"
-          lipo -info "$BIN"; codesign --verify --deep --strict --verbose=2 "$APP" || echo "codesign: FAILED"
-          plutil -p "$APP/Contents/Info.plist" | grep -E "CFBundle(Identifier|Name|ShortVersion)|NSHighRes"
-          "$BIN" --version
-          mkdir proj && printf 'config_version=5\n[application]\nconfig/name="start"\nrun/main_scene="res://m.tscn"\n' > proj/project.godot
-          printf '[gd_scene format=3]\n[node name="M" type="Node3D"]\n[node name="C" type="Camera3D" parent="."]\n[node name="L" type="DirectionalLight3D" parent="."]\n' > proj/m.tscn
-          rc=0; set +e
-          run() { local n=$1; shift; echo "== $n"; "$BIN" "$@" > "$n.log" 2>&1; local c=$?; echo "$n exit $c"; tail -25 "$n.log"; [ $c = 0 ] || rc=1; }
-          run import --headless --path proj --import
-          run editor --headless --path proj --editor --quit-after 60
-          run game_compat --path proj --rendering-method gl_compatibility --quit-after 120
-          # The real window, as a player opens it: the project manager for 25 s.
-          open -n "$APP"; sleep 25; screencapture -x shots/manager.png || true
-          pgrep -fl "Contents/MacOS/Godot" && echo "manager: running" || { echo "manager: NOT RUNNING"; rc=1; }
-          pkill -f "Contents/MacOS/Godot" || true
-          ls ~/Library/Logs/DiagnosticReports 2>/dev/null || true
-          exit $rc
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: mac-start
-          path: |
-            shots/
-            *.log
-          retention-days: 7
+      - run: |
+          sw_vers; uname -m; sysctl -n hw.ncpu hw.memsize; uptime; df -h / | tail -1; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version
+          pmset -g batt | head -3; pmset -g assertions | grep -i caffeinate | head -2 || true; ls "$HOME" | head; ls -d "$HOME"/VulkanSDK/* 2>/dev/null || true
