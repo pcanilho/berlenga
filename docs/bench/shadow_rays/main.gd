@@ -19,6 +19,8 @@ extends Node3D
 #     --haze                        aerosol haze medium: the raygen's own haze light samples trace shadow rays
 #     --thin=SHARE                  the custom blades are thin casters (render_mode rt_thin_caster) and this share of the
 #                                   shadow rays filters through them (rendering/pathtracing/thin_shadow_ray_share)
+#     --thin=SHARE --tells          and their material tells the light they let through (thin_shadow_light_by_material), so
+#                                   --shadow-rays=auto goes inline: compare it with traced at --frames=80
 #     --lamps=N                     N more omni lamps among the casters (half of them just above the floor)
 #     --spp=N --bounces=N           path tracing samples and bounces (16, 1)
 #     --frames=N                    frames rendered before the still and timing (8)
@@ -330,8 +332,12 @@ func _forest() -> void:
 			sh.code = BLADE_SHADER.replace("\tALPHA = step(abs(UV.x - 0.5) * 2.0, 1.0 - UV.y * UV.y);\n\tALPHA_SCISSOR_THRESHOLD = 0.5;\n", "")
 		if args.has("thin"):
 			sh.code = sh.code.replace("render_mode cull_disabled;", "render_mode cull_disabled, rt_thin_caster;")
+			if args.has("tells"):
+				sh.code = sh.code.replace("void fragment", "uniform vec3 rt_thin_caster_light;\nvoid fragment")
 		leaf = ShaderMaterial.new()
 		leaf.shader = sh
+		if args.has("tells"):
+			leaf.set_shader_parameter("rt_thin_caster_light", Vector3(0.17, 0.22, 0.06)) # The blade's mean.
 	else:
 		var std := StandardMaterial3D.new()
 		std.albedo_texture = _checker(true, 64, 16)

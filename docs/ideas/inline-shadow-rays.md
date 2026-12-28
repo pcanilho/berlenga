@@ -529,3 +529,23 @@ Built (`rendering/pathtracing/inline_shadow_rays_auto_thin_casters`, on, read ev
   longer applies.
 
 `PERF_FEATURES` prints `rt_inline_shadows`; the log says how many materials still need their own shader and how many tell.
+
+Measured on the RTX 4090 before this change (28 Dec 2026, editor of v0.1.1, bamboo meadow, 1920x1080 to 2560x1440, the trace's
+own time a frame, median of 50, spread 0.1 to 0.2 ms, each pair in one launch):
+
+| | ms |
+|---|---|
+| As shipped | 12.25 |
+| `thin_shadow_light_by_material` off (a tenth of the rays run the leaves' shaders) | 11.50 |
+| The walk's code present, nearly every ray stops at its first leaf | 11.33 |
+| The same without the walk's code | 10.24, 10.41, 10.50, 10.47 |
+| The same, asked by an inline query (sky ray still traced) | 9.88, 10.08 |
+| No shadow rays from surfaces for the sun | 7.96, 7.82 |
+| No sun | 5.91 |
+
+- The sun costs 6.3 ms: its shadow rays 4.3, the rest of its light 2.0.
+- The traced walk costs 1.0 ms by its code alone, whatever the rays do: a trace inside a loop, with the hit's state kept
+  round it. That makes `thin_shadow_light_by_material` 0.75 ms slower than the shaders it replaced, in this scene.
+- An inline query alone wins 0.45 ms. We had set 1 ms as the mark for building this, and that mark was missed. What it does to the
+  1.0 ms of the walk is not known, since no row had the walk as a query. So the 4090 decides between three: walk inline, walk
+  traced, no walk (`thin_shadow_light_by_material` off). The fastest becomes the default.

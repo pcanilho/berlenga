@@ -2003,6 +2003,7 @@ void RenderRaytracing::cleanup_caches() {
 	custom_material_slots.reset();
 	custom_material_slots_prev.reset();
 	shadow_callable_slots.clear();
+	thin_told_slots.clear();
 	shadow_callable_clear_frames = 0;
 
 	_free_decal_box_blas();
@@ -11028,7 +11029,6 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 	const bool thin_light_told = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto_thin_casters") &&
 			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_light_by_material") && SceneShaderRaytracing::thin_casters_opaque();
 	const bool thin_light_lost = thin_light_told && _plants_may_be_covered();
-	uint32_t told_materials = 0;
 	for (uint32_t slot : custom_material_slots_prev) {
 		const RTMaterialCacheEntry *entry = _find_material_cache_entry(slot);
 		const RTMaterialData *mat = entry ? entry->ptr : nullptr;
@@ -11038,7 +11038,7 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 		const SceneShaderRaytracing::CustomShaderEntry *cse = shader->get_custom_shader_entry(mat->rt_sbt_offset);
 		if (thin_light_told && cse && (cse->thin_caster || (mat->thin_caster && !cse->uses_alpha_clip)) && (mat->data.thin_light >> 31) != 0 &&
 				!(thin_light_lost && (mat->data.thin_light & RT_THIN_LIGHT_VERTEX_COLOR))) {
-			told_materials++;
+			thin_told_slots[slot] = frame;
 			shadow_callable_slots.erase(slot);
 			continue;
 		}
@@ -11046,13 +11046,15 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 			shadow_callable_slots[slot] = frame;
 		}
 	}
-	for (HashMap<uint32_t, uint32_t>::Iterator it = shadow_callable_slots.begin(); it;) {
-		HashMap<uint32_t, uint32_t>::Iterator next = it;
-		++next;
-		if (frame - it->value > 30u) {
-			shadow_callable_slots.remove(it);
+	for (HashMap<uint32_t, uint32_t> *slots : { &shadow_callable_slots, &thin_told_slots }) {
+		for (HashMap<uint32_t, uint32_t>::Iterator it = slots->begin(); it;) {
+			HashMap<uint32_t, uint32_t>::Iterator next = it;
+			++next;
+			if (frame - it->value > 30u) {
+				slots->remove(it);
+			}
+			it = next;
 		}
-		it = next;
 	}
 	const uint32_t callable_materials = shadow_callable_slots.size();
 	// Inline only after 30 refreshes in a row with none: at start-up the first materials traced are often plain ones
@@ -11067,7 +11069,7 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 		perf_feature_set(PERF_RT_INLINE_SHADOWS, inline_now);
 		if (int(inline_now) != last_inline) {
 			last_inline = int(inline_now);
-			print_line(vformat("Path tracing: shadow rays %s (%d traced custom materials need their own shadow any-hit, %d leaves and blades tell their light).", inline_now ? "inline" : "traced", callable_materials, told_materials));
+			print_line(vformat("Path tracing: shadow rays %s (%d traced custom materials need their own shadow any-hit, %d leaves and blades tell their light).", inline_now ? "inline" : "traced", callable_materials, thin_told_slots.size()));
 		}
 	}
 	for (uint32_t slot : custom_material_slots_prev) {
