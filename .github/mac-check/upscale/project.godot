@@ -1,0 +1,6 @@
+config_version=5
+[application]
+config/name="Upscale check"
+run/main_scene="res://m.tscn"
+[rendering]
+renderer/rendering_method="forward_plus"
