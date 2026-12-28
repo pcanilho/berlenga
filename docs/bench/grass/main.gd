@@ -356,12 +356,13 @@ const HOLD_SPP_MAX := 8
 # --go: the clock, which stops at a still, runs again for this shot, so one launch can take several moments in motion. With
 # --realtime it runs through the timed frames too: without it those show a scene whose wind, sky and leaves stand still.
 # On the command line it holds for every shot but the held ones.
+# --no-haze: WeatherMap3D.traced_haze off for this shot: what the sun's rays through the open air cost.
 # --leaf-pixels=N: LeafFall3D.min_pixels for this shot. It works in a held shot too: the same leaves, drawn another way.
 var _time_shot := 0 # the shot whose TIME this one uses: its own, or with --hold the last one without
 # --eye=H:PITCH:AHEAD (with --shots): the camera H m over the ground, AHEAD m on from its place, looking PITCH degrees down along its
 # heading (PITCH and AHEAD 0 when left out). --eye=1.65:15:4 is a player looking over the sward: grass fills the frame,
 # where --bamboo-shot's own eye sits at 0.5 m and has about half sky. Prints GRASS_EYE with the height over the ground.
-const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold", "go", "leaf-pixels", "walk", "eye"]
+const GRASS_SHOT_KEYS := ["raster", "taa", "spp", "frames", "out", "set", "realtime", "time-frames", "sr-preset", "rr-preset", "sky-params", "no-sky-view-table", "no-cell-mask", "sky-vis", "cell-table", "no-sky-vis", "no-cell-table", "fg", "reflex", "pt-scale", "hide", "parts-thin", "parts-off", "plant-shader", "hold", "go", "leaf-pixels", "walk", "eye", "no-haze"]
 var _shot_sky: ShaderMaterial # the weather sky, for sky-params
 var _sky_switched := false # a shot switched the sky's shader: wait for its pipelines, then for the sky to settle
 var _shot_wm: WeatherMap3D # the weather map, for no-sky-view-table / no-cell-mask
@@ -5288,6 +5289,7 @@ func _apply_shot_scene(p_shot: Dictionary) -> void:
 		_shot_wm.cloud_cell_mask = not (p_shot.has("no-cell-mask") or args.has("--no-cell-mask"))
 		_shot_wm.cloud_sky_vis = not (p_shot.has("no-sky-vis") or args.has("--no-sky-vis"))
 		_shot_wm.cloud_cell_table = not (p_shot.has("no-cell-table") or args.has("--no-cell-table"))
+		_shot_wm.traced_haze = not (p_shot.has("no-haze") or args.has("--no-haze"))
 	if Engine.has_singleton("Streamline"):
 		var sl = Engine.get_singleton("Streamline")
 		for kv in [["sr-preset", "STREAMLINE_PARAM_DLSS_PRESET"], ["rr-preset", "STREAMLINE_PARAM_DLSS_RR_PRESET"]]:
@@ -5457,7 +5459,7 @@ static func _frame_gen_totals() -> Vector2i:
 
 # PERF_FEATURES, after the timed frames: what each speed-up did in the last frame (docs/ideas/perf-feature-audit.md).
 # PERF_TOTALS count over the timed frames: rt_slot_resets near the frame count means the slots never last a frame.
-const PERF_TOTALS := ["rt_slot_resets", "rt_budget_whole", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept", "ground_searches_worker", "ground_searches_kept", "ground_searches_update", "ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept", "far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited", "grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
+const PERF_TOTALS := ["rt_slot_resets", "rt_mm_job_frames_sent", "rt_cages_searched", "rt_budget_whole", "rt_plans", "rt_plans_on_workers", "async_groups", "async_beside", "async_early", "async_kept", "ground_searches_worker", "ground_searches_kept", "ground_searches_update", "ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "water_light_sent", "water_light_kept", "far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited", "grass_tiles", "grass_tiles_worker", "grass_tiles_waited", "cloud_bakes", "cloud_bakes_drawn", "cloud_bake_us",
 		"shadow_views_total", "shadow_cascades_total", "shadow_near_layers_total", "shadow_near_layers_kept_total", "shadow_far_layers_total", "shadow_far_layers_kept_total", "shadow_turns_total", "shadow_turns_masked_total", "shadow_kept_movers_total", "lamp_layers_total", "lamp_layers_kept_total", "sky_frames_total", "sky_frames_rested", "sky_frames_hidden_due", "sky_frames_hidden_skipped", "buffer_reads", "buffer_reads_aside"]
 static func _perf_features_report(start: Dictionary, frames: int) -> String:
 	var parts := PackedStringArray(["PERF_FEATURES frames=%d" % frames])

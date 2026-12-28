@@ -33,6 +33,7 @@
 #include "core/io/resource_loader.h"
 #include "core/os/os.h"
 #include "servers/rendering/shader_expression.h"
+#include "servers/rendering/shader_include_db.h"
 
 const char32_t CURSOR = 0xFFFF;
 
@@ -708,16 +709,26 @@ void ShaderPreprocessor::process_include(Tokenizer *p_tokenizer) {
 	}
 
 	path = path.simplify_path();
-	if (path.is_relative_path()) {
-		path = state->current_filename.get_base_dir().path_join(path);
-	}
+	Ref<Resource> res;
+	const bool built_in = path.get_extension() == "gdshaderinc" && ShaderIncludeDB::has_built_in_include_file(path);
+	if (built_in) {
+		Ref<ShaderInclude> made;
+		made.instantiate();
+		made->set_include_path(path);
+		made->set_code(ShaderIncludeDB::get_built_in_include_file(path));
+		res = made;
+	} else {
+		if (path.is_relative_path()) {
+			path = state->current_filename.get_base_dir().path_join(path);
+		}
 
-	if (!ResourceLoader::exists(path)) {
-		set_error(RTR("Shader include file does not exist:") + " " + path, line);
-		return;
-	}
+		if (!ResourceLoader::exists(path)) {
+			set_error(RTR("Shader include file does not exist:") + " " + path, line);
+			return;
+		}
 
-	Ref<Resource> res = ResourceLoader::load(path);
+		res = ResourceLoader::load(path);
+	}
 	if (res.is_null()) {
 		set_error(RTR("Shader include load failed. Does the shader include exist? Is there a cyclic dependency?"), line);
 		return;
@@ -740,7 +751,7 @@ void ShaderPreprocessor::process_include(Tokenizer *p_tokenizer) {
 
 	state->shader_includes.insert(shader_inc);
 
-	const String real_path = shader_inc->get_path();
+	const String real_path = built_in ? path : shader_inc->get_path();
 	if (state->includes.has(real_path)) {
 		// Already included, skip.
 		// This is a valid check because 2 separate include paths could use some

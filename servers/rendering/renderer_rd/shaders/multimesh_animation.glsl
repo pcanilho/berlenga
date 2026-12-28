@@ -54,6 +54,12 @@ layout(set = 0, binding = 4, std430) buffer restrict readonly Poses {
 poses;
 #endif
 
+// The placement each instance comes from, three rows: with a fraction below 1 it is drawn on its way from there.
+layout(set = 0, binding = 5, std430) buffer restrict readonly PreviousPlacements {
+	vec4 data[];
+}
+previous_placements;
+
 layout(push_constant, std430) uniform Params {
 	uint instance_count;
 	uint bone_count;
@@ -64,8 +70,46 @@ layout(push_constant, std430) uniform Params {
 	uint previous_base; // Where the other half starts.
 	uint pose_count;
 	bool use_list;
+
+	float fraction;
+	uint pad0;
+	uint pad1;
+	uint pad2;
 }
 params;
+
+// Where the instance is drawn. MultiMeshPoseSchedule::blend_placement() does the same.
+void drawn_placement(uint p_instance, out vec4 p0, out vec4 p1, out vec4 p2) {
+	uint io = p_instance * 6u;
+	p0 = instances.data[io];
+	p1 = instances.data[io + 1u];
+	p2 = instances.data[io + 2u];
+	float fraction = params.fraction;
+	if (fraction >= 1.0) {
+		return;
+	}
+	uint po = p_instance * 3u;
+	vec4 b0 = previous_placements.data[po];
+	vec4 b1 = previous_placements.data[po + 1u];
+	vec4 b2 = previous_placements.data[po + 2u];
+	// Each axis turns and stretches; half a turn has no way to go, and takes the nearer end.
+	vec3 before = sqrt(b0.xyz * b0.xyz + b1.xyz * b1.xyz + b2.xyz * b2.xyz);
+	vec3 now = sqrt(p0.xyz * p0.xyz + p1.xyz * p1.xyz + p2.xyz * p2.xyz);
+	if (any(lessThanEqual(min(before, now), vec3(0.0)))) {
+		return; // Hidden at either end, or without a previous placement: it jumps.
+	}
+	vec4 m0 = mix(b0, p0, fraction);
+	vec4 m1 = mix(b1, p1, fraction);
+	vec4 m2 = mix(b2, p2, fraction);
+	vec3 straight = sqrt(m0.xyz * m0.xyz + m1.xyz * m1.xyz + m2.xyz * m2.xyz);
+	vec3 wanted = mix(before, now, fraction);
+	bvec3 half_turn = lessThan(straight, wanted * 1e-3);
+	vec3 stretch = wanted / max(straight, wanted * 1e-3);
+	bool late = fraction >= 0.5;
+	p0 = vec4(mix(m0.xyz * stretch, late ? p0.xyz : b0.xyz, half_turn), m0.w);
+	p1 = vec4(mix(m1.xyz * stretch, late ? p1.xyz : b1.xyz, half_turn), m1.w);
+	p2 = vec4(mix(m2.xyz * stretch, late ? p2.xyz : b2.xyz, half_turn), m2.w);
+}
 
 #ifndef MODE_CARDS
 // The four baked frames around a normalized phase and their Catmull-Rom weights. A straight blend of two cuts the corner
@@ -138,10 +182,13 @@ void main() {
 		pose += uint(floor(clamp(phase, 0.0, 1.0) * float(held.y - 1u) + 0.5));
 	}
 	uint ro = (params.record_base + instance) * 5u;
-	for (uint i = 0u; i < 4u; i++) {
-		records.data[ro + i] = instances.data[io + i];
-	}
-	records.data[ro + 4u] = vec4(float(pose), 1.0, 0.0, 0.0);
+	vec4 p0, p1, p2;
+	drawn_placement(instance, p0, p1, p2);
+	records.data[ro + 0u] = p0;
+	records.data[ro + 1u] = p1;
+	records.data[ro + 2u] = p2;
+	records.data[ro + 3u] = instances.data[io + 3u];
+	records.data[ro + 4u] = vec4(float(pose), 1.0, instances.data[io + 4u].zw); // The rest stays the figure's own.
 }
 #else
 void main() {
@@ -188,9 +235,8 @@ void main() {
 	}
 
 	// Record = placement * skin, both 3x4 stored as rows (basis row, origin in w).
-	vec4 p0 = instances.data[io + 0u];
-	vec4 p1 = instances.data[io + 1u];
-	vec4 p2 = instances.data[io + 2u];
+	vec4 p0, p1, p2;
+	drawn_placement(instance, p0, p1, p2);
 	records.data[ro + 0u] = p0.x * s0 + p0.y * s1 + p0.z * s2 + vec4(0.0, 0.0, 0.0, p0.w);
 	records.data[ro + 1u] = p1.x * s0 + p1.y * s1 + p1.z * s2 + vec4(0.0, 0.0, 0.0, p1.w);
 	records.data[ro + 2u] = p2.x * s0 + p2.y * s1 + p2.z * s2 + vec4(0.0, 0.0, 0.0, p2.w);

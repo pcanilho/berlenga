@@ -22,7 +22,7 @@
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments
 // (the terrain virtual texture's pages), as on Forward+.
 #ifdef MODE_RENDER_MATERIAL
-#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#define SHADER_IN_BAKE_PASS sc_bake_pass()
 #else
 #define SHADER_IN_BAKE_PASS false
 #endif
@@ -1016,13 +1016,18 @@ void main() {
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments
 // (the terrain virtual texture's pages), as on Forward+.
 #ifdef MODE_RENDER_MATERIAL
-#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#define SHADER_IN_BAKE_PASS sc_bake_pass()
 #else
 #define SHADER_IN_BAKE_PASS false
 #endif
 // IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the depth prepass), as on Forward+.
 #if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF)
 #define SHADER_IN_DEPTH_ONLY_PASS true
+#if !defined(ALPHA_SCISSOR_USED) && !defined(ALPHA_HASH_USED) && !defined(ALPHA_ANTIALIASING_EDGE_USED) && !defined(USE_OPAQUE_PREPASS) && !defined(ENABLE_CLIP_ALPHA)
+// Nothing reads what the material's fragment() leaves behind, so the shader compiler ends it after the last statement that
+// may discard or write DEPTH (shader_compiler.cpp).
+#define MATERIAL_ONLY_CUTS
+#endif
 #else
 #define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
@@ -1484,6 +1489,12 @@ hvec4 fog_process(vec3 vertex) {
 #endif //!MODE_RENDER DEPTH
 
 void main() {
+#ifdef SHADER_SALT
+	// Never true. BERLENGA_SHADER_SALT makes every pipeline new to the driver's cache this way.
+	if (gl_FragCoord.x < -SHADER_SALT) {
+		discard;
+	}
+#endif
 	{
 		// A MultiMesh record crossfading between two forms by its own distance: one form keeps the pixels under the
 		// share, the other the rest, by the same per-pixel threshold, so each pixel shows exactly one form, opaque (UE
@@ -3079,9 +3090,9 @@ void main() {
 #ifdef MODE_RENDER_MATERIAL
 
 #ifndef DEPTH_USED
-	gl_FragDepth = bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS) ? bake_margin_depth(gl_FragCoord.z, projection_matrix) : gl_FragCoord.z;
+	gl_FragDepth = sc_bake_pass() ? bake_margin_depth(gl_FragCoord.z, projection_matrix) : gl_FragCoord.z;
 #endif
-	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
+	if (sc_bake_pass()) {
 		albedo_output_buffer = bake_output0;
 		normal_output_buffer = bake_output1;
 		orm_output_buffer = bake_output2;

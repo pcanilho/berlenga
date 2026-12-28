@@ -49,6 +49,7 @@ SCENES = SENTINELS + ("meadow_mobile", "valley_mobile", "phone_test", "valley_fl
 # Where speed-ups live. A new group of settings belongs here.
 GROUPS = (
     "rendering/environment/sky/",
+    "rendering/forward_clustered/normals_after_depth",
     "rendering/forward_clustered/visibility_resolve",
     "rendering/gpu_driven/",
     "rendering/lights_and_shadows/",

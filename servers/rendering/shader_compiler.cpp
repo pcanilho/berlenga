@@ -233,6 +233,70 @@ static StringName _assigned_root(const SL::Node *p_node) {
 	}
 }
 
+// Whether running p_node can take a fragment away or move its depth: it discards or names DEPTH, itself or in a function
+// that it calls. True for whatever is not known here.
+static bool _node_may_cut(const SL::ShaderNode *p_shader, const SL::Node *p_node, HashSet<StringName> &r_visited) {
+	if (p_node == nullptr) {
+		return false;
+	}
+	auto any = [&](const auto &p_nodes) {
+		for (const SL::Node *node : p_nodes) {
+			if (_node_may_cut(p_shader, node, r_visited)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	switch (p_node->type) {
+		case SL::Node::NODE_TYPE_CONSTANT:
+			return false;
+		case SL::Node::NODE_TYPE_VARIABLE:
+			return static_cast<const SL::VariableNode *>(p_node)->name == SNAME("DEPTH");
+		case SL::Node::NODE_TYPE_BLOCK:
+			return any(static_cast<const SL::BlockNode *>(p_node)->statements);
+		case SL::Node::NODE_TYPE_VARIABLE_DECLARATION: {
+			for (const SL::VariableDeclarationNode::Declaration &decl : static_cast<const SL::VariableDeclarationNode *>(p_node)->declarations) {
+				if (any(decl.initializer)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		case SL::Node::NODE_TYPE_CONTROL_FLOW: {
+			const SL::ControlFlowNode *cfnode = static_cast<const SL::ControlFlowNode *>(p_node);
+			return cfnode->flow_op == SL::FLOW_OP_DISCARD || any(cfnode->expressions) || any(cfnode->blocks);
+		}
+		case SL::Node::NODE_TYPE_OPERATOR: {
+			const SL::OperatorNode *onode = static_cast<const SL::OperatorNode *>(p_node);
+			if (onode->op == SL::OP_CALL && onode->arguments[0]->type == SL::Node::NODE_TYPE_VARIABLE) {
+				const StringName &callee = static_cast<const SL::VariableNode *>(onode->arguments[0])->name;
+				if (!r_visited.has(callee)) {
+					r_visited.insert(callee);
+					for (const SL::ShaderNode::Function &func : p_shader->vfunctions) {
+						// An overload has a name of its own; the one written in the code is kept in rname.
+						if ((func.name == callee || func.rname == callee) && _node_may_cut(p_shader, func.function->body, r_visited)) {
+							return true;
+						}
+					}
+				}
+			}
+			return any(onode->arguments);
+		}
+		case SL::Node::NODE_TYPE_MEMBER: {
+			const SL::MemberNode *mnode = static_cast<const SL::MemberNode *>(p_node);
+			return _node_may_cut(p_shader, mnode->owner, r_visited) || _node_may_cut(p_shader, mnode->index_expression, r_visited) || _node_may_cut(p_shader, mnode->call_expression, r_visited) || _node_may_cut(p_shader, mnode->assign_expression, r_visited);
+		}
+		case SL::Node::NODE_TYPE_ARRAY: {
+			const SL::ArrayNode *anode = static_cast<const SL::ArrayNode *>(p_node);
+			return _node_may_cut(p_shader, anode->index_expression, r_visited) || _node_may_cut(p_shader, anode->call_expression, r_visited) || _node_may_cut(p_shader, anode->assign_expression, r_visited);
+		}
+		case SL::Node::NODE_TYPE_ARRAY_CONSTRUCT:
+			return any(static_cast<const SL::ArrayConstructNode *>(p_node)->initializer);
+		default:
+			return true;
+	}
+}
+
 struct ShaderDataflowEdge {
 	StringName target;
 	const SL::Node *source = nullptr;
@@ -1304,8 +1368,31 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				code += _mktab(p_level - 1) + "{\n";
 			}
 
+			// A pass that keeps only depth needs fragment() up to the last statement that can cut a pixel away: what follows
+			// computes colour, and a driver takes long to find that out for itself (half a minute for the sea's shader).
+			// The scene shaders define MATERIAL_ONLY_CUTS where that holds (no alpha test either). Unreal prunes a depth-only
+			// material's graph the same way.
+			int cuts_until = -1; // Statements that MATERIAL_ONLY_CUTS keeps.
+			if (function != nullptr && bnode == function->body && current_func_name == SNAME("fragment")) {
+				cuts_until = 0;
+				int at = 0;
+				for (const SL::Node *statement : bnode->statements) {
+					at++;
+					HashSet<StringName> visited;
+					if (_node_may_cut(shader, statement, visited)) {
+						cuts_until = at;
+					}
+				}
+				if (cuts_until == bnode->statements.size()) {
+					cuts_until = -1;
+				}
+			}
+
 			int i = 0;
 			for (List<ShaderLanguage::Node *>::ConstIterator itr = bnode->statements.begin(); itr != bnode->statements.end(); ++itr, ++i) {
+				if (i == cuts_until) {
+					code += "\n#ifndef MATERIAL_ONLY_CUTS\n";
+				}
 				String scode = _dump_node_code(*itr, p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
 
 				if ((*itr)->type == SL::Node::NODE_TYPE_CONTROL_FLOW || bnode->single_statement) {
@@ -1316,6 +1403,9 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				} else {
 					code += _mktab(p_level) + scode + ";\n";
 				}
+			}
+			if (cuts_until >= 0) {
+				code += "\n#endif // !MATERIAL_ONLY_CUTS\n";
 			}
 			if (!bnode->single_statement) {
 				code += _mktab(p_level - 1) + "}\n";

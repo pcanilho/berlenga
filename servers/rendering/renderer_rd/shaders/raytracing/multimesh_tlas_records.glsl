@@ -96,7 +96,7 @@ layout(push_constant, std430) uniform Params {
 	uint group_base; // Of this dispatch, when the jobs' workgroups take several.
 	uint pose_word; // Where the per-record poses start in RecordTable: these copies have none.
 	uint avoid_inactive; // The driver mishandles inactive instances (RD::DriverWorkarounds::avoid_inactive_primitives).
-	uint pad;
+	uint record_base; // Added to every job's record_first: the kept jobs' places are their own.
 }
 params;
 
@@ -175,7 +175,7 @@ void main() {
 
 	bool mirrored = determinant(mat3(world)) < 0.0;
 	mat4 rows = transpose(world);
-	uint r = job.record_first + index;
+	uint r = params.record_base + job.record_first + index;
 	uint w = r * params.record_words;
 	for (uint i = 0u; i < 3u; i++) {
 		records.words[w + i * 4u] = floatBitsToUint(rows[i].x);

@@ -82,7 +82,8 @@ private:
 public:
 	static SSEffects *get_singleton() { return singleton; }
 
-	SSEffects();
+	// Mobile has no use for indirect lighting (SSIL) and reflections (SSR): without them their shaders are never compiled.
+	SSEffects(bool p_with_ssil_and_ssr = true);
 	~SSEffects();
 
 	/* Last Frame */

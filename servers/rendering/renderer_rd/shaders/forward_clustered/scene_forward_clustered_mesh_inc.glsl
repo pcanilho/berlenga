@@ -38,6 +38,7 @@
 #define MESH_FLAG_HIZ 8 // Occlusion against this frame's prepass depth pyramid (depth_pyramid.glsl).
 #define MESH_FLAG_HIZ_PREV 16 // Prepass phase 1: occlusion against last frame's pyramid, hidden meshlets listed.
 #define MESH_FLAG_RECHECK 32 // Prepass phase 2: draws the listed meshlets that this frame's pyramid leaves in view.
+#define MESH_FLAG_COUNT 64 // Counts what the pyramid test met and hid, in the record mesh_recheck_slot.
 
 #include "scene_forward_clustered_mesh_words_inc.glsl"
 
@@ -116,7 +117,9 @@ bool mesh_sphere_occluded(vec3 p_center, float p_radius, mat4 p_projection, vec2
 	int levels = textureQueryLevels(sampler2D(mesh_hiz, SAMPLER_NEAREST_CLAMP));
 	// Texel x of level k covers pixels [x * 2^(k+1), (x + 1) * 2^(k+1)): one texel at least as wide as the rectangle.
 	int level = clamp(int(ceil(log2(max(extent, 1.0)))) - 1, 0, levels - 1);
-	ivec2 level_size = textureSize(sampler2D(mesh_hiz, SAMPLER_NEAREST_CLAMP), level);
+	// From level 0, which every invocation agrees on: llvmpipe answers textureSize() of a level that differs per invocation
+	// with the first one's, and clusters in view were taken for hidden.
+	ivec2 level_size = max(textureSize(sampler2D(mesh_hiz, SAMPLER_NEAREST_CLAMP), 0) >> level, ivec2(1));
 	ivec2 texel_min = min(ivec2(pixel_min) >> (level + 1), level_size - 1);
 	ivec2 texel_max = min(ivec2(pixel_max) >> (level + 1), level_size - 1);
 	float farthest = 1.0;
@@ -253,6 +256,10 @@ void main() {
 			vec3 view_center = (view_matrix * model_matrix * vec4(center, 1.0)).xyz;
 			// The pyramid covers the pixels the frame drew: the render size's part with dynamic resolution.
 			visible = !mesh_sphere_occluded(view_center, scaled_radius, scene_data_block.data.projection_matrix, scene_data_block.data.viewport_size * vec2(scene_data_block.data.buffer_uv_scale_x, scene_data_block.data.buffer_uv_scale_y));
+			if (bool(draw_call.mesh_flags & MESH_FLAG_COUNT)) {
+				atomicAdd(mesh_recheck_args.data[draw_call.mesh_recheck_slot * 4 + 0], 1);
+				atomicAdd(mesh_recheck_args.data[draw_call.mesh_recheck_slot * 4 + 1], visible ? 0 : 1);
+			}
 		}
 		if (visible && has_bounds && MESH_SINGLE_VIEW_TESTS && bool(draw_call.mesh_flags & MESH_FLAG_HIZ_PREV)) {
 			// Phase 1 of the prepass: last frame's pyramid, seen from last frame's camera. A meshlet it hides is listed

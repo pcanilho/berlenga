@@ -2960,7 +2960,59 @@ uint64_t RenderingDevice::buffer_get_device_address(RID p_buffer) {
 	// Reads through the address aren't tracked, so the frame must wait for the initial upload here.
 	_check_transfer_worker_buffer(buffer);
 
-	return driver->buffer_get_device_address(buffer->driver_id);
+	if (buffer->device_address == 0) {
+		buffer->device_address = driver->buffer_get_device_address(buffer->driver_id);
+	}
+	return buffer->device_address;
+}
+
+uint32_t RenderingDevice::buffer_group_create() {
+	ERR_RENDER_THREAD_GUARD_V(UINT32_MAX);
+
+	RDG::ResourceTracker *tracker = RDG::resource_tracker_create();
+	tracker->buffer_group = true;
+	tracker->reference_count = 1; // The group's own.
+	for (uint32_t i = 0; i < buffer_groups.size(); i++) {
+		if (buffer_groups[i] == nullptr) {
+			buffer_groups[i] = tracker;
+			return i;
+		}
+	}
+	buffer_groups.push_back(tracker);
+	return buffer_groups.size() - 1;
+}
+
+void RenderingDevice::_group_tracker_release(RDG::ResourceTracker *p_tracker) {
+	p_tracker->reference_count--;
+	if (p_tracker->reference_count == 0) {
+		RDG::resource_tracker_free(p_tracker);
+	}
+}
+
+void RenderingDevice::buffer_group_free(uint32_t p_group) {
+	ERR_RENDER_THREAD_GUARD();
+	ERR_FAIL_UNSIGNED_INDEX(p_group, buffer_groups.size());
+	ERR_FAIL_NULL(buffer_groups[p_group]);
+
+	_group_tracker_release(buffer_groups[p_group]); // Its buffers keep it until the last of them is freed.
+	buffer_groups[p_group] = nullptr;
+}
+
+bool RenderingDevice::buffer_join_group(RID p_buffer, uint32_t p_group) {
+	ERR_RENDER_THREAD_GUARD_V(false);
+	ERR_FAIL_UNSIGNED_INDEX_V(p_group, buffer_groups.size(), false);
+	ERR_FAIL_NULL_V(buffer_groups[p_group], false);
+
+	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
+	ERR_FAIL_NULL_V_MSG(buffer, false, "Only storage buffers can join a group.");
+	if (!draw_graph.buffers_grouped()) {
+		return false;
+	}
+	ERR_FAIL_COND_V_MSG(buffer->draw_tracker == nullptr || buffer->draw_tracker->command_frame != -1 || dependency_map.has(p_buffer), false, "A buffer joins a group before anything uses it.");
+	RDG::resource_tracker_free(buffer->draw_tracker);
+	buffer->draw_tracker = buffer_groups[p_group];
+	buffer->draw_tracker->reference_count++;
+	return true;
 }
 
 String RenderingDevice::buffer_describe_device_address(uint64_t p_address) const {
@@ -4120,8 +4172,8 @@ void RenderingDevice::_texture_copy_shared(RID p_src_texture_rid, Texture *p_src
 		copy_region.dst_subresources.layer_count = copy_region.src_subresources.layer_count;
 
 		// Copying each mipmap from main texture to to the slice texture.
-		thread_local LocalVector<RDD::TextureCopyRegion> region_vector;
-		region_vector.clear();
+		thread_local LocalVector<RDG::TextureCopy> copies;
+		copies.clear();
 		for (uint32_t i = 0; i < p_dst_texture->mipmaps; i++) {
 			uint32_t mipmap = p_dst_texture->base_mipmap + i;
 			copy_region.src_subresources.mipmap = mipmap;
@@ -4129,10 +4181,10 @@ void RenderingDevice::_texture_copy_shared(RID p_src_texture_rid, Texture *p_src
 			copy_region.size.x = MAX(1U, p_src_texture->width >> mipmap);
 			copy_region.size.y = MAX(1U, p_src_texture->height >> mipmap);
 			copy_region.size.z = MAX(1U, p_src_texture->depth >> mipmap);
-			region_vector.push_back(copy_region);
+			copies.push_back({ p_src_texture->driver_id, copy_region });
 		}
 
-		draw_graph.add_texture_copy(p_src_texture->driver_id, p_src_texture->draw_tracker, p_dst_texture->shared_fallback->texture, p_dst_texture->shared_fallback->texture_tracker, region_vector);
+		draw_graph.add_texture_copies(copies, p_src_texture->draw_tracker, p_dst_texture->shared_fallback->texture, p_dst_texture->shared_fallback->texture_tracker);
 	}
 }
 
@@ -4546,28 +4598,13 @@ uint64_t RenderingDevice::texture_get_native_handle(RID p_texture) {
 #endif
 
 Error RenderingDevice::texture_copy(RID p_from_texture, RID p_to_texture, const Vector3 &p_from, const Vector3 &p_to, const Vector3 &p_size, uint32_t p_src_mipmap, uint32_t p_dst_mipmap, uint32_t p_src_layer, uint32_t p_dst_layer) {
+	const TextureCopyRegion copy = { p_from_texture, p_from, p_to, p_size, p_src_mipmap, p_dst_mipmap, p_src_layer, p_dst_layer };
+	return texture_copy_regions(p_to_texture, Span<TextureCopyRegion>(&copy, 1));
+}
+
+Error RenderingDevice::texture_copy_regions(RID p_to_texture, Span<TextureCopyRegion> p_copies) {
 	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
-
-	Texture *src_tex = texture_owner.get_or_null(p_from_texture);
-	ERR_FAIL_NULL_V(src_tex, ERR_INVALID_PARAMETER);
-
-	ERR_FAIL_COND_V_MSG(src_tex->bound, ERR_INVALID_PARAMETER,
-			"Source texture can't be copied while a draw list that uses it as part of a framebuffer is being created. Ensure the draw list is finalized (and that the color/depth texture using it is not set to `RenderingDevice.FINAL_ACTION_CONTINUE`) to copy this texture.");
-	ERR_FAIL_COND_V_MSG(!(src_tex->usage_flags & TEXTURE_USAGE_CAN_COPY_FROM_BIT), ERR_INVALID_PARAMETER,
-			"Source texture requires the `RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT` to be set to be retrieved.");
-
-	ERR_FAIL_COND_V(p_size.x == 0, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_size.y == 0, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_size.z == 0, ERR_INVALID_PARAMETER);
-
-	uint32_t src_width, src_height, src_depth;
-	get_image_format_required_size(src_tex->format, src_tex->width, src_tex->height, src_tex->depth, p_src_mipmap + 1, &src_width, &src_height, &src_depth);
-
-	ERR_FAIL_COND_V(p_from.x < 0 || p_from.x + p_size.x > src_width, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_from.y < 0 || p_from.y + p_size.y > src_height, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_from.z < 0 || p_from.z + p_size.z > src_depth, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_src_mipmap >= src_tex->mipmaps, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_src_layer >= src_tex->layers, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V(p_copies.is_empty(), ERR_INVALID_PARAMETER);
 
 	Texture *dst_tex = texture_owner.get_or_null(p_to_texture);
 	ERR_FAIL_NULL_V(dst_tex, ERR_INVALID_PARAMETER);
@@ -4577,51 +4614,88 @@ Error RenderingDevice::texture_copy(RID p_from_texture, RID p_to_texture, const 
 	ERR_FAIL_COND_V_MSG(!(dst_tex->usage_flags & TEXTURE_USAGE_CAN_COPY_TO_BIT), ERR_INVALID_PARAMETER,
 			"Destination texture requires the `RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT` to be set to be retrieved.");
 
-	uint32_t dst_width, dst_height, dst_depth;
-	get_image_format_required_size(dst_tex->format, dst_tex->width, dst_tex->height, dst_tex->depth, p_dst_mipmap + 1, &dst_width, &dst_height, &dst_depth);
+	// Every region is checked before the first is recorded.
+	for (const TextureCopyRegion &copy : p_copies) {
+		Texture *src_tex = texture_owner.get_or_null(copy.from_texture);
+		ERR_FAIL_NULL_V(src_tex, ERR_INVALID_PARAMETER);
 
-	ERR_FAIL_COND_V(p_to.x < 0 || p_to.x + p_size.x > dst_width, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_to.y < 0 || p_to.y + p_size.y > dst_height, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_to.z < 0 || p_to.z + p_size.z > dst_depth, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_dst_mipmap >= dst_tex->mipmaps, ERR_INVALID_PARAMETER);
-	ERR_FAIL_COND_V(p_dst_layer >= dst_tex->layers, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V_MSG(src_tex->bound, ERR_INVALID_PARAMETER,
+				"Source texture can't be copied while a draw list that uses it as part of a framebuffer is being created. Ensure the draw list is finalized (and that the color/depth texture using it is not set to `RenderingDevice.FINAL_ACTION_CONTINUE`) to copy this texture.");
+		ERR_FAIL_COND_V_MSG(!(src_tex->usage_flags & TEXTURE_USAGE_CAN_COPY_FROM_BIT), ERR_INVALID_PARAMETER,
+				"Source texture requires the `RenderingDevice.TEXTURE_USAGE_CAN_COPY_FROM_BIT` to be set to be retrieved.");
 
-	ERR_FAIL_COND_V_MSG(src_tex->read_aspect_flags != dst_tex->read_aspect_flags, ERR_INVALID_PARAMETER,
-			"Source and destination texture must be of the same type (color or depth).");
+		ERR_FAIL_COND_V(copy.size.x == 0, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(copy.size.y == 0, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(copy.size.z == 0, ERR_INVALID_PARAMETER);
+
+		uint32_t src_width, src_height, src_depth;
+		get_image_format_required_size(src_tex->format, src_tex->width, src_tex->height, src_tex->depth, copy.src_mipmap + 1, &src_width, &src_height, &src_depth);
+
+		ERR_FAIL_COND_V(copy.from.x < 0 || copy.from.x + copy.size.x > src_width, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(copy.from.y < 0 || copy.from.y + copy.size.y > src_height, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(copy.from.z < 0 || copy.from.z + copy.size.z > src_depth, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(copy.src_mipmap >= src_tex->mipmaps, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(copy.src_layer >= src_tex->layers, ERR_INVALID_PARAMETER);
+
+		uint32_t dst_width, dst_height, dst_depth;
+		get_image_format_required_size(dst_tex->format, dst_tex->width, dst_tex->height, dst_tex->depth, copy.dst_mipmap + 1, &dst_width, &dst_height, &dst_depth);
+
+		ERR_FAIL_COND_V(copy.to.x < 0 || copy.to.x + copy.size.x > dst_width, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(copy.to.y < 0 || copy.to.y + copy.size.y > dst_height, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(copy.to.z < 0 || copy.to.z + copy.size.z > dst_depth, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(copy.dst_mipmap >= dst_tex->mipmaps, ERR_INVALID_PARAMETER);
+		ERR_FAIL_COND_V(copy.dst_layer >= dst_tex->layers, ERR_INVALID_PARAMETER);
+
+		ERR_FAIL_COND_V_MSG(src_tex->read_aspect_flags != dst_tex->read_aspect_flags, ERR_INVALID_PARAMETER,
+				"Source and destination texture must be of the same type (color or depth).");
+	}
 
 	// Clear the textures if the driver requires it during its first use.
-	_texture_check_pending_clear(p_from_texture, src_tex);
 	_texture_check_pending_clear(p_to_texture, dst_tex);
-
-	_check_transfer_worker_texture(src_tex);
 	_check_transfer_worker_texture(dst_tex);
-
-	RDD::TextureCopyRegion copy_region;
-	copy_region.src_subresources.aspect = src_tex->read_aspect_flags;
-	copy_region.src_subresources.mipmap = p_src_mipmap;
-	copy_region.src_subresources.base_layer = p_src_layer;
-	copy_region.src_subresources.layer_count = 1;
-	copy_region.src_offset = p_from;
-
-	copy_region.dst_subresources.aspect = dst_tex->read_aspect_flags;
-	copy_region.dst_subresources.mipmap = p_dst_mipmap;
-	copy_region.dst_subresources.base_layer = p_dst_layer;
-	copy_region.dst_subresources.layer_count = 1;
-	copy_region.dst_offset = p_to;
-
-	copy_region.size = p_size;
 
 	// Indicate the texture will get modified for the shared texture fallback.
 	_texture_update_shared_fallback(p_to_texture, dst_tex, true);
 
 	// The textures must be mutable to be used in the copy operation.
-	bool src_made_mutable = _texture_make_mutable(src_tex, p_from_texture);
-	bool dst_made_mutable = _texture_make_mutable(dst_tex, p_to_texture);
-	if (src_made_mutable || dst_made_mutable) {
+	bool made_mutable = _texture_make_mutable(dst_tex, p_to_texture);
+
+	LocalVector<RDG::TextureCopy> regions;
+	LocalVector<RDG::ResourceTracker *> trackers;
+	regions.resize(p_copies.size());
+	for (uint32_t i = 0; i < p_copies.size(); i++) {
+		const TextureCopyRegion &copy = p_copies[i];
+		Texture *src_tex = texture_owner.get_or_null(copy.from_texture);
+		_texture_check_pending_clear(copy.from_texture, src_tex);
+
+		_check_transfer_worker_texture(src_tex);
+
+		RDD::TextureCopyRegion &copy_region = regions[i].region;
+		regions[i].from_texture = src_tex->driver_id;
+		copy_region.src_subresources.aspect = src_tex->read_aspect_flags;
+		copy_region.src_subresources.mipmap = copy.src_mipmap;
+		copy_region.src_subresources.base_layer = copy.src_layer;
+		copy_region.src_subresources.layer_count = 1;
+		copy_region.src_offset = copy.from;
+
+		copy_region.dst_subresources.aspect = dst_tex->read_aspect_flags;
+		copy_region.dst_subresources.mipmap = copy.dst_mipmap;
+		copy_region.dst_subresources.base_layer = copy.dst_layer;
+		copy_region.dst_subresources.layer_count = 1;
+		copy_region.dst_offset = copy.to;
+
+		copy_region.size = copy.size;
+
+		made_mutable = _texture_make_mutable(src_tex, copy.from_texture) || made_mutable;
+		if (!trackers.has(src_tex->draw_tracker)) {
+			trackers.push_back(src_tex->draw_tracker);
+		}
+	}
+	if (made_mutable) {
 		draw_graph.add_synchronization();
 	}
 
-	draw_graph.add_texture_copy(src_tex->driver_id, src_tex->draw_tracker, dst_tex->driver_id, dst_tex->draw_tracker, copy_region);
+	draw_graph.add_texture_copies(regions, trackers, dst_tex->driver_id, dst_tex->draw_tracker);
 
 	return OK;
 }
@@ -6371,7 +6445,8 @@ RID RenderingDevice::uniform_set_create(const VectorView<RD::Uniform> &p_uniform
 				ERR_FAIL_COND_V_MSG(set_uniform.length > 0 && buffer->size != (uint32_t)set_uniform.length, RID(),
 						"Storage buffer supplied (binding: " + itos(uniform.binding) + ") size (" + itos(buffer->size) + ") does not match size of shader uniform: (" + itos(set_uniform.length) + ").");
 
-				if (set_uniform.writable && _buffer_make_mutable(buffer, buffer_id)) {
+				const bool writable = set_uniform.writable && !buffer->stand_in;
+				if (writable && _buffer_make_mutable(buffer, buffer_id)) {
 					// The buffer must be mutable if it's used for writing.
 					draw_graph.add_synchronization();
 				}
@@ -6379,7 +6454,7 @@ RID RenderingDevice::uniform_set_create(const VectorView<RD::Uniform> &p_uniform
 				if (buffer->draw_tracker != nullptr) {
 					draw_trackers.push_back(buffer->draw_tracker);
 
-					if (set_uniform.writable) {
+					if (writable) {
 						draw_trackers_usage.push_back(RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ_WRITE);
 					} else {
 						draw_trackers_usage.push_back(RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
@@ -8030,7 +8105,7 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 	draw_list.state.draw_count++;
 }
 
-void RenderingDevice::draw_list_add_buffer_read(DrawListID p_list, RID p_buffer) {
+void RenderingDevice::draw_list_add_buffer_read(DrawListID p_list, RID p_buffer, BitField<RDD::PipelineStageBits> p_stages) {
 	ERR_RENDER_THREAD_GUARD();
 
 	ERR_FAIL_COND(!draw_list.active);
@@ -8038,7 +8113,7 @@ void RenderingDevice::draw_list_add_buffer_read(DrawListID p_list, RID p_buffer)
 	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
 	ERR_FAIL_NULL_MSG(buffer, "Only storage buffers can be declared.");
 
-	if (buffer->draw_tracker != nullptr) {
+	if (buffer->draw_tracker != nullptr && !draw_graph.add_settled_read(buffer->draw_tracker, p_stages, false)) {
 		draw_graph.add_draw_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
 	}
 	_check_transfer_worker_buffer(buffer);
@@ -9091,7 +9166,7 @@ void RenderingDevice::compute_list_add_buffer_usage(ComputeListID p_list, RID p_
 	if (p_write && _buffer_make_mutable(buffer, p_buffer)) {
 		draw_graph.add_synchronization();
 	}
-	if (buffer->draw_tracker != nullptr) {
+	if (buffer->draw_tracker != nullptr && (p_write || !draw_graph.add_settled_read(buffer->draw_tracker, RDD::PIPELINE_STAGE_COMPUTE_SHADER_BIT, true))) {
 		draw_graph.add_compute_list_usage(buffer->draw_tracker, p_write ? RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ_WRITE : RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
 	}
 	_check_transfer_worker_buffer(buffer);
@@ -9585,6 +9660,14 @@ bool RenderingDevice::_texture_make_mutable(Texture *p_texture, RID p_texture_id
 	}
 }
 
+void RenderingDevice::storage_buffer_set_stand_in(RID p_buffer) {
+	_THREAD_SAFE_METHOD_
+
+	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
+	ERR_FAIL_NULL(buffer);
+	buffer->stand_in = true;
+}
+
 bool RenderingDevice::_buffer_make_mutable(Buffer *p_buffer, RID p_buffer_id) {
 	if (p_buffer->draw_tracker != nullptr) {
 		// Buffer already has a tracker.
@@ -9792,7 +9875,11 @@ void RenderingDevice::_free_internal(RID p_id) {
 		Buffer *storage_buffer = storage_buffer_owner.get_or_null(p_id);
 		_check_transfer_worker_buffer(storage_buffer);
 
-		RDG::resource_tracker_free(storage_buffer->draw_tracker);
+		if (storage_buffer->draw_tracker != nullptr && storage_buffer->draw_tracker->buffer_group) {
+			_group_tracker_release(storage_buffer->draw_tracker);
+		} else {
+			RDG::resource_tracker_free(storage_buffer->draw_tracker);
+		}
 		frames[_dispose_frame()].buffers_to_dispose_of.push_back(*storage_buffer);
 		storage_buffer_owner.free(p_id);
 	} else if (uniform_set_owner.owns(p_id)) {

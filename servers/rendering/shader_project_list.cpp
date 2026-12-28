@@ -23,6 +23,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/resource_uid.h"
+#include "core/os/os.h"
 
 static constexpr const char *LIST_FORMAT = "shader_list_1";
 
@@ -84,6 +85,9 @@ void ShaderProjectList::save() {
 			DirAccess::remove_absolute(tmp_path);
 			ERR_FAIL_MSG(vformat("--record-shaders: can't write '%s'; a list already there is kept.", path));
 		}
+	}
+	if (OS::get_singleton()->get_current_rendering_method() == "mobile" && !OS::get_singleton()->has_feature("mobile")) {
+		WARN_PRINT("These shaders are for this computer's project settings. A phone's own values (\".mobile\", \".ios\", \".android\") can change them: record with --record-shaders-for ios or --record-shaders-for android.");
 	}
 	print_line(vformat("Recorded %d new shaders to '%s' (%d in the list).", added, path, codes.size()));
 }

@@ -641,6 +641,41 @@ static void _region_gate_code(String &r_code) {
 	r_code = r_code.replace(size, size + "!REGION_REACH1 || ");
 }
 
+// Diagnostic (rendering/terrain/virtual_texture/raster_leave_out_test): parts of the page shader left out of its code, so the
+// time they take is the difference between two frames. The first bits are the region gates' effects (region_gate_list), the
+// rest what no gate holds.
+enum {
+	LEAVE_OUT_STONES = RSE::SHADER_REGION_GATE_MAX, // the scree stones' parallax, normals and colour
+	LEAVE_OUT_LEDGES, // the relief's own normal and its ledges' shadow
+	LEAVE_OUT_GLITTER, // the sand's
+	LEAVE_OUT_HILLS, // the hills' far shadow and the sky they hide, and the light the ground sends back
+	LEAVE_OUT_GRAINS, // the ground detail's grains past their reach
+	LEAVE_OUT_MAX,
+};
+static void _leave_out(String &r_code, uint32_t p_parts) {
+	const struct {
+		int bit;
+		const char *test;
+		const char *never;
+	} parts[] = {
+		{ LEAVE_OUT_STONES, "if (tm_vt ? TM_STONES_READ && ", "if (tm_vt ? false && " },
+		{ LEAVE_OUT_LEDGES, "TM_PAGE_FACE", "" },
+		{ LEAVE_OUT_LEDGES, "if (!IN_RAY_TRACING && (tm_cl_p.w > 0.0", "if (false && (tm_cl_p.w > 0.0" },
+		{ LEAVE_OUT_GLITTER, "float sg = TM_FAR ? 0.0", "float sg = true ? 0.0" },
+		{ LEAVE_OUT_HILLS, "if (terrain_sun_horizon_size.z > 0.0 && (", "if (false && (" },
+		{ LEAVE_OUT_HILLS, "if (terrain_sky_rect.z > 0.0 && tm_sky_occlusion", "if (false && tm_sky_occlusion" },
+		{ LEAVE_OUT_GRAINS, "if (tm_gc_on) {", "if (false) {" },
+	};
+	for (const auto &p : parts) {
+		if (p_parts & (1u << p.bit)) {
+			if (!r_code.contains(p.test)) {
+				print_line(vformat("TerrainMaterial3D: this material has no part %d to leave out (\"%s\").", p.bit, p.test));
+			}
+			r_code = r_code.replace(p.test, p.never);
+		}
+	}
+}
+
 static void _region_gates_set(const Ref<Shader> &p_shader) {
 	for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
 		RS::get_singleton()->shader_set_region_gate(p_shader->get_rid(), i, String(region_gate_list[i]).split(","));
@@ -2756,9 +2791,51 @@ float tm_rd_stone1(vec4 a, vec4 b, float fill, float side, out float se) {
 	float sb = clamp(se / side, 0.0, 1.0);
 	return clamp(top, 0.15, 1.0) * sb * (2.0 - sb);
 }
+// The corners of the three noise cells the stones' warp was last read in: lo and hi hold the corners at z and z + 1 (x
+// fastest), one noise a column. A cell is over two stone cells wide and the samples of a pixel lie far closer, so nearly
+// all of them read the corners held instead of hashing 24 again.
+struct TmRdWarp {
+	mat3 cell;
+	vec4 lo0;
+	vec4 hi0;
+	vec4 lo1;
+	vec4 hi1;
+	vec4 lo2;
+	vec4 hi2;
+};
+TmRdWarp tm_rd_warp_none() {
+	TmRdWarp c;
+	c.cell = mat3(vec3(1e30), vec3(1e30), vec3(1e30)); // no point's cell
+	c.lo0 = c.hi0 = c.lo1 = c.hi1 = c.lo2 = c.hi2 = vec4(0.0);
+	return c;
+}
+// tm_rd_noise() from its eight corners, f = fract() of the point.
+float tm_rd_corners(vec4 lo, vec4 hi, vec3 f) {
+	f = f * f * (3.0 - 2.0 * f);
+	vec4 z = mix(lo, hi, f.z);
+	vec2 y = mix(z.xy, z.zw, f.y);
+	return mix(y.x, y.y, f.x);
+}
 // The stones' cells warped so they fall in no rows: added to q, a point in cells of 0.45 m.
-vec3 tm_rd_stone_warp(vec3 q) {
-	return (vec3(tm_rd_noise(q * 0.37), tm_rd_noise(q * 0.41 + 5.0), tm_rd_noise(q * 0.33 + 9.0)) - 0.5) * 0.9;
+vec3 tm_rd_stone_warp(vec3 q, inout TmRdWarp c) {
+	mat3 at = mat3(q * 0.37, q * 0.41 + 5.0, q * 0.33 + 9.0);
+	mat3 cell = mat3(floor(at[0]), floor(at[1]), floor(at[2]));
+	if (cell != c.cell) {
+		c.cell = cell;
+		[[dont_unroll]] for (int k = 0; k < 8; k++) {
+			vec3 o = vec3(ivec3(k, k >> 1, k >> 2) & ivec3(1));
+			vec3 h = vec3(tm_rd_hash3(cell[0] + o).x, tm_rd_hash3(cell[1] + o).x, tm_rd_hash3(cell[2] + o).x);
+			vec4 at_k = vec4(equal(ivec4(k & 3), ivec4(0, 1, 2, 3)));
+			vec4 lo = k < 4 ? at_k : vec4(0.0), hi = k < 4 ? vec4(0.0) : at_k;
+			c.lo0 = mix(c.lo0, vec4(h.x), lo);
+			c.hi0 = mix(c.hi0, vec4(h.x), hi);
+			c.lo1 = mix(c.lo1, vec4(h.y), lo);
+			c.hi1 = mix(c.hi1, vec4(h.y), hi);
+			c.lo2 = mix(c.lo2, vec4(h.z), lo);
+			c.hi2 = mix(c.hi2, vec4(h.z), hi);
+		}
+	}
+	return (vec3(tm_rd_corners(c.lo0, c.hi0, at[0] - cell[0]), tm_rd_corners(c.lo1, c.hi1, at[1] - cell[1]), tm_rd_corners(c.lo2, c.hi2, at[2] - cell[2])) - 0.5) * 0.9;
 }
 // The chips' cells at q, a warped point in the blocks' cells.
 vec3 tm_rd_chip_cells(vec3 q) {
@@ -2769,9 +2846,9 @@ vec3 tm_rd_chip_cells(vec3 q) {
 // whichever stone is on top (se in the large cells' units). kc fades the chips by frequency clamping (1 up close); side
 // is the width of the stones' sides in cells (0.05, steep; the shadow rays take wider ones, see tm_rd_pom). big and chip:
 // the cells around the last sample, kept from one call to the next.
-float tm_rd_stone(vec3 p, float kc, float side, inout TmRdNear big, inout TmRdNear chip, out float id, out float se) {
+float tm_rd_stone(vec3 p, float kc, float side, inout TmRdNear big, inout TmRdNear chip, inout TmRdWarp warp, out float id, out float se) {
 	vec3 q = p / (0.45 * tm_rock_detail_scale);
-	q += tm_rd_stone_warp(q);
+	q += tm_rd_stone_warp(q, warp);
 	vec4 a, b;
 	tm_rd_near_get(big, q, a, b);
 	id = a.w;
@@ -2804,7 +2881,9 @@ const float TM_RD_STONE_H = 0.3;
 // the pixel's footprint on the ground: the filter widths are anisotropic, long along a face seen edge-on.
 // blocks: 0..1, the scree's stones (0 where real stones lie, only the gravel and fines bed left).
 // face_n, big and chip: the joints', the blocks' and the chips' cells around the last sample (TmRdNear).
-vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 dy, inout TmRdNear face_n, inout TmRdNear big, inout TmRdNear chip) {
+// stone_at: the stone at p (its profile, hash and the distance inside its outline, see tm_rd_stone), for its colour.
+vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 dy, inout TmRdNear face_n, inout TmRdNear big, inout TmRdNear chip, inout TmRdWarp warp, out vec3 stone_at) {
+	stone_at = vec3(0.0, 0.0, -0.5);
 	float hgt = 0.0, shade = 1.0;
 	float wmax = max(length(dx), length(dy)) / tm_rock_detail_scale;
 	if (face > 0.0) {
@@ -2880,7 +2959,9 @@ vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 d
 		float id = 0.0, se = -0.5;
 		float stone = 0.0;
 		if (blocks > 0.0) {
-			stone = blocks * tm_rd_stone(p, tm_rd_clamp(wmax, 0.18), 0.05, big, chip, id, se);
+			stone_at.x = tm_rd_stone(p, tm_rd_clamp(wmax, 0.18), 0.05, big, chip, warp, id, se);
+			stone_at.yz = vec2(id, se);
+			stone = blocks * stone_at.x;
 		}
 		float ks = tm_rd_clamp(wmax, 0.45);
 		hgt += scree * ks * stone * TM_RD_STONE_H * tm_rock_detail_scale;
@@ -2919,8 +3000,9 @@ vec2 tm_rd_height(vec3 p, float face, float scree, float blocks, vec3 dx, vec3 d
 	return vec2(hgt, shade);
 }
 // The perturbed normal (surface gradient of the height field) and the shade; past the clamps only the mean is left.
-vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float blocks, vec3 dx, vec3 dy, inout TmRdNear big, inout TmRdNear chip, out float shade) {
+vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float blocks, vec3 dx, vec3 dy, inout TmRdNear big, inout TmRdNear chip, inout TmRdWarp warp, out float shade, out vec3 stone_at) {
 	shade = 1.0;
+	stone_at = vec3(0.0, 0.0, -0.5);
 	float wmax = max(length(dx), length(dy)) / tm_rock_detail_scale;
 	if (face + scree <= 1e-3 || wmax > 0.6) {
 		return sn; // every feature has faded to its mean (shade 1, flat)
@@ -2935,8 +3017,10 @@ vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float bloc
 	TmRdNear face_n = tm_rd_near_none();
 	[[dont_unroll]] for (int i = 0; i < 4; i++) {
 		vec3 o = i == 1 ? vec3(1.0, 0.0, 0.0) : (i == 2 ? vec3(0.0, 1.0, 0.0) : (i == 3 ? vec3(0.0, 0.0, 1.0) : vec3(0.0)));
-		vec2 hh = tm_rd_height(p + o * e, face, scree, blocks, dx, dy, face_n, big, chip);
+		vec3 st;
+		vec2 hh = tm_rd_height(p + o * e, face, scree, blocks, dx, dy, face_n, big, chip, warp, st);
 		h0 = i == 0 ? hh : h0;
+		stone_at = i == 0 ? st : stone_at;
 		hxyz += o * hh.x; // each axis's own sample (no vector indexed by the loop)
 	}
 	float hx = hxyz.x, hy = hxyz.y, hz = hxyz.z;
@@ -2955,13 +3039,13 @@ vec3 tm_rock_detail(vec3 p, vec3 n, vec3 sn, float face, float scree, float bloc
 // rinds differ), some fresh, paler and cooler breaks, a grain of crystals and pores, and crustose lichen in spots on
 // the older blocks (grey-green, now and then yellow-green, as Rhizocarpon); the bed between them keeps its own
 // colour. Each feature fades to its mean as the pixel grows past it (wmax, in rock-detail scales).
-vec3 tm_rd_stone_color(vec3 p, float wmax, inout TmRdNear big, inout TmRdNear chip) {
+// stone_at: the stone there, as tm_rock_detail read it for the normal.
+vec3 tm_rd_stone_color(vec3 p, float wmax, vec3 stone_at) {
 	float ks = tm_rd_clamp(wmax, 0.45);
 	if (ks <= 0.0) {
 		return vec3(1.25);
 	}
-	float hid, se;
-	float st = tm_rd_stone(p, tm_rd_clamp(wmax, 0.18), 0.05, big, chip, hid, se);
+	float st = stone_at.x, hid = stone_at.y, se = stone_at.z;
 	// The bed: dry fines, paler and a little warmer than the blocks' weathered faces (dust); 1.25 is the mean
 	// over blocks and bed, which the far ground keeps once the stones fade.
 	const vec3 bed = vec3(1.3, 1.27, 1.2);
@@ -2994,7 +3078,7 @@ vec3 tm_rd_stone_color(vec3 p, float wmax, inout TmRdNear big, inout TmRdNear ch
 // Both marches, and the bisection between them, are one loop: the cells are searched only when the ray leaves the
 // reach of the last search (TmRdNear), in the outer loop, and the inner one steps on the points held, so neighbouring
 // rays search together (while-while traversal, Aila and Laine 2009) and the shader holds the stones once.
-vec3 tm_rd_pom(vec3 p, vec3 n, vec3 v, float h, float j, float kc, float fp, vec3 l, float sun_e, inout TmRdNear big, inout TmRdNear chip, out float depth, out float sun) {
+vec3 tm_rd_pom(vec3 p, vec3 n, vec3 v, float h, float j, float kc, float fp, vec3 l, float sun_e, inout TmRdNear big, inout TmRdNear chip, inout TmRdWarp warp, out float depth, out float sun) {
 	float cells = 1.0 / (0.45 * tm_rock_detail_scale);
 	float down = max(-dot(v, n), 0.08); // metres of depth per metre along the ray
 	vec3 lat = v - n * dot(v, n); // the ray's drift across the plane per metre along it
@@ -3014,24 +3098,33 @@ vec3 tm_rd_pom(vec3 p, vec3 n, vec3 v, float h, float j, float kc, float fp, vec
 	sun = 1.0;
 	// The cells' warp turns slowly (its noise spans more than two cells): taken at both ends and the middle of a march
 	// and a parabola between, under a pixel from its own value, where three noises a step were half the march's cost.
-	vec3 w0 = tm_rd_stone_warp(p * cells), wm = vec3(0.0), w1 = vec3(0.0);
+	vec3 w0 = tm_rd_stone_warp(p * cells, warp), wm = vec3(0.0), w1 = vec3(0.0);
 	bool fresh = true;
 	int mode = 0; // 0 down the view ray, 1 bisecting, 2 toward the sun, 3 done
 	int i = 1;
 	[[dont_unroll]] for (int k = 0; k < 160 && mode < 3; k++) {
 		if (fresh) {
 			fresh = false;
-			wm = tm_rd_stone_warp((p0 + lat * (0.5 * t_max)) * cells);
-			w1 = tm_rd_stone_warp((p0 + lat * t_max) * cells);
+			wm = tm_rd_stone_warp((p0 + lat * (0.5 * t_max)) * cells, warp);
+			w1 = tm_rd_stone_warp((p0 + lat * t_max) * cells, warp);
 		}
 		[[dont_unroll]] for (int m = 0; m < 160; m++) {
 			float t = mode == 0 ? t_max * (float(i) - 1.0 + j) / float(steps - 1) : (mode == 1 ? 0.5 * (t0 + t1) : min((float(i) - off + 0.5) * st / latl, t_max));
 			float u = t / t_max;
 			vec3 q = (p0 + lat * t) * cells + w0 * ((1.0 - u) * (1.0 - 2.0 * u)) + wm * (4.0 * u * (1.0 - u)) + w1 * (u * (2.0 * u - 1.0));
 			vec4 a, b;
+			float d = mode == 2 ? depth - t * up : t * down; // the ray's depth there
+			// The chips stand at most 0.45 of h above the bed. A sample over their tops (and over the penumbra's width, toward
+			// the sun) reads the same without them, so their cells are neither searched nor read there (empty space skipped
+			// under a bound on the height, as Tevs, Ihrke and Seidel 2008 do with a mip chain of maxima).
+			// The bisection reads them always: its last guess needs the surface itself.
+			// A penumbra some three times the sun's disc: at the disc's own width a stone's edge falling between two
+			// steps cut the shadow's outline into saw teeth.
+			float pen = mode == 2 ? max(t * 0.03, sun_e) : 0.0;
+			bool chips = kc > 0.0 && (mode == 1 || d + pen >= h * (1.0 - 0.45 * kc));
 			if (m == 0) { // the first sample brings the lists here, later ones leave for the outer loop
 				tm_rd_near_get(big, q, a, b);
-				if (kc > 0.0) {
+				if (chips) {
 					tm_rd_near_get(chip, tm_rd_chip_cells(q), a, b);
 				}
 			}
@@ -3041,21 +3134,17 @@ vec3 tm_rd_pom(vec3 p, vec3 n, vec3 v, float h, float j, float kc, float fp, vec
 			// tm_rd_stone, on the lists held.
 			float se;
 			float top = tm_rd_stone1(a, b, 0.55, side, se);
-			if (se <= 0.05 && kc > 0.0) {
+			if (se <= 0.05 && chips) {
 				if (tm_rd_near_pick(chip, tm_rd_chip_cells(q), a, b) < 0.0 && m > 0) {
 					break;
 				}
 				top = max(top, 0.45 * kc * tm_rd_stone1(a, b, 0.6, side, se));
 			}
 			float s = h * (1.0 - top); // the surface's depth there
-			float d = mode == 2 ? depth - t * up : t * down; // the ray's
 			i++;
 			if (mode == 2) {
-				// A penumbra some three times the sun's disc: at the disc's own width a stone's edge falling between two
-				// steps cut the shadow's outline into saw teeth.
-				float w = max(t * 0.03, sun_e);
-				sun = min(sun, smoothstep(-w, w, s - d + 0.002 * tm_rock_detail_scale));
-				if (i > steps) {
+				sun = min(sun, smoothstep(-pen, pen, s - d + 0.002 * tm_rock_detail_scale));
+				if (i > steps || sun <= 0.0) { // at the end, or in full shadow: no later sample can lighten it
 					mode = 3;
 					break;
 				}
@@ -4429,10 +4518,12 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec3 rd_t2 = cross(wn, rd_t1);
 		vec3 rd_dx = rd_t1 * rd_cone, rd_dy = rd_t2 * rd_cone / max(abs(dot(rd_v, wn)), 0.05);
 		float rd_shade;
-		TmRdNear rd_big = tm_rd_near_none(), rd_chip = tm_rd_near_none(); // the stones' cells: the march leaves them to the normal and the colour
+		TmRdNear rd_big = tm_rd_near_none(), rd_chip = tm_rd_near_none(); // the stones' cells: the march leaves them to the normal
+		TmRdWarp rd_warp = tm_rd_warp_none();
+		vec3 rd_stone;
 		// Joints and beds on bare faces steeper than about 45 degrees (full past 57); gentler rock keeps the
 		// generator's own detail.
-		float rd_face = tm_vt ? 0.0 : clamp(w[0], 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.72, wn.y));
+		float rd_face = TM_VT_ANY || tm_vt ? 0.0 : clamp(w[0], 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.72, wn.y));
 		float rd_scree = clamp(w[1], 0.0, 1.0) * (1.0 - smoothstep(0.02, 0.25, tm_sand_all)) * (tm_vt ? tm_stones_apart : 1.0);
 		// Inside scree_blocks_distance real stones (RockField3D's scree) lie on the talus: the shader keeps only their
 		// bed of gravel and fines there, and its parallax blocks take over past it, over the last fifth.
@@ -4455,13 +4546,13 @@ TM_SC_TINT	sn = normalize(wn + dn);
 			float rd_depth, rd_sun;
 			// The chips fade as in the normal (tm_rd_height): at full height past their clamp they beat into rings.
 			// The stones shade the bed and each other from the sun, under the path tracer too (no faces to trace).
-			rd_p = tm_rd_pom(wp, wn, rd_v, rd_h, rd_j, tm_rd_clamp(rd_fp / tm_rock_detail_scale, 0.18), rd_fp, relief_sun_direction(), rd_cone, rd_big, rd_chip, rd_depth, rd_sun);
+			rd_p = tm_rd_pom(wp, wn, rd_v, rd_h, rd_j, tm_rd_clamp(rd_fp / tm_rock_detail_scale, 0.18), rd_fp, relief_sun_direction(), rd_cone, rd_big, rd_chip, rd_warp, rd_depth, rd_sun);
 			SUN_SHADOW *= rd_sun;
 		}
-		sn = tm_rock_detail(rd_p, wn, sn, rd_face, rd_scree, rd_blocks, rd_dx, rd_dy, rd_big, rd_chip, rd_shade);
+		sn = tm_rock_detail(rd_p, wn, sn, rd_face, rd_scree, rd_blocks, rd_dx, rd_dy, rd_big, rd_chip, rd_warp, rd_shade, rd_stone);
 		albedo *= rd_shade;
 		if (rd_scree > 1e-3) {
-			albedo *= mix(vec3(1.0), tm_rd_stone_color(rd_p, max(length(rd_dx), length(rd_dy)) / tm_rock_detail_scale, rd_big, rd_chip), rd_scree * rd_blocks);
+			albedo *= mix(vec3(1.0), tm_rd_stone_color(rd_p, max(length(rd_dx), length(rd_dy)) / tm_rock_detail_scale, rd_stone), rd_scree * rd_blocks);
 		}
 	} else if (tm_vt && tm_stones_apart > 0.0) {
 		// A hit that leaves the stones out (a diffuse bounce) takes their mean colour, as far ground does.
@@ -4617,7 +4708,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// The bare ground under the cover, for the stand's trails and rooting (below).
 	c += "\tvec3 tm_stand_bare = albedo;\n";
 	if (grass_tint_enabled) {
-		c += "\tvec3 tm_turf_less = albedo;\n\talbedo = mix(grass_ground(wp, albedo), albedo, tm_bare_g);\n"; // no turf on the bare patches (the blades skip them too)
+		c += "\tvec3 tm_turf_less = albedo;\n\tvec4 tm_grass = grass_ground_state(wp);\n\tif (tm_bare_g < 1.0) {\n\t\talbedo = mix(grass_ground_at(wp, albedo, tm_grass, max(length(tm_view_v) * tm_pix, tm_lod_fp)), albedo, tm_bare_g);\n\t}\n"; // no turf on the bare patches (the blades skip them too)
 		// Moraine till keeps its stones above the turf: the scree layer's tallest blocks stand out of the sward
 		// (a grassed moraine is soil and grass with boulders through it, not a meadow).
 		// Without a scree height map there are no blocks to pick out: the till keeps the stones' share as a tint.
@@ -4936,7 +5027,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	c += "\tfloat metallic = 0.0;\n\tfloat specular = 0.5 * tm_gc_spec;\n";
 	if (grass_tint_enabled) {
 		// The sward hides the soil's sheen (GrassField3D): without it the meadow past the blades reads pale grey.
-		c += "\tspecular = mix(grass_ground_specular(wp, specular), specular, tm_bare_g);\n";
+		c += "\tspecular = mix(grass_ground_specular_at(wp, specular, tm_grass), specular, tm_bare_g);\n";
 	}
 	if (far_blend_enabled) {
 		// Past far_start the cover map hides the sheen by its cover share, as the sward does near.
@@ -5277,7 +5368,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	if (grass_tint_enabled) {
 		// The ground under the sward sees the sky through the blades (GrassField3D grass_ground_ao(): every layer's leaf
 		// area, where the blades are drawn). Raster only, as the sky occlusion: the path tracer meets the blades.
-		c += "#if !defined(RT)\n\tfloat sward_ao = mix(grass_ground_ao(wp), 1.0, tm_bare_g);\n\tAO *= sward_ao;\n";
+		c += "#if !defined(RT)\n\tfloat sward_ao = mix(grass_ground_ao_at(wp, tm_grass.x), 1.0, tm_bare_g);\n\tAO *= sward_ao;\n";
 		c += sky_occlusion_enabled ? "\tGROUND_BOUNCE.rgb *= sward_ao;\n#endif\n" : "#endif\n";
 	}
 	// Sand glitter on dry, open sand (not under grain cover, rain or snow). Under the path tracer the base specular
@@ -5369,6 +5460,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/side_pages", true))) {
 		c = c.replace("mod(terrain_vt_params2.w, 2.0) > 0.5", "false");
 	}
+	const uint32_t leave_out = p_kind == GROUND_SHADER_PAGE ? uint32_t(int(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/raster_leave_out_test", 0))) : 0;
+	_leave_out(c, leave_out);
 	// rendering/terrain/virtual_texture/debug_view. Reasons: ground read from the pages green (side pages teal); kept
 	// per pixel, red a face past max_slope, magenta cliff or bank relief, yellow the rest (a page not baked, scree in
 	// parallax, moraine stones, opened ground). Slope: the faces past max_slope by band, red to 60 degrees, blue to
@@ -5471,6 +5564,11 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		c = c.replace(ask, "").replace(guard, "\tif (true) {\n");
 	}
 	_region_gate_code(c);
+	for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+		if (leave_out & (1u << i)) {
+			c = c.replace("REGION_REACH" + itos(i), "false");
+		}
+	}
 	const bool patch_pages = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/patch_pages", true));
 	c = c.replace("TM_VT_GATE", !ground_deform_enabled || always_pages ? "" : (patch_pages ? "&& !(ground_deform_patch && tm_patch_touched(wp.xz))" : "&& !ground_deform_patch"));
 	// The branch vertex() takes at a hit on the ground round a character: its place alone, no normal, tangent or CUSTOM.
@@ -6473,11 +6571,13 @@ RID TerrainMaterial3D::get_page_material(bool p_flat) {
 		return flat_material->get_rid();
 	}
 	const bool always = _always_pages();
-	if (page_material.is_valid() && always != page_shader_always) {
+	const int leave_out = GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/raster_leave_out_test");
+	if (page_material.is_valid() && (always != page_shader_always || leave_out != page_shader_leave_out)) {
 		page_shader->set_code(_generate_shader_code(GROUND_SHADER_PAGE)); // the setting changed
 		_region_gates_set(page_shader);
 	}
 	page_shader_always = always;
+	page_shader_leave_out = leave_out;
 	if (page_material.is_null()) {
 		page_shader.instantiate();
 		page_shader->set_code(_generate_shader_code(GROUND_SHADER_PAGE));
