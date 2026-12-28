@@ -1972,11 +1972,17 @@ float tm_cl_noise(vec3 p) {
 }
 // The beds (Landscape3D::_cliff_offset): 12 m units of 1 to 5 beds of log-normal thickness, about one in four hard
 // and proud, each bed's ledge swelling and breaking along the face. Returns the beds' offset; r_bed the bed's index.
-float tm_cl_proud(vec3 p, int b) {
+float tm_cl_base(int b) {
 	float hard = tm_cl_hash(b, 11, 3);
-	float base = hard > 0.75 ? 0.6 + 1.4 * (hard - 0.75) * 4.0 : (hard - 0.4) * 0.9;
+	return hard > 0.75 ? 0.6 + 1.4 * (hard - 0.75) * 4.0 : (hard - 0.4) * 0.9;
+}
+// The share of its base a bed stands out by here, 0 to 1.4.
+float tm_cl_swell(vec3 p, int b) {
 	float run = tm_cl_noise(vec3(p.x * 0.06, float(b) * 1.37, p.z * 0.06));
-	return base * smoothstep(0.4, 0.7, run) * (0.6 + 0.8 * run);
+	return smoothstep(0.4, 0.7, run) * (0.6 + 0.8 * run);
+}
+float tm_cl_proud(vec3 p, int b) {
+	return tm_cl_base(b) * tm_cl_swell(p, b);
 }
 float tm_cl_joint(vec3 p, int b) {
 	float u = p.x * 0.8 + p.z * 0.6 + tm_cl_hash(b, 5, 1) * 4.5;
@@ -2037,14 +2043,18 @@ float tm_cl_beds(vec3 p, float p_steep, float p_relief, out int r_bed) {
 		T_dn = U * wl / ws_dn;
 	}
 	float fy = fu0 - lo;
-	float a_dn = tm_cl_proud(p, bed_dn) + tm_cl_joint(p, bed_dn);
-	float a0 = tm_cl_proud(p, bed) + tm_cl_joint(p, bed), a1 = tm_cl_proud(p, bed_up) + tm_cl_joint(p, bed_up);
+	float a0 = tm_cl_proud(p, bed) + tm_cl_joint(p, bed);
+	// The next bed's noise only where its lip can reach: base and joint block are cheap and bound the step.
+	float a_dn = tm_cl_joint(p, bed_dn), base_dn = tm_cl_base(bed_dn);
+	float a1 = tm_cl_joint(p, bed_up), base_up = tm_cl_base(bed_up);
 	// The lip rule of Landscape3D::_cliff_offset: at least 1.2 times the step, and long enough on a steep face that
 	// the step leans out no further than the face leans back; what does not fit in the lower bed's top carries on into
 	// the bottom of the bed above.
 	float steep = min(p_steep, 6.0 * max(p_relief, 0.0));
 	float o = a0;
-	{
+	float most_dn = max(min(1.5, max(0.6, T_dn * 0.5)), max(1.2, 2.6 * steep) * max(abs(a0 - a_dn), abs(a0 - a_dn - 1.4 * base_dn)));
+	if (fy < min(most_dn - T_dn, T * 0.9)) {
+		a_dn += base_dn * tm_cl_swell(p, bed_dn);
 		float d = a0 - a_dn;
 		float req = max(min(1.5, max(0.6, T_dn * 0.5)), max(1.2 * abs(d), 2.6 * steep * abs(d)));
 		float lo_dn = min(T_dn, req);
@@ -2056,7 +2066,9 @@ float tm_cl_beds(vec3 p, float p_steep, float p_relief, out int r_bed) {
 			o = mix(carry, a0, tb * tb * (3.0 - 2.0 * tb));
 		}
 	}
-	{
+	float most_up = max(min(1.5, max(0.6, T * 0.5)), max(1.2, 2.6 * steep) * max(abs(a1 - a0), abs(a1 + 1.4 * base_up - a0)));
+	if (fy > T - most_up) {
+		a1 += base_up * tm_cl_swell(p, bed_up);
 		float d = a1 - a0;
 		float req = max(min(1.5, max(0.6, T * 0.5)), max(1.2 * abs(d), 2.6 * steep * abs(d)));
 		float lip = min(T, req);
@@ -2127,9 +2139,10 @@ float tm_cl_offset_nj(vec3 p, float steep, float k) {
 	// Drawn out down the fall line on the steepest faces, as Landscape3D::_cliff_offset.
 	vec3 pf = vec3(p.x, p.y * 0.25, p.z);
 	float fl = smoothstep(0.25, 0.7, min(steep, 6.0 * max(k, 0.0)));
-	o += mix(0.5 * (tm_cl_noise(p * 0.7) - 0.5) + 0.2 * (tm_cl_noise(p * 2.1 + vec3(3.0, 1.0, 7.0)) - 0.5),
-			0.5 * (tm_cl_noise(pf * 0.7) - 0.5) + 0.2 * (tm_cl_noise(pf * 2.1 + vec3(3.0, 1.0, 7.0)) - 0.5), fl);
-	return o;
+	// Each only where it counts: a full relief's cliffs, all over 50 degrees, take the second alone.
+	float even = fl < 1.0 ? 0.5 * (tm_cl_noise(p * 0.7) - 0.5) + 0.2 * (tm_cl_noise(p * 2.1 + vec3(3.0, 1.0, 7.0)) - 0.5) : 0.0;
+	float drawn = fl > 0.0 ? 0.5 * (tm_cl_noise(pf * 0.7) - 0.5) + 0.2 * (tm_cl_noise(pf * 2.1 + vec3(3.0, 1.0, 7.0)) - 0.5) : 0.0;
+	return o + mix(even, drawn, fl);
 }
 float tm_cl_offset(vec3 p, float steep, float k) {
 	return tm_cl_offset_nj(p, steep, k) + tm_cl_joints(p, steep);

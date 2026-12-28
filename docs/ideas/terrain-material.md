@@ -856,3 +856,9 @@ ran about 570, and the same values (largest difference 3e-7 over four million po
 `tm_cl_noise()` 22 times. A vertex of the ground patch on a cliff calls it over 100 times in every pass that draws the patch,
 because `tm_cl_scale()` samples the relief eleven times: the 11.4 percent above. The loop was there to keep the code short; the vectors add about 50
 instructions a call.
+
+**Noise that can't matter is left out.** One sample of the relief (`tm_cl_offset_nj()`, `Landscape3D::_cliff_offset()`) called
+the noise nine times. Two of the four calls for its roughness had a weight of zero on every face past about 35 degrees, so on every cliff of a
+full relief. And the beds above and below were worked out everywhere, though they only show in the lip between two beds: their
+base and joint block, cheap to get, bound the step and so the lip's height, and past it their noise is skipped. Over three
+million points that leaves 6.1 calls of nine, the offset within 1.1e-6 m, and 18% less time on the processor (375 ns a sample against 456).
