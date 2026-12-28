@@ -33,4 +33,15 @@ march of its own.
 ## Limits
 
 - Not with several views (XR), nor beside the sky's compute passes.
-- A sudden change of the light (a cut from noon to night) takes 32 frames to fill the table. The clouds take 64.
+- A sudden change of the light (a cut from noon to night) fills the table in 4 frames; a clock's steady turn follows in
+  32. The clouds take 64.
+
+## Measured, 28 December
+
+Galaxy S25, 1080x2340, `phone_clouds` (GPU ms a frame): `WeatherMap3D` without clouds 474 before, 3.6 now; with its clouds
+switched on 1,517 before, 32 now (table 1.4, clouds 10 to 13, their accumulation 1.5, reflections 7 to 10). No cloud
+stands in that scene's view, on the desktop neither, so a sky full of clouds is not measured yet. Drawing the whole table
+in the first frame takes about half a second there without a `WeatherMap3D`.
+
+Pictures (`docs/bench/sky_table`, lavapipe, weather held still, table against none): 47.6, 40.9 and 47.6 dB for day, into
+the sun and low sun. Two launches of the same engine differ by 44 to 65 dB.
