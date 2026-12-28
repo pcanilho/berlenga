@@ -51,7 +51,6 @@ else:
 env_thirdparty = env_metal.Clone()
 env_thirdparty.disable_warnings()
 env_thirdparty.add_source_files(thirdparty_obj, thirdparty_sources)
-env_metal.drivers_sources += thirdparty_obj
 
 if not baker_only:
     # Enable C++20 for the Objective-C++ Metal code, which uses C++20 concepts.
@@ -70,7 +69,14 @@ if baker_only:
     env_metal.add_source_files(driver_obj, ["metal_device_profile.cpp", "rendering_shader_container_metal.cpp"])
 else:
     env_metal.add_source_files(driver_obj, "*.cpp")
-env.drivers_sources += driver_obj
+
+if baker_only:
+    # A library of its own, made before the editor's (SConstruct): only the editor needs it, and GNU ld takes from a library
+    # what the ones before it on the command line asked for.
+    lib = env.add_library("metal_baker", driver_obj + thirdparty_obj)
+    env.Prepend(LIBS=[lib])
+else:
+    env.drivers_sources += thirdparty_obj + driver_obj
 
 # Needed to force rebuilding the driver files when the thirdparty library is updated.
 env.Depends(driver_obj, thirdparty_obj)
