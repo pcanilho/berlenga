@@ -4115,6 +4115,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/thin_shadow_share_by_throughput", true);
 	GLOBAL_DEF("rendering/pathtracing/thin_shadow_light_by_material", true);
 	GLOBAL_DEF("rendering/pathtracing/haze_ray_by_share", true);
+	GLOBAL_DEF("rendering/pathtracing/sun_clearance_map", true);
 	GLOBAL_DEF("rendering/pathtracing/specular_filtering", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/cheap_camera_hits", true);

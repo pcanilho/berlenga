@@ -826,6 +826,9 @@
 	"rendering/pathtracing/subsurface_scattering": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/sun_clearance_map": {
+		"uncounted": "BERLENGA_PT_LEAF_COUNT prints the haze's light rays above everything that casts a shadow"
+	},
 	"rendering/pathtracing/sway_resting_parts": {
 		"meadow_pt": {
 			"rt_parts_swayed": 1
