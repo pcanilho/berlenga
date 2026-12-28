@@ -4624,6 +4624,13 @@ void RenderRaytracing::_upload_coverage(RTViewportState *p_state) {
 	p_state->coverage_slot_count = coverage_slots.size();
 }
 
+// The sky map's header (sky_importance.glsl): what decides whether the camera's hits leave the sky to their bounce ray.
+void RenderRaytracing::_on_sky_evenness_read(const PackedByteArray &p_data) {
+	ERR_FAIL_COND(p_data.size() < int64_t(4 * sizeof(float)));
+	const float *header = reinterpret_cast<const float *>(p_data.ptr());
+	print_line(vformat("RT_SKY_EVENNESS %.3f, the sky is %s (sky_light_sampling_by_need: left to the bounce from 1.5, until it falls below 1.3)", header[2], header[1] == 0.0f ? "left to the bounce" : "sampled at the camera's hits"));
+}
+
 void RenderRaytracing::coverage_after_trace(const RenderDataRD *p_render_data) {
 	RTViewportState *state = _get_viewport_state(p_render_data);
 	if (!state || !state->coverage_live || state->coverage_slot_count != coverage_slots.size()) {
@@ -4632,6 +4639,9 @@ void RenderRaytracing::coverage_after_trace(const RenderDataRD *p_render_data) {
 	if (_rt_leaf_count() > 0 && RSG::rasterizer->get_frame_number() % _rt_leaf_count() == 0) {
 		RD::get_singleton()->buffer_get_data_async(state->coverage_buffer, callable_mp_static(&RenderRaytracing::_on_leaf_count_read),
 				state->coverage_counter_offset + state->coverage_slot_count * sizeof(uint32_t), RT_LEAF_COUNT_MAX * sizeof(uint32_t));
+		if (state->sky_importance_buffer.is_valid()) {
+			RD::get_singleton()->buffer_get_data_async(state->sky_importance_buffer, callable_mp_static(&RenderRaytracing::_on_sky_evenness_read), 0, 4 * sizeof(float));
+		}
 	}
 	if (state->coverage_slot_count == 0) {
 		return;
@@ -21121,7 +21131,11 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		}
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DLSS_RR_CURVED_MIRRORS] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/curved_mirror_motion") ? 1.0f : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SHADOW_ROULETTE] = CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/shadow_transmittance_roulette"), 0.0f, 1.0f);
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BOUNCE_RATE] = CLAMP(Math::round(GLOBAL_GET_CACHED(float, "rendering/pathtracing/bounce_ray_rate") * 64.0f), 8.0f, 64.0f) / 64.0f;
+		// Only for a denoiser that gathers light over frames: a picture without one would keep the noise.
+		// BERLENGA_PT_BOUNCE_RATE_ALWAYS=1 (environment, read at startup), for tests on GPUs without one: at every denoiser.
+		static const bool bounce_rate_always = OS::get_singleton()->get_environment("BERLENGA_PT_BOUNCE_RATE_ALWAYS") == "1";
+		const bool bounce_rate_applies = bounce_rate_always || (p_render_data && SceneShaderRaytracing::get_effective_denoiser(p_render_data->environment) == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION);
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BOUNCE_RATE] = bounce_rate_applies ? CLAMP(Math::round(GLOBAL_GET_CACHED(float, "rendering/pathtracing/bounce_ray_rate") * 64.0f), 8.0f, 64.0f) / 64.0f : 1.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_OMM_SHADOW_FOOTPRINT] = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/opacity_micromap_2state_shadow_footprint"), 0.0f);
 		// Thin casters flagged opaque at start-up stay so: a share of 0 would then black out the light through them.
 		// BERLENGA_PT_THIN_SHARE_MIN (environment, read at startup), a measuring aid: the least share, below the usual 0.05.

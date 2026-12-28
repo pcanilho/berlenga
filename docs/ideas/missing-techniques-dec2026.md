@@ -40,7 +40,8 @@ Ray Reconstruction takes no sparse input. NVIDIA names it a first step towards a
 Warfare 4 (SIGGRAPH 2026) picks the rate per pixel with a denoiser of its own, and "Forget Superresolution, Sample
 Adaptively" (2026) finds a learnt choice of pixels at 1/4 sample better than a uniform one.
 
-**Here.** 1.0 (off) by default.
+**Here.** 0.5 by default since 28 Dec, with Ray Reconstruction only: without a denoiser every sample lights what it hits
+(`BERLENGA_PT_BOUNCE_RATE_ALWAYS=1` lifts that for tests).
 
 - The camera's hit, its guides and its own sun, sky and lamp light stay at every pixel. That differs from RTXPT, which
   thins those too: sun shadow edges among blades are the detail most easily lost, and bounces are the larger part.
@@ -88,8 +89,21 @@ With that setting off the means at 128 samples stay within 0.03 as well, and so 
 is always traced, the two work together. What makes each bounce cheaper (light rays through leaves) and this do not add
 up.
 
-**Open.** The 4090's time, and the picture under Ray Reconstruction, which only runs there: stills against a reference
-at 100% crop, and a moving view. Then a rate per pixel: less where the sun lights the surface, more where the bounces
+**4090, 28 Dec** (1920x1080 drawn for 2560x1440, Ray Reconstruction, v0.1.1; trace in ms, two shots each in turn):
+
+| View | Rate 1 | 0.5 | 0.25 | First bounces' hits not shaded at 0.5 / 0.25 |
+|---|---|---|---|---|
+| Valley floor | 45.2, 44.9 | 41.3, 41.4 | 38.8, 38.9 | 37 / 55% |
+| Valley, high view | 28.8, 28.7 | 27.4, 27.4 | 25.8, 25.9 | 39 / 59% |
+| Meadow, standing | 12.4, 12.5 | 11.2, 11.3 | 10.1, 10.1 | 39 / 58% |
+| Meadow, walking | 13.4 | 12.1 | 10.9 | 39 / 58% |
+
+Less than hoped (1.2 to 3.7 ms at 0.5): 61 to 78% of those hits end in the radiance cache inside their shader anyway.
+Pictures: the high view at 0.5 is as near rate 1 (48.5, 48.7 dB) as two shots at rate 1 are to each other (48.8). Meadow stills
+against their own 64-sample references: 44.6 dB at 1, 44.2 at 0.5, 44.3 at 0.25. Crops at 100% of the floor and the walk,
+with plants moving, show the same detail. Flicker from frame to frame wasn't filmed, so 0.25 waits for that.
+
+**Open.** A sequence of frames in motion at 0.25. The slope, not timed yet. Then a rate per pixel: less where the sun lights the surface, more where the bounces
 are all the light there is.
 
 ### Sources of 24 Dec
