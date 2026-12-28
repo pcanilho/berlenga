@@ -1126,6 +1126,7 @@ private:
 	Ref<Shader> variant_general; // the general shader of the variant being made
 	Ref<ShaderReplacement> settled_replacement;
 	LocalVector<String> settled_replacement_defines;
+	bool settled_replacement_general = false; // it makes the general shader
 	void _settled_replace(const Ref<Shader> &p_general, const Callable &p_ready);
 	bool settled_first = false; // the surface waits, undrawn, for its first settled shader
 	bool settled_draft = false; // made while some uniforms may still change: a last one follows
