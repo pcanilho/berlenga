@@ -547,8 +547,11 @@ float rt_thin_shadow_share() {
 // The share a ray carries to its any-hits and shadow callables, for rt_shadow_transmittance_goes_on(): 0 for a ray that
 // does not filter. In 16 bits, which is what a callable has room for, so that a traced ray and its inline query compare
 // against one value.
+uint rt_thin_shadow_code(float p_share) {
+	return clamp(uint(p_share * 65535.0 + 0.5), 1u, 65535u);
+}
 uint rt_thin_shadow_share_code(bool p_filters) {
-	return p_filters ? clamp(uint(rt_thin_shadow_share() * 65535.0 + 0.5), 1u, 65535u) : 0u;
+	return p_filters ? rt_thin_shadow_code(rt_thin_shadow_share()) : 0u;
 }
 float rt_thin_shadow_share_decode(uint p_code) {
 	return float(p_code) * (1.0 / 65535.0);

@@ -363,6 +363,8 @@ struct alignas(16) RT_MaterialData {
 	// BaseMaterial3D's from its colours, a custom shader's from its uniform rt_thin_caster_light (GLSL rt_entry_thin_light()).
 	// Bit 30: times the vertex colour, with thin_light_worn at vertex alpha 0.65 and thin_light_dead at 0 (the uniforms
 	// rt_thin_caster_light as a vec4 with w = 1, rt_thin_caster_light_worn and rt_thin_caster_light_dead).
+	// A BaseMaterial3D has flags there instead: bit 30 of thin_light_worn, the vertex colour's alpha says nothing; bit 30 of
+	// thin_light_dead, times the mean of its albedo texture.
 	uint32_t thin_light;
 	uint32_t thin_light_worn;
 	uint32_t thin_light_dead;
@@ -3720,6 +3722,7 @@ private:
 	LocalVector<uint32_t> custom_material_slots; // Custom-shader material slots touched in material_frame.
 	LocalVector<uint32_t> custom_material_slots_prev; // Same, for the frame before.
 	HashMap<uint32_t, uint32_t> shadow_callable_slots; // Custom materials whose shadow needs their any-hit: slot -> frame last traced.
+	HashMap<uint32_t, uint32_t> thin_told_slots; // The same for leaves and blades whose material tells the light they let through.
 	uint32_t material_frame_count = 0; // Refreshes so far (the first two know no materials yet).
 	uint32_t shadow_callable_clear_frames = 0; // Refreshes in a row with no material in shadow_callable_slots.
 	uint32_t material_frame = UINT32_MAX; // Frame _refresh_custom_shader_slots last ran in.

@@ -201,7 +201,7 @@ public:
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
-	// 2: shadow ray from closest_hit (NEE)
+	// 2: shadow ray from closest_hit (NEE), unless it is a ray query (_recursion_depth())
 	constexpr static uint32_t RT_MAX_RECURSION_DEPTH = 2;
 
 	// Size of the float params buffer, injected into the RT shaders as RT_PARAM_COUNT.
@@ -723,6 +723,8 @@ public:
 	// Shadow rays as inline ray queries (RT_FLAG_RAY_QUERY_SHADOWS_ENABLED).
 	static bool use_inline_shadow_rays();
 	static bool _shadow_callables_enabled();
+	static bool _variant_calls(uint32_t p_rt_flags);
+	static uint32_t _recursion_depth(uint32_t p_rt_flags);
 	static int _shadow_call_batch();
 	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
 	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.
@@ -783,6 +785,8 @@ public:
 		bool uses_scene_depth = false; // Reads SCENE_DEPTH; gates the rt_scene_depth imageLoad
 		bool uses_instance_custom = false; // Gates the MultiMesh custom-data buffer read.
 		bool uses_custom_attribs = false; // Reads CUSTOM0-3: gates their vertex fetch (GeometryData::custom_layout).
+		bool whole_surface = false; // Nothing cuts the surface, blends it, or bends a ray at it: a shadow ray needs only the light it lets through.
+		bool thin_caster = false; // render_mode rt_thin_caster, and nothing cuts the surface or blends it.
 		bool albedo_opacity = false; // render_mode rt_opacity_albedo, and nothing else cuts the surface or lets light through its solid parts.
 		bool rest_variants = false; // render_mode rt_vertex_rest_variants: gates the read of a rested copy's hit.
 		bool is_procedural = false; // Uses intersection shader instead of triangle geometry

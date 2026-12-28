@@ -587,7 +587,12 @@
 		"uncounted": "waits for inline shadow rays (rt_inline_shadows), which the plants' hit shaders rule out here"
 	},
 	"rendering/pathtracing/inline_shadow_rays_auto": {
-		"uncounted": "rt_inline_shadows: 0 here is its right answer, the plants need hit shaders"
+		"uncounted": "rt_inline_shadows, with inline_shadow_rays_auto_thin_casters"
+	},
+	"rendering/pathtracing/inline_shadow_rays_auto_thin_casters": {
+		"meadow_pt": {
+			"rt_inline_shadows": 1
+		}
 	},
 	"rendering/pathtracing/light_visibility_memory": {
 		"none": {

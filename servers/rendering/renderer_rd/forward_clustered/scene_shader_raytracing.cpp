@@ -128,6 +128,8 @@ static String _raygen_variant_preamble(uint32_t p_variant_mask) {
 // and no pipeline fallback, which is where it beats the traced ray (no any-hit launch, no payload, no live state saved
 // around a nested trace: NVIDIA RTX best practices; RTXPT traces visibility inline). A custom cut-out other than the
 // albedo's (grass back lighting, fire) turns it back to traced rays the next frame. Either way the image is the same.
+// inline_shadow_rays_auto_thin_casters: grass blades and leaves whose material tells the light they let through
+// (thin_shadow_light_by_material) need no shader either, and do not count (RenderRaytracing::_refresh_custom_shader_slots()).
 bool SceneShaderRaytracing::use_inline_shadow_rays() {
 	if (bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows"))) {
 		return true;
@@ -158,6 +160,19 @@ int SceneShaderRaytracing::_shadow_call_batch() {
 bool SceneShaderRaytracing::_shadow_callables_enabled() {
 	static const bool enabled = bool(GLOBAL_GET("rendering/pathtracing/inline_shadow_callables")) && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE);
 	return enabled;
+}
+
+// Whether a variant's hit shaders hand shadow candidates to callables. None do where the scene has nothing to hand over: no
+// callable is compiled then, nor counted into the pipeline's stack.
+bool SceneShaderRaytracing::_variant_calls(uint32_t p_rt_flags) {
+	return (p_rt_flags & RT_FLAG_RAY_QUERY_SHADOWS_ENABLED) && !(p_rt_flags & RT_FLAG_SCENE_NO_SHADOW_FALLBACK) && _shadow_callables_enabled();
+}
+
+// The rays that may be under way at once: a hit's shadow and sky rays trace from its shader, unless every one of them is a
+// ray query there. The driver sizes the stack by it (NVIDIA's best practices: as low as possible).
+uint32_t SceneShaderRaytracing::_recursion_depth(uint32_t p_rt_flags) {
+	const uint32_t all_inline = RT_FLAG_RAY_QUERY_SHADOWS_ENABLED | RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
+	return (p_rt_flags & all_inline) == all_inline ? 1 : RT_MAX_RECURSION_DEPTH;
 }
 
 // Marks a custom shader that has no any-hit because of raster_only_discards_ignored(). For the PERF_FEATURES line:
@@ -1011,7 +1026,7 @@ Dictionary SceneShaderRaytracing::_entry_to_dict(const CustomShaderEntry &p_entr
 	}
 	d["texture_uniforms"] = textures;
 	uint32_t bits = 0;
-	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural, p_entry.rest_variants, p_entry.albedo_opacity };
+	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural, p_entry.rest_variants, p_entry.albedo_opacity, p_entry.thin_caster, p_entry.whole_surface };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		bits |= flags[i] ? (1u << i) : 0u;
 	}
@@ -1056,7 +1071,7 @@ bool SceneShaderRaytracing::_entry_from_dict(const Dictionary &p_dict, CustomSha
 		r_entry.texture_uniforms.push_back(t);
 	}
 	const uint32_t bits = (uint32_t)(int64_t)p_dict["flags"];
-	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural, &r_entry.rest_variants, &r_entry.albedo_opacity };
+	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural, &r_entry.rest_variants, &r_entry.albedo_opacity, &r_entry.thin_caster, &r_entry.whole_surface };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		*flags[i] = (bits & (1u << i)) != 0;
 	}
@@ -1084,7 +1099,7 @@ void SceneShaderRaytracing::_load_hit_group_entries() {
 	// folder, as on the PC's test worktrees) can call what this build doesn't have. A12 22 Dec: 11 bark and leaf hit
 	// groups recorded by an older tree failed to compile on every variant ("RT_TEXTURE_DEBUG: no matching overloaded
 	// function"), so each frame took ~9 s. Records are kept per engine build.
-	if (f.is_null() || f->get_pascal_string() != "berlenga-rt-hit-group-entries 2" || f->get_pascal_string() != String(GODOT_VERSION_HASH)) {
+	if (f.is_null() || f->get_pascal_string() != "berlenga-rt-hit-group-entries 3" || f->get_pascal_string() != String(GODOT_VERSION_HASH)) {
 		return;
 	}
 	const Variant v = f->get_var();
@@ -1144,7 +1159,7 @@ void SceneShaderRaytracing::_save_hit_group_entries() {
 	if (f.is_null()) {
 		return;
 	}
-	f->store_pascal_string("berlenga-rt-hit-group-entries 2");
+	f->store_pascal_string("berlenga-rt-hit-group-entries 3");
 	f->store_pascal_string(String(GODOT_VERSION_HASH));
 	f->store_var(entries);
 	f.unref();
@@ -1750,6 +1765,8 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	actions.render_mode_flags["rt_vertex_rest_variants"] = &rest_variants;
 	bool opacity_albedo = false;
 	actions.render_mode_flags["rt_opacity_albedo"] = &opacity_albedo;
+	bool thin_caster = false;
+	actions.render_mode_flags["rt_thin_caster"] = &thin_caster;
 	bool hair_strands = false;
 	actions.render_mode_flags["hair_strands"] = &hair_strands;
 	bool uses_custom_attribs = false;
@@ -1822,6 +1839,9 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.albedo_opacity = opacity_albedo && detected_alpha_clip && !r_entry.bounds_medium && !p_is_procedural && !hair_strands &&
 			(!detected_discard || RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code));
+	r_entry.whole_surface = !r_entry.uses_alpha_clip && !r_entry.bounds_medium && !detected_alpha &&
+			blend_modei == RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
+	r_entry.thin_caster = thin_caster && r_entry.casts_transmitted_shadow && r_entry.whole_surface;
 	r_entry.may_refract = uses_transmission && uses_ior;
 	r_entry.displaces = !p_is_procedural && uses_displacement;
 	r_entry.needs_full_any_hit = detected_alpha || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX || r_entry.casts_transmitted_shadow;
@@ -2430,8 +2450,10 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 // the RT_FLAGS specialization constant. The material storage counts its materials' feature bits, so a material
 // loaded this frame is counted before the frame picks its variant; the variant switch keeps the image (see
 // render_forward_clustered_pt.cpp).
+// Nothing in the scene needs a pipeline shader for its shadow: no procedural primitive, no swept sphere and no material
+// that only its own shader can answer for.
 bool SceneShaderRaytracing::_shadow_fallback_unused() {
-	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && shadow_callable_materials.get() == 0 &&
 			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0;
 }
 
@@ -2456,10 +2478,11 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags(bool p_indirect_reus
 	if (!used.hair) {
 		flags |= RT_FLAG_SCENE_NO_HAIR;
 	}
-	// The inline shadow ray falls back to the pipeline only for procedural primitives and swept spheres (and for custom
-	// shaders without the shadow callable). With none of them in the scene the closest hit leaves out its traced shadow
-	// ray, which shrinks every hit shader. A procedural instance turns it back on in the frame it is created. Only while
-	// shadow rays go inline: traced variants would otherwise rebuild for a flag they never read.
+	// The inline shadow ray needs the pipeline only for procedural primitives, swept spheres and custom shaders that alone
+	// know their shadow. With none of them in the scene the closest hit leaves out its traced shadow rays and its calls,
+	// which shrinks every hit shader. A procedural instance turns them back on in the frame it is created, a material the
+	// frame after it is first traced. Only while shadow rays go inline: traced variants would otherwise rebuild for a flag
+	// they never read.
 	if (use_inline_shadow_rays() && _shadow_fallback_unused()) {
 		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
 	}
@@ -3407,7 +3430,7 @@ RID SceneShaderRaytracing::_create_initial_pipeline(uint32_t p_rt_flags, RID p_b
 	hg0_default.closest_hit_shader = base_hit_ps;
 	hg0_default.any_hit_shader = base_hit_ps;
 	RD::HitGroup empty_hg;
-	if ((p_rt_flags & RT_FLAG_RAY_QUERY_SHADOWS_ENABLED) && _shadow_callables_enabled()) {
+	if (_variant_calls(p_rt_flags)) {
 		// The base shader has the shadow callable (_prepare_variant_sources()): every hit record gets a callable record.
 		hg0_default.callable_shader = base_hit_ps;
 		empty_hg.callable_shader = base_hit_ps;
@@ -3421,7 +3444,7 @@ RID SceneShaderRaytracing::_create_initial_pipeline(uint32_t p_rt_flags, RID p_b
 	RID new_pipeline = RD::get_singleton()->raytracing_pipeline_create(
 			{ &base_ps, 1 }, { &base_ps, 1 },
 			{ hit_groups.ptr(), (uint64_t)hit_groups.size() },
-			RT_MAX_RECURSION_DEPTH);
+			_recursion_depth(p_rt_flags));
 	if (new_pipeline.is_null()) {
 		WARN_PRINT(vformat("RT: initial raytracing_pipeline_create failed for variant 0x%x.", p_rt_flags));
 		return RID();
@@ -3600,7 +3623,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	task->cheap_camera_hits = GLOBAL_GET("rendering/pathtracing/cheap_camera_hits");
 	task->diffuse_hit_groups = GLOBAL_GET("rendering/pathtracing/diffuse_hit_groups");
 	task->shared_hit_lighting = rt_shared_hit_lighting() && ((p_rt_flags & RT_FLAG_SER_ENABLED) || _emulate_execute_again());
-	task->has_callables = ctx.has_callables;
+	task->has_callables = ctx.has_callables && _variant_calls(p_rt_flags); // The context serves variants with and without.
 	{
 		RD::PipelineSpecializationConstant sc;
 		sc.constant_id = 0;
@@ -4330,7 +4353,7 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	RID new_pipeline = RD::get_singleton()->raytracing_pipeline_create(
 			{ &base_ps, 1 }, { &base_ps, 1 },
 			{ hit_groups.ptr(), (uint64_t)hit_groups.size() },
-			RT_MAX_RECURSION_DEPTH);
+			_recursion_depth(p_task->rt_flags));
 	p_task->pipeline_end_usec = OS::get_singleton()->get_ticks_usec();
 	if (new_pipeline.is_null()) {
 		cleanup_created();
