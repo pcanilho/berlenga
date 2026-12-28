@@ -499,6 +499,16 @@ Reconstruction: the ray generation shader goes from 46,200 to 33,700 instruction
 memory reads (its walk through the layers keeps two whole path states across the trace), the lighting step from 21,900 to
 about 20,600 and 197 to 185 registers. The meadow holds none.
 
+A scene that holds a few blended surfaces keeps the walk, and paid for it at every path step: a second trace into their own
+structure, with two whole path states kept across it, and a shader run where it found nothing. The valley bench always
+holds 22. `rendering/pathtracing/blended_layer_probe` (on, 28 Dec) asks first with an inline ray query into the same
+structure, with the same mask, flags and range, which ends at the first triangle, and walks only where it finds one
+(NVIDIA's updated ray tracing best practices: end rays at the first hit where the closest is not needed, and keep little live
+across a trace). Strands and spheres count as found when the ray enters their box. A walk that finds nothing leaves the
+path as it was, so the picture is the same: docs/bench/blended_arrival with `--probe=on` and `off`, 11 frames, no pixel
+differs. There 96.5% of the path steps that look for a layer are spared the walk, and no walk ran for nothing
+(`BERLENGA_PT_LEAF_COUNT=1`, `RT_LAYER_COUNT`). No 4090 time yet.
+
 Not elided: wetness itself (rain is on in most scenes), subsurface, clear coat and the base specular's own
 normal (`SPECULAR_NORMAL`, which custom shaders can write). Each is a candidate once the PC trace shows its cost.
 

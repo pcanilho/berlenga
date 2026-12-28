@@ -60,10 +60,12 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #endif
 #if defined(RT_RAYGEN_SHADOW_QUERIES) || defined(RT_RAYGEN_REFLECTION_MOTION)
 #define RT_RAYGEN_READS_GEOMETRY
-#extension GL_EXT_ray_query : enable
 #ifdef RT_LSS
 #extension GL_NV_linear_swept_spheres : require
 #endif
+#endif
+#if defined(RT_RAYGEN_READS_GEOMETRY) || defined(RT_LAYER_PROBE)
+#extension GL_EXT_ray_query : enable
 #endif
 
 #define GLSL 1
@@ -377,6 +379,26 @@ bool rt_bounce_traced(uvec2 p_pixel, uint p_index, uint p_window) {
 		rank = (rank << 2u) | (diagonal << 1u) | side;
 	}
 	return ((rank + (p_index & 7u) * (64u - p_window)) & 63u) < p_window;
+}
+
+// Whether a blended surface may lie on the segment (rendering/pathtracing/blended_layer_probe): an inline query that ends
+// at the first triangle, before the walk's own trace, which keeps two whole path states and runs a shader even where it
+// finds nothing. The same structure, mask, flags and range as the walk's first trace. A shape with its own intersection
+// test (strands, spheres) counts as found when the ray enters its box: the walk decides.
+bool rt_layer_on_segment(vec3 p_origin, vec3 p_dir, float p_tmin, float p_tmax) {
+#ifdef RT_LAYER_PROBE
+	if (fract(get_rt_param(RT_PARAM_TRANSPARENT_COUNT)) == 0.0) {
+		return true; // Switched off: the walk looks by itself.
+	}
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(rq, tlas_transparent, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, RT_TMASK_TRANSPARENT, p_origin, p_tmin, p_dir, p_tmax);
+	if (rayQueryProceedEXT(rq)) {
+		return true;
+	}
+	return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+#else
+	return true;
+#endif
 }
 
 #ifdef RT_RAYGEN_REFLECTION_MOTION
@@ -3200,6 +3222,28 @@ void main() {
 #ifdef RT_DEBUG_ENABLED
 			transparency_enabled = transparency_enabled && rt_debug_keeps_transparency(int(get_rt_param(RT_PARAM_VIS_MODE)));
 #endif
+			// Termination only means there is no next bounce. Unshaded surfaces
+			// and hits at the bounce limit still occlude transparency behind them.
+			float seg_end = ps.hit_t >= 0.0 ? min(ps.hit_t, t_far) : t_far;
+			float indirect_range = get_rt_param(RT_PARAM_TRANSPARENCY_INDIRECT_RANGE);
+			float indirect_fade = get_rt_param(RT_PARAM_TRANSPARENCY_INDIRECT_FADE);
+			bool range_limited = !camera_segment && !is_singular_path(flags_entry) && indirect_range > 0.0;
+			if (range_limited) {
+				seg_end = min(seg_end, indirect_range);
+			}
+			const float peel_start = 0.001;
+			if (transparency_enabled) {
+				rt_leaf_count(RT_LEAF_COUNT_LAYER_SEGMENTS);
+				if (peel_start < seg_end && !rt_layer_on_segment(ray_origin, ray_dir, peel_start, seg_end)) {
+					rt_leaf_count(RT_LEAF_COUNT_LAYER_LEFT_OUT);
+					transparency_enabled = false;
+#ifdef RT_DEBUG_ENABLED
+					if (camera_segment && sample_idx == 0u) {
+						debug_tlayers = 0u;
+					}
+#endif
+				}
+			}
 			if (transparency_enabled) {
 				// SCENE_DEPTH for peel hits: NDC depth of this segment's opaque
 				// hit on the primary segment, far (0.0) on bounces.
@@ -3210,15 +3254,6 @@ void main() {
 					} else if (composite_prepass_depth > 0.0) {
 						scene_depth = composite_prepass_depth;
 					}
-				}
-				// Termination only means there is no next bounce. Unshaded surfaces
-				// and hits at the bounce limit still occlude transparency behind them.
-				float seg_end = ps.hit_t >= 0.0 ? min(ps.hit_t, t_far) : t_far;
-				float indirect_range = get_rt_param(RT_PARAM_TRANSPARENCY_INDIRECT_RANGE);
-				float indirect_fade = get_rt_param(RT_PARAM_TRANSPARENCY_INDIRECT_FADE);
-				bool range_limited = !camera_segment && !is_singular_path(flags_entry) && indirect_range > 0.0;
-				if (range_limited) {
-					seg_end = min(seg_end, indirect_range);
 				}
 				uint peel_hits = 0u;
 				vec3 throughput_after_opaque = ps.throughput;
@@ -3234,7 +3269,7 @@ void main() {
 
 				float T_total = 1.0;
 				uint layer_cap = min(uint(get_rt_param(layer_param)), 64u);
-				float peel_tmin = 0.001;
+				float peel_tmin = peel_start;
 				for (uint l = 0u; l < layer_cap && T_total > (1.0 / 256.0) && peel_tmin < seg_end; l++) {
 					ps.hit_t = -1.0;
 					ps.packed_bounces_flags = flags_entry | PEEL_RAY_FLAG;
@@ -3299,6 +3334,7 @@ void main() {
 					rc_count--;
 				}
 				if (peel_hits == 0u) {
+					rt_leaf_count(RT_LEAF_COUNT_LAYER_EMPTY);
 					// Preserve primary-miss/composite state when the transparent
 					// lane had no geometry. The peel payload starts from flags_entry.
 					ps = opaque_continuation;

@@ -4711,6 +4711,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
+	// Raygen looks for blended surfaces with an inline query before it walks through them (rt_layer_on_segment()).
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+		defines += "\n#define RT_LAYER_PROBE\n";
+	}
 	// Raygen looks up how a sharp reflection moves, once the pixel's paths are traced, not every closest hit. The
 	// environment variable BERLENGA_PT_REFLECTION_MOTION_LATE=0/1 overrides it for A/B launches.
 	const String reflection_motion_late = OS::get_singleton()->get_environment("BERLENGA_PT_REFLECTION_MOTION_LATE");
