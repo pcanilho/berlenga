@@ -1223,6 +1223,9 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 					const bool lately = feedback_active && c.key != UINT64_MAX && c.asked > 0 && frame - c.asked <= HELD_KEEP;
 					asked_lately[j] = lately && (c.asked == frame || view.sees(page_box(c.key))) ? c.asked : 0;
 				}
+				for (int b = 1; b < bakes.size(); b += 3) {
+					asked_lately[bakes[b]] = UINT64_MAX; // baked before the first page had to give way
+				}
 			}
 			// The page in view not asked for the longest gives way (never the coarsest level's), after those out of view
 			// or not asked for in HELD_KEEP frames, or any without page feedback: of these the least recently wanted, then
@@ -1247,7 +1250,7 @@ void TerrainVirtualTexture::update(RID p_scenario, RID p_material, const AABB &p
 			// One wanted now by distance only for one worth clearly more (a margin against two pages trading places as the
 			// camera creeps), one asked for not for the distance's sake.
 			const bool in_use = slot >= 0 && asked_lately[slot] > 0;
-			if (slot < 0 || (in_use ? next.priority > 1.0f : slots[slot].used == frame && slots[slot].priority <= next.priority * 1.25f + 0.05f)) {
+			if (slot < 0 || asked_lately[slot] == UINT64_MAX || (in_use ? next.priority > 1.0f : slots[slot].used == frame && slots[slot].priority <= next.priority * 1.25f + 0.05f)) {
 				// Every held page is worth as much: the rest wait (their pixels keep the blend per pixel). The stale
 				// pages held further down the list still bake again in place: with more pages wanted than the atlas
 				// holds, a break here left every page baked while the ground streamed in coarse never rebaked.
@@ -1596,8 +1599,8 @@ void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const
 	// for the page before it to be compressed, and a page is far too few pixels to fill a large GPU.
 	Vector3 to[LANES];
 	const int group = CLAMP(group_size.get(), 1, lane_count);
+	int k = 0; // the page's lane
 	for (int j = 0; j < count; j++) {
-		const int k = j % group;
 		Lane &lane = lanes[k];
 		const int slot = p_bakes[j * 3 + 1];
 		const int side = p_bakes[j * 3 + 2];
@@ -1638,10 +1641,17 @@ void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const
 		}
 		// The second mip: SLOT is a multiple of 8, so the slot's half sits at the half origin, on whole BC blocks.
 		to[k] = Vector3((slot % pages_a_side) * SLOT, (slot / pages_a_side) * SLOT, 0);
-		if (k + 1 < group && j + 1 < count) {
+		// A group's copies are one command, in no order: a slot baked twice in a frame goes in two groups, the later page last.
+		bool again = false;
+		for (int i = 0; i <= k && j + 1 < count; i++) {
+			again = again || p_bakes[(j - i) * 3 + 1] == p_bakes[(j + 1) * 3 + 1];
+		}
+		if (k + 1 < group && j + 1 < count && !again) {
+			k++;
 			continue; // the next lane's page first
 		}
 		const int pages = k + 1;
+		k = 0;
 		bake_batches.increment();
 		perf_feature_add(PERF_GROUND_BAKE_GROUPS, 1);
 		if (phone_blocks) {
