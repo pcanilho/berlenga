@@ -831,7 +831,8 @@ hottest lines in the search and its hash. Four cuts, all of them reads that coul
 | 40 m, 30 degrees | 1.6 to 1.5 | 119 to 82 | 2.8 to 2.5 |
 
 No hit moves by a pixel; at most 6 of 230,400 pixels differ by more than 8 of 255 (the linear guess after the bisection
-starts from the last step above the stones, which no longer knows the chips). Not timed on a graphics card yet.
+starts from the last step above the stones, which no longer knows the chips). In the engine (`slope.tscn` of that bench,
+a slope of scree, 640 x 360): 0 pixels by more than 8 of 255 in raster, 2 path traced. Not timed on a graphics card yet.
 
 Next, not built: leaping across an empty cell to its border instead of stepping through it, and holding the gravel's
 noise corners for the normal's four taps (96 of the hashes left up close).
