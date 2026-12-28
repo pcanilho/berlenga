@@ -4603,14 +4603,18 @@ void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
 	if (list) {
 		print_line(vformat("RT_LEAF_MATERIALS %d let light through as plain surfaces: %d thin casters, %d of them tell their light", leaves, thin, known));
 		// What keeps shadow rays traced (SceneShaderRaytracing::use_inline_shadow_rays()).
-		String asking;
+		HashMap<String, int> reasons;
 		for (const KeyValue<uint32_t, uint32_t> &E : shadow_callable_slots) {
 			const RTMaterialCacheEntry *entry = _find_material_cache_entry(E.key);
 			if (entry && entry->ptr) {
 				const String *name = names.getptr(entry->ptr->table_index);
 				const SceneShaderRaytracing::CustomShaderEntry *cse = shader->get_custom_shader_entry(entry->ptr->rt_sbt_offset);
-				asking += vformat("; %s (%s)", name ? *name : String("?"), !cse ? "no shader yet" : (cse->uses_alpha_clip ? "cut-out" : (cse->casts_transmitted_shadow ? "lets light through" : "blended")));
+				reasons[vformat("%s (%s)", name ? *name : String("?"), !cse ? "no shader yet" : (cse->uses_alpha_clip ? "cut-out" : (cse->casts_transmitted_shadow ? "lets light through" : "blended")))]++;
 			}
+		}
+		String asking;
+		for (const KeyValue<String, int> &E : reasons) {
+			asking += vformat("; %d of %s", E.value, E.key);
 		}
 		print_line(vformat("RT_SHADOW_RAYS %s: %d procedural instances, %d materials ask their shader, none for %d frames%s", SceneShaderRaytracing::use_inline_shadow_rays() ? "inline" : "traced", SceneShaderRaytracing::procedural_instance_count.get(), shadow_callable_slots.size(), shadow_callable_clear_frames, asking));
 	}
