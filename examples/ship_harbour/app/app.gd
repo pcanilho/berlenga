@@ -4,10 +4,12 @@ extends Node
 ## results there.
 
 const HARBOUR := "res://main.tscn"
+const TITLE := "Berlenga Mobile Demo: Harbour"
 
 var _scene: PackedScene
 var _world: Node3D
 var _busy := false
+var _checking := false
 
 @onready var _benchmark: Benchmark = $Benchmark
 @onready var _open: Button = $UI/Open
@@ -48,6 +50,7 @@ func _ready() -> void:
 	await _load()
 	if _scene == null:
 		return
+	await _rehearse()
 	if _automatic():
 		await run_benchmark()
 		_copy_results()
@@ -62,18 +65,15 @@ func run_benchmark() -> void:
 	_busy = true
 	_results.hide()
 	_open.hide()
-	# Every stop is shown once behind the curtain, so nothing is compiled during the lap.
-	_curtain_up("Benchmark", "Getting ready. Then one lap of the harbour, about two minutes. Leave the phone alone until the results show.", true)
+	_benchmark.cancelled = false
+	_curtain_up("Benchmark", "One lap of the harbour, a minute or two. Leave the phone alone until the results show.", false)
 	await _fresh_world()
-	await _benchmark.warm_up(_world)
-	if not _benchmark.cancelled:
-		await _fresh_world()
-		await _benchmark.settle(_world)
-		_curtain.hide()
-		_on_progress(0.0)
-		_run.show()
-		await _benchmark.run(_world)
-		_run.hide()
+	await _benchmark.settle(_world)
+	_curtain.hide()
+	_on_progress(0.0)
+	_run.show()
+	await _benchmark.run(_world)
+	_run.hide()
 	_busy = false
 	if _benchmark.cancelled:
 		_sail()
@@ -85,17 +85,25 @@ func run_benchmark() -> void:
 	_results.show_result(_benchmark.result)
 
 
+## Everything that is done once, before the ship sets off: every stop is shown behind the curtain until its shaders are
+## compiled, so neither the free trip nor the benchmark has to wait for them on the way.
+func _rehearse() -> void:
+	_curtain_up(TITLE, "Preparing every stop, so the trip runs without a pause", true)
+	await _fresh_world()
+	await _benchmark.warm_up(_world)
+
+
 ## Free play, in a new harbour: the benchmark has taken the helm of the old one.
 func _sail() -> void:
 	_results.hide()
-	_curtain_up("Berlenga Mobile Demo: Harbour", "Casting off", false)
+	_curtain_up(TITLE, "Casting off", false)
 	await _fresh_world()
 	_curtain.hide()
 	_open.show()
 
 
 func _load() -> void:
-	_curtain_up("Berlenga Mobile Demo: Harbour", "Loading", true)
+	_curtain_up(TITLE, "Loading", true)
 	ResourceLoader.load_threaded_request(HARBOUR)
 	var progress := []
 	while ResourceLoader.load_threaded_get_status(HARBOUR, progress) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
@@ -116,12 +124,14 @@ func _fresh_world() -> void:
 	await get_tree().process_frame
 	_world = _scene.instantiate()
 	$World.add_child(_world)
+	for tick in Stop.SET_UP_TICKS + 5:
+		await get_tree().physics_frame
 	await get_tree().process_frame
 
 
 func _on_progress(share: float) -> void:
 	_bar.value = share
-	_run_progress.text = "Benchmark %d%%" % roundi(share * 100.0)
+	_run_progress.text = "Benchmark, one lap: %d%%" % roundi(share * 100.0)
 
 
 func _curtain_up(title: String, message: String, bar: bool) -> void:
@@ -136,6 +146,8 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED and _busy:
 		# Time spent in the background would count as slow frames.
 		_benchmark.cancel()
+	elif what == NOTIFICATION_APPLICATION_PAUSED and _checking:
+		_benchmark.result.notes += "\nThe app was in the background during the checks: don't count their times.\n"
 
 
 ## Keeps the text clear of the camera cut-out and the round corners.
@@ -162,6 +174,7 @@ func _checks_picture() -> bool:
 
 
 func _check_picture() -> void:
+	_checking = true
 	_curtain_up("Benchmark", "Checking the picture", false)
 	var check := SSAOCheck.new()
 	add_child(check)
@@ -169,6 +182,17 @@ func _check_picture() -> void:
 	_benchmark.result.notes += check.to_text()
 	_benchmark.result.save()
 	check.queue_free()
+	_message.text = "Checking the upscaling"
+	# A copy of docs/bench/mobile_upscaling, for as long as test builds measure it on phones.
+	var upscaling: Node = load("res://app/upscaling/times.gd").new()
+	add_child(upscaling)
+	_world.hide()
+	await upscaling.run()
+	_benchmark.result.notes += upscaling.to_text()
+	_benchmark.result.save()
+	upscaling.queue_free()
+	_world.show()
+	_checking = false
 	_curtain.hide()
 
 
