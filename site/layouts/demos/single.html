@@ -1,0 +1,42 @@
+{{ define "main" }}
+{{ $src := printf "%s/tree/main/examples/%s" site.Params.repo .Params.dir }}
+<article class="demos">
+  {{ with .Params.open }}{{ $b := printf "media/demos/%s" .name | relURL }}
+  <section class="x-open">
+    <div class="x-stage" data-scene="{{ $b }}">
+      <img class="x-l x-l-sky" src="{{ $b }}-sky.jpg" alt="" decoding="async">
+      <div class="x-title x-l-title"><h1>{{ $.Title }}</h1></div>
+      <picture class="x-scene x-l-ship"><source media="(max-width:860px)" srcset="{{ $b }}-tall.webp"><img src="{{ $b }}-wide.webp" alt="{{ .alt }}" decoding="async"></picture>
+      <div class="x-foot"><p>{{ $.Params.lead }}</p><a class="x-tag" href="{{ "demos/" | relURL }}#{{ $.Params.group }}">{{ $.Params.renderer }} renderer</a></div>
+    </div>
+  </section>
+  {{ end }}
+  <section class="x-intro">
+    <div class="x-in">
+      <p class="x-big">{{ .Params.text }}</p>
+      <div class="h-btns">{{ with .Params.testflight }}<a class="btn primary" href="{{ . }}">Play on iPhone</a>{{ end }}<a class="btn" href="{{ $src }}">Source</a></div>
+    </div>
+  </section>
+  {{ with .Params }}
+  {{ $n := len .lap }}
+  <div class="x-lap">
+    {{ range $j, $c := .lap }}
+    <section class="x-ch" style="--i:{{ add $j 1 }};--x:{{ .x }}%">
+      <div class="x-pin"><video data-lap muted loop playsinline preload="none" poster="{{ printf "media/demos/%s.jpg" .v | relURL }}" aria-label="{{ .alt }}"><source src="{{ printf "media/demos/%s.mp4" .v | relURL }}" type="video/mp4"></video></div>
+      <div class="x-card"><p class="x-n">{{ add $j 1 }} / {{ $n }}</p><h3>{{ .t }}</h3><p>{{ .text }}</p><a href="{{ .u | relURL }}">{{ .l }} <span aria-hidden="true">→</span></a></div>
+    </section>
+    {{ end }}
+  </div>
+  <section class="x-more">
+    <div class="d-txt">
+      <div><h2>Try it</h2><p>{{ .cap }}</p><div class="h-btns">{{ with .testflight }}<a class="btn primary" href="{{ . }}">Play on iPhone</a>{{ end }}<a class="btn" href="{{ $src }}">Source</a></div></div>
+      <dl class="a-spec">{{ range .spec }}<div><dt>{{ .k }}</dt><dd>{{ .v | markdownify }}</dd></div>{{ end }}{{ if .testflight }}{{ with .app }}<div><dt>iPhone app</dt><dd>{{ . }}</dd></div>{{ end }}{{ end }}{{ with .measured }}<div><dt>Measured</dt><dd>{{ . | markdownify }}</dd></div>{{ end }}</dl>
+    </div>
+  </section>
+  {{ end }}
+  {{ if partial "published.html" .Params.needs }}<div class="x-more a-boxes">
+    <div class="a-box"><h2>On a computer</h2><ol>{{ range .Params.computer }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>
+    <div class="a-box"><h2>On your own phone</h2><ol>{{ range .Params.phone }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>
+  </div>{{ end }}
+</article>
+{{ end }}
