@@ -4161,7 +4161,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		TmRdNear rd_big = tm_rd_near_none(), rd_chip = tm_rd_near_none(); // the stones' cells: the march leaves them to the normal and the colour
 		// Joints and beds on bare faces steeper than about 45 degrees (full past 57); gentler rock keeps the
 		// generator's own detail.
-		float rd_face = tm_vt ? 0.0 : clamp(w[0], 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.72, wn.y));
+		float rd_face = TM_VT_ANY || tm_vt ? 0.0 : clamp(w[0], 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.72, wn.y));
 		float rd_scree = clamp(w[1], 0.0, 1.0) * (1.0 - smoothstep(0.02, 0.25, tm_sand_all)) * (tm_vt ? tm_stones_apart : 1.0);
 		// Inside scree_blocks_distance real stones (RockField3D's scree) lie on the talus: the shader keeps only their
 		// bed of gravel and fines there, and its parallax blocks take over past it, over the last fifth.
