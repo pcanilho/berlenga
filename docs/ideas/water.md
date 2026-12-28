@@ -4568,40 +4568,40 @@ against is itself too dark. See the next section.)
 
 ### The similar walk judged against a long reference: on by default (28 Dec)
 
-Why: on the 4090 a camera under the valley's river costs 117 to 123 ms of trace, against 24 without the water. In the
-view from above the river, where the water is a small part of the picture, 262,029 of the segments counted already ran
-in it, and each of its 259,610 scattering events sends a sun ray and a probe for the surface.
+Why: on the 4090 a camera under the valley's river costs 117 to 147 ms of trace, against 24 without the water.
 
 `docs/bench/water_scatter`: a channel 4 m deep, boulders, banks, a hull; HDR averages held against 20 to 64 frames of
-16 samples without a limit, 8 bounces and 8 water segments. Today's budget is 3 and 4. Found:
+16 samples without a limit, 8 bounces and 8 water segments. The budget as shipped is 3 and 4. Found:
 
 - **The full walk is too dark as shipped.** At g = 0.9 a path needs tens of events to turn round, and the budget ends
   it after a few. The 13 and 14 Dec checks used that walk as their reference, which hid what follows.
-- **The limited walk lost the same light at surfaces.** A path in the similar medium that met the bed lit it by a sun
-  ray through the full extinction, while its walk no longer finds what the water scatters forward: that light was
-  counted nowhere. The 14 Dec change was right in kind. It is now taken with one condition: only surfaces met once the
-  path walks the similar medium (SHADOW_SIMILAR_MEDIUM_FLAG on the path's own segment). Before that the walk still has
-  real events to find the forward light with, and the sun's beam keeps the full extinction.
-- StandardMaterial3D's water ignored the flag in both shadow walks (any-hit and inline), so its events were lit through
-  the full extinction too. Shaders of their own (the river, the sea) were right.
+- **The limited walk lost the same light.** Once a path walks the similar medium it finds none of the light the water
+  only turns a little. That light has to come with the sun's own ray, through the similar medium's extinction, at every
+  point from which the walk goes on in it: the surfaces met there (the 14 Dec change, right in kind) and the last event
+  that still has the water's own phase function. SHADOW_SIMILAR_MEDIUM_FLAG now marks both.
+- **First order was too coarse.** sigma_s (1 - g), even in every direction, treats all forward light as never having
+  scattered and came out 2 to 17% too bright once the light above was counted. The second order keeps the phase
+  function's first two moments: sigma_s (1 - g^2) with anisotropy g / (1 + g), the delta-Eddington scaling (Joseph,
+  Wiscombe and Weinman 1976), as Zhao et al. 2014 suggest for higher orders.
+- StandardMaterial3D's water ignored the flag in both shadow walks (any-hit and inline).
 
-Brightness against the reference, and the error of 10x10 pixel tiles:
+Brightness against the reference, the error of 10x10 pixel tiles, and the noise of one frame:
 
-| Scene | No limit, before | 1 event, now the default | 2 events |
-| --- | --- | --- | --- |
-| Milky water, camera in it | 0.85, 17% | 0.97, 8% | 0.89, 12% |
-| Three times as murky | 0.71, 30% | 1.06, 14% | 0.89, 16% |
-| The same water from the bank | 0.98, 7% | 0.99, 6% | 0.98, 6% |
-| Clear sea water, a shader of its own | 0.94, 8% | 0.96, 6% | |
-| Four times that | 0.89, 14% | 0.88, 14% | |
+| Scene | No limit, before | 1 event, now the default |
+| --- | --- | --- |
+| Milky water, camera in it | 0.85, 17%, 1.10 | 1.00, 3%, 0.34 |
+| Three times as murky | 0.71, 30%, 1.59 | 1.07, 9%, 0.24 |
+| The same water as the first, from the bank | 0.98, 7%, 0.18 | 0.99, 4%, 0.12 |
+| Clear sea water, a shader of its own | 0.94, 8%, 0.91 | 1.00, 3%, 0.44 |
+| Four times that | 0.89, 14%, 1.88 | 1.03, 6%, 0.34 |
 
-Noise in a frame falls to between a half and an eighth. In the last row red comes out a third too low where it is 2% of
-the light: first order similarity is weakest where a channel is mostly absorbed (Zhao et al. section 4.2). No events at
-all (0) shows the bed too clearly and is 11 to 18% too bright.
+No channel is more than 8% off (the first version of this change lost a third of the red in the last row).
 
-Counted (`BERLENGA_PT_LEAF_COUNT`, one sample, own shader): points lit in water 31,988 to 21,260 in clear water and
-72,867 to 34,675 in murky water, each a sun ray, a probe and an air leg; segments in water 39,367 to 26,577 and 69,372 to
-29,039. Milliseconds on the 4090: to be measured (river rows of 28 Dec).
+Counted (`BERLENGA_PT_LEAF_COUNT`, one sample, own shader): points lit in water 31,988 to 22,641 in clear water and
+72,867 to 39,923 in the murky one, each a sun ray, a probe and an air leg.
+
+On the 4090 (v0.1.1, first order, without the light fixes; the river, trace): no limit 146.6 ms, 2 events 135.4, 1 event
+131.0, none 123.2. So a limit of 1 takes about a tenth off, and most of the river's cost is not its scattering events.
 
 ### An opaque open sea per ray type (13 Dec)
 
