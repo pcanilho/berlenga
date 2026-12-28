@@ -2441,7 +2441,8 @@
     "next_coarser",
     "patch_pages",
     "always_pages",
-    "steady_bake_budget"
+    "steady_bake_budget",
+    "bake_group_size"
    ],
    "note": "",
    "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame. Ground whose pages are all held draws with a smaller shader; a page still missing shows the next coarser one meanwhile. The ground drawn round a character reads the pages too, wherever nothing has marked it. With `always_pages` no ground runs the full material: stones, prints, mud and water are drawn on top of the pages, for path tracing's camera rays too. A walking camera bakes a few pages a frame, those that show the longest first.",

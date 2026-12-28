@@ -2924,7 +2924,6 @@ void RenderForwardMobile::_render_material(const Transform3D &p_cam_transform, c
 	scene_data.time = time;
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_cam_transform;
-	scene_data.bake_pass = material_bake_pass; // IN_BAKE_PASS: BAKE_OUTPUT0..3 go to the attachments
 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
@@ -2944,6 +2943,7 @@ void RenderForwardMobile::_render_material(const Transform3D &p_cam_transform, c
 
 	{
 		RenderListParameters render_list_params = _secondary_list_parameters(list_from, true, pass_mode, rp_uniform_set);
+		render_list_params.base_specialization.bake_pass = material_bake_pass;
 		//regular forward for now
 		Vector<Color> clear = {
 			Color(0, 0, 0, 0),

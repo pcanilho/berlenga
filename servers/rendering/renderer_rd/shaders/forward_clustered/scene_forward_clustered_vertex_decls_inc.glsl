@@ -68,7 +68,7 @@ mat4 assembly_part_rows() {
 #endif
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments.
 #ifdef MODE_RENDER_MATERIAL
-#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#define SHADER_IN_BAKE_PASS sc_bake_pass()
 #else
 #define SHADER_IN_BAKE_PASS false
 #endif

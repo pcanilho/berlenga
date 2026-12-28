@@ -228,6 +228,7 @@ private:
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
 		int32_t contents_worker_index = -1; // As transfer_worker_index, but kept when a frame uses the buffer. -1: made empty.
+		bool stand_in = false; // storage_buffer_set_stand_in()
 		bool is_range = false; // A part of another buffer, whose memory it uses (index_buffer_create_range()).
 		String debug_name; // Set by set_resource_name; read by the RD_MEMORY_REPORT log.
 		CreationSite creation_site; // Stands in for the name in that log until there is one.
@@ -594,6 +595,19 @@ public:
 #endif
 
 	Error texture_copy(RID p_from_texture, RID p_to_texture, const Vector3 &p_from, const Vector3 &p_to, const Vector3 &p_size, uint32_t p_src_mipmap, uint32_t p_dst_mipmap, uint32_t p_src_layer, uint32_t p_dst_layer);
+	struct TextureCopyRegion {
+		RID from_texture;
+		Vector3 from;
+		Vector3 to;
+		Vector3 size;
+		uint32_t src_mipmap = 0;
+		uint32_t dst_mipmap = 0;
+		uint32_t src_layer = 0;
+		uint32_t dst_layer = 0;
+	};
+	// Many regions into one texture as one command. Calls to texture_copy() with the same destination wait for each other;
+	// these don't, so their regions must not overlap.
+	Error texture_copy_regions(RID p_to_texture, Span<TextureCopyRegion> p_copies);
 	Error texture_clear(RID p_texture, const Color &p_color, uint32_t p_base_mipmap, uint32_t p_mipmaps, uint32_t p_base_layer, uint32_t p_layers);
 	Error texture_resolve_multisample(RID p_from_texture, RID p_to_texture);
 
@@ -1192,6 +1206,9 @@ public:
 	}
 
 	RID storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data = {}, BitField<StorageBufferUsage> p_usage = 0, BitField<BufferCreationBits> p_creation_bits = 0, CreationSite p_site = CreationSite::current());
+	// The buffer only fills a binding of shaders that never write it in the passes it is bound to. Without this, a pass that
+	// binds it where the shader declares a writable buffer waits for every other pass that does.
+	void storage_buffer_set_stand_in(RID p_buffer);
 	RID _storage_buffer_create(uint32_t p_size_bytes, const Vector<uint8_t> &p_data, BitField<StorageBufferUsage> p_usage = 0, BitField<BufferCreationBits> p_creation_bits = 0) {
 		return storage_buffer_create(p_size_bytes, p_data, p_usage, p_creation_bits, CreationSite::script());
 	}

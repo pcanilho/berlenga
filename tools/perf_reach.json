@@ -949,6 +949,9 @@
 			"ground_pages_percent": 99
 		}
 	},
+	"rendering/terrain/virtual_texture/bake_group_size": {
+		"uncounted": "while walking: ground_bake_groups_total against ground_pages_baked_total, about a third"
+	},
 	"rendering/terrain/virtual_texture/steady_bake_budget": {
 		"uncounted": "TERRAIN_VT_STATS=1 while walking: bakes a frame, or ground_pages_baked_total over the frames"
 	},

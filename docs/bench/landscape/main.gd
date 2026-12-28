@@ -12195,7 +12195,7 @@ const PERF_TOTALS := ["rt_slot_resets", "rt_mm_job_frames_sent", "rt_cages_searc
 		"water_grids_read",
 		"water_sky_bakes",
 		"snow_fall_asleep", "snow_cover_asleep",
-		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "ground_pages_baked_total", "ground_page_bursts_total", "water_light_sent", "water_light_kept",
+		"ground_tiles_updates", "ground_tiles_hidden", "ground_ledge_searches", "ground_pages_baked_total", "ground_page_bursts_total", "ground_bake_groups_total", "water_light_sent", "water_light_kept",
 		"far_shell_tiles", "far_shell_tiles_worker", "far_shell_tiles_waited",
 		"downloads_large", "downloads_reused",
 		"grass_current_reads",
