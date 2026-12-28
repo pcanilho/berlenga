@@ -186,7 +186,7 @@ public:
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
-	// 2: shadow ray from closest_hit (NEE)
+	// 2: shadow ray from closest_hit (NEE), unless it is a ray query (_recursion_depth())
 	constexpr static uint32_t RT_MAX_RECURSION_DEPTH = 2;
 
 	// Size of the float params buffer, injected into the RT shaders as RT_PARAM_COUNT.
@@ -708,6 +708,8 @@ public:
 	// Shadow rays as inline ray queries (RT_FLAG_RAY_QUERY_SHADOWS_ENABLED).
 	static bool use_inline_shadow_rays();
 	static bool _shadow_callables_enabled();
+	static bool _variant_calls(uint32_t p_rt_flags);
+	static uint32_t _recursion_depth(uint32_t p_rt_flags);
 	static int _shadow_call_batch();
 	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
 	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.

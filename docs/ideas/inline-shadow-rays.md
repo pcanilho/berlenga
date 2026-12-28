@@ -521,6 +521,12 @@ Built (`rendering/pathtracing/inline_shadow_rays_auto_thin_casters`, on, read ev
 - Automatic mode no longer counts a thin caster whose material tells its light. When no other material needs its own shader,
   `RT_FLAG_SCENE_NO_SHADOW_FALLBACK` leaves both the callables and the traced ray out of the hit shaders. A material that does
   need one switches the frame after it is first traced back to traced rays; in that one frame it casts a solid shadow.
+- With neither left, no hit shader starts a ray, so the pipeline is built for one level of recursion instead of two and
+  without callables; the driver sizes its stack by both. NVIDIA's best practices ask for the lowest depth that works.
+  RADV (navi31, offline, `docs/bench/shadow_rays --scene=forest --custom --solid-blade --thin=0.1 --tells`), traced to inline:
+  the blade's closest hit keeps 304 bytes of stack instead of 736, and the callable's 496 become 36. The instruction count
+  rises there (38,976 to 62,571 for the ray generation shader and the hit together), because RADV writes the traversal out in
+  software at each query; NVIDIA's hardware does that part, so only the 4090 can tell.
 - An opaque custom material that fades in or out by distance is the one candidate left for the query then: it takes the
   fade's cover without the leaf's tint (the traced ray tints it a little).
 - More kinds of leaf tell their light, as one unanswered material keeps the whole scene traced (counted in the bamboo
@@ -536,6 +542,10 @@ Built (`rendering/pathtracing/inline_shadow_rays_auto_thin_casters`, on, read ev
   far trees, climbers' leaves).
 
 `PERF_FEATURES` prints `rt_inline_shadows`; the log says how many materials still need their own shader and how many tell.
+
+Pictures, inline against traced, lavapipe, 480x270, `pathtracing/radiance_cache=false`: a field of blades and one of textured
+leaves differ in 0 of 129,600 pixels. With the radiance cache on, inline against traced differs in 85 pixels and traced
+against traced in 61, so the cache makes that difference.
 
 Measured on the RTX 4090 before this change (28 Dec 2026, editor of v0.1.1, bamboo meadow, 1920x1080 to 2560x1440, the trace's
 own time a frame, median of 50, spread 0.1 to 0.2 ms, each pair in one launch):
