@@ -923,7 +923,7 @@
   {
    "name": "rendering/pathtracing/medium_max_scatter_events",
    "type": "int",
-   "default": "-1",
+   "default": "1",
    "about": "The most times a path may scatter inside a scattering medium (water whose material sets `SCATTERING`) with the medium's own phase function.",
    "page": "water",
    "title": "Water"

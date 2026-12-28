@@ -2340,6 +2340,11 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 #endif
 	PathState ps = path_unpack(payload);
+#ifdef RT_MEDIUM_MAX_SCATTER
+	// A path that walks water's similar medium lights the surfaces it meets there through that medium too: its walk finds
+	// only the light the similar medium turns, so what the water sends straight on comes with the sun's own ray.
+	rt_shadow_input_flags = (ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u ? ps.packed_bounces_flags & SHADOW_SIMILAR_MEDIUM_FLAG : 0u;
+#endif
 	rt_thin_shadow_choice_share = rt_thin_shadow_vertex_share(ps.throughput, ps.packed_bounces_flags);
 	rt_thin_shadow_choice = rt_thin_shadow_vertex_filters(ps.rng_state, rt_thin_shadow_choice_share) ? 2u : 1u;
 	float ir_t_in = ps.hit_t; // a ReSTIR PT replay's distance to x3 (rt_pt_x2_eval())

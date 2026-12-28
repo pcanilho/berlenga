@@ -3,8 +3,11 @@ config_version=5
 
 [application]
 
-config/name="Ship harbour"
-run/main_scene="res://main.tscn"
+config/name="Berlenga Mobile Demo: Harbour"
+config/name.ios="Harbour"
+config/icon="res://icon.svg"
+config/version="1.0"
+run/main_scene="res://app/app.tscn"
 
 [display]
 
