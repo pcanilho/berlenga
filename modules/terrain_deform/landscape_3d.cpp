@@ -7130,7 +7130,7 @@ void Landscape3D::_clear_stand_map() {
 // bank relief push a surface point out along the slope's horizontal normal m by d, so at a fixed xz the surface stands
 // d tan(slope) higher (outward is downhill). The full field: the stitch weight on sides next to coarser chunks and the
 // finest-chunk-only drawing are left out (both are under a pixel by design).
-Vector2 Landscape3D::_relief_at_local(const Vector3 &p, bool p_steps, Vector3 *r_drawn, real_t *r_drawn_tan, Vector3 *r_drawn_dir) const {
+Vector2 Landscape3D::_relief_at_local(const Vector3 &p, bool p_steps, Vector3 *r_drawn, real_t *r_drawn_tan, Vector3 *r_drawn_dir, Vector2 *r_limits) const {
 	if (r_drawn_tan) {
 		*r_drawn_tan = 0.0;
 	}
@@ -7170,12 +7170,20 @@ Vector2 Landscape3D::_relief_at_local(const Vector3 &p, bool p_steps, Vector3 *r
 	real_t d = 0.0;
 	if (w.x > 0.0 && cliff_relief > 0.0) {
 		const real_t tn = ml / MAX(n.y, real_t(1e-3));
-		const real_t k = _cliff_scale(q, cliff_relief * w.x * fold, tn);
+		const real_t limit = _cliff_scale_limit(q, tn);
+		const real_t k = MIN(cliff_relief * w.x * fold, limit); // _cliff_scale
+		if (r_limits) {
+			r_limits->x = limit;
+		}
 		d += k * _cliff_offset(q, cliff_relief * tn, cliff_relief, false);
 		d += cliff_relief * w.x * fold * _joint_offset(q, cliff_relief * tn);
 	}
 	if (w.y > 0.0 && bank_relief > 0.0) {
-		d += _bank_scale(q, bank_relief * w.y * fold, ml / MAX(n.y, real_t(1e-3))) * _bank_offset(q);
+		const real_t limit = _bank_scale_limit(q, ml / MAX(n.y, real_t(1e-3)));
+		d += MIN(bank_relief * w.y * fold, limit) * _bank_offset(q); // _bank_scale
+		if (r_limits) {
+			r_limits->y = limit;
+		}
 	}
 	if (r_drawn && r_drawn_tan) {
 		*r_drawn = q + Vector3(n.x / ml, 0.0, n.z / ml) * d;
@@ -7188,6 +7196,15 @@ Vector2 Landscape3D::_relief_at_local(const Vector3 &p, bool p_steps, Vector3 *r
 }
 
 Vector2 Landscape3D::contract_relief_at(const Vector3 &p_position, bool p_steps, bool p_recess) const {
+	return _relief_at_global(p_position, p_steps, p_recess, nullptr);
+}
+
+Vector2 Landscape3D::contract_relief_and_limits_at(const Vector3 &p_position, Vector2 &r_limits) const {
+	r_limits = Vector2();
+	return _relief_at_global(p_position, true, true, &r_limits);
+}
+
+Vector2 Landscape3D::_relief_at_global(const Vector3 &p_position, bool p_steps, bool p_recess, Vector2 *r_limits) const {
 	const Transform3D xf = is_inside_tree() ? get_global_transform() : Transform3D();
 	Vector3 drawn, dir;
 	real_t tn = 0.0;
@@ -7195,7 +7212,7 @@ Vector2 Landscape3D::contract_relief_at(const Vector3 &p_position, bool p_steps,
 	{
 		RWLockRead hl(heights_lock);
 		const Vector3 lp = xf.affine_inverse().xform(p_position);
-		r = _relief_at_local(lp, p_steps, &drawn, &tn, &dir);
+		r = _relief_at_local(lp, p_steps, &drawn, &tn, &dir, r_limits);
 		// The run-time edits (docs/ideas/landscape-runtime-edits.md): placers set what they lay at the source's
 		// heightfield plus this, so they stand on the edited ground.
 		if (has_edits.load() && Math::is_finite(r.x)) {

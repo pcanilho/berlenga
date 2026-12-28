@@ -70,6 +70,10 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// TerrainMaterial3D's noise and its scree stones' cells read from one small table (2 MB) rather than hashed, eight times
 	// a noise and 27 times a search. Off: hashed, as Compatibility always does. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/material/noise_from_table", true);
+	// The near ground's cliff and bank relief (GroundSurface3D's patch): how far each vertex may move out before the relief
+	// folds over itself is read from a small map of what the landscape worked out, rather than from eleven samples of the
+	// relief a vertex in every pass. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/material/relief_scale_from_map", true);
 	// Diagnostic only (frames lose detail): the path tracer's ground hit shader without the blend per pixel, to measure
 	// what its registers cost. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/pt_pages_only_test", false);
