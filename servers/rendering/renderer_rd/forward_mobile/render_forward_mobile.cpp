@@ -508,6 +508,16 @@ uint32_t RenderForwardMobile::get_pipeline_compilations(RSE::PipelineSource p_so
 }
 
 void RenderForwardMobile::enable_features(BitField<FeatureBits> p_feature_bits) {
+	if (p_feature_bits.has_flag(FEATURE_ADVANCED_BIT)) {
+		// What a game can turn on while it runs (a quality step, a script), so no scene tells beforehand. Before the
+		// precisions, which take these groups along.
+		scene_shader.enable_depth_shader_group();
+		scene_shader.enable_motion_shader_group();
+		_ensure_ss_effects();
+		_ensure_screen_space_shadows();
+		_ensure_gsr2();
+	}
+
 	if (p_feature_bits.has_flag(FEATURE_FP32_BIT)) {
 		scene_shader.enable_fp32_shader_group();
 	}
@@ -519,6 +529,8 @@ void RenderForwardMobile::enable_features(BitField<FeatureBits> p_feature_bits) 
 	if (p_feature_bits.has_flag(FEATURE_MULTIVIEW_BIT)) {
 		scene_shader.enable_multiview_shader_group();
 	}
+
+	scene_shader.set_baked_precisions(p_feature_bits.has_flag(FEATURE_FP32_BIT), p_feature_bits.has_flag(FEATURE_FP16_BIT));
 
 	if (p_feature_bits.has_flag(FEATURE_VRS_BIT)) {
 		gi.enable_vrs_shader_group();
@@ -1107,9 +1119,7 @@ RID RenderForwardMobile::_take_thin_casters(RenderDataRD *p_render_data, bool p_
 		}
 		mask = rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_THIN_CASTERS);
 	}
-	if (!screen_space_shadows) {
-		screen_space_shadows = memnew(RendererRD::ScreenSpaceShadows);
-	}
+	_ensure_screen_space_shadows();
 	RENDER_TIMESTAMP("Thin Shadow Casters");
 	screen_space_shadows->take_thin_casters(rb->get_depth_texture(), mask, p_render_data->render_region);
 	return mask;
@@ -1125,9 +1135,7 @@ bool RenderForwardMobile::_process_screen_space_shadows(RenderDataRD *p_render_d
 	if (!rb->has_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS)) {
 		rb->create_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, rb->get_internal_size());
 	}
-	if (!screen_space_shadows) {
-		screen_space_shadows = memnew(RendererRD::ScreenSpaceShadows);
-	}
+	_ensure_screen_space_shadows();
 	RENDER_TIMESTAMP("Screen Space Shadows");
 	RD::get_singleton()->draw_command_begin_label("Screen Space Shadows");
 	static const float thickness = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness");
@@ -1144,9 +1152,15 @@ void RenderForwardMobile::environment_set_ssao_quality(RSE::EnvironmentSSAOQuali
 	}
 }
 
+void RenderForwardMobile::_ensure_screen_space_shadows() {
+	if (!screen_space_shadows) {
+		screen_space_shadows = memnew(RendererRD::ScreenSpaceShadows);
+	}
+}
+
 void RenderForwardMobile::_ensure_ss_effects() {
 	if (!ss_effects) {
-		ss_effects = memnew(RendererRD::SSEffects);
+		ss_effects = memnew(RendererRD::SSEffects(false));
 		ss_effects->ssao_set_quality(ssao_quality.quality, ssao_quality.half_size, ssao_quality.adaptive_target, ssao_quality.blur_passes, ssao_quality.fadeout_from, ssao_quality.fadeout_to);
 		ss_effects->sss_set_quality(sss_settings.quality);
 		ss_effects->sss_set_scale(sss_settings.scale, sss_settings.depth_scale);

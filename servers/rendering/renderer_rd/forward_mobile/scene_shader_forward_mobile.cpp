@@ -1175,6 +1175,9 @@ void SceneShaderForwardMobile::enable_fp32_shader_group() {
 	if (shader.is_group_enabled(SHADER_GROUP_FP16_DEPTH)) {
 		shader.enable_group(SHADER_GROUP_FP32_DEPTH);
 	}
+	if (shader.is_group_enabled(SHADER_GROUP_FP16_MOTION)) {
+		shader.enable_group(SHADER_GROUP_FP32_MOTION);
+	}
 
 	if (is_multiview_shader_group_enabled()) {
 		enable_multiview_shader_group();
@@ -1188,6 +1191,9 @@ void SceneShaderForwardMobile::enable_fp16_shader_group() {
 	}
 	if (shader.is_group_enabled(SHADER_GROUP_FP32_DEPTH)) {
 		shader.enable_group(SHADER_GROUP_FP16_DEPTH);
+	}
+	if (shader.is_group_enabled(SHADER_GROUP_FP32_MOTION)) {
+		shader.enable_group(SHADER_GROUP_FP16_MOTION);
 	}
 
 	if (is_multiview_shader_group_enabled()) {
@@ -1205,6 +1211,16 @@ void SceneShaderForwardMobile::enable_depth_shader_group() {
 
 void SceneShaderForwardMobile::enable_motion_shader_group() {
 	shader.enable_group(use_fp16 ? SHADER_GROUP_FP16_MOTION : SHADER_GROUP_FP32_MOTION);
+}
+
+// The shader baker's: the editor's own GPU can need a precision that the exported game's never asks for.
+void SceneShaderForwardMobile::set_baked_precisions(bool p_fp32, bool p_fp16) {
+	for (ShaderGroup group : { SHADER_GROUP_FP32, SHADER_GROUP_FP32_MULTIVIEW, SHADER_GROUP_FP32_SDF, SHADER_GROUP_FP32_DEPTH, SHADER_GROUP_FP32_MOTION }) {
+		shader.set_group_baked(group, p_fp32);
+	}
+	for (ShaderGroup group : { SHADER_GROUP_FP16, SHADER_GROUP_FP16_MULTIVIEW, SHADER_GROUP_FP16_SDF, SHADER_GROUP_FP16_DEPTH, SHADER_GROUP_FP16_MOTION }) {
+		shader.set_group_baked(group, p_fp16);
+	}
 }
 
 void SceneShaderForwardMobile::enable_multiview_shader_group() {

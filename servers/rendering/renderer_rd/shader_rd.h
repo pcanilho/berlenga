@@ -67,6 +67,7 @@ private:
 	Vector<uint32_t> variant_to_group;
 	HashMap<int, LocalVector<int>> group_to_variant_map;
 	Vector<bool> group_enabled;
+	HashSet<int> groups_left_out_of_bakes;
 
 	Vector<RD::PipelineImmutableSampler> immutable_samplers;
 	Vector<uint64_t> dynamic_buffers;
@@ -294,6 +295,9 @@ public:
 	// Enable/disable groups for things that might be enabled at run time.
 	void enable_group(int p_group);
 	bool is_group_enabled(int p_group) const;
+	// Whether the shader baker takes a group that is enabled. An exported game may never ask for one this editor uses.
+	void set_group_baked(int p_group, bool p_baked);
+	bool is_group_baked(int p_group) const { return group_enabled[p_group] && !groups_left_out_of_bakes.has(p_group); }
 	int64_t get_group_count() const;
 	const LocalVector<int> &get_group_to_variants(int p_group) const;
 
