@@ -69,17 +69,10 @@ custom_template/release=\"$template\"|" "$work/demo/export_presets.cfg"
 mkdir "$work/out"
 # The first run makes the class names known. The editor may report faults in it that the second run doesn't have.
 "$editor" --headless --path "$work/demo" --import > "$work/import.log" 2>&1 || true
-# The shaders are made for the phone during the export, which needs an editor with a window and a renderer.
-export_demo() { "$editor" "$@" --path "$work/demo" --export-release iOS "$work/out/$name.ipa" > "$work/export.log" 2>&1 || true; }
-export_demo --rendering-method mobile
-if [ ! -e "$work/out/$name.pck" ]; then
-	tail -20 "$work/export.log" >&2
-	echo "warning: exporting again without a window, so the phone makes its own shaders at the first launch" >&2
-	rm -rf "$work/out"
-	mkdir "$work/out"
-	export_demo --headless
-elif grep -q "shaders were baked" "$work/export.log"; then
-	grep "shaders were baked" "$work/export.log" >&2
+"$editor" --headless --path "$work/demo" --export-release iOS "$work/out/$name.ipa" > "$work/export.log" 2>&1 || true
+# An editor without a window can't make the phone's shaders. PCK takes a packed demo that already holds them (README.md).
+if [ -n "${PCK:-}" ]; then
+	cp "$PCK" "$work/out/$name.pck"
 fi
 
 for made in "$name.pck" "$name.xcframework" MoltenVK.xcframework "$name/Images.xcassets"; do

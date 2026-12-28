@@ -25,12 +25,15 @@ account also change the bundle identifier and remove the Increased Memory Limit 
 
 Push only the tag. Don't make a GitHub release of it: the site's download page could take it for the newest engine.
 
-To export with the shaders already made for the phone, record them first with an editor of the same engine version. It writes
-`shaders.bin` into the demo, which Git leaves out:
+The script's export has no window, so the phone makes its own shaders at the first launch. To pack them with the demo, use
+an editor of the same engine version on a computer with a screen, or a virtual one with a software Vulkan driver. Linux
+will do. The first line writes `shaders.bin` into the demo, which Git leaves out:
 
     berlenga --path examples/ship_harbour --record-shaders -- --benchmark --picture-checks
+    berlenga --path examples/ship_harbour --rendering-method mobile --export-pack iOS ship_harbour.pck
+    PCK=ship_harbour.pck examples/ship_harbour_ios/ci_scripts/ci_post_clone.sh
 
-The results say how many shaders the export didn't hold.
+The results say how many shaders the pack didn't hold.
 
 A TestFlight build stops working 90 days after its upload, so push a new tag before that even if nothing changed.
 
