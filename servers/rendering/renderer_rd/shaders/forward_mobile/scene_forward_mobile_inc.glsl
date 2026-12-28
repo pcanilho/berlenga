@@ -286,6 +286,12 @@ uint sc_instance_state_per() {
 	return (sc_packed_3() >> 16U) & 7U;
 }
 
+// render_material()'s bake pass: IN_BAKE_PASS is a constant of the pipeline, so a page's bake carries none of the code
+// for the view.
+bool sc_bake_pass() {
+	return (sc_packed_3() & 2097152U) != 0;
+}
+
 // A mesh part (draw_call.assembly).
 bool sc_assembly() {
 	return (sc_packed_3() & 1048576U) != 0;
@@ -433,6 +439,10 @@ layout(set = 0, binding = 23, std140) uniform CloudSkyDataBlock {
 	vec4 info; // x: 1 when on
 }
 cloud_sky_data;
+#ifdef LAMP_SMOKE_SHADOWS
+// The particle smoke's shadow maps of omni and spot lights (LightStorage::LampSmokeShadow; smoke_shadow_lamps_inc.glsl).
+layout(set = 0, binding = 24) uniform texture2D lamp_smoke_shadow_atlas;
+#endif
 
 /* Set 1: Render Pass (changes per render pass) */
 

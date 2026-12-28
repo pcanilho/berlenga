@@ -320,6 +320,15 @@ map support only for the trivial density (1,1)" (Khronos Vulkan Samples, fragmen
 variable rate shading with the generation after, Mali-G615 and G715 (2022). No phone has confirmed the first here. Adaptive
 makes no images and runs no passes on it, so it costs nothing either. What lowers shading there is dynamic resolution.
 
+**The density map and the images it may be used with** (28 Dec, #1210). `VRS_TEXTURE` crashed the same phone in the first pass
+that had a density map, in vkCmdEndRenderPass. The phone reports `fragmentDensityMap` and `fragmentDensityMapDynamic`, but not
+`fragmentDensityMapNonSubsampledImages`: every other attachment of such a pass has to be a subsampled image
+(VUID-VkFramebufferCreateInfo-renderPass-02553), and only a headset's passes use those. The engine never asked. Subsampled images
+may only be read with samplers made for them (nearest, clamped, fixed in the set's layout), so upscaling, glow, water and glass
+could not read the frame. The driver now leaves such a density map unused outside OpenXR, and takes the shading rate attachment
+where there is one. With OpenXR a pass that draws into ordinary images leaves the map out. docs/bench/vrs_modes changes the mode
+while frames are drawn.
+
 docs/bench/mobile_vrs shows what each pixel was really shaded at (the derivative of FRAGCOORD in a coarse fragment is its
 size) and fails if a surface of the 1x1 list was coarse. .github/workflows/vrs-warp.yml runs it on WARP, Microsoft's
 software Direct3D 12 device, the only one without a GPU that shades coarsely, and compares its stills with full rate ones.

@@ -49,6 +49,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/render_data.h"
 
 LocalVector<PhysXFlow3D *> PhysXFlowRenderEffect::flows;
@@ -82,7 +83,10 @@ void main() {
 		return;
 	}
 	vec4 c = texelFetch(src, p, 0);
-	imageStore(dst, p, vec4(c.rgb * params.scale, params.keep_alpha > 0.5 ? imageLoad(dst, p).a : c.a));
+	if (params.keep_alpha > 0.5) {
+		c.a = imageLoad(dst, p).a;
+	}
+	imageStore(dst, p, vec4(c.rgb * params.scale, c.a));
 }
 )";
 
@@ -106,6 +110,105 @@ layout(location = 0) out vec4 frag;
 void main() {
 	vec4 c = texelFetch(src, ivec2(gl_FragCoord.xy), 0);
 	frag = vec4(c.rgb * params.scale, c.a);
+}
+)";
+
+// Gas at a lower resolution, only over the part of the frame it covers (docs/ideas/physx-mobile.md "Drawing the gas").
+// First the frame's depth and colour there: of the pixels a texel stands for, the nearest depth and the farthest take
+// turns in a checkerboard, so that both sides of an edge have a texel nearby.
+const char *LOW_START_SHADER = R"(
+#[compute]
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D depth_tex;
+layout(set = 0, binding = 1) uniform sampler2D frame_tex;
+layout(set = 0, binding = 2, r32f) uniform restrict writeonly image2D low_depth;
+layout(set = 0, binding = 3, rgba16f) uniform restrict writeonly image2D low_gas;
+layout(set = 0, binding = 4, rgba16f) uniform restrict writeonly image2D low_behind;
+layout(push_constant, std430) uniform Params {
+	ivec2 origin; // of the part, in texels
+	ivec2 size; // of the part, in texels
+	ivec2 frame;
+	int divisor;
+	float scale; // the frame's colour to full brightness
+} params;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(p, params.size))) {
+		return;
+	}
+	ivec2 t = p + params.origin;
+	ivec2 a = min(t * params.divisor, params.frame - 1);
+	ivec2 b = min(t * params.divisor + params.divisor - 1, params.frame - 1);
+	vec4 d = vec4(texelFetch(depth_tex, a, 0).r, texelFetch(depth_tex, ivec2(b.x, a.y), 0).r, texelFetch(depth_tex, ivec2(a.x, b.y), 0).r, texelFetch(depth_tex, b, 0).r);
+	bool nearest = ((t.x + t.y) & 1) == 0; // (Reverse Z: the largest.)
+	float depth = nearest ? max(max(d.x, d.y), max(d.z, d.w)) : min(min(d.x, d.y), min(d.z, d.w));
+	vec3 c = texelFetch(frame_tex, a, 0).rgb + texelFetch(frame_tex, ivec2(b.x, a.y), 0).rgb + texelFetch(frame_tex, ivec2(a.x, b.y), 0).rgb + texelFetch(frame_tex, b, 0).rgb;
+	imageStore(low_depth, p, vec4(depth));
+	imageStore(low_gas, p, vec4(0.0, 0.0, 0.0, 1.0)); // light added, light let through
+	imageStore(low_behind, p, vec4(c * (0.25 * params.scale), 1.0));
+}
+)";
+
+// Then the gas over the frame, blended by the GPU's blend unit: of the four texels around a pixel, those at its own depth
+// (a joint bilateral upsample, Kopf et al. 2007), or the one nearest to it where none is (Jansen and Bavoil 2011).
+const char *LOW_BLEND_SHADER = R"(
+#[vertex]
+#version 450
+void main() {
+	vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+	gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+#[fragment]
+#version 450
+layout(set = 0, binding = 0) uniform sampler2D depth_tex;
+layout(set = 0, binding = 1) uniform sampler2D low_depth;
+layout(set = 0, binding = 2) uniform sampler2D low_gas;
+layout(push_constant, std430) uniform Params {
+	ivec2 origin;
+	ivec2 size;
+	ivec2 frame;
+	int divisor;
+	float scale; // full brightness to the frame's colour
+} params;
+layout(location = 0) out vec4 frag;
+const float SAME_SURFACE = 0.05; // of the distance
+void main() {
+	vec2 f = gl_FragCoord.xy / float(params.divisor) - vec2(params.origin) - 0.5;
+	ivec2 base = ivec2(floor(f));
+	vec2 w = f - vec2(base);
+	vec4 c[4];
+	float most = 0.0;
+	for (int k = 0; k < 4; k++) {
+		c[k] = texelFetch(low_gas, clamp(base + ivec2(k & 1, k >> 1), ivec2(0), params.size - 1), 0);
+		most = max(most, max(1.0 - c[k].a, max(c[k].r, max(c[k].g, c[k].b))));
+	}
+	if (most <= 0.0) {
+		discard; // no gas round here: most of the part
+	}
+	float d = texelFetch(depth_tex, ivec2(gl_FragCoord.xy), 0).r;
+	vec4 sum = vec4(0.0);
+	float total = 0.0;
+	vec4 closest = vec4(0.0, 0.0, 0.0, 1.0);
+	float closest_gap = 1e30;
+	for (int k = 0; k < 4; k++) {
+		ivec2 o = ivec2(k & 1, k >> 1);
+		ivec2 q = clamp(base + o, ivec2(0), params.size - 1);
+		float dl = texelFetch(low_depth, q, 0).r;
+		// (Depth falls with the distance: a share of one is that share of the other.)
+		float gap = abs(dl - d) / max(max(dl, d), 1e-7);
+		if (gap < SAME_SURFACE) {
+			float weight = (o.x == 1 ? w.x : 1.0 - w.x) * (o.y == 1 ? w.y : 1.0 - w.y) + 1e-4;
+			sum += c[k] * weight;
+			total += weight;
+		}
+		if (gap < closest_gap) {
+			closest_gap = gap;
+			closest = c[k];
+		}
+	}
+	vec4 gas = total > 0.0 ? sum / total : closest;
+	frag = vec4(gas.rgb * params.scale, gas.a);
 }
 )";
 
@@ -247,7 +350,13 @@ PhysXFlowRenderEffect::~PhysXFlowRenderEffect() {
 			for (const KeyValue<int64_t, RID> &kv : write_back_pipelines) {
 				rd->free_rid(kv.value);
 			}
-			for (RID r : { copy_shader, copy_sampler, write_back_shader, work }) {
+			for (const KeyValue<int64_t, RID> &kv : low_blend_pipelines) {
+				rd->free_rid(kv.value);
+			}
+			if (low_start_pipeline.is_valid()) {
+				rd->free_rid(low_start_pipeline);
+			}
+			for (RID r : { copy_shader, copy_sampler, write_back_shader, work, low_start_shader, low_blend_shader, low_depth, low_gas, low_behind }) {
 				if (r.is_valid()) {
 					rd->free_rid(r);
 				}
@@ -328,6 +437,119 @@ void PhysXFlowRenderEffect::_write_back(RenderingDevice *p_rd, const RID &p_src,
 	p_rd->draw_list_bind_render_pipeline(list, *pipeline);
 	p_rd->draw_list_bind_uniform_set(list, set, 0);
 	p_rd->draw_list_set_push_constant(list, push, sizeof(push));
+	p_rd->draw_list_draw(list, false, 1, 3);
+	p_rd->draw_list_end();
+	p_rd->free_rid(set);
+}
+
+bool PhysXFlowRenderEffect::_ensure_low(RenderingDevice *p_rd, const Size2i &p_size) {
+	if (low_failed) {
+		return false;
+	}
+	if (!low_start_pipeline.is_valid()) {
+		Ref<RDShaderFile> start_file;
+		start_file.instantiate();
+		if (start_file->parse_versions_from_text(LOW_START_SHADER) == OK) {
+			low_start_shader = p_rd->shader_create_from_spirv(start_file->get_spirv_stages());
+		}
+		Ref<RDShaderFile> blend_file;
+		blend_file.instantiate();
+		if (blend_file->parse_versions_from_text(LOW_BLEND_SHADER) == OK) {
+			low_blend_shader = p_rd->shader_create_from_spirv(blend_file->get_spirv_stages());
+		}
+		if (low_start_shader.is_valid()) {
+			low_start_pipeline = p_rd->compute_pipeline_create(low_start_shader);
+		}
+		low_failed = !low_start_pipeline.is_valid() || !low_blend_shader.is_valid();
+		ERR_FAIL_COND_V_MSG(low_failed, false, "PhysXFlowRenderEffect: the low resolution shaders failed to compile.");
+	}
+	if (low_size == p_size && low_gas.is_valid()) {
+		return true;
+	}
+	for (RID *r : { &low_depth, &low_gas, &low_behind }) {
+		if (r->is_valid()) {
+			p_rd->free_rid(*r);
+		}
+		RD::TextureFormat tf;
+		tf.width = p_size.x;
+		tf.height = p_size.y;
+		tf.format = r == &low_depth ? RD::DATA_FORMAT_R32_SFLOAT : RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+		tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		*r = p_rd->texture_create(tf, RD::TextureView());
+	}
+	low_size = p_size;
+	return low_depth.is_valid() && low_gas.is_valid() && low_behind.is_valid();
+}
+
+// The texels the gas may cover, in whole steps of 16, and at least as many as the last frame's unless far fewer are needed:
+// a new size makes new textures, here, in Flow and in the scattering pass.
+Rect2i PhysXFlowRenderEffect::_fit_low(const Rect2 &p_share, const Size2i &p_low) const {
+	constexpr int STEP = 16;
+	Point2i from((int)Math::floor(p_share.position.x * p_low.x), (int)Math::floor(p_share.position.y * p_low.y));
+	Point2i to((int)Math::ceil(p_share.get_end().x * p_low.x), (int)Math::ceil(p_share.get_end().y * p_low.y));
+	Rect2i part;
+	for (int i = 0; i < 2; i++) {
+		// (One texel more on each side for the blend's four.)
+		from[i] = CLAMP(from[i] - 1, 0, p_low[i]) / STEP * STEP;
+		to[i] = CLAMP(to[i] + 1, 0, p_low[i]);
+		int size = MAX(MIN((to[i] - from[i] + STEP - 1) / STEP * STEP, p_low[i]), MIN(STEP, p_low[i]));
+		if (low_size[i] <= p_low[i] && size <= low_size[i] && size * 2 > low_size[i]) {
+			size = low_size[i];
+		}
+		part.size[i] = size;
+		part.position[i] = MAX(MIN(from[i], p_low[i] - size), 0);
+	}
+	return part;
+}
+
+void PhysXFlowRenderEffect::_low_start(RenderingDevice *p_rd, const RID &p_depth, const RID &p_color, const LowPush &p_push) {
+	LocalVector<RD::Uniform> uniforms;
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ copy_sampler, p_depth })));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ copy_sampler, p_color })));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, low_depth));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, low_gas));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, low_behind));
+	const RID set = p_rd->uniform_set_create(uniforms, low_start_shader, 0);
+	ERR_FAIL_COND(!set.is_valid());
+	const RD::ComputeListID list = p_rd->compute_list_begin();
+	p_rd->compute_list_bind_compute_pipeline(list, low_start_pipeline);
+	p_rd->compute_list_bind_uniform_set(list, set, 0);
+	p_rd->compute_list_set_push_constant(list, &p_push, sizeof(p_push));
+	p_rd->compute_list_dispatch(list, (p_push.size[0] + 7) / 8, (p_push.size[1] + 7) / 8, 1);
+	p_rd->compute_list_end();
+	p_rd->free_rid(set);
+}
+
+void PhysXFlowRenderEffect::_low_blend(RenderingDevice *p_rd, const RID &p_depth, const RID &p_color, const LowPush &p_push) {
+	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_color);
+	ERR_FAIL_COND(!framebuffer.is_valid());
+	const RD::FramebufferFormatID format = p_rd->framebuffer_get_format(framebuffer);
+	RID *pipeline = low_blend_pipelines.getptr(format);
+	if (pipeline == nullptr) {
+		RD::PipelineColorBlendState blend;
+		RD::PipelineColorBlendState::Attachment attachment;
+		attachment.enable_blend = true;
+		attachment.src_color_blend_factor = RD::BLEND_FACTOR_ONE;
+		attachment.dst_color_blend_factor = RD::BLEND_FACTOR_SRC_ALPHA;
+		attachment.src_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
+		attachment.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+		blend.attachments.push_back(attachment);
+		const RID created = p_rd->render_pipeline_create(low_blend_shader, format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend);
+		ERR_FAIL_COND(!created.is_valid());
+		pipeline = &low_blend_pipelines.insert(format, created)->value;
+	}
+	LocalVector<RD::Uniform> uniforms;
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ copy_sampler, p_depth })));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ copy_sampler, low_depth })));
+	uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ copy_sampler, low_gas })));
+	const RID set = p_rd->uniform_set_create(uniforms, low_blend_shader, 0);
+	ERR_FAIL_COND(!set.is_valid());
+	const Rect2i part(p_push.origin[0] * p_push.divisor, p_push.origin[1] * p_push.divisor, p_push.size[0] * p_push.divisor, p_push.size[1] * p_push.divisor);
+	const Rect2i region = part.intersection(Rect2i(0, 0, p_push.frame[0], p_push.frame[1]));
+	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, region);
+	p_rd->draw_list_bind_render_pipeline(list, *pipeline);
+	p_rd->draw_list_bind_uniform_set(list, set, 0);
+	p_rd->draw_list_set_push_constant(list, &p_push, sizeof(p_push));
 	p_rd->draw_list_draw(list, false, 1, 3);
 	p_rd->draw_list_end();
 	p_rd->free_rid(set);
@@ -416,6 +638,65 @@ void PhysXFlowRenderEffect::_render(int p_callback_type, const RenderData *p_ren
 		// halved: the gas is drawn on a full-brightness RGBA16F copy then, written
 		// back after.
 		const bool direct = rd->texture_get_format(color).usage_bits & RD::TEXTURE_USAGE_STORAGE_BIT;
+		if (!direct) {
+			// Two passes over the whole frame, on phones each a trip through memory: only with gas in view.
+			LocalVector<PhysXFlow3D *> drawn;
+			bool shimmers = false;
+			for (PhysXFlow3D *flow : sorted) {
+				if (flow->will_draw(rd, inv_view_projection, view_count == 1)) {
+					drawn.push_back(flow);
+					shimmers = shimmers || flow->shimmers();
+				}
+			}
+			const int divisor = CLAMP(GLOBAL_GET_CACHED(int, "physics/physx_3d/flow/mobile_resolution_divisor"), 1, 4);
+			// (Hot air bends the whole frame behind it, at the frame's own resolution.)
+			const bool low = divisor > 1 && !shimmers && !drawn.is_empty();
+			if (drawn.is_empty() || low) {
+				if (v == 0) {
+					const RID backdrop = PhysXLightShaftsEffect::gas_backdrop(rd, whole);
+					if (backdrop.is_valid()) {
+						copy_texture(rd, color, backdrop, size);
+					}
+				}
+			}
+			if (low) {
+				const Projection view_projection = camera_projection * world_to_camera;
+				Rect2 share;
+				for (uint32_t i = 0; i < drawn.size(); i++) {
+					const Rect2 one = drawn[i]->get_view_share(view_projection);
+					share = share.has_area() ? (one.has_area() ? share.merge(one) : share) : one;
+				}
+				const Size2i low_frame((size.x + divisor - 1) / divisor, (size.y + divisor - 1) / divisor);
+				const Rect2i part = _fit_low(share, low_frame);
+				if (_ensure_low(rd, part.size)) {
+					LowPush push = { { part.position.x, part.position.y }, { part.size.x, part.size.y }, { size.x, size.y }, divisor, luminance };
+					_low_start(rd, depth, color, push);
+					// The camera's projection onto that part alone.
+					Projection to_part;
+					for (int i = 0; i < 2; i++) {
+						const real_t from = 2.0 * part.position[i] * divisor / size[i] - 1.0;
+						const real_t to = 2.0 * (part.position[i] + part.size[i]) * divisor / size[i] - 1.0;
+						to_part.columns[i][i] = 2.0 / (to - from);
+						to_part.columns[3][i] = -(to + from) / (to - from);
+					}
+					const Projection part_projection = to_part * camera_projection;
+					to_flow(y_flip * part_projection, projection_f);
+					const Projection inv_part_view_projection = (part_projection * world_to_camera).inverse();
+					for (PhysXFlow3D *flow : drawn) {
+						flow->render_rd(this, rd, view_f, projection_f, part.size, low_depth, low_gas, inv_part_view_projection, view_eye, render_data_rd != nullptr ? render_data_rd->lights : nullptr, render_data_rd != nullptr ? render_data_rd->shadow_atlas : RID(), render_data_rd != nullptr ? render_data_rd->environment : RID(), render_data_rd != nullptr ? render_data_rd->directional_light_count : 0u, scene->get_cam_transform().affine_inverse(), v == 0, v + 1 == view_count, low_behind);
+					}
+					push.scale = 1.0f / luminance;
+					RENDER_TIMESTAMP("Gas blend");
+					_low_blend(rd, depth, color, push);
+					RENDER_TIMESTAMP("< Gas blend");
+					continue;
+				}
+				// (Its shaders or textures could not be made: at the frame's resolution, as follows.)
+			}
+			if (drawn.is_empty()) {
+				continue;
+			}
+		}
 		RID target = color;
 		if (!direct) {
 			if (!work.is_valid() || work_size != whole) {

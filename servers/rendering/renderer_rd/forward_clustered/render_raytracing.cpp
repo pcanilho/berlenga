@@ -738,7 +738,9 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 // never weighs more than the light itself.
 constexpr float RT_THIN_CASTER_MAX = 0.25f;
 
-constexpr uint32_t RT_THIN_LIGHT_VERTEX_COLOR = 1u << 30;
+constexpr uint32_t RT_THIN_LIGHT_VERTEX_COLOR = 1u << 30; // In thin_light.
+constexpr uint32_t RT_THIN_LIGHT_BASE_MATERIAL = 1u << 30; // In thin_light_worn: the vertex colour's alpha says nothing.
+constexpr uint32_t RT_THIN_LIGHT_ALBEDO_TEXTURE = 1u << 30; // In thin_light_dead: times the albedo texture's mean.
 
 // RT_MaterialData::thin_light.
 static uint32_t rt_thin_light_code(float p_r, float p_g, float p_b) {
@@ -2003,6 +2005,7 @@ void RenderRaytracing::cleanup_caches() {
 	custom_material_slots.reset();
 	custom_material_slots_prev.reset();
 	shadow_callable_slots.clear();
+	thin_told_slots.clear();
 	shadow_callable_clear_frames = 0;
 
 	_free_decal_box_blas();
@@ -4444,6 +4447,12 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_SKY_RAYS_CAMERA,
 	RT_LEAF_COUNT_SKY_SHARE_OUT,
 	RT_LEAF_COUNT_SKY_NEED_OUT,
+	RT_LEAF_COUNT_LAYER_SEGMENTS,
+	RT_LEAF_COUNT_LAYER_LEFT_OUT,
+	RT_LEAF_COUNT_LAYER_EMPTY,
+	RT_LEAF_COUNT_CAUSTICS_LOOKUPS,
+	RT_LEAF_COUNT_CAUSTICS_BY_TILE,
+	RT_LEAF_COUNT_GAS_SEGMENTS,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4466,6 +4475,10 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 			c[RT_LEAF_COUNT_SKY_RAYS], c[RT_LEAF_COUNT_SCATTER_GAS], c[RT_LEAF_COUNT_SCATTER_HAZE], c[RT_LEAF_COUNT_SCATTER_WATER], c[RT_LEAF_COUNT_WATER_PROBES]));
 	print_line(vformat("RT_SKY_RAY_COUNT rays to the sky from surfaces %d, %d of them from the camera's hits; left out by share %d (sky_ray_by_share), sky left to the bounce %d (sky_light_sampling_by_need)",
 			c[RT_LEAF_COUNT_SKY_RAYS], c[RT_LEAF_COUNT_SKY_RAYS_CAMERA], c[RT_LEAF_COUNT_SKY_SHARE_OUT], c[RT_LEAF_COUNT_SKY_NEED_OUT]));
+	if (c[RT_LEAF_COUNT_LAYER_SEGMENTS] > 0) {
+		print_line(vformat("RT_LAYER_COUNT path segments that look for blended surfaces %d; walks left out as a query found none %d (%.1f%%, blended_layer_probe), walks that found none %d",
+				c[RT_LEAF_COUNT_LAYER_SEGMENTS], c[RT_LEAF_COUNT_LAYER_LEFT_OUT], 100.0 * c[RT_LEAF_COUNT_LAYER_LEFT_OUT] / double(c[RT_LEAF_COUNT_LAYER_SEGMENTS]), c[RT_LEAF_COUNT_LAYER_EMPTY]));
+	}
 	const uint32_t haze_rays = c[RT_LEAF_COUNT_HAZE_RAYS] + c[RT_LEAF_COUNT_HAZE_LEFT_OUT];
 	if (haze_rays > 0) {
 		print_line(vformat("RT_HAZE_RAY_COUNT light rays of the haze sent %d, left out %d (%.1f%%)", c[RT_LEAF_COUNT_HAZE_RAYS], c[RT_LEAF_COUNT_HAZE_LEFT_OUT],
@@ -4476,6 +4489,13 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 		print_line(vformat("RT_SUN_PHOTON_COUNT sent from the sun to look for water %d (%d of them probes), left out %d (%.1f%%), entered water %d",
 				photons, c[RT_LEAF_COUNT_SUN_PROBES], c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT],
 				100.0 * c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] / (double(photons) + double(c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT])), c[RT_LEAF_COUNT_SUN_PHOTONS_WET]));
+	}
+	if (c[RT_LEAF_COUNT_GAS_SEGMENTS] > 0) {
+		print_line(vformat("RT_GAS_COUNT path segments that cross the gas's bounds %d, scattered in it %d", c[RT_LEAF_COUNT_GAS_SEGMENTS], c[RT_LEAF_COUNT_SCATTER_GAS]));
+	}
+	if (c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS] > 0) {
+		print_line(vformat("RT_CAUSTICS_LOOKUP_COUNT maps asked at a point inside their square %d, found empty by one bit %d (%.1f%%)", c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS], c[RT_LEAF_COUNT_CAUSTICS_BY_TILE],
+				100.0 * c[RT_LEAF_COUNT_CAUSTICS_BY_TILE] / double(c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS])));
 	}
 	print_line(vformat("RT_HIT_MOTION_COUNT hits that ask where their point was last frame %d, times it was worked out %d (%.2f a hit)",
 			c[RT_LEAF_COUNT_MOTION_HITS], c[RT_LEAF_COUNT_MOTION_LOOKUPS], c[RT_LEAF_COUNT_MOTION_LOOKUPS] / MAX(1.0, double(c[RT_LEAF_COUNT_MOTION_HITS]))));
@@ -4554,7 +4574,12 @@ void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
 			const RID material = entry && entry->ptr ? RID::from_uint64((uint64_t(entry->cached_rid_version) << 32) | slot) : RID();
 			if (material_storage->owns_material(material)) {
 				const String path = material_storage->material_get_shader_path_hint(material);
-				names[entry->ptr->table_index] = vformat("hit group %d%s%s", entry->ptr->rt_sbt_offset, entry->ptr->is_custom_shader ? "" : ", BaseMaterial3D", path.is_empty() ? path : String(", ") + path);
+				String light; // Why one that asks its shader does.
+				const Variant backlight = material_storage->material_get_param(material, "backlight");
+				if (backlight.get_type() == Variant::COLOR) {
+					light = vformat(", backlight %s%s%s", Color(backlight), entry->ptr->data.backlight_texture.index != 0u ? " + texture" : "", entry->ptr->data.albedo_texture.index != 0u ? ", albedo texture" : "");
+				}
+				names[entry->ptr->table_index] = vformat("hit group %d%s%s%s", entry->ptr->rt_sbt_offset, entry->ptr->is_custom_shader ? "" : ", BaseMaterial3D", path.is_empty() ? path : String(", ") + path, light);
 			}
 		}
 	}
@@ -4563,6 +4588,10 @@ void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
 	uint32_t known = 0;
 	for (uint32_t m = 0; m < seen.size(); m++) {
 		const uint32_t flags = seen[m].flags;
+		if (list && seen[m].rows > 0 && (flags & (RT_MAT_FLAG_TRANSPARENT | RT_MAT_FLAG_INSTANCE_FADE))) {
+			const String *name = names.getptr(m);
+			print_line(vformat("RT_BLENDED_MATERIAL %d: %d geometry rows%s; %s", m, seen[m].rows, flags & RT_MAT_FLAG_TRANSPARENT ? "" : ", by its fade only", name ? *name : String("?")));
+		}
 		if (seen[m].rows == 0 || (flags & (RT_MAT_FLAG_BACKLIT | RT_MAT_FLAG_CUSTOM_TRANSMITTANCE)) == 0) {
 			continue;
 		}
@@ -4594,6 +4623,21 @@ void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
 	perf_feature_set(PERF_RT_THIN_LIGHT_KNOWN, known);
 	if (list) {
 		print_line(vformat("RT_LEAF_MATERIALS %d let light through as plain surfaces: %d thin casters, %d of them tell their light", leaves, thin, known));
+		// What keeps shadow rays traced (SceneShaderRaytracing::use_inline_shadow_rays()).
+		HashMap<String, int> reasons;
+		for (const KeyValue<uint32_t, uint32_t> &E : shadow_callable_slots) {
+			const RTMaterialCacheEntry *entry = _find_material_cache_entry(E.key);
+			if (entry && entry->ptr) {
+				const String *name = names.getptr(entry->ptr->table_index);
+				const SceneShaderRaytracing::CustomShaderEntry *cse = shader->get_custom_shader_entry(entry->ptr->rt_sbt_offset);
+				reasons[vformat("%s (%s)", name ? *name : String("?"), !cse ? "no shader yet" : (cse->uses_alpha_clip ? "cut-out" : (cse->casts_transmitted_shadow ? "lets light through" : "blended")))]++;
+			}
+		}
+		String asking;
+		for (const KeyValue<String, int> &E : reasons) {
+			asking += vformat("; %d of %s", E.value, E.key);
+		}
+		print_line(vformat("RT_SHADOW_RAYS %s: %d procedural instances, %d materials ask their shader, none for %d frames%s", SceneShaderRaytracing::use_inline_shadow_rays() ? "inline" : "traced", SceneShaderRaytracing::procedural_instance_count.get(), shadow_callable_slots.size(), shadow_callable_clear_frames, asking));
 	}
 }
 
@@ -4624,6 +4668,13 @@ void RenderRaytracing::_upload_coverage(RTViewportState *p_state) {
 	p_state->coverage_slot_count = coverage_slots.size();
 }
 
+// The sky map's header (sky_importance.glsl): what decides whether the camera's hits leave the sky to their bounce ray.
+void RenderRaytracing::_on_sky_evenness_read(const PackedByteArray &p_data) {
+	ERR_FAIL_COND(p_data.size() < int64_t(4 * sizeof(float)));
+	const float *header = reinterpret_cast<const float *>(p_data.ptr());
+	print_line(vformat("RT_SKY_EVENNESS %.3f, the sky is %s (sky_light_sampling_by_need: left to the bounce from 1.5, until it falls below 1.3)", header[2], header[1] == 0.0f ? "left to the bounce" : header[1] < 0.0f ? "left to the bounce but for its bright spots" : "sampled at the camera's hits"));
+}
+
 void RenderRaytracing::coverage_after_trace(const RenderDataRD *p_render_data) {
 	RTViewportState *state = _get_viewport_state(p_render_data);
 	if (!state || !state->coverage_live || state->coverage_slot_count != coverage_slots.size()) {
@@ -4632,6 +4683,9 @@ void RenderRaytracing::coverage_after_trace(const RenderDataRD *p_render_data) {
 	if (_rt_leaf_count() > 0 && RSG::rasterizer->get_frame_number() % _rt_leaf_count() == 0) {
 		RD::get_singleton()->buffer_get_data_async(state->coverage_buffer, callable_mp_static(&RenderRaytracing::_on_leaf_count_read),
 				state->coverage_counter_offset + state->coverage_slot_count * sizeof(uint32_t), RT_LEAF_COUNT_MAX * sizeof(uint32_t));
+		if (state->sky_importance_buffer.is_valid()) {
+			RD::get_singleton()->buffer_get_data_async(state->sky_importance_buffer, callable_mp_static(&RenderRaytracing::_on_sky_evenness_read), 0, 4 * sizeof(float));
+		}
 	}
 	if (state->coverage_slot_count == 0) {
 		return;
@@ -4992,8 +5046,16 @@ void RenderRaytracing::_budget_copies(uint64_t p_triangle_budget) {
 		}
 		return;
 	}
-	capture_budget_copies.sort();
-	for (const CaptureBudgetCopies &copies : capture_budget_copies) {
+	// Nearest first: their ranks alone are sorted, the lists of a slope hold thousands.
+	const uint32_t count = capture_budget_copies.size();
+	capture_budget_order.resize(count);
+	for (uint32_t i = 0; i < count; i++) {
+		capture_budget_order[i] = { capture_budget_copies[i].distance_squared, i };
+	}
+	capture_budget_order.sort();
+	copy_splits.reserve(count);
+	for (const CaptureBudgetPlace &place : capture_budget_order) {
+		const CaptureBudgetCopies &copies = capture_budget_copies[place.index];
 		CopySplit &split = copy_splits[multimesh_of(copies)];
 		if (split.inst == nullptr) {
 			split.inst = copies.inst;
@@ -5035,15 +5097,14 @@ void RenderRaytracing::_budget_copies(uint64_t p_triangle_budget) {
 	};
 	capture_budget_pool.clear();
 	float fit = Math::INF;
-	const uint32_t count = capture_budget_copies.size();
 	uint32_t looked_at = 0;
 	for (uint32_t end = MIN(8u, count); looked_at < count && fit == Math::INF; end = MIN(end * 2, count)) {
 		for (; looked_at < end; looked_at++) {
-			look_at_copies(capture_budget_copies[looked_at]);
+			look_at_copies(capture_budget_copies[capture_budget_order[looked_at].index]);
 		}
 		capture_budget_pool.sort();
 		// What the MultiMeshes not looked at yet hold ranks past this.
-		const float next = end < count ? capture_budget_copies[end].distance_squared : Math::INF;
+		const float next = end < count ? capture_budget_order[end].distance_squared : Math::INF;
 		const float known = next > 0.0f ? next * RT_COPY_HELD_NEARER : -Math::INF;
 		uint64_t sum = 0;
 		for (uint32_t c = 0; c < capture_budget_pool.size() && capture_budget_pool[c].distance_squared <= known; c++) {
@@ -5057,9 +5118,10 @@ void RenderRaytracing::_budget_copies(uint64_t p_triangle_budget) {
 	}
 	// Farther MultiMeshes with plants that were captured last frame: those ease out.
 	for (; looked_at < count; looked_at++) {
-		const CopyHold *hold = _copy_hold(multimesh_of(capture_budget_copies[looked_at]));
+		const CaptureBudgetCopies &copies = capture_budget_copies[capture_budget_order[looked_at].index];
+		const CopyHold *hold = _copy_hold(multimesh_of(copies));
 		if (hold && hold->kind != CopyHold::RESTED) {
-			look_at_copies(capture_budget_copies[looked_at]);
+			look_at_copies(copies);
 		}
 	}
 	capture_budget.copies_distance_squared = fit;
@@ -5798,7 +5860,7 @@ bool RenderRaytracing::slot_captures_hold(const RTPersistentInstances &p_persist
 		// The same copies captured (vertex_capture_triangle_budget), the others on the same cages: those entries are the
 		// slot's too. As _commit_binding() leaves it: the set of the capture recorded this frame, or the one held.
 		const bool recorded = binding->request != UINT32_MAX && p_captures[binding->request].recorded;
-		if ((recorded ? binding->inputs.records : capture->records.hash) != info.split_hash || (info.split_hash != 0 && cage_captures.has(info.surf) != info.caged)) {
+		if ((recorded ? binding->inputs.records : capture->records.hash) != info.split_hash || (info.split_hash != 0 && (_find_cage_capture(info.surf) != nullptr) != info.caged)) {
 			return false;
 		}
 	}
@@ -6837,7 +6899,7 @@ bool RenderRaytracing::is_cage_animated_surface(const void *p_surf, RTVertexCapt
 }
 
 const RenderRaytracing::CageCapture *RenderRaytracing::get_cage_capture(const void *p_surf, const LocalVector<RTCaptureRequest> &p_requests) const {
-	const CageCapture *capture = cage_captures.getptr(p_surf);
+	const CageCapture *capture = _find_cage_capture(p_surf);
 	if (!capture || capture->request >= p_requests.size() || !p_requests[capture->request].recorded) {
 		return nullptr;
 	}
@@ -7695,18 +7757,44 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 			ERR_PRINT(vformat("BERLENGA_PERSISTENT_VALIDATE: %d of the %d surfaces with cage corners to capture come from the capture budget's list.", found, all.size()));
 		}
 	}
+	uint32_t placed = 0;
+	bool in_place = true; // So far each is where it was in cage_captures.
+	const auto forget_from = [&](uint32_t p_first) {
+		while (cage_captures.size() > p_first) {
+			cage_captures.erase_by_index(cage_captures.size() - 1);
+		}
+	};
+	cage_captures_same = 0;
 	for (uint32_t c = 0; c < chunk_count; c++) {
 		for (CageCaptureDraft &draft : cage_capture_drafts[c]) {
 			const uint64_t bytes = draft.request.layout.total_bytes();
-			if (r_arena_size + bytes > UINT32_MAX || cage_captures.has(draft.request.surf)) {
-				continue; // An instance listed twice is captured once.
+			if (r_arena_size + bytes > UINT32_MAX) {
+				continue;
+			}
+			const bool same = in_place && placed < cage_captures.size() && cage_captures.get_by_index(placed).key == draft.request.surf;
+			if (!same) {
+				const int at = cage_captures.get_index(draft.request.surf);
+				if (at >= 0 && uint32_t(at) < placed) {
+					continue; // An instance listed twice is captured once.
+				}
+				if (in_place) {
+					in_place = false;
+					forget_from(placed);
+				}
 			}
 			const uint32_t word = uint32_t(r_arena_size / 4);
 			CageCapture capture;
 			capture.request = r_requests.size();
 			capture.arena_word = word;
 			capture.corner_stride = draft.request.layout.vertex_count;
-			cage_captures.insert(draft.request.surf, capture);
+			if (same) {
+				cage_captures.get_by_index(placed).value = capture;
+				cage_captures_same++;
+			} else {
+				cage_captures.insert_new(draft.request.surf, capture);
+			}
+			draft.pose.capture = placed;
+			placed++;
 			draft.request.arena_offset = uint32_t(r_arena_size);
 			draft.params.move_by(word);
 			draft.pose.point_word += word;
@@ -7717,7 +7805,11 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 			r_arena_size += bytes;
 		}
 	}
+	forget_from(placed);
+	cage_captures_listed = true;
 	perf_feature_set(PERF_RT_CAGES_CAPTURED, cage_captures.size());
+	perf_feature_set(PERF_RT_CAGES_IN_PLACE, cage_captures_same);
+	perf_feature_add(PERF_RT_CAGES_SEARCHED, cage_captures.size() - cage_captures_same);
 }
 
 // Lists the captured plants on their way to or from their cages, once this view's captures and cage corners are queued.
@@ -7765,7 +7857,7 @@ void RenderRaytracing::_collect_capture_eases(const LocalVector<RTCaptureRequest
 				break;
 			}
 		}
-		const CageCapture *corners = plant ? cage_captures.getptr(plant->surf) : nullptr;
+		const CageCapture *corners = plant ? _find_cage_capture(plant->surf) : nullptr;
 		if (!corners || !plant->capture_to_world.is_equal_approx(surf->owner->transform)) {
 			continue; // Both are in the space of their node.
 		}
@@ -8282,13 +8374,14 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 	kept_cages = nullptr;
 	const bool any_cages = !cage_jobs.is_empty() || kept;
 	const bool cages_ready = cage_gpu_records && capture_arena.is_valid() && cage_tet_buffer.is_valid() && cage_rest_buffer.is_valid() && cage_blas_buffer.is_valid() && cage_level_buffer.is_valid() && cage_interp_buffer.is_valid();
-	if (cage_record_count == 0 || (any_cages && !cages_ready) || (!mm_record_jobs.is_empty() && !mm_gpu_records)) {
+	if (cage_record_count == 0 || (any_cages && !cages_ready) || ((!mm_record_jobs.is_empty() || kept_mm_jobs) && !mm_gpu_records)) {
 		const bool lost = cage_record_count > 0;
 		cage_jobs.clear();
 		cage_job_keys.clear();
 		cage_job_scales.clear();
 		mm_record_jobs.clear();
 		mm_record_job_buffers.clear();
+		kept_mm_jobs = nullptr;
 		cage_record_count = 0;
 		_upload_rest_tables(p_state); // Grass patches read their tiles' slots without a record of their own.
 		return !lost;
@@ -8330,7 +8423,7 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 	// Their entries are per-frame rows, which follow the persistent ones.
 	const uint32_t row_offset = p_state->persistent && p_state->persistent->active ? p_state->persistent->rows_end : 0;
 	_upload_rest_tables(p_state);
-	if (!mm_record_jobs.is_empty() && !_write_mm_records(p_key_base, row_offset, p_state->cage_record_poses_word)) {
+	if ((!mm_record_jobs.is_empty() || kept_mm_jobs) && !_write_mm_records(p_key_base, row_offset, p_state->cage_record_poses_word)) {
 		cage_jobs.clear();
 		cage_job_keys.clear();
 		cage_job_scales.clear();
@@ -8454,26 +8547,36 @@ uint32_t RenderRaytracing::add_mm_record_job(const MMRecordJob &p_job, RID p_mm_
 
 // Writes the records of this view's instanced MultiMesh copies (multimesh_tlas_records.glsl) into the cage block:
 // one dispatch for all of them, their workgroups one after the other.
+// Its MultiMesh's records and its place among the pass's workgroups.
+bool RenderRaytracing::_place_mm_record_job(MMRecordJob &r_job, RID p_buffer, uint32_t &r_groups) {
+	const uint64_t address = RD::get_singleton()->buffer_get_device_address(p_buffer);
+	ERR_FAIL_COND_V_MSG(address == 0, false, "A MultiMesh's records have no device address for the TLAS record pass.");
+	r_job.mm_address[0] = uint32_t(address);
+	r_job.mm_address[1] = uint32_t(address >> 32);
+	r_job.first_group = r_groups;
+	r_groups += (r_job.count + 63) / 64;
+	return true;
+}
+
 bool RenderRaytracing::_write_mm_records(uint32_t p_key_base, uint32_t p_row_offset, uint32_t p_poses_word) {
 	RD *rd = RD::get_singleton();
 	// One dispatch for every job (Vulkanised 2026, "GPU driven rendering"; as the batched Instance State): each reaches
 	// its MultiMesh's records by device address. A uniform set and a dispatch per MultiMesh was a fifth of the render
 	// thread's work on a grass field (docs/ideas/path-tracing-cpu-passes.md).
+	// The slots' jobs come first and stay on the GPU between frames (_persistent_keep_jobs()).
+	RTPersistentInstances *kept = kept_mm_jobs;
+	kept_mm_jobs = nullptr;
 	uint32_t groups = 0;
 	for (uint32_t i = 0; i < mm_record_jobs.size(); i++) {
-		MMRecordJob &job = mm_record_jobs[i];
-		const uint64_t address = rd->buffer_get_device_address(mm_record_job_buffers[i]);
-		if (address == 0) {
+		if (!_place_mm_record_job(mm_record_jobs[i], mm_record_job_buffers[i], groups)) {
 			mm_record_jobs.clear();
 			mm_record_job_buffers.clear();
-			ERR_FAIL_V_MSG(false, "A MultiMesh's records have no device address for the TLAS record pass.");
+			return false;
 		}
-		job.mm_address[0] = uint32_t(address);
-		job.mm_address[1] = uint32_t(address >> 32);
-		job.first_group = groups;
-		groups += (job.count + 63) / 64;
 	}
-	_rt_update_or_grow_storage(mm_record_job_buffer, mm_record_job_capacity, mm_record_jobs.ptr(), mm_record_jobs.size() * sizeof(MMRecordJob), "RT MultiMesh record jobs");
+	if (!mm_record_jobs.is_empty()) {
+		_rt_update_or_grow_storage(mm_record_job_buffer, mm_record_job_capacity, mm_record_jobs.ptr(), mm_record_jobs.size() * sizeof(MMRecordJob), "RT MultiMesh record jobs");
+	}
 	if (!mm_record_view_buffer.is_valid()) {
 		mm_record_view_buffer = rd->storage_buffer_create(sizeof(MMRecordView));
 		rd->set_resource_name(mm_record_view_buffer, "RT MultiMesh record view");
@@ -8486,34 +8589,64 @@ bool RenderRaytracing::_write_mm_records(uint32_t p_key_base, uint32_t p_row_off
 	const RID variant_table = rest_variant_table_buffer.is_valid() ? rest_variant_table_buffer : RendererRD::MeshStorage::get_singleton()->get_default_rd_storage_buffer();
 	rest_variant_table.clear();
 	const uint32_t record_words = rd->acceleration_structure_get_instance_size() / 4;
-	const RID buffers[] = { mm_record_job_buffer, cage_records_buffer, cage_record_table_buffer, mm_record_view_buffer, variant_table };
-	Vector<RD::Uniform> uniforms;
-	for (int b = 0; b < 5; b++) {
-		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, b + 1, buffers[b]));
+	const struct {
+		RID jobs;
+		uint32_t count;
+		uint32_t groups;
+		uint32_t row_offset; // The kept jobs' entries are persistent rows as they are.
+		uint32_t record_base;
+	} runs[] = {
+		{ kept ? kept->kept_job_buffer : RID(), kept ? kept->kept_job_count : 0, kept ? kept->kept_job_groups : 0, 0, kept_mm_first },
+		{ mm_record_job_buffer, mm_record_jobs.size(), groups, p_row_offset, 0 },
+	};
+	RID uniform_sets[2];
+	bool bound = true;
+	for (int i = 0; i < 2; i++) {
+		if (runs[i].count == 0) {
+			continue;
+		}
+		const RID buffers[] = { runs[i].jobs, cage_records_buffer, cage_record_table_buffer, mm_record_view_buffer, variant_table };
+		Vector<RD::Uniform> uniforms;
+		for (int b = 0; b < 5; b++) {
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, b + 1, buffers[b]));
+		}
+		uniform_sets[i] = rd->uniform_set_create(uniforms, mm_records_shader.version_shader, 0, /*p_linear_pool=*/true);
+		bound = bound && uniform_sets[i].is_valid();
 	}
-	const RID uniform_set = rd->uniform_set_create(uniforms, mm_records_shader.version_shader, 0, /*p_linear_pool=*/true);
-	if (uniform_set.is_valid()) {
+	if (bound) {
 		RD::ComputeListID list = rd->compute_list_begin();
 		rd->compute_list_bind_compute_pipeline(list, mm_records_shader.pipeline);
-		rd->compute_list_bind_uniform_set(list, uniform_set, 0);
+		// Read by address: declared so the frame graph orders the records' upload before.
+		if (kept) {
+			for (const RID &buffer : kept->kept_job_reads) {
+				rd->compute_list_add_buffer_usage(list, buffer, false);
+			}
+		}
 		for (uint32_t i = 0; i < mm_record_job_buffers.size(); i++) {
-			// Read by address: declared so the frame graph orders the records' upload before.
 			if (i == 0 || mm_record_job_buffers[i] != mm_record_job_buffers[i - 1]) {
 				rd->compute_list_add_buffer_usage(list, mm_record_job_buffers[i], false);
 			}
 		}
 		static constexpr uint32_t MAX_GROUPS = 65535; // The guaranteed maxComputeWorkGroupCount.
-		for (uint32_t base = 0; base < groups; base += MAX_GROUPS) {
-			const uint32_t push[8] = { mm_record_jobs.size(), p_key_base, record_words, p_row_offset, base, p_poses_word, rd->get_driver_workarounds().avoid_inactive_primitives, 0 };
-			rd->compute_list_set_push_constant(list, push, sizeof(push));
-			rd->compute_list_dispatch(list, MIN(MAX_GROUPS, groups - base), 1, 1);
+		for (int i = 0; i < 2; i++) {
+			if (runs[i].count == 0) {
+				continue;
+			}
+			rd->compute_list_bind_uniform_set(list, uniform_sets[i], 0);
+			for (uint32_t base = 0; base < runs[i].groups; base += MAX_GROUPS) {
+				const uint32_t push[8] = { runs[i].count, p_key_base, record_words, runs[i].row_offset, base, p_poses_word, rd->get_driver_workarounds().avoid_inactive_primitives, runs[i].record_base };
+				rd->compute_list_set_push_constant(list, push, sizeof(push));
+				rd->compute_list_dispatch(list, MIN(MAX_GROUPS, runs[i].groups - base), 1, 1);
+			}
 		}
 		rd->compute_list_end();
-		rd->free_rid(uniform_set);
+	}
+	for (RID &uniform_set : uniform_sets) {
+		_free_rid_if_valid(uniform_set);
 	}
 	mm_record_jobs.clear();
 	mm_record_job_buffers.clear();
-	ERR_FAIL_COND_V_MSG(!uniform_set.is_valid(), false, "Couldn't bind the MultiMesh TLAS record pass.");
+	ERR_FAIL_COND_V_MSG(!bound, false, "Couldn't bind the MultiMesh TLAS record pass.");
 	return true;
 }
 
@@ -8815,7 +8948,7 @@ void RenderRaytracing::_count_moving_copies(const RTViewportState *p_state, cons
 				continue;
 			}
 			if (is_rest_surface(surf, true) || (is_part && inst->rt_motion_rest_frame == capture_budget.frame && _rests_far(surf))) {
-				const CageCapture *cage = cage_captures.getptr(surf);
+				const CageCapture *cage = _find_cage_capture(surf);
 				const RTPlantPoses &poses = p_state->plant_poses;
 				const RTPlantPoses::Range *follows = is_part ? poses.by_assembly.getptr(inst->assembly_group) : (cage && cage->pose != UINT32_MAX ? poses.ranges.getptr(surf) : nullptr);
 				if (follows && follows->keeps && traits.keeps_values) {
@@ -9755,7 +9888,7 @@ void RenderRaytracing::prepare_vertex_captures(const RenderDataRD *p_render_data
 	r_requests.clear();
 	capture_params.clear();
 	capture_measure_tags.clear();
-	cage_captures.clear();
+	cage_captures_listed = false;
 	plant_pose_captures.clear();
 	capture_eases.clear();
 	rest_record_copies.clear();
@@ -11024,6 +11157,10 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 	// None: inline shadow rays decide every candidate in the query itself (rendering/pathtracing/inline_shadow_rays_auto).
 	// A material counts for 30 frames after it was last traced, so the choice does not flip with the frames a material
 	// happens to be looked up in (each flip is a pipeline variant switch).
+	// A thin caster whose material tells its light needs none: the query walks past it (lights_trace_thin_walk()).
+	const bool thin_light_told = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto_thin_casters") &&
+			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_light_by_material") && SceneShaderRaytracing::thin_casters_opaque();
+	const bool thin_light_lost = thin_light_told && _plants_may_be_covered();
 	for (uint32_t slot : custom_material_slots_prev) {
 		const RTMaterialCacheEntry *entry = _find_material_cache_entry(slot);
 		const RTMaterialData *mat = entry ? entry->ptr : nullptr;
@@ -11031,17 +11168,25 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 			continue;
 		}
 		const SceneShaderRaytracing::CustomShaderEntry *cse = shader->get_custom_shader_entry(mat->rt_sbt_offset);
+		if (thin_light_told && cse && (cse->thin_caster || (mat->thin_caster && cse->whole_surface)) && (mat->data.thin_light >> 31) != 0 &&
+				!(thin_light_lost && (mat->data.thin_light & RT_THIN_LIGHT_VERTEX_COLOR))) {
+			thin_told_slots[slot] = frame;
+			shadow_callable_slots.erase(slot);
+			continue;
+		}
 		if (!cse || cse->uses_alpha_clip || cse->needs_full_any_hit || cse->casts_transmitted_shadow) {
 			shadow_callable_slots[slot] = frame;
 		}
 	}
-	for (HashMap<uint32_t, uint32_t>::Iterator it = shadow_callable_slots.begin(); it;) {
-		HashMap<uint32_t, uint32_t>::Iterator next = it;
-		++next;
-		if (frame - it->value > 30u) {
-			shadow_callable_slots.remove(it);
+	for (HashMap<uint32_t, uint32_t> *slots : { &shadow_callable_slots, &thin_told_slots }) {
+		for (HashMap<uint32_t, uint32_t>::Iterator it = slots->begin(); it;) {
+			HashMap<uint32_t, uint32_t>::Iterator next = it;
+			++next;
+			if (frame - it->value > 30u) {
+				slots->remove(it);
+			}
+			it = next;
 		}
-		it = next;
 	}
 	const uint32_t callable_materials = shadow_callable_slots.size();
 	// Inline only after 30 refreshes in a row with none: at start-up the first materials traced are often plain ones
@@ -11056,7 +11201,7 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 		perf_feature_set(PERF_RT_INLINE_SHADOWS, inline_now);
 		if (int(inline_now) != last_inline) {
 			last_inline = int(inline_now);
-			print_line(vformat("Path tracing: shadow rays %s (%d traced custom materials need their own shadow any-hit).", inline_now ? "inline" : "traced", callable_materials));
+			print_line(vformat("Path tracing: shadow rays %s (%d traced custom materials need their own shadow any-hit, %d leaves and blades tell their light).", inline_now ? "inline" : "traced", callable_materials, thin_told_slots.size()));
 		}
 	}
 	for (uint32_t slot : custom_material_slots_prev) {
@@ -11244,8 +11389,8 @@ void RenderRaytracing::forget_last_trace(const RenderDataRD *p_render_data) {
 	}
 }
 
-uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data) {
-	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags() | _left_out_for_timing();
+uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data, uint32_t p_rt_flags) {
+	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags((p_rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) != 0) | _left_out_for_timing();
 	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
 		return flags;
 	}
@@ -11935,13 +12080,29 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 			if (c.r > 0.0f || c.g > 0.0f || c.b > 0.0f) {
 				mat.flags |= RT_MAT_FLAG_BACKLIT;
 				// What rt_shadow_transmittance() passes at most: the textures only dim it, but texture_backlight adds.
+				// Brighter ones too while shadow rays take the light from the material, as no share of the rays then measures it.
+				const bool own_vertex_color = rt_state.albedo_from_vertex_color && mat_data->rt_sbt_offset > 0;
+				// An albedo texture tells its mean by its last mipmap, if that is small enough to be one.
+				bool texture_tells = mat.albedo_texture.index == 0u;
+				if (!texture_tells) {
+					const RD::TextureFormat tf = RD::get_singleton()->texture_get_format(albedo_rd);
+					texture_tells = (MAX(tf.width, tf.height) >> (MAX(tf.mipmaps, 1u) - 1u)) <= 2u;
+				}
+				const bool tells = texture_tells && !(own_vertex_color && rt_state.vertex_color_srgb);
 				mat_data->thin_caster = mat.backlight_texture.index == 0u &&
-						MAX(mat.albedo_color[0] * c.r, MAX(mat.albedo_color[1] * c.g, mat.albedo_color[2] * c.b)) <= RT_THIN_CASTER_MAX;
-				if (mat_data->thin_caster && mat.albedo_texture.index == 0u) {
-					// rt_shadow_transmittance() whole. An albedo texture's light is known only where it is sampled.
+						((tells && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_light_by_material")) ||
+								MAX(mat.albedo_color[0] * c.r, MAX(mat.albedo_color[1] * c.g, mat.albedo_color[2] * c.b)) <= RT_THIN_CASTER_MAX);
+				if (mat_data->thin_caster && tells) {
+					// rt_shadow_transmittance() whole.
 					const float dielectric = 1.0f - CLAMP(rt_state.orm ? 1.0f : get_float("metallic", 0.0f), 0.0f, 1.0f);
 					const Color back = c.srgb_to_linear();
 					mat.thin_light = rt_thin_light_code(mat.albedo_color[0] * back.r * dielectric, mat.albedo_color[1] * back.g * dielectric, mat.albedo_color[2] * back.b * dielectric);
+					if (own_vertex_color) {
+						// Its own shader multiplies the vertex colour in (cones, catkins and petals of the trees).
+						mat.thin_light |= RT_THIN_LIGHT_VERTEX_COLOR;
+						mat.thin_light_worn = RT_THIN_LIGHT_BASE_MATERIAL;
+					}
+					mat.thin_light_dead = mat.albedo_texture.index != 0u ? RT_THIN_LIGHT_ALBEDO_TEXTURE : 0u;
 				}
 			}
 		}
@@ -12935,6 +13096,8 @@ void RenderRaytracing::_persistent_finish(RTViewportState *p_state, LocalVector<
 // shader masks to 24 bits). A BLAS that moved since the jobs were encoded gets its address words encoded again.
 void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 	if (p.jobs_end == 0) {
+		perf_feature_set(PERF_RT_MM_JOBS_KEPT, 0);
+		perf_feature_set(PERF_RT_MM_JOBS_SENT, 0);
 		_persistent_queue_cage_jobs(p); // Only tet-caged copies in the slots.
 		return;
 	}
@@ -12948,7 +13111,8 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 	// Any valid range: only the address words are read back, the job holds its copies' own hit groups. Without one the encode
 	// fails, and the copies leave the TLAS.
 	instance.hit_sbt_range = RD::HitShaderBindingTableRange(1ULL << 32);
-	for (uint32_t j = 0; j < p.jobs_end; j++) {
+	const bool keep = !rd->acceleration_structure_is_partitioned();
+	for (uint32_t j = 0; j < (keep && !reencode ? 0 : p.jobs_end); j++) {
 		if (!p.job_live[j] || !(p.flags[p.job_owner[j]] & RTPersistentInstances::SLOT_ENABLED)) {
 			continue;
 		}
@@ -12964,12 +13128,16 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 				stored.blas[l * 2] = words[address_word];
 				stored.blas[l * 2 + 1] = words[address_word + 1];
 			}
+			p.jobs_changed = true;
 			if (!encoded) {
 				const uint32_t owner = p.job_owner[j];
 				p.disable_slot(owner);
 				p.flags[owner] |= RTPersistentInstances::SLOT_REWRITE;
 				continue;
 			}
+		}
+		if (keep) {
+			continue;
 		}
 		MMRecordJob job = stored;
 		for (uint32_t m = 0; m < 2; m++) {
@@ -12979,7 +13147,80 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 		}
 		add_mm_record_job(job, p.job_buffers[j]);
 	}
+	if (keep && _persistent_keep_jobs(p)) {
+		kept_mm_jobs = &p;
+		kept_mm_first = cage_record_count;
+		cage_record_count += p.kept_job_records;
+	}
 	_persistent_queue_cage_jobs(p);
+}
+
+// The slots' record jobs stay on the GPU while the same ones are live and none was written (retained draw lists: Unreal's
+// GPU Scene and cached mesh draw commands), instead of 288 bytes each a frame. False: none, or their records can't be read.
+bool RenderRaytracing::_persistent_keep_jobs(RTPersistentInstances &p) {
+	uint64_t set = p.jobs_end;
+	uint32_t live = 0;
+	for (uint32_t j = 0; j < p.jobs_end; j++) {
+		if (p.job_live[j] && (p.flags[p.job_owner[j]] & RTPersistentInstances::SLOT_ENABLED)) {
+			set = (set ^ j) * 0x9E3779B97F4A7C15ull;
+			set ^= set >> 32;
+			live++;
+		}
+	}
+	static const bool resend = OS::get_singleton()->get_environment("BERLENGA_CAGE_JOBS_RESEND").to_int() != 0;
+	static const bool validate = OS::get_singleton()->get_environment("BERLENGA_CAGE_JOBS_VALIDATE").to_int() != 0;
+	const bool changed = p.jobs_changed || resend || set != p.kept_job_set || live != p.kept_job_count;
+	perf_feature_set(PERF_RT_MM_JOBS_KEPT, live);
+	perf_feature_set(PERF_RT_MM_JOBS_SENT, changed ? live : 0);
+	perf_feature_add(PERF_RT_MM_JOB_FRAMES_SENT, changed ? 1 : 0);
+	if (!changed && !validate) {
+		return live > 0;
+	}
+	thread_local LocalVector<MMRecordJob> sent;
+	thread_local LocalVector<RID> reads;
+	sent.clear();
+	reads.clear();
+	uint32_t groups = 0;
+	uint32_t records = 0;
+	for (uint32_t j = 0; j < p.jobs_end; j++) {
+		if (!p.job_live[j] || !(p.flags[p.job_owner[j]] & RTPersistentInstances::SLOT_ENABLED)) {
+			continue;
+		}
+		MMRecordJob job = p.jobs[j];
+		if (!_place_mm_record_job(job, p.job_buffers[j], groups)) {
+			p.jobs_changed = true;
+			return false;
+		}
+		job.record_first = records;
+		records += job.count;
+		sent.push_back(job);
+		if (reads.is_empty() || reads[reads.size() - 1] != p.job_buffers[j]) {
+			reads.push_back(p.job_buffers[j]);
+		}
+	}
+	if (!changed) {
+		// BERLENGA_CAGE_JOBS_VALIDATE=1: what the GPU holds, against every job as it should be.
+		const uint32_t bytes = sent.size() * sizeof(MMRecordJob);
+		const bool same = p.kept_jobs_sent.size() == sent.size() && memcmp(p.kept_jobs_sent.ptr(), sent.ptr(), bytes) == 0 && p.kept_job_records == records && p.kept_job_groups == groups;
+		const Vector<uint8_t> held = bytes > 0 ? RD::get_singleton()->buffer_get_data(p.kept_job_buffer, 0, bytes) : Vector<uint8_t>();
+		if (!same || uint32_t(held.size()) != bytes || memcmp(held.ptr(), sent.ptr(), bytes) != 0) {
+			print_line(vformat("RT_PERSISTENT_MISMATCH kept record jobs: %d of them are not as they should be on the %s", sent.size(), same ? "GPU" : "CPU"));
+		}
+		return live > 0;
+	}
+	p.jobs_changed = false;
+	p.kept_job_set = set;
+	p.kept_job_count = live;
+	p.kept_job_groups = groups;
+	p.kept_job_records = records;
+	p.kept_job_reads = reads;
+	if (validate) {
+		p.kept_jobs_sent = sent;
+	}
+	if (live > 0) {
+		_rt_update_or_grow_storage(p.kept_job_buffer, p.kept_job_capacity, sent.ptr(), sent.size() * sizeof(MMRecordJob), "RT kept record jobs");
+	}
+	return live > 0;
 }
 
 // Queues the live slots' tet cage jobs (stage C4) as add_cage_job() would: this frame's corner words (the cage
@@ -13063,7 +13304,7 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 		}
 		if (info.surf != last_surf) {
 			last_surf = info.surf;
-			capture = cage_captures.getptr(info.surf);
+			capture = _find_cage_capture(info.surf);
 			info.cage->last_used_frame = frame; // Traced: kept from _evict_cage_surfaces(), as get_cage_surface() keeps it.
 		}
 		if (!capture) {
@@ -13108,6 +13349,20 @@ void RenderRaytracing::_persistent_queue_cage_jobs(RTPersistentInstances &p) {
 
 // The kept cage jobs stay on the GPU (_persistent_send_kept_cages()): a frame works out what each run of them shares, and
 // the jobs only of runs whose levels changed. As Unreal's GPU Scene and other retained scenes, which send changes alone.
+// The value of p_key, looked for first where it was the last time.
+template <typename K, typename V>
+static _FORCE_INLINE_ V *_rt_find_near(AHashMap<K, V> &p_map, const K &p_key, uint32_t &r_place) {
+	if (r_place < p_map.size() && p_map.get_by_index(r_place).key == p_key) {
+		return &p_map.get_by_index(r_place).value;
+	}
+	const int place = p_map.get_index(p_key);
+	if (place < 0) {
+		return nullptr;
+	}
+	r_place = uint32_t(place);
+	return &p_map.get_by_index(r_place).value;
+}
+
 void RenderRaytracing::_persistent_run_kept_cages(RTPersistentInstances &p, bool p_view_moved) {
 	kept_cages = &p;
 	const uint32_t frame = RSG::rasterizer->get_frame_number();
@@ -13141,7 +13396,7 @@ void RenderRaytracing::_persistent_run_kept_cages(RTPersistentInstances &p, bool
 		RTPersistentInstances::CageRun &run = p.cage_runs[r];
 		if (run.live && (p.flags[run.owner] & RTPersistentInstances::SLOT_ENABLED)) {
 			run.cage->last_used_frame = frame; // Traced: kept from _evict_cage_surfaces(), as get_cage_surface() keeps it.
-			const CageCapture *capture = cage_captures.getptr(run.surf);
+			const CageCapture *capture = cage_captures_listed ? _rt_find_near(cage_captures, run.surf, run.capture_place) : nullptr;
 			if (!capture) {
 				p.flags[run.owner] |= RTPersistentInstances::SLOT_REWRITE;
 			} else {
@@ -13152,7 +13407,14 @@ void RenderRaytracing::_persistent_run_kept_cages(RTPersistentInstances &p, bool
 				if (run.record_address != 0) {
 					if (run.record_address != last_records) {
 						last_records = run.record_address;
-						last_source = _cage_record_source(run.record_address); // The sources last one frame.
+						// The sources last one frame, and come in the same order while the runs stay.
+						const uint32_t sources = cage_record_sources.size();
+						if (run.source_place == sources) {
+							cage_record_sources.push_back(run.record_address);
+						} else if (run.source_place > sources || cage_record_sources[run.source_place] != run.record_address) {
+							run.source_place = _cage_record_source(run.record_address);
+						}
+						last_source = run.source_place;
 					}
 					group.mm_source = last_source;
 				}
@@ -13346,7 +13608,8 @@ void RenderRaytracing::_open_plant_poses(RTViewportState *p_state, const LocalVe
 	poses.lost = false;
 	// One whose capture was not drawn this frame (its pipeline is still compiling) has no points: it is traced at rest.
 	for (uint32_t i = 0; i < plant_pose_captures.size();) {
-		if (get_cage_capture(plant_pose_captures[i].surf, p_requests)) {
+		const uint32_t request = cage_captures.get_by_index(plant_pose_captures[i].capture).value.request;
+		if (request < p_requests.size() && p_requests[request].recorded) {
 			i++;
 		} else {
 			plant_pose_captures.remove_at(i);
@@ -13368,8 +13631,10 @@ void RenderRaytracing::_open_plant_poses(RTViewportState *p_state, const LocalVe
 		poses.ranges.clear(); // Mostly gaps: every plant takes a new place, without last frame's pose.
 		poses.end = 0;
 	}
-	for (const PlantPoseCapture &capture : plant_pose_captures) {
-		RTPlantPoses::Range *range = poses.ranges.getptr(capture.surf);
+	poses.range_places.resize_initialized(plant_pose_captures.size());
+	for (uint32_t i = 0; i < plant_pose_captures.size(); i++) {
+		const PlantPoseCapture &capture = plant_pose_captures[i];
+		RTPlantPoses::Range *range = _rt_find_near(poses.ranges, capture.surf, poses.range_places[i]);
 		const bool known = range && range->count == capture.count;
 		if (!known) {
 			RTPlantPoses::Range fresh;
@@ -13394,7 +13659,7 @@ void RenderRaytracing::_open_plant_poses(RTViewportState *p_state, const LocalVe
 		range->keeps = capture.keep_word != UINT32_MAX;
 		poses.count += capture.count;
 		poses.groups.push_back(group);
-		cage_captures[capture.surf].pose = range->first;
+		cage_captures.get_by_index(capture.capture).value.pose = range->first;
 		// Of a plant with several caged surfaces, the first one's.
 		if (capture.assembly_group != 0 && !poses.by_assembly.has(capture.assembly_group)) {
 			poses.by_assembly.insert(capture.assembly_group, *range);
@@ -16173,6 +16438,7 @@ void RTTlasBuilder::_persistent_store(const Instance &p_inst, const RTPersistent
 			}
 		}
 		p.jobs[dst] = job;
+		p.jobs_changed = true;
 		p.job_buffers[dst] = rt.mm_record_job_buffers[src];
 		p.job_owner[dst] = index;
 		p.job_live[dst] = 1;
@@ -18227,7 +18493,7 @@ void RTTlasBuilder::_push_deferred_merged(const DeferredMerged &p_deferred, cons
 	info.captured = pending.bake.captured;
 	info.owns_velocity = pending.bake.bake_motion;
 	info.split_hash = _captures_some_copies(pending) ? pending.record_split->hash : 0;
-	info.caged = rt.cage_captures.has(pending.mm_surf);
+	info.caged = rt._find_cage_capture(pending.mm_surf) != nullptr;
 	info.tlas = rt.tlas_instances.blass.size() - p_mark.tlas;
 	info.row = rt.geometry_data.size() - p_mark.rows;
 	info.geometry = p_deferred.geometry;
@@ -19343,7 +19609,7 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 		r_material_flags |= RT_MAT_FLAG_INSTANCE_FADE;
 	}
 	if (p_blend_class == ShaderData::RT_BLEND_OPAQUE && !alpha_scissor && !medium && SceneShaderRaytracing::thin_casters_opaque() &&
-			(entry ? entry->casts_transmitted_shadow && p_shader && p_shader->rt_thin_caster : p_mat_data->thin_caster)) {
+			(entry ? entry->casts_transmitted_shadow && ((p_shader && p_shader->rt_thin_caster) || p_mat_data->thin_caster) : p_mat_data->thin_caster)) {
 		r_material_flags |= RT_MAT_BLEND_CLASS_THIN << RT_MAT_BLEND_CLASS_SHIFT;
 	}
 	// The flags the any-hit reads (rt_entry_material_flags()): the surface's and its material's.
@@ -19913,6 +20179,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	cage_job_keys.clear();
 	cage_job_scales.clear();
 	kept_cages = nullptr;
+	kept_mm_jobs = nullptr;
 	cage_record_count = 0;
 	cage_shared_entries.clear();
 	cage_record_sources.clear();
@@ -21121,7 +21388,13 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		}
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DLSS_RR_CURVED_MIRRORS] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/curved_mirror_motion") ? 1.0f : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SHADOW_ROULETTE] = CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/shadow_transmittance_roulette"), 0.0f, 1.0f);
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BOUNCE_RATE] = CLAMP(Math::round(GLOBAL_GET_CACHED(float, "rendering/pathtracing/bounce_ray_rate") * 64.0f), 8.0f, 64.0f) / 64.0f;
+		// Only where Ray Reconstruction runs this frame, which gathers light over frames: a picture without it would keep the
+		// noise. The flag says so, not the Environment's denoiser: without DLSS scaling the frame is traced with none. A still
+		// of many samples a pixel asks for its quality in one frame and lights them all.
+		// BERLENGA_PT_BOUNCE_RATE_ALWAYS=1 (environment, read at startup), for tests on GPUs without it: in every frame.
+		static const bool bounce_rate_always = OS::get_singleton()->get_environment("BERLENGA_PT_BOUNCE_RATE_ALWAYS") == "1";
+		const bool bounce_rate_applies = bounce_rate_always || ((p_rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) && rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SAMPLE_COUNT] <= 4.0f);
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BOUNCE_RATE] = bounce_rate_applies ? CLAMP(Math::round(GLOBAL_GET_CACHED(float, "rendering/pathtracing/bounce_ray_rate") * 64.0f), 8.0f, 64.0f) / 64.0f : 1.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_OMM_SHADOW_FOOTPRINT] = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/opacity_micromap_2state_shadow_footprint"), 0.0f);
 		// Thin casters flagged opaque at start-up stay so: a share of 0 would then black out the light through them.
 		// BERLENGA_PT_THIN_SHARE_MIN (environment, read at startup), a measuring aid: the least share, below the usual 0.05.
@@ -21139,7 +21412,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT] = (float)GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers_indirect");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_MAX_BOUNCE] = (float)GLOBAL_GET_CACHED(int, "rendering/pathtracing/transparency_max_bounce");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSMISSION_BOUNCES] = (float)GLOBAL_GET_CACHED(int, "rendering/pathtracing/transmission_bounces");
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENT_COUNT] = (float)p_state->transparent_instance_count;
+		// The half says that an inline query looks before the walk through the layers does (rt_layer_on_segment()).
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENT_COUNT] = p_state->transparent_instance_count == 0 ? 0.0f : MIN(p_state->transparent_instance_count, 1u << 20) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/blended_layer_probe") ? 0.5f : 0.0f);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_RANGE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_range");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_FADE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_fade");
 		// 2: drawn after the trace, misses leave it out (docs/ideas/pt-sky-after-trace.md).
@@ -21258,8 +21532,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// leaves are cut out, so they ask their shader anyway.
 		thin_light_covered = thin_light_by_material && _plants_may_be_covered();
 		// With the light from the material a traced shadow ray makes no draw before the hit, so there is nothing to sort by.
-		// Inline shadow rays know no light by material: the hit's draw decides for them, as without it.
-		const bool thin_shadow_hint = (!thin_light_by_material || (p_rt_flags & SceneShaderRaytracing::RT_FLAG_RAY_QUERY_SHADOWS_ENABLED)) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
+		const bool thin_shadow_hint = !thin_light_by_material && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
 				(thin_light_by_material ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL : 0u) |
 				(thin_light_covered ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED : 0u) |
@@ -21840,7 +22113,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// turn then, so the one written next was cleared by the last frame that ran, and that frame's map is not read.
 		// The same while the traced variant leaves the photons out (RT_FLAG_SCENE_NO_MEDIA): a material that brings water
 		// may only be found after the frame picked its variant, and a slot turned without its photon pass is not cleared.
-		if (p_state && (p_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA) == 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media()) {
+		// And while the photons' own variant is being built (caustics_own_pass).
+		if (p_state && p_state->caustics_ready && (p_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA) == 0 && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction") && _materials_bound_media()) {
 			if (!p_state->caustics_buffer.is_valid()) {
 				Vector<uint8_t> zeros;
 				zeros.resize(RT_CAUSTICS_VOLUME_UINTS * sizeof(uint32_t));
@@ -21853,11 +22127,13 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			const uint32_t cascades = (uint32_t)CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/pathtracing/caustics_cascades"), 1, (int)RT_CAUSTICS_CASCADES);
 			const bool caustics_by_need = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_by_need");
 			const bool caustics_volume = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_volume");
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_STATE] = float(1u + p_state->caustics_slot + (p_state->caustics_history ? 4u : 0u) + 8u * (cascades - 1u) + (caustics_volume ? 32u : 0u) + (caustics_by_need ? 64u : 0u));
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_STATE] = float(1u + p_state->caustics_slot + (p_state->caustics_history ? 4u : 0u) + 8u * (cascades - 1u) + (caustics_volume ? 32u : 0u) + (caustics_by_need ? 64u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_lookup_by_tile") ? 128u : 0u));
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_SIZE] = MAX(1.0f, (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/caustics_area"));
 			p_state->caustics_history = true;
+			p_state->caustics_active = true;
 		} else if (p_state) {
 			p_state->caustics_history = false;
+			p_state->caustics_active = false;
 		}
 		// Color backgrounds, as the raster clear (render_forward_clustered.cpp): camera rays that
 		// miss show them instead of the radiance map, which holds no sky here.

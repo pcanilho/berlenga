@@ -130,10 +130,10 @@
 				shadow_back_lighting ? backlight : vec3(0.0), specular, metallic);
 		if (ior >= 1.0 && shadow_transmission && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !rt_front_face) {
 			// Leaving the medium of IOR, ABSORPTION and SCATTERING: its extinction from the shaded point on (from a
-			// scattering event of its similar medium, that medium's: sigma_s (1 - g) in place of sigma_s).
+			// scattering event of its similar medium, that medium's: sigma_s (1 - g^2) in place of sigma_s).
 			vec3 ah_scattering = max(scattering, vec3(0.0));
 			if ((shadow_ps.packed_bounces_flags & SHADOW_SIMILAR_MEDIUM_FLAG) != 0u) {
-				ah_scattering *= 1.0 - clamp(scattering_anisotropy, -1.0, 1.0);
+				ah_scattering *= rt_similar_scattering(clamp(scattering_anisotropy, -1.0, 1.0));
 			}
 			shadow_ps.throughput *= exp(-(max(absorption, vec3(0.0)) + ah_scattering) * RT_HIT_T);
 		}
@@ -181,7 +181,8 @@
 		if ((mat.flags & RT_MAT_FLAG_VOLUME) != 0u && rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION) && !rt_triangle_front_facing(geom)) {
 			// Leaving a medium: the light was absorbed all the way from the shaded point (Beer-Lambert),
 			// taken straight, without the bend of refraction (transmit shadows).
-			shadow_ps.throughput *= rt_medium_transmittance(rt_material_medium(mat), RT_HIT_T);
+			shadow_ps.throughput *= rt_medium_shadow_transmittance(rt_material_medium(mat), rt_material_scatter(mat),
+					(shadow_ps.packed_bounces_flags & SHADOW_SIMILAR_MEDIUM_FLAG) != 0u, RT_HIT_T);
 		}
 		const bool goes_on = rt_shadow_transmittance_goes_on(shadow_ps.throughput, RT_WORLD_RAY_ORIGIN, RT_WORLD_RAY_DIRECTION, uint(RT_INSTANCE_ID), geometry_idx, uint(RT_HIT_PRIMITIVE_ID), rt_thin_share_passed(shadow_ps));
 		path_pack(payload, shadow_ps);

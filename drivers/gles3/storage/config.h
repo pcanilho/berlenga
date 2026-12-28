@@ -59,6 +59,21 @@ public:
 
 	GLint max_vertex_texture_image_units = 0;
 	GLint max_combined_texture_image_units = 0;
+
+	// The texture unit of a material's p_index-th texture. The renderer takes the last LIGHTING_UNITS of the fragment
+	// stage's units (scene.glsl's negative texunits: shadows, sky, probes, screen, depth) and the two past them (the
+	// instances' bones). OpenGL ES 3 promises 16 a stage and 32 together: a material's sixth texture met the area lights'
+	// tables there, and its tenth the depth. Those go on past the bones.
+	static constexpr int LIGHTING_UNITS = 11;
+	static constexpr int BONE_UNITS = 2;
+	int get_material_texture_unit(int p_index) const {
+		const int own = max_texture_image_units - LIGHTING_UNITS;
+		if (p_index < own) {
+			return p_index;
+		}
+		const int past = max_texture_image_units + BONE_UNITS + p_index - own;
+		return past < max_combined_texture_image_units ? past : p_index;
+	}
 	GLint max_texture_image_units = 0;
 	GLint max_texture_size = 0;
 	GLint max_viewport_size[2] = { 0, 0 };

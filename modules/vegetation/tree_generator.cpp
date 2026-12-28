@@ -23,6 +23,7 @@
 #include "tree_bark_detail.h"
 #include "vegetation_fire.h"
 
+#include "core/config/project_settings.h"
 #include "core/io/config_file.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
@@ -26492,7 +26493,7 @@ static bool _engine_has_rt_opacity_albedo() {
 // Whether this tree's leaves pass little enough light to be thin casters (render_mode rt_thin_caster,
 // docs/ideas/thin-shadow-casters.md): the path tracer then runs their shader for a share of the shadow rays instead of
 // all of them. The bound is a thin BaseMaterial3D's, a quarter of the light: dark and leathery leaves pass 0.05 to
-// 0.2, pale broad ones (beech 0.30) and gold autumn crowns more, and those keep filtering every ray. Cut-out leaves and
+// 0.2, pale broad ones (beech 0.30) and gold autumn crowns more, and those kept filtering every ray. Cut-out leaves and
 // a backlight texture (which adds light) are left out, as there.
 bool TreeGenerator::_leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const {
 	if (p_base->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED || p_base->get_texture(BaseMaterial3D::TEXTURE_BACKLIGHT).is_valid()) {
@@ -26508,7 +26509,9 @@ bool TreeGenerator::_leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_ba
 		const float turned = ls.autumn > 0.0f ? ls.color[i] * 1.15f * dead_back[i] : 0.0f;
 		most = MAX(most, MAX(living, turned) * tone[i] * back[i]);
 	}
-	return most <= 0.25f;
+	// Paler leaves only while the path tracer takes their light from the material: drawn at a small share of the rays
+	// (thin_shadow_ray_share) they would be noisy.
+	return most <= 0.25f || bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_light_by_material"));
 }
 
 // The light an average leaf of the crown lets through (linear): what the path tracer's shadow rays take for each of them

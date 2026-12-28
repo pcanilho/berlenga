@@ -26,8 +26,8 @@
 // never grows; when it is full, detail drops through quality_scale() instead). The residency decides what goes where;
 // this class owns the buffer and uploads the pages a plan loads.
 //
-// Size: rendering/streaming/geometry_pool_mb, 0 = auto (video memory budget / 48, 256 MB to 2 GB: 512 MB on a 24 GB
-// card, Unreal 5.9's CLAS pool default; RTX Mega Geometry 2.0 defaults to 2 GB). Uploads a frame:
+// Size: rendering/streaming/geometry_pool_mb, 0 = auto (video memory budget / 24, 256 MB to 2 GB: about 970 MB on a
+// 24 GB card, where the river valley needs 813 MB at full detail; RTX Mega Geometry 2.0 defaults to 2 GB). Uploads a frame:
 // rendering/streaming/max_page_uploads (64 = 8 MB).
 class GeometryPagePool {
 public:

@@ -69,6 +69,9 @@ private:
 		float blur_size_near;
 		float blur_size_far;
 		float depth_uv_scale[2]; // dynamic resolution: BokehBuffers::depth_uv_scale
+
+		float depth_share[2]; // The raster variant's.
+		float pad[2];
 	};
 
 	enum BokehMode {

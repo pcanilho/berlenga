@@ -18,7 +18,8 @@
 // where the map and the sky differ (the fog colour, the clouds over the point).
 //
 // Binding 55, floats: [0] 1 when built, [1] 1 where the camera's hits draw from it too, 0 where they leave the
-// sky to their bounce rays (rendering/pathtracing/sky_light_sampling_by_need), [2] what decided that, [3] the finest level's
+// sky to their bounce rays (rendering/pathtracing/sky_light_sampling_by_need), -1 where they draw only its brightest
+// spots, [2] what decided that, [3] the finest level's
 // total weight; then the levels from the finest (N x N, row-major) to 1 x 1.
 
 #define RT_SKY_NEE_BINDING 55
@@ -44,13 +45,27 @@ bool rt_sky_nee_active() {
 	return uint(rt_sky_importance.data.length()) >= RT_SKY_NEE_HEADER + RT_SKY_NEE_FLOATS && rt_sky_importance.data[0] == 1.0;
 }
 
-// rendering/pathtracing/sky_light_sampling_by_need: true while the sky is even enough for the camera's hits to leave it to
-// their bounce rays (sky_importance.glsl). Only with rt_sky_nee_active().
+// rendering/pathtracing/sky_light_sampling_by_need: true while the sky, or all of it but a few bright spots, is even
+// enough for the camera's hits to leave it to their bounce rays (sky_importance.glsl). Only with rt_sky_nee_active().
 bool rt_sky_is_even() {
-	return rt_sky_importance.data[1] == 0.0;
+	return rt_sky_importance.data[1] <= 0.0;
 }
 
-// The bounce ray's density (PathState::bsdf_pdf) with, in its lowest bit, whether the hit it left took no sky sample.
+// With rt_sky_is_even(): the bright spots are still drawn, from the density the map has over 1 / pi, the most a cosine
+// draw has anywhere (rt_sky_spot_pdf()). Sharpening one strategy where the other covers the rest: Karlik et al., "MIS
+// Compensation: Optimizing Sampling Techniques in Multiple Importance Sampling", SIGGRAPH Asia 2019; pbrt-v4's
+// environment light ships it. Theirs scales the rest back up to one draw a hit. Here a draw that falls outside the spots
+// is dropped before its ray, so the share of hits that trace one is the spots' share of the sky's light.
+bool rt_sky_only_bright_spots() {
+	return rt_sky_importance.data[1] < 0.0;
+}
+
+float rt_sky_spot_pdf(float p_pdf) {
+	return max(p_pdf - 1.0 / PI, 0.0);
+}
+
+// The bounce ray's density (PathState::bsdf_pdf) with, in its lowest bit, whether the hit it left took no sky sample, or
+// only of the bright spots.
 float rt_sky_mark_pdf(float p_pdf, bool p_left_to_bounce) {
 	if (!(p_pdf > 0.0)) {
 		return p_pdf; // 0 stays 0: what the ray finds counts whole, emission included.
@@ -58,7 +73,7 @@ float rt_sky_mark_pdf(float p_pdf, bool p_left_to_bounce) {
 	return uintBitsToFloat(p_left_to_bounce ? floatBitsToUint(p_pdf) | 1u : floatBitsToUint(p_pdf) & ~1u);
 }
 
-bool rt_sky_pdf_counts_whole(float p_pdf) {
+bool rt_sky_pdf_is_marked(float p_pdf) {
 	return (floatBitsToUint(p_pdf) & 1u) != 0u;
 }
 
@@ -106,6 +121,21 @@ float rt_sky_pdf(vec3 p_dir) {
 	uvec2 t = uvec2(clamp(ivec2((p * 0.5 + 0.5) * float(RT_SKY_NEE_SIZE)), ivec2(0), ivec2(int(RT_SKY_NEE_SIZE) - 1)));
 	float total = rt_sky_importance.data[3];
 	return total > 0.0 ? rt_sky_weight(0u, t) / total * float(RT_SKY_NEE_SIZE * RT_SKY_NEE_SIZE) / (4.0 * PI) : 0.0;
+}
+
+// The weight of the sky a bounce ray found along p_dir against the light sample of the hit it left (power heuristic).
+// p_pdf is the bounce's density as rt_sky_mark_pdf() left it.
+float rt_sky_bounce_weight(float p_pdf, vec3 p_dir) {
+	const bool marked = rt_sky_pdf_is_marked(p_pdf);
+	if (marked && !rt_sky_only_bright_spots()) {
+		return 1.0; // No sky sample there.
+	}
+	float pl = rt_sky_pdf(p_dir);
+	if (marked) {
+		pl = rt_sky_spot_pdf(pl);
+	}
+	float a = p_pdf * p_pdf;
+	return a / (a + pl * pl);
 }
 
 // A world direction drawn from the map, and its solid-angle density.

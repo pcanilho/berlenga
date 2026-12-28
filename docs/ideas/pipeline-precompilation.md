@@ -635,3 +635,44 @@ What changed:
 - On any device with async compilation off, only the variant the current frame uses is rebuilt. The last frame's variant
   counted as in use for one frame more, so a scene start whose features had just changed rebuilt two variants, 141 to
   157 s each on a PC with an RTX 4090, one of them never traced.
+
+## Shaders asked for while 3D is off (28 Dec)
+
+A landscape made behind a loading screen (`Viewport.disable_3d`) froze for 31.5 s at its first 3D frame, on a machine with
+an RTX 4090 and an empty driver cache. The refraction second layer waited for the water's depth pipeline
+(PIPELINE_STALL_LOG: `precompiled 1`): asked for ahead, but in that same frame. The surfaces of instances ask for
+their pipelines in `_update_dirty_geometry_pipelines()`, which only drawing a scene called. While nothing draws 3D
+nothing was asked for, and `RENDERING_NOT_READY_PIPELINE_COMPILATION` was clear, so the loading screen ended at once.
+
+What others do: Unreal asks when a component registers, whether or not it is drawn, and a loading screen waits for
+`NumPrecompilesRemaining()` (PSO precaching, above). Godot 4.4 asks for a mesh's own materials when it is loaded, but
+for an instance's (a material override) when it is first drawn.
+
+Now `geometry_instances_prepare()` readies changed instances and has their pipelines compiled:
+- once a frame, if no scene was drawn since the last one or a viewport with a camera has its 3D off;
+- whenever a project asks `get_rendering_not_ready_reasons()`, before the answer. A loading screen that asks once, right
+  after the scene was made, would else hear "ready" because nothing had been asked for.
+
+For each viewport with a camera and 3D off it also asks for what `_render_scene()` would find that its frames need, as far
+as settings and the materials there are tell (`_require_pipelines_of_undrawn_view()`): motion vectors (TAA or a temporal
+upscaler), also in the prepass; the normals that SSR, SSAO, SSIL, SDFGI or a material reads; the triangle IDs beside them;
+separate specular for a material that scatters light under its surface. A path traced view asks for none of the raster
+effects' pipelines.
+
+Still found only at the first drawn frame: lightmaps, VoxelGI, compositor effects, ray traced GI, XR's two views, and the
+layer path tracing with Ray Reconstruction draws transparents into. So are the triangle IDs of a MultiMesh filled to 64 or
+more instances after its surfaces were made. Mobile asks for the instances' pipelines, not for a viewport's.
+
+Checked on lavapipe with cold caches (docs/bench/refraction_peel, `--loading`, `PIPELINE_CPU_UBERSHADERS=1`), the loading
+screen ending at the first "ready". Longest wait of a draw for its pipeline in the first two frames:
+
+| | Before | After |
+|---|---|---|
+| No anti-aliasing | 859 ms | none |
+| TAA | 2,094 ms | none |
+| FSR 2 | 1,218 ms | none |
+| SSAO, with a MultiMesh of 200 | 764 ms | none |
+| The same with FSR 2 | not run | none |
+
+The still is the same to the byte with and without SSAO, and in Mobile. With TAA it differs less than two runs of the same
+build do. The 31.5 s case has not been timed again on the 4090 yet.

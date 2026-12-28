@@ -48,8 +48,14 @@ params;
 #define SKY_EVEN 1.5
 #define SKY_EVEN_KEEP 1.3
 #define SKY_NORMALS 9u
+// Where the whole sky is not even, the sky without its brightest spots mostly is: a thin cloud's edge before a high sun
+// holds a tenth of the light in a hundredth of the sky, a hundred times over the mean. There the camera's hits draw only
+// those spots, and the bounce ray finds the rest (rt_sky_only_bright_spots()). The spots are what lies over the
+// brightness at which the map draws a direction more often than any cosine does: density 1 / pi, 4 times the mean.
+#define SKY_SPOT 4.0
 
-shared vec2 moments[gl_WorkGroupSize.x];
+shared vec4 moments[gl_WorkGroupSize.x]; // The two moments of the whole sky, then of the sky cut off at the spots' limit.
+shared float cut_sums[gl_WorkGroupSize.x];
 
 #define HEADER 4u
 
@@ -115,31 +121,36 @@ void main() {
 	}
 
 	// For each test normal the two second moments, over the sky above the horizon (the ground hides the rest).
-	vec2 sum = vec2(0.0);
+	const float total = importance.data[level_offset(params.levels - 1u)];
+	const float spot_limit = SKY_SPOT * total * inv_n * inv_n;
+	vec4 sum = vec4(0.0);
+	float cut_sum = 0.0;
 	if ((params.flags & SKY_BY_NEED) != 0u) {
 		for (uint i = t; i < n * n; i += 256u) {
 			vec3 l = ea_decode((vec2(uvec2(i % n, i / n)) + 0.5) * inv_n * 2.0 - 1.0);
+			float y = importance.data[level_offset(0u) + i];
+			float cut = min(y, spot_limit);
+			cut_sum += cut;
 			if (l.z <= 0.0) {
 				continue;
 			}
-			float y = importance.data[level_offset(0u) + i];
 			for (uint k = 0u; k < SKY_NORMALS; k++) {
 				// Up, then four walls and four slopes between.
 				float a = float(k & 3u) * (PI * 0.5);
 				vec3 side = vec3(cos(a), sin(a), 0.0);
 				vec3 normal = k == 8u ? vec3(0.0, 0.0, 1.0) : (k < 4u ? side : normalize(side + vec3(0.0, 0.0, 1.0)));
 				float c = max(dot(normal, l), 0.0);
-				sum += vec2(y * y * c, y * c * c);
+				sum += vec4(y * y * c, y * c * c, cut * cut * c, cut * c * c);
 			}
 		}
 	}
 	moments[t] = sum;
+	cut_sums[t] = cut_sum;
 	memoryBarrierShared();
 	barrier();
 
 	// The floor: 1% of the mean on every finest texel, so 4^level of it on each texel of a level. A black sky keeps a
 	// uniform map.
-	float total = importance.data[level_offset(params.levels - 1u)];
 	float floor_texel = total > 0.0 ? 0.01 * total * inv_n * inv_n : 1.0;
 	barrier();
 	for (uint level = 0u; level < params.levels; level++) {
@@ -152,14 +163,25 @@ void main() {
 	}
 	if (t == 0u) {
 		importance.data[0] = 1.0;
-		vec2 m = vec2(0.0);
+		vec4 m = vec4(0.0);
+		float cut_total = 0.0;
 		for (uint i = 0u; i < gl_WorkGroupSize.x; i++) {
 			m += moments[i];
+			cut_total += cut_sums[i];
 		}
-		// Both integrals' solid angle a texel is 4 pi / n^2; total still lacks its own.
+		// Both integrals' solid angle a texel is 4 pi / n^2; the totals still lack their own.
 		float evenness = m.x > 0.0 ? (total * inv_n * inv_n * 4.0 * m.y) / m.x : 0.0;
-		bool left_out = (params.flags & SKY_HAS_LAST) != 0u && importance.data[1] == 0.0;
-		importance.data[1] = (params.flags & SKY_BY_NEED) != 0u && evenness >= (left_out ? SKY_EVEN_KEEP : SKY_EVEN) ? 0.0 : 1.0;
+		float evenness_cut = m.z > 0.0 ? (cut_total * inv_n * inv_n * 4.0 * m.w) / m.z : 0.0;
+		float last = (params.flags & SKY_HAS_LAST) != 0u ? importance.data[1] : 1.0;
+		float answer = 1.0;
+		if ((params.flags & SKY_BY_NEED) != 0u) {
+			if (evenness >= (last == 0.0 ? SKY_EVEN_KEEP : SKY_EVEN)) {
+				answer = 0.0;
+			} else if (evenness_cut >= (last <= 0.0 ? SKY_EVEN_KEEP : SKY_EVEN)) {
+				answer = -1.0;
+			}
+		}
+		importance.data[1] = answer;
 		importance.data[2] = evenness;
 		importance.data[3] = total + floor_texel * float(n * n);
 	}

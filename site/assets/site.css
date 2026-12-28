@@ -831,3 +831,4 @@ details.a-rtab{border-top:1px solid var(--line);border-bottom:1px solid var(--li
 @media (max-width:860px){.how-in{padding:0 16px}.how-t{grid-template-columns:minmax(0,1fr)}.how{padding:calc(var(--s) + 34px) 0 calc(var(--s) + 30px)}.how-s dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
 :root[data-theme="dark"] .how{background:#191b20}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .how{background:#191b20}}
+.op-base{margin:12px 0 0;font-size:16px;color:rgba(255,255,255,.78)}

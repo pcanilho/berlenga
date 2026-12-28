@@ -129,7 +129,15 @@ public:
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_LOCAL_LIGHTS | RT_FLAG_SCENE_NO_GROUND |
 				RT_FLAG_SCENE_NO_BLENDED_LAYERS | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
 				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_MEDIA,
+		// No simulated gas was published lately (RTVolumes::simulated_seen_recently()): of the gas code only the dense boxes'
+		// (waterfall mist) stays. It shares RT_FLAG_IR_ENHANCED's bit, which means nothing without indirect light reuse, so
+		// it is a scene feature only in flags without RT_FLAG_INDIRECT_REUSE_ENABLED: take scene_elision_mask() of them.
+		RT_FLAG_SCENE_NO_SIMULATED_GAS = RT_FLAG_IR_ENHANCED,
 	};
+	// The bits of p_rt_flags that leave a scene feature out.
+	static constexpr uint32_t scene_elision_mask(uint32_t p_rt_flags) {
+		return uint32_t(RT_FLAG_SCENE_ELISION_MASK) | ((p_rt_flags & RT_FLAG_INDIRECT_REUSE_ENABLED) ? 0u : uint32_t(RT_FLAG_SCENE_NO_SIMULATED_GAS));
+	}
 
 	// Sample count encoding (must match shader RT_SAMPLE_MODE_* defines).
 	// Fixed modes are compile-time loop counts; DYNAMIC reads RT_PARAM_SAMPLE_COUNT.
@@ -154,8 +162,9 @@ public:
 	// The bits of rt_flags the hit stages (closest hit, any hit, intersection) are specialized on: all but the sample
 	// mode, which only the ray generation shader reads (RT_GET_SAMPLE_MODE/COUNT in raytracing_common_inc.glsl). A
 	// sample count change then leaves every hit group as it was, and only the ray generation shader compiles again.
-	// RT_FLAG_PATH_CORE is raygen-only as well: the bounce variant shares the trace variant's hit groups.
-	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~((RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT) | uint32_t(RT_FLAG_PATH_CORE));
+	// RT_FLAG_PATH_CORE is raygen-only as well: the bounce variant shares the trace variant's hit groups. So is
+	// RT_FLAG_DEPTH_COMPOSITE_ENABLED, which tells caustics_flags() from light_grid_flags().
+	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~((RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT) | uint32_t(RT_FLAG_PATH_CORE) | uint32_t(RT_FLAG_DEPTH_COMPOSITE_ENABLED));
 
 	// The reuse passes' variant of a traced variant p_rt_flags (render_forward_clustered_pt.cpp): sample mode cleared,
 	// RT_FLAG_IR_PASSES set.
@@ -171,6 +180,12 @@ public:
 	// The transparents' light grid (rendering/pathtracing/transparent_lighting): its raygen variant, sample mode field 3,
 	// for the passes that refresh it after the trace (RT_PASS_GRID_*), whichever path core traced.
 	static uint32_t light_grid_flags(uint32_t p_rt_flags);
+	// The caustics' photons (rendering/pathtracing/caustics_own_pass): their raygen variant, sample mode field 3 as the
+	// light grid's plus the depth composite's bit, which the hit stages do not read. It runs before the trace.
+	static uint32_t caustics_flags(uint32_t p_rt_flags);
+	static bool caustics_own_pass(); // Read once: the trace's raygen is compiled without the photons then.
+	// Whether a trace of p_rt_flags has photons to send in that variant.
+	static bool caustics_pass_wanted(uint32_t p_rt_flags);
 	// Whether the settings ask for it: on, and the transparents are rasterised (with traced transparency nothing reads it).
 	static bool light_grid_wanted();
 	// The wavefront's shade kernels (scene_raytracing_raygen.glsl #[closest_hit] under RT_STAGE_SHADE): each hit group's
@@ -186,7 +201,7 @@ public:
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
-	// 2: shadow ray from closest_hit (NEE)
+	// 2: shadow ray from closest_hit (NEE), unless it is a ray query (_recursion_depth())
 	constexpr static uint32_t RT_MAX_RECURSION_DEPTH = 2;
 
 	// Size of the float params buffer, injected into the RT shaders as RT_PARAM_COUNT.
@@ -465,7 +480,7 @@ public:
 	// `p_environment` may be invalid (RT active with no pathtracing environment).
 	static uint32_t compute_rt_flags(RID p_environment, bool p_fog_enabled, bool p_volumetric_fog_enabled);
 	// RT_FLAG_SCENE_NO_* for the BaseMaterial3D features no material holds; 0 with scene_feature_elision off.
-	static uint32_t compute_scene_elision_flags();
+	static uint32_t compute_scene_elision_flags(bool p_indirect_reuse);
 	// Whether no caster needs the traced shadow ray behind the inline ones.
 	static bool _shadow_fallback_unused();
 	// Procedural (intersection shader) instances alive, for RT_FLAG_SCENE_NO_SHADOW_FALLBACK.
@@ -708,6 +723,8 @@ public:
 	// Shadow rays as inline ray queries (RT_FLAG_RAY_QUERY_SHADOWS_ENABLED).
 	static bool use_inline_shadow_rays();
 	static bool _shadow_callables_enabled();
+	static bool _variant_calls(uint32_t p_rt_flags);
+	static uint32_t _recursion_depth(uint32_t p_rt_flags);
 	static int _shadow_call_batch();
 	// Shadow rays let the hardware accept opaque geometry (rendering/pathtracing/opaque_shadow_traversal, read once):
 	// only surfaces opaque to every ray, shadow rays included, get the opaque geometry flag.
@@ -768,6 +785,8 @@ public:
 		bool uses_scene_depth = false; // Reads SCENE_DEPTH; gates the rt_scene_depth imageLoad
 		bool uses_instance_custom = false; // Gates the MultiMesh custom-data buffer read.
 		bool uses_custom_attribs = false; // Reads CUSTOM0-3: gates their vertex fetch (GeometryData::custom_layout).
+		bool whole_surface = false; // Nothing cuts the surface, blends it, or bends a ray at it: a shadow ray needs only the light it lets through.
+		bool thin_caster = false; // render_mode rt_thin_caster, and nothing cuts the surface or blends it.
 		bool albedo_opacity = false; // render_mode rt_opacity_albedo, and nothing else cuts the surface or lets light through its solid parts.
 		bool rest_variants = false; // render_mode rt_vertex_rest_variants: gates the read of a rested copy's hit.
 		bool is_procedural = false; // Uses intersection shader instead of triangle geometry

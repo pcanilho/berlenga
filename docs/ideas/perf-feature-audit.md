@@ -94,14 +94,17 @@ launch. A setting can be right in the meadow and cost the frame twice over down 
 | `ground_draws_page`, `ground_draws_split` of `ground_draws` | together nearly all, and no split with `always_pages` | both 0: the full ground shader draws everything |
 | `ground_served_percent` | above 90 | low: ground pixels find no baked page |
 | `ground_pages_percent` | 99 or 100 with `always_pages`, raster | lower: ground pixels run the full material |
+| `ground_shaders_noise_table_total` of `ground_shaders_total` | equal, or one short a material without rock detail | 0: `noise_from_table` is off, every random value is hashed |
 | `normals_surfaces_color` of `normals_surfaces_offered` | with ambient occlusion, reflections or GI on, raster: equal (both 0 without them) | 0: the depth pass that writes normals runs the full ground shader |
 | `normals_after_depth` | with reflections, indirect lighting or GI on, raster: 1 | 0: each hidden layer of leaves runs its whole material for the normals ([normals-after-depth.md](normals-after-depth.md)) |
 | `ssao_normals_from_depth` | with ambient occlusion and none of those, raster: 1 | 0: every visible pixel runs its material once more, for normals only the occlusion reads ([normals-after-depth.md](normals-after-depth.md)) |
 | `ground_pages_baked_total`, `ground_page_bursts_total` | walking: at most 3 bakes a frame, hardly any burst frames | bursts in most frames: the view asks for more than the cache holds, or `steady_bake_budget` is 0 |
+| `ground_bake_groups_total` | about one a frame that bakes, while walking | as many as `ground_pages_baked_total`: each page waits for the one before |
 | `cloud_bakes_drawn` of `cloud_bakes` | equal | below: the sun is very low, or the clouds are drawn again at every sample |
 | `cloud_bake_us` | the workers' time on the clouds' shadow maps and light grid over the timed frames; falls with the frame rate, as rounds go by the clock | |
 | `screen_readers_drawn` of `screen_readers` | those in view | `screen_readers` 0 with water in the frustum: the hidden ones are drawn too |
 | `sky_specialized` | 1 | 0: the large general sky shader is running |
+| `sky_table_texels` | Mobile: 2,304 (one band), all 73,728 on the first frame | 0 with a weather sky: the air is marched for every pixel |
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |

@@ -52,6 +52,7 @@
 #include "flow/physx_building_fire_3d.h"
 #include "flow/physx_burnable_3d.h"
 #include "flow/physx_cave_mist_3d.h"
+#include "flow/physx_cloth_burn.h"
 #include "flow/physx_dust_devils_3d.h"
 #include "flow/physx_fire_spread_3d.h"
 #include "flow/physx_flow_3d.h"
@@ -246,6 +247,7 @@ void uninitialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		PhysXFlowRenderEffect::free_shared();
 		PhysXFlowTracedEffect::free_shared();
 		PhysXBurnable3D::free_materials();
+		PhysXClothBurn::free_shared();
 		FlowPuffs::free_shared();
 		if (RenderingServer::get_singleton() != nullptr) {
 			RenderingServer::get_singleton()->call_on_render_thread(callable_mp_static(&FlowContextRD::free_shared_pipelines));

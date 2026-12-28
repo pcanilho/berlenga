@@ -3,8 +3,11 @@ config_version=5
 
 [application]
 
-config/name="Ship harbour"
-run/main_scene="res://main.tscn"
+config/name="Berlenga Mobile Demo: Harbour"
+config/name.ios="Harbour"
+config/icon="res://icon.svg"
+config/version="1.1"
+run/main_scene="res://app/app.tscn"
 
 [display]
 
@@ -23,6 +26,7 @@ pointing/emulate_touch_from_mouse=true
 3d/physics_engine="PhysX"
 common/physics_ticks_per_second=60
 common/physics_interpolation=true
+physx_3d/water/settled_uniforms=true
 
 [rendering]
 
@@ -33,3 +37,4 @@ lights_and_shadows/directional_shadow/size=2048
 scaling_3d/mode.mobile=7
 scaling_3d/dynamic_resolution.mobile=true
 scaling_3d/dynamic_resolution_target_fps=120.0
+environment/sky/async_compute=false

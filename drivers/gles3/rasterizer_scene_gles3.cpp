@@ -1291,6 +1291,13 @@ void RasterizerSceneGLES3::_cull_crowd(const GeometryInstanceGLES3 *p_inst, cons
 		if (animation->instance_scales[i] <= 0.0f) {
 			continue; // Handed over to a live skeleton.
 		}
+		if (p_inst->fade_records_only && p_inst->fade_far && !p_planes.is_empty()) {
+			float place[12];
+			animation->get_drawn_placement(i, place);
+			if (p_inst->transform.xform(Vector3(place[3], place[7], place[11])).distance_to(eye) > p_inst->fade_far_end) {
+				continue; // A card by now (_add_crowd_cards()).
+			}
+		}
 		const AABB box = p_inst->transform.xform(animation->instance_aabbs[i]);
 		const Vector3 half = box.size * 0.5;
 		const Vector3 center = box.position + half;
@@ -1363,7 +1370,63 @@ uint32_t RasterizerSceneGLES3::_add_crowd_bands(GeometryInstanceSurface *p_surf,
 	return primitives;
 }
 
+// The cards of an animated MultiMesh's far figures (RenderingServer.multimesh_set_impostor(), docs/ideas/crowd-impostors.md)
+// that touch the view. They fade in over their meshes, which any material may draw and so can't be faded out here.
+uint32_t RasterizerSceneGLES3::_add_crowd_cards(GeometryInstanceSurface *p_surf, const RenderDataGLES3 *p_render_data, const LocalVector<Plane> &p_planes) {
+	const GLES3::MeshStorage *mesh_storage = GLES3::MeshStorage::get_singleton();
+	const GeometryInstanceGLES3 *inst = p_surf->owner;
+	p_surf->crowd_card_first = crowd.cards.size();
+	p_surf->crowd_card_count = 0;
+	const GLES3::MultiMesh::BakedAnimation *animation = mesh_storage->multimesh_get_animation(mesh_storage->multimesh_get_cards_of(inst->data->base));
+	if (animation == nullptr || !inst->fade_near || p_planes.is_empty()) {
+		return 0;
+	}
+	const uint32_t count = MIN(uint32_t(MAX(inst->instance_count, 0)), animation->instance_aabbs.size());
+	const Vector3 eye = p_render_data->main_cam_transform.origin;
+	for (uint32_t i = 0; i < count; i++) {
+		if (animation->instance_scales[i] <= 0.0f) {
+			continue;
+		}
+		const float *figure = animation->instances.ptr() + i * 24;
+		CrowdCard card;
+		animation->get_drawn_placement(i, card.placement);
+		const float distance = inst->transform.xform(Vector3(card.placement[3], card.placement[7], card.placement[11])).distance_to(eye);
+		if (distance <= inst->fade_near_begin || (inst->fade_far && distance > inst->fade_far_end)) {
+			continue;
+		}
+		const AABB box = inst->transform.xform(animation->instance_aabbs[i]);
+		const Vector3 half = box.size * 0.5;
+		const Vector3 center = box.position + half;
+		bool visible = true;
+		for (const Plane &plane : p_planes) {
+			if (plane.distance_to(center) > plane.normal.abs().dot(half)) {
+				visible = false;
+				break;
+			}
+		}
+		if (!visible) {
+			continue;
+		}
+		memcpy(card.color, animation->instance_colors.ptr() + i * 4, sizeof(card.color));
+		card.custom[0] = Math::make_half_float(float(MultiMeshPoseSchedule::card_pose(figure + 20, animation->time, animation->clips, animation->clip_poses)));
+		card.custom[1] = Math::make_half_float(inst->fade_near_end > inst->fade_near_begin ? Math::smoothstep(inst->fade_near_begin, inst->fade_near_end, distance) : 1.0f);
+		card.custom[2] = Math::make_half_float(figure[18]); // The figure's own.
+		card.custom[3] = Math::make_half_float(figure[19]);
+		crowd.cards.push_back(card);
+	}
+	p_surf->crowd_card_count = crowd.cards.size() - p_surf->crowd_card_first;
+	return p_surf->crowd_card_count * _indices_to_primitives(p_surf->primitive, mesh_storage->mesh_surface_get_vertices_drawn_count(p_surf->surface));
+}
+
 void RasterizerSceneGLES3::_upload_crowds() {
+	if (!crowd.cards.is_empty()) {
+		if (crowd.card_buffer == 0) {
+			glGenBuffers(1, &crowd.card_buffer);
+		}
+		glBindBuffer(GL_ARRAY_BUFFER, crowd.card_buffer);
+		glBufferData(GL_ARRAY_BUFFER, crowd.cards.size() * sizeof(CrowdCard), crowd.cards.ptr(), GL_STREAM_DRAW);
+		glBindBuffer(GL_ARRAY_BUFFER, 0);
+	}
 	if (crowd.visible.is_empty()) {
 		return;
 	}
@@ -1405,6 +1468,7 @@ void RasterizerSceneGLES3::_fill_render_list(RenderListType p_render_list, const
 		}
 		crowd.bands.clear();
 		crowd.visible.clear();
+		crowd.cards.clear();
 	}
 
 	// What an animated MultiMesh's instances are culled against. A material pass draws in UV space: all of them.
@@ -1542,6 +1606,7 @@ void RasterizerSceneGLES3::_fill_render_list(RenderListType p_render_list, const
 
 		GeometryInstanceSurface *surf = inst->surface_caches;
 		const bool is_crowd = inst->instance_count > 0 && inst->data->base_type == RSE::INSTANCE_MULTIMESH && mesh_storage->multimesh_is_animated(inst->data->base);
+		const bool is_cards = inst->instance_count > 0 && inst->data->base_type == RSE::INSTANCE_MULTIMESH && mesh_storage->multimesh_get_cards_of(inst->data->base).is_valid();
 		if (is_crowd) {
 			_cull_crowd(inst, p_render_data, crowd_planes);
 		}
@@ -1562,9 +1627,9 @@ void RasterizerSceneGLES3::_fill_render_list(RenderListType p_render_list, const
 		while (surf) {
 			// LOD
 
-			if (is_crowd) {
+			if (is_crowd || is_cards) {
 				surf->lod_index = 0; // Per band.
-				const uint32_t primitives = _add_crowd_bands(surf, p_render_data);
+				const uint32_t primitives = is_cards ? _add_crowd_cards(surf, p_render_data, crowd_planes) : _add_crowd_bands(surf, p_render_data);
 				if (p_render_data->render_info) {
 					if (p_render_list == RENDER_LIST_OPAQUE) { //opaque
 						p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += primitives;
@@ -1572,7 +1637,7 @@ void RasterizerSceneGLES3::_fill_render_list(RenderListType p_render_list, const
 						p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_SHADOW][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += primitives;
 					}
 				}
-				if (surf->crowd_band_count == 0) {
+				if ((is_cards ? surf->crowd_card_count : surf->crowd_band_count) == 0) {
 					surf = surf->next;
 					continue; // Nobody in view.
 				}
@@ -4180,7 +4245,16 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 
 				GLuint instance_buffer = 0;
 				uint32_t stride = 0;
-				if (inst->flags_cache & INSTANCE_DATA_FLAG_PARTICLES) {
+				size_t instance_offset = 0;
+				uint32_t instance_count = inst->instance_count;
+				const bool is_cards = !(inst->flags_cache & INSTANCE_DATA_FLAG_PARTICLES) && mesh_storage->multimesh_get_cards_of(inst->data->base).is_valid();
+				if (is_cards) {
+					// A crowd's far figures, picked for this list (_add_crowd_cards()).
+					instance_buffer = crowd.card_buffer;
+					stride = sizeof(CrowdCard) / sizeof(float);
+					instance_offset = size_t(surf->crowd_card_first) * sizeof(CrowdCard);
+					instance_count = surf->crowd_card_count;
+				} else if (inst->flags_cache & INSTANCE_DATA_FLAG_PARTICLES) {
 					instance_buffer = particles_storage->particles_get_gl_buffer(inst->data->base);
 					stride = 16; // 12 bytes for instance transform and 4 bytes for packed color and custom.
 				} else {
@@ -4196,11 +4270,13 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				bool uses_format_2d = inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D;
 				bool has_color_or_custom_data = (inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR) || (inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA);
 				// Current data multimesh vertex attrib data begins at index 12.
-				mesh_storage->multimesh_vertex_attrib_setup(instance_buffer, stride, uses_format_2d, has_color_or_custom_data, 12);
+				mesh_storage->multimesh_vertex_attrib_setup(instance_buffer, stride, uses_format_2d, has_color_or_custom_data, 12, instance_offset);
 
 				if (p_pass_mode == PASS_MODE_MOTION_VECTORS) {
 					GLuint prev_instance_buffer = 0;
-					if (inst->flags_cache & INSTANCE_DATA_FLAG_PARTICLES) {
+					if (is_cards) {
+						prev_instance_buffer = instance_buffer; // Where they went since is under a pixel.
+					} else if (inst->flags_cache & INSTANCE_DATA_FLAG_PARTICLES) {
 						prev_instance_buffer = particles_storage->particles_get_prev_gl_buffer(inst->data->base);
 					} else {
 						prev_instance_buffer = mesh_storage->multimesh_get_prev_gl_buffer(inst->data->base);
@@ -4211,7 +4287,9 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 					}
 
 					GLuint secondary_instance_buffer = 0;
-					if (inst->flags_cache & INSTANCE_DATA_FLAG_PARTICLES) {
+					if (is_cards) {
+						secondary_instance_buffer = instance_buffer;
+					} else if (inst->flags_cache & INSTANCE_DATA_FLAG_PARTICLES) {
 						if (particles_storage->particles_get_last_change(inst->data->base) == RSG::rasterizer->get_frame_number()) {
 							secondary_instance_buffer = prev_instance_buffer;
 						} else {
@@ -4226,16 +4304,16 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 					}
 
 					// Previous data multimesh vertex attrib data begins at index 18.
-					mesh_storage->multimesh_vertex_attrib_setup(secondary_instance_buffer, stride, uses_format_2d, has_color_or_custom_data, 18);
+					mesh_storage->multimesh_vertex_attrib_setup(secondary_instance_buffer, stride, uses_format_2d, has_color_or_custom_data, 18, instance_offset);
 				}
 
 				if (use_wireframe) {
-					glDrawElementsInstanced(GL_LINES, count, GL_UNSIGNED_INT, nullptr, inst->instance_count);
+					glDrawElementsInstanced(GL_LINES, count, GL_UNSIGNED_INT, nullptr, instance_count);
 				} else {
 					if (use_index_buffer) {
-						glDrawElementsInstanced(primitive_gl, count, mesh_storage->mesh_surface_get_index_type(mesh_surface), nullptr, inst->instance_count);
+						glDrawElementsInstanced(primitive_gl, count, mesh_storage->mesh_surface_get_index_type(mesh_surface), nullptr, instance_count);
 					} else {
-						glDrawArraysInstanced(primitive_gl, 0, count, inst->instance_count);
+						glDrawArraysInstanced(primitive_gl, 0, count, instance_count);
 					}
 				}
 			} else {
@@ -5070,6 +5148,9 @@ RasterizerSceneGLES3::~RasterizerSceneGLES3() {
 		RS::get_singleton()->free_rid(ltc.lut2_texture);
 	}
 
+	if (crowd.card_buffer != 0) {
+		glDeleteBuffers(1, &crowd.card_buffer);
+	}
 	if (crowd.buffer != 0) {
 		glDeleteBuffers(1, &crowd.buffer);
 	}

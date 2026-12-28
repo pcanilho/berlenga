@@ -82,6 +82,7 @@ protected:
 	RendererRD::GSR *gsr = nullptr;
 	RendererRD::VRS *vrs = nullptr;
 	RendererRD::SmokeShadow *smoke_shadow = nullptr; // docs/ideas/smoke-shadows-six-way.md
+	int smoke_shadow_max_lamps = 0; // As the scene shaders were compiled (LAMP_SMOKE_SHADOWS).
 	RID render_scenario; // set_render_scenario()
 	const SmokeShadowCaster *smoke_shadow_casters = nullptr; // set_smoke_shadow_casters(), for the next render_scene()
 	uint32_t smoke_shadow_caster_count = 0;

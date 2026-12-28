@@ -217,6 +217,7 @@ public:
 	bool is_using_datapack() const;
 	bool is_project_loaded() const;
 
+	void add_custom_features(const Vector<String> &p_features);
 	bool has_custom_feature(const String &p_feature) const;
 
 	// Change tracking methods

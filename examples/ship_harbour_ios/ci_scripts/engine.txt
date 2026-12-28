@@ -1,0 +1,4 @@
+# The published release the app is built with: tag, then file and SHA-256 of its macOS editor and its iOS template.
+tag build-a7f97b69
+editor berlenga-macos-universal-a7f97b69.zip a8d68e139ddcd9ec910a5062baf87d23ed46b5b44ba3f3228c6e5e75bb8ce201
+template berlenga-export-templates-ios-a7f97b69.tpz 79a16176770bd1bdc4db153d4edffbcf8d92d01dd11ae09fccb397b614760c63

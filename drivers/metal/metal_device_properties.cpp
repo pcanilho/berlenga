@@ -148,8 +148,9 @@ void MetalDeviceProperties::init_features(MTL::Device *p_device) {
 	features.tessellationShader = p_device->supportsFamily(MTL::GPUFamilyApple3);
 	features.imageCubeArray = p_device->supportsFamily(MTL::GPUFamilyApple3);
 	features.quadPermute = p_device->supportsFamily(MTL::GPUFamilyApple4);
-	features.simdPermute = p_device->supportsFamily(MTL::GPUFamilyApple6);
-	features.simdReduction = p_device->supportsFamily(MTL::GPUFamilyApple7);
+	// (Metal Feature Set Tables. Every Mac of family Mac2 has both, also a virtual one whose Apple family is older.)
+	features.simdPermute = p_device->supportsFamily(MTL::GPUFamilyApple6) || p_device->supportsFamily(MTL::GPUFamilyMac2);
+	features.simdReduction = p_device->supportsFamily(MTL::GPUFamilyApple7) || p_device->supportsFamily(MTL::GPUFamilyMac2);
 	features.supports_border_color = p_device->supportsFamily(MTL::GPUFamilyApple7);
 	features.argument_buffers_tier = p_device->argumentBuffersSupport();
 	features.read_write_texture_tier2 = p_device->readWriteTextureSupport() == MTL::ReadWriteTextureTier2;

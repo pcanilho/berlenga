@@ -57,6 +57,23 @@ public:
 
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) = 0;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) = 0;
+	// The viewports that have a camera but draw no 3D yet (a loading screen's Viewport.disable_3d), and what of their
+	// settings says which pipelines their frames will need.
+	struct UndrawnView {
+		RID viewport;
+		RID camera;
+		RID scenario;
+		RID environment;
+		RSE::ViewportScaling3DMode scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
+		RSE::ViewportMSAA msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
+		bool use_taa = false;
+		bool transparent_bg = false;
+	};
+	virtual void set_undrawn_views(const LocalVector<UndrawnView> &p_views) {}
+	// Readies changed instances: their surfaces, and the pipelines those need. Drawing a scene does it too; this is for
+	// before one is drawn. Called when a project asks whether rendering is ready, and once a frame, before the viewports
+	// draw, with p_undrawn_only: then only if the last frame drew no scene or a viewport draws no 3D yet.
+	virtual void geometry_instances_prepare(bool p_undrawn_only) {}
 	virtual uint32_t geometry_instance_get_pair_mask() = 0;
 	// Mesh parts drawn under MultiMesh records (RenderGeometryInstance::set_assembly_part()).
 	virtual bool geometry_instance_supports_assembly_parts() const { return false; }
@@ -336,6 +353,9 @@ public:
 	// turns that cull on. Only then may the culler keep a MultiMesh while any record may be in range; others fade the
 	// MultiMesh whole.
 	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const { return false; }
+	// Picks an animated MultiMesh's figures itself while it lists what to draw, those it draws as cards too
+	// (RenderingServer.multimesh_set_impostor()), by the fade range of each instance.
+	virtual bool lists_crowd_cards() const { return false; }
 	// Where a directional light's kept shadow layers measure the records' ranges from, for the next render_scene().
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) {}
 

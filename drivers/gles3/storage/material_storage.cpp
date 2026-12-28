@@ -1661,6 +1661,9 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["PANORAMA_ORIGIN"] = "vec4(0.0)";
 		actions.renames["far_panorama"] = "sky_far_panorama";
 		actions.renames["far_panorama_depth"] = "sky_far_panorama_depth";
+		// Nor a table for the quarter resolution pass (rendering/environment/sky/mobile/quarter_res_table).
+		actions.renames["QUARTER_RES_TABLE"] = "vec2(0.0)";
+		actions.renames["quarter_res_table"] = "sky_quarter_res_table";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";
 		actions.render_mode_defines["disable_fog"] = "#define DISABLE_FOG\n";
@@ -2886,7 +2889,7 @@ static void bind_uniforms_generic(const Vector<RID> &p_textures, const Vector<Sh
 		GLES3::Texture *texture = TextureStorage::get_singleton()->get_texture(textures[ti]);
 		const ShaderCompiler::GeneratedCode::Texture &texture_uniform = texture_uniforms[texture_uniform_index];
 		if (texture) {
-			glActiveTexture(GL_TEXTURE0 + texture_offset + ti);
+			glActiveTexture(GL_TEXTURE0 + GLES3::Config::get_singleton()->get_material_texture_unit(texture_offset + ti));
 			GLenum target = target_from_type[texture_uniform.type];
 			if (target == _GL_TEXTURE_EXTERNAL_OES && !GLES3::Config::get_singleton()->external_texture_supported) {
 				target = GL_TEXTURE_2D;

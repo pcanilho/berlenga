@@ -108,6 +108,7 @@ class MFXTemporalEffect {
 		RDD::TextureID motion;
 		RDD::TextureID exposure;
 		Vector2 jitter_offset;
+		Size2i content_size;
 		RDD::TextureID dst;
 		bool reset = false;
 
@@ -118,6 +119,7 @@ class MFXTemporalEffect {
 				RDD::TextureID p_motion,
 				RDD::TextureID p_exposure,
 				Vector2 p_jitter_offset,
+				Size2i p_content_size,
 				RDD::TextureID p_dst,
 				const MFXTemporalContext &p_ctx,
 				bool p_reset) :
@@ -128,6 +130,7 @@ class MFXTemporalEffect {
 				motion(p_motion),
 				exposure(p_exposure),
 				jitter_offset(p_jitter_offset),
+				content_size(p_content_size),
 				dst(p_dst),
 				reset(p_reset) {}
 
@@ -154,6 +157,9 @@ public:
 		RDD::DataFormat reactive_format;
 		RDD::DataFormat output_format;
 		Vector2 motion_vector_scale;
+		// Dynamic resolution: the input may be a part of its textures, which Params::content_size then gives.
+		bool dynamic_content = false;
+		float content_max_scale = 1.0f; // The output's size to the smallest part's.
 	};
 
 	MFXTemporalContext *create_context(CreateParams p_params) const;
@@ -165,6 +171,7 @@ public:
 		RID exposure;
 		RID dst;
 		Vector2 jitter_offset;
+		Size2i content_size; // With CreateParams::dynamic_content; the motion vectors are then in UV of the part.
 		bool reset = false;
 	};
 

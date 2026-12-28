@@ -572,7 +572,8 @@ public:
 	FUNC3(multimesh_set_buffer_range, RID, int, const Vector<float> &)
 	FUNC3(multimesh_set_shadow_thinning, RID, float, float)
 	FUNC5(multimesh_set_baked_animation, RID, int, const Vector<float> &, const Vector<float> &, const AABB &)
-	FUNC2(multimesh_set_animated_instances, RID, const Vector<float> &)
+	FUNC3(multimesh_set_animated_instances, RID, const Vector<float> &, const Vector<float> &)
+	FUNC2(multimesh_set_animated_instances_fraction, RID, float)
 	FUNC2(multimesh_set_animation_time, RID, double)
 	FUNC1RC(double, multimesh_get_animation_time, RID)
 	FUNC2(multimesh_set_animation_speed, RID, float)
@@ -647,6 +648,7 @@ public:
 	FUNC2(light_set_cull_mask, RID, uint32_t)
 	FUNC5(light_set_distance_fade, RID, bool, float, float, float)
 	FUNC2(light_set_reverse_cull_face_mode, RID, bool)
+	FUNC2(light_set_smoke_shadow, RID, bool)
 	FUNC2(light_set_shadow_caster_mask, RID, uint32_t)
 	FUNC2(light_set_shadow_renderers, RID, BitField<RSE::ShadowRenderer>)
 	FUNC2(light_set_bake_mode, RID, RSE::LightBakeMode)
@@ -1135,6 +1137,8 @@ public:
 
 	// Mesh parts live with the instances that draw them (RendererSceneCull).
 	FUNC2(mesh_set_parts, RID, const TypedArray<RID> &)
+	FUNC6(multimesh_set_impostor, RID, RID, const PackedInt32Array &, float, float, bool)
+	FUNC1RC(float, multimesh_get_impostor_distance, RID)
 	FUNC1RC(TypedArray<RID>, mesh_get_parts, RID)
 	FUNC2(mesh_set_parts_thinning, RID, float)
 	FUNC2(mesh_set_part_thinning_error, RID, float)

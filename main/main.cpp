@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/config/slow_frame_ticks.h"
 #include "core/core_bind.h"
 #include "core/core_globals.h"
 #include "core/crypto/crypto.h"
@@ -350,6 +351,13 @@ static String get_full_version_string() {
 	return String(GODOT_VERSION_FULL_BUILD) + hash;
 }
 
+// What `--version` prints. Tools read the compatible Godot version from it, so it starts with that also in a
+// release, which has its own version at the end: "4.8.dev.berlenga-1.2.3.custom_build.<hash>".
+static String get_tool_version_string() {
+	const String hash = String(GODOT_VERSION_HASH);
+	return String(GODOT_VERSION_BASE_CONFIG "." GODOT_VERSION_BUILD) + (hash.is_empty() ? String() : "." + hash.left(9));
+}
+
 #if defined(TOOLS_ENABLED) && defined(MODULE_GDSCRIPT_ENABLED)
 static Vector<String> get_files_with_extension(const String &p_root, const String &p_extension) {
 	Vector<String> paths;
@@ -658,6 +666,7 @@ void Main::print_help(const char *p_binary) {
 
 	print_help_option("--record-pathtracing-pipelines", "Add the path tracing pipelines and materials this launch traces to the project's list (rendering/pathtracing/precompile/project_list), which exports ship so that a first launch builds them at start-up.\n");
 	print_help_option("--record-shaders", "Add the shaders this launch uses, those written by code included, to the project's list (rendering/shader_compiler/shader_cache/project_list), which exports with the shader baker on compile. Includes --record-pathtracing-pipelines.\n");
+	print_help_option("--record-shaders-for <platform>", "The same with the project settings of another platform, whose own values can change the shaders: ios, android, or any feature tags separated by commas.\n");
 
 	print_help_title("Display options");
 	print_help_option("-f, --fullscreen", "Request fullscreen mode.\n");
@@ -1259,7 +1268,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			goto error;
 
 		} else if (arg == "--version") {
-			print_line(get_full_version_string());
+			print_line(get_tool_version_string());
 			exit_err = ERR_HELP; // Hack to force an early exit in `main()` with a success code.
 			goto error;
 
@@ -2012,6 +2021,21 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		} else if (arg == "--record-shaders") {
 			ShaderProjectList::set_recording(true);
 			Engine::get_singleton()->set_recording_pathtracing_pipelines(true);
+		} else if (arg == "--record-shaders-for") {
+			if (N) {
+				// Before the project's settings load, so that their values for the platform (".ios", ".mobile") are used.
+				Vector<String> features = N->get().to_lower().split(",", false);
+				if (features.has("ios") || features.has("android")) {
+					features.push_back("mobile");
+				}
+				globals->add_custom_features(features);
+				ShaderProjectList::set_recording(true);
+				Engine::get_singleton()->set_recording_pathtracing_pipelines(true);
+				N = N->next();
+			} else {
+				OS::get_singleton()->print("Missing platform for --record-shaders-for (for example ios or android), aborting.\n");
+				goto error;
+			}
 		} else if (arg == "--write-movie") {
 			if (N) {
 				Engine::get_singleton()->set_write_movie_path(N->get());
@@ -2305,6 +2329,8 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	OS::get_singleton()->set_cmdline(execpath, main_args, user_args);
 
 	Engine::get_singleton()->set_physics_ticks_per_second(GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "physics/common/physics_ticks_per_second", PROPERTY_HINT_RANGE, "1,1000,1"), 60));
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/common/slow_frames_ticks_per_second", PROPERTY_HINT_RANGE, "0,1000,1"), 0);
+	GLOBAL_DEF("physics/common/slow_frames_ticks_per_second.mobile", 30);
 	Engine::get_singleton()->set_max_physics_steps_per_frame(GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "physics/common/max_physics_steps_per_frame", PROPERTY_HINT_RANGE, "1,100,1"), 8));
 	Engine::get_singleton()->set_physics_jitter_fix(GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/common/physics_jitter_fix", PROPERTY_HINT_RANGE, "0,2,0.001,or_greater"), 0.5));
 	Engine::get_singleton()->set_max_fps(GLOBAL_DEF(PropertyInfo(Variant::INT, "application/run/max_fps", PROPERTY_HINT_RANGE, "0,1000,1"), 0));
@@ -2924,6 +2950,28 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 #if defined(MACOS_ENABLED) || defined(IOS_ENABLED)
 	OS::get_singleton()->set_environment("MVK_CONFIG_LOG_LEVEL", OS::get_singleton()->_verbose_stdout ? "3" : "1"); // 1 = Errors only, 3 = Info
+#endif
+#if defined(MACOS_ENABLED) && defined(__x86_64__)
+	{
+		// On Intel GPUs MoltenVK 1.4 hangs the Mobile renderer with buffers in Metal heaps (KhronosGroup/MoltenVK#2720), and draws its
+		// shadows and ambient occlusion wrong with argument buffers. Forward+ is right with both, and one of its shaders does not
+		// compile without argument buffers. A value set by the user wins. The editor's child processes inherit what is set here and
+		// may use another renderer: the marker tells our values from the user's.
+		OS *os = OS::get_singleton();
+		const bool inherited = os->has_environment("BERLENGA_MVK_MOBILE");
+		if (inherited) {
+			os->unset_environment("BERLENGA_MVK_MOBILE");
+		}
+		for (const char *name : { "MVK_CONFIG_USE_MTLHEAP", "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS" }) {
+			if (inherited && os->get_environment(name) == "0") {
+				os->unset_environment(name);
+			}
+			if (rendering_method == "mobile" && !os->has_environment(name)) {
+				os->set_environment(name, "0");
+				os->set_environment("BERLENGA_MVK_MOBILE", "1");
+			}
+		}
+	}
 #endif
 
 	if (frame_delay == 0) {
@@ -4097,7 +4145,9 @@ void Main::setup_boot_logo() {
 			MAIN_PRINT("Main: ClearColor");
 			RenderingServer::get_singleton()->set_default_clear_color(boot_bg_color);
 			MAIN_PRINT("Main: Image");
-			RenderingServer::get_singleton()->set_boot_image_with_stretch(splash, boot_bg_color, RSE::SPLASH_STRETCH_MODE_DISABLED);
+			// Berlenga: the game's default splash scales with the window (BootSplash::get_ui_scale()).
+			const bool scaled = !editor && !project_manager;
+			RenderingServer::get_singleton()->set_boot_image_with_stretch(scaled ? BootSplash::make_default_image(splash, DisplayServer::get_singleton()->window_get_size()) : splash, boot_bg_color, RSE::SPLASH_STRETCH_MODE_DISABLED);
 			boot_splash_image = splash;
 			boot_splash_image_bg = boot_bg_color;
 			boot_splash_image_stretch = RSE::SPLASH_STRETCH_MODE_DISABLED;
@@ -5089,6 +5139,15 @@ bool Main::iteration() {
 
 	const uint64_t ticks_elapsed = ticks - last_ticks;
 
+	static SlowFrameTicks slow_frame_ticks;
+	if (fixed_fps == -1 && !Engine::get_singleton()->is_editor_hint()) {
+		const int ticks_now = Engine::get_singleton()->get_physics_ticks_per_second();
+		const int ticks_next = slow_frame_ticks.update(ticks_now, GLOBAL_GET_CACHED(int, "physics/common/slow_frames_ticks_per_second"), ticks_elapsed / 1000000.0, SceneTree::is_fti_enabled());
+		if (ticks_next != ticks_now) {
+			Engine::get_singleton()->set_physics_ticks_per_second(ticks_next);
+			print_verbose(vformat("Physics: %d ticks a second, frames are %s.", ticks_next, slow_frame_ticks.is_slow() ? "slow" : "fast again"));
+		}
+	}
 	const int physics_ticks_per_second = Engine::get_singleton()->get_user_physics_ticks_per_second();
 	const double physics_step = 1.0 / physics_ticks_per_second;
 
@@ -5112,7 +5171,7 @@ bool Main::iteration() {
 
 	last_ticks = ticks;
 
-	const int max_physics_steps = Engine::get_singleton()->get_user_max_physics_steps_per_frame();
+	const int max_physics_steps = slow_frame_ticks.max_steps(Engine::get_singleton()->get_user_max_physics_steps_per_frame(), Engine::get_singleton()->get_physics_ticks_per_second());
 	if (fixed_fps == -1 && advance.physics_steps > max_physics_steps) {
 		process_step -= (advance.physics_steps - max_physics_steps) * physics_step;
 		advance.physics_steps = max_physics_steps;

@@ -12,10 +12,10 @@ struct LightData { //this structure needs to be as packed as possible
 	vec3 color;
 	float attenuation;
 
-	mediump vec3 area_width;
+	mediump vec3 area_width; // omni and spot lights: their smoke shadow's rotation (smoke_shadow_lamps_inc.glsl)
 	float cone_attenuation; // area lights: 1 / (range + diagonal/2)
 
-	mediump vec3 area_height;
+	mediump vec3 area_height; // omni and spot lights: their smoke shadow's cone scale, row + 1 and fade
 	float cone_angle; // area lights: max mipmaps
 
 	float specular_amount;

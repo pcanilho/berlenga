@@ -33,12 +33,15 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
+#include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "core/string/string_builder.h"
 #include "core/version.h"
 #include "editor/editor_node.h"
 #include "scene/3d/label_3d.h"
 #include "scene/3d/sprite_3d.h"
+#include "scene/main/boot_splash.h"
+#include "scene/resources/3d/animated_impostor.h"
 #include "servers/rendering/renderer_rd/compute_kit_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -70,6 +73,7 @@ bool ShaderBakerExportPlugin::_initialize_container_format(const Ref<EditorExpor
 		if (platform->matches_driver(shader_container_driver)) {
 			shader_container_format = platform->create_shader_container_format(p_platform, p_preset);
 			ERR_FAIL_NULL_V_MSG(shader_container_format, false, "Unable to create shader container format for the export platform.");
+			shader_container_features = platform->get_renderer_features();
 			return true;
 		}
 	}
@@ -135,6 +139,8 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	to_hash.append(GODOT_VERSION_HASH);
 	to_hash.append("[Renderer]");
 	to_hash.append(shader_cache_renderer_name);
+	to_hash.append("[Driver]");
+	to_hash.append(shader_container_driver);
 
 	// The editor's shaders follow the settings of the PC it runs on; the exported ones the target's. A phone has its own
 	// value for the layers of the sky's reflections alone, which every scene shader is compiled for.
@@ -145,14 +151,14 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 		to_hash.append("[" + setting + "]");
 		to_hash.append(value.stringify());
 	}
-	ShaderRD::set_export_settings(target_settings);
+	ShaderRD::set_export_settings(target_settings, shader_container_driver);
 
 	customization_configuration_hash = to_hash.as_string().hash64();
 
-	BitField<RenderingShaderLibrary::FeatureBits> renderer_features = {};
+	BitField<RenderingShaderLibrary::FeatureBits> renderer_features = shader_container_features;
+	renderer_features.set_flag(RenderingShaderLibrary::FEATURE_ADVANCED_BIT);
 #ifndef XR_DISABLED
 	bool xr_enabled = GLOBAL_GET("xr/shaders/enabled");
-	renderer_features.set_flag(RenderingShaderLibrary::FEATURE_ADVANCED_BIT);
 	if (xr_enabled) {
 		renderer_features.set_flag(RenderingShaderLibrary::FEATURE_MULTIVIEW_BIT);
 	}
@@ -163,17 +169,24 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 		renderer_features.set_flag(RenderingShaderLibrary::FEATURE_VRS_BIT);
 	}
 
-	// Both FP16 and FP32 variants should be included.
+	// Half precision for the GPUs that have it, full precision where a target has GPUs without it too.
 	renderer_features.set_flag(RenderingShaderLibrary::FEATURE_FP16_BIT);
-	renderer_features.set_flag(RenderingShaderLibrary::FEATURE_FP32_BIT);
+	if (shader_container_driver != "metal") { // Every GPU that Metal runs on has it.
+		renderer_features.set_flag(RenderingShaderLibrary::FEATURE_FP32_BIT);
+	}
 
-	RendererSceneRenderRD::get_singleton()->enable_features(renderer_features);
+	// Makes effects the editor hasn't drawn yet, so where the renderer makes them.
+	RS::get_singleton()->call_on_render_thread(callable_mp_static(&ShaderBakerExportPlugin::_enable_renderer_features).bind(int64_t(renderer_features)));
+	RS::get_singleton()->sync();
 
 	// Shaders code writes at run time, from the project's list (--record-shaders). Made before the loops below, so what
 	// a material's shader compiles besides its own (an instance_state() pass, a sky's compute pass) is baked with it.
 	LocalVector<RID> listed_shaders;
 	for (const String &code : ShaderProjectList::load()) {
 		listed_shaders.push_back(RS::get_singleton()->shader_create_from_code(code));
+	}
+	if ((bool)get_export_preset()->get_project_setting("application/boot_splash/intro")) {
+		listed_shaders.push_back(RS::get_singleton()->shader_create_from_code(BootSplash::get_intro_sky_code())); // Drawn before any scene.
 	}
 	RS::get_singleton()->sync();
 	for (RID rid : listed_shaders) {
@@ -219,6 +232,10 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	}
 
 	return true;
+}
+
+void ShaderBakerExportPlugin::_enable_renderer_features(int64_t p_features) {
+	RendererSceneRenderRD::get_singleton()->enable_features(BitField<RenderingShaderLibrary::FeatureBits>(p_features));
 }
 
 bool ShaderBakerExportPlugin::_begin_customize_scenes(const Ref<EditorExportPlatform> &p_platform, const Vector<String> &p_features) {
@@ -333,6 +350,10 @@ Ref<Resource> ShaderBakerExportPlugin::_customize_resource(const Ref<Resource> &
 	DEV_ASSERT(singleton != nullptr);
 
 	Ref<Material> material = p_resource;
+	Ref<AnimatedImpostor> impostor = p_resource;
+	if (impostor.is_valid() && impostor->is_baked()) {
+		material = impostor->get_card_mesh()->surface_get_material(0); // Made at run time.
+	}
 	if (material.is_valid()) {
 		RID material_rid = material->get_rid();
 		if (material_rid.is_valid()) {
@@ -425,6 +446,10 @@ uint64_t ShaderBakerExportPlugin::_get_customization_configuration_hash() const 
 }
 
 void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID p_version) {
+	if (shader_container_driver == "metal" && p_shader->needs_compute_derivatives()) {
+		return; // Only this editor's GPU can run it.
+	}
+
 	const int64_t variant_count = p_shader->get_variant_count();
 	const int64_t group_count = p_shader->get_group_count();
 	LocalVector<ShaderGroupItem> group_items;
@@ -432,7 +457,7 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 
 	RBSet<uint32_t> groups_to_compile;
 	for (int64_t i = 0; i < group_count; i++) {
-		if (!p_shader->is_group_enabled(i)) {
+		if (!p_shader->is_group_baked(i)) {
 			continue;
 		}
 
@@ -480,7 +505,7 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 void ShaderBakerExportPlugin::_process_work_item(WorkItem p_work_item) {
 	if (!tasks_cancelled) {
 		// Only process the item if the tasks haven't been cancelled by the user yet.
-		Vector<RD::ShaderStageSPIRVData> spirv_data = ShaderRD::compile_stages(p_work_item.stage_sources, p_work_item.dynamic_buffers, p_work_item.raster_set_layouts);
+		Vector<RD::ShaderStageSPIRVData> spirv_data = ShaderRD::compile_stages(p_work_item.stage_sources, p_work_item.dynamic_buffers, p_work_item.raster_set_layouts, shader_container_format);
 		if (unlikely(spirv_data.is_empty())) {
 			ERR_PRINT("Unable to retrieve SPIR-V data for shader.");
 		} else {

@@ -66,6 +66,7 @@
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/rendering_server_globals.h"
 
+#include "modules/modules_enabled.gen.h"
 #include "modules/world/world_contracts.h"
 
 #ifdef MODULE_GROUND_ENABLED
@@ -179,7 +180,15 @@ void PhysXFlow3D::_rt_step() {
 	const double step_ms = (OS::get_singleton()->get_ticks_usec() - t0) / 1000.0;
 	float lo[3], hi[3];
 	const bool has_blocks = active > 0 && FlowBackend::grid_block_bounds(grid, lo, hi);
+	LocalVector<float> corners;
+	float block[3] = {};
+	if (has_blocks) {
+		corners.resize(active * 3);
+		corners.resize(FlowBackend::grid_blocks(grid, corners.ptr(), active, block) * 3);
+	}
 	MutexLock lock(step_mutex);
+	block_corners = corners;
+	block_size = Vector3(block[0], block[1], block[2]);
 	stat_step_ms = step_ms;
 	stat_steps++;
 	stat_active_blocks = active;
@@ -298,6 +307,7 @@ void PhysXFlow3D::_stop() {
 	last_smoke_source = nullptr;
 	gas_bounds = AABB();
 	block_bounds = AABB();
+	block_corners.clear();
 }
 
 void PhysXFlow3D::_fill_scatter_shadows(LocalVector<FlowScatterRD::Light> &r_lights, const PagedArray<RID> *p_instances, const RID &p_shadow_atlas, uint32_t p_flags) const {
@@ -441,6 +451,12 @@ void PhysXFlow3D::_fill_scatter_ambient(FlowScatterRD::Params &r_params, const R
 	r_params.sky_inverse = scene->environment_get_sky_orientation(p_environment).inverse();
 }
 
+// Only Forward+'s opaque pass cone-traces the gas's light onto the surfaces around it: elsewhere its grid is work nobody
+// sees, and the gas out of view has no glow to show.
+static bool _glow_is_read() {
+	return OS::get_singleton()->get_current_rendering_method() == "forward_plus";
+}
+
 // Whether the gas can change this view's picture: its blocks' box, grown by what may move before the next step, swept
 // along the sun's rays (its shadow) and, where it glows, grown by its light's reach, against the view's sides.
 // True whenever in doubt.
@@ -466,7 +482,7 @@ bool PhysXFlow3D::_in_view(const Projection &p_inv_view_projection) {
 		MutexLock lock(scatter_mutex);
 		sun = cast_shadows && shadow_light.is_valid() && shadow_light_casts;
 		to_light = shadow_to_light;
-		glows = surface_glow && (traced_emission > 0.0f || !scatter_lights.is_empty()); // its own light, or lamps through it
+		glows = surface_glow && _glow_is_read() && (traced_emission > 0.0f || !scatter_lights.is_empty()); // its own light, or lamps through it
 	}
 	box = box.grow(MOVE_MARGIN + (glows ? GLOW_REACH : 0.0));
 	const Projection view_projection = p_inv_view_projection.inverse();
@@ -494,7 +510,69 @@ bool PhysXFlow3D::_in_view(const Projection &p_inv_view_projection) {
 	return true;
 }
 
-void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view, bool p_last_view) {
+bool PhysXFlow3D::shimmers() {
+	MutexLock lock(scatter_mutex);
+	return traced_shimmer_kelvin > 0.0f;
+}
+
+Rect2 PhysXFlow3D::get_view_share(const Projection &p_view_projection) {
+	const Rect2 whole(0, 0, 1, 1);
+	MutexLock lock(step_mutex);
+	if (block_corners.is_empty()) {
+		return whole; // no blocks known yet
+	}
+	// Block by block, each cut off at the camera: one box round them all would hold the air between two plumes, and the
+	// camera.
+	constexpr real_t NEAR = 0.05; // m
+	Point2 lo(1, 1);
+	Point2 hi(0, 0);
+	for (uint32_t b = 0; b + 2 < block_corners.size(); b += 3) {
+		const Vector3 corner(block_corners[b], block_corners[b + 1], block_corners[b + 2]);
+		Vector4 h[8];
+		int outside[5] = {};
+		for (int i = 0; i < 8; i++) {
+			const Vector3 c = corner + Vector3((i & 1) ? block_size.x : 0, (i & 2) ? block_size.y : 0, (i & 4) ? block_size.z : 0);
+			h[i] = p_view_projection.xform(Vector4(c.x, c.y, c.z, 1.0));
+			outside[0] += h[i].x < -h[i].w ? 1 : 0;
+			outside[1] += h[i].x > h[i].w ? 1 : 0;
+			outside[2] += h[i].y < -h[i].w ? 1 : 0;
+			outside[3] += h[i].y > h[i].w ? 1 : 0;
+			outside[4] += h[i].w <= NEAR ? 1 : 0;
+		}
+		if (outside[0] == 8 || outside[1] == 8 || outside[2] == 8 || outside[3] == 8 || outside[4] == 8) {
+			continue;
+		}
+		for (int i = 0; i < 8; i++) {
+			if (h[i].w > NEAR) {
+				const Point2 at(h[i].x / h[i].w * 0.5 + 0.5, h[i].y / h[i].w * 0.5 + 0.5);
+				lo = lo.min(at);
+				hi = hi.max(at);
+			}
+			for (int axis = 1; axis < 8; axis <<= 1) {
+				const Vector4 &from = h[i];
+				const Vector4 &to = h[i | axis];
+				if ((from.w > NEAR) != (to.w > NEAR)) {
+					const Vector4 cut = from + (to - from) * ((NEAR - from.w) / (to.w - from.w));
+					const Point2 at(cut.x / NEAR * 0.5 + 0.5, cut.y / NEAR * 0.5 + 0.5);
+					lo = lo.min(at);
+					hi = hi.max(at);
+				}
+			}
+		}
+	}
+	lo = lo.clampf(0, 1);
+	hi = hi.clampf(0, 1);
+	return hi.x > lo.x && hi.y > lo.y ? Rect2(lo, hi - lo) : Rect2();
+}
+
+bool PhysXFlow3D::will_draw(const RenderingDevice *p_rd, const Projection &p_inv_view_projection, bool p_only_view) {
+	if (grid == nullptr || p_rd != rd || traced_this_frame || idle.is_set()) {
+		return false;
+	}
+	return !p_only_view || _in_view(p_inv_view_projection);
+}
+
+void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_rd, const float p_view[16], const float p_projection[16], const Size2i &p_size, const RID &p_depth, const RID &p_color, const Projection &p_inv_view_projection, const Vector3 &p_camera, const PagedArray<RID> *p_lights, const RID &p_shadow_atlas, const RID &p_environment, uint32_t p_directional_count, const Transform3D &p_world_to_view, bool p_first_view, bool p_last_view, const RID &p_behind) {
 	if (grid == nullptr || p_rd != rd) {
 		return;
 	}
@@ -509,7 +587,7 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 	if (idle.is_set()) {
 		return; // no gas to draw
 	}
-	if (p_first_view && p_last_view && !_in_view(p_inv_view_projection)) {
+	if (!p_behind.is_valid() && p_first_view && p_last_view && !_in_view(p_inv_view_projection)) {
 		return; // neither the gas nor its shadow or glow reaches this view
 	}
 	seen_frame.set(Engine::get_singleton()->get_frames_drawn());
@@ -534,11 +612,26 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 	}
 	const bool shimmer_on = shimmer.kelvin > 0.0f;
 	FlowBackend::ScatterSource source;
-	const uint64_t out = FlowBackend::grid_render_rd(grid, p_view, p_projection, p_size.x, p_size.y, p_depth.get_id(), p_size.x, p_size.y, p_color.get_id(), (lights.is_empty() && !ambient_scattering && !sun_scattering && !cast_shadows && !shimmer_on) ? nullptr : &source, p_first_view);
-	stat_render_calls++;
-	stat_render_outputs += out != 0 ? 1 : 0;
+	// On its own texture (Mobile) one march draws the gas and its light; over the frame Flow's own does, and the
+	// scattering pass adds the light after.
+	const bool one_march = p_behind.is_valid();
+	uint64_t out = 0;
 	RID background;
-	if (diffuse_transmission && (ambient_scattering || sun_scattering) && out != 0 && out != p_color.get_id()) {
+	stat_render_calls++;
+	if (one_march) {
+		// (The sun's shadow map, below, dims the gas's own colour: Flow's march toward the sun from every cell isn't needed.)
+		bool sun_known = false;
+		if (cast_shadows || sun_scattering) {
+			MutexLock lock(scatter_mutex);
+			sun_known = shadow_light.is_valid() && !shadow_to_light.is_zero_approx();
+		}
+		out = FlowBackend::grid_light_rd(grid, &source, p_first_view && !sun_known) ? p_color.get_id() : 0;
+		background = diffuse_transmission && (ambient_scattering || sun_scattering) ? p_behind : RID();
+	} else {
+		out = FlowBackend::grid_render_rd(grid, p_view, p_projection, p_size.x, p_size.y, p_depth.get_id(), p_size.x, p_size.y, p_color.get_id(), (lights.is_empty() && !ambient_scattering && !sun_scattering && !cast_shadows && !shimmer_on) ? nullptr : &source, p_first_view);
+	}
+	stat_render_outputs += out != 0 ? 1 : 0;
+	if (!one_march && diffuse_transmission && (ambient_scattering || sun_scattering) && out != 0 && out != p_color.get_id()) {
 		// The frame behind the gas, before Flow's output replaces it: the scattering pass lets it through the gas
 		// by multiple scattering (diffuse transmission).
 		background = p_effect->get_scatter().get_background_copy(p_rd, p_size);
@@ -617,17 +710,17 @@ void PhysXFlow3D::render_rd(PhysXFlowRenderEffect *p_effect, RenderingDevice *p_
 		FlowScatterRD::ShadowMap shadow;
 		RID shadow_rid;
 		bool shadow_casts = false;
-		if ((cast_shadows || sun_scattering) && p_first_view) {
+		if ((cast_shadows || sun_scattering) && (p_first_view || one_march)) {
 			MutexLock lock(scatter_mutex);
 			shadow_rid = shadow_light;
-			shadow_casts = cast_shadows && shadow_light_casts;
+			shadow_casts = p_first_view && cast_shadows && shadow_light_casts;
 			shadow.to_light = shadow_to_light;
 		}
 		shadow.enabled = shadow_rid.is_valid();
 		// The gas's light onto the surfaces around it (and point and spot lights through it), with or without a sun.
 		FlowScatterRD::GlowMap glow;
-		glow.enabled = surface_glow && p_first_view;
-		p_effect->get_scatter().run(p_rd, source, params, lights.ptr(), (int)lights.size(), p_depth, p_color, RID::from_uint64(out), atlas, p_size, &shadow, &glow);
+		glow.enabled = surface_glow && _glow_is_read() && p_first_view;
+		p_effect->get_scatter().run(p_rd, source, params, lights.ptr(), (int)lights.size(), p_depth, p_color, RID::from_uint64(out), atlas, p_size, &shadow, &glow, one_march);
 		if (glow.texture.is_valid()) {
 			// The opaque pass reads it from the next frame on (Forward+ only).
 			// The gas's single-scattering albedo, as the volume shadow's below.

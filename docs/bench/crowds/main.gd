@@ -17,6 +17,14 @@ extends Node3D
 #                      same moment in the same frame (compare --pose-px stills)
 #   --pan=DEG          turns the camera that much every frame (figures coming into view)
 #   --blend=W          figures blend walk to run by W on the shared phase (crowd and skeleton)
+#   --impostor=P       far figures as cards (docs/ideas/crowd-impostors.md): on (default: the mesh gives way at the
+#                      project's crowd_impostor_pixels), off, or the height in pixels; 1000 draws every figure as a card
+#   --no-fade          the change over is a cut
+#   --height=P         a far camera: the nearest figures stand about P pixels tall
+#   --lamp=T           a lamp above the crowd, moving; T seconds along its way (-1: with the clock)
+#   --probe            a mirror ball under a reflection probe behind the crowd
+#   --linear           no tone curve: the means of two stills can be compared
+#   --atlas=path.png   save the first layer of the cards' picture
 #   --taa              TAA on (two motion-vector halves)
 #   --detail=N         subdivides the figure N times finer (3: 14,580 triangles, past the cluster culling threshold)
 #   --scale=S          crowd node scale (culling checks: compare with the MultiMesh cull off)
@@ -26,7 +34,9 @@ extends Node3D
 #   --lod-bias=B       mesh LOD bias on the figures (LOD runs)
 #   --pt=SPP           path traced at SPP samples a pixel (Forward+)
 #   --inside           the camera stands in the middle of the crowd, most of it out of view (per-figure culling)
-#   --passes           print one frame's GPU timestamps, ms from its start (CROWD_PASS)
+#   --steps=N          a simulation of N steps a second walks every figure; the GPU blends its places in between
+#   --no-between       with --steps: the script blends them itself, every frame
+#   --passes           the GPU time of every pass, ms a frame over the frames that count (CROWD_PASS); costs a little
 #   --warmup=S         seconds played before the frames that count (default 2; 0 with --out or --check-ref): start-up
 #                      hitches last longer than a few hundred fast frames
 # Prints CROWD_COST over the last half of the frames, or as many past the warm-up: frame_ms is the median time from one
@@ -72,6 +82,13 @@ var gpu_all_ms := 0.0
 var gpu_all_samples := 0
 var warmup := -1.0
 var passes := false
+var steps := 0.0
+var between := true
+var step_due := 0.0
+var set_calls := 0
+var walk_starts: Array[Transform3D] = []
+var walk_ends: Array[Transform3D] = []
+var pass_ms := {}
 var start_us := 0
 var last_us := 0
 var frame_ms: Array[float] = []
@@ -83,6 +100,15 @@ var player_offset: Array[float] = []
 var library: AnimationLibrary
 var pt := 0
 var inside := false
+var impostor := "on"
+var impostor_fade := true
+var height := 0.0
+var lamp_at := -2.0
+var lamp: OmniLight3D
+var atlas := ""
+var clothes := true
+var probe := false
+var linear := false
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -91,13 +117,17 @@ func _ready() -> void:
 		elif a.begins_with("--pose-px="): ProjectSettings.set_setting("rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels", float(a.substr(10)))
 		elif a.begins_with("--pan="): pan = float(a.substr(6))
 		elif a.begins_with("--tick="): tick = float(a.substr(7))
+		elif a.begins_with("--steps="): steps = float(a.substr(8))
+		elif a == "--no-between": between = false
 		elif a.begins_with("--grid="): grid = int(a.substr(7))
 		elif a.begins_with("--fps="): bake_fps = float(a.substr(6))
 		elif a.begins_with("--time="): freeze = float(a.substr(7))
 		elif a.begins_with("--blend="): blend = float(a.substr(8))
 		elif a == "--taa": taa = true
 		elif a.begins_with("--frames="): frames = int(a.substr(9))
-		elif a == "--passes": passes = true
+		elif a == "--passes":
+			passes = true
+			RenderingServer.set_frame_profiling_enabled(true)
 		elif a.begins_with("--warmup="): warmup = float(a.substr(9))
 		elif a.begins_with("--out="): out = a.substr(6)
 		elif a.begins_with("--check-ref="): check_ref = a.substr(12)
@@ -105,6 +135,13 @@ func _ready() -> void:
 		elif a.begins_with("--detail="): detail = maxi(1, int(a.substr(9)))
 		elif a.begins_with("--pt="): pt = int(a.substr(5))
 		elif a == "--inside": inside = true
+		elif a.begins_with("--impostor="): impostor = a.substr(11)
+		elif a == "--no-fade": impostor_fade = false
+		elif a.begins_with("--height="): height = float(a.substr(9))
+		elif a.begins_with("--lamp="): lamp_at = float(a.substr(7))
+		elif a == "--linear": linear = true
+		elif a == "--probe": probe = true
+		elif a.begins_with("--atlas="): atlas = a.substr(8)
 		elif a.begins_with("--scale="): node_scale = float(a.substr(8))
 	if warmup < 0.0:
 		warmup = 2.0 if out.is_empty() and check_ref.is_empty() else 0.0
@@ -115,7 +152,7 @@ func _ready() -> void:
 	env.background_color = Color(0.55, 0.68, 0.85)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.45, 0.5, 0.6)
-	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR if linear else Environment.TONE_MAPPER_AGX
 	if pt > 0:
 		env.pathtracing_enabled = true
 		env.pathtracing_samples_per_pixel = pt
@@ -140,11 +177,47 @@ func _ready() -> void:
 	cam.rotation_degrees = Vector3(-14 - minf(depth, 30.0) * 0.4, 0, 0)
 	cam.far = 500.0
 	add_child(cam)
+	if height > 0.0: # 1.75 m tall figures.
+		var distance := 1.75 * get_viewport().get_visible_rect().size.y / (height * 2.0 * tan(deg_to_rad(cam.fov * 0.5)))
+		var up := 1.0 + distance * 0.3
+		cam.position = Vector3(0, up, sqrt(maxf(distance * distance - up * up, 1.0)))
+		cam.rotation = Vector3(-atan2(up, cam.position.z + depth * 0.25), 0, 0)
+	if lamp_at > -2.0:
+		lamp = OmniLight3D.new()
+		lamp.omni_range = 40.0
+		lamp.light_energy = 6.0
+		lamp.light_color = Color(1.0, 0.7, 0.4)
+		add_child(lamp)
+		_move_lamp(maxf(lamp_at, 0.0))
+		sun.light_energy = 0.15
+
+	if probe:
+		var ball := MeshInstance3D.new()
+		var sphere := SphereMesh.new()
+		sphere.radius = 6.0
+		sphere.height = 12.0
+		var mirror := StandardMaterial3D.new()
+		mirror.metallic = 1.0
+		mirror.roughness = 0.0
+		sphere.material = mirror
+		ball.mesh = sphere
+		ball.position = Vector3(0, 6, -depth - 4.0)
+		add_child(ball)
+		var captured := ReflectionProbe.new()
+		captured.size = Vector3(400, 200, 400)
+		captured.max_distance = 400.0
+		captured.position = ball.position
+		captured.update_mode = ReflectionProbe.UPDATE_ALWAYS
+		captured.cull_mask = 1
+		ball.layers = 2
+		cam.cull_mask = 3
+		add_child(captured)
 
 	library = _clips()
 	var mesh := _figure_mesh()
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.75, 0.55, 0.4)
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
 	mat.roughness = 0.6
 	if inside:
 		cam.position = Vector3(0.6, 1.7, -depth * 0.5)
@@ -172,6 +245,8 @@ func _ready() -> void:
 		mm = MultiMesh.new()
 		mm.mesh = mesh
 		mm.baked_animation = baked
+		if impostor != "off":
+			_bake_impostor(mesh, baked)
 		mm.set_animated_instance_count(grid * grid)
 		var walk := baked.find_clip("walk")
 		var run := baked.find_clip("run")
@@ -187,6 +262,25 @@ func _ready() -> void:
 		mi.scale = Vector3.ONE * node_scale
 		mi.lod_bias = lod_bias
 		add_child(mi)
+
+func _move_lamp(t: float) -> void:
+	lamp.position = Vector3(12.0 * sin(t), 3.0, -10.0 + 8.0 * cos(t * 0.7))
+
+func _bake_impostor(mesh: Mesh, baked: BakedBoneAnimation) -> void:
+	var cards := AnimatedImpostor.new()
+	var t0 := Time.get_ticks_usec()
+	var err := cards.bake(mesh, baked)
+	print("CROWD_IMPOSTOR err=%d ms=%.0f frame_size=%d bytes=%d coverage=%.2f" % [err, (Time.get_ticks_usec() - t0) / 1000.0, cards.frame_size, cards.get_texture_memory(), cards.get_card_coverage()])
+	if err == OK and not atlas.is_empty():
+		var picture: Image = cards.get_albedo_images()[0]
+		if picture.is_compressed():
+			picture = picture.duplicate()
+			picture.decompress()
+		picture.save_png(atlas)
+	baked.impostor = cards
+	mm.impostor_fade = impostor_fade
+	if impostor != "on":
+		mm.impostor_pixels = float(impostor)
 
 # Each figure's clip and start offset (seconds), the same in every mode.
 func _clip_of(i: int) -> int:
@@ -240,6 +334,9 @@ func _figure_mesh() -> ArrayMesh:
 		[8, Vector3(0, -0.28, 0), Vector3(0.05, 0.28, 0.05), -1],
 	]
 	for p in parts:
+		if clothes:
+			st.set_color([Color(0.15, 0.2, 0.4), Color(0.7, 0.2, 0.15), Color(0.75, 0.55, 0.4), Color(0.15, 0.2, 0.4), Color(0.1, 0.1, 0.12),
+					Color(0.15, 0.2, 0.4), Color(0.1, 0.1, 0.12), Color(0.8, 0.75, 0.6), Color(0.8, 0.75, 0.6)][p[0]])
 		_box(st, p[0], _bone_origin(p[0]) + p[1], p[2], p[3])
 	st.index()
 	st.generate_normals()
@@ -390,6 +487,8 @@ func _process(delta: float) -> void:
 	n += 1
 	if mm and tick > 0.0:
 		mm.animation_time = n * tick
+	if lamp and lamp_at < 0.0:
+		_move_lamp(n / 60.0)
 	if pan != 0.0:
 		get_viewport().get_camera_3d().rotate_y(deg_to_rad(pan))
 	var t0 := Time.get_ticks_usec()
@@ -404,6 +503,8 @@ func _process(delta: float) -> void:
 	if rd:
 		_sample_gpu_frame(rd, warm and samples > 0)
 		rd.capture_timestamp("crowd_frame")
+	if mm and steps > 0.0:
+		_walk(delta)
 	if n > frames / 2 and warm:
 		if samples > 0:
 			frame_ms.append((t0 - last_us) / 1000.0)
@@ -427,10 +528,16 @@ func _process(delta: float) -> void:
 		frame_ms.sort()
 		var last := frame_ms.size() - 1
 		var gpu_all := "%.3f" % (gpu_all_ms / gpu_all_samples) if gpu_all_samples > 0 else "-"
+		for pass_name in pass_ms:
+			print("CROWD_PASS %-40s %.3f" % [pass_name, pass_ms[pass_name] / gpu_all_samples])
+		if steps > 0.0:
+			print("CROWD_STEPS frames=%d placements_sent=%d" % [n, set_calls])
 		print("CROWD_COST mode=%s figures=%d frame_ms=%.3f frame_p99=%.3f frame_max=%.3f cpu_ms=%.3f gpu_ms=%.3f gpu_all_ms=%s script_ms=%.3f draws=%.0f tris=%.0f samples=%d" % [mode, grid * grid, frame_ms[last / 2], frame_ms[int(last * 0.99)], frame_ms[last], cpu_ms / samples, gpu_ms / samples, gpu_all, script_ms / samples, draws / samples, tris / samples, samples])
 	if mm and samples > 0:
 		var bone_bytes := 80 if RenderingServer.get_rendering_device() else 48
 		print("CROWD_POSED figures=%d posed=%.1f posed_max=%d bytes=%.0f bytes_all=%d" % [grid * grid, posed / samples, posed_max, posed / samples * mm.baked_animation.bone_count * bone_bytes, grid * grid * mm.baked_animation.bone_count * bone_bytes])
+	if mm and mm.get_impostor_distance() >= 0.0:
+		print("CROWD_CARDS from=%.1f m" % mm.get_impostor_distance())
 	if mm:
 		print("CROWD_TIME animation_time=%.4f clip_time0=%.4f" % [mm.animation_time, mm.get_animated_instance_clip_time(0)])
 	elif not players.is_empty() and blend <= 0.0:
@@ -454,9 +561,31 @@ func _sample_gpu_frame(rd: RenderingDevice, count: bool) -> void:
 	if count and begin >= 0 and i_last > 0:
 		gpu_all_ms += (rd.get_captured_timestamp_gpu_time(i_last) - begin) / 1.0e6
 		gpu_all_samples += 1
-	if count and passes and samples == 5:
-		for i in i_last + 1:
-			print("CROWD_PASS ", rd.get_captured_timestamp_name(i), " ", (rd.get_captured_timestamp_gpu_time(i) - begin) / 1.0e6)
+	if count and passes and begin >= 0:
+		for i in i_last:
+			var pass_name := rd.get_captured_timestamp_name(i)
+			pass_ms[pass_name] = pass_ms.get(pass_name, 0.0) + (rd.get_captured_timestamp_gpu_time(i + 1) - rd.get_captured_timestamp_gpu_time(i)) / 1.0e6
+
+func _walk(delta: float) -> void:
+	step_due += delta * steps
+	if step_due >= 1.0:
+		step_due -= floorf(step_due)
+		mm.advance_animated_instances()
+		var way := Vector3(0, 0, 1.4 / steps)
+		for i in grid * grid:
+			var at := mm.get_animated_instance_transform(i) if walk_ends.is_empty() else walk_ends[i]
+			mm.set_animated_instance_transform(i, at.translated_local(way))
+		set_calls += 1
+		if not between:
+			walk_ends.assign(range(grid * grid).map(func(i): return mm.get_animated_instance_transform(i)))
+			walk_starts.assign(walk_ends.map(func(t): return t.translated_local(-way)))
+	if between:
+		mm.animated_instances_fraction = step_due
+	elif not walk_ends.is_empty():
+		mm.reset_animated_instances_interpolation()
+		for i in walk_ends.size():
+			mm.set_animated_instance_transform(i, walk_starts[i].interpolate_with(walk_ends[i], step_due))
+		set_calls += 1
 
 func _check_ref() -> void:
 	var a := get_viewport().get_texture().get_image()
