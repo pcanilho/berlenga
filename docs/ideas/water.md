@@ -1565,6 +1565,13 @@ ones further up.
     foam as a lit, rough layer; then the fog of the distance to the camera.
   - The plain surface pass skips its underside while the camera is under (`underwater_camera_below`
     from `sample_height()` at the camera).
+  - *When it is drawn.* Only with the camera under the water at its own place, or within half a metre (and a quarter of
+    the highest waves) above it, by the heights `sample_height()` reads. It was drawn up to four times
+    `wave_amplitude` over the mean level, 4 m by default: to anyone wading, on a pier or in a boat.
+    `docs/bench/water_visible --wade` checks six heights.
+  - *Not a sheet to refract.* The fog pass ignores the depth, so the two-layer refraction leaves it out
+    (`is_refraction_layer()`), as any `depth_test_disabled` material: it shaded the whole screen once more, into a copy
+    that the surface seen from below covers.
 - **Bench.** `docs/bench/water_surface --view=submerged|waterline|up` (slope 12 degrees by default
   there; waterline with 0.3 m waves), `--cam-dy=M`, and `--dive=M --seq=N` to lower the camera through
   the surface over a sequence.

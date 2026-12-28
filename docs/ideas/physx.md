@@ -406,6 +406,9 @@ Unreal's Single Layer Water shades water once and composites it over the scene; 
 - With MSAA, a scene colour other than RGBA16F, two views, a screen-reading surface that does not use Mix blending or
   writes its depth, or two of them on one mesh surface (a next pass), all of it is shaded twice as before.
   `BERLENGA_PEEL_SHADE_TWICE=1` does that always, to time and compare, and `=0` never.
+- Count it: `BERLENGA_PEEL_REUSE_STATS=N` prints, every N frames, each surface that refracts and how many of the front
+  layer's pixels are taken from the stored shading, or that all are shaded twice.
+- A material that ignores the depth (`depth_test_disabled`) is no sheet in the scene: these passes leave it out.
 - Software drivers shade twice too unless told `=0`. Mesa's (lavapipe, seen in 25.2 and a later build) works on eight
   pixels at a time and runs a loop's body once more after the last of them has left it, reading through the address the
   first of the eight holds. Where that one had left the shader early it holds none, and the driver crashed in the water's
