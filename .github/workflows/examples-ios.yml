@@ -8,27 +8,35 @@ permissions:
   contents: read
 jobs:
   compile:
-    runs-on: macos-26
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        b:
-          - { platform: ios, target: template_release, extra: "" }
-          - { platform: macos, target: editor, extra: "accesskit=no" }
+    # One Intel Mac for both: GitHub's Apple silicon ones (macos-26) often never start a job. Xcode builds arm64 there too.
+    runs-on: macos-26-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Compile
+      - name: SCons
         run: |
           python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet scons==4.10.1
-          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           xcodebuild -version
-          scons -j4 platform=${{ matrix.b.platform }} arch=arm64 target=${{ matrix.b.target }} metal=yes vulkan=no optimize=speed lto=none debug_symbols=no ${{ matrix.b.extra }} \
-            bin/obj/drivers/metal bin/obj/servers/rendering/renderer_rd/effects bin/obj/servers/rendering/renderer_rd/forward_mobile > build.log 2>&1 || { grep -E "error" -A6 build.log | head -60; tail -20 build.log; exit 1; }
-          grep -E "warning:" build.log | sort | uniq -c | head || true
+      - name: ios template_release
+        if: always()
+        run: |
+          scons -j4 platform=ios arch=arm64 target=template_release metal=yes vulkan=no optimize=speed lto=none debug_symbols=no \
+            bin/obj/drivers/metal bin/obj/servers/rendering/renderer_rd/effects bin/obj/servers/rendering/renderer_rd/forward_mobile > build-ios.log 2>&1 || { grep -E "error" -A6 build-ios.log | head -60; tail -20 build-ios.log; exit 1; }
+          grep -E "warning:" build-ios.log | sort | uniq -c | head || true
           for f in metal3_objects metal_fx rendering_device_driver_metal3 rendering_context_driver_metal render_forward_mobile_upscale; do
-            o=$(find bin/obj -name "$f*.o" | head -1); echo "== $f: ${o:-NOT COMPILED}"; [ -n "$o" ]
+            o=$(find bin/obj -name "$f*ios*.o" | head -1); echo "== $f: ${o:-NOT COMPILED}"; [ -n "$o" ]
           done
-          nm bin/obj/servers/rendering/renderer_rd/effects/metal_fx*.o | grep -E "time_external_pass|command_buffer" 
+          nm $(find bin/obj/servers/rendering/renderer_rd/effects -name "metal_fx*ios*.o") | grep -E "time_external_pass|command_buffer"
+      - name: macos editor
+        if: always()
+        run: |
+          scons -j4 platform=macos arch=arm64 target=editor metal=yes vulkan=no optimize=speed lto=none debug_symbols=no accesskit=no \
+            bin/obj/drivers/metal bin/obj/servers/rendering/renderer_rd/effects bin/obj/servers/rendering/renderer_rd/forward_mobile > build-macos.log 2>&1 || { grep -E "error" -A6 build-macos.log | head -60; tail -20 build-macos.log; exit 1; }
+          grep -E "warning:" build-macos.log | sort | uniq -c | head || true
+          for f in metal3_objects metal_fx rendering_device_driver_metal3 rendering_context_driver_metal render_forward_mobile_upscale; do
+            o=$(find bin/obj -name "$f*macos*.o" | head -1); echo "== $f: ${o:-NOT COMPILED}"; [ -n "$o" ]
+          done
+          nm $(find bin/obj/servers/rendering/renderer_rd/effects -name "metal_fx*macos*.o") | grep -E "time_external_pass|command_buffer"
