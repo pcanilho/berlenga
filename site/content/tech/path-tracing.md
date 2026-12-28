@@ -10,15 +10,13 @@ hero:
   cap: "Bamboo and grass in a gusting wind under a storm sky. Path traced."
 how:
   - "Each pixel traces paths that bounce off surfaces and pass through glass, ice and water, so shadows, reflections, bounced light and refraction come from the same light transport instead of separate effects."
-  - "A light grid that follows the camera chooses which lights each path samples by resampled importance sampling, so a street of lamps stays clean at few samples. Light reuse and indirect light reuse (ReSTIR DI and GI) share good samples between neighbouring pixels and frames."
+  - "The light grid chooses which lights each path samples by resampled importance sampling. Light reuse and indirect light reuse (ReSTIR DI and GI) share good samples between neighbouring pixels and frames."
   - "A radiance cache ends long paths on light already gathered nearby, and lights that stay hidden from a region stop taking its samples."
   - "Terrain, plants, water, smoke and clouds are traced from the same data the raster renderer draws, including vertex animation, so turning path tracing on keeps the scene's detail."
-  - "DLSS Ray Reconstruction turns the few samples per pixel into a clean, stable frame on Windows. With path tracing off, the scene renders in raster as in Godot."
+  - "DLSS Ray Reconstruction turns the few samples per pixel into a clean, stable frame on Windows."
 settings:
-  - {k: "Turn on", v: "`Environment` `pathtracing_enabled`"}
   - {k: "Light reuse", v: "`light_reuse`, `indirect_reuse`"}
   - {k: "Cache", v: "`radiance_cache`"}
-  - {k: "Denoiser", v: "DLSS Ray Reconstruction"}
 sources:
   - "Talbot et al., *Importance Resampling for Global Illumination*, EGSR 2005"
   - "Bitterli et al., *Spatiotemporal Reservoir Resampling* (ReSTIR DI), SIGGRAPH 2020"

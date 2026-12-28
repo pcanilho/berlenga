@@ -9,6 +9,10 @@ spec:
   - {k: "Needs", v: "Vulkan GPU with hardware ray tracing"}
   - {k: "Denoiser", v: "DLSS Ray Reconstruction, Windows"}
   - {k: "When off", v: "The scene renders in raster, as in Godot"}
+open:
+  - {img: "home-bamboo.jpg", x: 38, alt: "Bamboo stems and meadow grass bending in the wind against a stormy evening sky"}
+  - {img: "icicles-transmission.jpg", x: 80, alt: "Icicles under a wooden beam"}
+  - {img: "home-lights.jpg", x: 50, alt: "A grid of street lamps, every one lit"}
 rows:
   - t: "Thousands of lights"
     img: "many-lights.jpg"
@@ -24,6 +28,7 @@ rows:
     links: [{t: "Water", u: "features/water/#refraction"}]
   - t: "Transmission bounces"
     img: "icicles-transmission.jpg"
+    cut: true
     alt: "Icicles under an eave, path traced"
     text: "Glass, ice and water get their own bounce budget, so icicles under an eave do not go dark."
     set: "`rendering/pathtracing/transmission_bounces`"

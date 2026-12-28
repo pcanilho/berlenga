@@ -84,7 +84,7 @@ func _judge() -> void:
 	var frames := Engine.get_process_frames() + 1 # counted from 0
 	print("GPU steps over %d frames and %d ticks: %d per tick, %d per frame" % [frames, ticks, steps[0], steps[1]])
 	fails += int(steps[1] > frames)
-	print("WAKE %s" % ("OK" if fails == 0 else "FAIL"))
+	print("WAKE_RESULT %s" % ("PASS" if fails == 0 else "FAIL"))
 	quit(int(fails > 0))
 
 

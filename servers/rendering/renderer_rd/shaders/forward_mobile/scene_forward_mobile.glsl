@@ -4,6 +4,13 @@
 
 #VERSION_DEFINES
 
+// render_mode shade_once (docs/ideas/shade-once.md): the lightmap version, which such a surface has no use for, keeps the
+// varyings of the nearest surface in textures, and the color version shades each pixel once from them.
+#if defined(SHADE_ONCE_USED) && defined(USE_LIGHTMAP)
+#undef USE_LIGHTMAP
+#define SHADE_ONCE_WRITE
+#endif
+
 /* Include half precision types. */
 #include "../half_inc.glsl"
 
@@ -871,6 +878,15 @@ void vertex_shader(in vec3 vertex,
 }
 
 void main() {
+#if defined(SHADE_ONCE_USED) && !defined(MODE_RENDER_DEPTH) && !defined(USE_MULTIVIEW) && !defined(SHADE_ONCE_WRITE)
+	if (sc_shade_once()) {
+		// One triangle over the screen, in front of everything: main() of the fragment stage tests the kept depth.
+		record_fade_interp = 0u;
+		vertex_interp = vec3(0.0);
+		gl_Position = vec4(vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2) * 2.0 - 1.0, 1.0, 1.0);
+		return;
+	}
+#endif
 	cull_list_resolve();
 #if defined(MODE_RENDER_MOTION_VECTORS)
 	vec3 prev_vertex;
@@ -1001,6 +1017,19 @@ void main() {
 
 #VERSION_DEFINES
 
+// render_mode shade_once (docs/ideas/shade-once.md): the lightmap version, which such a surface has no use for, keeps the
+// varyings of the nearest surface in textures, and the color version shades each pixel once from them.
+#if defined(SHADE_ONCE_USED) && defined(USE_LIGHTMAP)
+#undef USE_LIGHTMAP
+#define SHADE_ONCE_WRITE
+#endif
+#if defined(SHADE_ONCE_USED) && !defined(MODE_RENDER_DEPTH) && !defined(USE_MULTIVIEW)
+#define SHADE_ONCE
+#define SHADE_ONCE_IN(m_name) m_name##_in
+#else
+#define SHADE_ONCE_IN(m_name) m_name
+#endif
+
 #define SHADER_IS_SRGB false
 #define SHADER_SPACE_FAR 0.0
 
@@ -1072,10 +1101,25 @@ layout(depth_less) out float gl_FragDepth;
 // All interpolators are intentionally kept at full precision as storageInputOutput16 is not
 // checked for support. Devices with Adreno GPUs don't usually support this capability.
 
-layout(location = 0) in vec3 vertex_interp;
+layout(location = 0) in vec3 SHADE_ONCE_IN(vertex_interp);
 
 #ifdef NORMAL_USED
-layout(location = 1) in vec3 normal_interp;
+layout(location = 1) in vec3 SHADE_ONCE_IN(normal_interp);
+#endif
+
+#ifdef SHADE_ONCE
+// What the rasterizer gives, or what the textures kept of it.
+vec3 vertex_interp;
+#ifdef NORMAL_USED
+vec3 normal_interp;
+#endif
+float shade_once_depth;
+bool shade_once_front;
+#define SHADER_FRAGCOORD vec4(gl_FragCoord.xy, shade_once_depth, gl_FragCoord.w)
+#define SHADER_FRONT_FACING shade_once_front
+#else
+#define SHADER_FRAGCOORD gl_FragCoord
+#define SHADER_FRONT_FACING gl_FrontFacing
 #endif
 
 #if defined(COLOR_USED)
@@ -1338,7 +1382,11 @@ layout(location = 4) out float depth_output_buffer;
 
 #else // RENDER DEPTH
 
+#ifdef SHADE_ONCE_WRITE
+vec4 frag_color; // The outputs are shade_once_store()'s.
+#else
 layout(location = 0) out vec4 frag_color;
+#endif
 
 #endif // RENDER DEPTH
 
@@ -1472,6 +1520,35 @@ hvec4 fog_process(vec3 vertex) {
 #endif //!MODE_RENDER DEPTH
 
 void main() {
+#ifdef SHADE_ONCE
+#ifndef SHADE_ONCE_WRITE
+	if (sc_shade_once()) {
+		const ivec2 shade_once_pixel = ivec2(gl_FragCoord.xy);
+		const float kept = shade_once_load(shade_once_pixel);
+		shade_once_depth = abs(kept);
+		shade_once_front = kept > 0.0;
+		// Nothing here, or behind what the opaque pass drew.
+		if (kept == 0.0 || shade_once_depth < texelFetch(sampler2D(depth_buffer, SAMPLER_NEAREST_CLAMP), shade_once_pixel, 0).r) {
+			discard;
+		}
+		vec4 shade_once_view = inv_projection_matrix * vec4(gl_FragCoord.xy * scene_data.screen_pixel_size * 2.0 - 1.0, shade_once_depth, 1.0);
+		vertex_interp = shade_once_view.xyz / shade_once_view.w;
+#ifdef NORMAL_USED
+		// The triangle's own: a normal vertex() smooths is for the material to keep in a varying.
+		normal_interp = normalize(cross(dFdy(vertex_interp), dFdx(vertex_interp))) * (shade_once_front ? 1.0 : -1.0);
+#endif
+	} else
+#endif // !SHADE_ONCE_WRITE
+	{
+		shade_once_from_inputs();
+		vertex_interp = SHADE_ONCE_IN(vertex_interp);
+#ifdef NORMAL_USED
+		normal_interp = SHADE_ONCE_IN(normal_interp);
+#endif
+		shade_once_depth = gl_FragCoord.z;
+		shade_once_front = gl_FrontFacing;
+	}
+#endif // SHADE_ONCE
 	{
 		// A MultiMesh record crossfading between two forms by its own distance: one form keeps the pixels under the
 		// share, the other the rest, by the same per-pixel threshold, so each pixel shows exactly one form, opaque (UE
@@ -1569,7 +1646,7 @@ void main() {
 #ifdef NORMAL_USED
 	vec3 normal_highp = normal_interp;
 #if defined(DO_SIDE_CHECK)
-	if (!gl_FrontFacing) {
+	if (!SHADER_FRONT_FACING) {
 		normal_highp = -normal_highp;
 	}
 #endif // DO_SIDE_CHECK
@@ -1669,6 +1746,12 @@ void main() {
 	{
 #CODE : FRAGMENT
 	}
+
+#ifdef SHADE_ONCE_WRITE
+	// Of fragment() only its discards count here: the driver's compiler drops the rest.
+	shade_once_store(shade_once_front ? shade_once_depth : -shade_once_depth);
+	return;
+#endif
 
 	// Store variables in half precision after user shader code is run.
 	hvec3 view = hvec3(view_highp);

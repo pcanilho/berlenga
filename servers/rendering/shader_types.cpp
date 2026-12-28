@@ -527,6 +527,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_opacity_albedo") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_thin_caster") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("thin_shadow_caster") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("shade_once") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("rt_blas"), { "auto", "refit", "rebuild" } });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("read") });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("write") });

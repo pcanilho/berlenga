@@ -16,6 +16,7 @@ extends Node
 #   flat      "half" with every pixel shaded at the full rate (rendering/vrs/mode off)
 #   coarse    "half" with every tile at 2x2, which looks coarse: does the phone shade less at all where it is told to?
 #   allsteps  "half" with every physics step taken in slow frames too (physics/common/slow_frames_ticks_per_second 0)
+#   twice     "half" with the sea's pixels shaded again at every triangle's edge (rendering/shading/shade_once/enabled off)
 #
 # With --gpu-profile, "TIMES_AT <lap>/<stop>" in the log says which stop a table of passes belongs to.
 #
@@ -23,7 +24,7 @@ extends Node
 # "PHONE_SCENE <name> PASS".
 
 const SKIPPED_AFTER_STILL := 12
-const FIXED := {"free": 1.0, "apart": 1.0, "half": 0.5, "nowater": 0.5, "nosmoke": 0.5, "nohair": 0.5, "noshadows": 0.5, "flat": 0.5, "coarse": 0.5, "allsteps": 0.5} # Drawn scale.
+const FIXED := {"free": 1.0, "apart": 1.0, "half": 0.5, "nowater": 0.5, "nosmoke": 0.5, "nohair": 0.5, "noshadows": 0.5, "flat": 0.5, "coarse": 0.5, "allsteps": 0.5, "twice": 0.5} # Drawn scale.
 const SLOW_TICKS := ["physics/common/slow_frames_ticks_per_second", "physics/common/slow_frames_ticks_per_second.mobile"]
 const LEFT_OUT := {"nowater": "PhysXWaterSurface3D", "nosmoke": "PhysXFlow3D", "nohair": "PhysXHair3D", "noshadows": "Light3D"}
 
@@ -234,6 +235,7 @@ func _move() -> void:
 		_seen[nearest] = true
 		if _lap < _laps.size():
 			var counts := _counters() # (Asks for the rates, which arrive some frames later: these are of the stop before.)
+			print("TIMES_ONCE before this stop: %s of %s surfaces shaded once" % [counts.get("shade_once_drawn", "?"), counts.get("shade_once_asked", "?")])
 			print("TIMES_RATES before this stop: %s%% of the shading, %s of %s tiles coarse" % [counts.get("rate_shaded_percent", "?"), counts.get("rate_tiles_coarse", "?"), counts.get("rate_tiles", "?")])
 			print("TIMES_AT %s/%s" % [_laps[_lap], _stop.title])
 	_closest = minf(_closest, away)
@@ -271,6 +273,7 @@ func _next_lap() -> void:
 		_finish()
 	elif FIXED.has(_laps[_lap]):
 		ProjectSettings.set_setting("rendering/rendering_device/pass_overlap", _laps[_lap] != "apart")
+		ProjectSettings.set_setting("rendering/shading/shade_once/enabled", _laps[_lap] != "twice")
 		if DisplayServer.window_get_vsync_mode() == DisplayServer.VSYNC_ENABLED:
 			DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 			await get_tree().process_frame

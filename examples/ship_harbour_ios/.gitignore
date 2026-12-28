@@ -1,0 +1,6 @@
+# Made by ci_scripts/ci_post_clone.sh.
+*.pck
+*.xcframework
+Images.xcassets
+build
+xcuserdata

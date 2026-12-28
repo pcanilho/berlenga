@@ -73,6 +73,7 @@ hunting up and down.
 | Does leaving out hidden plants pay for its second pass? | `docs/bench/phone_meadow`, which switches `rendering/gpu_driven/occlusion_culling_mobile` off and on in turn, on a Mali and an Adreno | a shorter whole frame, not only shorter passes: the second pass's vertices wait for the first's fragments. `mobile_occlusion_hidden_ktris` above 0 |
 | Do clusters cost less than the triangles they save? | `docs/bench/mobile_parity --subject=plants`, then with `rendering/gpu_driven/cluster_culling_mobile` off | a lower GPU time with it on, "Cluster Compaction" well under the difference, the same picture |
 | What does wind worked out once per plant save? | `docs/bench/mobile_parity --subject=plants` and `--subject=field`, with and without `--no-state`, in the GPU capture | less vertex (non-fragment) time in the colour and shadow passes than the Instance State pass adds, the same picture |
+| What does the sea cost when each pixel is shaded once ([shade-once.md](shade-once.md))? | `examples/ship_harbour` with `rendering/shading/shade_once/enabled` off, on, on, off | "Keep Varyings" and "Render Transparent" together well under "Render Transparent" with it off, the same picture |
 | Storage buffers per stage | any scene with `--verbose` on an Android 7 or 8 phone with a Vulkan 1.0 driver (Adreno 5xx, Mali-T8xx) | "MultiMesh culling is off" and "Instance state is off", and every plant drawn, in the wind |
 
 ## VR

@@ -133,8 +133,9 @@ render_mode cull_disabled, rt_blas_rebuild;
 render_mode cull_disabled;
 #else
 // Lit, but open water writes only EMISSION (see the end of fragment()), so only foam and wet sand take the
-// scene's light.
-render_mode blend_mix, cull_disabled;
+// scene's light. The open water's triangles are a few pixels each, so on Mobile its varyings are drawn first and
+// each pixel shaded once (docs/ideas/shade-once.md).
+render_mode blend_mix, cull_disabled, shade_once;
 #endif
 
 // Feature variants (PhysXWaterSurface3D::_shader_variant()): the node compiles in only the features it has on, so a
@@ -442,10 +443,11 @@ uniform vec4 water_clip_bounds = vec4(0.0); // min xz, max xz round every capsul
 uniform sampler2D water_clip_tex : filter_nearest, repeat_disable;
 
 // What the vertices hand over, packed four to a vector: a phone's GPU counts vectors (28 on an Adreno 830, 15 of them the
-// renderer's own), and a lone float takes a whole one.
-varying vec4 v_normal_shore;
+// renderer's own), and a lone float takes a whole one. Those that 16-bit floats hold are mediump: shaded once
+// (render_mode shade_once), the sea keeps them in textures.
+varying mediump vec4 v_normal_shore;
 varying vec4 v_xz;
-varying vec4 v_state;
+varying mediump vec4 v_state;
 #define v_world_normal v_normal_shore.xyz
 // The shore swell's own crest at the vertex, as a share of its half height (0 off the shore waves, and under their
 // white water): a breaker's face steepens and thins as it rises, and passes the low sun's light through its top

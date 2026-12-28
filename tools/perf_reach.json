@@ -877,6 +877,9 @@
 			"gated_surfaces_off/gated_surfaces": 0.5
 		}
 	},
+	"rendering/shading/shade_once/enabled": {
+		"uncounted": "Mobile: shade_once_asked and shade_once_drawn, tested by docs/bench/shade_once"
+	},
 	"rendering/shading/skip_empty_effect_maps": {
 		"valley_raster": {
 			"effect_maps": 5,
