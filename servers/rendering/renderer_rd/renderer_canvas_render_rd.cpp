@@ -3151,6 +3151,20 @@ void RendererCanvasRenderRD::_render_batch(RD::DrawListID p_draw_list, CanvasSha
 			RD::get_singleton()->draw_list_bind_vertex_buffers_format(p_draw_list, vertex_format, pb->vertex_count, vb, vo);
 			if (pb->index_buffer.is_valid()) {
 				RD::get_singleton()->draw_list_bind_index_buffer(p_draw_list, pb->index_buffer, pb->indices.offset / sizeof(uint32_t), pb->primitive_count);
+				{ // DEBUG
+					uint32_t most = 0;
+					const uint32_t *q = nullptr;
+					if (pb->indices.is_valid()) {
+						q = reinterpret_cast<const uint32_t *>(polygon_buffers.index_pool.write(pb->indices));
+						for (uint32_t i = 0; i < pb->primitive_count; i++) {
+							most = MAX(most, q[i]);
+						}
+					}
+					static int n = 0;
+					if (n++ % 20 == 0 || most >= pb->vertex_count) {
+						print_line("DBG polygon pooled", pb->indices.is_valid(), "format", pb->format, "vertices", pb->vertex_count, "at", pb->vertices.offset, "indices", pb->primitive_count, "at", pb->indices.offset, "most", most);
+					}
+				}
 			}
 
 			RD::get_singleton()->draw_list_draw(p_draw_list, pb->index_buffer.is_valid());

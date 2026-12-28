@@ -24,12 +24,15 @@ A=MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS
 API="METAL_DEVICE_WRAPPER_TYPE=1 MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog MTL_DEBUG_LAYER_WARNING_MODE=nslog"
 GPU="$API MTL_SHADER_VALIDATION=1 MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1"
 S=sphere_n8_shadow_box_sky
-mkdir "$OUT/msl"
-for a in 1 0; do
-	run plain-arg$a $S $A=$a MVK_CONFIG_SHADER_DUMP_DIR="$W/dump$a"
-	mkdir -p "$OUT/msl/$a"; for f in $(grep -rlE "cluster_vertices|visible_clusters|Gathered" "$W/dump$a" 2>/dev/null | head -20); do cp "$f" "$OUT/msl/$a/"; done
-	run api-arg$a $S $A=$a $API
-	run shader-arg$a $S $A=$a $GPU
-	run shader-box-arg$a shadow_box $A=$a $GPU # no clusters: what the checks say without them
-done
+if [ "$(uname -m)" = arm64 ]; then
+	run read $S $A=1 $GPU DBG_READ=1
+	run watch $S $A=1 $GPU
+	run noheap $S $A=1 $GPU MVK_CONFIG_USE_MTLHEAP=0
+	run readplain $S $A=1 DBG_READ=1
+	printf '[rendering]\n2d/batching/shared_polygon_buffers=false\n' >> "$W/p/project.godot"
+	run own $S $A=1 $GPU
+else
+	run readplain $S $A=0 DBG_READ=1
+	run plain $S $A=0
+fi
 exit 0

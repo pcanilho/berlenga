@@ -2984,6 +2984,7 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 #endif
 	}
 
+	print_line(vformat("DBG new buffer %x usage %x size %d memory %x at %d", (uint64_t)vk_buffer, uint64_t(p_usage), original_size, (uint64_t)alloc_info.deviceMemory, (uint64_t)alloc_info.offset));
 	return BufferID(buf_info);
 }
 
@@ -3032,6 +3033,7 @@ void RenderingDeviceDriverVulkan::buffer_free(BufferID p_buffer) {
 		VersatileResource::free(resources_allocator, buf_info);
 		return;
 	}
+	print_line(vformat("DBG gone buffer %x", (uint64_t)buf_info->vk_buffer));
 	if (buf_info->vk_view) {
 		vkDestroyBufferView(vk_device, buf_info->vk_view, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_BUFFER_VIEW));
 	}
@@ -7417,6 +7419,10 @@ void RenderingDeviceDriverVulkan::command_render_bind_vertex_buffers(CommandBuff
 void RenderingDeviceDriverVulkan::command_render_bind_index_buffer(CommandBufferID p_cmd_buffer, BufferID p_buffer, IndexBufferFormat p_format, uint64_t p_offset) {
 	const CommandBufferInfo *command_buffer = (const CommandBufferInfo *)p_cmd_buffer.id;
 	const BufferInfo *buf_info = (const BufferInfo *)p_buffer.id;
+	static SafeNumeric<uint32_t> dbg_binds;
+	if (p_format != INDEX_BUFFER_FORMAT_UINT16 && dbg_binds.increment() < 400) {
+		print_line(vformat("DBG bind indices32 %x at %d + %d", (uint64_t)buf_info->vk_buffer, buf_info->offset, p_offset));
+	}
 	vkCmdBindIndexBuffer(command_buffer->vk_command_buffer, buf_info->vk_buffer, buf_info->offset + p_offset, p_format == INDEX_BUFFER_FORMAT_UINT16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
 }
 

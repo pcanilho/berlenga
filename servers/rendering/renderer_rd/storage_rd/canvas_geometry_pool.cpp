@@ -18,6 +18,8 @@
 
 #include "canvas_geometry_pool.h"
 
+#include "core/os/os.h"
+
 void CanvasGeometryPool::initialize(uint32_t p_page_bytes, bool p_indices) {
 	finalize();
 	page_bytes = p_page_bytes;
@@ -136,6 +138,28 @@ void CanvasGeometryPool::flush() {
 			ranges.push_back({ span.from, span.to - span.from, page.memory.ptr() + span.from });
 		}
 		RD::get_singleton()->buffer_update_ranges(page.buffer, ranges);
+		static const bool dbg_read = OS::get_singleton()->has_environment("DBG_READ");
+		if (dbg_read) { // DEBUG
+			static HashMap<uint64_t, LocalVector<uint8_t>> ever;
+			LocalVector<uint8_t> &e = ever[page.buffer.get_id()];
+			if (e.is_empty()) {
+				e.resize_initialized(page.memory.size());
+			}
+			for (const Span &span : page.written) {
+				memset(e.ptr() + span.from, 1, span.to - span.from);
+			}
+			Vector<uint8_t> back = RD::get_singleton()->buffer_get_data(page.buffer);
+			uint32_t bad = 0, first = 0;
+			for (uint32_t i = 0; i < e.size(); i++) {
+				if (e[i] && back[i] != page.memory[i]) {
+					first = bad++ ? first : i;
+				}
+			}
+			static int n = 0;
+			if (bad || n++ % 50 == 0) {
+				print_line("DBG page", indices ? "indices" : "vertices", "written", page.written.size(), "bad", bad, "first", first);
+			}
+		}
 		page.written.clear();
 	}
 }
