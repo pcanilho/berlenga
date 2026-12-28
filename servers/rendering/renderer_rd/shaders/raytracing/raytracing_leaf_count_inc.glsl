@@ -36,6 +36,7 @@
 #define RT_LEAF_COUNT_SKY_RAYS_CAMERA 30u // Rays to the sky from the camera's hits.
 #define RT_LEAF_COUNT_SKY_SHARE_OUT 31u // Rays to the sky not traced (sky_ray_by_share).
 #define RT_LEAF_COUNT_SKY_NEED_OUT 32u // Hits that left the sky to their bounce (sky_light_sampling_by_need).
+#define RT_LEAF_COUNT_SUN_CLEAR 36u // Sun rays of light scattered in the air left out: nothing stands above the point (sun_clearance_map).
 
 #ifdef RT_LEAF_COUNT
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {

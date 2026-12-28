@@ -398,6 +398,13 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 #define RT_PARAM_DLSS_RR_CURVED_MIRRORS 126 // 1: specular motion and surface replacement follow mirror curvature
 #define RT_PARAM_SHADOW_ROULETTE 127 // shadow_transmittance_roulette: light share below which shadow rays play roulette (0 = off)
 #define RT_PARAM_BOUNCE_RATE 128 // bounce_ray_rate: share of the samples that light what their first bounce hits, in 64ths
+#define RT_PARAM_SUN_CLEARANCE_MAP 129 // sun_clearance_map (RTSunClearance): bindless index, 0 none
+#define RT_PARAM_SUN_CLEARANCE_SLOPE_X 130 // the first directional light's x / y and z / y
+#define RT_PARAM_SUN_CLEARANCE_SLOPE_Z 131
+#define RT_PARAM_SUN_CLEARANCE_CORNER_X 132 // the map's corner, slid along the light to height 0
+#define RT_PARAM_SUN_CLEARANCE_CORNER_Z 133
+#define RT_PARAM_SUN_CLEARANCE_INV_CELL 134
+#define RT_PARAM_SUN_CLEARANCE_TOP 135 // above it nothing in the scene casts a shadow
 #define RT_VIS_MIRROR_GUIDES 31
 
 // ============================================================================

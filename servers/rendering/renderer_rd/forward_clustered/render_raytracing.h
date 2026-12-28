@@ -46,6 +46,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_debug.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_plan.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_scheduler.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_sun_clearance.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_tet_cage.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_validation.h" // IWYU pragma: keep. Class layout depends on RT_VALIDATION_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/raytracing/capture_bounds.glsl.gen.h"
@@ -1980,6 +1981,10 @@ struct RTViewportState {
 	// The first directional light with a shadow, for BERLENGA_PT_RAY_COST (render_raytracing_ray_cost.h).
 	Vector3 first_sun_direction; // towards it, zero without one
 	float first_sun_radius = 0.0f; // radians
+	bool sun_clearance_wanted = false; // rendering/pathtracing/sun_clearance_map: the haze's sun rays ask it this frame.
+	LocalVector<AABB> shadow_caster_boxes; // World boxes of this frame's instances (empty: casts none), with it wanted.
+	RTSunClearance sun_clearance;
+	RID sun_clearance_texture;
 	uint8_t first_sun_mask = 0;
 	bool rt_origin_valid = false;
 	Vector3 build_eye; // The camera of the last TLAS build (RTTlasBuilder::_expect_after_cut()).
@@ -3326,6 +3331,7 @@ private:
 	void _update_trace_origin(RTViewportState *p_state, const RenderDataRD *p_render_data);
 	void _update_cull_band(RTViewportState *p_state, const RenderDataRD *p_render_data);
 	void _update_tiny_cull(RTViewportState *p_state, const RenderDataRD *p_render_data);
+	void _update_sun_clearance(RTViewportState *p_state, const Vector3 &p_eye, float p_reach, float *r_params);
 	void _apply_tiny_far_cull(RTViewportState *p_state, RTPersistentInstances *p_persistent);
 
 	// Persistent instance slots (render_raytracing_persistent.h).

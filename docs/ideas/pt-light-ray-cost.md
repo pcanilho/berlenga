@@ -350,4 +350,30 @@ not counted as held. Paths that train the radiance cache, ORCA's first pass and 
 - Not timed on a graphics card.
 - Tried and left out: folding the lamps' code out of `rt_volume_direct()` in scenes without lamps. Fewer instructions
   (27,226 to 25,876), but 250 registers instead of 187 on RADV.
-- Next: the open sky's rays. The sky is drawn after the trace, so its light isn't known when the share is taken.
+- The open sky's rays: next section.
+
+## Above everything: the haze's rays that can't hit (28 Dec 2026)
+
+On the RTX 4090 the sun's light in the haze costs 1.75 ms of the bamboo meadow's 9.4 ms trace (28 Dec, 1920x1080, haze lit
+against not, in turn). After the share above, most rays left belong to the open sky: they are lit up to 1.5 km away, so nearly all start
+hundreds of metres above the last bamboo. They can only find the sun.
+
+What others do:
+
+- [Real-Time Volumetric Shadows using 1D Min-Max Mipmaps](https://dspace.mit.edu/entities/publication/bce6beb1-7e68-47b1-a90a-0742fe0bca26)
+  (Chen, Baran, Durand and Jarosz 2011) lights fog with the smallest and largest depth of whole pieces of a shadow map: a
+  stretch on the light's side of every occluder there is lit without a test of its own. This is that bound, without the
+  shadow map: the highest occluder a cell, from the objects' boxes.
+- [Smolder](https://advances.realtimerendering.com/s2026/content/AlexanderMueller_Smolder_Siggraph26.pdf) (007 First Light,
+  SIGGRAPH 2026) keeps a very coarse shadow map of the whole 4 km level beside the cascades, and drops the lights that reach no
+  volume before any ray marching. It says nothing about sun rays that cannot hit.
+- Chance (the share above) would be noise here: the sky behind is clean, and these rays carry up to a fifth of the pixel's light.
+
+Built: `rendering/pathtracing/sun_clearance_map` (on, followed at run time), `RTSunClearance`. A 128 by 128 height map, slid
+along the sun's direction: a point and everything between it and the sun share one cell, which holds the highest top of any
+shadow caster's box there. Above it the ray is left out; simulated gas is still asked. Boxes grow by the sun's angular width and by 2 m for what sways past its bounds; outside the
+map the highest top of the scene decides. Every directional light can use that highest top, the map is the first one's.
+The processor makes it from the instances' boxes while it checks them for the acceleration structure anyway, and it is sent only when it changes.
+
+- `docs/bench/haze_ray --share=off`, map on against off: 33,279 of 146,391 haze rays gone, all pixels the same to the bit.
+- Unit test: 240,000 points under four sun heights and three sun sizes, none called clear that a box shades.
