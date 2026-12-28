@@ -10,6 +10,7 @@
 #   --sun            the sun turns
 #   --taa, --fsr2    with temporal antialiasing, or FSR 2 at 0.67
 #   --night          lamps only
+#   --no-ao          no ambient occlusion: nothing reads the depth prepass's normals, so it does not write them
 #   --changes        still boxes whose shadow changes through their material, mesh or a global parameter, one every 8
 #                    frames from frame 110 on (kept shadow layers hold them by then), beside some TIME animates
 #                    (two shrink as the camera nears, and the camera steps forward last)
@@ -26,6 +27,11 @@
 #                    (never culled) in front, one large patch behind (--blades=small: without it)
 #   --lifted         balls behind a wall that their shader lifts above it, with the room declared by their node
 #   --cases          a wall of dense balls instead, each with a material or a mesh a speed-up could get wrong
+#   --costly-ground  the ground's fragment() works for long wherever IN_DEPTH_ONLY_PASS is false, as layered terrain does: a
+#                    depth prepass that costs like the colour pass ran it for nothing (--gpu-profile shows both)
+#   --levels         MultiMeshes of meshes with levels of detail and a shadow mesh, their copies from near to far, so that
+#                    many levels are drawn at once (the default scene draws little but the finest)
+#   --shared         one material on a single mesh and on MultiMeshes with and without colours and custom data
 #   --displaced      tiles raised by a texture with mipmaps read in vertex(), single meshes and a MultiMesh
 extends Node3D
 
@@ -51,7 +57,7 @@ func _ready() -> void:
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.4
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.ssao_enabled = true
+	env.ssao_enabled = not _args.has("no-ao")
 	var world := WorldEnvironment.new()
 	world.environment = env
 	add_child(world)
@@ -83,6 +89,10 @@ func _ready() -> void:
 		_cases()
 	elif _args.has("displaced"):
 		_displaced()
+	elif _args.has("levels"):
+		_levels()
+	elif _args.has("shared"):
+		_shared()
 	elif _args.has("changes"):
 		# What TIME animates may wait for its cascade's turn: not what this looks at.
 		ProjectSettings.set_setting("rendering/lights_and_shadows/directional_shadow/swaying_casters_kept_from", 3)
@@ -186,7 +196,20 @@ func _scatter(mesh: Mesh, m: Material, count: int, radius: float, seed_value: in
 func _scene() -> void:
 	var ground := _material(Color.WHITE)
 	ground.vertex_color_use_as_albedo = true
-	_add(_ground(), ground, Vector3.ZERO)
+	var costly := _shader("""
+void fragment() {
+	ALBEDO = COLOR.rgb;
+	if (!IN_DEPTH_ONLY_PASS) {
+		vec3 n = NORMAL;
+		for (int i = 0; i < 4000; i++) {
+			n = normalize(n + 0.01 * sin(n.yzx * 9.0 + UV.xyx));
+		}
+		ALBEDO *= 0.9 + 0.1 * n.x;
+		NORMAL = normalize(mix(NORMAL, n, 0.05));
+	}
+}
+""") if _args.has("costly-ground") else null
+	_add(_ground(), costly if costly else ground, Vector3.ZERO)
 
 	var rock := SphereMesh.new()
 	rock.radial_segments = 64
@@ -404,6 +427,104 @@ void fragment() { ALBEDO = tint * (0.5 + 0.5 * height_at(UV * 4.0)); }""")
 	tiles.material_override = raised
 	tiles.extra_cull_margin = 1.0
 	add_child(tiles)
+
+
+# Every level of a mesh, with a shadow mesh as the importer makes it: the positions alone, welded, with the same levels.
+func _with_levels(arrays: Array) -> Mesh:
+	var im := ImporterMesh.new()
+	im.add_surface(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	im.generate_lods(60.0, 60.0, [])
+	var welded := {}
+	var positions := PackedVector3Array()
+	var to := PackedInt32Array()
+	for p: Vector3 in im.get_surface_arrays(0)[Mesh.ARRAY_VERTEX]:
+		if not welded.has(p):
+			welded[p] = positions.size()
+			positions.append(p)
+		to.append(welded[p])
+	var weld := func(indices: PackedInt32Array) -> PackedInt32Array:
+		for i in indices.size():
+			indices[i] = to[indices[i]]
+		return indices
+	var shadow_arrays := []
+	shadow_arrays.resize(Mesh.ARRAY_MAX)
+	shadow_arrays[Mesh.ARRAY_VERTEX] = positions
+	shadow_arrays[Mesh.ARRAY_INDEX] = weld.call(im.get_surface_arrays(0)[Mesh.ARRAY_INDEX])
+	var levels := {}
+	for i in im.get_surface_lod_count(0):
+		levels[im.get_surface_lod_size(0, i)] = weld.call(im.get_surface_lod_indices(0, i))
+	var mesh: ArrayMesh = im.get_mesh()
+	mesh.shadow_mesh = ArrayMesh.new()
+	mesh.shadow_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, shadow_arrays, [], levels)
+	return mesh
+
+
+func _levels() -> void:
+	var ground := PlaneMesh.new()
+	ground.size = Vector2(400, 400)
+	_add(ground, _material(Color(0.6, 0.6, 0.6)), Vector3.ZERO)
+	var torus := TorusMesh.new()
+	torus.rings = 48
+	torus.ring_segments = 24
+	# Over 65,536 vertices, so 32-bit indices; its shadow mesh has fewer.
+	var ball := SphereMesh.new()
+	ball.radial_segments = 256
+	ball.rings = 255
+	var knobbly := ball.get_mesh_arrays()
+	var vertices: PackedVector3Array = knobbly[Mesh.ARRAY_VERTEX]
+	for i in vertices.size():
+		var v := vertices[i]
+		vertices[i] = v * (1.0 + 0.35 * sin(v.x * 9.0) * sin(v.y * 11.0) * sin(v.z * 8.0))
+	knobbly[Mesh.ARRAY_VERTEX] = vertices
+	var swaying := _shader("""render_mode cull_disabled;
+void vertex() { VERTEX.x += 0.2 * sin(TIME * 3.0 + NODE_POSITION_WORLD.x) * VERTEX.y; }
+void fragment() { ALBEDO = vec3(0.2, 0.6, 0.3); if (fract(UV.x * 24.0) < 0.3) { discard; } }""")
+	var rings := _with_levels(torus.get_mesh_arrays())
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	for kind: Array in [[rings, _material(Color(0.8, 0.3, 0.2)), 500], [_with_levels(knobbly), _material(Color(0.8, 0.8, 0.8)), 40], [rings, swaying, 500]]:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = kind[0]
+		mm.instance_count = kind[2]
+		for i in mm.instance_count:
+			var far := pow(rng.randf(), 1.6) * 110.0 + 3.0
+			var turn := Basis.from_euler(Vector3(rng.randf() * TAU, rng.randf() * TAU, 0)) * rng.randf_range(0.5, 1.1)
+			mm.set_instance_transform(i, Transform3D(turn, Vector3(rng.randf_range(-0.6, 0.6) * far, 0.9, -far)))
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = kind[1]
+		add_child(mmi)
+
+
+func _shared() -> void:
+	var one := _shader("""varying vec3 own;
+void vertex() { own = INSTANCE_CUSTOM.rgb; }
+void fragment() { ALBEDO = 0.6 * COLOR.rgb + 0.4 * own; }""")
+	var ground := PlaneMesh.new()
+	ground.size = Vector2(30, 30)
+	_add(ground, one, Vector3.ZERO)
+	var ball := SphereMesh.new()
+	ball.radial_segments = 24
+	ball.rings = 12
+	_add(ball, one, Vector3(0, 0.5, 2.5))
+	for row in 4:
+		var many := MultiMesh.new()
+		many.transform_format = MultiMesh.TRANSFORM_3D
+		many.use_colors = row % 2 == 1
+		many.use_custom_data = row >= 2
+		many.mesh = ball
+		many.instance_count = 7
+		for i in 7:
+			many.set_instance_transform(i, Transform3D(Basis(), Vector3(1.3 * (i - 3), 0.5, 1.0 - 1.6 * row)))
+			if many.use_colors:
+				many.set_instance_color(i, Color.from_hsv(i / 7.0, 0.7, 1.0))
+			if many.use_custom_data:
+				many.set_instance_custom_data(i, Color.from_hsv(0.5 + i / 14.0, 1.0, 1.0))
+		var balls := MultiMeshInstance3D.new()
+		balls.multimesh = many
+		balls.material_override = one
+		add_child(balls)
 
 
 func _shader(code: String) -> ShaderMaterial:
@@ -655,12 +776,20 @@ func _place() -> void:
 		_cam.position = Vector3(0, 4, 5)
 		_cam.rotation_degrees = Vector3(-42, 0, 0)
 		return
+	if _args.has("shared"):
+		_cam.position = Vector3(0.02 * _frame, 3.0, 7)
+		_cam.rotation_degrees = Vector3(-22, 0, 0)
+		return
 	if _args.has("displaced"):
 		_cam.position = Vector3(0.07 * _frame, 2.6, 6)
 		_cam.rotation_degrees = Vector3(-16, 0, 0)
 		return
 	if _args.has("lifted"):
 		_cam.position = Vector3(0, 1, 6)
+		return
+	if _args.has("levels"):
+		_cam.position = Vector3(0, 3.5, 2.0 - 0.25 * _frame)
+		_cam.rotation = Vector3(-0.12, 0.004 * _frame, 0)
 		return
 	var t := 0.0 if _args.has("still") else _frame / 30.0
 	if _args.has("cases"):
@@ -686,12 +815,14 @@ func _process(_delta: float) -> void:
 		return
 	_frame += 1
 	_place()
+	RenderingServer.get_perf_feature_counters() # asks for the counts the GPU keeps, printed at the end
 	if _frame in _shots:
 		var f := _frame
 		await RenderingServer.frame_post_draw
 		var image := get_viewport().get_texture().get_image()
 		image.save_png("%s_%d.png" % [_args.get("out", "user://switch"), f])
 		if f == _shots[-1]:
+			print("FEATURES ", RenderingServer.get_perf_feature_counters())
 			if _args.has("edges"):
 				print("RASTER_SWITCHES edge step ", _edge_step(image), " at ", image.get_size())
 				if _edge_step(image) > 0.05:

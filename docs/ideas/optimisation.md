@@ -491,6 +491,14 @@ Stage 2 adds four more bits on the same rules (bits 14 to 17): `RT_FLAG_SCENE_NO
 (BaseMaterial3D Hair, its mask, melanin and strand frame; a custom shader's `HAIR` keeps the fibre lobe). The
 Nsight trace backs the method: occupancy is set by the register file (76% allocated, 14 to 15 of 48 warps).
 
+Since 24 Dec mud shares `_NO_MOVING_WET`, as both are on what moves, and bit 14 is `RT_FLAG_SCENE_NO_BLENDED_LAYERS`
+(`rendering/pathtracing/blended_layer_elision`): no traced instance had a blended surface for five minutes. It is not a
+material's bit but what the acceleration structure held (`rt_blended_instances` in `PERF_FEATURES`), so a blended surface
+that comes into such a scene is traced from its second frame, as gas is. RADV, offline, the meadow's flags with Ray
+Reconstruction: the ray generation shader goes from 46,200 to 33,700 instructions, 266 to 256 registers and 2,900 to 2,100
+memory reads (its walk through the layers keeps two whole path states across the trace), the lighting step from 21,900 to
+about 20,600 and 197 to 185 registers. The meadow holds none.
+
 Not elided: wetness itself (rain is on in most scenes), subsurface, clear coat and the base specular's own
 normal (`SPECULAR_NORMAL`, which custom shaders can write). Each is a candidate once the PC trace shows its cost.
 
@@ -641,6 +649,14 @@ stub or a relief provider without a key turns the cache off for that query. A te
 since stones sample the ground everywhere. Proof: the obstacles' hash (1,167,958 stones) and the rest of the scene's
 log match cold and warm; 129 s to 0.5 s. The warm run builds fewer shape libraries during setup (only those the
 drawn cells ask for), which only saves time and memory.
+
+The ground's part of that key (24 Dec 2026): `get_obstacles` made the key anew at every call that found a square it did
+not hold yet, on foot from the plants each time new ground comes into reach, and went through the whole result twice for
+it (its own key, and Landscape3D's relief state). The result only changes in `generate()`, `apply_touch_ups()`, the hole
+calls and `clear_result()`, so `TerrainGenerator3D::get_result_key()` goes through it once after each of those and
+keeps the name. The rock cells, the cliff kit and the landscape's height pages use it. Their pieces are stored under new
+names, so the first launch after this change makes them again. Test: `docs/bench/rocks/ground_key_test.gd`, with
+`BERLENGA_RESULT_KEY_CHECK=1`, which works every asked-for name out anew and reports one that is out of date.
 
 Snow climate (31 s): not cached. Its bake reads the fire, frozen ground, obstacle lee and salt contracts at every
 step, so a sound key would need every one of those systems' state.
@@ -818,3 +834,23 @@ sites of each callee's size); the remedy is one call site per heavy function.
 - Cost (trees.md 5br, 3 Dec): stand-grown broadleaf crowns under their measured leaf area now carry up to 2.5x the
   leaves: leaf triangles of a stand alder 59k to 102k, birch 130k to 343k, poplar 171k to 406k in the near mesh;
   far LODs thin by their own error, so the far cost grows less. Check on the PC with the woodland hero view.
+
+## No walks of the scene for lights and waters (24 Dec 2026)
+
+A `perf` record of the main thread on foot in the valley (cloud, 24 Dec) gave about 13% of its time to
+`Node::find_children`: string compares over every node of the scene. The waters looked for lights that way every 15
+frames, the rain for waters, boats and grass fields three times every 10 seconds; the bubbles, the pollen, the grass
+field and the terrain had one each. The cost comes in single long frames, and grows with the scene, not with what is
+looked for.
+
+Other engines warn against the same thing (Unreal's "Get All Actors Of Class": not every frame; Unity's
+`Object.FindObjectsOfType`: slow, keep a list): the objects register themselves. Godot's form of that is the node group, and
+`_vegetation_fields` was one already. Now also `_lights_3d`, `_water_bodies`, `_buoyancy_3d`, `_boats_3d` and
+`_grass_fields`: a node joins as it is made or enters the tree, the group is not saved with a scene, and the tree keeps
+its order, so the first light found is the same one as before.
+
+New code that looks for nodes of a type during play uses a group. `find_children` is for tools and loading.
+
+Test: `docs/bench/water_surface/lookup_test.gd` compares the groups with a walk of the scene through adding, removing,
+moving, duplicating and loading, then times a water in a scene of 60,000 more nodes (long frames 20 ms before, 7 after,
+the same as without them).

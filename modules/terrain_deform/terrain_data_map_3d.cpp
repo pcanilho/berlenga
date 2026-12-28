@@ -770,9 +770,12 @@ void TerrainDataMap3D::_bake_compute(void *p_work) {
 void TerrainDataMap3D::_bake_apply(void *p_work) {
 	BakeWork *work = static_cast<BakeWork *>(p_work);
 	const int n = work->n;
+	// The old arrays go here: workers that still read them have to be done.
+	emit_signal(SNAME("bake_applying"));
 	for (int c = 0; c < CHANNEL_MAX; c++) {
 		channels[c] = std::move(work->ch[c]);
 	}
+	bake_count++;
 	baked_geology = work->geology;
 	baked_resolution = n;
 	baked_origin = work->rect.position;
@@ -781,8 +784,8 @@ void TerrainDataMap3D::_bake_apply(void *p_work) {
 	const Vector<uint8_t> d1 = work->d1;
 	const uint64_t t0 = work->t0;
 	memdelete(work);
-	data_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d0);
-	water_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d1);
+	const Ref<Image> data_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d0);
+	const Ref<Image> water_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d1);
 	if (data_texture.is_valid() && data_texture->get_width() == n) {
 		data_texture->update(data_image);
 		water_texture->update(water_image);
@@ -1035,6 +1038,7 @@ Error TerrainDataMap3D::bake_climate() {
 	climate_sx.resize(sx.size());
 	memcpy(climate_sx.ptr(), sx.data(), sx.size() * sizeof(float));
 
+	bake_count++;
 	climate_resolution = n;
 	climate_origin = rect.position;
 	climate_cell = cell;
@@ -1049,7 +1053,7 @@ Error TerrainDataMap3D::bake_climate() {
 		px[i * 4 + 2] = climate[CLIMATE_SHORTWAVE][i] * 0.001f;
 		px[i * 4 + 3] = snow[i];
 	}
-	climate_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d);
+	Ref<Image> climate_image = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, d);
 	climate_image->convert(Image::FORMAT_RGBAH);
 	if (climate_texture.is_valid() && climate_texture->get_width() == n) {
 		climate_texture->update(climate_image);
@@ -1327,6 +1331,7 @@ void TerrainDataMap3D::_bind_methods() {
 
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "climate_recipe", PROPERTY_HINT_RESOURCE_TYPE, "ClimateRecipe"), "set_climate_recipe", "get_climate_recipe");
 
+	ADD_SIGNAL(MethodInfo("bake_applying"));
 	ADD_SIGNAL(MethodInfo("baked"));
 	ADD_SIGNAL(MethodInfo("climate_baked"));
 

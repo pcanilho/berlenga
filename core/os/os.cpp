@@ -389,6 +389,10 @@ Error OS::shell_open(const String &p_uri) {
 	return ERR_UNAVAILABLE;
 }
 
+Error OS::shell_share_file(const String &p_path) {
+	return ERR_UNAVAILABLE;
+}
+
 Error OS::shell_show_in_file_manager(String p_path, bool p_open_folder) {
 	p_path = p_path.trim_prefix("file://");
 

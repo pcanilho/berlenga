@@ -233,12 +233,9 @@ void EditorLog::_meta_clicked(const String &p_meta) {
 
 		if (!FileAccess::exists(path)) {
 			// The file does not exist. Try on GitHub instead.
-			String branch = "master";
-			if (str_compare(GODOT_VERSION_BUILD, "official") == 0) {
-				// In official builds it's safe to use specific commit hash, so the line number is more accurate.
-				branch = GODOT_VERSION_HASH;
-			}
-			OS::get_singleton()->shell_open(vformat("https://github.com/godotengine/godot/blob/%s/%s#L%d", branch, path, line + 1));
+			// The commit the engine was built from keeps the line number right. Without one, use the main branch.
+			const String branch = String(GODOT_VERSION_HASH).is_empty() ? String("main") : String(GODOT_VERSION_HASH);
+			OS::get_singleton()->shell_open(vformat("https://github.com/pcanilho/berlenga/blob/%s/%s#L%d", branch, path, line + 1));
 			return;
 		}
 

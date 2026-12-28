@@ -8,6 +8,10 @@ Import("env_modules")
 
 env_terrain_deform = env_modules.Clone()
 
+# The world cache packs and unpacks its pieces as streams, which core/io/compression.h does not offer.
+if env["builtin_zstd"]:
+    env_terrain_deform.Prepend(CPPPATH=["#thirdparty/zstd"])
+
 # The virtual texture compresses its pages with betsy's shaders (modules/betsy). That module builds them only into
 # the editor (or with betsy_export_templates); otherwise this module generates their headers itself.
 if not (env.get("module_betsy_enabled", True) and (env.editor_build or env.get("betsy_export_templates", False))):

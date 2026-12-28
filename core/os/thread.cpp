@@ -36,6 +36,7 @@
 
 #ifdef THREADS_ENABLED
 #include "core/object/script_language.h"
+#include "core/os/memory.h"
 
 SafeNumeric<uint64_t> Thread::id_counter(1); // The first value after .increment() is 2, hence by default the main thread ID should be 1.
 thread_local Thread::ID Thread::caller_id = Thread::id_counter.increment();
@@ -69,10 +70,41 @@ void Thread::callback(ID p_caller_id, const Settings &p_settings, Callback p_cal
 	}
 }
 
+#ifdef THREAD_PTHREAD_ENABLED
+// Worker threads make the pipelines, and a graphics driver's compiler may call itself once per step of a long shader:
+// Android's 1 MiB overflows where a desktop's threads have 8. Only the pages a thread touches take memory.
+static constexpr size_t THREAD_STACK_SIZE = sizeof(void *) == 8 ? 8 * 1024 * 1024 : 2 * 1024 * 1024;
+
+struct Thread::PthreadStart {
+	ID id;
+	Settings settings;
+	Callback callback;
+	void *userdata;
+};
+
+void *Thread::_pthread_main(void *p_start) {
+	const PthreadStart start = *static_cast<PthreadStart *>(p_start);
+	memdelete(static_cast<PthreadStart *>(p_start));
+	callback(start.id, start.settings, start.callback, start.userdata);
+	return nullptr;
+}
+#endif
+
 Thread::ID Thread::start(Thread::Callback p_callback, void *p_user, const Settings &p_settings) {
 	ERR_FAIL_COND_V_MSG(id != UNASSIGNED_ID, UNASSIGNED_ID, "A Thread object has been re-started without wait_to_finish() having been called on it.");
 	id = id_counter.increment();
+#ifdef THREAD_PTHREAD_ENABLED
+	PthreadStart *start = memnew(PthreadStart);
+	*start = { id, p_settings, p_callback, p_user };
+	pthread_attr_t attributes;
+	pthread_attr_init(&attributes);
+	pthread_attr_setstacksize(&attributes, THREAD_STACK_SIZE);
+	const int error = pthread_create(&thread, &attributes, &Thread::_pthread_main, start);
+	pthread_attr_destroy(&attributes);
+	CRASH_COND_MSG(error != 0, "Couldn't create a thread."); // As std::thread, which throws.
+#else
 	thread = THREADING_NAMESPACE::thread(&Thread::callback, id, p_settings, p_callback, p_user);
+#endif
 	return id;
 }
 
@@ -83,8 +115,12 @@ bool Thread::is_started() const {
 void Thread::wait_to_finish() {
 	ERR_FAIL_COND_MSG(id == UNASSIGNED_ID, "Attempt of waiting to finish on a thread that was never started.");
 	ERR_FAIL_COND_MSG(id == get_caller_id(), "Threads can't wait to finish on themselves, another thread must wait.");
+#ifdef THREAD_PTHREAD_ENABLED
+	pthread_join(thread, nullptr);
+#else
 	thread.join();
 	thread = THREADING_NAMESPACE::thread();
+#endif
 	id = UNASSIGNED_ID;
 }
 
@@ -117,7 +153,11 @@ Thread::~Thread() {
 				"A Thread object is being destroyed without its completion having been realized.\n"
 				"Please call wait_to_finish() on it to ensure correct cleanup.");
 #endif
+#ifdef THREAD_PTHREAD_ENABLED
+		pthread_detach(thread);
+#else
 		thread.detach();
+#endif
 	}
 }
 

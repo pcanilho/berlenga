@@ -40,6 +40,8 @@
 #include "core/templates/local_vector.h"
 #include "core/templates/rid.h"
 #include "core/templates/safe_refcount.h"
+#include "core/variant/array.h"
+#include "core/variant/callable.h"
 #include "core/variant/variant.h"
 
 class RenderingDevice;
@@ -160,6 +162,7 @@ public:
 	// flight; args are individually Variant-marshalled (no struct payloads).
 	void rt_compile(Ref<MPMFluidSolverGPU> p_self);
 	void rt_build(Ref<MPMFluidSolverGPU> p_self, PackedByteArray p_params, PackedByteArray p_particles, int p_capacity, int p_node_count, int p_tri_budget, bool p_block_sparse, int p_max_blocks, int p_hash_slots, PackedByteArray p_sdf, int p_diffuse_capacity);
+	void rt_build_last(Ref<MPMFluidSolverGPU> p_self);
 	void rt_step(Ref<MPMFluidSolverGPU> p_self, PackedByteArray p_params, PackedByteArray p_colliders, int p_ncol, int p_pcount, int p_node_count, Vector3i p_grid_dims, int p_substeps, bool p_want_surface, bool p_bench);
 	void rt_emit(Ref<MPMFluidSolverGPU> p_self, PackedByteArray p_blob, int p_head_bytes, int p_first_bytes);
 	void rt_kill(Ref<MPMFluidSolverGPU> p_self, PackedInt32Array p_slots);
@@ -186,9 +189,13 @@ private:
 	int _last_surf_tris = 0; // running estimate used to size the async vert/normal reads
 	void _rt_free_buffers();
 	void _rt_rebuild_uniform_sets();
-	// Compiles PASS_BS_MARCH's shader/pipeline on first real use; see the note in
-	// rt_compile() for why it isn't compiled up front with everything else.
+	// PASS_BS_MARCH compiles on first use: only liquids drawn as a surface mesh run it.
 	bool _ensure_bs_march_pipeline();
+	bool _compile_local(int p_pass);
+	bool _take_passes(uint64_t p_bits, const Callable &p_then);
+	static void _on_render_thread(const Callable &p_call);
+	bool _build_when_compiled = false; // rt_build() was asked for before its passes were ready
+	Array _last_build; // with these arguments
 	// Local path only: sync and pull mm / impulses / surface straight back.
 	void _local_reap();
 };
@@ -244,6 +251,10 @@ public:
 
 	MPMFluidSolver();
 	~MPMFluidSolver();
+
+	// Starts compiling the passes of a liquid's or a granular solver, on worker threads.
+	static void prepare(bool p_granular);
+	static void free_shared();
 
 	// A RenderingDevice is present (independent of whether a particle block has
 	// been seeded or the pipelines have finished compiling).

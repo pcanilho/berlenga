@@ -115,7 +115,7 @@ in the scene.
 - **DLSS Frame Generation** (`rendering/streamline/frame_generation`): generated frames with the UI kept sharp (Windows).
 
 ### Raster
-- **Ray-traced GI tier** (`rendering/raytraced_gi/enabled`, opt-in): ray-traced diffuse bounce and reflections for raster frames.
+- **Ray-traced GI tier** (`rendering/raytraced_gi/enabled`, opt-in): ray-traced diffuse bounce and reflections for raster frames. It can lose the graphics card in large landscapes. Leave it off there; path tracing isn't affected.
 - **Sun shadows** (`directional_shadow/screen_space_shadows`, on by default): screen-space contact shadows; every cascade cached and redrawn only where it changed.
 - **Lamp shadows** (`positional_shadow/single_pass_lamps`): what moves in all lamps' shadows drawn in one pass.
 - **Exposure** (`CameraAttributes`): histogram auto exposure, local exposure, eye adaptation, night vision and natural vignetting.
@@ -154,7 +154,7 @@ in the scene.
 ## Tools and platforms
 - **Editor tools**: generate, sculpt, paint masks, draw rivers, World Map, shot lists; long builds show progress.
 - **Boot splash** (`application/boot_splash/show_progress`): the splash draws while the main scene loads, with progress through warm-up.
-- **Platforms**: editor on Windows and Linux (x86_64, arm64), macOS raster only; export templates for Windows, Linux, Web, Android, macOS and iOS (PhysX on Windows, Linux, Android and iOS; Jolt on Web and macOS).
+- **Platforms**: editor on Windows and Linux (x86_64, arm64), macOS raster only; export templates for Windows, Linux, Web, Android, macOS and iOS (PhysX on Windows, Linux, Android, macOS and iOS; Jolt on the Web).
 - **C++ and Rust** (GDExtension): the fork's API file ships with each release, single and double precision.
 - **Quality levels** (`rendering/quality/level`): Low to Ultra, with a first-run pick.
 - **Phone haptics** (`Haptics`, `HapticPattern`, `.ahap` loader; settings `input_devices/haptics/enabled`, `intensity`, `min_interval_ms`, `low_power_scale`, `debug_log`): presets, transients, continuous events and patterns with intensity and sharpness curves; capability queries and a tier. iOS: Core Haptics and UIKit feedback generators, everything (live parameter changes too). Android, richest first: primitive compositions (API 31+, transients only; sharpness picks the primitive), basic envelopes (API 36, sharpness kept, transients become 2 shortest ramps), amplitude waveforms (sharpness dropped, transients become 12 ms pulses, curves in 20 ms steps), on/off waveforms (strength dropped, 20 ms pulses); attack, decay and release are dropped. Presets below API 33 use View haptic feedback. Web: `navigator.vibrate()` on/off timings. Desktop, editor and headless: silent no-ops. `Input.vibrate_handheld()` keeps its platform calls behind the same switches.

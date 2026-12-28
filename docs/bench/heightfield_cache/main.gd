@@ -7,10 +7,15 @@ extends Node3D
 #     --cache=0|1    the setting (1)
 #     --boxes=N      still boxes (400)
 #     --moving=N     sliding boxes, every second one without a shadow (12)
+#     --copies=N     a MultiMesh of N spheres over 200 m x 200 m, most of them outside the field (0)
+#     --cull=0|1     rendering/gpu_driven/multimesh_culling (1); 0 lands up to a centimetre off on the copies' curves
+#     --single       each copy a node of its own: the reference for the other two
+#     --lods         the copies have levels of detail, which the field takes by its texel: stills then differ by under one
 #     --out=PREFIX   stills PREFIX_FRAME.png (field), one after each change below
 #     --empty        nothing changes and nothing slides: the field is drawn twice in all
 # The run: a sliding box stops, a still one goes, one gets another mesh, the field moves, then changes its resolution.
-# Runs with --cache=0 and 1 must give the same stills, bit for bit. With RD_PIPELINE_STATS=1 "Render Collider
+# Runs with --cache=0 and 1 must give the same stills, bit for bit, and so must runs with --copies and with
+# --copies --single (BERLENGA_MM_CULL_STATS=1 prints the copies kept). With RD_PIPELINE_STATS=1 "Render Collider
 # Heightfield" counts the vertices saved.
 
 const SHOTS := [60, 160, 200, 240, 280, 320]
@@ -27,6 +32,7 @@ func _ready() -> void:
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		args[kv[0]] = kv[1] if kv.size() > 1 else ""
 	ProjectSettings.set_setting("rendering/particles/cache_heightfield_colliders", int(args.get("cache", "1")) != 0)
+	ProjectSettings.set_setting("rendering/gpu_driven/multimesh_culling", int(args.get("cull", "1")) != 0)
 	seed(7)
 	var sphere := SphereMesh.new() # 4,224 triangles each
 	for i in int(args.get("boxes", "400")):
@@ -38,6 +44,8 @@ func _ready() -> void:
 				m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			moving.append(m)
 
+	if args.has("copies"):
+		_copies(int(args["copies"]), sphere)
 	field = GPUParticlesCollisionHeightField3D.new()
 	field.size = Vector3(20, 12, 20)
 	field.resolution = GPUParticlesCollisionHeightField3D.RESOLUTION_512
@@ -77,6 +85,29 @@ func _ready() -> void:
 	cam.look_at_from_position(Vector3(0, 16, 14), Vector3.ZERO)
 	cam.cull_mask = 1
 	cam.current = true
+
+
+func _copies(count: int, sphere: Mesh) -> void:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = sphere
+	if args.has("lods"):
+		var im := ImporterMesh.new()
+		im.add_surface(Mesh.PRIMITIVE_TRIANGLES, sphere.surface_get_arrays(0))
+		im.generate_lods(25, 60, [])
+		mm.mesh = im.get_mesh()
+	mm.instance_count = count
+	for i in count:
+		var side := 9.0 if i % 100 == 0 else 100.0
+		mm.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ONE * randf_range(0.3, 1.0)), Vector3(randf_range(-side, side), randf_range(0, 2), randf_range(-side, side))))
+	if args.has("single"):
+		for i in count:
+			_solid(mm.mesh, Vector3.ZERO).transform = mm.get_instance_transform(i)
+		return
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mm
+	mi.layers = 2
+	add_child(mi)
 
 
 # On a layer the camera does not draw but the field does.

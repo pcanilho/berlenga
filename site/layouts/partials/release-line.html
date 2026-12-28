@@ -1,0 +1,3 @@
+{{- with index hugo.Data "release" }}{{ with .tag_name }}{{ if hasPrefix . "v" }}{{ $v := strings.TrimPrefix "v" . }}{{ $short := replaceRE `^(\d+\.\d+)\..*$` "$1" $v }}
+<p class="h-rel">{{ with site.GetPage (printf "/releases/%s" $short) }}<a href="{{ .RelPermalink }}"><b>Version {{ $short }}</b> What's in the release &rarr;</a>{{ else }}<a href="{{ printf "%s/releases/tag/v%s" site.Params.repo $v }}"><b>Version {{ $short }}</b> Release notes &rarr;</a>{{ end }}</p>
+{{ end }}{{ end }}{{ end -}}

@@ -108,8 +108,10 @@ switching optimizations off for the SPIR-V's float operations hides it
 
 `rt_volume_transmittance()` is now one loop with one way out: no break, continue or return in it, nor in the two lookups it
 calls. The steps, the random numbers and the light are the same: `PhysXWaterMist3D` boxes under a sky and a sun (lavapipe,
-16 samples, 3 bounces) differ in 0 pixels from the old form, and a control without the texture read in 5,040. **Not yet run on the 4090.**
+16 samples, 3 bounces) differ in 0 pixels from the old form, and a control without the texture read in 5,040.
 
-`BERLENGA_PT_GAS_WALK` picks the form for a launch: 0 this one, 1 the old one, 2 the walk before local majorants (which ran
-there), 3 at most 16 steps, 4 no texture read. The last two darken or brighten the gas and are for finding the cause only.
+On the 4090 (24 December) two launches with the new form ran to the end, 768 traces at 43.7 ms and all 22 path traced shots,
+and a launch of the old build between them lost the device. The other forms built to find the cause (`BERLENGA_PT_GAS_WALK`)
+are gone again.
+
 `BERLENGA_PT_DISPATCH_LOG=1` now also prints the traced feature bits, the thin casters' share and whether gas is traced.

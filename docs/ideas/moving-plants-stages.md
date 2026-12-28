@@ -81,7 +81,7 @@ to the back, and phase 2 of the prepass tests it again against this frame's with
 draw is one instance a listed part: the top bit of its first instance says so, and the vertex stage reads the part's own
 index from the list. A command that finds no room draws every part, as before.
 
-- Memory: 260 bytes a workgroup, at most 32,768 of them (2 M parts, 8.5 MB), plus 64 bytes a draw command.
+- Memory: 260 bytes a workgroup, at most 131,072 of them (8 M parts, 34 MB), plus 64 bytes a draw command.
 - Only parts that declare their motion: a tree's or shrub's shoots, whose leaves flutter by at most a third of a leaf.
   They then also lose the margin of a third of the plant's longest side that their records had.
 - Bamboo twigs bend with their culm, by the lean A works out once per plant. A culm is one organ on the plant's own foot,
@@ -93,9 +93,98 @@ index from the list. A command that finds no room draws every part, as before.
   bamboo twigs too.
 - Not built: clusters for lighter plants. Every level from 256 triangles on by clusters, with no room at all for motion (the
   best case), leaves 6.8 M triangles against 7.4 M: 8%, for half as many cluster tests again. What is left mostly shows.
-- Counters: `parts_tested`, `parts_drawn` and `parts_uncut` in `RenderingServer.get_perf_feature_counters()`.
+- Counters: `parts_tested`, `parts_drawn` and `parts_uncut` in `RenderingServer.get_perf_feature_counters()`, and for the
+  shadow maps `shadow_parts` and `shadow_parts_tested`. `parts_uncut` has to be 0 (tools/perf_reach.json).
+
+### The same test in the shadow maps
+
+Setting `rendering/gpu_driven/part_culling_shadows` (on). A shadow view's records were already tested against its planes
+and, in the sun's masked cascades, against where the camera sees anything their shadow can fall on (Bittner et al. 2011,
+[Shadow Caster Culling for Efficient Shadow Mapping](https://www.cg.tuwien.ac.at/research/publications/2011/bittner-2011-scc/);
+Unreal's Virtual Shadow Maps do the same per cluster with a receiver mask, on by default since 5.7). Each part of the
+records kept now takes the same two tests. Parts have one job per cascade, so a part is tested against one view.
+
+- The shadow views' lists take the place of the prepass's, which has drawn by then, so the memory is the same.
+- After the shadow maps the colour pass tests the camera's parts again and leaves the shadow views' commands alone.
+- A cached layer has no mask (it serves later views): there only the planes cut.
+- Checked: 24 shrubs, 3 hazels and 10 bamboos in wind among walls, under a sun and an omni lamp, eight camera places, each
+  drawn off, on and off again with time stopped. On differs from off by at most 5 of 230,400 pixels, off from itself by at
+  most 15, with and without cached cascades. With 180 plants the parts' shadow triangles fell from 13.4 to 8.1 million.
 
 Sources: Epic, [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage) and
 [Dynamic Wind for Nanite Foliage](https://dev.epicgames.com/documentation/unreal-engine/dynamic-wind-for-nanite-foliage-in-unreal-engine)
 (5.9); Karis, [Nanite](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf)
 (SIGGRAPH 2021); [Nanite deep dive](https://trickybitsblog.github.io/2024/04/20/nanite.html) (2024, the 4x4 footprint).
+
+## D for the camera: colour after a compute depth pass
+
+**State (24 Dec).** The colour half is built, with today's hardware depth pass writing the IDs: PR 894, setting
+`rendering/forward_clustered/visibility_resolve_multimesh`, off until the 4090 has timed it, and PR 911 for the shared
+corners. The compute depth pass for the camera comes after as a second source of the same IDs. What changed from the parts
+below is said in each; the details are in [visibility-buffer.md](visibility-buffer.md), phase 3.
+
+The sun's shadow maps draw moving plants in compute ([software-raster.md](software-raster.md)). The camera's depth pass can
+take the same code, but its depth no longer matches the hardware's to the bit: about 1 pixel in 15,000 differs. The colour
+pass tests for equal depth, so it needs another way to know which plant shows.
+
+### Counted (24 Dec, meadow, 1280x720, software renderer, `BERLENGA_VIS_STATS=1` and `BERLENGA_MM_CULL_STATS=1`)
+
+| | |
+| --- | --- |
+| Pixels of moving plants | 543 k of 603 k with geometry |
+| Triangles the colour pass draws, GPU-culled copies, visible records only | 4.4 M |
+| Triangles in the depth pass, the same copies | 11.0 M (clusters were still building in this short run) |
+| Shading lanes for each plant pixel | 2.14 |
+
+From these, runs of `vertex()` for the plants' colour (an estimate: 1.74 vertices a triangle, counted earlier):
+
+| Way | `vertex()` runs | `fragment()` lanes |
+| --- | --- | --- |
+| Today: draw the visible records again | 7.7 M | 1.16 M |
+| Visibility resolve as built: each lane poses all three corners | 3.5 M | 1.16 M |
+| Resolve, corners shared in the quad: lanes 0 to 2 pose one each | 0.9 M (1.2 M as built: the fourth lane's run is idle) | 1.16 M |
+
+The most any of this can save is the opaque pass: 2.9 ms on the 4090 (A34, 1920x1080), plants and all else together. The
+depth pass is 15.3 ms there, so that comes first and the colour must only not get in its way.
+
+### Ways to colour what compute drew
+
+| Way | Gain | Cost |
+| --- | --- | --- |
+| Shade from the record: the depth word carries an ID, a resolve poses the triangle and runs the material (Unreal) | exact by construction, about a ninth of the `vertex()` runs | a list of visible clusters, materials compiled for it, MultiMesh in the resolve |
+| Draw the visible records again, depth test not equal but nearer or same, compute depth moved back a little | no new material code | pixels that only compute covers keep no colour and need a repair |
+| Use compute depth for culling only, then a hardware depth pass of the visible records | exact, simple | poses the plants three times |
+
+**Pick: shade from the record.** It is what Unreal does, and the only one with no repair step. The earlier note
+([visibility-buffer.md](visibility-buffer.md)) kept plants out of the resolve because each pixel would run the wind for three
+corners. The count says that is still less than half of what the second draw runs.
+
+### Parts
+
+1. **ID.** 64-bit word: depth above, ID below. 25 bits visible cluster, 7 bits triangle, as Nanite. Each workgroup appends
+   its copies to a list: draw, record, meshlet. 8 bytes an entry; the size is to be counted before it is built.
+   *Built without the list: the ID names the element, the record with its part or cluster, the LOD band and the triangle.*
+2. **Hardware triangles** (too large, or crossing the near plane) are drawn from the posed list, so they write the same ID.
+3. **Resolve.** The one that exists (`visibility_resolve_inc.glsl`) reads the ID's list entry in place of an element, sets the
+   instance the hardware would have given and runs the unchanged vertex stage.
+4. **Shared corners.** All four lanes of a quad shade the same triangle at a time, so three of them pose a corner each and
+   `subgroupQuadBroadcast()` hands the results round. Helper lanes must take part: `VK_KHR_shader_quad_control` (full quads)
+   with `VK_KHR_shader_maximal_reconvergence` promises that. Without them, each lane poses all three, as now. Terrain, which
+   the resolve already draws, gains from this too and can prove it first. *Built without the extension: quad subgroup
+   operations are enough, and each pixel finds its corner by its place in the block.*
+5. **Motion vectors** come from the resolve, both poses there and one pose in the depth pass, as the colour pass does now
+   (step 3i in [gpu-driven-plants.md](gpu-driven-plants.md)).
+6. **Equal depth** goes away for these plants: the resolve tests the ID. The emitted depth serves everything after.
+7. **Left to the hardware**, depth and colour both: discard, alpha, stencil, MSAA, more than one view.
+
+Order: the 64-bit word and the visible list come with the camera's compute depth pass, then 3, 5 and 6 together, then 4.
+A switch for the whole, a counter for the pixels shaded from records, and pictures against the hardware path at 100% crop.
+
+**When.** After a 4090 time with the per-shoot tests and clusters (C1, C2) and the shadow maps' compute pass. If compute does
+not win in the shadow maps, it is not taken to the camera. No GPU time backs this section yet.
+
+Sources: Epic, [Nanite Foliage](https://dev.epicgames.com/documentation/en-us/unreal-engine/nanite-foliage) (5.9) and Nanite GPU
+Driven Materials (GDC 2024); Karis, [Nanite](https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf)
+(SIGGRAPH 2021, the ID's bits); Schuetz and others, CuRast (EGSR 2026); Khronos,
+[VK_KHR_shader_quad_control](https://docs.vulkan.org/features/latest/features/proposals/VK_KHR_shader_quad_control.html).
+Sharing corners across the quad is our own step; no engine was found that documents it.

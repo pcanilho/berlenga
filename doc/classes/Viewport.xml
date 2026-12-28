@@ -481,7 +481,7 @@
 			[b]Note:[/b] Due to memory constraints, occlusion culling is not supported by default in Web export templates. It can be enabled by compiling custom Web export templates with [code]module_raycast_enabled=yes[/code].
 		</member>
 		<member name="use_pathtracing" type="bool" setter="set_use_pathtracing" getter="is_using_pathtracing" default="true">
-			If [code]false[/code], this viewport always rasterizes, even when its [Environment] has [member Environment.pathtracing_enabled] set. Useful for small render-to-texture viewports (in-world screens, periscopes) that share a path-traced [World3D] but should not run their own path-tracing pass.
+			If [code]false[/code], this viewport always rasterizes, even when its [Environment] has [member Environment.pathtracing_enabled] set, and takes no ray-traced GI ([member ProjectSettings.rendering/raytraced_gi/enabled]). Useful for small render-to-texture viewports (in-world screens, periscopes) that share a path-traced [World3D] but should not run their own path-tracing pass.
 		</member>
 		<member name="use_taa" type="bool" setter="set_use_taa" getter="is_using_taa" default="false">
 			Enables temporal antialiasing for this viewport. TAA works by jittering the camera and accumulating the images of the last rendered frames, motion vector rendering is used to account for camera and object motion.

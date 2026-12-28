@@ -3,9 +3,6 @@
 A slot is a stretch of time in which a real graphics card is free for measurements. This page holds what stays true from slot to slot.
 The dated plan is in [GPU-SLOT-NEXT.md](GPU-SLOT-NEXT.md).
 
-The benches' `--go`, `GRASS_CLOCK` and `REALTIME_CLOCK`, and their larger shader cache, come with the integration branch
-`claude/main-batch-6-1798104326`. Until it is on main, the check says on main that the bench does not know `--go`.
-
 ## Before the slot
 
 1. **Finish one build.** One editor, checked, with everything that is to be measured. No build per commit, and no waiting for a newer one with the card idle.
@@ -39,6 +36,7 @@ python tools/run_slot.py slot.json --until 15:30Z --wait --exe main=<editor> --r
 - A log that does not show its switch was on is void, whatever it measured. The same goes for a wrong render size, an `ERROR` line, or a clock that stood still.
   The runner looks for the row's `needs` and for lines that start with `ERROR:`. Lines that are known and harmless go into `errors_ok`. The render size and the clock need a line in `needs`.
 - Give the mean frame, not the median, when a technique works every second frame (far shadows, the sky). The median shows only one kind of frame.
+- A build's first launch compiles its shaders, and draws with slower stand-ins meanwhile. Ask for the benches' `TIMING_SHADERS ready` line in `needs`: without it the raster valley read 34.9 ms instead of 19.1.
 - A speed-up shows three numbers: how many of what it should reach, the milliseconds expected, the milliseconds measured.
 - Reaches its share but gains nothing: off, with the reason. Reaches too little: not done.
 - Judge the distance to a frame-time target without `--gpu-profile`. Its timestamps keep async work from running beside the rest. Use it for the shares of the passes.

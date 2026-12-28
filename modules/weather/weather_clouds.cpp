@@ -213,7 +213,6 @@ struct DetailJob {
 
 Mutex noise_mutex;
 Vector<float> shape_data;
-Vector<float> detail_data;
 Ref<ImageTexture3D> shape_tex;
 Ref<ImageTexture3D> detail_tex;
 
@@ -874,6 +873,111 @@ float type_at(const State &p_state, Vector2 p_xz, float p_reach) {
 	return lake > 0.0f ? MAX(t, 0.75f * lake) : t;
 }
 
+namespace {
+
+// One cell's cloud (cells_at()), all of it that does not depend on the sample. Each cloud's life: its own clock, a cycle
+// each cloud lifetime (State::evolve counts lifetimes) give or take a fifth, offset per cell. Each cycle draws a new cloud
+// from the cell. It grows (wider, then taller as its thermals rise), lives, then dissolves from the edges in: fair-weather
+// cumulus last some 10 to 40 minutes (Plank 1969). Frozen, every cloud is in mid life.
+void draw_cell(const State &p_state, int p_cx, int p_cz, CellCloud &r_cell) {
+	r_cell.age = 0.5f;
+	r_cell.sx = p_cx;
+	r_cell.sz = p_cz;
+	if (p_state.evolve >= 0.0f) {
+		const float ph = p_state.evolve * Math::lerp(0.8f, 1.25f, hash2(p_cx + 911, p_cz - 37)) + hash2(p_cx - 511, p_cz + 263);
+		const float kc = Math::floor(ph);
+		r_cell.age = ph - kc;
+		r_cell.sx = p_cx + 7349 * int(kc);
+		r_cell.sz = p_cz - 3203 * int(kc);
+	}
+	r_cell.draw = hash2(r_cell.sx + 7919, r_cell.sz - 4241);
+}
+
+Vector2 cell_middle(const State &p_state, int p_cx, int p_cz) {
+	return (Vector2(p_cx, p_cz) + Vector2(0.5f, 0.5f)) * p_state.cell_size + p_state.drift;
+}
+
+// How many cells hold a cloud at the cell's middle, for sparse skies.
+float cell_present(const State &p_state, int p_cx, int p_cz) {
+	return float(cover_type_at(p_state, cell_middle(p_state, p_cx, p_cz)).x) * (p_state.evolve >= 0.0f ? 2.9f : 2.2f);
+}
+
+void shape_cell(const State &p_state, int p_cx, int p_cz, CellCloud &r_cell) {
+	const int sx = r_cell.sx;
+	const int sz = r_cell.sz;
+	r_cell.centre = Vector2(float(p_cx) + 0.15f + 0.7f * hash2(sx, sz + 3571), float(p_cz) + 0.15f + 0.7f * hash2(sx - 2713, sz));
+	const float size = Math::pow(hash2(sx + 1237, sz + 9109), 1.8f);
+	r_cell.width = 0.2f + 0.55f * size;
+	r_cell.width_grown = Math::lerp(0.7f, 1.0f, smoothstep(0.0f, 0.2f, r_cell.age));
+}
+
+// The cloud's type read at its middle (wc_cells in the shader): read at each sample, a cloud near a storm or a
+// ridge cumulus took a different height across it, cut into walls and flat slabs where the type fell off.
+// Its base read at its middle too: a ridge cumulus or a storm sets its own base (kilometres over the map's
+// on a high crest), and a cloud straddling that step was sheared into a wall and a slab.
+void raise_cell(const State &p_state, int p_cx, int p_cz, CellCloud &r_cell) {
+	const Vector2 cc = cell_middle(p_state, p_cx, p_cz);
+	r_cell.type = type_at(p_state, cc, 0.0f);
+	r_cell.top = top_height(p_state, r_cell.type);
+	r_cell.base = p_state.storm_count > 0 ? base_at(p_state, cc) : 0.0f; // Without storms the sample's own.
+}
+
+void crown_cell(CellCloud &r_cell) {
+	const int sx = r_cell.sx;
+	const int sz = r_cell.sz;
+	r_cell.height_grown = Math::lerp(0.3f, 1.0f, smoothstep(0.0f, 0.3f, r_cell.age)) * 2.0f;
+	r_cell.height_draw = Math::lerp(0.75f, 1.25f, hash2(sx + 5, sz + 11));
+	r_cell.sag = Math::lerp(0.4f, 1.0f, hash2(sx + 71, sz - 19));
+	r_cell.born = smoothstep(0.0f, 0.08f, r_cell.age);
+	r_cell.gone = 1.2f * smoothstep(0.75f, 1.0f, r_cell.age);
+	for (int b = 0; b < 3; b++) {
+		const float a = float(Math::TAU) * hash2(sx + 31 * b, sz + 577);
+		r_cell.bubble_dir[b] = Vector2(Math::cos(a), Math::sin(a));
+		r_cell.bubble_off[b] = 0.3f * hash2(sx - 97 * b, sz + 1499);
+		r_cell.bubble_width[b] = 0.45f + 0.15f * hash2(sx + 401 * b, sz - 733);
+		r_cell.bubble_height[b] = Math::lerp(0.5f, 0.75f, hash2(sx - 61 * b, sz - 3331));
+	}
+}
+
+bool cells_vary(const State &p_state) {
+	return p_state.storm_count > 0 || p_state.lake_params.x > 0.0f;
+}
+
+} // namespace
+
+void CellTable::build(const State &p_state, const Vector2 *p_points, int p_count) {
+	size = Vector2i();
+	cells.clear();
+	Vector2 lo;
+	Vector2 hi;
+	for (int i = 0; i < p_count; i++) {
+		const Vector2 q = (wind_stretch(p_state, p_points[i]) - p_state.drift) / p_state.cell_size;
+		lo = i == 0 ? q : lo.min(q);
+		hi = i == 0 ? q : hi.max(q);
+	}
+	if (p_count == 0 || (hi.x - lo.x + 4.0f) * (hi.y - lo.y + 4.0f) > float(MAX_CELLS)) {
+		return; // Under a very low sun: cells_at() draws them as it goes.
+	}
+	corner = Vector2i(int(Math::floor(lo.x)) - 1, int(Math::floor(lo.y)) - 1); // The neighbours a sample looks at.
+	size = Vector2i(int(Math::floor(hi.x)) + 2, int(Math::floor(hi.y)) + 2) - corner;
+	cells.resize(size.x * size.y);
+	const bool varied = cells_vary(p_state);
+	for (int z = 0; z < size.y; z++) {
+		for (int x = 0; x < size.x; x++) {
+			const int cx = corner.x + x;
+			const int cz = corner.y + z;
+			CellCloud &c = cells[z * size.x + x];
+			draw_cell(p_state, cx, cz, c);
+			c.present = cell_present(p_state, cx, cz);
+			shape_cell(p_state, cx, cz, c);
+			if (varied) {
+				raise_cell(p_state, cx, cz, c);
+			}
+			crown_cell(c);
+		}
+	}
+}
+
 float cells_at(const State &p_state, const Vector3 &p_pos, float p_base, Vector2 p_ct, float p_warp) {
 	const float cell = p_state.cell_size;
 	const Vector2 q = (wind_stretch(p_state, Vector2(p_pos.x, p_pos.z)) - p_state.drift) / cell;
@@ -883,68 +987,60 @@ float cells_at(const State &p_state, const Vector3 &p_pos, float p_base, Vector2
 	// More cells hold a cloud while they come and go: a cloud spends about a quarter of its life growing or dissolving.
 	const float present = p_ct.x * (p_state.evolve >= 0.0f ? 2.9f : 2.2f);
 	const float grow = Math::lerp(1.0f, 1.3f, smoothstep(0.3f, 0.7f, p_ct.x));
-	const bool varied = p_state.storm_count > 0 || p_state.lake_params.x > 0.0f;
+	const bool varied = cells_vary(p_state);
+	const float own_height = varied ? 0.0f : Math::lerp(0.3f, 1.1f, smoothstep(0.2f, 0.9f, p_ct.y));
+	const float lowc = 1.0f - smoothstep(0.2f, 0.3f, p_ct.x);
+	// A bake's cells are drawn once (CellTable); any other sample draws its own, as far as it needs them.
+	const CellTable *table = p_state.cell_table;
+	CellCloud drawn;
 	float best = 0.0f;
 	for (int j = -1; j <= 1; j++) {
 		for (int i = -1; i <= 1; i++) {
 			const int cx = gx + i;
 			const int cz = gz + j;
-			// Each cloud's life: its own clock, a cycle each cloud lifetime (State::evolve counts lifetimes) give or
-			// take a fifth, offset per cell. Each cycle draws a new cloud from the cell. It grows (wider, then taller
-			// as its thermals rise), lives, then dissolves from the edges in: fair-weather cumulus last some 10 to 40
-			// minutes (Plank 1969). Frozen, every cloud is in mid life.
-			float age = 0.5f;
-			int sx = cx;
-			int sz = cz;
-			if (p_state.evolve >= 0.0f) {
-				const float ph = p_state.evolve * Math::lerp(0.8f, 1.25f, hash2(cx + 911, cz - 37)) + hash2(cx - 511, cz + 263);
-				const float kc = Math::floor(ph);
-				age = ph - kc;
-				sx = cx + 7349 * int(kc);
-				sz = cz - 3203 * int(kc);
+			const CellCloud *known = table ? table->find(cx, cz) : nullptr;
+			if (!known) {
+				draw_cell(p_state, cx, cz, drawn);
 			}
+			const CellCloud &c = known ? *known : drawn;
 			// Present where the cover here beats the cell's draw, fading over a margin: the cover is read at the sample,
 			// so a hard test cut a cloud off by a wall where it crossed a change in cover; now it shrinks toward it.
 			// In a sparse sky (cover under 0.3) the cover is read at the cell's middle instead: one value for the whole
 			// cloud. Read at each sample, the cloud took the cover noise's own outline where it crossed the draw, and
 			// value noise thresholded is blocky (square clouds at low cover).
-			const float draw = hash2(sx + 7919, sz - 4241);
+			const float draw = c.draw;
 			float pres = present;
-			const float lowc = 1.0f - smoothstep(0.2f, 0.3f, p_ct.x);
 			if (lowc > 0.0f && present > draw - 0.15f) {
-				const Vector2 cc = (Vector2(cx, cz) + Vector2(0.5f, 0.5f)) * cell + p_state.drift;
-				pres = Math::lerp(present, float(cover_type_at(p_state, cc).x) * (p_state.evolve >= 0.0f ? 2.9f : 2.2f), lowc);
+				pres = Math::lerp(present, known ? c.present : cell_present(p_state, cx, cz), lowc);
 			}
 			const float keep = CLAMP((pres - draw) * 4.0f, 0.0f, 1.0f);
 			if (keep <= 0.0f) {
 				continue;
 			}
-			const Vector2 centre = Vector2(float(cx) + 0.15f + 0.7f * hash2(sx, sz + 3571), float(cz) + 0.15f + 0.7f * hash2(sx - 2713, sz));
-			const float size = Math::pow(hash2(sx + 1237, sz + 9109), 1.8f);
-			const float r = MIN((0.2f + 0.55f * size) * grow, 0.95f) * Math::lerp(0.6f, 1.0f, keep) * Math::lerp(0.7f, 1.0f, smoothstep(0.0f, 0.2f, age));
+			if (!known) {
+				shape_cell(p_state, cx, cz, drawn);
+			}
+			const Vector2 centre = c.centre;
+			const float r = MIN(c.width * grow, 0.95f) * Math::lerp(0.6f, 1.0f, keep) * c.width_grown;
 			const float u = (q - centre).length() / r;
 			if (u >= 1.0f) {
 				continue;
 			}
-			// The cloud's type read at its middle (wc_cells in the shader): read at each sample, a cloud near a storm or a
-			// ridge cumulus took a different height across it, cut into walls and flat slabs where the type fell off.
-			// Its base read at its middle too: a ridge cumulus or a storm sets its own base (kilometres over the map's
-			// on a high crest), and a cloud straddling that step was sheared into a wall and a slab.
-			float ty = p_ct.y;
-			float top_c = top;
-			float bc = p_base;
-			if (varied) {
-				const Vector2 cc = (Vector2(cx, cz) + Vector2(0.5f, 0.5f)) * cell + p_state.drift;
-				ty = type_at(p_state, cc, 0.0f);
-				top_c = top_height(p_state, ty);
-				bc = p_state.storm_count > 0 ? base_at(p_state, cc) : p_base;
+			if (!known) {
+				if (varied) {
+					raise_cell(p_state, cx, cz, drawn);
+				}
+				crown_cell(drawn);
 			}
+			const float top_c = varied ? c.top : top;
+			const float bc = p_state.storm_count > 0 ? c.base : p_base;
+			const float type_height = varied ? Math::lerp(0.3f, 1.1f, smoothstep(0.2f, 0.9f, c.type)) : own_height;
 			// Height from width: humilis about half as tall as wide, mediocris nearly as tall, congestus taller.
-			const float hgt = MIN(top_c, Math::lerp(0.3f, 1.0f, smoothstep(0.0f, 0.3f, age)) * 2.0f * r * cell * Math::lerp(0.3f, 1.1f, smoothstep(0.2f, 0.9f, ty)) * Math::lerp(0.75f, 1.25f, hash2(sx + 5, sz + 11)));
+			const float hgt = MIN(top_c, c.height_grown * r * cell * type_height * c.height_draw);
 			// The base sags under the cloud's middle: the updraft core carries moister air, so it condenses a little
 			// lower than the cloud's edges (bases are level to tens of metres over a field, lowest under the strongest
 			// updrafts; Stull, Practical Meteorology 2017, ch. 6), up to 5% of the cloud's height and BASE_SAG.
-			const float sag = MIN(0.05f * hgt, BASE_SAG) * Math::lerp(0.4f, 1.0f, hash2(sx + 71, sz - 19)) * (1.0f - u * u) / hgt;
+			const float sag = MIN(0.05f * hgt, BASE_SAG) * c.sag * (1.0f - u * u) / hgt;
 			const float hh = (p_pos.y - bc) / hgt * (1.0f / (1.0f + sag)) + sag / (1.0f + sag);
 			if (hh <= 0.0f || hh >= 1.0f) {
 				continue;
@@ -958,11 +1054,9 @@ float cells_at(const State &p_state, const Vector3 &p_pos, float p_base, Vector2
 			// thirds the cloud's width, off its axis (all within its cell) and at their own heights, so the top rises in rounded turrets
 			// of different heights, the cauliflower crest, not one smooth cap.
 			for (int b = 0; b < 3; b++) {
-				const float a = float(Math::TAU) * hash2(sx + 31 * b, sz + 577);
-				const float off = 0.3f * hash2(sx - 97 * b, sz + 1499);
-				const Vector2 cb = centre + Vector2(Math::cos(a), Math::sin(a)) * (off * r);
-				const float rb = r * (0.45f + 0.15f * hash2(sx + 401 * b, sz - 733));
-				const float yb = Math::lerp(0.5f, 0.75f, hash2(sx - 61 * b, sz - 3331));
+				const Vector2 cb = centre + c.bubble_dir[b] * (c.bubble_off[b] * r);
+				const float rb = r * c.bubble_width[b];
+				const float yb = c.bubble_height[b];
 				const float vb = 0.3f * rb / r + 0.1f;
 				const Vector2 dq = (q - cb) / rb;
 				const float dy = (hh - yb) / vb;
@@ -973,7 +1067,7 @@ float cells_at(const State &p_state, const Vector3 &p_pos, float p_base, Vector2
 			// Where the cover thins past the cell's draw the cloud thins (keep scales its density) rather than its
 			// radius: a radius following the cover read at each sample collapsed across a cover gradient into straight
 			// cut walls (a boxy cloud at low cover).
-			env = (env * smoothstep(0.0f, 0.08f, age) - 1.2f * smoothstep(0.75f, 1.0f, age)) * keep;
+			env = (env * c.born - c.gone) * keep;
 			// The base's softness in the cloud's own height (its sagged base), not the column's: a flat cut at the
 			// column's base would shave the sag off.
 			env *= smoothstep(0.0f, 0.07f, hh);
@@ -998,7 +1092,6 @@ float effector_at(const State &p_state, const Vector3 &p_pos) {
 	}
 	return CLAMP(e, -1.0f, 1.0f);
 }
-
 
 // Wave clouds (lenticulars). Air carried up a mountain wave by eta metres cools at the dry rate (9.8 K/km) and
 // its dew point at 1.8 K/km, so it saturates once eta passes 125 m per kelvin of dew point depression (Wallace and
@@ -1450,19 +1543,27 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	if (p_pos.y < br.x - (p_state.scud > 0.0f ? SCUD_DEPTH : BASE_SAG)) {
 		return 0.0f;
 	}
+	// Over the highest cloud the column's surroundings can hold: found before the cover is read, since with a storm on the
+	// map most of a bake's samples are up there. Under a storm's anvil the column reaches the storm's height for its body
+	// only; the single cells keep their own type's height (wc_extinction_p in the shader), taken at their middles
+	// (cells_at), so they are bound by the highest type within their reach, which is no less than the column's own.
+	float highest = p_state.type;
+	float anvil = 0.0f;
+	if (cells_vary(p_state)) {
+		highest = type_at(p_state, Vector2(p_pos.x, p_pos.z), 3.0f * p_state.cell_size);
+		if (p_state.storm_count > 0) {
+			anvil = storm_column_type(p_state, Vector2(p_pos.x, p_pos.z));
+			highest = MAX(highest, anvil);
+		}
+	}
+	if (p_pos.y >= br.y + top_height(p_state, highest)) {
+		return 0.0f;
+	}
 	const Vector2 ct = cover_type_at(p_state, Vector2(p_pos.x, p_pos.z));
 	const float eff = p_state.effector_count > 0 ? effector_at(p_state, p_pos) : 0.0f;
 	// A storm's anvil spreads far past the low cover round its core (several core radii downwind): the cover alone
 	// cut it to a round cap over the tower.
-	if (ct.x <= 0.001f && eff <= 0.0f && (p_state.storm_count == 0 || storm_column_type(p_state, Vector2(p_pos.x, p_pos.z)) <= 0.0f)) {
-		return 0.0f;
-	}
-	// Under a storm's anvil the column reaches the storm's height for its body only; the single cells keep their own
-	// type's height (wc_extinction_p in the shader).
-	const float tcol = p_state.storm_count > 0 ? MAX(ct.y, storm_column_type(p_state, Vector2(p_pos.x, p_pos.z))) : ct.y;
-	// The cells take the type at their middles (cells_at): bound by the highest type within their reach.
-	const float tcell = p_state.storm_count > 0 || p_state.lake_params.x > 0.0f ? MAX(ct.y, type_at(p_state, Vector2(p_pos.x, p_pos.z), 3.0f * p_state.cell_size)) : ct.y;
-	if (p_pos.y >= br.y + top_height(p_state, MAX(tcol, tcell))) {
+	if (ct.x <= 0.001f && eff <= 0.0f && anvil <= 0.0f) {
 		return 0.0f;
 	}
 	const float h = MIN((p_pos.y - b) / top_height(p_state, ct.y), 1.0f);
@@ -1475,6 +1576,15 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	const float dome = 1.0f - smoothstep(1.0f - round_top, 1.0f, h);
 	const float base = smoothstep(0.0f, Math::lerp(0.2f, 0.03f, cu), h);
 	const Vector2 so = shear_offset(p_state, p_pos.y, b);
+	const float lay = layered_share(ct.y);
+	// The single clouds (cells_at) give way to the sheet where the cloud is all layered.
+	const float env = lay < 1.0f ? CLAMP(cells_at(p_state, Vector3(p_pos.x - so.x, p_pos.y, p_pos.z - so.y), b, ct, 1.0f) + 1.5f * MAX(eff, 0.0f), 0.0f, 1.0f) : 0.0f;
+	const float deck_cover = smoothstep(Math::lerp(0.55f, 0.15f, lay), Math::lerp(0.85f, 0.45f, lay), ct.x);
+	const bool decked = own > 0.0f && base > 0.0f && deck_cover > 0.0f;
+	const bool scudded = p_pos.y < b - 20.0f && p_state.scud > 0.0f;
+	if (env <= 0.0f && !decked && !scudded && p_state.storm_count == 0) {
+		return 0.0f; // Between the clouds: most of a fair sky, before any of the noise is read.
+	}
 	// Flat bases (wc_extinction_p): the lowest 120 m read the noise at its top, so the outline drops straight to the base.
 	const float n = shape_at(p_state, Vector3(p_pos.x - so.x, MAX(p_pos.y, b + 70.0f), p_pos.z - so.y));
 	float near_body = 0.0f;
@@ -1488,10 +1598,7 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	// A deck (high cover) is the continuous noise's, as before: overcast is one sheet, not cells.
 	// The shape noise warps each cloud's outline (its distances stretched by up to half where the noise is low)
 	// and carves its shell.
-	float env = CLAMP(cells_at(p_state, Vector3(p_pos.x - so.x, p_pos.y, p_pos.z - so.y), b, ct, 1.0f) + 1.5f * MAX(eff, 0.0f), 0.0f, 1.0f);
 	// The storm's body: solid through, its outline the shape noise's where the envelope falls off.
-
-	const float lay = layered_share(ct.y);
 	const float cells = MAX(n - (1.0f - env), 0.0f) / MAX(env, 0.001f) * (1.0f - lay); // the base's softness is in env (cells_at), each cloud's height its own
 	const float sc = sc_share(ct.y);
 	// A sheet: its noise lifted so an overcast layer closes (the shape noise alone left gaps at any cover); a
@@ -1499,7 +1606,7 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	// Each cell a rounded heap: its top highest in the middle and lower toward the rim, the outline roughened by
 	// the shape noise, so a roll reads as a row of lumpy cells with darker thin gaps between, not one extruded slab.
 	float cell = 1.0f;
-	if (sc > 0.0f) {
+	if (sc > 0.0f && decked) {
 		const float cv = CLAMP(sc_cells_at(p_state, Vector2(p_pos.x, p_pos.z)) + 0.5f * (n - 0.5f), 0.0f, 1.0f);
 		const float ht = 0.25f + 0.75f * cv;
 		// The base sags under each cell's middle and rises toward its rim (the thick middle reaches lower), so the
@@ -1510,7 +1617,7 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	const float nd = lay > 0.0f ? Math::lerp(n, (0.5f + 0.5f * n) * cell, lay) : n;
 	// The cover a ridge cumulus or a shower raises is its cumulus' (cells), not a deck's: read as a deck where it crossed
 	// the deck's threshold it drew a dark stratiform slab under the cumulus (cumulus_storm_share).
-	const float deck = own * MAX(nd * dome - (1.0f - ct.x), 0.0f) / MAX(ct.x, 0.001f) * base * smoothstep(Math::lerp(0.55f, 0.15f, lay), Math::lerp(0.85f, 0.45f, lay), ct.x) * (1.0f - cumulus_storm_share(p_state, Vector2(p_pos.x, p_pos.z)));
+	const float deck = own * MAX(nd * dome - (1.0f - ct.x), 0.0f) / MAX(ct.x, 0.001f) * base * deck_cover * (1.0f - cumulus_storm_share(p_state, Vector2(p_pos.x, p_pos.z)));
 	// Stratocumulus cells dense through their middles (liquid water 0.2 to 0.5 g/m3, extinction about 0.03 to 0.06
 	// per metre; Wood 2012) with a soft thin rim: the linear remap left each cell an even, faint disc. Saturating
 	// smoothly (3 d / (1 + 2 d): 3 times as steep at the rim, 1 at the full middle) so the depth keeps rising inward,
@@ -1543,7 +1650,7 @@ float extinction_at(const State &p_state, const Vector3 &p_pos) {
 	const float wedge = shelf > 0.0f && hn >= 0.0f ? smoothstep(0.0f, 0.3f, shelf_arc) * smoothstep(0.05f, 0.25f, shelf / MAX(shelf_arc, 0.05f)) * (1.0f - smoothstep(0.55f, 1.0f, hn + 0.3f * (n - 0.5f))) * tiers : 0.0f;
 	// The deck gives way there too: the storm's raised cover made a flat-topped sheet round its base (a brim).
 	float other = MAX(MAX(cells, deck_sc) * (1.0f - MAX(near_body, shelf)), wedge);
-	if (p_pos.y < b - 20.0f && p_state.scud > 0.0f) {
+	if (scudded) {
 		other = MAX(other, scud_at(p_state, p_pos, b, ct, cells_at(p_state, Vector3(p_pos.x - so.x, b + 60.0f, p_pos.z - so.y), b, ct, 1.0f)));
 	}
 	const float shape = MAX(other, body) * (1.0f + MIN(eff, 0.0f));
@@ -1589,14 +1696,6 @@ const Vector<float> &shape_noise() {
 	return shape_data;
 }
 
-const Vector<float> &detail_noise() {
-	MutexLock lock(noise_mutex);
-	if (detail_data.is_empty()) {
-		detail_data = cached_noise("cloud_detail_noise", DETAIL_SIZE, 4, [] { return make_detail(DETAIL_SIZE); });
-	}
-	return detail_data;
-}
-
 Ref<Texture3D> shape_texture() {
 	const Vector<float> &data = shape_noise();
 	MutexLock lock(noise_mutex);
@@ -1607,10 +1706,10 @@ Ref<Texture3D> shape_texture() {
 }
 
 Ref<Texture3D> detail_texture() {
-	const Vector<float> &data = detail_noise();
 	MutexLock lock(noise_mutex);
 	if (detail_tex.is_null()) {
-		detail_tex = make_texture(data, DETAIL_SIZE, 4);
+		// (Only the texture is kept: nothing on the CPU reads the detail, and its floats are 34 MB.)
+		detail_tex = make_texture(cached_noise("cloud_detail_noise", DETAIL_SIZE, 4, [] { return make_detail(DETAIL_SIZE); }), DETAIL_SIZE, 4);
 	}
 	return detail_tex;
 }
@@ -2636,6 +2735,62 @@ float wc_cells(vec3 p, float b0, vec2 ct, float p_warp, out float r_hh, out vec4
 	return best;
 }
 
+// Cumulus fractus at p under the base p_b0 (scud_at() on the CPU). The rags' own noise is read first: where it leaves
+// clear air whatever hangs above, the search for that cloud is skipped, and so it is under a closed deck, which counts
+// in full by itself. The same value either way.
+float wc_scud(vec3 p, float p_b0, vec2 ct, float p_step) {
+	float dz = p_b0 - p.y;
+	if (cloud_scud <= 0.0 || dz <= 20.0 || dz >= 450.0) {
+		return 0.0;
+	}
+	float fn = wc_shape(vec3(8.0 * (p.xz - cloud_drift) + cloud_drift, 8.0 * p.y).xzy, p_step * 8.0);
+	float v = smoothstep(20.0, 120.0, dz + 100.0 * (fn - 0.5)) * (1.0 - smoothstep(150.0, 450.0, dz + 200.0 * (fn - 0.5)));
+	if (fn <= 0.45 || v <= 0.0) {
+		return 0.0;
+	}
+	float under = smoothstep(0.6, 0.9, ct.x);
+	if (under < 1.0) {
+		float hc;
+		vec4 loc;
+		float decay;
+		under = max(smoothstep(0.0, 0.6, wc_cells(vec3(p.x, p_b0 + 60.0, p.z), p_b0, ct, 1.0, hc, loc, decay)), under);
+	}
+	return under > 0.0 ? 0.5 * cloud_scud * v * smoothstep(0.45, 0.8, fn - 0.2 * (1.0 - under)) : 0.0;
+}
+
+// Where the detail is read for p at p_h of its cloud's layer, warped by its own coarse billows (r_warp).
+vec3 wc_detail_at(vec3 p, float p_h, float p_soft, float p_lod, out vec2 r_warp) {
+	vec2 sxz = wc_rotate(wc_stretch(p.xz) - cloud_drift); // the detail drawn out along a strong wind too (wind-torn streaks)
+	vec3 qd = vec3(sxz.x, p.y, sxz.y) / cloud_shape_scale * 8.0 - vec3(0.0, cloud_churn.z, 0.0);
+	// Warped by the detail's own coarse billows at a quarter of its frequency (domain warping), so the edge
+	// tears into swirls at the scale of the cloud as well as within the texture's own curl.
+	r_warp = vec2(textureLod(cloud_detail, qd * 0.25 + vec3(0.31, 0.17, 0.73), p_lod).b, textureLod(cloud_detail, qd * 0.25 + vec3(0.59, 0.41, 0.11), p_lod).b) - 0.5;
+	// Cumulus far less (a quarter): their edges are crisp billows (Nubis Cubed's billowy cumulus); the full warp drew
+	// the billows out into strands, a furry cotton-wool rim. Stratiform and dissolving cloud keep it.
+	return qd + vec3(r_warp.x, 0.25 * (r_warp.x + r_warp.y), r_warp.y) * mix(1.2, 0.6, clamp(p_h * 2.0, 0.0, 1.0)) * mix(1.0, cloud_cumulus_warp, p_soft);
+}
+
+// wc_extinction_p() of a rag alone (p_scud its shape, at p_h below 0): what is left of the cloud's erosion under every
+// base. Rain takes most of a ray's short steps through rags that the erosion then removes, so they must be cheap.
+float wc_rag_extinction(vec3 p, vec2 ct, float p_scud, float p_h, bool p_detail, float p_step, out float r_profile) {
+	float shape = p_scud;
+	r_profile = shape;
+	if (p_detail) {
+		float cu = smoothstep(0.2, 0.8, ct.y);
+		float texel = cloud_shape_scale / 128.0;
+		vec2 warp;
+		vec3 qd = wc_detail_at(p, p_h, cu, max(log2(p_step / texel), 0.0), warp);
+		vec4 dn = textureLod(cloud_detail, qd, max(log2(p_step / (texel * 0.125)), 0.0));
+		float wispy = mix(dn.g, dn.r, r_profile);
+		float billowy = 1.0 - mix(dn.b, dn.a, pow(r_profile, 0.25));
+		float billow = clamp(p_h * 4.0 + 0.35 * cu, 0.0, 1.0) * mix(0.6, 1.0, cu);
+		float e = cloud_detail_strength * mix(0.45 * wispy, 0.4 * billowy, billow);
+		shape = clamp((shape - e) / (1.0 - e), 0.0, 1.0);
+		shape = pow(shape, mix(cloud_edge_sharpness, 1.0, r_profile));
+	}
+	return shape * mix(0.4, 1.0, ct.x) * mix(0.04, 0.1, ct.y) * cloud_density;
+}
+
 float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_profile) {
 	r_profile = 0.0;
 	vec3 p_unsheared = p;
@@ -2655,7 +2810,14 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	if (p.y <= br.x - (scud_share > 0.0 ? 450.0 : 40.0) || p.y >= br.y + wc_top_height(max(tcol, tcell))) {
 		return 0.0;
 	}
+	// Under every base and its sag (BASE_SAG), with no storm's body and no effector, there is fractus or nothing: the
+	// single clouds and the deck are zero there. So its noise alone settles the clear air between the rags, most of the
+	// 450 m that rain adds to the layer, before the cells and the shape noise are read.
+	float scud = wc_scud(p, b0, ct, p_step);
 	float h = min((p.y - b0) / wc_top_height(ct.y), 1.0);
+	if (cloud_storm_deep_count == 0 && cloud_effector_count == 0 && p.y < br.x - 40.0) {
+		return scud > 0.0 ? wc_rag_extinction(p, ct, scud, h, p_detail, p_step, r_profile) : 0.0;
+	}
 	float own = step(p.y, b0 + wc_top_height(ct.y)); // inside the cells' own layer
 	float cu = smoothstep(0.2, 0.8, ct.y);
 	// The tops dome through the coverage remap (the noise must be higher to reach further up); the base is
@@ -2743,21 +2905,7 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 	// Inside the storm's body (and its shelf) their own outlines rule: single cells there would stand out of
 	// them as loose puffs.
 	float other = max(max(cells, deck) * (1.0 - max(near_body, shelf)), wedge);
-	// Cumulus fractus under the bases in humid air (scud_at() on the CPU).
-	float dz_s = b0 - p.y;
-	if (scud_share > 0.0 && dz_s > 20.0 && dz_s < 450.0) {
-		float hc_b;
-		vec4 loc_b;
-		float dec_b;
-		float env_b = wc_cells(vec3(p.x, b0 + 60.0, p.z), b0, ct, 1.0, hc_b, loc_b, dec_b);
-		float under = max(smoothstep(0.0, 0.6, env_b), smoothstep(0.6, 0.9, ct.x));
-		if (under > 0.0) {
-			vec3 q8 = vec3(8.0 * (p.xz - cloud_drift) + cloud_drift, 8.0 * p.y).xzy;
-			float fn = wc_shape(q8, p_step * 8.0);
-			float v = smoothstep(20.0, 120.0, dz_s + 100.0 * (fn - 0.5)) * (1.0 - smoothstep(150.0, 450.0, dz_s + 200.0 * (fn - 0.5)));
-			other = max(other, 0.5 * scud_share * v * smoothstep(0.45, 0.8, fn - 0.2 * (1.0 - under)));
-		}
-	}
+	other = max(other, scud);
 	float shape = max(other, body) * (1.0 + min(eff, 0.0));
 	bool storm_body = body > other; // its own density (extinction_at() on the CPU)
 	// The tower keeps more of its envelope: its lobes are kilometre turrets, and the cumulus erosion at full strength
@@ -2772,15 +2920,9 @@ float wc_extinction_p(vec3 p, vec2 ct, bool p_detail, float p_step, out float r_
 		// inverted Worley so the feature points stay as bulges (eroding by the Worley itself bored pits into the
 		// surface, a cracked cotton look);
 		// wispy under the cloud, billowing higher up and in towering cumulus.
-		vec2 sxz = wc_rotate(wc_stretch(p.xz) - cloud_drift); // the detail drawn out along a strong wind too (wind-torn streaks)
-		vec3 qd = vec3(sxz.x, p.y, sxz.y) / cloud_shape_scale * 8.0 - vec3(0.0, cloud_churn.z, 0.0);
-		// Warped by the detail's own coarse billows at a quarter of its frequency (domain warping), so the edge
-		// tears into swirls at the scale of the cloud as well as within the texture's own curl.
 		float lod_w = max(log2(p_step / texel), 0.0);
-		vec2 warp = vec2(textureLod(cloud_detail, qd * 0.25 + vec3(0.31, 0.17, 0.73), lod_w).b, textureLod(cloud_detail, qd * 0.25 + vec3(0.59, 0.41, 0.11), lod_w).b) - 0.5;
-		// Cumulus far less (a quarter): their edges are crisp billows (Nubis Cubed's billowy cumulus); the full warp drew
-		// the billows out into strands, a furry cotton-wool rim. Stratiform and dissolving cloud keep it.
-		qd += vec3(warp.x, 0.25 * (warp.x + warp.y), warp.y) * mix(1.2, 0.6, clamp(h * 2.0, 0.0, 1.0)) * mix(1.0, cloud_cumulus_warp, cu * (1.0 - decay));
+		vec2 warp;
+		vec3 qd = wc_detail_at(p, h, cu * (1.0 - decay), lod_w, warp);
 		// Small turrets on the turrets: the world-scale coarse billows (cells about 100 to 400 m) erode the upper shell
 		// a little more, so the crests cut into the envelope above (wc_cells' frame) carry smaller lobes of their own.
 		float lobes = warp.x + 0.5;

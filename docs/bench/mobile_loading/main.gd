@@ -26,7 +26,8 @@ func _step(name: String) -> void:
 	var counts := []
 	for m: int in [Performance.PIPELINE_COMPILATIONS_CANVAS, Performance.PIPELINE_COMPILATIONS_MESH, Performance.PIPELINE_COMPILATIONS_SURFACE, Performance.PIPELINE_COMPILATIONS_DRAW, Performance.PIPELINE_COMPILATIONS_SPECIALIZATION]:
 		counts.append(int(Performance.get_monitor(m)))
-	print("LOADING %s ms=%d pipelines canvas/mesh/surface/draw/specialization=%s" % [name, Time.get_ticks_msec(), "/".join(counts)])
+	var compiled: int = RenderingServer.get_perf_feature_counters().get("shader_variants_compiled", 0)
+	print("LOADING %s ms=%d pipelines canvas/mesh/surface/draw/specialization=%s shaders_compiled=%d" % [name, Time.get_ticks_msec(), "/".join(counts), compiled])
 
 
 func _ready() -> void:

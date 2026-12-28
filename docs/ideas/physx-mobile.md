@@ -144,6 +144,14 @@ The first two are unchanged code: their difference is the machine's noise.
   Test: `docs/bench/cloth_touch`.
 - Its drawn mesh is written once a picture, after the last physics step before it (24 Dec), not after every step: at two
   steps a frame a cloth of 1,000 points spends 0.07 ms a step on it instead of 0.11. Motion and picture are the same.
+- On phones a cloth's step is taken in when the next one begins, so the main thread does not wait for the solver
+  (27 Dec, `physics/physx_3d/cloth/one_step_late`, off on desktop). [Magica Cloth](https://magicasoft.jp/en/magica-cloth-physics-manager-2/)
+  offers the same as its delayed update and predicts the motion to hide it. Here the late cloth is carried along with its
+  anchor instead: on an anchor moving at 6 m/s and turning, the pinned edge is drawn exactly on it, and only the folds are
+  a sixtieth of a second old. The wind's eddies are worked out by the solver's worker too, the same cloth bit for bit.
+  On a 4-core cloud machine the ship demo's lap past its cloths, one step a frame, fell from 4.0 to 2.5 ms a step, twice
+  each; the wait for the solvers, 2.5 ms, was gone. A frame that owes several steps still waits between them. Test:
+  `docs/bench/cloth_touch/late_test.gd`.
 - The caustics map of `PhysXWaterSurface3D` was 2048 pixels wide on phones too, 32 MB written a frame.
   `physics/physx_3d/water/caustics_map_size` is 512 there now, with a grid to match. Desktop keeps 2048.
 - The liquid grid's block pool stays under 128 MB a buffer on phones, the storage buffer range Vulkan promises.
@@ -164,12 +172,12 @@ instead of loading the libraries. Flow's shaders are SPIR-V headers made by Flow
 the iOS build takes them from Linux (`--flow-generated`; in CI the `phone-sdk` job hands them over). Android
 template with Flow: 262 `NvFlow` strings in `libgodot_android.so`.
 
-What Flow's shaders need, read from their SPIR-V (all 97):
+What Flow's shaders need, read from their SPIR-V (all 97, with the patches applied):
 
 | Need | Shaders | Phones |
 | --- | --- | --- |
 | Storage images without a declared format (`StorageImageReadWithoutFormat` / `WriteWithoutFormat`) | 62 | Vulkan feature `shaderStorageImageReadWithoutFormat`; reported by recent Adreno and Mali drivers (e.g. Mali-G720 in a public readiness report, [peanuts-native #20](https://github.com/igawa6/peanuts-native/issues/20)), not by every older driver. Metal: read-write texture tier 2 (A13 and later) |
-| Workgroups of 1024 threads | `RadixSortPadCS`, `EmitterNanoVdbCS` | Adreno and Apple: 1024. Some Mali GPUs cap at 512 (Mali-G310) |
+| Workgroups of 512 threads | 7: `RadixSortPadCS`, three texture clears, two NanoVDB exports, `ShadowNullCS` | Adreno and Apple: 1024. Arm's Mali: 512 on the ones seen (Mali-G310, and a Galaxy A35's Mali-G68). `RadixSortPadCS` was the only one of 1024 and kept Flow off there; patch 0018 runs it as two groups of 512 |
 | 11 storage buffers in one shader | `EmitterPointScan1CS`, `EmitterPointScan2CS` | Vulkan promises 4; most phones allow 24 or more |
 | 16-bit floats and ints (`Float16`, `Int16`) | `EmitterTextureCS`, `CopyFP32toFP16CS`, `EmitterNanoVdbCS` | Common on current phones |
 | int64, subgroup operations | none | |
@@ -181,7 +189,7 @@ On a GPU without them one warning names what is missing and the smoke is drawn a
 ([flow-stand-in-smoke.md](flow-stand-in-smoke.md)).
 
 Not done: per-format shader variants (would let GPUs without typeless storage reads run Flow; Flow picks image
-formats at run time, so each shader would need several), splitting the two 1024-thread shaders for 512-thread GPUs,
+formats at run time, so each shader would need several),
 and a run on a real phone.
 
 ### Phone sizes (23 Dec)

@@ -1,0 +1,26 @@
+depth=0 image=0 rate=0
+depth=0 image=0
+depth=0
+depth=0 sm=51
+depth=0 slope=1
+depth=0 shader=varyings
+depth=0 combiner=3
+depth=1 image=0 rate=0
+depth=1 image=0
+depth=1 full=1
+depth=1 test=0
+depth=1
+depth=1 sm=51
+depth=1 write=0
+depth=1 slope=1
+depth=1 shader=varyings
+depth=1 shader=varyings slope=1
+depth=1 shader=discard
+depth=2
+depth=2 test=0
+depth=3
+depth=4
+depth=1 width=640 height=352
+depth=1 width=1024 height=512
+depth=1 uav=0
+depth=1 line_aa=1

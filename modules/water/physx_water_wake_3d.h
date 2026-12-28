@@ -92,6 +92,7 @@ class PhysXWaterWake3D : public Node3D {
 	void _build();
 	void _clear();
 	void _physics_step(double p_delta);
+	void _flush();
 
 protected:
 	void _notification(int p_what);
@@ -165,6 +166,9 @@ public:
 	// Wake height (m) at a world position, from the last readback; 0 outside
 	// the grid.
 	float sample_height(const Vector3 &p_world_pos) const;
+	// The highest the wake stands (m, 0 or more), from the same readback.
+	int64_t get_step_count() const;
+	float get_highest() const;
 	// The grid's corner (world xz) and side length -- where it is drawn.
 	Vector2 get_grid_origin() const;
 	Ref<Texture2DRD> get_height_texture() const { return height_texture; }

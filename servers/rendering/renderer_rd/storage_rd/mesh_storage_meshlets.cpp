@@ -54,8 +54,9 @@ static constexpr uint32_t MESHLET_MAX_TRIANGLES = 124;
 static constexpr float MESHLET_CONE_WEIGHT = 0.25f;
 static constexpr uint32_t MESHLET_RECORD_WORDS = 8;
 static constexpr uint32_t MESHLET_HEADER_WORDS = 16;
-// The compute rasterizer draws meshes a MultiMesh repeats: one of more triangles is drawn by its clusters or whole.
-static constexpr uint32_t MESHLET_COMPUTE_RASTER_MAX_TRIANGLES = 65536;
+// The compute rasterizer draws meshes a MultiMesh repeats: a level of more triangles is drawn by its clusters or whole.
+// A tree's finest is 80,000 to 260,000, up to about 2 MB of meshlets.
+static constexpr uint32_t MESHLET_COMPUTE_RASTER_MAX_TRIANGLES = 1 << 18;
 static constexpr uint64_t MESHLET_READ_BYTES = 8 * 1024 * 1024; // Read back a frame for the meshlets it asks for.
 
 struct MeshletJob {
@@ -65,6 +66,7 @@ struct MeshletJob {
 	Vector<uint8_t> vertex_data;
 	Vector<uint8_t> index_data; // Empty for non-indexed surfaces.
 	Vector<Vector<uint8_t>> lod_index_data;
+	LocalVector<bool> heavy_levels; // Left without meshlets (MESHLET_COMPUTE_RASTER_MAX_TRIANGLES); empty: none.
 	WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID; // INVALID_TASK_ID while queued.
 	uint32_t queued_frames = 0; // meshlets_process() calls spent in the queue.
 	bool places = false; // Keep each triangle's place in its level's index buffer.
@@ -286,13 +288,13 @@ void MeshStorage::_meshlets_build_job(void *p_job) {
 	const uint32_t level_count = 1 + job->lod_index_data.size();
 	for (uint32_t level = 0; level < level_count; level++) {
 		const Vector<uint8_t> &data = level == 0 ? job->index_data : job->lod_index_data[level - 1];
+		if ((level > 0 && data.is_empty()) || (level < job->heavy_levels.size() && job->heavy_levels[level])) {
+			job->lod_offsets.push_back(all_meshlets.size());
+			job->lod_counts.push_back(0);
+			job->lod_edges.push_back(0.0f);
+			continue;
+		}
 		if (data.is_empty()) {
-			if (level > 0) {
-				job->lod_offsets.push_back(all_meshlets.size());
-				job->lod_counts.push_back(0);
-				job->lod_edges.push_back(0.0f);
-				continue;
-			}
 			indices.resize(job->vertex_count - job->vertex_count % 3);
 			for (uint32_t i = 0; i < indices.size(); i++) {
 				indices[i] = i;
@@ -428,7 +430,19 @@ void MeshStorage::mesh_surface_want_meshlets(void *p_surface) {
 		return;
 	}
 	// As _meshlets_request().
-	if (s->primitive != RSE::PRIMITIVE_TRIANGLES || s->vertex_count == 0 || s->skin_buffer.is_valid() || s->blend_shape_buffer.is_valid() || (s->format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(s->format & RSE::ARRAY_FORMAT_VERTEX) || (s->index_count > 0 ? s->index_count : s->vertex_count) / 3 > MESHLET_COMPUTE_RASTER_MAX_TRIANGLES) {
+	if (s->primitive != RSE::PRIMITIVE_TRIANGLES || s->vertex_count == 0 || s->skin_buffer.is_valid() || s->blend_shape_buffer.is_valid() || (s->format & RSE::ARRAY_FLAG_USE_2D_VERTICES) || !(s->format & RSE::ARRAY_FORMAT_VERTEX)) {
+		s->meshlets_off = true;
+		return;
+	}
+	// The coarser levels of a mesh whose finest is too heavy are still drawn in compute.
+	LocalVector<bool> heavy_levels;
+	bool light = false;
+	for (uint32_t level = 0; level <= s->lod_count; level++) {
+		const uint32_t indices = level > 0 ? s->lods[level - 1].index_count : (s->index_count > 0 ? s->index_count : s->vertex_count);
+		heavy_levels.push_back(indices / 3 > MESHLET_COMPUTE_RASTER_MAX_TRIANGLES);
+		light = light || !heavy_levels[level];
+	}
+	if (!light) {
 		s->meshlets_off = true;
 		return;
 	}
@@ -437,6 +451,7 @@ void MeshStorage::mesh_surface_want_meshlets(void *p_surface) {
 	job->vertex_count = s->vertex_count;
 	job->aabb = s->aabb;
 	job->places = compute_raster_camera;
+	job->heavy_levels = heavy_levels;
 	job->wants_read = true;
 	s->meshlet_job = job;
 	meshlet_queue.push_back(s);
@@ -472,9 +487,9 @@ bool MeshStorage::_meshlets_read(Mesh::Surface *p_surface) {
 		job->reads_left++;
 		return rd->buffer_get_data_async(p_buffer, callable_mp_static(&MeshStorage::_on_meshlets_read).bind(job->read_id, p_part), 0, p_bytes) == OK;
 	};
-	bool ok = read(p_surface->vertex_buffer, p_surface->vertex_buffer_size, -2) && read(p_surface->index_buffer, p_surface->index_buffer_size, -1);
+	bool ok = read(p_surface->vertex_buffer, p_surface->vertex_buffer_size, -2) && (job->heavy_levels[0] || read(p_surface->index_buffer, p_surface->index_buffer_size, -1));
 	for (uint32_t i = 0; ok && i < p_surface->lod_count; i++) {
-		ok = read(p_surface->lods[i].index_buffer, p_surface->lods[i].index_buffer_size, int(i));
+		ok = job->heavy_levels[i + 1] || read(p_surface->lods[i].index_buffer, p_surface->lods[i].index_buffer_size, int(i));
 	}
 	job->reads_left--;
 	if (!ok) {

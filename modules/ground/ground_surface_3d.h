@@ -238,7 +238,9 @@ private:
 	struct LooseState {
 		float z = 0.0f; // its depth in the mud, m
 		float ref = NAN; // the undisturbed mud's height it rides
-		RID ground; // the terrain collider it passes through while in the mud
+		LocalVector<RID> grounds; // the terrain colliders it passes through while in the mud
+		Vector3 grounds_at; // where they were looked up, and when
+		uint64_t grounds_frame = 0; // 0: not yet
 		float push_down = 0.0f; // N, from a tyre driving it this step
 		float cap = 0.0f; // a tyre's floor over it (round 18.2)
 		uint64_t cap_frame = 0;
@@ -248,6 +250,8 @@ private:
 		float r = 0.0f; // its mesh's radius
 	};
 	HashMap<uint32_t, LooseState> loose_state;
+	void _loose_pass_grounds(RigidBody3D *p_body, float p_rc, LooseState &r_state);
+	void _loose_hold_grounds(RigidBody3D *p_body, LooseState &r_state);
 	struct LoosePending {
 		uint32_t id = 0;
 		Vector3 at;
@@ -645,8 +649,20 @@ private:
 	int ahead_next = 0; // the next lattice point to look at
 	int ahead_left = 0; // points still to take
 	LocalVector<float> ahead_ground;
-	LocalVector<float> ahead_relief;
+	LocalVector<Vector2> ahead_relief;
 	LocalVector<uint8_t> ahead_have;
+	// The points of this step (_ahead_start()): read on a worker while the step goes on, all there when it ends.
+	enum : uint32_t { AHEAD_IDLE, AHEAD_WAITING, AHEAD_RUNNING };
+	LocalVector<int> ahead_batch;
+	std::atomic<uint32_t> ahead_batch_next = 0;
+	std::atomic<uint32_t> ahead_state = AHEAD_IDLE;
+	GroundHeightQuery ahead_query;
+	bool ahead_open = false;
+	WorkerThreadPool::TaskID ahead_task = WorkerThreadPool::INVALID_TASK_ID;
+	void _ahead_start();
+	void _ahead_finish();
+	int _ahead_heights(const GroundHeightQuery &p_query);
+	static void _ahead_run(void *p_self);
 	GroundRipples ripple_ahead; // the ripple window's place there, and a copy of the template it is filled from
 	WorkerThreadPool::TaskID ripple_ahead_task = WorkerThreadPool::INVALID_TASK_ID;
 	uint32_t ripple_tmpl_gen = 0;
@@ -781,6 +797,9 @@ private:
 	void _ruts_save_field(const GroundDeformField &p_field, GroundRutStore &r_store, const LocalVector<Vector2i> &p_pending);
 	void _publish_near();
 	PackedByteArray _gpu_cells() const;
+	PackedByteArray gpu_cells_bytes; // what _gpu_cells() packed in this submit, for both fields
+	uint32_t gpu_cells_hash = 0;
+	bool gpu_cells_packed = false;
 	// Hidden stones for the GPU's slumping and mud waves (round 16.1): after the cells, a header (count) and per stone
 	// two vec4s (a xyz radius, b xyz 0), the GPU_STONES nearest the followed point.
 	static constexpr int GPU_STONES = 64;
@@ -797,7 +816,11 @@ private:
 	uint64_t ground_retry_usec = 0;
 	// Of each ground height, the drawn ground's relief (WorldGround.relief_at, in it since mud round 23): a terrain
 	// material's patch adds that relief in its own vertex(), so it gets the heights without it (_ground_changed()).
-	LocalVector<float> ground_relief;
+	// Its y is the cliffs' share there: where it is 0 no ledge moves the patch (_update_fine_tiles()).
+	LocalVector<Vector2> ground_relief;
+	// The landscape's reliefs (cliffs, banks, terracettes) ground_relief was asked for: changed since, it is asked again.
+	Vector3 ground_relief_of;
+	static Vector3 _land_reliefs();
 	LocalVector<Cell> cells;
 	// Each cell's inputs, so water can redo one cell without the type map and weather lookups.
 	struct CellInput {
@@ -873,6 +896,8 @@ private:
 	static int _disc_texels(const GroundDeformField &p_field, const Vector3 &p_position, float p_radius);
 	LocalVector<float> water_table; // m from the surface down to the water table a sea or lake left (runoff_channels)
 	double water_accum = 0.0;
+	double water_from = 0.0; // water_accum when the patch last moved: its water is sampled over half a second from there
+	Vector2i water_sweep_origin;
 	// The half-second jobs start apart, so that they never all fall on one physics step.
 	double puddle_accum = -0.07;
 	float water_usec = 0.0f;
@@ -882,6 +907,7 @@ private:
 	LocalVector<float> water_g_depth, water_g_speed, water_g_contact; // the lattice _water_sample() fills
 	Vector2i water_g_origin;
 	int water_row = 0; // its next row
+	double water_period = 0.5; // the last period's length: what this one lays its silt for, whose own is not known yet
 	int water_silt_row = 0; // rows before it have laid this period's flood silt (a move started the lattice again)
 	// The far pore water (docs/ideas/mud.md, stage 0): the same balance on a lattice FAR_STEP times coarser with as
 	// many cells, centred on the patch, so wet ground carries on past it over the terrain with no edge. A
@@ -905,6 +931,7 @@ private:
 	Vector<uint8_t> wet_data;
 	Ref<ImageTexture> wet_texture;
 	bool wet_published = false;
+	bool plant_mud_published = false; // the global ground_plant_mud
 	bool sand_glints = true;
 	double wet_publish_accum = -0.18; // see puddle_accum
 	void _wet_publish(bool p_on);
@@ -1019,6 +1046,14 @@ private:
 	bool globals_published = false;
 	bool patch_far = false; // too far from the camera for anything it draws to show: hidden, nothing lowered
 	void _update_far();
+	static constexpr int GROUND_BOX = 4; // lattice cells a side
+	int ground_boxes_n = 0; // boxes a side
+	LocalVector<Vector2> ground_boxes; // the lowest and the highest ground in each
+	void _find_ground_boxes();
+	static constexpr float DICED = 2.0f; // pixels to a triangle of its grid: up to this no tile needs finer ones
+	static constexpr float RESOLVED = 0.5f; // pixels to the patch's finest spacing: under this nothing of it shows
+	bool _is_patch_in_view() const;
+	float _get_view_scale(const Rect2 &p_rect) const; // pixels to a metre at the nearest ground in p_rect; under 0: no view to judge by
 	// The patch's deformation was rewritten (a GPU blit or a CPU upload) since the patch material's
 	// ground_deform_serial was last bumped: the path tracer recaptures vertex() output when a material parameter
 	// changes, not when a texture it samples is rewritten in place (as SnowSurface3D's snow_serial).
@@ -1047,7 +1082,10 @@ private:
 		int blocks = 0; // blocks a side
 		bool index_16 = false;
 		bool written = false; // the index buffer holds this struct's order
-		bool even_dirty = true;
+		bool ground_dirty = true; // the ground changed since even and ledges were found
+		bool even_found = false;
+		bool ledges_found = false;
+		bool ledges_merge = false; // ledge_free was found too
 		int count = 0; // indices drawn
 		int capacity = 0; // in the buffer: every tile fine and no block merged
 		Vector2 center;
@@ -1056,7 +1094,9 @@ private:
 		LocalVector<double> until; // per tile: fine until then (s)
 		LocalVector<uint8_t> merged; // per block: two triangles
 		LocalVector<uint8_t> even; // per block: even ground (_find_even_blocks())
-		Vector4 cliff; // the landscape's relief it was found for
+		LocalVector<uint8_t> ledges; // per tile: steep enough for the landscape's ledges
+		LocalVector<uint8_t> ledge_free; // per block: none reach it
+		Vector4 cliff; // the landscape's relief they were found for
 		Vector4 bank;
 	};
 	FineMesh fine_mesh;

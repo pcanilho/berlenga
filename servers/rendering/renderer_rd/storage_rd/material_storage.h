@@ -620,6 +620,7 @@ public:
 	String material_get_shader_code(RID p_material) const;
 	// Falls back to raster code when no RT variant is set.
 	String material_get_shader_code_rt(RID p_material) const;
+	String material_get_shader_path_hint(RID p_material) const;
 	// Halves of the cached 128-bit identity of the material's RT shader source (see Shader::code_rt_hash).
 	uint64_t material_get_shader_code_rt_hash(RID p_material) const;
 	uint64_t material_get_shader_code_rt_hash_b(RID p_material) const;
@@ -628,6 +629,8 @@ public:
 
 	virtual void material_set_param(RID p_material, const StringName &p_param, const Variant &p_value) override;
 	virtual Variant material_get_param(RID p_material, const StringName &p_param) const override;
+	// The texture a material draws with: its own, or the one its shader has as the default (invalid with neither).
+	RID material_get_texture_param(RID p_material, const StringName &p_param) const;
 
 	virtual void material_set_next_pass(RID p_material, RID p_next_material) override;
 	virtual void material_set_render_priority(RID p_material, int priority) override;
