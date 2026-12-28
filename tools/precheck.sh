@@ -1560,6 +1560,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	BENCH_TEST="--test --pt --wide --materials=40" run_suite material_updates_pt MATERIALS docs/bench/material_updates 1
 	# A drawn material given another shader during play: no long frame, and no frame with a wrong picture.
 	run_suite shader_replacement SHADERSWAP docs/bench/shader_replacement 1
+	# Particles stay in the picture when a temporal upscaler starts (28 Dec).
+	BENCH_ENGINE="--rendering-method mobile" run_suite particles_upscaler PARTUPSCALE docs/bench/particles_upscaler 1
 	# Meshes made on 32 worker threads at once, whatever this machine has (a plant set loading from the world cache):
 	# unlocked shared lists crashed a start on a many-core PC that four cores never showed (23 Dec).
 	run_suite worker_meshes WORKERMESH docs/bench/worker_meshes 1
