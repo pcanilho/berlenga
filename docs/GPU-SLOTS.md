@@ -91,5 +91,6 @@ Measured on 24 December 2026 (RTX 4090, 176 minutes): the card was busy in 35% o
 
 ## Nsight
 
+- When to use it, how to take a capture and what the usual patterns lead to: [NSIGHT.md](NSIGHT.md), with [tools/nsight.py](../tools/nsight.py).
 - Never together with `--gpu-profile`. Start with `--start-after-frames`, not after milliseconds.
 - Check in the first trace that the shader profiler is on before taking more.
