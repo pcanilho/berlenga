@@ -834,5 +834,5 @@ No hit moves by a pixel; at most 6 of 230,400 pixels differ by more than 8 of 25
 starts from the last step above the stones, which no longer knows the chips). In the engine (`slope.tscn` of that bench,
 a slope of scree, 640 x 360): 0 pixels by more than 8 of 255 in raster, 2 path traced. Not timed on a graphics card yet.
 
-Next, not built: leaping across an empty cell to its border instead of stepping through it, and holding the gravel's
-noise corners for the normal's four taps (96 of the hashes left up close).
+Tried and dropped: holding the gravel's noise corners for the normal's four taps the same way saved 7 of the 403 hashes
+at 2 m. Next, not built: leaping across an empty cell to its border instead of stepping through it.
