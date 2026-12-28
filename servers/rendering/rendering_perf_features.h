@@ -305,6 +305,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_PAGE_CLUSTERS_HELD_BACK, // Clusters of those the prepass left to its second phase: hidden in the last frame.
 	PERF_PAGE_CLUSTERS_TESTED, // Clusters the colour pass tested against the depth pyramid,
 	PERF_PAGE_CLUSTERS_HIDDEN, // those of them it did not draw.
+	PERF_PAGE_CLUSTERS_SMALL, // Of the drawn ones, those under 16 pixels across,
+	PERF_PAGE_KTRIS_DRAWN, // and the thousands of triangles they all hold.
 	PERF_FEATURE_MAX,
 };
 
@@ -652,6 +654,8 @@ inline Dictionary perf_features_get() {
 		"page_clusters_held_back",
 		"page_clusters_tested",
 		"page_clusters_hidden",
+		"page_clusters_small",
+		"page_ktris_drawn",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
