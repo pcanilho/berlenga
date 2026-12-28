@@ -4672,7 +4672,7 @@ void RenderRaytracing::_upload_coverage(RTViewportState *p_state) {
 void RenderRaytracing::_on_sky_evenness_read(const PackedByteArray &p_data) {
 	ERR_FAIL_COND(p_data.size() < int64_t(4 * sizeof(float)));
 	const float *header = reinterpret_cast<const float *>(p_data.ptr());
-	print_line(vformat("RT_SKY_EVENNESS %.3f, the sky is %s (sky_light_sampling_by_need: left to the bounce from 1.5, until it falls below 1.3)", header[2], header[1] == 0.0f ? "left to the bounce" : "sampled at the camera's hits"));
+	print_line(vformat("RT_SKY_EVENNESS %.3f, the sky is %s (sky_light_sampling_by_need: left to the bounce from 1.5, until it falls below 1.3)", header[2], header[1] == 0.0f ? "left to the bounce" : header[1] < 0.0f ? "left to the bounce but for its bright spots" : "sampled at the camera's hits"));
 }
 
 void RenderRaytracing::coverage_after_trace(const RenderDataRD *p_render_data) {
