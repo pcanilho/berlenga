@@ -463,3 +463,6 @@ The processor makes it from the instances' boxes while it checks them for the ac
 - One object without real bounds fills the map and every ray stays. LeafFall3D's and SeedDown3D's copies claimed a box 20 km high,
   so leaves in the wind would have done that: they now carry the box of what they draw, to the metre. `PERF_FEATURES` prints
   `rt_sun_clearance_percent`, the share of the air within the haze's reach that the map calls clear.
+- Joined with main of 28 Dec: two launches of docs/bench/haze_ray no longer repeat to the bit, with the map off in both. Some frames
+  differ by the last digit of a half float all over the picture, cause not known. With the map on against off, 30 of 64 frames are the
+  same to the bit, each with about 67,000 rays left out; the others differ by that last digit.
