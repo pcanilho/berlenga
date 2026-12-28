@@ -66,11 +66,21 @@ bool rt_inline_shadow_call_batch(uint p_count, uint p_thin_share_code, inout vec
 }
 #endif
 
-// The colored light that reaches t_max along the ray (0 behind an opaque caster) in r_transmittance. False
-// when a candidate needs a pipeline shader: r_transmittance is then undefined and the caller traces the ray.
-bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_min, float p_t_max, uint p_mask, bool p_thin_filters, out vec3 r_transmittance) {
+// What a ray query found.
+struct RTShadowQuery {
+	vec3 transmittance; // The coloured light that reaches the end of the ray, 0 where something stops it.
+	bool thin_passed; // It went through a thin caster.
+	uint entry; // What stopped it, RT_SHADOW_HIT_NONE when nothing did,
+	uint primitive; // its triangle
+	float hit_t; // and its distance.
+};
+
+// One shadow ray as a query with p_ray_flags. False when a candidate needs a pipeline shader: r_query is then undefined
+// and the caller traces the ray. p_thin_share_code: rt_thin_shadow_share_code(), 0 for a ray that stops at thin casters.
+// p_to_sky: the sky's visibility ray, which passes nothing a bounce ray would stop at (SKY_SHADOW_FLAG in the any-hit).
+bool rt_inline_shadow_query(vec3 p_origin, vec3 p_direction, float p_t_min, float p_t_max, uint p_mask, uint p_ray_flags, uint p_thin_share_code, bool p_to_sky, out RTShadowQuery r_query) {
 	vec3 transmittance = vec3(1.0);
-	const uint thin_share_code = rt_thin_shadow_share_code(p_thin_filters);
+	const uint thin_share_code = p_thin_share_code;
 	const float thin_share = rt_thin_shadow_share_decode(thin_share_code);
 	bool thin_passed = false; // A thin caster was filtered through (one that stops the ray ends it dark anyway).
 	bool needs_pipeline = false;
@@ -85,11 +95,11 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 	const float saved_tex_lod = rt_tex_lod;
 	const bool saved_tex_aniso = rt_tex_aniso;
 
-	// The traced shadow ray's flags: geometry that lets no light through ends the query in traversal under opaque
-	// shadow traversal (RT_SHADOW_OPACITY_RAY_FLAGS); every other candidate comes back here. Without it all do, and
-	// an opaque one ends the query on its first return (TerminateOnFirstHit).
+	// p_ray_flags are the traced shadow ray's: geometry that lets no light through ends the query in traversal under
+	// opaque shadow traversal (RT_SHADOW_OPACITY_RAY_FLAGS); every other candidate comes back here. Without it all do,
+	// and an opaque one ends the query on its first return (TerminateOnFirstHit).
 	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | (p_thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS) | rt_shadow_omm_flags(), p_mask, p_origin, p_t_min, p_direction, p_t_max);
+	rayQueryInitializeEXT(rq, tlas, p_ray_flags, p_mask, p_origin, p_t_min, p_direction, p_t_max);
 #if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
 	uint gathered = 0u; // Custom hit group candidates waiting in rt_shadow_call.candidates.
 	rt_shadow_call.ray_origin = p_origin;
@@ -106,7 +116,7 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 		const uint entry_flags = rt_entry_material_flags(geometry_idx);
 		const bool transparent = (entry_flags & RT_MAT_FLAG_TRANSPARENT) != 0u;
 		const bool alpha_scissor = (entry_flags & RT_MAT_FLAG_ALPHA_SCISSOR) != 0u;
-		const bool transmissive_shadow = !transparent && !alpha_scissor &&
+		const bool transmissive_shadow = !p_to_sky && !transparent && !alpha_scissor &&
 				(((entry_flags & RT_MAT_FLAG_TRANSMISSIVE) != 0u && shadow_transmission) || ((entry_flags & RT_MAT_FLAG_BACKLIT) != 0u && shadow_back_lighting) ||
 						((entry_flags & RT_MAT_FLAG_CUSTOM_TRANSMITTANCE) != 0u && (shadow_transmission || shadow_back_lighting)));
 		if (!transparent && !alpha_scissor && !transmissive_shadow) {
@@ -125,7 +135,20 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			albedo_opacity = (shadow_opacity & RT_MAT_SHADOW_OPACITY_ALBEDO) != 0u;
 			scissor_threshold = albedo_opacity ? unpackHalf2x16(shadow_opacity).x : 0.5;
 		}
-		if (sbt_record >= RT_SBT_DEFAULT_RECORDS && !albedo_opacity) {
+		// No custom shader in the scene has anything to say to a shadow ray (_shadow_fallback_unused()): neither its callable
+		// nor the traced ray is compiled in. What still comes here is an instance that fades in or out, whose cover is the
+		// fade's alone.
+		const bool own_shader = sbt_record >= RT_SBT_DEFAULT_RECORDS && !albedo_opacity;
+		const bool fade_only = RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SHADOW_FALLBACK) && own_shader;
+		if (fade_only && !transparent) {
+			rayQueryConfirmIntersectionEXT(rq); // First traced this frame: solid until the next, which traces its shadows.
+			continue;
+		}
+		if (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SHADOW_FALLBACK) && p_to_sky && own_shader) {
+			needs_pipeline = true; // The callables answer for light, not for the sky.
+			break;
+		}
+		if (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SHADOW_FALLBACK) && own_shader) {
 			// A custom shader's hit group: its any-hit runs the shader's fragment().
 #ifdef RT_INLINE_SHADOW_CALLABLES
 #ifdef RT_LSS
@@ -231,6 +254,10 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			continue;
 		}
 
+		if (fade_only) {
+			hit_alpha = 1.0;
+			hit_tint = vec3(1.0);
+		}
 		hit_alpha = rt_entry_alpha(mat, hit_alpha, scissor_threshold);
 		const uint blend_class = (mat.flags & RT_MAT_BLEND_CLASS_MASK) >> RT_MAT_BLEND_CLASS_SHIFT;
 		// No PREMUL_ALPHA_FACTOR to apply: a transparent custom shader, the only kind that writes one, never gets here.
@@ -251,9 +278,19 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 		}
 		if (transparent) {
 			// Coverage filters the light by (1 - alpha), tinted: the expected value of a coverage coin flip.
-			const float shadow_alpha = clamp(hit_alpha, 0.0, 1.0);
+			float shadow_alpha = clamp(hit_alpha, 0.0, 1.0);
+			vec3 shadow_tint = mix(vec3(1.0), hit_tint, shadow_alpha);
+			if (p_to_sky) {
+				// What the peeled layer lets through, as the any-hit gives it to the sky's ray.
+				shadow_tint = vec3(1.0);
+				if (blend_class == RT_BLEND_CLASS_MUL) {
+					shadow_alpha = clamp(1.0 - dot(hit_tint, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+				} else if (blend_class == RT_BLEND_CLASS_ADD || blend_class == RT_BLEND_CLASS_SUB) {
+					shadow_alpha = 0.0;
+				}
+			}
 			if (shadow_alpha < 0.999) {
-				transmittance *= (1.0 - shadow_alpha) * mix(vec3(1.0), hit_tint, shadow_alpha);
+				transmittance *= (1.0 - shadow_alpha) * shadow_tint;
 				transmittance = rt_inline_shadow_payload_round(transmittance);
 				if (rt_shadow_transmittance_goes_on(transmittance, p_origin, p_direction, uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)), geometry_idx, uint(RT_RQ_PRIMITIVE(rq, false)), thin_passed ? thin_share : 0.0)) {
 					continue;
@@ -269,21 +306,27 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 	rt_tex_lod = saved_tex_lod;
 	rt_tex_aniso = saved_tex_aniso;
 
+	r_query.transmittance = vec3(0.0);
+	r_query.thin_passed = thin_passed;
+	r_query.entry = RT_SHADOW_HIT_NONE;
+	r_query.primitive = 0u;
+	r_query.hit_t = p_t_max;
 	if (needs_pipeline) {
-		r_transmittance = vec3(0.0);
 		return false;
 	}
 	if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-		r_transmittance = vec3(0.0); // A caster that lets no light through: the gathered candidates need no call.
+		// A caster that lets no light through: the gathered candidates need no call.
+		r_query.entry = RT_RQ_GEOMETRY_IDX(rq, true);
+		r_query.primitive = uint(RT_RQ_PRIMITIVE(rq, true));
+		r_query.hit_t = rayQueryGetIntersectionTEXT(rq, true);
 		return true;
 	}
 #if defined(RT_INLINE_SHADOW_CALLABLES) && defined(RT_SHADOW_CALL_BATCH)
 	rt_shadow_call.ray_flags |= thin_passed ? SHADOW_THIN_PASSED_FLAG : 0u;
-	if (gathered > 0u && rt_inline_shadow_call_batch(gathered, thin_share_code, transmittance)) {
-		r_transmittance = vec3(0.0);
+	if (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SHADOW_FALLBACK) && gathered > 0u && rt_inline_shadow_call_batch(gathered, thin_share_code, transmittance)) {
 		return true;
 	}
 #endif
-	r_transmittance = transmittance * rt_thin_shadow_weight(p_thin_filters, thin_passed);
+	r_query.transmittance = transmittance;
 	return true;
 }

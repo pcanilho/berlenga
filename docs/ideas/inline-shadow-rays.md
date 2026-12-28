@@ -494,3 +494,58 @@ The same validation run found one engine spec violation, now fixed: an empty hit
 sentinel) was built as a pipeline library with no stages (VUID-VkRayTracingPipelineCreateInfoKHR-pLibraryInfo-07999).
 Empty hit groups are now the link's own groups, and `raytracing_pipeline_get_shader_group_handles()` maps the caller's
 group order onto the link's. Trees bench with callables off: validation clean, frame byte-identical to main.
+
+## Leaves whose light the material tells (28 Dec 2026)
+
+Inline rays lost in the meadow for one reason: only a blade's or a leaf's shader knew how much light it lets through, so
+each candidate was handed to its callable. On the RTX 4090 (7 Dec) the bamboo meadow's trace took 54.4 ms traced, 64.4 ms
+inline with that hand-off, and 45.6 ms inline without any. Since 24 Dec the material tells that light
+(`thin_shadow_light_by_material`, thin-shadow-casters.md) and no shader runs at a leaf. The reason is gone, but the walk
+from leaf to leaf was still traced through the pipeline, and automatic mode still counted every leaf against going inline.
+
+What others do, newest first:
+- **NVIDIA, "Real-Time Path Tracing in Games: Best Practices" (June 2026)**: visibility rays with minimal opacity handling;
+  keep the state across trace calls small. **RTXPT** traces all visibility inline.
+- **NVIDIA's RTX Mega Geometry forest** (HPG 2026): opaque leaves, no any-hit, at most one light ray a hit.
+- **Assassin's Creed Shadows** (SIGGRAPH 2025): leaves fully opaque to its cheapest rays, scaled by their mean cover.
+- **Microsoft, Shader Execution Reordering** (Feb 2026): simple visibility rays should not invoke hit shaders to read basic
+  hit information.
+
+Built (`rendering/pathtracing/inline_shadow_rays_auto_thin_casters`, on, read every frame):
+
+- `lights_trace_thin_walk()` asks each step of its walk as a ray query (`rt_inline_shadow_query()`) while shadow rays are
+  inline: thin casters stay opaque, so the hardware ends the first query at a leaf, and the shader reads that leaf's light from
+  its material. Same draws, same order, same answer as the traced walk.
+- The sky's visibility ray goes inline with them, under the any-hit's rules for it: else its trace alone would keep the
+  pipeline's ray, and the state saved round it, in every hit shader.
+- Automatic mode no longer counts a thin caster whose material tells its light. When no other material needs its own shader,
+  `RT_FLAG_SCENE_NO_SHADOW_FALLBACK` leaves both the callables and the traced ray out of the hit shaders. A material that does
+  need one switches the frame after it is first traced back to traced rays; in that one frame it casts a solid shadow.
+- An opaque custom material that fades in or out by distance is the one candidate left for the query then: it takes the
+  fade's cover without the leaf's tint (the traced ray tints it a little).
+- Two more kinds of leaf tell their light, as one unanswered material keeps the whole scene traced: the trees' cones,
+  catkins and petals (a BaseMaterial3D coloured by its vertices, with a hit group of its own), and pale leaves (beech, bright
+  autumn crowns) that thin-shadow-casters.md left out because a small share of filtering rays made them noisy, which no
+  longer applies.
+
+`PERF_FEATURES` prints `rt_inline_shadows`; the log says how many materials still need their own shader and how many tell.
+
+Measured on the RTX 4090 before this change (28 Dec 2026, editor of v0.1.1, bamboo meadow, 1920x1080 to 2560x1440, the trace's
+own time a frame, median of 50, spread 0.1 to 0.2 ms, each pair in one launch):
+
+| | ms |
+|---|---|
+| As shipped | 12.25 |
+| `thin_shadow_light_by_material` off (a tenth of the rays run the leaves' shaders) | 11.50 |
+| The walk's code present, nearly every ray stops at its first leaf | 11.33 |
+| The same without the walk's code | 10.24, 10.41, 10.50, 10.47 |
+| The same, asked by an inline query (sky ray still traced) | 9.88, 10.08 |
+| No shadow rays from surfaces for the sun | 7.96, 7.82 |
+| No sun | 5.91 |
+
+- The sun costs 6.3 ms: its shadow rays 4.3, the rest of its light 2.0.
+- The traced walk costs 1.0 ms by its code alone, whatever the rays do: a trace inside a loop, with the hit's state kept
+  round it. That makes `thin_shadow_light_by_material` 0.75 ms slower than the shaders it replaced, in this scene.
+- An inline query alone wins 0.45 ms. We had set 1 ms as the mark for building this, and that mark was missed. What it does to the
+  1.0 ms of the walk is not known, since no row had the walk as a query. So the 4090 decides between three: walk inline, walk
+  traced, no walk (`thin_shadow_light_by_material` off). The fastest becomes the default.

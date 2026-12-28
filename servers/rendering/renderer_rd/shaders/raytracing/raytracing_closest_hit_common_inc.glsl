@@ -1310,6 +1310,15 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	return vec3(0.0); // never called in a shade kernel: its ray waits for the resume pass (shade_local_surface())
 #else
 	rt_leaf_count(RT_LEAF_COUNT_SKY_RAYS);
+#ifdef RT_THIN_WALK_INLINE
+	// As the lights' rays, in this shader (rt_inline_shadow_query()).
+	RTShadowQuery query;
+	const bool answered = rt_inline_shadow_query(p_origin, p_dir, 0.001, 10000.0, RT_SKY_VISIBILITY_MASK, RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, 0u, true, query);
+	if (answered || RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SHADOW_FALLBACK)) {
+		const vec3 seen = query.transmittance;
+		return max(seen.r, max(seen.g, seen.b)) > 0.0 ? seen * rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state) : vec3(0.0);
+	}
+#endif
 	PathPayloadKept saved_payload = rt_payload_keep(payload);
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
