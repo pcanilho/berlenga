@@ -33,6 +33,7 @@ extends Node3D
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
 #                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg[=N] adds DLSS frame generation
 #                     at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --no-dlss         with --realtime: the same without DLSS, so without Ray Reconstruction (what must not act then: PERF_FEATURES)
 #   --stop-gpu-ms=N   quits (code 3, GPU_STOP in the log) once three frames in a row after the setup took the GPU over
 #                     N ms: for a run that checks something that has lost a card before
 #   --time-walk=S     with --realtime: the camera walks S m/s through the timed frames, level and at its own height over the
@@ -4094,7 +4095,7 @@ func _build_weather() -> void:
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
 	if args.has("realtime"):
-		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR if args.has("no-dlss") else Viewport.SCALING_3D_MODE_DLSS
 		get_viewport().scaling_3d_scale = 0.5 if OS.get_cmdline_user_args().has("--realtime") else float(args["realtime"])
 		var fg_multiplier := int(args.get("fg", "2"))
 		_frame_gen_params(2 if fg_multiplier == 1 else fg_multiplier, int(args.get("reflex", "-1")))
