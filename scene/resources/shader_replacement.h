@@ -47,12 +47,17 @@ class ShaderReplacement : public RefCounted {
 	uint32_t waiting = 0;
 	bool pending = false;
 
+	// From start() until all its shaders can be drawn with. One that is cancelled, or that its owner let go of, stays here
+	// till then too: freeing a shader waits for its compiles, which would hold the frame.
+	static LocalVector<Ref<ShaderReplacement>> running;
+	static BinaryMutex running_mutex;
 	static SafeFlag closing;
 	static SafeNumeric<uint32_t> in_flight; // started, _compiled() not called yet
 
 	void _run(Ref<ShaderReplacement> p_self);
 	void _compiled(const Ref<ShaderReplacement> &p_self);
 	void _item_ready();
+	void _over();
 
 public:
 	// p_shader is to draw what the shader p_replaced draws now. With p_code, a new shader nobody else uses yet: it is
@@ -63,6 +68,7 @@ public:
 	void add_for_mesh(const Ref<Shader> &p_shader, const Ref<Mesh> &p_mesh, bool p_traced, const String &p_code = String());
 	// p_ready is called on the main thread, once, when all of them can be drawn with.
 	void start(const Callable &p_ready);
+	// p_ready is not called any more. Letting go of the last reference does the same.
 	void cancel();
 	bool is_pending() const { return pending; }
 	Ref<Shader> get_shader(uint32_t p_index) const;
