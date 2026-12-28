@@ -452,7 +452,10 @@ RID RendererCanvasRenderRD::_get_pipeline_specialization_or_ubershader(CanvasSha
 		if (stall_log) {
 			const uint64_t stall_usec = OS::get_singleton()->get_ticks_usec() - stall_t0;
 			if (stall_usec > 100) {
-				print_line(vformat("PIPELINE_STALL %.1f ms canvas variant %d framebuffer_format %d lighting %d shader '%s'", stall_usec / 1000.0, int(r_pipeline_key.variant), int64_t(r_pipeline_key.framebuffer_format_id), int(r_pipeline_key.shader_specialization.use_lighting), p_shader_data->path));
+				uint64_t asked_usec = 0;
+				uint64_t begun_usec = 0;
+				p_shader_data->pipeline_hash_map.get_compilation_times(r_pipeline_key.hash(), asked_usec, begun_usec);
+				print_line(vformat("PIPELINE_STALL %.1f ms (asked for %.1f ms before, begun %.1f ms after the wait) canvas variant %d framebuffer_format %d lighting %d shader '%s'", stall_usec / 1000.0, (int64_t(stall_t0) - int64_t(asked_usec)) / 1000.0, (int64_t(begun_usec) - int64_t(stall_t0)) / 1000.0, int(r_pipeline_key.variant), int64_t(r_pipeline_key.framebuffer_format_id), int(r_pipeline_key.shader_specialization.use_lighting), p_shader_data->path));
 			}
 		}
 		if (pipeline.is_valid()) {
