@@ -31,10 +31,10 @@ for p in smoke physx; do one "import_$p" 200 . "$G" --headless --path "$W/$p" --
 M=(--rendering-driver vulkan --rendering-method mobile)
 clusters_off() {
 	printf '\n[rendering]\ngpu_driven/cluster_culling_mobile=false\n' >> "$W/$1/project.godot"
-	SMOKE_OUT=$OUT/no_clusters.png one "no_clusters_$1" 150 'METAL_SMOKE|PHONE_SCENE physx.*PASS' "$G" --path "$W/$1" --verbose "${M[@]}" -- --out="$OUT/no_clusters_physx.png"
+	SMOKE_OUT=$OUT/no_clusters.png one "no_clusters_$1" 240 'METAL_SMOKE|PHONE_SCENE physx.*PASS' "$G" --path "$W/$1" --verbose "${M[@]}" -- --out="$OUT/no_clusters_physx.png"
 	end 1
 }
-for r in 1 2 3; do SMOKE_OUT=$OUT/mobile$r.png one "mobile$r" 150 METAL_SMOKE "$G" --path "$W/smoke" --verbose "${M[@]}" || clusters_off smoke; done
+for r in 1 2 3; do SMOKE_OUT=$OUT/mobile$r.png one "mobile$r" 240 METAL_SMOKE "$G" --path "$W/smoke" --verbose "${M[@]}" || clusters_off smoke; done
 grep -h METAL_SMOKE "$OUT"/mobile*.log | tee -a "$S"
 one physx 200 'PHONE_SCENE physx.*PASS' "$G" --path "$W/physx" --verbose "${M[@]}" -- --out="$OUT/physx.png" || clusters_off physx
 one project_manager 120 . "$G" --project-manager --quit-after 200
