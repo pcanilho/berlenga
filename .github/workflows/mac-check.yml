@@ -3,7 +3,7 @@
 name: Mac check
 on:
   push:
-    branches: ["claude/mac-check-hosted-*"]
+    branches: ["claude/mac-check-hosted-*", "claude/mac-check-intel-*"]
 
 permissions: {}
 
@@ -13,11 +13,11 @@ jobs:
       contents: read
       actions: read
     runs-on: ${{ contains(github.ref_name, 'mac-check-intel') && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
-    timeout-minutes: 40
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "cold-a", "env": ""}, {"name": "cold-b", "env": ""}, {"name": "cold-one-queue", "env": "MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE=0"}, {"name": "cold-callback", "env": "MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE=3"}]
+        include: [{"name": "intel1197"}]
     env:
       BUILD_RUN: "52338869631"
     steps:
@@ -39,7 +39,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: Check
         run: |
-          .github/mac-check/hosted_cold.sh dl out ${{ matrix.env }}
+          .github/mac-check/intel_1197.sh dl out
       - name: Upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

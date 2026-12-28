@@ -34,7 +34,7 @@ INHERITED=(BERLENGA_MVK_MOBILE=1 MVK_CONFIG_USE_MTLHEAP=0 MVK_CONFIG_USE_METAL_A
 cp -R "$HERE/env" "$W/env"
 values() { # NAME METHOD WANTED [ENV...]
 	local n=$1 method=$2 wanted=$3 got; shift 3
-	got=$(env "$@" perl -e 'alarm shift; exec @ARGV or die' 100 "$G" --path "$W/env" --rendering-driver vulkan --rendering-method "$method" 2>&1 \
+	got=$(env "$@" perl -e 'alarm shift; exec @ARGV or die' 100 "$G" --headless --path "$W/env" --rendering-method "$method" 2>&1 \
 		| tee "$OUT/env_$n.log" | grep -oE 'MVK_ENV.*')
 	say "$n: $got"
 	case "$got" in "$wanted"*) ;; *) say "FAIL  $n: wanted $wanted"; [ "$method" = mobile ] && end 1;; esac
