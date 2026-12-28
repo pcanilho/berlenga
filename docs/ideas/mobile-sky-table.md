@@ -43,5 +43,9 @@ switched on 1,517 before, 32 now (table 1.4, clouds 10 to 13, their accumulation
 stands in that scene's view, on the desktop neither, so a sky full of clouds is not measured yet. Drawing the whole table
 in the first frame takes about half a second there without a `WeatherMap3D`.
 
-Pictures (`docs/bench/sky_table`, lavapipe, weather held still, table against none): 47.6, 40.9 and 47.6 dB for day, into
-the sun and low sun. Two launches of the same engine differ by 44 to 65 dB.
+Pictures (`docs/bench/sky_table`, lavapipe, weather held still), for day, into the sun and low sun:
+
+- the table against none, clouds at full resolution in both: 47.6, 40.9 and 47.6 dB
+- the engine before this against this one without the table: 64.6, 44.3 and 50.6 dB
+- clouds at half resolution against full, both with the table: 40.8, 40.3 and 39.9 dB. Thin wisps and the clouds' edges are
+  visibly softer.
