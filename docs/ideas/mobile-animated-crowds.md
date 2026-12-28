@@ -409,3 +409,5 @@ renderers. It found eight-weight crowds invisible on Forward+ and Mobile (the ve
 lamps' shadows standing still on Compatibility (the bones were written without telling the lights).
 
 Phone timing (the issue's 500-1,000 figures at 60 fps on a mid-range phone) waits for a device run.
+
+Far figures are drawn as cards since 28 Dec 2026: [crowd-impostors.md](crowd-impostors.md).

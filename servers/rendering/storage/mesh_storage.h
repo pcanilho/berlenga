@@ -223,6 +223,10 @@ public:
 	virtual double multimesh_get_animation_time(RID p_multimesh) const { return 0.0; }
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) {}
 	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const { return 0; }
+	// The cards its far figures are drawn as (RenderingServer.multimesh_set_impostor()), RID() for none, and per clip of its
+	// animation the first pose the cards hold of it and how many.
+	virtual void multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) {}
+	virtual float multimesh_get_animation_scale(RID p_multimesh) const { return 1.0f; } // Of its largest figure.
 	const HashSet<RID> &get_animated_multimeshes() const { return animated_multimeshes; }
 	// Where the MultiMesh is drawn this frame, and the pixels a figure's pose may lag by: before the poses are written.
 	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) {}

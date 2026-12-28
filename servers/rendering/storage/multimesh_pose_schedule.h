@@ -51,6 +51,7 @@ public:
 		float pixels = 0.0f; // A metre's height in pixels a metre in front of the eye (anywhere, orthogonal).
 		float corner = 0.0f; // Tangent of the angle between the view's middle and its farthest corner.
 		LocalVector<Plane> planes; // Of the frustum, facing out.
+		float cards_from = 1e30f; // Figures whose place is farther than this from the eye are cards here, with no bones.
 		bool sees_around = false; // Path traced: rays leave the frustum, and a figure outside it still shows.
 		LocalVector<Light> lights;
 	};
@@ -59,6 +60,7 @@ private:
 	struct Figure {
 		// Bounding sphere of every baked pose where the figure stands, in the MultiMesh's space.
 		Vector3 center;
+		Vector3 posed_center; // As its records have it.
 		float radius = 0.0f;
 		float scale = 0.0f;
 		float speed = 0.0f; // Of its fastest point, metres per second of the animation's clock.
@@ -77,6 +79,7 @@ private:
 	AABB bounds;
 	LocalVector<float> clip_speeds;
 	LocalVector<View> views;
+	float largest_scale = 1.0f;
 	float threshold = 0.0f; // Pixels. 0: every figure, every frame.
 
 	void _update_speed(uint32_t p_figure);
@@ -100,5 +103,10 @@ public:
 	// Marks a figure posed at p_time outside select().
 	void mark_posed(uint32_t p_figure, double p_time);
 
+	// The pose of its impostor's cards a figure shows, from its playback (as set_instances() takes it), the clips and, per
+	// clip, the first pose the cards hold and how many. As multimesh_animation.glsl picks it.
+	static int card_pose(const float *p_playback, double p_time, const Vector<float> &p_clips, const Vector<int> &p_clip_poses);
+
+	float get_largest_scale() const { return largest_scale; } // Of its figures.
 	float get_clip_speed(int p_clip) const { return clip_speeds[p_clip]; }
 };
