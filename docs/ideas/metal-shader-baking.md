@@ -74,9 +74,9 @@ for shaders as an iPhone does: same driver name, half precision, atomics on imag
   of them and of a crowd scene. The other 4 were the sky's compute passes, whose derivatives Metal doesn't have in compute shaders.
   No Apple device asks for them; the baker leaves them out now.
 
-## What depends on the GPU must not be in a key
+## What depends on the editor's computer must not be in a key
 
-The baker runs on another GPU than the player's. Three times a shader's key held an answer of the editor's GPU, and phones
+The baker runs on another computer than the player's. Three times a shader's key held that computer's answer, and phones
 missed the baked file without an error (they compile it themselves, so only the first launch is slower):
 
 - `NO_SUBGROUP_ARITHMETIC`: `ShaderRD::device_define()` keeps such a line out of what is baked.
