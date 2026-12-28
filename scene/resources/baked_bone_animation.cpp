@@ -18,6 +18,7 @@
 
 #include "baked_bone_animation.h"
 
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #ifndef _3D_DISABLED
 #include "scene/3d/mesh_instance_3d.h"
@@ -434,7 +435,14 @@ void BakedBoneAnimation::set_impostor(const Ref<Resource> &p_impostor) {
 	if (impostor == p_impostor) {
 		return;
 	}
+	// The crowds that play this show its impostor: they hear of it when that is baked again.
+	if (impostor.is_valid()) {
+		impostor->disconnect_changed(callable_mp((Resource *)this, &Resource::emit_changed));
+	}
 	impostor = p_impostor;
+	if (impostor.is_valid()) {
+		impostor->connect_changed(callable_mp((Resource *)this, &Resource::emit_changed));
+	}
 	emit_changed();
 }
 

@@ -20,6 +20,9 @@ layout(location = 2) in highp vec4 place_2;
 layout(location = 3) in highp vec4 clip_a; // First frame, frame count, seconds, loops (> 0) or holds its last frame (0).
 layout(location = 4) in highp vec4 clip_b; // The clip it blends to.
 layout(location = 5) in highp vec4 playback; // Blend weight, rate, offset (seconds).
+layout(location = 6) in highp vec4 previous_0; // Rows of the placement it comes from.
+layout(location = 7) in highp vec4 previous_1;
+layout(location = 8) in highp vec4 previous_2;
 
 /* clang-format on */
 out highp vec4 out_row_0; //tfb:
@@ -31,6 +34,35 @@ uniform highp sampler2D frames_texture; // texunit:0
 uniform highp int bone_count;
 uniform highp int matrices_per_row;
 uniform highp float time;
+// How far along the way from its previous placement each instance is drawn.
+uniform highp float fraction;
+
+// Where the instance is drawn. MultiMeshPoseSchedule::blend_placement() does the same.
+void drawn_placement(out highp vec4 p0, out highp vec4 p1, out highp vec4 p2) {
+	p0 = place_0;
+	p1 = place_1;
+	p2 = place_2;
+	if (fraction >= 1.0) {
+		return;
+	}
+	// Each axis turns and stretches; half a turn has no way to go, and takes the nearer end.
+	highp vec3 before = sqrt(previous_0.xyz * previous_0.xyz + previous_1.xyz * previous_1.xyz + previous_2.xyz * previous_2.xyz);
+	highp vec3 now = sqrt(p0.xyz * p0.xyz + p1.xyz * p1.xyz + p2.xyz * p2.xyz);
+	if (any(lessThanEqual(min(before, now), vec3(0.0)))) {
+		return; // Hidden at either end, or without a previous placement: it jumps.
+	}
+	highp vec4 m0 = mix(previous_0, p0, fraction);
+	highp vec4 m1 = mix(previous_1, p1, fraction);
+	highp vec4 m2 = mix(previous_2, p2, fraction);
+	highp vec3 straight = sqrt(m0.xyz * m0.xyz + m1.xyz * m1.xyz + m2.xyz * m2.xyz);
+	highp vec3 wanted = mix(before, now, fraction);
+	bvec3 half_turn = lessThan(straight, wanted * 1e-3);
+	highp vec3 stretch = wanted / max(straight, wanted * 1e-3);
+	bool late = fraction >= 0.5;
+	p0 = vec4(mix(m0.xyz * stretch, late ? p0.xyz : previous_0.xyz, half_turn), m0.w);
+	p1 = vec4(mix(m1.xyz * stretch, late ? p1.xyz : previous_1.xyz, half_turn), m1.w);
+	p2 = vec4(mix(m2.xyz * stretch, late ? p2.xyz : previous_2.xyz, half_turn), m2.w);
+}
 
 void add_skin(int p_frame, int p_bone, highp float p_weight, inout highp vec4 r0, inout highp vec4 r1, inout highp vec4 r2) {
 	int index = p_frame * bone_count + p_bone;
@@ -92,9 +124,13 @@ void main() {
 		s2 = mix(s2, t2, playback.x);
 	}
 	// Placement * skin.
-	out_row_0 = place_0.x * s0 + place_0.y * s1 + place_0.z * s2 + vec4(0.0, 0.0, 0.0, place_0.w);
-	out_row_1 = place_1.x * s0 + place_1.y * s1 + place_1.z * s2 + vec4(0.0, 0.0, 0.0, place_1.w);
-	out_row_2 = place_2.x * s0 + place_2.y * s1 + place_2.z * s2 + vec4(0.0, 0.0, 0.0, place_2.w);
+	highp vec4 p0;
+	highp vec4 p1;
+	highp vec4 p2;
+	drawn_placement(p0, p1, p2);
+	out_row_0 = p0.x * s0 + p0.y * s1 + p0.z * s2 + vec4(0.0, 0.0, 0.0, p0.w);
+	out_row_1 = p1.x * s0 + p1.y * s1 + p1.z * s2 + vec4(0.0, 0.0, 0.0, p1.w);
+	out_row_2 = p2.x * s0 + p2.y * s1 + p2.z * s2 + vec4(0.0, 0.0, 0.0, p2.w);
 }
 
 /* clang-format off */

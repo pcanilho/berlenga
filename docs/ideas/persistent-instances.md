@@ -432,6 +432,18 @@ GPU day's split says which kind dominates (lesson 33).
 - The path traced meadow: 11,413 kept, 0 sent; `tools/perf_reach.json` holds it to at least 2,000. The usual valley view has no
   plant on an animated cage.
 
+### Record jobs that stay on the GPU (28 Dec)
+
+- The slots' GPU record jobs (stage C) were copied, given their addresses and uploaded whole every frame, 288 bytes each:
+  16,522 of them on the valley's slope, 4.8 MB a frame. They now stay on the GPU like the cage jobs above
+  (`RenderRaytracing::_persistent_keep_jobs()`).
+- All are sent again when one is written, comes or goes, or when a BLAS moved. Nothing in a kept job is the frame's own: its
+  entries are persistent rows, and the place of its records is added in the shader (`record_base`).
+- The record pass is dispatched twice: over the kept jobs, then over the frame's own. Partitioned TLASes keep the old way.
+- `BERLENGA_CAGE_JOBS_RESEND=1` and `BERLENGA_CAGE_JOBS_VALIDATE=1` hold for these too (`RT_PERSISTENT_MISMATCH kept record
+  jobs`). Counters: `rt_mm_jobs_kept`, `rt_mm_jobs_sent`.
+- Slope, settled: 16,522 kept, sent in 19 of 120 frames (`rt_mm_job_frames_sent`). Times are in docs/ideas/settled-buffers.md.
+
 ### C3 as built (23 Dec): merged and captured surfaces
 
 - A slot also holds a MultiMesh's merged surfaces, static or captured: the TLAS entry, its row, and what the bake needs

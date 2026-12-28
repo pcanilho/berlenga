@@ -286,6 +286,12 @@ uint sc_instance_state_per() {
 	return (sc_packed_3() >> 16U) & 7U;
 }
 
+// render_material()'s bake pass: IN_BAKE_PASS is a constant of the pipeline, so a page's bake carries none of the code
+// for the view.
+bool sc_bake_pass() {
+	return (sc_packed_3() & 2097152U) != 0;
+}
+
 // A mesh part (draw_call.assembly).
 bool sc_assembly() {
 	return (sc_packed_3() & 1048576U) != 0;

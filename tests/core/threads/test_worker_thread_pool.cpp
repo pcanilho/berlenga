@@ -174,4 +174,51 @@ TEST_CASE("[WorkerThreadPool] Run a yielding daemon as the only hope for other t
 	CHECK_MESSAGE(all_needed_yield, "All legit tasks should have needed the daemon yielding to run.");
 }
 
+static void static_awaited_task(void *p_arg) {
+	counter[1].add(1);
+}
+
+static void static_waiter_task(void *p_arg) {
+	counter[0].add(1);
+	while (counter[2].get() == 0) {
+		OS::get_singleton()->delay_usec(1);
+	}
+	WorkerThreadPool::TaskID awaited = WorkerThreadPool::get_singleton()->add_native_task(static_awaited_task, nullptr, false);
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(awaited);
+	counter[3].add(1);
+}
+
+TEST_CASE("[WorkerThreadPool] A pool thread runs the low priority task it waits for when every other thread is busy") {
+	const int num_threads = WorkerThreadPool::get_singleton()->get_thread_count();
+	if (num_threads < 2) {
+		return;
+	}
+	exit.clear();
+	counter.clear();
+	counter.resize(4);
+
+	WorkerThreadPool::TaskID waiter = WorkerThreadPool::get_singleton()->add_native_task(static_waiter_task, nullptr, true);
+	while (counter[0].get() == 0) {
+		OS::get_singleton()->delay_usec(1);
+	}
+	LocalVector<WorkerThreadPool::TaskID> busy; // More of either kind than there are threads: they hold every low priority slot too.
+	for (int i = 0; i < num_threads * 2; i++) {
+		busy.push_back(WorkerThreadPool::get_singleton()->add_native_task(static_busy_task, nullptr, i >= num_threads));
+	}
+	counter[2].add(1);
+
+	const uint64_t begin = OS::get_singleton()->get_ticks_msec();
+	while (counter[3].get() == 0 && OS::get_singleton()->get_ticks_msec() - begin < 5000) {
+		OS::get_singleton()->delay_usec(100);
+	}
+	CHECK_MESSAGE(counter[1].get() == 1, "The awaited task should have run on the thread that waits for it.");
+	CHECK_MESSAGE(counter[3].get() == 1, "The wait should have ended while the other threads were still busy.");
+
+	exit.set();
+	for (WorkerThreadPool::TaskID task_id : busy) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(task_id);
+	}
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(waiter);
+}
+
 } // namespace TestWorkerThreadPool

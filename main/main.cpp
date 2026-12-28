@@ -351,6 +351,13 @@ static String get_full_version_string() {
 	return String(GODOT_VERSION_FULL_BUILD) + hash;
 }
 
+// What `--version` prints. Tools read the compatible Godot version from it, so it starts with that also in a
+// release, which has its own version at the end: "4.8.dev.berlenga-1.2.3.custom_build.<hash>".
+static String get_tool_version_string() {
+	const String hash = String(GODOT_VERSION_HASH);
+	return String(GODOT_VERSION_BASE_CONFIG "." GODOT_VERSION_BUILD) + (hash.is_empty() ? String() : "." + hash.left(9));
+}
+
 #if defined(TOOLS_ENABLED) && defined(MODULE_GDSCRIPT_ENABLED)
 static Vector<String> get_files_with_extension(const String &p_root, const String &p_extension) {
 	Vector<String> paths;
@@ -659,6 +666,7 @@ void Main::print_help(const char *p_binary) {
 
 	print_help_option("--record-pathtracing-pipelines", "Add the path tracing pipelines and materials this launch traces to the project's list (rendering/pathtracing/precompile/project_list), which exports ship so that a first launch builds them at start-up.\n");
 	print_help_option("--record-shaders", "Add the shaders this launch uses, those written by code included, to the project's list (rendering/shader_compiler/shader_cache/project_list), which exports with the shader baker on compile. Includes --record-pathtracing-pipelines.\n");
+	print_help_option("--record-shaders-for <platform>", "The same with the project settings of another platform, whose own values can change the shaders: ios, android, or any feature tags separated by commas.\n");
 
 	print_help_title("Display options");
 	print_help_option("-f, --fullscreen", "Request fullscreen mode.\n");
@@ -1260,7 +1268,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 			goto error;
 
 		} else if (arg == "--version") {
-			print_line(get_full_version_string());
+			print_line(get_tool_version_string());
 			exit_err = ERR_HELP; // Hack to force an early exit in `main()` with a success code.
 			goto error;
 
@@ -2013,6 +2021,21 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		} else if (arg == "--record-shaders") {
 			ShaderProjectList::set_recording(true);
 			Engine::get_singleton()->set_recording_pathtracing_pipelines(true);
+		} else if (arg == "--record-shaders-for") {
+			if (N) {
+				// Before the project's settings load, so that their values for the platform (".ios", ".mobile") are used.
+				Vector<String> features = N->get().to_lower().split(",", false);
+				if (features.has("ios") || features.has("android")) {
+					features.push_back("mobile");
+				}
+				globals->add_custom_features(features);
+				ShaderProjectList::set_recording(true);
+				Engine::get_singleton()->set_recording_pathtracing_pipelines(true);
+				N = N->next();
+			} else {
+				OS::get_singleton()->print("Missing platform for --record-shaders-for (for example ios or android), aborting.\n");
+				goto error;
+			}
 		} else if (arg == "--write-movie") {
 			if (N) {
 				Engine::get_singleton()->set_write_movie_path(N->get());
@@ -4122,7 +4145,9 @@ void Main::setup_boot_logo() {
 			MAIN_PRINT("Main: ClearColor");
 			RenderingServer::get_singleton()->set_default_clear_color(boot_bg_color);
 			MAIN_PRINT("Main: Image");
-			RenderingServer::get_singleton()->set_boot_image_with_stretch(splash, boot_bg_color, RSE::SPLASH_STRETCH_MODE_DISABLED);
+			// Berlenga: the game's default splash scales with the window (BootSplash::get_ui_scale()).
+			const bool scaled = !editor && !project_manager;
+			RenderingServer::get_singleton()->set_boot_image_with_stretch(scaled ? BootSplash::make_default_image(splash, DisplayServer::get_singleton()->window_get_size()) : splash, boot_bg_color, RSE::SPLASH_STRETCH_MODE_DISABLED);
 			boot_splash_image = splash;
 			boot_splash_image_bg = boot_bg_color;
 			boot_splash_image_stretch = RSE::SPLASH_STRETCH_MODE_DISABLED;

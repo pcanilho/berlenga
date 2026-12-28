@@ -21,7 +21,8 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  # A test build's run is skipped below: in a group of its own, so it can't cancel a deploy.
+  group: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event != 'push' && 'pages-skipped' || 'pages' }}
   cancel-in-progress: true
 
 jobs:

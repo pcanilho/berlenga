@@ -1585,6 +1585,33 @@ float WorldContracts::climate_bare_share_at(const Vector3 &p_position) {
 	return 1.0f - (1.0f - dry) * (1.0f - cold);
 }
 
+bool WorldContracts::ground_can_be_bare(float p_top) {
+	if (!singleton) {
+		return true;
+	}
+	for (const WorldFrostSortedProvider *f : singleton->frost_sorted_providers) {
+		if (f->contract_frost_map_shown()) {
+			return true;
+		}
+	}
+	// The map's half floats round, so a little wetter and warmer than the shares' own limits is asked for.
+	for (const WorldClimateProvider *c : singleton->climate_providers) {
+		const float least = c->contract_precipitation_least();
+		if (least >= 0.0f && bare_share_for_precipitation(least * 0.99f) > 0.0f) {
+			return true;
+		}
+	}
+	WeatherSeason::Climate cl;
+	const WorldWeather *w = weather();
+	if (!w || !w->season_climate(cl)) {
+		return false;
+	}
+	if (cl.lapse_rate_july < 0.0f || bare_share_for_precipitation(cl.precipitation * 0.99f) > 0.0f) {
+		return true;
+	}
+	return bare_share_for_july(cl.temperature_july - cl.lapse_rate_july * (p_top - cl.reference_height) * 0.001f - 0.05f) > 0.0f;
+}
+
 float WorldContracts::climate_bare_cold_fraction_at(const Vector3 &p_position) {
 	WeatherSeason::Climate cl;
 	const WorldWeather *w = weather();

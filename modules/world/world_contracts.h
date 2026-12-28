@@ -714,6 +714,8 @@ public:
 	// The mean precipitation at the point over the region's (the orographic pattern, Smith and Barstad 2004's linear
 	// model as baked); < 0 where the climate does not reach.
 	virtual float contract_precipitation_factor_at(const Vector3 &p_position) const = 0;
+	// The least yearly precipitation anywhere in the climate, mm (what terrain_climate_map's g holds); < 0 with none.
+	virtual float contract_precipitation_least() const { return 0.0f; }
 	virtual ~WorldClimateProvider() {}
 };
 
@@ -836,6 +838,8 @@ public:
 	// At the point's xz: x the sorting's strength (0..1: the gate of cold, wet, gentle, deep soil), y the stone share
 	// of the pattern there (0 a fine centre .. 1 a stone border). (0, 0) where the producer does not sort. Thread-safe.
 	virtual Vector2 contract_frost_sorted_at(const Vector3 &p_position) const = 0;
+	// Whether terrain_frost_map shows sorted ground now (its rect is set).
+	virtual bool contract_frost_map_shown() const { return true; }
 	virtual ~WorldFrostSortedProvider() {}
 };
 // One placement job's frost_sorted_at queries (a cover tile): while one is open on a thread the producer may keep
@@ -1263,6 +1267,9 @@ public:
 	// climate's factor there) and the cold share (bare_share_for_july) together, 1 - (1 - dry)(1 - cold); -1 with no
 	// weather climate.
 	static float climate_bare_share_at(const Vector3 &p_position);
+	// Whether any ground up to p_top (m, world y) can be bare by its climate or its frost sorting: false only where
+	// wc_climate_bare is exactly 0 everywhere and no frost map is shown, so a shader may leave its cut out.
+	static bool ground_can_be_bare(float p_top);
 	// Of that bare ground, the share whose cause is the cold (0..1): cold / (dry + cold), 0 with no weather climate. Bare
 	// ground looks different by its cause: a dry one is a crust of fines that dries and cracks (desert pavement and
 	// crusts, Belnap 2003), a cold one is frost-shattered regolith, angular gravel in silty fines churned by frost

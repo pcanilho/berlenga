@@ -171,7 +171,7 @@ uint rt_ir_state() {
 // rendering/pathtracing/indirect_reuse_enhanced: the ReSTIR PT Enhanced pieces (Lin, Kettunen and Wyman, I3D 2026).
 bool rt_ir_enhanced() {
 	// The setting also keys the pipeline variant (RT_FLAG_IR_ENHANCED): off, everything behind this folds away.
-	return (RT_FLAGS & RT_FLAG_IR_ENHANCED) != 0u && (rt_ir_state() & 4u) != 0u;
+	return (RT_FLAGS & (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_ENHANCED)) == (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_ENHANCED) && (rt_ir_state() & 4u) != 0u;
 }
 
 uint rt_ir_record_base(ivec2 p_pixel) {

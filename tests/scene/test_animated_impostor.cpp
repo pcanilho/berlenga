@@ -216,6 +216,60 @@ TEST_CASE("[SceneTree][AnimatedImpostor] Refuses a look it can't keep") {
 	CHECK(impostor->bake(post.mesh, post.animation) == ERR_UNAVAILABLE);
 	ERR_PRINT_ON;
 	CHECK_FALSE(impostor->is_baked());
+
+	SUBCASE("Unless the caller says what the surface looks like") {
+		Ref<StandardMaterial3D> plain;
+		plain.instantiate();
+		plain->set_albedo(Color(0.2, 0.4, 0.6));
+		CHECK(impostor->bake(post.mesh, post.animation, PackedStringArray(), { plain }) == OK);
+		CHECK(impostor->is_made_for(post.mesh));
+	}
+}
+
+TEST_CASE("[SceneTree][AnimatedImpostor] Draws its cards with a project's material") {
+	auto make = [](const String &p_code) {
+		Ref<Shader> shader;
+		shader.instantiate();
+		shader->set_code(p_code);
+		Ref<ShaderMaterial> material;
+		material.instantiate();
+		material->set_shader(shader);
+		return material;
+	};
+	Post post;
+	Ref<AnimatedImpostor> impostor = post.bake();
+	const Ref<Material> built_in = impostor->get_card_mesh()->surface_get_material(0);
+	const Ref<ShaderMaterial> own = make("shader_type spatial;\n#include \"berlenga/crowd_card.gdshaderinc\"\nvoid vertex() {\n\tCROWD_CARD_VERTEX;\n}\nvoid fragment() {\n\tCROWD_CARD_FRAGMENT;\n\tEMISSION = ALBEDO * CROWD_CARD_WORLD_POSITION;\n}\n");
+	List<PropertyInfo> uniforms;
+	own->get_shader()->get_shader_uniform_list(&uniforms);
+	CHECK_MESSAGE(uniforms.size() == 14, "The built-in include compiles.");
+	impostor->set_material(own);
+	CHECK(impostor->get_card_mesh()->surface_get_material(0) == own);
+	CHECK_MESSAGE(own->get_shader_parameter("impostor_cells").get_type() == Variant::NIL, "Not saved with the material.");
+
+	// Emission and a look per figure are then the project's to draw.
+	post.material->set_feature(BaseMaterial3D::FEATURE_EMISSION, true);
+	CHECK(impostor->bake(post.mesh, post.animation) == OK);
+	CHECK(impostor->get_card_mesh()->surface_get_material(0) == own);
+	post.material->set_feature(BaseMaterial3D::FEATURE_EMISSION, false);
+
+	Ref<AnimatedImpostor> other = post.bake();
+	ERR_PRINT_OFF;
+	other->set_material(own);
+	CHECK_MESSAGE(other->get_card_mesh()->surface_get_material(0) != own, "It draws the first one's cards.");
+	const Ref<ShaderMaterial> edited = make("shader_type spatial;");
+	other->set_material(edited);
+	CHECK_MESSAGE(other->get_card_mesh()->surface_get_material(0) != edited, "It doesn't draw cards.");
+	edited->get_shader()->set_code(own->get_shader()->get_code());
+	CHECK_MESSAGE(other->get_card_mesh()->surface_get_material(0) == edited, "Its shader has been edited to.");
+	edited->get_shader()->set_code("shader_type spatial;");
+	CHECK_MESSAGE(other->get_card_mesh()->surface_get_material(0) != edited, "And back.");
+	ERR_PRINT_ON;
+
+	impostor->set_material(Ref<ShaderMaterial>());
+	CHECK(impostor->get_card_mesh()->surface_get_material(0) != own);
+	other->set_material(own);
+	CHECK_MESSAGE(other->get_card_mesh()->surface_get_material(0) == own, "Free again.");
 }
 
 TEST_CASE("[SceneTree][MultiMesh] Takes the impostor of its animation, for the mesh it shows") {

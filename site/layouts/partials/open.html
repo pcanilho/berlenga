@@ -9,7 +9,8 @@
   <div class="op-t">
     {{ with .up }}<p class="eyebrow"><a href="{{ .u | relURL }}">{{ .t }}</a></p>{{ end }}
     <h1>{{ .page.Title }}</h1>
-    <p class="op-lead">{{ .page.Params.lead }}</p>
+    <p class="op-lead">{{ .page.Params.lead }}</p>{{ with .page.Params.base }}
+    <p class="op-base">{{ . }}</p>{{ end }}
     {{ with .btns }}{{ . }}{{ end }}
   </div>
 </header>

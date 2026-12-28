@@ -49,7 +49,7 @@ static _FORCE_INLINE_ void store_camera(const Projection &p_mtx, float *p_array)
 	}
 }
 
-SSEffects::SSEffects() {
+SSEffects::SSEffects(bool p_with_ssil_and_ssr) {
 	singleton = this;
 
 	// Normals from depth (Mobile's SSAO, which has no normal buffer).
@@ -112,77 +112,79 @@ SSEffects::SSEffects() {
 	// Initialize Screen Space Indirect Lighting (SSIL)
 	ssil_set_quality(RSE::EnvironmentSSILQuality(int(GLOBAL_GET("rendering/environment/ssil/quality"))), GLOBAL_GET("rendering/environment/ssil/half_size"), GLOBAL_GET("rendering/environment/ssil/adaptive_target"), GLOBAL_GET("rendering/environment/ssil/blur_passes"), GLOBAL_GET("rendering/environment/ssil/fadeout_from"), GLOBAL_GET("rendering/environment/ssil/fadeout_to"));
 
-	{
-		Vector<String> ssil_modes;
-		ssil_modes.push_back("\n");
-		ssil_modes.push_back("\n#define SSIL_BASE\n");
-		ssil_modes.push_back("\n#define ADAPTIVE\n");
-
-		ssil.gather_shader.initialize(ssil_modes);
-
-		ssil.gather_shader_version = ssil.gather_shader.version_create();
-
-		for (int i = SSIL_GATHER; i <= SSIL_GATHER_ADAPTIVE; i++) {
-			ssil.pipelines[i].create_compute_pipeline(ssil.gather_shader.version_get_shader(ssil.gather_shader_version, i));
-		}
-		ssil.projection_uniform_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(SSILProjectionUniforms));
-	}
-
-	{
-		Vector<String> ssil_modes;
-		ssil_modes.push_back("\n#define GENERATE_MAP\n");
-		ssil_modes.push_back("\n#define PROCESS_MAPA\n");
-		ssil_modes.push_back("\n#define PROCESS_MAPB\n");
-
-		ssil.importance_map_shader.initialize(ssil_modes);
-
-		ssil.importance_map_shader_version = ssil.importance_map_shader.version_create();
-
-		for (int i = SSIL_GENERATE_IMPORTANCE_MAP; i <= SSIL_PROCESS_IMPORTANCE_MAPB; i++) {
-			ssil.pipelines[i].create_compute_pipeline(ssil.importance_map_shader.version_get_shader(ssil.importance_map_shader_version, i - SSIL_GENERATE_IMPORTANCE_MAP));
-		}
-		ssil.importance_map_load_counter = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t));
-		int zero[1] = { 0 };
-		RD::get_singleton()->buffer_update(ssil.importance_map_load_counter, 0, sizeof(uint32_t), &zero);
-		RD::get_singleton()->set_resource_name(ssil.importance_map_load_counter, "Importance Map Load Counter");
-
-		Vector<RD::Uniform> uniforms;
+	if (p_with_ssil_and_ssr) {
 		{
-			RD::Uniform u;
-			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-			u.binding = 0;
-			u.append_id(ssil.importance_map_load_counter);
-			uniforms.push_back(u);
+			Vector<String> ssil_modes;
+			ssil_modes.push_back("\n");
+			ssil_modes.push_back("\n#define SSIL_BASE\n");
+			ssil_modes.push_back("\n#define ADAPTIVE\n");
+
+			ssil.gather_shader.initialize(ssil_modes);
+
+			ssil.gather_shader_version = ssil.gather_shader.version_create();
+
+			for (int i = SSIL_GATHER; i <= SSIL_GATHER_ADAPTIVE; i++) {
+				ssil.pipelines[i].create_compute_pipeline(ssil.gather_shader.version_get_shader(ssil.gather_shader_version, i));
+			}
+			ssil.projection_uniform_buffer = RD::get_singleton()->uniform_buffer_create(sizeof(SSILProjectionUniforms));
 		}
-		ssil.counter_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, ssil.importance_map_shader.version_get_shader(ssil.importance_map_shader_version, 2), 2);
-		RD::get_singleton()->set_resource_name(ssil.counter_uniform_set, "Load Counter Uniform Set");
-	}
 
-	{
-		Vector<String> ssil_modes;
-		ssil_modes.push_back("\n#define MODE_NON_SMART\n");
-		ssil_modes.push_back("\n#define MODE_SMART\n");
-		ssil_modes.push_back("\n#define MODE_WIDE\n");
+		{
+			Vector<String> ssil_modes;
+			ssil_modes.push_back("\n#define GENERATE_MAP\n");
+			ssil_modes.push_back("\n#define PROCESS_MAPA\n");
+			ssil_modes.push_back("\n#define PROCESS_MAPB\n");
 
-		ssil.blur_shader.initialize(ssil_modes);
+			ssil.importance_map_shader.initialize(ssil_modes);
 
-		ssil.blur_shader_version = ssil.blur_shader.version_create();
-		for (int i = SSIL_BLUR_PASS; i <= SSIL_BLUR_PASS_WIDE; i++) {
-			ssil.pipelines[i].create_compute_pipeline(ssil.blur_shader.version_get_shader(ssil.blur_shader_version, i - SSIL_BLUR_PASS));
+			ssil.importance_map_shader_version = ssil.importance_map_shader.version_create();
+
+			for (int i = SSIL_GENERATE_IMPORTANCE_MAP; i <= SSIL_PROCESS_IMPORTANCE_MAPB; i++) {
+				ssil.pipelines[i].create_compute_pipeline(ssil.importance_map_shader.version_get_shader(ssil.importance_map_shader_version, i - SSIL_GENERATE_IMPORTANCE_MAP));
+			}
+			ssil.importance_map_load_counter = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t));
+			int zero[1] = { 0 };
+			RD::get_singleton()->buffer_update(ssil.importance_map_load_counter, 0, sizeof(uint32_t), &zero);
+			RD::get_singleton()->set_resource_name(ssil.importance_map_load_counter, "Importance Map Load Counter");
+
+			Vector<RD::Uniform> uniforms;
+			{
+				RD::Uniform u;
+				u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+				u.binding = 0;
+				u.append_id(ssil.importance_map_load_counter);
+				uniforms.push_back(u);
+			}
+			ssil.counter_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, ssil.importance_map_shader.version_get_shader(ssil.importance_map_shader_version, 2), 2);
+			RD::get_singleton()->set_resource_name(ssil.counter_uniform_set, "Load Counter Uniform Set");
 		}
-	}
 
-	{
-		Vector<String> ssil_modes;
-		ssil_modes.push_back("\n#define MODE_NON_SMART\n");
-		ssil_modes.push_back("\n#define MODE_SMART\n");
-		ssil_modes.push_back("\n#define MODE_HALF\n");
+		{
+			Vector<String> ssil_modes;
+			ssil_modes.push_back("\n#define MODE_NON_SMART\n");
+			ssil_modes.push_back("\n#define MODE_SMART\n");
+			ssil_modes.push_back("\n#define MODE_WIDE\n");
 
-		ssil.interleave_shader.initialize(ssil_modes);
+			ssil.blur_shader.initialize(ssil_modes);
 
-		ssil.interleave_shader_version = ssil.interleave_shader.version_create();
-		for (int i = SSIL_INTERLEAVE; i <= SSIL_INTERLEAVE_HALF; i++) {
-			ssil.pipelines[i].create_compute_pipeline(ssil.interleave_shader.version_get_shader(ssil.interleave_shader_version, i - SSIL_INTERLEAVE));
+			ssil.blur_shader_version = ssil.blur_shader.version_create();
+			for (int i = SSIL_BLUR_PASS; i <= SSIL_BLUR_PASS_WIDE; i++) {
+				ssil.pipelines[i].create_compute_pipeline(ssil.blur_shader.version_get_shader(ssil.blur_shader_version, i - SSIL_BLUR_PASS));
+			}
+		}
+
+		{
+			Vector<String> ssil_modes;
+			ssil_modes.push_back("\n#define MODE_NON_SMART\n");
+			ssil_modes.push_back("\n#define MODE_SMART\n");
+			ssil_modes.push_back("\n#define MODE_HALF\n");
+
+			ssil.interleave_shader.initialize(ssil_modes);
+
+			ssil.interleave_shader_version = ssil.interleave_shader.version_create();
+			for (int i = SSIL_INTERLEAVE; i <= SSIL_INTERLEAVE_HALF; i++) {
+				ssil.pipelines[i].create_compute_pipeline(ssil.interleave_shader.version_get_shader(ssil.interleave_shader_version, i - SSIL_INTERLEAVE));
+			}
 		}
 	}
 
@@ -297,7 +299,7 @@ SSEffects::SSEffects() {
 	// Screen Space Reflections
 	ssr_half_size = GLOBAL_GET("rendering/environment/screen_space_reflection/half_size");
 
-	{
+	if (p_with_ssil_and_ssr) {
 		{
 			Vector<String> ssr_downsample_modes;
 			ssr_downsample_modes.push_back("\n"); // SCREEN_SPACE_REFLECTION_DOWNSAMPLE_DEFAULT
@@ -441,7 +443,7 @@ SSEffects::~SSEffects() {
 	normal_from_depth_data.pipeline.free();
 	normal_from_depth_data.shader.version_free(normal_from_depth_data.shader_version);
 
-	{
+	if (ssr.ssr_shader_version.is_valid()) {
 		// Cleanup SS Reflections
 		for (int i = 0; i < SCREEN_SPACE_REFLECTION_DOWNSAMPLE_MAX; i++) {
 			ssr.downsample_pipelines[i].free();
@@ -476,7 +478,7 @@ SSEffects::~SSEffects() {
 		RD::get_singleton()->free_rid(ss_effects.gather_constants_buffer);
 	}
 
-	{
+	if (ssil.gather_shader_version.is_valid()) {
 		// Cleanup SSIL
 		for (int i = 0; i < SSIL_MAX; i++) {
 			ssil.pipelines[i].free();
