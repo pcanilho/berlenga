@@ -59,7 +59,7 @@ class SteadyFrameRate {
 	double slowed_at = -RETRY_MAX;
 	double raised_at = -RETRY_MAX;
 	double retry_delay = RETRY_MIN;
-	double held_work = 0.0; // The most a window took at a slower rate in this scene.
+	double held_work = 0.0; // The most a window took at a slower rate that held, in this scene.
 
 	void _start_window(double p_at) {
 		window_start = p_at;
@@ -148,9 +148,9 @@ public:
 
 		const double work = MAX(cpu_busy / frames, gpu_busy / presented) + WORK_MARGIN;
 		const uint32_t before = current;
-		if (current > 0) {
-			// Only windows at a slower rate are compared, never the one that failed at the faster rate: its late frames can measure
-			// longer than the same scene does here, and the wait before the next try would start over each time.
+		if (current > 0 && late * 10 <= presented) {
+			// Only windows at a rate that holds are compared, never one that fails: its frames can measure longer than the same
+			// scene does at the slower rate after it, and the wait before the next try would start over each time.
 			if (work < held_work * LIGHTER) {
 				held_work = work;
 				retry_delay = RETRY_MIN;

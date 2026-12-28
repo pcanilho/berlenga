@@ -34,6 +34,7 @@ struct Phone {
 	int changes = 0;
 	int drawn = 0;
 	double spike = 0.0; // Every eighth frame takes this much longer on the GPU, which the frame before it can't know.
+	double hurry = 1.0; // How much longer the GPU's work measures at 60 and above.
 
 	Phone(float p_fastest = 120.0f, int p_max_fps = 0) {
 		rate.set_rates(SteadyFrameRate::get_even_rates(p_fastest, true, p_max_fps));
@@ -43,8 +44,9 @@ struct Phone {
 		const double end = now + p_seconds;
 		while (now < end) {
 			rate.frame_begin(now);
+			const double gpu_time = p_gpu * (rate.get_rate() >= 60.0f ? hurry : 1.0);
 			const double gpu_start = MAX(now + p_cpu, gpu_free);
-			gpu_free = gpu_start + p_gpu + (++drawn % 8 == 0 ? spike : 0.0);
+			gpu_free = gpu_start + gpu_time + (++drawn % 8 == 0 ? spike : 0.0);
 			const double ready = MAX(gpu_free, shown + MAX(p_fastest, rate.get_minimum_duration()) - 0.0001);
 			shown = Math::ceil(ready / p_step - 0.001) * p_step;
 			rate.add_gpu_time(gpu_start, gpu_free);
@@ -125,6 +127,17 @@ TEST_CASE("[SteadyFrameRate] A rate that keeps failing is tried less and less of
 	CHECK(phone.rate.get_rate() < 60.0f);
 	CHECK(phone.changes >= 9);
 	CHECK(phone.changes <= 21);
+}
+
+TEST_CASE("[SteadyFrameRate] A failed try that measures more work doesn't make the scene look lighter after it") {
+	for (double hurry : { 1.25, 1.5, 1.75, 2.0 }) {
+		Phone phone;
+		phone.spike = 0.019;
+		phone.hurry = hurry;
+		phone.run(300.0, 0.002, 0.010);
+		CHECK(phone.rate.get_rate() < 60.0f);
+		CHECK(phone.changes <= 21);
+	}
 }
 
 TEST_CASE("[SteadyFrameRate] A cut to a much lighter scene doesn't wait for the next try") {
