@@ -39,6 +39,7 @@
 #include "editor/editor_node.h"
 #include "scene/3d/label_3d.h"
 #include "scene/3d/sprite_3d.h"
+#include "scene/resources/3d/animated_impostor.h"
 #include "servers/rendering/renderer_rd/compute_kit_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -336,6 +337,10 @@ Ref<Resource> ShaderBakerExportPlugin::_customize_resource(const Ref<Resource> &
 	DEV_ASSERT(singleton != nullptr);
 
 	Ref<Material> material = p_resource;
+	Ref<AnimatedImpostor> impostor = p_resource;
+	if (impostor.is_valid() && impostor->is_baked()) {
+		material = impostor->get_card_mesh()->surface_get_material(0); // Made at run time.
+	}
 	if (material.is_valid()) {
 		RID material_rid = material->get_rid();
 		if (material_rid.is_valid()) {
