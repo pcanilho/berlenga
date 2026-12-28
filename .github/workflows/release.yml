@@ -121,6 +121,7 @@ jobs:
   windows:
     permissions:
       contents: read
+    if: false
     needs: check
     name: windows${{ matrix.precision == 'double' && ' (double)' || '' }}
     strategy:
@@ -333,8 +334,8 @@ jobs:
   macos:
     permissions:
       contents: read
-    needs: [check, phone-sdk, apple-sdk]
-    if: ${{ !inputs.skip_macos && !inputs.windows_editor_only }}
+    needs: [check, phone-sdk, apple-sdk, apple-templates]
+    if: always() && needs.check.result == 'success'
     # GitHub's Intel Macs: its Apple Silicon ones (macos-26) are short of capacity and often never start a job.
     # Xcode builds arm64 there as well, so the binaries stay universal.
     runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
@@ -403,7 +404,7 @@ jobs:
         run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Build (arm64)
-        if: ${{ !inputs.apple_check }}
+        if: false
         run: scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
@@ -418,7 +419,7 @@ jobs:
         if: ${{ !inputs.apple_check }}
         run: |
           label=$LABEL
-          lipo -create bin/godot.macos.editor.x86_64 bin/godot.macos.editor.arm64 -output bin/godot.macos.editor.universal
+          cp bin/godot.macos.editor.x86_64 bin/godot.macos.editor.universal # Intel only, for Paulo's Mac
           cp -R misc/dist/macos_tools.app Berlenga.app
           if [ -n "$BERLENGA_VERSION" ]; then
             for key in CFBundleShortVersionString CFBundleVersion; do
@@ -432,7 +433,7 @@ jobs:
           mkdir pkg
           mv Berlenga.app pkg/
           cp LICENSE.txt COPYRIGHT.txt pkg/
-          ditto -c -k pkg "berlenga-macos-universal-$label.zip"
+          ditto -c -k pkg "berlenga-macos-intel-$label.zip"
           echo "- Berlenga.app/Contents/MacOS/Godot (universal): $(shasum -a 256 bin/godot.macos.editor.universal | cut -d' ' -f1)" > hashes-macos.md
 
       - name: Upload
@@ -441,7 +442,7 @@ jobs:
         with:
           name: macos
           path: |
-            berlenga-macos-universal-*.zip
+            berlenga-macos-intel-*.zip
             hashes-macos.md
           retention-days: ${{ inputs.build_only && 14 || 3 }}
 
@@ -454,13 +455,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, arm64]
+        arch: [x86_64]
         precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
         include:
           - arch: x86_64
             runner: ubuntu-22.04
-          - arch: arm64
-            runner: ubuntu-22.04-arm
     continue-on-error: ${{ matrix.precision == 'double' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 340
@@ -550,7 +549,7 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: ${{ !inputs.windows_editor_only }}
+    if: false
     name: template (${{ matrix.b.platform }} ${{ matrix.b.arch }} ${{ matrix.b.target }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -653,7 +652,7 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: (!inputs.build_only || inputs.platform_templates)
+    if: false
     name: template (web ${{ matrix.target }}${{ matrix.v.threads == 'no' && ' nothreads' || '' }}${{ matrix.v.dlink == 'yes' && ' dlink' || '' }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -779,7 +778,7 @@ jobs:
     permissions:
       contents: read
     needs: [check, phone-sdk]
-    if: (!inputs.build_only || inputs.platform_templates)
+    if: false
     name: template (android ${{ matrix.target }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -856,7 +855,7 @@ jobs:
     permissions:
       contents: read
     needs: [check, android-libs]
-    if: always() && needs.check.result == 'success' && (!inputs.build_only || inputs.platform_templates)
+    if: false
     name: template (android pack${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -943,7 +942,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["macos", "ios"]') }}
+        platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["ios"]') }}
     # Single precision only: hosted macOS runners are scarce for this repository.
     # Intel Macs, for the reason given in the macos job.
     runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
@@ -1078,7 +1077,7 @@ jobs:
     # build is there, because a published release can't be added to; re-run the failed jobs to
     # finish it. A failed double build holds it the same way for two attempts; the third
     # publishes without its downloads.
-    if: always() && needs.check.outputs.version != '' && needs.windows.result == 'success'
+    if: false
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
