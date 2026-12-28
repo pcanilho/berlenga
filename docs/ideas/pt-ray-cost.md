@@ -148,8 +148,8 @@ The same view on batch 9 with `haze_ray_by_share` (#1150) on, default settings, 
 
 So the sky's rays are now the largest group. Later hits have no rule yet, and keep theirs on purpose: the 4090 showed nothing to win
 there (pt-light-ray-cost.md). Open: why `sky_light_sampling_by_need` reached no hit. A clear July 11:00 sky measured even enough in the
-sky bench (1.87, the limit is 1.5). This view has a cloud cover of 0.25, and only its first whole frame was counted, so the sky may be
-less even here, or its evenness not known yet in that frame. Not told apart.
+sky bench (1.87, the limit is 1.5). Answered on 28 December: a thin cloud's edge in front of the sun, seen from this camera's place, makes
+it 0.03 (pt-light-ray-cost.md, "A sky with a bright spot").
 
 ## Reading it
 

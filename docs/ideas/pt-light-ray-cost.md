@@ -232,6 +232,49 @@ picture is 43.5 dB from the one with it, where two shots with it are 45.0 dB apa
 tile. Averaged over 32 pixels it differs by at most 2.7 of 255, mostly on a waterfall. Not measured: this setting itself,
 and a moving camera.
 
+## A sky with a bright spot (28 Dec 2026)
+
+On the 4090 the valley floor's sky counts 1.57 to 1.60 and is left to the bounce. The high view's, under the same clouds, counts
+0.032: every camera hit there kept its sky ray, 0.75 to 0.81 M a frame, and no sky sample at all takes 5.9 ms off its trace (28.5 ms that day).
+
+Why, from the same weather drawn on a software renderer (evenness by the sum above, mean over the whole sphere):
+
+| Camera | Ratio | Brightest texel over the mean | Light above 4 times the mean | Its share of the sphere |
+| --- | --- | --- | --- | --- |
+| Valley floor | 3.99 | 18 | 1.5% | 0.9% |
+| High view | 0.17 | 790 | 9.4% | 0.9% |
+| 230 m under the high view | 0.92 | 290 | 6.3% | 1.1% |
+| High view, no cloud | 5.02 | 21 | 0.0% | 0.003% |
+
+The brightest texel lies within about a degree of the sun: a thin cloud's edge in front of it, scattering its light forward. Squared, that spot
+outweighs the rest of the sky, though the rest alone counts 4.7. The ratios differ from the 4090's (another build, the clouds not in quite
+the same place), the cause does not depend on that.
+
+What others do: Karlik et al., *MIS Compensation* (SIGGRAPH Asia 2019), take from the light's density what the other strategy already
+covers. pbrt-v4 subtracts the mean from its environment map that way.
+
+Built, in the same setting: where the whole sky fails the limit and the sky cut off at 4 times its mean passes it, the camera's hits
+draw only what lies above the cut.
+
+- 4 times the mean is where the map's density is 1 / pi, the most a cosine draw has anywhere. Above it the map is the better strategy
+  for every surface, below it the bounce ray is.
+- The draw still walks the whole map. It is kept with the chance (density - 1 / pi) / density, so what is kept has the density
+  `max(density - 1 / pi, 0)`, and the miss shader weighs the bounce ray against that. No second map. The share of hits that trace a
+  ray is the spots' share of the sky's light, about one in ten in the high view.
+- A sky that is uneven all over (dusk, a dark sky with one lit side) keeps the sample as before.
+
+Lavapipe, a roofed corner with a back-lit leaf, a coated and a metal box, 320x180, 1 sample a pixel, 2 bounces, undenoised:
+
+| Sky | Frames each way | Mean, on against off | Tiles of 20 pixels off by over 3 SE | Noise, median pixel |
+| --- | --- | --- | --- | --- |
+| Even, with a spot 550 times brighter | 300 | -0.022% (1 SE 0.023) | 0 of 144 | 0.78 to 0.87 |
+| The same, the spot 16 times brighter | 250 | -0.006% (1 SE 0.010) | 1 of 144 | 0.43 to 0.48 |
+| The same, the spot 20,000 times brighter | 250 | same bytes | | same |
+
+In the last one the spot holds nearly all the light, the rule leaves the sample as it was, and there would be no ray to save.
+
+Not measured yet: the 4090's time, and the picture there after Ray Reconstruction.
+
 ## Next levers, in order
 
 1. **Shadow transmittance roulette default** (PR 551, built): A9 M1 -14 to -16 % trace. Its flip is the default-flips
