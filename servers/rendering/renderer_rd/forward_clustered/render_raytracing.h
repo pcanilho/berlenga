@@ -1775,13 +1775,14 @@ struct RTPlantPoses {
 		uint32_t pad[2] = {};
 	};
 	static_assert(sizeof(Entry) == 32, "Must match Entry in plant_poses.glsl.");
-	HashMap<const void *, Range> ranges; // By surface cache: its MultiMesh's poses, one a drawn instance, kept between frames.
+	AHashMap<const void *, Range> ranges; // By surface cache: its MultiMesh's poses, one a drawn instance, kept between frames.
 	uint32_t end = 0; // Of the ranges given out.
 	uint32_t frame = 0; // Frames with poses.
 	uint32_t written = 0; // The last whose poses the GPU was given to write.
 	LocalVector<Group> groups; // This frame's.
 	uint32_t count = 0; // Their poses.
-	HashMap<uint32_t, Range> by_assembly; // This frame's, by assembly group.
+	LocalVector<uint32_t> range_places; // Where in ranges the n-th captured plant was last frame.
+	AHashMap<uint32_t, Range> by_assembly; // This frame's, by assembly group.
 	uint64_t assembly_hash = 0; // Of by_assembly, and the one the kept entries were gathered for.
 	uint64_t kept_hash = 0;
 	uint64_t kept_relocation = UINT64_MAX;
@@ -2290,6 +2291,12 @@ private:
 		bool operator<(const CaptureBudgetCopy &p_other) const { return distance_squared < p_other.distance_squared; }
 	};
 	LocalVector<CaptureBudgetCopies> capture_budget_copies;
+	struct CaptureBudgetPlace {
+		float distance_squared = 0.0f;
+		uint32_t index = 0; // In capture_budget_copies.
+		bool operator<(const CaptureBudgetPlace &p_other) const { return distance_squared != p_other.distance_squared ? distance_squared < p_other.distance_squared : index < p_other.index; }
+	};
+	LocalVector<CaptureBudgetPlace> capture_budget_order;
 	LocalVector<CaptureBudgetRecords> capture_budget_records;
 	AHashMap<uint64_t, uint64_t> capture_budget_part_triangles; // By MultiMesh RID id, of its plants' parts.
 	LocalVector<CaptureBudgetCopy> capture_budget_pool;
@@ -2406,7 +2413,7 @@ private:
 	void _free_plane_aggregates(PlaneAggregates &p_aggregates);
 	void _sweep_plane_aggregates(uint32_t p_frame);
 	HashMap<uint64_t, RecordSplit> record_splits; // By owner MultiMesh RID id.
-	HashMap<uint64_t, CopySplit> copy_splits; // By MultiMesh RID id.
+	AHashMap<uint64_t, CopySplit> copy_splits; // Refilled every frame. By MultiMesh RID id.
 	// How each MultiMesh's copies were traced last frame, by its RID id: a captured copy keeps its place until another is
 	// clearly nearer, and one that changes over eases from one shape to the other.
 	struct CopyHold {
@@ -2425,7 +2432,7 @@ private:
 		LocalVector<uint8_t> held; // Per copy, and its RTRecordSplit::cage_blend.
 		LocalVector<uint8_t> blend;
 	};
-	HashMap<uint64_t, CopyHold> copy_holds;
+	AHashMap<uint64_t, CopyHold> copy_holds;
 	LocalVector<uint64_t> copy_holds_gone;
 	static constexpr double CAGE_BLEND_SECONDS = 0.3; // A leaf's swing takes about 1 s.
 	const CopyHold *_copy_hold(uint64_t p_multimesh) const;
@@ -2599,6 +2606,7 @@ private:
 	// the parts that rest while their stems follow their cage (plant_poses.glsl).
 	struct PlantPoseCapture {
 		const void *surf = nullptr;
+		uint32_t capture = 0; // Its place in cage_captures.
 		uint32_t assembly_group = 0; // GeometryInstance::set_assembly_group(); 0: no parts, only motion.
 		uint32_t point_word = 0;
 		uint32_t point_stride = 0; // Floats.
@@ -2661,7 +2669,12 @@ private:
 	};
 	bool _write_plant_poses(RTViewportState *p_state, Span<PlantPoseMode> p_modes, uint32_t p_record_first, uint32_t p_key_base);
 
+	// In the order they were queued, and kept until the next view's are: while the same plants sway, frame after frame,
+	// each finds its place without a hash lookup.
 	AHashMap<const void *, CageCapture> cage_captures;
+	bool cage_captures_listed = false; // They are this view's.
+	uint32_t cage_captures_same = 0; // How many kept their place.
+	const CageCapture *_find_cage_capture(const void *p_surf) const { return cage_captures_listed ? cage_captures.getptr(p_surf) : nullptr; }
 	// Per drawn instance of an animated cage, the inputs of its tets' TLAS records (tet_cage_transforms.glsl). Its
 	// tets are records record_first on of the cage block that follows the TLAS's other records; tet t's custom index
 	// is entry_base + t.
@@ -2701,6 +2714,8 @@ private:
 	};
 	static_assert(sizeof(CageGroup) == 32, "Must match Group in tet_cage_transforms.glsl.");
 	LocalVector<CageJob> cage_jobs;
+	RTPersistentInstances *kept_mm_jobs = nullptr; // This view's slots, when the record pass runs their kept jobs from the GPU,
+	uint32_t kept_mm_first = 0; // and the first record of theirs.
 	RTPersistentInstances *kept_cages = nullptr; // This view's slots, when the cage pass runs their kept jobs from the GPU.
 	uint32_t cage_record_count = 0; // Records in this view's cage block.
 	uint32_t cage_record_count_last = 0; // The last TLAS build's cage tet records (RT_CAGE_LOD_STATS).
@@ -2893,6 +2908,7 @@ private:
 	};
 	LocalVector<MMRecordJob> mm_record_jobs;
 	LocalVector<RID> mm_record_job_buffers; // Per job, its MultiMesh's record buffer.
+	static bool _place_mm_record_job(MMRecordJob &r_job, RID p_buffer, uint32_t &r_groups);
 	MMRecordView mm_record_view;
 	RID mm_record_job_buffer;
 	uint32_t mm_record_job_capacity = 0;
@@ -3335,6 +3351,7 @@ private:
 	void _persistent_open(RTViewportState *p_state, const RenderDataRD *p_render_data, const RTPlanContext &p_ctx);
 	void _persistent_finish(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list);
 	void _persistent_queue_jobs(RTPersistentInstances &p);
+	bool _persistent_keep_jobs(RTPersistentInstances &p);
 	void _persistent_queue_cage_jobs(RTPersistentInstances &p);
 	void _persistent_run_kept_cages(RTPersistentInstances &p, bool p_view_moved);
 	void _persistent_send_kept_cages(RTPersistentInstances &p);

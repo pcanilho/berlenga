@@ -110,7 +110,7 @@ bool RenderingDeviceGraph::join_buffer_usages(ResourceUsage p_held, ResourceUsag
 }
 
 void RenderingDeviceGraph::_add_list_second_usage(InstructionList &r_list, ResourceTracker *p_tracker, ResourceUsage &r_list_usage, ResourceUsage p_usage) {
-	if (p_tracker->buffer_driver_id.id == 0) {
+	if (!p_tracker->is_buffer()) {
 		// A texture has one layout during a list.
 #ifdef DEV_ENABLED
 		ERR_FAIL_MSG(vformat("A texture can't have more than one type of usage in the same list. Its usage is %s and the requested usage is %s.", _usage_to_string(r_list_usage), _usage_to_string(p_usage)));
@@ -489,7 +489,8 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 			const uint32_t previous = tracker_set_current ^ 1;
 			bool conflict = false;
 			for (uint32_t i = 0; i < p_resource_count && !conflict; i++) {
-				conflict = tail_trackers[previous].has(p_resource_trackers[i]);
+				// (A settled read is in no set: any of the last frame's counts.)
+				conflict = tail_trackers[previous].has(p_resource_trackers[i]) || (p_resource_trackers[i]->settled_read_frame >= 0 && p_resource_trackers[i]->settled_read_frame >= tracking_frame - 1);
 				for (uint32_t h = 0; h < ASYNC_GROUP_MAX && !conflict; h++) {
 					conflict = (previous_late_groups & (1u << h)) && group_trackers[previous][h].has(p_resource_trackers[i]);
 				}
@@ -634,6 +635,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		BitField<RDD::PipelineStageBits> &previous_stages = pre_raster ? r_command->pre_raster_previous_stages : r_command->previous_stages;
 		RDD::MemoryAccessBarrier &memory_barrier = pre_raster ? r_command->pre_raster_memory_barrier : r_command->memory_barrier;
 		const BitField<RDD::PipelineStageBits> waiting_stages = split && !pre_raster ? late_stages : r_command->self_stages;
+		bool group_barrier = false;
 		const int32_t barrier_count_before = r_command->normalization_barrier_count + r_command->transition_barrier_count + r_command->buffer_barrier_count + r_command->acceleration_structure_barrier_count;
 		if (is_resource_a_slice) {
 			// This resource depends on a parent resource.
@@ -801,7 +803,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 				}
 
 				_add_texture_barrier_to_command(resource_tracker->texture_driver_id, resource_tracker->usage_access, new_usage_access, resource_tracker->usage, new_resource_usage, resource_tracker->texture_subresources, pre_raster, command_transition_barriers, r_command->transition_barrier_index, r_command->transition_barrier_count);
-			} else if (resource_tracker->buffer_driver_id.id != 0) {
+			} else if (resource_tracker->is_buffer()) {
 				if (!_is_write_usage(resource_tracker->usage)) {
 					// From one way of reading to another (a storage buffer, then vertices). The barrier of the first showed the
 					// write to its own stages alone, and nothing waits for a read: this one starts at the write as well.
@@ -809,7 +811,11 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 					previous_stages = previous_stages | resource_tracker->written_stages;
 				}
 #if USE_BUFFER_BARRIERS
-				_add_buffer_barrier_to_command(resource_tracker->buffer_driver_id, resource_tracker->usage_access, new_usage_access, pre_raster, r_command->buffer_barrier_index, r_command->buffer_barrier_count);
+				if (resource_tracker->buffer_group) {
+					group_barrier = driver_honors_barriers; // The memory barrier covers all of them.
+				} else {
+					_add_buffer_barrier_to_command(resource_tracker->buffer_driver_id, resource_tracker->usage_access, new_usage_access, pre_raster, r_command->buffer_barrier_index, r_command->buffer_barrier_count);
+				}
 #endif
 				// Memory barriers are pushed regardless of buffer barriers being used or not.
 				memory_barrier.src_access = memory_barrier.src_access | resource_tracker->usage_access;
@@ -829,6 +835,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 		if (_is_write_usage(new_resource_usage)) {
 			resource_tracker->written_access = new_usage_access;
 			resource_tracker->written_stages = r_command->self_stages;
+			resource_tracker->written_frame = tracking_frame;
 		}
 
 		// Always accumulate the stages of the tracker with the commands that use it.
@@ -838,7 +845,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 			search_tracker->current_frame_write_stages = search_tracker->current_frame_write_stages | r_command->self_stages;
 		}
 
-		const bool has_barrier = r_command->normalization_barrier_count + r_command->transition_barrier_count + r_command->buffer_barrier_count + r_command->acceleration_structure_barrier_count > barrier_count_before;
+		const bool has_barrier = group_barrier || r_command->normalization_barrier_count + r_command->transition_barrier_count + r_command->buffer_barrier_count + r_command->acceleration_structure_barrier_count > barrier_count_before;
 		BitField<RDD::PipelineStageBits> resource_previous_stages = {};
 		if (!search_tracker->previous_frame_stages.is_empty()) {
 			// Add to the command the stages the tracker was used on in the previous frame.
@@ -855,7 +862,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 
 		// The stages of this command that an earlier one's barrier must cover: none of the vertex work's when the resource has
 		// a barrier here, or (a buffer) when a reader's barrier made it visible, not its writer's.
-		const bool buffer_read_in_place = resource_tracker->buffer_driver_id.id != 0 && !driver_buffers_require_transitions;
+		const bool buffer_read_in_place = resource_tracker->is_buffer() && !driver_buffers_require_transitions;
 		const BitField<RDD::PipelineStageBits> adjacent_stages = split && (has_barrier || buffer_read_in_place) ? late_stages : waiting_stages;
 
 		if (different_usage) {
@@ -950,6 +957,21 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 				read_full_command_list_index = read_full_next_index;
 			}
 
+			// And to those of the lists that read it as a settled buffer (add_settled_read()): which of them did isn't known.
+			if (search_tracker->settled_read_frame >= 0) {
+				if (search_tracker->settled_read_frame == tracking_frame) {
+					for (int32_t settled_read_command : settled_read_commands) {
+						_add_adjacent_command(settled_read_command, p_command_index, adjacent_stages, resource_previous_stages);
+					}
+				}
+				if (search_tracker->settled_read_frame >= tracking_frame - 1) {
+					search_tracker->settled_write_frame = tracking_frame;
+				}
+				resource_previous_stages = resource_previous_stages | search_tracker->settled_read_stages;
+				search_tracker->settled_read_frame = -1;
+				search_tracker->settled_read_stages.clear();
+			}
+
 			if (!use_write_list) {
 				// Clear the full list if this resource is not a slice.
 				search_tracker->read_full_command_list_index = -1;
@@ -1033,7 +1055,7 @@ void RenderingDeviceGraph::_track_barrier_visibility(ResourceTracker *p_root_tra
 	if (!p_root_tracker->barrier_known) {
 		return;
 	}
-	if (!r_command->split_barriers && p_root_tracker->buffer_driver_id.id == 0) {
+	if (!r_command->split_barriers && !p_root_tracker->is_buffer()) {
 		return; // (A buffer: a compute list may read it as an earlier draw list did, whose barrier didn't reach compute work.)
 	}
 
@@ -2489,7 +2511,7 @@ bool RenderingDeviceGraph::_record_planned_frame(LocalVector<RecordedCommandSort
 			}
 			bool conflict = false;
 			for (ResourceTracker *tracker : group_trackers[tracker_set_current][g]) {
-				if (tail_trackers[previous].has(tracker)) {
+				if (tail_trackers[previous].has(tracker) || tracker->settled_write_frame == tracking_frame) {
 					conflict = true;
 					early_reason[g] = 't';
 					break;
@@ -3495,6 +3517,7 @@ void RenderingDeviceGraph::initialize(RDD *p_driver, RenderPassCreationFunction 
 
 	driver_honors_barriers = driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS);
 	driver_clears_with_copy_engine = driver->api_trait_get(RDD::API_TRAIT_CLEARS_WITH_COPY_ENGINE);
+	settled_reads_enabled = OS::get_singleton()->get_environment("BERLENGA_BUFFERS_APART") != "1"; // 1: every buffer followed alone, as before.
 	driver_buffers_require_transitions = driver->api_trait_get(RDD::API_TRAIT_BUFFERS_REQUIRE_TRANSITIONS);
 }
 
@@ -3560,6 +3583,11 @@ void RenderingDeviceGraph::begin() {
 	draw_instruction_list.index = 0;
 	compute_instruction_list.index = 0;
 	tracking_frame++;
+	settled_read_commands.clear();
+	perf_feature_set(PERF_ADDRESS_READS, address_reads);
+	perf_feature_set(PERF_ADDRESS_READS_SETTLED, address_reads_settled);
+	address_reads = 0;
+	address_reads_settled = 0;
 
 #ifdef DEV_ENABLED
 	write_dependency_counters.clear();
@@ -4144,6 +4172,9 @@ void RenderingDeviceGraph::add_compute_list_end() {
 	memcpy(command->instruction_data(), compute_instruction_list.data.ptr(), instruction_data_size);
 	_add_list_second_access(compute_instruction_list, command);
 	_add_command_to_graph(compute_instruction_list.command_trackers.ptr(), compute_instruction_list.command_tracker_usages.ptr(), compute_instruction_list.command_trackers.size(), command_index, command);
+	if (compute_instruction_list.settled_reads) {
+		settled_read_commands.push_back(command_index);
+	}
 	if (shader_label) {
 		end_label();
 	}
@@ -4454,6 +4485,9 @@ void RenderingDeviceGraph::add_draw_list_end() {
 	memcpy(command->instruction_data(), draw_instruction_list.data.ptr(), instruction_data_size);
 	_add_list_second_access(draw_instruction_list, command);
 	_add_command_to_graph(draw_instruction_list.command_trackers.ptr(), draw_instruction_list.command_tracker_usages.ptr(), draw_instruction_list.command_trackers.size(), command_index, command);
+	if (draw_instruction_list.settled_reads) {
+		settled_read_commands.push_back(command_index);
+	}
 }
 
 void RenderingDeviceGraph::add_texture_clear_color(RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, const Color &p_color, const RDD::TextureSubresourceRange &p_range) {
@@ -4989,6 +5023,25 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 #if PRINT_RESOURCE_TRACKER_TOTAL
 static uint32_t resource_tracker_total = 0;
 #endif
+
+// A read of a buffer whose last write is many frames old, and which this stage has read since (docs/ideas/settled-buffers.md):
+// nothing to wait for, no barrier to add. Only a later write must know of it, so the tracker keeps the frame and the stages,
+// and the graph keeps the lists; the usual bookkeeping per buffer is left out. False: the list must name it as usual.
+bool RenderingDeviceGraph::add_settled_read(ResourceTracker *p_tracker, BitField<RDD::PipelineStageBits> p_stages, bool p_compute_list) {
+	address_reads++;
+	if (!settled_reads_enabled || p_tracker->usage != RESOURCE_USAGE_STORAGE_BUFFER_READ || tracking_frame - p_tracker->written_frame < SETTLED_FRAMES || !p_tracker->barrier_known) {
+		return false;
+	}
+	if ((int64_t(p_stages) & ~int64_t(p_tracker->barrier_visible_stages)) != 0) {
+		return false; // The barrier after its write did not reach this stage: this list's will.
+	}
+	p_tracker->settled_read_frame = tracking_frame;
+	p_tracker->settled_read_stages = p_tracker->settled_read_stages | p_stages;
+	InstructionList &list = p_compute_list ? static_cast<InstructionList &>(compute_instruction_list) : static_cast<InstructionList &>(draw_instruction_list);
+	list.settled_reads = true;
+	address_reads_settled++;
+	return true;
+}
 
 RenderingDeviceGraph::ResourceTracker *RenderingDeviceGraph::resource_tracker_create() {
 #if PRINT_RESOURCE_TRACKER_TOTAL

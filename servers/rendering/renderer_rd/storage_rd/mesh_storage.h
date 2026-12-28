@@ -803,6 +803,8 @@ private:
 	// drawn for STATE_KEEP_FRAMES gives its buffer back; the next frame that draws it makes it again.
 	static constexpr uint64_t STATE_KEEP_FRAMES = 240;
 	LocalVector<RID> multimesh_states_held;
+	LocalVector<RID> multimesh_states_new; // Made since the last multimesh_clear_unwritten_states().
+	uint32_t instance_state_group = UINT32_MAX; // RD::buffer_group_create().
 	uint64_t multimesh_states_released_frame = UINT64_MAX;
 	static uint32_t _multimesh_state_cull_offset(const MultiMesh *p_multimesh) { // vec4 where the CULL flags start.
 		return 1 + (p_multimesh->state_previous ? 2 : 1) * uint32_t(p_multimesh->instances) * p_multimesh->state_per;
@@ -2148,6 +2150,10 @@ public:
 	RID multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
 	// Gives back the states of MultiMeshes that nothing has drawn for a while.
 	void multimesh_release_instance_states(uint64_t p_frame);
+	// After the instance state pass: a new state whose job was skipped gets the zero header that reads as no state.
+	void multimesh_clear_unwritten_states();
+	// Every state buffer is in one group (RD::buffer_join_group()): naming one of them to the frame graph names them all.
+	bool are_instance_states_grouped() const { return instance_state_group != UINT32_MAX && RD::get_singleton()->are_buffers_grouped(); }
 	uint64_t multimesh_get_instance_state_memory(uint32_t &r_held) const; // Bytes, and the MultiMeshes that hold them.
 	// The state of every record is written this frame, before anything draws them.
 	void multimesh_set_instance_state_written(RID p_multimesh, uint64_t p_frame);

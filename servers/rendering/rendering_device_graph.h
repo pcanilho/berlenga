@@ -274,6 +274,14 @@ public:
 		bool write_command_list_enabled = false;
 		bool is_discardable = false;
 		bool written = false; // By a command of any frame so far: never cleared.
+		bool buffer_group = false; // Stands for several buffers that are written and read together: buffer_driver_id is 0.
+		int64_t written_frame = -1; // tracking_frame of the last write.
+		// The last frame with reads the graph was not told of one by one (add_settled_read()), and their stages.
+		int64_t settled_read_frame = -1;
+		int64_t settled_write_frame = -1; // The last frame that wrote it with such reads in that frame or the one before.
+		BitField<RDD::PipelineStageBits> settled_read_stages = {};
+
+		_FORCE_INLINE_ bool is_buffer() const { return buffer_driver_id.id != 0 || buffer_group; }
 
 		_FORCE_INLINE_ void reset_if_outdated(int64_t new_command_frame) {
 			if (new_command_frame != command_frame) {
@@ -389,6 +397,7 @@ private:
 		BitField<RDD::PipelineStageBits> stages = {};
 		BitField<RDD::BarrierAccessBits> second_access = {}; // Reads of buffers the list also uses another way (join_buffer_usages()).
 		int32_t index = 0;
+		bool settled_reads = false; // It reads buffers add_settled_read() left out of command_trackers.
 
 		void clear() {
 			data.clear();
@@ -396,6 +405,7 @@ private:
 			command_tracker_usages.clear();
 			stages.clear();
 			second_access.clear();
+			settled_reads = false;
 		}
 	};
 
@@ -977,6 +987,11 @@ private:
 	RDD::DriverWorkarounds driver_workarounds;
 	RenderPassCreationFunction render_pass_creation_function = nullptr;
 	int64_t tracking_frame = 0;
+	static constexpr int64_t SETTLED_FRAMES = 8; // More than any frame queue holds.
+	LocalVector<int32_t> settled_read_commands; // This frame's lists with settled reads.
+	int64_t address_reads = 0; // PERF_ADDRESS_READS and its settled part, this frame so far.
+	int64_t address_reads_settled = 0;
+	bool settled_reads_enabled = true;
 	LocalVector<uint8_t> command_data;
 	LocalVector<uint32_t> command_data_offsets;
 	bool pass_overlap = true;
@@ -1383,6 +1398,8 @@ public:
 	void carry_discardable_attachments();
 	void clear_carried_attachments() { carried_attachments.clear(); }
 	void end(bool p_reorder_commands, bool p_full_barriers, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool);
+	bool buffers_grouped() const { return settled_reads_enabled && !driver_buffers_require_transitions; }
+	bool add_settled_read(ResourceTracker *p_tracker, BitField<RDD::PipelineStageBits> p_stages, bool p_compute_list);
 	static ResourceTracker *resource_tracker_create();
 	static void resource_tracker_free(ResourceTracker *p_tracker);
 	static FramebufferCache *framebuffer_cache_create();
