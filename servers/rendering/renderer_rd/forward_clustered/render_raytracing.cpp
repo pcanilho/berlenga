@@ -4446,6 +4446,7 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_SKY_NEED_OUT,
 	RT_LEAF_COUNT_CAUSTICS_LOOKUPS,
 	RT_LEAF_COUNT_CAUSTICS_BY_TILE,
+	RT_LEAF_COUNT_GAS_SEGMENTS,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4478,6 +4479,9 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 		print_line(vformat("RT_SUN_PHOTON_COUNT sent from the sun to look for water %d (%d of them probes), left out %d (%.1f%%), entered water %d",
 				photons, c[RT_LEAF_COUNT_SUN_PROBES], c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT],
 				100.0 * c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT] / (double(photons) + double(c[RT_LEAF_COUNT_SUN_PHOTONS_LEFT_OUT])), c[RT_LEAF_COUNT_SUN_PHOTONS_WET]));
+	}
+	if (c[RT_LEAF_COUNT_GAS_SEGMENTS] > 0) {
+		print_line(vformat("RT_GAS_COUNT path segments that cross the gas's bounds %d, scattered in it %d", c[RT_LEAF_COUNT_GAS_SEGMENTS], c[RT_LEAF_COUNT_SCATTER_GAS]));
 	}
 	if (c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS] > 0) {
 		print_line(vformat("RT_CAUSTICS_LOOKUP_COUNT maps asked at a point inside their square %d, found empty by one bit %d (%.1f%%)", c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS], c[RT_LEAF_COUNT_CAUSTICS_BY_TILE],

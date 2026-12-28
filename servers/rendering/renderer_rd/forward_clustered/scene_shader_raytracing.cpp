@@ -1295,9 +1295,14 @@ uint32_t SceneShaderRaytracing::_fit_recorded_variant(uint32_t p_rt_flags) const
 		return UINT32_MAX;
 	}
 	const uint32_t counts_kind = (p_rt_flags >> RT_SAMPLE_MODE_SHIFT) & RT_SAMPLE_MODE_MASK;
-	const bool caustics = counts_kind == 3 && (p_rt_flags & RT_FLAG_DEPTH_COMPOSITE_ENABLED);
-	if ((p_rt_flags & RT_FLAG_PATH_CORE) && (caustics ? !caustics_pass_wanted(p_rt_flags) : counts_kind == 3 ? !light_grid_wanted() : (int)GLOBAL_GET("rendering/pathtracing/path_core") == 0)) {
-		return UINT32_MAX; // (caustics_flags(), light_grid_flags(), path_camera_flags().)
+	if (p_rt_flags & RT_FLAG_PATH_CORE) { // (path_camera_flags(), light_grid_flags(), caustics_flags().)
+		bool wanted = (int)GLOBAL_GET("rendering/pathtracing/path_core") != 0;
+		if (counts_kind == 3) {
+			wanted = (p_rt_flags & RT_FLAG_DEPTH_COMPOSITE_ENABLED) ? caustics_pass_wanted(p_rt_flags) : light_grid_wanted();
+		}
+		if (!wanted) {
+			return UINT32_MAX;
+		}
 	}
 	uint32_t flags = (p_rt_flags & ~setup_mask) | setup;
 
