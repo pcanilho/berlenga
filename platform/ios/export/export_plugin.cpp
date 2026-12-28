@@ -134,6 +134,13 @@ HashMap<String, Variant> EditorExportPlatformIOS::get_custom_project_settings(co
 	return settings;
 }
 
+// Berlenga: whether the launch screen shows the default splash with the engine's own scaling: no image and no scale
+// mode of the project's in its way.
+bool EditorExportPlatformIOS::_launch_screen_shows_default_splash(const Ref<EditorExportPreset> &p_preset) const {
+	const bool custom_images = !String(p_preset->get("storyboard/custom_image@2x")).is_empty() && !String(p_preset->get("storyboard/custom_image@3x")).is_empty();
+	return !custom_images && (int)p_preset->get("storyboard/image_scale_mode") == 0 && String(get_project_setting(p_preset, "application/boot_splash/image")).is_empty();
+}
+
 Error EditorExportPlatformIOS::_export_loading_screen_file(const Ref<EditorExportPreset> &p_preset, const String &p_dest_dir) {
 	const String custom_launch_image_2x = p_preset->get("storyboard/custom_image@2x");
 	const String custom_launch_image_3x = p_preset->get("storyboard/custom_image@3x");
@@ -459,6 +466,10 @@ String EditorExportPlatformIOS::_process_config_file_line(const Ref<EditorExport
 
 		switch (image_scale_mode) {
 			case 0: {
+				if (_launch_screen_shows_default_splash(p_preset)) {
+					value = "scaleAspectFit"; // In a frame of the size the engine draws it at, see below.
+					break;
+				}
 				String logo_path = get_project_setting(p_preset, "application/boot_splash/image");
 				bool is_on = get_project_setting(p_preset, "application/boot_splash/fullsize");
 				// If custom logo is not specified, Godot does not scale default one, so we should do the same.
@@ -470,6 +481,33 @@ String EditorExportPlatformIOS::_process_config_file_line(const Ref<EditorExport
 		}
 
 		strnew += p_line.replace("$launch_screen_image_mode", value) + "\n";
+	} else if (p_line.contains("$launch_screen_image_size")) {
+		// Berlenga: the default splash scales as the engine's boot splash does (BootSplash::get_ui_scale()): 800 x 600
+		// points, or less where the screen is smaller, so the engine carries it on in the same place.
+		String value;
+		if (_launch_screen_shows_default_splash(p_preset)) {
+			value = "<constraints>"
+					"<constraint firstAttribute=\"width\" relation=\"lessThanOrEqual\" constant=\"800\" id=\"bLg-wM-800\"/>"
+					"<constraint firstAttribute=\"height\" relation=\"lessThanOrEqual\" constant=\"600\" id=\"bLg-hM-600\"/>"
+					"</constraints>";
+		}
+		strnew += p_line.replace("$launch_screen_image_size", value) + "\n";
+	} else if (p_line.contains("$launch_screen_image_position")) {
+		String value;
+		if (_launch_screen_shows_default_splash(p_preset)) {
+			value = "<constraint firstItem=\"tjZ-vn-Lsv\" firstAttribute=\"centerX\" secondItem=\"Ze5-6b-2t3\" secondAttribute=\"centerX\" id=\"bLg-cX-001\"/>"
+					"<constraint firstItem=\"tjZ-vn-Lsv\" firstAttribute=\"centerY\" secondItem=\"Ze5-6b-2t3\" secondAttribute=\"centerY\" id=\"bLg-cY-002\"/>"
+					"<constraint firstItem=\"tjZ-vn-Lsv\" firstAttribute=\"width\" relation=\"lessThanOrEqual\" secondItem=\"Ze5-6b-2t3\" secondAttribute=\"width\" id=\"bLg-wL-003\"/>"
+					"<constraint firstItem=\"tjZ-vn-Lsv\" firstAttribute=\"height\" relation=\"lessThanOrEqual\" secondItem=\"Ze5-6b-2t3\" secondAttribute=\"height\" id=\"bLg-hL-004\"/>"
+					"<constraint firstItem=\"tjZ-vn-Lsv\" firstAttribute=\"width\" secondItem=\"Ze5-6b-2t3\" secondAttribute=\"width\" priority=\"900\" id=\"bLg-wE-005\"/>"
+					"<constraint firstItem=\"tjZ-vn-Lsv\" firstAttribute=\"height\" secondItem=\"Ze5-6b-2t3\" secondAttribute=\"height\" priority=\"900\" id=\"bLg-hE-006\"/>";
+		} else {
+			value = "<constraint firstItem=\"tjZ-vn-Lsv\" firstAttribute=\"top\" secondItem=\"Ze5-6b-2t3\" secondAttribute=\"top\" id=\"Ak7-I4-yrQ\"/>"
+					"<constraint firstAttribute=\"trailing\" secondItem=\"tjZ-vn-Lsv\" secondAttribute=\"trailing\" id=\"Fon-JO-5cz\"/>"
+					"<constraint firstItem=\"tjZ-vn-Lsv\" firstAttribute=\"leading\" secondItem=\"Ze5-6b-2t3\" secondAttribute=\"leading\" id=\"bkx-rj-PKc\"/>"
+					"<constraint firstAttribute=\"bottom\" secondItem=\"tjZ-vn-Lsv\" secondAttribute=\"bottom\" id=\"yjq-MJ-tym\"/>";
+		}
+		strnew += p_line.replace("$launch_screen_image_position", value) + "\n";
 	} else if (p_line.contains("$launch_screen_background_color")) {
 		bool use_custom = p_preset->get("storyboard/use_custom_bg_color");
 		Color color = use_custom ? p_preset->get("storyboard/custom_bg_color") : get_project_setting(p_preset, "application/boot_splash/bg_color");
