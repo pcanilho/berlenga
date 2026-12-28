@@ -713,7 +713,7 @@ Built:
 ## The ground's tint, once a pixel (28 Dec)
 
 `grass_ground()` is laid over the stored ground for every pixel of a terrain with `grass_tint_enabled`. Its turf is noise:
-35 lattice noises, 140 hashes, for a pixel under grass. What changed, in the order a pixel meets it:
+36 lattice noises of four hashes each for a pixel under grass, 29 now and 9 far off. What changed, in the order a pixel meets it:
 
 - `grass_ground_state()` reads the cover, its patches, the band and the tread once. The colour, the sheen
   (`grass_ground_specular_at()`) and the shade (`grass_ground_ao_at()`) take it, where each read the maps again.
