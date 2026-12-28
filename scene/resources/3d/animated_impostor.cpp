@@ -807,7 +807,7 @@ Error AnimatedImpostor::bake(const Ref<Mesh> &p_mesh, const Ref<BakedBoneAnimati
 			}
 		}
 		const Ref<Material> given = i < p_materials.size() ? Ref<Material>(p_materials[i]) : Ref<Material>();
-		const String fault = _read_material(given.is_valid() ? given : p_mesh->surface_get_material(i), given.is_valid() || material.is_valid(), surface);
+		const String fault = _read_material(given.is_valid() ? given : p_mesh->surface_get_material(i), material.is_valid(), surface);
 		ERR_FAIL_COND_V_MSG(!fault.is_empty(), ERR_UNAVAILABLE, vformat("No impostor: the material of surface %d %s.", i, fault));
 		if (!surface.tinted) {
 			surface.colors.clear();
@@ -827,7 +827,6 @@ Error AnimatedImpostor::bake(const Ref<Mesh> &p_mesh, const Ref<BakedBoneAnimati
 		ERR_FAIL_COND_V_MSG(p_animation->find_clip(clip_name) < 0, ERR_INVALID_PARAMETER, vformat("The baked animation has no clip \"%s\".", clip_name));
 	}
 
-	_clear();
 	const PackedFloat32Array frames = p_animation->get_frames();
 	const PackedFloat32Array clips = p_animation->get_clips();
 	const PackedStringArray names = p_animation->get_clip_names();
@@ -852,6 +851,7 @@ Error AnimatedImpostor::bake(const Ref<Mesh> &p_mesh, const Ref<BakedBoneAnimati
 	}
 	ERR_FAIL_COND_V_MSG(bake.poses.size() > 2048, ERR_INVALID_PARAMETER, vformat("%d poses are too many for an impostor (2,048): choose fewer clips, or fewer poses a clip.", bake.poses.size()));
 
+	_clear(); // Until here a bake that fails leaves the last one.
 	baked_views = views;
 	baked_tilts = tilts;
 	baked_max_tilt = max_tilt;
@@ -1122,7 +1122,22 @@ void AnimatedImpostor::_update_card_material() const {
 	card_mesh->surface_set_material(0, card_material);
 }
 
+void AnimatedImpostor::_watch_material_shader() {
+	const Ref<Shader> shader = material.is_valid() ? material->get_shader() : Ref<Shader>();
+	if (shader == material_shader) {
+		return;
+	}
+	if (material_shader.is_valid()) {
+		material_shader->disconnect_changed(callable_mp(this, &AnimatedImpostor::_material_changed));
+	}
+	material_shader = shader;
+	if (shader.is_valid()) {
+		shader->connect_changed(callable_mp(this, &AnimatedImpostor::_material_changed));
+	}
+}
+
 void AnimatedImpostor::_material_changed() {
+	_watch_material_shader();
 	_update_card_material();
 }
 
@@ -1138,6 +1153,7 @@ void AnimatedImpostor::set_material(const Ref<ShaderMaterial> &p_material) {
 	if (material.is_valid()) {
 		material->connect_changed(callable_mp(this, &AnimatedImpostor::_material_changed));
 	}
+	_watch_material_shader();
 	_update_card_material();
 	emit_changed();
 }

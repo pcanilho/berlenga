@@ -13,7 +13,7 @@ const CASES := ["shrink", "grow", "empty", "unset", "rebake", "reload", "duplica
 		"swap_mesh", "omni", "spot", "far_time", "eight_weights", "cards", "cards_project", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho",
 		"cards_scaled", "cards_big_node", "cards_fewer", "cards_visible", "cards_move", "cards_off", "cards_back_on", "cards_reload",
 		"cards_override", "cards_few", "cards_faded", "cards_appear", "cards_refused", "cards_lod_bias",
-		"cards_material", "cards_lamp_map"]
+		"cards_material", "cards_lamp_map", "cards_rebaked"]
 const AGAINST_SKELETONS := ["held", "pingpong", "backward", "omni", "spot", "eight_weights"]
 # Far figures as cards (docs/ideas/crowd-impostors.md) against the mesh itself: not alike to the pixel, but as bright.
 const AGAINST_MESH := ["cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho", "cards_scaled", "cards_big_node", "cards_lamp_map"]
@@ -606,6 +606,17 @@ void fragment() {
 		crowd.set_animated_instance_custom_data(i, Color(9.0, 9.0, 0.5 * (i % 3), 0.0))
 	get_node("Sun").visible = false
 	world.tree_exited.connect(func(): get_node("Sun").visible = true)
+
+func _case_cards_rebaked(reference: bool) -> void:
+	# The impostor of the baked animation baked again while its crowd is drawn.
+	var again: BakedBoneAnimation = card_bake.duplicate()
+	var cards := AnimatedImpostor.new()
+	cards.bake(card_mesh, again)
+	again.impostor = cards
+	_far_crowd(true, 144, card_mesh, again)
+	if not reference:
+		await _frames(3)
+		cards.bake(card_mesh, again)
 
 func _case_cards_ortho(reference: bool) -> void:
 	_far_crowd(not reference)
