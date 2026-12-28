@@ -5246,3 +5246,32 @@ The sea was not drawn at all.
 Checked: `compatibility_test.gd` (every kind links, with and without its features), and the ship demo's harbour on Mesa: the sea is there,
 the ship floats, the foam lies along the quays with contact foam switched on, and
 the picture with units laid out as on a device with 16 is the same. `tide_test.gd` passes there. Not run on a phone.
+
+## Cheaper light under water (28 December 2026)
+
+After the limit on scattering events the valley's river still takes 71 ms of trace on the RTX 4090, against 24 without the water.
+
+**Where the sky is looked for.** Each point lit in the water sends a ray up to find the surface and, refracted out of it, one to the
+sky. Directions were drawn evenly by cosine, and 44% of them met a level surface past the critical angle, where the light only
+turns back. 85% of them now fall in Snell's window (sin below 1 / 1.333), the rest anywhere, for a wave's tilted face; the weight is
+the mixture's, so nothing is lost (`rt_water_sky_direct()`). Past the limit, in the similar medium, every second event samples
+the sky, at twice the weight. `docs/bench/water_scatter`, 192 samples against the long references:
+
+| Water | Brightness before, now | Noise before, window, window and every second | Rays to the surface |
+| --- | --- | --- | --- |
+| Milky | 1.00, 1.00 | 0.34, 0.32, 0.33 | -17% |
+| Three times as murky | 1.06, 1.06 | 0.24, 0.22, 0.23 | -29% |
+| From the bank | 0.99, 0.99 | 0.12, 0.12, 0.12 | -11% |
+| Own shader, four times as murky | 1.03, 1.03 | 0.34, 0.31, 0.32 | -32% |
+
+More of the probes now go on to the sky, so the two rays together should be about as many as before in milky water and an eighth
+fewer in murky water (worked out from the angles, not counted). The gain in time will be small; what is sure is the lower noise.
+
+**The river's any-hit.** Of 6.6 million light rays under the river, 6.5 million ran its surface's any-hit shader (4090), and each worked
+out the lapping waterline and the bank's relief: nine lookups of value noise. In water deeper than those can reach (0.22 m by
+default), away from the bank's fade, they can't change the answer, and are now skipped, as PhysXWaterSurface3D's do since its own
+early out. `rt_full_anyhit` on the river's material brings the whole test back. Two launches differ as much with the same setting
+(55 of 129,600 pixels) as with it on and off (41). On the software renderer the time does not change.
+
+**Left as it is.** The sun's photons take 6.5 to 8.7 ms there. A map gets about eight a texel a frame and keeps nothing from the
+frame before, so fewer would show as grain in the lines.

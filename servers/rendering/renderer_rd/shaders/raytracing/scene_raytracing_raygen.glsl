@@ -1218,12 +1218,17 @@ vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint
 	if ((scene_data_block.data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT) == 0u) {
 		return vec3(0.0);
 	}
+	// Most of them in Snell's window: past sin = 1 / 1.333 from a level surface's normal the light only turns back into the
+	// water, and evenly drawn directions sent 44% of the probes there. The rest go anywhere, for a wave's tilted face.
+	const float window = 1.0 / (1.333 * 1.333);
+	const float in_window = 0.85;
 	vec2 u = rand2(rng);
-	float r = sqrt(u.x);
+	const float sin2 = u.x < in_window ? window * (u.x / in_window) : (u.x - in_window) / (1.0 - in_window);
+	float r = sqrt(sin2);
 	float phi = 2.0 * PI * u.y;
-	vec3 d = vec3(r * cos(phi), sqrt(max(1.0 - u.x, 0.0)), r * sin(phi));
-	float pdf = d.y / PI;
-	if (pdf < 1e-4) {
+	vec3 d = vec3(r * cos(phi), sqrt(max(1.0 - sin2, 0.0)), r * sin(phi));
+	float pdf = d.y / PI * ((sin2 < window ? in_window / window : 0.0) + 1.0 - in_window);
+	if (d.y < 3e-4) {
 		return vec3(0.0);
 	}
 	PathState ps;
@@ -3167,7 +3172,17 @@ void main() {
 					if (scatter_water) {
 						ps.radiance = radiance_pre;
 						ps.radiance += ps.throughput * scatter_light;
-						ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, scatter_g, scatter_sigma_t, ps.rng_state);
+						float sky_chance = 1.0;
+#ifdef RT_MEDIUM_MAX_SCATTER
+						if (medium_scatters > uint(RT_MEDIUM_MAX_SCATTER)) {
+							// The sky at every second event of the similar medium, at twice its weight: one of several samples of a
+							// smooth light, and each costs a ray to the surface and one to the sky.
+							sky_chance = 0.5;
+						}
+#endif
+						if (sky_chance >= 1.0 || rand(ps.rng_state) < sky_chance) {
+							ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, scatter_g, scatter_sigma_t, ps.rng_state) / sky_chance;
+						}
 #ifdef RT_MEDIUM_MAX_SCATTER
 						rt_shadow_input_flags = 0u;
 #endif
