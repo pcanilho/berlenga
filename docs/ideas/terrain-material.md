@@ -807,3 +807,52 @@ a pixel, counted: 109 -> 16 at 2 m, 49 -> 8.5 at 40 m. Not measured on a GPU yet
 Looked at and left: projective displacement mapping (2025, arXiv 2502.02011) and the other recent displacement methods
 march a height texture; these stones have none, and baking them (a 3D field cut by the ground's slope) would change them.
 With RockField3D's scree the shader's stones start only past `scree_blocks_distance`; without it they reach the camera.
+
+## The ground's random values from a table (28 Dec 2026)
+
+**Why.** Nsight on the 4090's valley floor: a group of the ground's pixels runs about 32,000 instructions, and its largest
+wait is for shader code. A count of every function in that view shows where: four in five pixels of the ground round the
+player work out the scree's loose stones. Such a pixel calls the random function `tm_rd_hash3()` 352 times, `tm_rd_noise()` 18
+times (eight corners each) and the search for the nearest stones 7 times (27 cells each).
+
+Nsight's samples by shader line, the same view on the 4090, in percent of the whole frame (`tools/nsight.py shaders`; only the
+hottest lines are listed, so each figure is a lower bound):
+
+| Functions | Where | Percent of the frame |
+| --- | --- | --- |
+| `tm_rd_near_cell`, `tm_rd_hash3`, `tm_rd_near_pick`, `tm_rd_stone1`, `tm_rd_near` | the ground's pixels | 10.0 |
+| `tm_rd_noise` | the ground's pixels | 0.6 |
+| `tm_cl_noise`, `tm_cl_hash` | the ground patch's vertices, three passes | 11.4 |
+| `tm_cl_hash` | the ground's pixels | 0.2 |
+
+The first two rows are what the table replaces, the last two what the section's end does. Path traced, the same
+stones' functions hold 3.6 percent of the floor's samples in the ground's two hit shaders, again a lower bound.
+
+**Established.** Random values from a small table instead of a hash: Perlin's own permutation table, and value noise read from
+one 2D table with each height of the lattice shifted (Quilez). Olano's Modified Noise (2005) gives the reason: the hash is most
+of the noise's cost. Unreal's Noise node offers its texture forms for the same reason and warns that they repeat.
+
+**What we do.** `rendering/terrain/material/noise_from_table` (on, read when the ground shader is built).
+
+- One table of 512 x 512 random values, each byte value equally often. A texel holds the four corners round its cell, the next
+  texel the four above them. 2 MB for every ground material together.
+- Noise (`tm_vn()`, `tm_rd_noise()`): two reads without filtering and three blends, about 30 operations where the hash took
+  about 280. The blend is done in the shader. The texture unit's own has 256 steps, which show as bands where a slope is taken
+  from the noise.
+- The stones' and joints' cells (`tm_rd_near_cell()`): one read gives a cell's point and its hash.
+- Repeats: the noise after 512 cells on level ground and never within 69 in any direction. The shift between heights,
+  (37, 178), was searched for that; the often used (37, 239) repeats after 45. The stones after 256 cells on level ground
+  (115 m) and never within 36.
+
+**What stays hashed.** The noises the processor also works out must agree with it: the cliffs' relief
+(`tm_cl_noise`), terracettes and bare patches (`wc_vn`). Compatibility keeps every hash, it has no texture unit left.
+
+**The picture changes, the look does not.** The same places have other random values: other stones, a trail's edge that lies a
+little differently. Range, mean and scale are the same.
+
+**The hashes that stay, eight at once.** `tm_cl_noise()` and `wc_vn()` hashed a cell's corners one after another in a loop.
+Now the lattice's products are worked out once and the eight hashes as two vectors: about 100 operations a call where the loop
+ran about 570, and the same values (largest difference 3e-7 over four million points). A cliff's pixel near the player calls
+`tm_cl_noise()` 22 times. A vertex of the ground patch on a cliff calls it over 100 times in every pass that draws the patch,
+because `tm_cl_scale()` samples the relief eleven times: the 11.4 percent above. The loop was there to keep the code short; the vectors add about 50
+instructions a call.
