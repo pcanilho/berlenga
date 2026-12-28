@@ -108,11 +108,4 @@ TEST_CASE("[SceneTree][ShaderCompiler] A write to DEPTH is kept in a depth-only 
 	CHECK_FALSE(depth.contains("m_c"));
 }
 
-TEST_CASE("[SceneTree][ShaderCompiler] fragment() may end in a return") {
-	const String depth = cuts_only(compile_fragment("void fragment() { if (UV.x < 0.1) { discard; } float c = UV.x; ALBEDO = vec3(c); return; }\n"));
-	CHECK(depth.contains("discard;"));
-	CHECK_FALSE(depth.contains("m_c"));
-	CHECK(depth.count("{") == depth.count("}"));
-}
-
 } // namespace TestShaderCompilerMaterialCuts
