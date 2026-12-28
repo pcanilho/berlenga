@@ -837,9 +837,12 @@ void RenderingDeviceDriverVulkan::_check_driver_workarounds(const VkPhysicalDevi
 	if (p_driver_properties != nullptr) {
 		moltenvk = p_driver_properties->driverID == VK_DRIVER_ID_MOLTENVK;
 	}
-	moltenvk_msl32_fences_unsupported = moltenvk && p_device_properties.vendorID != RenderingContextDriver::Vendor::VENDOR_APPLE && !OS::get_singleton()->has_environment("BERLENGA_MVK_KEEP_MSL32_FENCES");
+	// A macOS virtual machine's graphics card gives Apple as its vendor whatever GPU the host has. The older forms are right on
+	// every GPU, so it gets them too.
+	const bool paravirtual = String::utf8(p_device_properties.deviceName).contains("Paravirtual");
+	moltenvk_msl32_fences_unsupported = moltenvk && (p_device_properties.vendorID != RenderingContextDriver::Vendor::VENDOR_APPLE || paravirtual) && !OS::get_singleton()->has_environment("BERLENGA_MVK_KEEP_MSL32_FENCES");
 	if (moltenvk_msl32_fences_unsupported) {
-		print_verbose("Vulkan: MoltenVK on a GPU other than Apple silicon; memory barriers and coherent variables lowered to pre-MSL 3.2 forms.");
+		print_verbose("Vulkan: MoltenVK on a GPU that may not be Apple silicon; memory barriers and coherent variables lowered to pre-MSL 3.2 forms.");
 	}
 
 	if (p_driver_properties != nullptr) {
