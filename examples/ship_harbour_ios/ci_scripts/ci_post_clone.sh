@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fetches what the Xcode project needs and Git doesn't hold: the engine's library, the app icon and the packed demo.
+# Fetches what the Xcode project needs and Git doesn't hold: the engine's library, the app icon, the launch screen and the packed demo.
 # Xcode Cloud runs it after every clone. On your own Mac, run it once before opening the project.
 # The engine comes from the published release named in engine.txt; nothing here changes the Xcode project itself.
 set -euo pipefail
@@ -75,7 +75,7 @@ if [ -n "${PCK:-}" ]; then
 	cp "$PCK" "$work/out/$name.pck"
 fi
 
-for made in "$name.pck" "$name.xcframework" MoltenVK.xcframework "$name/Images.xcassets"; do
+for made in "$name.pck" "$name.xcframework" MoltenVK.xcframework "$name/Images.xcassets" "$name/Launch Screen.storyboard"; do
 	if [ ! -e "$work/out/$made" ]; then
 		echo "error: the export made no $made" >&2
 		tail -40 "$work/import.log" "$work/export.log" >&2
