@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "heaps"}]
+        include: [{"name": "shadows"}]
     env:
       BUILD_RUN: "52190405065"
     steps:
@@ -39,7 +39,7 @@ jobs:
           github-token: ${{ github.token }}
       - name: Check
         run: |
-          .github/mac-check/heaps.sh dl out
+          .github/mac-check/shadows.sh dl out
       - name: Upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
