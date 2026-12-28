@@ -18,6 +18,7 @@ const PART_NAMES := {
 const OTHER := "Everything else"
 ## So that a phone with many long frames still gets a text one can send.
 const HITCHES_SHOWN := 30
+const SHADERS_SHOWN := 15
 const HEAT := {
 	OS.THERMAL_STATE_UNKNOWN: "not reported",
 	OS.THERMAL_STATE_NOMINAL: "normal",
@@ -45,15 +46,18 @@ var gpu_ms := 0.0
 var fps_by_second := PackedInt32Array()
 ## Frames that held the picture, in the order they came: {second: float, ms: float, cpu: float, stop: String, events: String}.
 var hitches: Array[Dictionary] = []
-## Shader variants compiled from their source since the app started, -1 where the engine doesn't count them.
+## Shader variants compiled from their source before the lap and during it, -1 where the engine doesn't count them.
+var shaders_before := -1
 var shaders_built := -1
-## Goes at the end of the text as it is.
-var notes := ""
+## Which ones: "name, variants" of each, dearest first. Empty where the engine doesn't name them.
+var shaders_before_names := PackedStringArray()
+var shaders_built_names := PackedStringArray()
 
 var _part_sum: Dictionary[String, float] = {}
 var _part_frames := 0
 var _second_ms := 0.0
 var _second_frames := 0
+var _compiled_before := 0
 
 
 func add_frame(stop: String, ms: float, gpu: float, cpu: float, physics: float) -> void:
@@ -93,8 +97,40 @@ static func part_name(step: String) -> String:
 	return OTHER
 
 
+func start() -> void:
+	shaders_before = _count_shaders()
+	_compiled_before = _compiled_shaders().size()
+
+
+static func _count_shaders() -> int:
+	return RenderingServer.get_perf_feature_counters().get("shader_variants_compiled", -1)
+
+
+## One entry for each compile so far, in order.
+static func _compiled_shaders() -> Array:
+	return RenderingServer.call("get_compiled_shaders") if RenderingServer.has_method("get_compiled_shaders") else []
+
+
+## Compiles of one shader whose code is about as long are taken together: the exact length says nothing to a reader.
+static func _shader_names(compiled: Array) -> PackedStringArray:
+	var variants := {}
+	for entry: Dictionary in compiled:
+		var what := "%s, group %d, %d KB" % [entry.shader, entry.group, roundi(entry.code_size / 1024.0)]
+		variants[what] = variants.get(what, 0) + int(entry.variants)
+	var names := variants.keys()
+	names.sort_custom(func(a: String, b: String) -> bool: return variants[a] > variants[b])
+	var lines_out := PackedStringArray()
+	for what: String in names:
+		lines_out.append("%4d  %s" % [variants[what], what])
+	return lines_out
+
+
 func finish() -> void:
-	shaders_built = RenderingServer.get_perf_feature_counters().get("shader_variants_compiled", -1)
+	if shaders_before >= 0:
+		shaders_built = _count_shaders() - shaders_before
+	var compiled := _compiled_shaders()
+	shaders_before_names = _shader_names(compiled.slice(0, _compiled_before))
+	shaders_built_names = _shader_names(compiled.slice(_compiled_before))
 	var all := PackedFloat32Array()
 	for title: String in stops:
 		var stop: Dictionary = stops[title]
@@ -156,13 +192,19 @@ func to_text() -> String:
 	text += "\nFrames over %d ms, and what happened in them\n" % roundi(Benchmark.HITCH_MS)
 	if hitches.is_empty():
 		text += "None.\n"
-	for hitch in hitches.slice(0, HITCHES_SHOWN):
+	var longest := hitches.duplicate()
+	longest.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.ms > b.ms)
+	longest.resize(mini(longest.size(), HITCHES_SHOWN))
+	longest.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.second < b.second)
+	for hitch in longest:
 		text += "%6.1f s%6d ms, CPU %d  %s: %s\n" % [hitch.second, roundi(hitch.ms), roundi(hitch.cpu), hitch.stop, hitch.events]
 	if hitches.size() > HITCHES_SHOWN:
-		text += "and %d more\n" % (hitches.size() - HITCHES_SHOWN)
+		text += "and %d shorter ones\n" % (hitches.size() - HITCHES_SHOWN)
 
 	if shaders_built >= 0:
-		text += "\nShaders the export didn't hold, built on the phone since the app started: %d\n" % shaders_built
+		text += "\nShaders built on the phone: %d while loading, %d during the lap\n" % [shaders_before, shaders_built]
+		text += _shader_list("While loading", shaders_before_names)
+		text += _shader_list("During the lap", shaders_built_names)
 
 	text += "\nGPU ms by part, average of the stops\n"
 	if parts.is_empty():
@@ -173,7 +215,18 @@ func to_text() -> String:
 	text += "\nfps, second by second\n"
 	for i in range(0, fps_by_second.size(), 20):
 		text += " ".join(Array(fps_by_second.slice(i, i + 20)).map(str)) + "\n"
-	return text + notes
+	return text
+
+
+static func _shader_list(title: String, names: PackedStringArray) -> String:
+	if names.is_empty():
+		return ""
+	var text := "%s, variants of:\n" % title
+	for shader in names.slice(0, SHADERS_SHOWN):
+		text += shader + "\n"
+	if names.size() > SHADERS_SHOWN:
+		text += "and %d more\n" % (names.size() - SHADERS_SHOWN)
+	return text
 
 
 static func _line(what: String, value: String) -> String:

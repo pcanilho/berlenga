@@ -7,7 +7,7 @@ extends Node
 signal progressed(share: float)
 
 ## Change it whenever the lap or the settings change: results compare only within one version.
-const VERSION := 2
+const VERSION := 3
 ## The 3D picture's height in pixels, whatever the screen has, so phones can be compared.
 const RENDER_LINES := 540
 const SETTLE_TIME := 3.0
@@ -18,6 +18,8 @@ const WARM_UP_SHOT_TIME := 2.5
 const WARM_UP_FRAMES := 8
 ## Longest wait at one stop for the shaders it still compiles, in seconds.
 const WARM_UP_LIMIT := 30.0
+## The sea builds its last shader once its settings have kept still for 3 seconds, so nothing may compile for longer.
+const QUIET_TIME := 4.0
 ## A frame longer than this many milliseconds is a hitch, and the results name it.
 const HITCH_MS := 50.0
 const PIPELINES: Array[Performance.Monitor] = [
@@ -36,12 +38,13 @@ const SETTINGS := {
 var result: BenchmarkResult
 var cancelled := false
 
+var _helm: Control
 var _saved := {}
 var _last := 0
 var _sample_left := 0
 var _sampled := {}
 var _pipelines := 0
-## Which stops had their content in the last frame.
+## Which stops were awake in the last frame.
 var _awake := {}
 var _work_start := 0
 var _work_ms := 0.0
@@ -62,7 +65,7 @@ static func _compiling() -> bool:
 
 
 ## Puts the ship at every stop until nothing is left to compile there, so the shaders are ready and the files read
-## before it sets off. The world is worn afterwards: make a new one.
+## before it sets off. The breakable stops are worn afterwards: start the world over.
 func warm_up(world: Node3D) -> void:
 	cancelled = false
 	_take_over(world)
@@ -85,10 +88,10 @@ func warm_up(world: Node3D) -> void:
 		var until := start + int((WARM_UP_SHOT_TIME if shoots else WARM_UP_TIME) * 1000.0)
 		var soaked := false
 		var frames := 0
-		while Time.get_ticks_msec() < until or frames < WARM_UP_FRAMES or stop.content == null:
+		while Time.get_ticks_msec() < until or frames < WARM_UP_FRAMES or not stop.awake:
 			await get_tree().process_frame
 			frames += 1
-			if stop.content and not soaked:
+			if stop.awake and not soaked:
 				# Cloth that falls into the sea looks wet, which is another shader.
 				soaked = true
 				for cloth: PhysXCloth3D in stop.content.find_children("*", "PhysXCloth3D", true, false):
@@ -102,13 +105,34 @@ func warm_up(world: Node3D) -> void:
 		progressed.emit((i + 1.0) / stops.size())
 		if cancelled:
 			break
-	_give_back()
+	world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
 
 
-## The first seconds in a new harbour: the swell starts and the ship finds its trim.
-func settle(world: Node3D) -> void:
+## Whether the sea is still drawn with a shader it will replace: a second one, made for its settings, follows some
+## seconds after the first. Without PhysXWaterSurface3D.is_shader_ready() (an older engine) it can't tell.
+static func _sea_changes(world: Node3D) -> bool:
+	for sea in world.find_children("*", "PhysXWaterSurface3D", true, false):
+		if sea.has_method("is_shader_ready") and not sea.call("is_shader_ready"):
+			return true
+	return false
+
+
+## The first seconds at the berth: the swell starts and the ship finds its trim. With until_quiet it stays there until
+## nothing is left to compile.
+func settle(world: Node3D, until_quiet := false) -> void:
 	_take_over(world)
+	world.autopilot.process_mode = Node.PROCESS_MODE_DISABLED
+	world.ship.throttle = 0.0
 	await get_tree().create_timer(SETTLE_TIME, true, true).timeout
+	var start := Time.get_ticks_msec()
+	var quiet_from := start
+	while until_quiet and Time.get_ticks_msec() - quiet_from < QUIET_TIME * 1000.0:
+		await get_tree().process_frame
+		if _compiling() or _sea_changes(world):
+			quiet_from = Time.get_ticks_msec()
+		if Time.get_ticks_msec() - start > WARM_UP_LIMIT * 1000.0:
+			break
+	world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
 
 
 ## Sails and measures the lap.
@@ -116,13 +140,14 @@ func run(world: Node3D) -> void:
 	result = BenchmarkResult.new()
 	result.lines = RENDER_LINES
 	result.version = VERSION
+	result.start()
 	result.heat_start = OS.get_thermal_state()
 	_sampled.clear()
 	_sample_left = 0
 	_pipelines = _count_pipelines()
 	_awake.clear()
 	for stop: Stop in get_tree().get_nodes_in_group("stops"):
-		_awake[stop] = stop.content != null
+		_awake[stop] = stop.awake
 	var ship: Ship = world.ship
 	var route: Path3D = world.autopilot.route
 	var length := route.curve.get_baked_length()
@@ -152,7 +177,6 @@ func run(world: Node3D) -> void:
 	result.share_sailed = clampf(sailed / length, 0.0, 1.0)
 	result.seconds = (Time.get_ticks_usec() - start) / 1e6
 	result.heat_end = OS.get_thermal_state()
-	_give_back()
 	if not cancelled:
 		result.finish()
 		result.save()
@@ -182,10 +206,9 @@ func _events() -> PackedStringArray:
 		events.append("%d shaders compiled" % (pipelines - _pipelines))
 	_pipelines = pipelines
 	for stop: Stop in _awake:
-		var awake := stop.content != null
-		if awake != _awake[stop]:
-			events.append("%s %s" % [stop.title, "made" if awake else "removed"])
-			_awake[stop] = awake
+		if stop.awake != _awake[stop]:
+			events.append("%s %s" % [stop.title, "wakes" if stop.awake else "sleeps"])
+			_awake[stop] = stop.awake
 	if _sample_left > 0:
 		events.append("parts being timed")
 	return events
@@ -232,13 +255,14 @@ func _can_time_parts() -> bool:
 
 
 func _take_over(world: Node3D) -> void:
-	var helm: Control = world.get_node("UI/Helm")
-	helm.set_process_unhandled_input(false)
-	var pace: Control = helm.get_node("FramePace")
-	pace.process_mode = Node.PROCESS_MODE_DISABLED
-	pace.hide()
+	_helm = world.get_node("UI/Helm")
+	_helm.set_process_unhandled_input(false)
+	var pace: Control = _helm.get_node("FramePace")
 	if not _saved.is_empty():
 		return
+	_saved.pace_shown = pace.visible
+	pace.process_mode = Node.PROCESS_MODE_DISABLED
+	pace.hide()
 	for setting: String in SETTINGS:
 		_saved[setting] = ProjectSettings.get_setting(setting)
 		ProjectSettings.set_setting(setting, SETTINGS[setting])
@@ -250,9 +274,16 @@ func _take_over(world: Node3D) -> void:
 	RenderingServer.viewport_set_measure_render_time(viewport.get_viewport_rid(), true)
 
 
-func _give_back() -> void:
+## The settings, the helm and the frame pacing as they were.
+func give_back() -> void:
+	if _saved.is_empty():
+		return
 	for setting: String in SETTINGS:
 		ProjectSettings.set_setting(setting, _saved[setting])
 	Engine.max_fps = _saved.max_fps
 	get_viewport().scaling_3d_scale = _saved.scale
+	_helm.set_process_unhandled_input(true)
+	var pace: Control = _helm.get_node("FramePace")
+	pace.process_mode = Node.PROCESS_MODE_INHERIT
+	pace.visible = _saved.pace_shown
 	_saved.clear()
