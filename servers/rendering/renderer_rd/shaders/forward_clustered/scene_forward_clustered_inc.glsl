@@ -335,7 +335,8 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 // carries its first triangle as its first instance (multimesh_cull.glsl, MODE_CLUSTER_FILL), not an instance offset.
 // Bit 17, as particle trails only use bits 16-23 for MultiMeshes and particles.
 #define INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE (1 << 17)
-// A raster dice mesh's draw (never particles; 17 is PR 564's CLUSTER_TRIANGLE_BASE): DISPLACEMENT_SPACING from the scene's dice spacing.
+// A raster dice mesh's draw: DISPLACEMENT_SPACING from the scene's dice spacing. Lone meshes only, as bit 17: on particles and
+// MultiMeshes the bit belongs to the trail's or the bones' count, so read it with !sc_multimesh().
 #define INSTANCE_FLAGS_DICED (1 << 18)
 // draw_call.assembly_band_base of a MultiMesh copy's dice mesh draw (never a mesh part's): its instance is shared with
 // the undiced copies, so the draw says it.

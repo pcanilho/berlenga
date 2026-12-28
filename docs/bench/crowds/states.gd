@@ -15,11 +15,11 @@ const CASES := ["shrink", "grow", "empty", "unset", "rebake", "reload", "duplica
 		"cards_override", "cards_few", "cards_faded", "cards_appear", "cards_refused", "cards_lod_bias",
 		"cards_material", "cards_lamp_map", "cards_rebaked",
 		"between", "between_steps", "between_jump", "between_shown", "between_off", "between_bounds", "between_motion", "between_cards", "between_cards_steps",
-		"shadow_moving", "shadow_kept"]
+		"shadow_moving", "shadow_kept", "shadow_dither", "undiced"]
 const AGAINST_SKELETONS := ["held", "pingpong", "backward", "omni", "spot", "eight_weights"]
 # Far figures as cards (docs/ideas/crowd-impostors.md) against the mesh itself: not alike to the pixel, but as bright.
 const AGAINST_MESH := ["cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho", "cards_scaled", "cards_big_node", "cards_lamp_map"]
-const SAME_SHADOWS := ["shadow_kept"] # The same dots of a cross-fade: stricter.
+const SAME_SHADOWS := ["shadow_kept", "shadow_dither"] # The same dots of a fade: stricter.
 const T := 0.4
 
 var trail_mesh: ArrayMesh
@@ -767,6 +767,70 @@ func _case_shadow_kept(reference: bool) -> void:
 			crowd.set_animated_instance_transform(0, crowd.get_animated_instance_transform(0))
 		await _frames(1)
 	early = await _picture(0)
+
+# The shadow of a StandardMaterial3D's dithered distance fade keeps its dots when its caster comes to rest. The reference is
+# told a place that changes nothing you see, every frame.
+func _case_shadow_dither(reference: bool) -> void:
+	var material := StandardMaterial3D.new()
+	material.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_DITHER
+	material.distance_fade_min_distance = -1000.0 # A sun's shadow pass sees from far away: about half of the texels.
+	material.distance_fade_max_distance = 1100.0
+	var caster := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(5, 0.05, 5)
+	box.material = material
+	caster.mesh = box
+	caster.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	caster.position = Vector3(0, 1, -14) # In the second cascade: the first has the same corner in the atlas and its kept layer.
+	world.add_child(caster)
+	for i in 90:
+		caster.position.y = 1.0 + (1e-6 if reference and i % 2 == 0 else 0.0)
+		await _frames(1)
+	early = await _picture(0)
+
+# Copies with bones are never diced: DISPLACEMENT_SPACING is 0, whatever their number of bones.
+func _case_undiced(reference: bool) -> void:
+	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
+		return # No instance bones there.
+	var plane := PlaneMesh.new()
+	plane.orientation = PlaneMesh.FACE_Z
+	plane.subdivide_width = 3
+	plane.subdivide_depth = 3
+	var arrays := plane.get_mesh_arrays()
+	var bones := PackedInt32Array()
+	var weights := PackedFloat32Array()
+	for i in arrays[Mesh.ARRAY_VERTEX].size():
+		bones.append_array([0, 0, 0, 0])
+		weights.append_array([1.0, 0.0, 0.0, 0.0])
+	arrays[Mesh.ARRAY_BONES] = bones
+	arrays[Mesh.ARRAY_WEIGHTS] = weights
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var material := ShaderMaterial.new()
+	material.shader = Shader.new()
+	material.shader.code = """shader_type spatial;
+render_mode unshaded, cull_disabled, particle_trails;
+varying float v_spacing;
+void vertex() {
+	v_spacing = DISPLACEMENT_SPACING;
+	DISPLACEMENT = 0.1 * VERTEX.x;
+}
+void fragment() {
+	ALBEDO = v_spacing > 0.0 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+}
+"""
+	mesh.surface_set_material(0, material)
+	var copies := MultiMesh.new()
+	copies.transform_format = MultiMesh.TRANSFORM_3D
+	copies.use_colors = true
+	copies.use_custom_data = true
+	copies.mesh = mesh
+	copies.bones_per_instance = 8 if reference else 5
+	copies.instance_count = copies.bones_per_instance
+	for i in copies.instance_count:
+		copies.set_instance_transform(i, Transform3D(Basis(), Vector3(0, 1.2, 0)))
+		copies.set_instance_color(i, Color.WHITE)
+	_show(copies)
 
 func _picture(after: int) -> Image:
 	await _frames(after)
