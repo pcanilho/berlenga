@@ -455,6 +455,17 @@ where the sea's constants changed on the way. Now `ShaderReplacement` keeps itse
 compiled, wanted or not, and only then lets go of them. A dropped shader's compile runs to its end in the background, as
 it did before. It asks for no pipelines, unless it was dropped after they were asked for.
 
+**The sky's tables** (28 Dec). A truly cold first start on the 4090 stood still for 4.7 and 2.1 s in the canvas renderer: the
+first drawing of something offscreen waited for a pipeline that had been compiling for 7 and 3.5 s. In software, with
+`PIPELINE_STALL_LOG=1`, the long one is the weather's sky visibility table (8.6 s of the 8.7), a canvas shader of 41,500
+characters that `WeatherMap3D` draws into a texture. That these are the 4090's two is a guess from the renderer, the format
+and the moment; the log now prints the shader's first line, so the next cold start names them.
+- `WeatherMap3D` asks for the four tables' shaders through `ShaderReplacement` (Unreal's rule above: hold the new thing back
+  until its pipelines are there). The sky has a way to draw without each table and uses it until then.
+- "Ready" now covers canvas shaders too: `RendererCanvasRenderRD::is_shader_compiling()`.
+- The two sky visibility textures share one shader, which compiled twice.
+- A weather that stands still (paused, or its process mode off) takes no table up until it runs again.
+
 Nothing stands in for the new shader's materials while it compiles: a hidden material on it was tried first, and the
 pass that updates materials waited for the compile, the very freeze this is for (5.1 of 5.8 s in the test).
 
