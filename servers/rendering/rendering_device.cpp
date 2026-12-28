@@ -5064,6 +5064,7 @@ void RenderingDevice::_vrs_detect_method() {
 		case VRS_METHOD_FRAGMENT_DENSITY_MAP:
 			vrs_format = DATA_FORMAT_R8G8_UNORM;
 			vrs_texel_size = Vector2i(32, 32).clamp(fdm_capabilities.min_texel_size, fdm_capabilities.max_texel_size);
+			vrs_subsampled_only = !fdm_capabilities.non_subsampled_images_supported;
 			break;
 		default:
 			break;
