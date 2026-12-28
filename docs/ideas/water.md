@@ -5084,6 +5084,24 @@ Checked in the cloud with empty caches (ship demo, Mobile): the sea and its lips
 before, five sources, three of them general. The sea is first drawn on frame 13. The surface's picture is the general
 shader's to the rounding; the lips' differs from it by as much as two frames of either do. Not timed on a phone yet.
 
+**The same on every run** (28 Dec). A list of shaders compiled ahead only helps when the next machine asks for the same
+sources ([Unreal's bundled PSO caches](https://dev.epicgames.com/documentation/en-us/unreal-engine/manually-creating-bundled-pso-caches-in-unreal-engine)
+hold what a recorded run asked for, no more). The sea's source used to depend on the run: two laps of one scene at different
+frame rates ended with different ones.
+
+- Measured numbers stay uniforms (the crest's height, the sky's light read back from the GPU, the foam's threshold).
+- So does every number of more than four digits: it was computed, and its last digits belong to the maths library.
+  Switches, whole numbers and typed values such as 0.65 become constants.
+- What a scene can still set is decided by what is in it: a wake's place stays a uniform where a `PhysXWaterWake3D` is
+  registered, the lamps' count where there is a lamp, the clip shapes where there is a clipper, the bodies' foam where
+  `body_foam` is on. Before, it was whether it had moved within three seconds.
+- The values that arrive once (the sun found, the sky baked) no longer count as a change.
+
+Price in the ship demo's sea, all branches counted, Mali-G68: arithmetic 156 to 163 cycles, load and store 280 to 303, spilled
+bytes 438 to 418. The load and store count moves by some 15 between equal programs. Not timed on a phone. Test:
+`docs/bench/water_surface/settled_same_test.gd` (one scene at three frame rates); the ship demo was compared at a fixed 60
+frames a second and in real time.
+
 **Counts.** Ship demo, surf and foam, loops written out, Mali-G68: 640 cycles of arithmetic, 692 of load and store and 275 of
 texture as the phone runs it; 295, 296 and 108 with the constants in. Spilled bytes 586 to 418. Not timed on a phone yet.
 
