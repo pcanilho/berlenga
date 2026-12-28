@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "env_1"}, {"name": "env_2"}]
+        include: [{"name": "up_4.8"}, {"name": "up_4.7.2"}]
     env:
       BUILD_RUN: "51681226800"
     steps:
