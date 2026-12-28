@@ -43,7 +43,8 @@ static func settle(tree: SceneTree) -> void:
 			return
 
 
-func run() -> void:
+## Stops between two upscalers once `benchmark` is cancelled, by the button or because the app left the screen.
+func run(benchmark: Benchmark) -> void:
 	var viewport := get_viewport()
 	var there := UPSCALERS.keys()
 	var back := there.duplicate()
@@ -52,6 +53,8 @@ func run() -> void:
 		choose(viewport, upscaler)
 		await settle(get_tree())
 		await get_tree().create_timer(START_SECONDS).timeout
+		if benchmark.cancelled:
+			break
 		await _measure(upscaler)
 	choose(viewport, "GSR 1")
 
