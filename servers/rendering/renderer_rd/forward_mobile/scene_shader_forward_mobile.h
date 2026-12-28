@@ -66,6 +66,9 @@ public:
 		SHADER_VERSION_DEPTH_PASS,
 		SHADER_VERSION_DEPTH_PASS_MULTIVIEW,
 
+		// How what moves by itself moved on the screen, for a temporal upscaler (docs/ideas/mobile-temporal-upscaling.md).
+		SHADER_VERSION_MOTION_VECTORS,
+
 		SHADER_VERSION_MAX
 	};
 
@@ -94,6 +97,8 @@ public:
 		SHADER_GROUP_FP16_SDF,
 		SHADER_GROUP_FP32_DEPTH,
 		SHADER_GROUP_FP16_DEPTH,
+		SHADER_GROUP_FP32_MOTION,
+		SHADER_GROUP_FP16_MOTION,
 	};
 
 	struct ShaderSpecialization {
@@ -445,6 +450,7 @@ public:
 	void enable_multiview_shader_group();
 	void enable_sdf_shader_group();
 	void enable_depth_shader_group();
+	void enable_motion_shader_group();
 	bool is_multiview_shader_group_enabled() const;
 	// The shader a render pass set is made for: under multiview its screen textures are arrays.
 	RID get_default_shader_rd(bool p_is_multiview = false);

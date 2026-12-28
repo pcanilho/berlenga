@@ -147,6 +147,11 @@ MFXTemporalContext *MFXTemporalEffect::create_context(CreateParams p_params) con
 	desc->setDepthTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.depth_format));
 	desc->setMotionTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.motion_format));
 	desc->setAutoExposureEnabled(false);
+	if (p_params.dynamic_content) {
+		desc->setInputContentPropertiesEnabled(true);
+		desc->setInputContentMinScale(MIN(float(p_params.output_size.width) / float(p_params.input_size.width), float(p_params.output_size.height) / float(p_params.input_size.height)));
+		desc->setInputContentMaxScale(p_params.content_max_scale);
+	}
 
 	desc->setOutputTextureFormat((MTL::PixelFormat)pf.getMTLPixelFormat(p_params.output_format));
 
@@ -167,15 +172,21 @@ void MFXTemporalEffect::process(RendererRD::MFXTemporalContext *p_ctx, RendererR
 			RDD::TextureID(RD::get_singleton()->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.motion)),
 			p_params.exposure.is_valid() ? RDD::TextureID(RD::get_singleton()->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.exposure)) : RDD::TextureID(),
 			p_params.jitter_offset,
+			p_params.content_size,
 			RDD::TextureID(RD::get_singleton()->get_driver_resource(RDC::DRIVER_RESOURCE_TEXTURE, p_params.dst)),
 			*p_ctx,
 			p_params.reset);
-	RD::CallbackResource res[3] = {
+	// Every texture the scaler reads: the render graph orders the callback after the passes that write them only if they are
+	// named here, and Metal's own hazard tracking may be off.
+	RD::CallbackResource res[5] = {
 		{ .rid = p_params.src, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
 		{ .rid = p_params.depth, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
+		{ .rid = p_params.motion, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
 		{ .rid = p_params.dst, .usage = RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE },
+		{ .rid = p_params.exposure, .usage = RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE },
 	};
-	RD::get_singleton()->driver_callback_add((RDD::DriverCallback)MFXTemporalEffect::callback, userdata, VectorView<RD::CallbackResource>(res, 3));
+	const uint32_t resource_count = p_params.exposure.is_valid() ? 5 : 4; // The exposure last: only with auto exposure.
+	RD::get_singleton()->driver_callback_add((RDD::DriverCallback)MFXTemporalEffect::callback, userdata, VectorView<RD::CallbackResource>(res, resource_count));
 }
 
 void MFXTemporalEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_buffer, CallbackArgs *p_userdata) {
@@ -197,6 +208,12 @@ void MFXTemporalEffect::callback(RDD *p_driver, RDD::CommandBufferID p_command_b
 	scaler->setExposureTexture(exposure);
 	scaler->setJitterOffsetX(p_userdata->jitter_offset.x);
 	scaler->setJitterOffsetY(p_userdata->jitter_offset.y);
+	if (p_userdata->content_size != Size2i()) {
+		scaler->setInputContentWidth((NS::UInteger)p_userdata->content_size.width);
+		scaler->setInputContentHeight((NS::UInteger)p_userdata->content_size.height);
+		scaler->setMotionVectorScaleX(p_userdata->content_size.width);
+		scaler->setMotionVectorScaleY(p_userdata->content_size.height);
+	}
 	scaler->setOutputTexture(dst_texture);
 	MTLFX::TemporalScaler *s = static_cast<MTLFX::TemporalScaler *>(scaler);
 	MTL3::MDCommandBuffer *cmd = (MTL3::MDCommandBuffer *)(p_command_buffer.id);

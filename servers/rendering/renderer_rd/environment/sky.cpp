@@ -3201,7 +3201,7 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 	// unjittered: the same image every frame, as sharp as without TAA (read at the jitter, TAA averaged the shifts
 	// into a blur of its own).
 	const RSE::ViewportScaling3DMode scaling = p_render_buffers->get_scaling_3d_mode();
-	const bool upscaler = scaling == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || scaling == RSE::VIEWPORT_SCALING_3D_MODE_DLSS;
+	const bool upscaler = RSE::scaling_3d_mode_type(scaling) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
 	// The sky draw reads it so itself, where the sky shows (sky.glsl, half_res_jitter): a pass over the whole screen would
 	// filter the hidden sky too. Kept at half the screen's resolution, it is filtered at its own size here first.
 	state->output_jitter = upscaler ? Vector2(-0.5f * jitter.x, -0.5f * jitter.y) : Vector2();

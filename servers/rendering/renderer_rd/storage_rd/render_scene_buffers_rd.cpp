@@ -532,6 +532,13 @@ Size2i RenderSceneBuffersRD::get_texture_slice_size(const StringName &p_context,
 	return named_texture.sizes[p_mipmap];
 }
 
+void RenderSceneBuffersRD::swap_textures(const StringName &p_context_a, const StringName &p_texture_name_a, const StringName &p_context_b, const StringName &p_texture_name_b) {
+	NamedTexture *a = named_textures.getptr(NTKey(p_context_a, p_texture_name_a));
+	NamedTexture *b = named_textures.getptr(NTKey(p_context_b, p_texture_name_b));
+	ERR_FAIL_COND(a == nullptr || b == nullptr);
+	SWAP(*a, *b);
+}
+
 void RenderSceneBuffersRD::clear_context(const StringName &p_context) {
 	Vector<NTKey> to_free; // free these
 
@@ -759,7 +766,7 @@ RID RenderSceneBuffersRD::get_depth_msaa_subsampled() {
 
 void RenderSceneBuffersRD::ensure_upscaled() {
 	if (!has_upscaled_texture()) {
-		uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | (can_be_storage ? RD::TEXTURE_USAGE_STORAGE_BIT : 0) | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+		uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | (can_be_storage || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL ? RD::TEXTURE_USAGE_STORAGE_BIT : 0) | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
 		usage_bits |= RD::TEXTURE_USAGE_INPUT_ATTACHMENT_BIT;
 		create_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR_UPSCALED, get_base_data_format(), usage_bits, RD::TEXTURE_SAMPLES_1, target_size);
 	}

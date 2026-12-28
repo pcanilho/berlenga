@@ -204,8 +204,10 @@ void cull_list_resolve() {
 
 // INSTANCE_STATE_VALID, INSTANCE_STATE_n: this frame's state of the MultiMesh record drawn (instance_state.glsl).
 #ifdef MODE_RENDER_MOTION_VECTORS
+float global_time = 0.0; // TIME: last frame's in the previous call.
 bool instance_state_current = true; // The previous call works its values out itself.
 #else
+#define global_time scene_data_block.data.time
 const bool instance_state_current = true;
 #endif
 
@@ -897,6 +899,7 @@ void main() {
 			prev_vertex);
 
 	instance_state_current = false;
+	global_time = scene_data_block.prev_data.time;
 	vertex_shader(prev_vertex,
 #ifdef NORMAL_USED
 			prev_normal,
@@ -932,6 +935,7 @@ void main() {
 			scene_data_block.prev_data.directional_light_count,
 			prev_screen_position);
 	instance_state_current = true;
+	global_time = scene_data_block.data.time;
 #else
 	// Unused output.
 	vec4 screen_position;
@@ -1321,6 +1325,7 @@ vec3 relief_sun_direction() {
 float positional_shadow_offset = 0.0;
 
 #define scene_data scene_data_block.data
+#define global_time scene_data_block.data.time
 
 /* clang-format on */
 
@@ -1335,6 +1340,10 @@ layout(location = 3) out vec4 emission_output_buffer;
 layout(location = 4) out float depth_output_buffer;
 
 #endif // MODE_RENDER_MATERIAL
+
+#ifdef MODE_RENDER_MOTION_VECTORS
+layout(location = 0) out highp vec2 motion_vector;
+#endif
 
 #else // RENDER DEPTH
 
@@ -3167,7 +3176,14 @@ void main() {
 
 #endif //MODE_RENDER_DEPTH
 
-#ifdef MODE_RENDER_MOTION_VECTORS
+#if defined(MODE_RENDER_MOTION_VECTORS) && defined(MODE_RENDER_DEPTH)
+	// For the temporal upscalers: where the surface was minus where it is, in UV of the view and without jitter, as in
+	// Forward+.
+	motion_vector = vec2(0.0);
+	if (prev_screen_position.w > 0.0) { // Not behind the last frame's camera.
+		motion_vector = ((prev_screen_position.xy / prev_screen_position.w - scene_data_block.prev_data.taa_jitter) - (screen_position.xy / screen_position.w - scene_data_block.data.taa_jitter)) * 0.5;
+	}
+#elif defined(MODE_RENDER_MOTION_VECTORS)
 	// These motion vectors are in NDC space (as opposed to screen space) to fit the OpenXR XR_FB_space_warp specification.
 	// https://registry.khronos.org/OpenXR/specs/1.0/html/xrspec.html#XR_FB_space_warp
 

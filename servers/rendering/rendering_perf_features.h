@@ -283,6 +283,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RATE_TILES, // Tiles of the picture that adaptive shading rates (rendering/vrs/mode) chose a rate for.
 	PERF_RATE_TILES_COARSE, // Of those, shaded at less than one fragment a pixel, but for the surfaces that keep full rate.
 	PERF_RATE_SHADED_PERCENT, // Fragments a hundred pixels ask for at those rates. The three are 0 where the device has none.
+	PERF_OBJECT_MOTION_DRAWS, // Mobile, the last view upscaled so: draws of what moves by itself, for a temporal upscaler's motion vectors,
+	PERF_OBJECT_MOTION_LISTED, // and the opaque draws they were picked from.
+	PERF_TEMPORAL_UPSCALES, // Mobile: views a temporal upscaler (GSR 2, MetalFX) drew the output of, since the start.
 	PERF_FEATURE_MAX,
 };
 
@@ -608,6 +611,9 @@ inline Dictionary perf_features_get() {
 		"rate_tiles",
 		"rate_tiles_coarse",
 		"rate_shaded_percent",
+		"object_motion_draws",
+		"object_motion_listed",
+		"temporal_upscales",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
