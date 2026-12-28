@@ -381,6 +381,9 @@ protected:
 		// write depth in the opaque pass.
 		bool depth_first_only = false;
 		bool own_depth = false;
+		// The camera's normals and roughness after its depth: the pass tests that depth for equality and writes none, so a
+		// material runs only for the pixels that show (rendering/forward_clustered/normals_after_depth).
+		bool after_depth = false;
 		bool use_directional_soft_shadow = false;
 		SceneShaderForwardClustered::ShaderSpecialization base_specialization = {};
 		bool use_material_feedback = false;
@@ -1617,6 +1620,8 @@ protected:
 		bool perf_reculled = false; // and their colour pass culled them again
 		bool perf_counted = false; // the jobs below are of the render the counters stand for (perf_render_counted())
 		bool visible_filter_jobs = false; // some job takes the filter this frame (the prepass then writes IDs)
+		bool normals_reculled = false; // the lists were culled for the normals drawn after the depth (normals_after_depth)
+		bool perf_tally = false; // this frame's prepass counts are read back, and what the marks take off them
 		bool marks_written = false; // this frame's marks exist (the prepass wrote IDs and MODE_MARK ran)
 		LocalVector<uint8_t> job_visible_ok;
 		LocalVector<uint8_t> job_resolved; // The camera's opaque jobs: 1, the visibility resolve shades a surface it draws, 2: one is drawn again.
@@ -1871,7 +1876,7 @@ protected:
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_levels, uint32_t &r_cluster_bands);
 	// The cluster jobs of one run from p_from on: _mm_cluster_prepare() (before the compute list) picks them and uploads
 	// the batch's table; _mm_cluster_dispatch() records them in p_list.
-	void _mm_cluster_prepare(uint32_t p_from, bool p_occlusion, uint32_t p_run, MultiMeshCull::ClusterRun &r_run);
+	void _mm_cluster_prepare(uint32_t p_from, bool p_occlusion, uint32_t p_run, MultiMeshCull::ClusterRun &r_run, bool p_opaque_only = false);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, const MultiMeshCull::ClusterRun &p_jobs, RID p_occlusion_set, uint32_t p_run);
 	static float _lod_drop_scale(const GeometryInstanceForwardClustered *p_instance);
 	static bool _mm_cull_worth_job(const GeometryInstanceForwardClustered *p_instance, uint32_t p_index_count);
@@ -1880,7 +1885,7 @@ protected:
 	void _mm_cull_dispatch(bool p_shadows = false);
 	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
 	// occlusion jobs. Without a pyramid they cull by the view alone, so their draws always get their instances.
-	void _mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);
+	void _mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth, bool p_before_normals = false);
 	// Builds the prepass's depth pyramid once per frame (when the occlusion_culling setting is on, a single view and
 	// a resolved prepass depth exist) and fills mm_cull.depth_pyramid and the occlusion UBO. Returns the pyramid, or
 	// an invalid RID (the UBO then says disabled).

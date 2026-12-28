@@ -1186,6 +1186,25 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "
 	fi
 fi
 
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/normals_after_depth/project.godot ]; then
+	echo "== smoke: normals drawn with the depth or after it (lavapipe)"
+	BAD_ND='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
+	nd_fail=""
+	for extra in "" "--msaa"; do
+		log="$OUT/smoke_normals_after_depth$extra.log"
+		launch_watched 300 200 "$log" "$BAD_ND" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/normals_after_depth --rendering-driver vulkan --resolution 320x180 -- $extra
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_ND" "$log" || ! grep -q '^NORMALS_AFTER_DEPTH done same=true' "$log"; then
+			grep -E "$BAD_ND|NORMALS_AFTER_DEPTH" "$log" | head -8; nd_fail="$nd_fail normals_after_depth$extra(rc=$rc)"
+		fi
+	done
+	if [ -n "$nd_fail" ]; then
+		result FAIL "smoke normals after depth:$nd_fail (see $OUT/smoke_normals_after_depth*.log)"
+	else
+		result PASS "smoke normals after depth (same normals and picture as with the depth)"
+	fi
+fi
+
 if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/displaced_lod/project.godot ]; then
 	echo "== smoke: displaced surfaces under the cluster LOD and the raster pages (lavapipe)"
 	# The project settings turn mesh stages on for the CPU device. GALLIVM_PERF=nopt: whole draws and cluster draws then

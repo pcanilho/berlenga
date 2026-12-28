@@ -94,6 +94,18 @@
 			"sky_specialized": 1
 		}
 	},
+	"rendering/forward_clustered/normals_after_depth": {
+		"valley_ssao": {
+			"normals_after_depth": 1
+		},
+		"meadow_raster": {
+			"normals_after_depth": 1
+		},
+		"none": {
+			"valley_raster": "no ambient occlusion there: nothing reads normals",
+			"valley_pt": "raster only"
+		}
+	},
 	"rendering/gpu_driven/cluster_culling": {
 		"meadow_raster": {
 			"cluster_jobs": 10
