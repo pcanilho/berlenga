@@ -2884,7 +2884,7 @@ private:
 	struct MMRecordJob {
 		float node[12] = {}; // Node transform, trace space, rows.
 		float sphere[4] = {}; // Surface bounding sphere in mesh space.
-		uint32_t record_first = 0;
+		uint32_t record_first = 0; // This frame's jobs, until the pass places them (MMRecordPlace).
 		uint32_t count = 0;
 		uint32_t mm_first = 0; // Float offset of its first record in the MultiMesh buffer.
 		uint32_t mm_stride = 0;
@@ -2895,14 +2895,20 @@ private:
 		uint32_t blas[2 * MM_RECORD_LEVELS] = {}; // Per level, the BLAS address words as a record holds them.
 		float switches[MM_RECORD_LEVELS] = {};
 		float cull_tan = 0.0f;
-		uint32_t first_group = 0; // Of the pass's one dispatch; both from _write_mm_records().
-		uint32_t mm_address[2] = {}; // Device address of its MultiMesh's record buffer.
+		uint32_t pad0 = 0;
+		uint32_t mm_address[2] = {}; // Device address of its MultiMesh's record buffer (_address_mm_record_job()).
 		// Partitioned records: its partition (RD::acceleration_structure_tlas_place_gpu_records()); global by default.
 		uint32_t partition = UINT32_MAX;
 		uint32_t tiny_mask_word = 0; // tiny_far_cull: the mask of a tiny copy, top 8 bits. 0: its copies keep theirs.
 		uint32_t pad[2] = {};
 	};
 	static_assert(sizeof(MMRecordJob) == 288, "Must match Job in multimesh_tlas_records.glsl.");
+	// A job's place in the pass's one dispatch, which finds a workgroup's job by first_group.
+	struct MMRecordPlace {
+		uint32_t first_group = 0;
+		uint32_t record_first = 0;
+		uint32_t job = 0;
+	};
 	struct MMRecordView {
 		float planes[16] = {}; // Cull band side planes, trace space: normal, distance.
 		float cull_eye[4] = {}; // Cull band camera, trace space; w: RT_CULL_BAND_MOVE.
@@ -2911,10 +2917,12 @@ private:
 	};
 	LocalVector<MMRecordJob> mm_record_jobs;
 	LocalVector<RID> mm_record_job_buffers; // Per job, its MultiMesh's record buffer.
-	static bool _place_mm_record_job(MMRecordJob &r_job, RID p_buffer, uint32_t &r_groups);
+	static bool _address_mm_record_job(MMRecordJob &r_job, RID p_buffer);
 	MMRecordView mm_record_view;
 	RID mm_record_job_buffer;
 	uint32_t mm_record_job_capacity = 0;
+	RID mm_record_place_buffer;
+	uint32_t mm_record_place_capacity = 0;
 	RID mm_record_view_buffer;
 	bool mm_gpu_records = false; // The pass is ready and the driver's records have a layout it writes.
 	struct MMRecordsShader {
@@ -3355,6 +3363,7 @@ private:
 	void _persistent_finish(RTViewportState *p_state, LocalVector<RID> &r_dirty_blas_list, LocalVector<RID> &r_dirty_blas_update_list);
 	void _persistent_queue_jobs(RTPersistentInstances &p);
 	bool _persistent_keep_jobs(RTPersistentInstances &p);
+	void _persistent_check_kept_jobs(const RTPersistentInstances &p, bool p_read_back);
 	void _persistent_queue_cage_jobs(RTPersistentInstances &p);
 	void _persistent_run_kept_cages(RTPersistentInstances &p, bool p_view_moved);
 	void _persistent_send_kept_cages(RTPersistentInstances &p);

@@ -34,6 +34,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_SLOTS_WRITTEN,
 	PERF_RT_ENTRIES_PER_FRAME, // Entries without a slot.
 	PERF_RT_SLOT_RESETS, // Times every slot was dropped, over the run.
+	PERF_RT_SLOT_ENTRIES_REUSED, // Entries the slots took from ranges others had given up, over the run,
+	PERF_RT_SLOT_ENTRIES_ADDED, // and at their arrays' ends.
+	PERF_RT_SLOT_ENTRIES_FREE_PERCENT, // Of the arrays, in no slot's range.
 	PERF_RT_PLANS, // Instances planned, over the run, for their captures and for the acceleration structure.
 	PERF_RT_PLANS_ON_WORKERS, // Of those, wholly on a worker: the others were handed back to the render thread.
 	PERF_RT_CAPTURES, // Vertex captures listed, without those kept with their slot.
@@ -282,8 +285,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
 	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
 	PERF_RT_MM_JOBS_KEPT, // Surfaces of resting MultiMesh copies whose record jobs stay on the GPU between frames,
-	PERF_RT_MM_JOBS_SENT, // and those sent this frame: all of them once one changes.
-	PERF_RT_MM_JOB_FRAMES_SENT, // Running total: the frames that sent them.
+	PERF_RT_MM_JOBS_SENT, // and those sent this frame: the ones written since.
+	PERF_RT_MM_JOBS_SENT_TOTAL, // Over the run,
+	PERF_RT_MM_JOB_FRAMES_SENT, // and the frames that sent any.
 	PERF_RT_CAGES_SEARCHED, // Running total: captured cages that were not where the last frame had them.
 	PERF_RT_CAGES_IN_PLACE, // Caged plants captured in last frame's order, found without a lookup (of rt_cages_captured).
 	PERF_ADDRESS_READS, // Buffers that lists read by address, named one by one to the frame graph last frame,
@@ -387,6 +391,9 @@ inline Dictionary perf_features_get() {
 		"rt_slots_written",
 		"rt_entries_per_frame",
 		"rt_slot_resets",
+		"rt_slot_entries_reused",
+		"rt_slot_entries_added",
+		"rt_slot_entries_free_percent",
 		"rt_plans",
 		"rt_plans_on_workers",
 		"rt_captures",
@@ -628,6 +635,7 @@ inline Dictionary perf_features_get() {
 		"rt_capture_calls",
 		"rt_mm_jobs_kept",
 		"rt_mm_jobs_sent",
+		"rt_mm_jobs_sent_total",
 		"rt_mm_job_frames_sent",
 		"rt_cages_searched",
 		"rt_cages_in_place",
