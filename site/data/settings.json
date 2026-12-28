@@ -5517,6 +5517,17 @@
    "topic": "Light in water"
   },
   {
+   "name": "Shorter water shaders on phones",
+   "settings": [
+    "physics/physx_3d/water/settled_uniforms"
+   ],
+   "note": "",
+   "what": "water settings that keep still become constants in a second shader compiled in the background, on by default on phones; a scene without weather has no rain or gusts in it.",
+   "page": "water",
+   "title": "Water",
+   "topic": ""
+  },
+  {
    "name": "Water in VR",
    "settings": [],
    "note": "no setting",
@@ -8012,6 +8023,17 @@
    ],
    "note": "",
    "what": "caps on every Flow grid, on by default on phones; cells grow until the gas fits.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
+   "name": "Cloth without waiting",
+   "settings": [
+    "physics/physx_3d/cloth/one_step_late"
+   ],
+   "note": "",
+   "what": "the processor takes a cloth's step in when the next begins, on by default on phones; sails and flags stay on what carries them.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""

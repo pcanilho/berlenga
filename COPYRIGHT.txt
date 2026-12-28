@@ -462,6 +462,8 @@ Files: modules/color_grade/*
  modules/water/water_fft_rows.h
  modules/water/water_raster_reflections.cpp
  modules/water/water_raster_reflections.h
+ modules/water/water_settled_shader.cpp
+ modules/water/water_settled_shader.h
  modules/water/water_wake_modes.glsl
  scene/3d/gaze_modifier_3d.cpp
  scene/3d/gaze_modifier_3d.h

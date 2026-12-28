@@ -13,6 +13,8 @@
 #   --near=D         camera about D metres from the nearest rock's surface, looking at it (precision crops; default
 #                    off: the standing view)
 #   --xr=1           stereo multiview through the Native mobile XR interface (no headset needed)
+#   --prepass=LIST   what the depth prepass writes beside the depth, any of normals,motion (ambient occlusion reads the
+#                    normals; FSR 2 with every rock moving a hair a frame). Triangle IDs: BERLENGA_VIS_STATS=1
 #   --out=PREFIX     stills PREFIX_a.png and PREFIX_b.png (default user://gate)
 # Prints GS_TELEPORT when the camera moves (run_gate.sh counts the GEOMETRY_STREAMING lines after it), GS_STILL lines.
 extends Node3D
@@ -21,6 +23,7 @@ var _args := {}
 var _cam: Camera3D
 var _omni: OmniLight3D
 var _mover: Node3D # The camera, or the XR origin carrying the eyes.
+var _moving: Array[MeshInstance3D] = [] # --prepass=motion: the rocks.
 var _near_rock: MeshInstance3D # Field A's first rock of row 1 (--near).
 
 func _arg(name: String, fallback: String) -> String:
@@ -87,6 +90,8 @@ func _field(origin: Vector3, meshes: Array, mat: Material, seed: int) -> void:
 			mi.rotation = Vector3(rng.randf() * TAU, rng.randf() * TAU, 0)
 			mi.scale = Vector3.ONE * (0.6 + 0.03 * d)
 			add_child(mi)
+			if "motion" in _arg("prepass", ""):
+				_moving.append(mi)
 			if origin == Vector3.ZERO and row == 1 and i == 0:
 				_near_rock = mi
 	var ground := MeshInstance3D.new()
@@ -144,6 +149,9 @@ func _ready() -> void:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.45, 0.55, 0.75)
+	env.ssao_enabled = "normals" in _arg("prepass", "")
+	if "motion" in _arg("prepass", ""):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
@@ -170,6 +178,8 @@ func _process(_delta: float) -> void:
 	# keeps up with the pages streaming in (the same frames in every run).
 	if _omni:
 		_omni.rotation.y += 0.0005
+	for rock in _moving:
+		rock.position.y += 0.00002
 
 func _still(name: String) -> void:
 	var path := _arg("out", "user://gate") + "_" + name + ".png"

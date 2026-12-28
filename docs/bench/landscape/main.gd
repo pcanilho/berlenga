@@ -33,6 +33,8 @@ extends Node3D
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
 #                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg[=N] adds DLSS frame generation
 #                     at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --stop-gpu-ms=N   quits (code 3, GPU_STOP in the log) once three frames in a row after the setup took the GPU over
+#                     N ms: for a run that checks something that has lost a card before
 #   --time-walk=S     with --realtime: the camera walks S m/s through the timed frames, level and at its own height over the
 #                     ground, then goes back for the still. What streams and follows it is timed too, which a camera
 #                     standing still never shows. REALTIME_WALK: metres, the longest frame, frames over twice the median;
@@ -270,6 +272,17 @@ func _arg_num(p_key: String, p_default: float) -> float:
 	if not args.has(p_key) or String(args[p_key]) == "" or OS.get_cmdline_user_args().has("--" + p_key):
 		return p_default
 	return float(args[p_key])
+
+
+var _slow_gpu_frames := 0
+
+# --stop-gpu-ms=N
+func _stop_on_slow_gpu() -> void:
+	var gpu_ms := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+	_slow_gpu_frames = _slow_gpu_frames + 1 if gpu_ms > float(args["stop-gpu-ms"]) else 0
+	if _slow_gpu_frames == 3:
+		_log("GPU_STOP three frames in a row over %s ms, the last %.1f ms" % [args["stop-gpu-ms"], gpu_ms])
+		get_tree().quit(3)
 
 
 # The same for a flag that takes an optional word (--mounds or --mounds=ants).
@@ -888,6 +901,9 @@ func _ready() -> void:
 			await _forest_settle()
 			_log("foot cam %.1f,%.1f,%.1f look %.1f,%.1f,%.1f" % [fp.x, fp.y, fp.z, near.x, near.y + 0.35, near.z])
 	_log("setup done in %d ms" % (Time.get_ticks_msec() - t_start))
+	if args.has("stop-gpu-ms"):
+		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+		RenderingServer.frame_post_draw.connect(_stop_on_slow_gpu)
 	if args.has("dump-ground-shader") and terrain_mat is ShaderMaterial and terrain_mat.shader != null:
 		# --dump-ground-shader=PATH: the ground material's generated shader code as set up (compile-time work).
 		var df := FileAccess.open(String(args["dump-ground-shader"]), FileAccess.WRITE)
@@ -12080,9 +12096,12 @@ func _time_realtime() -> void:
 	_log(_perf_features_report(features_start, ms.size()))
 	_log(_ground_pixels_report(pixels_start))
 	if landscape != null:
-		# Since the start: the late ones are built on the way back to an earlier shot's place, before its timed frames.
+		# late: in this shot's timed frames, which none may be. Those before it (since the start) were built on the way to a
+		# shot's place, before its timed frames.
 		var land: Dictionary = landscape.get_stats()
-		_log("GROUND_MESHES built=%d late=%d (none may be late)" % [land.get("mesh_builds", 0), land.get("mesh_builds_late", 0)])
+		var late := int(land.get("mesh_builds_late", 0))
+		var late_before := int(pixels_start.get("mesh_builds_late", 0))
+		_log("GROUND_MESHES built=%d late=%d (none may be late) late_before=%d" % [int(land.get("mesh_builds", 0)) - int(pixels_start.get("mesh_builds", 0)), late - late_before, late_before])
 	for line in _ground_report(water_start):
 		_log(line)
 	for line in _world_step_report(self, world_start, ms.size()):

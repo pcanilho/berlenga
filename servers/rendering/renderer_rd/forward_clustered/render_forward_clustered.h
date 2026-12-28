@@ -867,6 +867,13 @@ protected:
 		uint32_t color_pass_inclusion_mask = 0;
 		bool prepass_motion = false; // Moving: its prepass draw writes its motion vectors (step 3h), no motion pass.
 		bool color_motion = false; // Moving: its colour draw writes them, for the records that show only (step 3i).
+		// Streamed pages: the prepass and the colour pass draw the same (_pages_pass_agrees()). Whether the last prepass drew
+		// the pages, and the colour draws (bit: ColorSplit) that asked for their page pipeline and those that had it.
+		mutable bool page_prepass = false;
+		mutable uint8_t page_color_asked = 0;
+		mutable uint8_t page_color_ready = 0;
+		mutable uint32_t page_color_target = 0; // What page_color_pipeline, the last one that was ready, draws into.
+		mutable RID page_color_pipeline;
 		// Single-pass lamps: its object in the merged pass being filled, while the stamp is that pass's (shadow_object_stamp).
 		uint64_t shadow_object_stamp = 0;
 		uint32_t shadow_object = 0;
@@ -1134,6 +1141,7 @@ protected:
 				uint32_t use_extra_passes : 1; // rendering/shader_compiler/precompile_extra_passes
 				uint32_t use_refraction_second_layer : 1;
 				uint32_t use_transparency_layer : 1; // path tracing with DLSS Ray Reconstruction
+				uint32_t use_prepass_motion : 1; // moving surfaces write their motion vectors in the prepass
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
 			};
 		};
@@ -1790,6 +1798,7 @@ protected:
 	static float _instance_motion_margin(const GeometryInstanceForwardClustered *p_instance);
 	bool _pages_wanted(GeometryInstanceSurfaceDataCache *p_surface);
 	// p_cull_job: the MultiMesh cull job whose visible records a MultiMesh's page job walks (0xFFFFFFFF: none).
+	void _pages_pass_agrees(const GeometryInstanceSurfaceDataCache *p_surface, SceneShaderForwardClustered::ShaderData *p_shader, const SceneShaderForwardClustered::ShaderData::PipelineKey &p_key, uint32_t p_hash, bool p_color, RID &r_pipeline);
 	uint32_t _pages_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_cull_command = 0, uint32_t p_cull_bands = 1);
 	void _pages_dispatch();
 	void _mm_cull_set_view(const Projection &p_projection, const Transform3D &p_transform, bool p_shadow, const RenderSceneDataRD *p_scene_data);

@@ -2932,6 +2932,12 @@
 		<member name="physics/physx_3d/water/rest_when_unseen" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a [PhysXWaterSurface3D] that no view sees, nothing outside reads (a floating body, [method PhysXWaterSurface3D.sample_height]) and nothing has stirred lately takes one full step in eight. A view that does see it gets the waves of the frame it draws. Forward+ only, with [constant PhysXWaterSurface3D.STEP_MODE_PER_FRAME]. If [code]false[/code], the water steps every frame. Takes effect on the next frame.
 		</member>
+		<member name="physics/physx_3d/water/settled_uniforms" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a [PhysXWaterSurface3D] whose shader settings have kept still for a few seconds gets a second shader, compiled in the background, with those settings as constants. The picture is the same, and a phone's GPU no longer pays for features the scene doesn't use. A setting that changes later puts the first shader back on the next frame.
+		</member>
+		<member name="physics/physx_3d/water/settled_uniforms.mobile" type="bool" setter="" getter="" default="true">
+			Mobile override for [member physics/physx_3d/water/settled_uniforms].
+		</member>
 		<member name="physics/physx_3d/water/shader_feature_variants" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], a [PhysXWaterSurface3D]'s shader compiles in only the features that node uses, which makes a lighter compile with the same picture. If [code]false[/code], every node compiles every feature.
 		</member>

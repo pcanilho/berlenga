@@ -741,9 +741,10 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 }
 
 // The mirror ray from view-space point p_vtx (normal p_n) marched over the screen's depth (screen_reflections):
-// steps growing with the square of their index (fine near the water, where contact matters), jittered per
-// pixel, a hit where the ray passes behind the depth by less than a thickness growing with distance, then five
-// halvings between the last two steps. Its Fresnel share (exact, air into water) blended over p_refl as
+// steps even across the screen up to its edge (perspective-correct, McGuire and Mara 2014: near water is walked in
+// centimetres and far water in metres, out to the hills behind it), jittered per pixel, a hit where the ray passes
+// behind the depth by less than a thickness growing with distance, then six halvings between the last two steps.
+// Its Fresnel share (exact, air into water) blended over p_refl as
 // water_raster_reflect() does (written for blend_mix); a miss or the screen's edge fades to the dark around.
 // The march alone: whether mirror ray r from p_vtx (view space) meets the screen's depth, the colour there and how
 // much of it to trust (faded at the screen's edge and at the march's range, p_max_d metres).
@@ -760,29 +761,54 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 	// refined point lies on the surface; one that passes behind a foreground edge refines onto the edge's depth
 	// jump, and the ray passes behind it (McGuire and Mara 2014: hits from a crossing, not a sample, then refined).
 	// Nearer than this is in front of the whole ray (one turning back toward the eye can meet anything).
+	// The projection is linear along the ray, so its clip position is worked out once and stepped, and a depth's view z
+	// needs only the inverse's z and w rows, where x and y have no part (perspective, off-centre or orthogonal).
+	vec4 c0 = proj * vec4(p_vtx, 1.0);
+	vec4 cr = proj * vec4(r, 0.0);
+	vec4 to_z = vec4(inv_proj[2].zw, inv_proj[3].zw);
+	// Where the march ends: at its range, or short of the eye's plane for a ray that turns back. Its steps start 3 cm off the
+	// water and stop just inside the screen's edge, so the last one is never thrown away as outside. The clip w does the
+	// perspective: it is the same all along the ray for an orthogonal camera, whose steps are then even in metres.
+	float t_way = max((r.z > 0.0 ? min(MAX_D, max(-0.051 - p_vtx.z, 0.0) / r.z) : MAX_D) - 0.03, 0.0);
+	vec4 c_start = c0 + cr * 0.03;
+	vec4 c_end = c_start + cr * t_way;
+	vec2 s_start = c_start.xy / max(c_start.w, 1e-4);
+	vec2 s_way = c_end.xy / max(c_end.w, 1e-4) - s_start;
+	vec2 s_side = vec2(s_way.x < 0.0 ? -1.0 : 1.0, s_way.y < 0.0 ? -1.0 : 1.0);
+	vec2 s_exit = (0.999 * s_side - s_start) / (s_way + 1e-6 * s_side);
+	float u_end = clamp(min(s_exit.x, s_exit.y), 0.0, 1.0);
 	float cover = r.z <= 0.0 ? p_vtx.z + 0.15 : 0.0;
 	bool front_prev = true;
 	for (int i = 0; i < N; i++) {
-		float u = (float(i) + p_jitter) / float(N);
-		float t = 0.03 + MAX_D * u * u;
-		vec3 q = p_vtx + r * t;
-		if (q.z > -0.05) {
+		// The last step stands at the end itself: whether a far hill covers it says whether the ray met the hill, which a
+		// jittered step before it only finds in some of the pixels (a checker of hill and sky).
+		float u = i == N - 1 ? u_end : u_end * (float(i) + p_jitter) / float(N);
+		float t = 0.03 + t_way * u * c_start.w / mix(c_end.w, c_start.w, u);
+		float qz = p_vtx.z + r.z * t;
+		if (qz > -0.05) {
 			break;
 		}
-		vec4 c = proj * vec4(q, 1.0);
-		vec2 uv = c.xy / c.w * 0.5 + 0.5;
+		vec2 uv = (c0.xy + cr.xy * t) / (c0.w + cr.w * t) * 0.5 + 0.5;
 		if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
 			break;
 		}
-		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
-		float sz = b.z / b.w;
+		float depth = textureLod(p_depth, uv, 0.0).r;
+		// Nothing drawn there: the sky, which no ray passes behind (its depth is the camera's far plane, and that can be
+		// nearer than the range). The mirror's own sky stays.
+		if (depth <= 0.0) {
+			front_prev = true;
+			t_prev = t;
+			continue;
+		}
+		vec2 b = to_z.xy * depth + to_z.zw;
+		float sz = b.x / b.y;
 		// Something nearer the eye than the water itself (reeds, a bank's grass) can't be met by a ray that leaves the
 		// eye: it only covers this step. The step tells nothing, so the march goes on from the last one that did.
 		// Ending there gave the water under every blade the bare sky where its neighbours mirrored the mountain.
 		if (sz > cover) {
 			continue;
 		}
-		float dz = sz - q.z; // > 0: the scene there is nearer the eye than the ray
+		float dz = sz - qz; // > 0: the scene there is nearer the eye than the ray
 		float thick = 0.15 + 0.12 * (t - t_prev) / max(-r.z, 0.1) + 0.05 * t;
 		if (dz > 0.0 && (dz < thick || front_prev)) {
 			float lo = t_prev;
@@ -791,15 +817,15 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 			vec2 hit_uv = uv;
 			for (int k = 0; k < 6; k++) {
 				float m = 0.5 * (lo + hi);
-				vec3 qm = p_vtx + r * m;
-				vec4 cm = proj * vec4(qm, 1.0);
-				vec2 uvm = cm.xy / cm.w * 0.5 + 0.5;
-				vec4 bm = inv_proj * vec4(uvm * 2.0 - 1.0, textureLod(p_depth, uvm, 0.0).r, 1.0);
-				float szm = bm.z / bm.w;
+				float qzm = p_vtx.z + r.z * m;
+				vec2 uvm = (c0.xy + cr.xy * m) / (c0.w + cr.w * m) * 0.5 + 0.5;
+				float depth_m = textureLod(p_depth, uvm, 0.0).r;
+				vec2 bm = to_z.xy * depth_m + to_z.zw;
+				float szm = bm.x / bm.y;
 				// A covered point is never taken as the hit: its colour is the cover's.
-				if (szm > qm.z && szm <= cover) {
+				if (depth_m > 0.0 && szm > qzm && szm <= cover) {
 					hi = m;
-					hit_dz = szm - qm.z;
+					hit_dz = szm - qzm;
 					hit_uv = uvm;
 				} else {
 					lo = m;
@@ -816,6 +842,15 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 			}
 		}
 		front_prev = dz <= 0.0;
+		// A ray that comes to the end of its range inside the picture has reached the pixel that shows its own direction. A
+		// hill or a wood drawn there covers the sky it would mirror, though the ray met it out of sight (behind a trunk, a
+		// ridge or a crown), so the mirror holds what is drawn there.
+		if (i == N - 1 && u_end >= 1.0 && dz > 0.0 && MAX_D >= 1000.0) {
+			vec2 e = min(uv, 1.0 - uv);
+			r_fade = smoothstep(0.0, 0.06, min(e.x, e.y));
+			r_seen = textureLod(p_screen, uv, 0.0).rgb * p_exposure;
+			return true;
+		}
 		t_prev = t;
 	}
 	return false;

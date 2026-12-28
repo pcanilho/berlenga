@@ -443,6 +443,17 @@ static RTMergeBillboardParams _rt_merge_billboard_params(const RenderingBillboar
 	return params;
 }
 
+// A MultiMesh record raster draws nothing of: no extent, how a pool hides the copies it doesn't use (and often parks far
+// away). Kept out of the TLAS: it would stretch the bounds over the parking place, and its transform has no inverse.
+static bool _rt_mm_record_unused(const float *p_record) {
+	for (int row = 0; row < 3; row++) {
+		if (p_record[row * 4 + 0] != 0.0f || p_record[row * 4 + 1] != 0.0f || p_record[row * 4 + 2] != 0.0f) {
+			return false;
+		}
+	}
+	return true;
+}
+
 // Transform of the MultiMesh instance record at p_record (row-major 3x4).
 static Transform3D _rt_mm_record_transform(const float *p_record) {
 	Transform3D xform;
@@ -472,6 +483,7 @@ static bool _rt_multimesh_source(RID p_multimesh, RTInstanceSource &r_source) {
 	r_source.instanced = mesh_storage->multimesh_rt_instanced(p_multimesh);
 	r_source.merged = mesh_storage->multimesh_rt_merged(p_multimesh);
 	r_source.offscreen_cull = mesh_storage->multimesh_rt_offscreen_cull(p_multimesh);
+	r_source.dead_position = mesh_storage->multimesh_get_used_origin(p_multimesh); // Not the box's middle: the unused copies are in it.
 	return r_source.count > 0;
 }
 
@@ -8388,8 +8400,9 @@ bool RenderRaytracing::_write_cage_transforms(RTViewportState *p_state, uint32_t
 		uint32_t poses_word; // And the per-record poses.
 		uint32_t kept; // The jobs are kept ones, each with its group.
 		uint32_t first_error;
-		uint32_t pad[2];
-	} push = { 0, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset, p_key_base, record_size / 4, cage_records_capacity, p_state->cage_record_poses_word, 0, 0, {} };
+		uint32_t avoid_inactive;
+		uint32_t pad;
+	} push = { 0, float(RT_CAGE_GROWTH), cage_lod_mode, cage_lod_tolerance, { float(cage_lod_camera.x), float(cage_lod_camera.y), float(cage_lod_camera.z) }, row_offset, p_key_base, record_size / 4, cage_records_capacity, p_state->cage_record_poses_word, 0, 0, rd->get_driver_workarounds().avoid_inactive_primitives, 0 };
 	RD::ComputeListID list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(list, cage_shader.pipeline);
 	for (int i = 0; i < 2; i++) {
@@ -8491,7 +8504,7 @@ bool RenderRaytracing::_write_mm_records(uint32_t p_key_base, uint32_t p_row_off
 		}
 		static constexpr uint32_t MAX_GROUPS = 65535; // The guaranteed maxComputeWorkGroupCount.
 		for (uint32_t base = 0; base < groups; base += MAX_GROUPS) {
-			const uint32_t push[8] = { mm_record_jobs.size(), p_key_base, record_words, p_row_offset, base, p_poses_word, 0, 0 };
+			const uint32_t push[8] = { mm_record_jobs.size(), p_key_base, record_words, p_row_offset, base, p_poses_word, rd->get_driver_workarounds().avoid_inactive_primitives, 0 };
 			rd->compute_list_set_push_constant(list, push, sizeof(push));
 			rd->compute_list_dispatch(list, MIN(MAX_GROUPS, groups - base), 1, 1);
 		}
@@ -18252,8 +18265,13 @@ void RTTlasBuilder::_enter_owner_records(const PendingMMSurface &p_pending, cons
 	const bool joins = !p_mark && p_pending.assembly_group != 0 && !p_pending.transparent && !p_pending.aggregate && !p_pending.ray_planes;
 	const RID merged = joins ? rt._shared_merged_mm_handle(p_pending.source, p_pending.surface_key) : RID();
 	const uint32_t emissive = rt.emissive_candidates.size();
+	uint32_t entered = 0;
 	for (uint32_t e = 0; e < entries; e++) {
 		const uint32_t r = listed ? owner_record_lists[p_pending.owner_first + e] : e;
+		if (_rt_mm_record_unused(owner_data + (owner.current_offset + r) * owner.stride)) {
+			continue;
+		}
+		entered++;
 		geom.instance_data_address = _push_assembly_records(p_pending, r, p_sources.instance_data);
 		const Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(owner_data + (owner.current_offset + r) * owner.stride);
 		const Transform3D prev_world = p_pending.prev_instance_transform * _rt_mm_record_transform(owner_data + (owner.prev_offset + r) * owner.stride);
@@ -18288,7 +18306,7 @@ void RTTlasBuilder::_enter_owner_records(const PendingMMSurface &p_pending, cons
 			rt.plant_parts.push_back(part);
 		}
 	}
-	_record_stats(_dirty_mark(), entries, uint32_t(MIN(uint64_t(p_geometry.primitive_count) * entries, uint64_t(UINT32_MAX))), 0);
+	_record_stats(_dirty_mark(), entered, uint32_t(MIN(uint64_t(p_geometry.primitive_count) * entered, uint64_t(UINT32_MAX))), 0);
 }
 
 // Lists the merges the kept slots' rested parts share for this frame's bakes: each once, through the surface of an entry
@@ -18678,8 +18696,9 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 				// BLAS yet, which the GPU traces at full detail, counts at its own level.
 				uint32_t level_counts[RT_RECORD_LOD_MAX + 1] = {};
 				for (uint32_t mi = 0; mi < source.count; mi++) {
-					const Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(mm_data + (source.current_offset + mi) * source.stride);
-					if (record_culled(world)) {
+					const float *d = mm_data + (source.current_offset + mi) * source.stride;
+					const Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(d);
+					if (_rt_mm_record_unused(d) || record_culled(world)) {
 						continue;
 					}
 					float distance = 0.0f;
@@ -18751,7 +18770,7 @@ bool RTTlasBuilder::_add_expanded_mm_surface(const PendingMMSurface &p_pending, 
 		const float *d = mm_data + (source.current_offset + mi) * source.stride;
 		const float *prev_d = mm_data + (source.prev_offset + mi) * source.stride;
 		Transform3D world = p_pending.instance_transform * _rt_mm_record_transform(d);
-		if (record_culled(world)) {
+		if ((_rt_mm_record_unused(d) && p_pending.bake.billboard_index == UINT32_MAX) || record_culled(world)) {
 			continue;
 		}
 		pushed++;

@@ -4855,7 +4855,7 @@ struct TubeCrotchShrink {
 static thread_local TubeCrotchShrink tube_shrink;
 
 // A generalized cylinder along a polyline, framed by parallel transport (Bishop frames).
-void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height, float p_relief, float p_girth_r, bool p_soil_fade) {
+void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height, float p_relief, float p_girth_r, bool p_soil_fade, BarkKind p_kind, float p_relief_r) {
 	const int rings = int(p_points.size());
 	if (rings < 2) {
 		return;
@@ -4929,6 +4929,8 @@ void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, co
 	};
 	LocalVector<float> side_v; // The swept crotch's v, per side.
 	for (int r = 0; r < rings; r++) {
+		// The bark is as deep as the stem is thick here (_bark_depth()), up to its depth at the stem's foot (a root flare is no older).
+		const float relief = hdata ? p_relief * _bark_depth(p_kind, MIN(p_radii[r], p_relief_r)) : 0.0f;
 		// The ring's plane follows the axis averaged over about a radius either way: square to
 		// the local tangent, a bend tighter than the stem is thick folded the rings on its inner
 		// side over each other (rings stacked out of order up a thick bole), which drew as a
@@ -5076,7 +5078,7 @@ void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, co
 				const float gy = p_points[r].y + dir.y * rr;
 				// None on a cap's end face: the furrows ran into its centre as pleats.
 				const float face = 1.0f - CLAMP(Math::abs(slope) - 0.5f, 0.0f, 1.0f);
-				rr += p_relief * macro_relief(p_points[r] + dir * p_radii[r]) * relief_at(float(s) / p_sides * repeats + twist(p_points[r]), v) * (p_soil_fade ? Math::smoothstep(-0.02f, 0.07f, gy) : 1.0f) * face *
+				rr += relief * macro_relief(p_points[r] + dir * p_radii[r]) * relief_at(float(s) / p_sides * repeats + twist(p_points[r]), v) * (p_soil_fade ? Math::smoothstep(-0.02f, 0.07f, gy) : 1.0f) * face *
 						(tube_fade_r > 0.0f ? Math::smoothstep(tube_fade_r0, tube_fade_r, float(p_points[r].distance_to(tube_fade_c))) : 1.0f);
 			}
 			const Vector3 n_out = capped ? (dir - t * slope).normalized() : dir;
@@ -5107,7 +5109,7 @@ void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, co
 				while (r_b.relief_off.size() < uint32_t(r_b.verts.size())) {
 					r_b.relief_off.push_back(Vector2());
 				}
-				r_b.relief_off.push_back(Vector2(cring ? 0.0f : rr - p_radii[r], p_relief * macro_relief(p_points[r] + dir * p_radii[r])));
+				r_b.relief_off.push_back(Vector2(cring ? 0.0f : rr - p_radii[r], relief * macro_relief(p_points[r] + dir * p_radii[r])));
 			}
 			r_b.verts.push_back(cring ? c_pos : p_points[r] + dir * rr + tongue);
 			r_b.normals.push_back(cring ? c_nrm : n_out);
@@ -6813,6 +6815,21 @@ TreeGenerator::BarkKind TreeGenerator::bark_kind_for_preset(int p_preset) {
 	return _bark_kind(Preset(p_preset));
 }
 
+// The bark's depth on a stem p_radius thick, as a share of a mature bole's (35 cm radius and over). Bark thickens with girth, from
+// tree to tree and up the same stem: thickness goes with the stem's radius to the power 0.8 to 0.9 in goat willow and 0.9 to 1.6 in
+// aspen (Konopka et al. 2022, Plants 11(9): 1148, Tables 3 and 4, bark over radius: 600 young trees, up to 2.5 m), so in proportion
+// here. Held at a quarter on every stem under 9 cm, and at the foot's depth all the way up, the furrows were deeper than
+// a leader's thin top is thick and turned it inside out: a black bar over the crown.
+// Cork thickens with age: on the upper limbs the virgin cork is a centimetre or two, its fissures shallow (Pereira 2007; docs,
+// 18 Nov: the upper limbs carried the bole's full blocks), so its relief falls off from the bole's (30 cm radius and over) to a
+// tenth on 10 cm limbs.
+float TreeGenerator::_bark_depth(BarkKind p_kind, float p_radius) {
+	if (p_kind == BARK_CORK) {
+		return Math::lerp(0.08f, 1.0f, Math::smoothstep(0.1f, 0.3f, p_radius)) * CLAMP(p_radius / 0.1f, 0.0f, 1.0f);
+	}
+	return CLAMP(p_radius / 0.35f, 0.0f, 1.0f);
+}
+
 // The same sampling as _tube's relief: a whole number of tiles round the stem, v in tile widths
 // (cork's thin limbs stretch v, tube_v_stretch), the height bilinear and wrapped, times LOD 0's
 // relief scale for that radius (bark_relief 1).
@@ -6855,7 +6872,7 @@ float TreeGenerator::bark_height(BarkKind p_kind, float p_around, float p_along,
 	const float fx = x - x0, fy = y - y0;
 	auto at = [&](int i, int j) { return hd[((j % hn + hn) % hn) * hn + ((i % hn + hn) % hn)]; };
 	const float raw = Math::lerp(Math::lerp(at(x0, y0), at(x0 + 1, y0), fx), Math::lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx), fy);
-	const float scale = p_kind == BARK_CORK ? Math::lerp(0.08f, 1.0f, Math::smoothstep(0.1f, 0.3f, p_radius)) : CLAMP(p_radius / 0.35f, 0.25f, 1.0f);
+	const float scale = _bark_depth(p_kind, p_radius);
 	return raw * scale;
 }
 
@@ -16777,7 +16794,7 @@ void TreeGenerator::_grow_climbers(Builder &r_bark, Builder &r_leaves) {
 				// Over the bark's relief where LOD 0 displaces it (its ridges stand up to about half
 				// the furrow depth, 4.5 cm times the relief scale, out of the plain tube).
 				const float host_r = surf(sh.k, sh.s, sh.theta, 0.0f).r;
-				const float ridge = (bark_relief > 0.0f && host_r >= RELIEF_MIN_RADIUS) ? 0.0225f * bark_relief * CLAMP(host_r / 0.35f, 0.25f, 1.0f) : 0.0f;
+				const float ridge = (bark_relief > 0.0f && host_r >= RELIEF_MIN_RADIUS) ? 0.0225f * bark_relief * _bark_depth(_bark_kind(preset), host_r) : 0.0f;
 				const Surf p = surf(sh.k, sh.s, sh.theta, 0.002f + 0.8f * r_here + ridge);
 				climber_stem_up = f_up;
 				path.push_back(p.pos);
@@ -22405,11 +22422,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		col = Color(col.r * tint, col.g * tint, col.b * tint);
 		bark.bone = node_bone[s];
 		const BarkSet &bs = _bark_set(_bark_kind(preset));
-		// Cork thickens with age: on the upper limbs the virgin cork is a centimetre or two, its
-		// fissures shallow (Pereira 2007; docs, 18 Nov: the upper limbs carried the bole's full
-		// blocks), so its relief falls off from the bole's (30 cm radius and over) to a tenth on
-		// 10 cm limbs.
-		const float scale = bark_relief * (_bark_kind(preset) == BARK_CORK ? Math::lerp(0.08f, 1.0f, Math::smoothstep(0.1f, 0.3f, r0)) : CLAMP(r0 / 0.35f, 0.25f, 1.0f));
+		const float scale = bark_relief * _bark_depth(_bark_kind(preset), r0);
 		// A cut tree's poles and stool get a near tube however thin, for their modelled relief.
 		const bool near_tube = bark_relief > 0.0f && (r0 >= RELIEF_MIN_RADIUS || (cut_chain && r0 >= 0.012f));
 		// Displaced only where that shows (a millimetre or more nearer the relief than a smooth
@@ -22498,8 +22511,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		const bool moss_shell = moss_k > 0.05f && r0 >= MOSS_SHELL_MIN_RADIUS;
 		if (near_tube || moss_shell) {
 			// LOD 0 and the path tracer: the same tube at about 2.5 cm around and 5 cm along,
-			// displaced by the bark's relief. Bark thickens with girth, so thin limbs carry a
-			// quarter of a mature trunk's furrow depth (Kratt et al. 2015, cambial growth).
+			// displaced by the bark's relief, as deep as the stem is thick at each ring (_bark_depth()).
 			// A big standing stem's moss sleeve: its ragged top and stemflow streaks run between
 			// rings, and 5 cm apart they came out as stairs (trees.md 5ao). Rings every 2.5 cm, as
 			// the sides, over the lowest 1.6 m.
@@ -22681,7 +22693,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					if (crotch_n0 != Vector3()) {
 						tube_carry_nrm = crotch_n0;
 					}
-					_tube(bark, bp, br, bsides, 0.0f, col, relief ? bs.height.ptr() : nullptr, relief ? scale : 0.0f, girth_r, !(fallen || fallen_branch));
+					_tube(bark, bp, br, bsides, 0.0f, col, relief ? bs.height.ptr() : nullptr, relief ? bark_relief : 0.0f, girth_r, !(fallen || fallen_branch), _bark_kind(preset), r0);
 					bark.end(part, r0);
 					if (collar) {
 						root_collar(bark, part, bsides, bp, br, false);
@@ -22745,7 +22757,13 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					const Vector<uint8_t> bh_buf = bs.height->get_data();
 					const float *bh = reinterpret_cast<const float *>(bh_buf.ptr());
 					const int bn = bs.height->get_width();
-					auto bark_disp = [&](const Vector2 &p_uv) -> float {
+					// The relief's depth ring by ring, as the relief tube has it.
+					LocalVector<float> ring_scale;
+					ring_scale.resize(rr.size());
+					for (int i = 0; i < int(rr.size()); i++) {
+						ring_scale[i] = bark_relief * _bark_depth(_bark_kind(preset), MIN(rr[i], r0));
+					}
+					auto bark_disp = [&](const Vector2 &p_uv, float p_scale) -> float {
 						if (!relief) {
 							return 0.0f;
 						}
@@ -22753,12 +22771,11 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						const int x0 = int(Math::floor(x)), y0 = int(Math::floor(y));
 						const float fx = x - x0, fy = y - y0;
 						auto at = [&](int i, int j) { return bh[((j % bn + bn) % bn) * bn + ((i % bn + bn) % bn)]; };
-						return scale * Math::lerp(Math::lerp(at(x0, y0), at(x0 + 1, y0), fx), Math::lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx), fy);
+						return p_scale * Math::lerp(Math::lerp(at(x0, y0), at(x0 + 1, y0), fx), Math::lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx), fy);
 					};
 					// Moss fills the furrows first, then grows over the plates (Barkman 1958): the moss
 					// surface rises from the furrow floor to above the plate tops as its weight grows,
 					// and wherever it is below the bark it stays hidden under it.
-					const float floor_d = relief ? -0.045f * scale : -0.004f; // Below the deepest furrow (3 cm plus grain).
 					if (rigged) {
 						_skin_stem(moss, part, s, rp, rsides);
 					}
@@ -22804,6 +22821,12 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						// Hummocks a hand across: the vertices are 2.5 cm apart, so the texture's 4 cm
 						// cushions stay in the normal map and the geometry carries only what it resolves.
 						const float hummock = moss_noise(moss.verts[v] * 9.0f, 0x6d6f7376u);
+						const int at_ring = MIN(i / ring, int(rr.size()) - 1);
+						// Below the deepest furrow (3 cm plus grain), and never past half way to the stem's axis: on a thin top a
+						// floor set by the foot's depth came out on the far side. A log's bare butt face, whose rings close to a
+						// point, keeps the foot's.
+						const bool butt = cap_end > 0.0f && rp[at_ring].distance_to(rp[0]) < cap_end;
+						const float floor_d = MAX(relief ? -0.045f * (butt ? scale : ring_scale[at_ring]) : -0.004f, -0.5f * (butt ? r0 : rr[at_ring]));
 						// A narrow ramp: the moss edge is a contour of the smooth weight that only dips into
 						// the furrows just ahead of it; a wide one shows the 2.5 cm vertex grid as blocks
 						// where furrows are partly filled.
@@ -22820,7 +22843,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						// macro relief, the root collar's re-laid relief and the flare's pushes, and on a
 						// giant's foot the bark stood up to a centimetre over a thin sleeve, which showed
 						// only below the root sweep, cut off level along it (trees.md 5ao).
-						float under = bark_disp(moss.uvs[v]) * ((fallen || fallen_branch) ? 1.0f : Math::smoothstep(-0.02f, 0.2f, float(moss.verts[v].y)));
+						float under = bark_disp(moss.uvs[v], ring_scale[at_ring]) * ((fallen || fallen_branch) ? 1.0f : Math::smoothstep(-0.02f, 0.2f, float(moss.verts[v].y)));
 						if (shell_bark_w == part.w && shell_bark_z >= 0) {
 							under = n.dot(bark.verts[shell_bark_z + i] - moss.verts[v]);
 						}

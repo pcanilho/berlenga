@@ -1061,6 +1061,37 @@ vec4 grid_bspline(sampler2D p_tex, vec2 p_uv) {
 			g1.y * (g0.x * textureLod(p_tex, vec2(h0.x, h1.y), 0.0) + g1.x * textureLod(p_tex, vec2(h1.x, h1.y), 0.0));
 }
 
+#if CURRENT_RENDERER == RENDERER_MOBILE && !defined(RT)
+// A phone's graphics processor reloads a program longer than its instruction cache (docs/ideas/water.md).
+#define WATER_SHORT_PIXEL
+
+// The slope of grid_bspline()'s red per unit of uv, from the spline's own derivative: eight taps, where differences of the
+// height take sixteen.
+vec2 grid_bspline_slope(sampler2D p_tex, vec2 p_uv) {
+	vec2 sz = vec2(textureSize(p_tex, 0));
+	vec2 p = p_uv * sz - 0.5;
+	vec2 i = floor(p);
+	vec2 f = p - i;
+	vec2 f2 = f * f;
+	vec2 f3 = f2 * f;
+	vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+	vec2 w3 = f3 / 6.0;
+	vec2 g1 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0 + w3;
+	vec2 g0 = 1.0 - g1;
+	vec2 h0 = (i - 0.5 + w1 / g0) / sz;
+	vec2 h1 = (i + 1.5 + w3 / g1) / sz;
+	// The four weights' derivatives, the first two negative: each pair is one tap again, and both add up to d.
+	vec2 a1 = 2.0 * f - 1.5 * f2;
+	vec2 a3 = 0.5 * f2;
+	vec2 d = 0.5 + f - f2;
+	vec2 k0 = (i - 0.5 + a1 / d) / sz;
+	vec2 k1 = (i + 1.5 + a3 / d) / sz;
+	float x = g0.y * (textureLod(p_tex, vec2(k1.x, h0.y), 0.0).r - textureLod(p_tex, vec2(k0.x, h0.y), 0.0).r) + g1.y * (textureLod(p_tex, vec2(k1.x, h1.y), 0.0).r - textureLod(p_tex, vec2(k0.x, h1.y), 0.0).r);
+	float y = g0.x * (textureLod(p_tex, vec2(h0.x, k1.y), 0.0).r - textureLod(p_tex, vec2(h0.x, k0.y), 0.0).r) + g1.x * (textureLod(p_tex, vec2(h1.x, k1.y), 0.0).r - textureLod(p_tex, vec2(h1.x, k0.y), 0.0).r);
+	return vec2(x, y) * d * sz;
+}
+#endif
+
 // 0 inside the simulated square .. 1 past it -- only with open_sea_beyond (else the edge carries on outward).
 float beyond_w(vec2 world_xz) {
 	vec2 a = abs((world_xz - grid_center) / ripple_domain_size);
@@ -1297,7 +1328,7 @@ float shore_train_white(ShoreTrain t, int i, vec2 world_xz, float th) {
 	// opens into lace rather than trailing as a smooth band.
 	float sect = flow_value_noise(world_xz * 0.09 + vec2(float(i) * 7.3, 0.0)) * 0.65 + flow_value_noise(world_xz * 0.31 - vec2(0.0, float(i) * 3.1)) * 0.35;
 	float spill = mix(0.3, 1.0, smoothstep(0.3, 0.62, sect));
-	float trail = 0.7 * exp(-behind * mix(5.0, 3.0, clamp(steep, 0.0, 1.0))) * mix(0.45, 1.0, smoothstep(0.3, 0.65, wf_fbm(world_xz * 0.45 + 2.7)));
+	float trail = 0.7 * exp(-behind * mix(5.0, 3.0, clamp(steep, 0.0, 1.0))) * mix(0.45, 1.0, smoothstep(0.3, 0.65, wf_fbm(world_xz * 0.45 + 2.7, WF_TABLE)));
 	// The roller on the crest is torn too: its turbulence leaves dark streaks of clear water running with the
 	// wave (a metre or so across, several long), so even fresh white water opens in places rather than
 	// reading as an even white band from a few tens of metres.
@@ -1306,10 +1337,10 @@ float shore_train_white(ShoreTrain t, int i, vec2 world_xz, float th) {
 	// wanders and no edge runs along a lattice: one lattice's threshold tore the band into blocks with edges along
 	// and across the wave (a comb of short parallel bars), and contour lines of it into an even hatching.
 	vec2 rq = vec2(dot(world_xz, dir) * 0.25, dot(world_xz, vec2(-dir.y, dir.x)) * 0.7);
-	rq += 2.4 * (vec2(wf_fbm(world_xz * 0.09 + vec2(2.3, float(i) * 4.7)), wf_fbm(world_xz * 0.09 - vec2(float(i) * 3.3, 7.9))) - 0.5);
+	rq += 2.4 * (vec2(wf_fbm(world_xz * 0.09 + vec2(2.3, float(i) * 4.7), WF_TABLE), wf_fbm(world_xz * 0.09 - vec2(float(i) * 3.3, 7.9), WF_TABLE)) - 0.5);
 	rq += vec2(float(i) * 5.1, 1.3);
 	float rn = 0.36 * wf_noise(rq) + 0.36 * wf_noise(wf_rot(rq) * 1.17 + 5.3) + 0.28 * wf_noise(wf_rot(wf_rot(rq)) * 2.6 - 2.1);
-	float torn = smoothstep(0.35, 0.65, wf_fbm(world_xz * 0.07 + vec2(float(i) * 9.1, 6.2)));
+	float torn = smoothstep(0.35, 0.65, wf_fbm(world_xz * 0.07 + vec2(float(i) * 9.1, 6.2), WF_TABLE));
 	// Only past about 15 m from the camera (as foam_at_with's view_dist): nearer, the foam's own holes and
 	// lace are resolved, and streaks cut in its amount meet the crisp edge as hard straight bars.
 	vec2 rel_c = world_xz - grid_center;
@@ -1457,21 +1488,63 @@ vec3 surface_offset(vec2 world_xz) {
 	return vec3(d.x, h, d.y);
 }
 
+#ifdef WATER_SHORT_PIXEL
+// shore_trains(), and the shore waves' tangents surface_normal_pixel() takes there, from the same four lookups as its own
+// but written once: each place that asks for the trains is a copy of them, a seventh of a phone's program. The wave itself
+// is looked up at every point: with only its phase moved, the sun's glints at the foot of a wall went out.
+bool shore_trains_tangents(vec2 world_xz, out ShoreTrain r_first, out ShoreTrain r_second, out vec3 r_tx, out vec3 r_tz) {
+	r_tx = vec3(0.0);
+	r_tz = vec3(0.0);
+	const float es = 0.08;
+	for (int i = 0; i < 4; i++) {
+		vec2 way = i == 0 ? vec2(0.0) : (i == 1 ? vec2(1.0, 0.0) : vec2(-0.5, i == 2 ? 0.8660254 : -0.8660254));
+		ShoreTrain a;
+		ShoreTrain b;
+		bool here = shore_trains(world_xz + es * way, a, b);
+		if (i == 0) {
+			r_first = a;
+			r_second = b;
+			if (!here) {
+				return false;
+			}
+			if (max(a.amp, b.amp) <= 0.0) {
+				break;
+			}
+		} else {
+			vec3 at = shore_offset(a, b, r_first.th + dot(r_first.g, es * way), r_second.th + dot(r_second.g, es * way)) / (1.5 * es);
+			r_tx += at * way.x;
+			r_tz += at * way.y;
+		}
+	}
+	return true;
+}
+#endif
+
 // Exact normal of the displaced surface at the point resting at world_xz:
 // tangents of P(x0) = x0 + s D(x0) + h(x0) from the FFT's own derivatives. The ripple layer has no FFT, so its slope
 // is a small central difference.
 // der and disp: ocean_deriv_all() and ocean_disp_all() at world_xz (the
 // fragment reads them once for the normal and the foam); fade and depth: fade_r() and depth_r() there; first and
-// second: shore_trains() there.
+// second: shore_trains() there, or on phones the tangents shore_trains_tangents() found with them.
+#ifdef WATER_SHORT_PIXEL
+vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float depth, vec3 shore_tx, vec3 shore_tz) {
+#else
 vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float depth, ShoreTrain first, ShoreTrain second) {
+#endif
 	vec2 rel = world_xz - grid_center;
 	vec2 cuv_r = clamp(rel / ripple_domain_size + 0.5, vec2(0.0), vec2(1.0));
 	float s = -choppiness * fade;
 	float dxz = disp.b;
 	const float e = 0.2;
+#ifdef WATER_SHORT_PIXEL
+	vec2 r_slope = grid_bspline_slope(ripple_height_tex, cuv_r) / ripple_domain_size;
+	float rx = r_slope.x;
+	float rz = r_slope.y;
+#else
 	vec2 du = vec2(e) / ripple_domain_size;
 	float rx = (grid_bspline(ripple_height_tex, cuv_r + vec2(du.x, 0.0)).r - grid_bspline(ripple_height_tex, cuv_r - vec2(du.x, 0.0)).r) / (2.0 * e);
 	float rz = (grid_bspline(ripple_height_tex, cuv_r + vec2(0.0, du.y)).r - grid_bspline(ripple_height_tex, cuv_r - vec2(0.0, du.y)).r) / (2.0 * e);
+#endif
 	// The ripple layer steps at the waterline (dry cells report their wet
 	// neighbours' mean), which the sun picked out as bright streaks along the
 	// shore; over the sand the swash film just follows the ground.
@@ -1486,7 +1559,10 @@ vec3 surface_normal_pixel(vec2 world_xz, vec4 der, vec3 disp, float fade, float 
 	rz += (wake_height(wake_xz + vec2(0.0, ew)) - wake_height(wake_xz - vec2(0.0, ew))) / (2.0 * ew);
 	vec3 tx = vec3(1.0 + s * der.z, der.x * fade + rx, s * dxz);
 	vec3 tz = vec3(s * dxz, der.y * fade + rz, 1.0 + s * der.w);
-#ifdef WATER_HAS_SHORE_WAVES
+#ifdef WATER_SHORT_PIXEL
+	tx += shore_tx;
+	tz += shore_tz;
+#elif defined(WATER_HAS_SHORE_WAVES)
 	// The shore waves move points sideways as well as up (and fold the surface over in a plunging lip): their tangents by
 	// differences between three points 8 cm round this one (the fewest whose error falls with the square of the distance).
 	// The phase comes from its gradient, not from three lookups: a filter's 8 bits of position are too coarse for it.
@@ -2517,7 +2593,13 @@ void fragment() {
 	float rest_fade = fade_r(v_rest_xz, rest_uv);
 	ShoreTrain shore_first;
 	ShoreTrain shore_second;
+#ifdef WATER_SHORT_PIXEL
+	vec3 shore_tx;
+	vec3 shore_tz;
+	bool shore_here = shore_trains_tangents(v_rest_xz, shore_first, shore_second, shore_tx, shore_tz);
+#else
 	bool shore_here = shore_trains(v_rest_xz, shore_first, shore_second);
+#endif
 	// The pixel's size on the water where it is drawn (the path tracer has no derivatives: full detail there).
 	vec2 fw_drawn = fwidth(v_drawn_xz);
 	float contact_footprint = max(max(fw_drawn.x, fw_drawn.y), 1e-4);
@@ -2542,7 +2624,7 @@ void fragment() {
 		// The edge itself ends in tongues a few decimetres wide, each its own length.
 		float side = dot(v_lip_sheet.xy - grid_center, vec2(-thrown.y, thrown.x));
 		float run = dot(v_lip_sheet.xy - grid_center, thrown);
-		float reach = mix(0.5, 1.05, smoothstep(0.28, 0.72, wf_fbm(vec2(side * 1.9, run * 0.6))));
+		float reach = mix(0.5, 1.05, smoothstep(0.28, 0.72, wf_fbm(vec2(side * 1.9, run * 0.6), WF_TABLE)));
 		float past = length(v_lip_sheet.zw) - 1.0 - reach;
 		lip_shown = (1.0 - smoothstep(-0.03, 0.05, past)) * mix(1.0, foam, smoothstep(-0.3, 0.0, past));
 #if defined(BREAKER_LIP_GPU) && !defined(RT)
@@ -2595,7 +2677,11 @@ void fragment() {
 			water_roughness = sqrt(sqrt(a * a + hidden_var + detail_variance * paw * (1.0 - shown)));
 		}
 #endif
+#ifdef WATER_SHORT_PIXEL
+		world_normal = surface_normal_pixel(v_rest_xz, der, disp, rest_fade, rest_depth, shore_tx, shore_tz);
+#else
 		world_normal = surface_normal_pixel(v_rest_xz, der, disp, rest_fade, rest_depth, shore_first, shore_second);
+#endif
 		// Wherever the band rises (the vertices' share, interpolated), not only under foam: an aged lace hole
 		// lifted onto the band's face showed as a dark notch with a hard rim.
 		if (roller_strength > 0.0 && (foam > 0.05 || v_roller > 0.005)) {
@@ -2686,7 +2772,7 @@ void fragment() {
 	// Raindrop rings (rain_ripples(), docs/ideas/rain.md): the rain here (its share at the weather's reference
 	// ground height), its rings in the normal, its impacts finer than the pixel in the roughness. Foam damps them,
 	// as it damps the short waves.
-	if (rain_rings && v_lip < 0.5) {
+	if (rain_rings && rain_possible && v_lip < 0.5) {
 		float rr_rate = weather_rainfall_at(vec3(v_drawn_xz.x, weather_precip_phase.w, v_drawn_xz.y));
 		if (rr_rate > 0.0) {
 #if defined(RT)
@@ -3056,9 +3142,8 @@ void fragment() {
 		if (screen_reflections) {
 			if (raster_reflections) {
 				// The scene in the mirror where the screen holds it (a stack, a cliff, a hull, the far shore), the sky
-				// elsewhere (docs/ideas/water.md "the scene mirrored in raster water"). Marched further than the
-				// river's: the sea's mirror holds headlands hundreds of metres off.
-				refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 240.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
+				// elsewhere (docs/ideas/water.md "the scene mirrored in raster water").
+				refl = water_screen_over_sky(clear_screen, clear_depth, refl, sky_part, sky_f, n, VERTEX, water_jitter(FRAGCOORD.xy, TIME), 4000.0, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 			} else {
 				refl = water_screen_reflect(clear_screen, clear_depth, refl, n, VERTEX, SCREEN_UV, mirror, water_jitter(FRAGCOORD.xy, TIME), PROJECTION_MATRIX, INV_PROJECTION_MATRIX, EXPOSURE);
 			}
@@ -3175,12 +3260,13 @@ static String _water_wind_src() {
 	String c = WeatherMap3D::get_wind_shader_code();
 	c += R"(
 uniform bool cats_paws = true;
+uniform bool weather_possible = true; // set by the node
 float water_short_slope_var(float u10) {
 	return 0.0005 + (0.0025 + 0.00512 * u10) * smoothstep(0.7, 2.5, u10);
 }
 // Short-wave slope variance against the mean wind's, at a point of the surface (1: no weather, or no gust).
 float water_cats_paw(vec2 xz) {
-	if (!cats_paws || weather_map_rect.z <= 0.0) {
+	if (!cats_paws || !weather_possible || weather_map_rect.z <= 0.0) {
 		return 1.0;
 	}
 	vec2 m10 = textureLod(weather_wind_map, (xz - weather_map_rect.xy) / weather_map_rect.zw, 0.0).rg;
@@ -3203,7 +3289,7 @@ float water_cats_paw(vec2 xz) {
 
 // The whole shader: head, the shared wind, the raster reflections (water_raster_reflections.h), tail.
 static const String &water_shader_src() {
-	static const String src = String(WATER_SHADER_SRC_HEAD) + BaseMaterial3D::get_rain_functions_code(true) + "\nuniform bool rain_rings = true;\n" + _water_wind_src() + WATER_RASTER_REFLECTIONS_GLSL + WATER_FOAM_SHARED_GLSL + WATER_SEDIMENT_GLSL + WATER_SHADER_SRC_TAIL;
+	static const String src = String(WATER_SHADER_SRC_HEAD) + BaseMaterial3D::get_rain_functions_code(true) + "\nuniform bool rain_rings = true;\nuniform bool rain_possible = true; // set by the node\n" + _water_wind_src() + WATER_RASTER_REFLECTIONS_GLSL + WATER_FOAM_SHARED_GLSL + WATER_SEDIMENT_GLSL + WATER_SHADER_SRC_TAIL;
 	return src;
 }
 
@@ -4246,7 +4332,20 @@ void PhysXWaterSurface3D::_update_body_foam(double p_delta) {
 		sources.push_back(kv.value);
 	}
 	// Foam only: no dips, no hull, no pushing; the wave equation stays flat. The slope test never fires.
-	body_foam_solver->step(p_delta, center, sources, 1.0f, 4.0f, 8.0f, 4.0f, foam_persistence, 1e6f, 0.0f, center, center, 0.0f, 1.0f, 0.0f, 0.0f);
+	WaterWakeSolver::Tick tick;
+	tick.delta = (float)p_delta;
+	tick.center = center;
+	tick.sources = sources;
+	tick.wave_speed = 1.0f;
+	tick.damping = 4.0f;
+	tick.foam_persistence = foam_persistence;
+	tick.foam_slope = 1e6f;
+	tick.foam_slope_gain = 0.0f;
+	tick.bow = center;
+	tick.stern = center;
+	tick.hull_half_beam = 0.0f;
+	body_foam_solver->queue_tick(tick);
+	body_foam_solver->flush();
 	if (water_material.is_valid()) {
 		const Vector2 o = body_foam_solver->get_origin();
 		if (water_material->get_shader_parameter("body_foam_tex") != Variant(body_foam_texture)) {
@@ -5034,7 +5133,7 @@ void PhysXWaterSurface3D::_make_breaker_material(const Ref<Shader> &p_shader) {
 	breaker_material.instantiate();
 	breaker_material->set_shader(p_shader);
 	List<PropertyInfo> uniforms;
-	water_material->get_shader()->get_shader_uniform_list(&uniforms);
+	(water_material->get_shader() == settled_shader ? general_shader : water_material->get_shader())->get_shader_uniform_list(&uniforms);
 	breaker_params.clear();
 	for (const PropertyInfo &pi : uniforms) {
 		breaker_params.push_back(pi.name);
@@ -9504,6 +9603,7 @@ void PhysXWaterSurface3D::_notification(int p_what) {
 				_update_underwater();
 				_update_raster_reflections();
 				_update_water_clips(get_process_delta_time());
+				_update_settled(get_process_delta_time());
 				// The first step settles the shader's features; shown by the fourth frame whatever happens.
 				if (features_settling > 0 && --features_settling == 0 && mesh_instance != nullptr) {
 					mesh_instance->set_material_override(water_material);
@@ -11397,6 +11497,9 @@ bool PhysXWaterSurface3D::_water_shader_is_own() const {
 	if (water_material.is_null() || water_material->get_shader().is_null()) {
 		return false;
 	}
+	if (settled_shader.is_valid() && water_material->get_shader() == settled_shader) {
+		return true;
+	}
 	const String code = water_material->get_shader()->get_code();
 	if (code.ptr() != own_shader_code.ptr() || own_shader_features != shader_features) {
 		own_shader = code == _water_src();
@@ -11430,6 +11533,107 @@ void PhysXWaterSurface3D::_set_shader_feature(uint32_t p_feature, bool p_on) {
 	_variant_materials(materials);
 	for (VariantMaterial &m : materials) {
 		m.material->set_shader(water_shared_shader(m.defines + _water_src()));
+	}
+}
+
+// Watches the material's uniforms, and gives the surface a shader with those that keep still as constants. Compiled in
+// the background with the general shader on screen. The general one is back on the frame after a constant changed.
+void PhysXWaterSurface3D::_update_settled(double p_delta) {
+	constexpr double WATCH = 3.0; // s, long enough for the first bakes and readbacks to land
+	constexpr int WATCH_FRAMES = 60;
+	constexpr int MAX_RETURNS = 4; // then the scene keeps changing its water: the general shader stays
+	if (!GLOBAL_GET_CACHED(bool, "physics/physx_3d/water/settled_uniforms") || settled_returns > MAX_RETURNS || !ShaderReplacement::is_wanted()) {
+		if (water_material.is_valid()) { // no longer kept up to date
+			for (const char *possible : { "rain_possible", "weather_possible" }) {
+				if (water_material->get_shader_parameter(possible) == Variant(false)) {
+					water_material->set_shader_parameter(possible, true);
+				}
+			}
+		}
+		_settled_undo();
+		return;
+	}
+	if (!_water_shader_is_own()) {
+		return;
+	}
+	// No weather: no gusts to look for, and with no RainFall3D either no rain, whose rings are the longest single piece
+	// of the shader.
+	const bool weather = WorldContracts::weather()->has_provider();
+	const Pair<const char *, bool> possible[] = { { "weather_possible", weather }, { "rain_possible", weather || WorldContracts::fallback_rain > 0.0f } };
+	for (const Pair<const char *, bool> &p : possible) {
+		if (water_material->get_shader_parameter(p.first) != Variant(p.second)) {
+			water_material->set_shader_parameter(p.first, p.second);
+		}
+	}
+	const Ref<Shader> now = water_material->get_shader();
+	if (now != settled_shader && now != general_shader) {
+		// A new general shader: its variant grew, or it is the first.
+		if (settled_replacement.is_valid()) {
+			settled_replacement->cancel();
+			settled_replacement.unref();
+		}
+		settled_shader.unref();
+		general_shader = now;
+		settled.read(now->get_code());
+		settled.look(water_material, true);
+		settled_wait = WATCH;
+		settled_wait_frames = WATCH_FRAMES;
+		return;
+	}
+	const bool made = settled_shader.is_valid() || settled_replacement.is_valid();
+	if (!made && (features_settling > 0 || variant_replacement.is_valid())) {
+		// Still setting up, or about to be of another shader: what is set now was set once, it does not keep changing.
+		settled.look(water_material, true);
+		settled_wait = WATCH;
+		settled_wait_frames = WATCH_FRAMES;
+		return;
+	}
+	if (settled.look(water_material, false) && made) {
+		settled_returns++;
+		_settled_undo();
+		settled_wait = WATCH;
+		settled_wait_frames = WATCH_FRAMES;
+		return;
+	}
+	if (made) {
+		return; // drawn, or being made
+	}
+	settled_wait -= p_delta;
+	if (--settled_wait_frames > 0 || settled_wait > 0.0) {
+		return;
+	}
+	const String code = settled.make();
+	Ref<Shader> shader = water_shared_shader_find(code);
+	const bool compiled = shader.is_valid();
+	if (!compiled) {
+		shader.instantiate();
+	}
+	settled_replacement.instantiate();
+	settled_replacement->add(shader, general_shader->get_rid(), compiled ? String() : code);
+	settled_replacement->start(callable_mp(this, &PhysXWaterSurface3D::_settled_ready));
+}
+
+void PhysXWaterSurface3D::_settled_ready() {
+	const Ref<ShaderReplacement> prepared = settled_replacement;
+	settled_replacement.unref();
+	if (water_material.is_null() || water_material->get_shader() != general_shader) {
+		return; // The next look starts over.
+	}
+	settled_shader = water_shared_shader_add(prepared->get_shader(0));
+	water_material->set_shader(settled_shader);
+	print_verbose(vformat("PhysXWaterSurface3D: %s draws with %d of %d uniforms as constants.", String(get_path()), settled.get_constants(), settled.get_uniforms()));
+}
+
+void PhysXWaterSurface3D::_settled_undo() {
+	if (settled_replacement.is_valid()) {
+		settled_replacement->cancel();
+		settled_replacement.unref();
+	}
+	if (settled_shader.is_valid()) {
+		if (water_material.is_valid() && water_material->get_shader() == settled_shader) {
+			water_material->set_shader(general_shader);
+		}
+		settled_shader.unref();
 	}
 }
 

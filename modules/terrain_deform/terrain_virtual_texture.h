@@ -290,6 +290,7 @@ private:
 	static constexpr uint64_t BLEND_PIXEL_TEXELS = 15;
 	static uint64_t _next_coarser_key(uint64_t p_key, int p_base);
 	bool feedback = true;
+	real_t side_margin = 0.0; // m, set_side_margin()
 	bool relief = false; // the material displaces by the pages' relief: the coarser pages it reads are wanted too
 	// The ledges' horizons toward the sun in the pages (TerrainMaterial3D cliff_self_shadow): the pages with steep
 	// ground bake again once the sun has turned SUN_STEP, a round at a time.
@@ -479,6 +480,15 @@ public:
 	bool is_paused() const { return paused; }
 	void set_feedback(bool p_feedback) { feedback = p_feedback; }
 	void set_relief(bool p_relief) { relief = p_relief; }
+	// How far, in metres, the ground drawn may lie off the mesh the pages are baked from (relief a patch round a character
+	// follows more closely). A side page's slab can be thinner than that: it also holds what lies this far outside it,
+	// where it would be empty.
+	void set_side_margin(real_t p_margin) {
+		if (side_margin != p_margin) {
+			side_margin = p_margin;
+			invalidate_all();
+		}
+	}
 	void set_ledge_shadow(bool p_ledge_shadow) { ledge_shadow = p_ledge_shadow; }
 	bool is_feedback() const { return feedback; }
 	int get_feedback_count() {
