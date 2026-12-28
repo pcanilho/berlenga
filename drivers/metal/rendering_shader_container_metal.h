@@ -196,6 +196,14 @@ private:
 
 	MetalDeviceProfile::MinimumRequirements inspect_spirv(const ReflectShader &p_shader);
 
+	struct BufferSlot {
+		uint32_t set = 0;
+		uint32_t binding = 0;
+		uint32_t stages = 0; // The stages that read it, of RDC::ShaderStage.
+		uint32_t slot = UINT32_MAX;
+	};
+	bool _assign_buffer_slots(Span<ReflectShaderStage> p_spirv, bool p_multiview, LocalVector<BufferSlot> &r_slots, uint32_t &r_push_constant_slot);
+
 public:
 	static constexpr uint32_t FORMAT_VERSION = 2;
 

@@ -141,9 +141,17 @@ struct BindingCache {
 	struct BufferBinding {
 		MTL::Buffer *buffer = nullptr;
 		NS::UInteger offset = 0;
+		uint32_t stages = 0; ///< The stages that have it, of DirectEncoder::Stage.
 
-		bool operator!=(const BufferBinding &p_other) const {
-			return buffer != p_other.buffer || offset != p_other.offset;
+		/// Returns `true` if a stage of p_other doesn't have p_other's buffer yet.
+		bool update(const BufferBinding &p_other) {
+			if (buffer != p_other.buffer || offset != p_other.offset) {
+				*this = p_other;
+				return true;
+			}
+			const uint32_t missing = p_other.stages & ~stages;
+			stages |= p_other.stages;
+			return missing != 0;
 		}
 	};
 
@@ -202,7 +210,14 @@ public:
 		return changed;
 	}
 
-	_FORCE_INLINE_ bool update(NS::Range p_range, MTL::Buffer *const *p_values, const NS::UInteger *p_offsets) {
+	/// The slot was given something else, such as push constants.
+	_FORCE_INLINE_ void forget_buffer(uint32_t p_index) {
+		if (p_index < buffers.size()) {
+			buffers[p_index] = BufferBinding();
+		}
+	}
+
+	_FORCE_INLINE_ bool update(NS::Range p_range, MTL::Buffer *const *p_values, const NS::UInteger *p_offsets, uint32_t p_stages) {
 		if (p_range.length == 0) {
 			return false;
 		}
@@ -215,9 +230,9 @@ public:
 			BufferBinding new_binding = {
 				.buffer = p_values[i],
 				.offset = p_offsets[i],
+				.stages = p_stages,
 			};
-			if (binding != new_binding) {
-				binding = new_binding;
+			if (binding.update(new_binding)) {
 				changed = true;
 			}
 			++buffers_ptr;
@@ -225,19 +240,14 @@ public:
 		return changed;
 	}
 
-	_FORCE_INLINE_ bool update(MTL::Buffer *p_buffer, NS::UInteger p_offset, uint32_t p_index) {
+	_FORCE_INLINE_ bool update(MTL::Buffer *p_buffer, NS::UInteger p_offset, uint32_t p_index, uint32_t p_stages) {
 		uint32_t required = p_index + 1;
 		ensure_size(buffers, required);
-		BufferBinding &binding = buffers.ptr()[p_index];
-		BufferBinding new_binding = {
-			.buffer = p_buffer,
-			.offset = p_offset,
-		};
-		if (binding != new_binding) {
-			binding = new_binding;
-			return true;
-		}
-		return false;
+		return buffers.ptr()[p_index].update({
+				.buffer = p_buffer,
+				.offset = p_offset,
+				.stages = p_stages,
+		});
 	}
 };
 
@@ -250,6 +260,12 @@ struct DirectEncoder {
 		COMPUTE
 	};
 	Mode mode;
+	enum Stage : uint32_t {
+		STAGE_FIRST = 1, ///< The vertex or compute stage.
+		STAGE_FRAGMENT = 2,
+	};
+	/// The stages that buffers are set for. In the vertex stage, the last slots hold the vertex buffers.
+	uint32_t buffer_stages = STAGE_FIRST | STAGE_FRAGMENT;
 
 	void set(MTL::Buffer **p_buffers, const NS::UInteger *p_offsets, NS::Range p_range);
 	void set(MTL::Buffer *p_buffer, NS::UInteger p_offset, uint32_t p_index);

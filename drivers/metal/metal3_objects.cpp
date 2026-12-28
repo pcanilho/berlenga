@@ -954,6 +954,7 @@ void MDCommandBuffer::_render_set_dirty_state() {
 		if (push_constant_binding != UINT32_MAX) {
 			render.encoder->setVertexBytes(push_constant_data, push_constant_data_len, push_constant_binding);
 			render.encoder->setFragmentBytes(push_constant_data, push_constant_data_len, push_constant_binding);
+			binding_cache.forget_buffer(push_constant_binding);
 		}
 	}
 
@@ -1496,6 +1497,7 @@ void MDCommandBuffer::_compute_set_dirty_state() {
 	if (compute.dirty.has_flag(ComputeState::DIRTY_PUSH)) {
 		if (push_constant_binding != UINT32_MAX) {
 			compute.encoder->setBytes(push_constant_data, push_constant_data_len, push_constant_binding);
+			binding_cache.forget_buffer(push_constant_binding);
 		}
 	}
 
@@ -1664,12 +1666,16 @@ void DirectEncoder::set(MTL::Texture **p_textures, NS::Range p_range) {
 }
 
 void DirectEncoder::set(MTL::Buffer **p_buffers, const NS::UInteger *p_offsets, NS::Range p_range) {
-	if (cache.update(p_range, p_buffers, p_offsets)) {
+	if (cache.update(p_range, p_buffers, p_offsets, buffer_stages)) {
 		switch (mode) {
 			case RENDER: {
 				MTL::RenderCommandEncoder *enc = static_cast<MTL::RenderCommandEncoder *>(encoder);
-				enc->setVertexBuffers(p_buffers, p_offsets, p_range);
-				enc->setFragmentBuffers(p_buffers, p_offsets, p_range);
+				if (buffer_stages & STAGE_FIRST) {
+					enc->setVertexBuffers(p_buffers, p_offsets, p_range);
+				}
+				if (buffer_stages & STAGE_FRAGMENT) {
+					enc->setFragmentBuffers(p_buffers, p_offsets, p_range);
+				}
 			} break;
 			case COMPUTE: {
 				MTL::ComputeCommandEncoder *enc = static_cast<MTL::ComputeCommandEncoder *>(encoder);
@@ -1680,12 +1686,16 @@ void DirectEncoder::set(MTL::Buffer **p_buffers, const NS::UInteger *p_offsets, 
 }
 
 void DirectEncoder::set(MTL::Buffer *p_buffer, NS::UInteger p_offset, uint32_t p_index) {
-	if (cache.update(p_buffer, p_offset, p_index)) {
+	if (cache.update(p_buffer, p_offset, p_index, buffer_stages)) {
 		switch (mode) {
 			case RENDER: {
 				MTL::RenderCommandEncoder *enc = static_cast<MTL::RenderCommandEncoder *>(encoder);
-				enc->setVertexBuffer(p_buffer, p_offset, p_index);
-				enc->setFragmentBuffer(p_buffer, p_offset, p_index);
+				if (buffer_stages & STAGE_FIRST) {
+					enc->setVertexBuffer(p_buffer, p_offset, p_index);
+				}
+				if (buffer_stages & STAGE_FRAGMENT) {
+					enc->setFragmentBuffer(p_buffer, p_offset, p_index);
+				}
 			} break;
 			case COMPUTE: {
 				MTL::ComputeCommandEncoder *enc = static_cast<MTL::ComputeCommandEncoder *>(encoder);
@@ -1769,6 +1779,7 @@ void MDCommandBuffer::_bind_uniforms_direct(MDUniformSet *p_set, MDShader *p_sha
 		RDD::BoundUniform const &uniform = p_set->uniforms[i];
 		const UniformInfo &ui = set.uniforms[i];
 		const UniformInfo::Indexes &indexes = ui.slot;
+		const uint32_t buffer_stages = (ui.active_stages.has_flag(RDD::SHADER_STAGE_FRAGMENT_BIT) ? DirectEncoder::STAGE_FRAGMENT : 0) | (ui.active_stages.has_flag(RDD::SHADER_STAGE_VERTEX_BIT) || p_enc.mode == DirectEncoder::COMPUTE ? DirectEncoder::STAGE_FIRST : 0);
 
 		uint32_t frame_idx;
 		if (uniform.is_dynamic()) {
@@ -1845,12 +1856,20 @@ void MDCommandBuffer::_bind_uniforms_direct(MDUniformSet *p_set, MDShader *p_sha
 			} break;
 			case RDD::UNIFORM_TYPE_UNIFORM_BUFFER:
 			case RDD::UNIFORM_TYPE_STORAGE_BUFFER: {
+				if (indexes.buffer == UINT32_MAX) {
+					break; // No stage reads it.
+				}
 				const RDM::BufferInfo *buf_info = (const RDM::BufferInfo *)uniform.ids[0].id;
+				p_enc.buffer_stages = buffer_stages;
 				p_enc.set(buf_info->metal_buffer.get(), 0, indexes.buffer);
 			} break;
 			case RDD::UNIFORM_TYPE_UNIFORM_BUFFER_DYNAMIC:
 			case RDD::UNIFORM_TYPE_STORAGE_BUFFER_DYNAMIC: {
+				if (indexes.buffer == UINT32_MAX) {
+					break;
+				}
 				const MetalBufferDynamicInfo *buf_info = (const MetalBufferDynamicInfo *)uniform.ids[0].id;
+				p_enc.buffer_stages = buffer_stages;
 				p_enc.set(buf_info->metal_buffer.get(), frame_idx * buf_info->size_bytes, indexes.buffer);
 			} break;
 			case RDD::UNIFORM_TYPE_INPUT_ATTACHMENT: {
