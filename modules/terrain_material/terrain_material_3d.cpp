@@ -25,6 +25,7 @@
 #include "core/io/image.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
 #include "core/templates/hashfuncs.h"
 #include "core/templates/local_vector.h"
@@ -317,7 +318,71 @@ static const char *tm_rd_near_cell_table_code = R"(vec4 tm_rd_near_cell(vec3 p, 
 }
 )";
 
+// tm_rd_near() from a list (candidates a box, as in Heckbert 1982, locally sorted search): for each half cell (an octant) the ten of the 27 cells whose points are nearest to its middle, so
+// a search reads 12 texels where it read 31 and sorts ten points instead of 27. The cells' points come from the table above,
+// so all the lists there can be are these: 512 x 256 cells of 8 octants. An entry is two texels: ten offsets of 6 bits (2 an
+// axis, 0 to 2) in two words of 30, whose top two bits hold how near to the middle the eleventh point can be, in 16 steps.
+// Forward+ only: 8 MB.
+static constexpr int TM_NEAR_KEEP = 10;
+static constexpr float TM_NEAR_REACH = 0.98f; // the middle to the eleventh point, in cells: at least 0.984 over the whole table
+static constexpr float TM_NEAR_REACH_STEP = 0.0245f;
+// The numbers in here are the ones above.
+static const char *tm_rd_near_list_code = R"(uniform sampler2D tm_rd_near_list : filter_nearest, repeat_disable;
+vec4 tm_rd_near_at(ivec2 cell, vec3 f, uint list) {
+	ivec3 o = ivec3(uvec3(list, list >> 2u, list >> 4u) & uvec3(3u)) - 1;
+	ivec2 at = (cell + o.xz * 2 + o.y * ivec2(37, 178)) & ivec2(511);
+	vec4 h = texelFetch(tm_vn_table, ivec2(at.x * 2, at.y), 0);
+	return vec4(vec3(o) + h.xyz * 0.8 + 0.1 - f, h.w * (255.0 / 256.0) + h.x * (1.0 / 256.0));
+}
+uint tm_rd_near_offset(uvec2 list, uint i) {
+	return i < 5u ? list.x >> (i * 6u) : list.y >> (i * 6u - 30u);
+}
+TmRdNear tm_rd_near(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = p - i;
+	ivec3 q = ivec3(i);
+	ivec2 cell = (q.xz * 2 + q.y * ivec2(37, 178)) & ivec2(511);
+	vec3 half_cell = step(0.5, f);
+	ivec3 oct = ivec3(half_cell);
+	ivec2 at = ivec2(cell.x * 4 + oct.x, cell.y * 2 + oct.y + oct.z * 2);
+	uvec4 lo = uvec4(texelFetch(tm_rd_near_list, at, 0) * 255.0 + 0.5);
+	uvec4 hi = uvec4(texelFetch(tm_rd_near_list, at + ivec2(2, 0), 0) * 255.0 + 0.5);
+	uvec2 list = uvec2(lo.x, hi.x) | (uvec2(lo.y, hi.y) << uvec2(8u)) | (uvec2(lo.z, hi.z) << uvec2(16u)) | (uvec2(lo.w, hi.w) << uvec2(24u));
+	// The five nearest by keys, as in the search of all 27.
+	uvec4 k = uvec4(0x7f000000u);
+	uint k5 = 0x7f000000u;
+	[[dont_unroll]] for (uint c = 0u; c < 10u; c++) {
+		vec4 a = tm_rd_near_at(cell, f, tm_rd_near_offset(list, c));
+		uint key = (floatBitsToUint(dot(a.xyz, a.xyz)) & ~31u) | c;
+		uint low = min(k.x, key);
+		key = max(k.x, key);
+		k.x = low;
+		low = min(k.y, key);
+		key = max(k.y, key);
+		k.y = low;
+		low = min(k.z, key);
+		key = max(k.z, key);
+		k.z = low;
+		low = min(k.w, key);
+		key = max(k.w, key);
+		k.w = low;
+		k5 = min(k5, key);
+	}
+	TmRdNear n;
+	n.q0 = p;
+	n.c0 = tm_rd_near_at(cell, f, tm_rd_near_offset(list, k.x & 31u));
+	n.c1 = tm_rd_near_at(cell, f, tm_rd_near_offset(list, k.y & 31u));
+	n.c2 = tm_rd_near_at(cell, f, tm_rd_near_offset(list, k.z & 31u));
+	n.c3 = tm_rd_near_at(cell, f, tm_rd_near_offset(list, k.w & 31u));
+	// A point left out is no nearer to p than its distance from the middle less p's own.
+	float left_out = 0.98 + 0.0245 * float((list.x >> 30u) | ((list.y >> 30u) << 2u));
+	n.reach = min(sqrt(uintBitsToFloat(k5 & ~31u)), left_out - distance(f, 0.25 + 0.5 * half_cell));
+	return n;
+}
+)";
+
 static Ref<ImageTexture> tm_vn_table;
+static Ref<ImageTexture> tm_near_list;
 
 static Mutex tm_vn_table_mutex; // materials are made on loading threads too
 
@@ -353,23 +418,107 @@ static Ref<ImageTexture> _noise_table() {
 	return tm_vn_table;
 }
 
+struct NearListRows {
+	const uint8_t *r; // the table, two texels a cell
+	uint8_t *w;
+};
+
+// One row of cells (every second row of the table), eight octants each.
+static void _near_list_row(void *p_rows, uint32_t p_row) {
+	constexpr int N = TM_VN_CELLS;
+	const uint8_t *r = static_cast<NearListRows *>(p_rows)->r;
+	uint8_t *w = static_cast<NearListRows *>(p_rows)->w;
+	const int cz = int(p_row) * 2;
+	for (int cx = 0; cx < N; cx++) {
+		float px[27], py[27], pz[27];
+		for (int i = 0; i < 27; i++) {
+			const int ox = i % 3 - 1, oy = (i / 3) % 3 - 1, oz = i / 9 - 1;
+			const uint8_t *t = r + (((cz + oz * 2 + oy * TM_VN_STEP_Z) & (N - 1)) * N * 2 + ((cx + ox * 2 + oy * TM_VN_STEP_X) & (N - 1)) * 2) * 4;
+			px[i] = float(ox) + float(t[0]) * (0.8f / 255.0f) + 0.1f;
+			py[i] = float(oy) + float(t[1]) * (0.8f / 255.0f) + 0.1f;
+			pz[i] = float(oz) + float(t[2]) * (0.8f / 255.0f) + 0.1f;
+		}
+		for (int oct = 0; oct < 8; oct++) {
+			const float mx = 0.25f + 0.5f * float(oct & 1), my = 0.25f + 0.5f * float((oct >> 1) & 1), mz = 0.25f + 0.5f * float(oct >> 2);
+			float dist[TM_NEAR_KEEP + 1]; // squared, nearest first, and the eleventh
+			int id[TM_NEAR_KEEP + 1];
+			int held = 0;
+			for (int i = 0; i < 27; i++) {
+				const float d = (px[i] - mx) * (px[i] - mx) + (py[i] - my) * (py[i] - my) + (pz[i] - mz) * (pz[i] - mz);
+				if (held > TM_NEAR_KEEP && d >= dist[TM_NEAR_KEEP]) {
+					continue;
+				}
+				int at = held > TM_NEAR_KEEP ? TM_NEAR_KEEP : held++;
+				for (; at > 0 && dist[at - 1] > d; at--) {
+					dist[at] = dist[at - 1];
+					id[at] = id[at - 1];
+				}
+				dist[at] = d;
+				id[at] = i;
+			}
+			uint32_t list[2] = { 0, 0 };
+			for (int i = 0; i < TM_NEAR_KEEP; i++) {
+				const uint32_t o = uint32_t(id[i] % 3) | (uint32_t((id[i] / 3) % 3) << 2) | (uint32_t(id[i] / 9) << 4);
+				list[i / 5] |= o << ((i % 5) * 6);
+			}
+			// Outside the 27 cells no point is nearer to the middle than 1.35. Rounded down: a list may promise less.
+			const float left_out = MIN(Math::sqrt(dist[TM_NEAR_KEEP]), 1.35f);
+			const uint32_t step = uint32_t(CLAMP(int(Math::floor((left_out - TM_NEAR_REACH) / TM_NEAR_REACH_STEP)), 0, 15));
+			list[0] |= (step & 3u) << 30;
+			list[1] |= (step >> 2) << 30;
+			for (int half = 0; half < 2; half++) {
+				uint8_t *t = w + ((cz * 2 + (oct >> 1)) * N * 4 + cx * 4 + (oct & 1) + half * 2) * 4;
+				for (int b = 0; b < 4; b++) {
+					t[b] = uint8_t(list[half] >> (b * 8));
+				}
+			}
+		}
+	}
+}
+
+// The lists tm_rd_near_list_code reads, from the table's own bytes: 28 million distances, half a second on one core, so
+// on all of them. Not under the lock: the wait may run another material's task on this thread.
+static Ref<ImageTexture> _near_list() {
+	const Ref<ImageTexture> table = _noise_table();
+	{
+		MutexLock lock(tm_vn_table_mutex);
+		if (tm_near_list.is_valid()) {
+			return tm_near_list;
+		}
+	}
+	constexpr int N = TM_VN_CELLS;
+	const Vector<uint8_t> cells = table->get_image()->get_data();
+	Vector<uint8_t> data;
+	data.resize(N * 4 * N * 2 * 4);
+	NearListRows rows = { cells.ptr(), data.ptrw() };
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	pool->wait_for_group_task_completion(pool->add_native_group_task(_near_list_row, &rows, N / 2, -1, true, SNAME("TerrainMaterial3D stones")));
+	const Ref<ImageTexture> made = ImageTexture::create_from_image(Image::create_from_data(N * 4, N * 2, false, Image::FORMAT_RGBA8, data));
+	MutexLock lock(tm_vn_table_mutex);
+	if (tm_near_list.is_null()) {
+		tm_near_list = made;
+	}
+	return tm_near_list;
+}
+
 static bool _noise_from_table() {
 	return bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/noise_from_table", true));
 }
 
 // The code from p_from to p_to stays for Compatibility, whose materials have no texture unit to spare.
-static void _noise_from_table_code(String &r_code, const String &p_from, const String &p_to, const String &p_table_code) {
+static void _noise_from_table_code(String &r_code, const String &p_from, const String &p_to, const String &p_table_code, const String &p_where = "CURRENT_RENDERER != RENDERER_COMPATIBILITY") {
 	const int from = r_code.find(p_from);
 	if (from < 0) {
 		return; // no rock detail in this material
 	}
 	const int to = r_code.find(p_to, from);
 	ERR_FAIL_COND(to < 0);
-	r_code = r_code.substr(0, from) + "#if CURRENT_RENDERER != RENDERER_COMPATIBILITY\n" + p_table_code + "#else\n" + r_code.substr(from, to - from) + "#endif\n" + r_code.substr(to);
+	r_code = r_code.substr(0, from) + "#if " + p_where + "\n" + p_table_code + "#else\n" + r_code.substr(from, to - from) + "#endif\n" + r_code.substr(to);
 }
 
 void TerrainMaterial3D::free_shared() {
 	tm_vn_table.unref();
+	tm_near_list.unref();
 }
 
 // The Compatibility renderer's tier (docs/ideas/terrain-material.md, "Compatibility"). OpenGL ES 3.0 promises 16
@@ -2528,6 +2677,7 @@ vec4 tm_rd_near_cell(vec3 p, vec3 f, int i) {
 	return vec4(o + hsh * 0.8 + 0.1 - f, hsh.x);
 }
 // tm_rd_near_cell: end
+// tm_rd_near: computed
 TmRdNear tm_rd_near(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
@@ -2563,6 +2713,7 @@ TmRdNear tm_rd_near(vec3 p) {
 	n.reach = min(sqrt(uintBitsToFloat(k5 & ~31u)), 1.1 + min(m.x, min(m.y, m.z)));
 	return n;
 }
+// tm_rd_near: end
 // The nearest point to q (a) and the second (b), each from q, w its cell's hash. Negative: q is out of the list's
 // reach, search again there.
 float tm_rd_near_pick(TmRdNear n, vec3 q, out vec4 a, out vec4 b) {
@@ -5470,6 +5621,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		_noise_from_table_code(c, "// tm_vn: computed\n", "// tm_vn: end\n", tm_vn_table_code);
 		_noise_from_table_code(c, "// tm_rd_noise: computed\n", "// tm_rd_noise: end\n", "float tm_rd_noise(vec3 p) {\n\treturn tm_vn(p);\n}\n");
 		_noise_from_table_code(c, "// tm_rd_near_cell: computed\n", "// tm_rd_near_cell: end\n", tm_rd_near_cell_table_code);
+		_noise_from_table_code(c, "// tm_rd_near: computed\n", "// tm_rd_near: end\n", tm_rd_near_list_code, "CURRENT_RENDERER == RENDERER_FORWARD_PLUS");
 	}
 	// Setting rendering/terrain/material/compact_shader_loops (on): off, the loops written [[dont_unroll]] are left
 	// to the compiler, which may unroll them (the size before, for A/B).
@@ -5485,6 +5637,9 @@ void TerrainMaterial3D::_update_params() {
 	_ground_color_check(false);
 	if (_noise_from_table()) {
 		set_shader_parameter("tm_vn_table", _noise_table());
+		if (rock_detail_enabled && RenderingServer::get_singleton()->get_current_rendering_method() == "forward_plus") {
+			set_shader_parameter("tm_rd_near_list", _near_list());
+		}
 	}
 	set_shader_parameter("tm_geology", geology_enabled);
 	set_shader_parameter("tm_dune_tone_on", sand_dune_tone);
