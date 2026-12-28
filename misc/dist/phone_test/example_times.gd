@@ -14,6 +14,8 @@ extends Node
 #             "half" without the sea, Flow's smoke and fire, the hair, or the lights' shadows: what is gone is its cost, also
 #             inside a pass that --gpu-profile gives as one
 #   flat      "half" with every pixel shaded at the full rate (rendering/vrs/mode off)
+#   coarse    "half" with every tile at 2x2, which looks coarse: does the phone shade less at all where it is told to?
+#   allsteps  "half" with every physics step taken in slow frames too (physics/common/slow_frames_ticks_per_second 0)
 #
 # With --gpu-profile, "TIMES_AT <lap>/<stop>" in the log says which stop a table of passes belongs to.
 #
@@ -21,7 +23,8 @@ extends Node
 # "PHONE_SCENE <name> PASS".
 
 const SKIPPED_AFTER_STILL := 12
-const FIXED := {"free": 1.0, "apart": 1.0, "half": 0.5, "nowater": 0.5, "nosmoke": 0.5, "nohair": 0.5, "noshadows": 0.5, "flat": 0.5} # Drawn scale.
+const FIXED := {"free": 1.0, "apart": 1.0, "half": 0.5, "nowater": 0.5, "nosmoke": 0.5, "nohair": 0.5, "noshadows": 0.5, "flat": 0.5, "coarse": 0.5, "allsteps": 0.5} # Drawn scale.
+const SLOW_TICKS := ["physics/common/slow_frames_ticks_per_second", "physics/common/slow_frames_ticks_per_second.mobile"]
 const LEFT_OUT := {"nowater": "PhysXWaterSurface3D", "nosmoke": "PhysXFlow3D", "nohair": "PhysXHair3D", "noshadows": "Light3D"}
 
 
@@ -58,6 +61,7 @@ class Scales:
 var _name: String = ProjectSettings.get_setting("phone_test/name", "example")
 var _laps := PackedStringArray(["first", "shipped", "pictures", "free"])
 var _lap := 0
+var _slow_ticks := {} # the project's own values
 var _ship: Node3D
 var _stop: Node3D
 var _seen := {}
@@ -251,7 +255,17 @@ func _next_lap() -> void:
 		_rates = get_viewport().vrs_mode
 	_lap += 1
 	if _lap < _laps.size():
-		get_viewport().vrs_mode = Viewport.VRS_DISABLED if _laps[_lap] == "flat" else _rates
+		if _laps[_lap] == "coarse" and get_viewport().vrs_texture == null:
+			var rate := Image.create_empty(16, 16, false, Image.FORMAT_RGBA8)
+			rate.fill(Color8(85, 85, 0)) # 2x2, see Viewport.vrs_texture
+			get_viewport().vrs_texture = ImageTexture.create_from_image(rate)
+			get_viewport().vrs_update_mode = Viewport.VRS_UPDATE_ALWAYS
+		get_viewport().vrs_mode = {"flat": Viewport.VRS_DISABLED, "coarse": Viewport.VRS_TEXTURE}.get(_laps[_lap], _rates)
+		for setting in SLOW_TICKS:
+			if ProjectSettings.has_setting(setting):
+				if not _slow_ticks.has(setting):
+					_slow_ticks[setting] = ProjectSettings.get_setting(setting)
+				ProjectSettings.set_setting(setting, 0 if _laps[_lap] == "allsteps" else _slow_ticks[setting])
 	_skip = 30
 	if _lap == _laps.size():
 		_finish()

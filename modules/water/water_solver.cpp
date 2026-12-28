@@ -47,6 +47,7 @@
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
 #include "core/os/memory.h"
+#include "core/os/os.h"
 #include "servers/display/display_server.h"
 #include "servers/rendering/renderer_rd/effects/visible_draws.h"
 #include "servers/rendering/renderer_viewport.h"
@@ -308,7 +309,10 @@ void WaterSolverGPU::_rt_build_buffers() {
 
 		Vector<Vector<uint8_t>> shore_data;
 		shore_data.push_back(shore_bytes);
-		tex_shore_depth = rd->texture_create(depth_tf, RD::TextureView(), shore_data);
+		RD::TextureFormat shore_tf = depth_tf;
+		shore_tf.width = n * MAX(WaterSolver::get_smooth_grid_factor(n), 1);
+		shore_tf.height = shore_tf.width;
+		tex_shore_depth = rd->texture_create(shore_tf, RD::TextureView(), shore_data);
 
 		// Baked current (face fluxes) for the shallow-water passes, and the live velocity they write.
 		has_base_flux = _init_base_flux.size() == cells * 4;
@@ -904,6 +908,23 @@ void WaterSolverGPU::_rt_depth_bytes(const PackedFloat32Array &p_cell_depth, Vec
 		dw[i] = Math::make_half_float(d);
 		fw[i] = (uint8_t)Math::round(WaterSolver::shallow_fade(d, shallow_fade_depth) * 255.0f);
 		sw[i] = Math::make_half_float(d <= WaterSolver::WALL_DEPTH * 0.5f ? 100.0f : d);
+	}
+	const int factor = WaterSolver::get_smooth_grid_factor(grid_resolution);
+	if (factor > 0) {
+		LocalVector<float> from;
+		from.resize(cells);
+		for (int i = 0; i < cells; i++) {
+			from[i] = Math::half_to_float(sw[i]);
+		}
+		const int fine = cells * factor * factor;
+		LocalVector<float> to;
+		to.resize(fine);
+		WaterSolver::smooth_grid(from.ptr(), grid_resolution, 1, factor, to.ptr());
+		r_shore.resize(fine * sizeof(uint16_t));
+		sw = (uint16_t *)r_shore.ptrw();
+		for (int i = 0; i < fine; i++) {
+			sw[i] = Math::make_half_float(to[i]);
+		}
 	}
 }
 
@@ -2131,20 +2152,24 @@ void WaterSolver::configure(const Settings &p_settings) {
 }
 
 PackedFloat32Array WaterSolver::_pack_spheres() const {
+	int count = 0;
+	for (const SphereSlot &s : sphere_slots) {
+		count += int(s.enabled);
+	}
 	PackedFloat32Array out;
+	out.resize_initialized(count * SPHERE_FLOATS);
+	float *w = out.ptrw();
 	for (const SphereSlot &s : sphere_slots) {
 		if (!s.enabled) {
 			continue;
 		}
-		out.push_back(s.world_pos.x - settings.grid_center.x);
-		out.push_back(s.world_pos.z - settings.grid_center.y);
-		out.push_back(s.radius);
-		out.push_back(s.strength);
+		w[0] = s.world_pos.x - settings.grid_center.x;
+		w[1] = s.world_pos.z - settings.grid_center.y;
+		w[2] = s.radius;
+		w[3] = s.strength;
 		// Second vec4: white water churned in per second (WaterBodyContacts' Froude-gated foam).
-		out.push_back(s.foam);
-		out.push_back(0.0f);
-		out.push_back(0.0f);
-		out.push_back(0.0f);
+		w[4] = s.foam;
+		w += SPHERE_FLOATS;
 	}
 	return out;
 }
@@ -2514,6 +2539,57 @@ void WaterSolver::get_ocean_dz_grid(Vector<float> &r_dz) const {
 	MutexLock lock(gpu->cache_mtx);
 	if (!gpu->ocean_cache.dz_slope.is_empty()) {
 		r_dz = _ocean_column(gpu->ocean_cache.dz(), gpu->ocean_cache.dz_slope.size());
+	}
+}
+
+int WaterSolver::get_smooth_grid_factor(int p_resolution) {
+	static const bool mobile = OS::get_singleton()->get_current_rendering_method() == "mobile";
+	return mobile ? CLAMP(768 / MAX(p_resolution, 1), 1, 3) : 0;
+}
+
+void WaterSolver::smooth_grid(const float *p_from, int p_resolution, int p_channels, int p_factor, float *r_to) {
+	const int n = p_resolution;
+	const int fine = n * p_factor;
+	// The cubic B-spline's four cells and weights for each fine column (and row).
+	struct Tap {
+		int cell[4];
+		float weight[4];
+	};
+	LocalVector<Tap> taps;
+	taps.resize(fine);
+	for (int i = 0; i < fine; i++) {
+		const float at = (i + 0.5f) / p_factor - 0.5f;
+		const int base = (int)Math::floor(at);
+		const float f = at - base;
+		const float weight[4] = { (1.0f - f) * (1.0f - f) * (1.0f - f) / 6.0f, (4.0f - 6.0f * f * f + 3.0f * f * f * f) / 6.0f, (1.0f + 3.0f * f + 3.0f * f * f - 3.0f * f * f * f) / 6.0f, f * f * f / 6.0f };
+		for (int k = 0; k < 4; k++) {
+			taps[i].cell[k] = CLAMP(base - 1 + k, 0, n - 1);
+			taps[i].weight[k] = weight[k];
+		}
+	}
+	const int width = fine * p_channels;
+	LocalVector<float> rows; // along x first
+	rows.resize(n * width);
+	for (int z = 0; z < n; z++) {
+		const float *from = p_from + z * n * p_channels;
+		float *to = rows.ptr() + z * width;
+		for (int x = 0; x < fine; x++) {
+			const Tap &t = taps[x];
+			for (int c = 0; c < p_channels; c++) {
+				*to++ = from[t.cell[0] * p_channels + c] * t.weight[0] + from[t.cell[1] * p_channels + c] * t.weight[1] + from[t.cell[2] * p_channels + c] * t.weight[2] + from[t.cell[3] * p_channels + c] * t.weight[3];
+			}
+		}
+	}
+	for (int z = 0; z < fine; z++) {
+		const Tap &t = taps[z];
+		const float *a = rows.ptr() + t.cell[0] * width;
+		const float *b = rows.ptr() + t.cell[1] * width;
+		const float *c = rows.ptr() + t.cell[2] * width;
+		const float *d = rows.ptr() + t.cell[3] * width;
+		float *to = r_to + z * width;
+		for (int x = 0; x < width; x++) {
+			to[x] = a[x] * t.weight[0] + b[x] * t.weight[1] + c[x] * t.weight[2] + d[x] * t.weight[3];
+		}
 	}
 }
 

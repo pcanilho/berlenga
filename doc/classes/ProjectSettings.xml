@@ -2781,6 +2781,14 @@
 			[b]Note:[/b] Only [member physics/common/max_physics_steps_per_frame] physics ticks may be simulated per rendered frame at most. If more physics ticks have to be simulated per rendered frame to keep up with rendering, the project will appear to slow down (even if [code]delta[/code] is used consistently in physics calculations). Therefore, it is recommended to also increase [member physics/common/max_physics_steps_per_frame] if increasing [member physics/common/physics_ticks_per_second] significantly above its default value.
 			[b]Note:[/b] Consider enabling [url=$DOCS_URL/tutorials/physics/interpolation/index.html]physics interpolation[/url] if you change [member physics/common/physics_ticks_per_second] to a value that is not a multiple of [code]60[/code]. Using physics interpolation will avoid jittering when the monitor refresh rate and physics update rate don't exactly match.
 		</member>
+		<member name="physics/common/slow_frames_ticks_per_second" type="int" setter="" getter="" default="0">
+			Physics ticks per second while frames are slow. A slow frame has to simulate several ticks, which makes it slower still, and shows only the last. If this is above [code]0[/code] and below [member physics/common/physics_ticks_per_second], [member Engine.physics_ticks_per_second] drops to it once frames have been slow for a second, and comes back once they have been fast for two. With [member physics/common/physics_interpolation] on, slow is under 70% of the project's tick rate in frames per second (42 at 60 ticks) and fast is over 85%. With it off, slow is under 90% of this value, so that every frame still has a tick.
+			The most time one frame may simulate stays the same: [member physics/common/max_physics_steps_per_frame] at the project's own rate.
+			If [code]0[/code], the tick rate never changes. Use this if the game needs a fixed tick rate, for example for networking.
+		</member>
+		<member name="physics/common/slow_frames_ticks_per_second.mobile" type="int" setter="" getter="" default="30">
+			Mobile override for [member physics/common/slow_frames_ticks_per_second].
+		</member>
 		<member name="physics/jolt_physics_3d/collisions/active_edge_threshold" type="float" setter="" getter="" default="0.87266463">
 			The maximum angle, in radians, between two adjacent triangles in a [ConcavePolygonShape3D] or [HeightMapShape3D] for which the edge between those triangles is considered inactive.
 			Collisions against an inactive edge will have its normal overridden to instead be the surface normal of the triangle. This can help alleviate ghost collisions.
@@ -2933,7 +2941,7 @@
 			If [code]true[/code], a [PhysXWaterSurface3D] that no view sees, nothing outside reads (a floating body, [method PhysXWaterSurface3D.sample_height]) and nothing has stirred lately takes one full step in eight. A view that does see it gets the waves of the frame it draws. Forward+ only, with [constant PhysXWaterSurface3D.STEP_MODE_PER_FRAME]. If [code]false[/code], the water steps every frame. Takes effect on the next frame.
 		</member>
 		<member name="physics/physx_3d/water/settled_uniforms" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], a [PhysXWaterSurface3D] whose shader settings have kept still for a few seconds gets a second shader, compiled in the background, with those settings as constants. The picture is the same, and a phone's GPU no longer pays for features the scene doesn't use. A setting that changes later puts the first shader back on the next frame.
+			If [code]true[/code], a [PhysXWaterSurface3D] is drawn with a shader that holds its settings as constants. The picture is the same, a phone's GPU no longer pays for features the scene doesn't use, and the shader is much shorter to compile. The first change of a setting while the game runs shows once a shader without that constant is compiled in the background, every later change of it at once.
 		</member>
 		<member name="physics/physx_3d/water/settled_uniforms.mobile" type="bool" setter="" getter="" default="true">
 			Mobile override for [member physics/physx_3d/water/settled_uniforms].

@@ -51,6 +51,7 @@ void GodotPhysXProjectSettings::register_settings() {
 	// Limits on every PhysXFlow3D grid (0: none). Phones: sized by memory traffic (docs/ideas/physx-mobile.md, "Phone sizes").
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/max_blocks_limit", PROPERTY_HINT_RANGE, "0,16384,1,or_greater"), 0);
 	GLOBAL_DEF("physics/physx_3d/flow/max_blocks_limit.mobile", 64);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/mobile_resolution_divisor", PROPERTY_HINT_RANGE, "1,4,1"), 2);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/physx_3d/flow/max_steps_per_second", PROPERTY_HINT_RANGE, "0,120,1"), 0);
 	GLOBAL_DEF("physics/physx_3d/flow/max_steps_per_second.mobile", 30);
 	// What moves the smoke: Flow's grid, or puffs on the CPU (docs/ideas/flow-stand-in-smoke.md).

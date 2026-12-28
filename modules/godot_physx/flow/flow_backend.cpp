@@ -358,6 +358,45 @@ bool grid_prepare_rd(Grid *p_grid, ScatterSource *r_source) {
 	return r_source->valid;
 }
 
+bool grid_light_rd(Grid *p_grid, ScatterSource *r_source, bool p_offscreen) {
+	std::unique_lock<std::mutex> lock(device_mutex, std::try_to_lock);
+	if (!lock.owns_lock() || p_grid == nullptr || p_grid->rd_context == nullptr || r_source == nullptr) {
+		return false;
+	}
+	const bool self_shadow = p_grid->offscreen.shadow.enabled == NV_FLOW_TRUE;
+	if (p_offscreen && self_shadow) {
+		NvFlowGridParamsInterface &params_if = p_grid->loader->gridParamsInterface;
+		NvFlowGridParamsSnapshot *params_snapshot = params_if.getParamsSnapshot(p_grid->params, p_grid->last_time, 0llu);
+		NvFlowGridParamsDesc desc = {};
+		if (!params_if.mapParamsDesc(p_grid->params, params_snapshot, &desc)) {
+			return false;
+		}
+		p_grid->loader->gridInterface.offscreen(p_grid->context, p_grid->grid, &desc);
+		params_if.unmapParamsDesc(p_grid->params, params_snapshot);
+	}
+	fill_source(p_grid, r_source);
+	r_source->self_shadow = self_shadow;
+	r_source->self_shadow_least = p_grid->offscreen.shadow.minIntensity;
+	r_source->self_shadow_share = p_grid->offscreen.shadow.attenuation / MAX(p_grid->render.rayMarch.attenuation, 1e-6f);
+	const NvFlowShadowParams &shadow = p_grid->offscreen.shadow;
+	float cell = r_source->block_size_world[0] / float(r_source->level[0] + 1u);
+	for (int a = 1; a < 3; a++) {
+		cell = MIN(cell, r_source->block_size_world[a] / float(r_source->level[a] + 1u));
+	}
+	const float step = shadow.stepSizeScale * cell / UNITS_PER_METER;
+	r_source->self_shadow_from = shadow.stepOffsetScale * step;
+	r_source->self_shadow_to = r_source->self_shadow_from + float(shadow.numSteps) * step;
+	r_source->temperature_range = shadow.colormapXMax;
+	for (int i = 0; i < Settings::COLORMAP_POINTS; i++) {
+		const NvFlowFloat4 &c = p_grid->colormap_rgba[i];
+		r_source->ramp[i][0] = c.x;
+		r_source->ramp[i][1] = c.y;
+		r_source->ramp[i][2] = c.z;
+		r_source->own_colour = r_source->own_colour || c.x > 0.0f || c.y > 0.0f || c.z > 0.0f;
+	}
+	return r_source->valid;
+}
+
 void grid_render_rd_finish(Grid *p_grid) {
 	std::lock_guard<std::mutex> lock(device_mutex);
 	if (p_grid != nullptr && p_grid->rd_context != nullptr) {
@@ -384,6 +423,35 @@ bool grid_block_bounds(Grid *p_grid, float r_min[3], float r_max[3]) {
 	r_max[1] = layer.worldMax.y * inv;
 	r_max[2] = layer.worldMax.z * inv;
 	return r_max[0] > r_min[0] && r_max[1] > r_min[1] && r_max[2] > r_min[2];
+}
+
+uint32_t grid_blocks(Grid *p_grid, float *r_corners, uint32_t p_max, float r_size[3]) {
+	if (p_grid == nullptr || p_grid->grid == nullptr) {
+		return 0;
+	}
+	NvFlowGridRenderData data = {};
+	p_grid->loader->gridInterface.getRenderData(p_grid->context, p_grid->grid, &data);
+	const NvFlowSparseParams &sp = data.sparseParams;
+	if (sp.layerCount == 0 || sp.locations == nullptr) {
+		return 0;
+	}
+	const NvFlowSparseLayerParams &layer = sp.layers[0];
+	const float inv = 1.0f / UNITS_PER_METER;
+	r_size[0] = layer.blockSizeWorld.x * inv;
+	r_size[1] = layer.blockSizeWorld.y * inv;
+	r_size[2] = layer.blockSizeWorld.z * inv;
+	uint32_t count = 0;
+	for (NvFlowUint64 i = 0; i < sp.locationCount && count < p_max; i++) {
+		const NvFlowInt4 &at = sp.locations[i];
+		if (at.w != layer.layerAndLevel) {
+			continue;
+		}
+		r_corners[count * 3 + 0] = (float)at.x * r_size[0];
+		r_corners[count * 3 + 1] = (float)at.y * r_size[1];
+		r_corners[count * 3 + 2] = (float)at.z * r_size[2];
+		count++;
+	}
+	return count;
 }
 
 uint32_t grid_active_blocks(Grid *p_grid) {

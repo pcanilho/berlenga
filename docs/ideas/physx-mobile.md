@@ -228,6 +228,70 @@ grid's memory (69 MB down to 31 MB at 64 blocks); the picture is the same (at mo
 
 Considered and left out: Flow's 8-bit field formats. They hold 0 to 1, and our emitters put in smoke up to 20.
 
+### Drawing the gas (27 Dec)
+
+Measured on a Galaxy S25 at 1170 x 540: 20 to 22 ms where two smoke plumes stand close by, 8 to 11 ms with one, and about
+four times that at 2340 x 1080. So the cost is per pixel. Flow marches a ray for every pixel of the view, gas or not, with
+five depth reads each, and the Mobile renderer added a full precision copy of the frame before it and a full-screen draw
+after it.
+
+Now, on the Mobile renderer:
+
+- The gas is drawn at half the frame's resolution (`physics/physx_3d/flow/mobile_resolution_divisor`), light scattering
+  included, onto its own small texture: light added, and share of the frame let through.
+- Only the part of the view that the gas's blocks cover is drawn (each block projected and cut at the camera: one box
+  round them all held most of the view), through a projection onto that part, in steps of 16 texels so that textures are
+  seldom made anew.
+- Each low resolution texel takes the nearest or the farthest depth of the pixels it stands for, in a checkerboard, so both
+  sides of an edge have a texel nearby.
+- One draw blends it into the frame with the GPU's blend unit, over that part alone. A pixel takes the texels at its own
+  depth (joint bilateral upsampling), or else the one nearest to it in depth. The frame is no longer copied out and back.
+
+Cloud software GPU, half scale of 2340 x 1080, gas passes together: 364 to 108 ms at two plumes, 168 to 38 ms at a fire.
+The pictures differ by 50 dB, the largest differences being single pixels at a sail's lower edge. What is left is Flow's
+march (half), the scattering march (a quarter), Flow's own shading of the blocks and the blend.
+
+Sources: Cantlay, "High-Speed, Off-Screen Particles", GPU Gems 3, 2007; Kopf et al., "Joint Bilateral Upsampling", SIGGRAPH
+2007; Jansen and Bavoil, "Fast Rendering of Opacity-Mapped Particles", 2011 (nearest depth). Newest found: Mueller,
+"Smolder", SIGGRAPH 2026 (007 First Light) tried half and quarter resolution on consoles and went back to the full one, as
+its upsampling looked poor close to the camera; it says the cost follows the number of pixels. A phone can't pay that.
+Arm's clustered fog sample draws at a quarter of the resolution each way.
+
+**One march (27 Dec).** The half resolution gas took two marches with the same samples: Flow's for its own colour and
+opacity, then the scattering pass for the light, blended over frames and upsampled onto the first. Now one march
+(`FlowScatterRD::run()` with `p_draw`) does all of it, straight into the gas's texture:
+
+- **Colour**: the temperature ramp, dimmed by the gas toward the sun over the stretch Flow's self-shadow counts (from one
+  step on, `shadow_steps` steps), taken from the sun's shadow map. So Flow's march toward the sun from every cell isn't run
+  either, except where no sun map is known.
+- **Light** worked out once a frame on a 3D grid over the gas, which every step then reads (an in-scattering lighting cache,
+  as Unreal's heterogeneous volumes keep; Nubis Cubed's light voxel grid). A voxel is one of the gas's cells, or two or
+  four each way where that takes more than 262,144 of them, and only those within reach of gas are lit. Two values a voxel,
+  for a view that is blocked and one that is open, both as logarithms: light fades exponentially, and the mean of a sunlit
+  voxel and the dark one behind it put a grey haze over the fire.
+- **Empty air** skipped by a distance map: per brick of 4 cells of the density atlas, how many bricks away the nearest gas
+  is, up to 4 (Chebyshev distance, one pass an axis). Only 9% of the pixels drawn at the two plumes held gas, and the steps
+  through empty blocks cost more than those in it. Kept until the gas steps; with several gases in view it is made for
+  each.
+- White noise and steps of 0.75 cells, as in Flow's march: gradient noise showed as a weave in the fire.
+
+| Cloud software GPU, same views | Two marches | One |
+| --- | --- | --- |
+| Two smoke plumes | 108 ms | 48 ms |
+| Fire on a tower | 38 ms | 10 ms |
+
+Against the exact picture (full resolution, scattering at full resolution, nothing blended over frames) the plumes are 48 dB
+away and the fire 44 dB, mostly softer grain and an edge a few percent darker. The two-pass picture with its blending over
+frames, the default elsewhere, is 44 dB from that exact picture at the plumes: the light at their sunlit edge lags. Not timed on
+a phone yet; there the light was most of the cost (Galaxy S25, two plumes: about 16 of 17 ms, fitted to four laps at two
+resolutions), so the grid should save more than here. The profile lists the parts: "Gas light maps", "Gas light grid", "Gas march".
+
+Sources: Deakin and Knoll, "Accelerated Volume Rendering with Chebyshev Distance Maps", SIGGRAPH Asia 2019; lighting at a
+lower rate than density where it shows less: Mueller, "Smolder", SIGGRAPH 2026; the light grid: Schneider, "Nubis Cubed",
+SIGGRAPH Advances 2023, and Unreal's [heterogeneous volumes](https://dev.epicgames.com/documentation/en-us/unreal-engine/heterogeneous-volumes-in-unreal-engine).
+
+With `heat_shimmer` on, the gas is still drawn at the frame's resolution: hot air bends all of what is behind it.
+
 ## Phone worker threads (22 Dec)
 
 A PhysX step ends when its last task does, so workers on slow cores stretch it. Unity's Android player classifies a
@@ -239,6 +303,29 @@ and Google's guidance for games is not to pin threads to cores
 `hw.perflevel0.logicalcpu`), sets no affinity, and the server then uses fast cores less one, 2 to 4 workers
 (`simulation/cpu_worker_threads` still overrides). A 1 + 3 + 4 core Android phone gets 3, a 2 + 6 one (all within 2x)
 4, a 2 + 4 iPhone 2. Desktop is unchanged. To confirm with device timings.
+
+## Fewer steps while frames are slow (27 Dec)
+
+**Problem.** A Galaxy A35 drew the ship demo at 4 to 6 frames a second (27 Dec). At 60 physics steps a second each frame
+then ran the most it may, eight steps, 55 to 80 ms of the main thread, and showed the last. A Galaxy S25 at 23 to 48 frames
+ran two.
+
+**What others do.** Fiedler, [Fix Your Timestep](https://gafferongames.com/post/fix_your_timestep/) (2004), names the
+spiral: steps that cost more than the time they simulate make the next frame need more of them. Godot caps the steps of a
+frame, so the game slows down instead. Its documentation points to a lower tick rate with interpolation for weak devices,
+but fixed for a whole game. Macklin et al., Small Steps in Physics Simulation (SCA 2019), split a step into substeps with
+one collision pass: accuracy comes from the substeps, which cloth and PhysX's TGS solver keep here at a longer step.
+
+**Built** (`core/config/slow_frame_ticks.h`, `physics/common/slow_frames_ticks_per_second`, 30 on phones, 0 = off elsewhere).
+The rate drops once frames have been slow for a second and comes back after two fast ones. If it came back too early it
+stays down for twice as long the next time, up to 32 s. One frame may still simulate as much time as before, in half the steps.
+
+**Checked in the cloud** (ship demo, 1 min 40 s of its lap at 60 and at 30 steps a second): no body flew off and no cloth
+burst. What floats, falls and tears does so in both; loose cargo and the boom's links end up in other places, and move slower
+at 30. With frames slow enough for eight steps, physics took 8.1 ms a frame in place of 14.5. Not timed on a phone yet.
+
+**Limit.** A jump's height and damping change a little with the step, as with any change of the tick rate. A game that needs
+one rate (networking, replays) sets 0.
 
 ## What it would cost
 
