@@ -209,6 +209,8 @@ def run_capture(args):
 		name, _, value = text.partition("=")
 		settings[name] = json.loads(value)
 	override = os.path.join(view["folder"], "override.cfg")
+	if not settings: # An override.cfg of the project's own may stay.
+		return captures(args, view, ngfx, frames, settings)
 	write_override(override, settings)
 	try:
 		return captures(args, view, ngfx, frames, settings)
@@ -370,34 +372,38 @@ class Mcp:
 def shader_samples(mcp, trace, out):
 	"""Writes shader_pipelines.csv and hotspots.csv of one capture and prints the start of the first."""
 	where = {"trace_id": mcp.call("gpu_trace.open_trace", path=os.path.abspath(trace))["trace_id"], "device_index": 0}
-	try:
-		def catalog(query):
-			return mcp.call("gpu_trace.get_shader_catalog", query=query, limit=10000, **where)["records"]
 
-		def profile(**query):
-			return mcp.call("gpu_trace.get_shader_profile", **query, **where)
+	def catalog(query):
+		return mcp.call("gpu_trace.get_shader_catalog", query=query, limit=10000, **where)["records"]
 
-		reasons = {r.get("type_index", i): r["name"] for i, r in enumerate(catalog("stall_reason_types"))}
+	def profile(**query):
+		return mcp.call("gpu_trace.get_shader_profile", **query, **where)
 
-		def samples(performance):
-			top = sorted(performance.get("stall_reasons") or [], key=lambda r: -r["percent_of_scope"])[:4]
-			return [performance.get("sample_count", 0), round(performance.get("percent_of_total") or 0.0, 3), "; ".join("%s %.0f%%" % (reasons.get(r["type_index"], "?"), r["percent_of_scope"]) for r in top)]
+	reasons = {r.get("type_index", i): r["name"] for i, r in enumerate(catalog("stall_reason_types"))}
 
-		shaders = {r["shader_index"]: [r["shader_index"], r["name"], r["type"], r["main_filename"]] for r in catalog("shaders")}
-		lines = [shaders[i] + samples(profile(query="performance", kind="shader", shader_index=i)["performance"]) for i in shaders]
-		lines.append(["", "(unattributed)", "", ""] + samples(profile(query="performance", kind="unattributed")["performance"]))
-		lines.sort(key=lambda line: -line[4])
-		with open(os.path.join(out, "shader_pipelines.csv"), "w", newline="", encoding="utf-8") as f:
-			csv.writer(f).writerows([["shader_index", "shader", "stage", "file", "samples", "percent_of_frame", "waits"]] + lines)
-		with open(os.path.join(out, "hotspots.csv"), "w", newline="", encoding="utf-8") as f:
-			writer = csv.writer(f)
-			writer.writerow(["shader_index", "shader", "stage", "file", "function", "line", "source", "samples", "percent_of_frame", "waits"])
-			for r in profile(query="hotspots_global", limit=500, include_source_line_text=True)["records"]:
+	def samples(performance):
+		top = sorted(performance.get("stall_reasons") or [], key=lambda r: -r["percent_of_scope"])[:4]
+		return [performance.get("sample_count", 0), round(performance.get("percent_of_total") or 0.0, 3), "; ".join("%s %.0f%%" % (reasons.get(r["type_index"], "?"), r["percent_of_scope"]) for r in top)]
+
+	shaders = {r["shader_index"]: [r["shader_index"], r["name"], r["type"], r["main_filename"]] for r in catalog("shaders")}
+	lines = [shaders[i] + samples(profile(query="performance", kind="shader", shader_index=i)["performance"]) for i in shaders]
+	lines.append(["", "(unattributed)", "", ""] + samples(profile(query="performance", kind="unattributed")["performance"]))
+	lines.sort(key=lambda line: -line[4])
+	with open(os.path.join(out, "shader_pipelines.csv"), "w", newline="", encoding="utf-8") as f:
+		csv.writer(f).writerows([["shader_index", "shader", "stage", "file", "samples", "percent_of_frame", "waits"]] + lines)
+	# The frame's hottest lines, then those of the busiest shaders with source, one by one: a frame's list is shared by all its passes.
+	lists = [("frame", profile(query="hotspots_global", limit=500, include_source_line_text=True)["records"])]
+	for line in [line for line in lines if line[3] and line[4]][:6]:
+		lists.append(("shader %d" % line[0], profile(query="hotspots_shader", shader_index=line[0], limit=200, include_source_line_text=True)["records"]))
+	with open(os.path.join(out, "hotspots.csv"), "w", newline="", encoding="utf-8") as f:
+		writer = csv.writer(f)
+		writer.writerow(["list", "shader_index", "shader", "stage", "file", "function", "line", "source", "samples", "percent_of_frame", "waits"])
+		for name, records in lists:
+			for r in records:
 				place = r.get("source_location") or {}
-				writer.writerow(shaders.get(r["shader_index"], [r["shader_index"], "?", "?", "?"]) + ["; ".join(scope["name"] for scope in r.get("function_scopes") or []),
+				index = r.get("shader_index", int(name.split()[1]) if name != "frame" else "")
+				writer.writerow([name] + shaders.get(index, [index, "?", "?", "?"]) + ["; ".join(scope["name"] for scope in r.get("function_scopes") or []),
 						place.get("line_number") or place.get("line"), (r.get("source_line_text") or "").strip()[:160]] + samples(r["performance"]))
-	finally:
-		mcp.call("gpu_trace.close_trace", trace_id=where["trace_id"])
 	print("\n## %s\n%8s  %-44s %s" % (out, "% frame", "shader", "waits"))
 	for line in lines[:12]:
 		print("%8.2f  %-44s %s" % (line[5], " ".join(str(part) for part in line[1:4] if part)[:44], line[6]))
@@ -408,21 +414,26 @@ def run_shaders(args):
 	if not os.path.isfile(mcp_exe):
 		sys.exit("NSIGHT: not there: %s" % (mcp_exe or "ngfx-mcp.exe (--ngfx-mcp)"))
 	traces = sorted(glob.glob(os.path.join(args.root, "**", "*.ngfx-gputrace"), recursive=True))
-	failed = 0
+	failed = read_out = 0
 	with open(os.path.join(args.root, "ngfx-mcp.log"), "wb") as log:
 		for trace in traces:
+			info = "".join(read(p) for p in glob.glob(os.path.join(glob.escape(os.path.dirname(trace)), "**", "REPRO_INFO.xls"), recursive=True))
+			if info and not re.search(r"Real-Time Shader Profiler\s+Enabled", info):
+				print("\n## %s\nskipped: taken without the shader profiler" % trace)
+				continue
 			mcp = Mcp([mcp_exe, "--transport", "stdio", "--profile", "native", "--tool-discovery", "flat-compact", "--log-level", "warning"], log)
 			try:
 				mcp.request("server/discover", {})
 				shader_samples(mcp, trace, os.path.dirname(trace))
-			except (RuntimeError, OSError, KeyError) as error:
+				read_out += 1
+			except (RuntimeError, OSError, LookupError, TypeError, ValueError) as error:
 				failed += 1
 				print("\n## %s\nno shader samples: %s: %s" % (trace, type(error).__name__, error))
 			finally:
 				mcp.process.kill()
 				mcp.process.wait()
-	print("\n%d captures, %d without shader samples" % (len(traces), failed))
-	return 1 if failed or not traces else 0
+	print("\n%d captures read, %d failed, %d skipped" % (read_out, failed, len(traces) - read_out - failed))
+	return 1 if failed or not read_out else 0
 
 
 def main():

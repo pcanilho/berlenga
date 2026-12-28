@@ -143,9 +143,9 @@ The other views the same day:
 | File | Holds |
 | --- | --- |
 | `shader_pipelines.csv` | Every shader with its share of the frame's samples and its four largest waits |
-| `hotspots.csv` | The source lines with the most samples, with file, function and line |
+| `hotspots.csv` | The source lines with the most samples, with file, function and line: first the frame's (`frame`), then those of each of the six busiest shaders (`shader N`). Nsight gives at most 40 lines a list, whatever is asked for |
 
-Shares are percent of the whole frame's samples, not of one pass. Shaders carry no names of ours, only a hash as file name; the functions in `hotspots.csv` tell which one it is.
+Captures taken without the shader profiler (`units`, `draws`) are skipped. Shares are percent of the whole frame's samples, not of one pass. Shaders carry no names of ours, only a hash as file name; the functions in `hotspots.csv` tell which one it is.
 
 **The path tracer's own shaders are missing.** On 28 December 87% of the floor's samples and 80% of the slope's were "(unattributed)", and no ray generation, hit or miss shader was in the list at all, only
 NVIDIA's own ray tracing parts. The waits of that rest are the trace's (72% no instruction), but nothing names their shader. A likely cause, not tested: we compile every ray tracing shader into a pipeline
@@ -159,7 +159,7 @@ If the ray generation shader is listed then, its share against the rest says whe
 
 How the script reads a capture, for whoever extends it: `ngfx-mcp.exe` lies beside `ngfx.exe` (2026.4, an alpha). It answers JSON lines on its standard streams with `--transport stdio --profile native`, protocol 2026-07-28.
 There is no `initialize`; it starts with `server/discover`, and every request carries protocol version, client info and capabilities in `params._meta`, or it says "Invalid request metadata". The tools used are
-`gpu_trace.open_trace`, `gpu_trace.get_shader_catalog`, `gpu_trace.get_shader_profile` and `gpu_trace.close_trace`.
+`gpu_trace.open_trace`, `gpu_trace.get_shader_catalog` and `gpu_trace.get_shader_profile`.
 
 Still only in Nsight's window: **Ray Tracing Live State**, what is kept across each trace call in bytes, and **Top-Down Calls**, the samples by function
 ([NVIDIA's description](https://docs.nvidia.com/nsight-graphics/UserGuide/shader-profiler.html)). Open the `.ngfx-gputrace` there and select the pass on the timeline first. No export is documented: take a screenshot.
