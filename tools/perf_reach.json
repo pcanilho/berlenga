@@ -487,6 +487,12 @@
 	"rendering/pathtracing/caustics_by_need": {
 		"uncounted": "decided per photon in the shader: BERLENGA_PT_LEAF_COUNT prints RT_SUN_PHOTON_COUNT"
 	},
+	"rendering/pathtracing/caustics_lookup_by_tile": {
+		"uncounted": "RT_CAUSTICS_LOOKUP_COUNT (BERLENGA_PT_LEAF_COUNT=N): the lookups, and those that a tile's bit ended"
+	},
+	"rendering/pathtracing/caustics_own_pass": {
+		"uncounted": "PT Caustic Photons in the GPU profile is that pass; RT_SUN_PHOTON_COUNT (BERLENGA_PT_LEAF_COUNT=N) its rays"
+	},
 	"rendering/pathtracing/cheap_camera_hits": {
 		"valley_pt": {
 			"rt_materials_cheap": 1
