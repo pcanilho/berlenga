@@ -21131,10 +21131,12 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		}
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DLSS_RR_CURVED_MIRRORS] = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/curved_mirror_motion") ? 1.0f : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SHADOW_ROULETTE] = CLAMP(GLOBAL_GET_CACHED(float, "rendering/pathtracing/shadow_transmittance_roulette"), 0.0f, 1.0f);
-		// Only for a denoiser that gathers light over frames: a picture without one would keep the noise.
-		// BERLENGA_PT_BOUNCE_RATE_ALWAYS=1 (environment, read at startup), for tests on GPUs without one: at every denoiser.
+		// Only where Ray Reconstruction runs this frame, which gathers light over frames: a picture without it would keep the
+		// noise. The flag says so, not the Environment's denoiser: without DLSS scaling the frame is traced with none. A still
+		// of many samples a pixel asks for its quality in one frame and lights them all.
+		// BERLENGA_PT_BOUNCE_RATE_ALWAYS=1 (environment, read at startup), for tests on GPUs without it: in every frame.
 		static const bool bounce_rate_always = OS::get_singleton()->get_environment("BERLENGA_PT_BOUNCE_RATE_ALWAYS") == "1";
-		const bool bounce_rate_applies = bounce_rate_always || (p_render_data && SceneShaderRaytracing::get_effective_denoiser(p_render_data->environment) == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION);
+		const bool bounce_rate_applies = bounce_rate_always || ((p_rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) && rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SAMPLE_COUNT] <= 4.0f);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_BOUNCE_RATE] = bounce_rate_applies ? CLAMP(Math::round(GLOBAL_GET_CACHED(float, "rendering/pathtracing/bounce_ray_rate") * 64.0f), 8.0f, 64.0f) / 64.0f : 1.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_OMM_SHADOW_FOOTPRINT] = MAX(GLOBAL_GET_CACHED(float, "rendering/pathtracing/opacity_micromap_2state_shadow_footprint"), 0.0f);
 		// Thin casters flagged opaque at start-up stay so: a share of 0 would then black out the light through them.

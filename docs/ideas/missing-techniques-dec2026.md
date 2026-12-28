@@ -40,8 +40,9 @@ Ray Reconstruction takes no sparse input. NVIDIA names it a first step towards a
 Warfare 4 (SIGGRAPH 2026) picks the rate per pixel with a denoiser of its own, and "Forget Superresolution, Sample
 Adaptively" (2026) finds a learnt choice of pixels at 1/4 sample better than a uniform one.
 
-**Here.** 0.5 by default since 28 Dec, with Ray Reconstruction only: without a denoiser every sample lights what it hits
-(`BERLENGA_PT_BOUNCE_RATE_ALWAYS=1` lifts that for tests).
+**Here.** 0.5 by default since 28 Dec, only in frames Ray Reconstruction runs in (the viewport scales with DLSS) and at
+up to 4 samples a pixel. A frame traced without it keeps every sample's light, whatever denoiser the Environment asks
+for, and so does a still of many samples (`BERLENGA_PT_BOUNCE_RATE_ALWAYS=1` lifts both for tests).
 
 - The camera's hit, its guides and its own sun, sky and lamp light stay at every pixel. That differs from RTXPT, which
   thins those too: sun shadow edges among blades are the detail most easily lost, and bounces are the larger part.
