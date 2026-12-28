@@ -5647,7 +5647,7 @@ float GrassField3D::_shell_column(int p_x, int p_z, float p_cell, const PlantSpe
 // The shell's shader: the far shell's (cull disabled, rising in and sinking out over its bands) or, for p_ray, the
 // blade tiles' path tracing stand-ins' (_attach_ray_shell(): only their outer faces, so a ray leaving a blade inside
 // the sward passes out through the top).
-String GrassField3D::_shell_shader_code(bool p_ray) const {
+String GrassField3D::_shell_shader_code(bool p_ray, bool p_cuts) const {
 	String code = p_ray ? "shader_type spatial;\nrender_mode cull_back;\n\n" : "shader_type spatial;\nrender_mode cull_disabled;\n\n";
 	code += "// GrassField3D far shell (docs/ideas/grass.md, \"Far grass\"): the sward as voxel columns on the ground.\n";
 	code += "uniform float sward_height = 0.3; // The blades' mean height (m) this season: how thin snow covers the sward.\n";
@@ -5675,9 +5675,9 @@ void vertex() {
 	v_wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 void fragment() {
-	// The far ground's colour here (the blades seen from afar, with their patches and the sun's lobes), darker down
-	// the columns' sides into the sward.
-	// Drylands: no sward on the bare soil between the clumps (WorldContracts::bare_patch, as the blades).
+)";
+	if (p_cuts) {
+		code += R"(	// Drylands: no sward on the bare soil between the clumps (WorldContracts::bare_patch, as the blades).
 	if (climate_bare) {
 		// The patches filtered over the pixel's footprint as the terrain draws them (its tm_fp0): far off, where a pixel
 		// spans several patches, the ground there shows their mean share and the shell covers it; cut sharp at every
@@ -5698,6 +5698,10 @@ void fragment() {
 			}
 		}
 	}
+)";
+	}
+	code += R"(	// The far ground's colour here (the blades seen from afar, with their patches and the sun's lobes), darker down
+	// the columns' sides into the sward.
 	ALBEDO = grass_ground(v_wp, vec3(0.2, 0.16, 0.1)) * COLOR.r;
 	ROUGHNESS = 0.95;
 	// Snow on the sward: its covered share whitens the columns (the snow's albedo, the blades' tips the rest).
@@ -5713,15 +5717,41 @@ void fragment() {
 	return add_camera_cutout(code);
 }
 
+Ref<Shader> GrassField3D::_shell_shader(bool p_ray, bool p_cuts) {
+	Ref<Shader> &sh = shell_shaders[p_ray][p_cuts];
+	if (sh.is_null()) {
+		sh.instantiate();
+		sh->set_code(_shell_shader_code(p_ray, p_cuts));
+	}
+	return sh;
+}
+
+// The shells' shaders with or without the cut for bare ground, as the weather's climate, the frost map and the ground's
+// height allow now. The cut comes back at once and leaves only after 120 updates without need, so a climate that is
+// still being set up or a frost map at the edge of its reach does not swap shaders back and forth.
+void GrassField3D::_update_shell_cuts() {
+	if (shell_material.is_null()) {
+		return;
+	}
+	const bool need = climate_bare && WorldContracts::ground_can_be_bare(shell_top);
+	shell_whole_updates = need ? 0 : MIN(shell_whole_updates + 1, 120);
+	if (need == shell_cuts || (!need && shell_whole_updates < 120)) {
+		return;
+	}
+	shell_cuts = need;
+	shell_material->set_shader(_shell_shader(false, need));
+	ray_shell_material->set_shader(_shell_shader(true, need));
+}
+
 void GrassField3D::_ensure_shell_materials() {
 	for (int k = 0; k < 2; k++) {
 		Ref<ShaderMaterial> &m = k == 0 ? shell_material : ray_shell_material;
 		if (m.is_null()) {
-			Ref<Shader> sh;
-			sh.instantiate();
-			sh->set_code(_shell_shader_code(k == 1));
+			if (k == 0 || shell_material.is_null()) {
+				shell_cuts = climate_bare && WorldContracts::ground_can_be_bare(shell_top);
+			}
 			m.instantiate();
-			m->set_shader(sh);
+			m->set_shader(_shell_shader(k == 1, shell_cuts));
 			m->set_shader_parameter("climate_bare", climate_bare);
 			// The stand-ins stand at full height everywhere: no bands.
 			m->set_shader_parameter("shell_band", Vector4());
@@ -6300,6 +6330,8 @@ Ref<ArrayMesh> GrassField3D::_shell_mesh(const Vector2i &p_key, float p_tile, in
 	mesh.instantiate();
 	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
 	mesh->surface_set_material(0, p_ray ? ray_shell_material : shell_material);
+	const AABB reach = get_global_transform().xform(mesh->get_aabb());
+	shell_top = MAX(shell_top, float(reach.position.y + reach.size.y));
 	r_columns = columns;
 	return mesh;
 }
@@ -10128,6 +10160,7 @@ void GrassField3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			_follow_blade_shadows();
+			_update_shell_cuts();
 			_follow_quality_density();
 			if (Engine::get_singleton()->is_editor_hint()) {
 				// Editor preview: the blades round the editor's view, in the season's look; no trampling, lodging,

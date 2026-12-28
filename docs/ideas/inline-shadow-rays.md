@@ -538,6 +538,10 @@ Built (`rendering/pathtracing/inline_shadow_rays_auto_thin_casters`, on, read ev
     where the texture has strong contrast (a checker of two saturated colours: 1.5 %);
   - brighter ones than a quarter of the light, pale leaves of trees (beech, bright autumn crowns) among them, that
     thin-shadow-casters.md left out because a small share of filtering rays made them noisy, which no longer applies.
+- GrassField3D's simple sward (the far shell and the stand-ins rays meet for far blades) was a cut-out everywhere, for the
+  bare patches of dry or frozen ground, and that alone kept the bamboo meadow traced after all 208 leaves told their light. Its
+  shader has the cut now only where ground can be bare (`WorldContracts::ground_can_be_bare()`: the climate's rain, July at the
+  sward's highest point, a frost map shown). Elsewhere the bare share is exactly 0, so the picture is the same.
 - Still asking their shader: cut-out leaves, water spray, and a BaseMaterial3D with a backlight texture (the simple crowns of
   far trees, climbers' leaves).
 

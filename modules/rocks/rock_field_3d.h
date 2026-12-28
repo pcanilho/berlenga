@@ -1345,6 +1345,7 @@ public:
 	Vector2 contract_recess_at(const Vector3 &p_position) const override;
 	// WorldGround.frost_sorted_at: x the sorting's gate, y the stone share. Thread-safe.
 	Vector2 contract_frost_sorted_at(const Vector3 &p_position) const override;
+	bool contract_frost_map_shown() const override { return frost_map_published; }
 	Vector4 contract_recess_vector_at(const Vector3 &p_position) const override;
 	Vector2 _recess_query(const Vector3 &p_position, Vector3 *r_out) const;
 	void contract_recess_points(const Vector3 *p_points, int p_count, Vector2 *r_recess) const override;
