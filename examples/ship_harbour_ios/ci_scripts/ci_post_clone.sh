@@ -70,6 +70,10 @@ mkdir "$work/out"
 # The first run makes the class names known. The editor may report faults in it that the second run doesn't have.
 "$editor" --headless --path "$work/demo" --import > "$work/import.log" 2>&1 || true
 "$editor" --headless --path "$work/demo" --export-release iOS "$work/out/$name.ipa" > "$work/export.log" 2>&1 || true
+# An editor without a window can't make the phone's shaders. PCK takes a packed demo that already holds them (README.md).
+if [ -n "${PCK:-}" ]; then
+	cp "$PCK" "$work/out/$name.pck"
+fi
 
 for made in "$name.pck" "$name.xcframework" MoltenVK.xcframework "$name/Images.xcassets"; do
 	if [ ! -e "$work/out/$made" ]; then
