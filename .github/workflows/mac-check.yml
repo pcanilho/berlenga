@@ -1,9 +1,9 @@
 # Berlenga: a finished macOS build checked on a real Mac, nothing compiled. Test branches only, not for main.
-# A push to the "hosted" branch tries the script on GitHub's Intel Mac, one to the "intel" branch runs it on ours.
+# Runs on GitHub's Apple silicon Mac.
 name: Mac check
 on:
   push:
-    branches: ["claude/mac-check-hosted-*", "claude/mac-check-intel-*"]
+    branches: ["claude/mac-check-hosted-arm-*"]
 
 permissions: {}
 
@@ -12,38 +12,33 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ${{ contains(github.ref_name, 'mac-check-intel') && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
+    runs-on: macos-26
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include: [{"name": "intelfix"}]
-    env:
-      BUILD_RUN: "52190405065"
     steps:
-      - name: Keep the Mac awake
-        run: |
-          RUNNER_TRACKING_ID= nohup caffeinate -dimsu -t 5400 > /dev/null 2>&1 &
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .github/mac-check
-            docs/bench/phone_physx
-      - name: Editor
+          sparse-checkout: .github/mac-check
+      - name: Editor with the depth resolve
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos
-          path: dl
-          run-id: ${{ env.BUILD_RUN }}
+          path: new
+          run-id: "52190405065"
+          github-token: ${{ github.token }}
+      - name: Editor before it
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos
+          path: old
+          run-id: "52123468518"
           github-token: ${{ github.token }}
       - name: Check
-        run: |
-          .github/mac-check/intel_fix.sh dl out
+        run: .github/mac-check/ssao.sh new old out
       - name: Upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mac-${{ matrix.name }}
+          name: mac-ssao
           path: out
           retention-days: 14
