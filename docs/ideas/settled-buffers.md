@@ -47,8 +47,8 @@ The valley slope at default settings, 400 frames after settling, old and new in 
 | | before | after |
 |---|---|---|
 | address reads the graph follows, a frame | 18,872 | 5 |
-| captured cages looked up by key | 8,433 | 0 |
-| record jobs sent, a frame | 16,522 | 0 |
+| captured cages looked up by key, mean of 120 frames | 8,433 | 436 |
+| frames of 120 that send the 16,522 record jobs | 120 | 19 |
 | `render_cpu_ms`, two runs before, one after | 40.5, 47.0 | 34.4 |
 | RT Capture Plan, ms | 15.4 to 18.1 | 15.4 |
 | RT Vertex Capture | 7.4 to 8.2 | 6.8 |
@@ -63,6 +63,8 @@ The valley slope at default settings, 400 frames after settling, old and new in 
   Slots are written each frame there, so all 13,829 record jobs are sent, though once and without their 288-byte copies in
   the frame's list; the captured cages change places, so they are found by key as before; 8,886 of 9,229 address reads are
   settled.
+- Even with the camera still, a few plants change now and then (about 11 slots written in such a frame), and that frame sends all
+  record jobs. Judge by the running totals `rt_mm_job_frames_sent` and `rt_cages_searched`, not by the last frame.
 - 0 px between before and after in 14 `persistent_mm` scenes, also with `BERLENGA_BUFFERS_APART=1`. The bench prints how often
   each path was taken: `cages`, `mixed`, `bare`, `moving` and `fall` between them take all of them, resting and changing.
 - `BERLENGA_CAGE_JOBS_VALIDATE=1` over the slope, still and walking: no job on the GPU differs from a list made afresh.

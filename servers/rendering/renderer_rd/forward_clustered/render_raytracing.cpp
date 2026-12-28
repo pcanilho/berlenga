@@ -7755,6 +7755,7 @@ void RenderRaytracing::_collect_cage_captures(const RenderDataRD *p_render_data,
 	cage_captures_listed = true;
 	perf_feature_set(PERF_RT_CAGES_CAPTURED, cage_captures.size());
 	perf_feature_set(PERF_RT_CAGES_IN_PLACE, cage_captures_same);
+	perf_feature_add(PERF_RT_CAGES_SEARCHED, cage_captures.size() - cage_captures_same);
 }
 
 // Lists the captured plants on their way to or from their cages, once this view's captures and cage corners are queued.
@@ -13089,6 +13090,7 @@ bool RenderRaytracing::_persistent_keep_jobs(RTPersistentInstances &p) {
 	const bool changed = p.jobs_changed || resend || set != p.kept_job_set || live != p.kept_job_count;
 	perf_feature_set(PERF_RT_MM_JOBS_KEPT, live);
 	perf_feature_set(PERF_RT_MM_JOBS_SENT, changed ? live : 0);
+	perf_feature_add(PERF_RT_MM_JOB_FRAMES_SENT, changed ? 1 : 0);
 	if (!changed && !validate) {
 		return live > 0;
 	}

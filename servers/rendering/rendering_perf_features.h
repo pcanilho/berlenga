@@ -278,6 +278,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
 	PERF_RT_MM_JOBS_KEPT, // Surfaces of resting MultiMesh copies whose record jobs stay on the GPU between frames,
 	PERF_RT_MM_JOBS_SENT, // and those sent this frame: all of them once one changes.
+	PERF_RT_MM_JOB_FRAMES_SENT, // Running total: the frames that sent them.
+	PERF_RT_CAGES_SEARCHED, // Running total: captured cages that were not where the last frame had them.
 	PERF_RT_CAGES_IN_PLACE, // Caged plants captured in last frame's order, found without a lookup (of rt_cages_captured).
 	PERF_ADDRESS_READS, // Buffers that lists read by address, named one by one to the frame graph last frame,
 	PERF_ADDRESS_READS_SETTLED, // and those of them it had nothing to order: no write for many frames.
@@ -607,6 +609,8 @@ inline Dictionary perf_features_get() {
 		"rt_capture_calls",
 		"rt_mm_jobs_kept",
 		"rt_mm_jobs_sent",
+		"rt_mm_job_frames_sent",
+		"rt_cages_searched",
 		"rt_cages_in_place",
 		"address_reads",
 		"address_reads_settled",

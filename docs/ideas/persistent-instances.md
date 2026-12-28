@@ -442,7 +442,7 @@ GPU day's split says which kind dominates (lesson 33).
 - The record pass is dispatched twice: over the kept jobs, then over the frame's own. Partitioned TLASes keep the old way.
 - `BERLENGA_CAGE_JOBS_RESEND=1` and `BERLENGA_CAGE_JOBS_VALIDATE=1` hold for these too (`RT_PERSISTENT_MISMATCH kept record
   jobs`). Counters: `rt_mm_jobs_kept`, `rt_mm_jobs_sent`.
-- Slope, settled: 16,522 kept, 0 sent. Times are in docs/ideas/settled-buffers.md.
+- Slope, settled: 16,522 kept, sent in 19 of 120 frames (`rt_mm_job_frames_sent`). Times are in docs/ideas/settled-buffers.md.
 
 ### C3 as built (23 Dec): merged and captured surfaces
 
