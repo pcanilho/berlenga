@@ -58,6 +58,7 @@ void RenderingServerDefault::_free(RID p_rid) {
 		return;
 	}
 	RSG::scene->mesh_parts_free(p_rid); // A mesh's parts (no-op for anything else).
+	RSG::scene->multimesh_impostor_free(p_rid); // A crowd's cards (the same).
 	if (RSG::utilities->free(p_rid)) {
 		return;
 	}

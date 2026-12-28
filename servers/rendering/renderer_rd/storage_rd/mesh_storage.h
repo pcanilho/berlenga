@@ -771,11 +771,20 @@ private:
 			uint32_t pose_list_capacity = 0;
 			RID uniform_set;
 			RID uniform_set_records; // The records buffer uniform_set was made for.
+			// The cards of its far figures (multimesh_set_animation_cards()), a record each.
+			RID cards;
+			Vector<int> clip_poses; // Per clip: the first pose the cards hold, how many.
+			RID clip_poses_buffer;
+			RID cards_set;
+			RID cards_set_records;
+			uint32_t cards_figures = 0; // When last written.
+			bool cards_written = false; // They match the current inputs.
 			LocalVector<Transform3D> root_frames; // Bone 0's skin matrix per frame, for the cull margin.
 			AABB margin_mesh_aabb; // Mesh box cull_margin was measured against.
 			float cull_margin = -1.0f; // < 0: not measured yet.
 		};
 		BakedAnimation *animation = nullptr;
+		RID cards_of; // This MultiMesh holds that one's cards.
 
 		bool dirty = false;
 		MultiMesh *dirty_list = nullptr;
@@ -821,10 +830,14 @@ private:
 		RID version;
 		RID version_shader;
 		RID pipeline;
+		RID cards_shader;
+		RID cards_pipeline;
 	} multimesh_animation_shader;
 
 	uint64_t animated_multimeshes_frame = UINT64_MAX;
 	void _multimesh_free_animation(MultiMesh *multimesh);
+	void _multimesh_free_animation_cards(MultiMesh *multimesh);
+	bool _multimesh_animation_cards_pass(MultiMesh *multimesh, uint32_t p_figures, uint64_t p_frame, bool p_uses_motion_vectors, MultiMeshAnimationShader::PushConstant &r_push_constant);
 	static LocalVector<AABB> _mesh_get_bone_aabbs(const Mesh *p_mesh);
 
 	void _multimesh_make_local(MultiMesh *multimesh) const;
@@ -1929,6 +1942,8 @@ public:
 	virtual double multimesh_get_animation_time(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
 	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const override;
+	virtual void multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) override;
+	virtual float multimesh_get_animation_scale(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) override;
 	// Once per frame, before culling: advance and write the records of every animated MultiMesh.
 	void _update_animated_multimeshes();
@@ -2016,6 +2031,9 @@ public:
 	// Baked bone animation whose clock runs: every frame differs, as with a shader that uses TIME.
 	virtual bool multimesh_is_animation_playing(RID p_multimesh) const override {
 		const MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
+		if (mm && mm->cards_of.is_valid()) {
+			mm = multimesh_owner.get_or_null(mm->cards_of);
+		}
 		return mm && mm->animation && mm->animation->speed != 0.0f && mm->animation->instance_count > 0;
 	}
 

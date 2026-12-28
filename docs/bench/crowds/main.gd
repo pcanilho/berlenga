@@ -17,6 +17,13 @@ extends Node3D
 #                      same moment in the same frame (compare --pose-px stills)
 #   --pan=DEG          turns the camera that much every frame (figures coming into view)
 #   --blend=W          figures blend walk to run by W on the shared phase (crowd and skeleton)
+#   --impostor=P       far figures as cards (docs/ideas/crowd-impostors.md): on (default: the mesh gives way at the
+#                      MultiMesh's own impostor_pixels), off, or the height in pixels; 1000 draws every figure as a card
+#   --no-fade          the change over is a cut
+#   --height=P         a far camera: the nearest figures stand about P pixels tall
+#   --lamp=T           a lamp above the crowd, moving; T seconds along its way (-1: with the clock)
+#   --linear           no tone curve: the means of two stills can be compared
+#   --atlas=path.png   save the first layer of the cards' picture
 #   --taa              TAA on (two motion-vector halves)
 #   --detail=N         subdivides the figure N times finer (3: 14,580 triangles, past the cluster culling threshold)
 #   --scale=S          crowd node scale (culling checks: compare with the MultiMesh cull off)
@@ -83,6 +90,14 @@ var player_offset: Array[float] = []
 var library: AnimationLibrary
 var pt := 0
 var inside := false
+var impostor := "on"
+var impostor_fade := true
+var height := 0.0
+var lamp_at := -2.0
+var lamp: OmniLight3D
+var atlas := ""
+var clothes := true
+var linear := false
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -105,6 +120,12 @@ func _ready() -> void:
 		elif a.begins_with("--detail="): detail = maxi(1, int(a.substr(9)))
 		elif a.begins_with("--pt="): pt = int(a.substr(5))
 		elif a == "--inside": inside = true
+		elif a.begins_with("--impostor="): impostor = a.substr(11)
+		elif a == "--no-fade": impostor_fade = false
+		elif a.begins_with("--height="): height = float(a.substr(9))
+		elif a.begins_with("--lamp="): lamp_at = float(a.substr(7))
+		elif a == "--linear": linear = true
+		elif a.begins_with("--atlas="): atlas = a.substr(8)
 		elif a.begins_with("--scale="): node_scale = float(a.substr(8))
 	if warmup < 0.0:
 		warmup = 2.0 if out.is_empty() and check_ref.is_empty() else 0.0
@@ -115,7 +136,7 @@ func _ready() -> void:
 	env.background_color = Color(0.55, 0.68, 0.85)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.45, 0.5, 0.6)
-	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR if linear else Environment.TONE_MAPPER_AGX
 	if pt > 0:
 		env.pathtracing_enabled = true
 		env.pathtracing_samples_per_pixel = pt
@@ -140,11 +161,25 @@ func _ready() -> void:
 	cam.rotation_degrees = Vector3(-14 - minf(depth, 30.0) * 0.4, 0, 0)
 	cam.far = 500.0
 	add_child(cam)
+	if height > 0.0: # 1.75 m tall figures.
+		var distance := 1.75 * get_viewport().get_visible_rect().size.y / (height * 2.0 * tan(deg_to_rad(cam.fov * 0.5)))
+		var up := 1.0 + distance * 0.3
+		cam.position = Vector3(0, up, sqrt(maxf(distance * distance - up * up, 1.0)))
+		cam.rotation = Vector3(-atan2(up, cam.position.z + depth * 0.25), 0, 0)
+	if lamp_at > -2.0:
+		lamp = OmniLight3D.new()
+		lamp.omni_range = 40.0
+		lamp.light_energy = 6.0
+		lamp.light_color = Color(1.0, 0.7, 0.4)
+		add_child(lamp)
+		_move_lamp(maxf(lamp_at, 0.0))
+		sun.light_energy = 0.15
 
 	library = _clips()
 	var mesh := _figure_mesh()
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.75, 0.55, 0.4)
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
 	mat.roughness = 0.6
 	if inside:
 		cam.position = Vector3(0.6, 1.7, -depth * 0.5)
@@ -172,6 +207,8 @@ func _ready() -> void:
 		mm = MultiMesh.new()
 		mm.mesh = mesh
 		mm.baked_animation = baked
+		if impostor != "off" and pt == 0:
+			_bake_impostor(mesh, baked)
 		mm.set_animated_instance_count(grid * grid)
 		var walk := baked.find_clip("walk")
 		var run := baked.find_clip("run")
@@ -187,6 +224,25 @@ func _ready() -> void:
 		mi.scale = Vector3.ONE * node_scale
 		mi.lod_bias = lod_bias
 		add_child(mi)
+
+func _move_lamp(t: float) -> void:
+	lamp.position = Vector3(12.0 * sin(t), 3.0, -10.0 + 8.0 * cos(t * 0.7))
+
+func _bake_impostor(mesh: Mesh, baked: BakedBoneAnimation) -> void:
+	var cards := AnimatedImpostor.new()
+	var t0 := Time.get_ticks_usec()
+	var err := cards.bake(mesh, baked)
+	print("CROWD_IMPOSTOR err=%d ms=%.0f frame_size=%d bytes=%d coverage=%.2f" % [err, (Time.get_ticks_usec() - t0) / 1000.0, cards.frame_size, cards.get_texture_memory(), cards.get_card_coverage()])
+	if err == OK and not atlas.is_empty():
+		var picture: Image = cards.get_albedo_images()[0]
+		if picture.is_compressed():
+			picture = picture.duplicate()
+			picture.decompress()
+		picture.save_png(atlas)
+	baked.impostor = cards
+	mm.impostor_fade = impostor_fade
+	if impostor != "on":
+		mm.impostor_pixels = float(impostor)
 
 # Each figure's clip and start offset (seconds), the same in every mode.
 func _clip_of(i: int) -> int:
@@ -240,6 +296,9 @@ func _figure_mesh() -> ArrayMesh:
 		[8, Vector3(0, -0.28, 0), Vector3(0.05, 0.28, 0.05), -1],
 	]
 	for p in parts:
+		if clothes:
+			st.set_color([Color(0.15, 0.2, 0.4), Color(0.7, 0.2, 0.15), Color(0.75, 0.55, 0.4), Color(0.15, 0.2, 0.4), Color(0.1, 0.1, 0.12),
+					Color(0.15, 0.2, 0.4), Color(0.1, 0.1, 0.12), Color(0.8, 0.75, 0.6), Color(0.8, 0.75, 0.6)][p[0]])
 		_box(st, p[0], _bone_origin(p[0]) + p[1], p[2], p[3])
 	st.index()
 	st.generate_normals()
@@ -390,6 +449,8 @@ func _process(delta: float) -> void:
 	n += 1
 	if mm and tick > 0.0:
 		mm.animation_time = n * tick
+	if lamp and lamp_at < 0.0:
+		_move_lamp(n / 60.0)
 	if pan != 0.0:
 		get_viewport().get_camera_3d().rotate_y(deg_to_rad(pan))
 	var t0 := Time.get_ticks_usec()
@@ -431,6 +492,8 @@ func _process(delta: float) -> void:
 	if mm and samples > 0:
 		var bone_bytes := 80 if RenderingServer.get_rendering_device() else 48
 		print("CROWD_POSED figures=%d posed=%.1f posed_max=%d bytes=%.0f bytes_all=%d" % [grid * grid, posed / samples, posed_max, posed / samples * mm.baked_animation.bone_count * bone_bytes, grid * grid * mm.baked_animation.bone_count * bone_bytes])
+	if mm and mm.get_impostor_distance() >= 0.0:
+		print("CROWD_CARDS from=%.1f m" % mm.get_impostor_distance())
 	if mm:
 		print("CROWD_TIME animation_time=%.4f clip_time0=%.4f" % [mm.animation_time, mm.get_animated_instance_clip_time(0)])
 	elif not players.is_empty() and blend <= 0.0:
