@@ -1,0 +1,23 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+
+config/name="Phone issues"
+run/main_scene="res://main.tscn"
+
+[display]
+
+window/size/viewport_width=640
+window/size/viewport_height=360
+window/vsync/vsync_mode=0
+
+[rendering]
+
+renderer/rendering_method="mobile"
+lights_and_shadows/smoke_shadows/max_lamps=4
+textures/vram_compression/import_etc2_astc=true
+
+[physics]
+
+3d/physics_engine="PhysX"

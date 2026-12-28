@@ -24,6 +24,7 @@ func _ready() -> void:
 	env.sky.sky_material = ClassDB.instantiate("WeatherSkyMaterial")
 	await _step("weather sky, reflections one level a frame")
 	_weather = ClassDB.instantiate("WeatherMap3D")
+	_weather.set("transition_time", 0.0) # The default takes ten minutes to bring clouds in.
 	_weather.set("cloud_cover", 0.0)
 	add_child(_weather)
 	await _step("weather map without clouds")
