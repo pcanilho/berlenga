@@ -25,7 +25,7 @@
 // look smoother than 90 that alternate between one refresh and two. What Android's Swappy calls the automatic swap interval,
 // for iPhone and iPad, which have no such library: 2 s of frames are judged at a time, more than a tenth of them late means a
 // slower rate, none late and the work fitting a faster one means that one. On top of Swappy's rules, a rate that failed soon
-// after it was tried is tried again later and later.
+// after it was tried is tried again later and later, until the work gets clearly lighter: another scene, judged afresh.
 //
 // The display link's view calls frame_begin() and frame_end(); the Metal driver tells what it waited for, how long the GPU
 // was busy and when a frame reached the screen, from any thread.
@@ -38,6 +38,7 @@ class SteadyFrameRate {
 	static constexpr double RETRY_MIN = 2.0;
 	static constexpr double RETRY_MAX = 60.0;
 	static constexpr double RETRY_SOON = 10.0;
+	static constexpr double LIGHTER = 0.7;
 	static constexpr uint32_t MIN_FRAMES = 20;
 
 	mutable BinaryMutex mutex;
@@ -58,6 +59,7 @@ class SteadyFrameRate {
 	double slowed_at = -RETRY_MAX;
 	double raised_at = -RETRY_MAX;
 	double retry_delay = RETRY_MIN;
+	double held_work = 0.0; // The most a window took at a slower rate that held, in this scene.
 
 	void _start_window(double p_at) {
 		window_start = p_at;
@@ -110,6 +112,7 @@ public:
 		retry_delay = RETRY_MIN;
 		slowed_at = -RETRY_MAX;
 		raised_at = -RETRY_MAX;
+		held_work = 0.0;
 		return true;
 	}
 
@@ -145,6 +148,17 @@ public:
 
 		const double work = MAX(cpu_busy / frames, gpu_busy / presented) + WORK_MARGIN;
 		const uint32_t before = current;
+		if (current > 0 && late * 10 <= presented) {
+			// Only windows at a rate that holds are compared, never one that fails: its frames can measure longer than the same
+			// scene does at the slower rate after it, and the wait before the next try would start over each time.
+			if (work < held_work * LIGHTER) {
+				held_work = work;
+				retry_delay = RETRY_MIN;
+				slowed_at = -RETRY_MAX;
+			} else {
+				held_work = MAX(held_work, work);
+			}
+		}
 		if (late * 10 > presented) {
 			if (current + 1 < rates.size()) {
 				current++;
