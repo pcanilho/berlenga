@@ -2454,6 +2454,14 @@
 				Sets the renderers that draw this light's shadow while [method light_set_shadow] is enabled. Equivalent to [member Light3D.shadow_renderers].
 			</description>
 		</method>
+		<method name="light_set_smoke_shadow">
+			<return type="void" />
+			<param index="0" name="light" type="RID" />
+			<param index="1" name="enabled" type="bool" />
+			<description>
+				If [code]true[/code], particle smoke casts a soft shadow in this omni or spot light. Equivalent to [member Light3D.smoke_shadow_enabled].
+			</description>
+		</method>
 		<method name="lightmap_create">
 			<return type="RID" />
 			<description>

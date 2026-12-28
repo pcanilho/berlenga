@@ -254,6 +254,7 @@ protected:
 	uint64_t lightmap_texture_array_version = 0xFFFFFFFF;
 
 	RID volume_shadow_texture_bound; // the volume shadow texture render_base_uniform_set holds
+	RID lamp_smoke_shadows_bound;
 	RID smoke_shadow_bound[2]; // the smoke shadow textures render_base_uniform_set holds
 	RID gas_glow_texture_bound; // the gas glow texture render_base_uniform_set holds
 	// The clouds' sky visibility (the weather_cloud_sky_map and weather_cloud_sky_rect shader globals, set 0 bindings

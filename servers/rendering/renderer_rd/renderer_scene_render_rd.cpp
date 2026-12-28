@@ -1590,6 +1590,9 @@ String RendererSceneRenderRD::get_setting_defines() {
 	defines += ShaderRD::setting_define("rendering/reflections/specular_occlusion/enabled", [](const Variant &p_value) {
 		return bool(p_value) ? String() : String("#define SPECULAR_OCCLUSION_DISABLED");
 	});
+	defines += ShaderRD::setting_define("rendering/lights_and_shadows/smoke_shadows/max_lamps", [](const Variant &p_value) {
+		return int(p_value) > 0 ? String("#define LAMP_SMOKE_SHADOWS") : String();
+	});
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 	defines += ShaderRD::setting_define("rendering/textures/streaming/enabled", [](const Variant &p_value) {
 		return bool(p_value) ? String("#define TEXTURE_STREAMING") : String();
@@ -1844,11 +1847,14 @@ void RendererSceneRenderRD::render_scene(const Ref<RenderSceneBuffers> &p_render
 
 	// The particle smoke's transmittance shadow for this camera, before the scene shaders read it.
 	// Made on first use, so a project that never turns it on compiles nothing for it.
-	if (!smoke_shadow && p_reflection_probe.is_null() && GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/smoke_shadows/mode") != 0) {
+	if (!smoke_shadow && p_reflection_probe.is_null() && (GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/smoke_shadows/mode") != 0 || smoke_shadow_max_lamps > 0)) {
 		smoke_shadow = memnew(RendererRD::SmokeShadow);
 	}
 	if (smoke_shadow && p_reflection_probe.is_null()) {
 		smoke_shadow->render(p_camera_data->main_transform, p_lights, smoke_shadow_casters, smoke_shadow_caster_count);
+		if (smoke_shadow_max_lamps > 0) {
+			smoke_shadow->render_lamps(p_render_buffers.is_valid() ? p_render_buffers->get_instance_id() : ObjectID(), p_camera_data->main_transform, *render_data.lights, smoke_shadow_casters, smoke_shadow_caster_count, smoke_shadow_max_lamps);
+		}
 	}
 	smoke_shadow_casters = nullptr;
 	smoke_shadow_caster_count = 0;
@@ -2297,6 +2303,7 @@ RendererSceneRenderRD::RendererSceneRenderRD() {
 }
 
 void RendererSceneRenderRD::init() {
+	smoke_shadow_max_lamps = CLAMP(int(GLOBAL_GET("rendering/lights_and_shadows/smoke_shadows/max_lamps")), 0, int(RendererRD::LightStorage::MAX_LAMP_SMOKE_SHADOWS));
 	max_cluster_elements = get_max_elements();
 	RendererRD::LightStorage::get_singleton()->set_max_cluster_elements(max_cluster_elements);
 
