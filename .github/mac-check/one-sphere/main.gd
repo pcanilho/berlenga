@@ -32,7 +32,7 @@ func _ready() -> void:
 		if on("mmi"):
 			var b := RenderingServer.multimesh_get_command_buffer_rd_rid(mm.get_rid())
 			RenderingServer.call_on_render_thread(func() -> void: RenderingServer.get_rendering_device().buffer_update(b, 4, 4, PackedInt32Array([1]).to_byte_array()))
-	for i in 300: await RenderingServer.frame_post_draw
+	for i in (int(OS.get_environment("FRAMES")) if OS.has_environment("FRAMES") else 300): await RenderingServer.frame_post_draw
 	var im := get_viewport().get_texture().get_image()
 	print("CASE ", "_".join(words), " done, centre ", im.get_pixel(im.get_width() / 2 - 20, im.get_height() / 2))
 	get_tree().quit()

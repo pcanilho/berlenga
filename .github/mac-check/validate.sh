@@ -15,7 +15,7 @@ cp -R "$HERE/one-sphere" "$W/p"
 perl -e 'alarm shift; exec @ARGV or die' 200 "$G" --headless --path "$W/p" --import > "$OUT/import.log" 2>&1
 run() { # run NAME CASE ENV...
 	local n=$1 c=$2 rc; shift 2
-	env DYLD_LIBRARY_PATH="$W/lib" DYLD_FALLBACK_LIBRARY_PATH="$W/lib" "$@" perl -e 'alarm shift; exec @ARGV or die' 170 "$G" --path "$W/p" --verbose --accurate-breadcrumbs \
+	env DYLD_LIBRARY_PATH="$W/lib" DYLD_FALLBACK_LIBRARY_PATH="$W/lib" "$@" perl -e 'alarm shift; exec @ARGV or die' ${LIMIT:-170} "$G" --path "$W/p" --verbose --accurate-breadcrumbs \
 		--rendering-driver vulkan --rendering-method mobile -- case="$c" 2>&1 | head -c 20000000 > "$OUT/$n.log"; rc=${PIPESTATUS[0]}
 	grep -q "MoltenVK version" "$OUT/$n.log" || rc=99
 	echo "$([ $rc = 0 ] && echo PASS || echo FAIL) $n (exit code $rc) $(grep -o "Descriptor sets binding resources using.*" "$OUT/$n.log" | head -1) $(grep -ciE "validation enabled" "$OUT/$n.log") checks on, $(grep -ciE "invalid device|failed assertion|out of bounds|not resident|nil buffer" "$OUT/$n.log") complaints $(grep -o "CASE .*" "$OUT/$n.log")" | tee -a "$OUT/summary.txt"
@@ -32,7 +32,7 @@ if [ "$(uname -m)" = arm64 ]; then
 	printf '[rendering]\n2d/batching/shared_polygon_buffers=false\n' >> "$W/p/project.godot"
 	run own $S $A=1 $GPU
 else
-	run readplain $S $A=0 DBG_READ=1
-	run plain $S $A=0
+	FRAMES=60 LIMIT=1100 run read $S $A=0 $GPU DBG_READ=1
+	FRAMES=60 LIMIT=1100 run watch $S $A=0 $GPU
 fi
 exit 0
