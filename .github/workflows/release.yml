@@ -288,7 +288,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON((!inputs.build_only || inputs.platform_templates || inputs.apple_check) && ((needs.check.outputs.mac_runner == 'self-hosted' || inputs.apple_check) && '["macos", "ios"]' || '["macos", "ios"]') || '["macos"]') }}
-    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
     timeout-minutes: 180
     steps:
       # See the macos job.
@@ -338,7 +338,7 @@ jobs:
     if: always() && needs.check.result == 'success'
     # GitHub's Intel Macs: its Apple Silicon ones (macos-26) are short of capacity and often never start a job.
     # Xcode builds arm64 there as well, so the binaries stay universal.
-    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -449,6 +449,7 @@ jobs:
   linux:
     permissions:
       contents: read
+    if: false
     needs: check
     name: linux (${{ matrix.arch }}${{ matrix.precision == 'double' && ', double' || '' }})
     strategy:
@@ -944,7 +945,7 @@ jobs:
         platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["ios"]') }}
     # Single precision only: hosted macOS runners are scarce for this repository.
     # Intel Macs, for the reason given in the macos job.
-    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
