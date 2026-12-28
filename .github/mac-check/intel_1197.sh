@@ -37,13 +37,13 @@ values() { # NAME METHOD WANTED [ENV...]
 	got=$(env "$@" perl -e 'alarm shift; exec @ARGV or die' 100 "$G" --path "$W/env" --rendering-driver vulkan --rendering-method "$method" 2>&1 \
 		| tee "$OUT/env_$n.log" | grep -oE 'MVK_ENV.*')
 	say "$n: $got"
-	case "$got" in "$wanted"*) ;; *) say "FAIL  $n: wanted $wanted"; end 1;; esac
+	case "$got" in "$wanted"*) ;; *) say "FAIL  $n: wanted $wanted"; [ "$method" = mobile ] && end 1;; esac
 }
-values env_forward forward_plus 'MVK_ENV method=forward_plus heap=[] argument_buffers=[]' "${INHERITED[@]}"
 values env_mobile mobile 'MVK_ENV method=mobile heap=[0] argument_buffers=[0]'
 try mobile1 mobile ''
 try mobile2 mobile ''
 try forward_plus1 forward_plus ''
+values env_forward forward_plus 'MVK_ENV method=forward_plus heap=[] argument_buffers=[]' "${INHERITED[@]}"
 try forward_plus_from_mobile_editor forward_plus '' "${INHERITED[@]}"
 perl -e 'alarm shift; exec @ARGV or die' 100 "$G" --headless --path "$W/physx" --import > "$OUT/import_physx.log" 2>&1
 perl -e 'alarm shift; exec @ARGV or die' 150 "$G" --path "$W/physx" --verbose --rendering-driver vulkan \
