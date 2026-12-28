@@ -106,9 +106,44 @@ stills: 137 of 57,600 pixels differ, equal means. Raster: 28, where two runs of 
 The vector reads of CUSTOM0-3 take about 4,600 more from the terrain's, measured apart. Path traced stills against the
 build before, same frame: 82.5 dB with the kept loops, 70.1 dB with the triangle read once too, equal means.
 
-No 4090 figure yet. The test is the valley and the meadow with this build and the one before it: at least 2 ms less
-trace confirms that code size is the limit, and the rest of the ground's code is next. If nothing moves, the 33% above
-is not a limit and this line of work stops.
+## Verdict on the 4090 (27 Dec 2026): size alone is not the limit
+
+The test set here was: at least 2 ms less trace, or this line of work stops. It stops.
+
+| change | in the cloud (RADV) | on the 4090 |
+| --- | --- | --- |
+| 7 and 8 above (one last-frame lookup a hit, one fog call) | 18% less code, 235 to 197 registers | 0.07 ms, meadow |
+| the blended layers' code left out where none is traced | 11 to 13% less code | 0.45 ms, meadow |
+| one lighting shader for every material ([pt-shared-hit-lighting.md](pt-shared-hit-lighting.md)) | one copy instead of one a material | none, meadow and valley |
+| reading no empty weather, mud and snow maps | same code, about 14% fewer instructions run | 1.4 ms of 29.6, valley slope |
+
+So the share of the L2 taken by code is a symptom, not a cost to remove by itself: what a hit runs and waits for is what counts.
+
+What is left in a plant's hit, measured before deciding not to cut it. A plant's shader in a valley with everything on;
+each row leaves one part out (instructions / registers / memory reads):
+
+| part left out | camera's hit | bounce's hit |
+| --- | --- | --- |
+| none | 31,060 / 175 / 3,660 | 24,280 / 169 / 2,144 |
+| decals | 29,240 / 171 / 3,108 | 23,079 / 169 / 1,947 |
+| diced (displaced) triangles | 29,020 / 175 / 2,994 | 22,583 / 169 / 1,752 |
+| curvature | 29,212 / 173 / 2,891 | 23,246 / 169 / 1,798 |
+| deformed triangles' last corners | 28,565 / 172 / 2,586 | 22,657 / 169 / 1,414 |
+| decals, diced, deformed and the cage's record | 24,831 / 169 / 1,557 | 20,045 / 169 / 1,018 |
+
+None of these runs on a leaf that has no decal, is not displaced and is not captured, so leaving them out only makes the
+shader shorter: the first three rows of the table above say what that is worth. Leaving decals out by scene would also
+show the first decal late, after a pipeline build.
+
+Water and gas code, and blended layers, are also in every hit of a scene that holds some (the same shader, Ray
+Reconstruction on):
+
+| part left out | camera's hit | bounce's hit |
+| --- | --- | --- |
+| none | 35,143 / 182 / 4,499 | 28,003 / 179 / 3,080 |
+| gas | 34,138 / 182 / 4,465 | 27,064 / 179 / 3,046 |
+| water and other media | 32,795 / 182 / 4,009 | 25,743 / 179 / 2,573 |
+| blended layers | 31,060 / 175 / 3,660 | 24,280 / 169 / 2,144 |
 
 A loop only helps where its body is worth more than its overhead and does not wait on memory in turn. A vectorised
 noise (four hashes at a time, no loop) was tried and dropped: smaller SPIR-V, but 257,500 RADV instructions.
