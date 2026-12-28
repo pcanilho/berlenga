@@ -26,6 +26,7 @@ pointing/emulate_touch_from_mouse=true
 3d/physics_engine="PhysX"
 common/physics_ticks_per_second=60
 common/physics_interpolation=true
+physx_3d/water/settled_uniforms=true
 
 [rendering]
 
@@ -36,3 +37,4 @@ lights_and_shadows/directional_shadow/size=2048
 scaling_3d/mode.mobile=7
 scaling_3d/dynamic_resolution.mobile=true
 scaling_3d/dynamic_resolution_target_fps=120.0
+environment/sky/async_compute=false

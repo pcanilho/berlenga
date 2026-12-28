@@ -33,6 +33,10 @@ will do. The first line writes `shaders.bin` into the demo, which Git leaves out
     berlenga --path examples/ship_harbour --rendering-method mobile --export-pack iOS ship_harbour.pck
     PCK=ship_harbour.pck examples/ship_harbour_ios/ci_scripts/ci_post_clone.sh
 
+Two project settings are there so that these shaders are the phone's. `physx_3d/water/settled_uniforms` is on for phones
+only by default, and a computer would record another sea. `environment/sky/async_compute` changes the sky's shaders, and
+an iPhone can't use it.
+
 The results say how many shaders the pack didn't hold.
 
 A TestFlight build stops working 90 days after its upload, so push a new tag before that even if nothing changed.
