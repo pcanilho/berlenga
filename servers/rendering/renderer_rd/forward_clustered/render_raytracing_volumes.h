@@ -86,6 +86,7 @@ class RTVolumes {
 	static RTDenseVolumes dense;
 	static Mutex dense_mutex;
 	static SafeNumeric<uint64_t> last_seen_usec; // When a volume was last published; 0 never.
+	static SafeNumeric<uint64_t> last_simulated_usec; // When a simulated one was.
 
 public:
 	// Render thread. One volume per frame for now (the largest simulation in view).
@@ -101,4 +102,6 @@ public:
 	// for 20 s is freed: smoke that stops and starts again must find its own still in use.
 	static constexpr uint64_t ELISION_WINDOW_USEC = 300 * 1000000ull;
 	static bool seen_recently();
+	// The same for simulated gas alone, for RT_FLAG_SCENE_NO_SIMULATED_GAS.
+	static bool simulated_seen_recently();
 };

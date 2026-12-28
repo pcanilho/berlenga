@@ -56,6 +56,9 @@ bool rt_volume_enabled() {
 	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_VOLUME)) {
 		return false;
 	}
+	if (RT_SCENE_NO_SIMULATED_GAS) { // a smoke that has just come waits for the variant that can trace it
+		return rt_volume.world_max.w > 0.5 && rt_volume.emission.w > 0.5;
+	}
 	return rt_volume.world_max.w > 0.5;
 }
 
@@ -117,6 +120,9 @@ void rt_volume_accessor_update(inout RTVolumeAccessor a, ivec4 p_loc) {
 // first atlas slice), its densest texel heat_ramp[i].x; the boxes are stacked along the atlas's z with a
 // zero texel between them, the density in r (no temperature: they never emit).
 bool rt_volume_is_dense() {
+	if (RT_SCENE_NO_SIMULATED_GAS) {
+		return true;
+	}
 	return rt_volume.emission.w > 0.5;
 }
 

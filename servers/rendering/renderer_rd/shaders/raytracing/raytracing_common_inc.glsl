@@ -326,6 +326,9 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 #define RT_LIGHT_GRID_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (3u << 26)))
 #define RT_PATH_WAVEFRONT_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (2u << 26)))
 #define RT_FLAG_SCENE_NO_VOLUME (1u << 21) // No gas volume published lately: rt_volume_enabled() folds to false.
+// No simulated gas lately, only dense boxes of mist: rt_volume_is_dense() folds to true. RT_FLAG_IR_ENHANCED's bit without
+// indirect light reuse, which alone reads that one (all bits are taken).
+#define RT_SCENE_NO_SIMULATED_GAS ((RT_FLAGS & (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_ENHANCED)) == RT_FLAG_IR_ENHANCED)
 // No material bounds a medium (or refraction is off): a path never travels in water, and caustics find nothing to refract
 // into. The medium segments, their light and rt_caustics_enabled() fold away.
 #define RT_FLAG_SCENE_NO_MEDIA (1u << 22)

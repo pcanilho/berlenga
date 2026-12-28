@@ -25,12 +25,15 @@ bool RTVolumes::present = false;
 RTDenseVolumes RTVolumes::dense;
 Mutex RTVolumes::dense_mutex;
 SafeNumeric<uint64_t> RTVolumes::last_seen_usec;
+SafeNumeric<uint64_t> RTVolumes::last_simulated_usec;
 
 void RTVolumes::set_volume(const RTSparseVolume &p_volume) {
 	volume = p_volume;
 	present = p_volume.density.is_valid() && p_volume.table.is_valid();
 	if (present) {
-		last_seen_usec.set(MAX(OS::get_singleton()->get_ticks_usec(), uint64_t(1)));
+		const uint64_t now = MAX(OS::get_singleton()->get_ticks_usec(), uint64_t(1));
+		last_seen_usec.set(now);
+		last_simulated_usec.set(now);
 	}
 }
 
@@ -71,5 +74,11 @@ bool RTVolumes::seen_recently() {
 		}
 	}
 	const uint64_t seen = last_seen_usec.get();
+	return seen != 0 && now - MIN(seen, now) <= ELISION_WINDOW_USEC;
+}
+
+bool RTVolumes::simulated_seen_recently() {
+	const uint64_t now = MAX(OS::get_singleton()->get_ticks_usec(), uint64_t(1));
+	const uint64_t seen = last_simulated_usec.get();
 	return seen != 0 && now - MIN(seen, now) <= ELISION_WINDOW_USEC;
 }

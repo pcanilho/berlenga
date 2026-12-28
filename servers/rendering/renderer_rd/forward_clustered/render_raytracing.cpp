@@ -11244,8 +11244,8 @@ void RenderRaytracing::forget_last_trace(const RenderDataRD *p_render_data) {
 	}
 }
 
-uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data) {
-	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags() | _left_out_for_timing();
+uint32_t RenderRaytracing::scene_elision_flags(const RenderDataRD *p_render_data, uint32_t p_rt_flags) {
+	uint32_t flags = SceneShaderRaytracing::compute_scene_elision_flags((p_rt_flags & SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED) != 0) | _left_out_for_timing();
 	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
 		return flags;
 	}

@@ -129,7 +129,15 @@ public:
 		RT_FLAG_SCENE_ELISION_MASK = RT_FLAG_SCENE_NO_SNOW | RT_FLAG_SCENE_NO_LOCAL_LIGHTS | RT_FLAG_SCENE_NO_GROUND |
 				RT_FLAG_SCENE_NO_BLENDED_LAYERS | RT_FLAG_SCENE_NO_CANOPY_WET | RT_FLAG_SCENE_NO_MOVING_WET | RT_FLAG_SCENE_NO_HAIR |
 				RT_FLAG_SCENE_NO_SHADOW_FALLBACK | RT_FLAG_SCENE_NO_VOLUME | RT_FLAG_SCENE_NO_MEDIA,
+		// No simulated gas was published lately (RTVolumes::simulated_seen_recently()): of the gas code only the dense boxes'
+		// (waterfall mist) stays. It shares RT_FLAG_IR_ENHANCED's bit, which means nothing without indirect light reuse, so
+		// it is a scene feature only in flags without RT_FLAG_INDIRECT_REUSE_ENABLED: take scene_elision_mask() of them.
+		RT_FLAG_SCENE_NO_SIMULATED_GAS = RT_FLAG_IR_ENHANCED,
 	};
+	// The bits of p_rt_flags that leave a scene feature out.
+	static constexpr uint32_t scene_elision_mask(uint32_t p_rt_flags) {
+		return uint32_t(RT_FLAG_SCENE_ELISION_MASK) | ((p_rt_flags & RT_FLAG_INDIRECT_REUSE_ENABLED) ? 0u : uint32_t(RT_FLAG_SCENE_NO_SIMULATED_GAS));
+	}
 
 	// Sample count encoding (must match shader RT_SAMPLE_MODE_* defines).
 	// Fixed modes are compile-time loop counts; DYNAMIC reads RT_PARAM_SAMPLE_COUNT.
@@ -465,7 +473,7 @@ public:
 	// `p_environment` may be invalid (RT active with no pathtracing environment).
 	static uint32_t compute_rt_flags(RID p_environment, bool p_fog_enabled, bool p_volumetric_fog_enabled);
 	// RT_FLAG_SCENE_NO_* for the BaseMaterial3D features no material holds; 0 with scene_feature_elision off.
-	static uint32_t compute_scene_elision_flags();
+	static uint32_t compute_scene_elision_flags(bool p_indirect_reuse);
 	// Whether no caster needs the traced shadow ray behind the inline ones.
 	static bool _shadow_fallback_unused();
 	// Procedural (intersection shader) instances alive, for RT_FLAG_SCENE_NO_SHADOW_FALLBACK.
