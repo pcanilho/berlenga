@@ -40,6 +40,8 @@ var stops := {}
 var parts: Dictionary[String, float] = {}
 var gpu_ms := 0.0
 var fps_by_second := PackedInt32Array()
+## Goes at the end of the text as it is.
+var notes := ""
 
 var _part_sum: Dictionary[String, float] = {}
 var _part_frames := 0
@@ -145,7 +147,7 @@ func to_text() -> String:
 	text += "\nfps, second by second\n"
 	for i in range(0, fps_by_second.size(), 20):
 		text += " ".join(Array(fps_by_second.slice(i, i + 20)).map(str)) + "\n"
-	return text
+	return text + notes
 
 
 static func _line(what: String, value: String) -> String:

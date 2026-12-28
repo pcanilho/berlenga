@@ -80,6 +80,8 @@ func run_benchmark() -> void:
 		return
 	_world.process_mode = Node.PROCESS_MODE_DISABLED
 	_world.get_node("UI").hide()
+	if _checks_picture():
+		await _check_picture()
 	_results.show_result(_benchmark.result)
 
 
@@ -152,6 +154,22 @@ func _fit_safe_area() -> void:
 
 func _automatic() -> bool:
 	return "--benchmark" in OS.get_cmdline_user_args()
+
+
+## Test builds have the feature `picture_checks` in their export preset; `-- --picture-checks` asks for them too.
+func _checks_picture() -> bool:
+	return OS.has_feature("picture_checks") or "--picture-checks" in OS.get_cmdline_user_args()
+
+
+func _check_picture() -> void:
+	_curtain_up("Benchmark", "Checking the picture", false)
+	var check := SSAOCheck.new()
+	add_child(check)
+	await check.run()
+	_benchmark.result.notes += check.to_text()
+	_benchmark.result.save()
+	check.queue_free()
+	_curtain.hide()
 
 
 func _copy_results() -> void:
