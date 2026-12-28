@@ -240,6 +240,7 @@ private:
 		bool uses_quarter_res = false;
 		bool uses_light = false;
 		bool uses_radiance = false; // RADIANCE read: the lower resolution passes bind the radiance map only then.
+		bool uses_quarter_res_table = false; // QUARTER_RES_TABLE read: the quarter resolution pass may be a table of directions.
 		bool uses_panorama = false; // far_panorama() or AT_PANORAMA_PASS read: the sky draws a far panorama.
 
 		virtual void set_code(const String &p_Code);
@@ -439,6 +440,21 @@ public:
 		~SkyReprojectState() { free_data(); }
 	};
 
+	// The quarter resolution pass as a table of directions (rendering/environment/sky/mobile/quarter_res_table): the rows
+	// drawn in turn, per render buffers.
+	class SkyTableState : public RenderBufferCustomDataRD {
+		GDSOFTCLASS(SkyTableState, RenderBufferCustomDataRD);
+
+	public:
+		const void *material = nullptr; // only compared
+		RID shader_version; // the code it was drawn with, only compared
+		Vector3 position; // the camera's last frame
+		int row = 0; // the next to draw
+		bool valid = false; // drawn whole at least once
+		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override { valid = false; }
+		virtual void free_data() override {}
+	};
+
 	/* Sky shader */
 
 	struct SkyShader {
@@ -595,6 +611,9 @@ public:
 	// rendering/environment/sky/reprojection_block: 0 4x4, 1 8x8, 2 16x16 settled (4x4 where the format cannot carry
 	// the resolve's "not drawn" marker, a negative alpha).
 	int _reprojection_mode() const;
+	Size2i quarter_table_size; // empty: off (init())
+	bool _quarter_res_is_table(const SkyShaderData *p_shader_data) const;
+	void _draw_quarter_res_table(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier);
 	static constexpr int HIDDEN_MASK_BLOCK = 8; // sky_hidden_mask.glsl's BLOCK, screen pixels
 	bool _skip_hidden_enabled() const;
 	bool _alternate_frames_enabled() const;

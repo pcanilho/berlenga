@@ -1661,6 +1661,9 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["PANORAMA_ORIGIN"] = "vec4(0.0)";
 		actions.renames["far_panorama"] = "sky_far_panorama";
 		actions.renames["far_panorama_depth"] = "sky_far_panorama_depth";
+		// Nor a table for the quarter resolution pass (rendering/environment/sky/mobile/quarter_res_table).
+		actions.renames["QUARTER_RES_TABLE"] = "vec2(0.0)";
+		actions.renames["quarter_res_table"] = "sky_quarter_res_table";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";
 		actions.render_mode_defines["disable_fog"] = "#define DISABLE_FOG\n";
