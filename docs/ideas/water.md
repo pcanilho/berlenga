@@ -4555,8 +4555,7 @@ no shadows, checked against a spectral path tracer. Their analytic term assumes 
 bed. The similar walk keeps the real geometry (shading, the bed, rocks), so it is the one built here; theirs is the
 fallback should the walk's remaining events still cost too much.
 
-Still off by default (-1). Judge it against the full walk's high-sample reference, as the cap was meant to be.
-Cloud check (lavapipe, below) first, then the 4090 lines.
+Off by default until 28 Dec (below), when it was judged against the full walk's high-sample reference.
 
 Tried and dropped (14 Dec): the bed reached through the similar medium lighting itself through it too (its sun
 shadow rays with SHADOW_SIMILAR_MEDIUM_FLAG, carried to the hit by a payload bit). Lavapipe sea view, 320x180, 16 spp
@@ -4564,7 +4563,45 @@ x 4 frames, mean of the water rows against the uncapped walk (R, G, B): cap 1 we
 1.025 1.035, cap 0 from 0.978 0.963 0.980 to 1.039 1.085 1.100. It overshoots: the bed's direct sun is the unscattered
 beam, which the full extinction counts right; the similar medium's extinction only stands for the diffuse light. So
 the bed keeps the full extinction, and the cap's few-percent darkening is not its shadow. Left for the 4090 judge
-against the 256 spp reference, where cap 2 (0.989 0.980 0.976 here) is the likely pick.
+against the 256 spp reference, where cap 2 (0.989 0.980 0.976 here) is the likely pick. (Wrong: the uncapped walk it was held
+against is itself too dark. See the next section.)
+
+### The similar walk judged against a long reference: on by default (28 Dec)
+
+Why: on the 4090 a camera under the valley's river costs 117 to 123 ms of trace, against 24 without the water. In the
+view from above the river, where the water is a small part of the picture, 262,029 of the segments counted already ran
+in it, and each of its 259,610 scattering events sends a sun ray and a probe for the surface.
+
+`docs/bench/water_scatter`: a channel 4 m deep, boulders, banks, a hull; HDR averages held against 20 to 64 frames of
+16 samples without a limit, 8 bounces and 8 water segments. Today's budget is 3 and 4. Found:
+
+- **The full walk is too dark as shipped.** At g = 0.9 a path needs tens of events to turn round, and the budget ends
+  it after a few. The 13 and 14 Dec checks used that walk as their reference, which hid what follows.
+- **The limited walk lost the same light at surfaces.** A path in the similar medium that met the bed lit it by a sun
+  ray through the full extinction, while its walk no longer finds what the water scatters forward: that light was
+  counted nowhere. The 14 Dec change was right in kind. It is now taken with one condition: only surfaces met once the
+  path walks the similar medium (SHADOW_SIMILAR_MEDIUM_FLAG on the path's own segment). Before that the walk still has
+  real events to find the forward light with, and the sun's beam keeps the full extinction.
+- StandardMaterial3D's water ignored the flag in both shadow walks (any-hit and inline), so its events were lit through
+  the full extinction too. Shaders of their own (the river, the sea) were right.
+
+Brightness against the reference, and the error of 10x10 pixel tiles:
+
+| Scene | No limit, before | 1 event, now the default | 2 events |
+| --- | --- | --- | --- |
+| Milky water, camera in it | 0.85, 17% | 0.97, 8% | 0.89, 12% |
+| Three times as murky | 0.71, 30% | 1.06, 14% | 0.89, 16% |
+| The same water from the bank | 0.98, 7% | 0.99, 6% | 0.98, 6% |
+| Clear sea water, a shader of its own | 0.94, 8% | 0.96, 6% | |
+| Four times that | 0.89, 14% | 0.88, 14% | |
+
+Noise in a frame falls to between a half and an eighth. In the last row red comes out a third too low where it is 2% of
+the light: first order similarity is weakest where a channel is mostly absorbed (Zhao et al. section 4.2). No events at
+all (0) shows the bed too clearly and is 11 to 18% too bright.
+
+Counted (`BERLENGA_PT_LEAF_COUNT`, one sample, own shader): points lit in water 31,988 to 21,260 in clear water and
+72,867 to 34,675 in murky water, each a sun ray, a probe and an air leg; segments in water 39,367 to 26,577 and 69,372 to
+29,039. Milliseconds on the 4090: to be measured (river rows of 28 Dec).
 
 ### An opaque open sea per ray type (13 Dec)
 

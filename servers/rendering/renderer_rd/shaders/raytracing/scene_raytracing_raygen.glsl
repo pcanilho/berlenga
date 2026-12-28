@@ -2645,6 +2645,11 @@ void main() {
 			bool ended_before_hit = false;
 			const uint trace_flags = camera_segment ? RT_RAY_FLAGS
 													: (RT_INDIRECT_RAY_FLAGS | (stops_at_hit && !may_end ? (gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT) : 0u));
+#ifdef RT_MEDIUM_MAX_SCATTER
+			if (scene_media && medium_code != 0u && medium_scatters >= uint(RT_MEDIUM_MAX_SCATTER)) {
+				ps.packed_bounces_flags |= SHADOW_SIMILAR_MEDIUM_FLAG;
+			}
+#endif
 			path_pack(payload, ps);
 			payload_set_cone_width(payload, cone_width);
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
@@ -2814,6 +2819,9 @@ void main() {
 			}
 #endif
 			ps = path_unpack(payload);
+#ifdef RT_MEDIUM_MAX_SCATTER
+			ps.packed_bounces_flags &= ~SHADOW_SIMILAR_MEDIUM_FLAG;
+#endif
 			if (stops_at_hit && !is_path_terminated(ps.packed_bounces_flags)) {
 				break; // a hit, whose shader did not run: the payload is as the trace took it (a miss ends the path)
 			}

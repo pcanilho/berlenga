@@ -222,7 +222,8 @@ bool rt_inline_shadow_transmittance(vec3 p_origin, vec3 p_direction, float p_t_m
 			const bool front_face = rayQueryGetIntersectionFrontFaceEXT(rq, false) != ((geom.flags & FLAG_FACING_INVERTED) != 0u);
 			if ((mat.flags & RT_MAT_FLAG_VOLUME) != 0u && RT_SHADOW_QUERY_REFRACTION && !front_face) {
 				// Leaving a medium: absorbed all the way from the shaded point (Beer-Lambert).
-				transmittance *= rt_medium_transmittance(rt_material_medium(mat), hit_t);
+				transmittance *= rt_medium_shadow_transmittance(rt_material_medium(mat), rt_material_scatter(mat),
+						(rt_shadow_input_flags & SHADOW_SIMILAR_MEDIUM_FLAG) != 0u, hit_t);
 			}
 			transmittance = rt_inline_shadow_payload_round(transmittance);
 			if (!rt_shadow_transmittance_goes_on(transmittance, p_origin, p_direction, uint(rayQueryGetIntersectionInstanceIdEXT(rq, false)), geometry_idx, uint(RT_RQ_PRIMITIVE(rq, false)), thin_passed ? thin_share : 0.0)) {
