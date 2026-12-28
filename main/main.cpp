@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/config/slow_frame_ticks.h"
 #include "core/core_bind.h"
 #include "core/core_globals.h"
 #include "core/crypto/crypto.h"
@@ -2305,6 +2306,8 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	OS::get_singleton()->set_cmdline(execpath, main_args, user_args);
 
 	Engine::get_singleton()->set_physics_ticks_per_second(GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "physics/common/physics_ticks_per_second", PROPERTY_HINT_RANGE, "1,1000,1"), 60));
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "physics/common/slow_frames_ticks_per_second", PROPERTY_HINT_RANGE, "0,1000,1"), 0);
+	GLOBAL_DEF("physics/common/slow_frames_ticks_per_second.mobile", 30);
 	Engine::get_singleton()->set_max_physics_steps_per_frame(GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "physics/common/max_physics_steps_per_frame", PROPERTY_HINT_RANGE, "1,100,1"), 8));
 	Engine::get_singleton()->set_physics_jitter_fix(GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "physics/common/physics_jitter_fix", PROPERTY_HINT_RANGE, "0,2,0.001,or_greater"), 0.5));
 	Engine::get_singleton()->set_max_fps(GLOBAL_DEF(PropertyInfo(Variant::INT, "application/run/max_fps", PROPERTY_HINT_RANGE, "0,1000,1"), 0));
@@ -5089,6 +5092,15 @@ bool Main::iteration() {
 
 	const uint64_t ticks_elapsed = ticks - last_ticks;
 
+	static SlowFrameTicks slow_frame_ticks;
+	if (fixed_fps == -1 && !Engine::get_singleton()->is_editor_hint()) {
+		const int ticks_now = Engine::get_singleton()->get_physics_ticks_per_second();
+		const int ticks_next = slow_frame_ticks.update(ticks_now, GLOBAL_GET_CACHED(int, "physics/common/slow_frames_ticks_per_second"), ticks_elapsed / 1000000.0, SceneTree::is_fti_enabled());
+		if (ticks_next != ticks_now) {
+			Engine::get_singleton()->set_physics_ticks_per_second(ticks_next);
+			print_verbose(vformat("Physics: %d ticks a second, frames are %s.", ticks_next, slow_frame_ticks.is_slow() ? "slow" : "fast again"));
+		}
+	}
 	const int physics_ticks_per_second = Engine::get_singleton()->get_user_physics_ticks_per_second();
 	const double physics_step = 1.0 / physics_ticks_per_second;
 
@@ -5112,7 +5124,7 @@ bool Main::iteration() {
 
 	last_ticks = ticks;
 
-	const int max_physics_steps = Engine::get_singleton()->get_user_max_physics_steps_per_frame();
+	const int max_physics_steps = slow_frame_ticks.max_steps(Engine::get_singleton()->get_user_max_physics_steps_per_frame(), Engine::get_singleton()->get_physics_ticks_per_second());
 	if (fixed_fps == -1 && advance.physics_steps > max_physics_steps) {
 		process_step -= (advance.physics_steps - max_physics_steps) * physics_step;
 		advance.physics_steps = max_physics_steps;
