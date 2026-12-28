@@ -733,7 +733,6 @@ private:
 	// colour alpha 0 marks it), plus the spray it throws.
 	MeshInstance3D *breaker_instance = nullptr;
 	Ref<ArrayMesh> breaker_mesh;
-	uint64_t breakers_frame = UINT64_MAX; // process frame of the last _update_breakers()
 	GPUParticles3D *breaker_spray = nullptr;
 	Ref<ParticleProcessMaterial> breaker_spray_material;
 	Ref<ImageTexture> breaker_spray_points_tex;
@@ -932,6 +931,11 @@ private:
 	float _shore_period() const;
 	float measured_sigma = -1.0f; // the simulated sea's rms height (m), from the CPU grids; < 0 until read
 	int sigma_countdown = 0;
+	bool surface_top_stale = true; // a readback landed since _measure_surface_top()
+	bool surface_top_known = false;
+	float surface_top_waves = 0.0f; // m over the still level, without a cliff's reflection
+	float surface_top_ripples = 0.0f; // the ripple grid's highest, level included
+	void _measure_surface_top();
 	void _update_surface_top();
 	float shore_baked_height = -1.0f; // the swell height the shore waves were last baked for (m)
 	float shore_crest = 0.0f; // the highest a shore wave can stand over the still water (m)

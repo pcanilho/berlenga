@@ -5043,6 +5043,9 @@ shader's to the rounding; the lips' differs from it by as much as two frames of 
 **Counts.** Ship demo, surf and foam, loops written out, Mali-G68: 640 cycles of arithmetic, 692 of load and store and 275 of
 texture as the phone runs it; 295, 296 and 108 with the constants in. Spilled bytes 586 to 418. Not timed on a phone yet.
 
+**Compatibility** can't link this shader: too many textures ([#1184](https://github.com/pcanilho/berlenga/issues/1184)). Any new table
+adds to the count, so one that only the Mobile renderer reads must not be declared elsewhere.
+
 ## Caustic photons by need (path tracer, 24 Dec)
 
 **Problem.** As soon as any material in a scene could bound a medium, every pixel sent the sun's photons: at 1080p one
