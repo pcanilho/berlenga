@@ -4568,7 +4568,7 @@ against is itself too dark. See the next section.)
 
 ### The similar walk judged against a long reference: on by default (28 Dec)
 
-Why: on the 4090 a camera under the valley's river costs 117 to 147 ms of trace, against 24 without the water.
+Why: on the 4090 a camera under the valley's river costs 117 to 123 ms of trace, against 24 without the water.
 
 `docs/bench/water_scatter`: a channel 4 m deep, boulders, banks, a hull; HDR averages held against 20 to 64 frames of
 16 samples without a limit, 8 bounces and 8 water segments. The budget as shipped is 3 and 4. Found:
@@ -4600,8 +4600,15 @@ No channel is more than 8% off (the first version of this change lost a third of
 Counted (`BERLENGA_PT_LEAF_COUNT`, one sample, own shader): points lit in water 31,988 to 22,641 in clear water and
 72,867 to 39,923 in the murky one, each a sun ray, a probe and an air leg.
 
-On the 4090 (v0.1.1, first order, without the light fixes; the river, trace): no limit 146.6 ms, 2 events 135.4, 1 event
-131.0, none 123.2. So a limit of 1 takes about a tenth off, and most of the river's cost is not its scattering events.
+On the 4090 (v0.1.1, first order, without the light fixes; under the river, trace): no limit 118 ms, 2 events 109, 1 event
+106, none 99. The card ran 1.24 times slower than usual in that session and the times are divided by that. So a limit of 1
+takes about a tenth off, and some 75 ms more than the same spot without water (24) are not its scattering events.
+
+Counted in the valley under the river (640x360, no plants, no limit, one frame, a pixel): 1 camera segment, 2.3 in water,
+0.2 in air; 2.2 points lit in water, each a sun ray and a probe; 2.0 surfaces met, 1.1 light rays and 0.9 sky rays from
+them. 68,482 of the 108,000 probes for caustics entered water (63%): from the next frame on those tiles send every
+photon, up to 1.7 million a frame, three rays or more for each that enters water. How much of the 75 ms they are is not
+measured (row RIVER_SPLIT).
 
 ### An opaque open sea per ray type (13 Dec)
 
