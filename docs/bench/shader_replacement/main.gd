@@ -166,7 +166,7 @@ func _run() -> void:
 	print("  longest frame %.0f ms, the first with the new shader %.0f ms, %d frames" % [w["longest"], w["first"], w["frames"]])
 	_check(w["seen"].back() == 1 and mat.shader == wanted and not 2 in w["seen"], "only the last one is drawn")
 	if stall != INF:
-		_check(w["longest"] < stall * 0.5, "no frame waits for the dropped ones' compiles")
+		_check(w["longest"] < stall * 0.2, "no frame waits for the dropped ones' compiles")
 
 	print("set_shader() while another compiles")
 	mat.shader = _shader(OLD, 1) # Freed by the set_shader() below: the pending one has nothing left to replace.
@@ -178,15 +178,15 @@ func _run() -> void:
 	# On past the first picture: the dropped one is let go of a few frames later.
 	var until := Time.get_ticks_msec() + 4000
 	var worst := 0.0
-	var before := Time.get_ticks_usec()
+	var frame_from := Time.get_ticks_usec()
 	while Time.get_ticks_msec() < until:
 		await get_tree().process_frame
-		worst = maxf(worst, (Time.get_ticks_usec() - before) / 1000.0)
-		before = Time.get_ticks_usec()
+		worst = maxf(worst, (Time.get_ticks_usec() - frame_from) / 1000.0)
+		frame_from = Time.get_ticks_usec()
 	print("  longest frame %.0f ms" % worst)
 	_check(mat.shader == wanted and _seen(0) == 1, "the one that was set stays")
 	if stall != INF:
-		_check(worst < stall * 0.5, "no frame waits for the dropped one's compiles")
+		_check(worst < stall * 0.2, "no frame waits for the dropped one's compiles")
 
 	print("Shader.set_code_when_ready(), two materials")
 	var shared := _shader(OLD, 1)
