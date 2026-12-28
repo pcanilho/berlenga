@@ -625,14 +625,16 @@ func _case_cards_appear(reference: bool) -> void:
 		early = get_viewport().get_texture().get_image()
 
 func _case_cards_refused(reference: bool) -> void:
-	# Poses of another animation, on cards that are gone a frame later: the figures stay meshes. Prints an error.
+	# Poses of another animation, on cards that are gone a frame later: the figures stay meshes.
 	_far_crowd(false)
 	if not reference:
 		var cards := MultiMesh.new()
 		cards.transform_format = MultiMesh.TRANSFORM_3D
 		cards.instance_count = 144
+		Engine.print_error_messages = false # The refusal is the point here; tools/precheck.sh fails on any error line.
 		RenderingServer.multimesh_set_impostor(crowd.get_rid(), cards.get_rid(), PackedInt32Array([0, 1]), 32.0, 1.9, false)
 		await _frames(2)
+		Engine.print_error_messages = true
 
 func _case_cards_lod_bias(reference: bool) -> void:
 	# At a bias of 0 every figure is a card, and only that.
