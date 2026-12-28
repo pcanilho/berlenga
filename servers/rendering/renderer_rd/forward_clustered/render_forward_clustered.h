@@ -309,7 +309,8 @@ protected:
 		int phase = 0; // 1 or 2 while the camera's prepass records, else 0.
 		RID prev_texture; // Last frame's pyramid, bound for phase 1 (the same texture, rebuilt for phase 2).
 		RID recheck_list; // uvec2 (instance offset, meshlet) per skipped meshlet.
-		RID recheck_args; // 4 words per draw: mesh task group counts x, y, z, then the listed meshlet count.
+		RID recheck_args; // 4 words per draw: mesh task group counts x, y, z, then the listed meshlet count. One more record: page clusters tested and hidden (count_pages).
+		bool count_pages = false; // This frame's colour pass counts them, for the benches' PERF_FEATURES line.
 		uint32_t list_capacity = 0;
 		uint32_t slot_capacity = 0;
 		uint32_t list_used = 0;
@@ -478,6 +479,7 @@ protected:
 		// Those of MultiMeshes whose vertex() moves them write their motion vectors in the opaque colour pass instead
 		// (rendering/gpu_driven/color_pass_motion_vectors, step 3i), once the prepass has told which records show.
 		bool color_motion = false;
+		uint32_t paged_surfaces = 0; // The camera's opaque list: drawn from streamed pages.
 		uint32_t cutout_surfaces = 0; // The camera's opaque list: their shader cuts pixels out.
 		uint32_t cutout_surfaces_tested = 0; // Of those, tested in the colour pass whatever the prepass did: soft edges (prepass_cut_done()).
 		uint32_t motion_surfaces[2] = {}; // Written by the prepass, by the colour pass.
@@ -1786,6 +1788,7 @@ protected:
 	static bool _mm_cull_stats_enabled();
 	void _mm_cull_begin(const RenderDataRD *p_render_data, bool p_scene = true);
 	void _mm_cull_perf_features();
+	static void _mesh_hiz_counts_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_prepass_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_tally_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_parts_read(const Vector<uint8_t> &p_data);

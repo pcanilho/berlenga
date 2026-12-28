@@ -223,7 +223,7 @@ void RenderForwardClustered::_mesh_hiz_reserve(uint32_t p_entries, uint32_t p_dr
 			RD::get_singleton()->free_rid(mesh_hiz.recheck_args);
 		}
 		mesh_hiz.slot_capacity = MAX(p_draws + p_draws / 2, 1u);
-		mesh_hiz.recheck_args = RD::get_singleton()->storage_buffer_create(mesh_hiz.slot_capacity * 16, {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		mesh_hiz.recheck_args = RD::get_singleton()->storage_buffer_create((mesh_hiz.slot_capacity + 1) * 16, {}, RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 		RD::get_singleton()->set_resource_name(mesh_hiz.recheck_args, "Mesh HiZ Recheck Args");
 	}
 }
@@ -607,7 +607,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				bool phase_two = mesh_hiz.phase == 2 && i < mesh_hiz.element_slot.size() && mesh_hiz.element_slot[i] != UINT32_MAX;
 				if (mm_cull.prepass_phase == 2 && element_info.cull_command != 0) {
 					const uint32_t job = mm_cull.command_counters[element_info.cull_command - 1] / MM_CULL_MAX_BANDS;
-					phase_two = (mm_cull.jobs[job].flags & 8) && mm_cull.jobs[job].reject_offset != 0xFFFFFFFF;
+					// A paged MultiMesh's cull job has no phase of its own: its clusters are what phase 1 listed.
+					phase_two = phase_two || ((mm_cull.jobs[job].flags & 8) && mm_cull.jobs[job].reject_offset != 0xFFFFFFFF);
 				}
 				if (mm_cull.prepass_phase == 2 && element_info.cluster_job != 0) {
 					const MultiMeshCull::ClusterJob &cj = mm_cull.cluster_jobs[element_info.cluster_job - 1];
@@ -1043,6 +1044,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 							if constexpr (p_pass_mode == PASS_MODE_COLOR || NORMALS_PASS) {
 								if ((p_pass_mode == PASS_MODE_COLOR || p_params->after_depth) && mesh_hiz.texture.is_valid() && hiz_safe) {
 									mesh_push.mesh_flags |= 8; // MESH_FLAG_HIZ
+									if (page_draw && mesh_hiz.count_pages) {
+										mesh_push.mesh_flags |= 64; // MESH_FLAG_COUNT
+										mesh_push.mesh_recheck_slot = mesh_hiz.slot_capacity;
+									}
 								}
 							}
 							if constexpr (p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
@@ -2061,6 +2066,9 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		element_info.cull_command = cull_command;
 		element_info.cluster_job = cluster_job;
 		element_info.page_job = page_job;
+		if (page_job != 0 && p_render_list == RENDER_LIST_OPAQUE) {
+			scene_state.paged_surfaces++;
+		}
 		element_info.cull_bands = cull_command ? cull_bands : 1;
 		element_info.cluster_bands = cluster_bands;
 		element_info.cull_band_levels = cull_command ? cull_band_levels : 0;
@@ -4538,6 +4546,22 @@ void RenderForwardClustered::_mm_cull_cluster_batch_read(const Vector<uint8_t> &
 	}
 }
 
+// The two-phase prepass's records (what phase 1 listed), then the colour pass's count of page clusters.
+void RenderForwardClustered::_mesh_hiz_counts_read(const Vector<uint8_t> &p_data) {
+	const int64_t slots = p_data.size() / 16 - 1;
+	if (slots < 0) {
+		return;
+	}
+	const uint32_t *records = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	int64_t held_back = 0;
+	for (int64_t i = 0; i < slots; i++) {
+		held_back += records[i * 4 + 3];
+	}
+	perf_feature_set(PERF_PAGE_CLUSTERS_HELD_BACK, held_back);
+	perf_feature_set(PERF_PAGE_CLUSTERS_TESTED, records[slots * 4 + 0]);
+	perf_feature_set(PERF_PAGE_CLUSTERS_HIDDEN, records[slots * 4 + 1]);
+}
+
 void RenderForwardClustered::_mm_cull_prepass_read(const Vector<uint8_t> &p_data) {
 	const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_data.ptr());
 	int64_t drawn = 0;
@@ -6715,7 +6739,7 @@ void RenderForwardClustered::_mm_cull_dispatch_occlusion(const RenderDataRD *p_r
 	if (p_before_normals && !recull_jobs) {
 		return;
 	}
-	const bool requested = c.depth_pyramid_requested == RSG::rasterizer->get_frame_number();
+	const bool requested = c.depth_pyramid_requested == RSG::rasterizer->get_frame_number() || mesh_hiz.want_pyramid; // For its own test and the next prepass.
 	if (!c.occlusion_pending && !recull_jobs && !requested) {
 		return;
 	}
@@ -7511,6 +7535,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	_software_raster_begin(p_render_data, resolve_wanted && visibility_resolve.meshes, reverse_cull);
 	visibility_resolve.pass_key = rb_data.is_valid() ? rb_data->visibility_resolve_pass_key : 0; // the last frame's
 	_visibility_resolve_begin(resolve_wanted && !reverse_cull);
+	scene_state.paged_surfaces = 0;
 	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
 	software_raster.view = false;
 	visibility_resolve.list_records = false;
@@ -7835,8 +7860,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	const bool resolve_opaque = visibility_resolve.active && depth_pre_pass && (opaque_color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR | COLOR_PASS_FLAG_MOTION_VECTORS)) == 0 && _visibility_resolve_debug_draw_ok();
 
 	// Mesh shading occlusion (docs/ideas/raster-mesh-shader-clusters.md, step 5): the camera's prepass in two phases,
-	// then the colour pass against the final pyramid.
-	const bool mesh_occlusion = depth_pre_pass && !use_msaa && rb.is_valid() && rb_data.is_valid() && p_render_data->scene_data->view_count == 1 && !is_reflection_probe && _mesh_shadows_supported() && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes") && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/occlusion_culling") && _region_is_rendered_part(p_render_data, rb);
+	// then the colour pass against the final pyramid. Streamed pages draw with the mesh stages whatever the meshlet
+	// path's own switches say, and their copies skip the GPU-driven culling's occlusion, so this is all they have.
+	const bool mesh_path = _mesh_shadows_supported() && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/opaque_passes");
+	const bool mesh_occlusion = depth_pre_pass && !use_msaa && rb.is_valid() && rb_data.is_valid() && p_render_data->scene_data->view_count == 1 && !is_reflection_probe && (mesh_path || scene_state.paged_surfaces > 0) && GLOBAL_GET_CACHED(bool, "rendering/mesh_shading/occlusion_culling") && _region_is_rendered_part(p_render_data, rb);
 
 	if (rb_data.is_valid()) {
 		rb_data->thin_casters_taken = false;
@@ -8147,6 +8174,18 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 	mesh_hiz.want_pyramid = false;
+	mesh_hiz.count_pages = false;
+	if (!is_reflection_probe && perf_render_counted()) {
+		perf_feature_set(PERF_PAGED_SURFACES, scene_state.paged_surfaces);
+		if (scene_state.paged_surfaces == 0 || mesh_hiz.texture.is_null()) { // Nothing to read back: not the last frame's counts.
+			perf_feature_set(PERF_PAGE_CLUSTERS_HELD_BACK, 0);
+			perf_feature_set(PERF_PAGE_CLUSTERS_TESTED, 0);
+			perf_feature_set(PERF_PAGE_CLUSTERS_HIDDEN, 0);
+		} else if (perf_feature_take_readback(PERF_READBACK_PAGE_CLUSTERS)) {
+			mesh_hiz.count_pages = true;
+			RD::get_singleton()->buffer_clear(mesh_hiz.recheck_args, mesh_hiz.slot_capacity * 16, 16);
+		}
+	}
 
 	RENDER_TIMESTAMP("Render Opaque Pass");
 
@@ -8257,6 +8296,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 	scene_state.color_after_prepass = false;
 	mesh_hiz.texture = RID(); // Only the opaque and motion passes test against it.
+	if (mesh_hiz.count_pages) {
+		mesh_hiz.count_pages = false;
+		RD::get_singleton()->buffer_get_data_async(mesh_hiz.recheck_args, callable_mp_static(&RenderForwardClustered::_mesh_hiz_counts_read), 0, (mesh_hiz.slot_capacity + 1) * 16);
+	}
 
 	{
 		if (ce_post_opaque_resolved_color) {
