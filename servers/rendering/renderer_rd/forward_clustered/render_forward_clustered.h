@@ -749,6 +749,7 @@ protected:
 	// a costly vertex() each time: the ones the opaque scene hides whole are left out (RendererRD::VisibleDraws). One
 	// offset per element of the list, empty when nothing was asked.
 	LocalVector<uint32_t> visible_screen_readers;
+	bool _has_refraction_layers() const;
 	bool _request_visible_screen_readers();
 	void _draw_visible_screen_readers(RenderListParameters &r_params) const;
 	void _render_refraction_second_layer(const RenderDataRD *p_render_data, const Ref<RenderSceneBuffersRD> &p_rb, const Ref<RenderBufferDataForwardClustered> &p_rb_data, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_color_pass_flags, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, bool p_no_fog, const Size2i &p_screen_size, const Color &p_default_bg_color, float p_frag_coord_scale = 1.0f);
@@ -939,6 +940,10 @@ protected:
 		RID raster_dice_args;
 		uint32_t raster_dice_args_offset = 0;
 		uint64_t raster_dice_frame = UINT64_MAX;
+		// Reads the screen as a sheet in the scene: another one behind it may show through (_render_refraction_second_layer()).
+		// What ignores the depth (depth_test_disabled: the fog over a camera under water, a full-screen overlay) lies over
+		// everything and is none: it shaded each of its pixels once more, into a copy that nothing reads there.
+		bool is_refraction_layer() const { return (flags & FLAG_USES_SCREEN_TEXTURE) && shader->depth_test != SceneShaderForwardClustered::ShaderData::DEPTH_TEST_DISABLED; }
 		bool is_raster_diced() const;
 		// A MultiMesh surface whose nearest copies are diced (RenderForwardClusteredPT::_prepare_raster_dicing): the
 		// other copies are drawn by ranges, the diced ones from their dice meshes. Valid while its frame is current.
