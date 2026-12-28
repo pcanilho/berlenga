@@ -4937,10 +4937,8 @@ shader's to the rounding; the lips' differs from it by as much as two frames of 
 **Counts.** Ship demo, surf and foam, loops written out, Mali-G68: 640 cycles of arithmetic, 692 of load and store and 275 of
 texture as the phone runs it; 295, 296 and 108 with the constants in. Spilled bytes 586 to 418. Not timed on a phone yet.
 
-**Known limit: Compatibility** ([#1184](https://github.com/pcanilho/berlenga/issues/1184)). There the sea with shore waves is
-not drawn: its shader declares 44 textures and the program does not link. OpenGL ES 3 promises 16 to a fragment shader, the
-renderer's own included. Any new table adds to the count, so one that only the Mobile renderer reads must not be declared
-elsewhere, and a fix has to pack grids into shared textures (layers or channels) or leave features out there.
+**Compatibility** can't link this shader: too many textures ([#1184](https://github.com/pcanilho/berlenga/issues/1184)). Any new table
+adds to the count, so one that only the Mobile renderer reads must not be declared elsewhere.
 
 ## Caustic photons by need (path tracer, 24 Dec)
 
