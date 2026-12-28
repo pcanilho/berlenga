@@ -52,9 +52,16 @@ func _ready() -> void:
 	sun.directional_shadow_max_distance = 300.0
 	# Tall screens draw many pixels: about 720 lines, as a game on such a phone would.
 	get_viewport().scaling_3d_scale = clampf(720.0 / minf(get_window().size.x, get_window().size.y), 0.25, 1.0)
-	# After the ship demo in one app: not its upscaling, edges or shading rates.
+	# Also after another scene in one app, whose project has its own: no upscaler, edges, wait for the screen or limit.
 	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	Engine.max_fps = 0
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	await get_tree().process_frame
+	if DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED: # Not on Android.
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_MAILBOX)
+	number("vsync_mode", DisplayServer.window_get_vsync_mode())
+	number("picture_lines", _lines())
 	cam.fov = 30.0
 	cam.far = 1000.0
 	var ground := MeshInstance3D.new()
@@ -82,10 +89,14 @@ func _ready() -> void:
 	finish()
 
 
+# The lines the scene is drawn in. (The visible rectangle and the texture count the interface's, which a project may stretch.)
+func _lines() -> float:
+	return get_window().size.y * get_viewport().scaling_3d_scale
+
+
 # The nearest figures at p_pixels, seen from a little above.
 func _stand(p_pixels: float) -> void:
-	var lines := get_viewport().get_visible_rect().size.y * get_viewport().scaling_3d_scale
-	lines = get_window().size.y * get_viewport().scaling_3d_scale if lines <= 0.0 else minf(lines, get_window().size.y * get_viewport().scaling_3d_scale)
+	var lines := _lines()
 	var distance := HEIGHT * lines / (p_pixels * 2.0 * tan(deg_to_rad(cam.fov * 0.5)))
 	var up := distance * 0.3
 	cam.look_at_from_position(Vector3(0, up, sqrt(distance * distance - up * up)), Vector3(0, HEIGHT * 0.5, -_deep * SPACING * 0.4))
