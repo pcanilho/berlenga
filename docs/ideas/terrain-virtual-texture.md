@@ -561,6 +561,9 @@ hide, 4096 the ground detail's grains past their reach. 8191 leaves the page rea
 picture lacks what is left out: compare the GPU time of "Render Opaque Pass" only. The shader is built again at each change, so
 draw a frame or two before the timed ones. On the valley's floor (RTX 4090, 28 Dec 2026, 1920 x 1080) the ground's pixels are 9 of
 the pass's 13.1 ms, the plants 2.3 and the rest 1.8; with no plant in front the ground takes 15.4.
+Timed there with no plant in front (28 Dec, the pass 17.0 ms): the scree's stones 11.3, the ledges 1.6, the grass tint 1.3, each
+other part under 0.6. Compare `GROUND_PIXELS reports=` between the shots first: a part that moved a vertex off the depth pass's
+place would take its pixels out of the frame, and their time with them.
 
 ### Two shaders on one tile, split by pixel (23 Dec)
 
