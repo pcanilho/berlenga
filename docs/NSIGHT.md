@@ -157,9 +157,9 @@ It takes about ten minutes, since the pipeline is compiled anew. The trace waits
 | Shader | Share | Waits for its code | What it is |
 | --- | --- | --- | --- |
 | Ray generation | 22 | 84% | Camera program: the path's loop, lights, sky, water and air |
-| Closest hit `0xa65a3a58` | 15 | 78% | Ground: attributes, virtual texture, shadow rays |
-| Ray Tracing Traversal, Scheduler | 14 | 14%, 63% | NVIDIA's own |
-| Closest hit `0xbd8b4914` | 11 | 76% | Ground with scree: `tm_rd_near_cell`, `tm_rd_stone1`, `tm_rd_pom` |
+| Closest hit `0xa65a3a58` | 15 | 76 to 78% | Ground: attributes, virtual texture, shadow rays; in one of its uses mostly the scree's stones |
+| Ray Tracing Traversal, Scheduler | 13 | 14%, 63% | NVIDIA's own |
+| Closest hit `0xbd8b4914` | 11 | 76% | Ground, the scree's stones: `tm_rd_near_cell`, `tm_rd_stone1`, `tm_rd_pom` |
 | Closest hit `0x9cd8d3f5`, any hit `0x25269406` | 14 | 63 to 84% | The river's surface |
 
 One program can be listed more than once, with another index for each use: add those with the same `file`.
