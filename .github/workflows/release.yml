@@ -59,7 +59,7 @@ permissions: {}
 # GitHub keeps one pending run per group and cancels the one it replaces, so every version tag
 # and every commit under test gets its own group: none can knock out another.
 concurrency:
-  group: ${{ github.event_name == 'push' && format('release-{0}', github.ref_name) || format('release-test-{0}{1}{2}{3}', inputs.ref, inputs.aftermath && '-aftermath' || '', (inputs.codegen && inputs.codegen != 'none') && format('-{0}', inputs.codegen) || '', !inputs.build_only && '-full' || '') }}
+  group: ${{ github.event_name == 'push' && format('release-{0}', github.ref_name) || format('gh-mac-test-{0}{1}{2}{3}', inputs.ref, inputs.aftermath && '-aftermath' || '', (inputs.codegen && inputs.codegen != 'none') && format('-{0}', inputs.codegen) || '', !inputs.build_only && '-full' || '') }}
   cancel-in-progress: false
 
 env:
@@ -287,8 +287,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON((!inputs.build_only || inputs.platform_templates || inputs.apple_check) && ((needs.check.outputs.mac_runner == 'self-hosted' || inputs.apple_check) && '["macos", "ios"]' || '["macos", "ios", "ios-simulator"]') || '["macos"]') }}
-    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
+        platform: ${{ fromJSON((!inputs.build_only || inputs.platform_templates || inputs.apple_check) && ((needs.check.outputs.mac_runner == 'self-hosted' || inputs.apple_check) && '["macos", "ios"]' || '["macos", "ios"]') || '["macos"]') }}
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
     timeout-minutes: 180
     steps:
       # See the macos job.
@@ -334,11 +334,11 @@ jobs:
   macos:
     permissions:
       contents: read
-    needs: [check, phone-sdk, apple-sdk, apple-templates]
+    needs: [check, phone-sdk, apple-sdk]
     if: always() && needs.check.result == 'success'
     # GitHub's Intel Macs: its Apple Silicon ones (macos-26) are short of capacity and often never start a job.
     # Xcode builds arm64 there as well, so the binaries stay universal.
-    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -408,7 +408,7 @@ jobs:
         run: scons platform=macos arch=arm64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
-        if: always()
+        if: false
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
@@ -450,7 +450,7 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: ${{ !inputs.windows_editor_only }}
+    if: false
     name: linux (${{ matrix.arch }}${{ matrix.precision == 'double' && ', double' || '' }})
     strategy:
       fail-fast: false
@@ -499,7 +499,7 @@ jobs:
         run: scons platform=linuxbsd arch=${{ matrix.arch }} target=editor precision=$PRECISION optimize=speed lto=none debug_symbols=no accesskit=no cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
-        if: always()
+        if: false
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
@@ -607,7 +607,7 @@ jobs:
           scons platform=${{ matrix.b.platform }} arch=${{ matrix.b.arch }} target=${{ matrix.b.target }} precision=$PRECISION optimize=speed lto=none debug_symbols=no accesskit=no $extra cache_path="$SCONS_CACHE" cache_limit=7 $PHYSX_SCONS_ARGS
 
       - name: Save build cache
-        if: always()
+        if: false
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
@@ -715,7 +715,7 @@ jobs:
           scons platform=web target=${{ matrix.target }} precision=${{ matrix.precision }} threads=${{ matrix.v.threads }} dlink_enabled=${{ matrix.v.dlink }} optimize=size lto=none debug_symbols=no cache_path="$SCONS_CACHE" cache_limit=4
 
       - name: Save build cache
-        if: always()
+        if: false
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
@@ -836,7 +836,7 @@ jobs:
           find platform/android/java/lib/libs -name '*.so' | xargs ls -la
 
       - name: Save build cache
-        if: always()
+        if: false
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
@@ -945,7 +945,7 @@ jobs:
         platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["ios"]') }}
     # Single precision only: hosted macOS runners are scarce for this repository.
     # Intel Macs, for the reason given in the macos job.
-    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
+    runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26' }}
     timeout-minutes: 340
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
@@ -1007,7 +1007,7 @@ jobs:
           flow-generated: ${{ steps.flow_generated.outcome == 'success' && format('{0}/flow-generated', runner.temp) || '' }}
 
       - name: PhysX, Blast and Flow SDKs (CPU only; iOS simulators)
-        if: matrix.platform == 'ios' && !inputs.apple_check && needs.check.outputs.mac_runner != 'self-hosted'
+        if: false
         uses: ./.github/actions/physx-sdk
         with:
           platform: ios-simulator
@@ -1042,7 +1042,7 @@ jobs:
               # Simulator slices only on hosted Macs: on a self-hosted laptop they cost 4 of 12 Apple builds (about
               # 2 h) and only matter for running an export in Xcode's simulator. The bundle step copies the slices
               # it finds, so device exports work without them.
-              if [ "${{ needs.check.outputs.mac_runner }}" != self-hosted ]; then
+              if [ x = y ]; then
                 scons platform=ios arch=arm64 ios_simulator=yes target=$t $simulator $mobile_enc
                 scons platform=ios arch=x86_64 ios_simulator=yes target=$t $simulator $mobile_enc
               fi
@@ -1054,7 +1054,7 @@ jobs:
           ls -la tpl/templates
 
       - name: Save build cache
-        if: always()
+        if: false
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.SCONS_CACHE }}
