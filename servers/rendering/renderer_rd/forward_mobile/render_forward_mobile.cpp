@@ -195,6 +195,12 @@ void RenderForwardMobile::RenderBufferDataForwardMobile::free_data() {
 	if (render_buffers) {
 		render_buffers->clear_context(RB_SCOPE_MOBILE);
 	}
+#ifdef METAL_MFXTEMPORAL_ENABLED
+	if (upscaling.mfx_context) {
+		memdelete(upscaling.mfx_context);
+	}
+#endif
+	upscaling = Upscaling(); // The history went with them.
 	const uint32_t next_read = occlusion.next_read; // Counts on their way back find nothing of theirs.
 	occlusion = Occlusion(); // Its pyramid went with them.
 	occlusion.next_read = next_read;
@@ -1312,7 +1318,7 @@ const char *RenderForwardMobile::_dynamic_render_size_hold_reason(const RenderDa
 	if (rb->get_view_count() != p_render_data->scene_data->view_count) {
 		return "views the buffers don't have";
 	}
-	if (p_render_data->scene_data->calculate_motion_vectors) {
+	if (_headset_motion_vectors(rb)) {
 		return "motion vectors";
 	}
 	// A headset takes the depth's part with the colour's (XRInterface::set_drawn_region), but only where the part itself
@@ -1423,8 +1429,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	bool supports_depth_resolve = RenderingDevice::get_singleton()->has_feature(RD::SUPPORTS_FRAMEBUFFER_DEPTH_RESOLVE);
 
 	RID render_target = rb->get_render_target();
+	const bool headset_motion_vectors = _headset_motion_vectors(rb);
+	const bool upscales_temporally = rb_data.is_valid() && !is_reflection_probe && _upscales_temporally(rb);
 	if (render_target.is_valid()) {
-		p_render_data->scene_data->calculate_motion_vectors = texture_storage->render_target_get_override_velocity(render_target).is_valid();
+		p_render_data->scene_data->calculate_motion_vectors = headset_motion_vectors || upscales_temporally;
 		has_depth_texture_override = texture_storage->render_target_get_override_depth(render_target).is_valid();
 	} else {
 		p_render_data->scene_data->calculate_motion_vectors = false;
@@ -1625,6 +1633,14 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			using_subpass_post_process = false;
 			scene_shader.enable_depth_shader_group();
 			world_pipelines.required.use_depth_prepass |= 1 << view_samples;
+		}
+
+		if (upscales_temporally) {
+			// Made before the passes that copy the screen, which ask whether there is an upscaled texture.
+			rb->ensure_upscaled();
+			rb->set_upscaler_ready(true);
+			scene_shader.enable_motion_shader_group();
+			world_pipelines.required.use_object_motion = true;
 		}
 
 		// The light under skin, drawn apart and blurred after the opaque pass.
@@ -1901,7 +1917,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			breadcrumb = RDD::BreadcrumbMarker::REFLECTION_PROBES;
 		}
 
-		if (rb_data.is_valid() && p_render_data->scene_data->calculate_motion_vectors) {
+		if (rb_data.is_valid() && headset_motion_vectors) {
 			RID mv_fb = rb_data->get_motion_vectors_fb();
 
 			if (mv_fb.is_valid()) {
@@ -2217,6 +2233,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 		if (ce_has_post_transparent) {
 			_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, p_render_data);
+		}
+
+		if (upscales_temporally) {
+			_upscale_temporally(p_render_data, samplers, reverse_cull, base_specialization);
 		}
 
 		// If we need extra effects we do this in its own pass
@@ -3514,6 +3534,7 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 		// Sets lod_index and uses_lightmap at once (and no cull command).
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0x1FF);
 		element_info.cluster_job = _cluster_element(surface, element_info.lod_index);
+		element_info.moves = 0;
 		element_info.joined_levels = 0;
 
 		// A large MultiMesh culled per record in this view (docs/ideas/mobile-multimesh-culling.md): its draws are
@@ -3957,6 +3978,11 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		if (p_params->sss_diffuse && !surf->has_split_lighting()) {
 			continue;
 		}
+		if constexpr (p_pass_mode == PASS_MODE_MOTION_VECTORS) {
+			if (p_params->only_moving && !element_info.moves) {
+				continue;
+			}
+		}
 		const bool two_phases = element_info.cull_command != 0 && mm_cull.jobs[mm_cull.command_counters[element_info.cull_command - 1] / MM_CULL_MAX_BANDS].reject_offset != 0xFFFFFFFF;
 		if (p_params->cull_phase == MM_CULL_PHASE_TWO && !two_phases) {
 			continue; // Phase one drew it whole.
@@ -4098,7 +4124,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_WITH_SDF;
 			} break;
 			case PASS_MODE_MOTION_VECTORS: {
-				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_MOTION_VECTORS_MULTIVIEW;
+				pipeline_key.version = p_params->only_moving ? SceneShaderForwardMobile::SHADER_VERSION_MOTION_VECTORS : SceneShaderForwardMobile::SHADER_VERSION_MOTION_VECTORS_MULTIVIEW;
 			} break;
 			case PASS_MODE_DEPTH: {
 				pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS;
@@ -4322,13 +4348,30 @@ RenderGeometryInstance *RenderForwardMobile::geometry_instance_create(RID p_base
 
 void RendererSceneRenderImplementation::RenderForwardMobile::GeometryInstanceForwardMobile::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
 	uint64_t frame = RSG::rasterizer->get_frame_number();
-	if (frame != prev_transform_change_frame) {
+	if (!transform_set) {
+		// A new instance starts where it is, as in Forward+: it has not moved there from the origin.
+		transform_set = true;
+		prev_transform = p_transform;
+		prev_transform_change_frame = frame;
+		prev_transform_dirty = false;
+	} else if (p_transform == transform) {
+		// Set again for another reason (its bounds, a dependency): no move.
+	} else if (frame != prev_transform_change_frame) {
 		prev_transform = transform;
 		prev_transform_change_frame = frame;
 		prev_transform_dirty = true;
+	} else if (!prev_transform_dirty) {
+		// New or teleported this frame.
+		prev_transform = p_transform;
 	}
 
 	RenderGeometryInstanceBase::set_transform(p_transform, p_aabb, p_transformed_aabb);
+}
+
+void RendererSceneRenderImplementation::RenderForwardMobile::GeometryInstanceForwardMobile::reset_motion_vectors() {
+	prev_transform = transform;
+	prev_transform_change_frame = RSG::rasterizer->get_frame_number();
+	prev_transform_dirty = false;
 }
 
 void RenderForwardMobile::GeometryInstanceForwardMobile::set_use_lightmap(RID p_lightmap_instance, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice_index) {
@@ -5005,6 +5048,27 @@ static RD::FramebufferFormatID _get_depth_prepass_framebuffer_format_for_pipelin
 	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, passes, p_view_count);
 }
 
+// The format of RenderBufferDataForwardMobile::get_object_motion_fb().
+static RD::FramebufferFormatID _get_object_motion_framebuffer_format_for_pipeline(bool p_can_be_storage) {
+	Vector<RD::AttachmentFormat> attachments;
+	RD::AttachmentFormat attachment;
+	attachment.samples = RD::TEXTURE_SAMPLES_1;
+	attachment.format = RenderSceneBuffersRD::get_velocity_format();
+	attachment.usage_flags = RenderSceneBuffersRD::get_velocity_usage_bits(false, false, p_can_be_storage);
+	attachments.push_back(attachment);
+
+	attachment.format = RenderSceneBuffersRD::get_depth_format(false, false, p_can_be_storage);
+	attachment.usage_flags = RenderSceneBuffersRD::get_depth_usage_bits(false, false, p_can_be_storage);
+	attachments.push_back(attachment);
+
+	RD::FramebufferPass pass;
+	pass.color_attachments.push_back(0);
+	pass.depth_attachment = 1;
+	Vector<RD::FramebufferPass> passes;
+	passes.push_back(pass);
+	return RD::get_singleton()->framebuffer_format_create_multipass(attachments, passes, 1);
+}
+
 // The format of RenderBufferDataForwardMobile::get_sss_fb().
 static RD::FramebufferFormatID _get_sss_framebuffer_format_for_pipeline(bool p_can_be_storage, RD::TextureSamples p_samples, uint32_t p_view_count) {
 	const bool multisampling = p_samples > RD::TEXTURE_SAMPLES_1;
@@ -5080,7 +5144,7 @@ void RenderForwardMobile::_mesh_compile_pipeline_for_surface(SceneShaderForwardM
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	uint64_t input_mask = p_shader->get_vertex_input_mask(r_pipeline_key.version, true);
 	bool emulate_point_size = p_shader->uses_point_size && scene_shader.emulate_point_size;
-	r_pipeline_key.vertex_format_id = mesh_storage->mesh_surface_get_vertex_format(p_mesh_surface, input_mask, p_instanced_surface, false, emulate_point_size);
+	r_pipeline_key.vertex_format_id = mesh_storage->mesh_surface_get_vertex_format(p_mesh_surface, input_mask, p_instanced_surface, r_pipeline_key.version == SceneShaderForwardMobile::SHADER_VERSION_MOTION_VECTORS, emulate_point_size);
 	r_pipeline_key.ubershader = true;
 	p_shader->pipeline_hash_map.compile_pipeline(r_pipeline_key, r_pipeline_key.hash(), p_source, r_pipeline_key.ubershader);
 
@@ -5186,6 +5250,12 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 			pipeline_key.framebuffer_format_id = _get_depth_prepass_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(samples), 2);
 			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 		}
+	}
+
+	if (p_global.use_object_motion && p_surface.uses_opaque) {
+		pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_MOTION_VECTORS;
+		pipeline_key.framebuffer_format_id = _get_object_motion_framebuffer_format_for_pipeline(buffers_can_be_storage);
+		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 	}
 
 	if (!p_surface.uses_depth) {
@@ -5666,6 +5736,14 @@ RenderForwardMobile::RenderForwardMobile() {
 
 RenderForwardMobile::~RenderForwardMobile() {
 	RSG::light_storage->directional_shadow_atlas_set_size(0);
+	if (gsr2) {
+		memdelete(gsr2);
+	}
+#ifdef METAL_MFXTEMPORAL_ENABLED
+	if (mfx_temporal_effect) {
+		memdelete(mfx_temporal_effect);
+	}
+#endif
 	_mm_cull_free();
 	if (cluster_compact) {
 		memdelete(cluster_compact);

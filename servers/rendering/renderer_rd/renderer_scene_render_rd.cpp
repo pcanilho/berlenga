@@ -554,7 +554,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	bool can_use_storage = _render_buffers_can_be_storage();
 
 	RSE::ViewportScaling3DMode scale_mode = rb->get_scaling_3d_mode();
-	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS);
+	bool use_upscaled_texture = rb->has_upscaled_texture() && RSE::scaling_3d_mode_type(scale_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
 	const bool temporal_upscaler_ran = use_upscaled_texture; // Its output shows the drawn part alone (dynamic resolution).
 	SpatialUpscaler *spatial_upscaler = nullptr;
 	if (can_use_effects) {
@@ -583,7 +583,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	}
 
 	// SMAA causes issues when enabled with temporal upscalers.
-	bool temporal_upscaler_active = scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL;
+	bool temporal_upscaler_active = RSE::scaling_3d_mode_type(scale_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
 	bool use_fxaa = rb->get_screen_space_aa() == RSE::VIEWPORT_SCREEN_SPACE_AA_FXAA;
 	bool use_smaa = smaa && rb->get_screen_space_aa() == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA && !temporal_upscaler_active;
 	// If doing bilinear or nearest scaling + FXAA / SMAA, the framebuffer must be scaled in a framebuffer copy after AA is applied.
@@ -650,6 +650,10 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		using_dof = false;
 	}
 
+	// Dynamic resolution: past the upscaler the colour covers the view, the depth only its rendered part.
+	const Size2i dof_render_size = rb->get_render_size();
+	const Vector2 dof_depth_uv_scale = (use_upscaled_texture && dof_render_size.x > 0 && dof_render_size.y > 0 && dof_render_size != rb->get_internal_size()) ? Vector2(dof_render_size) / Vector2(rb->get_internal_size()) : Vector2(1, 1);
+
 	if (can_use_effects && using_dof) {
 		RENDER_TIMESTAMP("Depth of Field");
 		RD::get_singleton()->draw_command_begin_label("DOF");
@@ -673,9 +677,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				bool force_lowres_depth = false;
 #endif
 				buffers.depth_texture = (has_reconstructed_depth && !force_lowres_depth) ? rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_RECONSTRUCTED_DEPTH, i, 0) : rb->get_depth_texture(i);
-				// Dynamic resolution: past the upscaler the colour covers the view, the depth only its rendered part.
-				const Size2i render_size = rb->get_render_size();
-				buffers.depth_uv_scale = (use_upscaled_texture && render_size.x > 0 && render_size.y > 0 && render_size != rb->get_internal_size()) ? Vector2(render_size) / Vector2(rb->get_internal_size()) : Vector2(1, 1);
+				buffers.depth_uv_scale = dof_depth_uv_scale;
 
 				// In stereo p_render_data->z_near and p_render_data->z_far can be offset for our combined frustum.
 				float z_near = p_render_data->scene_data->view_projection[i].get_z_near();
@@ -685,6 +687,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		} else {
 			// Set framebuffers.
 			buffers.part_size = drawn_part.size;
+			buffers.depth_uv_scale = dof_depth_uv_scale;
 			buffers.secondary_fb = rb->weight_buffers[1].fb;
 			buffers.half_fb[0] = rb->weight_buffers[2].fb;
 			buffers.half_fb[1] = rb->weight_buffers[3].fb;
@@ -808,9 +811,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			for (uint32_t l = 0; l < rb->get_view_count(); l++) {
 				RD::get_singleton()->draw_command_begin_label("Gaussian Glow downsample");
 
-				Size2i source_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_COLOR, 0);
+				Size2i source_size = color_size;
 
-				source = rb->get_internal_texture(l);
+				source = use_upscaled_texture ? rb->get_upscaled_texture(l) : rb->get_internal_texture(l);
 				dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, 1); // Level 1 is quarter res.
 
 				copy_effects->gaussian_glow_downsample_raster(source, dest, luminance_multiplier, source_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment), drawn_part == Rect2i() ? Vector2(1, 1) : Vector2(drawn_part.size) / Vector2(source_size));
