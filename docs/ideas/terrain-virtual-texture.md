@@ -553,6 +553,15 @@ of the patch round a character, which it is never drawn on.
 Setting: `rendering/shading/region_gates` (on). Diagnostic: `rendering/terrain/virtual_texture/raster_flat_test` draws the
 ground in view plain grey, for what its geometry and lighting cost without its shader.
 
+Which part of that shader takes the time: `rendering/terrain/virtual_texture/raster_leave_out_test` leaves parts out of its
+code, one bit each: 1 snow, 2 prints, mud and water, 4 rain and wetness, 8 grass tint, 16 crops, litter and far plants, 32
+trails, frost and the soil at stones' feet, 64 sea spray, 128 far cover and canopy (these eight are the region gates), 256 scree
+stones in parallax, 512 the relief's normal and its ledges' shadow, 1024 sand glitter, 2048 the hills' far shadow and the sky they
+hide, 4096 the ground detail's grains past their reach. 8191 leaves the page reads and the light. It is read every frame, and the
+picture lacks what is left out: compare the GPU time of "Render Opaque Pass" only. The shader is built again at each change, so
+draw a frame or two before the timed ones. On the valley's floor (RTX 4090, 28 Dec 2026, 1920 x 1080) the ground's pixels are 9 of
+the pass's 13.1 ms, the plants 2.3 and the rest 1.8; with no plant in front the ground takes 15.4.
+
 ### Two shaders on one tile, split by pixel (23 Dec)
 
 Ask: why does the page shader hardly run in the valley on the 4090?
