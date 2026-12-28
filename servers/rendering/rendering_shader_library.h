@@ -42,6 +42,7 @@ public:
 		FEATURE_VRS_BIT = 1U << 2U,
 		FEATURE_FP16_BIT = 1U << 3U,
 		FEATURE_FP32_BIT = 1U << 4U,
+		FEATURE_FOG_ATOMICS_BIT = 1U << 5U, // Volumetric fog for a GPU with the Vulkan memory model and atomics on images.
 	};
 
 	// Used by the shader baker to globally enable features on all the shaders that will be exported.

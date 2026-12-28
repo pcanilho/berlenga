@@ -60,6 +60,14 @@ int Fog::_get_fog_shader_group() {
 	}
 }
 
+void Fog::enable_atomics_shader_group() {
+	if (volumetric_fog.default_shader.is_null()) {
+		return; // The renderer draws no volumetric fog.
+	}
+	volumetric_fog.shader.enable_group(VolumetricFogShader::SHADER_GROUP_VULKAN_MEMORY_MODEL);
+	volumetric_fog.process_shader.enable_group(VolumetricFogShader::SHADER_GROUP_VULKAN_MEMORY_MODEL);
+}
+
 int Fog::_get_fog_variant() {
 	RenderingDevice *rd = RD::get_singleton();
 	bool use_32_bit_atomics = rd->has_feature(RD::SUPPORTS_IMAGE_ATOMIC_32_BIT);

@@ -32,7 +32,9 @@
 
 #include "core/error/error_macros.h"
 
+#ifdef __APPLE__
 #include <os/log.h>
+#endif
 
 #include <cstdint>
 #include <functional>
@@ -46,7 +48,7 @@ constexpr uint32_t MAX_DYNAMIC_BUFFERS = 8;
 // From rendering/rendering_device/vsync/frame_queue_size
 static constexpr uint32_t MAX_FRAME_COUNT = 3;
 
-#pragma mark - Boolean flags
+/* Boolean flags */
 
 namespace flags {
 
@@ -78,7 +80,7 @@ static constexpr bool all(Tv p_value, const Tm p_mask) {
 
 } //namespace flags
 
-#pragma mark - Alignment and Offsets
+/* Alignment and Offsets */
 
 static constexpr bool is_power_of_two(uint64_t p_value) {
 	return p_value && ((p_value & (p_value - 1)) == 0);
@@ -124,9 +126,11 @@ Defer(F &&) -> Defer<std::decay_t<F>>;
 #define CONCAT(x, y) CONCAT_INTERNAL(x, y)
 #define DEFER const auto &CONCAT(defer__, __LINE__) = Defer
 
+#ifdef __APPLE__
 extern os_log_t LOG_DRIVER;
 // Used for dynamic tracing.
 extern os_log_t LOG_INTERVALS;
+#endif
 
 _FORCE_INLINE_ static constexpr uint32_t make_msl_version(uint32_t p_major, uint32_t p_minor = 0, uint32_t p_patch = 0) {
 	return (p_major * 10000) + (p_minor * 100) + p_patch;

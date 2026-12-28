@@ -28,7 +28,7 @@ default, and a headless editor skips the baker without a word, since the rendere
 
 - `shader_baker/enabled` is on for new presets and for presets that don't name it.
 - The export warns when nothing could be baked (headless or Compatibility editor, or a rendering driver the exporting
-  machine can't make shaders for: Metal needs a Mac) and when the editor runs another renderer than the target's.
+  machine can't make shaders for) and when the editor runs another renderer than the target's.
 
 What a first launch of the ship demo compiles, exported for Mobile with an engine without PhysX (its cloth and smoke are
 missing), first 12 frames in software rendering (`SHADER_COMPILE_LOG=1`):

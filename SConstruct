@@ -870,6 +870,12 @@ elif methods.using_clang(env) or methods.using_emcc(env):
     if sys.platform == "win32":
         env.AppendUnique(CCFLAGS=["-fansi-escape-codes"])
 
+# Editors without the Metal driver still bake shaders for Apple's platforms, as Metal source.
+# Keep in step with shader_baker_export_plugin_platform_metal.h.
+env["metal_baker"] = (
+    env.editor_build and env["vulkan"] and not env["metal"] and env["platform"] in ["linuxbsd", "macos", "windows"]
+)
+
 # Attempt to reduce transitive includes.
 if env["limit_transitive_includes"]:
     if not env.msvc:
