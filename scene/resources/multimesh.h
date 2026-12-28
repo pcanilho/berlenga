@@ -67,6 +67,8 @@ private:
 	// on the GPU every frame from its clip, rate, offset and blend.
 	Ref<BakedBoneAnimation> baked_animation;
 	PackedFloat32Array animated_instances; // 24 floats per instance, as RenderingServer.multimesh_set_animated_instances().
+	PackedFloat32Array animated_previous; // Placements of the step before, 12 floats each. Empty until advance_animated_instances().
+	float animated_fraction = 1.0;
 	float animation_speed = 1.0;
 	bool animated_instances_dirty = false;
 	void _baked_animation_changed();
@@ -158,6 +160,12 @@ public:
 	void set_animated_instance(int p_instance, const Transform3D &p_transform, int p_clip, float p_offset = 0.0, float p_rate = 1.0, int p_blend_clip = -1, float p_blend = 0.0);
 	void set_animated_instance_transform(int p_instance, const Transform3D &p_transform);
 	Transform3D get_animated_instance_transform(int p_instance) const;
+	void advance_animated_instances();
+	void reset_animated_instance_interpolation(int p_instance);
+	void reset_animated_instances_interpolation();
+	void set_animated_instances_fraction(float p_fraction);
+	float get_animated_instances_fraction() const { return animated_fraction; }
+	Transform3D get_animated_instance_drawn_transform(int p_instance) const;
 	void set_animated_instance_color(int p_instance, const Color &p_color);
 	void set_animated_instance_custom_data(int p_instance, const Color &p_custom_data);
 	float get_animated_instance_clip_time(int p_instance) const;

@@ -2537,7 +2537,8 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("multimesh_set_buffer_range", "multimesh", "first_instance", "buffer"), &RenderingServer::multimesh_set_buffer_range);
 	ClassDB::bind_method(D_METHOD("multimesh_set_shadow_thinning", "multimesh", "blade_width", "keep_min"), &RenderingServer::multimesh_set_shadow_thinning);
 	ClassDB::bind_method(D_METHOD("multimesh_set_baked_animation", "multimesh", "bone_count", "frames", "clips", "bounds"), &RenderingServer::multimesh_set_baked_animation);
-	ClassDB::bind_method(D_METHOD("multimesh_set_animated_instances", "multimesh", "instances"), &RenderingServer::multimesh_set_animated_instances);
+	ClassDB::bind_method(D_METHOD("multimesh_set_animated_instances", "multimesh", "instances", "previous_placements"), &RenderingServer::multimesh_set_animated_instances, DEFVAL(PackedFloat32Array()));
+	ClassDB::bind_method(D_METHOD("multimesh_set_animated_instances_fraction", "multimesh", "fraction"), &RenderingServer::multimesh_set_animated_instances_fraction);
 	ClassDB::bind_method(D_METHOD("multimesh_set_animation_time", "multimesh", "time"), &RenderingServer::multimesh_set_animation_time);
 	ClassDB::bind_method(D_METHOD("multimesh_get_animation_time", "multimesh"), &RenderingServer::multimesh_get_animation_time);
 	ClassDB::bind_method(D_METHOD("multimesh_set_animation_speed", "multimesh", "speed"), &RenderingServer::multimesh_set_animation_speed);

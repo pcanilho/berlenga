@@ -1292,7 +1292,8 @@ void RasterizerSceneGLES3::_cull_crowd(const GeometryInstanceGLES3 *p_inst, cons
 			continue; // Handed over to a live skeleton.
 		}
 		if (p_inst->fade_records_only && p_inst->fade_far && !p_planes.is_empty()) {
-			const float *place = animation->instances.ptr() + i * 24;
+			float place[12];
+			animation->get_drawn_placement(i, place);
 			if (p_inst->transform.xform(Vector3(place[3], place[7], place[11])).distance_to(eye) > p_inst->fade_far_end) {
 				continue; // A card by now (_add_crowd_cards()).
 			}
@@ -1387,7 +1388,9 @@ uint32_t RasterizerSceneGLES3::_add_crowd_cards(GeometryInstanceSurface *p_surf,
 			continue;
 		}
 		const float *figure = animation->instances.ptr() + i * 24;
-		const float distance = inst->transform.xform(Vector3(figure[3], figure[7], figure[11])).distance_to(eye);
+		CrowdCard card;
+		animation->get_drawn_placement(i, card.placement);
+		const float distance = inst->transform.xform(Vector3(card.placement[3], card.placement[7], card.placement[11])).distance_to(eye);
 		if (distance <= inst->fade_near_begin || (inst->fade_far && distance > inst->fade_far_end)) {
 			continue;
 		}
@@ -1404,8 +1407,6 @@ uint32_t RasterizerSceneGLES3::_add_crowd_cards(GeometryInstanceSurface *p_surf,
 		if (!visible) {
 			continue;
 		}
-		CrowdCard card;
-		memcpy(card.placement, figure, sizeof(card.placement));
 		memcpy(card.color, animation->instance_colors.ptr() + i * 4, sizeof(card.color));
 		card.custom[0] = Math::make_half_float(float(MultiMeshPoseSchedule::card_pose(figure + 20, animation->time, animation->clips, animation->clip_poses)));
 		card.custom[1] = Math::make_half_float(inst->fade_near_end > inst->fade_near_begin ? Math::smoothstep(inst->fade_near_begin, inst->fade_near_end, distance) : 1.0f);

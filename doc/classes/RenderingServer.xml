@@ -3308,8 +3308,18 @@
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />
 			<param index="1" name="instances" type="PackedFloat32Array" />
+			<param index="2" name="previous_placements" type="PackedFloat32Array" default="PackedFloat32Array()" />
 			<description>
 				Sets the animated instances of a MultiMesh with a baked animation ([method multimesh_set_baked_animation]), 24 floats each: the three rows of the placement's 3x4 transform (basis row, then origin), the color, the custom data, and the playback: clip index plus [code]4096[/code] times the blend clip's index, blend weight to the blend clip, rate, offset in seconds. The instance plays at [code]time * rate + offset[/code] seconds into its clip ([method multimesh_set_animation_time]); the blend clip plays on the same normalized phase. A compute pass writes each instance's [code]bone_count[/code] records (placement times skin matrix, the color and the custom data) every frame the clock moves or the instances change, into the half of the buffer motion vectors read as current. The MultiMesh needs [constant MULTIMESH_TRANSFORM_3D] with colors and custom data, [method multimesh_set_bones_per_instance] set to [code]bone_count[/code] and at least [code]bone_count[/code] records per instance. Its AABB, unless a custom one is set, is every instance's placement of the bake's bounds.
+				[param previous_placements] holds 12 floats for each instance, the rows of the placement it comes from: it is drawn on its way from there, as far as [method multimesh_set_animated_instances_fraction] says. One with a zero axis is ignored: that instance jumps. If empty, no instance is blended.
+			</description>
+		</method>
+		<method name="multimesh_set_animated_instances_fraction">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="fraction" type="float" />
+			<description>
+				Sets how far the animated instances are between their previous placements ([code]0[/code]) and their current ones ([code]1[/code], the default). See [method multimesh_set_animated_instances].
 			</description>
 		</method>
 		<method name="multimesh_set_animation_speed">

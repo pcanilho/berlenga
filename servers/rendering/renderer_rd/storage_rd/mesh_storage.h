@@ -757,6 +757,9 @@ private:
 			RID frames; // Skin matrix rows per frame and bone.
 			RID clips; // vec4 per clip.
 			RID instances; // 6 vec4 per animated instance.
+			RID previous_placements; // 3 vec4 each, once they have been given.
+			bool interpolated = false; // They are drawn on their way from those.
+			float fraction = 1.0f; // How far along.
 			uint32_t instance_count = 0;
 			AABB aabb; // The instances' placements of bounds.
 			double time = 0.0;
@@ -824,6 +827,9 @@ private:
 			uint32_t previous_base;
 			uint32_t pose_count;
 			uint32_t use_list;
+
+			float fraction;
+			uint32_t pad[3];
 		};
 
 		MultimeshAnimationShaderRD shader;
@@ -1938,7 +1944,8 @@ public:
 	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) override;
 	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) override;
 	virtual void multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) override;
-	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) override;
+	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances, const Vector<float> &p_previous_placements) override;
+	virtual void multimesh_set_animated_instances_fraction(RID p_multimesh, float p_fraction) override;
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) override;
 	virtual double multimesh_get_animation_time(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
