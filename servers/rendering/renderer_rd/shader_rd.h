@@ -216,6 +216,7 @@ private:
 		String line; // As this launch compiles it.
 		String export_line;
 	};
+	static inline LocalVector<String> device_defines;
 	static inline LocalVector<SettingDefine> setting_defines;
 	static String _setting_define_line(const SettingDefine &p_define, const Variant &p_value);
 	static String _for_export(const String &p_text);
@@ -341,6 +342,8 @@ public:
 	// shader baker compiles with the values of the platform it exports to, which can differ from the editor's: phones have
 	// their own for some, and a project can override any.
 	static String setting_define(const String &p_setting, SettingDefineFunc p_define);
+	// A line of general defines for a GPU that lacks something nearly every target has. Baked shaders are made without it.
+	static String device_define(const String &p_define);
 	static Vector<String> get_define_settings();
 	static void set_export_settings(const HashMap<String, Variant> &p_values);
 
