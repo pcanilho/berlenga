@@ -645,6 +645,7 @@ static void _region_gate_code(String &r_code) {
 // time they take is the difference between two frames. The first bits are the region gates' effects (region_gate_list), the
 // rest what no gate holds.
 enum {
+	LEAVE_OUT_PRINTS = 1, // prints, mud, ripples and pore water: gate 1's, but in the pixels alone
 	LEAVE_OUT_STONES = RSE::SHADER_REGION_GATE_MAX, // the scree stones' parallax, normals and colour
 	LEAVE_OUT_LEDGES, // the relief's own normal and its ledges' shadow
 	LEAVE_OUT_GLITTER, // the sand's
@@ -658,6 +659,13 @@ static void _leave_out(String &r_code, uint32_t p_parts) {
 		const char *test;
 		const char *never;
 	} parts[] = {
+		// Prints, mud and water by what the pixels run: the same rects move the vertices, which have to stay where the depth
+		// pass drew them, or the ground round the character fails its depth test and is missing from the time.
+		{ LEAVE_OUT_PRINTS, "if (!ground_deform_patch || ground_deform_rect.z <= 0.0) {", "if (true) {" },
+		{ LEAVE_OUT_PRINTS, "if (ground_deform_rect.z <= 0.0) {\n\t\treturn 1.0;", "if (true) {\n\t\treturn 1.0;" },
+		{ LEAVE_OUT_PRINTS, "return ground_ripple_rect.z > 0.0 && ts.x", "return false && ts.x" },
+		{ LEAVE_OUT_PRINTS, "if (ground_ripple_rect.z <= 0.0) {\n\t\treturn vec3(0.0, 0.0, 1.0);", "if (true) {\n\t\treturn vec3(0.0, 0.0, 1.0);" },
+		{ LEAVE_OUT_PRINTS, "ivec2 ts = textureSize(ground_wet_map, 0);\n\tif (", "ivec2 ts = textureSize(ground_wet_map, 0);\n\tif (true || " },
 		{ LEAVE_OUT_STONES, "if (tm_vt ? TM_STONES_READ && ", "if (tm_vt ? false && " },
 		{ LEAVE_OUT_LEDGES, "TM_PAGE_FACE", "" },
 		{ LEAVE_OUT_LEDGES, "if (!IN_RAY_TRACING && (tm_cl_p.w > 0.0", "if (false && (tm_cl_p.w > 0.0" },
@@ -5522,7 +5530,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	}
 	_region_gate_code(c);
 	for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
-		if (leave_out & (1u << i)) {
+		if (i != LEAVE_OUT_PRINTS && (leave_out & (1u << i))) {
 			c = c.replace("REGION_REACH" + itos(i), "false");
 		}
 	}
