@@ -50,6 +50,7 @@
 #include "scene/3d/physics/static_body_3d.h"
 #include "scene/3d/physics/vehicle_body_3d.h"
 #include "scene/animation/animation_player.h"
+#include "scene/resources/3d/animated_impostor.h"
 #include "scene/resources/3d/box_shape_3d.h"
 #include "scene/resources/3d/importer_mesh.h"
 #include "scene/resources/3d/mesh_library.h"
@@ -2246,6 +2247,11 @@ void ResourceImporterScene::get_internal_import_options(InternalImportCategory p
 			r_options->push_back(ImportOption(PropertyInfo(Variant::PACKED_STRING_ARRAY, "crowd_animation/animations"), PackedStringArray()));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::FLOAT, "crowd_animation/fps", PROPERTY_HINT_RANGE, "1,120,1"), 60.0f));
 			r_options->push_back(ImportOption(PropertyInfo(Variant::STRING, "crowd_animation/root_motion_track"), ""));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::BOOL, "crowd_animation/impostor", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_UPDATE_ALL_IF_MODIFIED), false));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "crowd_animation/impostor_views", PROPERTY_HINT_RANGE, "1,64,1"), 16));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "crowd_animation/impostor_tilts", PROPERTY_HINT_RANGE, "1,16,1"), 3));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "crowd_animation/impostor_poses", PROPERTY_HINT_RANGE, "1,128,1"), 12));
+			r_options->push_back(ImportOption(PropertyInfo(Variant::INT, "crowd_animation/impostor_frame_size", PROPERTY_HINT_RANGE, "16,512,8,suffix:px"), 48));
 
 			// Decomposition
 			Ref<MeshConvexDecompositionSettings> decomposition_default = Ref<MeshConvexDecompositionSettings>();
@@ -2378,6 +2384,9 @@ bool ResourceImporterScene::get_internal_option_visibility(InternalImportCategor
 
 			if (p_option == "crowd_animation/bake") {
 				return _scene_import_type == "PackedScene";
+			}
+			if (p_option.begins_with("crowd_animation/impostor_") && p_options.has("crowd_animation/impostor") && !bool(p_options["crowd_animation/impostor"])) {
+				return false;
 			}
 			if (p_option.begins_with("crowd_animation/")) {
 				return p_options.has("crowd_animation/bake") && bool(p_options["crowd_animation/bake"]);
@@ -3227,6 +3236,20 @@ Error ResourceImporterScene::_save_crowd_animation(const String &p_source_file, 
 		memdelete(player);
 	}
 	ERR_FAIL_COND_V_MSG(err != OK, err, vformat("Baking the crowd animation of \"%s\" failed.", p_mesh_instance->get_name()));
+
+	if (bool(p_settings.get("crowd_animation/impostor", false))) {
+		Ref<AnimatedImpostor> impostor;
+		impostor.instantiate();
+		impostor->set_views(p_settings.get("crowd_animation/impostor_views", 16));
+		impostor->set_tilts(p_settings.get("crowd_animation/impostor_tilts", 3));
+		impostor->set_poses(p_settings.get("crowd_animation/impostor_poses", 12));
+		impostor->set_frame_size(p_settings.get("crowd_animation/impostor_frame_size", 48));
+		if (impostor->bake(p_mesh_instance->get_mesh(), baked) == OK) {
+			baked->set_impostor(impostor);
+		} else {
+			WARN_PRINT(vformat("The crowd animation of \"%s\" has no impostor: its far figures stay meshes.", p_mesh_instance->get_name()));
+		}
+	}
 
 	baked->set_path(res_path, true);
 	err = ResourceSaver::save(baked, res_path, res_path.has_extension("res") ? ResourceSaver::FLAG_COMPRESS : ResourceSaver::FLAG_NONE);

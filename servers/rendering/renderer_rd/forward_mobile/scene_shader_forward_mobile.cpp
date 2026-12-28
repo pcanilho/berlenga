@@ -423,6 +423,11 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 	RD::PipelineMultisampleState multisample_state;
 	multisample_state.sample_count = RD::get_singleton()->framebuffer_format_get_texture_samples(p_pipeline_key.framebuffer_format_id, 0);
 
+	if (p_pipeline_key.version == SHADER_VERSION_MOTION_VECTORS) {
+		// Drawn over the finished depth buffer, which other passes read later: only the pixels that show take part.
+		depth_stencil_state.enable_depth_write = false;
+	}
+
 	RD::PipelineColorBlendState blend_state;
 	if (uses_alpha || uses_blend_alpha) {
 		// These flags should only go through if we have some form of MSAA.
@@ -444,6 +449,8 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 		} else if (p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL) {
 			// Writes to normal and roughness in opaque way.
 			blend_state = RD::PipelineColorBlendState::create_disabled(5);
+		} else if (p_pipeline_key.version == SHADER_VERSION_MOTION_VECTORS) {
+			blend_state = RD::PipelineColorBlendState::create_disabled(1);
 		} else {
 			// Do not use this version (error case).
 		}
@@ -455,6 +462,8 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 		} else if (p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL) {
 			// Writes to normal and roughness in opaque way.
 			blend_state = RD::PipelineColorBlendState::create_disabled(5);
+		} else if (p_pipeline_key.version == SHADER_VERSION_MOTION_VECTORS) {
+			blend_state = RD::PipelineColorBlendState::create_disabled(1);
 		} else {
 			// Unknown pipeline version.
 		}
@@ -694,6 +703,9 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 				int shader_group_depth = fp16 ? SHADER_GROUP_FP16_DEPTH : SHADER_GROUP_FP32_DEPTH;
 				shader_versions.push_back(ShaderRD::VariantDefine(shader_group_depth, base_define + "\n#define MODE_RENDER_DEPTH\n", false)); // SHADER_VERSION_DEPTH_PASS
 				shader_versions.push_back(ShaderRD::VariantDefine(shader_group_depth, base_define + "\n#define USE_MULTIVIEW\n#define MODE_RENDER_DEPTH\n", false)); // SHADER_VERSION_DEPTH_PASS_MULTIVIEW
+
+				// The motion of what moves by itself, only compiled once a temporal upscaler needs it.
+				shader_versions.push_back(ShaderRD::VariantDefine(fp16 ? SHADER_GROUP_FP16_MOTION : SHADER_GROUP_FP32_MOTION, base_define + "\n#define MODE_RENDER_DEPTH\n#define MODE_RENDER_MOTION_VECTORS\n", false)); // SHADER_VERSION_MOTION_VECTORS
 			}
 		}
 
@@ -759,7 +771,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 
 		//builtins
 
-		actions.renames["TIME"] = "scene_data_block.data.time";
+		actions.renames["TIME"] = "global_time";
 		actions.renames["PREV_TIME"] = "scene_data_block.prev_data.time"; // last frame's TIME, as on Forward+
 		actions.renames["EXPOSURE"] = "(1.0 / scene_data_block.data.emissive_exposure_normalization)";
 		actions.renames["PI"] = String::num(Math::PI);
@@ -1157,6 +1169,12 @@ uint32_t SceneShaderForwardMobile::get_pipeline_compilations(RSE::PipelineSource
 
 void SceneShaderForwardMobile::enable_fp32_shader_group() {
 	shader.enable_group(SHADER_GROUP_FP32);
+	if (shader.is_group_enabled(SHADER_GROUP_FP16_SDF)) {
+		shader.enable_group(SHADER_GROUP_FP32_SDF);
+	}
+	if (shader.is_group_enabled(SHADER_GROUP_FP16_DEPTH)) {
+		shader.enable_group(SHADER_GROUP_FP32_DEPTH);
+	}
 
 	if (is_multiview_shader_group_enabled()) {
 		enable_multiview_shader_group();
@@ -1165,6 +1183,12 @@ void SceneShaderForwardMobile::enable_fp32_shader_group() {
 
 void SceneShaderForwardMobile::enable_fp16_shader_group() {
 	shader.enable_group(SHADER_GROUP_FP16);
+	if (shader.is_group_enabled(SHADER_GROUP_FP32_SDF)) {
+		shader.enable_group(SHADER_GROUP_FP16_SDF);
+	}
+	if (shader.is_group_enabled(SHADER_GROUP_FP32_DEPTH)) {
+		shader.enable_group(SHADER_GROUP_FP16_DEPTH);
+	}
 
 	if (is_multiview_shader_group_enabled()) {
 		enable_multiview_shader_group();
@@ -1177,6 +1201,10 @@ void SceneShaderForwardMobile::enable_sdf_shader_group() {
 
 void SceneShaderForwardMobile::enable_depth_shader_group() {
 	shader.enable_group(use_fp16 ? SHADER_GROUP_FP16_DEPTH : SHADER_GROUP_FP32_DEPTH);
+}
+
+void SceneShaderForwardMobile::enable_motion_shader_group() {
+	shader.enable_group(use_fp16 ? SHADER_GROUP_FP16_MOTION : SHADER_GROUP_FP32_MOTION);
 }
 
 void SceneShaderForwardMobile::enable_multiview_shader_group() {

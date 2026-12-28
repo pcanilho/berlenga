@@ -25,6 +25,20 @@ focus_mode = 0
 theme = ExtResource("3")
 text = "Benchmark"
 
+[node name="Hint" type="Label" parent="UI/Open"]
+layout_mode = 1
+anchor_left = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 18.0
+offset_right = 500.0
+theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.55)
+theme_override_constants/shadow_offset_y = 1
+theme_override_font_sizes/font_size = 17
+text = "One lap, then your phone's results.
+Until then the ship sails on by itself. Steer by touch."
+vertical_alignment = 1
+
 [node name="Run" type="HBoxContainer" parent="UI"]
 offset_left = 28.0
 offset_top = 20.0

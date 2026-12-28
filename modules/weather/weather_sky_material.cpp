@@ -2621,6 +2621,33 @@ void atmo_lights(out vec3 l0, out vec3 e0, out vec3 l1, out vec3 e1, out float s
 }
 #endif
 #ifdef ATMO_SCATTERING
+// The mean sky light over a cloud, before cloud_brightness: over the upper hemisphere, not the zenith alone (the zenith is
+// the sky's darkest part; a cloud in another's shadow at a low sun is lit by the bright sky toward the horizon and the
+// sun, and came out darker than the sky behind it). Zenith plus two reads 30 degrees up, on the sun's side and away from it.
+vec3 cloud_sky_light(vec3 l0, vec3 e0, vec3 l1, vec3 e1, vec2 cam_xz) {
+	vec2 sun_h = normalize(l0.xz + vec2(1e-4, 0.0));
+	sun_h = vec2(0.866 * sun_h.x - 0.5 * sun_h.y, 0.5 * sun_h.x + 0.866 * sun_h.y); // 30 degrees off the sun: its glow, not its aureole
+	vec3 d_to = vec3(sun_h.x * 0.866, 0.5, sun_h.y * 0.866);
+	vec3 d_away = vec3(-d_to.x, 0.5, -d_to.z);
+	// From one call site (each was a whole copy of the air's march in the code).
+	vec3 sum = vec3(0.0);
+	[[dont_unroll]] for (int k = 0; k < 3; k++) {
+		vec3 dir = k == 0 ? vec3(0.0, 1.0, 0.0) : (k == 1 ? d_to : d_away);
+		vec3 t_up;
+		sum += (k == 0 ? 0.4 : 0.3) * atmo_scatter(cloud_base_height, dir, l0, e0, l1, e1, 1e12, k == 0 ? 8 : 6, 0.5, 0, cam_xz, 0.0, 0.0, t_up).rgb;
+	}
+	return sum;
+}
+
+// The Milky Way's light toward p_dir, above the air.
+vec3 milky_way_radiance(vec3 p_dir) {
+	// J2000 equatorial to galactic (Hipparcos' rotation, ESA 1997), then the panorama's longitude and latitude.
+	const mat3 eq_to_gal = mat3(vec3(-0.0548755604, 0.4941094279, -0.8676661490), vec3(-0.8734370902, -0.4448296300, -0.1980763734), vec3(-0.4838350155, 0.7469822445, 0.4559837762));
+	vec3 g = eq_to_gal * normalize(transpose(star_sky_basis) * p_dir);
+	vec2 uv = vec2(0.5 - atan(g.y, g.x) / (2.0 * PI), 0.5 - asin(clamp(g.z, -1.0, 1.0)) / PI);
+	return textureLod(milky_way, uv, milky_way_blur_lod).rgb * (milky_way_luminance * star_energy_per_lux);
+}
+
 // The cube face (0..5) and the face's coordinates in -1..1 of a direction; the C++ bake uses the same.
 ivec3 star_cell(vec3 d) {
 	vec3 a = abs(d);
@@ -2813,80 +2840,80 @@ void sky() {
 	} else if (AT_QUARTER_RES_PASS) {
 		// The air alone: smooth, so a quarter of the resolution carries it (Hillaire's sky-view table
 		// is coarser still); its transmittance in alpha for what lies past it.
+		// As a table (the Mobile renderer), each texel is a direction, laid out as the sky-view table is.
+		vec3 eye = EYEDIR;
+		if (QUARTER_RES_TABLE.x > 0.0) {
+			eye = atmo_view_table_dir(FRAGCOORD.xy / max(QUARTER_RES_TABLE, vec2(1.0)), cam_h, QUARTER_RES_TABLE.y);
+			atmo_pixel_angle = 2.0 * PI / max(QUARTER_RES_TABLE.x, 1.0);
+		}
 		vec3 t_view;
 		vec3 air;
 		if (atmo_view_lut_info.x > 0.5 && !AT_CUBEMAP_PASS) {
 			// The stretch where the clouds' shadow draws shafts marched here, the rest read from the sky-view table.
 			bool far_part;
-			air = atmo_scatter_part(cam_h, EYEDIR, l0, e0, l1, e1, 1e12, atmo_steps, 0.3, atmo_cloud_shadow_steps, POSITION.xz, atmo_aerosol.w, atmo_pixel_angle, 1, t_view, far_part).rgb;
+			air = atmo_scatter_part(cam_h, eye, l0, e0, l1, e1, 1e12, atmo_steps, 0.3, atmo_cloud_shadow_steps, POSITION.xz, atmo_aerosol.w, atmo_pixel_angle, 1, t_view, far_part).rgb;
 			if (far_part) {
-				vec2 uv = atmo_view_lut_uv(EYEDIR, cam_h);
+				vec2 uv = atmo_view_lut_uv(eye, cam_h);
 				air += t_view * textureLod(atmo_view_lut, vec2(uv.x, uv.y * (128.0 / 257.0)), 0.0).rgb * atmo_view_lut_info.y;
 				t_view *= textureLod(atmo_view_lut, vec2(uv.x, (uv.y * 128.0 + 128.0) / 257.0), 0.0).rgb;
 			}
 		} else {
-			air = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, 1e12, AT_CUBEMAP_PASS ? atmo_radiance_steps : atmo_steps, 0.3, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_view).rgb;
+			air = atmo_scatter(cam_h, eye, l0, e0, l1, e1, 1e12, AT_CUBEMAP_PASS ? atmo_radiance_steps : atmo_steps, 0.3, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_view).rgb;
 		}
-		if (atmo_far_water > 0.0 && atmo_hits_ground(r_cam, EYEDIR.y)) {
+		if (atmo_far_water > 0.0 && atmo_hits_ground(r_cam, eye.y)) {
 			// Open water past the scene: the sky mirrored at the angle the ray meets the curved sea, by
 			// Fresnel (Schlick, water), seen through the air in front (Bruneton 2010 lights an ocean so).
-			float t_hit = atmo_ray_sphere(r_cam, EYEDIR.y, atmo_radii.x, false);
-			vec3 up_hit = normalize(vec3(0.0, r_cam, 0.0) + EYEDIR * t_hit);
-			float c = clamp(-dot(EYEDIR, up_hit), 0.0, 1.0);
-			vec2 hz = length(EYEDIR.xz) > 1e-5 ? normalize(EYEDIR.xz) : vec2(1.0, 0.0);
+			float t_hit = atmo_ray_sphere(r_cam, eye.y, atmo_radii.x, false);
+			vec3 up_hit = normalize(vec3(0.0, r_cam, 0.0) + eye * t_hit);
+			float c = clamp(-dot(eye, up_hit), 0.0, 1.0);
+			vec2 hz = length(eye.xz) > 1e-5 ? normalize(eye.xz) : vec2(1.0, 0.0);
 			vec3 rm = vec3(hz.x * sqrt(1.0 - c * c), c, hz.y * sqrt(1.0 - c * c));
 			vec3 t_m;
 			vec3 mirrored = atmo_scatter(1.0, rm, l0, e0, l1, e1, 1e12, 8, 0.5, 0, POSITION.xz, 0.0, 0.0, t_m).rgb;
 			float fresnel = 0.02 + 0.98 * pow(1.0 - c, 5.0);
 			air += t_view * atmo_far_water * fresnel * mirrored;
 		}
-		if (airglow_enabled && atmo_driven && star_energy_per_lux > 0.0 && !atmo_hits_ground(r_cam, EYEDIR.y)) {
+		if (airglow_enabled && atmo_driven && star_energy_per_lux > 0.0 && !atmo_hits_ground(r_cam, eye.y)) {
 			// cd/m2 is lux per steradian: star_energy_per_lux turns it into radiance. Seen through the air.
 			float s = atmo_radii.x / (atmo_radii.x + 90000.0);
-			float sin_z2 = 1.0 - EYEDIR.y * EYEDIR.y;
+			float sin_z2 = 1.0 - eye.y * eye.y;
 			float van_rhijn = inversesqrt(max(1.0 - s * s * sin_z2, 1e-4));
 			vec3 tint = vec3(0.6, 1.15, 0.75); // greenish, unit luminance
 			air += t_view * tint * (airglow_luminance * star_energy_per_lux * van_rhijn);
 		}
-		if (atmo_driven && star_energy_per_lux > 0.0 && milky_way_luminance > 0.0 && !atmo_hits_ground(r_cam, EYEDIR.y)) {
-			// J2000 equatorial to galactic (Hipparcos' rotation, ESA 1997), then the panorama's longitude and latitude.
-			const mat3 eq_to_gal = mat3(vec3(-0.0548755604, 0.4941094279, -0.8676661490), vec3(-0.8734370902, -0.4448296300, -0.1980763734), vec3(-0.4838350155, 0.7469822445, 0.4559837762));
-			vec3 g = eq_to_gal * normalize(transpose(star_sky_basis) * EYEDIR);
-			vec2 uv = vec2(0.5 - atan(g.y, g.x) / (2.0 * PI), 0.5 - asin(clamp(g.z, -1.0, 1.0)) / PI);
-			vec3 mw = textureLod(milky_way, uv, milky_way_blur_lod).rgb;
-			air += t_view * mw * (milky_way_luminance * star_energy_per_lux);
+		if (atmo_driven && star_energy_per_lux > 0.0 && milky_way_luminance > 0.0 && QUARTER_RES_TABLE.x == 0.0 && !atmo_hits_ground(r_cam, eye.y)) {
+			air += t_view * milky_way_radiance(eye);
 		}
-		air += town_air_glow(POSITION, EYEDIR, 1e12); // the towns' glow in the air (skyglow)
+		air += town_air_glow(POSITION, eye, 1e12); // the towns' glow in the air (skyglow)
 		// Exposed here, ahead of the half-float buffers: a night sky's radiance in light energy units is
 		// below half floats' range (Frostbite's pre-exposure; Lagarde and de Rousiers 2014).
 		COLOR = air * exposure;
 		ALPHA = 1.0;
+		if (QUARTER_RES_TABLE.x > 0.0 && FRAGCOORD.y < 1.0) {
+			// The table's alpha is free: along its first row, a third each, the red, green and blue of the mean sky light
+			// over a cloud, for every pixel of the cloud pass.
+			vec3 top = cloud_sky_light(l0, e0, l1, e1, POSITION.xz) * exposure;
+			int part = int(FRAGCOORD.x * 3.0 / max(QUARTER_RES_TABLE.x, 1.0));
+			ALPHA = part == 0 ? top.r : (part == 1 ? top.g : top.b);
+		}
 	} else if (AT_HALF_RES_PASS) {
 		// The clouds over the air.
 		vec4 air = vec4(QUARTER_RES_COLOR.rgb, 1.0);
+		if (QUARTER_RES_TABLE.x > 0.0) {
+			air.rgb = quarter_res_table(atmo_view_table_uv(EYEDIR, cam_h, QUARTER_RES_TABLE.y)).rgb;
+		}
 		float r_c = atmo_radii.x + cloud_base_height;
 		vec3 sun_radiance = e0 * atmo_light_transmittance(r_c, l0.y) * cloud_brightness;
-		vec3 t_up;
-		// The sky light over a cloud: the mean over the upper hemisphere, not the zenith alone (the zenith is the
-		// sky's darkest part; a cloud in another's shadow at a low sun is lit by the bright sky toward the horizon
-		// and the sun, and came out darker than the sky behind it). Zenith plus two reads 30 degrees up, on the
-		// sun's side and away from it.
-		vec2 sun_h = normalize(l0.xz + vec2(1e-4, 0.0));
-		sun_h = vec2(0.866 * sun_h.x - 0.5 * sun_h.y, 0.5 * sun_h.x + 0.866 * sun_h.y); // 30 degrees off the sun: its glow, not its aureole
-		vec3 d_to = vec3(sun_h.x * 0.866, 0.5, sun_h.y * 0.866);
-		vec3 d_away = vec3(-d_to.x, 0.5, -d_to.z);
 		vec3 ambient_top;
-		if (atmo_view_lut_info.x > 0.5) {
+		if (QUARTER_RES_TABLE.x > 0.0) {
+			// Drawn once in the table.
+			float row = 0.5 / max(QUARTER_RES_TABLE.y, 1.0);
+			ambient_top = vec3(quarter_res_table(vec2(1.0 / 6.0, row)).a, quarter_res_table(vec2(0.5, row)).a, quarter_res_table(vec2(5.0 / 6.0, row)).a) * (cloud_brightness / max(exposure, 1e-20));
+		} else if (atmo_view_lut_info.x > 0.5) {
 			// The same three marches, once a frame in the sky-view table's bake (WeatherMap3D).
 			ambient_top = texelFetch(atmo_view_lut, ivec2(0, 256), 0).rgb * atmo_view_lut_info.y * cloud_brightness;
 		} else {
-			// From one call site (each was a whole copy of the air's march in the code).
-			ambient_top = vec3(0.0);
-			[[dont_unroll]] for (int k = 0; k < 3; k++) {
-				vec3 dir = k == 0 ? UP : (k == 1 ? d_to : d_away);
-				ambient_top += (k == 0 ? 0.4 : 0.3) * atmo_scatter(cloud_base_height, dir, l0, e0, l1, e1, 1e12, k == 0 ? 8 : 6, 0.5, 0, POSITION.xz, 0.0, 0.0, t_up).rgb;
-			}
-			ambient_top *= cloud_brightness;
+			ambient_top = cloud_sky_light(l0, e0, l1, e1, POSITION.xz) * cloud_brightness;
 		}
 		if (airglow_enabled && atmo_driven) {
 			// The airglow over the clouds lights their tops (its mean over the sky, about twice the zenith's).
@@ -2953,7 +2980,16 @@ void sky() {
 			// Aerial perspective (Hillaire 2020): the clouds seen through the air in front of them, which
 			// also scatters light toward the eye; what the clouds let through sees the whole sky behind.
 			vec3 t_front;
-			vec3 front = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, cloud_depth, atmo_cloud_air_steps, 0.5, AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_front).rgb;
+			int front_shadow_steps = AT_CUBEMAP_PASS ? (atmo_cloud_shadow_size > 0.0 ? atmo_radiance_shadow_steps : 0) : atmo_cloud_shadow_steps;
+			float front_jitter = 0.5;
+#ifdef CLOUD_REPROJECTION
+			if (QUARTER_RES_TABLE.x > 0.0) {
+				// On a phone's GPU: fewer steps, placed anew at each of the pixel's revisits, so their mean has more of them.
+				front_shadow_steps = min(front_shadow_steps, 8);
+				front_jitter = jitter;
+			}
+#endif
+			vec3 front = atmo_scatter(cam_h, EYEDIR, l0, e0, l1, e1, cloud_depth, atmo_cloud_air_steps, front_jitter, front_shadow_steps, POSITION.xz, AT_CUBEMAP_PASS ? 0.0 : atmo_aerosol.w, atmo_pixel_angle, t_front).rgb;
 			COLOR = ((share_only ? vec3(0.0) : (1.0 - clouds.a) * (front + town_air_glow(POSITION, rd, cloud_depth))) + t_front * clouds.rgb) * exposure + (seg_last ? air.rgb * clouds.a : vec3(0.0));
 			REPROJECTION_DEPTH = share_only ? 0.0 : cloud_depth; // the 8x8 and 16x16 reprojection follows each pixel's clouds at their distance
 		} else {
@@ -2990,6 +3026,9 @@ void sky() {
 			float cover = 0.0;
 			if (moon_disc_enabled && dot(e1, vec3(1.0)) > 0.0) {
 				disc += moon_radiance(EYEDIR, l0, l1, e1, pixel_angle, cover) * t_top;
+			}
+			if (QUARTER_RES_TABLE.x > 0.0 && star_energy_per_lux > 0.0 && milky_way_luminance > 0.0) {
+				disc += milky_way_radiance(EYEDIR) * t_top; // finer than the table's texels
 			}
 			if (stars_enabled && star_energy_per_lux > 0.0 && !AT_CUBEMAP_PASS) {
 				disc += star_radiance(EYEDIR, pixel_angle) * (star_energy_per_lux * star_brightness * (1.0 - cover)) * t_top;

@@ -12,7 +12,7 @@ Rules for any run on the card are in [GPU-SLOTS.md](GPU-SLOTS.md).
 | Is it the processor? | Not Nsight. `BERLENGA_FRAME_CPU_STATS=60`, see "Reading a slow frame" in GPU-SLOTS.md |
 | What does one feature cost? | Not Nsight. Two shots of one launch with the feature on and off |
 | **Why** does this pass take so long: arithmetic, memory, rays, waiting for code, too few threads? | Nsight |
-| Which shader, function or line? | Nsight, but only in its window (below) |
+| Which shader, function or line? | Nsight, `nsight.py shaders`. Not the path tracer's own shaders so far, see "Which shader waits" |
 
 Nsight explains a pass that is already known to be slow. Read shares from it, never milliseconds: a capture is one frame, slowed by the tool.
 
@@ -22,9 +22,11 @@ Nsight explains a pass that is already known to be slow. Read shares from it, ne
 python tools/nsight.py list
 python tools/nsight.py capture floor_pt --kind shaders --exe <editor>.console.exe --repo <the build's checkout> --out C:/tmp/nsight
 python tools/nsight.py table C:/tmp/nsight
+python tools/nsight.py shaders C:/tmp/nsight
 ```
 
 About 3 to 8 minutes a capture. A view of your own takes `--project`, `--args` and `--ready`, the text its log prints once the view is drawing.
+`--setting rendering/x/y=false` sets a project setting from the start, and `--name` keeps two captures of one view apart.
 
 | `--kind` | Metric set on Ada | Answers | Leaves out |
 | --- | --- | --- | --- |
@@ -47,12 +49,9 @@ What the script does, and why. Each step stands for a capture that was lost:
 3. **Accepts the capture only if** the view had been drawing for 15 seconds and `REPRO_INFO.xls` says `Real-Time Shader Profiler  Enabled`.
 4. **After a capture that was broken off,** launches the view again and compares the clock.
 
-No step needs administrator rights in the script. The driver may refuse its counters to a normal user (`ERR_NVGPUCTRPERM`). NVIDIA's cure is a
-switch in the NVIDIA Control Panel that opens them to all users ([NVIDIA](https://developer.nvidia.com/nvidia-development-tools-solutions-err-nvgpuctrperm-nsight-graphics)).
-That changes the machine, so ask its owner first.
-
-The script is the general form of the one that took the seven captures of 28 December. Its `ngfx` call is the same. In this form it has run
-only against stand-ins for `ngfx` and the editor, and its tables on the real exports. Remove this paragraph after its first capture on a card.
+Rights: on 28 December every capture ran as an ordinary user, shader profiler included, and `ngfx` never asked for more. The driver may still
+refuse its counters elsewhere (`ERR_NVGPUCTRPERM`). NVIDIA's cure is a switch in the NVIDIA Control Panel that opens them to all users
+([NVIDIA](https://developer.nvidia.com/nvidia-development-tools-solutions-err-nvgpuctrperm-nsight-graphics)). That changes the machine, so ask its owner first.
 
 ## Read the tables
 
@@ -81,7 +80,7 @@ First the busiest unit. NVIDIA's rule: [above 80% the pass is efficient, so give
 | Pattern | Reading | Try | Known here |
 | --- | --- | --- | --- |
 | One unit above 80% | That unit is the limit | Less work for it: fewer pixels, smaller formats, fewer texture reads | Only small passes, such as depth reconstruction on L1TEX (0.1 ms) |
-| `code` is the largest wait, `code in L2` near 33 | The threads need more different code than the instruction cache holds | **Run less code**: fewer hits shaded, fewer light rays, rare work in a pass of its own. In the path tracer, making the shader smaller does not do it; for raster that is not tested yet | Path tracer: 13 to 18% less code gave 0.5 ms or less. Lighting half of the bounces gave 3.7 of 45 ms |
+| `code` is the largest wait, `code in L2` near 33 | The threads need more different code than the instruction cache holds | **Run less code**: fewer hits shaded, fewer light rays, rare work in a pass of its own. In the path tracer, making the shader smaller does not do it; for raster that is not tested yet | Path tracer: 13 to 18% less code gave 0.5 ms or less. Lighting half of the bounces gave 3.7 of 45 ms. The caustic photons in a pass of their own (`caustics_own_pass`) gave 5.3 ms in the high view, 6.7 on the slope and 8.4 on the floor, that pass already paid |
 | `rays` is the largest wait, ray units busy | Traversal is the cost | Fewer or shorter rays, simpler geometry, opacity micromaps | Not seen yet: 19% at most, in the meadow |
 | `memory` is the largest wait | Texture or buffer latency | Lower mip levels, fewer dependent reads, reads grouped together. [NVIDIA's example](https://developer.nvidia.com/blog/optimizing-vk-vkr-and-dx12-dxr-applications-using-nsight-graphics-gpu-trace-advanced-mode-metrics/): mip levels in hit shaders, 5.18 to 4.64 ms | Vertex capture for the path tracer: 15 to 41% |
 | Registers near 100%, few seats filled | No room for more threads, so every wait hurts | Less live state across trace calls. [Indiana Jones](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/): 222 to 84 bytes, 15% off the trace | Path tracer: 97% full, 15 of 48 seats |
@@ -106,6 +105,7 @@ A pattern is a reading, not a proof. The proof is a pair of timed shots with the
 5. **What earlier trials say about the cures:** smaller shaders gave almost nothing, and so did ending bounces before their shader starts. That leaves running less code.
 6. **What to change:** the parts whose code runs for every hit. Switching them off one at a time gave their size: caustics 10.0 ms, light at the bounces' hits 7.7 at a rate of one in eight, the sky's own ray 4.3.
 7. **Proof of the first cut:** lighting half of the bounces, timed on and off in turn, 45.0 to 41.4 ms.
+8. **Proof of the second:** the caustic photons moved out of the trace into a pass of their own. The trace went from 43.3 to 33.8 ms, and the new pass takes 1.2. Leaving caustics out altogether saves only 1.1 ms more of trace.
 
 The other views the same day:
 
@@ -121,11 +121,12 @@ The other views the same day:
 
 - **The card stays slow after a broken-off capture.** By default Nsight [locks the card to its base clock](https://docs.nvidia.com/nsight-graphics/UserGuide/gpu-trace-overview.html). After a capture that was
   stopped by hand, everything ran 1.24 times slower for over half an hour, the ratio of the 4090's boost to its base clock (2,775 to 2,235 MHz). No clock was logged at the time, so the lock is the likely
-  cause and not a proven one. Check under load: `nvidia-smi --query-gpu=clocks.gr --format=csv -l 1` while a view draws. The script passes `unaltered` and warns when the clock comes back lower.
+  cause and not a proven one. It was gone after the next captures ran to their end, without a restart. Check under load: `nvidia-smi --query-gpu=clocks.gr --format=csv -l 1` while a view draws. The script passes `unaltered` and warns when the clock comes back lower.
   The exports tell too: folder `BASE` is a locked capture, `BASE_UNLOCKED` one at normal clocks. Milliseconds of the two do not compare.
 - **240 seconds.** `--trace-timeout` counts from the start of the wait, not from the capture. With debug information the shaders alone can use it up. The message is "Data fetching never started".
 - **The shader profiler switched itself off.** Metric set 0 refuses it, with one line in the output ("it will be disabled"). Two days of captures were empty for that. Look at `REPRO_INFO.xls`.
-- **"Unattributed" threads.** In set 2, compute and pixel threads are counted by shader, but every ray tracing thread is "unattributed". The waits still hold for the pass as a whole; which hit shader waits is not in the exports.
+- **"Unattributed" threads.** In set 2, compute and pixel threads are counted by shader, but every ray tracing thread is "unattributed". The waits still hold for the pass as a whole; which shader waits is not in the exports, see "Which shader waits".
+- **`No module named 'run_slot'`.** `nsight.py` needs `tools/run_slot.py` beside it. Copy both when it runs outside the source tree.
 - **Percent or number.** Most columns come twice, as a number per core and as a share of the peak. 9.5% of 48 seats is under 5 threads, not 9.5.
 - **Shares from multi-pass captures** leave out the ray waits and the threads that ran, so all others look larger. The script prints waits for `shaders` captures only.
 - **Counts that mislead.** Indirect draws count as 0 in `fe__draw_count`. 33 columns of a `units` export come twice, the second copy with other values; the script takes the first.
@@ -133,18 +134,46 @@ The other views the same day:
 - **Too early.** `--start-after-frames` counts loading frames as well. A capture of the loading screen looks like a valid one.
 - **One frame.** The path tracer rebuilds plants on some frames only. A pass that is missing or doubled may be that frame's luck.
 
-## What only the window can show
+## Which shader waits
 
-`--auto-export` writes the pass tables, not the shader samples. Open the `.ngfx-gputrace` in Nsight Graphics and select the pass on the timeline first (`Main / Raytracing`, or `Render Opaque Pass`), so that every table covers that pass alone. Then ([NVIDIA's description](https://docs.nvidia.com/nsight-graphics/UserGuide/shader-profiler.html)):
+`ngfx --auto-export` writes the pass tables, not the shader samples. `nsight.py shaders DIR` reads those out of finished `shaders` captures and writes two files beside each:
 
-| View | Shows | Export |
-| --- | --- | --- |
-| Shader Pipelines | Time, waits, registers and threads by shader | Right-click, "Save as CSV..." |
-| Hot Spots | The source lines with the most waiting samples | None documented: screenshot |
-| Top-Down Calls | The same by function. Needs the debug information | None documented: screenshot |
-| Ray Tracing Live State | What is kept across each trace call, in bytes | None documented: screenshot |
+| File | Holds |
+| --- | --- |
+| `shader_pipelines.csv` | Every shader with its share of the frame's samples and its four largest waits |
+| `hotspots.csv` | The source lines with the most samples, with file, function and line: first the frame's (`frame`), then those of each of the six busiest shaders (`shader N`). Nsight gives at most 40 lines a list, whatever is asked for |
 
-Not known yet: whether `ngfx-mcp.exe`, an alpha that comes with 2026.4, can read these as text. NVIDIA's public pages did not describe it on 28 December 2026.
+Captures taken without the shader profiler (`units`, `draws`) are skipped. Shares are percent of the whole frame's samples, not of one pass. Shaders carry no names of ours, only a hash as file name; the functions in `hotspots.csv` tell which one it is.
+
+**The path tracer's own shaders need one setting.** In a normal run 87% of the valley floor's samples and 80% of the slope's are "(unattributed)", and no ray generation, hit or miss shader is in the list.
+The ray generation and miss shaders come from a pipeline library of their own (`general_shader_library`). Compiled into the link instead, every shader is listed and 1% is left without a name (28 December, the valley floor):
+
+```sh
+python tools/nsight.py capture floor_pt --kind shaders --setting rendering/pathtracing/precompile/general_shader_library=false --name raygen --exe ... --out C:/tmp/nsight
+```
+
+It takes about ten minutes, since the pipeline is compiled anew. The trace waits the same there as in a normal run (74% for code, 8% for rays), so the shares hold for both. What it showed on the floor, in percent of the frame's samples:
+
+| Shader | Share | Waits for its code | What it is |
+| --- | --- | --- | --- |
+| Ray generation | 22 | 84% | Camera program: the path's loop, lights, sky, water and air |
+| Closest hit `0xa65a3a58` | 15 | 76 to 78% | Ground: attributes, virtual texture, shadow rays; in one of its uses mostly the scree's stones |
+| Ray Tracing Traversal, Scheduler | 13 | 14%, 63% | NVIDIA's own |
+| Closest hit `0xbd8b4914` | 11 | 76% | Ground, the scree's stones: `tm_rd_near_cell`, `tm_rd_stone1`, `tm_rd_pom` |
+| Closest hit `0x9cd8d3f5`, any hit `0x25269406` | 14 | 63 to 84% | The river's surface |
+
+One program can be listed more than once, with another index for each use: add those with the same `file`.
+
+**Find the line.** `line` counts in the shader as compiled, with its includes put in, so it is not the line of a file. Look for the function's own line there and count from it. In the ray generation shader the two busiest lines of `main()`
+follow the path's trace and the call of the hit shader, the next ones a shadow ray's trace. The wait is for the code of the shader a thread comes back to. So fewer trace and shader calls shorten it, and smaller shaders hardly do ([pt-code-size.md](ideas/pt-code-size.md)).
+That is our reading of these lines, not something Nsight says.
+
+How the script reads a capture, for whoever extends it: `ngfx-mcp.exe` lies beside `ngfx.exe` (2026.4, an alpha). It answers JSON lines on its standard streams with `--transport stdio --profile native`, protocol 2026-07-28.
+There is no `initialize`; it starts with `server/discover`, and every request carries protocol version, client info and capabilities in `params._meta`, or it says "Invalid request metadata". The tools used are
+`gpu_trace.open_trace`, `gpu_trace.get_shader_catalog` and `gpu_trace.get_shader_profile`.
+
+Still only in Nsight's window: **Ray Tracing Live State**, what is kept across each trace call in bytes, and **Top-Down Calls**, the samples by function
+([NVIDIA's description](https://docs.nvidia.com/nsight-graphics/UserGuide/shader-profiler.html)). Open the `.ngfx-gputrace` there and select the pass on the timeline first. No export is documented: take a screenshot.
 
 ## More from NVIDIA
 

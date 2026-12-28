@@ -80,6 +80,10 @@ float read_weight(vec2 uv) {
 #ifdef MODE_GEN_BLUR_SIZE
 
 float get_depth_at_pos(vec2 uv) {
+	const vec2 share = vec2(params.depth_share_x, params.depth_share_y);
+	if (any(lessThan(share, vec2(1.0)))) {
+		uv = min(uv * share, share - 0.5 / vec2(textureSize(source_depth, 0)));
+	}
 	float depth = textureLod(source_depth, min(uv, part_uv_max()), 0.0).x * 2.0 - 1.0;
 	if (params.orthogonal) {
 		depth = -(depth * (params.z_far - params.z_near) - (params.z_far + params.z_near)) / 2.0;

@@ -353,6 +353,9 @@ public:
 	// turns that cull on. Only then may the culler keep a MultiMesh while any record may be in range; others fade the
 	// MultiMesh whole.
 	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const { return false; }
+	// Picks an animated MultiMesh's figures itself while it lists what to draw, those it draws as cards too
+	// (RenderingServer.multimesh_set_impostor()), by the fade range of each instance.
+	virtual bool lists_crowd_cards() const { return false; }
 	// Where a directional light's kept shadow layers measure the records' ranges from, for the next render_scene().
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) {}
 

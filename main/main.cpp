@@ -2928,6 +2928,28 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 #if defined(MACOS_ENABLED) || defined(IOS_ENABLED)
 	OS::get_singleton()->set_environment("MVK_CONFIG_LOG_LEVEL", OS::get_singleton()->_verbose_stdout ? "3" : "1"); // 1 = Errors only, 3 = Info
 #endif
+#if defined(MACOS_ENABLED) && defined(__x86_64__)
+	{
+		// On Intel GPUs MoltenVK 1.4 hangs the Mobile renderer with buffers in Metal heaps (KhronosGroup/MoltenVK#2720), and draws its
+		// shadows and ambient occlusion wrong with argument buffers. Forward+ is right with both, and one of its shaders does not
+		// compile without argument buffers. A value set by the user wins. The editor's child processes inherit what is set here and
+		// may use another renderer: the marker tells our values from the user's.
+		OS *os = OS::get_singleton();
+		const bool inherited = os->has_environment("BERLENGA_MVK_MOBILE");
+		if (inherited) {
+			os->unset_environment("BERLENGA_MVK_MOBILE");
+		}
+		for (const char *name : { "MVK_CONFIG_USE_MTLHEAP", "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS" }) {
+			if (inherited && os->get_environment(name) == "0") {
+				os->unset_environment(name);
+			}
+			if (rendering_method == "mobile" && !os->has_environment(name)) {
+				os->set_environment(name, "0");
+				os->set_environment("BERLENGA_MVK_MOBILE", "1");
+			}
+		}
+	}
+#endif
 
 	if (frame_delay == 0) {
 		frame_delay = GLOBAL_DEF(PropertyInfo(Variant::INT, "application/run/frame_delay_msec", PROPERTY_HINT_RANGE, "0,100,1,or_greater"), 0);

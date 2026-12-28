@@ -585,6 +585,7 @@
 		</member>
 		<member name="shader_baker/enabled" type="bool" setter="" getter="">
 			If [code]true[/code] (the default), shaders are compiled and embedded in the application, which shortens its first launch on every device. This option is only supported when using the Forward+ and Mobile renderers. The editor that exports must run the target's renderer (see [code]--rendering-method[/code]) and not [code]--headless[/code]; the export warns when it doesn't.
+			Editors on Linux, Windows and macOS can all bake for this platform. With Xcode's Metal toolchain on macOS, shaders are stored as Metal libraries for the preset's minimum system version. Otherwise they are stored as Metal source for visionOS 2.4 or newer, which the device's driver still compiles; older systems compile their shaders at first launch.
 			[b]Note:[/b] When exporting as a dedicated server, the shader baker is always disabled since no rendering is performed.
 		</member>
 		<member name="user_data/accessible_from_files_app" type="bool" setter="" getter="">

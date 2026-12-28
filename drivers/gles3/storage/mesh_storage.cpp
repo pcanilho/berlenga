@@ -2349,7 +2349,7 @@ void MeshStorage::_update_dirty_multimesh(MultiMesh *p_multimesh, bool p_uses_mo
 		if (p_multimesh->aabb_dirty && p_multimesh->mesh.is_valid()) {
 			p_multimesh->aabb_dirty = false;
 			// An animated MultiMesh's records hold no placements: _update_animated_multimeshes() keeps its bounds.
-			if (p_multimesh->custom_aabb == AABB() && p_multimesh->animation == nullptr) {
+			if (p_multimesh->custom_aabb == AABB() && p_multimesh->animation == nullptr && p_multimesh->cards_of.is_null()) {
 				_multimesh_re_create_aabb(p_multimesh, data, visible_instances);
 				p_multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 			}
@@ -2366,6 +2366,9 @@ void MeshStorage::_multimesh_free_animation(MultiMesh *multimesh) {
 		return;
 	}
 	MultiMesh::BakedAnimation *a = multimesh->animation;
+	if (MultiMesh *cards = multimesh_owner.get_or_null(a->cards)) {
+		cards->cards_of = RID();
+	}
 	if (a->frames_texture != 0) {
 		GLES3::Utilities::get_singleton()->texture_free_data(a->frames_texture);
 	}
@@ -2596,6 +2599,35 @@ int MeshStorage::multimesh_get_animation_posed_count(RID p_multimesh) const {
 	return multimesh->animation ? multimesh->animation->posed_count : 0;
 }
 
+float MeshStorage::multimesh_get_animation_scale(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh && multimesh->animation ? multimesh->animation->schedule.get_largest_scale() : 1.0f;
+}
+
+void MeshStorage::multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || multimesh->animation == nullptr) {
+		return; // Nothing plays: no cards to take off, or to put on.
+	}
+	MultiMesh::BakedAnimation *a = multimesh->animation;
+	if (MultiMesh *last = multimesh_owner.get_or_null(a->cards)) {
+		last->cards_of = RID();
+	}
+	a->cards = RID();
+	MultiMesh *cards = multimesh_owner.get_or_null(p_cards);
+	if (cards == nullptr) {
+		return;
+	}
+	const int clip_count = a->clips.size() / 4;
+	ERR_FAIL_COND_MSG(p_clip_poses.size() != clip_count * 2, vformat("The impostor holds poses of %d clips, the baked animation has %d: bake it again.", p_clip_poses.size() / 2, clip_count));
+	for (int i = 0; i < clip_count; i++) {
+		ERR_FAIL_COND(p_clip_poses[i * 2] < 0 || p_clip_poses[i * 2 + 1] < 1);
+	}
+	cards->cards_of = p_multimesh;
+	a->cards = p_cards;
+	a->clip_poses = p_clip_poses;
+}
+
 void MeshStorage::multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	if (multimesh && multimesh->animation) {
@@ -2662,6 +2694,12 @@ void MeshStorage::_update_animated_multimeshes() {
 		if (multimesh->custom_aabb == AABB() && multimesh->aabb != a->aabb) {
 			multimesh->aabb = a->aabb; // Allocated again, or its custom box taken off, after the instances were set.
 			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+		}
+		if (MultiMesh *cards = multimesh_owner.get_or_null(a->cards)) {
+			if (cards->custom_aabb == AABB() && cards->aabb != a->aabb) {
+				cards->aabb = a->aabb;
+				cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+			}
 		}
 		if (a->started && a->speed != 0.0f) {
 			a->time += delta * double(a->speed);
@@ -2822,25 +2860,25 @@ void MeshStorage::_update_animated_multimeshes() {
 	}
 }
 
-void GLES3::MeshStorage::multimesh_vertex_attrib_setup(GLuint p_instance_buffer, uint32_t p_stride, bool p_uses_format_2d, bool p_has_color_or_custom_data, int p_attrib_base_index) {
+void GLES3::MeshStorage::multimesh_vertex_attrib_setup(GLuint p_instance_buffer, uint32_t p_stride, bool p_uses_format_2d, bool p_has_color_or_custom_data, int p_attrib_base_index, size_t p_offset) {
 	glBindBuffer(GL_ARRAY_BUFFER, p_instance_buffer);
 
 	glEnableVertexAttribArray(p_attrib_base_index + 0);
-	glVertexAttribPointer(p_attrib_base_index + 0, 4, GL_FLOAT, GL_FALSE, p_stride * sizeof(float), CAST_INT_TO_UCHAR_PTR(0));
+	glVertexAttribPointer(p_attrib_base_index + 0, 4, GL_FLOAT, GL_FALSE, p_stride * sizeof(float), CAST_INT_TO_UCHAR_PTR(p_offset));
 	glVertexAttribDivisor(p_attrib_base_index + 0, 1);
 	glEnableVertexAttribArray(p_attrib_base_index + 1);
-	glVertexAttribPointer(p_attrib_base_index + 1, 4, GL_FLOAT, GL_FALSE, p_stride * sizeof(float), CAST_INT_TO_UCHAR_PTR(sizeof(float) * 4));
+	glVertexAttribPointer(p_attrib_base_index + 1, 4, GL_FLOAT, GL_FALSE, p_stride * sizeof(float), CAST_INT_TO_UCHAR_PTR(p_offset + sizeof(float) * 4));
 	glVertexAttribDivisor(p_attrib_base_index + 1, 1);
 	if (!p_uses_format_2d) {
 		glEnableVertexAttribArray(p_attrib_base_index + 2);
-		glVertexAttribPointer(p_attrib_base_index + 2, 4, GL_FLOAT, GL_FALSE, p_stride * sizeof(float), CAST_INT_TO_UCHAR_PTR(sizeof(float) * 8));
+		glVertexAttribPointer(p_attrib_base_index + 2, 4, GL_FLOAT, GL_FALSE, p_stride * sizeof(float), CAST_INT_TO_UCHAR_PTR(p_offset + sizeof(float) * 8));
 		glVertexAttribDivisor(p_attrib_base_index + 2, 1);
 	}
 
 	if (p_has_color_or_custom_data) {
 		uint32_t color_custom_offset = p_uses_format_2d ? 8 : 12;
 		glEnableVertexAttribArray(p_attrib_base_index + 3);
-		glVertexAttribIPointer(p_attrib_base_index + 3, 4, GL_UNSIGNED_INT, p_stride * sizeof(float), CAST_INT_TO_UCHAR_PTR(color_custom_offset * sizeof(float)));
+		glVertexAttribIPointer(p_attrib_base_index + 3, 4, GL_UNSIGNED_INT, p_stride * sizeof(float), CAST_INT_TO_UCHAR_PTR(p_offset + color_custom_offset * sizeof(float)));
 		glVertexAttribDivisor(p_attrib_base_index + 3, 1);
 	} else {
 		// Set all default instance color and custom data values to 1.0 or 0.0 using a compressed format.

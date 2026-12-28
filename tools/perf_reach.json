@@ -77,6 +77,9 @@
 		},
 		"by_turns": "64 of every 320 frames draw the hidden part too"
 	},
+	"rendering/environment/sky/mobile/quarter_res_table": {
+		"uncounted": "Mobile: sky_table_texels is what the table's band drew (2,304 of 73,728 a frame at the defaults), but no sentinel launch runs on Mobile yet"
+	},
 	"rendering/environment/sky/mobile/specialized_passes": {
 		"uncounted": "Mobile: sky_specialized is 1 where the small versions draw, and --verbose names each as it is made, but no sentinel launch runs on Mobile yet"
 	},
@@ -481,6 +484,14 @@
 	"rendering/pathtracing/bounce_hit_groups": {
 		"uncounted": "the ray cost view (BERLENGA_PT_RAY_COST)"
 	},
+	"rendering/pathtracing/bounce_ray_rate": {
+		"meadow_pt": {
+			"rt_bounce_unlit_percent": 25
+		},
+		"valley_pt": {
+			"rt_bounce_unlit_percent": 25
+		}
+	},
 	"rendering/pathtracing/caustics": {
 		"picture": "part of the picture"
 	},
@@ -773,7 +784,7 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/sky_light_sampling_by_need": {
-		"uncounted": "1 while the sky is uneven; hits that left the sky to their bounce: BERLENGA_PT_LEAF_COUNT prints RT_SKY_RAY_COUNT"
+		"uncounted": "1 while the sky is uneven; hits that left the sky to their bounce: BERLENGA_PT_LEAF_COUNT prints RT_SKY_RAY_COUNT and RT_SKY_EVENNESS"
 	},
 	"rendering/pathtracing/sky_ray_at_end": {
 		"uncounted": "compiled into every hit shader"

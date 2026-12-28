@@ -321,6 +321,10 @@ public:
 	virtual double multimesh_get_animation_time(RID p_multimesh) const = 0;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) = 0;
 	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const = 0;
+	// Draws the figures of an animated MultiMesh as cards where a metre of them covers fewer than p_pixels_per_metre pixels:
+	// p_cards, a MultiMesh of one record a figure (3D, colors, custom data) whose mesh draws the pose in INSTANCE_CUSTOM.x.
+	virtual void multimesh_set_impostor(RID p_multimesh, RID p_cards, const PackedInt32Array &p_clip_poses, float p_pixels, float p_height, bool p_fade) = 0;
+	virtual float multimesh_get_impostor_distance(RID p_multimesh) const = 0;
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) = 0;
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;
@@ -371,6 +375,7 @@ public:
 	virtual void light_set_cull_mask(RID p_light, uint32_t p_mask) = 0;
 	virtual void light_set_distance_fade(RID p_light, bool p_enabled, float p_begin, float p_shadow, float p_length) = 0;
 	virtual void light_set_reverse_cull_face_mode(RID p_light, bool p_enabled) = 0;
+	virtual void light_set_smoke_shadow(RID p_light, bool p_enabled) = 0;
 	virtual void light_set_shadow_caster_mask(RID p_light, uint32_t p_caster_mask) = 0;
 
 	virtual void light_set_shadow_renderers(RID p_light, BitField<RSE::ShadowRenderer> p_renderers) = 0;

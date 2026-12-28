@@ -196,8 +196,19 @@ private:
 
 	MetalDeviceProfile::MinimumRequirements inspect_spirv(const ReflectShader &p_shader);
 
+	struct BufferSlot {
+		uint32_t set = 0;
+		uint32_t binding = 0;
+		uint32_t stages = 0; // The stages that read it, of RDC::ShaderStage.
+		uint32_t slot = UINT32_MAX;
+	};
+	bool _assign_buffer_slots(Span<ReflectShaderStage> p_spirv, bool p_multiview, LocalVector<BufferSlot> &r_slots, uint32_t &r_push_constant_slot);
+
 public:
 	static constexpr uint32_t FORMAT_VERSION = 2;
+
+	/// Whether Apple's Metal compiler is here to bake a `.metallib`. Without it, shaders are baked as Metal source.
+	static bool is_toolchain_available();
 
 	void set_export_mode(bool p_export_mode) { export_mode = p_export_mode; }
 	void set_device_profile(const MetalDeviceProfile *p_device_profile) { device_profile = p_device_profile; }

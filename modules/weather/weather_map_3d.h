@@ -48,6 +48,7 @@
 // mean wind at 10 m, cloud cover and type, rain rate, and the water that rain has left
 // on surfaces (a film, then puddles). Everything that reacts to weather reads it: shaders
 // through global uniforms, scripts and nodes through get_*_at(). See docs/ideas/weather.md.
+class DirectionalLight3D;
 class Environment;
 class FogMaterial;
 class FogVolume;
@@ -437,6 +438,9 @@ private:
 	Vector2 sky_shadow_drift;
 	Ref<ImageTexture> sky_shadow_texture;
 	void _start_sky_shadow_bake();
+	const DirectionalLight3D *_sky_sun() const;
+	mutable ObjectID sky_sun_found; // the light _sky_sun() found in the scene
+	mutable uint64_t sky_sun_searched = 0; // when it last looked (ms), 0 never
 	void _finish_sky_shadow_bake(bool p_discard);
 	void _apply_sky_shadow();
 	// The clouds' light grid (Nubis Cubed, Schneider 2023): the optical depth toward the sun from every voxel

@@ -204,8 +204,10 @@ void cull_list_resolve() {
 
 // INSTANCE_STATE_VALID, INSTANCE_STATE_n: this frame's state of the MultiMesh record drawn (instance_state.glsl).
 #ifdef MODE_RENDER_MOTION_VECTORS
+float global_time = 0.0; // TIME: last frame's in the previous call.
 bool instance_state_current = true; // The previous call works its values out itself.
 #else
+#define global_time scene_data_block.data.time
 const bool instance_state_current = true;
 #endif
 
@@ -897,6 +899,7 @@ void main() {
 			prev_vertex);
 
 	instance_state_current = false;
+	global_time = scene_data_block.prev_data.time;
 	vertex_shader(prev_vertex,
 #ifdef NORMAL_USED
 			prev_normal,
@@ -932,6 +935,7 @@ void main() {
 			scene_data_block.prev_data.directional_light_count,
 			prev_screen_position);
 	instance_state_current = true;
+	global_time = scene_data_block.data.time;
 #else
 	// Unused output.
 	vec4 screen_position;
@@ -1047,7 +1051,9 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 // When texture streaming is enabled subgroupMax is needed to properly handle texture feedback.
 #extension GL_KHR_shader_subgroup_basic : enable
 
+#ifndef NO_SUBGROUP_ARITHMETIC
 #extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
 
 #endif // TEXTURE_STREAMING
 
@@ -1321,6 +1327,7 @@ vec3 relief_sun_direction() {
 float positional_shadow_offset = 0.0;
 
 #define scene_data scene_data_block.data
+#define global_time scene_data_block.data.time
 
 /* clang-format on */
 
@@ -1335,6 +1342,10 @@ layout(location = 3) out vec4 emission_output_buffer;
 layout(location = 4) out float depth_output_buffer;
 
 #endif // MODE_RENDER_MATERIAL
+
+#ifdef MODE_RENDER_MOTION_VECTORS
+layout(location = 0) out highp vec2 motion_vector;
+#endif
 
 #else // RENDER DEPTH
 
@@ -1353,6 +1364,7 @@ layout(location = 0) out vec4 frag_color;
 
 // Mobile's viewport_size is already the rendered part with dynamic resolution.
 #define VIEWPORT_SIZE_IS_RENDERED_PART
+#include "../smoke_shadow_lamps_inc.glsl"
 #include "../scene_forward_lights_inc.glsl"
 #include "../smoke_shadow_inc.glsl"
 
@@ -1824,7 +1836,12 @@ void main() {
 		// fragment prepass of Arm's GPUs for the rest of the tile (Mali-G725 on).
 		// Right now this assumes all invocations will have the same instance index.
 		// If that is not true then probably need a subgroupAllEqual check first + fallback.
+#ifdef NO_SUBGROUP_ARITHMETIC
+		// One pixel of a quad: the derivatives are coarse, so all four want the same.
+		if (((uint(gl_FragCoord.x) | uint(gl_FragCoord.y)) & 1u) == 0u) {
+#else
 		if (subgroupMax(required_mip) == required_mip) {
+#endif
 			const uint material_feedback_index = instances.data[draw_call.instance_index].material_feedback_index;
 			atomicMax(material_feedback.data[material_feedback_index], required_mip);
 		}
@@ -3167,7 +3184,14 @@ void main() {
 
 #endif //MODE_RENDER_DEPTH
 
-#ifdef MODE_RENDER_MOTION_VECTORS
+#if defined(MODE_RENDER_MOTION_VECTORS) && defined(MODE_RENDER_DEPTH)
+	// For the temporal upscalers: where the surface was minus where it is, in UV of the view and without jitter, as in
+	// Forward+.
+	motion_vector = vec2(0.0);
+	if (prev_screen_position.w > 0.0) { // Not behind the last frame's camera.
+		motion_vector = ((prev_screen_position.xy / prev_screen_position.w - scene_data_block.prev_data.taa_jitter) - (screen_position.xy / screen_position.w - scene_data_block.data.taa_jitter)) * 0.5;
+	}
+#elif defined(MODE_RENDER_MOTION_VECTORS)
 	// These motion vectors are in NDC space (as opposed to screen space) to fit the OpenXR XR_FB_space_warp specification.
 	// https://registry.khronos.org/OpenXR/specs/1.0/html/xrspec.html#XR_FB_space_warp
 

@@ -136,6 +136,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_WATER_BATCH_ASKED, // Of those, asked: the rest have no water in the batch's box.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
+	PERF_SKY_TABLE_TEXELS,
 	PERF_STOCHASTIC_FILTERING,
 	PERF_HEIGHT_FIELD_DRAWS, // Particle height fields (the rain's and the snow's shelter) drawn from the scene, over the run.
 	PERF_HEIGHT_FIELD_WHOLE, // Of those, with all that stands still in it, not only what moves over a kept layer.
@@ -287,6 +288,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_PAGE_CLUSTERS_HELD_BACK, // Clusters of those the prepass left to its second phase: hidden in the last frame.
 	PERF_PAGE_CLUSTERS_TESTED, // Clusters the colour pass tested against the depth pyramid,
 	PERF_PAGE_CLUSTERS_HIDDEN, // those of them it did not draw.
+	PERF_OBJECT_MOTION_DRAWS, // Mobile, the last view upscaled so: draws of what moves by itself, for a temporal upscaler's motion vectors,
+	PERF_OBJECT_MOTION_LISTED, // and the opaque draws they were picked from.
+	PERF_TEMPORAL_UPSCALES, // Mobile: views a temporal upscaler (GSR 2, MetalFX) drew the output of, since the start.
 	PERF_FEATURE_MAX,
 };
 
@@ -469,6 +473,7 @@ inline Dictionary perf_features_get() {
 		"water_batch_asked",
 		"sky_compute",
 		"sky_specialized",
+		"sky_table_texels",
 		"stochastic_filtering",
 		"height_field_draws",
 		"height_field_whole",
@@ -616,6 +621,9 @@ inline Dictionary perf_features_get() {
 		"page_clusters_held_back",
 		"page_clusters_tested",
 		"page_clusters_hidden",
+		"object_motion_draws",
+		"object_motion_listed",
+		"temporal_upscales",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;

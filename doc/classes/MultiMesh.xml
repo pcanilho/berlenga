@@ -67,6 +67,12 @@
 				Returns the placement of an animated instance.
 			</description>
 		</method>
+		<method name="get_impostor_distance" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the distance in meters from which the last drawn frame showed the animated instances as cards (see [member impostor]), or a negative value if it showed none: no impostor, fewer than 64 instances, or a renderer or setting without culling per instance.
+			</description>
+		</method>
 		<method name="get_instance_color" qualifiers="const">
 			<return type="Color" />
 			<param index="0" name="instance" type="int" />
@@ -228,6 +234,16 @@
 		</member>
 		<member name="custom_data_array" type="PackedColorArray" setter="_set_custom_data_array" getter="_get_custom_data_array" deprecated="Accessing this property is very slow. Use [method set_instance_custom_data] and [method get_instance_custom_data] instead.">
 			Array containing each custom data value used by all instances of this mesh, as a [PackedColorArray].
+		</member>
+		<member name="impostor" type="Resource" setter="set_impostor" getter="get_impostor">
+			The [AnimatedImpostor] that shows the animated instances where they are small on screen. If empty, the one of the [member baked_animation] is used ([member BakedBoneAnimation.impostor]) when it was baked from this [member mesh]. The cards play the same clip, at the same time, as the mesh would, take the instances' colors ([method set_animated_instance_color]) and are lit like the mesh. Instances drawn as cards have no bones posed. Their custom data doesn't reach the cards.
+			The path tracer, reflection probes, crowds of fewer than 64 instances and nodes with a [member GeometryInstance3D.material_override] keep the mesh.
+		</member>
+		<member name="impostor_fade" type="bool" setter="set_impostor_fade" getter="is_impostor_fade" default="true">
+			If [code]true[/code], mesh and card are dithered into each other over a tenth of the distance. If [code]false[/code], the card takes over at once.
+		</member>
+		<member name="impostor_pixels" type="float" setter="set_impostor_pixels" getter="get_impostor_pixels" default="-1.0">
+			The height on screen, in pixels, below which an animated instance is drawn as a card of its [member impostor]. [member GeometryInstance3D.lod_bias] scales it. Above about [member AnimatedImpostor.frame_size] the cards look blurred. [code]-1[/code] takes [member ProjectSettings.rendering/mesh_lod/lod_change/crowd_impostor_pixels], [code]0[/code] draws no cards.
 		</member>
 		<member name="instance_count" type="int" setter="set_instance_count" getter="get_instance_count" default="0">
 			Number of instances that will get drawn. This clears and (re)sizes the buffers. Setting data format or flags afterwards will have no effect.

@@ -1097,7 +1097,7 @@ jobs:
           # The editor installs templates for the version they name, which must match its own;
           # a double build names itself <version>.double, so its templates get their own folder.
           mkdir -p /tmp/built && git show "$SHA:version.py" > /tmp/built/version.py
-          version=$(python3 -c "import sys; sys.path.insert(0, '/tmp/built'); import version as v; n = '%d.%d' % (v.major, v.minor) + ('.%d' % v.patch if v.patch else ''); print(n + '.' + v.status + v.module_config + '.berlenga-$LABEL')")
+          version=$(python3 -c "import sys; sys.path.insert(0, '/tmp/built'); import version as v; n = '%d.%d' % (v.major, v.minor) + ('.%d' % v.patch if v.patch else ''); print(n + '.' + v.status + v.module_config)")
           expected="windows_release_x86_64.exe windows_debug_x86_64.exe linux_release.x86_64 linux_debug.x86_64 linux_release.arm64 linux_debug.arm64"
           # One .tpz per platform group, so a download holds only what it exports to: the core
           # (Windows and Linux, with the PhysX libraries) and one each for Web, Android, macOS

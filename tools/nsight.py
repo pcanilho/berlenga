@@ -6,14 +6,18 @@
     python tools/nsight.py capture floor_pt --kind shaders --exe EDITOR.console.exe --repo CHECKOUT --out DIR
     python tools/nsight.py capture myview --kind units --exe ... --project FOLDER --ready "TEXT" --args "ENGINE AND SCENE ARGUMENTS" --out DIR
     python tools/nsight.py table DIR
+    python tools/nsight.py shaders DIR
 
 capture: launches the view without Nsight first (fills the shader caches, reads the card's clock), then under ngfx. A capture counts
 only if the view had been drawing for 15 s and, for --kind shaders, the shader profiler was really on. After a capture that was broken
 off, the view is launched once more to see whether the card kept Nsight's lower clock. Only programs this script started are stopped.
 table: every export under DIR: passes by time with the busiest unit, and for the slowest shader passes what the threads wait for.
+shaders: the shader samples of every --kind shaders capture under DIR, by shader and by source line, as CSV beside the capture. ngfx
+does not export them; ngfx-mcp, an alpha that comes with Nsight Graphics 2026.4, reads them out of the finished capture.
 Written for Nsight Graphics 2026.4 on Ada (RTX 40); on another card check the metric sets with ngfx --help-all."""
 
 import argparse
+import csv
 import glob
 import json
 import os
@@ -22,7 +26,11 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))) # python -I leaves this folder out
+from run_slot import write_override # noqa: E402
 
 WINDOWS = os.name == "nt"
 
@@ -197,8 +205,23 @@ def run_capture(args):
 	if running:
 		sys.exit("NSIGHT: this editor is running already (%s); close it first" % running)
 
-	out = os.path.join(os.path.abspath(args.out), "%s_%s" % (args.view, args.kind))
-	result = {"view": args.view, "kind": args.kind}
+	settings = {}
+	for text in args.setting:
+		name, _, value = text.partition("=")
+		settings[name] = json.loads(value)
+	override = os.path.join(view["folder"], "override.cfg")
+	if not settings: # An override.cfg of the project's own may stay.
+		return captures(args, view, ngfx, frames, settings)
+	write_override(override, settings)
+	try:
+		return captures(args, view, ngfx, frames, settings)
+	finally:
+		write_override(override, {})
+
+
+def captures(args, view, ngfx, frames, settings):
+	out = os.path.join(os.path.abspath(args.out), "%s_%s%s" % (args.view, args.kind, "_" + args.name if args.name else ""))
+	result = {"view": args.view, "kind": args.kind, "settings": settings}
 	why, result["clock_before_mhz"] = plain_launch(view, out + "_plain", args.limit, args.kind == "shaders")
 	print("NSIGHT %s: without Nsight %s, clock %d MHz" % (args.view, why or "ok", result["clock_before_mhz"]), flush=True)
 	if not why:
@@ -312,6 +335,108 @@ def table(root):
 	return found
 
 
+class Mcp:
+	"""ngfx-mcp over its standard streams, one JSON line each way. It speaks protocol 2026-07-28, which has no "initialize": every request names the protocol."""
+
+	META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "nsight.py", "version": "1"},
+		"io.modelcontextprotocol/clientCapabilities": {}}
+
+	def __init__(self, command, log):
+		self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+		self.count = 0
+
+	def request(self, method, params, limit_s=1800):
+		self.count += 1
+		line = json.dumps({"jsonrpc": "2.0", "id": self.count, "method": method, "params": {**params, "_meta": self.META}})
+		watchdog = threading.Timer(limit_s, self.process.kill) # Ends the read below.
+		watchdog.start()
+		try:
+			self.process.stdin.write(line.encode() + b"\n")
+			self.process.stdin.flush()
+			for answer in self.process.stdout:
+				try:
+					answer = json.loads(answer)
+				except ValueError:
+					continue
+				if answer.get("id") == self.count:
+					if "error" in answer or answer["result"].get("isError"):
+						raise RuntimeError("%s: %s" % (method, json.dumps(answer)[:400]))
+					return answer["result"]
+		finally:
+			watchdog.cancel()
+		raise RuntimeError("ngfx-mcp ended without an answer to %s" % method)
+
+	def call(self, tool, **arguments):
+		return json.loads(self.request("tools/call", {"name": tool, "arguments": arguments})["content"][0]["text"])
+
+
+def shader_samples(mcp, trace, out):
+	"""Writes shader_pipelines.csv and hotspots.csv of one capture and prints the start of the first."""
+	where = {"trace_id": mcp.call("gpu_trace.open_trace", path=os.path.abspath(trace))["trace_id"], "device_index": 0}
+
+	def catalog(query):
+		return mcp.call("gpu_trace.get_shader_catalog", query=query, limit=10000, **where)["records"]
+
+	def profile(**query):
+		return mcp.call("gpu_trace.get_shader_profile", **query, **where)
+
+	reasons = {r.get("type_index", i): r["name"] for i, r in enumerate(catalog("stall_reason_types"))}
+
+	def samples(performance):
+		top = sorted(performance.get("stall_reasons") or [], key=lambda r: -r["percent_of_scope"])[:4]
+		return [performance.get("sample_count", 0), round(performance.get("percent_of_total") or 0.0, 3), "; ".join("%s %.0f%%" % (reasons.get(r["type_index"], "?"), r["percent_of_scope"]) for r in top)]
+
+	shaders = {r["shader_index"]: [r["shader_index"], r["name"], r["type"], r["main_filename"]] for r in catalog("shaders")}
+	lines = [shaders[i] + samples(profile(query="performance", kind="shader", shader_index=i)["performance"]) for i in shaders]
+	lines.append(["", "(unattributed)", "", ""] + samples(profile(query="performance", kind="unattributed")["performance"]))
+	lines.sort(key=lambda line: -line[4])
+	with open(os.path.join(out, "shader_pipelines.csv"), "w", newline="", encoding="utf-8") as f:
+		csv.writer(f).writerows([["shader_index", "shader", "stage", "file", "samples", "percent_of_frame", "waits"]] + lines)
+	# The frame's hottest lines, then those of the busiest shaders with source, one by one: a frame's list is shared by all its passes.
+	lists = [("frame", profile(query="hotspots_global", limit=500, include_source_line_text=True)["records"])]
+	for line in [line for line in lines if line[3] and line[4]][:6]:
+		lists.append(("shader %d" % line[0], profile(query="hotspots_shader", shader_index=line[0], limit=200, include_source_line_text=True)["records"]))
+	with open(os.path.join(out, "hotspots.csv"), "w", newline="", encoding="utf-8") as f:
+		writer = csv.writer(f)
+		writer.writerow(["list", "shader_index", "shader", "stage", "file", "function", "line", "source", "samples", "percent_of_frame", "waits"])
+		for name, records in lists:
+			for r in records:
+				place = r.get("source_location") or {}
+				index = r.get("shader_index", int(name.split()[1]) if name != "frame" else "")
+				writer.writerow([name] + shaders.get(index, [index, "?", "?", "?"]) + ["; ".join(scope["name"] for scope in r.get("function_scopes") or []),
+						place.get("line_number") or place.get("line"), (r.get("source_line_text") or "").strip()[:160]] + samples(r["performance"]))
+	print("\n## %s\n%8s  %-44s %s" % (out, "% frame", "shader", "waits"))
+	for line in lines[:12]:
+		print("%8.2f  %-44s %s" % (line[5], " ".join(str(part) for part in line[1:4] if part)[:44], line[6]))
+
+
+def run_shaders(args):
+	mcp_exe = args.ngfx_mcp or (sorted(glob.glob("C:/Program Files/NVIDIA Corporation/Nsight Graphics*/host/*/ngfx-mcp.exe")) or [""])[-1]
+	if not os.path.isfile(mcp_exe):
+		sys.exit("NSIGHT: not there: %s" % (mcp_exe or "ngfx-mcp.exe (--ngfx-mcp)"))
+	traces = sorted(glob.glob(os.path.join(args.root, "**", "*.ngfx-gputrace"), recursive=True))
+	failed = read_out = 0
+	with open(os.path.join(args.root, "ngfx-mcp.log"), "wb") as log:
+		for trace in traces:
+			info = "".join(read(p) for p in glob.glob(os.path.join(glob.escape(os.path.dirname(trace)), "**", "REPRO_INFO.xls"), recursive=True))
+			if info and not re.search(r"Real-Time Shader Profiler\s+Enabled", info):
+				print("\n## %s\nskipped: taken without the shader profiler" % trace)
+				continue
+			mcp = Mcp([mcp_exe, "--transport", "stdio", "--profile", "native", "--tool-discovery", "flat-compact", "--log-level", "warning"], log)
+			try:
+				mcp.request("server/discover", {})
+				shader_samples(mcp, trace, os.path.dirname(trace))
+				read_out += 1
+			except (RuntimeError, OSError, LookupError, TypeError, ValueError) as error:
+				failed += 1
+				print("\n## %s\nno shader samples: %s: %s" % (trace, type(error).__name__, error))
+			finally:
+				mcp.process.kill()
+				mcp.process.wait()
+	print("\n%d captures read, %d failed, %d skipped" % (read_out, failed, len(traces) - read_out - failed))
+	return 1 if failed or not read_out else 0
+
+
 def main():
 	parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 	command = parser.add_subparsers(dest="command", required=True)
@@ -324,6 +449,8 @@ def main():
 	c.add_argument("--project", default="", help="a view of your own: its project folder")
 	c.add_argument("--ready", default="", help="a view of your own: the text its log prints once the view is drawing")
 	c.add_argument("--args", default="", help="a view of your own: the engine's and the scene's arguments; the view must keep drawing")
+	c.add_argument("--setting", action="append", default=[], metavar="NAME=VALUE", help="a project setting from the start, may be given more than once")
+	c.add_argument("--name", default="", help="ends the output folder's name, to keep two captures of one view apart")
 	c.add_argument("--frames", type=int, default=0, help="frames before the capture")
 	c.add_argument("--limit", type=int, default=1800, help="seconds before a launch is stopped")
 	c.add_argument("--architecture", default="Ada")
@@ -331,6 +458,9 @@ def main():
 	c.add_argument("--out", required=True)
 	t = command.add_parser("table")
 	t.add_argument("root")
+	s = command.add_parser("shaders")
+	s.add_argument("root")
+	s.add_argument("--ngfx-mcp", default="")
 	args = parser.parse_args()
 	if args.command == "list":
 		for name, (folder, line, _) in VIEWS.items():
@@ -339,6 +469,8 @@ def main():
 		return 0
 	if args.command == "table":
 		return 0 if table(args.root) else 1
+	if args.command == "shaders":
+		return run_shaders(args)
 	return run_capture(args)
 
 

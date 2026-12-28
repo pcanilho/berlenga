@@ -970,10 +970,28 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 	}
 	p_instance->part_instances.clear();
 	p_instance->parts_mesh = RID();
-	if (p_instance->assembly_part.is_valid() || p_instance->assembly_single_owner) {
+	if (p_instance->assembly_part.is_valid() || p_instance->assembly_single_owner || p_instance->crowd_cards == Instance::CROWD_CARDS_CARD) {
 		return; // A part has no parts of its own.
 	}
 	_instance_set_assembly_group(p_instance, 0);
+	const bool had_cards = p_instance->crowd_cards != Instance::CROWD_CARDS_NONE;
+	p_instance->crowd_cards = Instance::CROWD_CARDS_NONE;
+	p_instance->crowd_cards_distance = Instance::CROWD_CARDS_NEVER;
+	p_instance->crowd_cards_margin = 0.0f;
+	const CrowdImpostor *impostor = p_instance->base_type == RSE::INSTANCE_MULTIMESH ? crowd_impostors.getptr(p_instance->base) : nullptr;
+	// A material of its own isn't what the cards show.
+	if (impostor && !p_instance->material_override.is_valid()) {
+		p_instance->crowd_cards = Instance::CROWD_CARDS_MESH;
+		const RID part = instance_allocate();
+		instance_initialize(part);
+		instance_owner.get_or_null(part)->crowd_cards = Instance::CROWD_CARDS_CARD;
+		_instance_part_follow(p_instance, part, impostor->cards);
+		_update_instance_visibility_dependencies(p_instance);
+		return;
+	}
+	if (had_cards) {
+		_update_instance_visibility_dependencies(p_instance);
+	}
 	RID mesh;
 	if (p_instance->base_type == RSE::INSTANCE_MESH) {
 		mesh = p_instance->base;
@@ -1017,36 +1035,41 @@ void RendererSceneCull::_instance_update_parts(Instance *p_instance) {
 		part_instance->assembly_owner_mesh = under_records ? RID() : mesh;
 		part_instance->ray_only = i >= drawn_parts;
 		part_instance->assembly_group = group;
-		instance_set_base(part, under_records ? p_instance->base : mm);
-		instance_set_layer_mask(part, p_instance->layer_mask);
-		instance_set_pivot_data(part, p_instance->sorting_offset, p_instance->use_aabb_center);
-		instance_geometry_set_transparency(part, p_instance->transparency);
-		instance_set_transform(part, p_instance->transform);
-		for (const KeyValue<StringName, Variant> &kv : p_instance->part_shader_parameters) {
-			instance_geometry_set_shader_parameter(part, kv.key, kv.value);
-		}
-		instance_set_visible(part, p_instance->visible);
-		instance_set_extra_visibility_margin(part, p_instance->extra_margin);
-		instance_set_ignore_culling(part, p_instance->ignore_all_culling);
-		instance_geometry_set_flag(part, RSE::INSTANCE_FLAG_IGNORE_OCCLUSION_CULLING, p_instance->ignore_occlusion_culling);
-		instance_geometry_set_cast_shadows_setting(part, p_instance->cast_shadows);
-		instance_geometry_set_shadow_renderers(part, p_instance->shadow_renderers);
-		instance_geometry_set_visibility_range(part, p_instance->visibility_range_begin, p_instance->visibility_range_end, p_instance->visibility_range_begin_margin, p_instance->visibility_range_end_margin, p_instance->visibility_range_fade_mode);
-		if (p_instance->visibility_parent) {
-			instance_set_visibility_parent(part, p_instance->visibility_parent->self);
-		}
-		instance_geometry_set_lod_bias(part, p_instance->lod_bias);
-		instance_geometry_set_lod_record_scale(part, p_instance->lod_record_scale);
-		if (p_instance->transmittance_shadow_density > 0.0f) {
-			instance_geometry_set_transmittance_shadow_density(part, p_instance->transmittance_shadow_density);
-		}
-		instance_attach_object_instance_id(part, p_instance->object_id);
-		if (p_instance->vertex_motion_bound >= 0.0f) {
-			instance_geometry_set_motion_bound(part, p_instance->vertex_motion_bound);
-		}
-		instance_set_scenario(part, p_instance->scenario ? p_instance->scenario->self : RID());
-		p_instance->part_instances.push_back(part);
+		_instance_part_follow(p_instance, part, under_records ? p_instance->base : mm);
 	}
+}
+
+// Gives a part of an instance its base and everything it takes from the instance, which keeps it in step from then on.
+void RendererSceneCull::_instance_part_follow(Instance *p_instance, RID p_part, RID p_base) {
+	instance_set_base(p_part, p_base);
+	instance_set_layer_mask(p_part, p_instance->layer_mask);
+	instance_set_pivot_data(p_part, p_instance->sorting_offset, p_instance->use_aabb_center);
+	instance_geometry_set_transparency(p_part, p_instance->transparency);
+	instance_set_transform(p_part, p_instance->transform);
+	for (const KeyValue<StringName, Variant> &kv : p_instance->part_shader_parameters) {
+		instance_geometry_set_shader_parameter(p_part, kv.key, kv.value);
+	}
+	instance_set_visible(p_part, p_instance->visible);
+	instance_set_extra_visibility_margin(p_part, p_instance->extra_margin);
+	instance_set_ignore_culling(p_part, p_instance->ignore_all_culling);
+	instance_geometry_set_flag(p_part, RSE::INSTANCE_FLAG_IGNORE_OCCLUSION_CULLING, p_instance->ignore_occlusion_culling);
+	instance_geometry_set_cast_shadows_setting(p_part, p_instance->cast_shadows);
+	instance_geometry_set_shadow_renderers(p_part, p_instance->shadow_renderers);
+	instance_geometry_set_visibility_range(p_part, p_instance->visibility_range_begin, p_instance->visibility_range_end, p_instance->visibility_range_begin_margin, p_instance->visibility_range_end_margin, p_instance->visibility_range_fade_mode);
+	if (p_instance->visibility_parent) {
+		instance_set_visibility_parent(p_part, p_instance->visibility_parent->self);
+	}
+	instance_geometry_set_lod_bias(p_part, p_instance->lod_bias);
+	instance_geometry_set_lod_record_scale(p_part, p_instance->lod_record_scale);
+	if (p_instance->transmittance_shadow_density > 0.0f) {
+		instance_geometry_set_transmittance_shadow_density(p_part, p_instance->transmittance_shadow_density);
+	}
+	instance_attach_object_instance_id(p_part, p_instance->object_id);
+	if (p_instance->vertex_motion_bound >= 0.0f) {
+		instance_geometry_set_motion_bound(p_part, p_instance->vertex_motion_bound);
+	}
+	instance_set_scenario(p_part, p_instance->scenario ? p_instance->scenario->self : RID());
+	p_instance->part_instances.push_back(p_part);
 }
 
 void RendererSceneCull::_instance_set_assembly_group(Instance *p_instance, uint32_t p_group) {
@@ -1077,6 +1100,147 @@ void RendererSceneCull::mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_mult
 	// The mesh's bounds hold its parts, so a MultiMesh of it culls (and its parts with it) by the whole plant.
 	RSG::mesh_storage->mesh_set_parts_bounds(p_mesh, bounds);
 	_mesh_parts_changed(p_mesh);
+}
+
+// Crowd cards (docs/ideas/crowd-impostors.md): a crowd's far figures are records of a second MultiMesh, drawn by an
+// internal instance beside each instance of the crowd. Every figure is in one or the other by its own distance, as any
+// MultiMesh with a visibility range picks its records.
+void RendererSceneCull::multimesh_set_impostor(RID p_multimesh, RID p_cards, const PackedInt32Array &p_clip_poses, float p_pixels, float p_height, bool p_fade) {
+	const bool valid = p_cards.is_valid() && p_pixels != 0.0f && p_height > 0.0f;
+	if (!valid && !crowd_impostors.has(p_multimesh)) {
+		return;
+	}
+	const RID before = valid && crowd_impostors.has(p_multimesh) ? crowd_impostors[p_multimesh].cards : RID();
+	RSG::mesh_storage->multimesh_set_animation_cards(p_multimesh, valid ? p_cards : RID(), p_clip_poses);
+	if (valid) {
+		CrowdImpostor &impostor = crowd_impostors[p_multimesh];
+		impostor.cards = p_cards;
+		impostor.pixels = p_pixels;
+		impostor.height = p_height;
+		impostor.fade = p_fade;
+	} else {
+		crowd_impostors.erase(p_multimesh);
+	}
+	if (valid && before == p_cards) {
+		return; // The next _update_crowd_cards() moves the switch.
+	}
+	if (const HashSet<Instance *> *drawn = multimesh_instances.getptr(p_multimesh)) {
+		LocalVector<Instance *> instances; // Their parts come and go among the MultiMeshes' instances.
+		for (Instance *instance : *drawn) {
+			instances.push_back(instance);
+		}
+		for (Instance *instance : instances) {
+			_instance_update_parts(instance);
+		}
+	}
+}
+
+float RendererSceneCull::multimesh_get_impostor_distance(RID p_multimesh) const {
+	const CrowdImpostor *impostor = crowd_impostors.getptr(p_multimesh);
+	return impostor ? impostor->distance : -1.0f;
+}
+
+void RendererSceneCull::multimesh_impostor_free(RID p_multimesh) {
+	crowd_impostors.erase(p_multimesh);
+}
+
+// Whether this renderer draws a crowd's figures each in its own form.
+bool RendererSceneCull::_crowd_cards_used() const {
+	return scene_render->lists_crowd_cards() || (scene_render->supports_multimesh_record_ranges() && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_visibility_range"));
+}
+
+// Where each crowd's figures become cards this frame: as far off as a metre of the largest of them covers the asked-for
+// pixels, in the view that shows them largest.
+void RendererSceneCull::_update_crowd_cards() {
+	if (crowd_impostors.is_empty()) {
+		return;
+	}
+	const bool used = _crowd_cards_used();
+	const float project_pixels = GLOBAL_GET_CACHED(float, "rendering/mesh_lod/lod_change/crowd_impostor_pixels");
+	LocalVector<RendererViewport::View3D> viewports;
+	RSG::viewport->get_3d_views(viewports);
+	for (KeyValue<RID, CrowdImpostor> &E : crowd_impostors) {
+		E.value.distance = -1.0f;
+		const HashSet<Instance *> *drawn = multimesh_instances.getptr(E.key);
+		if (!drawn) {
+			continue;
+		}
+		const int figures = RSG::mesh_storage->multimesh_get_instance_count(E.value.cards); // A record a figure.
+		// Fewer are drawn whole (_visibility_record_slack()), where one distance would have to do for all.
+		const float figure_pixels = E.value.pixels < 0.0f ? project_pixels : E.value.pixels;
+		const bool enough = used && figures >= 64 && figure_pixels > 0.0f;
+		const float scale = RSG::mesh_storage->multimesh_get_animation_scale(E.key);
+		for (Instance *instance : *drawn) {
+			if (instance->crowd_cards != Instance::CROWD_CARDS_MESH || instance->part_instances.is_empty()) {
+				continue;
+			}
+			float distance = -1.0f;
+			for (const RendererViewport::View3D &viewport : viewports) {
+				const Camera *camera = enough ? camera_owner.get_or_null(viewport.camera) : nullptr;
+				if (camera == nullptr || instance->scenario == nullptr || viewport.scenario != instance->scenario->self || viewport.size.height <= 0) {
+					continue;
+				}
+				const float pixels = Math::abs(_get_camera_projection(camera, viewport.size).columns[1][1]) * viewport.size.height * 0.5f; // A metre's, a metre off.
+				const Basis &basis = instance->transform.basis;
+				const float largest = scale * Math::sqrt(MAX(basis.get_column(0).length_squared(), MAX(basis.get_column(1).length_squared(), basis.get_column(2).length_squared())));
+				const float metre = largest * pixels * instance->lod_bias * E.value.height / figure_pixels;
+				if (camera->type == Camera::ORTHOGONAL) {
+					distance = metre < 1.0f ? MAX(distance, 1e-3f) : float(Instance::CROWD_CARDS_NEVER);
+				} else {
+					distance = MAX(distance, metre);
+				}
+			}
+			E.value.distance = MAX(E.value.distance, distance < Instance::CROWD_CARDS_NEVER ? distance : -1.0f);
+			distance = distance < 0.0f ? float(Instance::CROWD_CARDS_NEVER) : distance;
+			// A twentieth of the way each side: a figure walks it in a second or two.
+			const float margin = E.value.fade && distance < Instance::CROWD_CARDS_NEVER ? distance * 0.05f : 0.0f;
+			if (Math::abs(distance - instance->crowd_cards_distance) <= 0.005f * instance->crowd_cards_distance && (margin > 0.0f) == (instance->crowd_cards_margin > 0.0f)) {
+				continue; // A slow zoom moves it in steps.
+			}
+			Instance *both[2] = { instance, instance_owner.get_or_null(instance->part_instances[0]) };
+			for (Instance *one : both) {
+				one->crowd_cards_distance = distance;
+				one->crowd_cards_margin = margin;
+				_update_instance_visibility_dependencies(one);
+				if (one->scenario && one->visibility_index != -1) {
+					_set_visibility_ranges(one, one->scenario->instance_visibility[one->visibility_index]);
+				}
+				one->version++; // Kept shadows hold its records as they were picked.
+			}
+		}
+	}
+}
+
+// The range an instance is drawn in, by its own and, for a crowd with cards, by where its figures change.
+void RendererSceneCull::_set_visibility_ranges(const Instance *p_instance, InstanceVisibilityData &r_data) {
+	r_data.range_begin = p_instance->visibility_range_begin;
+	r_data.range_end = p_instance->visibility_range_end;
+	r_data.range_begin_margin = p_instance->visibility_range_begin_margin;
+	r_data.range_end_margin = p_instance->visibility_range_end_margin;
+	r_data.fade_mode = p_instance->visibility_range_fade_mode;
+	r_data.crowd_cards = p_instance->crowd_cards;
+	r_data.own_begin = r_data.range_begin;
+	r_data.own_end = r_data.range_end;
+	if (p_instance->crowd_cards == Instance::CROWD_CARDS_NONE) {
+		return;
+	}
+	if (r_data.fade_mode != RSE::VISIBILITY_RANGE_FADE_SELF) {
+		r_data.range_begin_margin = 0.0f; // Hysteresis, or its dependents' fade: neither is a figure's.
+		r_data.range_end_margin = 0.0f;
+	}
+	r_data.fade_mode = RSE::VISIBILITY_RANGE_FADE_SELF;
+	const float distance = p_instance->crowd_cards_distance;
+	if (p_instance->crowd_cards == Instance::CROWD_CARDS_MESH) {
+		if (r_data.range_end <= 0.0f || distance < r_data.range_end) {
+			r_data.range_end = distance;
+			r_data.range_end_margin = p_instance->crowd_cards_margin;
+		}
+	} else if (distance > r_data.range_begin) {
+		// A mesh's figure is measured from where its first bone puts it, a card from its place: a hand's breadth both draw
+		// rather than one neither does.
+		r_data.range_begin = MAX(distance - 0.25f, 1e-3f);
+		r_data.range_begin_margin = p_instance->crowd_cards_margin;
+	}
 }
 
 void RendererSceneCull::mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) {
@@ -1897,8 +2061,12 @@ void RendererSceneCull::instance_geometry_set_material_override(RID p_instance, 
 	if (instance->material_override == p_material) {
 		return;
 	}
+	const bool parts_change = instance->material_override.is_valid() != p_material.is_valid() && crowd_impostors.has(instance->base);
 	instance->material_override = p_material;
 	_instance_queue_update(instance, false, true);
+	if (parts_change) {
+		_instance_update_parts(instance); // Its cards show the mesh's own materials.
+	}
 
 	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
@@ -1958,12 +2126,7 @@ void RendererSceneCull::instance_geometry_set_visibility_range(RID p_instance, f
 	_update_instance_visibility_dependencies(instance);
 
 	if (instance->scenario && instance->visibility_index != -1) {
-		InstanceVisibilityData &vd = instance->scenario->instance_visibility[instance->visibility_index];
-		vd.range_begin = instance->visibility_range_begin;
-		vd.range_end = instance->visibility_range_end;
-		vd.range_begin_margin = instance->visibility_range_begin_margin;
-		vd.range_end_margin = instance->visibility_range_end_margin;
-		vd.fade_mode = p_fade_mode;
+		_set_visibility_ranges(instance, instance->scenario->instance_visibility[instance->visibility_index]);
 	}
 }
 
@@ -2039,7 +2202,9 @@ bool RendererSceneCull::_update_instance_visibility_depth(Instance *p_instance) 
 
 void RendererSceneCull::_update_instance_visibility_dependencies(Instance *p_instance) const {
 	bool is_geometry_instance = ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && p_instance->base_data;
-	bool has_visibility_range = p_instance->visibility_range_begin > 0.0 || p_instance->visibility_range_end > 0.0;
+	InstanceVisibilityData ranges;
+	_set_visibility_ranges(p_instance, ranges);
+	bool has_visibility_range = ranges.range_begin > 0.0 || ranges.range_end > 0.0;
 	bool needs_visibility_cull = has_visibility_range && is_geometry_instance && p_instance->array_index != -1;
 
 	if (!needs_visibility_cull && p_instance->visibility_index != -1) {
@@ -2048,13 +2213,9 @@ void RendererSceneCull::_update_instance_visibility_dependencies(Instance *p_ins
 	} else if (needs_visibility_cull && p_instance->visibility_index == -1) {
 		InstanceVisibilityData vd;
 		vd.instance = p_instance;
-		vd.range_begin = p_instance->visibility_range_begin;
-		vd.range_end = p_instance->visibility_range_end;
-		vd.range_begin_margin = p_instance->visibility_range_begin_margin;
-		vd.range_end_margin = p_instance->visibility_range_end_margin;
+		_set_visibility_ranges(p_instance, vd);
 		vd.position = p_instance->transformed_aabb.get_center();
 		vd.array_index = p_instance->array_index;
-		vd.fade_mode = p_instance->visibility_range_fade_mode;
 		vd.record_slack = _visibility_record_slack(p_instance);
 
 		p_instance->scenario->instance_visibility.insert(vd, p_instance->visibility_dependencies_depth);
@@ -2065,13 +2226,14 @@ void RendererSceneCull::_update_instance_visibility_dependencies(Instance *p_ins
 		idata.visibility_index = p_instance->visibility_index;
 
 		if (is_geometry_instance) {
-			if (has_visibility_range && p_instance->visibility_range_fade_mode == RSE::VISIBILITY_RANGE_FADE_SELF) {
-				bool begin_enabled = p_instance->visibility_range_begin > 0.0f;
-				float begin_min = p_instance->visibility_range_begin - p_instance->visibility_range_begin_margin;
-				float begin_max = p_instance->visibility_range_begin + p_instance->visibility_range_begin_margin;
-				bool end_enabled = p_instance->visibility_range_end > 0.0f;
-				float end_min = p_instance->visibility_range_end - p_instance->visibility_range_end_margin;
-				float end_max = p_instance->visibility_range_end + p_instance->visibility_range_end_margin;
+			idata.instance_geometry->set_fade_records_only(p_instance->crowd_cards != Instance::CROWD_CARDS_NONE);
+			if (has_visibility_range && ranges.fade_mode == RSE::VISIBILITY_RANGE_FADE_SELF) {
+				bool begin_enabled = ranges.range_begin > 0.0f;
+				float begin_min = ranges.range_begin - ranges.range_begin_margin;
+				float begin_max = ranges.range_begin + ranges.range_begin_margin;
+				bool end_enabled = ranges.range_end > 0.0f;
+				float end_min = ranges.range_end - ranges.range_end_margin;
+				float end_max = ranges.range_end + ranges.range_end_margin;
 				idata.instance_geometry->set_fade_range(begin_enabled, begin_min, begin_max, end_enabled, end_min, end_max);
 			} else {
 				idata.instance_geometry->set_fade_range(false, 0.0f, 0.0f, false, 0.0f, 0.0f);
@@ -4813,6 +4975,9 @@ void RendererSceneCull::_visibility_cull(const VisibilityCullData &cull_data, ui
 
 float RendererSceneCull::_visibility_record_slack(const Instance *p_instance) const {
 	// Below 64 records the renderer fades the whole MultiMesh as before (RenderForwardClustered::_mm_cull_record_ranges()).
+	if (p_instance->crowd_cards != Instance::CROWD_CARDS_NONE) {
+		return float(p_instance->transformed_aabb.size.length()) * 0.5f; // Where they are drawn whole, their own range counts.
+	}
 	if (p_instance->base_type != RSE::INSTANCE_MULTIMESH || p_instance->visibility_range_fade_mode != RSE::VISIBILITY_RANGE_FADE_SELF || p_instance->base.is_null() || RSG::mesh_storage->multimesh_get_instance_count(p_instance->base) < 64) {
 		return 0.0f;
 	}
@@ -4825,10 +4990,14 @@ float RendererSceneCull::_visibility_record_slack(const Instance *p_instance) co
 // twice, and at full detail up to half a MultiMesh past its range. Without the margins too: both forms draw there,
 // dithered against each other, which rays don't do.
 bool RendererSceneCull::_visibility_rays_in_range(const InstanceVisibilityData &p_vis_data, const Vector3 &p_camera_pos) const {
+	const float dist = p_camera_pos.distance_to(p_vis_data.position);
+	if (p_vis_data.crowd_cards != 0) {
+		// Rays meet a crowd's mesh wherever it is: a card faces the camera alone.
+		return p_vis_data.crowd_cards == Instance::CROWD_CARDS_MESH && (p_vis_data.own_end <= 0.0f || dist <= p_vis_data.own_end) && dist >= p_vis_data.own_begin;
+	}
 	if (p_vis_data.fade_mode != RSE::VISIBILITY_RANGE_FADE_SELF) {
 		return true;
 	}
-	const float dist = p_camera_pos.distance_to(p_vis_data.position);
 	return (p_vis_data.range_end <= 0.0f || dist <= p_vis_data.range_end) && (p_vis_data.range_begin <= 0.0f || dist >= p_vis_data.range_begin);
 }
 
@@ -4930,6 +5099,13 @@ uint32_t RendererSceneCull::_shadow_camera_signature(const Instance *p_instance,
 template <bool p_fade_check>
 int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask) {
 	float dist = p_camera_pos.distance_to(r_vis_data.position);
+	if (r_vis_data.crowd_cards != 0 && !visibility_record_ranges) {
+		// Path traced, a reflection probe, or a renderer that picks the figures as it lists them (lists_crowd_cards()).
+		if (r_vis_data.crowd_cards == Instance::CROWD_CARDS_CARD && !scene_render->lists_crowd_cards()) {
+			return -1;
+		}
+		return r_vis_data.own_end > 0.0f && dist > r_vis_data.own_end ? -1 : (dist < r_vis_data.own_begin ? 1 : 0);
+	}
 	const RSE::VisibilityRangeFadeMode &fade_mode = r_vis_data.fade_mode;
 
 	float begin_offset = -r_vis_data.range_begin_margin;
@@ -7099,7 +7275,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 
 	if (p_instance->update_dependencies) {
 		// A MultiMesh given another mesh draws that mesh's parts (mesh_set_parts), made in update().
-		if (p_instance->base_type == RSE::INSTANCE_MULTIMESH && !p_instance->assembly_part.is_valid() && !p_instance->assembly_single_owner && scene_render->geometry_instance_supports_assembly_parts() && RSG::mesh_storage->multimesh_get_mesh(p_instance->base) != p_instance->parts_mesh) {
+		if (p_instance->base_type == RSE::INSTANCE_MULTIMESH && !p_instance->assembly_part.is_valid() && !p_instance->assembly_single_owner && p_instance->crowd_cards == Instance::CROWD_CARDS_NONE && scene_render->geometry_instance_supports_assembly_parts() && RSG::mesh_storage->multimesh_get_mesh(p_instance->base) != p_instance->parts_mesh) {
 			parts_refresh.push_back(p_instance->self);
 		}
 		p_instance->dependency_tracker.update_begin();
@@ -7388,6 +7564,12 @@ void RendererSceneCull::_update_crowd_views() const {
 						add_light(light);
 					}
 				}
+				// A probe about to be rendered draws every figure's mesh, from anywhere.
+				bool in_probe = false;
+				for (const SelfList<InstanceReflectionProbeData> *probe = reflection_probe_render_list.first(); probe && !in_probe; probe = probe->next()) {
+					const Instance *owner = probe->self()->owner;
+					in_probe = owner->scenario == instance->scenario && (RSG::light_storage->reflection_probe_get_cull_mask(owner->base) & instance->layer_mask);
+				}
 				for (const RendererViewport::View3D &viewport : viewports) {
 					const Camera *camera = camera_owner.get_or_null(viewport.camera);
 					if (camera == nullptr || viewport.scenario != instance->scenario->self || viewport.size.height <= 0) {
@@ -7404,6 +7586,7 @@ void RendererSceneCull::_update_crowd_views() const {
 						view.planes.push_back(plane);
 					}
 					view.sees_around = const_cast<RendererSceneCull *>(this)->camera_is_path_traced(viewport.camera, viewport.scenario);
+					view.cards_from = view.sees_around || in_probe ? float(Instance::CROWD_CARDS_NEVER) : instance->crowd_cards_distance + instance->crowd_cards_margin;
 					views.push_back(view);
 				}
 			}
@@ -7581,6 +7764,7 @@ void RendererSceneCull::update() {
 		FRAME_CPU_SCOPE(SETUP_SCENE_RENDER);
 		scene_render->update();
 	}
+	_update_crowd_cards();
 	update_dirty_instances();
 	if (!parts_refresh.is_empty()) {
 		FRAME_CPU_SCOPE(SETUP_PARTS_REFRESH);

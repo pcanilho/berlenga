@@ -403,6 +403,24 @@ RendererCompositorRD::RendererCompositorRD() {
 	ERR_FAIL_COND_MSG(singleton != nullptr, "A RendererCompositorRD singleton already exists.");
 	singleton = this;
 
+	String rendering_method = OS::get_singleton()->get_current_rendering_method();
+	uint64_t textures_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE);
+	// The clustered scene shader merges the lights of the pixels shaded together: subgroupMin(), subgroupMax() and subgroupOr().
+	// Only the native Metal driver is asked. MoltenVK reports no arithmetic on Intel graphics, yet compiles these and draws right.
+	const bool subgroup_arithmetic = OS::get_singleton()->get_current_rendering_driver_name() != "metal" ||
+			(RD::get_singleton()->limit_get(RD::LIMIT_SUBGROUP_OPERATIONS) & RD::SUBGROUP_ARITHMETIC_BIT);
+
+	if (rendering_method == "forward_plus" && (textures_per_stage < 48 || !subgroup_arithmetic)) {
+		if (!subgroup_arithmetic) {
+			WARN_PRINT("The device has no subgroup arithmetic, which the Forward+ renderer needs (iPhones and iPads have it from the A14 on). Defaulting to Mobile renderer.");
+		} else {
+			WARN_PRINT("Platform supports less than 48 textures per stage which is less than required by the Clustered renderer. Defaulting to Mobile renderer.");
+		}
+		// The storages below, the sky, fog volumes and water ask which renderer runs.
+		rendering_method = "mobile";
+		OS::get_singleton()->set_current_rendering_method(rendering_method, OS::RENDERING_SOURCE_FALLBACK);
+	}
+
 	utilities = memnew(RendererRD::Utilities);
 	texture_storage = memnew(RendererRD::TextureStorage);
 	material_storage = memnew(RendererRD::MaterialStorage);
@@ -413,13 +431,7 @@ RendererCompositorRD::RendererCompositorRD() {
 	canvas = memnew(RendererCanvasRenderRD());
 	texture_storage->_tex_blit_shader_initialize();
 
-	String rendering_method = OS::get_singleton()->get_current_rendering_method();
-	uint64_t textures_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE);
-
-	if (rendering_method == "mobile" || textures_per_stage < 48) {
-		if (rendering_method == "forward_plus") {
-			WARN_PRINT_ONCE("Platform supports less than 48 textures per stage which is less than required by the Clustered renderer. Defaulting to Mobile renderer.");
-		}
+	if (rendering_method == "mobile") {
 		scene = memnew(RendererSceneRenderImplementation::RenderForwardMobile());
 	} else if (rendering_method == "forward_plus") {
 		scene = memnew(RendererSceneRenderImplementation::RenderForwardClusteredPT());

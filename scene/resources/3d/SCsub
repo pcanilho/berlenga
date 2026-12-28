@@ -3,6 +3,7 @@ from misc.utility.scons_hints import *
 
 Import("env")
 
+env.add_source_files(env.scene_sources, "animated_impostor.cpp")
 env.add_source_files(env.scene_sources, "fog_material.cpp")
 env.add_source_files(env.scene_sources, "hair_groom.cpp")
 env.add_source_files(env.scene_sources, "importer_mesh.cpp")

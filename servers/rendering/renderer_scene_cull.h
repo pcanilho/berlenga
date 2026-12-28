@@ -324,6 +324,10 @@ public:
 		// distance (rendering/gpu_driven/multimesh_visibility_range), the range test widens by it, so the cell is
 		// drawn while any of its records may be in range (docs/ideas/gpu-driven-plants.md, step 4).
 		float record_slack = 0.0f;
+		// Of a crowd and its cards (Instance::CrowdCards): the range the instance was given, for what draws it whole.
+		uint8_t crowd_cards = 0;
+		float own_begin = 0.0f;
+		float own_end = 0.0f;
 	};
 
 	class VisibilityArray : public BinSortedArray<InstanceVisibilityData> {
@@ -448,6 +452,17 @@ public:
 		// A part only the path tracer draws (mesh_set_parts_ray_planes(): a plant's far planes); raster skips it
 		// (RenderGeometryInstance::set_ray_only()).
 		bool ray_only = false;
+		// An animated MultiMesh whose far figures are cards, and the part instance that draws those (multimesh_set_impostor()):
+		// the first's records end where the second's begin, at a distance _update_crowd_cards() keeps in step with the views.
+		enum CrowdCards : uint8_t {
+			CROWD_CARDS_NONE,
+			CROWD_CARDS_MESH,
+			CROWD_CARDS_CARD,
+		};
+		static constexpr float CROWD_CARDS_NEVER = 1e20f;
+		CrowdCards crowd_cards = CROWD_CARDS_NONE;
+		float crowd_cards_distance = CROWD_CARDS_NEVER;
+		float crowd_cards_margin = 0.0f;
 		// Nonzero on a mesh with parts and its part instances alike: the id under which renderers keep them in step
 		// (RenderGeometryInstance::set_assembly_group()).
 		uint32_t assembly_group = 0;
@@ -1577,11 +1592,26 @@ public:
 	HashMap<RID, Vector<RID>> mesh_parts; // Mesh -> MultiMeshes of its parts.
 	HashMap<RID, RID> mesh_ray_planes; // Mesh -> the MultiMesh of its parts' far planes (mesh_set_parts_ray_planes).
 	HashMap<RID, RID> mesh_ray_cards; // Mesh -> the MultiMesh of its parts' cards (mesh_set_parts_ray_cards).
+	struct CrowdImpostor {
+		RID cards;
+		float pixels = -1.0f; // < 0: the project's.
+		float height = 1.0f;
+		bool fade = true;
+		float distance = -1.0f; // As last worked out: the largest of its instances'. < 0: none are cards.
+	};
+	HashMap<RID, CrowdImpostor> crowd_impostors; // Animated MultiMesh -> its cards (multimesh_set_impostor()).
+	bool _crowd_cards_used() const;
+	void _update_crowd_cards();
+	static void _set_visibility_ranges(const Instance *p_instance, InstanceVisibilityData &r_data);
 	mutable LocalVector<RID> parts_refresh; // MultiMesh instances whose mesh changed: their parts are remade in update().
 	void _instance_update_parts(Instance *p_instance);
+	void _instance_part_follow(Instance *p_instance, RID p_part, RID p_base);
 	void _instance_set_assembly_group(Instance *p_instance, uint32_t p_group);
 	void _mesh_parts_changed(RID p_mesh);
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes);
+	virtual void multimesh_set_impostor(RID p_multimesh, RID p_cards, const PackedInt32Array &p_clip_poses, float p_pixels, float p_height, bool p_fade);
+	virtual float multimesh_get_impostor_distance(RID p_multimesh) const;
+	virtual void multimesh_impostor_free(RID p_multimesh);
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const;
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level);
 	virtual void mesh_set_part_thinning_error(RID p_mesh, float p_error);

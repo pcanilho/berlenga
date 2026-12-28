@@ -70,6 +70,14 @@ private:
 	float animation_speed = 1.0;
 	bool animated_instances_dirty = false;
 	void _baked_animation_changed();
+	// Cards for its far figures (docs/ideas/crowd-impostors.md), in a MultiMesh of its own that the server fills.
+	Ref<Resource> impostor;
+	float impostor_pixels = -1.0; // The project's.
+	bool impostor_fade = true;
+	RID impostor_cards;
+	int impostor_cards_count = 0;
+	void _update_impostor();
+	void _impostor_changed();
 	void _queue_animated_instances();
 	void _flush_animated_instances();
 
@@ -162,6 +170,14 @@ public:
 	double get_animation_time() const;
 	void set_animation_speed(float p_speed);
 	float get_animation_speed() const { return animation_speed; }
+
+	void set_impostor(const Ref<Resource> &p_impostor);
+	Ref<Resource> get_impostor() const { return impostor; }
+	void set_impostor_pixels(float p_pixels);
+	float get_impostor_pixels() const { return impostor_pixels; }
+	void set_impostor_fade(bool p_enable);
+	bool is_impostor_fade() const { return impostor_fade; }
+	float get_impostor_distance() const;
 
 	void set_custom_aabb(const AABB &p_custom);
 	AABB get_custom_aabb() const;

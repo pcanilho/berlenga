@@ -33,12 +33,16 @@ extends Node3D
 #                     REALTIME (wall ms per frame: mean, median, 95th percentile) and REALTIME_CPU (medians of the main
 #                     thread's process and physics steps, render-thread CPU, frame setup and GPU time); --fg[=N] adds DLSS frame generation
 #                     at Nx (2, 3, 4; 0 = most the GPU allows), --reflex=M sets Reflex; FG_REPORT gives shown fps and latency
+#   --no-dlss         with --realtime: the same without DLSS, so without Ray Reconstruction (what must not act then: PERF_FEATURES)
 #   --stop-gpu-ms=N   quits (code 3, GPU_STOP in the log) once three frames in a row after the setup took the GPU over
 #                     N ms: for a run that checks something that has lost a card before
 #   --time-walk=S     with --realtime: the camera walks S m/s through the timed frames, level and at its own height over the
 #                     ground, then goes back for the still. What streams and follows it is timed too, which a camera
 #                     standing still never shows. REALTIME_WALK: metres, the longest frame, frames over twice the median;
 #                     BERLENGA_FRAME_CPU_LONG_MS=N names what each frame over N ms did
+#   --time-clip=N     with --realtime and --walk: the pictures of the last N timed frames, saved as <out>_t000.png..., to
+#                     judge flicker in motion. Run with --fixed-fps 60: TIME starts at 0 with the first timed frame, so the
+#                     same shot taken twice shows the same moments. The copies slow the frames: their times mean nothing
 #   --falls-ab=KIND[,N]  with --realtime: in the timed frames, the waterfalls' KIND (column: the broken columns'
 #                     streaks; sheet: the contact sheets' mesh; effects: spray, puffs, mist and veil; all: the whole
 #                     PhysXWaterfalls3D) shown and hidden in turn every N frames (16), the first 3 after each switch
@@ -1233,6 +1237,7 @@ func _ready() -> void:
 			cf += 1
 			if cf % 300 == 0:
 				_log("cluster builds wait: %d frames, %d s" % [cf, (Time.get_ticks_msec() - tc) / 1000])
+		await _wait_for_shaders()
 		get_viewport().disable_3d = false
 		_log("cluster builds %s after %d frames, %.1f s" % ["done" if (int(RenderingServer.get_rendering_not_ready_reasons()) & cluster_flag) == 0 else "NOT done", cf, (Time.get_ticks_msec() - tc) / 1000.0])
 		_mem_log("after cluster builds")
@@ -4091,7 +4096,7 @@ func _build_weather() -> void:
 		for kv in [["dynamic_blas_max_operations", 100000], ["dynamic_blas_build_triangle_budget", 100000000], ["dynamic_blas_update_triangle_budget", 100000000]]:
 			ProjectSettings.set_setting("rendering/pathtracing/" + kv[0], kv[1])
 	if args.has("realtime"):
-		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_DLSS
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR if args.has("no-dlss") else Viewport.SCALING_3D_MODE_DLSS
 		get_viewport().scaling_3d_scale = 0.5 if OS.get_cmdline_user_args().has("--realtime") else float(args["realtime"])
 		var fg_multiplier := int(args.get("fg", "2"))
 		_frame_gen_params(2 if fg_multiplier == 1 else fg_multiplier, int(args.get("reflex", "-1")))
@@ -11506,7 +11511,7 @@ func _timing_shader_wait() -> void:
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
 		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "hide-water", "sun-off", "ssao", "far-trees", "settle-max", "walk", "go", "seeds-aloft",
-		"still-shot", "split-plant-shader"]
+		"still-shot", "split-plant-shader", "time-clip"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
 # --time-frames=N (time that shot's live frames as --realtime times the first shot: a REALTIME line in its log part).
@@ -11821,6 +11826,8 @@ func _shot_setup() -> void:
 	while snow != null and snow.has_method("is_updating") and snow.is_updating() and waited < 600:
 		await get_tree().process_frame
 		waited += 1
+	if get_viewport().disable_3d:
+		await _wait_for_shaders()
 	get_viewport().disable_3d = false
 	_log("shot: cover %s %d frames, far colours in %d, snow in %d" % ["settled in" if cover == null or cover.is_stream_idle() else "NOT SETTLED after", sw, bw, waited])
 	if landscape != null:
@@ -12024,6 +12031,10 @@ func _time_realtime() -> void:
 	var world_start := _world_step_counts(self)
 	var rain_mm_h := PackedFloat64Array()
 	var rain_drops := 0
+	var clip_frames := int(args.get("time-clip", "0"))
+	var clip: Array[Image] = []
+	if clip_frames > 0:
+		_bench_time(0.0)
 	var last := Time.get_ticks_usec()
 	for i in int(args.get("time-frames", "240")):
 		if walk and i > 0:
@@ -12037,6 +12048,8 @@ func _time_realtime() -> void:
 				for abn in ab_nodes:
 					abn.visible = ab_on
 		await RenderingServer.frame_post_draw
+		if i >= int(args.get("time-frames", "240")) - clip_frames:
+			clip.append(get_viewport().get_texture().get_image())
 		var now := Time.get_ticks_usec()
 		ms.append((now - last) / 1000.0)
 		last = now
@@ -12057,6 +12070,10 @@ func _time_realtime() -> void:
 	if seed_down != null:
 		_log("SEEDS_ALOFT end aloft=%d lying=%d" % [seed_down.get_aloft_count(), seed_down.get_lying_count()])
 		seed_down.release_rate = seed_rate
+	for i in clip.size():
+		clip[i].save_png(String(args["out"]).get_basename() + "_t%03d.png" % i)
+	if not clip.is_empty():
+		_log("TIME_CLIP saved %d frames" % clip.size())
 	if walk:
 		cam.position = walk_home
 	if args.has("go") and weather != null:
@@ -12340,3 +12357,17 @@ func _probe_multimesh(p_mm: MultiMesh, p_xform: Transform3D, p_from: Vector3, p_
 		if ib.intersects_segment(p_from, p_to):
 			hits += " [instance %d box %s%s]" % [k, ib, (" custom %s" % p_mm.get_instance_custom_data(k)) if p_mm.use_custom_data else ""]
 	return "" if hits == "" else "mesh %s %s%s" % [p_mm.mesh.resource_name, p_mm.mesh.resource_path, hits]
+
+
+# What a loading screen does before it lets the picture through: waits until every shader that the scene has asked for is
+# compiled (with an empty cache, one of the water's takes over 30 s, and a draw that needs it would stand still that long).
+# Eight clear frames in a row, since one shader's end can ask for the next. --shader-wait=S caps it (600 s).
+func _wait_for_shaders() -> void:
+	var flag: int = RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
+	var limit_ms := float(args.get("shader-wait", "600")) * 1000.0
+	var t := Time.get_ticks_msec()
+	var clear := 0
+	while clear < 8 and Time.get_ticks_msec() - t < limit_ms:
+		await get_tree().process_frame
+		clear = clear + 1 if (int(RenderingServer.get_rendering_not_ready_reasons()) & flag) == 0 else 0
+	_log("shaders %s after %.1f s" % ["ready" if clear >= 8 else "NOT ready", (Time.get_ticks_msec() - t) / 1000.0])

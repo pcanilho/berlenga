@@ -29,6 +29,12 @@ layout(push_constant, std430) uniform Params {
 	// it). In the raster variant: the UV of the source's last drawn texel centre (2, 2 for a whole frame).
 	float depth_uv_scale_x;
 	float depth_uv_scale_y;
+
+	// The raster variant's, as the compute variant's depth_uv_scale.
+	float depth_share_x;
+	float depth_share_y;
+	float pad1;
+	float pad2;
 }
 params;
 
