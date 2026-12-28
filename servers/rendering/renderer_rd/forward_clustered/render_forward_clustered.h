@@ -1138,6 +1138,7 @@ protected:
 				uint32_t use_motion_vectors : 1;
 				uint32_t use_normal_and_roughness : 1;
 				uint32_t use_visibility_ids : 1; // with the normals and roughness, in the same pass
+				uint32_t use_depth_visibility_ids : 1; // with the depth alone
 				uint32_t use_lightmaps : 1;
 				uint32_t use_voxelgi : 1;
 				uint32_t use_sdfgi : 1;
