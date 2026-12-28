@@ -81,7 +81,7 @@ bool rt_rc_end_before_hit(vec3 p_origin, vec3 p_dir, float p_t) {
 	const vec3 pos = p_origin + p_dir * p_t;
 	const float reach = rt_rc_every_bounce() ? max(p_t, payload_cone_width(payload, rt_cone_eye_width()) + rt_cone_spread_angle() * p_t) : p_t;
 	const float cell = rt_rc_cell_size_for(pos, reach);
-	if (reach < 0.5 * cell || rt_caustics_covers(pos)) {
+	if (reach < 0.5 * cell || rt_caustics_bar_cache(pos, flags)) {
 		return false;
 	}
 	rt_rest_patch_resolve();

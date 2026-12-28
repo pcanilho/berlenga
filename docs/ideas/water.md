@@ -269,7 +269,8 @@ The ray-guided caustics map, but feeding the path tracer's sun light instead of 
    wrote, and each pixel's thread clears a share of the one it read last frame. One frame of delay.
 6. **Radiance cache.** A rough surface the first bounce reaches normally reads the radiance cache
    and stops. Under water that averaged the lines away within a few frames, since a 0.25 m cell holds
-   a whole ripple. Points the map covers shade on instead.
+   a whole ripple. Points the map covers shade on instead. Since 28 Dec only after a glossy bounce
+   ("The radiance cache under caustics", below).
 7. **Setting.** `rendering/pathtracing/caustics` (on). Off, or with refraction off, is the old even
    light.
 
@@ -5198,6 +5199,55 @@ longer: 147 pixels differ six frames after a cut, by up to 19 of 255, against 1 
 
 **Off.** Nothing runs without water in the scene (the variant is not even built) or with `rendering/pathtracing/caustics` off. The ray-traced GI
 tier sends no photons, as before. Raster has caustics of its own.
+
+## The camera's medium, once a frame (path tracer, 28 Dec)
+
+**Problem.** Whether the camera is under water was asked by every pixel: a ray straight up from its point of the near plane, which
+runs the water's whole material where it meets it (`rt_camera_medium()`). In the valley's river at 1920x1080 that is 2,073,600 rays a
+frame for one answer, in any scene with water, whether the camera is in it or not. They hid in `RT_SUN_PHOTON_HIT_COUNT`: 5.7
+million hits ran their material, where the photons and the rays that look for the water's surface make 3.6.
+
+**What others do.** Cycles tests once, before it renders, whether the near plane's bounds touch any volume's (`cam.is_inside_volume`,
+`scene/camera.cpp`); only then does each camera path look for the volumes it starts in. Water's bounds tell less, as a river's box holds the
+air over it too, so here the test is made with rays.
+
+**Built** (`rendering/pathtracing/camera_medium_once`, on, followed at run time). Nine points of the near plane ask, a thread each, in the
+photons' pass before the trace (`rt_camera_medium_sample()`). A point's answer counts only where no surface lies within the plane's
+diagonal above or below it, nor on the way to the middle point. The pixels take the answer if all nine agree. Otherwise, as with the
+water line across the lens, every pixel asks as before; so do an orthogonal camera's, and all of them without `caustics_own_pass`.
+
+**Checked** (docs/bench/caustics_by_need, lavapipe, on against off): 0 pixels differ in 20 stills: dry, pool, edge, the sun turned, under
+water, the line across the lens, just over it, and a dive frame by frame. `RT_CAMERA_MEDIUM_COUNT`: 35 rays against 230,400
+(320x180, 4 samples); 230,418 with the line across the lens. Not timed on a graphics card.
+
+## The radiance cache under caustics (path tracer, 28 Dec)
+
+**Problem.** Caustics took 13 to 18 ms of a frame with the camera in the valley's river (RTX 4090, 1920x1080, 28 Dec): 6.6 to 7.9 for
+the photons' pass, the rest in the trace. A point that the map covers never read the radiance cache ("Water caustics", step 6), so that
+a cell would not average the lines away. Under water that is nearly every point, so each bounce there ran its material, its light
+rays and its sky ray.
+
+**What others do.** SHaRC (NVIDIA, `docs/Integration.md`) asks for a segment longer than a voxel, and for a glossy lobe compares the lobe's cone
+with the voxel; after a diffuse bounce nothing else is asked. Such a path sees the bed's light spread over an area, which is what
+a cell holds. Only a path that still shows the lines needs them sharp.
+
+**Built** (`rendering/pathtracing/radiance_cache_under_caustics`, on, followed at run time). After a diffuse bounce or a scattering event in water a
+path may end in the cache where caustics light the surface. After a glossy lobe it may not, as before. Straight and mirrored views
+never read the cache.
+
+**Checked** (docs/bench/water_scatter with `--caustics=1`, 192x108, lavapipe, against 8 bounces and 8 water segments without the cache;
+the usual 3 and 4 are too dark by themselves, "none" below):
+
+| view | none | cache kept out of caustics | cache under caustics |
+| --- | --- | --- | --- |
+| under water, brightness (noise) | -4.6% (70.1%) | -7.0% (69.4%) | -4.9% (68.4%) |
+| three times as murky | | -8.2% (46.5%) | -6.4% (45.6%) |
+| own shader, four times as murky | | -3.7% (63.5%) | -3.1% (61.7%) |
+| from the bank | | -1.2% (25.0%) | -0.6% (24.9%) |
+
+Under water the cache answers 53,985 hits a frame instead of 32,011, and the caustics maps are asked 131,123 times instead of 358,131.
+In docs/bench/river, camera under water with silt, 480x270: 16,934 hits answered instead of 84 (`RT_RADIANCE_CACHE_COUNT`). Not timed on
+a graphics card.
 
 ## The foam's pattern read from a table (phones, 27 Dec)
 

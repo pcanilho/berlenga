@@ -43,6 +43,9 @@
 #define RT_LEAF_COUNT_CAUSTICS_BY_TILE 37u // Those one bit said were empty there (caustics_lookup_by_tile).
 #define RT_LEAF_COUNT_GAS_SEGMENTS 38u // Path segments from ray generation that cross the gas's bounds.
 #define RT_LEAF_COUNT_SUN_CLEAR 39u // Sun rays of light scattered in the air left out: nothing stands above the point (sun_clearance_map).
+#define RT_LEAF_COUNT_CAMERA_MEDIUM 40u // Rays that ask which medium the camera is in.
+#define RT_LEAF_COUNT_CACHE_BARRED 41u // Path hits the radiance cache may not answer, as caustics light them.
+#define RT_LEAF_COUNT_CACHE_ENDS 42u // Path hits it answered before their material ran.
 
 #ifdef RT_LEAF_COUNT
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {

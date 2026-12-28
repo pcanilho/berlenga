@@ -4163,6 +4163,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/caustics_by_need", true);
 	GLOBAL_DEF("rendering/pathtracing/caustics_lookup_by_tile", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/caustics_own_pass", true);
+	GLOBAL_DEF("rendering/pathtracing/camera_medium_once", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_probe_light_path", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_free_flight_first", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/reflection_motion_after_paths", false);
@@ -4184,6 +4185,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/raytraced_gi/specular_occlusion", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_gi/converged_ray_rate", PROPERTY_HINT_RANGE, "0.25,1,0.05"), 0.5);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_material", true);
+	GLOBAL_DEF("rendering/pathtracing/radiance_cache_under_caustics", true);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_before_hit", false);
 	GLOBAL_DEF("rendering/pathtracing/radiance_cache_every_bounce", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/radiance_cache_fine_levels", PROPERTY_HINT_RANGE, "0,4,1"), 3);

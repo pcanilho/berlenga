@@ -4457,6 +4457,9 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_CAUSTICS_BY_TILE,
 	RT_LEAF_COUNT_GAS_SEGMENTS,
 	RT_LEAF_COUNT_SUN_CLEAR,
+	RT_LEAF_COUNT_CAMERA_MEDIUM,
+	RT_LEAF_COUNT_CACHE_BARRED,
+	RT_LEAF_COUNT_CACHE_ENDS,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4496,6 +4499,12 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 	}
 	if (c[RT_LEAF_COUNT_GAS_SEGMENTS] > 0) {
 		print_line(vformat("RT_GAS_COUNT path segments that cross the gas's bounds %d, scattered in it %d", c[RT_LEAF_COUNT_GAS_SEGMENTS], c[RT_LEAF_COUNT_SCATTER_GAS]));
+	}
+	if (c[RT_LEAF_COUNT_CACHE_ENDS] + c[RT_LEAF_COUNT_CACHE_BARRED] > 0) {
+		print_line(vformat("RT_RADIANCE_CACHE_COUNT path hits it answered before their material ran %d, hits it may not answer as caustics light them %d", c[RT_LEAF_COUNT_CACHE_ENDS], c[RT_LEAF_COUNT_CACHE_BARRED]));
+	}
+	if (c[RT_LEAF_COUNT_CAMERA_MEDIUM] > 0) {
+		print_line(vformat("RT_CAMERA_MEDIUM_COUNT rays that ask which medium the camera is in %d", c[RT_LEAF_COUNT_CAMERA_MEDIUM]));
 	}
 	if (c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS] > 0) {
 		print_line(vformat("RT_CAUSTICS_LOOKUP_COUNT maps asked at a point inside their square %d, found empty by one bit %d (%.1f%%)", c[RT_LEAF_COUNT_CAUSTICS_LOOKUPS], c[RT_LEAF_COUNT_CAUSTICS_BY_TILE],
@@ -22195,7 +22204,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			const uint32_t cascades = (uint32_t)CLAMP((int)GLOBAL_GET_CACHED(int, "rendering/pathtracing/caustics_cascades"), 1, (int)RT_CAUSTICS_CASCADES);
 			const bool caustics_by_need = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_by_need");
 			const bool caustics_volume = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_volume");
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_STATE] = float(1u + p_state->caustics_slot + (p_state->caustics_history ? 4u : 0u) + 8u * (cascades - 1u) + (caustics_volume ? 32u : 0u) + (caustics_by_need ? 64u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_lookup_by_tile") ? 128u : 0u));
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_STATE] = float(1u + p_state->caustics_slot + (p_state->caustics_history ? 4u : 0u) + 8u * (cascades - 1u) + (caustics_volume ? 32u : 0u) + (caustics_by_need ? 64u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_lookup_by_tile") ? 128u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/camera_medium_once") ? 256u : 0u) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/radiance_cache_under_caustics") ? 512u : 0u));
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_CAUSTICS_SIZE] = MAX(1.0f, (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/caustics_area"));
 			p_state->caustics_history = true;
 			p_state->caustics_active = true;
