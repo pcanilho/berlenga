@@ -77,6 +77,27 @@ class PhysXFlowRenderEffect : public CompositorEffect {
 	Size2i work_size;
 	RID write_back_shader;
 	HashMap<int64_t, RID> write_back_pipelines; // per framebuffer format
+	// The Mobile renderer's gas at a lower resolution, over the part of the frame it covers.
+	struct LowPush {
+		int32_t origin[2];
+		int32_t size[2];
+		int32_t frame[2];
+		int32_t divisor;
+		float scale;
+	};
+	RID low_start_shader;
+	RID low_start_pipeline;
+	RID low_blend_shader;
+	HashMap<int64_t, RID> low_blend_pipelines; // per framebuffer format
+	RID low_depth;
+	RID low_gas; // rgb: the light the gas adds; a: the share of the frame behind it lets through
+	RID low_behind;
+	Size2i low_size;
+	bool low_failed = false;
+	bool _ensure_low(RenderingDevice *p_rd, const Size2i &p_size);
+	Rect2i _fit_low(const Rect2 &p_share, const Size2i &p_low) const;
+	void _low_start(RenderingDevice *p_rd, const RID &p_depth, const RID &p_color, const LowPush &p_push);
+	void _low_blend(RenderingDevice *p_rd, const RID &p_depth, const RID &p_color, const LowPush &p_push);
 	void _write_back(RenderingDevice *p_rd, const RID &p_src, const RID &p_color, const Size2i &p_size, float p_scale);
 
 	// PhysXFlow3D.light_scattering's pass (shared by every flow).
@@ -90,9 +111,14 @@ protected:
 	static void _bind_methods();
 
 public:
+	enum AlphaMode {
+		ALPHA_COPY,
+		ALPHA_KEEP, // the destination's
+		ALPHA_MULTIPLY, // the destination's times the source's
+	};
 	// Writes p_src (sampled) over p_dst (an RGBA16F storage image), rgb scaled
 	// by p_scale, on the render thread.
-	void copy_texture(RenderingDevice *p_rd, const RID &p_src, const RID &p_dst, const Size2i &p_size, float p_scale = 1.0f, bool p_keep_alpha = false);
+	void copy_texture(RenderingDevice *p_rd, const RID &p_src, const RID &p_dst, const Size2i &p_size, float p_scale = 1.0f, AlphaMode p_alpha = ALPHA_COPY);
 	// Adds point / spot light scattering in a flow's gas onto p_color.
 	FlowScatterRD &get_scatter() { return scatter; }
 	// Bends the frame through a flow's hot air (raster).
