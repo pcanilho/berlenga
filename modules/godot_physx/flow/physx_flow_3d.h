@@ -244,6 +244,7 @@ private:
 	// No source and no block: the grid neither steps nor draws until a source comes back (an old plume, faded,
 	// cost a full step and draw every frame: seconds a frame on a software GPU).
 	SafeFlag idle;
+	SafeFlag hidden; // not visible in the tree: nothing draws it, whether or not it still steps
 	uint64_t stat_render_calls = 0;
 	uint64_t stat_render_outputs = 0;
 	int64_t stat_readback_bytes = 0;
