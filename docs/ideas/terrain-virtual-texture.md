@@ -1193,6 +1193,36 @@ was left waiting. The sun's shadow in a page nobody looks at closely can lag a l
 
 `get_perf_feature_counters` counts the bakes (`ground_pages_baked_total`) and the frames with the full budget (`ground_page_bursts_total`).
 
+## A frame's pages baked together (28 Dec)
+
+On the 4090 a page took 0.85 ms on a walk, 2.5 to 2.9 ms a frame. That is not its pixels: 272 x 272 of them are about 2,300 groups
+of 32, a small part of what the card runs at once. The time is waiting. A page was drawn into one scratch target, compressed out of it and copied
+into the atlases before the next could use the target, and `RD_GRAPH_STATS=1` counts 6.9 levels a page (a level waits for all of the one before).
+
+**What others do.** Unreal hands a frame's runtime virtual texture pages to the renderer as a batch
+([FRenderPageBatchDesc](https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Renderer/FRenderPageBatchDesc)).
+
+**Built** (`rendering/terrain/virtual_texture/bake_group_size`, 4; 1 is one by one). Up to four pages (two on Mobile) go together, each with a scratch target of its own: all draws, then all second mips,
+all blocks, all copies. Three things kept them in series:
+
+- The one scratch target. Four take 4 x 2.3 MB, and the compressed blocks 4 x 0.7 MB.
+- The copies into an atlas: two into the same texture wait for each other. `RenderingDevice::texture_copy_regions()` records
+  any number of regions into one texture as one command.
+- The draws, through buffers nobody writes. The shader declares four writable buffers (texture and page feedback, the prepass' occlusion lists)
+  that a page's bake or a shadow pass never writes. It got stand-ins for them, and the graph ordered every such pass after the last.
+  `RenderingDevice::storage_buffer_set_stand_in()` marks those: they order nothing.
+
+And a page's shader is its own: `IN_BAKE_PASS` was read at run time, so each bake pipeline carried the camera's code too, stones, prints and page reads.
+It is now a constant of the pipeline (RADV, navi31: 29,180 instructions against 36,567 to 58,469 in the valley).
+
+| 231 pages in one test, 16 a frame and more | Levels in the fullest frame | A page |
+| --- | --- | --- |
+| one by one | 1,627 | 6.9 |
+| four together | 415 | 1.6 |
+
+The picture is the same to the last bit. `ground_bake_groups_total` counts the groups, `TERRAIN_VT_STATS=1` prints them. Not timed on the 4090 yet; expected
+on a walk, 1 to 1.5 ms of the 2.5 to 2.9.
+
 ## Mobile renderer (22 Dec)
 
 Found by the Mobile outdoor work: Landscape3D baked and kept the whole cache on Mobile (160 pages in a 257 x 257 test

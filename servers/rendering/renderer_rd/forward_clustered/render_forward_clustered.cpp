@@ -10326,7 +10326,6 @@ void RenderForwardClustered::_render_material(const Transform3D &p_cam_transform
 	scene_data.time = time;
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_cam_transform;
-	scene_data.bake_pass = material_bake_pass;
 
 	RenderDataRD render_data;
 	render_data.scene_data = &scene_data;
@@ -10352,6 +10351,7 @@ void RenderForwardClustered::_render_material(const Transform3D &p_cam_transform
 
 	{
 		RenderListParameters render_list_params = _secondary_list_parameters(list_from, true, pass_mode, rp_uniform_set);
+		render_list_params.base_specialization.bake_pass = material_bake_pass;
 		//regular forward for now
 		Vector<Color> clear = {
 			Color(0, 0, 0, 0),
@@ -11210,14 +11210,15 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		RD::Uniform u;
 		u.binding = 52;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-		u.append_id(mesh_hiz.recheck_list);
+		// Only the camera's depth prepass writes these two: every other list gets a stand-in, or its passes wait for each other.
+		u.append_id(p_render_list == RENDER_LIST_SECONDARY ? page_feedback.get_unused_uniform_rid() : mesh_hiz.recheck_list);
 		uniforms.push_back(u);
 	}
 	{
 		RD::Uniform u;
 		u.binding = 53;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
-		u.append_id(mesh_hiz.recheck_args);
+		u.append_id(p_render_list == RENDER_LIST_SECONDARY ? page_feedback.get_unused_uniform_rid() : mesh_hiz.recheck_args);
 		uniforms.push_back(u);
 	}
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED

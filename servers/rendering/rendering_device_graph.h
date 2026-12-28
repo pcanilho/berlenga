@@ -227,6 +227,13 @@ public:
 		RESOURCE_USAGE_MAX
 	};
 
+	// One region out of a texture. A command holds any number of them into one texture, from any textures: they don't wait
+	// for each other, so their regions must not overlap.
+	struct TextureCopy {
+		RDD::TextureID from_texture;
+		RDD::TextureCopyRegion region;
+	};
+
 	struct ResourceTracker {
 		uint32_t reference_count = 0;
 		int64_t command_frame = -1;
@@ -636,16 +643,15 @@ private:
 	};
 
 	struct RecordedTextureCopyCommand : RecordedCommand {
-		RDD::TextureID from_texture;
 		RDD::TextureID to_texture;
-		uint32_t texture_copy_regions_count = 0;
+		uint32_t texture_copies_count = 0;
 
-		_FORCE_INLINE_ RDD::TextureCopyRegion *texture_copy_regions() {
-			return reinterpret_cast<RDD::TextureCopyRegion *>(&this[1]);
+		_FORCE_INLINE_ TextureCopy *texture_copies() {
+			return reinterpret_cast<TextureCopy *>(&this[1]);
 		}
 
-		_FORCE_INLINE_ const RDD::TextureCopyRegion *texture_copy_regions() const {
-			return reinterpret_cast<const RDD::TextureCopyRegion *>(&this[1]);
+		_FORCE_INLINE_ const TextureCopy *texture_copies() const {
+			return reinterpret_cast<const TextureCopy *>(&this[1]);
 		}
 	};
 
@@ -1381,7 +1387,7 @@ public:
 	void add_draw_list_end();
 	void add_texture_clear_color(RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, const Color &p_color, const RDD::TextureSubresourceRange &p_range);
 	void add_texture_clear_depth_stencil(RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, float p_depth, uint8_t p_stencil, const RDD::TextureSubresourceRange &p_range);
-	void add_texture_copy(RDD::TextureID p_src, ResourceTracker *p_src_tracker, RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, VectorView<RDD::TextureCopyRegion> p_texture_copy_regions);
+	void add_texture_copies(VectorView<TextureCopy> p_copies, VectorView<ResourceTracker *> p_src_trackers, RDD::TextureID p_dst, ResourceTracker *p_dst_tracker);
 	void add_texture_get_data(RDD::TextureID p_src, ResourceTracker *p_src_tracker, RDD::BufferID p_dst, VectorView<RDD::BufferTextureCopyRegion> p_buffer_texture_copy_regions, ResourceTracker *p_dst_tracker = nullptr);
 	void add_texture_resolve(RDD::TextureID p_src, ResourceTracker *p_src_tracker, RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, uint32_t p_src_layer, uint32_t p_src_mipmap, uint32_t p_dst_layer, uint32_t p_dst_mipmap);
 	void add_texture_update(RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, VectorView<RecordedBufferToTextureCopy> p_buffer_copies, VectorView<ResourceTracker *> p_buffer_trackers = VectorView<ResourceTracker *>());

@@ -174,7 +174,8 @@ public:
 				uint32_t instance_state_per : 3; // vec4s per record of the MultiMesh's instance state, written this frame; 0: none.
 				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
 				uint32_t assembly : 1; // A mesh part (draw_call.assembly).
-				uint32_t padding_3 : 11;
+				uint32_t bake_pass : 1; // render_material()'s bake pass (IN_BAKE_PASS), which needs none of the material's code for the view.
+				uint32_t padding_3 : 10;
 			};
 		};
 	};

@@ -18,7 +18,6 @@
 #define SCENE_DATA_FLAGS_PEEL_BEHIND (1 << 12)
 #define SCENE_DATA_FLAGS_PEEL_ACTIVE (1 << 13)
 #define SCENE_DATA_FLAGS_PEEL_FRONT_COLOR (1 << 14)
-#define SCENE_DATA_FLAGS_BAKE_PASS (1 << 15)
 #define SCENE_DATA_FLAGS_STOCHASTIC_FILTERING (1 << 16)
 #define SCENE_DATA_FLAGS_MOTION_PREVIOUS_VERTEX (1 << 17) // rendering/gpu_driven/motion_previous_vertex
 #define SCENE_DATA_FLAGS_RECEIVER_PLANE_BIAS (1 << 18) // rendering/lights_and_shadows/directional_shadow/receiver_plane_bias

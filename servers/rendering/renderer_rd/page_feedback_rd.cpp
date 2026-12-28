@@ -45,6 +45,7 @@ RID PageFeedbackRD::get_unused_uniform_rid() {
 		RD *rd = RD::get_singleton();
 		unused_buffer = rd->storage_buffer_create(8); // one uvec2: nothing writes it
 		rd->set_resource_name(unused_buffer, "PageFeedback_unused");
+		rd->storage_buffer_set_stand_in(unused_buffer);
 	}
 	return unused_buffer;
 }

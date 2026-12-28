@@ -238,6 +238,12 @@ bool sc_region_off(uint p_gate) {
 #endif
 }
 
+// render_material()'s bake pass: IN_BAKE_PASS is a constant of the pipeline, so a page's bake carries none of the code
+// for the view.
+bool sc_bake_pass() {
+	return ((sc_packed_1() >> 29) & 1U) != 0;
+}
+
 // The camera cut-out cannot reach this draw: CAMERA_CUTOUT_REACH is false and its discard compiles out.
 bool sc_camera_cutout_off() {
 	return ((sc_packed_1() >> 14) & 1U) != 0;
