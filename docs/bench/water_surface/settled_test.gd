@@ -39,6 +39,10 @@ func _initialize() -> void:
 	_check("time stays a uniform", code.contains("uniform float water_time"))
 
 	var material := water.water_material as ShaderMaterial
+	# The shore's grids: smoothed beforehand, three times as fine, on the Mobile renderer only.
+	var grid: Vector2 = (material.get_shader_parameter("shore_depth_tex") as Texture2D).get_size()
+	var fine := 3 if RenderingServer.get_current_rendering_method() == "mobile" else 1
+	_check("the still-water depth has %d texels a cell" % fine, grid.x == water.grid_resolution * fine)
 	material.set_shader_parameter("foam_detail_scale", 1.25)
 	code = await _wait(false)
 	_check("a changed value brings the general shader back", _body(code) == _body(general))

@@ -1061,6 +1061,15 @@ vec4 grid_bspline(sampler2D p_tex, vec2 p_uv) {
 			g1.y * (g0.x * textureLod(p_tex, vec2(h0.x, h1.y), 0.0) + g1.x * textureLod(p_tex, vec2(h1.x, h1.y), 0.0));
 }
 
+// A baked grid (still-water depth, shore waves), smooth between its cells.
+vec4 grid_baked(sampler2D p_tex, vec2 p_uv) {
+#if CURRENT_RENDERER == RENDERER_MOBILE && !defined(RT)
+	return textureLod(p_tex, p_uv, 0.0); // smoothed beforehand, on a finer grid (WaterSolver::smooth_grid())
+#else
+	return grid_bspline(p_tex, p_uv);
+#endif
+}
+
 #if CURRENT_RENDERER == RENDERER_MOBILE && !defined(RT)
 // A phone's graphics processor reloads a program longer than its instruction cache (docs/ideas/water.md).
 #define WATER_SHORT_PIXEL
@@ -1131,7 +1140,7 @@ uniform sampler2D shore_ground_tex : filter_linear, repeat_disable;
 uniform vec4 shore_ground_rect = vec4(0.0, 0.0, 1.0, 1.0);
 
 float depth_r(vec2 world_xz, vec2 cuv_r) {
-	float d = grid_bspline(shore_depth_tex, cuv_r).r;
+	float d = grid_baked(shore_depth_tex, cuv_r).r;
 #ifdef WATER_HAS_SHORE_GROUND
 	if (WF_SHORE_GROUND_ON) {
 		// The four samples round the point, as _shore_ground_at() reads them on the CPU: none past the ground (a
@@ -1382,12 +1391,12 @@ bool shore_trains(vec2 world_xz, out ShoreTrain r_first, out ShoreTrain r_second
 	// Smooth (cubic B-spline) across the grid's cells: bilinear, every threshold on them (where a wave breaks, its
 	// stage, its white water) turned at the cell borders, so the surf's foam showed the grid as rows of short
 	// straight bars along both axes.
-	vec4 a = grid_bspline(shore_wave_tex_a, cuv_r);
+	vec4 a = grid_baked(shore_wave_tex_a, cuv_r);
 	if (max(a.y, a.w) <= 1e-4) {
 		return false; // neither train below adds anything
 	}
-	vec4 b = grid_bspline(shore_wave_tex_b, cuv_r);
-	vec4 c = grid_bspline(shore_wave_tex_c, cuv_r);
+	vec4 b = grid_baked(shore_wave_tex_b, cuv_r);
+	vec4 c = grid_baked(shore_wave_tex_c, cuv_r);
 	float depth = max(depth_r(world_xz, cuv_r), 0.0);
 	float vary = 0.55 + 0.45 * flow_value_noise(world_xz * 0.04 + vec2(water_time * 0.03, 0.0));
 	r_first = shore_train(0, world_xz, a, b, c, depth, vary, inside);
@@ -4933,7 +4942,26 @@ void PhysXWaterSurface3D::_update_shore_material() {
 	Ref<Image> ia = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, a_bytes);
 	Ref<Image> ib = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, b_bytes);
 	Ref<Image> ic = Image::create_from_data(n, n, false, Image::FORMAT_RGBAF, c_bytes);
-	if (shore_wave_tex_a.is_valid() && shore_wave_tex_a->get_width() == n) {
+	const Ref<Image> cells = ia; // the swash reads cell by cell
+	const int factor = WaterSolver::get_smooth_grid_factor(n);
+	if (factor > 0) {
+		const int fine = n * factor;
+		for (Ref<Image> *image : { &ia, &ib, &ic }) {
+			Vector<uint8_t> smooth;
+			smooth.resize(fine * fine * 16);
+			WaterSolver::smooth_grid((const float *)(*image)->ptr(), n, 4, factor, (float *)smooth.ptrw());
+			*image = Image::create_from_data(fine, fine, false, Image::FORMAT_RGBAF, smooth);
+			if (image != &ia) { // (the phases need all their bits)
+				(*image)->convert(Image::FORMAT_RGBAH);
+			}
+		}
+		if (shore_wave_cells.is_valid() && shore_wave_cells->get_width() == n) {
+			shore_wave_cells->update(cells);
+		} else {
+			shore_wave_cells = ImageTexture::create_from_image(cells);
+		}
+	}
+	if (shore_wave_tex_a.is_valid() && shore_wave_tex_a->get_width() == ia->get_width()) {
 		shore_wave_tex_a->update(ia);
 		shore_wave_tex_b->update(ib);
 		shore_wave_tex_c->update(ic);
@@ -4951,7 +4979,7 @@ void PhysXWaterSurface3D::_update_shore_material() {
 	// The swash runs the breaking waves up the sand: it reads the same
 	// phases and heights, on the render thread.
 	const float l0 = 9.81f * shore_baked_period * shore_baked_period / Math::TAU;
-	solver.set_shore_waves(RS::get_singleton()->texture_get_rd_texture(shore_wave_tex_a->get_rid()), true,
+	solver.set_shore_waves(RS::get_singleton()->texture_get_rd_texture((factor > 0 ? shore_wave_cells : shore_wave_tex_a)->get_rid()), true,
 			Vector2(shore_omega[0], shore_omega[1]), shore_baked_height, l0);
 }
 
