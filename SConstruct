@@ -1285,6 +1285,8 @@ SConscript("core/SCsub")
 SConscript("servers/SCsub")
 SConscript("scene/SCsub")
 if env.editor_build:
+    if env["metal_baker"]:
+        SConscript("drivers/metal/SCsub")
     SConscript("editor/SCsub")
 SConscript("drivers/SCsub")
 

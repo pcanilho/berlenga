@@ -137,6 +137,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_WATER_BATCH_ASKED, // Of those, asked: the rest have no water in the batch's box.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
+	PERF_SKY_TABLE_TEXELS,
 	PERF_STOCHASTIC_FILTERING,
 	PERF_HEIGHT_FIELD_DRAWS, // Particle height fields (the rain's and the snow's shelter) drawn from the scene, over the run.
 	PERF_HEIGHT_FIELD_WHOLE, // Of those, with all that stands still in it, not only what moves over a kept layer.
@@ -468,6 +469,7 @@ inline Dictionary perf_features_get() {
 		"water_batch_asked",
 		"sky_compute",
 		"sky_specialized",
+		"sky_table_texels",
 		"stochastic_filtering",
 		"height_field_draws",
 		"height_field_whole",

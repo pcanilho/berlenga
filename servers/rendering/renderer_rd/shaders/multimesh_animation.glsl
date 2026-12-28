@@ -19,11 +19,13 @@ layout(set = 0, binding = 0, std430) buffer restrict Records {
 }
 records;
 
+#ifndef MODE_CARDS
 // Skin matrix of each bone per baked frame, three rows: ((frame * bone_count) + bone) * 3.
 layout(set = 0, binding = 1, std430) buffer restrict readonly Frames {
 	vec4 data[];
 }
 frames;
+#endif
 
 // Per clip: first frame, frame count, frames per second, loops (1, or 2 for a ping-pong cycle) or holds its last frame (0).
 layout(set = 0, binding = 2, std430) buffer restrict readonly Clips {
@@ -38,11 +40,19 @@ layout(set = 0, binding = 3, std430) buffer restrict readonly Instances {
 }
 instances;
 
+#ifdef MODE_CARDS
+// Per clip: the first pose its cards hold, how many.
+layout(set = 0, binding = 4, std430) buffer restrict readonly ClipPoses {
+	uvec2 data[];
+}
+clip_poses;
+#else
 // The figures this pass writes, when not all of them in order. The top bit: only copy the pose of the other half.
 layout(set = 0, binding = 4, std430) buffer restrict readonly Poses {
 	uint data[];
 }
 poses;
+#endif
 
 layout(push_constant, std430) uniform Params {
 	uint instance_count;
@@ -57,6 +67,7 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+#ifndef MODE_CARDS
 // The four baked frames around a normalized phase and their Catmull-Rom weights. A straight blend of two cuts the corner
 // of every arc between them, which shows close up.
 void clip_frames(uint p_clip, float p_phase, out uvec4 r_frames, out vec4 r_weights) {
@@ -95,6 +106,8 @@ void sample_clip(uint p_clip, float p_phase, uint p_bone, out vec4 r0, out vec4 
 	r2 = frames.data[o.x + 2u] * w.x + frames.data[o.y + 2u] * w.y + frames.data[o.z + 2u] * w.z + frames.data[o.w + 2u] * w.w;
 }
 
+#endif // MODE_CARDS
+
 // Clip length in seconds, for the phase: a looping clip spans count frames, a held one count - 1.
 float clip_length(uint p_clip) {
 	vec4 c = clips.data[p_clip];
@@ -102,6 +115,35 @@ float clip_length(uint p_clip) {
 	return max(spans / max(c.z, 1e-6), 1e-6);
 }
 
+#ifdef MODE_CARDS
+// Each figure's card (docs/ideas/crowd-impostors.md): its placement and colour, and the pose nearest to where it is in the
+// clip that weighs most. MultiMeshPoseSchedule::card_pose() picks poses alike.
+void main() {
+	uint instance = gl_GlobalInvocationID.x;
+	if (instance >= params.instance_count) {
+		return;
+	}
+	uint io = instance * 6u;
+	vec4 playback = instances.data[io + 5u];
+	uint packed_clips = uint(max(playback.x, 0.0));
+	uint clip_a = min(packed_clips & 4095u, params.clip_count - 1u);
+	uint clip_b = min(packed_clips >> 12u, params.clip_count - 1u);
+	float phase = (params.time * playback.z + playback.w) / clip_length(clip_a);
+	uint clip = playback.y > 0.5 ? clip_b : clip_a;
+	uvec2 held = clip_poses.data[clip];
+	uint pose = held.x;
+	if (clips.data[clip].w > 0.5) {
+		pose += uint(floor(fract(phase) * float(held.y) + 0.5)) % held.y;
+	} else {
+		pose += uint(floor(clamp(phase, 0.0, 1.0) * float(held.y - 1u) + 0.5));
+	}
+	uint ro = (params.record_base + instance) * 5u;
+	for (uint i = 0u; i < 4u; i++) {
+		records.data[ro + i] = instances.data[io + i];
+	}
+	records.data[ro + 4u] = vec4(float(pose), 1.0, 0.0, 0.0);
+}
+#else
 void main() {
 	uint id = gl_GlobalInvocationID.x;
 	if (id >= params.pose_count * params.bone_count) {
@@ -155,3 +197,4 @@ void main() {
 	records.data[ro + 3u] = instances.data[io + 3u];
 	records.data[ro + 4u] = instances.data[io + 4u];
 }
+#endif // MODE_CARDS

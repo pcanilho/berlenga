@@ -33,6 +33,7 @@
 #include "core/math/color.h"
 #include "core/math/vector3.h"
 #include "core/object/object_id.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "scene/resources/material.h"
 
@@ -74,7 +75,11 @@ private:
 	LocalVector<ObjectID> emitters;
 	Ref<Material> source_material;
 	Ref<Material> burn_material;
+	// The burn and wet shader made from each base shader's code, shared by every cloth and kept: its pipelines take
+	// long enough to compile that a cloth getting wet or lit must not make them again.
+	static HashMap<String, Ref<Shader>> shaders;
 
+	RID _use_shader(const Ref<BaseMaterial3D> &p_base, const Ref<Shader> &p_shader);
 	void _rebuild(const XPBDClothSolver &p_solver);
 	void _sample(const XPBDClothSolver &p_solver, PhysXFireSpread3D *p_fire, PhysXFlow3D *p_flow, float p_delta);
 	void _update_emitters(Node *p_owner, const XPBDClothSolver &p_solver, PhysXFlow3D *p_flow);
@@ -97,4 +102,5 @@ public:
 	void update_wetness();
 	int get_burning_count() const;
 	int get_burnt_count() const;
+	static void free_shared();
 };

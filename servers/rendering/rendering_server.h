@@ -321,6 +321,10 @@ public:
 	virtual double multimesh_get_animation_time(RID p_multimesh) const = 0;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) = 0;
 	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const = 0;
+	// Draws the figures of an animated MultiMesh as cards where a metre of them covers fewer than p_pixels_per_metre pixels:
+	// p_cards, a MultiMesh of one record a figure (3D, colors, custom data) whose mesh draws the pose in INSTANCE_CUSTOM.x.
+	virtual void multimesh_set_impostor(RID p_multimesh, RID p_cards, const PackedInt32Array &p_clip_poses, float p_pixels, float p_height, bool p_fade) = 0;
+	virtual float multimesh_get_impostor_distance(RID p_multimesh) const = 0;
 	virtual void multimesh_set_bones_per_instance(RID p_multimesh, int p_bones) = 0;
 	virtual int multimesh_get_bones_per_instance(RID p_multimesh) const = 0;
 	virtual void multimesh_set_rt_instanced(RID p_multimesh, bool p_instanced) = 0;
