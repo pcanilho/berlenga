@@ -8,8 +8,8 @@ GODOT_ICON ICON platform/windows/berlenga.ico
 1 RT_MANIFEST "platform/windows/godot.manifest"
 
 1 VERSIONINFO
-FILEVERSION     GODOT_VERSION_MAJOR,GODOT_VERSION_MINOR,GODOT_VERSION_PATCH,0
-PRODUCTVERSION  GODOT_VERSION_MAJOR,GODOT_VERSION_MINOR,GODOT_VERSION_PATCH,0
+FILEVERSION     GODOT_VERSION_FILE_NUMBERS
+PRODUCTVERSION  GODOT_VERSION_FILE_NUMBERS
 FILEOS          4
 FILETYPE        1
 BEGIN
@@ -19,7 +19,7 @@ BEGIN
         BEGIN
             VALUE "CompanyName",            "Berlenga"
             VALUE "FileDescription",        GODOT_VERSION_NAME
-            VALUE "FileVersion",            GODOT_VERSION_NUMBER
+            VALUE "FileVersion",            GODOT_VERSION_FILE_STRING
             VALUE "ProductName",            GODOT_VERSION_NAME
             VALUE "Licence",                "MIT"
             VALUE "LegalCopyright",         "(c) 2007-present Juan Linietsky, Ariel Manzur and Godot Engine contributors"

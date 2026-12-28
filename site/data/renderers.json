@@ -558,6 +558,7 @@
 "physics#smoke-without-flow": "NYYY",
 "physics#fewer-physics-steps-while-frames-are-slow": "YYYY",
 "physics#phone-limits-for-gas": "YYYN",
+"physics#gas-at-half-resolution-on-phones": "YYYY",
 "physics#cloth-without-waiting": "YYYY",
 "physics#gas-pushes-bodies": "YYYN",
 "physics#spreading-fire": "YYYN",
@@ -603,6 +604,8 @@
 "characters#resting-off-screen": "YYYY",
 "characters#animated-crowds": "YYYY",
 "characters#far-crowd-figures-as-cards": "NYYY",
+"characters#own-shader-on-crowd-cards": "NYYY",
+"characters#crowds-between-steps": "?YYY",
 "characters#spring-followers": "YYYY"
 },
 "rows": [
@@ -4515,6 +4518,13 @@
 {
 "page": "physics",
 "title": "Physics (PhysX 5)",
+"name": "Gas at half resolution on phones",
+"id": "gas-at-half-resolution-on-phones",
+"r": "YYYY"
+},
+{
+"page": "physics",
+"title": "Physics (PhysX 5)",
 "name": "Cloth without waiting",
 "id": "cloth-without-waiting",
 "r": "YYYY"
@@ -4826,6 +4836,20 @@
 "name": "Far crowd figures as cards",
 "id": "far-crowd-figures-as-cards",
 "r": "NYYY"
+},
+{
+"page": "characters",
+"title": "Characters",
+"name": "Own shader on crowd cards",
+"id": "own-shader-on-crowd-cards",
+"r": "NYYY"
+},
+{
+"page": "characters",
+"title": "Characters",
+"name": "Crowds between steps",
+"id": "crowds-between-steps",
+"r": "?YYY"
 },
 {
 "page": "characters",
