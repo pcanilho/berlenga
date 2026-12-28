@@ -62,21 +62,7 @@ toolchain. Apple's Windows compiler can be added for users who install it, once 
   the whole group, and what it draws was missing. It affected exports from a Mac as well: an older GPU or system than the
   shader was baked for. Now that variant is compiled from its source and saved in the device's own cache.
 
-## Checked (28 Dec, Linux editor, software Vulkan)
-
-No phone was used yet. Each project was exported for iOS with `--export-pack`, then run on Linux by a test build that asks
-for shaders as an iPhone does: same driver name, half precision, atomics on images, the `mobile` settings.
-
-| | Shader stages baked | Unusable | Groups the run asked for | Found |
-| --- | --- | --- | --- | --- |
-| Mobile, `docs/bench/mobile_loading` with its recorded list | 835 | 0 | 70 | 70 |
-| Forward+, a scene with volumetric fog and a fog volume | 421 | 0 | 87 | 87 |
-
-- That run can't use Metal shaders, so it compiled each one from source and drew the scene: the new fallback at work.
-- The Linux export of the same project still compiles 0 variants at launch.
-- Not measured: the time saved on an iPhone, and `shader_variants_compiled` there.
-
-### Precision and effects
+## Precision and effects
 
 A scene of 5 scene shaders with ambient occlusion, contact shadows, skin and GSR 2, no recorded list:
 
@@ -90,3 +76,17 @@ A scene of 5 scene shaders with ambient occlusion, contact shadows, skin and GSR
 - Both runs also miss a preview shader that only editor builds make, not counted here for the iPhone; the 6 left on Linux are that one.
 - 17.2 of the 35.6 MB of a larger project's iOS pack were full precision scene shaders.
 - The picture is the same to the bit.
+
+## Checked (28 Dec, Linux editor, software Vulkan)
+
+No phone was used yet. Each project was exported for iOS with `--export-pack`, then run on Linux by a test build that asks
+for shaders as an iPhone does: same driver name, half precision, atomics on images, the `mobile` settings.
+
+| | Shader stages baked | Unusable | Groups the run asked for | Found |
+| --- | --- | --- | --- | --- |
+| Mobile, `docs/bench/mobile_loading` with its recorded list | 835 | 0 | 70 | 70 |
+| Forward+, a scene with volumetric fog and a fog volume | 421 | 0 | 87 | 87 |
+
+- That run can't use Metal shaders, so it compiled each one from source and drew the scene: the new fallback at work.
+- The Linux export of the same project still compiles 0 variants at launch.
+- Not measured: the time saved on an iPhone, and `shader_variants_compiled` there.
