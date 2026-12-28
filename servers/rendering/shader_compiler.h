@@ -140,6 +140,10 @@ public:
 		// Loops written [[dont_unroll]] are prefixed SHADER_LOOP_DONT_UNROLL, which the backend's template defines
 		// (RD: [[dont_unroll]] with GL_EXT_control_flow_attributes); off, they compile as plain loops.
 		bool loop_attributes = false;
+		// What fragment() does after its last discard only makes its outputs, so it is written between
+		// #ifndef FRAGMENT_OUTPUTS_UNUSED and #endif: a variant that reads no output (a depth-only pass) defines that.
+		// Drivers do not drop it by themselves where it holds loops: NVIDIA's ran the water's whole colour code for depth.
+		bool guard_fragment_outputs = false;
 	};
 
 private:

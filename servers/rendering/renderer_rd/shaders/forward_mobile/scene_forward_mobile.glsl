@@ -1022,6 +1022,11 @@ void main() {
 #else
 #define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
+// No output of fragment() is read: a depth-only pass that neither cuts by the alpha nor takes its depth from the material.
+// The code after its last discard is left out then (ShaderCompiler, guard_fragment_outputs).
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(DEPTH_USED) && !defined(ALPHA_SCISSOR_USED) && !defined(ALPHA_HASH_USED) && !defined(ALPHA_ANTIALIASING_EDGE_USED) && !defined(USE_OPAQUE_PREPASS) && !defined(ENABLE_CLIP_ALPHA)
+#define FRAGMENT_OUTPUTS_UNUSED
+#endif
 uvec2 page_feedback = uvec2(0u); // PAGE_FEEDBACK: a page this pixel wants (0 none)
 bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 

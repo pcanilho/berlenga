@@ -475,6 +475,28 @@ static bool _is_multiview_argument(const ShaderLanguage::FunctionNode::Argument 
 					p_argument.tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_NORMAL_ROUGHNESS_TEXTURE);
 }
 
+// Whether a statement discards, itself or in its blocks (not in what it calls).
+static bool _has_discard(const SL::Node *p_node) {
+	if (p_node->type == SL::Node::NODE_TYPE_CONTROL_FLOW) {
+		const SL::ControlFlowNode *flow = static_cast<const SL::ControlFlowNode *>(p_node);
+		if (flow->flow_op == SL::FLOW_OP_DISCARD) {
+			return true;
+		}
+		for (const SL::BlockNode *block : flow->blocks) {
+			if (_has_discard(block)) {
+				return true;
+			}
+		}
+	} else if (p_node->type == SL::Node::NODE_TYPE_BLOCK) {
+		for (const SL::Node *statement : static_cast<const SL::BlockNode *>(p_node)->statements) {
+			if (_has_discard(statement)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 void ShaderCompiler::_dump_function_deps(const SL::ShaderNode *p_node, const StringName &p_for_func, const HashMap<StringName, String> &p_func_code, String &r_to_add, HashSet<StringName> &added) {
 	int fidx = -1;
 
@@ -1304,8 +1326,30 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				code += _mktab(p_level - 1) + "{\n";
 			}
 
+			// The first statement of fragment() past its last discard (see guard_fragment_outputs); -1: not guarded.
+			int guard_from = -1;
+			if (p_default_actions.guard_fragment_outputs && function && bnode == function->body && !bnode->single_statement && function->name == SNAME("fragment")) {
+				guard_from = 0;
+				for (const SL::ShaderNode::Function &helper : shader->vfunctions) {
+					if (!p_actions.entry_point_stages.has(helper.name) && _has_discard(helper.function->body)) {
+						guard_from = -1; // A call may discard, anywhere.
+						break;
+					}
+				}
+				int s = 0;
+				for (const SL::Node *statement : bnode->statements) {
+					s++;
+					if (guard_from >= 0 && _has_discard(statement)) {
+						guard_from = s;
+					}
+				}
+			}
+
 			int i = 0;
 			for (List<ShaderLanguage::Node *>::ConstIterator itr = bnode->statements.begin(); itr != bnode->statements.end(); ++itr, ++i) {
+				if (i == guard_from) {
+					code += "#ifndef FRAGMENT_OUTPUTS_UNUSED\n";
+				}
 				String scode = _dump_node_code(*itr, p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
 
 				if ((*itr)->type == SL::Node::NODE_TYPE_CONTROL_FLOW || bnode->single_statement) {
@@ -1316,6 +1360,9 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 				} else {
 					code += _mktab(p_level) + scode + ";\n";
 				}
+			}
+			if (guard_from >= 0 && guard_from < i) {
+				code += "#endif // FRAGMENT_OUTPUTS_UNUSED\n";
 			}
 			if (!bnode->single_statement) {
 				code += _mktab(p_level - 1) + "}\n";

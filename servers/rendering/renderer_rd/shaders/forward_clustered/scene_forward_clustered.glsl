@@ -107,6 +107,11 @@ void main() {
 #else
 #define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
+// No output of fragment() is read: a depth-only pass that neither cuts by the alpha nor takes its depth from the material.
+// The code after its last discard is left out then (ShaderCompiler, guard_fragment_outputs).
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RENDER_VOXEL_GI) && !defined(MODE_RT_CAPTURE) && !defined(MODE_VISIBILITY_RESOLVE) && !defined(MOTION_VECTORS) && !defined(DEPTH_USED) && !defined(ALPHA_SCISSOR_USED) && !defined(ALPHA_HASH_USED) && !defined(ALPHA_ANTIALIASING_EDGE_USED) && !defined(USE_OPAQUE_PREPASS) && !defined(ENABLE_CLIP_ALPHA)
+#define FRAGMENT_OUTPUTS_UNUSED
+#endif
 
 #ifdef USE_MULTIVIEW
 #define OUTPUT_IS_MULTIVIEW true

@@ -416,6 +416,19 @@ sheets of glass 5 mm apart or in one plane not at all, and `docs/bench/water_sur
 than two runs of the old way differ (about 350 pixels of 230,400 by more than 4). With reused pixels painted red, nearly
 all of the beach, sea and river is reused. 4090 times pending.
 
+Round 6 (28 Dec 2026): the colour code in the depth-only pass. An Nsight capture on a 4090 (raster valley floor, 1920x1080)
+gave the front depth pass 0.73 ms and the front layer's colour 0.87 ms. The depth pass writes no colour, yet ran 25,800
+instructions for each 32 pixels it wrote, against 28,500 in the colour pass. The driver had kept the material's colour
+code, whose result nothing reads; Mesa's compiler for AMD cuts the same shader to about 250 instructions. A likely
+reason: a compiler may only drop a loop it can prove to end, and the water's marches over the screen feed each other.
+Now the engine leaves that code out itself, for every material and both renderers. What `fragment()` does after its last
+`discard` can only make its outputs, so the shader compiler writes it between `#ifndef FRAGMENT_OUTPUTS_UNUSED` and
+`#endif`, and the depth-only variants that read no output define that. A material that cuts by its alpha or writes its depth
+keeps all of its code, as does one whose helper functions discard. Depth passes that also write normals or motion are as before.
+Counted in the valley, SPIR-V handed to the driver: the waters' depth-only shaders went from 13,750 to 19,290 operations with
+20 to 29 loops to 710 to 1,240 with at most one. 4090 times pending.
+For a shader of your own: put the discards first, and depth-only passes and shadows stop there.
+
 ### MPM fluid: spray, foam and bubbles
 
 Technique: Ihmsen, Akinci, Akinci and Teschner 2012, "Unified spray, foam
