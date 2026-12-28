@@ -59,7 +59,23 @@ et al., "A Survey of Real-Time Crowd Rendering" (2016).
 - **Colours.** A figure's own colour (`set_animated_instance_color()`) goes where its material takes it: everywhere, nowhere,
   or, when only some surfaces do (a shirt, not a face), by a mask of its own.
 - A material that glows, is unshaded or see-through, or a shader that isn't a standard material's, is refused with the reason, and the
-  figures stay meshes.
+  figures stay meshes, unless the project draws the cards itself (next).
+
+**A project's own shader on the cards** (issue #1244). Near figures often take light in their material: baked lamps read by world
+position, a flash per figure. `AnimatedImpostor.material` is a `ShaderMaterial` that draws the cards, and `berlenga/crowd_card.gdshaderinc`,
+a shader include built into the engine, does the card's part. The built-in card shader is the same include and nothing more. This is how the shipped
+tools split it: Unreal's Impostor Baker has a parent material with functions a project wires its own inputs into; Amplify Impostors
+is a node in its shader editor. Reading the figure's surface position, not the card's, is what makes world-space light agree.
+
+- The parameters go to the material on the server only, so a saved material holds no pictures. One material can so draw one
+  impostor's cards; a second is refused with the reason.
+- With a material set, the bake takes glowing, unshaded and per-figure looks. For a shader it can't read, `bake()` takes a standard
+  material per surface.
+- `COLOR` and `INSTANCE_CUSTOM.zw` are the figure's own on the card as on the mesh; `x` and `y` are the pose and the fade.
+- `states.tscn`, `cards_material`: a material that adds nothing gives the built-in picture to the byte. `cards_lamp_map`: a lamp map by
+  world position and a flash per figure, mesh against cards within 0.1 percent in brightness on the three renderers.
+- The shader baker takes this shader from the impostor like the built-in one: an exported Mobile project compiles the same 10 scene shader
+  variants at its first launch with either.
 
 **Where a figure is a card.** `rendering/mesh_lod/lod_change/crowd_impostor_pixels` (16), or a crowd's own `MultiMesh.impostor_pixels`, is the height on screen at which the card takes over. Each frame
 the culling turns it into a distance from the views' projection. The crowd's own per-figure visibility range (the
@@ -135,7 +151,7 @@ With cards from 32 pixels the camera's fall to 162,582.
 - Brightness, in linear light, against the mesh drawn with nine times the pixels: within 6 percent in every band of the
   picture; the farthest rows are nearer to it than the mesh with one sample a pixel is. In `states.tscn`, whole pictures are within 1 percent
   on the three renderers, in the sun and beside a lamp.
-- `states.tscn` has 17 cases with cards: a lamp, colours on some surfaces, a parallel camera, figures and nodes of other
+- `states.tscn` has 22 cases with cards: the first frame of a crowd, a project's own card shader, a lamp, colours on some surfaces, a parallel camera, figures and nodes of other
   sizes, fewer figures, a crowd that jumps away, off and on, saved and loaded, the project's size changed while running, a material of its own, under 64 figures, a range of
   its own.
 - Path traced, the picture is the same to the byte with and without an impostor. So is a mirror under a live probe.

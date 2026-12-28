@@ -12,10 +12,11 @@ const CASES := ["shrink", "grow", "empty", "unset", "rebake", "reload", "duplica
 		"move", "colors", "overlay", "cutout", "world_vertex", "second_view", "held", "pingpong", "backward", "speed_change",
 		"swap_mesh", "omni", "spot", "far_time", "eight_weights", "cards", "cards_project", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho",
 		"cards_scaled", "cards_big_node", "cards_fewer", "cards_visible", "cards_move", "cards_off", "cards_back_on", "cards_reload",
-		"cards_override", "cards_few", "cards_faded", "cards_appear", "cards_refused", "cards_lod_bias"]
+		"cards_override", "cards_few", "cards_faded", "cards_appear", "cards_refused", "cards_lod_bias",
+		"cards_material", "cards_lamp_map"]
 const AGAINST_SKELETONS := ["held", "pingpong", "backward", "omni", "spot", "eight_weights"]
 # Far figures as cards (docs/ideas/crowd-impostors.md) against the mesh itself: not alike to the pixel, but as bright.
-const AGAINST_MESH := ["cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho", "cards_scaled", "cards_big_node"]
+const AGAINST_MESH := ["cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho", "cards_scaled", "cards_big_node", "cards_lamp_map"]
 const T := 0.4
 
 var trail_mesh: ArrayMesh
@@ -538,6 +539,73 @@ func _case_cards_tint(reference: bool) -> void:
 	_far_crowd(not reference, 144, mesh, b)
 	for i in 144:
 		crowd.set_animated_instance_color(i, Color.from_hsv(i / 144.0, 0.8, 1.0))
+
+# Cards drawn by a shader of this project's (AnimatedImpostor.material).
+func _own_material(code: String) -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = Shader.new()
+	material.shader.code = "shader_type spatial;\nrender_mode cull_disabled;\n#include \"berlenga/crowd_card.gdshaderinc\"\n" + code
+	return material
+
+func _case_cards_material(reference: bool) -> void:
+	# One that adds nothing looks like the engine's own.
+	if not reference:
+		var b: BakedBoneAnimation = card_bake.duplicate()
+		b.impostor = card_bake.impostor.duplicate()
+		b.impostor.material = _own_material("void vertex() { CROWD_CARD_VERTEX; }\nvoid fragment() { CROWD_CARD_FRAGMENT; }")
+		_far_crowd(true, 144, card_mesh, b)
+	else:
+		_far_crowd(true)
+
+func _case_cards_lamp_map(reference: bool) -> void:
+	# Baked lamps read by world position, and a flash in each figure's custom data: the mesh's shader and the cards' alike.
+	var noise := Image.create_empty(16, 16, false, Image.FORMAT_RGBF)
+	for y in 16:
+		for x in 16:
+			noise.set_pixel(x, y, Color(0.3 + 1.5 * ((x / 4 + y / 4) % 2), 0.6, 1.4 - 0.08 * x))
+	var lamps := ImageTexture.create_from_image(noise)
+	const LIGHT := """
+uniform sampler2D lamps : filter_linear, repeat_enable;
+varying flat float v_flash;
+vec3 lamp(vec3 at, float flash) {
+	return texture(lamps, at.xz / 24.0).rgb * (0.4 + 0.3 * at.y) + vec3(flash, 0.0, 0.0);
+}
+"""
+	var mesh: ArrayMesh = card_mesh.duplicate()
+	var near := ShaderMaterial.new()
+	near.shader = Shader.new()
+	near.shader.code = "shader_type spatial;\nrender_mode particle_trails;\nuniform vec4 albedo : source_color;\n" + LIGHT + """
+void vertex() {
+	v_flash = INSTANCE_CUSTOM.z;
+}
+void fragment() {
+	ALBEDO = albedo.rgb;
+	EMISSION = albedo.rgb * lamp((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, v_flash);
+}
+"""
+	near.set_shader_parameter("albedo", Color(0.75, 0.55, 0.4))
+	near.set_shader_parameter("lamps", lamps)
+	mesh.surface_set_material(0, near)
+	var b: BakedBoneAnimation = bake.duplicate()
+	var cards := AnimatedImpostor.new()
+	cards.material = _own_material(LIGHT + """
+void vertex() {
+	v_flash = INSTANCE_CUSTOM.z;
+	CROWD_CARD_VERTEX;
+}
+void fragment() {
+	CROWD_CARD_FRAGMENT;
+	EMISSION = ALBEDO * lamp(CROWD_CARD_WORLD_POSITION, v_flash);
+}
+""")
+	cards.material.set_shader_parameter("lamps", lamps)
+	cards.bake(mesh, b)
+	b.impostor = cards
+	_far_crowd(not reference, 144, mesh, b)
+	for i in 144:
+		crowd.set_animated_instance_custom_data(i, Color(9.0, 9.0, 0.5 * (i % 3), 0.0))
+	get_node("Sun").visible = false
+	world.tree_exited.connect(func(): get_node("Sun").visible = true)
 
 func _case_cards_ortho(reference: bool) -> void:
 	_far_crowd(not reference)
