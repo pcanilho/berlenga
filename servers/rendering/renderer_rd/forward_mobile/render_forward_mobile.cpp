@@ -5547,6 +5547,9 @@ RenderForwardMobile::RenderForwardMobile() {
 	defines += get_setting_defines();
 	defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
 	defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
+	if (!(RD::get_singleton()->limit_get(RD::LIMIT_SUBGROUP_OPERATIONS) & RD::SUBGROUP_ARITHMETIC_BIT) || !(RD::get_singleton()->limit_get(RD::LIMIT_SUBGROUP_IN_SHADERS) & RD::SHADER_STAGE_FRAGMENT_BIT)) {
+		defines += "\n#define NO_SUBGROUP_ARITHMETIC\n"; // Apple A13 and older.
+	}
 
 	// The shader's own storage buffers a stage: 11, the instance state's one more, page feedback's another. Phones with
 	// Vulkan 1.0 drivers (Adreno 5xx, Mali-T8xx) allow 4: there every vertex() works its values out itself, as with

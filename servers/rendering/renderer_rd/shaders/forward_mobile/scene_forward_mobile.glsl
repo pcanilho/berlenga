@@ -1047,7 +1047,9 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 // When texture streaming is enabled subgroupMax is needed to properly handle texture feedback.
 #extension GL_KHR_shader_subgroup_basic : enable
 
+#ifndef NO_SUBGROUP_ARITHMETIC
 #extension GL_KHR_shader_subgroup_arithmetic : enable
+#endif
 
 #endif // TEXTURE_STREAMING
 
@@ -1824,7 +1826,12 @@ void main() {
 		// fragment prepass of Arm's GPUs for the rest of the tile (Mali-G725 on).
 		// Right now this assumes all invocations will have the same instance index.
 		// If that is not true then probably need a subgroupAllEqual check first + fallback.
+#ifdef NO_SUBGROUP_ARITHMETIC
+		// One pixel of a quad: the derivatives are coarse, so all four want the same.
+		if (((uint(gl_FragCoord.x) | uint(gl_FragCoord.y)) & 1u) == 0u) {
+#else
 		if (subgroupMax(required_mip) == required_mip) {
+#endif
 			const uint material_feedback_index = instances.data[draw_call.instance_index].material_feedback_index;
 			atomicMax(material_feedback.data[material_feedback_index], required_mip);
 		}
