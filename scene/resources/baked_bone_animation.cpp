@@ -312,6 +312,7 @@ Error BakedBoneAnimation::bake(MeshInstance3D *p_mesh_instance, AnimationPlayer 
 	clip_names = new_names;
 	root_motion = new_root_motion;
 	bounds = have_bounds ? new_bounds : mesh->get_aabb();
+	impostor.unref(); // It shows the last bake.
 	emit_changed();
 	return OK;
 }
@@ -429,6 +430,14 @@ Transform3D BakedBoneAnimation::get_root_motion_delta(int p_clip, double p_from,
 	return get_root_motion_phase_delta(p_clip, p_from / length, p_to / length);
 }
 
+void BakedBoneAnimation::set_impostor(const Ref<Resource> &p_impostor) {
+	if (impostor == p_impostor) {
+		return;
+	}
+	impostor = p_impostor;
+	emit_changed();
+}
+
 void BakedBoneAnimation::_bind_methods() {
 #ifndef _3D_DISABLED
 	ClassDB::bind_method(D_METHOD("bake", "mesh_instance", "player", "clips", "fps"), &BakedBoneAnimation::bake, DEFVAL(60.0));
@@ -445,6 +454,8 @@ void BakedBoneAnimation::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_root_motion"), &BakedBoneAnimation::get_root_motion);
 	ClassDB::bind_method(D_METHOD("set_bounds", "bounds"), &BakedBoneAnimation::set_bounds);
 	ClassDB::bind_method(D_METHOD("get_bounds"), &BakedBoneAnimation::get_bounds);
+	ClassDB::bind_method(D_METHOD("set_impostor", "impostor"), &BakedBoneAnimation::set_impostor);
+	ClassDB::bind_method(D_METHOD("get_impostor"), &BakedBoneAnimation::get_impostor);
 	ClassDB::bind_method(D_METHOD("get_frame_count"), &BakedBoneAnimation::get_frame_count);
 	ClassDB::bind_method(D_METHOD("get_clip_count"), &BakedBoneAnimation::get_clip_count);
 	ClassDB::bind_method(D_METHOD("find_clip", "name"), &BakedBoneAnimation::find_clip);
@@ -460,4 +471,5 @@ void BakedBoneAnimation::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "bounds", PROPERTY_HINT_NONE, "suffix:m"), "set_bounds", "get_bounds");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "frames", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_frames", "get_frames");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "root_motion", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_root_motion", "get_root_motion");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "impostor", PROPERTY_HINT_RESOURCE_TYPE, "AnimatedImpostor"), "set_impostor", "get_impostor");
 }

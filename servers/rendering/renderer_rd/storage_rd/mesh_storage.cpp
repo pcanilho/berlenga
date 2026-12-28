@@ -262,10 +262,13 @@ MeshStorage::MeshStorage() {
 	{
 		Vector<String> modes;
 		modes.push_back("");
+		modes.push_back("\n#define MODE_CARDS\n");
 		multimesh_animation_shader.shader.initialize(modes);
 		multimesh_animation_shader.version = multimesh_animation_shader.shader.version_create();
 		multimesh_animation_shader.version_shader = multimesh_animation_shader.shader.version_get_shader(multimesh_animation_shader.version, 0);
 		multimesh_animation_shader.pipeline = RD::get_singleton()->compute_pipeline_create(multimesh_animation_shader.version_shader);
+		multimesh_animation_shader.cards_shader = multimesh_animation_shader.shader.version_get_shader(multimesh_animation_shader.version, 1);
+		multimesh_animation_shader.cards_pipeline = RD::get_singleton()->compute_pipeline_create(multimesh_animation_shader.cards_shader);
 	}
 
 	{
@@ -4678,6 +4681,7 @@ void MeshStorage::_multimesh_free_animation(MultiMesh *multimesh) {
 	if (multimesh->animation == nullptr) {
 		return;
 	}
+	_multimesh_free_animation_cards(multimesh);
 	MultiMesh::BakedAnimation *a = multimesh->animation;
 	if (a->frames.is_valid()) {
 		RD::get_singleton()->free_rid(a->frames); // Frees uniform_set with it.
@@ -4746,7 +4750,9 @@ void MeshStorage::multimesh_set_baked_animation(RID p_multimesh, int p_bone_coun
 	a->schedule.set_animation(p_bone_count, p_frames, p_clips, p_bounds);
 	a->cull_margin = -1.0f;
 	a->uniform_set = RID();
+	a->cards_set = RID();
 	a->written = false;
+	a->cards_written = false;
 	animated_multimeshes.insert(p_multimesh);
 }
 
@@ -4769,6 +4775,7 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 			RD::get_singleton()->set_resource_name(a->instances, "MultiMesh animated instances");
 		}
 		a->uniform_set = RID();
+		a->cards_set = RID();
 	} else if (count > 0) {
 		RD::get_singleton()->buffer_update(a->instances, 0, bytes, p_instances.ptr());
 	}
@@ -4797,6 +4804,7 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 	}
 	a->written = false;
+	a->cards_written = false;
 }
 
 void MeshStorage::multimesh_set_animation_time(RID p_multimesh, double p_time) {
@@ -4805,6 +4813,7 @@ void MeshStorage::multimesh_set_animation_time(RID p_multimesh, double p_time) {
 	ERR_FAIL_NULL(multimesh->animation);
 	multimesh->animation->time = p_time;
 	multimesh->animation->written = false;
+	multimesh->animation->cards_written = false;
 }
 
 double MeshStorage::multimesh_get_animation_time(RID p_multimesh) const {
@@ -4824,6 +4833,98 @@ int MeshStorage::multimesh_get_animation_posed_count(RID p_multimesh) const {
 	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, 0);
 	return multimesh->animation ? multimesh->animation->posed_count : 0;
+}
+
+float MeshStorage::multimesh_get_animation_scale(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh && multimesh->animation ? multimesh->animation->schedule.get_largest_scale() : 1.0f;
+}
+
+void MeshStorage::_multimesh_free_animation_cards(MultiMesh *multimesh) {
+	MultiMesh::BakedAnimation *a = multimesh->animation;
+	if (MultiMesh *cards = multimesh_owner.get_or_null(a->cards)) {
+		cards->cards_of = RID();
+	}
+	if (a->clip_poses_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(a->clip_poses_buffer); // Frees cards_set with it.
+	}
+	a->cards = RID();
+	a->clip_poses.clear();
+	a->clip_poses_buffer = RID();
+	a->cards_set = RID();
+	a->cards_written = false;
+}
+
+void MeshStorage::multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	if (multimesh == nullptr || multimesh->animation == nullptr) {
+		return; // Nothing plays: no cards to take off, or to put on.
+	}
+	_multimesh_free_animation_cards(multimesh);
+	MultiMesh *cards = multimesh_owner.get_or_null(p_cards);
+	if (cards == nullptr) {
+		return;
+	}
+	MultiMesh::BakedAnimation *a = multimesh->animation;
+	ERR_FAIL_COND_MSG(p_clip_poses.size() != int(a->clip_count) * 2, vformat("The impostor holds poses of %d clips, the baked animation has %d: bake it again.", p_clip_poses.size() / 2, a->clip_count));
+	for (uint32_t i = 0; i < a->clip_count; i++) {
+		ERR_FAIL_COND(p_clip_poses[i * 2] < 0 || p_clip_poses[i * 2 + 1] < 1);
+	}
+	cards->cards_of = p_multimesh;
+	a->cards = p_cards;
+	a->clip_poses = p_clip_poses;
+	a->clip_poses_buffer = RD::get_singleton()->storage_buffer_create(p_clip_poses.size() * sizeof(int), p_clip_poses.span().reinterpret<uint8_t>());
+	RD::get_singleton()->set_resource_name(a->clip_poses_buffer, "MultiMesh impostor poses");
+}
+
+// Readies this frame's pass over the cards of a crowd's figures. False: nothing to write.
+bool MeshStorage::_multimesh_animation_cards_pass(MultiMesh *multimesh, uint32_t p_figures, uint64_t p_frame, bool p_uses_motion_vectors, MultiMeshAnimationShader::PushConstant &r_push_constant) {
+	MultiMesh::BakedAnimation *a = multimesh->animation;
+	MultiMesh *cards = multimesh_owner.get_or_null(a->cards);
+	const uint32_t figures = MIN(p_figures, a->instance_count);
+	if (cards == nullptr || figures == 0 || cards->buffer.is_null() || uint32_t(cards->instances) < figures) {
+		return false;
+	}
+	if (cards->custom_aabb == AABB() && cards->aabb != a->aabb) {
+		cards->aabb = a->aabb;
+		cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+	}
+	if (a->cards_written && a->cards_set_records == cards->buffer && a->cards_figures == figures) {
+		return false;
+	}
+	ERR_FAIL_COND_V(cards->xform_format != RSE::MULTIMESH_TRANSFORM_3D || !cards->uses_colors || !cards->uses_custom_data, false);
+	if (p_uses_motion_vectors) {
+		_multimesh_enable_motion_vectors(cards);
+	}
+	if (cards->motion_vectors_enabled && cards->motion_vectors_last_change != p_frame) {
+		cards->motion_vectors_previous_offset = cards->motion_vectors_current_offset;
+		cards->motion_vectors_current_offset = cards->instances - cards->motion_vectors_current_offset;
+		cards->motion_vectors_last_change = p_frame;
+	}
+	if (a->cards_set.is_null() || a->cards_set_records != cards->buffer || !RD::get_singleton()->uniform_set_is_valid(a->cards_set)) {
+		Vector<RD::Uniform> uniforms;
+		const RID ids[5] = { cards->buffer, a->frames, a->clips, a->instances, a->clip_poses_buffer };
+		for (uint32_t i = 0; i < 5; i++) {
+			if (i != 1) { // They have no bones.
+				uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, i, ids[i]));
+			}
+		}
+		a->cards_set = RD::get_singleton()->uniform_set_create(uniforms, multimesh_animation_shader.cards_shader, 0);
+		a->cards_set_records = cards->buffer;
+	}
+	r_push_constant = {};
+	r_push_constant.instance_count = figures;
+	r_push_constant.bone_count = a->bone_count;
+	r_push_constant.clip_count = a->clip_count;
+	r_push_constant.record_base = cards->motion_vectors_current_offset;
+	r_push_constant.time = float(a->time);
+	r_push_constant.previous_base = cards->motion_vectors_previous_offset;
+	cards->buffer_set = true;
+	cards->records_version++;
+	cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MULTIMESH_DATA);
+	a->cards_written = true;
+	a->cards_figures = figures;
+	return true;
 }
 
 void MeshStorage::multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) {
@@ -4866,6 +4967,7 @@ void MeshStorage::_update_animated_multimeshes() {
 	struct Pass {
 		RID uniform_set;
 		MultiMeshAnimationShader::PushConstant push_constant;
+		bool cards = false; // Of their far figures, one record each.
 	};
 	LocalVector<Pass> passes; // Buffers are made and written before the compute list opens.
 	for (const RID &rid : animated_multimeshes) {
@@ -4877,6 +4979,7 @@ void MeshStorage::_update_animated_multimeshes() {
 		if (a->frame != UINT64_MAX && a->speed != 0.0f) {
 			a->time += delta * double(a->speed);
 			a->written = false;
+			a->cards_written = false;
 		}
 		if (multimesh->mesh.is_valid()) {
 			// The cull places the mesh's box with each instance's first bone record, which the animation moves with that
@@ -4900,6 +5003,12 @@ void MeshStorage::_update_animated_multimeshes() {
 		a->posed_count = 0;
 		const bool new_records = a->uniform_set_records != multimesh->buffer;
 		const uint32_t figures = multimesh->visible_instances >= 0 ? MIN(a->instance_count, Math::division_round_up(uint32_t(multimesh->visible_instances), a->bone_count)) : a->instance_count;
+		Pass cards;
+		if (_multimesh_animation_cards_pass(multimesh, figures, frame, uses_motion_vectors, cards.push_constant)) {
+			cards.uniform_set = a->cards_set;
+			cards.cards = true;
+			passes.push_back(cards);
+		}
 		if ((a->written && !new_records && a->figure_count == figures) || a->instance_count == 0 || a->clip_count == 0 || multimesh->buffer.is_null()) {
 			continue;
 		}
@@ -4990,11 +5099,11 @@ void MeshStorage::_update_animated_multimeshes() {
 		return;
 	}
 	RD::ComputeListID compute_list = rd->compute_list_begin();
-	rd->compute_list_bind_compute_pipeline(compute_list, multimesh_animation_shader.pipeline);
 	for (const Pass &pass : passes) {
+		rd->compute_list_bind_compute_pipeline(compute_list, pass.cards ? multimesh_animation_shader.cards_pipeline : multimesh_animation_shader.pipeline);
 		rd->compute_list_bind_uniform_set(compute_list, pass.uniform_set, 0);
 		rd->compute_list_set_push_constant(compute_list, &pass.push_constant, sizeof(pass.push_constant));
-		rd->compute_list_dispatch_threads(compute_list, pass.push_constant.pose_count * pass.push_constant.bone_count, 1, 1);
+		rd->compute_list_dispatch_threads(compute_list, pass.cards ? pass.push_constant.instance_count : pass.push_constant.pose_count * pass.push_constant.bone_count, 1, 1);
 	}
 	rd->compute_list_end();
 }

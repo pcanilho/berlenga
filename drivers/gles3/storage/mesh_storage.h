@@ -243,6 +243,10 @@ struct MultiMesh {
 		LocalVector<uint32_t> instance_colors; // Color and custom data as half floats, 4 each.
 		AABB aabb;
 
+		// The cards of its far figures (multimesh_set_animation_cards()).
+		RID cards;
+		Vector<int> clip_poses; // Per clip: the first pose the cards hold, how many.
+
 		MultiMeshPoseSchedule schedule;
 		AABB schedule_mesh_aabb; // Mesh box the schedule was measured against.
 		bool schedule_measured = false;
@@ -270,6 +274,7 @@ struct MultiMesh {
 	static constexpr uint32_t ANIMATED_INSTANCE_STRIDE = 24; // Floats.
 	static constexpr uint32_t BONES_PER_TEXTURE_ROW = 682; // Three texels each, in the 2048 every device has.
 	BakedAnimation *animation = nullptr;
+	RID cards_of; // This MultiMesh stands for that one's cards: the scene lists them itself.
 
 	Dependency dependency;
 };
@@ -645,6 +650,13 @@ public:
 	virtual double multimesh_get_animation_time(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
 	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const override;
+	virtual void multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) override;
+	virtual float multimesh_get_animation_scale(RID p_multimesh) const override;
+	// The crowd whose cards a MultiMesh stands for, RID() for any other.
+	_FORCE_INLINE_ RID multimesh_get_cards_of(RID p_multimesh) const {
+		const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+		return multimesh ? multimesh->cards_of : RID();
+	}
 	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) override;
 	void _update_animated_multimeshes();
 
@@ -662,7 +674,7 @@ public:
 	// The bones textures the scene shader skins from; false while there is nothing to draw.
 	bool multimesh_get_instance_bones(RID p_multimesh, GLuint &r_texture, GLuint &r_prev_texture, int &r_bone_count) const;
 
-	void multimesh_vertex_attrib_setup(GLuint p_instance_buffer, uint32_t p_stride, bool p_uses_format_2d, bool p_has_color_or_custom_data, int p_attrib_base_index);
+	void multimesh_vertex_attrib_setup(GLuint p_instance_buffer, uint32_t p_stride, bool p_uses_format_2d, bool p_has_color_or_custom_data, int p_attrib_base_index, size_t p_offset = 0);
 
 	_FORCE_INLINE_ RSE::MultimeshTransformFormat multimesh_get_transform_format(RID p_multimesh) const {
 		MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);

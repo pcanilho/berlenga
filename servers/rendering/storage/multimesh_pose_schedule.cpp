@@ -156,6 +156,10 @@ void MultiMeshPoseSchedule::set_instances(const Vector<float> &p_instances) {
 		figure.scale = scale;
 		_update_speed(i);
 	}
+	largest_scale = 0.0f;
+	for (const Figure &figure : figures) {
+		largest_scale = MAX(largest_scale, figure.scale);
+	}
 }
 
 void MultiMeshPoseSchedule::set_views(const LocalVector<View> &p_views, float p_threshold) {
@@ -179,6 +183,7 @@ void MultiMeshPoseSchedule::mark_posed(uint32_t p_figure, double p_time) {
 	figure.moved = 0.0f;
 	figure.pending = false;
 	figure.written = true;
+	figure.posed_center = figure.center;
 }
 
 // The most pixels a point can move on screen for each metre it moves, anywhere in a sphere that goes from one place to
@@ -271,17 +276,47 @@ float MultiMeshPoseSchedule::_pixels_per_metre(const View &p_view, const Vector3
 	return pixels;
 }
 
+int MultiMeshPoseSchedule::card_pose(const float *p_playback, double p_time, const Vector<float> &p_clips, const Vector<int> &p_clip_poses) {
+	const int last = p_clips.size() / 4 - 1;
+	const uint32_t packed_clips = uint32_t(MAX(p_playback[0], 0.0f));
+	const int clip_a = MIN(int(packed_clips & 4095), last);
+	const int clip_b = MIN(int(packed_clips >> 12), last);
+	const float *c = p_clips.ptr() + clip_a * 4;
+	const double length = MAX((c[3] > 0.5f ? c[1] : MAX(c[1] - 1.0f, 1.0f)) / MAX(c[2], 1e-6f), 1e-6f);
+	const double phase = (p_time * p_playback[2] + p_playback[3]) / length;
+	const int clip = p_playback[1] > 0.5f ? clip_b : clip_a;
+	const int first = p_clip_poses[clip * 2];
+	const int count = p_clip_poses[clip * 2 + 1];
+	if (p_clips[clip * 4 + 3] > 0.5f) {
+		return first + int(Math::floor((phase - Math::floor(phase)) * count + 0.5)) % count;
+	}
+	return first + int(Math::floor(CLAMP(phase, 0.0, 1.0) * (count - 1) + 0.5));
+}
+
 bool MultiMeshPoseSchedule::select(double p_time, uint64_t p_frame, bool p_halves, uint32_t p_figures, LocalVector<uint32_t> &r_poses) {
 	r_poses.clear();
 	const uint32_t count = MIN(p_figures, figures.size());
 	bool settled = true;
+	// Beyond every view's meshes a figure is a card, which has no bones. Its records too have to say so: they are what the
+	// culling measures.
+	auto is_card = [&](const Figure &p_figure) {
+		for (const View &view : views) {
+			const float near = view.cards_from + p_figure.radius * view.scale * 2.0f;
+			if (float(view.transform.xform(p_figure.center).distance_to(view.eye)) <= near || float(view.transform.xform(p_figure.posed_center).distance_to(view.eye)) <= near) {
+				return false;
+			}
+		}
+		return p_figure.written && !views.is_empty();
+	};
 	for (uint32_t i = 0; i < count; i++) {
 		Figure &figure = figures[i];
 		// The most any point of it has moved since its last pose, in the MultiMesh's space.
 		const float lag = figure.moved + figure.scale * figure.speed * float(Math::abs(p_time - figure.time));
 		bool pose = false;
 		if (figure.pending || !figure.written || lag > 0.0f) {
-			if (threshold <= 0.0f || !figure.written) {
+			if (is_card(figure)) {
+				pose = false;
+			} else if (threshold <= 0.0f || !figure.written) {
 				pose = true;
 			} else {
 				bool shows = views.is_empty(); // Enough to pose it once its turn comes, out of sight.

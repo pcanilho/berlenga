@@ -2542,6 +2542,8 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("multimesh_get_animation_time", "multimesh"), &RenderingServer::multimesh_get_animation_time);
 	ClassDB::bind_method(D_METHOD("multimesh_set_animation_speed", "multimesh", "speed"), &RenderingServer::multimesh_set_animation_speed);
 	ClassDB::bind_method(D_METHOD("multimesh_get_animation_posed_count", "multimesh"), &RenderingServer::multimesh_get_animation_posed_count);
+	ClassDB::bind_method(D_METHOD("multimesh_set_impostor", "multimesh", "cards", "clip_poses", "pixels_per_metre", "fade"), &RenderingServer::multimesh_set_impostor);
+	ClassDB::bind_method(D_METHOD("multimesh_get_impostor_distance", "multimesh"), &RenderingServer::multimesh_get_impostor_distance);
 	ClassDB::bind_method(D_METHOD("multimesh_set_bones_per_instance", "multimesh", "bones"), &RenderingServer::multimesh_set_bones_per_instance);
 	ClassDB::bind_method(D_METHOD("multimesh_get_bones_per_instance", "multimesh"), &RenderingServer::multimesh_get_bones_per_instance);
 	ClassDB::bind_method(D_METHOD("multimesh_set_rt_instanced", "multimesh", "instanced"), &RenderingServer::multimesh_set_rt_instanced);
