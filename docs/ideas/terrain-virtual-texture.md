@@ -1193,7 +1193,7 @@ into the atlases before the next could use the target, and `RD_GRAPH_STATS=1` co
 **What others do.** Unreal hands a frame's runtime virtual texture pages to the renderer as a batch
 ([FRenderPageBatchDesc](https://dev.epicgames.com/documentation/unreal-engine/API/Runtime/Renderer/FRenderPageBatchDesc)).
 
-**Built.** Up to four pages (two on Mobile) go together, each with a scratch target of its own: all draws, then all second mips,
+**Built** (`rendering/terrain/virtual_texture/bake_group_size`, 4; 1 is one by one). Up to four pages (two on Mobile) go together, each with a scratch target of its own: all draws, then all second mips,
 all blocks, all copies. Three things kept them in series:
 
 - The one scratch target. Four take 4 x 2.3 MB, and the compressed blocks 4 x 0.7 MB.

@@ -65,6 +65,7 @@ public:
 	void release(Ref<TerrainVirtualTextureGPU> p_self);
 	void sun_read(Ref<TerrainVirtualTextureGPU> p_self, RID p_scenario);
 	bool is_created() const { return created.is_set(); }
+	void set_group_size(int p_pages) { group_size.set(p_pages); }
 	uint64_t get_bake_batches() const { return bake_batches.get(); } // groups of pages baked together, since the start
 	// Written once, before created is set.
 	String get_page_format() const { return !is_created() ? "" : (!rd_compressed ? "RGBA8" : (phone_blocks ? "ASTC" : "BC")); }
@@ -98,6 +99,7 @@ private:
 	};
 	Lane lanes[LANES];
 	SafeNumeric<uint64_t> bake_batches;
+	SafeNumeric<int> group_size{ LANES };
 	int lane_count = 1; // of them, made (LANES; fewer on a phone)
 	RID rd_indirection; // RGBA8 64 x (64 x MAX_LEVELS), the levels one under the other: rg the slot, b 1 when baked
 	RID rd_levels; // RGBA32F MAX_LEVELS x 1: xy the window's origin (m), z the page size (m), w 1 when present
@@ -470,6 +472,7 @@ public:
 	void set_atlas_pages(int p_pages);
 	int get_atlas_pages() const { return atlas_pages; }
 	void set_bake_budget(int p_pages, int p_steady = 0); // p_steady: 0 the same
+	void set_bake_group_size(int p_pages) { gpu->set_group_size(p_pages); } // pages baked together, 1 to LANES
 	void set_compress(bool p_compress);
 	bool get_compress() const { return compress; }
 	int get_bake_budget() const { return bake_budget; }

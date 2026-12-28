@@ -1595,8 +1595,9 @@ void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const
 	// A frame's pages bake together, a lane each: every one drawn, then every one compressed. One after the other, each waited
 	// for the page before it to be compressed, and a page is far too few pixels to fill a large GPU.
 	Vector3 to[LANES];
+	const int group = CLAMP(group_size.get(), 1, lane_count);
 	for (int j = 0; j < count; j++) {
-		const int k = j % lane_count;
+		const int k = j % group;
 		Lane &lane = lanes[k];
 		const int slot = p_bakes[j * 3 + 1];
 		const int side = p_bakes[j * 3 + 2];
@@ -1637,7 +1638,7 @@ void TerrainVirtualTextureGPU::frame(Ref<TerrainVirtualTextureGPU> p_self, const
 		}
 		// The second mip: SLOT is a multiple of 8, so the slot's half sits at the half origin, on whole BC blocks.
 		to[k] = Vector3((slot % pages_a_side) * SLOT, (slot / pages_a_side) * SLOT, 0);
-		if (k + 1 < lane_count && j + 1 < count) {
+		if (k + 1 < group && j + 1 < count) {
 			continue; // the next lane's page first
 		}
 		const int pages = k + 1;
