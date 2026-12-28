@@ -9,7 +9,8 @@ ditto -x -k "$DL"/berlenga-macos-universal-*.zip "$W/ed" || exit 1
 touch "$W/ed/_sc_"; G=$W/ed/Berlenga.app/Contents/MacOS/Godot
 codesign --force --deep -s - "$W/ed/Berlenga.app"
 case $3 in up_*) # the engine this fork is based on, for comparison: up_VERSION
-	curl -sSL -o "$W/up.zip" "https://downloads.godotengine.org/?version=${3#up_}&flavor=stable&slug=macos.universal.zip&platform=macos.universal"
+	V=${3#up_} # 4.6-stable
+	curl -sSL -o "$W/up.zip" "https://github.com/godotengine/godot-builds/releases/download/$V/Godot_v${V}_macos.universal.zip"
 	mkdir "$W/up" && ditto -x -k "$W/up.zip" "$W/up" || exit 1
 	touch "$W/up/_sc_"; G=$W/up/Godot.app/Contents/MacOS/Godot; "$G" --version;;
 esac
