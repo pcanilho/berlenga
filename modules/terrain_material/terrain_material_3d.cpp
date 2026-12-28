@@ -5839,12 +5839,35 @@ void TerrainMaterial3D::update_shader() {
 	_update_params();
 }
 
+// A shader without code has no RID, and a material whose own is made then would never draw the code that comes later.
+void TerrainMaterial3D::_new_shader() {
+	shader.instantiate();
+	shader->set_code("shader_type spatial;");
+	set_shader(shader);
+}
+
 void TerrainMaterial3D::_queue_update() {
 	if (dirty) {
 		return;
 	}
 	dirty = true;
-	callable_mp(this, &TerrainMaterial3D::update_shader).call_deferred();
+	callable_mp(this, &TerrainMaterial3D::_update_queued).call_deferred();
+}
+
+// Once for all that was set before it: the shader is 6,300 lines, and writing and parsing its three forms takes a third of a
+// second. A duplicate() sets every property, a scene that loads or builds a material nearly as many.
+void TerrainMaterial3D::_update_queued() {
+	if (!dirty) {
+		return; // update_shader() was called since
+	}
+	if (get_shader() == shader) {
+		update_shader();
+		return;
+	}
+	// On a shader that is not its own, as a scene saved by an older build sets it.
+	dirty = false;
+	_keep_own_shader();
+	_update_params();
 }
 
 void TerrainMaterial3D::_layer_changed() {
@@ -5861,7 +5884,7 @@ void TerrainMaterial3D::set_layer(Layer p_layer, const Ref<TerrainMaterialLayer>
 	if (p_value.is_valid() && !p_value->is_connected(CoreStringName(changed), cb)) {
 		p_value->connect(CoreStringName(changed), cb);
 	}
-	update_shader();
+	_queue_update();
 }
 
 Ref<TerrainMaterialLayer> TerrainMaterial3D::get_layer(Layer p_layer) const {
@@ -5990,7 +6013,7 @@ void TerrainMaterial3D::_rebuild_class_targets() {
 		ground_color_registered = true;
 	}
 	_ground_color_check(true);
-	update_shader();
+	_queue_update();
 	emit_changed(); // Landscape3D re-bakes its virtual texture's pages
 }
 
@@ -6056,7 +6079,7 @@ void TerrainMaterial3D::set_surface_tint_map(const Ref<Image> &p_map) {
 		ground_color_registered = true;
 	}
 	_ground_color_check(true);
-	update_shader();
+	_queue_update();
 	emit_changed();
 }
 
@@ -6294,7 +6317,7 @@ void TerrainMaterial3D::bake_markings() {
 	}
 	_ground_color_check(true);
 	if (had != tex.is_valid()) {
-		update_shader();
+		_queue_update();
 	} else {
 		_update_params();
 	}
@@ -6460,7 +6483,7 @@ int TerrainMaterial3D::load_scan_set(const String &p_dir, const PackedStringArra
 #define MAT_SETTER_CODE(m_type, m_name) \
 	void TerrainMaterial3D::set_##m_name(m_type p_value) { \
 		m_name = p_value; \
-		update_shader(); \
+		_queue_update(); \
 	}
 
 MAT_SETTER_CODE(bool, geology_enabled)
@@ -6487,7 +6510,7 @@ void TerrainMaterial3D::set_vt_driven(bool p_driven) {
 	if (vt_driven != p_driven) {
 		vt_driven = p_driven;
 		if (get_shader() == shader) {
-			update_shader();
+			_queue_update();
 		} else {
 			// A copy still on its source's shader: one of its own if it needs one, once whoever made it is done with it.
 			callable_mp(this, &TerrainMaterial3D::_keep_own_shader).call_deferred();
@@ -6580,9 +6603,8 @@ void TerrainMaterial3D::_shader_parameter_set(const StringName &p_param, const V
 	if (p_param == SNAME("ground_deform_patch") && ground_patch != bool(p_value)) {
 		// Compiled in: a copy that becomes the patch's leaves the shader it shares with its source.
 		ground_patch = bool(p_value);
-		shader = Ref<Shader>(memnew(Shader));
-		set_shader(shader);
-		update_shader();
+		_new_shader();
+		_queue_update();
 	}
 	if (page_material.is_valid()) {
 		page_material->set_shader_parameter(p_param, p_value);
@@ -6627,19 +6649,19 @@ MAT_SETTER(float, canopy_shade, CLAMP(p_value, 0.0f, 1.0f))
 MAT_SETTER(float, canopy_specular, CLAMP(p_value, 0.0f, 1.0f))
 void TerrainMaterial3D::set_canopy_start_from_trees(bool p_value) {
 	canopy_start_from_trees = p_value;
-	update_shader();
+	_queue_update();
 	_update_params();
 }
 
 void TerrainMaterial3D::set_canopy_far_enabled(bool p_value) {
 	canopy_far_enabled = p_value;
-	update_shader();
+	_queue_update();
 	_update_params();
 }
 
 void TerrainMaterial3D::set_sky_occlusion_enabled(bool p_enabled) {
 	sky_occlusion_enabled = p_enabled;
-	update_shader();
+	_queue_update();
 }
 
 MAT_SETTER(float, sky_occlusion, CLAMP(p_value, 0.0f, 1.0f))
@@ -6647,7 +6669,7 @@ MAT_SETTER(float, far_shadow_start, MAX(p_value, 0.0f))
 
 void TerrainMaterial3D::set_far_blend_enabled(bool p_enabled) {
 	far_blend_enabled = p_enabled;
-	update_shader();
+	_queue_update();
 	_update_params();
 }
 
@@ -7025,9 +7047,8 @@ void TerrainMaterial3D::_get_property_list(List<PropertyInfo> *p_list) const {
 }
 
 TerrainMaterial3D::TerrainMaterial3D() {
-	shader.instantiate();
-	set_shader(shader);
-	update_shader();
+	_new_shader();
+	_queue_update();
 	connect_changed(callable_mp(this, &TerrainMaterial3D::_keep_own_shader), CONNECT_DEFERRED);
 }
 
