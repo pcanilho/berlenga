@@ -52,7 +52,14 @@ struct RTSunClearance {
 		}
 		float floor_height = Math::INF;
 		top = -Math::INF;
+		boxes.clear();
+		AABB last;
 		for (const AABB &box : p_casters) {
+			// Nine in ten of a meadow's instances share the box of the one before: a tuft's kinds, a tree's levels.
+			if (box.position == last.position && box.size == last.size) {
+				continue;
+			}
+			last = box;
 			if (box.size == Vector3()) {
 				continue;
 			}
@@ -61,6 +68,7 @@ struct RTSunClearance {
 			}
 			floor_height = MIN(floor_height, float(box.position.y - p_origin.y));
 			top = MAX(top, float(box.position.y + box.size.y - p_origin.y) + MARGIN);
+			boxes.push_back(box);
 		}
 		if (top < floor_height) {
 			floor_height = 0.0f; // Nothing casts a shadow.
@@ -80,26 +88,24 @@ struct RTSunClearance {
 		for (float &height : scratch) {
 			height = floor_height;
 		}
-		for (const AABB &box : p_casters) {
-			if (box.size == Vector3()) {
-				continue;
-			}
+		for (const AABB &box : boxes) {
 			const Vector3 from = box.position - p_origin;
-			const Vector3 to = from + box.size;
-			const float grow = MARGIN + (float(to.y) - floor_height) * spread;
+			const float bottom = float(from.y);
+			const float highest = bottom + float(box.size.y);
+			const float grow = MARGIN + (highest - floor_height) * spread;
 			int begin[2];
 			int end[2];
 			for (int i = 0; i < 2; i++) {
 				const int axis = i * 2;
-				const float low = float(slope[i] * from.y);
-				const float high = float(slope[i] * to.y);
-				begin[i] = _cell(float(from[axis]) - MAX(low, high) - grow, i);
-				end[i] = _cell(float(to[axis]) - MIN(low, high) + grow, i) + 1;
+				const float low = float(slope[i]) * bottom;
+				const float high = float(slope[i]) * highest;
+				begin[i] = MAX(_cell(float(from[axis]) - MAX(low, high) - grow, i), 0);
+				end[i] = MIN(_cell(float(from[axis] + box.size[axis]) - MIN(low, high) + grow, i), SIZE - 1);
 			}
-			const float height = float(to.y) + MARGIN;
-			for (int z = MAX(begin[1], 0); z < MIN(end[1], SIZE); z++) {
+			const float height = highest + MARGIN;
+			for (int z = begin[1]; z <= end[1]; z++) {
 				float *row = scratch.ptr() + z * SIZE;
-				for (int x = MAX(begin[0], 0); x < MIN(end[0], SIZE); x++) {
+				for (int x = begin[0]; x <= end[0]; x++) {
 					row[x] = MAX(row[x], height);
 				}
 			}
@@ -121,8 +127,10 @@ struct RTSunClearance {
 
 private:
 	LocalVector<float> scratch;
+	LocalVector<AABB> boxes;
 
 	int _cell(float p_place, int p_axis) const {
-		return int(CLAMP(Math::floor((p_place - float(corner[p_axis])) / cell), -1.0f, float(SIZE)));
+		const float place = (p_place - float(corner[p_axis])) / cell;
+		return int(CLAMP(place, -1.0f, float(SIZE)) + 1.0f) - 1; // Rounds down, as nothing here is negative.
 	}
 };

@@ -377,3 +377,11 @@ The processor makes it from the instances' boxes while it checks them for the ac
 
 - `docs/bench/haze_ray --share=off`, map on against off: 33,279 of 146,391 haze rays gone, all pixels the same to the bit.
 - Unit test: 240,000 points under four sun heights and three sun sizes, none called clear that a box shades.
+- The real meadow at default settings (160x90, lavapipe, sun 12 degrees high): 5,007 rays above everything, 13,189 left out by
+  share, 3,089 sent, where 7,971 were sent before. All light rays together fall from 23,789 to 18,539. Of the points in front of
+  the open sky 95.2% are above their cell, against 96.9% that no box shades and 81% above the highest thing of the scene;
+  256 by 256 cells would reach 95.6%.
+- By share, map on against off (64 frames of 4 samples): the mean 0.0011% apart (2 standard errors 0.026), noise the same.
+- Making the map from the meadow's 26,518 boxes takes 0.12 ms on a slow cloud core; nine in ten repeat the box before.
+- Not timed on a graphics card yet: `pc-jobs/haze-clear-28dec`. Expected 0.3 to 1.2 ms of the 1.75, as nothing yet tells the ray's part
+  from the light's own.
