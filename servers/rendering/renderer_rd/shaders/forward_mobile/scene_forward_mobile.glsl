@@ -1353,6 +1353,7 @@ layout(location = 0) out vec4 frag_color;
 
 // Mobile's viewport_size is already the rendered part with dynamic resolution.
 #define VIEWPORT_SIZE_IS_RENDERED_PART
+#include "../smoke_shadow_lamps_inc.glsl"
 #include "../scene_forward_lights_inc.glsl"
 #include "../smoke_shadow_inc.glsl"
 
