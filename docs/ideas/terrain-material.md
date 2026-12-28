@@ -844,6 +844,20 @@ of the noise's cost. Unreal's Noise node offers its texture forms for the same r
   (37, 178), was searched for that; the often used (37, 239) repeats after 45. The stones after 256 cells on level ground
   (115 m) and never within 36.
 
+**Ten cells instead of 27.** The search for the stones nearest to a point (`tm_rd_near()`) read all 27 cells round it and sorted
+them, about six times a pixel. Most can never matter: a cell on the far side of the point's own is almost never among the
+nearest. Worley (1996) skips such cells by their distance, which makes a group of pixels wait for its slowest one. Colour
+quantisation has the other cure, a sorted list of candidates for each box of the grid, made beforehand (Heckbert 1982, locally
+sorted search). Since the stones' cells come from the table, there are only 512 x 256 different ones, so that is what we do:
+
+- For each octant of each cell, the ten cells whose points are nearest to the octant's middle, and how near the eleventh can
+  be. 8 MB, made once on all cores when the first ground material is built (half a second of work on one core).
+- A search reads 12 texels where it read 27, and 16 with the four points it keeps where that was 31.
+- Against all 27 cells, over a million random points: the nearest two are the same in 99.97 percent. Two still pictures of a
+  scree field differ in 0.004 and 0.05 percent of their pixels, slivers at a stone's foot.
+- Fewer cells were tried: with eight, 0.27 percent of the points find a wrong stone, with six 1.8.
+- Forward+ and the path tracer. Mobile keeps the 27 cells: 8 MB is much for a phone.
+
 **What stays hashed.** The noises the processor also works out must agree with it: the cliffs' relief
 (`tm_cl_noise`), terracettes and bare patches (`wc_vn`). Compatibility keeps every hash, it has no texture unit left.
 

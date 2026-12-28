@@ -31,7 +31,7 @@ Questions go to [Discussions](https://github.com/pcanilho/berlenga/discussions){
 
 ## Coming from Godot
 
-- **Projects**: Berlenga is Godot 4.8-dev. Godot 4 projects open as they would in a Godot 4.8 editor, and like any Godot upgrade the move is one-way once saved.
+- **Projects**: Berlenga is a fork of Godot, by way of [NVIDIA-RTX/godot](https://github.com/NVIDIA-RTX/godot). Godot 4 projects open as they would in a Godot 4.8 editor, and like any Godot upgrade the move is one-way once saved. A project that uses Berlenga's own nodes or settings won't open the same way in Godot.
 - **Scripts and plugins**: GDScript, addons and GDExtensions built for Godot 4 work as in Godot 4.8. C# is not in the release builds.
 - **Look**: path tracing is off until you turn it on, so a plain project renders as in Godot. Berlenga's sky, weather, terrain, water and vegetation appear when their nodes are in the scene, and render in raster too.
 
