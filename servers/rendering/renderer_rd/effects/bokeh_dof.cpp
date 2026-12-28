@@ -357,6 +357,8 @@ void BokehDOF::bokeh_dof_raster(const BokehBuffers &p_buffers, RID p_camera_attr
 	bokeh.push_constant.blur_size_far = bokeh_size;
 	bokeh.push_constant.use_physical_near = dof_near_size < 0.0;
 	bokeh.push_constant.blur_size_near = bokeh_size;
+	bokeh.push_constant.depth_share[0] = p_buffers.depth_uv_scale.x;
+	bokeh.push_constant.depth_share[1] = p_buffers.depth_uv_scale.y;
 
 	// setup our uniforms
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);

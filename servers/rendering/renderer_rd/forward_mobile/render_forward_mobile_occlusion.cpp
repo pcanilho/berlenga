@@ -76,11 +76,11 @@ void RenderForwardMobile::_occlusion_begin(const RenderDataRD *p_render_data, Re
 	o.frames_in_a_row = frame == o.last_frame + 1 ? o.frames_in_a_row + 1 : (frame == o.last_frame ? o.frames_in_a_row : 1);
 	o.last_frame = frame;
 	// A part of the picture leaves the depth outside it stale. (Dynamic resolution's region, set later, is all of it.)
-	// Motion vectors are drawn before the opaque pass, and an image with fewer texels than pixels can't be loaded again.
+	// A headset's motion vectors are drawn before the opaque pass, and an image with fewer texels than pixels can't be loaded again.
 	c.two_phase = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/occlusion_culling_mobile") &&
 			p_render_data->scene_data->view_count == 1 && p_render_buffers->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED &&
 			p_render_data->render_region == Rect2i() && !scene_state.used_opaque_stencil &&
-			!p_render_data->scene_data->calculate_motion_vectors &&
+			!_headset_motion_vectors(p_render_buffers) &&
 			!RendererRD::TextureStorage::get_singleton()->render_target_is_subsampled_enabled(p_render_buffers->get_render_target()) &&
 			(enough == 0 || (o.frames_in_a_row >= OCCLUSION_STEADY && o.listed_triangles >= enough && frame >= o.rest_until));
 	if (!c.two_phase) {

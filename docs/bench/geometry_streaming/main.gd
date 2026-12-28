@@ -15,8 +15,15 @@
 #   --xr=1           stereo multiview through the Native mobile XR interface (no headset needed)
 #   --prepass=LIST   what the depth prepass writes beside the depth, any of normals,motion (ambient occlusion reads the
 #                    normals; FSR 2 with every rock moving a hair a frame). Triangle IDs: BERLENGA_VIS_STATS=1
+#   --wall=1         a wall of boulders before each field, with a gap: most of the rocks are hidden behind it
+#   --copies=1       the rocks as MultiMeshes, one a kind (their clusters are culled, their copies are not), and small
+#                    spheres that are not streamed, which the GPU culls copy by copy
+#   --step=D         the camera steps D metres aside and back, one frame each, and FSR 2 gives the frame motion vectors:
+#                    in every frame rocks come out from behind the wall, which the prepass's second phase has to draw
+#                    (default 0)
 #   --out=PREFIX     stills PREFIX_a.png and PREFIX_b.png (default user://gate)
-# Prints GS_TELEPORT when the camera moves (run_gate.sh counts the GEOMETRY_STREAMING lines after it), GS_STILL lines.
+# Prints GS_FEATURES (paged surfaces, their clusters tested against the depth pyramid and hidden) with each still,
+# GS_TELEPORT when the camera moves (run_gate.sh counts the GEOMETRY_STREAMING lines after it), GS_STILL lines.
 extends Node3D
 
 var _args := {}
@@ -80,6 +87,7 @@ func _rock(segments: int, seed: int, fat: bool) -> ArrayMesh:
 func _field(origin: Vector3, meshes: Array, mat: Material, seed: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed
+	var copies := {} # --copies: the rocks' transforms by mesh.
 	for row in 4:
 		for i in 16:
 			var mi := MeshInstance3D.new()
@@ -89,11 +97,51 @@ func _field(origin: Vector3, meshes: Array, mat: Material, seed: int) -> void:
 			mi.position = origin + Vector3((row - 1.5) * 3.5 + rng.randf_range(-0.6, 0.6), 0.6, -d)
 			mi.rotation = Vector3(rng.randf() * TAU, rng.randf() * TAU, 0)
 			mi.scale = Vector3.ONE * (0.6 + 0.03 * d)
+			if _arg("copies", "0") != "0":
+				copies.get_or_add(mi.mesh, []).append(mi.transform)
+				mi.free()
+				continue
 			add_child(mi)
 			if "motion" in _arg("prepass", ""):
 				_moving.append(mi)
 			if origin == Vector3.ZERO and row == 1 and i == 0:
 				_near_rock = mi
+	for mesh: Mesh in copies:
+		var multimesh := MultiMesh.new()
+		multimesh.transform_format = MultiMesh.TRANSFORM_3D
+		multimesh.mesh = mesh
+		multimesh.instance_count = copies[mesh].size()
+		for i in multimesh.instance_count:
+			multimesh.set_instance_transform(i, copies[mesh][i])
+		var node := MultiMeshInstance3D.new()
+		node.multimesh = multimesh
+		node.material_override = mat
+		add_child(node)
+	if not copies.is_empty():
+		# Copies that are not streamed: the GPU culls them with a second prepass phase of its own.
+		var spheres := MultiMesh.new()
+		spheres.transform_format = MultiMesh.TRANSFORM_3D
+		spheres.mesh = SphereMesh.new()
+		spheres.instance_count = 1500
+		for i in spheres.instance_count:
+			spheres.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * 0.3), origin + Vector3(rng.randf_range(-12, 12), rng.randf_range(0.1, 1.5), rng.randf_range(-30, -4))))
+		var small := MultiMeshInstance3D.new()
+		small.multimesh = spheres
+		var moving := ShaderMaterial.new() # A shape of the shader's own: never drawn from pages.
+		moving.shader = Shader.new()
+		moving.shader.code = "shader_type spatial;\nvoid vertex() { VERTEX *= 1.0 + 0.1 * sin(VERTEX.y * 20.0); }\n"
+		small.material_override = moving
+		add_child(small)
+	if _arg("wall", "0") != "0":
+		for i in 12:
+			if i == 6:
+				continue # The gap.
+			var boulder := MeshInstance3D.new()
+			boulder.mesh = meshes[i % meshes.size()]
+			boulder.material_override = mat
+			boulder.position = origin + Vector3((i - 5.5) * 0.9, 0.9, -2.0)
+			boulder.scale = Vector3(1.6, 3.6, 0.8)
+			add_child(boulder)
 	var ground := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(300, 300)
@@ -150,7 +198,7 @@ func _ready() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.45, 0.55, 0.75)
 	env.ssao_enabled = "normals" in _arg("prepass", "")
-	if "motion" in _arg("prepass", ""):
+	if "motion" in _arg("prepass", "") or float(_arg("step", "0")) != 0.0:
 		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -174,6 +222,8 @@ func _ready() -> void:
 	_run.call_deferred()
 
 func _process(_delta: float) -> void:
+	if _mover:
+		_mover.position.x += float(_arg("step", "0")) * (1.0 if Engine.get_process_frames() % 2 == 0 else -1.0)
 	# Turned a hair every frame: the atlas redraws a positional light's shadow only when it changes, so the shadow
 	# keeps up with the pages streaming in (the same frames in every run).
 	if _omni:
@@ -185,16 +235,21 @@ func _still(name: String) -> void:
 	var path := _arg("out", "user://gate") + "_" + name + ".png"
 	get_viewport().get_texture().get_image().save_png(path)
 	print("GS_STILL %s %s" % [name, path])
+	var counts := RenderingServer.get_perf_feature_counters() # Read back when asked for: the frames after bring them.
+	for f in 6:
+		await get_tree().process_frame
+	counts = RenderingServer.get_perf_feature_counters()
+	print("GS_FEATURES %s paged_surfaces=%d held_back=%d tested=%d hidden=%d two_phase=%d" % [name, counts.paged_surfaces, counts.page_clusters_held_back, counts.page_clusters_tested, counts.page_clusters_hidden, counts.prepass_two_phase])
 
 func _run() -> void:
 	for f in int(_arg("settle", "120")):
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw
-	_still("a")
+	await _still("a")
 	_mover.position += Vector3(1500, 0, 0)
 	print("GS_TELEPORT")
 	for f in int(_arg("after", "120")):
 		await get_tree().process_frame
 	await RenderingServer.frame_post_draw
-	_still("b")
+	await _still("b")
 	get_tree().quit()

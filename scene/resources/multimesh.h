@@ -67,9 +67,19 @@ private:
 	// on the GPU every frame from its clip, rate, offset and blend.
 	Ref<BakedBoneAnimation> baked_animation;
 	PackedFloat32Array animated_instances; // 24 floats per instance, as RenderingServer.multimesh_set_animated_instances().
+	PackedFloat32Array animated_previous; // Placements of the step before, 12 floats each. Empty until advance_animated_instances().
+	float animated_fraction = 1.0;
 	float animation_speed = 1.0;
 	bool animated_instances_dirty = false;
 	void _baked_animation_changed();
+	// Cards for its far figures (docs/ideas/crowd-impostors.md), in a MultiMesh of its own that the server fills.
+	Ref<Resource> impostor;
+	float impostor_pixels = -1.0; // The project's.
+	bool impostor_fade = true;
+	RID impostor_cards;
+	int impostor_cards_count = 0;
+	void _update_impostor();
+	void _impostor_changed();
 	void _queue_animated_instances();
 	void _flush_animated_instances();
 
@@ -150,6 +160,12 @@ public:
 	void set_animated_instance(int p_instance, const Transform3D &p_transform, int p_clip, float p_offset = 0.0, float p_rate = 1.0, int p_blend_clip = -1, float p_blend = 0.0);
 	void set_animated_instance_transform(int p_instance, const Transform3D &p_transform);
 	Transform3D get_animated_instance_transform(int p_instance) const;
+	void advance_animated_instances();
+	void reset_animated_instance_interpolation(int p_instance);
+	void reset_animated_instances_interpolation();
+	void set_animated_instances_fraction(float p_fraction);
+	float get_animated_instances_fraction() const { return animated_fraction; }
+	Transform3D get_animated_instance_drawn_transform(int p_instance) const;
 	void set_animated_instance_color(int p_instance, const Color &p_color);
 	void set_animated_instance_custom_data(int p_instance, const Color &p_custom_data);
 	float get_animated_instance_clip_time(int p_instance) const;
@@ -162,6 +178,14 @@ public:
 	double get_animation_time() const;
 	void set_animation_speed(float p_speed);
 	float get_animation_speed() const { return animation_speed; }
+
+	void set_impostor(const Ref<Resource> &p_impostor);
+	Ref<Resource> get_impostor() const { return impostor; }
+	void set_impostor_pixels(float p_pixels);
+	float get_impostor_pixels() const { return impostor_pixels; }
+	void set_impostor_fade(bool p_enable);
+	bool is_impostor_fade() const { return impostor_fade; }
+	float get_impostor_distance() const;
 
 	void set_custom_aabb(const AABB &p_custom);
 	AABB get_custom_aabb() const;

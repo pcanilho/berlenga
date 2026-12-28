@@ -28,7 +28,7 @@ default, and a headless editor skips the baker without a word, since the rendere
 
 - `shader_baker/enabled` is on for new presets and for presets that don't name it.
 - The export warns when nothing could be baked (headless or Compatibility editor, or a rendering driver the exporting
-  machine can't make shaders for: Metal needs a Mac) and when the editor runs another renderer than the target's.
+  machine can't make shaders for) and when the editor runs another renderer than the target's.
 
 What a first launch of the ship demo compiles, exported for Mobile with an engine without PhysX (its cloth and smoke are
 missing), first 12 frames in software rendering (`SHADER_COMPILE_LOG=1`):
@@ -56,6 +56,9 @@ The whole export took 16 to 22 s on four cores, 4 s without baking. A build serv
 - `--record-shaders` adds every shader source a launch uses to `rendering/shader_compiler/shader_cache/project_list`
   (`res://shaders.bin`), merged with what is there and sorted. Source, not binaries: the list serves every platform. An
   engine update can change the shaders that the engine writes, and the list then misses those: record it again. A shader that no longer compiles is left out of the bake. The file isn't exported.
+- `--record-shaders-for ios` (or `android`, or any feature tags) records on a computer with that platform's project
+  settings. Nodes write some settings into their shader's code, and a phone's `.mobile` value then gives other code: a list
+  recorded on Linux without it missed 14 of the harbour demo's water shaders (28 Dec).
 - The baker makes the listed shaders first, so what comes with them (an `instance_state()` pass, a sky's compute pass)
   is baked as well.
 - `ShaderRD::setting_define()` writes a define that follows a project setting, on a line that also names the setting. The

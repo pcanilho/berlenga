@@ -34,17 +34,32 @@
 #include "core/io/marshalls.h"
 #include "core/os/os.h"
 #include "core/templates/fixed_vector.h"
+#include "drivers/metal/metal_enums.h"
 #include "drivers/metal/metal_utils.h"
 
 #include <thirdparty/spirv-reflect/spirv_reflect.h>
 
-#include <Metal/Metal.hpp>
 #include <spirv.hpp>
 #include <spirv_msl.hpp>
 #include <spirv_parser.hpp>
 
+bool RenderingShaderContainerMetal::is_toolchain_available() {
+#ifdef MACOS_ENABLED
+	// Xcode installs Metal's compiler apart since version 26, and xcrun finds a stub without it: run it.
+	static const bool available = []() {
+		String output;
+		int exit_code = -1;
+		const Error err = OS::get_singleton()->execute("/usr/bin/xcrun", { "metal", "--version" }, &output, &exit_code, true);
+		return err == OK && exit_code == 0;
+	}();
+	return available;
+#else
+	return false;
+#endif
+}
+
 void RenderingShaderContainerMetal::_initialize_toolchain_properties() {
-	if (compiler_props.is_valid()) {
+	if (compiler_props.is_valid() || !is_toolchain_available()) {
 		return;
 	}
 
@@ -223,8 +238,10 @@ Error RenderingShaderContainerMetal::compile_metal_source(const char *p_source, 
 	return OK;
 }
 
+#ifdef __APPLE__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunguarded-availability"
+#endif
 
 static spv::ExecutionModel SHADER_STAGE_REMAP[RDD::SHADER_STAGE_MAX] = {
 	spv::ExecutionModelVertex, // RDD::SHADER_STAGE_VERTEX
@@ -318,6 +335,59 @@ MetalDeviceProfile::MinimumRequirements RenderingShaderContainerMetal::inspect_s
 	}
 
 	return reqs;
+}
+
+bool RenderingShaderContainerMetal::_assign_buffer_slots(Span<ReflectShaderStage> p_spirv, bool p_multiview, LocalVector<BufferSlot> &r_slots, uint32_t &r_push_constant_slot) {
+	using namespace spirv_cross;
+	using spirv_cross::Resource;
+
+	for (const ReflectShaderStage &v : p_spirv) {
+		const uint32_t stage_flag = 1 << v.shader_stage;
+		try {
+			Compiler compiler(v.spirv().ptr(), v.spirv().size());
+			ShaderResources resources = compiler.get_shader_resources(compiler.get_active_interface_variables());
+			for (const SmallVector<Resource> *buffers : { &resources.uniform_buffers, &resources.storage_buffers }) {
+				for (const Resource &res : *buffers) {
+					const uint32_t set = compiler.get_decoration(res.id, spv::DecorationDescriptorSet);
+					const uint32_t binding = compiler.get_decoration(res.id, spv::DecorationBinding);
+					bool found = false;
+					for (BufferSlot &slot : r_slots) {
+						if (slot.set == set && slot.binding == binding) {
+							slot.stages |= stage_flag;
+							found = true;
+							break;
+						}
+					}
+					if (!found) {
+						r_slots.push_back(BufferSlot{ set, binding, stage_flag });
+					}
+				}
+			}
+		} catch (CompilerError &e) {
+			ERR_FAIL_V_MSG(false, "Failed to parse IR at stage " + String(RDC::SHADER_STAGE_NAMES[v.shader_stage]) + ": " + e.what());
+		}
+	}
+
+	uint32_t next = 0;
+	auto next_slot = [&next, p_multiview]() -> uint32_t {
+		if (p_multiview && next == VIEW_MASK_BUFFER_INDEX) {
+			next++;
+		}
+		return next++;
+	};
+	const uint32_t first_stage = RDC::SHADER_STAGE_VERTEX_BIT | RDC::SHADER_STAGE_COMPUTE_BIT;
+	for (BufferSlot &slot : r_slots) {
+		if (slot.stages & first_stage) {
+			slot.slot = next_slot();
+		}
+	}
+	r_push_constant_slot = next_slot();
+	for (BufferSlot &slot : r_slots) {
+		if (!(slot.stages & first_stage)) {
+			slot.slot = next_slot();
+		}
+	}
+	return true;
 }
 
 bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_shader) {
@@ -417,6 +487,17 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 	options.emit_line_directives = true;
 #endif
 
+	// Without argument buffers every buffer takes one of the stage's 31 slots, and the vertex buffers count down from the last.
+	// So the buffers that the first stage (vertex or compute) reads come first, then the push constants, then those that only
+	// the fragment stage reads. A buffer that no stage reads gets no slot.
+	LocalVector<BufferSlot> buffer_slots;
+	uint32_t push_constant_slot = 0;
+	if (!msl_options.argument_buffers) {
+		if (!_assign_buffer_slots(p_spirv, reflection_data.has_multiview, buffer_slots, push_constant_slot)) {
+			return false;
+		}
+	}
+
 	// Assign MSL bindings for all the descriptor sets.
 	typedef std::pair<MSLResourceBinding, uint32_t> MSLBindingInfo;
 	LocalVector<MSLBindingInfo> spirv_bindings;
@@ -424,7 +505,6 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 	{
 		enum IndexType {
 			Texture,
-			Buffer,
 			Sampler,
 			Max,
 		};
@@ -553,7 +633,13 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 					case RDC::UNIFORM_TYPE_UNIFORM_BUFFER:
 					case RDC::UNIFORM_TYPE_STORAGE_BUFFER: {
 						found->data_type = MTL::DataTypePointer;
-						found->get_indexes(UniformData::IndexType::SLOT).buffer = next_index(Buffer, binding_stride);
+						for (const BufferSlot &slot : buffer_slots) {
+							if (slot.set == idx_dset && slot.binding == uniform.binding) {
+								found->get_indexes(UniformData::IndexType::SLOT).buffer = slot.slot;
+								found->active_stages = slot.stages;
+								break;
+							}
+						}
 						found->get_indexes(UniformData::IndexType::ARG).buffer = next_arg_index(binding_stride);
 						rb.basetype = SPIRType::BaseType::Void;
 					} break;
@@ -644,7 +730,7 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 			if (msl_options.argument_buffers) {
 				push_constant_resource_binding.msl_buffer = dset_count;
 			} else {
-				push_constant_resource_binding.msl_buffer = next_index(Buffer, 1);
+				push_constant_resource_binding.msl_buffer = push_constant_slot;
 			}
 			mtl_reflection_data.push_constant_binding = push_constant_resource_binding.msl_buffer;
 		}
@@ -688,6 +774,12 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 			ERR_FAIL_V_MSG(false, "Failed to compile stage " + String(RDC::SHADER_STAGE_NAMES[stage]) + ": " + e.what());
 		}
 
+		if (compiler.needs_buffer_size_buffer()) {
+			// SPIRV-Cross reads the sizes from a buffer of its own (slot 25, or an entry of the argument buffer that another
+			// resource may have). Nothing fills it, so the length is wrong, and in slot 25 the shader may not compile.
+			WARN_PRINT(vformat("Shader '%s' calls length() on a runtime-sized array, which the Metal driver doesn't support. Pass the length to the shader instead.", String(shader_name.ptr())));
+		}
+
 		ERR_FAIL_COND_V_MSG(compiler.get_entry_points_and_stages().size() != 1, false, "Expected a single entry point and stage.");
 
 		SmallVector<EntryPoint> entry_pts_stages = compiler.get_entry_points_and_stages();
@@ -719,6 +811,7 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 		memcpy(binary_data.ptrw(), source.c_str(), stage_data.source_size);
 
 		if (export_mode) {
+			// Without the toolchain, the device's driver compiles the source.
 			if (compiler_props.is_valid()) {
 				// Try to compile the Metal source code.
 				::Vector<uint8_t> library_data;
@@ -730,8 +823,8 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 					binary_data.resize(stage_data.source_size + stage_data.library_size);
 					memcpy(binary_data.ptrw() + stage_data.source_size, library_data.ptr(), stage_data.library_size);
 				}
-			} else {
-				WARN_PRINT_ONCE("Metal shader baking limited to SPIR-V: Unable to determine toolchain properties to compile .metallib");
+			} else if (is_toolchain_available()) {
+				WARN_PRINT_ONCE("Metal shaders are baked as source: unable to determine toolchain properties to compile .metallib");
 			}
 		}
 
@@ -751,7 +844,9 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 	return true;
 }
 
+#ifdef __APPLE__
 #pragma clang diagnostic pop
+#endif
 
 uint32_t RenderingShaderContainerMetal::_to_bytes_reflection_extra_data(uint8_t *p_bytes) const {
 	if (p_bytes != nullptr) {

@@ -5296,6 +5296,48 @@ void WeatherMap3D::ShadowBake::row(uint32_t p_row, void *) {
 	}
 }
 
+// The light the sky takes its sun from, for what is baked for the sky alone (the clouds' shadow in the air, the light
+// grid): sun_light, else the clock's sun, else the first visible directional light the sky shows. sun_light itself stays
+// empty: a light named there also gets the clouds' shadow on the ground.
+const DirectionalLight3D *WeatherMap3D::_sky_sun() const {
+	if (!is_inside_tree()) {
+		return nullptr;
+	}
+	if (!sun_light.is_empty()) {
+		return Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_light));
+	}
+	const Node *clock = _sky_clock_node();
+	if (clock) {
+		const DirectionalLight3D *sun = Object::cast_to<DirectionalLight3D>(clock->get_node_or_null(clock->get(SNAME("sun_light"))));
+		if (sun) {
+			return sun;
+		}
+	}
+	auto shown = [](const DirectionalLight3D *p_light) {
+		return p_light && p_light->is_inside_tree() && p_light->is_visible_in_tree() && p_light->get_sky_mode() != DirectionalLight3D::SKY_MODE_LIGHT_ONLY;
+	};
+	const DirectionalLight3D *found = Object::cast_to<DirectionalLight3D>(ObjectDB::get_instance(sky_sun_found));
+	if (shown(found)) {
+		return found;
+	}
+	// The bakes ask on every tick while there is none: look through the scene once a second at most.
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (sky_sun_searched != 0 && now - sky_sun_searched < 1000) {
+		return nullptr;
+	}
+	sky_sun_searched = MAX(now, uint64_t(1));
+	sky_sun_found = ObjectID();
+	const TypedArray<Node> lights = get_tree()->get_root()->find_children("*", "DirectionalLight3D", true, false);
+	for (int i = 0; i < lights.size(); i++) {
+		const DirectionalLight3D *light = Object::cast_to<DirectionalLight3D>(lights[i]);
+		if (shown(light) && light->get_world_3d() == get_world_3d()) {
+			sky_sun_found = light->get_instance_id();
+			return light;
+		}
+	}
+	return nullptr;
+}
+
 void WeatherMap3D::_start_shadow_bake() {
 	shadow_timer = 0.0;
 	DirectionalLight3D *light = Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_light));
@@ -5371,7 +5413,7 @@ void WeatherMap3D::update_cloud_shadow() {
 }
 
 void WeatherMap3D::_start_sky_shadow_bake() {
-	DirectionalLight3D *light = Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_light));
+	const DirectionalLight3D *light = _sky_sun();
 	if (!light || !is_inside_tree() || WeatherSkyMaterial::find_for(this).is_null()) {
 		return; // tried again next tick: the first bake waits for the sky, not for a period
 	}
@@ -5590,7 +5632,7 @@ void WeatherMap3D::LightGridBake::row(uint32_t p_row, void *) {
 }
 
 void WeatherMap3D::_start_light_grid_bake() {
-	DirectionalLight3D *light = Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_light));
+	const DirectionalLight3D *light = _sky_sun();
 	if (!light || !is_inside_tree() || WeatherSkyMaterial::find_for(this).is_null()) {
 		return; // tried again next tick: the first bake waits for the sky, not for a period
 	}
@@ -6315,7 +6357,7 @@ PackedStringArray WeatherMap3D::get_sky_not_ready_reasons() const {
 	if (cloud_sky_vis && sky_vis_ready < 0) {
 		r.push_back("sky_vis");
 	}
-	const DirectionalLight3D *light = Object::cast_to<DirectionalLight3D>(get_node_or_null(sun_light));
+	const DirectionalLight3D *light = _sky_sun();
 	if (light && light->get_global_basis().orthonormalized().get_column(2).y >= 0.02f) {
 		if (light_grid_texture.is_null()) {
 			r.push_back("light_grid");
@@ -6323,7 +6365,7 @@ PackedStringArray WeatherMap3D::get_sky_not_ready_reasons() const {
 		if (sky_shadow_texture.is_null()) {
 			r.push_back("sky_shadow");
 		}
-		if (shadow_texture.is_null()) {
+		if (shadow_texture.is_null() && !sun_light.is_empty()) {
 			r.push_back("cloud_shadow");
 		}
 	}

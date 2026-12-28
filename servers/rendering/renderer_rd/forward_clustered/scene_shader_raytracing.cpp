@@ -1304,16 +1304,25 @@ uint32_t SceneShaderRaytracing::_fit_recorded_variant(uint32_t p_rt_flags) const
 		if (!GLOBAL_GET("rendering/raytraced_gi/enabled")) {
 			return UINT32_MAX;
 		}
-		setup &= ~uint32_t(RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_LIGHT_REUSE_ENABLED); // (RenderForwardClusteredPT::_rt_gi_flags())
+		setup &= ~uint32_t(RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_ENHANCED | RT_FLAG_LIGHT_REUSE_ENABLED); // (RenderForwardClusteredPT::_rt_gi_flags())
 	}
 	if ((p_rt_flags & RT_FLAG_IR_PASSES) && !(setup & RT_FLAG_INDIRECT_REUSE_ENABLED)) {
 		return UINT32_MAX;
 	}
 	const uint32_t counts_kind = (p_rt_flags >> RT_SAMPLE_MODE_SHIFT) & RT_SAMPLE_MODE_MASK;
-	if ((p_rt_flags & RT_FLAG_PATH_CORE) && (counts_kind == 3 ? !light_grid_wanted() : (int)GLOBAL_GET("rendering/pathtracing/path_core") == 0)) {
-		return UINT32_MAX; // (light_grid_flags(), path_camera_flags().)
+	if (p_rt_flags & RT_FLAG_PATH_CORE) { // (path_camera_flags(), light_grid_flags(), caustics_flags().)
+		bool wanted = (int)GLOBAL_GET("rendering/pathtracing/path_core") != 0;
+		if (counts_kind == 3) {
+			wanted = (p_rt_flags & RT_FLAG_DEPTH_COMPOSITE_ENABLED) ? caustics_pass_wanted(p_rt_flags) : light_grid_wanted();
+		}
+		if (!wanted) {
+			return UINT32_MAX;
+		}
 	}
 	uint32_t flags = (p_rt_flags & ~setup_mask) | setup;
+	if (!((p_rt_flags | setup) & RT_FLAG_INDIRECT_REUSE_ENABLED) && GLOBAL_GET("rendering/pathtracing/simulated_gas_elision")) {
+		flags |= p_rt_flags & RT_FLAG_SCENE_NO_SIMULATED_GAS; // The scene's, not the setup's, without reuse.
+	}
 
 	if (GLOBAL_GET("rendering/pathtracing/inline_shadow_rays") || GLOBAL_GET("rendering/pathtracing/use_simple_shadows")) {
 		flags |= RT_FLAG_RAY_QUERY_SHADOWS_ENABLED;
@@ -1321,7 +1330,7 @@ uint32_t SceneShaderRaytracing::_fit_recorded_variant(uint32_t p_rt_flags) const
 		flags &= ~uint32_t(RT_FLAG_RAY_QUERY_SHADOWS_ENABLED); // (Auto follows the scene's materials: as recorded.)
 	}
 	if (!GLOBAL_GET("rendering/pathtracing/scene_feature_elision")) {
-		flags &= ~uint32_t(RT_FLAG_SCENE_ELISION_MASK);
+		flags &= ~scene_elision_mask(flags);
 	} else if (!(flags & RT_FLAG_RAY_QUERY_SHADOWS_ENABLED) || !_shadow_fallback_unused()) {
 		flags &= ~uint32_t(RT_FLAG_SCENE_NO_SHADOW_FALLBACK);
 	}
@@ -2055,7 +2064,7 @@ static uint32_t _bit_count(uint32_t p_bits) {
 }
 
 uint32_t SceneShaderRaytracing::_stand_in_cost(uint32_t p_flags, uint32_t p_rt_flags, bool p_last, bool p_this_frame) {
-	const uint32_t elision_mask = RT_FLAG_SCENE_ELISION_MASK;
+	const uint32_t elision_mask = scene_elision_mask(p_flags | p_rt_flags);
 	const uint32_t feature_mask = ((1u << RT_SAMPLE_MODE_SHIFT) - 1u) & ~elision_mask;
 	const uint32_t fog_mask = RT_FLAG_FOG_ENABLED | RT_FLAG_VOLUMETRIC_FOG_ENABLED;
 	// Compiled in or not, these leave the picture and need nothing of their own, so a variant that has one more than this
@@ -2123,7 +2132,7 @@ uint32_t SceneShaderRaytracing::find_variant_to_trace(uint32_t p_rt_flags, uint3
 		} else {
 			const bool last = flags == p_last_flags;
 			// What it leaves out it only doesn't read, so nothing but the picture depends on it.
-			const uint32_t back = last && p_last_leaves_out ? flags & RT_FLAG_SCENE_ELISION_MASK & ~p_rt_flags : 0u;
+			const uint32_t back = last && p_last_leaves_out ? flags & scene_elision_mask(flags) & ~p_rt_flags : 0u;
 			cost = kv.value.initial_pipeline_built ? _stand_in_cost(flags & ~back, p_rt_flags, last, true) : UINT32_MAX;
 			if (cost != UINT32_MAX) {
 				cost += 64 * _bit_count(back);
@@ -2208,7 +2217,21 @@ bool SceneShaderRaytracing::emissive_pool_enabled() {
 }
 
 uint32_t SceneShaderRaytracing::light_grid_flags(uint32_t p_rt_flags) {
-	return path_camera_flags(p_rt_flags) | (3u << RT_SAMPLE_MODE_SHIFT);
+	return (path_camera_flags(p_rt_flags) | (3u << RT_SAMPLE_MODE_SHIFT)) & ~uint32_t(RT_FLAG_DEPTH_COMPOSITE_ENABLED);
+}
+
+uint32_t SceneShaderRaytracing::caustics_flags(uint32_t p_rt_flags) {
+	return light_grid_flags(p_rt_flags) | RT_FLAG_DEPTH_COMPOSITE_ENABLED;
+}
+
+bool SceneShaderRaytracing::caustics_own_pass() {
+	static const bool own_pass = bool(GLOBAL_GET("rendering/pathtracing/caustics_own_pass"));
+	return own_pass;
+}
+
+bool SceneShaderRaytracing::caustics_pass_wanted(uint32_t p_rt_flags) {
+	return caustics_own_pass() && !(p_rt_flags & (RT_FLAG_SCENE_NO_MEDIA | RT_FLAG_HYBRID_GI)) &&
+			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction");
 }
 
 bool SceneShaderRaytracing::light_grid_wanted() {
@@ -2232,6 +2255,7 @@ static const struct {
 	{ "moving_wet", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MOVING_WET },
 	{ "hair", SceneShaderRaytracing::RT_FLAG_SCENE_NO_HAIR },
 	{ "volume", SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME },
+	{ "simulated_gas", SceneShaderRaytracing::RT_FLAG_SCENE_NO_SIMULATED_GAS },
 	{ "media", SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA },
 };
 
@@ -2297,7 +2321,7 @@ uint32_t SceneShaderRaytracing::predict_loading_variant(uint32_t p_rt_flags) {
 	}
 	// A feature counts as used once a frame has held it (its elision bit clear while elision is on).
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
-		seen_present_features |= RT_FLAG_SCENE_ELISION_MASK & ~p_rt_flags;
+		seen_present_features |= scene_elision_mask(p_rt_flags) & ~p_rt_flags;
 	}
 	// Frames since a material last arrived: with builds on the render thread a frame can take seconds, so the
 	// quiet period counts frames as well as time.
@@ -2306,7 +2330,7 @@ uint32_t SceneShaderRaytracing::predict_loading_variant(uint32_t p_rt_flags) {
 		frames_since_slot_fill = 0;
 	}
 	frames_since_slot_fill++;
-	const uint32_t predicted = p_rt_flags & ~predicted_present_features;
+	const uint32_t predicted = p_rt_flags & ~(predicted_present_features & scene_elision_mask(p_rt_flags));
 	if (!scene_features_settled && predicted != p_rt_flags) {
 		// A predicted feature has not arrived: settled once the materials the last launch held have all arrived
 		// (no slot held for one is left), none came for a few seconds and the predicted variant holds them all.
@@ -2340,6 +2364,9 @@ void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
 	}
 	if (light_grid_wanted()) {
 		_count_traced_variant(light_grid_flags(p_rt_flags)); // so does the transparents' light grid's
+	}
+	if (caustics_pass_wanted(p_rt_flags)) {
+		_count_traced_variant(caustics_flags(p_rt_flags)); // and the caustics' photons'
 	}
 }
 
@@ -2430,7 +2457,7 @@ bool SceneShaderRaytracing::_shadow_fallback_unused() {
 			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0;
 }
 
-uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
+uint32_t SceneShaderRaytracing::compute_scene_elision_flags(bool p_indirect_reuse) {
 	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/scene_feature_elision")) {
 		return 0;
 	}
@@ -2464,6 +2491,11 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	// from its second frame.
 	if (!RTVolumes::seen_recently()) {
 		flags |= RT_FLAG_SCENE_NO_VOLUME;
+	}
+	// Mist alone, a waterfall's: the raygen leaves out the simulated smoke's sparse atlas, its glow and its heat shimmer.
+	// Set without any gas too, so that a flag that is clear always means a feature the scene has.
+	if (!p_indirect_reuse && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/simulated_gas_elision") && !RTVolumes::simulated_seen_recently()) {
+		flags |= RT_FLAG_SCENE_NO_SIMULATED_GAS;
 	}
 	return flags;
 }
@@ -3013,6 +3045,10 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool sky_ray_at_end = bool(GLOBAL_GET("rendering/pathtracing/sky_ray_at_end"));
 	if (sky_ray_at_end) {
 		inject_define(sources, "#define RT_SKY_RESOLVE_LATE\n");
+	}
+	// rendering/pathtracing/caustics_own_pass: the photons run in their own variant (caustics_flags()), not in the trace.
+	if (caustics_own_pass()) {
+		inject_define(sources, "#define RT_CAUSTICS_OWN_PASS\n");
 	}
 	// rendering/pathtracing/shadow_call_compact: the shadow callable's data without the inverse transform (112 B).
 	static const bool shadow_call_compact = bool(GLOBAL_GET("rendering/pathtracing/shadow_call_compact"));
@@ -4734,6 +4770,10 @@ void SceneShaderRaytracing::init(const String p_defines) {
 	if (GLOBAL_GET("rendering/pathtracing/medium_free_flight_first")) {
 		defines += "\n#define RT_MEDIUM_FREE_FLIGHT_FIRST\n";
 	}
+	// Raygen looks for blended surfaces with an inline query before it walks through them (rt_layer_on_segment()).
+	if (RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+		defines += "\n#define RT_LAYER_PROBE\n";
+	}
 	// Raygen looks up how a sharp reflection moves, once the pixel's paths are traced, not every closest hit. The
 	// environment variable BERLENGA_PT_REFLECTION_MOTION_LATE=0/1 overrides it for A/B launches.
 	const String reflection_motion_late = OS::get_singleton()->get_environment("BERLENGA_PT_REFLECTION_MOTION_LATE");
@@ -4836,7 +4876,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 			uint32_t startup_flags = recorded ? recorded_variants[0].rt_flags : uint32_t(RT_FLAG_NONE);
 			if (recorded && GLOBAL_GET("rendering/pathtracing/precompile/predict_scene_features")) {
 				// As predict_loading_variant() will ask for it: the features the scene ended up using stay in.
-				startup_flags &= ~predicted_present_features;
+				startup_flags &= ~(predicted_present_features & scene_elision_mask(startup_flags));
 			}
 			const PipelineBundle &b = ensure_pipeline_bundle(startup_flags);
 			if (!b.pipeline.is_valid()) {

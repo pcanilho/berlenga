@@ -30,6 +30,11 @@
 
 #pragma once
 
+// Editors without the Metal driver have the baker too (env["metal_baker"] in SConstruct).
+#if defined(METAL_ENABLED) || (defined(VULKAN_ENABLED) && (defined(LINUXBSD_ENABLED) || defined(MACOS_ENABLED) || defined(WINDOWS_ENABLED)))
+#define METAL_BAKER_ENABLED
+#endif
+
 #include "editor/export/shader_baker_export_plugin.h"
 
 class ShaderBakerExportPluginPlatformMetal : public ShaderBakerExportPluginPlatform {
@@ -38,4 +43,5 @@ class ShaderBakerExportPluginPlatformMetal : public ShaderBakerExportPluginPlatf
 public:
 	virtual RenderingShaderContainerFormat *create_shader_container_format(const Ref<EditorExportPlatform> &p_platform, const Ref<EditorExportPreset> &p_preset) override;
 	virtual bool matches_driver(const String &p_driver) override;
+	virtual BitField<RenderingShaderLibrary::FeatureBits> get_renderer_features() const override;
 };

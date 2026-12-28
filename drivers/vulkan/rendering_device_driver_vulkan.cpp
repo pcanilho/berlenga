@@ -837,9 +837,12 @@ void RenderingDeviceDriverVulkan::_check_driver_workarounds(const VkPhysicalDevi
 	if (p_driver_properties != nullptr) {
 		moltenvk = p_driver_properties->driverID == VK_DRIVER_ID_MOLTENVK;
 	}
-	moltenvk_msl32_fences_unsupported = moltenvk && p_device_properties.vendorID != RenderingContextDriver::Vendor::VENDOR_APPLE && !OS::get_singleton()->has_environment("BERLENGA_MVK_KEEP_MSL32_FENCES");
+	// A macOS virtual machine's graphics card gives Apple as its vendor whatever GPU the host has. The older forms are right on
+	// every GPU, so it gets them too.
+	const bool paravirtual = String::utf8(p_device_properties.deviceName).contains("Paravirtual");
+	moltenvk_msl32_fences_unsupported = moltenvk && (p_device_properties.vendorID != RenderingContextDriver::Vendor::VENDOR_APPLE || paravirtual) && !OS::get_singleton()->has_environment("BERLENGA_MVK_KEEP_MSL32_FENCES");
 	if (moltenvk_msl32_fences_unsupported) {
-		print_verbose("Vulkan: MoltenVK on a GPU other than Apple silicon; memory barriers and coherent variables lowered to pre-MSL 3.2 forms.");
+		print_verbose("Vulkan: MoltenVK on a GPU that may not be Apple silicon; memory barriers and coherent variables lowered to pre-MSL 3.2 forms.");
 	}
 
 	if (p_driver_properties != nullptr) {
@@ -1729,6 +1732,13 @@ void RenderingDeviceDriverVulkan::_choose_vrs_capabilities() {
 	// per bin. So outside OpenXR (its hooks are set by now) a project in that mode takes the attachment on Qualcomm too.
 	const bool adaptive = VulkanHooks::get_singleton() == nullptr && int(GLOBAL_GET("rendering/vrs/mode")) == RSE::VIEWPORT_VRS_ADAPTIVE;
 	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM && !adaptive;
+	// Without fragmentDensityMapNonSubsampledImages, a pass with a density map may only draw into subsampled images
+	// (VUID-VkFramebufferCreateInfo-renderPass-02553), which only a headset's passes do: post effects, water and glass
+	// sample the frame with ordinary samplers. Mali-G68's driver crashes on ordinary ones.
+	if (fdm_capabilities.attachment_supported && !fdm_capabilities.non_subsampled_images_supported && VulkanHooks::get_singleton() == nullptr) {
+		print_verbose("- Vulkan Fragment Density Map not used: the device takes it with subsampled images only");
+		fdm_capabilities = FragmentDensityMapCapabilities();
+	}
 	if (fdm_capabilities.attachment_supported && (!fsr_capabilities.attachment_supported || prefer_fdm_on_qualcomm)) {
 		// If available, we prefer using fragment density maps on Qualcomm as they adjust tile distribution when using
 		// this technique. Performance as a result is higher than when using fragment shading rate.

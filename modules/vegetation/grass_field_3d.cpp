@@ -8996,7 +8996,7 @@ float grass_ground_cover(vec3 world_pos) {
 // through every layer standing over it, exp(-sum k sqrt(1 - s) L) (Monsi and Saeki 1953, Goudriaan 1977), only where
 // each field's blades are drawn. Past the main band the ground stands for the blades seen from afar (its colour is a bake
 // of them, lit), so it keeps 1 there; worn and bare ground (the cover) has no sward over it.
-float grass_ground_ao(vec3 world_pos) {
+float grass_ground_ao_at(vec3 world_pos, float cover) {
 	if (grass_canopy.x <= 0.0 && grass_canopy.y <= 0.0) {
 		return 1.0;
 	}
@@ -9004,7 +9004,10 @@ float grass_ground_ao(vec3 world_pos) {
 	float in_main = grass_ground_fade.w > 0.0 ? clamp((grass_ground_fade.z - d) / grass_ground_fade.w, 0.0, 1.0) : 0.0;
 	float du = length(world_pos.xz - grass_ground_under.xy);
 	float in_under = grass_ground_under.w > 0.0 ? clamp((grass_ground_under.z - du) / grass_ground_under.w, 0.0, 1.0) : 0.0;
-	return exp(-(grass_canopy.x * in_main + grass_canopy.y * in_under) * grass_ground_cover(world_pos));
+	return exp(-(grass_canopy.x * in_main + grass_canopy.y * in_under) * cover);
+}
+float grass_ground_ao(vec3 world_pos) {
+	return grass_ground_ao_at(world_pos, grass_ground_cover(world_pos));
 }
 
 // The tread of worn paths (GrassField3D.paths): 1 where walkers have worn the sward away.
@@ -9023,7 +9026,17 @@ float grass_ground_tread(vec3 world_pos) {
 // by a varying angle draws arcs round the world's origin (a small turn swings far points a long way: concentric swirl
 // stripes, 20 Nov), so each 2 m cell turns the offsets from its own centre and the four nearest cells blend (texture
 // bombing, Glanville 2004, GPU Gems ch. 20).
-float grass_streaks(vec2 xz, float p_turn_scale, float p_turn_offset, vec2 p_s1, vec2 p_s2, float p_o2) {
+// p_fp: the pixel's width on the ground (m; 0 keeps every octave). A noise octave of s cells a metre holds nothing finer
+// than half a cycle a cell, so past one cell a pixel it only aliases: it fades to its mean over the next octave
+// (frequency clamping, Norton, Rockwood and Skolmoli 1982), and with both gone the noise is not worked out at all.
+vec4 grass_streaks_left(vec4 p_scales, float p_fp) {
+	return 1.0 - smoothstep(vec4(1.0), vec4(2.0), p_scales * p_fp);
+}
+float grass_streaks(vec2 xz, float p_turn_scale, float p_turn_offset, vec2 p_s1, vec2 p_s2, float p_o2, float p_fp) {
+	vec2 left = grass_streaks_left(vec4(p_s1.y, p_s2.y, 0.0, 0.0), p_fp).xy;
+	if (max(left.x, left.y) <= 0.0) {
+		return 0.5;
+	}
 	vec2 g = xz * 0.5;
 	vec2 i = floor(g);
 	vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(g));
@@ -9035,12 +9048,38 @@ float grass_streaks(vec2 xz, float p_turn_scale, float p_turn_offset, vec2 p_s1,
 		vec2 dir = vec2(cos(ang), sin(ang));
 		vec2 d = xz - c;
 		vec2 q = vec2(dot(d, dir), dot(d, vec2(-dir.y, dir.x))) + c * 1.618;
-		float v = grass_noise(q * p_s1) * 0.6 + grass_noise(q * p_s2 + p_o2) * 0.4;
+		float v = mix(0.5, grass_noise(q * p_s1), left.x) * 0.6 + mix(0.5, grass_noise(q * p_s2 + p_o2), left.y) * 0.4;
 		vec2 wv = mix(1.0 - f, f, o);
 		s += v * wv.x * wv.y;
 	}
 	// Blending four lowers the contrast mid-cell; most of it back.
 	return clamp(0.5 + (s - 0.5) * 1.3, 0.0, 1.0);
+}
+// Two patterns at once, since the turns are the same for both: a and b, each with its two octaves' scales (xy, zw) and
+// the second octave's offset.
+vec2 grass_streaks2(vec2 xz, float p_turn_scale, float p_turn_offset, vec4 p_a, float p_a_offset, vec4 p_b, float p_b_offset, float p_fp) {
+	vec4 left = grass_streaks_left(vec4(p_a.yw, p_b.yw), p_fp);
+	if (max(max(left.x, left.y), max(left.z, left.w)) <= 0.0) {
+		return vec2(0.5);
+	}
+	vec2 g = xz * 0.5;
+	vec2 i = floor(g);
+	vec2 f = smoothstep(vec2(0.0), vec2(1.0), fract(g));
+	vec2 s = vec2(0.0);
+	for (int k = 0; k < 4; k++) {
+		vec2 o = vec2(float(k % 2), float(k / 2));
+		vec2 c = (i + o) * 2.0;
+		float ang = grass_noise(c * p_turn_scale + p_turn_offset) * 6.2832;
+		vec2 dir = vec2(cos(ang), sin(ang));
+		vec2 d = xz - c;
+		vec2 q = vec2(dot(d, dir), dot(d, vec2(-dir.y, dir.x))) + c * 1.618;
+		vec2 v = mix(vec2(0.5), vec2(grass_noise(q * p_a.xy), grass_noise(q * p_b.xy)), left.xz) * 0.6;
+		v += mix(vec2(0.5), vec2(grass_noise(q * p_a.zw + p_a_offset), grass_noise(q * p_b.zw + p_b_offset)), left.yw) * 0.4;
+		vec2 wv = mix(1.0 - f, f, o);
+		s += v * wv.x * wv.y;
+	}
+	// Blending four lowers the contrast mid-cell; most of it back.
+	return clamp(0.5 + (s - 0.5) * 1.3, vec2(0.0), vec2(1.0));
 }
 
 // Deer lawns (GrassField3D graze_height): R how far the sward is grazed down, G the share rooting tore out.
@@ -9101,18 +9140,23 @@ vec3 grass_mow_ground(vec3 world_pos, vec3 turf) {
 }
 
 // The living turf's colour at a point: blades' root colour, patch tint, streaks, thatch.
-vec3 grass_turf_green(vec3 world_pos) {
+// p_fp: the pixel's width on the ground (grass_streaks()).
+vec3 grass_turf_green(vec3 world_pos, float p_fp) {
 	vec2 xz = world_pos.xz;
 	// Streaks: fine noise stretched along a direction that turns slowly, like matted blades.
-	float streak = grass_streaks(xz, 0.6, 0.0, vec2(9.0, 70.0), vec2(4.0, 31.0), 7.1);
+	vec2 streaks = grass_streaks2(xz, 0.6, 0.0, vec4(9.0, 70.0, 4.0, 31.0), 7.1, vec4(5.0, 40.0, 5.0, 40.0), 13.0, p_fp);
+	float streak = streaks.x;
 	vec3 c = grass_ground_color.rgb * grass_patch_tint(xz, grass_noise(xz * 3.0), streak, grass_ground_params.x);
 	c *= 0.7 + 0.6 * streak;
 	// Dead thatch where the grass is dry, in matted patches.
-	float thatch = grass_streaks(xz, 0.6, 0.0, vec2(5.0, 40.0), vec2(5.0, 40.0), 13.0) * 0.5 + grass_noise(xz * 1.3) * 0.5;
+	// Where the streaks have faded their spread goes to the threshold's edges, so the thatch keeps its share (0.1 fits it
+	// within 0.2% of the ground at every dryness).
+	float spread = 0.1 * (1.0 - grass_streaks_left(vec4(40.0), p_fp).x);
+	float thatch = streaks.y * 0.5 + grass_noise(xz * 1.3) * 0.5;
 	// Shaded at the base of the sward, so darker than the dry tips above it. A deer lawn has little: the deer eat
 	// the dead leaves with the green and the new leaves are fresh (the blades' own dry share drops the same way).
 	float lawn = grass_graze_at(world_pos).r;
-	c = mix(c, grass_ground_dry.rgb * (0.25 + 0.2 * streak), 0.8 * (1.0 - 0.7 * lawn) * smoothstep(0.8 - grass_ground_dry.a * 0.5, 0.95 - grass_ground_dry.a * 0.5, thatch));
+	c = mix(c, grass_ground_dry.rgb * (0.25 + 0.2 * streak), 0.8 * (1.0 - 0.7 * lawn) * smoothstep(0.8 - grass_ground_dry.a * 0.5 - spread, 0.95 - grass_ground_dry.a * 0.5 + spread, thatch));
 	// The lawn's young leaves, brighter and yellower than a lax sward's (the blades' tint).
 	c *= mix(vec3(1.0), vec3(1.06, 1.16, 0.88), lawn);
 	return c;
@@ -9143,37 +9187,45 @@ vec3 grass_turf_cure(vec3 world_pos, vec3 c, float cured) {
 // The turf colour at a point, cured as the season and the climate say.
 vec3 grass_turf(vec3 world_pos) {
 	float climate;
-	return grass_turf_cure(world_pos, grass_turf_green(world_pos), grass_turf_cured(world_pos, climate));
+	return grass_turf_cure(world_pos, grass_turf_green(world_pos, 0.0), grass_turf_cured(world_pos, climate));
 }
 
 // Within the blades, partial cover (a rule's fade: scree, rock, shade) as patches of turf and gaps
 // of bare ground, and the soil showing between the tufts close up, not as a smooth even tint (on a
 // half-covered talus the turf read as smooth streaks with no blades on them, scene 16 Nov). Past
 // the blades (gone 1) the cover stays as it is: there it stands for the whole far sward.
-float grass_ground_patchy(vec3 world_pos, float cover, float gone) {
+float grass_ground_patches(vec3 world_pos, float cover) {
 	vec2 xz = world_pos.xz;
 	float clump = grass_noise(xz * 0.9) * 0.6 + grass_noise(xz * 3.7 + 2.3) * 0.4;
 	float patchy = smoothstep(0.0, 0.25, cover - 0.75 * (1.0 - clump));
 	float tufts = mix(0.55, 1.0, smoothstep(0.3, 0.5, grass_noise(xz * 18.0 + 4.1)));
 	// Full cover keeps the even turf it always had: only thinning swards break up.
-	return mix(patchy * mix(1.0, tufts, 1.0 - cover), cover, gone);
+	return patchy * mix(1.0, tufts, 1.0 - cover);
 }
 
-// How much of the ground the sward stands for at a point: its cover, full where the blades have
-// thinned away (the outer band), as grass_ground() weighs the turf.
-float grass_ground_weight(vec3 world_pos) {
-	float cover = grass_ground_cover(world_pos);
-	if (cover <= 0.0) {
-		return 0.0;
+// What grass_ground() read at a point, for grass_ground_specular() and grass_ground_ao() at the same one, so a pixel reads
+// it once: x the sward's cover, y its patches (grass_ground_patches()), z how far the blades have thinned away (the outer
+// band, or the undercoat's), w the tread.
+vec4 grass_ground_state(vec3 world_pos) {
+	vec4 st = vec4(grass_ground_cover(world_pos), 0.0, 0.0, grass_ground_tread(world_pos));
+	if (st.x > 0.0) {
+		if (grass_ground_fade.w > 0.0) {
+			st.z = 1.0 - clamp((grass_ground_fade.z - length(world_pos.xz - grass_ground_fade.xy)) / grass_ground_fade.w, 0.0, 1.0);
+		}
+		if (grass_ground_under.w > 0.0 && grass_ground_under_far.a > 0.0) {
+			st.z = max(st.z, 1.0 - clamp((grass_ground_under.z - length(world_pos.xz - grass_ground_under.xy)) / grass_ground_under.w, 0.0, 1.0));
+		}
+		if (st.z < 1.0) {
+			st.y = grass_ground_patches(world_pos, st.x);
+		}
 	}
-	float gone = 0.0;
-	if (grass_ground_fade.w > 0.0) {
-		gone = 1.0 - clamp((grass_ground_fade.z - length(world_pos.xz - grass_ground_fade.xy)) / grass_ground_fade.w, 0.0, 1.0);
-	}
-	if (grass_ground_under.w > 0.0 && grass_ground_under_far.a > 0.0) {
-		gone = max(gone, 1.0 - clamp((grass_ground_under.z - length(world_pos.xz - grass_ground_under.xy)) / grass_ground_under.w, 0.0, 1.0));
-	}
-	return grass_ground_patchy(world_pos, cover, gone) * mix(grass_ground_color.a, 1.0, gone);
+	return st;
+}
+
+// How much of the ground the sward stands for: its cover, full where the blades have thinned away, as grass_ground()
+// weighs the turf.
+float grass_ground_weight(vec4 state, float gone) {
+	return mix(state.y, state.x, gone) * mix(grass_ground_color.a, 1.0, gone);
 }
 
 // The ground's specular under the sward: the blades hide the soil's sheen at the grazing angles a
@@ -9184,7 +9236,7 @@ float grass_ground_weight(vec3 world_pos) {
 // The undergrowth's litter where its stands shade the sward out (PlantSpecies.litter_color):
 // bracken's dead fronds as a mat of rachises and pinnae lying every way in drifts, a little
 // darker in the gaps between them, so the ground under a stand is litter, not bare soil.
-vec3 grass_ground_undergrowth(vec3 world_pos, vec3 albedo) {
+vec3 grass_ground_undergrowth(vec3 world_pos, vec3 albedo, float p_fp) {
 	if (grass_ground_rect.z <= 0.0) {
 		return albedo;
 	}
@@ -9198,7 +9250,7 @@ vec3 grass_ground_undergrowth(vec3 world_pos, vec3 albedo) {
 	}
 	vec3 c = l.rgb * l.rgb / l.a;
 	vec2 xz = world_pos.xz;
-	float strands = grass_streaks(xz, 0.9, 3.7, vec2(6.0, 38.0), vec2(2.5, 15.0), 5.3);
+	float strands = grass_streaks(xz, 0.9, 3.7, vec2(6.0, 38.0), vec2(2.5, 15.0), 5.3, p_fp);
 	c *= 0.7 + 0.55 * strands + 0.15 * (grass_noise(xz * 0.8) - 0.5);
 	return mix(albedo, c, l.a);
 }
@@ -9451,9 +9503,9 @@ vec3 crop_ground(vec3 world_pos, vec3 albedo) {
 	return mix(near, far, gone);
 }
 
-float grass_ground_specular(vec3 world_pos, float specular) {
+float grass_ground_specular_at(vec3 world_pos, float specular, vec4 state) {
 	// Trodden soil: a dull, fine crumb (the bench's pale grey tread was its sheen).
-	specular = mix(specular, min(specular, 0.2), grass_ground_tread(world_pos));
+	specular = mix(specular, min(specular, 0.2), state.w);
 	// A crop's canopy scatters its leaves' sheen every way: no sheen off the ground plane under it.
 	vec4 look;
 	vec4 drill;
@@ -9461,22 +9513,32 @@ float grass_ground_specular(vec3 world_pos, float specular) {
 	if (crop_ground_field(world_pos, look, drill, wheel) > 0.0) {
 		specular = mix(specular, min(specular, 0.1), look.a * (1.0 - wheel * 0.6));
 	}
-	return mix(specular, min(specular, 0.1), grass_ground_weight(world_pos));
+	return mix(specular, min(specular, 0.1), grass_ground_weight(state, state.z));
+}
+float grass_ground_specular(vec3 world_pos, float specular) {
+	return grass_ground_specular_at(world_pos, specular, grass_ground_state(world_pos));
 }
 
 // The ground's albedo under the vegetation: litter where the canopy closes (forest_floor()), the
 // undergrowth's litter under its stands, then the sward's turf where grass grows.
-vec3 grass_ground(vec3 world_pos, vec3 albedo) {
+// state: grass_ground_state() at the point; fp: the pixel's width there (m; 0: every detail).
+vec3 grass_ground_at(vec3 world_pos, vec3 albedo, vec4 state, float fp) {
 	albedo = forest_floor(world_pos, albedo);
 	albedo = crop_ground(world_pos, albedo);
-	albedo = grass_ground_undergrowth(world_pos, albedo);
-	float tread = grass_ground_tread(world_pos);
-	if (tread > 0.0) {
-		albedo = grass_path_soil(world_pos, albedo, tread);
+	albedo = grass_ground_undergrowth(world_pos, albedo, fp);
+	if (state.w > 0.0) {
+		albedo = grass_path_soil(world_pos, albedo, state.w);
 	}
-	float cover = grass_ground_cover(world_pos);
-	if (cover <= 0.0) {
+	if (state.x <= 0.0) {
 		return albedo;
+	}
+	// A deer lawn is a closed carpet: bitten short, the grasses tiller densely (20,000 to 40,000 tillers per m2 under
+	// close grazing against 5,000 to 10,000 in a lax sward; Hodgson 1990, Grant et al. 1983), so between the short
+	// blades the ground is the turf's own, not soil or litter. Rooting (G) tears it back to the soil.
+	vec2 lawn = grass_graze_at(world_pos);
+	float w = grass_ground_weight(state, max(state.z, lawn.r * (1.0 - lawn.g))) * (1.0 - lawn.g);
+	if (w <= 0.0) {
+		return albedo; // bare between the patches: the turf's colour is a few dozen noise values
 	}
 	// Where the blades have thinned away (the blade shader's outer band) the turf becomes the
 	// blades' own colour with their patch tint, fully covering, so the field reads to the horizon.
@@ -9490,7 +9552,7 @@ vec3 grass_ground(vec3 world_pos, vec3 albedo) {
 	if (grass_ground_under.w > 0.0 && grass_ground_under_far.a > 0.0) {
 		gone_u = 1.0 - clamp((grass_ground_under.z - length(world_pos.xz - grass_ground_under.xy)) / grass_ground_under.w, 0.0, 1.0);
 	}
-	vec3 turf_green = grass_turf_green(world_pos);
+	vec3 turf_green = grass_turf_green(world_pos, fp);
 	float cured_climate;
 	float cured = grass_turf_cured(world_pos, cured_climate);
 	vec3 turf = grass_turf_cure(world_pos, turf_green, cured);
@@ -9540,14 +9602,10 @@ vec3 grass_ground(vec3 world_pos, vec3 albedo) {
 		turf = mix(turf, mat, tundra);
 	}
 #endif
-	gone = max(gone, gone_u);
-	// A deer lawn is a closed carpet: bitten short, the grasses tiller densely (20,000 to 40,000 tillers per m2 under
-	// close grazing against 5,000 to 10,000 in a lax sward; Hodgson 1990, Grant et al. 1983), so between the short
-	// blades the ground is the turf's own, not soil or litter. Rooting (G) tears it back to the soil.
-	vec2 lawn = grass_graze_at(world_pos);
-	float closed = lawn.r * (1.0 - lawn.g);
-	float w = grass_ground_patchy(world_pos, cover, max(gone, closed)) * mix(grass_ground_color.a, 1.0, max(gone, closed));
-	return mix(albedo, turf, w * (1.0 - lawn.g));
+	return mix(albedo, turf, w);
+}
+vec3 grass_ground(vec3 world_pos, vec3 albedo) {
+	return grass_ground_at(world_pos, albedo, grass_ground_state(world_pos), 0.0);
 }
 )";
 	return code;

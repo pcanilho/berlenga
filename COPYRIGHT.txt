@@ -212,6 +212,12 @@ Comment: Snapdragon Game Super Resolution 1 (port)
 Copyright: 2023-2025, Qualcomm Innovation Center, Inc.
 License: BSD-3-clause
 
+Files: servers/rendering/renderer_rd/shaders/effects/gsr2_convert.glsl
+ servers/rendering/renderer_rd/shaders/effects/gsr2_upscale.glsl
+Comment: Snapdragon Game Super Resolution 2 (port)
+Copyright: 2024, Qualcomm Innovation Center, Inc.
+License: BSD-3-clause
+
 Files: thirdparty/angle/*
 Comment: ANGLE
 Copyright: 2018, The ANGLE Project Authors.
@@ -471,6 +477,7 @@ Files: modules/color_grade/*
  scene/animation/second_order_dynamics.h
  scene/resources/3d/hair_groom.cpp
  scene/resources/3d/hair_groom.h
+ core/config/slow_frame_ticks.h
  drivers/streamline/nvidia_driver_profile.cpp
  drivers/streamline/nvidia_driver_profile.h
  servers/rendering/renderer_rd/forward_clustered/render_compute_raster.cpp
@@ -489,6 +496,7 @@ Files: modules/color_grade/*
  servers/rendering/renderer_rd/shaders/raytracing/raytracing_radiance_cache_inc.glsl
  servers/rendering/renderer_rd/shaders/raytracing/raytracing_volume_inc.glsl
  servers/rendering/renderer_rd/shaders/raytracing/swept_spheres.glsl
+ tests/core/config/test_slow_frame_ticks.cpp
  tests/drivers/test_nvidia_driver_profile.cpp
  tests/scene/test_foot_placement_modifier_3d.cpp
  tests/scene/test_gaze_modifier_3d.cpp

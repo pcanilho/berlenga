@@ -112,6 +112,7 @@ script = ExtResource("6_0odxb")
 title = "Sea giant"
 shows = "PhysXHair3D hair and beard, PhysXSkinnedCloth3D cloak"
 scene = ExtResource("14_jq2sk")
+keep = true
 view_swing = -104.0
 view_height = -2.0
 

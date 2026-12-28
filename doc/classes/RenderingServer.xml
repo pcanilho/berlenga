@@ -2454,6 +2454,14 @@
 				Sets the renderers that draw this light's shadow while [method light_set_shadow] is enabled. Equivalent to [member Light3D.shadow_renderers].
 			</description>
 		</method>
+		<method name="light_set_smoke_shadow">
+			<return type="void" />
+			<param index="0" name="light" type="RID" />
+			<param index="1" name="enabled" type="bool" />
+			<description>
+				If [code]true[/code], particle smoke casts a soft shadow in this omni or spot light. Equivalent to [member Light3D.smoke_shadow_enabled].
+			</description>
+		</method>
 		<method name="lightmap_create">
 			<return type="RID" />
 			<description>
@@ -3160,6 +3168,13 @@
 				Returns the custom AABB defined for this MultiMesh resource.
 			</description>
 		</method>
+		<method name="multimesh_get_impostor_distance" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="multimesh" type="RID" />
+			<description>
+				Returns the distance from which the last frame drew the animated instances as cards ([method multimesh_set_impostor]), or a negative value if it drew none.
+			</description>
+		</method>
 		<method name="multimesh_get_instance_count" qualifiers="const">
 			<return type="int" />
 			<param index="0" name="multimesh" type="RID" />
@@ -3301,8 +3316,18 @@
 			<return type="void" />
 			<param index="0" name="multimesh" type="RID" />
 			<param index="1" name="instances" type="PackedFloat32Array" />
+			<param index="2" name="previous_placements" type="PackedFloat32Array" default="PackedFloat32Array()" />
 			<description>
 				Sets the animated instances of a MultiMesh with a baked animation ([method multimesh_set_baked_animation]), 24 floats each: the three rows of the placement's 3x4 transform (basis row, then origin), the color, the custom data, and the playback: clip index plus [code]4096[/code] times the blend clip's index, blend weight to the blend clip, rate, offset in seconds. The instance plays at [code]time * rate + offset[/code] seconds into its clip ([method multimesh_set_animation_time]); the blend clip plays on the same normalized phase. A compute pass writes each instance's [code]bone_count[/code] records (placement times skin matrix, the color and the custom data) every frame the clock moves or the instances change, into the half of the buffer motion vectors read as current. The MultiMesh needs [constant MULTIMESH_TRANSFORM_3D] with colors and custom data, [method multimesh_set_bones_per_instance] set to [code]bone_count[/code] and at least [code]bone_count[/code] records per instance. Its AABB, unless a custom one is set, is every instance's placement of the bake's bounds.
+				[param previous_placements] holds 12 floats for each instance, the rows of the placement it comes from: it is drawn on its way from there, as far as [method multimesh_set_animated_instances_fraction] says. One with a zero axis is ignored: that instance jumps. If empty, no instance is blended.
+			</description>
+		</method>
+		<method name="multimesh_set_animated_instances_fraction">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="fraction" type="float" />
+			<description>
+				Sets how far the animated instances are between their previous placements ([code]0[/code]) and their current ones ([code]1[/code], the default). See [method multimesh_set_animated_instances].
 			</description>
 		</method>
 		<method name="multimesh_set_animation_speed">
@@ -3389,6 +3414,18 @@
 			<param index="1" name="aabb" type="AABB" />
 			<description>
 				Sets the custom AABB for this MultiMesh resource.
+			</description>
+		</method>
+		<method name="multimesh_set_impostor">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<param index="1" name="cards" type="RID" />
+			<param index="2" name="clip_poses" type="PackedInt32Array" />
+			<param index="3" name="pixels" type="float" />
+			<param index="4" name="height" type="float" />
+			<param index="5" name="fade" type="bool" />
+			<description>
+				Draws the far instances of a MultiMesh with a baked animation ([method multimesh_set_baked_animation]) as the instances of another MultiMesh, [param cards]. An instance, [param height] meters tall in the mesh's space, has to cover fewer than [param pixels] pixels; negative takes [member ProjectSettings.rendering/mesh_lod/lod_change/crowd_impostor_pixels]. [param cards] needs [constant MULTIMESH_TRANSFORM_3D] with colors and custom data, room for an instance per animated instance, and the mesh of a card. The server writes its instances every frame: placement, color, and in the custom data's [code]x[/code] the pose to show and in its [code]y[/code] how far the card has faded in. [param clip_poses] holds, per clip, the number of its first pose and how many it has. With [param fade], the two are dithered into each other over a tenth of the distance. An empty [param cards] turns it off. See [AnimatedImpostor] and [member MultiMesh.impostor].
 			</description>
 		</method>
 		<method name="multimesh_set_mesh">
@@ -6002,7 +6039,11 @@
 			Use Snapdragon Game Super Resolution 1 upscaling for the viewport's 3D buffer: one fragment pass with edge-adaptive sharpening, suited to tile-based mobile GPUs. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using GSR. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] disables scaling.
 			[b]Note:[/b] Only supported by the Forward+ and Mobile renderers. With [member ProjectSettings.rendering/scaling_3d/dynamic_resolution] on the Mobile renderer, the render size moves under GSR every frame.
 		</constant>
-		<constant name="VIEWPORT_SCALING_3D_MODE_MAX" value="8" enum="ViewportScaling3DMode">
+		<constant name="VIEWPORT_SCALING_3D_MODE_GSR2" value="8" enum="ViewportScaling3DMode">
+			Use Snapdragon Game Super Resolution 2 upscaling for the viewport's 3D buffer: a temporal upscaler in two draws over the screen, suited to tile-based mobile GPUs. It gathers the detail of several frames, so thin geometry crawls and flickers less than under the spatial upscalers. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using GSR 2. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use GSR 2 at native resolution as a TAA solution. MSAA is not used with it.
+			[b]Note:[/b] Only supported by the Mobile renderer. Forward+ uses FSR 2 in its place, and the Mobile renderer uses GSR 2 in place of FSR 2.
+		</constant>
+		<constant name="VIEWPORT_SCALING_3D_MODE_MAX" value="9" enum="ViewportScaling3DMode">
 			Represents the size of the [enum ViewportScaling3DMode] enum.
 		</constant>
 		<constant name="VIEWPORT_UPDATE_DISABLED" value="0" enum="ViewportUpdateMode">

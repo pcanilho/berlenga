@@ -477,6 +477,7 @@ enum ViewportScaling3DMode {
 	VIEWPORT_SCALING_3D_MODE_NEAREST,
 	VIEWPORT_SCALING_3D_MODE_DLSS,
 	VIEWPORT_SCALING_3D_MODE_GSR, // Snapdragon Game Super Resolution 1 (spatial, one fragment pass)
+	VIEWPORT_SCALING_3D_MODE_GSR2, // Snapdragon Game Super Resolution 2 (temporal, two fragment passes; Mobile)
 	VIEWPORT_SCALING_3D_MODE_MAX,
 	VIEWPORT_SCALING_3D_MODE_OFF = 255, // for internal use only
 };
@@ -491,7 +492,7 @@ enum ViewportScaling3DType {
 inline ViewportScaling3DType scaling_3d_mode_type(ViewportScaling3DMode p_mode) {
 	if (p_mode == VIEWPORT_SCALING_3D_MODE_NEAREST || p_mode == VIEWPORT_SCALING_3D_MODE_BILINEAR || p_mode == VIEWPORT_SCALING_3D_MODE_FSR || p_mode == VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL || p_mode == VIEWPORT_SCALING_3D_MODE_GSR) {
 		return VIEWPORT_SCALING_3D_TYPE_SPATIAL;
-	} else if (p_mode == VIEWPORT_SCALING_3D_MODE_FSR2 || p_mode == VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || p_mode == VIEWPORT_SCALING_3D_MODE_DLSS) {
+	} else if (p_mode == VIEWPORT_SCALING_3D_MODE_FSR2 || p_mode == VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || p_mode == VIEWPORT_SCALING_3D_MODE_DLSS || p_mode == VIEWPORT_SCALING_3D_MODE_GSR2) {
 		return VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
 	}
 	return VIEWPORT_SCALING_3D_TYPE_NONE;

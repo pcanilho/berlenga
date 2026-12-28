@@ -75,6 +75,10 @@ void sky() {
 	COLOR = vec3(0.8 * step(0.0, dot(d.xy, vec2(-0.41, 0.91)) + 0.01));
 }
 )";
+
+String BootSplash::get_intro_sky_code() {
+	return INTRO_SKY_SHADER;
+}
 #endif
 
 void BootSplash::setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::SplashStretchMode p_stretch_mode, bool p_use_filter, bool p_default_image, uint64_t p_minimum_display_msec) {

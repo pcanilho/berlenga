@@ -218,11 +218,17 @@ public:
 	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) {} // GPU-driven cull only (RD)
 	// Baked bone animation for crowds (docs/ideas/mobile-animated-crowds.md): RenderingDevice renderers only.
 	virtual void multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) {}
-	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) {}
+	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances, const Vector<float> &p_previous_placements) {}
+	virtual void multimesh_set_animated_instances_fraction(RID p_multimesh, float p_fraction) {}
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) {}
 	virtual double multimesh_get_animation_time(RID p_multimesh) const { return 0.0; }
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) {}
 	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const { return 0; }
+	// The cards its far figures are drawn as (RenderingServer.multimesh_set_impostor()), RID() for none, and per clip of its
+	// animation the first pose the cards hold of it and how many.
+	virtual void multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) {}
+	virtual RID multimesh_get_animation_cards(RID p_multimesh) const { return RID(); } // Those it took, while they exist.
+	virtual float multimesh_get_animation_scale(RID p_multimesh) const { return 1.0f; } // Of its largest figure.
 	const HashSet<RID> &get_animated_multimeshes() const { return animated_multimeshes; }
 	// Where the MultiMesh is drawn this frame, and the pixels a figure's pose may lag by: before the poses are written.
 	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) {}

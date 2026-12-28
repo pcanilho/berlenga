@@ -96,7 +96,7 @@ void main() {
 #define SHADER_IN_RT_CAGE false
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..4 go to the attachments.
 #ifdef MODE_RENDER_MATERIAL
-#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#define SHADER_IN_BAKE_PASS sc_bake_pass()
 #else
 #define SHADER_IN_BAKE_PASS false
 #endif
@@ -104,6 +104,11 @@ void main() {
 // its colour work there.
 #if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RENDER_VOXEL_GI) && !defined(MODE_RT_CAPTURE)
 #define SHADER_IN_DEPTH_ONLY_PASS true
+#if !defined(ALPHA_SCISSOR_USED) && !defined(ALPHA_HASH_USED) && !defined(ALPHA_ANTIALIASING_EDGE_USED) && !defined(USE_OPAQUE_PREPASS) && !defined(ENABLE_CLIP_ALPHA) && !defined(MOTION_VECTORS)
+// Nothing reads what the material's fragment() leaves behind, so the shader compiler ends it after the last statement that
+// may discard or write DEPTH (shader_compiler.cpp).
+#define MATERIAL_ONLY_CUTS
+#endif
 #else
 #define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
@@ -744,6 +749,7 @@ float gas_light_transmittance(vec3 p_vertex, vec3 p_light, float p_radius) {
 	return 1.0;
 }
 
+#include "../smoke_shadow_lamps_inc.glsl"
 #include "../scene_forward_lights_inc.glsl"
 
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
@@ -930,10 +936,10 @@ vec3 gas_glow(vec3 p_vertex, vec3 p_normal, uint p_directional_count, vec3 p_amb
 	return p_ambient;
 }
 
-// The prepass already cut this surface's pixels (sc_color_after_prepass()): colour passes only, and not where the
-// alpha also feeds alpha-to-coverage edges.
+// The prepass already cut this surface's pixels (sc_color_after_prepass()): colour passes, and normals drawn over a
+// finished depth. Not where the alpha also feeds alpha-to-coverage edges.
 bool prepass_cut_done() {
-#if defined(MODE_RENDER_DEPTH) || defined(ALPHA_ANTIALIASING_EDGE_USED)
+#if (defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS)) || defined(ALPHA_ANTIALIASING_EDGE_USED)
 	return false;
 #else
 	return sc_color_after_prepass();
@@ -3115,9 +3121,9 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_RENDER_MATERIAL
 
 #ifndef DEPTH_USED
-	gl_FragDepth = bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS) ? bake_margin_depth(gl_FragCoord.z, projection_matrix) : gl_FragCoord.z;
+	gl_FragDepth = sc_bake_pass() ? bake_margin_depth(gl_FragCoord.z, projection_matrix) : gl_FragCoord.z;
 #endif
-	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
+	if (sc_bake_pass()) {
 		albedo_output_buffer = bake_output0;
 		normal_output_buffer = bake_output1;
 		orm_output_buffer = bake_output2;
@@ -3289,6 +3295,12 @@ void fragment_shader(in SceneData scene_data) {
 #define PEEL_REUSES_SHADING
 #endif
 void main() {
+#ifdef SHADER_SALT
+	// Never true. BERLENGA_SHADER_SALT makes every pipeline new to the driver's cache this way.
+	if (gl_FragCoord.x < -SHADER_SALT) {
+		discard;
+	}
+#endif
 #ifdef SHADOW_VIEWS_USED
 	fs_frag_coord = gl_FragCoord;
 	if (sc_shadow_views()) {

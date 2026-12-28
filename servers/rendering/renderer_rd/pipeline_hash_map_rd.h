@@ -32,6 +32,7 @@
 
 #include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
+#include "core/os/os.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rb_map.h"
@@ -51,6 +52,13 @@ class PipelineHashMapRD {
 private:
 	void _compile_task(Key p_key) {
 		if (!clearing.is_set()) {
+			{
+				MutexLock local_lock(local_mutex);
+				CompilationTimes *times = compilation_times.getptr(p_key.hash());
+				if (times != nullptr) {
+					times->begun_usec = OS::get_singleton()->get_ticks_usec();
+				}
+			}
 			(creation_object->*creation_function)(p_key);
 		}
 		pipeline_hash_map_rd_compilations_in_flight.decrement();
@@ -65,6 +73,11 @@ private:
 	LocalVector<Pair<uint32_t, RID>> compiled_queue;
 	Mutex compiled_queue_mutex;
 	RBMap<uint32_t, Key> compilation_set; // every pipeline asked for, with its key
+	struct CompilationTimes {
+		uint64_t asked_usec = 0;
+		uint64_t begun_usec = 0; // 0: still queued.
+	};
+	HashMap<uint32_t, CompilationTimes> compilation_times; // and when
 	struct CompilationTask {
 		WorkerThreadPool::TaskID id = WorkerThreadPool::INVALID_TASK_ID;
 		Key key;
@@ -134,6 +147,7 @@ public:
 
 		// Record the pipeline as submitted, a task can't be started for it again.
 		compilation_set.insert(p_key_hash, p_key);
+		compilation_times.insert(p_key_hash, { OS::get_singleton()->get_ticks_usec(), 0 });
 
 		if (compilations_mutex != nullptr) {
 			MutexLock compilations_lock(*compilations_mutex);
@@ -174,6 +188,14 @@ public:
 	bool was_compilation_submitted(uint32_t p_key_hash) {
 		MutexLock local_lock(local_mutex);
 		return compilation_set.has(p_key_hash);
+	}
+
+	// When that was, and when the compilation itself began (0: not yet), in microseconds since the engine's start.
+	void get_compilation_times(uint32_t p_key_hash, uint64_t &r_asked_usec, uint64_t &r_begun_usec) {
+		MutexLock local_lock(local_mutex);
+		const CompilationTimes *times = compilation_times.getptr(p_key_hash);
+		r_asked_usec = times ? times->asked_usec : 0;
+		r_begun_usec = times ? times->begun_usec : 0;
 	}
 
 	void wait_for_pipeline(uint32_t p_key_hash) {
@@ -302,6 +324,7 @@ public:
 
 		hash_map.clear();
 		compilation_set.clear();
+		compilation_times.clear();
 		MutexLock local_lock(local_mutex);
 		compilation_tasks.clear(); // the dropped ones: their tasks are over
 	}

@@ -333,6 +333,13 @@ void LightStorage::light_set_distance_fade(RID p_light, bool p_enabled, float p_
 	light->distance_fade_length = p_length;
 }
 
+void LightStorage::light_set_smoke_shadow(RID p_light, bool p_enabled) {
+	Light *light = light_owner.get_or_null(p_light);
+	ERR_FAIL_NULL(light);
+
+	light->smoke_shadow = p_enabled;
+}
+
 void LightStorage::light_set_reverse_cull_face_mode(RID p_light, bool p_enabled) {
 	Light *light = light_owner.get_or_null(p_light);
 	ERR_FAIL_NULL(light);
@@ -510,6 +517,21 @@ RID LightStorage::directional_smoke_shadow_get_texture(int p_index) {
 		smoke_shadow_empty = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 	}
 	return smoke_shadow_empty;
+}
+
+void LightStorage::lamp_smoke_shadows_set(RID p_texture, const LampSmokeShadow *p_lamps) {
+	lamp_smoke_shadows.texture = p_texture;
+	for (uint32_t i = 0; i < MAX_LAMP_SMOKE_SHADOWS; i++) {
+		lamp_smoke_shadows.lamps[i] = p_texture.is_valid() && p_lamps ? p_lamps[i] : LampSmokeShadow();
+	}
+	lamp_smoke_shadows.frame = RSG::rasterizer->get_frame_number();
+}
+
+RID LightStorage::lamp_smoke_shadows_get_texture() {
+	if (lamp_smoke_shadows.texture.is_valid() && RD::get_singleton()->texture_is_valid(lamp_smoke_shadows.texture)) {
+		return lamp_smoke_shadows.texture;
+	}
+	return RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 }
 
 void LightStorage::light_directional_set_projector_rect(RID p_light, const Rect2 &p_rect) {
@@ -1495,6 +1517,31 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				light_data.color[0] /= surface_area;
 				light_data.color[1] /= surface_area;
 				light_data.color[2] /= surface_area;
+			}
+		} else {
+			// Omni and spot lights have no area: these carry their smoke shadow (smoke_shadow_lamps_inc.glsl).
+			for (int j = 0; j < 3; j++) {
+				light_data.area_width[j] = 0.0f;
+				light_data.area_height[j] = 0.0f;
+			}
+			if (lamp_smoke_shadows.texture.is_valid() && lamp_smoke_shadows.frame == RSG::rasterizer->get_frame_number()) {
+				for (uint32_t j = 0; j < MAX_LAMP_SMOKE_SHADOWS; j++) {
+					const LampSmokeShadow &lamp = lamp_smoke_shadows.lamps[j];
+					if (lamp.light_instance != light_instance->self || lamp.fade <= 0.0f) {
+						continue;
+					}
+					Quaternion view_to_lamp = (lamp.world_to_lamp * p_camera_transform.basis.orthonormalized()).get_rotation_quaternion();
+					if (view_to_lamp.w < 0.0) {
+						view_to_lamp = -view_to_lamp; // The same rotation; the shader takes w as the positive root.
+					}
+					light_data.area_width[0] = view_to_lamp.x;
+					light_data.area_width[1] = view_to_lamp.y;
+					light_data.area_width[2] = view_to_lamp.z;
+					light_data.area_height[0] = lamp.cone_scale;
+					light_data.area_height[1] = float(j + 1);
+					light_data.area_height[2] = lamp.fade;
+					break;
+				}
 			}
 		}
 		light_data.mask = light->cull_mask;

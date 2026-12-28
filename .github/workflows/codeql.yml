@@ -16,14 +16,28 @@ on:
 
 permissions: {}
 
-# A full scan takes about two hours, longer than the gap between pushes to main, so a running
-# scan is never cancelled. A new push waits behind it; only the newest waiting run is kept.
+# A scan takes hours, longer than the gap between pushes to main, so a running scan is never
+# cancelled. A new push waits behind it; only the newest waiting run is kept.
 concurrency:
-  group: codeql
+  group: codeql-${{ github.ref }}
   cancel-in-progress: false
 
+# The source is scanned in parts, each on its own machine: the queries that follow data through the
+# program share one step that took over four hours on all of it, and GitHub stops a job at six. A flow
+# from one part into another is followed only as far as the headers they share.
 jobs:
   analyze:
+    name: analyze (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: engine
+            paths: "[core, drivers, main, platform, scene, servers]"
+          - part: editor
+            paths: "[editor]"
+          - part: modules
+            paths: "[modules, docs, examples, misc, tools]"
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -41,6 +55,7 @@ jobs:
           languages: c-cpp
           build-mode: none
           config: |
+            paths: ${{ matrix.paths }}
             paths-ignore:
               - thirdparty
               - tests
@@ -49,4 +64,4 @@ jobs:
       - name: Analyze
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
-          category: "/language:c-cpp"
+          category: "/language:c-cpp/${{ matrix.part }}"

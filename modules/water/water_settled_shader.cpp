@@ -20,6 +20,8 @@
 
 #include "core/string/string_builder.h"
 
+#include <cmath>
+
 namespace {
 
 // A float as the shader language reads it: always with a point, and exact.
@@ -35,6 +37,37 @@ bool write_float(float p_value, String &r_text) {
 	}
 	r_text += t;
 	return true;
+}
+
+// A number that someone typed, or a switch: exact in four digits. One computed or measured has more, and its last ones
+// differ between runs, maths libraries and GPUs.
+bool is_plain(float p_value) {
+	if (p_value == 0.0f || !Math::is_finite(p_value)) {
+		return true;
+	}
+	const double unit = Math::pow(10.0, Math::floor(std::log10(Math::abs(double(p_value)))) - 3.0);
+	return float(Math::round(double(p_value) / unit) * unit) == p_value;
+}
+
+bool is_plain(const Variant &p_value) {
+	switch (p_value.get_type()) {
+		case Variant::FLOAT:
+			return is_plain(float(p_value));
+		case Variant::VECTOR2: {
+			const Vector2 a = p_value;
+			return is_plain(a.x) && is_plain(a.y);
+		}
+		case Variant::VECTOR3: {
+			const Vector3 a = p_value;
+			return is_plain(a.x) && is_plain(a.y) && is_plain(a.z);
+		}
+		case Variant::VECTOR4: {
+			const Vector4 a = p_value;
+			return is_plain(a.x) && is_plain(a.y) && is_plain(a.z) && is_plain(a.w);
+		}
+		default:
+			return true;
+	}
 }
 
 // A value as a constant of the shader's type; empty = not one this knows how to write.
@@ -101,6 +134,12 @@ void WaterSettledShader::clear() {
 }
 
 void WaterSettledShader::read(const String &p_source) {
+	HashSet<StringName> changing;
+	for (const Uniform &u : uniforms) {
+		if (u.changes) {
+			changing.insert(u.name);
+		}
+	}
 	clear();
 	source = p_source;
 	static const char *types[] = { "bool", "int", "float", "vec2", "vec3", "vec4" };
@@ -137,9 +176,27 @@ void WaterSettledShader::read(const String &p_source) {
 				u.fallback = equals < 0 ? String() : declared.substr(equals + 1).strip_edges();
 				u.from = from;
 				u.to = end + 1;
+				u.changes = changing.has(u.name);
 				uniforms.push_back(u);
 				break;
 			}
+		}
+	}
+}
+
+void WaterSettledShader::leave_open(const StringName &p_name, bool p_for_good) {
+	for (Uniform &u : uniforms) {
+		if (u.name == p_name) {
+			(p_for_good ? u.changes : u.late) = true;
+			return;
+		}
+	}
+}
+
+void WaterSettledShader::leave_open_group(const String &p_prefix) {
+	for (Uniform &u : uniforms) {
+		if (String(u.name).begins_with(p_prefix)) {
+			u.changes = true;
 		}
 	}
 }
@@ -153,21 +210,27 @@ bool WaterSettledShader::look(const Ref<ShaderMaterial> &p_material, bool p_firs
 		const Variant now = p_material->get_shader_parameter(u.name);
 		if (now != u.seen) {
 			u.seen = now;
-			if (!p_first) {
-				u.changes = true;
-				changed = true;
+			if (p_first) {
+				continue;
 			}
+			if (u.late && !u.arrived && !u.constant) {
+				u.arrived = true; // the value it waited for
+				continue;
+			}
+			u.changes = true;
+			changed = changed || u.constant;
 		}
 	}
 	return changed;
 }
 
-String WaterSettledShader::make() {
+String WaterSettledShader::make(bool p_draft) {
 	StringBuilder s;
 	int at = 0;
 	constants = 0;
-	for (const Uniform &u : uniforms) {
-		if (u.changes) {
+	for (Uniform &u : uniforms) {
+		u.constant = false;
+		if (u.changes || (p_draft && u.late) || !is_plain(u.seen)) {
 			continue;
 		}
 		String value;
@@ -184,6 +247,7 @@ String WaterSettledShader::make() {
 		s += source.substr(at, u.from - at);
 		s += "const " + u.type + " " + String(u.name) + " = " + value + ";";
 		at = u.to;
+		u.constant = true;
 		constants++;
 	}
 	s += source.substr(at);

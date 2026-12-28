@@ -221,6 +221,23 @@ float sky_far_panorama_depth(vec3 p_dir) {
 	return texelFetch(sampler2D(far_panorama_depth, SAMPLER_NEAREST_CLAMP), texel, 0).r;
 }
 
+// QUARTER_RES_TABLE: the quarter resolution pass is a table of directions the sky shader lays out itself (sky.cpp,
+// rendering/environment/sky/mobile/quarter_res_table), kept as the shader wrote it: no exposure, no luminance multiplier.
+#if defined(SKY_QUARTER_RES_TABLE) && defined(USES_QUARTER_RES_TABLE) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
+#define QUARTER_RES_IS_TABLE
+#define QUARTER_RES_TABLE_SIZE SKY_QUARTER_RES_TABLE
+#else
+#define QUARTER_RES_TABLE_SIZE vec2(0.0)
+#endif
+
+vec4 sky_quarter_res_table(vec2 p_uv) {
+#ifdef QUARTER_RES_IS_TABLE
+	return textureLod(sampler2D(quarter_res, SAMPLER_LINEAR_REPEAT), p_uv, 0.0);
+#else
+	return vec4(0.0);
+#endif
+}
+
 // REPROJECTION_SEGMENT and REPROJECTION_SEGMENTS: a compute pass may march each ray with several invocations, each
 // over its own stretch, composited front to back (sky.cpp, SKY_SEGMENTED). Raster passes march the whole ray.
 #ifndef SKY_SEGMENT_COUNT
@@ -317,7 +334,7 @@ void sky_finish(vec3 color, float alpha, float reprojection_depth, vec3 cube_nor
 #if defined(USE_HALF_RES_PASS) && !defined(USE_CUBEMAP_PASS) && !defined(USE_MULTIVIEW)
 	frag_reprojection_depth = reprojection_depth;
 #endif
-#ifdef USE_PANORAMA_PASS
+#if defined(USE_PANORAMA_PASS) || (defined(USE_QUARTER_RES_PASS) && defined(QUARTER_RES_IS_TABLE))
 	return; // kept as the shader wrote it (no exposure, no fog): the passes that read it apply their own
 #endif
 
@@ -501,7 +518,7 @@ void main() {
 #endif // USE_MULTIVIEW
 #endif // USES_HALF_RES_COLOR
 
-#ifdef USES_QUARTER_RES_COLOR
+#if defined(USES_QUARTER_RES_COLOR) && !defined(QUARTER_RES_IS_TABLE)
 #ifdef USE_MULTIVIEW
 	quarter_res_color = textureLod(sampler2DArray(quarter_res, SAMPLER_LINEAR_CLAMP), vec3(uv, ViewIndex), 0.0);
 #else

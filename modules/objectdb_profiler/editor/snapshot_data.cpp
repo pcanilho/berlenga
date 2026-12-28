@@ -37,6 +37,8 @@
 #include "core/object/script_language.h"
 #include "scene/debugger/scene_debugger_object.h"
 
+#include "modules/modules_enabled.gen.h" // For GDScript.
+
 #if defined(MODULE_GDSCRIPT_ENABLED) && defined(DEBUG_ENABLED)
 #include "modules/gdscript/gdscript.h"
 #endif

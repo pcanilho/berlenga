@@ -133,6 +133,7 @@ public:
 	virtual bool supports_cached_shadows() const override { return RD::get_singleton()->has_feature(RD::SUPPORTS_PARTIAL_DEPTH_COPIES); }
 	virtual bool supports_kept_cascade_movers() const override { return true; }
 	virtual bool supports_multimesh_record_ranges(uint32_t p_view_count = 1) const override;
+	virtual bool is_vrs_supported() const override { return RendererSceneRenderRD::is_vrs_supported() && !RD::get_singleton()->vrs_needs_subsampled_images(); } // Draws into ordinary images only.
 	virtual bool shadow_receiver_masks_used(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual void set_shadow_record_eye(const Vector3 &p_eye) override { mm_cull.shadow_record_eye = p_eye; }
 
@@ -253,6 +254,7 @@ protected:
 	uint64_t lightmap_texture_array_version = 0xFFFFFFFF;
 
 	RID volume_shadow_texture_bound; // the volume shadow texture render_base_uniform_set holds
+	RID lamp_smoke_shadows_bound;
 	RID smoke_shadow_bound[2]; // the smoke shadow textures render_base_uniform_set holds
 	RID gas_glow_texture_bound; // the gas glow texture render_base_uniform_set holds
 	// The clouds' sky visibility (the weather_cloud_sky_map and weather_cloud_sky_rect shader globals, set 0 bindings
@@ -307,7 +309,8 @@ protected:
 		int phase = 0; // 1 or 2 while the camera's prepass records, else 0.
 		RID prev_texture; // Last frame's pyramid, bound for phase 1 (the same texture, rebuilt for phase 2).
 		RID recheck_list; // uvec2 (instance offset, meshlet) per skipped meshlet.
-		RID recheck_args; // 4 words per draw: mesh task group counts x, y, z, then the listed meshlet count.
+		RID recheck_args; // 4 words per draw: mesh task group counts x, y, z, then the listed meshlet count. One more record: page clusters tested and hidden (count_pages).
+		bool count_pages = false; // This frame's colour pass counts them, for the benches' PERF_FEATURES line.
 		uint32_t list_capacity = 0;
 		uint32_t slot_capacity = 0;
 		uint32_t list_used = 0;
@@ -379,6 +382,9 @@ protected:
 		// write depth in the opaque pass.
 		bool depth_first_only = false;
 		bool own_depth = false;
+		// The camera's normals and roughness after its depth: the pass tests that depth for equality and writes none, so a
+		// material runs only for the pixels that show (rendering/forward_clustered/normals_after_depth).
+		bool after_depth = false;
 		bool use_directional_soft_shadow = false;
 		SceneShaderForwardClustered::ShaderSpecialization base_specialization = {};
 		bool use_material_feedback = false;
@@ -473,6 +479,7 @@ protected:
 		// Those of MultiMeshes whose vertex() moves them write their motion vectors in the opaque colour pass instead
 		// (rendering/gpu_driven/color_pass_motion_vectors, step 3i), once the prepass has told which records show.
 		bool color_motion = false;
+		uint32_t paged_surfaces = 0; // The camera's opaque list: drawn from streamed pages.
 		uint32_t cutout_surfaces = 0; // The camera's opaque list: their shader cuts pixels out.
 		uint32_t cutout_surfaces_tested = 0; // Of those, tested in the colour pass whatever the prepass did: soft edges (prepass_cut_done()).
 		uint32_t motion_surfaces[2] = {}; // Written by the prepass, by the colour pass.
@@ -1170,6 +1177,9 @@ protected:
 	virtual bool _shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) override;
 	void _mesh_generate_surface_pipelines(RID p_mesh, uint32_t p_surface, SceneShaderForwardClustered::ShaderData *p_shader, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
 	void _update_dirty_geometry_instances();
+	bool dirty_geometry_instances_updated = false; // A scene was drawn since the last frame's geometry_instances_prepare().
+	LocalVector<UndrawnView> undrawn_views;
+	void _require_pipelines_of_undrawn_view(const UndrawnView &p_view);
 	void _update_dirty_geometry_surfaces(); // Its first half: the surfaces, without compiling their pipelines.
 	void _update_dirty_geometry_pipelines();
 
@@ -1179,6 +1189,7 @@ protected:
 		bool normal_texture_used = false;
 		bool depth_texture_used = false;
 		bool sss_used = false;
+		bool multimesh_worth_culling = false;
 	} global_surface_data;
 
 	/* Render List */
@@ -1611,6 +1622,8 @@ protected:
 		bool perf_reculled = false; // and their colour pass culled them again
 		bool perf_counted = false; // the jobs below are of the render the counters stand for (perf_render_counted())
 		bool visible_filter_jobs = false; // some job takes the filter this frame (the prepass then writes IDs)
+		bool normals_reculled = false; // the lists were culled for the normals drawn after the depth (normals_after_depth)
+		bool perf_tally = false; // this frame's prepass counts are read back, and what the marks take off them
 		bool marks_written = false; // this frame's marks exist (the prepass wrote IDs and MODE_MARK ran)
 		LocalVector<uint8_t> job_visible_ok;
 		LocalVector<uint8_t> job_resolved; // The camera's opaque jobs: 1, the visibility resolve shades a surface it draws, 2: one is drawn again.
@@ -1775,6 +1788,7 @@ protected:
 	static bool _mm_cull_stats_enabled();
 	void _mm_cull_begin(const RenderDataRD *p_render_data, bool p_scene = true);
 	void _mm_cull_perf_features();
+	static void _mesh_hiz_counts_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_prepass_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_tally_read(const Vector<uint8_t> &p_data);
 	static void _mm_cull_parts_read(const Vector<uint8_t> &p_data);
@@ -1865,7 +1879,7 @@ protected:
 	uint32_t _mm_cluster_element(GeometryInstanceSurfaceDataCache *p_surface, uint32_t p_lod_index, uint32_t p_instance_job, uint32_t p_bands, uint32_t p_band_levels, uint32_t &r_cluster_bands);
 	// The cluster jobs of one run from p_from on: _mm_cluster_prepare() (before the compute list) picks them and uploads
 	// the batch's table; _mm_cluster_dispatch() records them in p_list.
-	void _mm_cluster_prepare(uint32_t p_from, bool p_occlusion, uint32_t p_run, MultiMeshCull::ClusterRun &r_run);
+	void _mm_cluster_prepare(uint32_t p_from, bool p_occlusion, uint32_t p_run, MultiMeshCull::ClusterRun &r_run, bool p_opaque_only = false);
 	void _mm_cluster_dispatch(RD::ComputeListID p_list, const MultiMeshCull::ClusterRun &p_jobs, RID p_occlusion_set, uint32_t p_run);
 	static float _lod_drop_scale(const GeometryInstanceForwardClustered *p_instance);
 	static bool _mm_cull_worth_job(const GeometryInstanceForwardClustered *p_instance, uint32_t p_index_count);
@@ -1874,7 +1888,7 @@ protected:
 	void _mm_cull_dispatch(bool p_shadows = false);
 	// After the depth prepass, before the motion pass: builds the pyramid (when p_depth is valid) and runs the
 	// occlusion jobs. Without a pyramid they cull by the view alone, so their draws always get their instances.
-	void _mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth);
+	void _mm_cull_dispatch_occlusion(const RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, bool p_have_depth, bool p_before_normals = false);
 	// Builds the prepass's depth pyramid once per frame (when the occlusion_culling setting is on, a single view and
 	// a resolved prepass depth exist) and fills mm_cull.depth_pyramid and the occlusion UBO. Returns the pyramid, or
 	// an invalid RID (the UBO then says disabled).
@@ -2227,6 +2241,7 @@ protected:
 	};
 
 	Scale3DMode _resolve_scale_3d_mode(Ref<RenderSceneBuffersRD> p_render_buffers) const;
+	Scale3DMode _resolve_scale_3d_mode(RSE::ViewportScaling3DMode p_mode) const;
 	void _render_3d_upscaling(const RenderDataRD *p_render_data, Scale3DMode p_scale_type, bool p_using_taa, double p_time_step, const DLSSRRGuideBuffers &p_dlss_rr);
 	virtual void _free_rt_viewport_state(RenderSceneBuffersRD *p_render_buffers);
 	// Compiles pipelines a subclass draws the surface with, after the surface cache's own were queued.
@@ -2271,6 +2286,8 @@ public:
 
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) override;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) override;
+	virtual void set_undrawn_views(const LocalVector<UndrawnView> &p_views) override { undrawn_views = p_views; }
+	virtual void geometry_instances_prepare(bool p_undrawn_only) override;
 
 	virtual uint32_t geometry_instance_get_pair_mask() override;
 	virtual bool geometry_instance_supports_assembly_parts() const override { return true; }

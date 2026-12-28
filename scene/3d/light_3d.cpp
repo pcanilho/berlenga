@@ -151,6 +151,15 @@ bool Light3D::get_shadow_reverse_cull_face() const {
 	return reverse_cull;
 }
 
+void Light3D::set_smoke_shadow_enabled(bool p_enable) {
+	smoke_shadow = p_enable;
+	RS::get_singleton()->light_set_smoke_shadow(light, smoke_shadow);
+}
+
+bool Light3D::is_smoke_shadow_enabled() const {
+	return smoke_shadow;
+}
+
 void Light3D::set_shadow_caster_mask(uint32_t p_caster_mask) {
 	shadow_caster_mask = p_caster_mask;
 	RS::get_singleton()->light_set_shadow_caster_mask(light, shadow_caster_mask);
@@ -538,6 +547,9 @@ void Light3D::_validate_property(PropertyInfo &p_property) const {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	} else if (!GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/use_physical_light_units") && (p_property.name == "light_intensity_lumens" || p_property.name == "light_intensity_lux" || p_property.name == "light_temperature")) {
 		p_property.usage = PROPERTY_USAGE_NONE;
+	} else if (get_light_type() != RSE::LIGHT_OMNI && get_light_type() != RSE::LIGHT_SPOT && p_property.name == "smoke_shadow_enabled") {
+		// The sun's smoke shadow is a project setting of its own, and area lights have none.
+		p_property.usage = PROPERTY_USAGE_NONE;
 	} else if (get_light_type() == RSE::LIGHT_AREA && p_property.name == "light_projector") {
 		p_property.usage = PROPERTY_USAGE_NONE;
 	} else if ((p_property.name == "flicker_pattern" || p_property.name == "flicker_rate") && flicker_mode != FLICKER_PATTERN) {
@@ -582,6 +594,9 @@ void Light3D::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_shadow_reverse_cull_face", "enable"), &Light3D::set_shadow_reverse_cull_face);
 	ClassDB::bind_method(D_METHOD("get_shadow_reverse_cull_face"), &Light3D::get_shadow_reverse_cull_face);
+
+	ClassDB::bind_method(D_METHOD("set_smoke_shadow_enabled", "enable"), &Light3D::set_smoke_shadow_enabled);
+	ClassDB::bind_method(D_METHOD("is_smoke_shadow_enabled"), &Light3D::is_smoke_shadow_enabled);
 
 	ClassDB::bind_method(D_METHOD("set_shadow_caster_mask", "caster_mask"), &Light3D::set_shadow_caster_mask);
 	ClassDB::bind_method(D_METHOD("get_shadow_caster_mask"), &Light3D::get_shadow_caster_mask);
@@ -630,6 +645,9 @@ void Light3D::_bind_methods() {
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "light_specular", PROPERTY_HINT_RANGE, "0,16,0.001,or_greater"), "set_param", "get_param", PARAM_SPECULAR);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "light_bake_mode", PROPERTY_HINT_ENUM, "Disabled,Static,Dynamic"), "set_bake_mode", "get_bake_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "light_cull_mask", PROPERTY_HINT_LAYERS_3D_RENDER), "set_cull_mask", "get_cull_mask");
+
+	// Outside the Shadow group: it needs no shadow map.
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "smoke_shadow_enabled"), "set_smoke_shadow_enabled", "is_smoke_shadow_enabled");
 
 	ADD_GROUP("Shadow", "shadow_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shadow_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_shadow", "has_shadow");

@@ -67,6 +67,7 @@ private:
 	Vector<uint32_t> variant_to_group;
 	HashMap<int, LocalVector<int>> group_to_variant_map;
 	Vector<bool> group_enabled;
+	HashSet<int> groups_left_out_of_bakes;
 
 	Vector<RD::PipelineImmutableSampler> immutable_samplers;
 	Vector<uint64_t> dynamic_buffers;
@@ -89,6 +90,7 @@ private:
 		Vector<bool> group_loaded_from_cache;
 
 		Vector<Vector<uint8_t>> variant_data;
+		Vector<uint8_t> variant_recompiled; // The cache had it, but not in a form this device can use.
 		Vector<RID> variants;
 
 		bool valid;
@@ -168,6 +170,7 @@ private:
 	static inline Mutex shader_versions_embedded_set_mutex;
 
 	bool checked_by_provider = false;
+	bool compute_derivatives_needed = false;
 	// Every live ShaderRD, for the offline variant check (check_all_variants()).
 	static inline LocalVector<ShaderRD *> all_shaders;
 	static inline Mutex all_shaders_mutex;
@@ -216,7 +219,10 @@ private:
 		String line; // As this launch compiles it.
 		String export_line;
 	};
+	static inline LocalVector<String> device_defines;
 	static inline LocalVector<SettingDefine> setting_defines;
+	static inline String export_driver; // Empty: this launch's own.
+	static String _driver_define(const String &p_driver);
 	static String _setting_define_line(const SettingDefine &p_define, const Variant &p_value);
 	static String _for_export(const String &p_text);
 	String _build_group_sha256(int p_group, const String &p_general_defines) const;
@@ -290,6 +296,9 @@ public:
 	// Enable/disable groups for things that might be enabled at run time.
 	void enable_group(int p_group);
 	bool is_group_enabled(int p_group) const;
+	// Whether the shader baker takes a group that is enabled. An exported game may never ask for one this editor uses.
+	void set_group_baked(int p_group, bool p_baked);
+	bool is_group_baked(int p_group) const { return group_enabled[p_group] && !groups_left_out_of_bakes.has(p_group); }
 	int64_t get_group_count() const;
 	const LocalVector<int> &get_group_to_variants(int p_group) const;
 
@@ -332,17 +341,22 @@ public:
 	// A shader whose stage sources are only templates until its owner fills them in (the path tracer's raygen
 	// shader): the check leaves its raw variants to the owner's provider.
 	void set_checked_by_provider(bool p_enable) { checked_by_provider = p_enable; }
+	// Metal has no derivatives in compute shaders: the shader baker leaves such a shader out for it.
+	void set_needs_compute_derivatives(bool p_enable) { compute_derivatives_needed = p_enable; }
+	bool needs_compute_derivatives() const { return compute_derivatives_needed; }
 	static int check_all_variants(const String &p_dump_dir = String());
 
-	static Vector<RD::ShaderStageSPIRVData> compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, bool p_raster_set_layouts = false);
+	static Vector<RD::ShaderStageSPIRVData> compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, bool p_raster_set_layouts = false, const RenderingShaderContainerFormat *p_target_format = nullptr);
 	static PackedByteArray save_shader_cache_bytes(const LocalVector<int> &p_variants, const Vector<Vector<uint8_t>> &p_variant_data);
 
 	// A line of general defines that follows a project setting: p_define gives the define for a value, or nothing. The
 	// shader baker compiles with the values of the platform it exports to, which can differ from the editor's: phones have
 	// their own for some, and a project can override any.
 	static String setting_define(const String &p_setting, SettingDefineFunc p_define);
+	// A line of general defines for a GPU that lacks something nearly every target has. Baked shaders are made without it.
+	static String device_define(const String &p_define);
 	static Vector<String> get_define_settings();
-	static void set_export_settings(const HashMap<String, Variant> &p_values);
+	static void set_export_settings(const HashMap<String, Variant> &p_values, const String &p_driver);
 
 	// p_for_export: with the values given to set_export_settings(), as the exported project will ask for it.
 	Vector<String> version_build_variant_stage_sources(RID p_version, int p_variant, bool p_for_export = false);

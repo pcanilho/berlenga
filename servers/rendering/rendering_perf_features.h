@@ -109,6 +109,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_MOTION_IN_PREPASS, // Moving surfaces whose motion vectors the depth prepass writes, for every record it draws.
 	PERF_MOTION_IN_COLOR, // Those the colour pass writes them for, for the records that show.
 	PERF_PREPASS_WRITES, // The camera's depth prepass: 0 depth alone, 1 triangle IDs too, 2 normals, 3 both. Normals run whole materials.
+	PERF_NORMALS_AFTER_DEPTH, // 1: the normals were drawn over the finished depth, for the pixels that show; prepass_draws_material counts them.
 	PERF_RESOLVED_MULTIMESHES, // MultiMesh surfaces the visibility resolve shades.
 	PERF_RESOLVE_OFFERED, // Of these: the camera's MultiMesh surfaces, while visibility_resolve_multimesh is on.
 	PERF_RESOLVE_LEFT_SURFACE, // Those left to the forward draw, by reason (VisibilityResolve::LeftOut).
@@ -137,6 +138,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_WATER_BATCH_ASKED, // Of those, asked: the rest have no water in the batch's box.
 	PERF_SKY_COMPUTE, // 1 on the async queue, 2 on the main queue, 0 raster.
 	PERF_SKY_SPECIALIZED,
+	PERF_SKY_TABLE_TEXELS,
 	PERF_STOCHASTIC_FILTERING,
 	PERF_HEIGHT_FIELD_DRAWS, // Particle height fields (the rain's and the snow's shelter) drawn from the scene, over the run.
 	PERF_HEIGHT_FIELD_WHOLE, // Of those, with all that stands still in it, not only what moves over a kept layer.
@@ -186,6 +188,8 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_DRAWS_SPLIT, // Of those, drawn with both, each on its own pixels.
 	PERF_GROUND_SERVED_PERCENT, // Of the sampled ground pixels, those a baked page serves, on either renderer.
 	PERF_GROUND_PAGES_PERCENT, // Of the raster ground's sampled pixels, those drawn from a page and not by the full material.
+	PERF_GROUND_SHADERS, // Ground shaders written, over the run,
+	PERF_GROUND_SHADERS_TABLE, // and those whose noise reads the table (noise_from_table).
 	PERF_WATER_SKY_BAKES, // Pictures of the sky baked and read back for the water's mirror (one for all the water under it).
 	PERF_FAR_SHELL_TILES, // Tiles of the far plants' shell built (VegetationField3D).
 	PERF_FAR_SHELL_TILES_WORKER, // Of those, on a worker.
@@ -238,6 +242,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_PAGES_COARSER_PERCENT, // Those the page one level coarser serves meanwhile.
 	PERF_GROUND_PAGES_BAKED, // Ground pages baked, over the run,
 	PERF_GROUND_PAGE_BURSTS, // and the frames that could bake bake_budget of them and not steady_bake_budget.
+	PERF_GROUND_BAKE_GROUPS, // The groups those pages were baked in: up to four together, each group waiting for the one before.
 	PERF_BUFFER_READS, // Buffers (meshes, most of them) read back from the card in the middle of a frame, over the run.
 	PERF_BUFFER_READS_ASIDE, // Of those, copied on the transfer queue: the others waited for every frame in flight.
 	PERF_SHADER_VARIANTS_COMPILED, // Since the start: shader variants compiled from source, neither baked nor cached.
@@ -277,12 +282,27 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_EFFECT_MAPS_EMPTY, // and those with nothing on them, which the materials skip.
 	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
 	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
+	PERF_RT_MM_JOBS_KEPT, // Surfaces of resting MultiMesh copies whose record jobs stay on the GPU between frames,
+	PERF_RT_MM_JOBS_SENT, // and those sent this frame: all of them once one changes.
+	PERF_RT_MM_JOB_FRAMES_SENT, // Running total: the frames that sent them.
+	PERF_RT_CAGES_SEARCHED, // Running total: captured cages that were not where the last frame had them.
+	PERF_RT_CAGES_IN_PLACE, // Caged plants captured in last frame's order, found without a lookup (of rt_cages_captured).
+	PERF_ADDRESS_READS, // Buffers that lists read by address, named one by one to the frame graph last frame,
+	PERF_ADDRESS_READS_SETTLED, // and those of them it had nothing to order: no write for many frames.
 	PERF_RT_BLENDED_INSTANCES, // Instances with a blended surface in the last acceleration structure: 0 lets the path tracer leave their code out.
 	PERF_CULL_LEVEL_DRAWS, // Indirect draws of culled MultiMeshes that draw several levels of detail in a pass, one a level,
 	PERF_CULL_LEVEL_DRAWS_JOINED, // and those of them sent in one call with their MultiMesh's others.
 	PERF_RATE_TILES, // Tiles of the picture that adaptive shading rates (rendering/vrs/mode) chose a rate for.
 	PERF_RATE_TILES_COARSE, // Of those, shaded at less than one fragment a pixel, but for the surfaces that keep full rate.
 	PERF_RATE_SHADED_PERCENT, // Fragments a hundred pixels ask for at those rates. The three are 0 where the device has none.
+	PERF_OBJECT_MOTION_DRAWS, // Mobile, the last view upscaled so: draws of what moves by itself, for a temporal upscaler's motion vectors,
+	PERF_OBJECT_MOTION_LISTED, // and the opaque draws they were picked from.
+	PERF_TEMPORAL_UPSCALES, // Mobile: views a temporal upscaler (GSR 2, MetalFX) drew the output of, since the start.
+	// Streamed geometry the raster draws from its pages (rendering/streaming/raster_pages).
+	PERF_PAGED_SURFACES, // Of the camera's opaque list.
+	PERF_PAGE_CLUSTERS_HELD_BACK, // Clusters of those the prepass left to its second phase: hidden in the last frame.
+	PERF_PAGE_CLUSTERS_TESTED, // Clusters the colour pass tested against the depth pyramid,
+	PERF_PAGE_CLUSTERS_HIDDEN, // those of them it did not draw.
 	PERF_FEATURE_MAX,
 };
 
@@ -302,6 +322,7 @@ enum RenderingPerfReadback : uint32_t {
 	PERF_READBACK_RT_GI = 1024,
 	PERF_READBACK_MOTION = 2048, // As PLANTS: over every moving surface.
 	PERF_READBACK_RATES = 4096,
+	PERF_READBACK_PAGE_CLUSTERS = 8192,
 };
 inline std::atomic<uint32_t> rendering_perf_features_readback{ 0 };
 
@@ -437,6 +458,7 @@ inline Dictionary perf_features_get() {
 		"motion_in_prepass",
 		"motion_in_color",
 		"prepass_writes",
+		"normals_after_depth",
 		"resolved_multimeshes",
 		"resolve_offered",
 		"resolve_left_surface",
@@ -465,6 +487,7 @@ inline Dictionary perf_features_get() {
 		"water_batch_asked",
 		"sky_compute",
 		"sky_specialized",
+		"sky_table_texels",
 		"stochastic_filtering",
 		"height_field_draws",
 		"height_field_whole",
@@ -511,6 +534,8 @@ inline Dictionary perf_features_get() {
 		"ground_draws_split",
 		"ground_served_percent",
 		"ground_pages_percent",
+		"ground_shaders_total",
+		"ground_shaders_noise_table_total",
 		"water_sky_bakes",
 		"far_shell_tiles",
 		"far_shell_tiles_worker",
@@ -563,6 +588,7 @@ inline Dictionary perf_features_get() {
 		"ground_pages_coarser_percent",
 		"ground_pages_baked_total",
 		"ground_page_bursts_total",
+		"ground_bake_groups_total",
 		"buffer_reads",
 		"buffer_reads_aside",
 		"shader_variants_compiled",
@@ -602,18 +628,32 @@ inline Dictionary perf_features_get() {
 		"effect_maps_empty",
 		"rt_capture_draws",
 		"rt_capture_calls",
+		"rt_mm_jobs_kept",
+		"rt_mm_jobs_sent",
+		"rt_mm_job_frames_sent",
+		"rt_cages_searched",
+		"rt_cages_in_place",
+		"address_reads",
+		"address_reads_settled",
 		"rt_blended_instances",
 		"cull_level_draws",
 		"cull_level_draws_joined",
 		"rate_tiles",
 		"rate_tiles_coarse",
 		"rate_shaded_percent",
+		"object_motion_draws",
+		"object_motion_listed",
+		"temporal_upscales",
+		"paged_surfaces",
+		"page_clusters_held_back",
+		"page_clusters_tested",
+		"page_clusters_hidden",
 	};
 	static_assert(std_size(names) == PERF_FEATURE_MAX);
 	Dictionary counters;
 	for (uint32_t i = 0; i < PERF_FEATURE_MAX; i++) {
 		counters[names[i]] = rendering_perf_features[i].load(std::memory_order_relaxed);
 	}
-	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS | PERF_READBACK_RT_GI | PERF_READBACK_MOTION | PERF_READBACK_RATES, std::memory_order_relaxed);
+	rendering_perf_features_readback.store(PERF_READBACK_CULL | PERF_READBACK_RADIANCE | PERF_READBACK_PARTS | PERF_READBACK_PLANTS | PERF_READBACK_RT_MOVING | PERF_READBACK_CLUSTERS | PERF_READBACK_COMPUTE_RASTER | PERF_READBACK_LEAVES | PERF_READBACK_PREPASS | PERF_READBACK_SCREEN_READERS | PERF_READBACK_RT_GI | PERF_READBACK_MOTION | PERF_READBACK_RATES | PERF_READBACK_PAGE_CLUSTERS, std::memory_order_relaxed);
 	return counters;
 }

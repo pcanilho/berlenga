@@ -32,6 +32,10 @@
 
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
+#include "servers/rendering/renderer_rd/effects/gsr2.h"
+#ifdef METAL_ENABLED
+#include "servers/rendering/renderer_rd/effects/metal_fx.h"
+#endif
 #include "servers/rendering/renderer_rd/effects/screen_space_shadows.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/forward_mobile/cluster_compact_rd.h"
@@ -109,6 +113,24 @@ private:
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
 
 		RID get_motion_vectors_fb();
+		// What moves by itself, tested against the main pass's depth, for a temporal upscaler.
+		RID get_object_motion_fb();
+
+		// Temporal upscaling (docs/ideas/mobile-temporal-upscaling.md).
+		struct Upscaling {
+			uint64_t last_frame = UINT64_MAX; // upscaled
+			uint32_t still_frames = 0; // in a row with the camera at rest
+			Vector2 last_part; // Of the last motion texture, in UV, where something moved by itself in it; else 0.
+			bool history_copied = false; // The history has its own copy of the last output, which a pass then drew over.
+#ifdef METAL_MFXTEMPORAL_ENABLED
+			RendererRD::MFXTemporalContext *mfx_context = nullptr;
+			bool mfx_dynamic_content = false;
+#endif
+		} upscaling;
+#ifdef METAL_MFXTEMPORAL_ENABLED
+		// Returns true when the scaler is new, and has no history.
+		bool ensure_mfx_temporal(RendererRD::MFXTemporalEffect *p_effect, bool p_dynamic_content);
+#endif
 		// Split lighting: the light under skin (its strength in the alpha), tested against the main pass's depth.
 		RID get_sss_fb();
 		// The camera's depth prepass (screen-space ambient occlusion): the main pass's depth buffer, resolved into the
@@ -221,6 +243,7 @@ private:
 		bool use_material_feedback = false;
 		bool sss_split = false; // PASS_MODE_COLOR: surfaces with split lighting draw their reflections only
 		bool sss_diffuse = false; // only those surfaces, and the rest of their light
+		bool only_moving = false; // PASS_MODE_MOTION_VECTORS: what moves by itself, for one view's temporal upscaler
 		// Two-phase occlusion: MM_CULL_PHASE_ONE draws all but the records it left to phase two, MM_CULL_PHASE_TWO only
 		// those that show, MM_CULL_PHASE_ALL both (a pass after them; the same as one where the frame has one phase).
 		MultiMeshCullPhase cull_phase = MM_CULL_PHASE_ALL;
@@ -294,6 +317,21 @@ private:
 	void _sdfgi_prepare(RenderDataRD *p_render_data);
 	bool _volumetric_fog_wanted(const RenderDataRD *p_render_data) const;
 	void _update_vrs_before_opaque(const RenderDataRD *p_render_data, bool p_depth_prepass, const Size2i &p_written_size);
+
+	/* Temporal upscaling (docs/ideas/mobile-temporal-upscaling.md) */
+
+	RendererRD::GSR2 *gsr2 = nullptr;
+	void _ensure_gsr2();
+#ifdef METAL_MFXTEMPORAL_ENABLED
+	RendererRD::MFXTemporalEffect *mfx_temporal_effect = nullptr;
+#endif
+	// Whether the headset wants motion vectors of its own (XRInterface), in its own format.
+	static bool _headset_motion_vectors(Ref<RenderSceneBuffersRD> p_render_buffers);
+	static bool _upscales_temporally(Ref<RenderSceneBuffersRD> p_render_buffers);
+	uint32_t _mark_moving(RenderListType p_render_list); // Returns how many of its elements move by themselves.
+	// From the drawn part of the internal texture to RB_TEX_COLOR_UPSCALED.
+	void _upscale_temporally(const RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_reverse_cull, const SceneShaderForwardMobile::ShaderSpecialization &p_base_specialization);
+
 	const char *_dynamic_render_size_hold_reason(const RenderDataRD *p_render_data, bool p_depth_override);
 	void _volumetric_fog_prepare(RenderDataRD *p_render_data);
 	void _volumetric_fog_update(RenderDataRD *p_render_data);
@@ -312,6 +350,7 @@ private:
 	RID render_base_uniform_set;
 	RID volume_shadow_texture_bound; // the textures render_base_uniform_set holds (smoke_shadow_inc.glsl)
 	RID smoke_shadow_bound[2];
+	RID lamp_smoke_shadows_bound;
 	RID cloud_sky_texture_bound; // the clouds' sky map render_base_uniform_set holds
 
 	/* Light map */
@@ -570,7 +609,8 @@ private:
 			};
 			uint32_t value;
 		};
-		uint32_t cluster_job : 31; // 1 + the ClusterCompactRD job drawing it, 0: none.
+		uint32_t cluster_job : 30; // 1 + the ClusterCompactRD job drawing it, 0: none.
+		uint32_t moves : 1; // By itself, since the last frame (_mark_moving()).
 		uint32_t joined_levels : 1; // The culled draw's commands name their levels in the surface's joined index array.
 	};
 
@@ -613,6 +653,7 @@ protected:
 
 	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
+	void _ensure_screen_space_shadows();
 	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
 	bool _process_screen_space_shadows(RenderDataRD *p_render_data, RID p_thin_casters);
 	RID _take_thin_casters(RenderDataRD *p_render_data, bool p_mask);
@@ -757,6 +798,7 @@ protected:
 
 		uint64_t prev_transform_change_frame = UINT_MAX;
 		bool prev_transform_dirty = true;
+		bool transform_set = false; // Once: before, it has no place to have moved from.
 		Transform3D prev_transform;
 		// A material of this MultiMesh's surfaces with an instance_state() (docs/ideas/mobile-instance-state.md); null: none.
 		RID instance_state_material;
@@ -801,6 +843,7 @@ protected:
 
 		virtual void set_scenario(RID p_scenario) override;
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
+		virtual void reset_motion_vectors() override;
 		virtual void set_use_lightmap(RID p_lightmap_instance, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice_index) override;
 		virtual void set_lightmap_capture(const Color *p_sh9) override;
 
@@ -942,6 +985,7 @@ public:
 				uint32_t use_depth_prepass : PIPELINE_SAMPLES_MAX; // screen-space ambient occlusion: a bit for each of the views' samples
 				uint32_t use_sss : PIPELINE_SAMPLES_MAX; // the light under skin, in its own target for the blur: likewise
 				uint32_t use_material_bake : 1; // scenario_bake_material_prepare() gave the bake pass's framebuffer
+				uint32_t use_object_motion : 1; // a temporal upscaler
 			};
 		};
 		uint64_t color_passes[PIPELINE_SAMPLES_MAX] = {}; // _pipeline_color_pass(), by RD::TextureSamples
@@ -1180,6 +1224,7 @@ public:
 	virtual bool _shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) override;
 	void _mesh_generate_surface_pipelines(RID p_mesh, uint32_t p_surface, SceneShaderForwardMobile::ShaderData *p_shader, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
 	void _update_dirty_geometry_instances();
+	bool dirty_geometry_instances_updated = false; // A scene was drawn since the last frame's geometry_instances_prepare().
 	void _update_dirty_geometry_pipelines();
 
 	// Global data about the scene that can be used to pre-allocate resources without relying on culling.
@@ -1190,6 +1235,7 @@ public:
 
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) override;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) override;
+	virtual void geometry_instances_prepare(bool p_undrawn_only) override;
 
 	virtual uint32_t geometry_instance_get_pair_mask() override;
 	virtual bool geometry_instance_supports_assembly_parts() const override { return assembly_parts; }

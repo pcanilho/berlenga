@@ -172,7 +172,7 @@ vec2 churn_at(vec2 xz, int tick) {
 	// the hull (foam left there would stay on the water once the hull had
 	// passed), which leaves the water between the two side bands clear; the
 	// propeller's band runs down the middle on its own.
-	float beside = smoothstep(-0.1, 0.05, tl) * (1.0 - smoothstep(0.85, 1.0, tl));
+	float beside = smoothstep(0.0, 0.05, tl) * (1.0 - smoothstep(0.85, 1.0, tl));
 	float hb = half_beam_at(tl); // (a tapered hull: the bands follow its sides, meeting at the stem)
 	float band = exp(-pow((dist - 1.15 * hb) / max(0.3 * spread.z, 0.05), 2.0));
 	vec2 r = vec2(info.x * mix(1.0, 0.3, clamp(tl, 0.0, 1.0)) * beside * band * smoothstep(0.8 * hb, hb, dist), 0.0);
