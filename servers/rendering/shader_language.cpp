@@ -418,7 +418,101 @@ const ShaderLanguage::KeyWord ShaderLanguage::keyword_list[] = {
 	{ TK_ERROR, nullptr, CF_UNSPECIFIED, {}, {} }
 };
 
+// Fixed names in a hash table that is built once and never freed. Holds plain text, so any thread may ask at any time.
+template <uint32_t SIZE>
+struct ShaderNameTable {
+	struct Entry {
+		const char *name = nullptr;
+		int index = -1;
+	};
+	Entry entries[SIZE];
+	int longest = 0;
+
+	_FORCE_INLINE_ static uint32_t hash_char(uint32_t p_hash, uint32_t p_char) { return (p_hash ^ p_char) * 16777619u; }
+
+	// The first index given for a name stays.
+	void insert(const char *p_name, int p_index) {
+		uint32_t hash = 2166136261u;
+		int length = 0;
+		for (; p_name[length]; length++) {
+			hash = hash_char(hash, uint8_t(p_name[length]));
+		}
+		longest = MAX(longest, length);
+		uint32_t slot = hash % SIZE;
+		while (entries[slot].name) {
+			if (strcmp(entries[slot].name, p_name) == 0) {
+				return;
+			}
+			slot = (slot + 1) % SIZE;
+		}
+		entries[slot].name = p_name;
+		entries[slot].index = p_index;
+	}
+
+	int find(const char32_t *p_text, int p_length) const {
+		if (p_length > longest) {
+			return -1;
+		}
+		uint32_t hash = 2166136261u;
+		for (int i = 0; i < p_length; i++) {
+			hash = hash_char(hash, p_text[i]);
+		}
+		for (uint32_t slot = hash % SIZE; entries[slot].name; slot = (slot + 1) % SIZE) {
+			const char *name = entries[slot].name;
+			int i = 0;
+			while (i < p_length && name[i] && char32_t(uint8_t(name[i])) == p_text[i]) {
+				i++;
+			}
+			if (i == p_length && !name[i]) {
+				return entries[slot].index;
+			}
+		}
+		return -1;
+	}
+};
+
+int ShaderLanguage::_find_keyword(const char32_t *p_text, int p_length) {
+	using Table = ShaderNameTable<1024>;
+	static_assert(std_size(keyword_list) * 3 < 1024);
+	static const Table table = []() {
+		Table t;
+		for (int i = 0; keyword_list[i].text; i++) {
+			t.insert(keyword_list[i].text, i);
+		}
+		return t;
+	}();
+	return table.find(p_text, p_length);
+}
+
+// The parser looks ahead and steps back a lot, so the last few tokens are kept instead of being read again. A token with
+// an include marker in front of it isn't: reading one again gives another line.
 ShaderLanguage::Token ShaderLanguage::_get_token() {
+	const TkPos from = _get_tkpos();
+	for (const KeptToken &kept : kept_tokens) {
+		if (kept.from.char_idx == from.char_idx && kept.from.tk_line == from.tk_line) {
+			_set_tkpos(kept.to);
+			return kept.token;
+		}
+	}
+	token_after_marker = false;
+	const Token token = _read_token();
+	if (token.type != TK_ERROR && !token_after_marker) {
+		KeptToken &kept = kept_tokens[kept_token_next];
+		kept_token_next = (kept_token_next + 1) % KEPT_TOKENS;
+		kept.token = token;
+		kept.from = from;
+		kept.to = _get_tkpos();
+	}
+	return token;
+}
+
+void ShaderLanguage::_forget_tokens() {
+	for (KeptToken &kept : kept_tokens) {
+		kept = KeptToken();
+	}
+}
+
+ShaderLanguage::Token ShaderLanguage::_read_token() {
 #define GETCHAR(m_idx) (((char_idx + m_idx) < code.length()) ? code[char_idx + m_idx] : char32_t(0))
 
 	while (true) {
@@ -670,6 +764,7 @@ ShaderLanguage::Token ShaderLanguage::_get_token() {
 				return _make_token(TK_OP_MOD);
 			} break;
 			case '@': {
+				token_after_marker = true;
 				if (GETCHAR(0) == '@' && GETCHAR(1) == '>') {
 					char_idx += 2;
 
@@ -916,24 +1011,19 @@ ShaderLanguage::Token ShaderLanguage::_get_token() {
 
 				if (is_ascii_identifier_char(GETCHAR(0))) {
 					// parse identifier
-					String str;
-
+					const int start = char_idx;
 					while (is_ascii_identifier_char(GETCHAR(0))) {
-						str += char32_t(GETCHAR(0));
 						char_idx++;
 					}
+					const char32_t *text = code.ptr() + start;
+					const int length = char_idx - start;
 
-					//see if keyword
-					//should be converted to a static map
-					int idx = 0;
-
-					while (keyword_list[idx].text) {
-						if (str == keyword_list[idx].text) {
-							return _make_token(keyword_list[idx].token);
-						}
-						idx++;
+					const int keyword = _find_keyword(text, length);
+					if (keyword >= 0) {
+						return _make_token(keyword_list[keyword].token);
 					}
 
+					String str = String::utf32(Span(text, length));
 					str = str.replace("dus_", "_");
 
 					return _make_token(TK_IDENTIFIER, str);
@@ -978,6 +1068,7 @@ String ShaderLanguage::token_debug(const String &p_code) {
 	clear();
 
 	code = p_code;
+	_forget_tokens();
 
 	String output;
 
@@ -3568,6 +3659,20 @@ const ShaderLanguage::BuiltinFuncDef ShaderLanguage::builtin_func_defs[] = {
 
 HashSet<StringName> global_func_set;
 
+int ShaderLanguage::_find_global_func(const String &p_name) {
+	using Table = ShaderNameTable<1024>;
+	static const Table table = []() {
+		Table t;
+		for (int i = 0; builtin_func_defs[i].name; i++) {
+			if (builtin_func_defs[i].tag == SubClassTag::TAG_GLOBAL) {
+				t.insert(builtin_func_defs[i].name, i);
+			}
+		}
+		return t;
+	}();
+	return table.find(p_name.ptr(), p_name.length());
+}
+
 const ShaderLanguage::BuiltinFuncOutArgs ShaderLanguage::builtin_func_out_args[] = {
 	{ "modf", { 1, -1 } },
 	{ "umulExtended", { 2, 3 } },
@@ -3653,10 +3758,19 @@ bool ShaderLanguage::_validate_function_call(BlockNode *p_block, const FunctionI
 	bool unsupported_builtin = false;
 	int builtin_idx = 0;
 
-	if (argcount <= 4) {
+	// The overloads of a global function start at a known place, and a name that isn't there has none.
+	int first_idx = 0;
+	bool may_be_builtin = argcount <= 4;
+	if (may_be_builtin && completion_class == TAG_GLOBAL) {
+		const int first = _find_global_func(name);
+		may_be_builtin = first >= 0;
+		first_idx = MAX(first, 0);
+	}
+
+	if (may_be_builtin) {
 		// Test builtins.
-		int idx = 0;
-		int full_match_index = 0;
+		int idx = first_idx;
+		int full_match_index = first_idx;
 
 		while (builtin_func_defs[idx].name) {
 			if (completion_class != builtin_func_defs[idx].tag) {
@@ -11506,6 +11620,7 @@ Error ShaderLanguage::compile(const String &p_code, const ShaderCompileInfo &p_i
 	is_shader_inc = p_info.is_include;
 
 	code = p_code;
+	_forget_tokens();
 	global_shader_uniform_get_type_func = p_info.global_shader_uniform_type_func;
 
 	varying_function_names = p_info.varying_function_names;
@@ -11533,6 +11648,7 @@ Error ShaderLanguage::complete(const String &p_code, const ShaderCompileInfo &p_
 	is_shader_inc = p_info.is_include;
 
 	code = p_code;
+	_forget_tokens();
 	varying_function_names = p_info.varying_function_names;
 
 	nodes = nullptr;
