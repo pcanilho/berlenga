@@ -1990,6 +1990,7 @@ struct RTViewportState {
 	LocalVector<AABB> shadow_caster_boxes; // World boxes of this frame's instances (empty: casts none), with it wanted.
 	RTSunClearance sun_clearance;
 	RID sun_clearance_texture;
+	float sun_clearance_share = 0.0f; // Of the air it calls clear.
 	uint8_t first_sun_mask = 0;
 	bool rt_origin_valid = false;
 	Vector3 build_eye; // The camera of the last TLAS build (RTTlasBuilder::_expect_after_cut()).

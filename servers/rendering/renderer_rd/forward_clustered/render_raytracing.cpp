@@ -9234,7 +9234,7 @@ RTPlanArena &RenderRaytracing::_open_plan_arena(RTViewportState *p_state, const 
 																								: RTPersistentInstances::CLEAN_KEPT;
 				}
 				if (j.boxes) {
-					j.boxes[i] = inst && inst->rt_shadow_caster ? inst->transformed_aabb : AABB();
+					j.boxes[i] = inst && inst->rt_shadow_caster ? inst->transformed_aabb.grow(MAX(inst->motion_bound, 0.0f)) : AABB();
 				}
 				j.rt_indices[i] = inst ? inst->rt_index : UINT32_MAX;
 				j.capacities[i] = inst ? inst->rt_surface_count : 0;
@@ -20019,8 +20019,13 @@ void RenderRaytracing::_update_sun_clearance(RTViewportState *p_state, const Vec
 	RTSunClearance &map = p_state->sun_clearance;
 	bool changed = false;
 	if (!p_state->sun_clearance_wanted || !map.build(p_state->shadow_caster_boxes, p_state->rt_origin, p_eye, p_state->first_sun_direction, p_state->first_sun_radius, p_reach, changed)) {
+		perf_feature_set(PERF_RT_SUN_CLEARANCE_PERCENT, 0);
 		return;
 	}
+	if (changed) {
+		p_state->sun_clearance_share = map.open_share(float(p_eye.y - p_state->rt_origin.y), p_reach);
+	}
+	perf_feature_set(PERF_RT_SUN_CLEARANCE_PERCENT, int64_t(p_state->sun_clearance_share * 100.0f));
 	RD *rd = RD::get_singleton();
 	if (p_state->sun_clearance_texture.is_null()) {
 		RD::TextureFormat format;
