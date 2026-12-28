@@ -44,6 +44,7 @@
 #include "core/object/callable_mp.h"
 #include "core/os/frame_cpu_stats.h"
 #include "core/os/os.h"
+#include "servers/rendering/renderer_rd/settled_reads_test.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -301,6 +302,9 @@ MeshStorage::MeshStorage() {
 	}
 	if (!OS::get_singleton()->get_environment("BERLENGA_PAGE_CLAS_RECORDS_SELFTEST").is_empty()) {
 		PageClasRecords::self_test(RD::get_singleton()); // docs/ideas/geometry-streaming-pool.md step 5d
+	}
+	if (!OS::get_singleton()->get_environment("BERLENGA_SETTLED_READS_SELFTEST").is_empty()) {
+		settled_reads_self_test(RD::get_singleton()); // docs/ideas/settled-buffers.md
 	}
 }
 

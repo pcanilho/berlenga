@@ -4485,6 +4485,9 @@ void RenderingDeviceGraph::add_draw_list_end() {
 	memcpy(command->instruction_data(), draw_instruction_list.data.ptr(), instruction_data_size);
 	_add_list_second_access(draw_instruction_list, command);
 	_add_command_to_graph(draw_instruction_list.command_trackers.ptr(), draw_instruction_list.command_tracker_usages.ptr(), draw_instruction_list.command_trackers.size(), command_index, command);
+	if (draw_instruction_list.settled_reads) {
+		settled_read_commands.push_back(command_index);
+	}
 }
 
 void RenderingDeviceGraph::add_texture_clear_color(RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, const Color &p_color, const RDD::TextureSubresourceRange &p_range) {

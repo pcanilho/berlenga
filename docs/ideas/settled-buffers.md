@@ -29,6 +29,9 @@ list, searched its barriers and kept its readers for a next writer. Almost none 
 - `buffer_get_device_address()` asks the driver once a buffer.
 - `BERLENGA_BUFFERS_APART=1` follows every buffer alone, for comparison.
 - Counters: `address_reads`, `address_reads_settled`.
+- `BERLENGA_SETTLED_READS_SELFTEST=1` (in `tools/precheck.sh`): a draw list, then a compute list, reads a settled buffer late in a
+  frame that writes it afterwards. Both must read the old contents. It caught draw lists whose settled reads the graph did
+  not keep: the write ran first, 4 times of 4.
 
 With it, for the same slope:
 
