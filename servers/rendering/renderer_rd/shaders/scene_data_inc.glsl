@@ -139,6 +139,11 @@ vec2 dither_pixel(vec2 p_frag_coord, ivec2 p_origin) {
 	return vec2((ivec2(p_frag_coord) + p_origin) & 0x3FFF);
 }
 
+// DITHER_COORD: the pixel's centre as FRAGCOORD.xy gives it, and in a shadow pass that of the light's own texel.
+vec2 dither_coord(vec2 p_frag_coord, ivec2 p_origin) {
+	return p_origin == ivec2(0) ? p_frag_coord : dither_pixel(p_frag_coord, p_origin) + 0.5;
+}
+
 // A bake camera (RenderingServer.scenario_bake_material) whose near plane lies behind it, as far as its far plane lies past
 // what it is to hold: surfaces in either margin are drawn only where that slab has none, the nearest to it first. The camera's
 // own plane is at p_projection[3][2] of the (reversed) depth range, over 1 without a margin.

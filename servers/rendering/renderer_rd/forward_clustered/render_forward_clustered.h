@@ -441,8 +441,8 @@ protected:
 		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 2,
 		// A lone mesh's cluster draws carry their first triangle as their first instance (INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE).
 		INSTANCE_DATA_FLAG_CLUSTER_TRIANGLE_BASE = 1 << 17,
-		// A raster dice mesh's draw (DISPLACEMENT_SPACING from the scene's dice spacing). Never on particles, whose
-		// trail bits these share.
+		// A raster dice mesh's draw (DISPLACEMENT_SPACING from the scene's dice spacing). Lone meshes only: particles and
+		// animated MultiMeshes hold their trail's and bones' count in these bits, so the shader reads it on neither.
 		INSTANCE_DATA_FLAG_DICED = 1 << 18, // 17: CLUSTER_TRIANGLE_BASE (PR 564)
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,

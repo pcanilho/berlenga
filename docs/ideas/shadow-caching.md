@@ -367,7 +367,11 @@ ones. The draws are the same over two frames. A single far cascade still alterna
   most of its shadow until it stood still. The mark is now bit 2, that of indirect MultiMeshes, which are never culled.
 - Left as it is: a kept layer picks each record's form from an eye up to 2 m behind the camera (`SHADOW_RECORD_EYE_STEP`),
   and its level of detail by the cascade's texel alone, so a few shadows can still change form once.
-- `docs/bench/crowds/states.tscn`: `shadow_moving`, `shadow_kept`.
+- A material that dithers itself reads `DITHER_COORD`: `FRAGCOORD.xy` on screen, the light's texel in a shadow pass.
+  `FRAGCOORD` keeps its meaning, as materials also use it with `SCREEN_UV` and textures of the target's size. StandardMaterial3D's
+  dithered distance fade, strand and card hair and the crowds' cards read it: 4,860 pixels at 640x360 changed under a fading
+  box that came to rest, none now.
+- `docs/bench/crowds/states.tscn`: `shadow_moving`, `shadow_kept`, `shadow_dither`.
 
 ## What else reshapes a kept caster (23 Dec 2026)
 
