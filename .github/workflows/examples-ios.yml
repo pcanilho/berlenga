@@ -1,139 +1,73 @@
-# Berlenga: a project of examples/ as an iOS app. It keeps an Xcode project that anyone can sign with their own free Apple
-# account, after checking that it builds for a phone. A template that holds the simulator's engine too also has the app start
-# in the iPhone simulator, which has no Metal here: the Compatibility renderer draws, and it shows only that the app installs,
-# starts and draws. The app is a release one, as its frame times are what people look at.
-# As in phone-test-ios.yml, the engine is NOT this commit's: the run takes the editor and template of an earlier release run
-# (artifact numbers, which expire).
+# Lab, not for main: does an exported iPhone app link MetalFX, with the released Xcode project and with this commit's?
 name: Examples (iPhone)
 on:
   push:
     branches: ["claude/**"]
     paths: [".github/workflows/examples-ios.yml"]
-  workflow_dispatch:
-    inputs:
-      example:
-        description: "Folder in examples/"
-        default: "ship_harbour"
-      editor:
-        description: "Artifact number of a macOS editor"
-        default: "17671845649"
-      template:
-        description: "Artifact number of an iOS export template"
-        default: "17793493512"
-
 permissions:
-  actions: read
   contents: read
-
-concurrency:
-  group: examples-ios-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   app:
-    runs-on: macos-26-intel
-    timeout-minutes: 60
-    env:
-      EXAMPLE: ${{ inputs.example || 'ship_harbour' }}
-      EDITOR: ${{ inputs.editor || '17671845649' }}
-      TEMPLATE: ${{ inputs.template || '17793493512' }}
+    runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
-            examples
+            docs/bench/mobile_upscaling
+            misc/dist/apple_embedded_xcode
             main
-
-      - name: Editor and iOS template
+      - name: Editor and template of 0.1.1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for id in $EDITOR $TEMPLATE; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > a.zip
-            unzip -q -o a.zip -d "artifact_$id" && rm a.zip
-          done
-          zip=$(find "artifact_$EDITOR" -name "*.zip" | head -1)
-          [ -z "$zip" ] || unzip -q "$zip" -d editor
-          app=$(find editor "artifact_$EDITOR" -name "*.app" -maxdepth 4 2> /dev/null | head -1)
-          bin=$(find "$app/Contents/MacOS" -type f | head -1)
-          chmod +x "$bin" && xattr -cr "$app"
-          "$bin" --version || (codesign --force --deep -s - "$app" && "$bin" --version)
-          echo "GODOT=$PWD/$bin" >> "$GITHUB_ENV"
-          echo "IOS_TEMPLATE=$PWD/$(find "artifact_$TEMPLATE" -name ios.zip)" >> "$GITHUB_ENV"
-
-      - name: Export the Xcode project
+          gh release download v0.1.1 -R "$GITHUB_REPOSITORY" -p "berlenga-macos-universal-0.1.1.zip" -p "berlenga-export-templates-ios-0.1.1.tpz"
+          unzip -q berlenga-macos-universal-0.1.1.zip -d editor
+          app=$(find editor -name "*.app" -maxdepth 3 | head -1)
+          xattr -cr "$app"
+          echo "GODOT=$PWD/$(find "$app/Contents/MacOS" -type f | head -1)" >> "$GITHUB_ENV"
+          unzip -q berlenga-export-templates-ios-0.1.1.tpz -d tpl && mv tpl/templates/ios.zip old.zip && rm -r tpl *.tpz
+          cp old.zip new.zip
+          (cd misc/dist/apple_embedded_xcode && zip -q "$GITHUB_WORKSPACE/new.zip" godot_apple_embedded.xcodeproj/project.pbxproj)
+      - name: Export and build each
         run: |
-          mkdir -p out "xcode/$EXAMPLE"
-          cp -r "examples/$EXAMPLE" work
-          cp main/app_icon.png work/icon.png
+          mkdir work && cp docs/bench/mobile_upscaling/* work/ && cp main/app_icon.png work/icon.png
           python3 - <<'EOF'
-          import os
-          # The engine's icon, and frame times in a log that the Files app shows.
-          path = "work/project.godot"
-          text = open(path).read().replace("[application]\n", '[application]\n\nconfig/icon="res://icon.png"', 1)
-          text += "\n[debug]\n\nsettings/stdout/print_fps=true\nfile_logging/enable_file_logging=true\nfile_logging/enable_file_logging.ios=true\n"
-          open(path, "w").write(text)
-          path = "work/export_presets.cfg"
-          text = open(path).read()
-          text = text.replace("[preset.0.options]\n", '[preset.0.options]\n\ncustom_template/debug="%s"\ncustom_template/release="%s"' % ((os.environ["IOS_TEMPLATE"],) * 2), 1)
-          open(path, "w").write(text)
+          p = "work/project.godot"
+          s = open(p).read().replace("[application]\n", '[application]\n\nconfig/icon="res://icon.png"', 1)
+          if "import_etc2_astc" not in s:
+              s += "\n[rendering]\n\ntextures/vram_compression/import_etc2_astc=true\n"
+          open(p, "w").write(s)
           EOF
-          "$GODOT" --headless --path work --import > out/import.log 2>&1 || true
-          "$GODOT" --headless --path work --export-release iOS "$PWD/xcode/$EXAMPLE/$EXAMPLE.ipa" > out/export.log 2>&1 || true
-          grep -E "ERROR" out/export.log | sort | uniq -c | head -20 || true
-          ls -la "xcode/$EXAMPLE"
-          test -d "xcode/$EXAMPLE/$EXAMPLE.xcodeproj"
-          echo "SIMULATOR=$(find xcode -name "*.a" -path "*/$EXAMPLE.xcframework/*simulator*" | grep -c . || true)" >> "$GITHUB_ENV"
-          du -sh xcode
+          failed=0
+          for t in old new; do
+            cat > work/export_presets.cfg <<EOF
+          [preset.0]
 
-      - name: Build it for a phone, unsigned
-        run: |
-          xcodebuild -project "xcode/$EXAMPLE/$EXAMPLE.xcodeproj" -scheme "$EXAMPLE" -configuration Release -sdk iphoneos \
-            -destination "generic/platform=iOS" -derivedDataPath build CODE_SIGNING_ALLOWED=NO > out/phone_build.log 2>&1 || {
-            grep -E "error:|Undefined|ld:" out/phone_build.log | head -30
-            exit 1
-          }
-          du -sh build/Build/Products/Release-iphoneos/*.app
+          name="iOS"
+          platform="iOS"
+          runnable=true
+          export_filter="all_resources"
+          export_path=""
 
-      - name: Keep the Xcode project
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ env.EXAMPLE }}-xcode
-          path: xcode
-          retention-days: 14
+          [preset.0.options]
 
-      - name: Run it in the iPhone simulator
-        if: env.SIMULATOR != '0'
-        run: |
-          xcodebuild -project "xcode/$EXAMPLE/$EXAMPLE.xcodeproj" -scheme "$EXAMPLE" -configuration Release -sdk iphonesimulator \
-            -destination "generic/platform=iOS Simulator" -derivedDataPath build ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO \
-            > out/simulator_build.log 2>&1 || {
-            grep -E "error:|Undefined|ld:" out/simulator_build.log | head -30
-            exit 1
-          }
-          phone=$(xcrun simctl create example "iPhone 17 Pro Max")
-          xcrun simctl boot "$phone" && xcrun simctl bootstatus "$phone" > /dev/null
-          app=$(ls -d build/Build/Products/Release-iphonesimulator/*.app)
-          id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
-          xcrun simctl install "$phone" "$app"
-          xcrun simctl launch --console-pty "$phone" "$id" > out/console.txt 2>&1 &
-          for i in 1 2 3 4 5 6; do
-            sleep 60
-            xcrun simctl io "$phone" screenshot "out/screen_$i.png" > /dev/null 2>&1 || true
+          custom_template/debug="$PWD/$t.zip"
+          custom_template/release="$PWD/$t.zip"
+          application/app_store_team_id="ABCDE12345"
+          application/bundle_identifier="org.example.upscaling"
+          application/export_project_only=true
+          EOF
+            mkdir -p x_$t
+            "$GODOT" --headless --path work --import > import.log 2>&1 || true
+            "$GODOT" --headless --path work --export-release iOS "$PWD/x_$t/app.ipa" > export.log 2>&1 || true
+            test -d x_$t/app.xcodeproj || { tail -40 export.log; exit 1; }
+            for sdk in iphoneos iphonesimulator; do
+              xcodebuild -project x_$t/app.xcodeproj -scheme app -configuration Release -sdk $sdk -derivedDataPath b_$t \
+                ARCHS=arm64 CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || { echo "$t $sdk DOES NOT BUILD"; grep -E "error:|Undefined|ld:|framework" build.log | head -20; failed=1; continue; }
+              bin=$(find b_$t/Build/Products/Release-$sdk/app.app -maxdepth 1 -type f -name app)
+              echo "== $t $sdk: $(otool -L "$bin" | grep -c "\.framework") frameworks; MetalFX: $(otool -L "$bin" | grep MetalFX || echo none)"
+            done
           done
-          xcrun simctl spawn "$phone" launchctl list | grep "$id" || { echo "the app has stopped"; stopped=1; }
-          cp "$(xcrun simctl get_app_container "$phone" "$id" data)"/Documents/logs/*.log out/ || true
-          tail -40 out/console.txt
-          xcrun simctl delete "$phone" || true
-          [ -z "${stopped:-}" ]
-          # An engine without PhysX for the simulator starts too, with nothing in the scene working.
-          if grep -hE "SCRIPT ERROR|Cannot get class" out/*.log; then exit 1; fi
-
-      - name: Keep the results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: examples-ios-results
-          path: out
-          retention-days: 7
+          exit $failed
