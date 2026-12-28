@@ -14,10 +14,10 @@ using namespace metal;
 vertex float4 v(uint i [[vertex_id]]) { return float4(i & 1, i >> 1, 0, 1); }
 fragment float4 reduce(float4 p [[position]]) { return float4(simd_broadcast_first(simd_min(uint(p.x)) + simd_or(uint(p.y)))); }
 fragment float4 permute(float4 p [[position]]) { return float4(simd_broadcast_first(uint(p.x))); }
-fragment float4 quad(float4 p [[position]]) { return float4(quad_broadcast(uint(p.x), 0)); }
+fragment float4 quad4(float4 p [[position]]) { return float4(quad_broadcast(uint(p.x), 0)); }
 """
 let library = try! device.makeLibrary(source: source, options: nil)
-for name in ["reduce", "permute", "quad"] {
+for name in ["reduce", "permute", "quad4"] {
 	let d = MTLRenderPipelineDescriptor()
 	d.vertexFunction = library.makeFunction(name: "v")
 	d.fragmentFunction = library.makeFunction(name: name)
