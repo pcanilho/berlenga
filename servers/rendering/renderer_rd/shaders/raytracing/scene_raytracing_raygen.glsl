@@ -1487,6 +1487,7 @@ uint rt_camera_medium(vec3 p_origin) {
 	vec3 o = p_origin - up * 0.01;
 	for (uint i = 0u; i < 4u; i++) {
 		PathState ps;
+		rt_leaf_count(RT_LEAF_COUNT_CAMERA_MEDIUM);
 		if (!rt_caustics_trace(o, up, 0.0, 0u, ps)) {
 			return 0u;
 		}
@@ -1511,6 +1512,73 @@ uint rt_camera_medium(vec3 p_origin) {
 	}
 	return 0u;
 }
+
+#ifdef RT_CAUSTICS_OWN_PASS
+mat4 rt_inv_view(); // below
+
+// Whether a surface lies within p_reach of p_point along p_dir.
+bool rt_camera_medium_near(vec3 p_point, vec3 p_dir, float p_reach) {
+	PathState ps;
+	rt_leaf_count(RT_LEAF_COUNT_CAMERA_MEDIUM);
+	return rt_caustics_trace(p_point, p_dir, 0.0, 0u, ps) && ps.hit_t < p_reach;
+}
+
+// The camera's medium, once for the frame (rendering/pathtracing/camera_medium_once): every pixel used to send
+// rt_camera_medium()'s ray from its own point of the near plane, a few centimetres from the next one's. Nine points of
+// that plane ask instead, a thread each, in the photons' launch before the trace. A point's answer counts for the
+// whole plane only where no surface comes near it: none within the plane's diagonal above and below (it lies within a
+// quarter of that of the nearest point, so only a surface steeper than 3 in 1 could still cut it) nor on the way to the
+// middle point. rt_camera_medium_shared() wants all nine to agree; otherwise, as with the water line across the lens,
+// every pixel asks for itself.
+void rt_camera_medium_sample(uint p_sample, uint p_slot) {
+	if (scene_data_block.data.projection_matrix[3][3] != 0.0) {
+		return; // orthogonal: metres across, not centimetres
+	}
+	const vec2 at = vec2(uvec2(p_sample % 3u, p_sample / 3u)) - 1.0;
+	const vec4 view_point = scene_data_block.data.inv_projection_matrix * vec4(at, 1.0, 1.0);
+	const vec4 view_middle = scene_data_block.data.inv_projection_matrix * vec4(0.0, 0.0, 1.0, 1.0);
+	const vec4 view_corner = scene_data_block.data.inv_projection_matrix * vec4(1.0, 1.0, 1.0, 1.0);
+	const mat4 inv_view = rt_inv_view();
+	const vec3 point = (inv_view * vec4(view_point.xyz / view_point.w, 1.0)).xyz;
+	const vec3 middle = (inv_view * vec4(view_middle.xyz / view_middle.w, 1.0)).xyz;
+	const float reach = 2.0 * distance(view_corner.xyz / view_corner.w, view_middle.xyz / view_middle.w);
+	const vec3 up = vec3(0.0, 1.0, 0.0);
+	if (rt_camera_medium_near(point, up, reach) || rt_camera_medium_near(point, -up, reach)) {
+		return;
+	}
+	const float inward = distance(middle, point);
+	if (p_sample != RT_CAUSTICS_CAMERA_SAMPLES / 2u && rt_camera_medium_near(point, (middle - point) / inward, inward)) {
+		return;
+	}
+	const uint code = rt_camera_medium(point);
+	const uint base = RT_CAUSTICS_CAMERA_BASE + p_slot * 4u;
+	atomicOr(rt_caustics.data[base + (code == 0u ? 0u : 1u)], 1u << p_sample);
+	if (p_sample == RT_CAUSTICS_CAMERA_SAMPLES / 2u) {
+		rt_caustics.data[base + 2u] = code;
+		rt_caustics.data[base + 3u] = rt_medium_scatter_word(code);
+	}
+}
+
+// Whether the frame's nine points agree, and on which medium (0 air).
+bool rt_camera_medium_shared(out uint r_code, out uint r_scatter_word) {
+	r_code = 0u;
+	r_scatter_word = 0u;
+	if (!rt_camera_medium_once()) {
+		return false;
+	}
+	const uint base = RT_CAUSTICS_CAMERA_BASE + rt_caustics_write_slot() * 4u;
+	const uint all_samples = (1u << RT_CAUSTICS_CAMERA_SAMPLES) - 1u;
+	if (rt_caustics.data[base] == all_samples) {
+		return true;
+	}
+	if (rt_caustics.data[base + 1u] != all_samples) {
+		return false;
+	}
+	r_code = rt_caustics.data[base + 2u];
+	r_scatter_word = rt_caustics.data[base + 3u];
+	return true;
+}
+#endif
 
 // A graphics card runs neighbouring threads as one group that waits for its last ray. With the probes, one pixel in
 // sixteen, among the pixels that send nothing, nearly every group held one and leaving out nine photons in ten freed
@@ -1779,6 +1847,17 @@ void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_
 			rt_caustics.data[RT_CAUSTICS_LAMP_HEADER + (clear * RT_CAUSTICS_LAMPS + tid) * 4u + 3u] = 0u;
 		}
 	}
+
+#ifdef RT_CAUSTICS_OWN_PASS
+	if (rt_camera_medium_once()) {
+		if (tid < 4u) {
+			rt_caustics.data[RT_CAUSTICS_CAMERA_BASE + clear * 4u + tid] = 0u;
+		}
+		if (tid < RT_CAUSTICS_CAMERA_SAMPLES) {
+			rt_camera_medium_sample(tid, write);
+		}
+	}
+#endif
 
 	uint last = (write + 2u) % 3u;
 	vec3 center = rt_caustics_center(last, p_cam_pos, p_cam_forward);
@@ -2475,6 +2554,7 @@ void main() {
 	vec3 camera_ray_origin = origin.xyz;
 	float camera_t_far = composite_t_max;
 	uint camera_medium = 0u;
+	uint camera_scatter_word = 0u;
 	if (rt_material_feature(RT_MATERIAL_FEATURE_REFRACTION)) {
 		if (!orthogonal) {
 			vec3 near_view = target.xyz / target.w;
@@ -2483,7 +2563,15 @@ void main() {
 			camera_t_far = max(composite_t_max - t_near, 0.001);
 		}
 		// Only a material that bounds a medium can put the camera in one.
-		camera_medium = (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA) && rt_material_feature(RT_MATERIAL_FEATURE_MEDIA) && !rt_path_resume) ? rt_camera_medium(camera_ray_origin) : 0u;
+		if (!RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA) && rt_material_feature(RT_MATERIAL_FEATURE_MEDIA) && !rt_path_resume) {
+#ifdef RT_CAUSTICS_OWN_PASS
+			if (!rt_camera_medium_shared(camera_medium, camera_scatter_word))
+#endif
+			{
+				camera_medium = rt_camera_medium(camera_ray_origin);
+				camera_scatter_word = rt_medium_scatter_word(camera_medium);
+			}
+		}
 	}
 
 	const uint max_bounces = RT_GET_MAX_BOUNCES();
@@ -2562,7 +2650,7 @@ void main() {
 		// The medium the ray travels in (MEDIUM_CHANGE_FLAG), starting in the camera's (rt_camera_medium()): its extinction
 		// per metre, single-scatter albedo and phase anisotropy (rt_medium_set()).
 		uint medium_code = camera_medium;
-		uint medium_scatter_word = camera_medium != 0u ? rt_medium_scatter_word(camera_medium) : 0u;
+		uint medium_scatter_word = camera_scatter_word;
 
 		// Radiance cache training (raytracing_radiance_cache_inc.glsl): the surface the first
 		// bounce reached, with the light and throughput the path had before it.
