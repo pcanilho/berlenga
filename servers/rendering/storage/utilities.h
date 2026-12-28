@@ -65,6 +65,7 @@ public:
 		DEPENDENCY_CHANGED_MULTIMESH_DATA, // Instance transforms, colors or custom data written.
 		DEPENDENCY_CHANGED_SHADOW_SHAPE, // What shapes the caster changed in place: a material's or global parameter its shape reads.
 		DEPENDENCY_CHANGED_MESH_VERTICES, // A mesh's vertices written in place.
+		DEPENDENCY_CHANGED_MULTIMESH_STATE, // Its instance state buffer came or went: sets that bind it are made again, nothing it draws changed.
 	};
 
 	void changed_notify(DependencyChangedNotification p_notification);

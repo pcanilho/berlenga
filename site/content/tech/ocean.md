@@ -4,6 +4,7 @@ weight: 4
 url: "/tech/ocean/"
 area: {t: "Weather and water", u: "weather-and-water/"}
 lead: "An ocean built from measured wave spectra, with swell, whitecaps set by the wind and surf that breaks and runs up the beach."
+pic: true
 hero:
   img: "shore-surf.jpg"
   alt: "Surf breaking in sections onto a sandy beach"

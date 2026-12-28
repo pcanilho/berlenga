@@ -29,6 +29,22 @@ depth prepass and every shadow map.
 - A material with an `instance_state()` counts as animated for cached shadows, as on Forward+.
 - The motion pass (headsets only) works its previous position out per vertex, as before.
 
+## Memory: only what is drawn
+
+A state is read in the frame that writes it and never after, yet every MultiMesh whose material has an
+`instance_state()` held a buffer for it from the moment it was placed: about 160 MB in the river valley on Mobile, most
+of it for plants behind the camera.
+
+- The buffer is made by the first frame that draws the MultiMesh (camera or shadow) and given back once no frame has
+  drawn it for 240 frames, on both renderers. Unity 6.2 to 6.4 (2025-2026) treats its per-frame buffers the same way: one
+  unused for 200 frames is freed (`-d3d12-scratch-release-delay`, "Graphics memory optimizations for DX12, Vulkan and
+  Metal"). The delay keeps a camera that looks to and fro from making buffers again at every turn.
+- `DEPENDENCY_CHANGED_MULTIMESH_STATE` tells the instances that draw it, which take the new uniform set and nothing
+  else: their surfaces and pipelines stay as they are.
+- Mobile writes no previous half. Nothing there reads it, so the pass runs a material's `instance_state()` once per
+  record instead of twice.
+- `BERLENGA_INSTANCE_STATE_STATS=1` prints the MultiMeshes that hold a buffer and their size (`held`, `held_kb`).
+
 ## Storage buffers
 
 The state buffer is one more storage buffer in the scene shader: 12 a stage, page feedback's makes 13. Of the Android

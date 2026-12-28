@@ -545,6 +545,7 @@ func _high_water_checks(r: PhysXRiver3D, head: Vector3) -> void:
 	var sea := PhysXWaterSurface3D.new()
 	sea.domain_size = Vector2(40, 40)
 	sea.position = Vector3(-150.0, 0.0, 0.0)
+	sea.wind_speed = 0.0 # the swell alone: the wind's own waves add to it (_shore_height())
 	add_child(sea)
 	for i in 3:
 		await get_tree().physics_frame

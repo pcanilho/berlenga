@@ -18,6 +18,7 @@
 "lighting#plant-shadows-in-compute": "NYNN",
 "lighting#cached-shadows-on-mobile": "NNYN",
 "lighting#contact-shadows-on-mobile": "NNYN",
+"lighting#thin-shadow-casters": "NYYN",
 "lighting#single-pass-lamp-shadows": "NYNN",
 "lighting#soft-sun-shadows": "YYNN",
 "lighting#shadow-detail-by-texel": "NYYN",
@@ -32,6 +33,7 @@
 "materials#normal-maps-at-grazing-views": "YNNN",
 "materials#tessellated-displacement": "YYNN",
 "materials#cheaper-shaders-per-ray": "YNNN",
+"materials#texture-detail-in-custom-shaders": "YNNN",
 "materials#glints-on-tiny-curved-surfaces": "YNNN",
 "materials#six-way-lit-smoke": "NYYN",
 "materials#subsurface-scattering": "YYYN",
@@ -336,6 +338,7 @@
 "sky-and-clouds#cloud-rays-by-turns": "YYYN",
 "sky-and-clouds#merged-cloud-march": "YYY?",
 "sky-and-clouds#specialized-sky-shaders": "YYYN",
+"sky-and-clouds#specialized-sky-passes-on-mobile": "NNYN",
 "sky-and-clouds#cloud-shadows": "YYYN",
 "sky-and-clouds#sky-light-under-clouds": "YYYY",
 "sky-and-clouds#sun-projector": "YYYN",
@@ -445,13 +448,15 @@
 "open-worlds#cached-far-sun-shadows": "NYYN",
 "open-worlds#shadow-caster-culling": "NYYY",
 "open-worlds#plant-culling-on-mobile": "NYYN",
+"open-worlds#hidden-plants-on-mobile": "NNYN",
 "open-worlds#mesh-clusters-on-mobile": "NNYN",
 "open-worlds#shared-cluster-geometry": "NYYN",
 "open-worlds#heavy-groups-culled-per-instance": "NYYN",
 "open-worlds#finer-occlusion-tests": "NYNN",
 "open-worlds#plants-culled-by-their-poses": "NYYN",
-"open-worlds#plant-parts-culled-one-by-one": "NYNN",
+"open-worlds#plant-parts-culled-one-by-one": "NYYN",
 "open-worlds#leaves-dropped-with-distance": "NYNN",
+"open-worlds#joined-plant-draws": "NYYN",
 "open-worlds#effects-only-where-they-reach": "NYNN",
 "open-worlds#texture-streaming": "YYYN",
 "open-worlds#physics-streaming": "YYYY",
@@ -459,6 +464,7 @@
 "open-worlds#mesh-level-streaming-on-mobile": "NNYN",
 "open-worlds#paged-leaves": "NYNN",
 "open-worlds#software-rasterizer": "NYNN",
+"open-worlds#visibility-buffer-shading": "NYNN",
 "open-worlds#camera-relative-tracing": "YNNN",
 "open-worlds#persistent-instances": "YNNN",
 "open-worlds#off-screen-culling": "YNNN",
@@ -476,6 +482,7 @@
 "open-worlds#hidden-plants-rest": "YNNN",
 "open-worlds#compacted-ray-tracing-structures": "YNNN",
 "open-worlds#structure-memory-by-frame": "YNNN",
+"open-worlds#structure-builds-beside-drawing": "YNNN",
 "open-worlds#cluster-ray-tracing": "YNNN",
 "open-worlds#partitioned-ray-tracing-structures": "YNNN",
 "open-worlds#path-traced-culling": "YNNN",
@@ -512,11 +519,13 @@
 "quality-and-performance#boot-splash": "YYYY",
 "quality-and-performance#texture-mip-and-mirror-guide-views": "YNNN",
 "quality-and-performance#phone-haptics": "YYYY",
+"quality-and-performance#steady-frame-rate-on-iphone-and-ipad": "NYYN",
 "quality-and-performance#phone-audio-sessions": "YYYY",
 "quality-and-performance#dynamic-resolution": "YYNN",
 "quality-and-performance#compressed-scans": "YYYY",
 "quality-and-performance#wavefront-path-tracing": "YNNN",
 "quality-and-performance#fewer-gpu-switches": "YYYN",
+"quality-and-performance#overlapping-passes-on-phones": "NNYN",
 "quality-and-performance#thermal-state": "YYYY",
 "quality-and-performance#thermal-quality-steps": "NNYN",
 "quality-and-performance#dynamic-resolution-on-mobile": "NNYN",
@@ -524,6 +533,7 @@
 "quality-and-performance#gsr-1-upscaling": "NYYN",
 "quality-and-performance#fsr-1-on-mobile": "NYYN",
 "quality-and-performance#phone-quality-rows": "NNYN",
+"quality-and-performance#plant-density-by-quality": "YYYY",
 "quality-and-performance#shared-2d-shapes": "YYYN",
 "quality-and-performance#pipeline-list": "YNNN",
 "quality-and-performance#shader-list-for-exports": "YYYN",
@@ -535,6 +545,7 @@
 "quality-and-performance#reflection-probes-by-face": "NYNN",
 "quality-and-performance#cached-particle-height-fields": "YYYN",
 "quality-and-performance#leaner-plant-draws": "NYYN",
+"quality-and-performance#empty-effect-maps-skipped": "YYYN",
 "quality-and-performance#motion-vectors-in-the-colour-pass": "NYNN",
 "physics#path-traced-smoke-and-fire": "YNNN",
 "physics#lit-smoke-in-raster": "NYYN",
@@ -717,6 +728,13 @@
 {
 "page": "lighting",
 "title": "Lighting",
+"name": "Thin shadow casters",
+"id": "thin-shadow-casters",
+"r": "NYYN"
+},
+{
+"page": "lighting",
+"title": "Lighting",
 "name": "Single-pass lamp shadows",
 "id": "single-pass-lamp-shadows",
 "r": "NYNN"
@@ -810,6 +828,13 @@
 "title": "Materials",
 "name": "Cheaper shaders per ray",
 "id": "cheaper-shaders-per-ray",
+"r": "YNNN"
+},
+{
+"page": "materials",
+"title": "Materials",
+"name": "Texture detail in custom shaders",
+"id": "texture-detail-in-custom-shaders",
 "r": "YNNN"
 },
 {
@@ -2943,6 +2968,13 @@
 {
 "page": "sky-and-clouds",
 "title": "Sky and clouds",
+"name": "Specialized sky passes on Mobile",
+"id": "specialized-sky-passes-on-mobile",
+"r": "NNYN"
+},
+{
+"page": "sky-and-clouds",
+"title": "Sky and clouds",
 "name": "Cloud shadows",
 "id": "cloud-shadows",
 "r": "YYYN"
@@ -3706,6 +3738,13 @@
 {
 "page": "open-worlds",
 "title": "Open worlds",
+"name": "Hidden plants on Mobile",
+"id": "hidden-plants-on-mobile",
+"r": "NNYN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
 "name": "Mesh clusters on Mobile",
 "id": "mesh-clusters-on-mobile",
 "r": "NNYN"
@@ -3743,7 +3782,7 @@
 "title": "Open worlds",
 "name": "Plant parts culled one by one",
 "id": "plant-parts-culled-one-by-one",
-"r": "NYNN"
+"r": "NYYN"
 },
 {
 "page": "open-worlds",
@@ -3751,6 +3790,13 @@
 "name": "Leaves dropped with distance",
 "id": "leaves-dropped-with-distance",
 "r": "NYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Joined plant draws",
+"id": "joined-plant-draws",
+"r": "NYYN"
 },
 {
 "page": "open-worlds",
@@ -3799,6 +3845,13 @@
 "title": "Open worlds",
 "name": "Software rasterizer",
 "id": "software-rasterizer",
+"r": "NYNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Visibility buffer shading",
+"id": "visibility-buffer-shading",
 "r": "NYNN"
 },
 {
@@ -3918,6 +3971,13 @@
 "title": "Open worlds",
 "name": "Structure memory by frame",
 "id": "structure-memory-by-frame",
+"r": "YNNN"
+},
+{
+"page": "open-worlds",
+"title": "Open worlds",
+"name": "Structure builds beside drawing",
+"id": "structure-builds-beside-drawing",
 "r": "YNNN"
 },
 {
@@ -4175,6 +4235,13 @@
 {
 "page": "quality-and-performance",
 "title": "Quality and performance",
+"name": "Steady frame rate on iPhone and iPad",
+"id": "steady-frame-rate-on-iphone-and-ipad",
+"r": "NYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
 "name": "Phone audio sessions",
 "id": "phone-audio-sessions",
 "r": "YYYY"
@@ -4206,6 +4273,13 @@
 "name": "Fewer GPU switches",
 "id": "fewer-gpu-switches",
 "r": "YYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Overlapping passes on phones",
+"id": "overlapping-passes-on-phones",
+"r": "NNYN"
 },
 {
 "page": "quality-and-performance",
@@ -4255,6 +4329,13 @@
 "name": "Phone quality rows",
 "id": "phone-quality-rows",
 "r": "NNYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Plant density by quality",
+"id": "plant-density-by-quality",
+"r": "YYYY"
 },
 {
 "page": "quality-and-performance",
@@ -4332,6 +4413,13 @@
 "name": "Leaner plant draws",
 "id": "leaner-plant-draws",
 "r": "NYYN"
+},
+{
+"page": "quality-and-performance",
+"title": "Quality and performance",
+"name": "Empty effect maps skipped",
+"id": "empty-effect-maps-skipped",
+"r": "YYYN"
 },
 {
 "page": "quality-and-performance",

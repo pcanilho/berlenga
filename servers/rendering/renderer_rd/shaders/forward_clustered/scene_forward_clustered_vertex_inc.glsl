@@ -445,12 +445,12 @@ void vertex_shader(vec3 vertex_input,
 #endif
 	if (rt_capture_records()) {
 #if defined(RT_REST_VARIANT_USED) && defined(RT_REST_TRANSFORM_USED)
-		rt_capture_store_record(rt_rest_variant, rt_rest_transform, sc_multimesh() && rt_capture_is_non_finite(matrix[3].xyz));
+		rt_capture_store_record(rt_rest_variant, rt_rest_transform, sc_multimesh() && rt_capture_unused_copy(matrix));
 #else
 		rt_capture_store_record(-1, mat4(1.0), true);
 #endif
 	} else {
-		rt_capture_store(vertex, normal, tangent, binormal, rt_rest_vertex, rt_rest_normal, rt_rest_tangent, rt_rest_binormal, sc_multimesh() && rt_capture_is_non_finite(matrix[3].xyz));
+		rt_capture_store(vertex, normal, tangent, binormal, rt_rest_vertex, rt_rest_normal, rt_rest_tangent, rt_rest_binormal, sc_multimesh() && rt_capture_unused_copy(matrix));
 	}
 #endif
 
@@ -644,6 +644,10 @@ void vertex_shader(vec3 vertex_input,
 
 #endif //!defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED) && defined(USE_VERTEX_LIGHTING)
 
+#if defined(MODE_RENDER_DEPTH) && defined(THIN_SHADOW_CASTER)
+	// Towards a directional shadow pass's light (orthogonal, so nothing moves sideways); 0 in every other pass.
+	VS_POSITION.z += projection_matrix[2][2] * scene_data.thin_caster_push;
+#endif
 #ifdef MODE_RENDER_DEPTH
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_PANCAKE_SHADOWS)) {
 		if (VS_POSITION.z >= 0.9999) {
@@ -810,6 +814,9 @@ vec4 previous_vertex_clip(vec3 p_vertex, uint p_instance_index) {
 #endif
 
 void vertex_stage_main() {
+#ifdef MODE_RT_CAPTURE
+	rt_capture_load_call();
+#endif
 #ifdef MODE_VISIBILITY_IDS
 	uint visibility_key = 0u;
 #endif

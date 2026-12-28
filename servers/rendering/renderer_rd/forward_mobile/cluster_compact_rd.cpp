@@ -23,6 +23,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_perf_features.h"
 
 ClusterCompactRD *ClusterCompactRD::singleton = nullptr;
 
@@ -89,6 +90,12 @@ void ClusterCompactRD::begin() {
 	RD *rd = RD::get_singleton();
 	static const bool stats = OS::get_singleton()->get_environment("BERLENGA_MM_CULL_STATS") == "1";
 	if (jobs_dispatched > 0) {
+		uint32_t guessed = 0;
+		for (const Source &source : sources) {
+			guessed += source.guessed ? 1 : 0;
+		}
+		perf_feature_set(PERF_CLUSTER_JOBS, jobs_dispatched);
+		perf_feature_set(PERF_CLUSTER_JOBS_GUESSED, guessed);
 		if (stats) {
 			_print_stats();
 		}
@@ -195,7 +202,7 @@ void ClusterCompactRD::set_view(const Projection &p_projection, const Transform3
 	view_valid = true;
 }
 
-uint32_t ClusterCompactRD::add(void *p_surface, uint32_t p_lod_index, const Transform3D &p_transform, float p_margin, bool p_back_faces_culled, bool p_lod, float p_lod_bias) {
+uint32_t ClusterCompactRD::add(void *p_surface, uint32_t p_lod_index, const Transform3D &p_transform, float p_margin, bool p_margin_guessed, bool p_back_faces_culled, bool p_lod, float p_lod_bias) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	Source source;
 	const uint32_t clusters = mesh_storage->mesh_surface_get_cluster_pack(p_surface, p_lod_index, source.pack);
@@ -208,6 +215,7 @@ uint32_t ClusterCompactRD::add(void *p_surface, uint32_t p_lod_index, const Tran
 		return 0; // Drawn whole this frame; the buffers grow for the next.
 	}
 	source.shadow = view_shadow;
+	source.guessed = p_margin_guessed;
 	JobRD job = view;
 	RendererRD::MaterialStorage::store_transform_transposed_3x4(p_transform, job.node);
 	job.eye[3] = p_margin;

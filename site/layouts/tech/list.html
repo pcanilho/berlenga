@@ -1,9 +1,5 @@
-{{ define "main" }}
-<article class="area tech">
-  <div class="a-head"><div>
-    <h1>{{ .Title }}</h1>
-    <p class="a-lead">{{ .Params.lead }}</p>
-  </div></div>
-  {{ partial "tech-cards.html" . }}
-</article>
-{{ end }}
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>{{ .Title }}</title>{{ $u := "#features" }}
+<link rel="canonical" href="{{ $u | absURL }}"><meta name="robots" content="noindex">
+<meta http-equiv="refresh" content="0; url={{ $u | relURL }}"></head>
+<body><a href="{{ $u | relURL }}">{{ .Title }}</a></body></html>

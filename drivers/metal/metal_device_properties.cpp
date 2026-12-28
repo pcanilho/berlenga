@@ -143,6 +143,8 @@ void MetalDeviceProperties::init_features(MTL::Device *p_device) {
 
 	features.layeredRendering = p_device->supportsFamily(MTL::GPUFamilyApple5);
 	features.multisampleLayeredRendering = p_device->supportsFamily(MTL::GPUFamilyApple7);
+	// Metal Feature Set Tables (October 2026): "MSAA depth resolve", Metal 3 and Apple 3 on.
+	features.depth_resolve = p_device->supportsFamily(MTL::GPUFamilyApple3) || p_device->supportsFamily(MTL::GPUFamilyMac2);
 	features.tessellationShader = p_device->supportsFamily(MTL::GPUFamilyApple3);
 	features.imageCubeArray = p_device->supportsFamily(MTL::GPUFamilyApple3);
 	features.quadPermute = p_device->supportsFamily(MTL::GPUFamilyApple4);

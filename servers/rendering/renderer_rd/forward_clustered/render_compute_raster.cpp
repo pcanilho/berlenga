@@ -65,6 +65,7 @@ enum {
 	RASTER_FLAG_CULL_BACK = 1,
 	RASTER_FLAG_CULL_FRONT = 2,
 	RASTER_FLAG_FRONT_COUNTER_CLOCKWISE = 4,
+	RASTER_FLAG_THIN_CASTER = 8,
 };
 
 bool RenderForwardClustered::_compute_raster_initialize() {
@@ -264,14 +265,15 @@ bool RenderForwardClustered::_compute_raster_element(ComputeRaster::Work &r_work
 			draw.command = cj.command_offset / 5;
 			draw.clusters = cj.cluster_count;
 			draw.count_slot = cj.count_slot;
-			draw.triangles = uint64_t(inst->instance_count) * mesh_storage->mesh_surface_get_index_count(surf->surface, info.lod_index) / 3;
+			draw.triangles = uint64_t(inst->instance_count) * mesh_storage->mesh_surface_get_index_count(mesh_surface, info.lod_index) / 3;
 		} else {
 			draw.command = info.cull_command - 1 + b;
 			draw.triangles = uint64_t(inst->instance_count) * ((inst->assembly & ASSEMBLY_PART_COUNT_MASK) ? MAX(push.assembly_band_parts, 1u) : 1u) * mm_cull.commands[draw.command * 5] / 3;
 		}
 		static_assert(sizeof(SceneState::PushConstant) - sizeof(SceneState::PushConstantUbershader) == 7 * sizeof(uint32_t));
 		memcpy(draw.call, &push, 7 * sizeof(uint32_t));
-		draw.call[7] = (cull_mode == RD::POLYGON_CULL_BACK ? RASTER_FLAG_CULL_BACK : 0) | (cull_mode == RD::POLYGON_CULL_FRONT ? RASTER_FLAG_CULL_FRONT : 0) | (flip_front_face ? RASTER_FLAG_FRONT_COUNTER_CLOCKWISE : 0);
+		draw.call[7] = (cull_mode == RD::POLYGON_CULL_BACK ? RASTER_FLAG_CULL_BACK : 0) | (cull_mode == RD::POLYGON_CULL_FRONT ? RASTER_FLAG_CULL_FRONT : 0) | (flip_front_face ? RASTER_FLAG_FRONT_COUNTER_CLOCKWISE : 0) | (p_view.visibility && shader->thin_shadow_caster ? RASTER_FLAG_THIN_CASTER : 0);
+		r_work.thin_casters = r_work.thin_casters || (p_view.visibility && shader->thin_shadow_caster);
 		draw.call[10] = levels[b].first;
 		draw.call[11] = levels[b].count;
 		const uint64_t addresses[4] = { levels[b].address, records_address, states_address, parts_address };
@@ -832,12 +834,17 @@ void RenderForwardClustered::_compute_raster_emit(RD::DrawListID p_draw_list, RD
 		uint32_t view_records;
 		uint32_t depth_offset;
 		uint32_t batches;
-		uint32_t pad;
+		uint32_t thin_casters;
 	} push = { { pass.rect.position.x, pass.rect.position.y }, { pass.rect.size.x, pass.rect.size.y }, pass.views_buffer.is_valid() ? 1u : 0u, pass.depth_offset, uint32_t(p_work.batches.size()), 0 };
-	for (int big = 0; big < 2; big++) {
+	// With thin casters (ScreenSpaceShadows::mark_thin_caster()) twice: the other surfaces' pixels, then theirs with the mark.
+	for (int draw = 0; draw < (p_visibility && p_work.thin_casters ? 4 : 2); draw++) {
+		const int big = draw & 1;
+		const bool thin = draw >= 2;
+		push.thin_casters = p_visibility && p_work.thin_casters ? (thin ? 2 : 1) : 0;
 		const int mode = big + (p_visibility ? 2 : 0);
 		const RID shader = cr.emit_shader.version_get_shader(cr.emit_version, mode);
-		RID *pipeline = cr.emit_pipelines[mode].getptr(p_framebuffer_format);
+		HashMap<RD::FramebufferFormatID, RID> &pipelines = cr.emit_pipelines[mode + (thin ? 2 : 0)];
+		RID *pipeline = pipelines.getptr(p_framebuffer_format);
 		if (!pipeline) {
 			RD::PipelineRasterizationState raster_state;
 			raster_state.full_rate_shading = p_visibility; // Berlenga: adaptive VRS. One visibility ID per pixel.
@@ -846,8 +853,11 @@ void RenderForwardClustered::_compute_raster_emit(RD::DrawListID p_draw_list, RD
 			depth_state.enable_depth_test = true;
 			depth_state.enable_depth_write = true;
 			depth_state.depth_compare_operator = RD::COMPARE_OP_GREATER_OR_EQUAL;
-			cr.emit_pipelines[mode][p_framebuffer_format] = rd->render_pipeline_create(shader, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_state, p_visibility ? RD::PipelineColorBlendState::create_disabled(1) : RD::PipelineColorBlendState());
-			pipeline = cr.emit_pipelines[mode].getptr(p_framebuffer_format);
+			if (p_visibility) {
+				RendererRD::ScreenSpaceShadows::mark_thin_caster(p_framebuffer_format, thin, depth_state);
+			}
+			pipelines[p_framebuffer_format] = rd->render_pipeline_create(shader, p_framebuffer_format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, raster_state, RD::PipelineMultisampleState(), depth_state, p_visibility ? RD::PipelineColorBlendState::create_disabled(1) : RD::PipelineColorBlendState());
+			pipeline = pipelines.getptr(p_framebuffer_format);
 		}
 		rd->draw_list_bind_render_pipeline(p_draw_list, *pipeline);
 		thread_local LocalVector<RD::Uniform> uniforms;

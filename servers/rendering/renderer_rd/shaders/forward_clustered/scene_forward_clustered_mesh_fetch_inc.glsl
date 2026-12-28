@@ -104,6 +104,10 @@ void main() {
 	for (uint t = gl_LocalInvocationIndex; t < triangle_count; t += MESH_TASK_GROUP) {
 		const uint o = index_offset + t * 3u;
 		gl_PrimitiveTriangleIndicesEXT[t] = min(uvec3(mesh_page_byte(page, o), mesh_page_byte(page, o + 1u), mesh_page_byte(page, o + 2u)), uvec3(vertex_count - 1u));
+#ifdef MODE_VISIBILITY_IDS
+		// The triangle's number in this draw. A page draw's IDs only tell triangles apart: no resolve shades it by them.
+		gl_MeshPrimitivesEXT[t].gl_PrimitiveID = int((entry * uint(MESH_MAX_TRIANGLES) + t) & 0x3FFFFFFFu);
+#endif
 	}
 }
 

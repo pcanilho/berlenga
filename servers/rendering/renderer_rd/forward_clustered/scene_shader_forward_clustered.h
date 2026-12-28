@@ -66,6 +66,9 @@ public:
 		SHADER_GROUP_MESH, // Mesh shading depth pass (meshlet surfaces in shadow passes); compiled on first use.
 		SHADER_GROUP_MESH_PAGES, // Mesh shading from streamed geometry pages (geometry-streaming-pool.md step 4); on first use.
 		SHADER_GROUP_MESH_PAGES_MULTIVIEW, // The page versions in multiview passes (XR); on first use.
+		SHADER_GROUP_MESH_PAGES_IDS, // The page versions of the prepass writing triangle IDs; on first use.
+		SHADER_GROUP_MESH_PAGES_MOTION, // Of the prepass writing motion vectors.
+		SHADER_GROUP_MESH_PAGES_IDS_MOTION, // Of the prepass writing both.
 	};
 
 	// Not an enum because these values are constants that are processed as numbers
@@ -124,6 +127,10 @@ public:
 	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP = SHADER_VERSION_MESH_PAGES_SEVEN_MAX;
 	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS = SHADER_VERSION_MESH_PAGES_DEPTH_PASS_DP + 1;
 	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_MAX = SHADER_VERSION_MESH_PAGES_MULTIVIEW_DEPTH_PASS + (SHADER_VERSION_MESH_MAX - SHADER_VERSION_MESH_DEPTH_PASS);
+	// Page only: the prepass with triangle IDs, with motion vectors and with both, each without (first) and with normal and
+	// roughness. The colour pass tests depth EQUAL, so a surface it draws from pages has pages in every kind of prepass.
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_PREPASS = SHADER_VERSION_MESH_PAGES_MAX;
+	static constexpr uint16_t SHADER_VERSION_MESH_PAGES_PREPASS_MAX = SHADER_VERSION_MESH_PAGES_PREPASS + 6;
 	// The color pass flags a mesh shading colour variant exists for.
 	static constexpr uint32_t MESH_COLOR_PASS_FLAGS = (1 << 1) | (1 << 4); // PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR | _MOTION_VECTORS
 
@@ -331,7 +338,7 @@ public:
 
 		RID version;
 
-		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_PAGES_MAX;
+		static const uint32_t VERTEX_INPUT_MASKS_SIZE = SHADER_VERSION_MESH_PAGES_PREPASS_MAX;
 		std::atomic<uint64_t> vertex_input_masks[VERTEX_INPUT_MASKS_SIZE] = {};
 
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
@@ -373,6 +380,8 @@ public:
 		// render_mode rt_thin_caster: BACKLIGHT passes only a small part of the light (a grass blade, a leaf), so the path
 		// tracer flags the uncut surface opaque and filters a share of the shadow rays through it.
 		bool rt_thin_caster = false;
+		// render_mode thin_shadow_caster: its pixels are marked for the screen-space sun shadows (ScreenSpaceShadows).
+		bool thin_shadow_caster = false;
 		// The only discards are BaseMaterial3D's camera cut-out, which never applies in shadow passes: shadows can
 		// use the shared shadow material, the camera's depth prepass keeps the material's own shader.
 		bool discard_only_camera_cutout = false;
@@ -634,6 +643,7 @@ public:
 		uint16_t _get_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_ubershader) const;
 		// The mesh shading variant for a pass, or 0 when there is none.
 		static uint16_t get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags, bool p_pages = false);
+		static ShaderGroup get_mesh_shader_group(uint16_t p_mesh_shader_version);
 		static uint16_t _get_mesh_shader_version(PipelineVersion p_pipeline_version, uint32_t p_color_pass_flags);
 		RID _get_shader_variant(uint16_t p_shader_version) const;
 		void _clear_vertex_input_mask_cache();

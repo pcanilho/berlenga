@@ -111,6 +111,76 @@ colours mean other things) stay merged, which keeps their look exactly.
    mean length k (Han et al., "Frequency Domain Normal Map Filtering", SIGGRAPH 2007; kappa after Banerjee et al.
    2005, giving band 2 a factor 2 k^2 / (3 - k^2)), added as a correction to the exact cosine so k = 1 is the
    engine's Lambert; back light as the engine's; GGX specular with Toksvig's widened roughness.
+   **Sun in the crown** (23 Dec, HLOD's impostors of leafy kinds). The bake stores what each texel's visible leaves get
+   of the sun, for every way it can stand: the share no other leaf hides from it (`impostor_sun`), and that share with
+   each leaf weighed by its cosine to the sun, which is what a Lambert leaf reflects (`impostor_sun_facing`); the
+   difference passes through the leaves. The crown is drawn into a depth map from each of 13 directions over the sky
+   (`CrownLight`, which the path tracer's leaf planes already use), each sample is tested against them, and the 13
+   values are fitted by four coefficients, the usual size of a hemispherical basis (Habel and Wimmer, "Efficient
+   Irradiance Normal Mapping", I3D 2010). The texels hold them as they are, so mips are coverage-weighted means. Each of the atlas's views keeps the leaves seen from there, so a crown seen from the sun's side shows more lit
+   leaves than one seen across it. Two more BC7 atlases and six samples a pixel. Solid kinds (rocks) have none.
+   With the crown's shade baked, nothing else may draw it again: its shadow caster stands where the light leaves the
+   crown's box (still casting on the ground and on what is behind), and render mode `screen_space_shadows_disabled`
+   keeps the screen's sun shadow march off a surface that is a mean of leaves, not a relief (it drew blocks on it).
+   Forward+ and Mobile both keep to it. A lamp near a far crown takes no baked shade (it holds for a sun's parallel light
+   alone) and the crown casts none on itself, so its leaves do not shade each other there.
+   **What the four numbers stand for** (24 Dec). Plain x, y and z drew a spruce 1.5 to 2.4 times too bright with a low sun at
+   its side and a seventh as bright with the sun behind it. On the baked samples themselves (spruce, willow, birch; the
+   13 directions, true against fitted):
+   - A crown keeps its light until the sun stands high, then loses it fast: y^4 fits that, y does not (45 degrees: 0.84 to
+     0.90 of the truth with y, 0.97 to 1.00 with y^4).
+   - What leaves turn to the sun falls off with the angle between sun and camera as light does on flakes that face every
+     way: ((sin a + (pi - a) cos a) / pi, the diffuse phase function of Heitz et al., "The SGGX Microflake
+     Distribution", SIGGRAPH 2015). `impostor_sun_facing` holds the share over that curve, fitted for each of the
+     atlas's views. Low sun at the side: 1.32 to 1.93 times the truth before, 1.03 to 1.08 now.
+   **Light through the leaves** (24 Dec). A birch still had 0.88 of its light, 0.74 with the sun behind it. Drawn with and
+   without back light, what its leaves reflect was right and what they let through was a sixth short, for every sun:
+   - The path tracer's shadow rays are filtered by each leaf they cross (thin-shadow-casters.md): a birch's leaf passes
+     a tenth of the light on to the leaf behind it. The depth maps took the first leaf as solid. They now also hold where
+     the light ends (the second leaf, or the first wood), and what lies between gets what one leaf passes, in its
+     colour. 0.88 to 0.98 of the path traced light for the birch, 0.96 to 1.00 for the aspen. The second leaf's own share,
+     1 to 2%, is left out. Both maps are 16 bit (0.5 mm on a 35 m tree), so two take the memory of one before.
+   - The atlas held light let through over light reflected. A ratio does not average: white bark that lets nothing
+     through, beside leaves that let through ten times what they reflect, gave a wrong mean at every mip. It holds the light
+     itself now, and the shader divides by the albedo of the same texels. The bark no longer has a say in `back_tint`.
+   - Four numbers a texel leave a curve over the whole crown, by the angle between camera and sun and the sun's height:
+     `sun_curve` and `facing_curve`, fitted over all views (side views count most) and 13 directions.
+   - A leaf is tested against a map with a tolerance of its own slope over half a texel (slope-scaled bias), not two
+     texels for all: needles right behind others stood in the sun.
+   **The glint** (24 Dec). Specular light came from the texel's mean normal, so it went out where the crown is
+   seen against the sun, which is where needles glint most. It is now one reflection off the same flakes, F D(h) G / (4
+   sigma), their matrix measured on the plant's triangles (`leaf_facing`: the leaves' area seen from the side and from
+   above) and widened by their roughness, with GGX's masking on the leaf, on the leaves in the sun.
+   The sun's depth maps hold 2048 x 2048 texels fitted to the plant's outline (8 mm on a 35 m spruce, 7 cm before).
+   The path tracer's far cards and planes read the same maps: aspen cards 1.19 to 1.10 times the shoots' light, planes
+   1.17 to 1.05; birch cards 1.05 to 0.99.
+   A tree of instanced shoots is baked with each shoot posed at its records in turn, not from one laid out mesh.
+   No newer method was found that a phone can draw: neural prefiltering (Bako et al., "Deep Appearance Prefiltering",
+   ACM TOG 2022) runs a network per sample.
+   Checked against the path traced tree under the sun alone, 12 suns (elevation 15, 35, 60 degrees; 0, 60, 120, 180
+   degrees from behind the camera), mean green light over the picture:
+   | | spruce | willow | aspen | birch |
+   | --- | --- | --- | --- | --- |
+   | path traced | 1 | 1 | 1 | 1 |
+   | near mesh, raster | 1.35 | 1.15 | 1.27 | 1.14 |
+   | impostor before: mean of the 12 suns | 1.12 | 0.97 | 1.06 | 0.95 |
+   | impostor before: one sun | 0.14 to 2.36 | 0.76 to 1.08 | 0.92 to 1.27 | 0.86 to 1.18 |
+   | impostor now: mean of the 12 suns | 1.09 | 1.06 | 1.00 | 0.98 |
+   | impostor now: one sun | 1.00 to 2.33 | 0.84 to 1.12 | 0.86 to 1.08 | 0.92 to 1.02 |
+   The two worst of the spruce are the sun at 15 degrees behind the tree (2.33) and beside it (1.47), where the crown
+   is nearly black. Blue, most of it glint: willow 0.74 before, 1.17 now; aspen 0.90, 1.00. The near mesh in raster is the
+   brightest of all: its shadow map is coarser than its needles and leaves.
+   A birch the same way (its near leaves turned the right way first, trees.md 8p), green light of the 12 suns: path traced
+   1, mesh 0.84, impostor before 0.62, now 0.96; sun behind the camera 0.90 to 0.91, 60 degrees aside 0.97 to 1.07,
+   behind the tree 0.86 to 0.98. Red over green with the sun behind the camera, 60 and 120 degrees aside: path traced
+   0.57, 0.50, 0.39, mesh 0.60, 0.53, 0.42, impostor 0.58, 0.54, 0.42 (with the shade back but a plain mean colour 0.66, 0.63, 0.55). It took three things
+   more: the crown's shade that instanced shoots carry in their records' custom data (flattening dropped it), each
+   texel's colour weighed by the light its samples get (white limbs stand in the shade of green leaves), and the colour
+   of the light let through (`back_tint`), of which the atlas holds only the amount.
+   Two faults showed on the way. Needle sprays cut by an alpha hash were baked as whole cards (the bake knew only the
+   alpha scissor), 14% too much cover; each overlapping card now also takes its own dither. And in `fragment()`
+   `MODEL_MATRIX` is the node's, not the MultiMesh copy's, so every turned or scaled copy took its normals, its depth
+   and its light in the wrong frame: the copy's axes come from `vertex()` now.
 2. **Per cell and kind, one `MultiMeshInstance3D`** of impostor quads on level 0's grid (Unreal's Instancing HLOD
    with an impostor mesh). Its begin is the level's distance, or later where the kind's frame needs it, plus the
    cell's half diagonal, so every instance is past its own switch. The originals hang on their kind's node by

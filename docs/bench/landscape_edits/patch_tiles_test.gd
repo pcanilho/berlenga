@@ -333,5 +333,21 @@ func _initialize() -> void:
 	check_closed("cliff")
 	check_stats("fine_for_ledges")
 
+	# The cliffs' relief off and on again while the player stands there: the patch reads its ground again each time.
+	var with_ledges := ground.get_fine_tile_count()
+	var reliefs := [land.cliff_relief, land.bank_relief, land.terracette_relief]
+	land.cliff_relief = 0.0
+	land.terracette_relief = 0.0
+	ground.refresh_ground() # as a patch that comes there finds it
+	await create_timer(2.5).timeout # looked at once a second, and fine tiles stay one
+	await frames(8)
+	check(ground.get_fine_tile_count() == 0, "cliffs off: %d fine tiles" % ground.get_fine_tile_count())
+	land.cliff_relief = reliefs[0]
+	land.terracette_relief = reliefs[2]
+	await create_timer(2.5).timeout
+	await frames(8)
+	check(ground.get_fine_tile_count() == with_ledges, "cliffs on again, nobody moved: %d fine tiles of %d" % [ground.get_fine_tile_count(), with_ledges])
+	check_closed("cliffs on again")
+
 	print("PATCH_TILES_RESULT %s" % ("PASS" if fails == 0 else "FAIL (%d)" % fails))
 	quit(0 if fails == 0 else 1)

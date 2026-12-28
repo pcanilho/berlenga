@@ -39,6 +39,7 @@
 #endif
 #include "scene/main/scene_tree.h"
 #include "scene/3d/physics/collision_shape_3d.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "scene/3d/physics/character_body_3d.h"
 #include "scene/3d/physics/rigid_body_3d.h"
 #include "scene/3d/physics/physical_bone_3d.h"
@@ -447,23 +448,34 @@ void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_he
 	if (p_count <= 0) {
 		return;
 	}
-	LocalVector<WorldWaterProvider *> serial;
-	LocalVector<WorldWaterProvider *> parallel;
-	if (get_script_instance() == nullptr && p_count >= 256) {
-		for (WorldWaterProvider *w : providers) {
-			if (w->contract_water_parallel_height_reads()) {
-				parallel.push_back(w);
-			} else {
-				serial.push_back(w);
-			}
-		}
-	}
-	if (parallel.is_empty()) {
+	if (get_script_instance() != nullptr) {
 		for (int i = 0; i < p_count; i++) {
 			r_heights[i] = height_at(p_positions[i]);
 		}
 		return;
 	}
+	// Most batches are a patch of dry ground: the producers with no water near it are left out once, not at each point.
+	AABB box(p_positions[0], Vector3());
+	bool finite = true;
+	for (int i = 0; i < p_count; i++) {
+		finite = finite && p_positions[i].is_finite();
+		box.expand_to(p_positions[i]);
+	}
+	LocalVector<WorldWaterProvider *> serial;
+	LocalVector<WorldWaterProvider *> parallel;
+	const bool may_split = p_workers && p_count >= 256;
+	for (WorldWaterProvider *w : providers) {
+		if (finite && !w->contract_water_may_hold_in(box)) {
+			continue;
+		}
+		if (may_split && w->contract_water_parallel_height_reads()) {
+			parallel.push_back(w);
+		} else {
+			serial.push_back(w);
+		}
+	}
+	perf_feature_add(PERF_WATER_BATCH_PRODUCERS, providers.size());
+	perf_feature_add(PERF_WATER_BATCH_ASKED, serial.size() + parallel.size());
 	// _top_at's rule split in two: the nearest surface above the point (a minimum) and the nearest below it (a
 	// maximum) do not depend on the order the producers are read in, so the main-thread producers go first here,
 	// the rest on workers, and the answer is height_at's.
@@ -484,31 +496,30 @@ void WorldWater::heights_at(const Vector3 *p_positions, int p_count, float *r_he
 	for (int i = 0; i < p_count; i++) {
 		above[i] = Math::INF;
 		below[i] = -Math::INF;
-		for (const WorldWaterProvider *w : serial) {
-			merge(w->contract_water_height_at(p_positions[i]), i);
-		}
 	}
 	constexpr int CHUNK = 64;
 	const int chunks = (p_count + CHUNK - 1) / CHUNK;
-	auto job = [&](uint32_t p_chunk) {
+	const bool glance = WorldWaterGlance::is_active(); // the workers read for the caller
+	auto read = [&](const LocalVector<WorldWaterProvider *> &p_from, uint32_t p_chunk) {
+		const WorldWaterGlance as_caller(glance);
 		const int first = int(p_chunk) * CHUNK;
 		const int last = MIN(first + CHUNK, p_count);
 		float h[CHUNK];
-		for (const WorldWaterProvider *w : parallel) {
+		for (const WorldWaterProvider *w : p_from) {
 			w->contract_water_heights_at(p_positions + first, last - first, h);
 			for (int i = first; i < last; i++) {
 				merge(h[i - first], i);
 			}
 		}
 	};
-	if (p_workers) {
+	for (int c = 0; c < chunks && !serial.is_empty(); c++) {
+		read(serial, uint32_t(c));
+	}
+	if (!parallel.is_empty()) {
+		auto job = [&](uint32_t p_chunk) { read(parallel, p_chunk); };
 		auto run = [](void *p_job, uint32_t p_chunk) { (*static_cast<decltype(job) *>(p_job))(p_chunk); };
 		WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(run, &job, chunks, -1, true, "WorldWater heights");
 		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
-	} else {
-		for (int c = 0; c < chunks; c++) {
-			job(uint32_t(c));
-		}
 	}
 	for (int i = 0; i < p_count; i++) {
 		r_heights[i] = Math::is_finite(above[i]) ? above[i] : below[i];
@@ -645,12 +656,15 @@ Vector2 WorldWater::sediment_deposit_at(const Vector3 &p_position) const {
 	return r;
 }
 
-Vector4 WorldWater::high_water_at(const Vector3 &p_position) const {
+Vector4 WorldWater::high_water_at(const Vector3 &p_position, float p_least) const {
 	Vector4 r(-Math::INF, -1.0f, 0.0f, 0.0f);
 	if (GDVIRTUAL_CALL(_high_water_at, p_position, r)) {
 		return r;
 	}
 	for (const WorldWaterProvider *w : providers) {
+		if (p_least > -Math::INF && w->contract_water_high_water_top() < p_least) {
+			continue;
+		}
 		const Vector4 h = w->contract_water_high_water_at(p_position);
 		if (h.x > r.x) {
 			r = h;
@@ -703,7 +717,7 @@ void WorldWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("sediment_at", "position"), &WorldWater::sediment_at);
 	ClassDB::bind_method(D_METHOD("sediment_deposit_at", "position"), &WorldWater::sediment_deposit_at);
 	ClassDB::bind_method(D_METHOD("breaking_at", "position"), &WorldWater::breaking_at);
-	ClassDB::bind_method(D_METHOD("high_water_at", "position"), &WorldWater::high_water_at);
+	ClassDB::bind_method(D_METHOD("high_water_at", "position"), static_cast<Vector4 (WorldWater::*)(const Vector3 &) const>(&WorldWater::high_water_at));
 	ClassDB::bind_method(D_METHOD("add_sediment", "position", "mineral_kg_s", "ash_kg_s"), &WorldWater::add_sediment);
 	ClassDB::bind_method(D_METHOD("add_sediment_mass", "position", "mineral_kg", "ash_kg"), &WorldWater::add_sediment_mass);
 

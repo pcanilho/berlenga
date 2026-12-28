@@ -194,6 +194,9 @@
 		<member name="density" type="float" setter="set_density" getter="get_density" default="1.0">
 			Fraction of the Poisson-disk points kept where every rule is fully met, from 0 to 1.
 		</member>
+		<member name="density_scaling" type="int" setter="set_density_scaling" getter="get_density_scaling" enum="PlantSpecies.DensityScaling" default="0">
+			Whether the quality levels draw fewer of this species ([code]rendering/vegetation/undergrowth_density[/code], see [RenderingQuality]). Set it to [constant DENSITY_SCALING_OFF] for plants a player must find at every level (cover to hide in, a crop to pick). [TreeGenerator] turns it on for shrubs, saplings and loose sticks.
+		</member>
 		<member name="detail_size" type="float" setter="set_detail_size" getter="get_detail_size" default="0.0">
 			The size in metres of what shows of one plant or item (a fallen leaf, a twig, a cushion of moss, a seedling's height). When above 0, [VegetationField3D] draws the species out to where that size is still [member VegetationField3D.detail_pixels] tall on screen (never less than [member visibility_range], never more than [member VegetationField3D.detail_max_range]), instead of the hand-set range. The preset sets ([method PlantGenerator.make_floor] and the others) set it for their small presets: litter, twigs, mosses, small rosettes and seedlings.
 		</member>
@@ -499,6 +502,15 @@
 		</member>
 	</members>
 	<constants>
+		<constant name="DENSITY_SCALING_AUTO" value="0" enum="DensityScaling">
+			Thinned, unless the species has a crown ([member canopy_radius] over 0) or is fallen wood that other plants grow on.
+		</constant>
+		<constant name="DENSITY_SCALING_ON" value="1" enum="DensityScaling">
+			Thinned.
+		</constant>
+		<constant name="DENSITY_SCALING_OFF" value="2" enum="DensityScaling">
+			Drawn in full at every level.
+		</constant>
 		<constant name="RULE_SLOPE" value="0" enum="Rule">
 			Slope in degrees.
 		</constant>

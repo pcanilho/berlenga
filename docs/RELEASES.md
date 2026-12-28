@@ -15,7 +15,8 @@ There are no beta or release-candidate tags for now.
 ## Cutting a release
 
 1. Check that main's Precheck is green on the commit.
-2. Tag that commit and push the tag:
+2. Write the highlights in `docs/release-notes/<version>.md` on main (optional). They open the release notes.
+3. Tag that commit and push the tag:
 
    ```sh
    git tag -a v0.2.0 -m "Berlenga 0.2.0" <commit>
@@ -24,9 +25,9 @@ There are no beta or release-candidate tags for now.
 
    Add `[mac-runner=self-hosted]` to the message to build macOS and iOS on a registered Mac instead of GitHub's Intel Macs.
 
-The release workflow builds everything, publishes the `changelog.d/` entries as the notes and moves them into CHANGELOG.md under the version. The site's downloads and What's new follow. Published releases are immutable: a mistake is fixed by the next patch version.
+The release workflow builds everything, publishes the `changelog.d/` entries as the notes (as an attached file when they are too long for GitHub) and moves them into CHANGELOG.md under the version. The site's downloads and What's new follow. Published releases are immutable: a mistake is fixed by the next patch version.
 
-If a build is missing, the release stays a draft and the publish job fails. Re-run the failed jobs: it is published once they pass. Only the double-precision downloads can be left out.
+If a build is missing, the release stays a draft and the publish job fails. Re-run the failed jobs: it is published once they pass. A failed double-precision build holds the release the same way, for two attempts; the third publishes without its downloads.
 
 A fix to an older version is tagged on a branch named `release/MAJOR.MINOR`, started from that version's tag. It does not become the latest download.
 

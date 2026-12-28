@@ -890,7 +890,7 @@ Error RenderingDeviceDriverVulkan::_check_device_features() {
 
 	// Check for required features.
 	if (!physical_device_features.imageCubeArray || !physical_device_features.independentBlend) {
-		String error_string = vformat("Your GPU (%s) does not support the following features which are required to use Vulkan-based renderers in Godot:\n\n", context_device.name);
+		String error_string = vformat("Your GPU (%s) does not support the following features which are required to use Vulkan-based renderers in Berlenga:\n\n", context_device.name);
 		if (!physical_device_features.imageCubeArray) {
 			error_string += "- No support for image cube arrays.\n";
 		}
@@ -1237,7 +1237,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 
 		if (use_1_2_features) {
 #ifdef MACOS_ENABLED
-			ERR_FAIL_COND_V_MSG(!device_features_vk_1_2.shaderSampledImageArrayNonUniformIndexing, ERR_CANT_CREATE, "Your GPU doesn't support shaderSampledImageArrayNonUniformIndexing which is required to use the Vulkan-based renderers in Godot.");
+			ERR_FAIL_COND_V_MSG(!device_features_vk_1_2.shaderSampledImageArrayNonUniformIndexing, ERR_CANT_CREATE, "Your GPU doesn't support shaderSampledImageArrayNonUniformIndexing which is required to use the Vulkan-based renderers in Berlenga.");
 #endif
 			if (enabled_device_extension_names.has(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)) {
 				shader_capabilities.shader_float16_is_supported = device_features_vk_1_2.shaderFloat16;
@@ -1727,8 +1727,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 void RenderingDeviceDriverVulkan::_choose_vrs_capabilities() {
 	// Adaptive rates (Viewport.VRS_ADAPTIVE) go by tile, as the shading rate attachment does; the density map is read
 	// per bin. So outside OpenXR (its hooks are set by now) a project in that mode takes the attachment on Qualcomm too.
-	// SceneTree defines the setting, off by default, after the device exists: until then only a project that sets it has it.
-	const bool adaptive = VulkanHooks::get_singleton() == nullptr && ProjectSettings::get_singleton()->has_setting("rendering/vrs/mode") && int(GLOBAL_GET("rendering/vrs/mode")) == RSE::VIEWPORT_VRS_ADAPTIVE;
+	const bool adaptive = VulkanHooks::get_singleton() == nullptr && int(GLOBAL_GET("rendering/vrs/mode")) == RSE::VIEWPORT_VRS_ADAPTIVE;
 	bool prefer_fdm_on_qualcomm = physical_device_properties.vendorID == RenderingContextDriver::Vendor::VENDOR_QUALCOMM && !adaptive;
 	if (fdm_capabilities.attachment_supported && (!fsr_capabilities.attachment_supported || prefer_fdm_on_qualcomm)) {
 		// If available, we prefer using fragment density maps on Qualcomm as they adjust tile distribution when using
@@ -2859,7 +2858,7 @@ RDD::BufferID RenderingDeviceDriverVulkan::_buffer_create(uint64_t p_size, BitFi
 	create_info.size = p_size;
 	create_info.usage = p_usage & ~(uint64_t(BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT) | uint64_t(BUFFER_USAGE_KEEP_RESIDENT_BIT));
 	if (buffer_sharing_queue_family_indices.size() > 1) {
-		// Used by the async compute queue's family as well (RenderingDevice async compute).
+		// Used by the transfer and async compute queues' families as well (RenderingDevice::initialize()).
 		create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
 		create_info.queueFamilyIndexCount = buffer_sharing_queue_family_indices.size();
 		create_info.pQueueFamilyIndices = buffer_sharing_queue_family_indices.ptr();
@@ -2992,7 +2991,7 @@ bool RenderingDeviceDriverVulkan::buffer_set_texel_format(BufferID p_buffer, Dat
 	BufferInfo *buf_info = (BufferInfo *)p_buffer.id;
 
 	DEV_ASSERT(!buf_info->vk_view);
-	DEV_ASSERT(buf_info->shared == nullptr); // Texel buffers are never ranges of a shared buffer.
+	DEV_ASSERT(buf_info->shared == nullptr && !buf_info->part); // Texel buffers are never ranges of another.
 
 	VkBufferViewCreateInfo view_create_info = {};
 	view_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO;
@@ -3024,6 +3023,10 @@ void RenderingDeviceDriverVulkan::buffer_free(BufferID p_buffer) {
 		}
 	}
 #endif
+	if (buf_info->part) {
+		VersatileResource::free(resources_allocator, buf_info);
+		return;
+	}
 	if (buf_info->shared != nullptr) {
 		_shared_buffer_range_free(buf_info);
 		VersatileResource::free(resources_allocator, buf_info);
@@ -3089,6 +3092,28 @@ String RenderingDeviceDriverVulkan::buffer_describe_device_address(uint64_t p_ad
 #else
 	return String();
 #endif
+}
+
+RDD::BufferID RenderingDeviceDriverVulkan::buffer_create_range(BufferID p_buffer, uint64_t p_offset, uint64_t p_size) {
+	const BufferInfo *whole = (const BufferInfo *)p_buffer.id;
+	ERR_FAIL_COND_V(whole->is_dynamic() || whole->part, BufferID());
+	ERR_FAIL_COND_V(p_offset % BUFFER_RANGE_ALIGNMENT != 0 || p_size == 0 || p_offset + p_size > whole->size, BufferID());
+
+	BufferInfo *buf_info = VersatileResource::allocate<BufferInfo>(resources_allocator);
+	buf_info->vk_buffer = whole->vk_buffer;
+	buf_info->offset = whole->offset + p_offset;
+	// As _buffer_create() rounds a size up: a shader reading 16-bit indices in pairs reads the last one's whole word.
+	buf_info->size = MIN(STEPIFY(p_size, uint64_t(16)), whole->size - p_offset);
+	buf_info->allocation.size = buf_info->size;
+	buf_info->part = true;
+	if (whole->device_address != 0) {
+		buf_info->device_address = whole->device_address + p_offset;
+#ifdef DEBUG_ENABLED
+		// The part at offset 0 takes the whole buffer's entry: an address names the part it falls in.
+		_addressed_buffer_add(buf_info->device_address, buf_info->size);
+#endif
+	}
+	return BufferID(buf_info);
 }
 
 uint64_t RenderingDeviceDriverVulkan::buffer_get_allocation_size(BufferID p_buffer) {
@@ -5639,7 +5664,6 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	// Modules.
 	VkResult res;
 	String error_text;
-	Vector<uint8_t> decompressed_code;
 	VkShaderModule vk_module;
 	PackedByteArray decoded_spirv;
 
@@ -5670,38 +5694,16 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 
 	if (store_respv) {
 		static SafeNumeric<uint64_t> respv_serials;
-		shader_info.respv_stage_spirv.reserve(stage_count);
+		shader_info.respv_stages.resize(stage_count);
 		shader_info.respv_serial = respv_serials.increment();
 	}
 
 	for (int i = 0; i < stage_count; i++) {
 		const RenderingShaderContainer::Shader &shader = p_shader_container->shaders[i];
-		bool requires_decompression = (shader.code_decompressed_size > 0);
-		if (requires_decompression) {
-			decompressed_code.resize(shader.code_decompressed_size);
-			bool decompressed = p_shader_container->decompress_code(shader.code_compressed_bytes.ptr(), shader.code_compressed_bytes.size(), shader.code_compression_flags, decompressed_code.ptrw(), decompressed_code.size());
-			if (!decompressed) {
-				error_text = vformat("Failed to decompress code on shader stage %s.", String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
-				break;
-			}
-		}
-
-		const uint8_t *smolv_input = requires_decompression ? decompressed_code.ptr() : shader.code_compressed_bytes.ptr();
-		uint32_t smolv_input_size = requires_decompression ? decompressed_code.size() : shader.code_compressed_bytes.size();
-		if (shader.code_compression_flags & RenderingShaderContainerVulkan::COMPRESSION_FLAG_SMOLV) {
-			decoded_spirv.resize(smolv::GetDecodedBufferSize(smolv_input, smolv_input_size));
-			if (decoded_spirv.is_empty()) {
-				error_text = vformat("Malformed smolv input on shader stage %s.", String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
-				break;
-			}
-
-			if (!smolv::Decode(smolv_input, smolv_input_size, decoded_spirv.ptrw(), decoded_spirv.size())) {
-				error_text = vformat("Malformed smolv input on shader stage %s.", String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
-				break;
-			}
-		} else {
-			decoded_spirv.resize(smolv_input_size);
-			memcpy(decoded_spirv.ptrw(), smolv_input, decoded_spirv.size());
+		const PackedStage packed = { shader.code_compressed_bytes, shader.code_compression_flags, shader.code_decompressed_size };
+		if (!_unpack_stage(packed, decoded_spirv)) {
+			error_text = vformat("Malformed code on shader stage %s.", String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
+			break;
 		}
 
 		shader_info.original_stage_size.push_back(decoded_spirv.size());
@@ -5725,22 +5727,22 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 				break;
 		}
 
+		const ShaderStage rd_stage = shader_refl.stages_vector[i];
+		const bool raster_stage = rd_stage == SHADER_STAGE_VERTEX || rd_stage == SHADER_STAGE_FRAGMENT || rd_stage == SHADER_STAGE_TESSELATION_CONTROL || rd_stage == SHADER_STAGE_TESSELATION_EVALUATION;
+
 		if (moltenvk_msl32_fences_unsupported) {
-			_spirv_lower_msl32_memory_ops(decoded_spirv, shader_refl.stages_vector[i] == SHADER_STAGE_COMPUTE);
+			_spirv_lower_msl32_memory_ops(decoded_spirv, rd_stage == SHADER_STAGE_COMPUTE);
 		}
 
-		if (use_respv) {
+		if (use_respv && (rd_stage != SHADER_STAGE_COMPUTE || !store_respv)) { // (A compute stage with constants is built from its plain module.)
 			const bool inline_data = store_respv || (RESPV_ONLY_INLINE_SHADERS_WITH_SPEC_CONSTANTS == 0);
 			respv::Shader respv_shader(decoded_spirv.ptr(), decoded_spirv.size(), inline_data);
 			if (respv_shader.empty()) {
 #if RESPV_VERBOSE
 				print_line("re-spirv failed to parse the shader, skipping optimization.");
 #endif
-				if (store_respv) {
-					shader_info.respv_stage_spirv.push_back(Vector<uint8_t>());
-				}
 			} else if (store_respv) {
-				shader_info.respv_stage_spirv.push_back(decoded_spirv);
+				shader_info.respv_stages[i] = packed;
 			} else {
 				std::vector<uint8_t> respv_optimized_data;
 				if (respv::Optimizer::run(respv_shader, nullptr, 0, respv_optimized_data)) {
@@ -5768,14 +5770,12 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 		Aftermath::get_singleton()->register_shader(AFTERMATH_SHADER_SPIRV, decoded_spirv.ptr(), decoded_spirv.size());
 
 		// A raster stage that re-spirv specializes never builds a pipeline from this module: every pipeline gets a
-		// module of its own specialized SPIR-V (render_pipeline_create()), which makes one from respv_stage_spirv in
+		// module of its own specialized SPIR-V (render_pipeline_create()), which makes one from respv_stages in
 		// the rare case re-spirv fails. The module only held the driver's copy of the SPIR-V, for every material
 		// variant loaded (about 180 MB on a CPU device in the landscape bench), so it is not made. Compute and ray
 		// tracing stages (raygen, hit, miss, intersection) are built from this module directly, so they keep it: a
 		// ray tracing pipeline given a null module traced garbage or hung the GPU.
-		const ShaderStage rd_stage = shader_refl.stages_vector[i];
-		const bool raster_stage = rd_stage == SHADER_STAGE_VERTEX || rd_stage == SHADER_STAGE_FRAGMENT || rd_stage == SHADER_STAGE_TESSELATION_CONTROL || rd_stage == SHADER_STAGE_TESSELATION_EVALUATION;
-		const bool module_deferred = store_respv && raster_stage && !shader_info.respv_stage_spirv.is_empty() && !shader_info.respv_stage_spirv[shader_info.respv_stage_spirv.size() - 1].is_empty();
+		const bool module_deferred = store_respv && raster_stage && !shader_info.respv_stages[i].code.is_empty();
 		vk_module = VK_NULL_HANDLE;
 		if (!module_deferred) {
 			VkShaderModuleCreateInfo shader_module_create_info = {};
@@ -7523,7 +7523,36 @@ static struct {
 	std::atomic<bool> held{ false };
 } respv_parse_cache;
 
-std::shared_ptr<respv::Shader> RenderingDeviceDriverVulkan::_respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage) {
+// SPIR-V from the way a shader container packs it.
+bool RenderingDeviceDriverVulkan::_unpack_stage(const PackedStage &p_stage, Vector<uint8_t> &r_spirv) {
+	Vector<uint8_t> decompressed;
+	const bool compressed = p_stage.decompressed_size > 0;
+	if (compressed) {
+		decompressed.resize(p_stage.decompressed_size);
+		if (!RenderingShaderContainer::decompress_code(p_stage.code.ptr(), p_stage.code.size(), p_stage.flags, decompressed.ptrw(), decompressed.size())) {
+			return false;
+		}
+	}
+	const Vector<uint8_t> &code = compressed ? decompressed : p_stage.code;
+	if (!(p_stage.flags & RenderingShaderContainerVulkan::COMPRESSION_FLAG_SMOLV)) {
+		r_spirv = code;
+		return true;
+	}
+	r_spirv.resize(smolv::GetDecodedBufferSize(code.ptr(), code.size()));
+	return !r_spirv.is_empty() && smolv::Decode(code.ptr(), code.size(), r_spirv.ptrw(), r_spirv.size());
+}
+
+bool RenderingDeviceDriverVulkan::_unpack_respv_stage(const PackedStage &p_stage, Vector<uint8_t> &r_spirv) const {
+	if (!_unpack_stage(p_stage, r_spirv)) {
+		return false;
+	}
+	if (moltenvk_msl32_fences_unsupported) {
+		_spirv_lower_msl32_memory_ops(r_spirv, false);
+	}
+	return true;
+}
+
+std::shared_ptr<respv::Shader> RenderingDeviceDriverVulkan::_respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage) const {
 	const Thread::ID thread = Thread::get_caller_id();
 	respv_parse_cache.last_use_usec.store(OS::get_singleton()->get_ticks_usec(), std::memory_order_relaxed);
 	{
@@ -7533,7 +7562,8 @@ std::shared_ptr<respv::Shader> RenderingDeviceDriverVulkan::_respv_parsed_stage(
 			return e->stages[p_stage];
 		}
 	}
-	const Vector<uint8_t> &spirv = p_shader_info->respv_stage_spirv[p_stage];
+	Vector<uint8_t> spirv;
+	_unpack_respv_stage(p_shader_info->respv_stages[p_stage], spirv); // It unpacked when the shader was made.
 	std::shared_ptr<respv::Shader> parsed = std::make_shared<respv::Shader>(spirv.ptr(), spirv.size(), true);
 	{
 		MutexLock lock(respv_parse_cache.mutex);
@@ -7824,7 +7854,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 			bool use_pipeline_spec_constants = true;
 			const respv::Shader *respv_shader = nullptr;
 			std::shared_ptr<respv::Shader> respv_parsed;
-			if ((i < shader_info->respv_stage_spirv.size()) && !shader_info->respv_stage_spirv[i].is_empty()) {
+			if (i < shader_info->respv_stages.size() && !shader_info->respv_stages[i].code.is_empty()) {
 				respv_parsed = _respv_parsed_stage(shader_info, i);
 				respv_shader = respv_parsed->empty() ? nullptr : respv_parsed.get();
 			}
@@ -7910,7 +7940,8 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		if (vk_pipeline_stages[i].module == VK_NULL_HANDLE) {
 			// No re-spirv module for a stage whose plain module was never made (shader_create_from_container()): make
 			// it now from the kept SPIR-V, for this pipeline only.
-			const Vector<uint8_t> &spirv = shader_info->respv_stage_spirv[i];
+			Vector<uint8_t> spirv;
+			_unpack_respv_stage(shader_info->respv_stages[i], spirv);
 			VkShaderModuleCreateInfo shader_module_create_info = {};
 			shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
 			shader_module_create_info.codeSize = spirv.size();
@@ -10906,7 +10937,7 @@ void RenderingDeviceDriverVulkan::set_object_name(ObjectType p_type, ID p_driver
 				}
 			}
 #endif
-			if (buf_info->shared == nullptr) {
+			if (buf_info->shared == nullptr && !buf_info->part) {
 				_set_object_name(VK_OBJECT_TYPE_BUFFER, (uint64_t)buf_info->vk_buffer, p_name);
 			}
 			if (buf_info->vk_view) {
@@ -11243,6 +11274,10 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return buffer_device_address_support;
 		case SUPPORTS_DRAW_INDIRECT_COUNT:
 			return draw_indirect_count_support;
+		case SUPPORTS_BUFFER_RANGES:
+			return true;
+		case SUPPORTS_MULTI_DRAW_INDIRECT:
+			return physical_device_features.multiDrawIndirect;
 		case SUPPORTS_BUFFER_INT64_ATOMICS:
 			return buffer_int64_atomics_support;
 		case SUPPORTS_RASTER_SETS_IN_COMPUTE:

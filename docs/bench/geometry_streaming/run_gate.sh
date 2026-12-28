@@ -1,14 +1,15 @@
 #!/bin/bash
-# Geometry streaming gate (docs/ideas/geometry-streaming-pool.md "Streaming gate"): runs main.gd three times: with a
+# Geometry streaming gate (docs/ideas/geometry-streaming-pool.md "Streaming gate"): runs main.gd four times: with a
 # pool big enough for both fields ("big"), with a quarter of what one field needs ("quarter"), and with the big pool at
 # the pixel error the quarter run scaled to ("scaled"). Measures the frames to settle after the 1.5 km teleport,
 # compares the stills and prints
-#   RESULT page_overflows=.. scaled_differing_px=.. settle_frames=.. quarter_settle_frames=.. min_crop_db=..
+#   RESULT page_overflows=.. scaled_differing_px=.. ids_differing_px=.. settle_frames=.. quarter_settle_frames=.. min_crop_db=..
 #          quarter_scale=.. pool_mb=.. quarter_pool_mb=.. need_pages=..
-# Pass: page_overflows=0 (every group fits its page) and scaled_differing_px=0 (a short pool costs exactly its quality
+# Pass: page_overflows=0 (every group fits its page), ids_differing_px=0 (the big run with a prepass that writes
+# triangle IDs: the same stills) and scaled_differing_px=0 (a short pool costs exactly its quality
 # scaling, nothing else). min_crop_db (worst 256 px crop, quarter vs big) is that scaling's visual cost, reported.
 # Usage: run_gate.sh GODOT_BINARY [OUT_DIR] [extra bench args]. Needs a display (Xvfb); on lavapipe the mesh stage
-# runs through rendering/mesh_shading/cpu_devices (set below). About 8 minutes on lavapipe.
+# runs through rendering/mesh_shading/cpu_devices (set below). About 10 minutes on lavapipe.
 set -u
 B=$1; OUT=${2:-/tmp/gs_gate}; shift; shift || true
 SRC=$(cd "$(dirname "$0")" && pwd)
@@ -41,6 +42,8 @@ run quarter "$quarter" 1.0 "$@"
 # finer on the 4090: 1959 differing pixels on build A10).
 qscale=$(grep "^GEOMETRY_STREAMING" "$OUT/quarter.log" | tail -1 | sed -n 's/.*scale=\([0-9.]*\).*/\1/p')
 run scaled 256 "${qscale:-1.0}" "$@"
+# The prepass writing triangle IDs draws the same pages (else the colour pass's depth test EQUAL leaves holes).
+BERLENGA_VIS_STATS=1 run ids 256 1.0 "$@"
 python3 - "$OUT" "$need" "$quarter" <<'PY'
 import sys, re, numpy as np
 from PIL import Image
@@ -70,10 +73,14 @@ for still in ('a', 'b'):
 # Pages the hierarchy build could not lay out (a group over 128 KB loses its surface's pages).
 overflows = sum(len(re.findall(r'more than a \d+-byte page', open(f'{out}/{n}.log', errors='replace').read())) for n in ('big', 'quarter', 'scaled'))
 scaled_px = 0
+ids_px = 0
 for still in ('a', 'b'):
+    ids = np.asarray(Image.open(f'{out}/ids_{still}.png').convert('RGB')).astype(np.int32)
+    big = np.asarray(Image.open(f'{out}/big_{still}.png').convert('RGB')).astype(np.int32)
+    ids_px += int((np.abs(ids - big).sum(axis=2) > 0).sum())
     q = np.asarray(Image.open(f'{out}/quarter_{still}.png').convert('RGB')).astype(np.int32)
     c = np.asarray(Image.open(f'{out}/scaled_{still}.png').convert('RGB')).astype(np.int32)
     scaled_px += int((np.abs(q - c).sum(axis=2) > 0).sum())
-print(f'RESULT page_overflows={overflows} scaled_differing_px={scaled_px} settle_frames={s_big} quarter_settle_frames={s_q} min_crop_db={worst:.1f} quarter_scale={scale_q:.3f} pool_mb=256 quarter_pool_mb={quarter} need_pages={need}')
+print(f'RESULT page_overflows={overflows} scaled_differing_px={scaled_px} ids_differing_px={ids_px} settle_frames={s_big} quarter_settle_frames={s_q} min_crop_db={worst:.1f} quarter_scale={scale_q:.3f} pool_mb=256 quarter_pool_mb={quarter} need_pages={need}')
 PY
-grep -hE "^ERROR|SCRIPT ERROR" "$OUT/big.log" "$OUT/quarter.log" "$OUT/scaled.log" | grep -v "status < 0" | sort | uniq -c | head -5
+grep -hE "^ERROR|SCRIPT ERROR" "$OUT/big.log" "$OUT/quarter.log" "$OUT/scaled.log" "$OUT/ids.log" | grep -v "status < 0" | sort | uniq -c | head -5
