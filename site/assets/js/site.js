@@ -244,6 +244,8 @@ function setupPair(img, probe) {
   });
 }
 document.querySelectorAll('.content img.zoomable').forEach((img) => {
+  // The home hero and release pages have no pairs, so skip loading their originals.
+  if (img.closest('.h-shot, [data-nosplit]')) return;
   // Find the split on the original frame: resized copies blur the divider.
   const go = () => {
     if (!img.dataset.full || img.naturalWidth >= +img.getAttribute('width')) { setupPair(img); return; }
@@ -471,7 +473,7 @@ document.querySelectorAll('[data-fade]').forEach(fig => {
   if (shots.length < 2) return;
   const dots = document.createElement('div'); dots.className = 'h-dots';
   fig.querySelector('.h-frame').append(dots);
-  let cur = 0, timer = null, hover = false, left = 7000, since = 0;
+  let cur = 0, timer = null, ahead = null, hover = false, left = 7000, since = 0;
   const bars = shots.map((s, i) => {
     const b = document.createElement('button'); b.type = 'button';
     b.setAttribute('aria-label', 'Show shot ' + (i + 1) + ': ' + s.dataset.area);
@@ -490,6 +492,10 @@ document.querySelectorAll('[data-fade]').forEach(fig => {
     const s = shots[i], ms = +s.dataset.ms || 7000; bars[i].style.setProperty('--ms', ms + 'ms'); cap.textContent = s.dataset.cap + ' ';
     const a = document.createElement('a'); a.href = s.dataset.href; a.textContent = s.dataset.area + ' \u2192'; cap.append(a);
     next(ms);
+    // Fetch the next clip shortly before its turn, not at page load.
+    clearTimeout(ahead);
+    const nv = shots[(i + 1) % shots.length].querySelector('video');
+    if (nv && !still) ahead = setTimeout(() => { nv.preload = 'auto'; }, Math.max(0, ms - 4000));
   }
   fig.addEventListener('mouseenter', () => { hover = true; fig.classList.add('paused'); clearTimeout(timer); left = Math.max(0, left - (Date.now() - since)); });
   fig.addEventListener('mouseleave', () => { hover = false; fig.classList.remove('paused'); next(left); });
@@ -558,3 +564,68 @@ if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
   if (!keys.includes(saved)) saved = '';
   apply(saved);
 }
+
+// Demos page: a clip plays while it is on screen, and loads a screen ahead.
+(() => {
+  const laps = [...document.querySelectorAll('video[data-lap]')];
+  if (!laps.length) return;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { laps.forEach(v => { v.controls = true; }); return; }
+  const near = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) { e.target.preload = 'auto'; near.unobserve(e.target); } }), { rootMargin: '100% 0px' });
+  const seen = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) e.target.play().catch(() => {}); else e.target.pause(); }), { threshold: 0.05 });
+  laps.forEach(v => { near.observe(v); seen.observe(v); });
+})();
+
+// A demo's opening: a looping clip with transparency, so the title stands in
+// the sky behind the ship. Safari and other browsers share no video format with
+// an alpha channel, so the clip carries it as a second picture under the first
+// (colour over black, then opacity at half height) and WebGL joins the two. The
+// still stays for reduced motion, data saving, slow links and no WebGL.
+(() => {
+  const stage = document.querySelector('[data-scene]'), box = stage?.querySelector('.x-scene');
+  const net = navigator.connection || {};
+  if (!box || matchMedia('(prefers-reduced-motion: reduce)').matches || net.saveData || /2g|3g/.test(net.effectiveType || '')) return;
+  const kind = matchMedia('(max-width: 860px)').matches ? 'tall' : 'wide';
+  const cv = document.createElement('canvas'), v = document.createElement('video');
+  const gl = cv.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false });
+  if (!gl) return;
+  cv.setAttribute('aria-hidden', 'true'); v.setAttribute('aria-hidden', 'true'); v.tabIndex = -1;
+  v.muted = v.loop = v.playsInline = true; v.setAttribute('muted', ''); v.setAttribute('playsinline', ''); v.preload = 'auto';
+  for (const [ext, type] of [['av1.mp4', 'video/mp4; codecs="av01.0.12M.08"'], ['mp4', 'video/mp4']]) {
+    const s = document.createElement('source'); s.src = stage.dataset.scene + '-' + kind + '.' + ext; s.type = type; v.append(s);
+  }
+  let loc, on = false;
+  const setup = () => {
+    const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, 'attribute vec2 a;varying vec2 u;void main(){u=vec2(a.x*.5+.5,.5-a.y*.5);gl_Position=vec4(a,0.,1.);}'));
+    // u runs from the top; s: the colour's share of the frame's height; the opacity fills the rest.
+    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, 'precision highp float;varying vec2 u;uniform sampler2D t;uniform vec2 s;void main(){vec3 c=texture2D(t,vec2(u.x,min(u.y*s.x,s.x-s.y))).rgb;float a=texture2D(t,vec2(u.x,max(s.x+s.y,s.x+u.y*(1.-s.x)))).r;a=clamp((a-.02)/.96,0.,1.);gl_FragColor=vec4(min(c,vec3(a)),a);}'));
+    gl.linkProgram(p); gl.useProgram(p);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.bindAttribLocation(p, 0, 'a'); gl.vertexAttribPointer(gl.getAttribLocation(p, 'a'), 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+    for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR);
+    loc = gl.getUniformLocation(p, 's');
+  };
+  const draw = () => {
+    if (v.readyState >= 2 && !gl.isContextLost()) {
+      const w = v.videoWidth, h = v.videoHeight, top = Math.round(h * 2 / 3);
+      if (cv.width !== w) { cv.width = w; cv.height = top; gl.viewport(0, 0, w, top); gl.uniform2f(loc, 2 / 3, 1 / h); }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, v);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      box.classList.add('live');
+    }
+    if (on) next();
+  };
+  const next = () => v.requestVideoFrameCallback ? v.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
+  setup();
+  cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); box.classList.remove('live'); });
+  cv.addEventListener('webglcontextrestored', () => { cv.width = 1; setup(); });
+  box.append(v, cv);
+  new IntersectionObserver((es) => es.forEach(e => {
+    if (e.isIntersecting && !on) { on = true; v.play().then(next, () => { on = false; }); }
+    else if (!e.isIntersecting && on) { on = false; v.pause(); }
+  })).observe(stage);
+})();

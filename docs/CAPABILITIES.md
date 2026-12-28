@@ -115,7 +115,7 @@ in the scene.
 - **DLSS Frame Generation** (`rendering/streamline/frame_generation`): generated frames with the UI kept sharp (Windows).
 
 ### Raster
-- **Ray-traced GI tier** (`rendering/raytraced_gi/enabled`, opt-in): ray-traced diffuse bounce and reflections for raster frames.
+- **Ray-traced GI tier** (`rendering/raytraced_gi/enabled`, opt-in): ray-traced diffuse bounce and reflections for raster frames. It can lose the graphics card in large landscapes. Leave it off there; path tracing isn't affected.
 - **Sun shadows** (`directional_shadow/screen_space_shadows`, on by default): screen-space contact shadows; every cascade cached and redrawn only where it changed.
 - **Lamp shadows** (`positional_shadow/single_pass_lamps`): what moves in all lamps' shadows drawn in one pass.
 - **Exposure** (`CameraAttributes`): histogram auto exposure, local exposure, eye adaptation, night vision and natural vignetting.

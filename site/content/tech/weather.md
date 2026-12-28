@@ -9,13 +9,11 @@ hero:
   alt: "Cumulus over grassland and mountains"
   cap: "Cumulus over grassland, shaped by the weather map."
 how:
-  - "A weather map round the camera holds wind, cloud cover, rain, wetness and the season. Every shader and system reads it, so clouds, puddles, plants, snow and fire agree with each other."
   - "Volumetric clouds are shaped from the map's cover, cloud type and storms in the Nubis style: cumulus on flat bases in mixed sizes, forming, clearing and reshaping as they drift."
   - "Clouds draw part of their pixels each frame and reproject the rest at full resolution. Their shadow is baked into the sun's projector, so raster and path tracing see the same shade."
   - "Wind slows near the ground, gusts follow a measured turbulence spectrum, and the terrain speeds it over crests, calms it in lees and turns it along valleys."
   - "The sky is a multiple-scattering atmosphere lit by a sun and moon placed from date, time and place."
 settings:
-  - {k: "Weather", v: "`WeatherMap3D`"}
   - {k: "Sky", v: "`WeatherSkyMaterial`, `SkyClock`"}
   - {k: "Clouds", v: "`cloud_evolution`, `cloud_reprojection`"}
   - {k: "Wind", v: "`terrain_wind_enabled`"}

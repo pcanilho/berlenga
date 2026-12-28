@@ -606,6 +606,7 @@ private:
 	DataFormat vrs_format = DATA_FORMAT_MAX;
 	Size2i vrs_texel_size;
 	bool vrs_attachment_drawable = true; // Berlenga: see vrs_is_attachment_drawable().
+	bool vrs_subsampled_only = false; // Berlenga: see vrs_needs_subsampled_images().
 	Size2i vrs_max_fragment_size = Size2i(1, 1); // Berlenga: the coarsest fragment the rate attachment can ask for.
 
 	static RDG::ResourceUsage _vrs_usage_from_method(VRSMethod p_method);
@@ -618,6 +619,7 @@ public:
 	DataFormat vrs_get_format() const;
 	Size2i vrs_get_texel_size() const;
 	bool vrs_is_attachment_drawable() const { return vrs_attachment_drawable; } // Berlenga: the rate image can also be a color attachment (not on Direct3D 12).
+	bool vrs_needs_subsampled_images() const { return vrs_subsampled_only; } // Berlenga: only passes whose attachments are all subsampled may take the density map (TextureFormat::is_subsampled).
 	Size2i vrs_get_max_fragment_size() const { return vrs_max_fragment_size; }
 
 	/*********************/
