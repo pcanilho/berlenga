@@ -260,6 +260,7 @@ float rt_volume_free_flight(vec3 p_origin, vec3 p_dir, float p_t_max, inout uint
 	if (!rt_volume_enabled() || !rt_volume_span(p_origin, p_dir, p_t_max, t0, t1)) {
 		return -1.0;
 	}
+	rt_leaf_count(RT_LEAF_COUNT_GAS_SEGMENTS);
 	vec3 origin = p_origin + rt_origin.xyz;
 	vec3 inv = 1.0 / p_dir;
 	float t = t0;

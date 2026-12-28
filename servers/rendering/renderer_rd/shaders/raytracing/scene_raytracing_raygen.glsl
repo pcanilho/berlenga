@@ -1507,6 +1507,13 @@ uint rt_camera_medium(vec3 p_origin) {
 	return 0u;
 }
 
+// A graphics card runs neighbouring threads as one group that waits for its last ray. With the probes, one pixel in
+// sixteen, among the pixels that send nothing, nearly every group held one and leaving out nine photons in ten freed
+// none; so in their own variant the probes are a launch of their own (rt_caustics_probe()).
+#define RT_CAUSTICS_PART_ALL 0u
+#define RT_CAUSTICS_PART_WET 1u
+#define RT_CAUSTICS_PART_PROBES 2u
+
 // One photon from the sun into cascade p_cascade's square, and its straight twin. Where last frame's photons met no
 // water, most are left out and the rest only look for it (rt_caustics_by_need()).
 // p_sub of p_count: this photon's strip of the pixel (the strips stratify a pixel's photons along x).
@@ -1515,7 +1522,8 @@ uint rt_camera_medium(vec3 p_origin) {
 // frame's photons covered every other column and row: the straight twins sampled that comb at one phase and
 // the bent ones, shifted by refraction in proportion to the depth, at another, so the ratio swung with the
 // depth into bands along the shore's contours under flat water.
-void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uvec2 p_pixel, uint p_block, uint p_sub, uint p_count, uint p_frame) {
+// p_part: which photons this launch sends, all of them or only the wet tiles' or only the probes.
+void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uvec2 p_pixel, uint p_block, uint p_sub, uint p_count, uint p_frame, uint p_part) {
 	CausticsFrame f;
 	if (!rt_caustics_frame(p_center, p_cascade, f)) {
 		return;
@@ -1539,6 +1547,9 @@ void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uve
 			}
 			probe = true;
 		}
+	}
+	if (p_part == (probe ? RT_CAUSTICS_PART_WET : RT_CAUSTICS_PART_PROBES)) {
+		return; // the other launch's
 	}
 	rt_leaf_count(probe ? RT_LEAF_COUNT_SUN_PROBES : RT_LEAF_COUNT_SUN_PHOTONS);
 	// Each photon from a point on the sun's disc (at least the real sun's, 0.27 degrees across the
@@ -1672,11 +1683,57 @@ void rt_caustics_lamp_photon(RTLightData p_light, CausticsLampFrame f, uint p_wr
 	}
 }
 
+// Where the maps' squares are centred: where the camera looked last frame, at least half the smallest square ahead.
+vec3 rt_caustics_center(uint p_last, vec3 p_cam_pos, vec3 p_cam_forward) {
+	float half_size = 0.5 * max(get_rt_param(RT_PARAM_CAUSTICS_SIZE), 0.01);
+	float look = rt_caustics_history() ? uintBitsToFloat(rt_caustics.data[RT_CAUSTICS_HEADER + p_last * 4u]) : 0.0;
+	return p_cam_pos + p_cam_forward * clamp(look, half_size, 5000.0);
+}
+
+// Photons a pixel sends to cascade 0, and to an outer cascade in its turn. A bright line is a density estimate, so each
+// cascade gets at least RT_CAUSTICS_MIN_PHOTONS a texel a frame: at 1080p one photon a pixel is enough, while a small frame
+// (640x360: about one a texel, so the lines dissolved into grain under rippled water) sends up to RT_CAUSTICS_MAX_PER_PIXEL
+// each.
+uint rt_caustics_photons_a_pixel(bool p_outer) {
+	uint texels = p_outer ? RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 4u : RT_CAUSTICS_RES * RT_CAUSTICS_RES;
+	uint threads = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+	return clamp((RT_CAUSTICS_MIN_PHOTONS * texels + threads - 1u) / threads, 1u, RT_CAUSTICS_MAX_PER_PIXEL);
+}
+
+// A thread of the probes' launch (RT_PASS_CAUSTICS_PROBES): the pixel of its cell whose turn it is, so all of them send
+// where the ground was dry. Cascade 0's cells, 4 x 4 pixels, fill the first rows; below them the outer cascades' cells of 8 x 8
+// pixels, side by side. The same pixels and random numbers as when each pixel's thread asked whether it was its turn.
+void rt_caustics_probe(uvec2 p_thread, uint p_frame, vec3 p_cam_pos, vec3 p_cam_forward) {
+	uint write = rt_caustics_write_slot();
+	vec3 center = rt_caustics_center((write + 2u) % 3u, p_cam_pos, p_cam_forward);
+	uint turn = (p_frame * 7u) & 15u;
+	uvec2 cell = uvec2(turn & 3u, turn >> 2u);
+	uvec2 size = RT_LAUNCH_SIZE.xy;
+	uint rows = (size.y + 3u) / 4u;
+	uint cascade = 0u;
+	uint block = 1u;
+	uvec2 pixel = p_thread * 4u + cell;
+	if (p_thread.y >= rows) {
+		uint columns = (size.x + 7u) / 8u;
+		cascade = 1u + p_thread.x / columns;
+		block = 2u;
+		uint quarter = cascade ^ (p_frame & 3u);
+		pixel = uvec2(p_thread.x % columns, p_thread.y - rows) * 8u + cell * 2u + uvec2(quarter & 1u, quarter >> 1u);
+	}
+	if (cascade >= rt_caustics_cascades() || any(greaterThanEqual(pixel, size))) {
+		return;
+	}
+	uint n = rt_caustics_photons_a_pixel(cascade > 0u);
+	for (uint k = 0u; k < n; k++) {
+		rt_caustics_photon_cascade(center, cascade, write, pixel, block, k, n, p_frame, RT_CAUSTICS_PART_PROBES);
+	}
+}
+
 // This pixel's share of the caustics map (raytracing_caustics_inc.glsl): clear part of the slot
 // the next frame writes, then trace one photon from the sun. The square is centred where the
 // camera looked last frame, at least half its width ahead; the centre pixel measures that
 // distance for the next frame.
-void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_forward) {
+void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_forward, uint p_part) {
 	uint write = rt_caustics_write_slot();
 	uint clear = (write + 1u) % 3u;
 	uint threads = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
@@ -1718,10 +1775,8 @@ void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_
 		}
 	}
 
-	float half_size = 0.5 * max(get_rt_param(RT_PARAM_CAUSTICS_SIZE), 0.01);
 	uint last = (write + 2u) % 3u;
-	float look = rt_caustics_history() ? uintBitsToFloat(rt_caustics.data[RT_CAUSTICS_HEADER + last * 4u]) : 0.0;
-	vec3 center = p_cam_pos + p_cam_forward * clamp(look, half_size, 5000.0);
+	vec3 center = rt_caustics_center(last, p_cam_pos, p_cam_forward);
 	uint h = RT_CAUSTICS_HEADER + write * 4u;
 	if (p_pixel == RT_LAUNCH_SIZE.xy / 2u) {
 		PathState look_ps;
@@ -1761,21 +1816,28 @@ void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_
 		}
 	}
 
+	{
+		uint share = (RT_CAUSTICS_LIT_SLOT_UINTS + threads - 1u) / threads;
+		for (uint k = 0u; k < share; k++) {
+			uint i = tid * share + k;
+			if (i < RT_CAUSTICS_LIT_SLOT_UINTS) {
+				rt_caustics.data[RT_CAUSTICS_LIT_BASE + clear * RT_CAUSTICS_LIT_SLOT_UINTS + i] = 0u;
+			}
+		}
+	}
+
 	uint rng = init_rng(p_pixel, p_frame, 7919u);
 	// Every pixel's photons go to cascade 0; a quarter of the pixels (turning every frame) also send
-	// to cascade 1, and another quarter to cascade 2. A bright line is a density estimate, so each
-	// cascade gets at least RT_CAUSTICS_MIN_PHOTONS a texel a frame: at 1080p one photon a pixel is
-	// enough, while a small frame (640x360: about one a texel, so the lines dissolved into grain under
-	// rippled water) sends up to RT_CAUSTICS_MAX_PER_PIXEL each.
-	uint n0 = clamp((RT_CAUSTICS_MIN_PHOTONS * RT_CAUSTICS_RES * RT_CAUSTICS_RES + threads - 1u) / threads, 1u, RT_CAUSTICS_MAX_PER_PIXEL);
+	// to cascade 1, and another quarter to cascade 2.
+	uint n0 = rt_caustics_photons_a_pixel(false);
 	for (uint k = 0u; k < n0; k++) {
-		rt_caustics_photon_cascade(center, 0u, write, p_pixel, 1u, k, n0, p_frame);
+		rt_caustics_photon_cascade(center, 0u, write, p_pixel, 1u, k, n0, p_frame, p_part);
 	}
 	uint quarter = ((p_pixel.x & 1u) | ((p_pixel.y & 1u) << 1u)) ^ (p_frame & 3u);
 	if (quarter >= 1u && quarter < cascades) {
-		uint n1 = clamp((RT_CAUSTICS_MIN_PHOTONS * RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 4u + threads - 1u) / threads, 1u, RT_CAUSTICS_MAX_PER_PIXEL);
+		uint n1 = rt_caustics_photons_a_pixel(true);
 		for (uint k = 0u; k < n1; k++) {
-			rt_caustics_photon_cascade(center, quarter, write, p_pixel, 2u, k, n1, p_frame);
+			rt_caustics_photon_cascade(center, quarter, write, p_pixel, 2u, k, n1, p_frame, p_part);
 		}
 	}
 
@@ -2280,6 +2342,18 @@ void main() {
 		lights_vis_fold(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
 		return;
 	}
+	// The caustics' photons before the trace, in their own variant (rendering/pathtracing/caustics_own_pass).
+	if (RT_CAUSTICS_VARIANT) {
+		if (rt_caustics_enabled()) {
+			mat4 view_to_world = rt_inv_view();
+			if (rt_launch_band.pass == RT_PASS_CAUSTICS_PROBES) {
+				rt_caustics_probe(gl_LaunchIDEXT.xy, uint(get_rt_param(RT_PARAM_FRAME_INDEX)), view_to_world[3].xyz, normalize(-view_to_world[2].xyz));
+			} else {
+				rt_caustics_photon(RT_LAUNCH_ID.xy, uint(get_rt_param(RT_PARAM_FRAME_INDEX)), view_to_world[3].xyz, normalize(-view_to_world[2].xyz), RT_CAUSTICS_PART_WET);
+			}
+		}
+		return;
+	}
 	// The transparents' light grid after the trace, in its own variant (render_forward_clustered_pt.cpp).
 	if (RT_LIGHT_GRID_VARIANT) {
 		if (rt_launch_band.pass == RT_PASS_GRID_BOUNCE) {
@@ -2380,9 +2454,11 @@ void main() {
 	// twice, the sparse pixels in the first pass and the others in the second; every pixel's caustic photon goes with
 	// the first, and each pass leaves the other's pixels alone.
 	const uint orca_phase = rt_orca_phase();
+#ifndef RT_CAUSTICS_OWN_PASS
 	if (first_run && rt_caustics_enabled() && orca_phase != 2u && !rt_path_resume) {
-		rt_caustics_photon(pixel, frame_index, inv_view[3].xyz, normalize(-inv_view[2].xyz));
+		rt_caustics_photon(pixel, frame_index, inv_view[3].xyz, normalize(-inv_view[2].xyz), RT_CAUSTICS_PART_ALL);
 	}
+#endif
 	// The sparse pass's edge tiles can draw a pixel past the frame.
 	if ((orca_phase == 2u && rt_orca_is_sparse(pixel)) || (orca_phase == 1u && (pixel.x >= RT_LAUNCH_SIZE.x || pixel.y >= RT_LAUNCH_SIZE.y))) {
 		return;
