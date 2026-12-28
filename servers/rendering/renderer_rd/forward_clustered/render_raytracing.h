@@ -2477,6 +2477,7 @@ private:
 	// Which traced materials let light through, and what the hits' light rays ran at them (BERLENGA_PT_LEAF_COUNT).
 	void _count_leaf_materials(const RTViewportState *p_state);
 	static void _on_leaf_count_read(const PackedByteArray &p_data);
+	static void _on_sky_evenness_read(const PackedByteArray &p_data);
 	// The owner record lists the capture draws read (RTCaptureDraw::record_list), per view.
 	LocalVector<uint32_t> capture_record_words;
 	RID capture_records_buffer;

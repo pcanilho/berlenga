@@ -484,6 +484,14 @@
 	"rendering/pathtracing/bounce_hit_groups": {
 		"uncounted": "the ray cost view (BERLENGA_PT_RAY_COST)"
 	},
+	"rendering/pathtracing/bounce_ray_rate": {
+		"meadow_pt": {
+			"rt_bounce_unlit_percent": 25
+		},
+		"valley_pt": {
+			"rt_bounce_unlit_percent": 25
+		}
+	},
 	"rendering/pathtracing/caustics": {
 		"picture": "part of the picture"
 	},
@@ -776,7 +784,7 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/sky_light_sampling_by_need": {
-		"uncounted": "1 while the sky is uneven; hits that left the sky to their bounce: BERLENGA_PT_LEAF_COUNT prints RT_SKY_RAY_COUNT"
+		"uncounted": "1 while the sky is uneven; hits that left the sky to their bounce: BERLENGA_PT_LEAF_COUNT prints RT_SKY_RAY_COUNT and RT_SKY_EVENNESS"
 	},
 	"rendering/pathtracing/sky_ray_at_end": {
 		"uncounted": "compiled into every hit shader"
