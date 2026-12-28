@@ -142,7 +142,6 @@ render_mode blend_mix, cull_disabled;
 // so the solver's aren't declared at all; their reads give what the empty ones held.
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY && !defined(RT)
 #define WATER_NO_SOLVER
-#define wave_tex(m_tex, m_domain, m_xz, m_blend, m_offsets, m_weight) vec4(0.0)
 #define ocean_tex(m_tex, m_xz) vec4(0.0)
 #define cascade_tex(m_tex, m_domain, m_xz) vec4(0.0)
 #define wave_tex(m_tex, m_domain, m_xz, m_tb, m_o, m_w) vec4(0.0)
