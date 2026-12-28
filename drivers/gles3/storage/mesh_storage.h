@@ -651,6 +651,8 @@ public:
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
 	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) override;
+	virtual RID multimesh_get_animation_cards(RID p_multimesh) const override;
+	void _multimesh_fit_animation_cards(MultiMesh *multimesh);
 	virtual float multimesh_get_animation_scale(RID p_multimesh) const override;
 	// The crowd whose cards a MultiMesh stands for, RID() for any other.
 	_FORCE_INLINE_ RID multimesh_get_cards_of(RID p_multimesh) const {

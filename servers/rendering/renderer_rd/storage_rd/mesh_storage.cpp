@@ -4824,6 +4824,7 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		multimesh->aabb = aabb;
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 	}
+	_multimesh_fit_animation_cards(multimesh);
 	a->written = false;
 	a->cards_written = false;
 }
@@ -4876,6 +4877,21 @@ void MeshStorage::_multimesh_free_animation_cards(MultiMesh *multimesh) {
 	a->cards_written = false;
 }
 
+// The cards stand where the figures do: in the same frame, or a crowd that appears lacks them for one.
+void MeshStorage::_multimesh_fit_animation_cards(MultiMesh *multimesh) {
+	const MultiMesh::BakedAnimation *a = multimesh->animation;
+	MultiMesh *cards = multimesh_owner.get_or_null(a->cards);
+	if (cards && cards->custom_aabb == AABB() && cards->aabb != a->aabb) {
+		cards->aabb = a->aabb;
+		cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+	}
+}
+
+RID MeshStorage::multimesh_get_animation_cards(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh && multimesh->animation && multimesh_owner.owns(multimesh->animation->cards) ? multimesh->animation->cards : RID();
+}
+
 void MeshStorage::multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	if (multimesh == nullptr || multimesh->animation == nullptr) {
@@ -4896,6 +4912,7 @@ void MeshStorage::multimesh_set_animation_cards(RID p_multimesh, RID p_cards, co
 	a->clip_poses = p_clip_poses;
 	a->clip_poses_buffer = RD::get_singleton()->storage_buffer_create(p_clip_poses.size() * sizeof(int), p_clip_poses.span().reinterpret<uint8_t>());
 	RD::get_singleton()->set_resource_name(a->clip_poses_buffer, "MultiMesh impostor poses");
+	_multimesh_fit_animation_cards(multimesh);
 }
 
 // Readies this frame's pass over the cards of a crowd's figures. False: nothing to write.
@@ -4906,10 +4923,7 @@ bool MeshStorage::_multimesh_animation_cards_pass(MultiMesh *multimesh, uint32_t
 	if (cards == nullptr || figures == 0 || cards->buffer.is_null() || uint32_t(cards->instances) < figures) {
 		return false;
 	}
-	if (cards->custom_aabb == AABB() && cards->aabb != a->aabb) {
-		cards->aabb = a->aabb;
-		cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
-	}
+	_multimesh_fit_animation_cards(multimesh); // Allocated again, or its custom box taken off.
 	if (a->cards_written && a->cards_set_records == cards->buffer && a->cards_figures == figures) {
 		return false;
 	}

@@ -838,6 +838,7 @@ private:
 	uint64_t animated_multimeshes_frame = UINT64_MAX;
 	void _multimesh_free_animation(MultiMesh *multimesh);
 	void _multimesh_free_animation_cards(MultiMesh *multimesh);
+	void _multimesh_fit_animation_cards(MultiMesh *multimesh);
 	bool _multimesh_animation_cards_pass(MultiMesh *multimesh, uint32_t p_figures, uint64_t p_frame, bool p_uses_motion_vectors, MultiMeshAnimationShader::PushConstant &r_push_constant);
 	static LocalVector<AABB> _mesh_get_bone_aabbs(const Mesh *p_mesh);
 
@@ -1955,6 +1956,7 @@ public:
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
 	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) override;
+	virtual RID multimesh_get_animation_cards(RID p_multimesh) const override;
 	virtual float multimesh_get_animation_scale(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) override;
 	// Once per frame, before culling: advance and write the records of every animated MultiMesh.
