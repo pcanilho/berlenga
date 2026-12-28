@@ -22,6 +22,7 @@ extends Node3D
 #   --no-fade          the change over is a cut
 #   --height=P         a far camera: the nearest figures stand about P pixels tall
 #   --lamp=T           a lamp above the crowd, moving; T seconds along its way (-1: with the clock)
+#   --probe            a mirror ball under a reflection probe behind the crowd
 #   --linear           no tone curve: the means of two stills can be compared
 #   --atlas=path.png   save the first layer of the cards' picture
 #   --taa              TAA on (two motion-vector halves)
@@ -97,6 +98,7 @@ var lamp_at := -2.0
 var lamp: OmniLight3D
 var atlas := ""
 var clothes := true
+var probe := false
 var linear := false
 
 func _ready() -> void:
@@ -125,6 +127,7 @@ func _ready() -> void:
 		elif a.begins_with("--height="): height = float(a.substr(9))
 		elif a.begins_with("--lamp="): lamp_at = float(a.substr(7))
 		elif a == "--linear": linear = true
+		elif a == "--probe": probe = true
 		elif a.begins_with("--atlas="): atlas = a.substr(8)
 		elif a.begins_with("--scale="): node_scale = float(a.substr(8))
 	if warmup < 0.0:
@@ -175,6 +178,28 @@ func _ready() -> void:
 		_move_lamp(maxf(lamp_at, 0.0))
 		sun.light_energy = 0.15
 
+	if probe:
+		var ball := MeshInstance3D.new()
+		var sphere := SphereMesh.new()
+		sphere.radius = 6.0
+		sphere.height = 12.0
+		var mirror := StandardMaterial3D.new()
+		mirror.metallic = 1.0
+		mirror.roughness = 0.0
+		sphere.material = mirror
+		ball.mesh = sphere
+		ball.position = Vector3(0, 6, -depth - 4.0)
+		add_child(ball)
+		var captured := ReflectionProbe.new()
+		captured.size = Vector3(400, 200, 400)
+		captured.max_distance = 400.0
+		captured.position = ball.position
+		captured.update_mode = ReflectionProbe.UPDATE_ALWAYS
+		captured.cull_mask = 1
+		ball.layers = 2
+		cam.cull_mask = 3
+		add_child(captured)
+
 	library = _clips()
 	var mesh := _figure_mesh()
 	var mat := StandardMaterial3D.new()
@@ -207,7 +232,7 @@ func _ready() -> void:
 		mm = MultiMesh.new()
 		mm.mesh = mesh
 		mm.baked_animation = baked
-		if impostor != "off" and pt == 0:
+		if impostor != "off":
 			_bake_impostor(mesh, baked)
 		mm.set_animated_instance_count(grid * grid)
 		var walk := baked.find_clip("walk")

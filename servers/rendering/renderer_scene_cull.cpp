@@ -7547,6 +7547,12 @@ void RendererSceneCull::_update_crowd_views() const {
 						add_light(light);
 					}
 				}
+				// A probe about to be rendered draws every figure's mesh, from anywhere.
+				bool in_probe = false;
+				for (const SelfList<InstanceReflectionProbeData> *probe = reflection_probe_render_list.first(); probe && !in_probe; probe = probe->next()) {
+					const Instance *owner = probe->self()->owner;
+					in_probe = owner->scenario == instance->scenario && (RSG::light_storage->reflection_probe_get_cull_mask(owner->base) & instance->layer_mask);
+				}
 				for (const RendererViewport::View3D &viewport : viewports) {
 					const Camera *camera = camera_owner.get_or_null(viewport.camera);
 					if (camera == nullptr || viewport.scenario != instance->scenario->self || viewport.size.height <= 0) {
@@ -7563,7 +7569,7 @@ void RendererSceneCull::_update_crowd_views() const {
 						view.planes.push_back(plane);
 					}
 					view.sees_around = const_cast<RendererSceneCull *>(this)->camera_is_path_traced(viewport.camera, viewport.scenario);
-					view.cards_from = view.sees_around ? float(Instance::CROWD_CARDS_NEVER) : instance->crowd_cards_distance + instance->crowd_cards_margin;
+					view.cards_from = view.sees_around || in_probe ? float(Instance::CROWD_CARDS_NEVER) : instance->crowd_cards_distance + instance->crowd_cards_margin;
 					views.push_back(view);
 				}
 			}

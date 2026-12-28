@@ -99,7 +99,8 @@ void vertex() {
 void fragment() {
 	vec2 dx = dFdx(UV) / impostor_texel;
 	vec2 dy = dFdy(UV) / impostor_texel;
-	float level = clamp(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)), 0.0, impostor_last_level);
+	// One level, not a blend of two: half the reads.
+	float level = clamp(floor(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)) + 0.5), 0.0, impostor_last_level);
 	vec3 at = vec3(UV, v_card.x);
 	vec4 albedo = textureLod(impostor_albedo, at, level);
 	if (albedo.a < 0.5) {

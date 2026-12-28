@@ -35,7 +35,6 @@
 #include "servers/rendering/rendering_server_enums.h"
 #include "servers/rendering/rendering_server_types.h"
 
-
 #ifdef XR_DISABLED
 // RendererSceneCull::render_camera is empty when XR is disabled, but
 // it and RenderingMethod::render_camera have a parameter for XRInterface.

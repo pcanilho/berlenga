@@ -55,7 +55,11 @@ et al., "A Survey of Real-Time Crowd Rendering" (2016).
   (half way from its front to its back, texel by texel) and the card stands in that plane. It meets the ground where the
   feet do, and in a shadow map it is Woo's midpoint surface: the side in the light is before it, the other behind. The baked
   depth moves the lit point off the card, so lamps and shadows meet the body's own surface.
-- **One sample.** The nearest view and pose, not a blend: two half-faded walks look like neither, and cost double.
+- **One sample.** The nearest view, pose and mip, not a blend: two half-faded walks look like neither, and cost double.
+- **Colours.** A figure's own colour (`set_animated_instance_color()`) goes where its material takes it: everywhere, nowhere,
+  or, when only some surfaces do (a shirt, not a face), by a mask of its own.
+- A material that glows, is unshaded or see-through, or a shader that isn't a standard material's, is refused with the reason, and the
+  figures stay meshes.
 
 **Where a figure is a card.** `MultiMesh.impostor_pixels` (32) is the height on screen at which the card takes over. Each frame
 the culling turns it into a distance from the views' projection. The crowd's own per-figure visibility range (the
@@ -69,7 +73,35 @@ cards' list. The mesh can't dither there (its material is anyone's), so the card
 card is whole.
 
 **Path tracing** keeps the mesh at its lowest LODs: the cards face the camera, and rays come from everywhere. Reflection
-probes and views without per-figure ranges keep the mesh too.
+probes and views without per-figure ranges keep the mesh too; while a probe is being rendered, every figure's bones are posed.
 
 **Not for**: a crowd of fewer than 64 figures (culled whole, drawn as meshes), an instance with a `material_override` (the card shows
 the baked look), animations that a shader makes.
+
+## Checked (28 Dec 2026, software drivers: counts and pictures, no times)
+
+`docs/bench/crowds` with 71 x 71 figures of 2,916 triangles, nearest 40 pixels tall, 1280 x 720, default settings:
+
+| Mobile, a frame | without | with cards |
+|---|---|---|
+| camera triangles | 1,508,770 | 162,582 |
+| shadow triangles (far cascades' frame) | 2,064,260 | 187,020 |
+| figures whose bones are written | 3,784 | 184 |
+| bone data written | 2.72 MB | 0.13 MB |
+
+- Brightness, in linear light, against the mesh drawn with nine times the pixels: within 6 percent in every band of the
+  picture; the farthest rows are nearer to it than the mesh with one sample a pixel is. In `states.tscn`, whole pictures are within 1 percent
+  on the three renderers, in the sun and beside a lamp.
+- `states.tscn` has 16 cases with cards: a lamp, colours on some surfaces, a parallel camera, figures and nodes of other
+  sizes, fewer figures, a crowd that jumps away, off and on, saved and loaded, a material of its own, under 64 figures, a range of
+  its own.
+- Path traced, the picture is the same to the byte with and without an impostor. So is a mirror under a live probe.
+- The pictures of three clips are 8.9 MB, and take about 4 s to bake on four processor cores. The octagons are 57 percent
+  figure: a card alone draws 1.75 pixels for each it keeps.
+
+## Open: from which size it pays
+
+`docs/bench/phone_crowds` draws 5,000 figures as cards, as a 54-triangle mesh and as the full mesh with its levels, in turn, at 40, 20 and 10
+pixels, with and without the sun's shadows. A software driver draws the 54-triangle figures faster than the cards (its
+texture reads and late depth tests are dear), which says nothing about a phone or a graphics card. Runs on a Mali, an Adreno and a desktop
+card decide the default of `impostor_pixels`.
