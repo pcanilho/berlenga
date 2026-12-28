@@ -37,6 +37,7 @@
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
+#include "scene/resources/shader_replacement.h"
 
 #include "modules/world/world_contracts.h"
 
@@ -777,10 +778,15 @@ private:
 	LocalVector<StringName> shafts_params; // the sky's parameters it copies (_sky_param_names())
 	void _update_shafts();
 	void _free_shafts();
+	// The material of a table drawn on the GPU for the sky. Its shader compiles in the background, and until that is done
+	// the material has none and this returns false: a table drawn before that would hold the frame for the compile, and
+	// the sky draws without the table meanwhile.
+	static bool _table_material_ready(Ref<ShaderMaterial> &r_material, Ref<ShaderReplacement> &r_compile, std::initializer_list<const char *> p_code);
 	// The sky-view table (Hillaire 2020): the far air and ground, baked once a frame for the sky's air pass.
 	bool sky_view_table = true;
 	class SubViewport *sky_view_viewport = nullptr;
 	Ref<ShaderMaterial> sky_view_material;
+	Ref<ShaderReplacement> sky_view_compile;
 	LocalVector<StringName> sky_view_params;
 	void _update_sky_view_table();
 	void _free_sky_view_table();
@@ -791,6 +797,7 @@ private:
 	bool cloud_cell_mask = true;
 	class SubViewport *cell_mask_viewport = nullptr;
 	Ref<ShaderMaterial> cell_mask_material;
+	Ref<ShaderReplacement> cell_mask_compile;
 	float cell_mask_evolve = 0.0f;
 	void _update_cloud_cell_mask();
 	void _free_cloud_cell_mask();
@@ -798,6 +805,7 @@ private:
 	bool cloud_cell_table = true;
 	class SubViewport *cell_table_viewport = nullptr;
 	Ref<ShaderMaterial> cell_table_material;
+	Ref<ShaderReplacement> cell_table_compile;
 	LocalVector<StringName> cell_table_params;
 	// The parameters of p_material's shader that it shares with the sky, all but those starting with one of p_own. Read
 	// once when the material is made: asking for a shader's list waits for a render thread of its own.
@@ -811,7 +819,8 @@ private:
 	static constexpr float kSkyVisTexel = 64.0f; // m
 	bool cloud_sky_vis = true;
 	class SubViewport *sky_vis_viewports[2] = {};
-	Ref<ShaderMaterial> sky_vis_materials[2];
+	Ref<ShaderMaterial> sky_vis_materials[2]; // one shader
+	Ref<ShaderReplacement> sky_vis_compile;
 	LocalVector<StringName> sky_vis_params; // the same for both
 	Vector4 sky_vis_box[2];
 	Vector4 sky_vis_y[2];
