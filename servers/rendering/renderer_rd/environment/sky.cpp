@@ -2792,19 +2792,31 @@ void SkyRD::_draw_quarter_res_table(Ref<RenderSceneBuffersRD> p_render_buffers, 
 
 	const int frames = CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/sky/mobile/quarter_res_table_frames"), 1, 64);
 	const bool whole = !state->valid || frames == 1;
+	// The light jumped (a cut to another hour, not a clock's steady turn): one round in an eighth of the frames, so the
+	// clouds do not gather the old air behind their edges. Not whole in one frame, which takes a phone half a second.
+	const SkyDirectionalLightData &light = sky_scene_state.directional_lights[0];
+	const Vector3 light_direction = sky_scene_state.ubo.directional_light_count > 0 ? Vector3(light.direction[0], light.direction[1], light.direction[2]) : Vector3();
+	const float light_energy = sky_scene_state.ubo.directional_light_count > 0 ? light.energy : 0.0f;
+	if (light_direction.distance_to(state->light_direction) > 0.02 || light_energy > state->light_energy * 1.25f || light_energy < state->light_energy * 0.8f) {
+		state->hurried_rows = quarter_table_size.y;
+	}
+	state->light_direction = light_direction;
+	state->light_energy = light_energy;
 	Rect2i band;
 	if (!whole) {
-		const int rows = Math::division_round_up(quarter_table_size.y, frames);
+		const int rows = Math::division_round_up(quarter_table_size.y, state->hurried_rows > 0 ? MAX(frames / 8, 1) : frames);
 		if (state->row >= quarter_table_size.y) {
 			state->row = 0;
 		}
 		band = Rect2i(0, state->row, quarter_table_size.x, MIN(rows, quarter_table_size.y - state->row));
 		state->row += band.size.y;
+		state->hurried_rows = MAX(state->hurried_rows - band.size.y, 0);
 	}
 	const bool drawn = _render_layer(p_shader_data, p_material, SKY_VERSION_QUARTER_RES, framebuffer, whole ? RD::DRAW_IGNORE_COLOR_ALL : RD::DRAW_DEFAULT_ALL, Vector<Color>(), band, quarter_table_size, p_time, texture_uniform_set, p_projection, p_orientation, position, p_luminance_multiplier, p_brightness_multiplier, p_sky->uv_border_size);
 	state->valid = drawn; // Not drawn: its pipeline is still compiling, and the table was cleared.
 	if (whole) {
 		state->row = 0;
+		state->hurried_rows = 0;
 	}
 	perf_feature_set(PERF_SKY_TABLE_TEXELS, !drawn ? 0 : (whole ? quarter_table_size.x * quarter_table_size.y : band.get_area()));
 }

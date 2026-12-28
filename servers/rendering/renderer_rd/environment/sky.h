@@ -450,6 +450,9 @@ public:
 		RID shader_version; // the code it was drawn with, only compared
 		Vector3 position; // the camera's last frame
 		int row = 0; // the next to draw
+		Vector3 light_direction; // the first directional light's last frame
+		float light_energy = 0.0f;
+		int hurried_rows = 0; // rows still to draw in bands eight times as high: the light jumped
 		bool valid = false; // drawn whole at least once
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override { valid = false; }
 		virtual void free_data() override {}
