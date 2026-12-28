@@ -13,10 +13,6 @@ jobs:
       contents: read
     runs-on: macos-26-intel
     timeout-minutes: 200
-    strategy:
-      fail-fast: false
-      matrix:
-        name: [a, b]
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
     steps:
@@ -33,12 +29,43 @@ jobs:
       - uses: ./.github/actions/godot-deps
       - name: Build
         run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no use_volk=yes cache_path="$SCONS_CACHE" cache_limit=7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: editor
+          path: bin/godot.macos.editor.x86_64
+          retention-days: 1
       - name: Check
         timeout-minutes: 35
-        run: .github/mac-check/cold.sh bin/godot.macos.editor.x86_64 out ${{ matrix.name }}
+        run: .github/mac-check/validate.sh bin/godot.macos.editor.x86_64 out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: mac-cold_${{ matrix.name }}
+          name: mac-check-intel
+          path: out
+          retention-days: 14
+  # The same editor through Rosetta, for a graphics card that takes Metal 3 argument buffers.
+  apple:
+    needs: volk
+    if: always() && needs.volk.result != 'cancelled'
+    permissions:
+      contents: read
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: editor
+          path: editor
+      - name: Check
+        timeout-minutes: 40
+        run: .github/mac-check/validate.sh editor/godot.macos.editor.x86_64 out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mac-check-apple
           path: out
           retention-days: 14
