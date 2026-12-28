@@ -1474,8 +1474,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	probe="$OUT/.class_probe.gd"
 	printf 'extends SceneTree\nfunc _init():\n\tprint("HAS_PHYSX ", ClassDB.class_exists("PhysXRiver3D"))\n\tquit()\n' >"$probe"
 	HAS_PHYSX=$(timeout 120 "$GODOT" --headless --script "$probe" 2>/dev/null | grep -m1 '^HAS_PHYSX' | cut -d' ' -f2)
-	# BENCH_TEST: the main scene's own arguments, where they are not --test. BENCH_ENGINE: the engine's, before them or before a
-	# script drawn on lavapipe.
+	# BENCH_TEST: the main scene's own arguments, where they are not --test. BENCH_ENGINE: the engine's, before them.
 	run_suite() { # name tag project needs_renderer [SceneTree test script, instead of the main scene's --test] [another argument beside --test]
 		local name=$1 tag=$2 proj=$3 gpu=$4 script=${5:-} rc log="$OUT/test_$1.log"
 		[ -f "$proj/project.godot" ] || { result SKIP "tests $name (no $proj on this tree)"; return; }
