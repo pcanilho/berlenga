@@ -53,12 +53,19 @@ static constexpr double FADE_SECONDS = 0.35;
 static constexpr double LINE_DELAY = 0.6; // Seconds before the line shows.
 static constexpr double SHADER_CAP = 0.98; // The shader segment stops short of the end until rendering is ready.
 static constexpr double READY_SECONDS = 0.5; // Clear this long (and two frames) also counts as ready, for slow frames.
+static constexpr float LINE_WIDTH = 440.0; // At scale 1: room for the longest step's name and the percentage.
 static constexpr double SHEEN_PERIOD = 1.6; // Seconds for the sheen to cross the filled part.
 
-// Where the mark sits in main/splash.png (800 x 600): the centre and outer radius of its ring, in pixels.
+// Where the mark sits on the default splash's 800 x 600 canvas: the centre and outer radius of its ring, in pixels.
 static const Vector2 MARK_CENTER = Vector2(399.5, 254.5);
+// The box that holds the mark and its lettering on the canvas, with room to spare.
+static const Vector2 CONTENT_START = Vector2(280.0, 170.0);
+static const Vector2 CONTENT_END = Vector2(520.0, 470.0);
 static constexpr float MARK_RADIUS = 74.5;
 static constexpr float MARK_MARGIN = 6.0; // Pixels round the ring inside the live view.
+static constexpr float REFERENCE_HEIGHT = 1080.0; // The window's shorter side at which the splash draws at scale 1.
+static constexpr float CAPTION_SIZE = 20.0; // Font size at scale 1.
+static constexpr int INTRO_MAX_SIDE = 1024; // Pixels.
 static constexpr float INTRO_FOV = 12.0; // Narrow, so the face is nearly flat on screen but its reflection still varies.
 
 #ifndef _3D_DISABLED
@@ -77,6 +84,45 @@ void sky() {
 )";
 #endif
 
+// The whole splash scales as one, by the window's shorter side as game interfaces do (Unreal's "Shortest Side" rule),
+// so it covers the same share of a 1080p and a 4K screen. A phone packs as many pixels into a hand's width: there the
+// display's own density sets a larger scale. Either way the canvas always fits the window.
+// The page (misc/dist/html/full-size.html), BootSplashView.kt and the iOS launch screen repeat this rule.
+float BootSplash::get_ui_scale(const Size2 &p_window_size) {
+	if (p_window_size.x < 1 || p_window_size.y < 1) {
+		return 1.0f;
+	}
+#ifdef ANDROID_ENABLED
+	// Not screen_get_scale(): it is limited to what fits an 800 x 600 window, which differs between orientations.
+	const float density = DisplayServer::get_singleton()->screen_get_dpi(DisplayServerEnums::SCREEN_OF_MAIN_WINDOW) / 160.0f;
+#else
+	const float density = DisplayServer::get_singleton()->screen_get_scale(DisplayServerEnums::SCREEN_OF_MAIN_WINDOW);
+#endif
+	const float wanted = MAX((float)MIN(p_window_size.x, p_window_size.y) / REFERENCE_HEIGHT, MAX(1.0f, density));
+	return MIN(wanted, MIN((float)p_window_size.x / DEFAULT_IMAGE_WIDTH, (float)p_window_size.y / DEFAULT_IMAGE_HEIGHT));
+}
+
+Ref<Image> BootSplash::make_default_image(const Ref<Image> &p_source, const Size2 &p_window_size) {
+	const float scale = get_ui_scale(p_window_size);
+	const int width = MAX(1, (int)Math::round(DEFAULT_IMAGE_WIDTH * scale));
+	const int height = MAX(1, (int)Math::round(DEFAULT_IMAGE_HEIGHT * scale));
+	if (p_source->get_size() == Size2i(width, height)) {
+		return p_source;
+	}
+	// Only the lockup is resized, a seventh of the canvas; the rest is transparent.
+	const Vector2 to_source = Vector2(p_source->get_size()) / Vector2(DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT);
+	const Rect2i from = Rect2i((CONTENT_START * to_source).round(), ((CONTENT_END - CONTENT_START) * to_source).round());
+	const Vector2i to_start = (CONTENT_START * scale).round();
+	const Vector2i to_size = Vector2i((CONTENT_END * scale).round()) - to_start;
+	Ref<Image> image = Image::create_empty(width, height, false, p_source->get_format());
+	if (to_size.x > 0 && to_size.y > 0) {
+		Ref<Image> content = p_source->get_region(from);
+		content->resize(to_size.x, to_size.y, Image::INTERPOLATE_LANCZOS);
+		image->blit_rect(content, Rect2i(Vector2i(), to_size), to_start);
+	}
+	return image;
+}
+
 void BootSplash::setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::SplashStretchMode p_stretch_mode, bool p_use_filter, bool p_default_image, uint64_t p_minimum_display_msec) {
 	bg_color = p_bg_color;
 	stretch_mode = p_stretch_mode;
@@ -84,8 +130,14 @@ void BootSplash::setup(const Ref<Image> &p_image, const Color &p_bg_color, RSE::
 	default_image = p_default_image;
 	minimum_usec = p_minimum_display_msec * 1000;
 	if (p_image.is_valid() && !p_image->is_empty()) {
-		image_texture = ImageTexture::create_from_image(p_image);
-		image_size = p_image->get_size();
+		if (default_image) {
+			default_source = p_image; // _update_viewport() makes the texture, once the window's size is known.
+			image_texture.instantiate();
+			image_size = Size2(DEFAULT_IMAGE_WIDTH, DEFAULT_IMAGE_HEIGHT);
+		} else {
+			image_texture = ImageTexture::create_from_image(p_image);
+			image_size = p_image->get_size();
+		}
 	}
 	wait_until_ready = GLOBAL_GET("application/boot_splash/wait_until_ready");
 	for (const String &arg : OS::get_singleton()->get_cmdline_args()) {
@@ -132,10 +184,8 @@ void BootSplash::set_game_progress(double p_fraction, const String &p_text) {
 
 void BootSplash::_intro_build() {
 #ifndef _3D_DISABLED
-	const int side = (int)Math::ceil(2.0f * (MARK_RADIUS + MARK_MARGIN)) * 2; // Drawn at half size: 2x supersampled.
-
 	intro_viewport = memnew(SubViewport);
-	intro_viewport->set_size(Size2i(side, side));
+	_update_intro_size();
 	intro_viewport->set_use_own_world_3d(true);
 	intro_viewport->set_transparent_background(true);
 	intro_viewport->set_msaa_3d(Viewport::MSAA_4X);
@@ -232,6 +282,20 @@ void BootSplash::_intro_build() {
 
 	intro_frames = 0;
 	intro_time = 0.0;
+#endif
+}
+
+void BootSplash::_update_intro_size() {
+#ifndef _3D_DISABLED
+	// Drawn at half size (2x supersampled), as far as the limit lets it.
+	const int side = CLAMP((int)Math::ceil(2.0f * (MARK_RADIUS + MARK_MARGIN) * ui_scale) * 2, 16, INTRO_MAX_SIDE);
+	if (intro_viewport->get_size() == Size2i(side, side)) {
+		return;
+	}
+	intro_viewport->set_size(Size2i(side, side));
+	if (intro_viewport->get_update_mode() != SubViewport::UPDATE_ALWAYS) {
+		intro_viewport->set_update_mode(SubViewport::UPDATE_ONCE); // The kept frame went with the old size.
+	}
 #endif
 }
 
@@ -445,6 +509,13 @@ void BootSplash::_update_viewport() {
 		return;
 	}
 	splash_size = size;
+	ui_scale = get_ui_scale(size);
+	if (default_source.is_valid()) {
+		image_texture->set_image(make_default_image(default_source, size));
+	}
+	if (intro_viewport) {
+		_update_intro_size();
+	}
 	RenderingServer *rs = RenderingServer::get_singleton();
 	rs->viewport_set_size(splash_viewport, size.x, size.y);
 	rs->viewport_attach_to_screen(splash_viewport, Rect2(Vector2(), size), DisplayServerEnums::MAIN_WINDOW_ID);
@@ -523,7 +594,8 @@ void BootSplash::_redraw() {
 
 	Rect2 image_rect;
 	if (image_texture.is_valid()) {
-		image_rect = RenderingServerTypes::get_splash_stretched_screen_rect(image_size, size, stretch_mode);
+		// The default splash's texture already has the size it is drawn at.
+		image_rect = RenderingServerTypes::get_splash_stretched_screen_rect(default_image ? image_texture->get_size() : image_size, size, stretch_mode);
 		rs->canvas_item_add_texture_rect(canvas_item, image_rect, image_texture->get_rid(), false, Color(1, 1, 1, alpha));
 	}
 
@@ -538,8 +610,8 @@ void BootSplash::_redraw() {
 		rs->canvas_item_add_texture_rect(canvas_item, Rect2(center - Vector2(r, r), Vector2(r, r) * 2.0f), intro_viewport->get_texture()->get_rid(), false, Color(1, 1, 1, intro_alpha));
 	}
 
-	const float scale = MAX(1.0f, Math::round(size.y / 1080.0f * 2.0f) * 0.5f);
-	const float line_w = Math::round(CLAMP(size.x * 0.16f, 200.0f * scale, 320.0f * scale));
+	const float scale = ui_scale;
+	const float line_w = Math::round(LINE_WIDTH * scale);
 	const float line_h = MAX(2.0f, Math::round(3.0f * scale));
 	float line_y;
 	if (default_image && image_rect.size.y > 0) {
@@ -560,7 +632,7 @@ void BootSplash::_redraw() {
 	}
 
 	Ref<Font> font = ThemeDB::get_singleton()->get_fallback_font();
-	const int font_size = (int)Math::round(11.0f * scale);
+	const int font_size = (int)MAX(1.0f, Math::round(CAPTION_SIZE * scale));
 	const float tracking = 0.14f * font_size;
 	Color text = bg_color.lerp(Color(1, 1, 1), 0.6);
 	text.a = line_alpha * (float)CLAMP(phase_time / 0.25, 0.0, 1.0);
@@ -610,7 +682,7 @@ void BootSplash::_redraw() {
 		if (font.is_valid() && !phase.is_empty()) {
 			const String label = phase.to_upper();
 			const String percent = itos((int)Math::floor(fraction * 100.0)) + "%";
-			const float gap = Math::round(10.0f * scale);
+			const float gap = Math::round(18.0f * scale);
 			float label_w = 0.0f;
 			for (int i = 0; i < label.length(); i++) {
 				label_w += font->get_char_size(label[i], font_size).x + (i + 1 < label.length() ? tracking : 0.0f);
@@ -677,6 +749,7 @@ void BootSplash::_notification(int p_what) {
 			}
 			start_usec = OS::get_singleton()->get_ticks_usec();
 			set_process_internal(true);
+			_update_viewport();
 			if (intro) {
 				_intro_build();
 				set_process_input(true);
