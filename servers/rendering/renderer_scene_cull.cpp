@@ -7831,6 +7831,11 @@ bool RendererSceneCull::free(RID p_rid) {
 				_update_dirty_instance(instance);
 			}
 		};
+		if (instance->update_item.in_list()) {
+			// A node's own materials are freed before its instance, and one that was never drawn since they were set does
+			// not track them yet, so nothing cleared them here.
+			instance->materials.fill(RID());
+		}
 		settle();
 
 		// Out of the visibility tree both ways: a parent keeps raw pointers to its dependencies, so an instance freed
