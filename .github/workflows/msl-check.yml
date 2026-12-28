@@ -1,28 +1,23 @@
 name: Baked MSL check
-on: push
+# Starts only when this commit is pushed to the branch below, so that whoever looks after the Mac picks the moment.
+on:
+  push:
+    branches: [claude/crowd-msl-check-own-mac]
 permissions:
   contents: read
 jobs:
   compile:
-    # Whichever kind of Mac GitHub has free.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26-intel, macos-15-intel, macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Metal compiler
-        run: |
-          xcrun -sdk iphoneos metal --version || sudo xcodebuild -downloadComponent MetalToolchain
-          xcrun -sdk iphoneos metal --version
       - name: Compile every baked stage for iOS 17
         run: |
+          xcrun -sdk iphoneos metal --version # Fails here without Xcode's Metal toolchain: nothing is installed on this Mac.
           cat > one.sh <<'S'
           if xcrun -sdk iphoneos metal -std=metal3.1 -mios-version-min=17.0 -w -c "$1" -o /dev/null 2> "$1.err"; then echo "ok $1" ; else echo "FAIL $1"; grep -m3 error: "$1.err"; fi
           S
           ls */*.metal | xargs -n1 -P4 bash one.sh > result.txt
-          grep -c '^ok' result.txt || true
+          echo "ok: $(grep -c '^ok' result.txt) of $(ls */*.metal | wc -l)"
           grep -v '^ok' result.txt | head -60 || true
           test "$(grep -c '^ok' result.txt)" = "$(ls */*.metal | wc -l | tr -d ' ')"
