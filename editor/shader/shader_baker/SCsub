@@ -11,3 +11,6 @@ if env["d3d12"]:
 
 if env["metal"] or env["metal_baker"]:
     env.add_source_files(env.editor_sources, "shader_baker_export_plugin_platform_metal.cpp")
+
+if env["metal_baker"]:
+    SConscript("#drivers/metal/SCsub")

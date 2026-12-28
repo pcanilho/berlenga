@@ -4,7 +4,9 @@ from misc.utility.scons_hints import *
 Import("env")
 
 # Without the driver, only what the shader baker needs to write Metal source for Apple's platforms.
+# These go into the editor's library, their only user: GNU ld doesn't go back to the drivers' library for them.
 baker_only = not env["metal"]
+library_sources = env.editor_sources if baker_only else env.drivers_sources
 
 # If we're using Metal, we need metal-cpp.
 if env["platform"] in ["macos", "ios", "visionos"]:
@@ -51,7 +53,7 @@ else:
 env_thirdparty = env_metal.Clone()
 env_thirdparty.disable_warnings()
 env_thirdparty.add_source_files(thirdparty_obj, thirdparty_sources)
-env_metal.drivers_sources += thirdparty_obj
+library_sources += thirdparty_obj
 
 if not baker_only:
     # Enable C++20 for the Objective-C++ Metal code, which uses C++20 concepts.
@@ -70,7 +72,7 @@ if baker_only:
     env_metal.add_source_files(driver_obj, ["metal_device_profile.cpp", "rendering_shader_container_metal.cpp"])
 else:
     env_metal.add_source_files(driver_obj, "*.cpp")
-env.drivers_sources += driver_obj
+library_sources += driver_obj
 
 # Needed to force rebuilding the driver files when the thirdparty library is updated.
 env.Depends(driver_obj, thirdparty_obj)
