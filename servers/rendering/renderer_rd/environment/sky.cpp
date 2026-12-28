@@ -2888,6 +2888,9 @@ void SkyRD::_reproject_half_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky 
 		p_render_buffers->set_custom_data(RB_REPROJECT_STATE, state);
 	}
 	if (state->size != size || state->block != mode) {
+		if (state->size != Size2i()) {
+			p_render_buffers->clear_context(RB_SCOPE_SKY); // Kept textures have the old setting's size: a ghost of the old sky stood in a corner.
+		}
 		state->valid = false;
 		state->size = size;
 		state->block = mode;
