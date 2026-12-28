@@ -2003,6 +2003,7 @@ void RenderRaytracing::cleanup_caches() {
 	custom_material_slots.reset();
 	custom_material_slots_prev.reset();
 	shadow_callable_slots.clear();
+	thin_told_slots.clear();
 	shadow_callable_clear_frames = 0;
 
 	_free_decal_box_blas();
@@ -11045,6 +11046,10 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 	// None: inline shadow rays decide every candidate in the query itself (rendering/pathtracing/inline_shadow_rays_auto).
 	// A material counts for 30 frames after it was last traced, so the choice does not flip with the frames a material
 	// happens to be looked up in (each flip is a pipeline variant switch).
+	// A thin caster whose material tells its light needs none: the query walks past it (lights_trace_thin_walk()).
+	const bool thin_light_told = GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays_auto_thin_casters") &&
+			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_light_by_material") && SceneShaderRaytracing::thin_casters_opaque();
+	const bool thin_light_lost = thin_light_told && _plants_may_be_covered();
 	for (uint32_t slot : custom_material_slots_prev) {
 		const RTMaterialCacheEntry *entry = _find_material_cache_entry(slot);
 		const RTMaterialData *mat = entry ? entry->ptr : nullptr;
@@ -11052,17 +11057,25 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 			continue;
 		}
 		const SceneShaderRaytracing::CustomShaderEntry *cse = shader->get_custom_shader_entry(mat->rt_sbt_offset);
+		if (thin_light_told && cse && (cse->thin_caster || (mat->thin_caster && !cse->uses_alpha_clip)) && (mat->data.thin_light >> 31) != 0 &&
+				!(thin_light_lost && (mat->data.thin_light & RT_THIN_LIGHT_VERTEX_COLOR))) {
+			thin_told_slots[slot] = frame;
+			shadow_callable_slots.erase(slot);
+			continue;
+		}
 		if (!cse || cse->uses_alpha_clip || cse->needs_full_any_hit || cse->casts_transmitted_shadow) {
 			shadow_callable_slots[slot] = frame;
 		}
 	}
-	for (HashMap<uint32_t, uint32_t>::Iterator it = shadow_callable_slots.begin(); it;) {
-		HashMap<uint32_t, uint32_t>::Iterator next = it;
-		++next;
-		if (frame - it->value > 30u) {
-			shadow_callable_slots.remove(it);
+	for (HashMap<uint32_t, uint32_t> *slots : { &shadow_callable_slots, &thin_told_slots }) {
+		for (HashMap<uint32_t, uint32_t>::Iterator it = slots->begin(); it;) {
+			HashMap<uint32_t, uint32_t>::Iterator next = it;
+			++next;
+			if (frame - it->value > 30u) {
+				slots->remove(it);
+			}
+			it = next;
 		}
-		it = next;
 	}
 	const uint32_t callable_materials = shadow_callable_slots.size();
 	// Inline only after 30 refreshes in a row with none: at start-up the first materials traced are often plain ones
@@ -11077,7 +11090,7 @@ void RenderRaytracing::_refresh_custom_shader_slots() {
 		perf_feature_set(PERF_RT_INLINE_SHADOWS, inline_now);
 		if (int(inline_now) != last_inline) {
 			last_inline = int(inline_now);
-			print_line(vformat("Path tracing: shadow rays %s (%d traced custom materials need their own shadow any-hit).", inline_now ? "inline" : "traced", callable_materials));
+			print_line(vformat("Path tracing: shadow rays %s (%d traced custom materials need their own shadow any-hit, %d leaves and blades tell their light).", inline_now ? "inline" : "traced", callable_materials, thin_told_slots.size()));
 		}
 	}
 	for (uint32_t slot : custom_material_slots_prev) {
@@ -11963,6 +11976,12 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 					const float dielectric = 1.0f - CLAMP(rt_state.orm ? 1.0f : get_float("metallic", 0.0f), 0.0f, 1.0f);
 					const Color back = c.srgb_to_linear();
 					mat.thin_light = rt_thin_light_code(mat.albedo_color[0] * back.r * dielectric, mat.albedo_color[1] * back.g * dielectric, mat.albedo_color[2] * back.b * dielectric);
+					if (rt_state.albedo_from_vertex_color && mat_data->rt_sbt_offset > 0) {
+						// Its own shader multiplies the vertex colour in (cones, catkins and petals of the trees).
+						mat.thin_light_worn = mat.thin_light;
+						mat.thin_light_dead = mat.thin_light;
+						mat.thin_light = rt_state.vertex_color_srgb ? 0u : mat.thin_light | RT_THIN_LIGHT_VERTEX_COLOR;
+					}
 				}
 			}
 		}
@@ -19364,7 +19383,7 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 		r_material_flags |= RT_MAT_FLAG_INSTANCE_FADE;
 	}
 	if (p_blend_class == ShaderData::RT_BLEND_OPAQUE && !alpha_scissor && !medium && SceneShaderRaytracing::thin_casters_opaque() &&
-			(entry ? entry->casts_transmitted_shadow && p_shader && p_shader->rt_thin_caster : p_mat_data->thin_caster)) {
+			(entry ? entry->casts_transmitted_shadow && ((p_shader && p_shader->rt_thin_caster) || p_mat_data->thin_caster) : p_mat_data->thin_caster)) {
 		r_material_flags |= RT_MAT_BLEND_CLASS_THIN << RT_MAT_BLEND_CLASS_SHIFT;
 	}
 	// The flags the any-hit reads (rt_entry_material_flags()): the surface's and its material's.
@@ -21280,8 +21299,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		// leaves are cut out, so they ask their shader anyway.
 		thin_light_covered = thin_light_by_material && _plants_may_be_covered();
 		// With the light from the material a traced shadow ray makes no draw before the hit, so there is nothing to sort by.
-		// Inline shadow rays know no light by material: the hit's draw decides for them, as without it.
-		const bool thin_shadow_hint = (!thin_light_by_material || (p_rt_flags & SceneShaderRaytracing::RT_FLAG_RAY_QUERY_SHADOWS_ENABLED)) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
+		const bool thin_shadow_hint = !thin_light_by_material && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/ser_thin_shadow_hint") && SceneShaderRaytracing::thin_casters_opaque() && _materials_cast_thin_shadows();
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MATERIAL_FEATURES] = float(
 				(thin_light_by_material ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_BY_MATERIAL : 0u) |
 				(thin_light_covered ? SceneShaderRaytracing::RT_MATERIAL_FEATURE_THIN_LIGHT_COVERED : 0u) |
