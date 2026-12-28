@@ -634,9 +634,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		RID material_uniform_set;
 		void *mesh_surface;
 
-		// A camera cut-out material shares the shadow material, but discards in the camera's own depth prepass where the
-		// cut can reach it (in_camera_cutout).
-		if ((shadow_pass || (p_pass_mode == PASS_MODE_DEPTH && !(surf->shader->discard_only_camera_cutout && surf->owner->in_camera_cutout))) && !peel_front_pass) { //regular depth pass can use these too
+		// Some materials share the shadow material, but not in the camera's own depth prepass (camera_depth_uses_own_shader).
+		if ((shadow_pass || (p_pass_mode == PASS_MODE_DEPTH && !surf->shader->camera_depth_uses_own_shader(surf->owner->in_camera_cutout))) && !peel_front_pass) { //regular depth pass can use these too
 			material_uniform_set = surf->material_uniform_set_shadow;
 			shader = surf->shader_shadow;
 			mesh_surface = !shadow_pass ? surf->surface_depth : (surf->surface_shadow_only ? surf->surface_shadow_only : surf->surface_shadow);
@@ -12628,8 +12627,8 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 	if (prepass_motion) {
 		compile_prepass_motion(p_surface.shader_shadow, p_surface.mesh_surface_depth, false, false);
 	}
-	if (p_surface.shader->discard_only_camera_cutout && p_surface.shader_shadow != p_surface.shader) {
-		// The camera's depth prepass draws a cut-out material with its own shader.
+	const bool own_camera_depth = p_surface.shader_shadow != p_surface.shader && p_surface.shader->camera_depth_uses_own_shader(true);
+	if (own_camera_depth) {
 		pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface);
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 		if (prepass_motion) {
@@ -12669,6 +12668,10 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 		pipeline_key.framebuffer_format_id = _get_reflection_probe_depth_framebuffer_format_for_pipeline();
 		pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface_depth);
 		_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface_depth, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+		if (own_camera_depth) {
+			pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface);
+			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+		}
 	}
 }
 

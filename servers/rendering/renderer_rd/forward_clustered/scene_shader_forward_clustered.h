@@ -631,8 +631,13 @@ public:
 
 		_FORCE_INLINE_ bool uses_shared_shadow_material() const {
 			bool backface_culling = cull_mode == RSE::CULL_MODE_BACK;
-			// A material that writes DEPTH draws its own depth: later passes test for exactly that depth.
-			return !writes_depth && !uses_particle_trails && !writes_modelview_or_projection && !uses_vertex && !uses_position && (!uses_discard || discard_only_camera_cutout) && !uses_depth_prepass_alpha && !uses_alpha_clip && !uses_alpha_antialiasing && backface_culling && !uses_point_size && !uses_world_coordinates && !billboard.is_camera_dependent() && !wireframe && !uses_z_clip_scale && !stencil_enabled;
+			return !uses_particle_trails && !writes_modelview_or_projection && !uses_vertex && !uses_position && (!uses_discard || discard_only_camera_cutout) && !uses_depth_prepass_alpha && !uses_alpha_clip && !uses_alpha_antialiasing && backface_culling && !uses_point_size && !uses_world_coordinates && !billboard.is_camera_dependent() && !wireframe && !uses_z_clip_scale && !stencil_enabled;
+		}
+
+		// A material of the shared shadow material that the camera's own depth prepass still draws with its own shader:
+		// one that writes DEPTH (the passes after the prepass test for exactly that depth), or a camera cut-out in reach.
+		_FORCE_INLINE_ bool camera_depth_uses_own_shader(bool p_in_camera_cutout) const {
+			return writes_depth || (discard_only_camera_cutout && p_in_camera_cutout);
 		}
 
 		virtual void set_code(const String &p_Code) override;
