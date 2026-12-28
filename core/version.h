@@ -72,15 +72,16 @@
 // The version people see, which also names the folder of the export templates (FULL_CONFIG), the same with
 // the (potentially custom) GODOT_VERSION_BUILD description (FULL_BUILD), and with the engine's name and a
 // cosmetic "v" for "version" (FULL_NAME).
-// A Berlenga release (built from a version tag, which defines BERLENGA_VERSION) goes by its own version.
-// Examples: "1.2.3", "1.2.3.double", "Berlenga v1.2.3".
+// A Berlenga release (built from a version tag, which defines BERLENGA_VERSION) goes by its own version, and
+// its name says which Godot's projects it is compatible with.
+// Examples: "1.2.3", "1.2.3.double", "Berlenga v1.2.3 (Godot 4.8.dev)".
 // Any other build: "4.8.dev", "4.8.dev.custom_build", "Berlenga v4.8.dev.custom_build".
 #ifdef BERLENGA_VERSION
 #ifdef REAL_T_IS_DOUBLE
-#define BERLENGA_VERSION_FULL BERLENGA_VERSION " double"
+#define BERLENGA_VERSION_FULL BERLENGA_VERSION " double (Godot " GODOT_VERSION_NUMBER "." GODOT_VERSION_STATUS ")"
 #define GODOT_VERSION_FULL_CONFIG BERLENGA_VERSION ".double"
 #else
-#define BERLENGA_VERSION_FULL BERLENGA_VERSION
+#define BERLENGA_VERSION_FULL BERLENGA_VERSION " (Godot " GODOT_VERSION_NUMBER "." GODOT_VERSION_STATUS ")"
 #define GODOT_VERSION_FULL_CONFIG BERLENGA_VERSION
 #endif
 #define GODOT_VERSION_FULL_BUILD GODOT_VERSION_FULL_CONFIG

@@ -116,8 +116,7 @@ Dictionary GDExtensionAPIDump::generate_extension_api(bool p_include_docs) {
 #endif
 		header["version_status"] = GODOT_VERSION_STATUS;
 		header["version_build"] = GODOT_VERSION_BUILD;
-		// The API's version is the Godot one: bindings are made for it.
-		header["version_full_name"] = GODOT_VERSION_NAME " v" GODOT_VERSION_BASE_CONFIG "." GODOT_VERSION_BUILD;
+		header["version_full_name"] = GODOT_VERSION_FULL_NAME;
 
 #if REAL_T_IS_DOUBLE
 		header["precision"] = "double";
