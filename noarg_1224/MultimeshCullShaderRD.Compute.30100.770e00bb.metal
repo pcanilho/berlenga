@@ -1,0 +1,412 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+// Implementation of the GLSL findLSB() function
+template<typename T>
+inline T spvFindLSB(T x)
+{
+    return select(ctz(x), T(-1), x == T(0));
+}
+
+struct Params
+{
+    uint job;
+    uint command_count;
+    uint run;
+    uint phase_two_commands;
+    uint visible_filter;
+    uint group_base;
+    uint group_clusters;
+    uint parts_shadow_after;
+};
+
+struct CommandCounters
+{
+    uint data[1];
+};
+
+struct Job
+{
+    float4 node[3];
+    float4 aabb_position;
+    float4 aabb_size;
+    float4 lod_position;
+    float4 lod_size;
+    float4 near_position;
+    float4 near_size;
+    float4 planes[6];
+    uint count;
+    uint stride;
+    uint base;
+    uint format_2d;
+    uint plane_count;
+    uint list_offset;
+    uint counter;
+    uint flags;
+    uint cull_flags;
+    float state_time;
+    uint lod_bands;
+    uint lod_first;
+    float4 lod_eye;
+    float4 lod_edge[2];
+    float4 range;
+    uint reject_offset;
+    uint receiver_mask;
+    uint visible_base;
+    uint views;
+    float4 shadow_thin;
+    uint4 assembly;
+    float4 lod_light;
+};
+
+struct Jobs
+{
+    Job data[1];
+};
+
+struct PartRange
+{
+    uint first_group;
+    uint items;
+    uint fresh;
+    uint first_record;
+    uint visible;
+    uint hidden;
+    uint pad0;
+    uint pad1;
+};
+
+struct PartRange_1
+{
+    uint first_group;
+    uint items;
+    uint fresh;
+    uint first_record;
+    uint visible;
+    uint hidden;
+    uint pad0;
+    uint pad1;
+};
+
+struct PartRanges
+{
+    uint args[3];
+    uint used;
+    uint first;
+    uint given;
+    uint capacity;
+    uint table_base;
+    uint region_base;
+    uint tested;
+    uint kept;
+    uint uncut;
+    uint shadow_groups;
+    uint shadow_groups_most;
+    PartRange_1 ranges[1];
+};
+
+struct PhaseOneCounters
+{
+    uint data[1];
+};
+
+struct Counters
+{
+    uint data[1];
+};
+
+struct Commands
+{
+    uint data[1];
+};
+
+struct Lists
+{
+    uint data[1];
+};
+
+struct ReceiverMask
+{
+    float4 to_light[3];
+    float4 extent;
+    float4 range;
+};
+
+struct ReceiverMasks
+{
+    ReceiverMask data[1];
+};
+
+struct ReceiverGrids
+{
+    uint data[1];
+};
+
+struct VisibleMarks
+{
+    uint data[1];
+};
+
+struct JobView
+{
+    float4 planes[6];
+    float4 lod_edge[2];
+    uint plane_count;
+    uint receiver_mask;
+    uint pad0;
+    uint pad1;
+    float4 texel;
+};
+
+struct JobViews
+{
+    JobView data[1];
+};
+
+struct BatchEntry
+{
+    uint job;
+    uint first_group;
+    uint2 records_address;
+    uint2 states_address;
+    uint records_size;
+    uint states_size;
+};
+
+struct BatchEntries
+{
+    BatchEntry data[1];
+};
+
+struct ClusterBatchEntry
+{
+    uint job;
+    uint first_group;
+    uint items;
+    uint first_fill_group;
+    uint2 records_address;
+    uint2 clusters_address;
+    uint records_size;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+struct ClusterBatch
+{
+    uint args[3];
+    uint groups;
+    uint frame_groups;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+    ClusterBatchEntry entries[1];
+};
+
+struct PartJob
+{
+    uint2 records_address;
+    uint2 parts_address;
+    uint records_size;
+    uint parts_size;
+    uint custom_offset;
+    uint state_base;
+    float4 box_centre;
+    float4 box_half;
+    uint2 states_address;
+    uint states_size;
+    uint state_per;
+    float4 lean;
+};
+
+struct PartJobs
+{
+    PartJob data[1];
+};
+
+struct ClusterJob
+{
+    float4 node[3];
+    float4 planes[6];
+    float4 eye;
+    uint plane_count;
+    uint instance_job;
+    uint cluster_count;
+    uint record_count;
+    uint command_offset;
+    uint count_slot;
+    uint flags;
+    uint band;
+    uint counters;
+    uint cluster_list;
+    float lod_threshold;
+    float lod_floor;
+    float4 lod_eye;
+    uint drawn_bits;
+    float displacement;
+    float sw_pixel_scale;
+    float sw_max_edge;
+    float4 lod_light;
+};
+
+struct ClusterJobs
+{
+    ClusterJob data[1];
+};
+
+struct ClusterCommands
+{
+    uint data[1];
+};
+
+struct ClusterCounts
+{
+    uint data[1];
+};
+
+struct SoftwareRasterList
+{
+    uint header[4];
+    uint4 entries[1];
+};
+
+static inline __attribute__((always_inline))
+uint assembly_thin_parts(thread const uint& word, thread const uint& level0)
+{
+    uint parts = word & 16777215u;
+    uint _step = word >> 30u;
+    if ((_step == 0u) || (parts == 0u))
+    {
+        return parts;
+    }
+    uint _43;
+    if (_step == 1u)
+    {
+        _43 = 192u;
+    }
+    else
+    {
+        _43 = (_step == 2u) ? 128u : 96u;
+    }
+    uint mul = _43;
+    for (uint i = 0u; (i < level0) && (parts > 1u); i++)
+    {
+        parts = ((parts * mul) + 255u) >> 8u;
+    }
+    return parts;
+}
+
+static inline __attribute__((always_inline))
+uint assembly_band_parts(thread const uint4& assembly, thread const uint& band)
+{
+    uint lod = assembly.y;
+    if (band > 0u)
+    {
+        uint levels = assembly.z;
+        for (uint b = 1u; b < band; b++)
+        {
+            levels &= (levels - 1u);
+        }
+        lod = uint(int(spvFindLSB(levels)));
+    }
+    uint whole = assembly.w & 255u;
+    uint _117;
+    if (lod > whole)
+    {
+        _117 = lod - whole;
+    }
+    else
+    {
+        _117 = 0u;
+    }
+    uint param = assembly.x;
+    uint param_1 = _117;
+    return max(assembly_thin_parts(param, param_1), 1u);
+}
+
+kernel void main0(device CommandCounters& __restrict command_counters [[buffer(0)]], device Jobs& __restrict jobs [[buffer(1)]], device PartRanges& __restrict part_ranges [[buffer(2)]], device PhaseOneCounters& __restrict phase_one_counters [[buffer(3)]], device Counters& __restrict counters [[buffer(4)]], device Commands& __restrict commands [[buffer(5)]], constant Params& params [[buffer(6)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
+{
+    uint c = params.job + gl_GlobalInvocationID.x;
+    if (c >= params.command_count)
+    {
+        return;
+    }
+    uint k = command_counters.data[c];
+    uint4 assembly = jobs.data[k / 8u].assembly;
+    uint4 param = assembly;
+    uint param_1 = k % 8u;
+    uint per = assembly_band_parts(param, param_1);
+    if ((assembly.w >> 8u) != 0u)
+    {
+        bool phase_2 = params.run == 2u;
+        uint _203;
+        if (phase_2)
+        {
+            _203 = params.phase_two_commands + c;
+        }
+        else
+        {
+            _203 = c;
+        }
+        uint at = _203;
+        PartRange _228;
+        _228.first_group = part_ranges.ranges[at].first_group;
+        _228.items = part_ranges.ranges[at].items;
+        _228.fresh = part_ranges.ranges[at].fresh;
+        _228.first_record = part_ranges.ranges[at].first_record;
+        _228.visible = part_ranges.ranges[at].visible;
+        _228.hidden = part_ranges.ranges[at].hidden;
+        _228.pad0 = part_ranges.ranges[at].pad0;
+        _228.pad1 = part_ranges.ranges[at].pad1;
+        PartRange r = _228;
+        uint count = r.visible;
+        uint first_instance = 2147483648u | (part_ranges.region_base + (r.first_group * 64u));
+        if (r.first_group == 4294967295u)
+        {
+            bool _258;
+            if (phase_2)
+            {
+                _258 = part_ranges.ranges[c].first_group == 4294967295u;
+            }
+            else
+            {
+                _258 = phase_2;
+            }
+            uint _259;
+            if (_258)
+            {
+                _259 = phase_one_counters.data[k];
+            }
+            else
+            {
+                _259 = 0u;
+            }
+            uint first = _259;
+            count = (counters.data[k] - first) * per;
+            first_instance = (((k % 8u) * jobs.data[k / 8u].count) * (assembly.x & 16777215u)) + (first * per);
+        }
+        commands.data[(at * 5u) + 0u] = commands.data[(c * 5u) + 0u];
+        commands.data[(at * 5u) + 1u] = count;
+        commands.data[(at * 5u) + 2u] = commands.data[(c * 5u) + 2u];
+        commands.data[(at * 5u) + 3u] = commands.data[(c * 5u) + 3u];
+        commands.data[(at * 5u) + 4u] = first_instance;
+        return;
+    }
+    if (params.run == 2u)
+    {
+        uint first_1 = phase_one_counters.data[k];
+        uint at_1 = (params.phase_two_commands + c) * 5u;
+        commands.data[at_1 + 0u] = commands.data[(c * 5u) + 0u];
+        commands.data[at_1 + 1u] = (counters.data[k] - first_1) * per;
+        commands.data[at_1 + 2u] = commands.data[(c * 5u) + 2u];
+        commands.data[at_1 + 3u] = commands.data[(c * 5u) + 3u];
+        commands.data[at_1 + 4u] = commands.data[(c * 5u) + 4u] + (first_1 * per);
+        return;
+    }
+    commands.data[(c * 5u) + 1u] = counters.data[k] * per;
+}
+

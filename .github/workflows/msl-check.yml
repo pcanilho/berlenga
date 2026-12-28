@@ -17,7 +17,7 @@ jobs:
           cat > one.sh <<'S'
           if xcrun -sdk iphoneos metal -std=metal3.1 -mios-version-min=17.0 -w -c "$1" -o /dev/null 2> "$1.err"; then echo "ok $1" ; else echo "FAIL $1"; grep -m3 error: "$1.err"; fi
           S
-          ls mobile/*.metal forward/*.metal | xargs -n1 -P4 bash one.sh > result.txt
+          ls */*.metal | xargs -n1 -P4 bash one.sh > result.txt
           grep -c '^ok' result.txt || true
           grep -v '^ok' result.txt | head -60 || true
-          test "$(grep -c '^ok' result.txt)" = "$(ls mobile/*.metal forward/*.metal | wc -l | tr -d ' ')"
+          test "$(grep -c '^ok' result.txt)" = "$(ls */*.metal | wc -l | tr -d ' ')"

@@ -1,0 +1,765 @@
+#pragma clang diagnostic ignored "-Wmissing-prototypes"
+
+#include <metal_stdlib>
+#include <simd/simd.h>
+
+using namespace metal;
+
+struct Params
+{
+    packed_float3 bcs;
+    uint flags;
+    float2 pixel_size;
+    uint tonemapper;
+    float output_max_value;
+    uint2 glow_texture_size;
+    float glow_intensity;
+    float glow_map_strength;
+    uint glow_mode;
+    float glow_levels[7];
+    float exposure;
+    float white;
+    float auto_exposure_scale;
+    float luminance_multiplier;
+    float4 tonemapper_params;
+    float local_highlight_contrast;
+    float local_shadow_contrast;
+    float night_luminance;
+    float vignette_tan_half_fov;
+};
+
+struct main0_out
+{
+    float4 frag_color [[color(0)]];
+};
+
+struct main0_in
+{
+    float2 uv_interp [[user(locn0)]];
+};
+
+static inline __attribute__((always_inline))
+float rgb2luma(thread const float3& rgb)
+{
+    return sqrt(dot(rgb, float3(0.2989999949932098388671875, 0.58700001239776611328125, 0.114000000059604644775390625)));
+}
+
+static inline __attribute__((always_inline))
+float QUALITY(thread const float& q)
+{
+    float _727;
+    if (q < 5.0)
+    {
+        _727 = 1.0;
+    }
+    else
+    {
+        float _733;
+        if (q > 5.0)
+        {
+            float _739;
+            if (q < 10.0)
+            {
+                _739 = 2.0;
+            }
+            else
+            {
+                _739 = (q < 11.0) ? 4.0 : 8.0;
+            }
+            _733 = _739;
+        }
+        else
+        {
+            _733 = 1.5;
+        }
+        _727 = _733;
+    }
+    return _727;
+}
+
+static inline __attribute__((always_inline))
+float3 do_fxaa(thread const float3& color, thread const float& exposure, thread const float2& uv_interp, constant Params& params, texture2d<float> source_color, sampler source_colorSmplr)
+{
+    float3 param = (source_color.sample(source_colorSmplr, uv_interp, level(0.0), int2(0, 1)).xyz * exposure) * params.luminance_multiplier;
+    float lumaUp = rgb2luma(param);
+    float3 param_1 = (source_color.sample(source_colorSmplr, uv_interp, level(0.0), int2(0, -1)).xyz * exposure) * params.luminance_multiplier;
+    float lumaDown = rgb2luma(param_1);
+    float3 param_2 = (source_color.sample(source_colorSmplr, uv_interp, level(0.0), int2(-1, 0)).xyz * exposure) * params.luminance_multiplier;
+    float lumaLeft = rgb2luma(param_2);
+    float3 param_3 = (source_color.sample(source_colorSmplr, uv_interp, level(0.0), int2(1, 0)).xyz * exposure) * params.luminance_multiplier;
+    float lumaRight = rgb2luma(param_3);
+    float3 param_4 = color;
+    float lumaCenter = rgb2luma(param_4);
+    float lumaMin = fast::min(lumaCenter, fast::min(fast::min(lumaUp, lumaDown), fast::min(lumaLeft, lumaRight)));
+    float lumaMax = fast::max(lumaCenter, fast::max(fast::max(lumaUp, lumaDown), fast::max(lumaLeft, lumaRight)));
+    float lumaRange = lumaMax - lumaMin;
+    if (lumaRange < fast::max(0.031199999153614044189453125, lumaMax * 0.125))
+    {
+        return color;
+    }
+    float3 param_5 = (source_color.sample(source_colorSmplr, uv_interp, level(0.0), int2(-1)).xyz * exposure) * params.luminance_multiplier;
+    float lumaDownLeft = rgb2luma(param_5);
+    float3 param_6 = (source_color.sample(source_colorSmplr, uv_interp, level(0.0), int2(1)).xyz * exposure) * params.luminance_multiplier;
+    float lumaUpRight = rgb2luma(param_6);
+    float3 param_7 = (source_color.sample(source_colorSmplr, uv_interp, level(0.0), int2(-1, 1)).xyz * exposure) * params.luminance_multiplier;
+    float lumaUpLeft = rgb2luma(param_7);
+    float3 param_8 = (source_color.sample(source_colorSmplr, uv_interp, level(0.0), int2(1, -1)).xyz * exposure) * params.luminance_multiplier;
+    float lumaDownRight = rgb2luma(param_8);
+    float lumaDownUp = lumaDown + lumaUp;
+    float lumaLeftRight = lumaLeft + lumaRight;
+    float lumaLeftCorners = lumaDownLeft + lumaUpLeft;
+    float lumaDownCorners = lumaDownLeft + lumaDownRight;
+    float lumaRightCorners = lumaDownRight + lumaUpRight;
+    float lumaUpCorners = lumaUpRight + lumaUpLeft;
+    float edgeHorizontal = (abs(((-2.0) * lumaLeft) + lumaLeftCorners) + (abs(((-2.0) * lumaCenter) + lumaDownUp) * 2.0)) + abs(((-2.0) * lumaRight) + lumaRightCorners);
+    float edgeVertical = (abs(((-2.0) * lumaUp) + lumaUpCorners) + (abs(((-2.0) * lumaCenter) + lumaLeftRight) * 2.0)) + abs(((-2.0) * lumaDown) + lumaDownCorners);
+    bool isHorizontal = edgeHorizontal >= edgeVertical;
+    float _1061;
+    if (isHorizontal)
+    {
+        _1061 = params.pixel_size.y;
+    }
+    else
+    {
+        _1061 = params.pixel_size.x;
+    }
+    float stepLength = _1061;
+    float luma1 = isHorizontal ? lumaDown : lumaLeft;
+    float luma2 = isHorizontal ? lumaUp : lumaRight;
+    float gradient1 = luma1 - lumaCenter;
+    float gradient2 = luma2 - lumaCenter;
+    bool is1Steepest = abs(gradient1) >= abs(gradient2);
+    float gradientScaled = 0.25 * fast::max(abs(gradient1), abs(gradient2));
+    float lumaLocalAverage = 0.0;
+    if (is1Steepest)
+    {
+        stepLength = -stepLength;
+        lumaLocalAverage = 0.5 * (luma1 + lumaCenter);
+    }
+    else
+    {
+        lumaLocalAverage = 0.5 * (luma2 + lumaCenter);
+    }
+    float2 currentUv = uv_interp;
+    if (isHorizontal)
+    {
+        currentUv.y += (stepLength * 0.5);
+    }
+    else
+    {
+        currentUv.x += (stepLength * 0.5);
+    }
+    float2 _1137;
+    if (isHorizontal)
+    {
+        _1137 = float2(params.pixel_size.x, 0.0);
+    }
+    else
+    {
+        _1137 = float2(0.0, params.pixel_size.y);
+    }
+    float2 offset = _1137;
+    float param_9 = 0.0;
+    float2 uv1 = currentUv - (offset * QUALITY(param_9));
+    float param_10 = 0.0;
+    float2 uv2 = currentUv + (offset * QUALITY(param_10));
+    float3 param_11 = (source_color.sample(source_colorSmplr, uv1, level(0.0)).xyz * exposure) * params.luminance_multiplier;
+    float lumaEnd1 = rgb2luma(param_11);
+    float3 param_12 = (source_color.sample(source_colorSmplr, uv2, level(0.0)).xyz * exposure) * params.luminance_multiplier;
+    float lumaEnd2 = rgb2luma(param_12);
+    lumaEnd1 -= lumaLocalAverage;
+    lumaEnd2 -= lumaLocalAverage;
+    bool reached1 = abs(lumaEnd1) >= gradientScaled;
+    bool reached2 = abs(lumaEnd2) >= gradientScaled;
+    bool reachedBoth = reached1 && reached2;
+    if (!reached1)
+    {
+        float param_13 = 1.0;
+        uv1 -= (offset * QUALITY(param_13));
+    }
+    if (!reached2)
+    {
+        float param_14 = 1.0;
+        uv2 += (offset * QUALITY(param_14));
+    }
+    if (!reachedBoth)
+    {
+        for (int i = 2; i < 12; i++)
+        {
+            if (!reached1)
+            {
+                float3 param_15 = (source_color.sample(source_colorSmplr, uv1, level(0.0)).xyz * exposure) * params.luminance_multiplier;
+                lumaEnd1 = rgb2luma(param_15);
+                lumaEnd1 -= lumaLocalAverage;
+            }
+            if (!reached2)
+            {
+                float3 param_16 = (source_color.sample(source_colorSmplr, uv2, level(0.0)).xyz * exposure) * params.luminance_multiplier;
+                lumaEnd2 = rgb2luma(param_16);
+                lumaEnd2 -= lumaLocalAverage;
+            }
+            reached1 = abs(lumaEnd1) >= gradientScaled;
+            reached2 = abs(lumaEnd2) >= gradientScaled;
+            reachedBoth = reached1 && reached2;
+            if (!reached1)
+            {
+                float param_17 = float(i);
+                uv1 -= (offset * QUALITY(param_17));
+            }
+            if (!reached2)
+            {
+                float param_18 = float(i);
+                uv2 += (offset * QUALITY(param_18));
+            }
+            if (reachedBoth)
+            {
+                break;
+            }
+        }
+    }
+    float _1319;
+    if (isHorizontal)
+    {
+        _1319 = uv_interp.x - uv1.x;
+    }
+    else
+    {
+        _1319 = uv_interp.y - uv1.y;
+    }
+    float distance1 = _1319;
+    float _1336;
+    if (isHorizontal)
+    {
+        _1336 = uv2.x - uv_interp.x;
+    }
+    else
+    {
+        _1336 = uv2.y - uv_interp.y;
+    }
+    float distance2 = _1336;
+    bool isDirection1 = distance1 < distance2;
+    float distanceFinal = fast::min(distance1, distance2);
+    float edgeThickness = distance1 + distance2;
+    bool isLumaCenterSmaller = lumaCenter < lumaLocalAverage;
+    bool correctVariation1 = (lumaEnd1 < 0.0) != isLumaCenterSmaller;
+    bool correctVariation2 = (lumaEnd2 < 0.0) != isLumaCenterSmaller;
+    bool correctVariation = isDirection1 ? correctVariation1 : correctVariation2;
+    float pixelOffset = ((-distanceFinal) / edgeThickness) + 0.5;
+    float finalOffset = correctVariation ? pixelOffset : 0.0;
+    float lumaAverage = 0.083333335816860198974609375 * (((2.0 * (lumaDownUp + lumaLeftRight)) + lumaLeftCorners) + lumaRightCorners);
+    float subPixelOffset1 = fast::clamp(abs(lumaAverage - lumaCenter) / lumaRange, 0.0, 1.0);
+    float subPixelOffset2 = ((((-2.0) * subPixelOffset1) + 3.0) * subPixelOffset1) * subPixelOffset1;
+    float subPixelOffsetFinal = (subPixelOffset2 * subPixelOffset2) * 0.75;
+    finalOffset = fast::max(finalOffset, subPixelOffsetFinal);
+    float2 finalUv = uv_interp;
+    if (isHorizontal)
+    {
+        finalUv.y += (finalOffset * stepLength);
+    }
+    else
+    {
+        finalUv.x += (finalOffset * stepLength);
+    }
+    float3 finalColor = (source_color.sample(source_colorSmplr, finalUv, level(0.0)).xyz * exposure) * params.luminance_multiplier;
+    return finalColor;
+}
+
+static inline __attribute__((always_inline))
+float3 night_vision(thread const float3& p_color, thread const float& p_luminance)
+{
+    if (p_luminance <= 0.0)
+    {
+        return p_color;
+    }
+    float3 xyz = float3x3(float3(0.4124000072479248046875, 0.2125999927520751953125, 0.01930000074207782745361328125), float3(0.3576000034809112548828125, 0.715200006961822509765625, 0.119199998676776885986328125), float3(0.1805000007152557373046875, 0.072200000286102294921875, 0.950500011444091796875)) * fast::max(p_color, float3(0.0));
+    float photopic = xyz.y * p_luminance;
+    float rods = 1.0 - fast::clamp((log2(fast::max(photopic, 9.9999999600419720025001879548654e-13)) - (-7.643856048583984375)) / 9.9657840728759765625, 0.0, 1.0);
+    if (rods <= 0.0)
+    {
+        return p_color;
+    }
+    float scotopic = fast::max(xyz.y * ((1.33000004291534423828125 * (1.0 + ((xyz.y + xyz.z) / fast::max(xyz.x, 9.999999717180685365747194737196e-10)))) - 1.67999994754791259765625), 0.0);
+    float3 rod_color = float3(1.0499999523162841796875, 0.9700000286102294921875, 1.269999980926513671875) * (scotopic / 2.5959551334381103515625);
+    return mix(p_color, rod_color, float3(rods));
+}
+
+static inline __attribute__((always_inline))
+float3 gather_glow(texture2d<float> tex, sampler texSmplr, thread const float2& uv, constant Params& params)
+{
+    float3 glow = float3(0.0);
+    if (params.glow_levels[0] > 9.9999997473787516355514526367188e-05)
+    {
+        glow += (tex.sample(texSmplr, uv, level(0.0)).xyz * params.glow_levels[0]);
+    }
+    if (params.glow_levels[1] > 9.9999997473787516355514526367188e-05)
+    {
+        glow += (tex.sample(texSmplr, uv, level(1.0)).xyz * params.glow_levels[1]);
+    }
+    if (params.glow_levels[2] > 9.9999997473787516355514526367188e-05)
+    {
+        glow += (tex.sample(texSmplr, uv, level(2.0)).xyz * params.glow_levels[2]);
+    }
+    if (params.glow_levels[3] > 9.9999997473787516355514526367188e-05)
+    {
+        glow += (tex.sample(texSmplr, uv, level(3.0)).xyz * params.glow_levels[3]);
+    }
+    if (params.glow_levels[4] > 9.9999997473787516355514526367188e-05)
+    {
+        glow += (tex.sample(texSmplr, uv, level(4.0)).xyz * params.glow_levels[4]);
+    }
+    if (params.glow_levels[5] > 9.9999997473787516355514526367188e-05)
+    {
+        glow += (tex.sample(texSmplr, uv, level(5.0)).xyz * params.glow_levels[5]);
+    }
+    if (params.glow_levels[6] > 9.9999997473787516355514526367188e-05)
+    {
+        glow += (tex.sample(texSmplr, uv, level(6.0)).xyz * params.glow_levels[6]);
+    }
+    glow *= params.luminance_multiplier;
+    return glow;
+}
+
+static inline __attribute__((always_inline))
+float3 apply_glow(thread float3& color, thread float3& glow, thread const float& white, constant Params& params)
+{
+    if (params.glow_mode == 0u)
+    {
+        return color + glow;
+    }
+    else
+    {
+        if (params.glow_mode == 1u)
+        {
+            glow = fast::clamp(glow, float3(0.0), float3(white));
+            color = (color + glow) - ((color * glow) / float3(white));
+            return color;
+        }
+        else
+        {
+            if (params.glow_mode == 2u)
+            {
+                glow = fast::clamp(glow, float3(0.0), float3(1.0));
+                float _568;
+                if (color.x > 1.0)
+                {
+                    _568 = color.x;
+                }
+                else
+                {
+                    float _582;
+                    if (color.x <= 0.25)
+                    {
+                        _582 = ((((16.0 * color.x) - 12.0) * color.x) + 4.0) * color.x;
+                    }
+                    else
+                    {
+                        _582 = sqrt(color.x);
+                    }
+                    _568 = color.x + (glow.x * (_582 - color.x));
+                }
+                color.x = _568;
+                float _613;
+                if (color.y > 1.0)
+                {
+                    _613 = color.y;
+                }
+                else
+                {
+                    float _626;
+                    if (color.y <= 0.25)
+                    {
+                        _626 = ((((16.0 * color.y) - 12.0) * color.y) + 4.0) * color.y;
+                    }
+                    else
+                    {
+                        _626 = sqrt(color.y);
+                    }
+                    _613 = color.y + (glow.y * (_626 - color.y));
+                }
+                color.y = _613;
+                float _655;
+                if (color.z > 1.0)
+                {
+                    _655 = color.z;
+                }
+                else
+                {
+                    float _668;
+                    if (color.z <= 0.25)
+                    {
+                        _668 = ((((16.0 * color.z) - 12.0) * color.z) + 4.0) * color.z;
+                    }
+                    else
+                    {
+                        _668 = sqrt(color.z);
+                    }
+                    _655 = color.z + (glow.z * (_668 - color.z));
+                }
+                color.z = _655;
+                return color;
+            }
+            else
+            {
+                return glow;
+            }
+        }
+    }
+}
+
+static inline __attribute__((always_inline))
+float natural_vignetting(thread const float2& p_uv, constant Params& params)
+{
+    if (params.vignette_tan_half_fov <= 0.0)
+    {
+        return 1.0;
+    }
+    float2 ndc = (p_uv * 2.0) - float2(1.0);
+    float aspect = params.pixel_size.y / params.pixel_size.x;
+    float2 tan_xy = (ndc * params.vignette_tan_half_fov) * float2(aspect, 1.0);
+    float cos2 = 1.0 / (1.0 + dot(tan_xy, tan_xy));
+    return cos2 * cos2;
+}
+
+static inline __attribute__((always_inline))
+float3 tonemap_reinhard(thread const float3& color, constant Params& params)
+{
+    float white_squared = params.tonemapper_params.x;
+    return (color * (float3(1.0) + (color / float3(white_squared)))) / (float3(1.0) + (color / float3(params.output_max_value)));
+}
+
+static inline __attribute__((always_inline))
+float3 tonemap_filmic(thread const float3& color, constant Params& params)
+{
+    float3 color_tonemapped = (((color * ((color * 0.87999999523162841796875) + float3(0.0599999986588954925537109375))) + float3(0.00200000009499490261077880859375)) / ((color * ((color * 0.87999999523162841796875) + float3(0.60000002384185791015625))) + float3(0.0599999986588954925537109375))) - float3(0.0333333350718021392822265625);
+    return color_tonemapped / float3(params.tonemapper_params.x);
+}
+
+static inline __attribute__((always_inline))
+float3 tonemap_aces(thread float3& color, constant Params& params)
+{
+    color *= float3x3(float3(1.07494199275970458984375, 0.638243973255157470703125, 0.08681400120258331298828125), float3(0.13680000603199005126953125, 1.63501203060150146484375, 0.02818799950182437896728515625), float3(0.0511200018227100372314453125, 0.24089400470256805419921875, 1.50798594951629638671875));
+    float3 color_tonemapped = ((color * (color + float3(0.02457859925925731658935546875))) - float3(9.0537003416102379560470581054688e-05)) / ((color * ((color * 0.98372900485992431640625) + float3(0.4329510033130645751953125))) + float3(0.23808099329471588134765625));
+    color_tonemapped *= float3x3(float3(1.60475003719329833984375, -0.5310800075531005859375, -0.0736699998378753662109375), float3(-0.10208000242710113525390625, 1.108129978179931640625, -0.00604999996721744537353515625), float3(-0.00326999998651444911956787109375, -0.07276000082492828369140625, 1.0760200023651123046875));
+    return color_tonemapped / float3(params.tonemapper_params.x);
+}
+
+static inline __attribute__((always_inline))
+float3 allenwp_curve(thread const float3& x, constant Params& params)
+{
+    float awp_shoulder_max = params.output_max_value - 0.180000007152557373046875;
+    float awp_contrast = params.tonemapper_params.x;
+    float awp_toe_a = params.tonemapper_params.y;
+    float awp_slope = params.tonemapper_params.z;
+    float awp_w = params.tonemapper_params.w;
+    float3 s = x - float3(0.180000007152557373046875);
+    float3 slope_s = s * awp_slope;
+    s = (slope_s * (float3(1.0) + (s / float3(awp_w)))) / (float3(1.0) + (slope_s / float3(awp_shoulder_max)));
+    s += float3(0.180000007152557373046875);
+    float3 t = powr(x, float3(awp_contrast));
+    t /= (t + float3(awp_toe_a));
+    return select(s, t, x < float3(0.180000007152557373046875));
+}
+
+static inline __attribute__((always_inline))
+float3 tonemap_agx(thread float3& color, constant Params& params)
+{
+    color = float3x3(float3(0.544814765453338623046875, 0.1404169499874114990234375, 0.088810421526432037353515625), float3(0.373787403106689453125, 0.754137575626373291015625, 0.17887175083160400390625), float3(0.081397853791713714599609375, 0.105445496737957000732421875, 0.73231780529022216796875)) * color;
+    float3 param = color;
+    color = allenwp_curve(param, params);
+    color = fast::min(float3(params.output_max_value), color);
+    color = float3x3(float3(1.9648873805999755859375, -0.299313366413116455078125, -0.1643527448177337646484375), float3(-0.85598850250244140625, 1.32639801502227783203125, -0.2381839752197265625), float3(-0.108898915350437164306640625, -0.0270846001803874969482421875, 1.40253674983978271484375)) * color;
+    return color;
+}
+
+static inline __attribute__((always_inline))
+float3 apply_tonemapping(thread float3& color, constant Params& params)
+{
+    if (params.tonemapper == 0u)
+    {
+        return color;
+    }
+    color = fast::max(float3(0.0), color);
+    if (params.tonemapper == 1u)
+    {
+        float3 param = color;
+        return tonemap_reinhard(param, params);
+    }
+    else
+    {
+        if (params.tonemapper == 2u)
+        {
+            float3 param_1 = color;
+            return tonemap_filmic(param_1, params);
+        }
+        else
+        {
+            if (params.tonemapper == 3u)
+            {
+                float3 param_2 = color;
+                float3 _395 = tonemap_aces(param_2, params);
+                return _395;
+            }
+            else
+            {
+                float3 param_3 = color;
+                float3 _400 = tonemap_agx(param_3, params);
+                return _400;
+            }
+        }
+    }
+}
+
+static inline __attribute__((always_inline))
+float3 linear_to_srgb(thread const float3& color)
+{
+    return select((float3(1.05499994754791259765625) * powr(color, float3(0.4166666567325592041015625))) - float3(0.054999999701976776123046875), color * 12.9200000762939453125, color < float3(0.003130800090730190277099609375));
+}
+
+static inline __attribute__((always_inline))
+float3 apply_color_correction(thread float3& color, texture2d<float> source_color_correction, sampler source_color_correctionSmplr)
+{
+    color.x = source_color_correction.sample(source_color_correctionSmplr, float2(color.x, 0.0)).x;
+    color.y = source_color_correction.sample(source_color_correctionSmplr, float2(color.y, 0.0)).y;
+    color.z = source_color_correction.sample(source_color_correctionSmplr, float2(color.z, 0.0)).z;
+    return color;
+}
+
+static inline __attribute__((always_inline))
+float3 srgb_to_linear(thread const float3& color)
+{
+    return select(powr((color + float3(0.054999999701976776123046875)) * float3(0.94786727428436279296875), float3(2.400000095367431640625)), color * 0.077399380505084991455078125, color < float3(0.040449999272823333740234375));
+}
+
+static inline __attribute__((always_inline))
+float3 screen_space_dither(thread const float2& frag_coord, thread const float& bit_alignment_diviser)
+{
+    float3 dither = float3(dot(float2(171.0, 231.0), frag_coord));
+    dither = fract(dither / float3(103.0, 71.0, 97.0));
+    return (dither - float3(0.5)) / float3(bit_alignment_diviser);
+}
+
+fragment main0_out main0(main0_in in [[stage_in]], constant Params& params [[buffer(0)]], texture2d<float> source_color [[texture(0)]], texture2d<float> source_auto_exposure [[texture(1)]], texture3d<float> local_exposure_grid [[texture(2)]], texture2d<float> source_glow [[texture(3)]], texture2d<float> glow_map [[texture(4)]], texture2d<float> source_color_correction [[texture(5)]], sampler source_colorSmplr [[sampler(0)]], sampler source_auto_exposureSmplr [[sampler(1)]], sampler local_exposure_gridSmplr [[sampler(2)]], sampler source_glowSmplr [[sampler(3)]], sampler glow_mapSmplr [[sampler(4)]], sampler source_color_correctionSmplr [[sampler(5)]], float4 gl_FragCoord [[position]])
+{
+    main0_out out = {};
+    float4 color = source_color.sample(source_colorSmplr, in.uv_interp, level(0.0));
+    float4 _1529 = color;
+    float3 _1531 = _1529.xyz * params.luminance_multiplier;
+    color.x = _1531.x;
+    color.y = _1531.y;
+    color.z = _1531.z;
+    float exposure = params.exposure;
+    if ((params.flags & 4u) != 0u)
+    {
+        float metered = source_auto_exposure.read(uint2(int2(0)), 0).x;
+        exposure *= (1.0 / ((metered * params.luminance_multiplier) / params.auto_exposure_scale));
+        if ((params.flags & 128u) != 0u)
+        {
+            float3 raw = color.xyz / float3(params.luminance_multiplier);
+            float l = fast::max(raw.x, fast::max(raw.y, raw.z));
+            float _1592;
+            if (l > 0.0)
+            {
+                _1592 = log2(l);
+            }
+            else
+            {
+                _1592 = -16.0;
+            }
+            float ev = fast::clamp(_1592, -16.0, 16.0);
+            float z = (ev - (-16.0)) / 32.0;
+            float2 cell = local_exposure_grid.sample(local_exposure_gridSmplr, float3(in.uv_interp, z), level(0.0)).xy;
+            float _1623;
+            if (cell.y > 9.9999997473787516355514526367188e-05)
+            {
+                _1623 = cell.x / cell.y;
+            }
+            else
+            {
+                _1623 = ev;
+            }
+            float local_ev = _1623;
+            float d = local_ev - log2(fast::max(metered, 9.9999999747524270787835121154785e-07));
+            float _1645;
+            if (d > 0.0)
+            {
+                _1645 = params.local_highlight_contrast;
+            }
+            else
+            {
+                _1645 = params.local_shadow_contrast;
+            }
+            float shift = d * (_1645 - 1.0);
+            exposure *= exp2(fast::clamp(shift, -4.0, 4.0));
+        }
+    }
+    float4 _1665 = color;
+    float3 _1667 = _1665.xyz * exposure;
+    color.x = _1667.x;
+    color.y = _1667.y;
+    color.z = _1667.z;
+    if ((params.flags & 16u) != 0u)
+    {
+        float3 param = color.xyz;
+        float param_1 = exposure;
+        float2 param_2 = in.uv_interp;
+        float3 _1688 = do_fxaa(param, param_1, param_2, params, source_color, source_colorSmplr);
+        color.x = _1688.x;
+        color.y = _1688.y;
+        color.z = _1688.z;
+    }
+    float3 param_3 = color.xyz;
+    float param_4 = params.night_luminance / fast::max(exposure, 9.9999999600419720025001879548654e-13);
+    float3 _1705 = night_vision(param_3, param_4);
+    color.x = _1705.x;
+    color.y = _1705.y;
+    color.z = _1705.z;
+    bool _1715 = (params.flags & 2u) != 0u;
+    bool _1721;
+    if (_1715)
+    {
+        _1721 = params.glow_mode != 2u;
+    }
+    else
+    {
+        _1721 = _1715;
+    }
+    if (_1721)
+    {
+        float2 param_5 = in.uv_interp;
+        float3 glow = gather_glow(source_glow, source_glowSmplr, param_5, params) * params.glow_intensity;
+        if (params.glow_map_strength > 0.001000000047497451305389404296875)
+        {
+            glow = mix(glow, glow_map.sample(glow_mapSmplr, in.uv_interp).xyz * glow, float3(params.glow_map_strength));
+        }
+        if (params.glow_mode == 4u)
+        {
+            float4 _1756 = color;
+            float3 _1763 = (_1756.xyz * (1.0 - params.glow_intensity)) + glow;
+            color.x = _1763.x;
+            color.y = _1763.y;
+            color.z = _1763.z;
+        }
+        else
+        {
+            float3 param_6 = color.xyz;
+            float3 param_7 = glow;
+            float param_8 = params.white;
+            float3 _1780 = apply_glow(param_6, param_7, param_8, params);
+            color.x = _1780.x;
+            color.y = _1780.y;
+            color.z = _1780.z;
+        }
+    }
+    float2 param_9 = in.uv_interp;
+    float4 _1790 = color;
+    float3 _1792 = _1790.xyz * natural_vignetting(param_9, params);
+    color.x = _1792.x;
+    color.y = _1792.y;
+    color.z = _1792.z;
+    float3 param_10 = color.xyz;
+    float3 _1802 = apply_tonemapping(param_10, params);
+    color.x = _1802.x;
+    color.y = _1802.y;
+    color.z = _1802.z;
+    bool _1812 = (params.flags & 2u) != 0u;
+    bool _1818;
+    if (_1812)
+    {
+        _1818 = params.glow_mode == 2u;
+    }
+    else
+    {
+        _1818 = _1812;
+    }
+    if (_1818)
+    {
+        float2 param_11 = in.uv_interp;
+        float3 glow_1 = gather_glow(source_glow, source_glowSmplr, param_11, params) * params.glow_intensity;
+        if (params.glow_map_strength > 0.001000000047497451305389404296875)
+        {
+            glow_1 = mix(glow_1, glow_map.sample(glow_mapSmplr, in.uv_interp).xyz * glow_1, float3(params.glow_map_strength));
+        }
+        float3 param_12 = glow_1;
+        float3 _1846 = apply_tonemapping(param_12, params);
+        glow_1 = _1846;
+        float3 param_13 = color.xyz;
+        float3 param_14 = glow_1;
+        float param_15 = params.white;
+        float3 _1855 = apply_glow(param_13, param_14, param_15, params);
+        color.x = _1855.x;
+        color.y = _1855.y;
+        color.z = _1855.z;
+    }
+    if ((params.flags & 1u) != 0u)
+    {
+        float4 _1868 = color;
+        float3 _1872 = _1868.xyz * params.bcs[0u];
+        color.x = _1872.x;
+        color.y = _1872.y;
+        color.z = _1872.z;
+        float3 param_16 = color.xyz;
+        float3 _1882 = linear_to_srgb(param_16);
+        color.x = _1882.x;
+        color.y = _1882.y;
+        color.z = _1882.z;
+        float4 _1890 = color;
+        float3 _1895 = mix(float3(0.5), _1890.xyz, float3(params.bcs[1u]));
+        color.x = _1895.x;
+        color.y = _1895.y;
+        color.z = _1895.z;
+        float4 _1903 = color;
+        float4 _1909 = color;
+        float3 _1914 = mix(float3(dot(float3(1.0), _1903.xyz) * 0.3333333432674407958984375), _1909.xyz, float3(params.bcs[2u]));
+        color.x = _1914.x;
+        color.y = _1914.y;
+        color.z = _1914.z;
+        if ((params.flags & 8u) != 0u)
+        {
+            float4 _1928 = color;
+            float3 _1930 = fast::clamp(_1928.xyz, float3(0.0), float3(1.0));
+            color.x = _1930.x;
+            color.y = _1930.y;
+            color.z = _1930.z;
+            float3 param_17 = color.xyz;
+            float3 _1940 = apply_color_correction(param_17, source_color_correction, source_color_correctionSmplr);
+            color.x = _1940.x;
+            color.y = _1940.y;
+            color.z = _1940.z;
+        }
+        else
+        {
+            if (!((params.flags & 64u) != 0u))
+            {
+                float3 param_18 = color.xyz;
+                float3 _1959 = srgb_to_linear(param_18);
+                color.x = _1959.x;
+                color.y = _1959.y;
+                color.z = _1959.z;
+            }
+        }
+    }
+    else
+    {
+        if ((params.flags & 64u) != 0u)
+        {
+            float3 param_19 = color.xyz;
+            float3 _1976 = linear_to_srgb(param_19);
+            color.x = _1976.x;
+            color.y = _1976.y;
+            color.z = _1976.z;
+        }
+    }
+    if ((params.flags & 32u) != 0u)
+    {
+        float2 param_20 = gl_FragCoord.xy;
+        float param_21 = 255.0;
+        float4 _1998 = color;
+        float3 _2000 = _1998.xyz + screen_space_dither(param_20, param_21);
+        color.x = _2000.x;
+        color.y = _2000.y;
+        color.z = _2000.z;
+    }
+    out.frag_color = color;
+    return out;
+}
+
