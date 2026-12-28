@@ -324,6 +324,7 @@ public:
 		bool uses_screen_texture_mipmaps = false;
 		bool uses_time = false;
 		bool uses_vertex_time = false;
+		bool uses_vertex_previous_frame = false; // vertex() tells last frame's call apart: it may move without TIME.
 		bool uses_fragment_time = false;
 		bool writes_modelview_or_projection = false;
 		bool uses_world_coordinates = false;
