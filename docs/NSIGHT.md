@@ -53,9 +53,6 @@ Rights: on 28 December every capture ran as an ordinary user, shader profiler in
 refuse its counters elsewhere (`ERR_NVGPUCTRPERM`). NVIDIA's cure is a switch in the NVIDIA Control Panel that opens them to all users
 ([NVIDIA](https://developer.nvidia.com/nvidia-development-tools-solutions-err-nvgpuctrperm-nsight-graphics)). That changes the machine, so ask its owner first.
 
-The script is the general form of the one that took the seven captures of 28 December. Its `ngfx` call is the same. In this form it has run
-only against stand-ins for `ngfx` and the editor, and its tables on the real exports (`shaders` on recorded answers of the real `ngfx-mcp`). Remove this paragraph after its first capture on a card.
-
 ## Read the tables
 
 `table` prints two lists for each capture. Start with the slowest pass in the first, then find it in the second.
@@ -129,6 +126,7 @@ The other views the same day:
 - **240 seconds.** `--trace-timeout` counts from the start of the wait, not from the capture. With debug information the shaders alone can use it up. The message is "Data fetching never started".
 - **The shader profiler switched itself off.** Metric set 0 refuses it, with one line in the output ("it will be disabled"). Two days of captures were empty for that. Look at `REPRO_INFO.xls`.
 - **"Unattributed" threads.** In set 2, compute and pixel threads are counted by shader, but every ray tracing thread is "unattributed". The waits still hold for the pass as a whole; which shader waits is not in the exports, see "Which shader waits".
+- **`No module named 'run_slot'`.** `nsight.py` needs `tools/run_slot.py` beside it. Copy both when it runs outside the source tree.
 - **Percent or number.** Most columns come twice, as a number per core and as a share of the peak. 9.5% of 48 seats is under 5 threads, not 9.5.
 - **Shares from multi-pass captures** leave out the ray waits and the threads that ran, so all others look larger. The script prints waits for `shaders` captures only.
 - **Counts that mislead.** Indirect draws count as 0 in `fe__draw_count`. 33 columns of a `units` export come twice, the second copy with other values; the script takes the first.
@@ -147,15 +145,28 @@ The other views the same day:
 
 Captures taken without the shader profiler (`units`, `draws`) are skipped. Shares are percent of the whole frame's samples, not of one pass. Shaders carry no names of ours, only a hash as file name; the functions in `hotspots.csv` tell which one it is.
 
-**The path tracer's own shaders are missing.** On 28 December 87% of the floor's samples and 80% of the slope's were "(unattributed)", and no ray generation, hit or miss shader was in the list at all, only
-NVIDIA's own ray tracing parts. The waits of that rest are the trace's (72% no instruction), but nothing names their shader. A likely cause, not tested: we compile every ray tracing shader into a pipeline
-library and link those, so the pipeline that runs holds no shader itself. The test is one capture that compiles ray generation and miss shaders in the link:
+**The path tracer's own shaders need one setting.** In a normal run 87% of the valley floor's samples and 80% of the slope's are "(unattributed)", and no ray generation, hit or miss shader is in the list.
+The ray generation and miss shaders come from a pipeline library of their own (`general_shader_library`). Compiled into the link instead, every shader is listed and 1% is left without a name (28 December, the valley floor):
 
 ```sh
 python tools/nsight.py capture floor_pt --kind shaders --setting rendering/pathtracing/precompile/general_shader_library=false --name raygen --exe ... --out C:/tmp/nsight
 ```
 
-If the ray generation shader is listed then, its share against the rest says whether the camera program or the hit shaders wait. If not, the libraries are not the cause.
+It takes about ten minutes, since the pipeline is compiled anew. The trace waits the same there as in a normal run (74% for code, 8% for rays), so the shares hold for both. What it showed on the floor, in percent of the frame's samples:
+
+| Shader | Share | Waits for its code | What it is |
+| --- | --- | --- | --- |
+| Ray generation | 22 | 84% | Camera program: the path's loop, lights, sky, water and air |
+| Closest hit `0xa65a3a58` | 15 | 78% | Ground: attributes, virtual texture, shadow rays |
+| Ray Tracing Traversal, Scheduler | 14 | 14%, 63% | NVIDIA's own |
+| Closest hit `0xbd8b4914` | 11 | 76% | Ground with scree: `tm_rd_near_cell`, `tm_rd_stone1`, `tm_rd_pom` |
+| Closest hit `0x9cd8d3f5`, any hit `0x25269406` | 14 | 63 to 84% | The river's surface |
+
+One program can be listed more than once, with another index for each use: add those with the same `file`.
+
+**Find the line.** `line` counts in the shader as compiled, with its includes put in, so it is not the line of a file. Look for the function's own line there and count from it. In the ray generation shader the two busiest lines of `main()`
+follow the path's trace and the call of the hit shader, the next ones a shadow ray's trace. The wait is for the code of the shader a thread comes back to. So fewer trace and shader calls shorten it, and smaller shaders hardly do ([pt-code-size.md](ideas/pt-code-size.md)).
+That is our reading of these lines, not something Nsight says.
 
 How the script reads a capture, for whoever extends it: `ngfx-mcp.exe` lies beside `ngfx.exe` (2026.4, an alpha). It answers JSON lines on its standard streams with `--transport stdio --profile native`, protocol 2026-07-28.
 There is no `initialize`; it starts with `server/discover`, and every request carries protocol version, client info and capabilities in `params._meta`, or it says "Invalid request metadata". The tools used are
