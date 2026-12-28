@@ -10,6 +10,7 @@ extends Node3D
 #   --view=train     low, looking upstream at the jump: the stationary wave train below it (standing_waves)
 #   --view=rocks     straight down on the rocks: the current parting round them, foam trails behind
 #   --view=creek     low, upstream of the middle boulder (with --live): its pillow, the seam and eddies behind it
+#   --view=under     from 0.4 m under the surface, looking upstream (use --river=discharge:12.0 or more)
 #   --shadow-bar=Y  a board hung over the view's centre at height Y (the water) toward the sun: its shadow across the water
 #   --raster         raster only, for comparison
 #   --night          a night sky (1e-5 of the day's) under a night exposure (x136,000): the water must stay dark
@@ -23,6 +24,8 @@ extends Node3D
 #   --river=prop:value  a PhysXRiver3D property, e.g. --river=discharge:12.0
 #   --water=param:value a river shader parameter
 #   --set=setting:value any project setting
+#   --flip=param     a shader parameter turned on and off every 5 frames, to time it in one launch (rt_full_anyhit: the whole
+#                    shoreline at every any-hit; BERLENGA_PT_DISPATCH_LOG=1 prints the trace's cost)
 #   --debug=N        path tracing debug view (8 = albedo)
 #   --carve          no channel in the ground: the river carves its own (the bench applies its
 #                    brushes to the ground mesh, as a terrain deformer would)
@@ -98,6 +101,7 @@ var ground_heights := PackedFloat32Array()
 var debug_mode := 0
 var river_params := {}
 var water_params := {}
+var flip := "" # --flip=param
 var bench_env: Environment
 var night_attributes: CameraAttributesPractical
 var river: Node3D
@@ -201,6 +205,7 @@ func _ready() -> void:
 		elif a.begins_with("--water="):
 			var wkv := a.substr(8).split(":", true, 1)
 			water_params[wkv[0]] = str_to_var(wkv[1])
+		elif a.begins_with("--flip="): flip = a.substr(7)
 		elif a.begins_with("--set="):
 			var kv := a.substr(6).split(":", true, 1)
 			ProjectSettings.set_setting(kv[0], str_to_var(kv[1]))
@@ -462,6 +467,10 @@ func _ready() -> void:
 	cam.fov = 45
 	add_child(cam)
 	match view:
+		"under":
+			var at := Vector3(_valley_x(24.0), 0, 24.0)
+			at.y = river.call("sample_height", at) - 0.4
+			cam.look_at_from_position(at, Vector3(_valley_x(14.0), at.y + 0.1, 14.0))
 		"cascade":
 			cam.look_at_from_position(Vector3(9.0, 5.0, 10.0), Vector3(_valley_x(0.0), -2.0, 0.0))
 		"jump":
@@ -764,6 +773,9 @@ func _plume_test() -> void:
 
 func _process(_delta: float) -> void:
 	n += 1
+	if flip != "" and n % 5 == 0:
+		(river.get("water_material") as ShaderMaterial).set_shader_parameter(flip, n % 10 == 5)
+		print("[river] frame %d: %s %s" % [n, flip, n % 10 == 5])
 	if silt != Vector2.ZERO:
 		Engine.time_scale = 30.0 if n < frames - 2 else 1.0
 	if plume_test and n == frames:
