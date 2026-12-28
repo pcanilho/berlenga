@@ -101,6 +101,12 @@ void WaterSettledShader::clear() {
 }
 
 void WaterSettledShader::read(const String &p_source) {
+	HashSet<StringName> changing;
+	for (const Uniform &u : uniforms) {
+		if (u.changes) {
+			changing.insert(u.name);
+		}
+	}
 	clear();
 	source = p_source;
 	static const char *types[] = { "bool", "int", "float", "vec2", "vec3", "vec4" };
@@ -137,9 +143,27 @@ void WaterSettledShader::read(const String &p_source) {
 				u.fallback = equals < 0 ? String() : declared.substr(equals + 1).strip_edges();
 				u.from = from;
 				u.to = end + 1;
+				u.changes = changing.has(u.name);
 				uniforms.push_back(u);
 				break;
 			}
+		}
+	}
+}
+
+void WaterSettledShader::leave_open(const StringName &p_name, bool p_for_good) {
+	for (Uniform &u : uniforms) {
+		if (u.name == p_name) {
+			(p_for_good ? u.changes : u.late) = true;
+			return;
+		}
+	}
+}
+
+void WaterSettledShader::leave_open_group(const String &p_prefix) {
+	for (Uniform &u : uniforms) {
+		if (String(u.name).begins_with(p_prefix)) {
+			u.changes = true;
 		}
 	}
 }
@@ -155,19 +179,20 @@ bool WaterSettledShader::look(const Ref<ShaderMaterial> &p_material, bool p_firs
 			u.seen = now;
 			if (!p_first) {
 				u.changes = true;
-				changed = true;
+				changed = changed || u.constant;
 			}
 		}
 	}
 	return changed;
 }
 
-String WaterSettledShader::make() {
+String WaterSettledShader::make(bool p_draft) {
 	StringBuilder s;
 	int at = 0;
 	constants = 0;
-	for (const Uniform &u : uniforms) {
-		if (u.changes) {
+	for (Uniform &u : uniforms) {
+		u.constant = false;
+		if (u.changes || (p_draft && u.late)) {
 			continue;
 		}
 		String value;
@@ -184,6 +209,7 @@ String WaterSettledShader::make() {
 		s += source.substr(at, u.from - at);
 		s += "const " + u.type + " " + String(u.name) + " = " + value + ";";
 		at = u.to;
+		u.constant = true;
 		constants++;
 	}
 	s += source.substr(at);
