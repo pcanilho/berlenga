@@ -4024,6 +4024,7 @@ void PhysXWaterSurface3D::_configure_cascades(const WaterSolver::Settings &p_bas
 		c->solver.configure(s);
 		c->solver.set_foam_settings(foam_enabled, choppiness, _live_foam_threshold(), foam_persistence, shore_foam_band, shore_undertow);
 		extra_cascades.push_back(c);
+		surface_top_known = false; // until its first heights land
 	}
 	if (detail_waves) {
 		WaveCascade *c = memnew(WaveCascade);
