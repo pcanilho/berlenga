@@ -59,34 +59,46 @@
 // Example: 3.1.4 will be 0x030104, making comparison easy from script.
 #define GODOT_VERSION_HEX 0x10000 * GODOT_VERSION_MAJOR + 0x100 * GODOT_VERSION_MINOR + GODOT_VERSION_PATCH
 
-// Describes the full configuration of that Godot version, including the version number,
-// the status (beta, stable, etc.), potential module-specific features (e.g. mono)
-// and double-precision status.
+// The Godot version this engine is compatible with, in full: the version number, the status (beta, stable,
+// etc.), potential module-specific features (e.g. mono) and double-precision status. For tools that read it
+// (`--version`); addons and GDExtensions check the numbers above.
 // Example: "3.1.4.stable.mono.double"
 #ifdef REAL_T_IS_DOUBLE
-#define GODOT_VERSION_FULL_CONFIG GODOT_VERSION_NUMBER "." GODOT_VERSION_STATUS GODOT_VERSION_MODULE_CONFIG ".double"
+#define GODOT_VERSION_BASE_CONFIG GODOT_VERSION_NUMBER "." GODOT_VERSION_STATUS GODOT_VERSION_MODULE_CONFIG ".double"
 #else
-#define GODOT_VERSION_FULL_CONFIG GODOT_VERSION_NUMBER "." GODOT_VERSION_STATUS GODOT_VERSION_MODULE_CONFIG
+#define GODOT_VERSION_BASE_CONFIG GODOT_VERSION_NUMBER "." GODOT_VERSION_STATUS GODOT_VERSION_MODULE_CONFIG
 #endif
 
-// Similar to GODOT_VERSION_FULL_CONFIG, but also includes the (potentially custom) GODOT_VERSION_BUILD
-// description (e.g. official, custom_build, etc.).
-// Example: "3.1.4.stable.mono.double.official"
-#define GODOT_VERSION_FULL_BUILD GODOT_VERSION_FULL_CONFIG "." GODOT_VERSION_BUILD
-
-// Same as above, but prepended with Godot's name and a cosmetic "v" for "version".
-// Example: "Godot v3.1.4.stable.official.mono.double"
-// A Berlenga release (built from a version tag, which defines BERLENGA_VERSION) goes by its own version.
-// Example: "Berlenga v1.2.3 (Godot 4.8.dev)"
+// The version people see, which also names the folder of the export templates (FULL_CONFIG), the same with
+// the (potentially custom) GODOT_VERSION_BUILD description (FULL_BUILD), and with the engine's name and a
+// cosmetic "v" for "version" (FULL_NAME).
+// A Berlenga release (built from a version tag, which defines BERLENGA_VERSION) goes by its own version, and
+// its name says which Godot's projects it is compatible with.
+// Examples: "1.2.3", "1.2.3.double", "Berlenga v1.2.3 (Godot 4.8.dev)".
+// Any other build: "4.8.dev", "4.8.dev.custom_build", "Berlenga v4.8.dev.custom_build".
 #ifdef BERLENGA_VERSION
 #ifdef REAL_T_IS_DOUBLE
 #define BERLENGA_VERSION_FULL BERLENGA_VERSION " double (Godot " GODOT_VERSION_NUMBER "." GODOT_VERSION_STATUS ")"
+#define GODOT_VERSION_FULL_CONFIG BERLENGA_VERSION ".double"
 #else
 #define BERLENGA_VERSION_FULL BERLENGA_VERSION " (Godot " GODOT_VERSION_NUMBER "." GODOT_VERSION_STATUS ")"
+#define GODOT_VERSION_FULL_CONFIG BERLENGA_VERSION
 #endif
+#define GODOT_VERSION_FULL_BUILD GODOT_VERSION_FULL_CONFIG
 #define GODOT_VERSION_FULL_NAME GODOT_VERSION_NAME " v" BERLENGA_VERSION_FULL
 #else
+#define GODOT_VERSION_FULL_CONFIG GODOT_VERSION_BASE_CONFIG
+#define GODOT_VERSION_FULL_BUILD GODOT_VERSION_FULL_CONFIG "." GODOT_VERSION_BUILD
 #define GODOT_VERSION_FULL_NAME GODOT_VERSION_NAME " v" GODOT_VERSION_FULL_BUILD
+#endif
+
+// The version in a Windows executable's properties: four numbers, and as text.
+#ifdef BERLENGA_VERSION
+#define GODOT_VERSION_FILE_NUMBERS BERLENGA_VERSION_NUMBERS, 0
+#define GODOT_VERSION_FILE_STRING BERLENGA_VERSION
+#else
+#define GODOT_VERSION_FILE_NUMBERS GODOT_VERSION_MAJOR, GODOT_VERSION_MINOR, GODOT_VERSION_PATCH, 0
+#define GODOT_VERSION_FILE_STRING GODOT_VERSION_NUMBER
 #endif
 
 // Git commit hash, generated at build time in `core/version_hash.gen.cpp`.
