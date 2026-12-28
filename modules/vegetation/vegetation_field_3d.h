@@ -1268,8 +1268,13 @@ private:
 	void _on_map_bake_applying();
 	void _on_map_baked();
 	void _queued_populate();
+	// The children that draw trees with trunks (tree_colliders), or whose mesh came after them, in the order they were
+	// added: get_trunks_near() asks them alone, not the thousands of cells of grass and flowers.
+	LocalVector<MultiMeshInstance3D *> trunk_cells;
 
 protected:
+	virtual void add_child_notify(Node *p_child) override;
+	virtual void remove_child_notify(Node *p_child) override;
 	void _notification(int p_what);
 	static void _bind_methods();
 

@@ -200,6 +200,9 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GRASS_TILES_WAITED, // Of those, not ready when they were due: the frame waited.
 	PERF_GRASS_SHADE_GRIDS, // Tiles of blades that asked the undergrowth for its shade (GrassField3D.undergrowth_field),
 	PERF_GRASS_SHADE_GRIDS_KEPT, // and those whose ground was known from an earlier fill of the tile.
+	PERF_TRUNK_SEARCHES, // Searches for the trunks near the camera (VegetationField3D::get_trunks_near()),
+	PERF_TRUNK_CELLS_ASKED, // the cells with trunks they asked,
+	PERF_TRUNK_CELLS_PASSED, // and the field's other children, no longer looked at.
 	PERF_GRASS_FLOOD_MAPS, // Maps of the last flood's mark read round the camera,
 	PERF_GRASS_FLOOD_MAPS_DRY, // and those no water had reached: nothing is made or sampled.
 	PERF_GRASS_CURRENT_READS, // Places the grass read the water at, to lie down in its current (WaterCurrentBend).
@@ -545,6 +548,9 @@ inline Dictionary perf_features_get() {
 		"grass_tiles_waited",
 		"grass_shade_grids",
 		"grass_shade_grids_kept",
+		"trunk_searches",
+		"trunk_cells_asked",
+		"trunk_cells_passed",
 		"grass_flood_maps",
 		"grass_flood_maps_dry",
 		"grass_current_reads",
