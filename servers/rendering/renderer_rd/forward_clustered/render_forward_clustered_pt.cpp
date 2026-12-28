@@ -1599,7 +1599,7 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	rd->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
 	rd->draw_list_bind_uniform_set(draw_list, render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
 	for (const RID &buffer : rt_capture_reads) {
-		rd->draw_list_add_buffer_read(draw_list, buffer);
+		rd->draw_list_add_buffer_read(draw_list, buffer, RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT);
 	}
 	RTCaptureBatch bound;
 	for (const RTCaptureBatch &batch : rt_capture_batches) {
@@ -1817,7 +1817,14 @@ bool RenderForwardClusteredPT::_add_rt_capture(uint32_t p_element, RTCaptureReco
 		return false;
 	}
 	call.transforms_address = read_address(records);
-	call.states_address = states_dummy == states ? states_dummy_address : read_address(states);
+	if (states == states_dummy) {
+		call.states_address = states_dummy_address;
+	} else if (r_state.states_read) {
+		call.states_address = rd->buffer_get_device_address(states); // Named to the frame graph with the first of the group.
+	} else {
+		call.states_address = read_address(states);
+		r_state.states_read = mesh_storage->are_instance_states_grouped();
+	}
 	call.parts_address = call.states_address;
 	if (call.assembly & ASSEMBLY_PART_COUNT_MASK) {
 		RID parts;

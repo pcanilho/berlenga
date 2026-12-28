@@ -652,7 +652,9 @@
 			"rt_slots_kept": 20000,
 			"rt_slot_resets": "<=5",
 			"rt_cage_jobs_kept": 2000,
-			"rt_capture_calls/rt_capture_draws": "<=0.3"
+			"rt_capture_calls/rt_capture_draws": "<=0.3",
+			"rt_cages_in_place/rt_cages_captured": 0.9,
+			"address_reads_settled/address_reads": 0.9
 		},
 		"valley_pt": {
 			"rt_slots_kept": 1000,

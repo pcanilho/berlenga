@@ -184,6 +184,17 @@ struct RTPersistentInstances {
 	LocalVector<uint8_t> job_live;
 	uint32_t jobs_end = 0;
 	uint64_t job_relocation_serial = 0;
+	// The live ones as the record pass reads them, one after the other. They stay on the GPU until one is written, comes
+	// or goes (RenderRaytracing::_persistent_keep_jobs()); with partitioned TLASes all are queued every frame.
+	RID kept_job_buffer;
+	uint32_t kept_job_capacity = 0;
+	uint32_t kept_job_count = 0;
+	uint32_t kept_job_groups = 0; // Workgroups of the record pass.
+	uint32_t kept_job_records = 0;
+	uint64_t kept_job_set = 0; // Which jobs they are.
+	LocalVector<RID> kept_job_reads; // The MultiMesh buffers they read, each once in a row.
+	bool jobs_changed = true; // One of `jobs` was written since.
+	LocalVector<RenderRaytracing::MMRecordJob> kept_jobs_sent; // BERLENGA_CAGE_JOBS_VALIDATE: the GPU's copy.
 	// Tet cage jobs of the slots' animated cages (stage C4). They stay on the GPU (cage_job_buffer), where only the ones
 	// whose level changed or whose slot was written are sent again; what moves every frame (corner words, record offsets)
 	// is per run of them (CageRun). With partitioned TLASes RenderRaytracing::_persistent_queue_cage_jobs() queues them
@@ -216,6 +227,8 @@ struct RTPersistentInstances {
 		uint32_t count = 0;
 		uint32_t owner = 0;
 		uint32_t records = 0; // Tet records of its jobs' levels.
+		uint32_t capture_place = 0; // In RenderRaytracing::cage_captures and cage_record_sources, last frame.
+		uint32_t source_place = UINT32_MAX;
 		bool live = false;
 		bool changed = false; // In changed_cage_runs.
 	};
@@ -566,7 +579,7 @@ struct RTPersistentInstances {
 		if (part_records_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(part_records_buffer);
 		}
-		for (const RID &buffer : { cage_job_buffer, cage_group_buffer }) {
+		for (const RID &buffer : { cage_job_buffer, cage_group_buffer, kept_job_buffer }) {
 			if (buffer.is_valid()) {
 				RD::get_singleton()->free_rid(buffer);
 			}
@@ -1026,6 +1039,7 @@ struct RTPersistentInstances {
 		cage_keys.clear();
 		cage_scales.clear();
 		cage_jobs_upload_all = true;
+		jobs_changed = true;
 		merged.clear();
 		part_merges.clear();
 		free_part_merges.clear();

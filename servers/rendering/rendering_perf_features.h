@@ -276,6 +276,11 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_EFFECT_MAPS_EMPTY, // and those with nothing on them, which the materials skip.
 	PERF_RT_CAPTURE_DRAWS, // Vertex captures drawn.
 	PERF_RT_CAPTURE_CALLS, // The indirect calls that drew them.
+	PERF_RT_MM_JOBS_KEPT, // Surfaces of resting MultiMesh copies whose record jobs stay on the GPU between frames,
+	PERF_RT_MM_JOBS_SENT, // and those sent this frame: all of them once one changes.
+	PERF_RT_CAGES_IN_PLACE, // Caged plants captured in last frame's order, found without a lookup (of rt_cages_captured).
+	PERF_ADDRESS_READS, // Buffers that lists read by address, named one by one to the frame graph last frame,
+	PERF_ADDRESS_READS_SETTLED, // and those of them it had nothing to order: no write for many frames.
 	PERF_RT_BLENDED_INSTANCES, // Instances with a blended surface in the last acceleration structure: 0 lets the path tracer leave their code out.
 	PERF_CULL_LEVEL_DRAWS, // Indirect draws of culled MultiMeshes that draw several levels of detail in a pass, one a level,
 	PERF_CULL_LEVEL_DRAWS_JOINED, // and those of them sent in one call with their MultiMesh's others.
@@ -600,6 +605,11 @@ inline Dictionary perf_features_get() {
 		"effect_maps_empty",
 		"rt_capture_draws",
 		"rt_capture_calls",
+		"rt_mm_jobs_kept",
+		"rt_mm_jobs_sent",
+		"rt_cages_in_place",
+		"address_reads",
+		"address_reads_settled",
 		"rt_blended_instances",
 		"cull_level_draws",
 		"cull_level_draws_joined",

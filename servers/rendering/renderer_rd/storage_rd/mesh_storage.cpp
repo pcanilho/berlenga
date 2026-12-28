@@ -339,6 +339,9 @@ MeshStorage::~MeshStorage() {
 
 	RD::get_singleton()->free_rid(default_rd_storage_buffer);
 	RD::get_singleton()->free_rid(instance_state_dummy_buffer);
+	if (instance_state_group != UINT32_MAX) {
+		RD::get_singleton()->buffer_group_free(instance_state_group);
+	}
 
 	singleton = nullptr;
 }
@@ -4505,8 +4508,13 @@ void MeshStorage::_multimesh_create_state(RID p_rid, MultiMesh *p_multimesh) {
 	}
 	p_multimesh->state_buffer = RD::get_singleton()->storage_buffer_create(size, {}, 0, state_flags);
 	RD::get_singleton()->set_resource_name(p_multimesh->state_buffer, "MultiMesh instance state");
-	// A zero header reads as no state until the first write; nothing past it is read before that.
-	RD::get_singleton()->buffer_clear(p_multimesh->state_buffer, 0, sizeof(float) * 4);
+	// One pass writes every state and the draws read them together: the frame graph follows them as one.
+	if (instance_state_group == UINT32_MAX) {
+		instance_state_group = RD::get_singleton()->buffer_group_create();
+	}
+	RD::get_singleton()->buffer_join_group(p_multimesh->state_buffer, instance_state_group);
+	// A zero header reads as no state; the pass writes it with the first state, or multimesh_clear_unwritten_states().
+	multimesh_states_new.push_back(p_rid);
 	if (!p_multimesh->state_listed) {
 		p_multimesh->state_listed = true;
 		multimesh_states_held.push_back(p_rid);
@@ -4577,6 +4585,16 @@ void MeshStorage::multimesh_release_instance_states(uint64_t p_frame) {
 		}
 		multimesh_states_held.remove_at_unordered(i);
 	}
+}
+
+void MeshStorage::multimesh_clear_unwritten_states() {
+	for (const RID &rid : multimesh_states_new) {
+		const MultiMesh *multimesh = multimesh_owner.get_or_null(rid);
+		if (multimesh != nullptr && multimesh->state_buffer.is_valid() && multimesh->state_written_frame == UINT64_MAX) {
+			RD::get_singleton()->buffer_clear(multimesh->state_buffer, 0, sizeof(float) * 4);
+		}
+	}
+	multimesh_states_new.clear();
 }
 
 uint64_t MeshStorage::multimesh_get_instance_state_memory(uint32_t &r_held) const {
