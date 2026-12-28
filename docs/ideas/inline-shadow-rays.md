@@ -567,6 +567,9 @@ own time a frame, median of 50, spread 0.1 to 0.2 ms, each pair in one launch):
 - The sun costs 6.3 ms: its shadow rays 4.3, the rest of its light 2.0.
 - The traced walk costs 1.0 ms by its code alone, whatever the rays do: a trace inside a loop, with the hit's state kept
   round it. That makes `thin_shadow_light_by_material` 0.75 ms slower than the shaders it replaced, in this scene.
+- The valley the same day (the card at its base clock, so read the pairs only), `thin_shadow_light_by_material` on and off in
+  turn: a slope with plants 33.94, 34.48 and 33.27, 33.00, so the walk costs 1 ms of 34 there too; the high view 34.97, 35.06
+  and 35.25, 35.04, no difference. No scene has shown a gain from the traced walk.
 - An inline query alone wins 0.45 ms. We had set 1 ms as the mark for building this, and that mark was missed. What it does to the
   1.0 ms of the walk is not known, since no row had the walk as a query. So the 4090 decides between three: walk inline, walk
   traced, no walk (`thin_shadow_light_by_material` off). The fastest becomes the default.
