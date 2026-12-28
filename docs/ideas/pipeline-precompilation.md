@@ -660,8 +660,8 @@ separate specular for a material that scatters light under its surface. A path t
 effects' pipelines.
 
 Still found only at the first drawn frame: lightmaps, VoxelGI, compositor effects, ray traced GI, XR's two views, and the
-layer path tracing with Ray Reconstruction draws transparents into. Mobile asks for the instances' pipelines, not for a
-viewport's.
+layer path tracing with Ray Reconstruction draws transparents into. So are the triangle IDs of a MultiMesh filled to 64 or
+more instances after its surfaces were made. Mobile asks for the instances' pipelines, not for a viewport's.
 
 Checked on lavapipe with cold caches (docs/bench/refraction_peel, `--loading`, `PIPELINE_CPU_UBERSHADERS=1`), the loading
 screen ending at the first "ready". Longest wait of a draw for its pipeline in the first two frames:
