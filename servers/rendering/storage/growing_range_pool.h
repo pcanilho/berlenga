@@ -167,7 +167,12 @@ public:
 		}
 		uint32_t begin = r_end;
 		if (r_end > 0 && r_end <= tags.size() && tags[r_end - 1] != 0) {
-			begin = _remove(tags[r_end - 1] - 1).begin; // A free range at the end only wants the rest.
+			const Block tail = _remove(tags[r_end - 1] - 1); // A free range at the end only wants the rest.
+			begin = tail.begin;
+			if (tail.size > p_count) { // Large enough, but _find() stopped at shorter ones: the end stays.
+				_insert(begin + p_count, tail.size - p_count);
+				return begin;
+			}
 		}
 		r_end = begin + p_count;
 		return begin;

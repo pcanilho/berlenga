@@ -13129,6 +13129,10 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 	// fails, and the copies leave the TLAS.
 	instance.hit_sbt_range = RD::HitShaderBindingTableRange(1ULL << 32);
 	const bool keep = !rd->acceleration_structure_is_partitioned();
+	if (!keep) { // All jobs go with the frame's own below, and _persistent_keep_jobs() never empties the list.
+		p.changed_jobs.clear();
+		p.send_all_jobs = true;
+	}
 	for (uint32_t j = 0; j < (keep && !reencode ? 0 : p.jobs_end); j++) {
 		if (!p.job_live[j] || !(p.flags[p.job_owner[j]] & RTPersistentInstances::SLOT_ENABLED)) {
 			continue;
@@ -13147,7 +13151,7 @@ void RenderRaytracing::_persistent_queue_jobs(RTPersistentInstances &p) {
 				stored.blas[l * 2] = words[address_word];
 				stored.blas[l * 2 + 1] = words[address_word + 1];
 			}
-			if (moved) {
+			if (moved && keep) {
 				p.changed_jobs.push_back(j);
 			}
 			if (!encoded) {

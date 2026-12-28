@@ -64,6 +64,30 @@ TEST_CASE("[GrowingRangePool] An exact fit is found, and a free end only grows b
 	CHECK(end == 68);
 }
 
+TEST_CASE("[GrowingRangePool] The end never moves back, also when shorter ranges hide a free end that fits") {
+	GrowingRangePool pool;
+	uint32_t end = 0;
+	uint32_t shorter[24];
+	for (uint32_t &begin : shorter) {
+		begin = pool.take(64, end);
+		pool.take(1, end);
+	}
+	const uint32_t tail = pool.take(71, end);
+	const uint32_t full = end;
+	pool.commit(end);
+	pool.give(tail, 71);
+	pool.commit(end);
+	for (const uint32_t begin : shorter) {
+		pool.give(begin, 64); // The same bin as the tail, and found before it.
+	}
+	pool.commit(end);
+	CHECK(pool.take(70, end) == tail);
+	CHECK(end == full);
+	CHECK(pool.get_free() == 24 * 64 + 1);
+	CHECK(pool.take(1, end) == tail + 70);
+	CHECK(end == full);
+}
+
 TEST_CASE("[GrowingRangePool] Ranges in use never overlap, and the array stays near what is in use") {
 	GrowingRangePool pool;
 	RandomPCG rng(20261228);
