@@ -17,14 +17,13 @@ run() { # NAME EDITOR METHOD [ENV...]: the project $P
 		--rendering-driver metal --rendering-method "$method" > "$OUT/$n.log" 2>&1; rc=$?
 	say "-- $n (exit code $rc)"; grep -E "^GRAPHICS|^UPSCALE|MetalFX|^SSAO_RESULT|^Ambient|crease|MSAA  |ERROR|WARNING.*(SSAO|MSAA|occlusion)" "$OUT/$n.log" | head -20 | tee -a "$S"
 }
-for e in new old; do
+for e in new; do
 	d=$NEW; [ $e = old ] && d=$OLD
 	ditto -x -k "$d"/berlenga-macos-universal-*.zip "$W/$e" || say "FAIL  unpack $e"
 	touch "$W/$e/_sc_"
 done
 cp -R "$HERE/ssao" "$HERE/upscale" "$W/"
 run new_mobile new mobile
-run old_mobile old mobile
 run new_control new mobile SSAO_CONTROL=1
 run new_forward_plus new forward_plus
 P=upscale

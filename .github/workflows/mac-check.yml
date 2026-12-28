@@ -19,5 +19,22 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/mac-check
+      - name: Editor of the issue batch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos
+          path: new
+          run-id: "52325172162"
+          github-token: ${{ github.token }}
       - name: Check
-        run: swiftc -o families .github/mac-check/families/main.swift && ./families
+        run: |
+          mkdir -p out
+          swiftc -o families .github/mac-check/families/main.swift && ./families | tee out/families.txt
+          .github/mac-check/ssao.sh new new out
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-forward-plus
+          path: out
+          retention-days: 14
