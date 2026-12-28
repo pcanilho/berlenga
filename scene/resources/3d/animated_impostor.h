@@ -80,6 +80,8 @@ private:
 	mutable Ref<ShaderMaterial> card_material; // Its own.
 	mutable HashMap<StringName, Variant> card_parameters;
 	Ref<ShaderMaterial> material; // The project's.
+	Ref<Shader> material_shader; // Its shader, when last looked at: a material doesn't tell when that is edited.
+	void _watch_material_shader();
 	void _material_changed();
 	bool _give_parameters(bool p_give) const; // To the project's material. False: it can't draw the cards.
 	void _update_card_material() const;

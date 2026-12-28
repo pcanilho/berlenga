@@ -257,8 +257,13 @@ TEST_CASE("[SceneTree][AnimatedImpostor] Draws its cards with a project's materi
 	ERR_PRINT_OFF;
 	other->set_material(own);
 	CHECK_MESSAGE(other->get_card_mesh()->surface_get_material(0) != own, "It draws the first one's cards.");
-	other->set_material(make("shader_type spatial;"));
-	CHECK_MESSAGE(other->get_card_mesh()->surface_get_material(0) != other->get_material(), "It doesn't draw cards.");
+	const Ref<ShaderMaterial> edited = make("shader_type spatial;");
+	other->set_material(edited);
+	CHECK_MESSAGE(other->get_card_mesh()->surface_get_material(0) != edited, "It doesn't draw cards.");
+	edited->get_shader()->set_code(own->get_shader()->get_code());
+	CHECK_MESSAGE(other->get_card_mesh()->surface_get_material(0) == edited, "Its shader has been edited to.");
+	edited->get_shader()->set_code("shader_type spatial;");
+	CHECK_MESSAGE(other->get_card_mesh()->surface_get_material(0) != edited, "And back.");
 	ERR_PRINT_ON;
 
 	impostor->set_material(Ref<ShaderMaterial>());
