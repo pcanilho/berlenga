@@ -699,6 +699,14 @@ String ShaderRD::setting_define(const String &p_setting, SettingDefineFunc p_def
 	return setting_define.line;
 }
 
+String ShaderRD::device_define(const String &p_define) {
+	const String line = "\n#define " + p_define + "\n";
+	if (!device_defines.has(line)) {
+		device_defines.push_back(line);
+	}
+	return line;
+}
+
 Vector<String> ShaderRD::get_define_settings() {
 	Vector<String> settings;
 	for (const SettingDefine &E : setting_defines) {
@@ -727,6 +735,9 @@ String ShaderRD::_for_export(const String &p_text) {
 		if (E.export_line != E.line) {
 			text = text.replace(E.line, E.export_line);
 		}
+	}
+	for (const String &line : device_defines) {
+		text = text.replace(line, String());
 	}
 	return text;
 }

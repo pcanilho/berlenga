@@ -50,6 +50,8 @@
 #include "servers/rendering/shader_include_db.h"
 #include "servers/rendering/storage/camera_attributes_storage.h"
 
+#include "modules/modules_enabled.gen.h" // For texture streaming.
+
 #include <thirdparty/fast_noise/fast_noise_vec2_64x64x32.h>
 
 void get_vogel_disk(float *r_kernel, int p_sample_count) {
