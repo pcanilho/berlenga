@@ -811,28 +811,28 @@ With RockField3D's scree the shader's stones start only past `scree_blocks_dista
 ### Fewer searches and hashes (28 Dec 2026)
 
 A 4090 capture of the path-traced valley floor put about a tenth of the frame's shader samples in these stones, their
-hottest lines in the search and its hash. Four cuts, all of them reads that could not change the picture:
+hottest lines in the search and its hash. Three cuts, all of them reads that could not change the picture:
 
 - **Empty space under a height bound** (the idea of Tevs, Ihrke and Seidel 2008, maximum mipmaps, with one bound for the
   whole layer). A chip stands at most 0.45 of the stones' height, so while the ray is above that (toward the sun: above it
   by the penumbra) the chips' cells are neither searched nor read. They were most of the searches.
 - **The sun's march stops in full shadow.** Later samples can only darken.
-- **The warp's noise corners are held** (`TmRdWarp`), as the points are: 24 hashes a sample, the same ones nearly always.
 - **The colour takes the stone the normal read** at the same point instead of reading it again.
 
 `docs/bench/scree_march` runs the functions out of the module's source and counts, a pixel at 640 x 360:
 
 | view | searches | hashes | stones read |
 | --- | --- | --- | --- |
-| 2 m, 50 degrees | 14.4 to 8.5 | 737 to 403 | 104 to 73 |
-| 2 m, 15 degrees | 14.5 to 7.4 | 715 to 359 | 125 to 81 |
-| 8 m, 30 degrees | 7.6 to 5.1 | 410 to 229 | 47 to 34 |
-| 8 m, 10 degrees | 11.9 to 7.0 | 581 to 319 | 69 to 47 |
-| 40 m, 30 degrees | 1.6 to 1.5 | 119 to 82 | 2.8 to 2.5 |
+| 2 m, 50 degrees | 14.4 to 8.5 | 737 to 530 | 104 to 73 |
+| 2 m, 15 degrees | 14.5 to 7.4 | 715 to 472 | 125 to 81 |
+| 8 m, 30 degrees | 7.6 to 5.1 | 410 to 316 | 47 to 34 |
+| 8 m, 10 degrees | 11.9 to 7.0 | 581 to 410 | 69 to 47 |
+| 40 m, 30 degrees | 1.6 to 1.5 | 119 to 109 | 2.8 to 2.5 |
 
-No hit moves by a pixel; at most 6 of 230,400 pixels differ by more than 8 of 255 (the linear guess after the bisection
+No hit moves by a pixel; at most 5 of 230,400 pixels differ by more than 8 of 255 (the linear guess after the bisection
 starts from the last step above the stones, which no longer knows the chips). In the engine (`slope.tscn` of that bench,
 a slope of scree, 640 x 360): 0 pixels by more than 8 of 255 in raster, 2 path traced. Not timed on a graphics card yet.
 
-Tried and dropped: holding the gravel's noise corners for the normal's four taps the same way saved 7 of the 403 hashes
-at 2 m. Next, not built: leaping across an empty cell to its border instead of stepping through it.
+Built and dropped: keeping the corners of the warp's noise between samples took another quarter of the hashes, but a noise
+read from a table needs two texel reads and nothing kept. Kept for the gravel too, it saved 7 more hashes a pixel.
+Next, not built: leaping across an empty cell to its border instead of stepping through it.
