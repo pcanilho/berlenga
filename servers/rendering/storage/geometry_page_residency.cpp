@@ -153,6 +153,31 @@ void GeometryPageResidency::_set_evicted(uint32_t p_surface, uint32_t p_page) {
 	stats.evictions++;
 }
 
+void GeometryPageResidency::_touch_parents() {
+	// A page in use holds every page above it: none of them can leave while it is resident, so they are in use too.
+	// Without this they aged as if nothing needed them, and the working set came out smaller than the slots it holds.
+	LocalVector<PageRef> stack;
+	for (const PageRef &ref : slot_page) {
+		if (ref.surface != INVALID && surfaces[ref.surface].pages[ref.page].last_used == frame) {
+			stack.push_back(ref);
+		}
+	}
+	while (!stack.is_empty()) {
+		const PageRef ref = stack[stack.size() - 1];
+		stack.resize(stack.size() - 1);
+		Surface &s = surfaces[ref.surface];
+		const Page &page = s.pages[ref.page];
+		for (uint32_t j = 0; j < page.parent_count; j++) {
+			const uint32_t parent_index = s.parents[page.parent_first + j];
+			Page &parent = s.pages[parent_index];
+			if (parent.slot != INVALID && parent.last_used != frame) {
+				parent.last_used = frame;
+				stack.push_back({ ref.surface, parent_index });
+			}
+		}
+	}
+}
+
 GeometryPageResidency::Plan GeometryPageResidency::plan() {
 	Plan result;
 
@@ -174,6 +199,8 @@ GeometryPageResidency::Plan GeometryPageResidency::plan() {
 			}
 		}
 	}
+
+	_touch_parents();
 
 	// A parent ranks at least as high as its most urgent requested descendant: deepest first, each raises its parents.
 	struct ByDepthDesc {
