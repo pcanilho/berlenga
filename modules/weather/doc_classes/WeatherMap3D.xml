@@ -1757,7 +1757,7 @@
 			Bakes the air past the clouds' shafts (beyond 60 km under the cloud tops, and the far ground) once a frame into a small latitude and longitude table about the camera, which the sky's air pass reads after marching the nearer stretch itself (the sky-view table of Hillaire 2020). The shafts stay per pixel. Also bakes the mean sky light over the clouds once a frame. Only for a [WeatherSkyMaterial] with the scattering atmosphere driven by a [SkyClock].
 		</member>
 		<member name="sun_light" type="NodePath" setter="set_sun_light" getter="get_sun_light" default="NodePath(&quot;&quot;)">
-			The [DirectionalLight3D] the clouds shadow. The map sets that light's [member Light3D.light_projector], [member DirectionalLight3D.projector_size] and [member DirectionalLight3D.projector_offset] to its cloud shadow, which darkens the ground in raster and path traced rendering alike, and clears the projector again when the map leaves the tree. Empty: no cloud shadows.
+			The [DirectionalLight3D] the clouds shadow. The map sets that light's [member Light3D.light_projector], [member DirectionalLight3D.projector_size] and [member DirectionalLight3D.projector_offset] to its cloud shadow, which darkens the ground in raster and path traced rendering alike, and clears the projector again when the map leaves the tree. Empty: no cloud shadows on the ground; the sky still takes the clouds' shadow in the air and their light from the [SkyClock]'s sun, or from the first visible [DirectionalLight3D] of the scene.
 		</member>
 		<member name="surface_storage" type="float" setter="set_surface_storage" getter="get_surface_storage" default="0.5">
 			Water a surface holds as a film before it collects in puddles, in millimetres.

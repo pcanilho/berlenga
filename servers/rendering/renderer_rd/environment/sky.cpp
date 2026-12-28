@@ -64,6 +64,7 @@ using namespace RendererRD;
 #define RB_REPROJECT_RESOLVE_0 SNAME("reproject_resolve_0")
 #define RB_REPROJECT_RESOLVE_1 SNAME("reproject_resolve_1")
 #define RB_REPROJECT_STATE SNAME("sky_reproject")
+#define RB_TABLE_STATE SNAME("sky_table")
 #define RB_REPROJECT_NEW_DEPTH SNAME("reproject_new_depth")
 #define RB_REPROJECT_NEW_DEPTH_PAIR SNAME("reproject_new_depth_pair")
 #define RB_REPROJECT_DEPTH_0 SNAME("reproject_depth_0")
@@ -294,6 +295,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	uses_light = false;
 	uses_radiance = false;
 	uses_panorama = false;
+	uses_quarter_res_table = false;
 	bool uses_segments = false;
 
 	actions.render_mode_flags["use_half_res_pass"] = &uses_half_res;
@@ -303,6 +305,7 @@ void SkyRD::SkyShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["TIME"] = &uses_time;
 	actions.usage_flag_pointers["RADIANCE"] = &uses_radiance;
 	actions.usage_flag_pointers["REPROJECTION_SEGMENT"] = &uses_segments;
+	actions.usage_flag_pointers["QUARTER_RES_TABLE"] = &uses_quarter_res_table;
 	actions.usage_flag_pointers["AT_PANORAMA_PASS"] = &uses_panorama;
 	actions.usage_flag_pointers["far_panorama"] = &uses_panorama;
 	actions.usage_flag_pointers["POSITION"] = &uses_position;
@@ -1548,8 +1551,20 @@ void SkyRD::init() {
 		sky_modes.push_back("\n#define USE_HALF_RES_PASS\n#define USE_MULTIVIEW\n"); // Half Res multiview
 		sky_modes.push_back("\n#define USE_QUARTER_RES_PASS\n#define USE_MULTIVIEW\n"); // Quarter res multiview
 
-		sky_shader.shader.initialize(sky_modes, defines);
-		sky_shader.layer_shader.initialize(sky_modes, defines);
+		// The Mobile renderer's quarter resolution pass as a table of directions, for the sky shaders that read
+		// QUARTER_RES_TABLE. Not beside the compute passes, which draw it over the screen.
+		String raster_defines = defines;
+		{
+			const bool compute = bool(GLOBAL_GET("rendering/environment/sky/async_compute")) && RD::get_singleton()->has_feature(RD::SUPPORTS_COMPUTE_SHADER_DERIVATIVES);
+			const String env = OS::get_singleton()->get_environment("BERLENGA_SKY_TABLE");
+			const bool wanted = env.is_empty() ? bool(GLOBAL_GET("rendering/environment/sky/mobile/quarter_res_table")) : env.to_int() != 0;
+			if (wanted && !compute && OS::get_singleton()->get_environment("RD_SKY_ASYNC").is_empty() && OS::get_singleton()->get_current_rendering_method() == "mobile") {
+				quarter_table_size = Size2i(Vector2i(GLOBAL_GET("rendering/environment/sky/mobile/quarter_res_table_size"))).clampi(32, 2048);
+				raster_defines += vformat("\n#define SKY_QUARTER_RES_TABLE vec2(%d.0, %d.0)\n", quarter_table_size.x, quarter_table_size.y);
+			}
+		}
+		sky_shader.shader.initialize(sky_modes, raster_defines);
+		sky_shader.layer_shader.initialize(sky_modes, raster_defines);
 		for (SkyVersion v : { SKY_VERSION_BACKGROUND, SKY_VERSION_OCTMAP, SKY_VERSION_BACKGROUND_MULTIVIEW, SKY_VERSION_HALF_RES_MULTIVIEW, SKY_VERSION_QUARTER_RES_MULTIVIEW }) {
 			sky_shader.layer_shader.set_variant_enabled(v, false);
 		}
@@ -1673,6 +1688,10 @@ void SkyRD::init() {
 		actions.renames["PANORAMA_ORIGIN"] = "sky_scene_data.far_panorama_origin";
 		actions.renames["far_panorama"] = "sky_far_panorama";
 		actions.renames["far_panorama_depth"] = "sky_far_panorama_depth";
+		// The quarter resolution pass as a table (rendering/environment/sky/mobile/quarter_res_table, sky.glsl).
+		actions.renames["QUARTER_RES_TABLE"] = "QUARTER_RES_TABLE_SIZE";
+		actions.renames["quarter_res_table"] = "sky_quarter_res_table";
+		actions.usage_defines["QUARTER_RES_TABLE"] = "\n#define USES_QUARTER_RES_TABLE\n";
 		actions.custom_samplers["RADIANCE"] = "SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP";
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";
@@ -2741,7 +2760,60 @@ int SkyRD::_reprojection_mode() const {
 	return mode;
 }
 
+bool SkyRD::_quarter_res_is_table(const SkyShaderData *p_shader_data) const {
+	return quarter_table_size.x > 0 && p_shader_data->uses_quarter_res_table && p_shader_data->uses_quarter_res && sky_scene_state.view_count == 1;
+}
+
+// Hillaire's sky-view table (EGSR 2020, section 5.3): the air drawn once per direction instead of once per pixel, in as
+// many texels as its own detail needs. What is drawn does not depend on where the camera looks, so a few rows a frame keep
+// it up to date (rendering/environment/sky/mobile/quarter_res_table_frames), as Unreal's real-time sky capture is sliced.
+void SkyRD::_draw_quarter_res_table(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier) {
+	RENDER_TIMESTAMP("Sky Quarter Res Table");
+	Ref<SkyTableState> state;
+	if (p_render_buffers->has_custom_data(RB_TABLE_STATE)) {
+		state = p_render_buffers->get_custom_data(RB_TABLE_STATE);
+	} else {
+		state.instantiate();
+		p_render_buffers->set_custom_data(RB_TABLE_STATE, state);
+	}
+	const Vector3 position = sky_scene_state.cam_transform.origin;
+	// A cut to a place far off, another sky, new code, or textures made again (_reproject_half_res() may clear them).
+	if (!p_render_buffers->has_texture(RB_SCOPE_SKY, RB_QUARTER_TEXTURE) || state->material != p_material || state->shader_version != p_shader_data->version || position.distance_to(state->position) > 500.0) {
+		state->valid = false;
+	}
+	state->material = p_material;
+	state->shader_version = p_shader_data->version;
+	state->position = position;
+
+	const uint32_t usage = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+	const RID texture = p_render_buffers->create_texture(RB_SCOPE_SKY, RB_QUARTER_TEXTURE, LAYER_FORMAT, usage, RD::TEXTURE_SAMPLES_1, quarter_table_size);
+	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multiview(1, texture);
+	const RID texture_uniform_set = p_sky->get_textures(SKY_TEXTURE_SET_QUARTER_RES, sky_shader.default_shader_rd, p_render_buffers, p_shader_data->uses_radiance);
+
+	const int frames = CLAMP(GLOBAL_GET_CACHED(int, "rendering/environment/sky/mobile/quarter_res_table_frames"), 1, 64);
+	const bool whole = !state->valid || frames == 1;
+	Rect2i band;
+	if (!whole) {
+		const int rows = Math::division_round_up(quarter_table_size.y, frames);
+		if (state->row >= quarter_table_size.y) {
+			state->row = 0;
+		}
+		band = Rect2i(0, state->row, quarter_table_size.x, MIN(rows, quarter_table_size.y - state->row));
+		state->row += band.size.y;
+	}
+	const bool drawn = _render_layer(p_shader_data, p_material, SKY_VERSION_QUARTER_RES, framebuffer, whole ? RD::DRAW_IGNORE_COLOR_ALL : RD::DRAW_DEFAULT_ALL, Vector<Color>(), band, quarter_table_size, p_time, texture_uniform_set, p_projection, p_orientation, position, p_luminance_multiplier, p_brightness_multiplier, p_sky->uv_border_size);
+	state->valid = drawn; // Not drawn: its pipeline is still compiling, and the table was cleared.
+	if (whole) {
+		state->row = 0;
+	}
+	perf_feature_set(PERF_SKY_TABLE_TEXELS, !drawn ? 0 : (whole ? quarter_table_size.x * quarter_table_size.y : band.get_area()));
+}
+
 void SkyRD::_draw_quarter_res(Ref<RenderSceneBuffersRD> p_render_buffers, Sky *p_sky, SkyShaderData *p_shader_data, SkyMaterialData *p_material, double p_time, const Projection &p_projection, const Basis &p_orientation, float p_luminance_multiplier, float p_brightness_multiplier, SkyResMode p_mode, bool p_keep_hidden) {
+	if (p_mode == SKY_RES_RASTER && _quarter_res_is_table(p_shader_data)) {
+		_draw_quarter_res_table(p_render_buffers, p_sky, p_shader_data, p_material, p_time, p_projection, p_orientation, p_luminance_multiplier, p_brightness_multiplier);
+		return;
+	}
 	const uint32_t usage = RD::TEXTURE_USAGE_SAMPLING_BIT | (p_mode == SKY_RES_RASTER ? RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT : RD::TEXTURE_USAGE_STORAGE_BIT);
 	// Each pass under its own timestamp: the label's one figure could not tell the quarter resolution pass (a
 	// weather sky's air) from the half resolution one (its clouds).
