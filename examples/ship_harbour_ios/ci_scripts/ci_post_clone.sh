@@ -28,13 +28,18 @@ fetch() { # fetch KEY: downloads the release file named in engine.txt to $work/K
 	fi
 }
 
-fetch template
-unzip -q -j "$work/template.zip" '*ios.zip' -d "$work"
-template=$work/ios.zip
+# GODOT and IOS_TEMPLATE take an editor and an ios.zip that are already there, for trying a build that isn't released.
+if [ -n "${IOS_TEMPLATE:-}" ]; then
+	template=$IOS_TEMPLATE
+else
+	fetch template
+	unzip -q -j "$work/template.zip" '*ios.zip' -d "$work"
+	template=$work/ios.zip
+fi
 test -f "$template"
 
 if [ -n "${GODOT:-}" ]; then
-	editor=$GODOT # An editor of the same release that is already there.
+	editor=$GODOT
 else
 	fetch editor
 	unzip -q "$work/editor.zip" -d "$work/editor"
