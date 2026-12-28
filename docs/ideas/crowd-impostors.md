@@ -1,6 +1,6 @@
 # Animated impostors for far crowd figures
 
-Status: 28 Dec 2026, building (issue #1217). The last LOD of an animated `MultiMesh` (mobile-animated-crowds.md).
+Status: 28 Dec 2026, built (issue #1217); speed not measured on a phone or a graphics card yet. The last LOD of an animated `MultiMesh` (mobile-animated-crowds.md).
 
 ## Why
 
@@ -61,7 +61,7 @@ et al., "A Survey of Real-Time Crowd Rendering" (2016).
 - A material that glows, is unshaded or see-through, or a shader that isn't a standard material's, is refused with the reason, and the
   figures stay meshes.
 
-**Where a figure is a card.** `MultiMesh.impostor_pixels` (32) is the height on screen at which the card takes over. Each frame
+**Where a figure is a card.** `rendering/mesh_lod/lod_change/crowd_impostor_pixels` (16), or a crowd's own `MultiMesh.impostor_pixels`, is the height on screen at which the card takes over. Each frame
 the culling turns it into a distance from the views' projection. The crowd's own per-figure visibility range (the
 GPU culling pass) ends there and the cards' begins, over `impostor_fade`'s band with the same dither. Shadow maps use the
 same test from the same eye. The cards are one more MultiMesh with a record a figure, written on the GPU from the same clip,
@@ -75,25 +75,68 @@ card is whole.
 **Path tracing** keeps the mesh at its lowest LODs: the cards face the camera, and rays come from everywhere. Reflection
 probes and views without per-figure ranges keep the mesh too; while a probe is being rendered, every figure's bones are posed.
 
+**Exports.** The cards' shader is made at run time, so the shader baker takes it from every `AnimatedImpostor` it exports: a first
+launch then compiles none of it (10 scene shader variants fewer in a small Mobile project).
+
 **Not for**: a crowd of fewer than 64 figures (culled whole, drawn as meshes), an instance with a `material_override` (the card shows
 the baked look), animations that a shader makes.
 
+**A choice per crowd.** The import bakes cards only when asked (`crowd_animation/impostor`): a crowd of already simple figures may
+draw faster without them.
+
+## Switching it on
+
+1. Select the model in the FileSystem dock, **Import > Advanced**. On its skinned mesh turn on **Crowd Animation > Bake**, give it a
+   save path (`res://walker_crowd.res`) and turn on **Impostor**.
+2. The crowd's material needs **Transform > Use Particle Trails**, as for every animated `MultiMesh`: in the same dialog, give the
+   material an external file, then tick it there. Without it the figures don't move and the change to cards leaves a gap. Characters
+   with a `Skeleton3D` draw the same with it.
+3. Fill the `MultiMesh`:
+
+   ```gdscript
+   var crowd := MultiMesh.new()
+   crowd.mesh = walker_mesh # The mesh of the imported scene.
+   crowd.baked_animation = load("res://walker_crowd.res")
+   crowd.set_animated_instance_count(1000) # At least 64, or all stay meshes.
+   for i in 1000:
+       crowd.set_animated_instance(i, places[i], 0, randf() * 2.0)
+   $MultiMeshInstance3D.multimesh = crowd
+   ```
+
+4. `crowd.get_impostor_distance()` says from how many metres the figures are cards. `rendering/mesh_lod/lod_change/crowd_impostor_pixels`
+   moves that for all crowds, `crowd.impostor_pixels` for one (0: off, to compare).
+
 ## Checked (28 Dec 2026, software drivers: counts and pictures, no times)
+
+**Why 16 pixels.** The error of cards and of the mesh as it is drawn (one sample a pixel), against the mesh drawn with nine times
+the pixels, over the picture of a crowd whose nearest figures are that tall (`--height`, `--impostor=off` and `1000`; RMSE of 255):
+
+| nearest figure | mesh | cards |
+|---|---|---|
+| 40 px | 7.1 | 9.7 |
+| 32 px | 6.7 | 8.3 |
+| 24 px | 6.0 | 6.9 |
+| 16 px | 5.7 | 5.5 |
+
+At 16 a card is no farther from the truth than the mesh, so the change over costs no picture. On the three renderers
+a crowd of 1,600 whose nearest figures are 24 pixels tall is then as bright as without cards within 0.1 percent.
 
 `docs/bench/crowds` with 71 x 71 figures of 2,916 triangles, nearest 40 pixels tall, 1280 x 720, default settings:
 
-| Mobile, a frame | without | with cards |
+| Mobile, a frame | without | cards from 16 px (default) |
 |---|---|---|
-| camera triangles | 1,508,770 | 162,582 |
-| shadow triangles (far cascades' frame) | 2,064,260 | 187,020 |
-| figures whose bones are written | 3,784 | 184 |
-| bone data written | 2.72 MB | 0.13 MB |
+| camera triangles | 1,509,174 | 887,476 |
+| shadow triangles | 3,334,294 | 2,072,412 |
+| figures whose bones are written | 5,041 | 1,716 |
+| bone data written | 3.63 MB | 1.24 MB |
+
+With cards from 32 pixels the camera's fall to 162,582.
 
 - Brightness, in linear light, against the mesh drawn with nine times the pixels: within 6 percent in every band of the
   picture; the farthest rows are nearer to it than the mesh with one sample a pixel is. In `states.tscn`, whole pictures are within 1 percent
   on the three renderers, in the sun and beside a lamp.
-- `states.tscn` has 16 cases with cards: a lamp, colours on some surfaces, a parallel camera, figures and nodes of other
-  sizes, fewer figures, a crowd that jumps away, off and on, saved and loaded, a material of its own, under 64 figures, a range of
+- `states.tscn` has 17 cases with cards: a lamp, colours on some surfaces, a parallel camera, figures and nodes of other
+  sizes, fewer figures, a crowd that jumps away, off and on, saved and loaded, the project's size changed while running, a material of its own, under 64 figures, a range of
   its own.
 - Path traced, the picture is the same to the byte with and without an impostor. So is a mirror under a live probe.
 - The pictures of three clips are 8.9 MB, and take about 4 s to bake on four processor cores. The octagons are 57 percent
@@ -104,4 +147,4 @@ the baked look), animations that a shader makes.
 `docs/bench/phone_crowds` draws 5,000 figures as cards, as a 54-triangle mesh and as the full mesh with its levels, in turn, at 40, 20 and 10
 pixels, with and without the sun's shadows. A software driver draws the 54-triangle figures faster than the cards (its
 texture reads and late depth tests are dear), which says nothing about a phone or a graphics card. Runs on a Mali, an Adreno and a desktop
-card decide the default of `impostor_pixels`.
+card decide whether `crowd_impostor_pixels` moves from 16.

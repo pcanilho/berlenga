@@ -2542,7 +2542,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("multimesh_get_animation_time", "multimesh"), &RenderingServer::multimesh_get_animation_time);
 	ClassDB::bind_method(D_METHOD("multimesh_set_animation_speed", "multimesh", "speed"), &RenderingServer::multimesh_set_animation_speed);
 	ClassDB::bind_method(D_METHOD("multimesh_get_animation_posed_count", "multimesh"), &RenderingServer::multimesh_get_animation_posed_count);
-	ClassDB::bind_method(D_METHOD("multimesh_set_impostor", "multimesh", "cards", "clip_poses", "pixels_per_metre", "fade"), &RenderingServer::multimesh_set_impostor);
+	ClassDB::bind_method(D_METHOD("multimesh_set_impostor", "multimesh", "cards", "clip_poses", "pixels", "height", "fade"), &RenderingServer::multimesh_set_impostor);
 	ClassDB::bind_method(D_METHOD("multimesh_get_impostor_distance", "multimesh"), &RenderingServer::multimesh_get_impostor_distance);
 	ClassDB::bind_method(D_METHOD("multimesh_set_bones_per_instance", "multimesh", "bones"), &RenderingServer::multimesh_set_bones_per_instance);
 	ClassDB::bind_method(D_METHOD("multimesh_get_bones_per_instance", "multimesh"), &RenderingServer::multimesh_get_bones_per_instance);
@@ -3949,12 +3949,16 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/environment/sky/march_segments_share", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/compute_group", PROPERTY_HINT_ENUM, "8x8,8x4,4x4"), 2);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_resolution", PROPERTY_HINT_ENUM, "Full,Half"), 0);
+	GLOBAL_DEF("rendering/environment/sky/reprojection_resolution.mobile", 1);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/reprojection_block", PROPERTY_HINT_ENUM, "4x4,8x8,16x16 Settled"), 1);
 	GLOBAL_DEF("rendering/environment/sky/far_panorama", false);
 	GLOBAL_DEF("rendering/environment/sky/skip_hidden", true);
 	GLOBAL_DEF("rendering/environment/sky/alternate_frames", true);
 	GLOBAL_DEF("rendering/environment/sky/specialized_compute", true);
 	GLOBAL_DEF("rendering/environment/sky/mobile/specialized_passes", true);
+	GLOBAL_DEF_RST("rendering/environment/sky/mobile/quarter_res_table", true);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::VECTOR2I, "rendering/environment/sky/mobile/quarter_res_table_size", PROPERTY_HINT_NONE, "suffix:px"), Vector2i(384, 192));
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/mobile/quarter_res_table_frames", PROPERTY_HINT_RANGE, "1,64,1"), 32);
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2I, "rendering/environment/sky/far_panorama_size", PROPERTY_HINT_NONE, "suffix:px"), Vector2i(4096, 640));
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2, "rendering/environment/sky/far_panorama_elevation", PROPERTY_HINT_NONE, "suffix:°"), Vector2(-10.0, 35.0));
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/far_panorama_frames", PROPERTY_HINT_RANGE, "1,1024,1"), 64);
@@ -4196,6 +4200,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/shading/skip_empty_effect_maps", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels", PROPERTY_HINT_RANGE, "0,8,0.01,or_greater"), 0.25);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/crowd_impostor_pixels", PROPERTY_HINT_RANGE, "0,256,0.5,or_greater"), 16.0);
 	GLOBAL_DEF("rendering/mesh_lod/lod_change/shader_dropped_triangles", true);
 	GLOBAL_DEF("rendering/pathtracing/persistent_instances", true);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/opacity_micromap_scale", PROPERTY_HINT_RANGE, "0.25,64,0.01"), 2.0);

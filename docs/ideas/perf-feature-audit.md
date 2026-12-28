@@ -101,6 +101,7 @@ launch. A setting can be right in the meadow and cost the frame twice over down 
 | `cloud_bake_us` | the workers' time on the clouds' shadow maps and light grid over the timed frames; falls with the frame rate, as rounds go by the clock | |
 | `screen_readers_drawn` of `screen_readers` | those in view | `screen_readers` 0 with water in the frustum: the hidden ones are drawn too |
 | `sky_specialized` | 1 | 0: the large general sky shader is running |
+| `sky_table_texels` | Mobile: 2,304 (one band), all 73,728 on the first frame | 0 with a weather sky: the air is marched for every pixel |
 | `sky_compute` | 1 (async queue) or 2 | 0 |
 | `rt_grass_copies` | the resting blades, most of `rt_gpu_records` in a meadow | 0 with `GrassField3D` in still air |
 | `rt_radiance_cells_percent`, `rt_radiance_ready_percent` | cells in use, most of them ready | 0 |

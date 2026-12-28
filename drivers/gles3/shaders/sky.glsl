@@ -109,6 +109,10 @@ vec4 sky_far_panorama(vec3 p_dir) {
 float sky_far_panorama_depth(vec3 p_dir) {
 	return -1.0;
 }
+// The quarter resolution pass is never a table here (quarter_res_table()).
+vec4 sky_quarter_res_table(vec2 p_uv) {
+	return vec4(0.0);
+}
 
 #GLOBALS
 

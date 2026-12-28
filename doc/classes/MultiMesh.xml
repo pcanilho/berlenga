@@ -242,8 +242,8 @@
 		<member name="impostor_fade" type="bool" setter="set_impostor_fade" getter="is_impostor_fade" default="true">
 			If [code]true[/code], mesh and card are dithered into each other over a tenth of the distance. If [code]false[/code], the card takes over at once.
 		</member>
-		<member name="impostor_pixels" type="float" setter="set_impostor_pixels" getter="get_impostor_pixels" default="32.0">
-			The height on screen, in pixels, below which an animated instance is drawn as a card of its [member impostor]. [member GeometryInstance3D.lod_bias] scales it. Above about [member AnimatedImpostor.frame_size] the cards look blurred. [code]0[/code] draws no cards.
+		<member name="impostor_pixels" type="float" setter="set_impostor_pixels" getter="get_impostor_pixels" default="-1.0">
+			The height on screen, in pixels, below which an animated instance is drawn as a card of its [member impostor]. [member GeometryInstance3D.lod_bias] scales it. Above about [member AnimatedImpostor.frame_size] the cards look blurred. [code]-1[/code] takes [member ProjectSettings.rendering/mesh_lod/lod_change/crowd_impostor_pixels], [code]0[/code] draws no cards.
 		</member>
 		<member name="instance_count" type="int" setter="set_instance_count" getter="get_instance_count" default="0">
 			Number of instances that will get drawn. This clears and (re)sizes the buffers. Setting data format or flags afterwards will have no effect.

@@ -146,7 +146,7 @@ public:
 	/* MESH PARTS */
 
 	virtual void mesh_set_parts(RID p_mesh, const TypedArray<RID> &p_multimeshes) = 0;
-	virtual void multimesh_set_impostor(RID p_multimesh, RID p_cards, const PackedInt32Array &p_clip_poses, float p_pixels_per_metre, bool p_fade) = 0;
+	virtual void multimesh_set_impostor(RID p_multimesh, RID p_cards, const PackedInt32Array &p_clip_poses, float p_pixels, float p_height, bool p_fade) = 0;
 	virtual float multimesh_get_impostor_distance(RID p_multimesh) const = 0;
 	virtual TypedArray<RID> mesh_get_parts(RID p_mesh) const = 0;
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) = 0;
