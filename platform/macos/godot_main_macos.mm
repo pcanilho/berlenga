@@ -44,11 +44,6 @@ __attribute__((visibility("default"))) int main(int argc, char **argv) {
 #if defined(VULKAN_ENABLED)
 	setenv("MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE", "1", 1); // MoltenVK - enable full component swizzling support.
 	setenv("MVK_CONFIG_SWAPCHAIN_MIN_MAG_FILTER_USE_NEAREST", "0", 1); // MoltenVK - use linear surface scaling. TODO: remove when full DPI scaling is implemented.
-#if defined(__x86_64__)
-	// MoltenVK - no Metal heaps on Intel Macs, as MoltenVK itself does on AMD GPUs. Since 1.3 it places buffers in heaps, and Intel
-	// GPUs then draw from the wrong memory (KhronosGroup/MoltenVK#2720). A value set by the user wins.
-	setenv("MVK_CONFIG_USE_MTLHEAP", "0", 0);
-#endif
 #endif
 
 #if defined(ASAN_ENABLED)

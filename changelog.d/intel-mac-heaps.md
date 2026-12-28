@@ -1,2 +1,2 @@
 ### Fixed
-- Intel Macs: MoltenVK no longer places buffers in Metal heaps, where Intel graphics cards could read another buffer's memory. Set `MVK_CONFIG_USE_MTLHEAP=1` to turn the heaps back on.
+- Intel Macs: the Mobile renderer no longer hangs the graphics card, and its shadows and ambient occlusion are right. MoltenVK's Metal heaps and argument buffers are off there. Set `MVK_CONFIG_USE_MTLHEAP=1` or `MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=1` to turn them back on.
