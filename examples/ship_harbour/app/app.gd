@@ -113,13 +113,14 @@ func _time_upscaling() -> void:
 	harbour_check.queue_free()
 	_world.autopilot.process_mode = Node.PROCESS_MODE_INHERIT
 	if stopped:
-		_benchmark.cancelled = false # The lap is complete: its results are shown.
+		_benchmark.cancelled = false # The lap is complete, so its results are shown.
 		return
 	var upscaling: Node = load("res://app/upscaling/times.gd").new()
 	upscaling.heavy = false # The harbour is heavier.
 	add_child(upscaling)
 	_world.hide()
 	await upscaling.run()
+	_benchmark.cancelled = false # As above.
 	_benchmark.result.notes += upscaling.to_text()
 	_benchmark.result.save()
 	upscaling.queue_free()
