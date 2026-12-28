@@ -173,6 +173,9 @@ void PhysXFlowRenderEffect::prepare_traced(const RenderData *p_render_data) {
 	PhysXFlow3D *nearest = nullptr;
 	real_t best = 0.0;
 	for (PhysXFlow3D *flow : flows) {
+		if (flow->is_drawing_hidden()) {
+			continue;
+		}
 		const real_t d = eye.distance_squared_to(flow->get_draw_center());
 		if (nearest == nullptr || d < best) {
 			nearest = flow;

@@ -516,6 +516,7 @@ public:
 
 	// From PhysXFlowRenderEffect, on the render thread.
 	Vector3 get_draw_center() const { return draw_center; }
+	bool is_drawing_hidden() const { return hidden.is_set(); }
 	// p_lights / p_shadow_atlas: the frame's light instances and shadow atlas
 	// (RenderDataRD), for the scattering pass's shadows. An XR camera's eyes are
 	// drawn one after another in one Flow frame: p_first_view / p_last_view.
