@@ -23,8 +23,10 @@
 			<param index="0" name="mesh" type="Mesh" />
 			<param index="1" name="animation" type="BakedBoneAnimation" />
 			<param index="2" name="clips" type="PackedStringArray" default="PackedStringArray()" />
+			<param index="3" name="materials" type="BaseMaterial3D[]" default="[]" />
 			<description>
 				Bakes the picture of [param mesh] in the poses of [param animation], on the CPU. [param clips] names the clips to bake with [member poses] poses; all if empty. The others keep one pose, so their figures stand still far off. Returns [constant ERR_UNAVAILABLE], and says why, for a mesh whose look the cards can't keep: a material that glows, is unshaded or see-through, or a [ShaderMaterial] that doesn't have the standard material's [code]albedo[/code] or [code]texture_albedo[/code], or reads [code]INSTANCE_CUSTOM[/code].
+				If [member material] is set, glowing, unshaded and per-instance looks are accepted, as that material has to draw them. [param materials] gives, per surface of the mesh, a standard material to bake in place of the surface's own, for a shader the bake can't read; [code]null[/code] keeps the surface's own.
 			</description>
 		</method>
 		<method name="get_albedo_images" qualifiers="const">
@@ -42,7 +44,7 @@
 		<method name="get_card_mesh" qualifiers="const">
 			<return type="Mesh" />
 			<description>
-				Returns the mesh of a card with its material, as [MultiMesh] uses it: eight corners, six triangles. The pose is read from the instance's custom data.
+				Returns the mesh of a card with its material ([member material], if set), as [MultiMesh] uses it: eight corners, six triangles. The pose is read from the instance's custom data.
 			</description>
 		</method>
 		<method name="get_clip_poses" qualifiers="const">
@@ -98,6 +100,31 @@
 	<members>
 		<member name="frame_size" type="int" setter="set_frame_size" getter="get_frame_size" default="48">
 			The height of a frame in texels. The tallest pose fills it. More than a figure's height on screen where cards begin ([member MultiMesh.impostor_pixels]) doesn't show.
+		</member>
+		<member name="material" type="ShaderMaterial" setter="set_material" getter="get_material">
+			Draws the cards in place of the built-in material, to light them as a project's own shader lights the mesh: baked lamps read by world position, a flash or a tint per instance, custom fog. Its shader includes a built-in file, which cuts and places the card and fills in the figure's look:
+			[codeblock lang=gdshader]
+			shader_type spatial;
+			render_mode cull_disabled;
+			#include "berlenga/crowd_card.gdshaderinc"
+
+			uniform sampler2D lamps : source_color;
+			varying flat float flash;
+
+			void vertex() {
+			    flash = INSTANCE_CUSTOM.z;
+			    CROWD_CARD_VERTEX;
+			}
+
+			void fragment() {
+			    CROWD_CARD_FRAGMENT; // ALBEDO, NORMAL, ROUGHNESS, METALLIC, LIGHT_VERTEX, and discard.
+			    vec3 at = CROWD_CARD_WORLD_POSITION; // Of the figure's surface.
+			    EMISSION = ALBEDO * (texture(lamps, at.xz * 0.01).rgb + flash);
+			}
+			[/codeblock]
+			[code]COLOR[/code] and the last two values of [code]INSTANCE_CUSTOM[/code] are the instance's own, as in the mesh's shader. The first two hold the card's pose and fade.
+			The material can draw the cards of one impostor only: give each a duplicate. The parameters that start with [code]impostor_[/code] are filled in by the engine and not saved with the material.
+			[b]Note:[/b] A shader that writes [code]DEPTH[/code] or [code]ALPHA[/code] makes the cards costlier.
 		</member>
 		<member name="max_tilt" type="float" setter="set_max_tilt" getter="get_max_tilt" default="60.0">
 			The steepest baked view from above, in degrees. From higher up the figure looks as from here.

@@ -1310,6 +1310,15 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 	return vec3(0.0); // never called in a shade kernel: its ray waits for the resume pass (shade_local_surface())
 #else
 	rt_leaf_count(RT_LEAF_COUNT_SKY_RAYS);
+#ifdef RT_THIN_WALK_INLINE
+	// As the lights' rays, in this shader (rt_inline_shadow_query()).
+	RTShadowQuery query;
+	const bool answered = rt_inline_shadow_query(p_origin, p_dir, 0.001, 10000.0, RT_SKY_VISIBILITY_MASK, RT_SKY_VISIBILITY_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, 0u, true, query);
+	if (answered || RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SHADOW_FALLBACK)) {
+		const vec3 seen = query.transmittance;
+		return max(seen.r, max(seen.g, seen.b)) > 0.0 ? seen * rt_volume_transmittance(p_origin, p_dir, 10000.0, rng_state) : vec3(0.0);
+	}
+#endif
 	PathPayloadKept saved_payload = rt_payload_keep(payload);
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -1341,7 +1350,8 @@ vec3 rt_sky_visibility(vec3 p_origin, vec3 p_dir, inout uint rng_state) {
 }
 
 // rendering/pathtracing/sky_light_sampling_by_need: whether a hit after p_total_bounces bounces leaves the sky to its
-// bounce ray, which then counts it in full (rt_sky_pdf_counts_whole(), the miss shader). Only the camera's hits: a
+// bounce ray, which then counts it in full, or all but its bright spots (rt_sky_only_bright_spots()), weighed by
+// rt_sky_bounce_weight() in the miss shader. Only the camera's hits: a
 // path's last one has no bounce ray. Not surfaces whose light samples follow another model than their bounce ray does
 // (back light, toon, wrap, hair cards, a coat) or whose bounce walks under the skin: leaving the sample out would change their
 // brightness.
@@ -1353,12 +1363,22 @@ bool rt_sky_left_to_bounce(uint p_total_bounces, MaterialProperties material) {
 // by the sky's brightness, the surface's whole response to it (as the lights: back light, coat, hair included),
 // weighed against the bounce ray by the power heuristic over the same density the miss shader weighs that ray with
 // (surface_continuation_pdf()). Returns the light it brings if nothing is in the way, with the origin and direction
-// of its one visibility ray (rt_sky_visibility()); 0 when it brings none and needs no ray.
-vec3 rt_sky_light_candidate(vec3 p_origin, vec3 N, vec3 V, MaterialProperties material, inout uint rng_state, out vec3 r_origin, out vec3 r_dir) {
+// of its one visibility ray (rt_sky_visibility()); 0 when it brings none and needs no ray. p_only_spots: only the sky's
+// bright spots, for a hit that leaves the rest to its bounce ray.
+vec3 rt_sky_light_candidate(vec3 p_origin, vec3 N, vec3 V, MaterialProperties material, bool p_only_spots, inout uint rng_state, out vec3 r_origin, out vec3 r_dir) {
 	float pdf_l;
 	vec3 L = rt_sky_sample(rand2(rng_state), pdf_l);
 	r_origin = p_origin;
 	r_dir = L;
+	if (p_only_spots) {
+		// Kept by the spots' part of the density there, which makes that part the density of what is kept.
+		float spot_pdf = rt_sky_spot_pdf(pdf_l);
+		if (!(rand(rng_state) * pdf_l < spot_pdf)) {
+			rt_leaf_count(RT_LEAF_COUNT_SKY_NEED_OUT);
+			return vec3(0.0);
+		}
+		pdf_l = spot_pdf;
+	}
 	if (!(pdf_l > 0.0)) {
 		return vec3(0.0);
 	}
@@ -1571,16 +1591,17 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 		lit += lights_emissive_sample(hit_pos_offset, N, V, material, shadow_mask, rng_state);
 	}
 #ifdef RT_LEAF_COUNT
-	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active() && rt_sky_left_to_bounce(p_total_bounces, material)) {
+	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active() && !rt_sky_only_bright_spots() && rt_sky_left_to_bounce(p_total_bounces, material)) {
 		rt_leaf_count(RT_LEAF_COUNT_SKY_NEED_OUT);
 	}
 #endif
 	// Under bounces only: every vertex that bounces sampled the sky here, or left it to its bounce
 	// (rt_sky_left_to_bounce()), which the miss shader's weight relies on.
-	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active() && !rt_sky_left_to_bounce(p_total_bounces, material)) {
+	const bool sky_left = rt_sky_nee_active() && rt_sky_left_to_bounce(p_total_bounces, material);
+	if (RT_GET_MAX_BOUNCES() > 0u && rt_sky_nee_active() && (!sky_left || rt_sky_only_bright_spots())) {
 		vec3 sky_origin;
 		vec3 sky_dir;
-		vec3 sky_light = rt_sky_light_candidate(hit_pos_offset, N, V, material, rng_state, sky_origin, sky_dir);
+		vec3 sky_light = rt_sky_light_candidate(hit_pos_offset, N, V, material, sky_left, rng_state, sky_origin, sky_dir);
 		if (any(greaterThan(sky_light, vec3(0.0)))) {
 #ifdef RT_SHADOW_DEFER_NEE
 			// rendering/pathtracing/bounce_light_selection: past a diffuse bounce, one ray for the lights' and the
@@ -1887,7 +1908,7 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 		// The density for weighing emission or sky this ray finds against the emissive or sky light sample
 		// shade_local_surface() took here (rt_emissive_hit_weight(), the miss shader).
 		bool sky_left = rt_sky_left_to_bounce(total_bounces, material);
-		bool nee_weighs = rt_emissive_count() > 0u || (rt_sky_nee_active() && !sky_left);
+		bool nee_weighs = rt_emissive_count() > 0u || (rt_sky_nee_active() && (!sky_left || rt_sky_only_bright_spots()));
 		float pdf = (nee_weighs || rt_pt_lobe_armed) ? rt_pt_continuation_pdf(N, V, ps.next_ray_dir, material) : 0.0;
 		rt_pt_guide_weight(N, h.geometry_normal, V, material, pdf, ps);
 		ps.bsdf_pdf = nee_weighs ? rt_sky_mark_pdf(pdf, sky_left) : 0.0;
@@ -2340,6 +2361,11 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	}
 #endif
 	PathState ps = path_unpack(payload);
+#ifdef RT_MEDIUM_MAX_SCATTER
+	// A path that walks water's similar medium lights the surfaces it meets there through that medium too: its walk finds
+	// only the light the similar medium turns, so what the water sends straight on comes with the sun's own ray.
+	rt_shadow_input_flags = (ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u ? ps.packed_bounces_flags & SHADOW_SIMILAR_MEDIUM_FLAG : 0u;
+#endif
 	rt_thin_shadow_choice_share = rt_thin_shadow_vertex_share(ps.throughput, ps.packed_bounces_flags);
 	rt_thin_shadow_choice = rt_thin_shadow_vertex_filters(ps.rng_state, rt_thin_shadow_choice_share) ? 2u : 1u;
 	float ir_t_in = ps.hit_t; // a ReSTIR PT replay's distance to x3 (rt_pt_x2_eval())

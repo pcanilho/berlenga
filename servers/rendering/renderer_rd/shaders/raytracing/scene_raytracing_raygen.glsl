@@ -60,10 +60,12 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #endif
 #if defined(RT_RAYGEN_SHADOW_QUERIES) || defined(RT_RAYGEN_REFLECTION_MOTION)
 #define RT_RAYGEN_READS_GEOMETRY
-#extension GL_EXT_ray_query : enable
 #ifdef RT_LSS
 #extension GL_NV_linear_swept_spheres : require
 #endif
+#endif
+#if defined(RT_RAYGEN_READS_GEOMETRY) || defined(RT_LAYER_PROBE)
+#extension GL_EXT_ray_query : enable
 #endif
 
 #define GLSL 1
@@ -377,6 +379,26 @@ bool rt_bounce_traced(uvec2 p_pixel, uint p_index, uint p_window) {
 		rank = (rank << 2u) | (diagonal << 1u) | side;
 	}
 	return ((rank + (p_index & 7u) * (64u - p_window)) & 63u) < p_window;
+}
+
+// Whether a blended surface may lie on the segment (rendering/pathtracing/blended_layer_probe): an inline query that ends
+// at the first triangle, before the walk's own trace, which keeps two whole path states and runs a shader even where it
+// finds nothing. The same structure, mask, flags and range as the walk's first trace. A shape with its own intersection
+// test (strands, spheres) counts as found when the ray enters its box: the walk decides.
+bool rt_layer_on_segment(vec3 p_origin, vec3 p_dir, float p_tmin, float p_tmax) {
+#ifdef RT_LAYER_PROBE
+	if (fract(get_rt_param(RT_PARAM_TRANSPARENT_COUNT)) == 0.0) {
+		return true; // Switched off: the walk looks by itself.
+	}
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(rq, tlas_transparent, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, RT_TMASK_TRANSPARENT, p_origin, p_tmin, p_dir, p_tmax);
+	if (rayQueryProceedEXT(rq)) {
+		return true;
+	}
+	return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+#else
+	return true;
+#endif
 }
 
 #ifdef RT_RAYGEN_REFLECTION_MOTION
@@ -1141,22 +1163,22 @@ void rt_medium_set(uint p_code, uint p_scatter_word, out bool r_in_medium, out v
 }
 
 #ifdef RT_MEDIUM_MAX_SCATTER
-// The similar medium (first-order similarity relation: van de Hulst 1980; Wyman, Patterson and Bigio 1989; Zhao,
-// Wu, Ramamoorthi and Bala, "High-Order Similarity Relations in Radiative Transfer", SIGGRAPH 2014): scattering
-// sigma_s (1 - g) with an isotropic phase function and the same absorption. Strongly forward scattering (water's
-// g ~ 0.9) only turns light a little at each event, so after many of them its light field is the one the similar
-// medium gives with about a tenth of the events. Past rendering/pathtracing/medium_max_scatter_events the walk goes
-// on in it: the first events keep the water's own phase function (the sun's shafts and the glow round it, which the
-// similarity relation does not hold for: Zhao et al. section 4.2), the rest carry its multiple scattering. Before,
-// past the cap the water stopped scattering (sigma_a + sigma_s (1 - g) as extinction alone), which lost that light:
-// about 9% darker open water at a cap of 1. docs/ideas/water.md, "Scattering past the cap".
+// The similar medium (similarity relations: van de Hulst 1980; Wyman, Patterson and Bigio 1989; Zhao, Wu, Ramamoorthi
+// and Bala, "High-Order Similarity Relations in Radiative Transfer", SIGGRAPH 2014) of second order, which keeps the
+// phase function's first two moments: the delta-Eddington scaling (Joseph, Wiscombe and Weinman 1976) of a
+// Henyey-Greenstein g, scattering sigma_s (1 - g^2) with anisotropy g / (1 + g) and the same absorption. Strongly forward
+// scattering (water's g ~ 0.9) only turns light a little at each event, so after many of them its light field is the one
+// the similar medium gives with a fifth of the events. Past rendering/pathtracing/medium_max_scatter_events the walk goes
+// on in it: the first events keep the water's own phase function (the sun's shafts and the glow round it), the rest carry
+// its multiple scattering. First order, sigma_s (1 - g) and even in every direction, needs half the events of this, but
+// came out 2 to 17% too bright. docs/ideas/water.md, "The similar walk judged".
 void rt_medium_similar(inout vec3 r_sigma_t, inout vec3 r_albedo, inout float r_g) {
 	vec3 sigma_s = r_albedo * r_sigma_t;
-	vec3 sigma_s_reduced = sigma_s * (1.0 - r_g);
-	r_sigma_t = max(r_sigma_t - sigma_s * r_g, vec3(0.0));
+	vec3 sigma_s_reduced = sigma_s * rt_similar_scattering(r_g);
+	r_sigma_t = max(r_sigma_t - sigma_s + sigma_s_reduced, vec3(0.0));
 	r_albedo = vec3(r_sigma_t.r > 0.0 ? sigma_s_reduced.r / r_sigma_t.r : 0.0, r_sigma_t.g > 0.0 ? sigma_s_reduced.g / r_sigma_t.g : 0.0,
 			r_sigma_t.b > 0.0 ? sigma_s_reduced.b / r_sigma_t.b : 0.0);
-	r_g = 0.0;
+	r_g = r_g > 0.0 ? r_g / (1.0 + r_g) : r_g;
 }
 #endif
 
@@ -1196,12 +1218,17 @@ vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint
 	if ((scene_data_block.data.flags & SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT) == 0u) {
 		return vec3(0.0);
 	}
+	// Most of them in Snell's window: past sin = 1 / 1.333 from a level surface's normal the light only turns back into the
+	// water, and evenly drawn directions sent 44% of the probes there. The rest go anywhere, for a wave's tilted face.
+	const float window = 1.0 / (1.333 * 1.333);
+	const float in_window = 0.85;
 	vec2 u = rand2(rng);
-	float r = sqrt(u.x);
+	const float sin2 = u.x < in_window ? window * (u.x / in_window) : (u.x - in_window) / (1.0 - in_window);
+	float r = sqrt(sin2);
 	float phi = 2.0 * PI * u.y;
-	vec3 d = vec3(r * cos(phi), sqrt(max(1.0 - u.x, 0.0)), r * sin(phi));
-	float pdf = d.y / PI;
-	if (pdf < 1e-4) {
+	vec3 d = vec3(r * cos(phi), sqrt(max(1.0 - sin2, 0.0)), r * sin(phi));
+	float pdf = d.y / PI * ((sin2 < window ? in_window / window : 0.0) + 1.0 - in_window);
+	if (d.y < 3e-4) {
 		return vec3(0.0);
 	}
 	PathState ps;
@@ -1485,6 +1512,13 @@ uint rt_camera_medium(vec3 p_origin) {
 	return 0u;
 }
 
+// A graphics card runs neighbouring threads as one group that waits for its last ray. With the probes, one pixel in
+// sixteen, among the pixels that send nothing, nearly every group held one and leaving out nine photons in ten freed
+// none; so in their own variant the probes are a launch of their own (rt_caustics_probe()).
+#define RT_CAUSTICS_PART_ALL 0u
+#define RT_CAUSTICS_PART_WET 1u
+#define RT_CAUSTICS_PART_PROBES 2u
+
 // One photon from the sun into cascade p_cascade's square, and its straight twin. Where last frame's photons met no
 // water, most are left out and the rest only look for it (rt_caustics_by_need()).
 // p_sub of p_count: this photon's strip of the pixel (the strips stratify a pixel's photons along x).
@@ -1493,7 +1527,8 @@ uint rt_camera_medium(vec3 p_origin) {
 // frame's photons covered every other column and row: the straight twins sampled that comb at one phase and
 // the bent ones, shifted by refraction in proportion to the depth, at another, so the ratio swung with the
 // depth into bands along the shore's contours under flat water.
-void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uvec2 p_pixel, uint p_block, uint p_sub, uint p_count, uint p_frame) {
+// p_part: which photons this launch sends, all of them or only the wet tiles' or only the probes.
+void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uvec2 p_pixel, uint p_block, uint p_sub, uint p_count, uint p_frame, uint p_part) {
 	CausticsFrame f;
 	if (!rt_caustics_frame(p_center, p_cascade, f)) {
 		return;
@@ -1517,6 +1552,9 @@ void rt_caustics_photon_cascade(vec3 p_center, uint p_cascade, uint p_write, uve
 			}
 			probe = true;
 		}
+	}
+	if (p_part == (probe ? RT_CAUSTICS_PART_WET : RT_CAUSTICS_PART_PROBES)) {
+		return; // the other launch's
 	}
 	rt_leaf_count(probe ? RT_LEAF_COUNT_SUN_PROBES : RT_LEAF_COUNT_SUN_PHOTONS);
 	// Each photon from a point on the sun's disc (at least the real sun's, 0.27 degrees across the
@@ -1650,11 +1688,57 @@ void rt_caustics_lamp_photon(RTLightData p_light, CausticsLampFrame f, uint p_wr
 	}
 }
 
+// Where the maps' squares are centred: where the camera looked last frame, at least half the smallest square ahead.
+vec3 rt_caustics_center(uint p_last, vec3 p_cam_pos, vec3 p_cam_forward) {
+	float half_size = 0.5 * max(get_rt_param(RT_PARAM_CAUSTICS_SIZE), 0.01);
+	float look = rt_caustics_history() ? uintBitsToFloat(rt_caustics.data[RT_CAUSTICS_HEADER + p_last * 4u]) : 0.0;
+	return p_cam_pos + p_cam_forward * clamp(look, half_size, 5000.0);
+}
+
+// Photons a pixel sends to cascade 0, and to an outer cascade in its turn. A bright line is a density estimate, so each
+// cascade gets at least RT_CAUSTICS_MIN_PHOTONS a texel a frame: at 1080p one photon a pixel is enough, while a small frame
+// (640x360: about one a texel, so the lines dissolved into grain under rippled water) sends up to RT_CAUSTICS_MAX_PER_PIXEL
+// each.
+uint rt_caustics_photons_a_pixel(bool p_outer) {
+	uint texels = p_outer ? RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 4u : RT_CAUSTICS_RES * RT_CAUSTICS_RES;
+	uint threads = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
+	return clamp((RT_CAUSTICS_MIN_PHOTONS * texels + threads - 1u) / threads, 1u, RT_CAUSTICS_MAX_PER_PIXEL);
+}
+
+// A thread of the probes' launch (RT_PASS_CAUSTICS_PROBES): the pixel of its cell whose turn it is, so all of them send
+// where the ground was dry. Cascade 0's cells, 4 x 4 pixels, fill the first rows; below them the outer cascades' cells of 8 x 8
+// pixels, side by side. The same pixels and random numbers as when each pixel's thread asked whether it was its turn.
+void rt_caustics_probe(uvec2 p_thread, uint p_frame, vec3 p_cam_pos, vec3 p_cam_forward) {
+	uint write = rt_caustics_write_slot();
+	vec3 center = rt_caustics_center((write + 2u) % 3u, p_cam_pos, p_cam_forward);
+	uint turn = (p_frame * 7u) & 15u;
+	uvec2 cell = uvec2(turn & 3u, turn >> 2u);
+	uvec2 size = RT_LAUNCH_SIZE.xy;
+	uint rows = (size.y + 3u) / 4u;
+	uint cascade = 0u;
+	uint block = 1u;
+	uvec2 pixel = p_thread * 4u + cell;
+	if (p_thread.y >= rows) {
+		uint columns = (size.x + 7u) / 8u;
+		cascade = 1u + p_thread.x / columns;
+		block = 2u;
+		uint quarter = cascade ^ (p_frame & 3u);
+		pixel = uvec2(p_thread.x % columns, p_thread.y - rows) * 8u + cell * 2u + uvec2(quarter & 1u, quarter >> 1u);
+	}
+	if (cascade >= rt_caustics_cascades() || any(greaterThanEqual(pixel, size))) {
+		return;
+	}
+	uint n = rt_caustics_photons_a_pixel(cascade > 0u);
+	for (uint k = 0u; k < n; k++) {
+		rt_caustics_photon_cascade(center, cascade, write, pixel, block, k, n, p_frame, RT_CAUSTICS_PART_PROBES);
+	}
+}
+
 // This pixel's share of the caustics map (raytracing_caustics_inc.glsl): clear part of the slot
 // the next frame writes, then trace one photon from the sun. The square is centred where the
 // camera looked last frame, at least half its width ahead; the centre pixel measures that
 // distance for the next frame.
-void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_forward) {
+void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_forward, uint p_part) {
 	uint write = rt_caustics_write_slot();
 	uint clear = (write + 1u) % 3u;
 	uint threads = RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y;
@@ -1696,10 +1780,8 @@ void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_
 		}
 	}
 
-	float half_size = 0.5 * max(get_rt_param(RT_PARAM_CAUSTICS_SIZE), 0.01);
 	uint last = (write + 2u) % 3u;
-	float look = rt_caustics_history() ? uintBitsToFloat(rt_caustics.data[RT_CAUSTICS_HEADER + last * 4u]) : 0.0;
-	vec3 center = p_cam_pos + p_cam_forward * clamp(look, half_size, 5000.0);
+	vec3 center = rt_caustics_center(last, p_cam_pos, p_cam_forward);
 	uint h = RT_CAUSTICS_HEADER + write * 4u;
 	if (p_pixel == RT_LAUNCH_SIZE.xy / 2u) {
 		PathState look_ps;
@@ -1739,21 +1821,28 @@ void rt_caustics_photon(uvec2 p_pixel, uint p_frame, vec3 p_cam_pos, vec3 p_cam_
 		}
 	}
 
+	{
+		uint share = (RT_CAUSTICS_LIT_SLOT_UINTS + threads - 1u) / threads;
+		for (uint k = 0u; k < share; k++) {
+			uint i = tid * share + k;
+			if (i < RT_CAUSTICS_LIT_SLOT_UINTS) {
+				rt_caustics.data[RT_CAUSTICS_LIT_BASE + clear * RT_CAUSTICS_LIT_SLOT_UINTS + i] = 0u;
+			}
+		}
+	}
+
 	uint rng = init_rng(p_pixel, p_frame, 7919u);
 	// Every pixel's photons go to cascade 0; a quarter of the pixels (turning every frame) also send
-	// to cascade 1, and another quarter to cascade 2. A bright line is a density estimate, so each
-	// cascade gets at least RT_CAUSTICS_MIN_PHOTONS a texel a frame: at 1080p one photon a pixel is
-	// enough, while a small frame (640x360: about one a texel, so the lines dissolved into grain under
-	// rippled water) sends up to RT_CAUSTICS_MAX_PER_PIXEL each.
-	uint n0 = clamp((RT_CAUSTICS_MIN_PHOTONS * RT_CAUSTICS_RES * RT_CAUSTICS_RES + threads - 1u) / threads, 1u, RT_CAUSTICS_MAX_PER_PIXEL);
+	// to cascade 1, and another quarter to cascade 2.
+	uint n0 = rt_caustics_photons_a_pixel(false);
 	for (uint k = 0u; k < n0; k++) {
-		rt_caustics_photon_cascade(center, 0u, write, p_pixel, 1u, k, n0, p_frame);
+		rt_caustics_photon_cascade(center, 0u, write, p_pixel, 1u, k, n0, p_frame, p_part);
 	}
 	uint quarter = ((p_pixel.x & 1u) | ((p_pixel.y & 1u) << 1u)) ^ (p_frame & 3u);
 	if (quarter >= 1u && quarter < cascades) {
-		uint n1 = clamp((RT_CAUSTICS_MIN_PHOTONS * RT_CAUSTICS_RES_OUTER * RT_CAUSTICS_RES_OUTER * 4u + threads - 1u) / threads, 1u, RT_CAUSTICS_MAX_PER_PIXEL);
+		uint n1 = rt_caustics_photons_a_pixel(true);
 		for (uint k = 0u; k < n1; k++) {
-			rt_caustics_photon_cascade(center, quarter, write, p_pixel, 2u, k, n1, p_frame);
+			rt_caustics_photon_cascade(center, quarter, write, p_pixel, 2u, k, n1, p_frame, p_part);
 		}
 	}
 
@@ -2258,6 +2347,18 @@ void main() {
 		lights_vis_fold(RT_LAUNCH_ID.y * RT_LAUNCH_SIZE.x + RT_LAUNCH_ID.x, RT_LAUNCH_SIZE.x * RT_LAUNCH_SIZE.y);
 		return;
 	}
+	// The caustics' photons before the trace, in their own variant (rendering/pathtracing/caustics_own_pass).
+	if (RT_CAUSTICS_VARIANT) {
+		if (rt_caustics_enabled()) {
+			mat4 view_to_world = rt_inv_view();
+			if (rt_launch_band.pass == RT_PASS_CAUSTICS_PROBES) {
+				rt_caustics_probe(gl_LaunchIDEXT.xy, uint(get_rt_param(RT_PARAM_FRAME_INDEX)), view_to_world[3].xyz, normalize(-view_to_world[2].xyz));
+			} else {
+				rt_caustics_photon(RT_LAUNCH_ID.xy, uint(get_rt_param(RT_PARAM_FRAME_INDEX)), view_to_world[3].xyz, normalize(-view_to_world[2].xyz), RT_CAUSTICS_PART_WET);
+			}
+		}
+		return;
+	}
 	// The transparents' light grid after the trace, in its own variant (render_forward_clustered_pt.cpp).
 	if (RT_LIGHT_GRID_VARIANT) {
 		if (rt_launch_band.pass == RT_PASS_GRID_BOUNCE) {
@@ -2358,9 +2459,11 @@ void main() {
 	// twice, the sparse pixels in the first pass and the others in the second; every pixel's caustic photon goes with
 	// the first, and each pass leaves the other's pixels alone.
 	const uint orca_phase = rt_orca_phase();
+#ifndef RT_CAUSTICS_OWN_PASS
 	if (first_run && rt_caustics_enabled() && orca_phase != 2u && !rt_path_resume) {
-		rt_caustics_photon(pixel, frame_index, inv_view[3].xyz, normalize(-inv_view[2].xyz));
+		rt_caustics_photon(pixel, frame_index, inv_view[3].xyz, normalize(-inv_view[2].xyz), RT_CAUSTICS_PART_ALL);
 	}
+#endif
 	// The sparse pass's edge tiles can draw a pixel past the frame.
 	if ((orca_phase == 2u && rt_orca_is_sparse(pixel)) || (orca_phase == 1u && (pixel.x >= RT_LAUNCH_SIZE.x || pixel.y >= RT_LAUNCH_SIZE.y))) {
 		return;
@@ -2645,6 +2748,11 @@ void main() {
 			bool ended_before_hit = false;
 			const uint trace_flags = camera_segment ? RT_RAY_FLAGS
 													: (RT_INDIRECT_RAY_FLAGS | (stops_at_hit && !may_end ? (gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT) : 0u));
+#ifdef RT_MEDIUM_MAX_SCATTER
+			if (scene_media && medium_code != 0u && medium_scatters >= uint(RT_MEDIUM_MAX_SCATTER)) {
+				ps.packed_bounces_flags |= SHADOW_SIMILAR_MEDIUM_FLAG;
+			}
+#endif
 			path_pack(payload, ps);
 			payload_set_cone_width(payload, cone_width);
 			// The path state goes across the trace in the payload only: a surface that opens in the cut answers with
@@ -2814,6 +2922,9 @@ void main() {
 			}
 #endif
 			ps = path_unpack(payload);
+#ifdef RT_MEDIUM_MAX_SCATTER
+			ps.packed_bounces_flags &= ~SHADOW_SIMILAR_MEDIUM_FLAG;
+#endif
 			if (stops_at_hit && !is_path_terminated(ps.packed_bounces_flags)) {
 				break; // a hit, whose shader did not run: the payload is as the trace took it (a miss ends the path)
 			}
@@ -2955,14 +3066,24 @@ void main() {
 					float pdf = dot(seg_sigma_t * tr, vec3(1.0 / 3.0));
 #ifdef RT_MEDIUM_MAX_SCATTER
 					medium_scatters++;
-					// The similar medium's light reaches the point through it too: shadow rays leaving the water take its
-					// extinction (raytracing_any_hit_body_inc.glsl, SHADOW_SIMILAR_MEDIUM_FLAG).
-					rt_shadow_input_flags = seg_similar ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u;
+					// From the last event of the water's own on the walk is the similar medium's, which finds none of the light the
+					// water only turns a little: that light comes with the lights' own rays, so they leave through the similar
+					// medium too (raytracing_any_hit_body_inc.glsl, SHADOW_SIMILAR_MEDIUM_FLAG).
+					const bool lit_similar = medium_scatters >= uint(RT_MEDIUM_MAX_SCATTER);
+					rt_shadow_input_flags = lit_similar ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u;
 #endif
 					scatter = SCATTER_WATER;
 					scatter_t = t_coll;
 					scatter_g = seg_g;
 					scatter_sigma_t = seg_sigma_t;
+#ifdef RT_MEDIUM_MAX_SCATTER
+					if (lit_similar && !seg_similar) {
+						vec3 lit_albedo = medium_albedo;
+						float lit_g = medium_g;
+						scatter_sigma_t = medium_sigma_t;
+						rt_medium_similar(scatter_sigma_t, lit_albedo, lit_g);
+					}
+#endif
 					ps.throughput = throughput_entry * seg_albedo * seg_sigma_t * tr / max(pdf, 1e-30);
 				} else {
 					// A miss in the water is absorbed over the whole far distance too (black in clear water).
@@ -3051,7 +3172,17 @@ void main() {
 					if (scatter_water) {
 						ps.radiance = radiance_pre;
 						ps.radiance += ps.throughput * scatter_light;
-						ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, scatter_g, scatter_sigma_t, ps.rng_state);
+						float sky_chance = 1.0;
+#ifdef RT_MEDIUM_MAX_SCATTER
+						if (medium_scatters > uint(RT_MEDIUM_MAX_SCATTER)) {
+							// The sky at every second event of the similar medium, at twice its weight: one of several samples of a
+							// smooth light, and each costs a ray to the surface and one to the sky.
+							sky_chance = 0.5;
+						}
+#endif
+						if (sky_chance >= 1.0 || rand(ps.rng_state) < sky_chance) {
+							ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, scatter_g, scatter_sigma_t, ps.rng_state) / sky_chance;
+						}
 #ifdef RT_MEDIUM_MAX_SCATTER
 						rt_shadow_input_flags = 0u;
 #endif
@@ -3200,6 +3331,28 @@ void main() {
 #ifdef RT_DEBUG_ENABLED
 			transparency_enabled = transparency_enabled && rt_debug_keeps_transparency(int(get_rt_param(RT_PARAM_VIS_MODE)));
 #endif
+			// Termination only means there is no next bounce. Unshaded surfaces
+			// and hits at the bounce limit still occlude transparency behind them.
+			float seg_end = ps.hit_t >= 0.0 ? min(ps.hit_t, t_far) : t_far;
+			float indirect_range = get_rt_param(RT_PARAM_TRANSPARENCY_INDIRECT_RANGE);
+			float indirect_fade = get_rt_param(RT_PARAM_TRANSPARENCY_INDIRECT_FADE);
+			bool range_limited = !camera_segment && !is_singular_path(flags_entry) && indirect_range > 0.0;
+			if (range_limited) {
+				seg_end = min(seg_end, indirect_range);
+			}
+			const float peel_start = 0.001;
+			if (transparency_enabled) {
+				rt_leaf_count(RT_LEAF_COUNT_LAYER_SEGMENTS);
+				if (peel_start < seg_end && !rt_layer_on_segment(ray_origin, ray_dir, peel_start, seg_end)) {
+					rt_leaf_count(RT_LEAF_COUNT_LAYER_LEFT_OUT);
+					transparency_enabled = false;
+#ifdef RT_DEBUG_ENABLED
+					if (camera_segment && sample_idx == 0u) {
+						debug_tlayers = 0u;
+					}
+#endif
+				}
+			}
 			if (transparency_enabled) {
 				// SCENE_DEPTH for peel hits: NDC depth of this segment's opaque
 				// hit on the primary segment, far (0.0) on bounces.
@@ -3210,15 +3363,6 @@ void main() {
 					} else if (composite_prepass_depth > 0.0) {
 						scene_depth = composite_prepass_depth;
 					}
-				}
-				// Termination only means there is no next bounce. Unshaded surfaces
-				// and hits at the bounce limit still occlude transparency behind them.
-				float seg_end = ps.hit_t >= 0.0 ? min(ps.hit_t, t_far) : t_far;
-				float indirect_range = get_rt_param(RT_PARAM_TRANSPARENCY_INDIRECT_RANGE);
-				float indirect_fade = get_rt_param(RT_PARAM_TRANSPARENCY_INDIRECT_FADE);
-				bool range_limited = !camera_segment && !is_singular_path(flags_entry) && indirect_range > 0.0;
-				if (range_limited) {
-					seg_end = min(seg_end, indirect_range);
 				}
 				uint peel_hits = 0u;
 				vec3 throughput_after_opaque = ps.throughput;
@@ -3234,7 +3378,7 @@ void main() {
 
 				float T_total = 1.0;
 				uint layer_cap = min(uint(get_rt_param(layer_param)), 64u);
-				float peel_tmin = 0.001;
+				float peel_tmin = peel_start;
 				for (uint l = 0u; l < layer_cap && T_total > (1.0 / 256.0) && peel_tmin < seg_end; l++) {
 					ps.hit_t = -1.0;
 					ps.packed_bounces_flags = flags_entry | PEEL_RAY_FLAG;
@@ -3299,6 +3443,7 @@ void main() {
 					rc_count--;
 				}
 				if (peel_hits == 0u) {
+					rt_leaf_count(RT_LEAF_COUNT_LAYER_EMPTY);
 					// Preserve primary-miss/composite state when the transparent
 					// lane had no geometry. The peel payload starts from flags_entry.
 					ps = opaque_continuation;
@@ -3746,11 +3891,8 @@ void main() {
 			// (power heuristic). bsdf_pdf is the bounce's density there (sample_surface_continuation()); 0, or a
 			// medium or walk code under their flags, where the ray left a lobe no light sample draws.
 			// The light grid's rays share only emissive surfaces with light samples (plight_bounce()).
-			if (ps.bsdf_pdf > 0.0 && (ps.packed_bounces_flags & (MEDIUM_CHANGE_FLAG | SSS_ENTER_FLAG)) == 0u && rt_sky_nee_active() && rt_launch_band.pass != RT_PASS_GRID_BOUNCE &&
-					!rt_sky_pdf_counts_whole(ps.bsdf_pdf)) {
-				float a = ps.bsdf_pdf * ps.bsdf_pdf;
-				float pl = rt_sky_pdf(gl_WorldRayDirectionEXT);
-				sky_color *= a / (a + pl * pl);
+			if (ps.bsdf_pdf > 0.0 && (ps.packed_bounces_flags & (MEDIUM_CHANGE_FLAG | SSS_ENTER_FLAG)) == 0u && rt_sky_nee_active() && rt_launch_band.pass != RT_PASS_GRID_BOUNCE) {
+				sky_color *= rt_sky_bounce_weight(ps.bsdf_pdf, gl_WorldRayDirectionEXT);
 			}
 		} else {
 			if (get_rt_param(RT_PARAM_BG_COLOR_ENABLED) > 0.5) {

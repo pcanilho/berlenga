@@ -341,15 +341,16 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "
 	echo "== smoke: geometry streaming device self-tests (lavapipe)"
 	# The streaming pool's GPU passes checked against their host references (docs/ideas/geometry-streaming-pool.md):
 	# residency words and page loads, the CLAS pool allocator, GPU-written page CLAS records vs the driver's encoding.
-	VK_ICD_FILENAMES=$ICD BERLENGA_GEOMETRY_STREAMING_SELFTEST=1 BERLENGA_CLAS_POOL_SELFTEST=1 BERLENGA_PAGE_CLAS_RECORDS_SELFTEST=1 \
+	# And a resting buffer read by a list, then written in the same frame (docs/ideas/settled-buffers.md).
+	VK_ICD_FILENAMES=$ICD BERLENGA_GEOMETRY_STREAMING_SELFTEST=1 BERLENGA_CLAS_POOL_SELFTEST=1 BERLENGA_PAGE_CLAS_RECORDS_SELFTEST=1 BERLENGA_SETTLED_READS_SELFTEST=1 \
 		timeout 600 xvfb-run -a "$GODOT" --path docs/bench/geometry_streaming --rendering-driver vulkan --quit-after 3 -- --frames=1 \
 		>"$OUT/smoke_streaming_selftests.log" 2>&1
 	rc=$?
-	lines=$(grep -E '^(GEOMETRY_STREAMING|CLAS_POOL|PAGE_CLAS_RECORDS)_SELFTEST' "$OUT/smoke_streaming_selftests.log")
-	bad=$(echo "$lines" | grep -vE 'skipped' | grep -E 'errors=[1-9]|mismatches=[1-9]|bad_words=[1-9]|order_violations=[1-9]|FAIL')
+	lines=$(grep -E '^(GEOMETRY_STREAMING|CLAS_POOL|PAGE_CLAS_RECORDS|SETTLED_READS)_SELFTEST' "$OUT/smoke_streaming_selftests.log")
+	bad=$(echo "$lines" | grep -vE 'skipped' | grep -E 'errors=[1-9]|mismatches=[1-9]|bad_words=[1-9]|order_violations=[1-9]|settled_then_written=0|FAIL')
 	count=$(echo "$lines" | grep -c SELFTEST)
-	if [ $rc -ne 0 ] || [ -n "$bad" ] || [ "$count" -lt 4 ]; then
-		echo "$lines"; result FAIL "smoke streaming self-tests (rc=$rc, $count of 4 reported; see $OUT/smoke_streaming_selftests.log)"
+	if [ $rc -ne 0 ] || [ -n "$bad" ] || [ "$count" -lt 5 ]; then
+		echo "$lines"; result FAIL "smoke streaming self-tests (rc=$rc, $count of 5 reported; see $OUT/smoke_streaming_selftests.log)"
 	else
 		result PASS "smoke streaming self-tests ($count reported, 0 errors)"
 	fi
@@ -1183,6 +1184,25 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "
 		result FAIL "smoke color split and region gates:$cs_fail (see $OUT/smoke_color_split*.log)"
 	else
 		result PASS "smoke color split and region gates (each pixel drawn by its own material)"
+	fi
+fi
+
+if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 4 && [ -x "$GODOT" ] && [ -n "${ICD:-}" ] && [ -f docs/bench/normals_after_depth/project.godot ]; then
+	echo "== smoke: normals drawn with the depth or after it (lavapipe)"
+	BAD_ND='SCRIPT ERROR|SHADER ERROR|Shader compilation failed|Program crashed|Segmentation fault|Aborted'
+	nd_fail=""
+	for extra in "" "--msaa"; do
+		log="$OUT/smoke_normals_after_depth$extra.log"
+		launch_watched 300 200 "$log" "$BAD_ND" "" env VK_ICD_FILENAMES=$ICD xvfb-run -a "$GODOT" --path docs/bench/normals_after_depth --rendering-driver vulkan --resolution 320x180 -- $extra
+		rc=$?
+		if [ $rc -ne 0 ] || grep -qE "$BAD_ND" "$log" || ! grep -q '^NORMALS_AFTER_DEPTH done same=true' "$log"; then
+			grep -E "$BAD_ND|NORMALS_AFTER_DEPTH" "$log" | head -8; nd_fail="$nd_fail normals_after_depth$extra(rc=$rc)"
+		fi
+	done
+	if [ -n "$nd_fail" ]; then
+		result FAIL "smoke normals after depth:$nd_fail (see $OUT/smoke_normals_after_depth*.log)"
+	else
+		result PASS "smoke normals after depth (same normals and picture as with the depth)"
 	fi
 fi
 

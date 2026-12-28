@@ -125,9 +125,10 @@ in the scene.
 
 ### Mobile renderer
 - **Lighting** (`volumetric_fog/mobile/enabled`, `sdfgi/mobile/enabled`, `Environment.ssao_enabled`): froxel fog, bounced light and ambient occlusion on phones.
+- **Smoke shadows from lamps** (`Light3D.smoke_shadow_enabled`, off by default): omni and spot lights cast soft shadows through particle smoke, on Forward+ too.
 - **Cached shadows** (`rendering/lights_and_shadows/mobile/cached_shadows`): still casters of sun and lamp shadows kept in a cache.
 - **Plant culling** (`rendering/gpu_driven/multimesh_culling_mobile`): MultiMesh culling, level of detail and range fades per instance, in VR too.
-- **Upscaling** (`Viewport.SCALING_3D_MODE_GSR`, `SCALING_3D_MODE_FSR`): GSR 1 and FSR 1, with dynamic resolution.
+- **Upscaling** (`Viewport.scaling_3d_mode`): GSR 1 and FSR 1, or temporal upscaling with GSR 2 on any GPU and MetalFX on Apple devices, with dynamic resolution.
 - **Mesh clusters** (`rendering/gpu_driven/cluster_culling_mobile`): heavy meshes draw only the clusters in view.
 - **Mesh level streaming** (`rendering/streaming/mesh_levels`): heavy meshes load their near levels of detail inside a memory budget.
 - **Float colours** (`rendering/viewport/mobile_color_format`): glow and tonemapping see bright lights as on Forward+.
@@ -149,6 +150,8 @@ in the scene.
 - **Destruction** (`PhysXDestructible3D`): Blast fracture for rock, wood and buildings.
 - **Particle fluids** (`PhysXParticleFluid3D`): pours, splashes, foam and bubbles.
 - **Animated crowds** (`MultiMesh.baked_animation`, `BakedBoneAnimation`): baked animations played on hundreds of figures in one MultiMesh, with root motion, on every renderer.
+- **Far crowd figures as cards** (`crowd_animation/impostor`, `MultiMesh.impostor`; off by default): small, far figures of a crowd draw as lit cards that keep their animation and shadows.
+- **Crowds between steps** (`MultiMesh.advance_animated_instances()`): a crowd moved in simulation steps draws smoothly in between, blended on the GPU.
 - **Strand hair** (`PhysXHair3D`, `binding_mesh`): simulated strands bound to a deforming mesh, raster and path traced.
 
 ## Tools and platforms

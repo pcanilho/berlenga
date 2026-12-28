@@ -232,11 +232,13 @@ struct MultiMesh {
 		GLuint frames_texture = 0;
 
 		Vector<float> instances; // As set: a new bake places its clips in them again.
+		Vector<float> previous_placements; // The ones they come from, 12 floats each. Empty: none.
+		float fraction = 1.0f; // How far along the way from those they are drawn.
 		uint32_t instance_count = 0;
-		LocalVector<float> instance_data; // What instance_buffer holds, for a pass over some of them.
+		LocalVector<float> instance_data; // What instance_buffer starts with, for a pass over some of them.
 		GLuint pose_buffer = 0; // Those, packed.
-		GLuint instance_buffer = 0; // Of the feedback pass: placement (12 floats), both clips (8), playback (4).
-		uint32_t instance_buffer_count = 0;
+		GLuint instance_buffer = 0; // Of the feedback pass: placement (12 floats), both clips (8), playback (4) of each, then their previous placements.
+		uint32_t instance_buffer_size = 0; // Bytes.
 		// Per instance, for the draw's list of visible ones.
 		LocalVector<AABB> instance_aabbs; // Every baked pose, in the MultiMesh's space.
 		LocalVector<float> instance_scales; // The placement's largest; 0 draws nothing.
@@ -270,6 +272,12 @@ struct MultiMesh {
 		float speed = 1.0f;
 		bool started = false; // The clock moves from the first frame drawn.
 		bool written = false;
+
+		// Rows of the placement a figure is drawn with.
+		void get_drawn_placement(uint32_t p_figure, float *r_rows) const {
+			const float *placement = instances.ptr() + p_figure * 24;
+			MultiMeshPoseSchedule::blend_placement(previous_placements.is_empty() ? placement : previous_placements.ptr() + p_figure * 12, placement, previous_placements.is_empty() ? 1.0f : fraction, r_rows);
+		}
 	};
 	static constexpr uint32_t ANIMATED_INSTANCE_STRIDE = 24; // Floats.
 	static constexpr uint32_t BONES_PER_TEXTURE_ROW = 682; // Three texels each, in the 2048 every device has.
@@ -645,12 +653,15 @@ public:
 	void _update_dirty_multimesh(MultiMesh *p_multimesh, bool p_uses_motion_vectors);
 
 	virtual void multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) override;
-	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) override;
+	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances, const Vector<float> &p_previous_placements) override;
+	virtual void multimesh_set_animated_instances_fraction(RID p_multimesh, float p_fraction) override;
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) override;
 	virtual double multimesh_get_animation_time(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
 	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) override;
+	virtual RID multimesh_get_animation_cards(RID p_multimesh) const override;
+	void _multimesh_fit_animation_cards(MultiMesh *multimesh);
 	virtual float multimesh_get_animation_scale(RID p_multimesh) const override;
 	// The crowd whose cards a MultiMesh stands for, RID() for any other.
 	_FORCE_INLINE_ RID multimesh_get_cards_of(RID p_multimesh) const {

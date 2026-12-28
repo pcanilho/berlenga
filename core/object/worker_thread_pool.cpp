@@ -323,8 +323,10 @@ bool WorkerThreadPool::_try_retract_task(Task *p_task, bool p_pool_caller) {
 	}
 	if (p_pool_caller) {
 		// A pool thread runs it through _process_task, which accounts a low priority task as holding a slot.
+		// Left in the low priority queue it would wait for a slot, behind jobs that can take seconds (the render thread
+		// waiting for a pipeline queued ahead of time, while shaders compile), so it may go over their share.
 		if (in_low_queue) {
-			return false; // Left to the usual promotion; the waiter keeps processing the queue.
+			low_priority_threads_used++;
 		}
 		p_task->task_elem.remove_from_list();
 		return true;

@@ -234,6 +234,43 @@ TEST_CASE("[SceneTree][MultiMesh] Root motion of animated instances") {
 	CHECK(is_close(multimesh->get_animated_instance_transform(0), placement * walk));
 }
 
+TEST_CASE("[SceneTree][MultiMesh] Animated instances between two steps") {
+	Rig rig;
+	Ref<MultiMesh> multimesh;
+	multimesh.instantiate();
+	multimesh->set_mesh(rig.mesh_instance->get_mesh());
+	multimesh->set_baked_animation(rig.bake(true));
+	multimesh->set_animated_instance_count(3);
+	const Transform3D start(Basis(), Vector3(1, 0, 0));
+	const Transform3D end(Basis(), Vector3(3, 0, 0));
+	const Transform3D halfway(Basis(), Vector3(2, 0, 0));
+	for (int i = 0; i < 3; i++) {
+		multimesh->set_animated_instance_transform(i, start);
+	}
+	multimesh->set_animated_instances_fraction(0.5f);
+	CHECK_MESSAGE(is_close(multimesh->get_animated_instance_drawn_transform(0), start), "No step yet.");
+
+	multimesh->advance_animated_instances();
+	multimesh->set_animated_instance_transform(0, end);
+	multimesh->set_animated_instance_transform(1, end);
+	multimesh->reset_animated_instance_interpolation(1);
+	CHECK(is_close(multimesh->get_animated_instance_drawn_transform(0), halfway));
+	CHECK(is_close(multimesh->get_animated_instance_transform(0), end));
+	CHECK_MESSAGE(is_close(multimesh->get_animated_instance_drawn_transform(1), end), "It jumped.");
+	CHECK_MESSAGE(is_close(multimesh->get_animated_instance_drawn_transform(2), start), "Left alone in a step, it stands.");
+
+	multimesh->set_animated_instance_count(4);
+	multimesh->set_animated_instance_transform(3, end);
+	CHECK(is_close(multimesh->get_animated_instance_drawn_transform(0), halfway));
+	CHECK_MESSAGE(is_close(multimesh->get_animated_instance_drawn_transform(3), end), "A new one comes from nowhere.");
+
+	multimesh->advance_animated_instances();
+	CHECK(is_close(multimesh->get_animated_instance_drawn_transform(0), end));
+	multimesh->set_animated_instance_transform(0, start);
+	multimesh->reset_animated_instances_interpolation();
+	CHECK(is_close(multimesh->get_animated_instance_drawn_transform(0), start));
+}
+
 } // namespace TestBakedBoneAnimation
 
 #endif // _3D_DISABLED

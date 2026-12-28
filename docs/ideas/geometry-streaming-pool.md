@@ -622,6 +622,14 @@ number says nothing about the mesh's own index buffer.
 The gate now also runs with the IDs on and asks for the same stills (`ids_differing_px=0`; every rock was a hole before).
 Its bench takes `--prepass=normals,motion` for the other versions; `BERLENGA_VIS_STATS=1` makes any prepass write the IDs.
 
+## A full pool and the pages above the drawn ones (28 Dec)
+
+On the 4090, raster valley, a pool too small for the view stopped at a scale of 3.09 with 610 pages waiting and no reads.
+The scale rises while the pages in use hold more than 85% of the slots; they were counted at 76%. The count took the drawn
+pages alone. A page can't leave while one below it is resident, so the coarser pages above the drawn ones held the rest of
+the slots without being counted, and nothing could be evicted either. They now count as used in every frame that uses a page below
+them, so the scale goes on rising until the view fits. Unit test: 15 slots, a tree of 63 pages.
+
 ## Hidden pages (28 Dec)
 
 On the 4090 (28 Dec, settings otherwise as shipped) pages made the river valley's high view 6 ms faster and its floor 10 ms

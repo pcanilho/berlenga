@@ -4555,8 +4555,7 @@ no shadows, checked against a spectral path tracer. Their analytic term assumes 
 bed. The similar walk keeps the real geometry (shading, the bed, rocks), so it is the one built here; theirs is the
 fallback should the walk's remaining events still cost too much.
 
-Still off by default (-1). Judge it against the full walk's high-sample reference, as the cap was meant to be.
-Cloud check (lavapipe, below) first, then the 4090 lines.
+Off by default until 28 Dec (below), when it was judged against the full walk's high-sample reference.
 
 Tried and dropped (14 Dec): the bed reached through the similar medium lighting itself through it too (its sun
 shadow rays with SHADOW_SIMILAR_MEDIUM_FLAG, carried to the hit by a payload bit). Lavapipe sea view, 320x180, 16 spp
@@ -4564,7 +4563,52 @@ x 4 frames, mean of the water rows against the uncapped walk (R, G, B): cap 1 we
 1.025 1.035, cap 0 from 0.978 0.963 0.980 to 1.039 1.085 1.100. It overshoots: the bed's direct sun is the unscattered
 beam, which the full extinction counts right; the similar medium's extinction only stands for the diffuse light. So
 the bed keeps the full extinction, and the cap's few-percent darkening is not its shadow. Left for the 4090 judge
-against the 256 spp reference, where cap 2 (0.989 0.980 0.976 here) is the likely pick.
+against the 256 spp reference, where cap 2 (0.989 0.980 0.976 here) is the likely pick. (Wrong: the uncapped walk it was held
+against is itself too dark. See the next section.)
+
+### The similar walk judged against a long reference: on by default (28 Dec)
+
+Why: on the 4090 a camera under the valley's river costs 117 to 123 ms of trace, against 24 without the water.
+
+`docs/bench/water_scatter`: a channel 4 m deep, boulders, banks, a hull; HDR averages held against 20 to 64 frames of
+16 samples without a limit, 8 bounces and 8 water segments. The budget as shipped is 3 and 4. Found:
+
+- **The full walk is too dark as shipped.** At g = 0.9 a path needs tens of events to turn round, and the budget ends
+  it after a few. The 13 and 14 Dec checks used that walk as their reference, which hid what follows.
+- **The limited walk lost the same light.** Once a path walks the similar medium it finds none of the light the water
+  only turns a little. That light has to come with the sun's own ray, through the similar medium's extinction, at every
+  point from which the walk goes on in it: the surfaces met there (the 14 Dec change, right in kind) and the last event
+  that still has the water's own phase function. SHADOW_SIMILAR_MEDIUM_FLAG now marks both.
+- **First order was too coarse.** sigma_s (1 - g), even in every direction, treats all forward light as never having
+  scattered and came out 2 to 17% too bright once the light above was counted. The second order keeps the phase
+  function's first two moments: sigma_s (1 - g^2) with anisotropy g / (1 + g), the delta-Eddington scaling (Joseph,
+  Wiscombe and Weinman 1976), as Zhao et al. 2014 suggest for higher orders.
+- StandardMaterial3D's water ignored the flag in both shadow walks (any-hit and inline).
+
+Brightness against the reference, the error of 10x10 pixel tiles, and the noise of one frame:
+
+| Scene | No limit, before | 1 event, now the default |
+| --- | --- | --- |
+| Milky water, camera in it | 0.85, 17%, 1.10 | 1.00, 3%, 0.34 |
+| Three times as murky | 0.71, 30%, 1.59 | 1.07, 9%, 0.24 |
+| The same water as the first, from the bank | 0.98, 7%, 0.18 | 0.99, 4%, 0.12 |
+| Clear sea water, a shader of its own | 0.94, 8%, 0.91 | 1.00, 3%, 0.44 |
+| Four times that | 0.89, 14%, 1.88 | 1.03, 6%, 0.34 |
+
+No channel is more than 8% off (the first version of this change lost a third of the red in the last row).
+
+Counted (`BERLENGA_PT_LEAF_COUNT`, one sample, own shader): points lit in water 31,988 to 22,641 in clear water and
+72,867 to 39,923 in the murky one, each a sun ray, a probe and an air leg.
+
+On the 4090 (v0.1.1, first order, without the light fixes; under the river, trace): no limit 118 ms, 2 events 109, 1 event
+106, none 99. The card ran 1.24 times slower than usual in that session and the times are divided by that. So a limit of 1
+takes about a tenth off, and some 75 ms more than the same spot without water (24) are not its scattering events.
+
+Counted in the valley under the river (640x360, no plants, no limit, one frame, a pixel): 1 camera segment, 2.3 in water,
+0.2 in air; 2.2 points lit in water, each a sun ray and a probe; 2.0 surfaces met, 1.1 light rays and 0.9 sky rays from
+them. 68,482 of the 108,000 probes for caustics entered water (63%): from the next frame on those tiles send every
+photon, up to 1.7 million a frame, three rays or more for each that enters water. How much of the 75 ms they are is not
+measured (row RIVER_SPLIT).
 
 ### An opaque open sea per ray type (13 Dec)
 
@@ -5040,6 +5084,24 @@ Checked in the cloud with empty caches (ship demo, Mobile): the sea and its lips
 before, five sources, three of them general. The sea is first drawn on frame 13. The surface's picture is the general
 shader's to the rounding; the lips' differs from it by as much as two frames of either do. Not timed on a phone yet.
 
+**The same on every run** (28 Dec). A list of shaders compiled ahead only helps when the next machine asks for the same
+sources ([Unreal's bundled PSO caches](https://dev.epicgames.com/documentation/en-us/unreal-engine/manually-creating-bundled-pso-caches-in-unreal-engine)
+hold what a recorded run asked for, no more). The sea's source used to depend on the run: two laps of one scene at different
+frame rates ended with different ones.
+
+- Measured numbers stay uniforms (the crest's height, the sky's light read back from the GPU, the foam's threshold).
+- So does every number of more than four digits: it was computed, and its last digits belong to the maths library.
+  Switches, whole numbers and typed values such as 0.65 become constants.
+- What a scene can still set is decided by what is in it: a wake's place stays a uniform where a `PhysXWaterWake3D` is
+  registered, the lamps' count where there is a lamp, the clip shapes where there is a clipper, the bodies' foam where
+  `body_foam` is on. Before, it was whether it had moved within three seconds.
+- The values that arrive once (the sun found, the sky baked) no longer count as a change.
+
+Price in the ship demo's sea, all branches counted, Mali-G68: arithmetic 156 to 163 cycles, load and store 280 to 303, spilled
+bytes 438 to 418. The load and store count moves by some 15 between equal programs. Not timed on a phone. Test:
+`docs/bench/water_surface/settled_same_test.gd` (one scene at three frame rates); the ship demo was compared at a fixed 60
+frames a second and in real time.
+
 **Counts.** Ship demo, surf and foam, loops written out, Mali-G68: 640 cycles of arithmetic, 692 of load and store and 275 of
 texture as the phone runs it; 295, 296 and 108 with the constants in. Spilled bytes 586 to 418. Not timed on a phone yet.
 
@@ -5093,6 +5155,47 @@ with `--shaders --by-need=0`, on lavapipe). Not timed on a graphics card.
 **Limit.** Water that appears where the ground was dry has no caustics until a probe finds it (under 16 frames).
 Water that flows in from beside a wet tile has them at once. A puddle far smaller than a tile (1, 4 and 16 m) may be
 missed for a while; its share of the photons was too small to draw a line before.
+
+## Caustics that cost dry ground nothing (path tracer, 28 Dec)
+
+**Problem.** On an RTX 4090 in the path traced valley at 1920x1080 (27 Dec) caustics cost 5.6 ms of 28.5 in a high view and 6.8 of
+28.1 on a slope (time of the trace), where hardly any water is in sight. Sending a tenth of the photons (`caustics_by_need`) saved none of
+it: 28.1 to 28.4 ms by need, 28.1 to 29.0 with every photon. Two reasons, both read from the code and neither timed alone yet:
+- A graphics card runs 32 neighbouring threads as one group, which waits for its last ray. One pixel in 4 x 4 still probed, so
+  every group held two rays and none was spared.
+- A lookup on dry ground read twelve values of a cascade's map, found nothing and went on to the next cascade: up to 36 reads at
+  a lit point, and again before the radiance cache. With every photon sent the first cascade answered. In the bench's dry
+  view by need asked 96,457 maps where every photon asked 51,309.
+
+**What others do.** NVIDIA's `vk_gltf_renderer` (`docs/caustics.md`, 2026) traces its photons in a dispatch before the path
+tracer, 262,144 of them, and gives 0.3 ms for it. The transparents' light grid here lost most of its cost by leaving the main
+trace (docs/ideas/pt-light-grid-pass.md).
+
+**Built.**
+- `rendering/pathtracing/caustics_own_pass` (on, restart): two launches before the trace, timed as `PT Caustic Photons`. The first
+  has a thread a pixel and sends the wet tiles' photons. The second has a thread a probe (3/32 of the pixels) and nothing
+  else. The variant is one raygen beside the trace's own hit shaders: the light grid's sample mode with the depth composite's flag, which
+  only a camera segment reads. The trace's raygen loses the photons' code: 16,737 to 13,549 instructions (RADV navi31,
+  offline, gas and water in, no Ray Reconstruction guides), registers unchanged.
+- `rendering/pathtracing/caustics_lookup_by_tile` (off, followed at run time): 64 x 64 bits a cascade beside its map. A
+  straight photon sets the bit of each tile from which a lookup could read it. A lookup reads one word first and stops
+  where its bit is not set; it would have found no straight photon there, which is what it answers without them too.
+
+**Measured** (RTX 4090, 28 Dec, the path traced valley at 1920 x 1080, own pass off against on): the whole GPU frame takes 37.3
+against 32.6 ms in the high view, 40.7 against 33.8 on the slope and 55.0 against 47.3 on the valley floor. The photons' pass
+itself takes 0.3 to 1.2 ms, and leaving caustics out altogether would save another 0.5 to 1.1. Lookups by tile saved 0 to 0.15 ms,
+inside the spread, so they went off: the reads were never the cost, the photons' rays at the head of every path were.
+
+**Checked** (docs/bench/caustics_by_need, lavapipe, `--own-pass=0 --by-tile=0` against both on): 0 pixels differ in all 14
+stills, and the photons sent, probes and photons into water are equal in number. Lookups that one read answered
+(`RT_CAUSTICS_LOOKUP_COUNT`): 100% with no water within 300 m, 24 to 29% with the pool filling the view.
+
+**Tried and dropped.** Probing in blocks of 8 x 8 pixels, so that whole groups send or skip. A block's photons land side by
+side, so a small frame looked at a tile once in 16 frames instead of every frame, and water that came into view was lit evenly for
+longer: 147 pixels differ six frames after a cut, by up to 19 of 255, against 1 pixel by 1.
+
+**Off.** Nothing runs without water in the scene (the variant is not even built) or with `rendering/pathtracing/caustics` off. The ray-traced GI
+tier sends no photons, as before. Raster has caustics of its own.
 
 ## The foam's pattern read from a table (phones, 27 Dec)
 
@@ -5166,3 +5269,32 @@ The sea was not drawn at all.
 Checked: `compatibility_test.gd` (every kind links, with and without its features), and the ship demo's harbour on Mesa: the sea is there,
 the ship floats, the foam lies along the quays with contact foam switched on, and
 the picture with units laid out as on a device with 16 is the same. `tide_test.gd` passes there. Not run on a phone.
+
+## Cheaper light under water (28 December 2026)
+
+After the limit on scattering events the valley's river still takes 71 ms of trace on the RTX 4090, against 24 without the water.
+
+**Where the sky is looked for.** Each point lit in the water sends a ray up to find the surface and, refracted out of it, one to the
+sky. Directions were drawn evenly by cosine, and 44% of them met a level surface past the critical angle, where the light only
+turns back. 85% of them now fall in Snell's window (sin below 1 / 1.333), the rest anywhere, for a wave's tilted face; the weight is
+the mixture's, so nothing is lost (`rt_water_sky_direct()`). Past the limit, in the similar medium, every second event samples
+the sky, at twice the weight. `docs/bench/water_scatter`, 192 samples against the long references:
+
+| Water | Brightness before, now | Noise before, window, window and every second | Rays to the surface |
+| --- | --- | --- | --- |
+| Milky | 1.00, 1.00 | 0.34, 0.32, 0.33 | -17% |
+| Three times as murky | 1.06, 1.06 | 0.24, 0.22, 0.23 | -29% |
+| From the bank | 0.99, 0.99 | 0.12, 0.12, 0.12 | -11% |
+| Own shader, four times as murky | 1.03, 1.03 | 0.34, 0.31, 0.32 | -32% |
+
+More of the probes now go on to the sky, so the two rays together should be about as many as before in milky water and an eighth
+fewer in murky water (worked out from the angles, not counted). The gain in time will be small; what is sure is the lower noise.
+
+**The river's any-hit.** Of 6.6 million light rays under the river, 6.5 million ran its surface's any-hit shader (4090), and each worked
+out the lapping waterline and the bank's relief: nine lookups of value noise. In water deeper than those can reach (0.22 m by
+default), away from the bank's fade, they can't change the answer, and are now skipped, as PhysXWaterSurface3D's do since its own
+early out. `rt_full_anyhit` on the river's material brings the whole test back. Two launches differ as much with the same setting
+(55 of 129,600 pixels) as with it on and off (41). On the software renderer the time does not change.
+
+**Left as it is.** The sun's photons take 6.5 to 8.7 ms there. A map gets about eight a texel a frame and keeps nothing from the
+frame before, so fewer would show as grain in the lines.

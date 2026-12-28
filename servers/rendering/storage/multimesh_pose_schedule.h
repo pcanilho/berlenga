@@ -65,6 +65,8 @@ private:
 		float scale = 0.0f;
 		float speed = 0.0f; // Of its fastest point, metres per second of the animation's clock.
 		float moved = 0.0f; // How far its placement has gone since its last pose.
+		float step = 0.0f; // How far it goes from its previous placement to its own.
+		float fraction = 1.0f; // How far along that it was when posed.
 		bool pending = true; // Something else changed: posed when next in sight.
 		bool written = false; // Its records hold a pose at all.
 		bool copy = false; // Posed last frame into the other motion vector half.
@@ -73,6 +75,8 @@ private:
 
 	LocalVector<Figure> figures;
 	Vector<float> instances; // As last set, 24 floats each.
+	Vector<float> previous; // The placements they come from, 12 floats each. Empty: none.
+	float fraction = 1.0f; // How far along the way from those they are drawn.
 	Vector<float> frames;
 	Vector<float> clips;
 	int bone_count = 0;
@@ -92,7 +96,8 @@ public:
 	// Measures how fast each clip moves the mesh, from the boxes its bones skin (in the mesh's space; one with a negative
 	// size skins nothing). None: from the box of the whole animation, which overrates it.
 	void measure(const LocalVector<AABB> &p_bone_aabbs);
-	void set_instances(const Vector<float> &p_instances);
+	void set_instances(const Vector<float> &p_instances, const Vector<float> &p_previous = Vector<float>());
+	void set_fraction(float p_fraction) { fraction = p_fraction; }
 	void set_views(const LocalVector<View> &p_views, float p_threshold);
 	void invalidate(); // The records were made again: every figure is posed next time, in sight or not.
 
@@ -102,6 +107,14 @@ public:
 	bool select(double p_time, uint64_t p_frame, bool p_halves, uint32_t p_figures, LocalVector<uint32_t> &r_poses);
 	// Marks a figure posed at p_time outside select().
 	void mark_posed(uint32_t p_figure, double p_time);
+
+	// Where a figure is drawn on its way from its previous placement to its own (rows of 3x4 matrices), as
+	// multimesh_animation.glsl has it: its origin goes straight, each axis turns and stretches. One without a size at
+	// either end jumps: it was hidden, or is now, or has no previous placement.
+	static bool blends(const float *p_previous, const float *p_placement);
+	static void blend_placement(const float *p_previous, const float *p_placement, float p_fraction, float *r_rows);
+	// A box around p_bounds all the way.
+	static AABB blend_bounds(const float *p_previous, const float *p_placement, const AABB &p_bounds);
 
 	// The pose of its impostor's cards a figure shows, from its playback (as set_instances() takes it), the clips and, per
 	// clip, the first pose the cards hold and how many. As multimesh_animation.glsl picks it.

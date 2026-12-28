@@ -565,7 +565,15 @@ private:
 	void _update_shell(const Vector2 &p_center, TerrainDataMap3D *p_map);
 	void _build_shell_tile(const Vector2i &p_key, int p_cells, TerrainDataMap3D *p_map, ShellTile &r_tile);
 	Ref<ArrayMesh> _shell_mesh(const Vector2i &p_key, float p_tile, int p_cells, TerrainDataMap3D *p_map, bool p_ray, int &r_columns);
-	String _shell_shader_code(bool p_ray) const;
+	String _shell_shader_code(bool p_ray, bool p_cuts) const;
+	// The shells' shaders, [the ray stand-ins'][with the cut for bare ground]. A cut-out asks its shader at every ray
+	// that meets it and keeps the path tracer's shadow rays traced, so the cut is there only where ground can be bare.
+	Ref<Shader> shell_shaders[2][2];
+	bool shell_cuts = true;
+	float shell_top = -1e20f; // The highest any shell mesh reached, world y.
+	int shell_whole_updates = 0; // Updates in a row that need no cut.
+	void _update_shell_cuts();
+	Ref<Shader> _shell_shader(bool p_ray, bool p_cuts);
 	void _ensure_shell_materials();
 	// Path tracing stand-ins (docs/ideas/grass-ray-standin.md): each blade tile gets a static sward shell, handed to
 	// RenderingServer.instance_set_ray_proxy_instance (called by name; acts with rendering/pathtracing/ray_proxies).
