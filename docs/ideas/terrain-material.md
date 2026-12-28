@@ -858,6 +858,11 @@ sorted search). Since the stones' cells come from the table, there are only 512 
 - Fewer cells were tried: with eight, 0.27 percent of the points find a wrong stone, with six 1.8.
 - Forward+ and the path tracer. Mobile keeps the 27 cells: 8 MB is much for a phone.
 
+**The warp of the stones' cells.** It is three noises, and their values at the cells' corners are held through the march
+(`TmRdWarp`, "Fewer searches and hashes" below), as they rarely change. From hashes that took 24 of them and a loop whenever a ray crossed into another cell, and
+33 numbers held. The table has a noise's eight corners in two texels, so now it is six reads, and nine numbers: the texels as
+they are, packed. The ground's pixel shader fills all its registers, so what it holds through the stones' loop counts too.
+
 **What stays hashed.** The noises the processor also works out must agree with it: the cliffs' relief
 (`tm_cl_noise`), terracettes and bare patches (`wc_vn`). Compatibility keeps every hash, it has no texture unit left.
 
