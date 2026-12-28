@@ -1391,6 +1391,15 @@ bool ShaderRD::is_group_enabled(int p_group) const {
 	return group_enabled[p_group];
 }
 
+void ShaderRD::set_group_baked(int p_group, bool p_baked) {
+	ERR_FAIL_INDEX(p_group, group_enabled.size());
+	if (p_baked) {
+		groups_left_out_of_bakes.erase(p_group);
+	} else {
+		groups_left_out_of_bakes.insert(p_group);
+	}
+}
+
 int64_t ShaderRD::get_group_count() const {
 	return group_enabled.size();
 }

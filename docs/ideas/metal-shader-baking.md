@@ -49,7 +49,12 @@ toolchain. Apple's Windows compiler can be added for users who install it, once 
   editor's GPU decides has to be decided as the phone does:
   - the driver's name (`RENDER_DRIVER_...`) and the SPIR-V version are the target's;
   - volumetric fog is baked with atomics on images, which a PC's driver may not have asked for;
-  - half and full precision shaders are baked in pairs, SDF and depth variants too.
+  - scene shaders are baked in half precision only, since the Metal driver always has it. Vulkan and Direct3D exports
+    keep both precisions, as some of their GPUs lack it.
+- **What a game turns on while it runs.** Mobile makes ambient occlusion, contact shadows, skin and GSR 2 at their first
+  use, so an exporting editor had none of their shaders. The baker now makes them, with the scene shaders' depth and motion
+  variants, as it always did on Forward+. No scene tells beforehand: a quality step or a script can turn them on. SDFGI
+  stays out, for its size. Mobile no longer makes the shaders of SSIL and reflections, which it never draws.
 - **Which Metal version.** A `.metallib` must fit the oldest system that the preset allows. Source has no such limit, and
   iOS 14's Metal would lose argument buffers and atomics on images. So source is baked for iOS 17, macOS 14 and visionOS 2.4,
   or the preset's minimum if that is newer.
@@ -73,6 +78,21 @@ for shaders as an iPhone does: same driver name, half precision, atomics on imag
 - **Apple's compiler** (GitHub Mac, Metal 3.1, iOS 17) compiled 2,421 of 2,425 baked stages of these projects, of variants
   of them and of a crowd scene. The other 4 were the sky's compute passes, whose derivatives Metal doesn't have in compute shaders.
   No Apple device asks for them; the baker leaves them out now.
+
+### Precision and effects
+
+A scene of 5 scene shaders with ambient occlusion, contact shadows, skin and GSR 2, no recorded list:
+
+| | Before | After |
+| --- | --- | --- |
+| Groups an iPhone would ask for and not find | 31 | 0 |
+| iOS pack | 3.82 MB | 3.16 MB |
+| Linux pack | 2.77 MB | 3.42 MB |
+| Variants the Linux export compiles | 99 | 6 |
+
+- Both runs also miss a preview shader that only editor builds make, not counted here for the iPhone; the 6 left on Linux are that one.
+- 17.2 of the 35.6 MB of a larger project's iOS pack were full precision scene shaders.
+- The picture is the same to the bit.
 
 ## What depends on the editor's computer must not be in a key
 

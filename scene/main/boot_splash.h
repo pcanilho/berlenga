@@ -128,6 +128,10 @@ protected:
 	virtual void input(const Ref<InputEvent> &p_event) override;
 
 public:
+#ifndef _3D_DISABLED
+	static String get_intro_sky_code(); // For the shader baker: no resource of the project holds it.
+#endif
+
 	// The line has two segments: loading (the scene, then the game's own progress) and shaders.
 	static constexpr double GAME_START = 0.7; // Share of the loading segment for the scene load.
 	// The live mark: the sweep, then the crossfade into the still lockup (seconds from its first drawn frame).

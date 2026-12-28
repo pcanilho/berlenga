@@ -452,6 +452,7 @@ public:
 	void enable_sdf_shader_group();
 	void enable_depth_shader_group();
 	void enable_motion_shader_group();
+	void set_baked_precisions(bool p_fp32, bool p_fp16);
 	bool is_multiview_shader_group_enabled() const;
 	// The shader a render pass set is made for: under multiview its screen textures are arrays.
 	RID get_default_shader_rd(bool p_is_multiview = false);
