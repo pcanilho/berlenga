@@ -1,0 +1,52 @@
+# Berlenga: the Mobile scenes that hang, with several MoltenVK versions under one x86_64 editor (use_volk loads the library when the
+# editor starts). GitHub's Intel Macs only. Test branches only, not for main.
+name: Mac check
+on:
+  push:
+    branches: ["claude/mac-check-hosted-*"]
+
+permissions: {}
+
+jobs:
+  volk:
+    permissions:
+      contents: read
+    runs-on: macos-26-intel
+    timeout-minutes: 200
+    env:
+      SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: mac-check-volk|${{ github.sha }}
+          restore-keys: |
+            mac-check-volk|
+            release-macos-editor|
+      - uses: ./.github/actions/godot-deps
+      - name: Build
+        run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no use_volk=yes cache_path="$SCONS_CACHE" cache_limit=7
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always()
+        continue-on-error: true
+        with:
+          path: ${{ env.SCONS_CACHE }}
+          key: mac-check-volk|${{ github.sha }}
+      - name: Keep the editor
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: editor-volk
+          path: bin/godot.macos.editor.x86_64
+          retention-days: 7
+      - name: Check
+        timeout-minutes: 35
+        run: .github/mac-check/versions.sh bin/godot.macos.editor.x86_64 out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mac-volk
+          path: out
+          retention-days: 14
