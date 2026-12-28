@@ -56,8 +56,6 @@ Just under 2 hours. If time is left: the ray traced light and the async compute 
 | At most 3 page bakes a frame on a walk | `rendering/terrain/virtual_texture/steady_bake_budget` (0 is off) |
 | The sun's rays that look for water only near water | `rendering/pathtracing/caustics_by_need` |
 | Those rays in a pass of their own (restart) | `rendering/pathtracing/caustics_own_pass` |
-| Caustics looked up only where a photon landed | `rendering/pathtracing/caustics_lookup_by_tile` |
-||||||| 670d22f3d05
 | At most one scattering event in water before the cheaper medium | `rendering/pathtracing/medium_max_scatter_events` (-1 is off, restart) |
 | Water no pixel sees | `rendering/transparency/cull_hidden_refraction` |
 | Cluster tests by batch | `rendering/gpu_driven/cluster_culling_batched` |

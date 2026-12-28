@@ -4153,7 +4153,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/hair", true);
 	GLOBAL_DEF("rendering/pathtracing/caustics", true);
 	GLOBAL_DEF("rendering/pathtracing/caustics_by_need", true);
-	GLOBAL_DEF("rendering/pathtracing/caustics_lookup_by_tile", true);
+	GLOBAL_DEF("rendering/pathtracing/caustics_lookup_by_tile", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/caustics_own_pass", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_probe_light_path", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_free_flight_first", true);
