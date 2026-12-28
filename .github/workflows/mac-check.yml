@@ -13,6 +13,10 @@ jobs:
       contents: read
     runs-on: macos-26-intel
     timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [a, b]
     env:
       SCONS_CACHE: ${{ github.workspace }}/.scons_cache/
     steps:
@@ -29,18 +33,12 @@ jobs:
       - uses: ./.github/actions/godot-deps
       - name: Build
         run: scons platform=macos arch=x86_64 target=editor optimize=speed lto=none debug_symbols=no accesskit=no use_volk=yes cache_path="$SCONS_CACHE" cache_limit=7
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: always()
-        continue-on-error: true
-        with:
-          path: ${{ env.SCONS_CACHE }}
-          key: mac-check-volk|${{ github.sha }}
       - name: Check
         timeout-minutes: 35
-        run: .github/mac-check/versions.sh bin/godot.macos.editor.x86_64 out
+        run: .github/mac-check/cold.sh bin/godot.macos.editor.x86_64 out ${{ matrix.name }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: mac-volk
+          name: mac-cold_${{ matrix.name }}
           path: out
           retention-days: 14
