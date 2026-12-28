@@ -1504,7 +1504,7 @@ void main() {
 		uint record_fade = sc_multimesh() ? record_fade_interp : 0u;
 		if (record_fade != 0u) {
 			float share = float(record_fade & 0x7Fu) / 127.0;
-			float threshold = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+			float threshold = fract(52.9829189 * fract(dot(dither_pixel(gl_FragCoord.xy, scene_data_block.data.dither_origin), vec2(0.06711056, 0.00583715))));
 			if (((record_fade & 0x80u) != 0u) ? (threshold >= share) : (threshold < share)) {
 				discard;
 			}

@@ -14,10 +14,12 @@ const CASES := ["shrink", "grow", "empty", "unset", "rebake", "reload", "duplica
 		"cards_scaled", "cards_big_node", "cards_fewer", "cards_visible", "cards_move", "cards_off", "cards_back_on", "cards_reload",
 		"cards_override", "cards_few", "cards_faded", "cards_appear", "cards_refused", "cards_lod_bias",
 		"cards_material", "cards_lamp_map", "cards_rebaked",
-		"between", "between_steps", "between_jump", "between_shown", "between_off", "between_bounds", "between_motion", "between_cards", "between_cards_steps"]
+		"between", "between_steps", "between_jump", "between_shown", "between_off", "between_bounds", "between_motion", "between_cards", "between_cards_steps",
+		"shadow_moving", "shadow_kept"]
 const AGAINST_SKELETONS := ["held", "pingpong", "backward", "omni", "spot", "eight_weights"]
 # Far figures as cards (docs/ideas/crowd-impostors.md) against the mesh itself: not alike to the pixel, but as bright.
 const AGAINST_MESH := ["cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho", "cards_scaled", "cards_big_node", "cards_lamp_map"]
+const SAME_SHADOWS := ["shadow_kept"] # The same dots of a cross-fade: stricter.
 const T := 0.4
 
 var trail_mesh: ArrayMesh
@@ -73,7 +75,7 @@ func _ready() -> void:
 			world.queue_free()
 			await _frames(3)
 		var p := _psnr(pictures[0], pictures[1])
-		var ok := p >= (24.0 if c in AGAINST_MESH else (38.0 if c in AGAINST_SKELETONS else 45.0))
+		var ok := p >= (24.0 if c in AGAINST_MESH else (38.0 if c in AGAINST_SKELETONS else (75.0 if c in SAME_SHADOWS else 45.0)))
 		var more := ""
 		if c.contains("cards"):
 			ok = ok and cards_from[0] > 0.0 and (cards_from[1] > 0.0) == (not c in AGAINST_MESH)
@@ -738,8 +740,40 @@ func _case_cards_faded(reference: bool) -> void:
 			if (mi.global_transform * crowd.get_animated_instance_transform(i)).origin.distance_to(at) > 18.0:
 				crowd.set_animated_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ZERO), Vector3()))
 
-# Placements between two steps, which the GPU blends, against the same worked out here.
+# A crowd that moves (a new one counts as moving) keeps the shadow of every figure, culled one by one as drawn whole.
+func _case_shadow_moving(reference: bool) -> void:
+	const SETTING := "rendering/gpu_driven/multimesh_culling"
+	var before: bool = ProjectSettings.get_setting(SETTING)
+	ProjectSettings.set_setting(SETTING, before and not reference)
+	_far_crowd(false).lod_bias = 1000.0 # Drawn whole, all would take one level of detail.
+	early = await _picture(8)
+	ProjectSettings.set_setting(SETTING, before)
 
+# Its shadow stays as it is when the crowd has stood still and goes into the sun's kept layer: figures between mesh and
+# card keep the same dots. The reference is told a placement, the one it has, every frame: it counts as moving.
+func _case_shadow_kept(reference: bool) -> void:
+	_far_crowd(true, 400)
+	var cam := Camera3D.new() # Low, so that figures between the two stand in the later cascades.
+	cam.position = Vector3(0, 2, 2)
+	cam.rotation_degrees = Vector3(-6, 0, 0)
+	world.add_child(cam)
+	cam.current = true
+	# A kept layer picks mesh or card from where the camera last was 2 m away (SHADOW_RECORD_EYE_STEP): make that here.
+	cam.position.z = 12.0
+	await _frames(3)
+	cam.position.z = 2.0
+	for i in 120:
+		if reference:
+			crowd.set_animated_instance_transform(0, crowd.get_animated_instance_transform(0))
+		await _frames(1)
+	early = await _picture(0)
+
+func _picture(after: int) -> Image:
+	await _frames(after)
+	await RenderingServer.frame_post_draw
+	return get_viewport().get_texture().get_image()
+
+# Placements between two steps, which the GPU blends, against the same worked out here.
 func _step_placement(i: int, step: float, grows := 0.25) -> Transform3D:
 	# A step: 0.4 m aside, 80 degrees around, a quarter larger. In between, each axis goes straight from one end to the
 	# other but for its length: the angle doesn't go evenly.
