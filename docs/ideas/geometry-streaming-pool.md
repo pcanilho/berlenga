@@ -650,6 +650,12 @@ detail, which VRAM / 24 holds below the 85% mark.
 
 Not timed on a 4090 yet. Copies wholly hidden still go through the traversal; only their clusters are rejected.
 
+What is left to draw is counted too (28 Dec): `page_ktris_drawn`, the thousands of triangles of the pieces the colour pass
+drew, and `page_clusters_small`, those of the pieces under 16 pixels across. A piece's circle is the measure, so it is a little
+generous. In the landscape bench, its valley floor cut down for the cloud (stones within 150 m, 960x540, a quarter of the
+pages still on their way): 9,297 pieces drawn of 15,523, 1.09 million triangles, 3,474 pieces under 16 pixels. Slot 15's
+floor drew 308,604 pieces of 366,904 on 2.07 million pixels; at the same 118 triangles each that is about 36 million.
+
 ## Displaced surfaces and the error budget (23 Dec)
 
 Two faults seen on lavapipe in the rocks scene with raster pages on, both general:

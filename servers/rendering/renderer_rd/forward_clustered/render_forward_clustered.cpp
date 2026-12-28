@@ -4562,6 +4562,8 @@ void RenderForwardClustered::_mesh_hiz_counts_read(const Vector<uint8_t> &p_data
 	perf_feature_set(PERF_PAGE_CLUSTERS_HELD_BACK, held_back);
 	perf_feature_set(PERF_PAGE_CLUSTERS_TESTED, records[slots * 4 + 0]);
 	perf_feature_set(PERF_PAGE_CLUSTERS_HIDDEN, records[slots * 4 + 1]);
+	perf_feature_set(PERF_PAGE_KTRIS_DRAWN, records[slots * 4 + 2] / 1000);
+	perf_feature_set(PERF_PAGE_CLUSTERS_SMALL, records[slots * 4 + 3]);
 }
 
 void RenderForwardClustered::_mm_cull_prepass_read(const Vector<uint8_t> &p_data) {
@@ -8115,6 +8117,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			perf_feature_set(PERF_PAGE_CLUSTERS_HELD_BACK, 0);
 			perf_feature_set(PERF_PAGE_CLUSTERS_TESTED, 0);
 			perf_feature_set(PERF_PAGE_CLUSTERS_HIDDEN, 0);
+			perf_feature_set(PERF_PAGE_CLUSTERS_SMALL, 0);
+			perf_feature_set(PERF_PAGE_KTRIS_DRAWN, 0);
 		} else if (perf_feature_take_readback(PERF_READBACK_PAGE_CLUSTERS)) {
 			mesh_hiz.count_pages = true;
 			// Without last frame's pyramid the prepass ran in one phase and left an older frame's records.
