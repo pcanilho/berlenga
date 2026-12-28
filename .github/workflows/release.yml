@@ -119,6 +119,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   windows:
+    if: false
     permissions:
       contents: read
     needs: check
@@ -444,7 +445,7 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: ${{ !inputs.windows_editor_only }}
+    if: false
     name: linux (${{ matrix.arch }}${{ matrix.precision == 'double' && ', double' || '' }})
     strategy:
       fail-fast: false
@@ -545,7 +546,7 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: ${{ !inputs.windows_editor_only }}
+    if: false
     name: template (${{ matrix.b.platform }} ${{ matrix.b.arch }} ${{ matrix.b.target }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -648,7 +649,7 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: (!inputs.build_only || inputs.platform_templates)
+    if: false
     name: template (web ${{ matrix.target }}${{ matrix.v.threads == 'no' && ' nothreads' || '' }}${{ matrix.v.dlink == 'yes' && ' dlink' || '' }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -774,7 +775,7 @@ jobs:
     permissions:
       contents: read
     needs: [check, phone-sdk]
-    if: (!inputs.build_only || inputs.platform_templates)
+    if: false
     name: template (android ${{ matrix.target }}${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -851,7 +852,7 @@ jobs:
     permissions:
       contents: read
     needs: [check, android-libs]
-    if: always() && needs.check.result == 'success' && (!inputs.build_only || inputs.platform_templates)
+    if: false
     name: template (android pack${{ matrix.precision == 'double' && ' double' || '' }})
     strategy:
       fail-fast: false
@@ -938,7 +939,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["macos", "ios"]') }}
+        platform: ${{ fromJSON(inputs.apple_check && '["ios"]' || '["ios"]') }}
     # Single precision only: hosted macOS runners are scarce for this repository.
     # Intel Macs, for the reason given in the macos job.
     runs-on: ${{ needs.check.outputs.mac_runner == 'self-hosted' && fromJSON('["self-hosted", "macOS"]') || 'macos-26-intel' }}
@@ -1073,7 +1074,7 @@ jobs:
     # build is there, because a published release can't be added to; re-run the failed jobs to
     # finish it. A failed double build holds it the same way for two attempts; the third
     # publishes without its downloads.
-    if: always() && needs.check.outputs.version != '' && needs.windows.result == 'success'
+    if: false
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
