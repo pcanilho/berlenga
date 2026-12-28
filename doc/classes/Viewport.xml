@@ -916,7 +916,7 @@
 			Variable Rate Shading is disabled.
 		</constant>
 		<constant name="VRS_TEXTURE" value="1" enum="VRSMode">
-			Variable Rate Shading uses a texture. Note, for stereoscopic use a texture atlas with a texture for each view.
+			Variable Rate Shading uses a texture. Note, for stereoscopic use a texture atlas with a texture for each view. On devices without shading rates the texture is ignored and every pixel is shaded. This includes devices that only offer a density map for subsampled images, such as Mali-G68.
 		</constant>
 		<constant name="VRS_XR" value="2" enum="VRSMode">
 			Variable Rate Shading's texture is supplied by the primary [XRInterface].
