@@ -253,6 +253,10 @@ def column(head, names):
 	return -1
 
 
+def sums(head, names):
+	return next((i for name in names for i, title in enumerate(head) if title.endswith(name + ".sum")), -1)
+
+
 def wait_columns(head):
 	"""{reason: column} of every "warps_issue_stalled_<reason>": together they are where a resident thread's time goes."""
 	found = {}
@@ -279,9 +283,13 @@ def table(root):
 			print("WARNING: %d timed ranges, %d metric rows: matched by order, do not trust the lower rows" % (len(events), len(metrics)))
 		columns = {k: column(head, v) for k, v in {**UNITS, **STATE}.items()}
 		reasons = wait_columns(head)
+		ran, written = sums(head, ["sm__inst_executed_realtime", "smsp__inst_executed"]), [sums(head, ["prop__prop2crop_pixels_realtime"]), sums(head, ["prop__prop2zrop_pixels_op_passed_realtime"])]
 		passes = []
 		for event, metric in zip(events, metrics):
 			value = {k: number(metric[c]) if 0 <= c < len(metric) else 0.0 for k, c in columns.items()}
+			# Of every stage, for each 32 pixels written: colour, or depth in a pass without colour.
+			pixels = max(number(metric[c]) if 0 <= c < len(metric) else 0.0 for c in written)
+			value["ran"] = "%.0f" % (number(metric[ran]) * 32 / pixels) if pixels >= 10000 and 0 <= ran < len(metric) else "-"
 			value["waits"] = {k: number(metric[c]) for k, c in reasons.items() if c < len(metric)}
 			passes.append((number(event[1]), event[0].strip(), value))
 		passes.sort(key=lambda p: -p[0])
@@ -289,7 +297,7 @@ def table(root):
 		for ms, name, v in passes[:16]:
 			top = sorted(((v[u], u) for u in UNITS), reverse=True)[:3]
 			print("%8.2f  %-56s %s%s" % (ms, name[:56], ", ".join("%s %.0f" % (u, x) for x, u in top), ", waits for other passes %.0f" % v["wfi"] if v["wfi"] >= 30 else ""))
-		print("%8s  %-56s %s" % ("ms", "threads of the slowest shader passes", "seats filled of 48 | share of their time waiting for: %s | lanes | registers | ray units | code in L2" % ", ".join(WAITS)))
+		print("%8s  %-56s %s" % ("ms", "threads of the slowest shader passes", "seats filled of 48 (vertex + pixel + compute) | share of their time waiting for: %s | lanes | registers | ray units | code in L2 | instructions a pixel group" % ", ".join(WAITS)))
 		for ms, name, v in passes[:40]:
 			active = v["vtg"] + v["ps"] + v["cs"]
 			known = sum(v["waits"].values())
@@ -298,7 +306,8 @@ def table(root):
 			# Multi-pass captures leave out the ray waits and the running threads, so shares of theirs would be too high.
 			waits = ", ".join("%s %.0f" % (k, 100 * sum(v["waits"].get(n, 0.0) for n in names) / known) for k, names in WAITS.items()) if "selected" in reasons else "see --kind shaders"
 			registers = "%.0f" % max(v["reg3d"], v["regcs"]) if columns["reg3d"] >= 0 or columns["regcs"] >= 0 else "?"
-			print("%8.2f  %-56s %4.1f | %s | %.0f | %s | %.0f | %.0f" % (ms, name[:56], active * 0.48, waits, v["lanes"], registers, v["rt"], v["code_l2"]))
+			print("%8.2f  %-56s %4.1f (%.1f + %.1f + %.1f) | %s | %.0f | %s | %.0f | %.0f | %s" % (ms, name[:56], active * 0.48, v["vtg"] * 0.48, v["ps"] * 0.48, v["cs"] * 0.48, waits,
+					v["lanes"], registers, v["rt"], v["code_l2"], v["ran"]))
 	print("\n%d exports" % found)
 	return found
 

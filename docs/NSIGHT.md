@@ -61,7 +61,7 @@ only against stand-ins for `ngfx` and the editor, and its tables on the real exp
 | Column | Means |
 | --- | --- |
 | busiest units | Share of each unit's peak. SM is the shader cores, L1TEX and L2 the caches, VRAM the memory, CROP and ZROP colour and depth writes |
-| seats filled of 48 | Thread groups (NVIDIA: warps) living on a shader core at once. An Ada core has room for 48 |
+| seats filled of 48 | Thread groups (NVIDIA: warps) living on a shader core at once. An Ada core has room for 48. In brackets: vertex, pixel and compute threads |
 | waiting for: code | "No instruction": the next piece of the shader is not in the instruction cache |
 | rays, memory | "Long scoreboard": an answer from the ray units, or from a texture or buffer |
 | maths, fixed, barrier | The arithmetic units are full; a short fixed delay; a compute group waits for its other threads |
@@ -70,6 +70,7 @@ only against stand-ins for `ngfx` and the editor, and its tables on the real exp
 | registers | Share of the register file in use, only in `units` and `draws` |
 | ray units | Share of the time the ray tracing cores are busy |
 | code in L2 | Share of the L2 cache's peak that goes to fetching shader code and constants |
+| instructions a pixel group | Instructions run for each 32 pixels written, the vertex work included. Pixels are colour writes, or depth writes in a pass without colour. "-" for fewer than 10,000 pixels |
 
 A share in the waits is a share of the resident threads' time, not of the pass. Halving a wait of 70% does not promise 35% of the milliseconds.
 
@@ -80,12 +81,14 @@ First the busiest unit. NVIDIA's rule: [above 80% the pass is efficient, so give
 | Pattern | Reading | Try | Known here |
 | --- | --- | --- | --- |
 | One unit above 80% | That unit is the limit | Less work for it: fewer pixels, smaller formats, fewer texture reads | Only small passes, such as depth reconstruction on L1TEX (0.1 ms) |
-| `code` is the largest wait, `code in L2` near 33 | The threads need more different code than the instruction cache holds | **Run less code**: fewer hits shaded, fewer light rays, rare work in a pass of its own. Not: make the shader smaller | 13 to 18% less code gave 0.5 ms or less. Lighting half of the bounces gave 3.7 of 45 ms |
+| `code` is the largest wait, `code in L2` near 33 | The threads need more different code than the instruction cache holds | **Run less code**: fewer hits shaded, fewer light rays, rare work in a pass of its own. In the path tracer, making the shader smaller does not do it; for raster that is not tested yet | Path tracer: 13 to 18% less code gave 0.5 ms or less. Lighting half of the bounces gave 3.7 of 45 ms |
 | `rays` is the largest wait, ray units busy | Traversal is the cost | Fewer or shorter rays, simpler geometry, opacity micromaps | Not seen yet: 19% at most, in the meadow |
 | `memory` is the largest wait | Texture or buffer latency | Lower mip levels, fewer dependent reads, reads grouped together. [NVIDIA's example](https://developer.nvidia.com/blog/optimizing-vk-vkr-and-dx12-dxr-applications-using-nsight-graphics-gpu-trace-advanced-mode-metrics/): mip levels in hit shaders, 5.18 to 4.64 ms | Vertex capture for the path tracer: 15 to 41% |
 | Registers near 100%, few seats filled | No room for more threads, so every wait hurts | Less live state across trace calls. [Indiana Jones](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/): 222 to 84 bytes, 15% off the trace | Path tracer: 97% full, 15 of 48 seats |
 | Few seats filled, registers with room | Threads are not started fast enough, or the pass is small | Look at the geometry in front of the pixels, thread group size, passes that wait for each other | Raster ground: 6 of 48 seats, 64% of the registers |
 | `lanes` near 50 | Neighbours take different branches or materials | Sorting (SER), one material path for more surfaces | Path tracer 45 to 58 |
+| A depth-only pass runs about as many instructions a pixel group as its colour twin | The compiler kept colour code whose result nobody uses | Leave that code out of the depth variant | The water's second refraction layer: 25,800 against 28,500, and 0.73 ms against 0.87. The cure is not timed yet |
+| Many vertex seats, hardly any pixel seats | The vertices are the cost, not the pixels | Fewer or simpler vertices: levels of detail, culling | Raster depth pre-pass: 8.3 against 0.1 |
 | `waits for other passes` beside a pass | Barriers drain the card around it | Merge or move the pass, async compute | Small passes only |
 
 On "no instruction" NVIDIA adds two cautions. It is [harmless when the shader cores are near their peak, and otherwise more resident
@@ -125,6 +128,7 @@ The other views the same day:
 - **"Unattributed" threads.** In set 2, compute and pixel threads are counted by shader, but every ray tracing thread is "unattributed". The waits still hold for the pass as a whole; which hit shader waits is not in the exports.
 - **Percent or number.** Most columns come twice, as a number per core and as a share of the peak. 9.5% of 48 seats is under 5 threads, not 9.5.
 - **Shares from multi-pass captures** leave out the ray waits and the threads that ran, so all others look larger. The script prints waits for `shaders` captures only.
+- **Counts that mislead.** Indirect draws count as 0 in `fe__draw_count`. 33 columns of a `units` export come twice, the second copy with other values; the script takes the first.
 - **"Timestamp overflow. Trace may be missing some data"** in the output: the frame had more than 100,000 timestamps (`draws` in the valley, the meadow). Treat its smallest passes as incomplete.
 - **Too early.** `--start-after-frames` counts loading frames as well. A capture of the loading screen looks like a valid one.
 - **One frame.** The path tracer rebuilds plants on some frames only. A pass that is missing or doubled may be that frame's luck.
