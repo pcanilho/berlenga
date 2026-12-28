@@ -6,10 +6,8 @@ extends Node
 const HARBOUR := "res://main.tscn"
 const TITLE := "Berlenga Mobile Demo: Harbour"
 
-var _scene: PackedScene
 var _world: Node3D
 var _busy := false
-var _checking := false
 
 @onready var _benchmark: Benchmark = $Benchmark
 @onready var _open: Button = $UI/Open
@@ -40,15 +38,17 @@ func _ready() -> void:
 	if phone.verdict != PhoneCheck.Verdict.GOOD:
 		_curtain_up("This phone is below what the demo needs", phone.reason, false)
 		if phone.verdict == PhoneCheck.Verdict.CANNOT_RUN:
+			get_tree().release_boot_splash()
 			return
 		_go.text = "Try anyway"
 		_go.show()
+		get_tree().release_boot_splash()
 		if not _automatic():
 			await _go.pressed
 		_go.hide()
 
 	await _load()
-	if _scene == null:
+	if _world == null:
 		return
 	await _rehearse()
 	if _automatic():
@@ -66,13 +66,17 @@ func run_benchmark() -> void:
 	_results.hide()
 	_open.hide()
 	_benchmark.cancelled = false
-	_curtain_up("Benchmark", "One lap of the harbour, a minute or two. Leave the phone alone until the results show.", false)
-	await _fresh_world()
-	await _benchmark.settle(_world)
-	_curtain.hide()
-	_on_progress(0.0)
+	_run_progress.text = "Benchmark, one lap: back to the berth"
 	_run.show()
-	await _benchmark.run(_world)
+	_world.process_mode = Node.PROCESS_MODE_INHERIT
+	_world.get_node("UI").show()
+	await _world.start_over()
+	await _benchmark.settle(_world)
+	if not _benchmark.cancelled:
+		_on_progress(0.0)
+		await _benchmark.run(_world)
+	if _times_upscaling() and not _benchmark.cancelled:
+		await _time_upscaling()
 	_run.hide()
 	_busy = false
 	if _benchmark.cancelled:
@@ -80,25 +84,47 @@ func run_benchmark() -> void:
 		return
 	_world.process_mode = Node.PROCESS_MODE_DISABLED
 	_world.get_node("UI").hide()
-	if _checks_picture():
-		await _check_picture()
 	_results.show_result(_benchmark.result)
 
 
-## Everything that is done once, before the ship sets off: every stop is shown behind the curtain until its shaders are
-## compiled, so neither the free trip nor the benchmark has to wait for them on the way.
+## Test builds have the feature `picture_checks` in their export preset; `-- --picture-checks` asks for it too.
+func _times_upscaling() -> bool:
+	return OS.has_feature("picture_checks") or "--picture-checks" in OS.get_cmdline_user_args()
+
+
+## A copy of docs/bench/mobile_upscaling, for as long as test builds measure it on phones.
+func _time_upscaling() -> void:
+	_run_progress.text = "Benchmark: the lap is done, timing the upscalers"
+	var upscaling: Node = load("res://app/upscaling/times.gd").new()
+	add_child(upscaling)
+	_world.hide()
+	await upscaling.run()
+	_benchmark.result.notes = upscaling.to_text()
+	_benchmark.result.save()
+	upscaling.queue_free()
+	_world.show()
+
+
+## Everything that is done once, before the ship sets off: every stop is shown until all it needs is compiled, and the
+## sea until its shader is the one it keeps. The visits wear the breakable stops, so those are made again.
 func _rehearse() -> void:
-	_curtain_up(TITLE, "Preparing every stop, so the trip runs without a pause", true)
-	await _fresh_world()
 	await _benchmark.warm_up(_world)
-
-
-## Free play, in a new harbour: the benchmark has taken the helm of the old one.
-func _sail() -> void:
-	_results.hide()
-	_curtain_up(TITLE, "Casting off", false)
-	await _fresh_world()
+	_prepare(0.95, "Casting off")
+	await _world.start_over()
+	await _benchmark.settle(_world, true)
+	_benchmark.give_back()
 	_curtain.hide()
+	get_tree().set_boot_splash_progress(1.0, "Casting off")
+	while get_tree().is_boot_splash_visible():
+		await get_tree().process_frame
+
+
+## Free play, from wherever the ship is.
+func _sail() -> void:
+	_benchmark.give_back()
+	_results.hide()
+	_world.process_mode = Node.PROCESS_MODE_INHERIT
+	_world.get_node("UI").show()
 	_open.show()
 
 
@@ -107,31 +133,36 @@ func _load() -> void:
 	ResourceLoader.load_threaded_request(HARBOUR)
 	var progress := []
 	while ResourceLoader.load_threaded_get_status(HARBOUR, progress) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
-		_bar.value = progress[0]
+		_prepare(progress[0] * 0.3, "Loading the harbour")
 		await get_tree().process_frame
-	_scene = ResourceLoader.load_threaded_get(HARBOUR)
-	if _scene == null:
+	var scene: PackedScene = ResourceLoader.load_threaded_get(HARBOUR)
+	if scene == null:
+		get_tree().release_boot_splash()
 		_curtain_up("The harbour could not be loaded", "Please install the app again.", false)
-
-
-## A new harbour with every stop whole and the ship at its berth.
-func _fresh_world() -> void:
-	if _world:
-		_world.queue_free()
-		await _world.tree_exited
-	# Lets the curtain reach the screen first: making the harbour holds the frame.
+		return
+	_prepare(0.3, "Building every stop")
+	# Lets the words reach the screen first: making the harbour holds the frame.
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_world = _scene.instantiate()
+	_world = scene.instantiate()
 	$World.add_child(_world)
 	for tick in Stop.SET_UP_TICKS + 5:
 		await get_tree().physics_frame
-	await get_tree().process_frame
+
+
+## The engine's own loading screen shows it, so there is one from the start to the open sea. The curtain is behind that,
+## for a run without it.
+func _prepare(share: float, message: String) -> void:
+	_bar.value = share
+	_message.text = message
+	get_tree().set_boot_splash_progress(minf(share, 0.99), message)
 
 
 func _on_progress(share: float) -> void:
-	_bar.value = share
-	_run_progress.text = "Benchmark, one lap: %d%%" % roundi(share * 100.0)
+	if _busy:
+		_run_progress.text = "Benchmark, one lap: %d%%" % roundi(share * 100.0)
+	else:
+		_prepare(lerpf(0.35, 0.95, share), "Preparing every stop")
 
 
 func _curtain_up(title: String, message: String, bar: bool) -> void:
@@ -146,8 +177,6 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED and _busy:
 		# Time spent in the background would count as slow frames.
 		_benchmark.cancel()
-	elif what == NOTIFICATION_APPLICATION_PAUSED and _checking:
-		_benchmark.result.notes += "\nThe app was in the background during the checks: don't count their times.\n"
 
 
 ## Keeps the text clear of the camera cut-out and the round corners.
@@ -166,34 +195,6 @@ func _fit_safe_area() -> void:
 
 func _automatic() -> bool:
 	return "--benchmark" in OS.get_cmdline_user_args()
-
-
-## Test builds have the feature `picture_checks` in their export preset; `-- --picture-checks` asks for them too.
-func _checks_picture() -> bool:
-	return OS.has_feature("picture_checks") or "--picture-checks" in OS.get_cmdline_user_args()
-
-
-func _check_picture() -> void:
-	_checking = true
-	_curtain_up("Benchmark", "Checking the picture", false)
-	var check := SSAOCheck.new()
-	add_child(check)
-	await check.run()
-	_benchmark.result.notes += check.to_text()
-	_benchmark.result.save()
-	check.queue_free()
-	_message.text = "Checking the upscaling"
-	# A copy of docs/bench/mobile_upscaling, for as long as test builds measure it on phones.
-	var upscaling: Node = load("res://app/upscaling/times.gd").new()
-	add_child(upscaling)
-	_world.hide()
-	await upscaling.run()
-	_benchmark.result.notes += upscaling.to_text()
-	_benchmark.result.save()
-	upscaling.queue_free()
-	_world.show()
-	_checking = false
-	_curtain.hide()
 
 
 func _copy_results() -> void:
