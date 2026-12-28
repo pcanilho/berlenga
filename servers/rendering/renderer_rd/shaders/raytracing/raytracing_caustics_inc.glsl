@@ -21,7 +21,7 @@
 // blended into the next one out over the finer one's border.
 //
 // Each cascade is three slots: the frame adds to one, reads the one the last frame wrote, and clears
-// the one it read last frame (each pixel's thread clears its share), so no separate pass runs.
+// the one it read last frame (each pixel's thread clears its share).
 // After all the slots, a header per slot: the distance the camera looked to when it was written,
 // and the squares' centre it used.
 
@@ -47,7 +47,13 @@
 #define RT_CAUSTICS_TILE_SLOT_UINTS (RT_CAUSTICS_CASCADES * RT_CAUSTICS_TILES * RT_CAUSTICS_TILES)
 #define RT_CAUSTICS_TILE_BASE (RT_CAUSTICS_LAMP_HEADER + 3u * RT_CAUSTICS_LAMPS * 4u)
 #define RT_CAUSTICS_TILE_HOLD 16u // frames a tile stays wet after its last photon in water: one round of the probes
-#define RT_CAUSTICS_UINTS (RT_CAUSTICS_TILE_BASE + 3u * RT_CAUSTICS_TILE_SLOT_UINTS) // must match RT_CAUSTICS_UINTS (render_raytracing.h)
+// Which parts of each cascade's map hold photons (rendering/pathtracing/caustics_lookup_by_tile, below): a bit a tile,
+// three slots as the maps.
+#define RT_CAUSTICS_LIT_TILES 64u // across a square, must match RT_CAUSTICS_LIT_TILES (render_raytracing.h)
+#define RT_CAUSTICS_LIT_UINTS (RT_CAUSTICS_LIT_TILES * RT_CAUSTICS_LIT_TILES / 32u) // a cascade
+#define RT_CAUSTICS_LIT_SLOT_UINTS (RT_CAUSTICS_CASCADES * RT_CAUSTICS_LIT_UINTS)
+#define RT_CAUSTICS_LIT_BASE (RT_CAUSTICS_TILE_BASE + 3u * RT_CAUSTICS_TILE_SLOT_UINTS)
+#define RT_CAUSTICS_UINTS (RT_CAUSTICS_LIT_BASE + 3u * RT_CAUSTICS_LIT_SLOT_UINTS) // must match RT_CAUSTICS_UINTS (render_raytracing.h)
 #define RT_CAUSTICS_WEIGHT 64.0 // fixed-point steps of one photon
 #define RT_CAUSTICS_DEPTH_SCALE 100.0 // depth sum steps per metre
 #define RT_CAUSTICS_DEPTH_BIAS 50000.0 // depths are stored from -500 m to 500 m around the area's centre
@@ -90,7 +96,8 @@ layout(set = 0, binding = RT_CAUSTICS_BINDING, std430) RT_TABLE_COHERENT buffer 
 rt_caustics;
 
 // RT_PARAM_CAUSTICS_STATE: 0 off, else 1 + the slot written this frame + 4 when last frame's is valid
-// + 8 times (the cascades in use - 1) + 32 with the column map (light shafts) + 64 with photons by need.
+// + 8 times (the cascades in use - 1) + 32 with the column map (light shafts) + 64 with photons by need
+// + 128 with lookups by tile.
 bool rt_caustics_enabled() {
 	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_MEDIA)) {
 		return false;
@@ -122,6 +129,18 @@ bool rt_caustics_volume_enabled() {
 // under them keeps the plain sun, which is what the ratio of 1 from dry photons gave it.
 bool rt_caustics_by_need() {
 	return ((uint(get_rt_param(RT_PARAM_CAUSTICS_STATE)) - 1u) & 64u) != 0u;
+}
+
+// Lookups by tile (rendering/pathtracing/caustics_lookup_by_tile): most hits lie where no photon landed, and found that
+// out from twelve values of each cascade's map. A straight photon marks the tiles from which a lookup would read it, so
+// one bit says that a texel's four neighbours are empty.
+bool rt_caustics_by_tile() {
+	return ((uint(get_rt_param(RT_PARAM_CAUSTICS_STATE)) - 1u) & 128u) != 0u;
+}
+
+uint rt_caustics_lit_index(uint p_cascade, uint p_slot, uvec2 p_tile) {
+	return RT_CAUSTICS_LIT_BASE + p_slot * RT_CAUSTICS_LIT_SLOT_UINTS + p_cascade * RT_CAUSTICS_LIT_UINTS +
+			((p_tile.y * RT_CAUSTICS_LIT_TILES + p_tile.x) >> 5u);
 }
 
 // Where slot p_slot of cascade p_cascade starts.
@@ -221,12 +240,34 @@ float rt_caustics_depth(CausticsFrame f, vec3 p) {
 	return clamp((dot(p, f.L) - f.ref_depth) * RT_CAUSTICS_DEPTH_SCALE + RT_CAUSTICS_DEPTH_BIAS, 0.0, 2.0 * RT_CAUSTICS_DEPTH_BIAS);
 }
 
+// Marks the tiles of the texels a lookup may have at its lower corner when it reads one of the four that a photon with
+// lower corner p_i0 is added to: p_i0 - 1 to p_i0 + 1. A tile is wider than that, so the ends' tiles are all of them.
+void rt_caustics_mark_lit(CausticsFrame f, uint p_slot, ivec2 p_i0) {
+	uint shift = uint(findMSB(f.res / RT_CAUSTICS_LIT_TILES));
+	uvec2 lo = uvec2(clamp(p_i0 - 1, ivec2(0), ivec2(f.res - 1u))) >> shift;
+	uvec2 hi = uvec2(clamp(p_i0 + 1, ivec2(0), ivec2(f.res - 1u))) >> shift;
+	for (uint y = lo.y; y <= hi.y; y++) {
+		for (uint x = lo.x; x <= hi.x; x++) {
+			uint idx = rt_caustics_lit_index(f.cascade, p_slot, uvec2(x, y));
+			uint bit = 1u << (x & 31u);
+			// Read first: nearly every photon finds its tile marked, and an atomic on the same word from all of them queues.
+			if ((rt_caustics.data[idx] & bit) == 0u) {
+				atomicOr(rt_caustics.data[idx], bit);
+			}
+		}
+	}
+}
+
 // Channel 0: bent photons. Channel 1: straight twins, with their depth sum in channel 2.
 void rt_caustics_deposit(CausticsFrame f, uint p_slot, vec3 p, uint p_channel) {
 	vec2 st = rt_caustics_texel(f, p) - 0.5;
 	ivec2 i0 = ivec2(floor(st));
 	vec2 fr = st - vec2(i0);
 	uint depth = uint(rt_caustics_depth(f, p));
+	// Without a straight photon a lookup finds nothing, whatever the bent ones say.
+	if (p_channel == 1u && all(greaterThanEqual(i0, ivec2(-1))) && all(lessThan(i0, ivec2(f.res)))) {
+		rt_caustics_mark_lit(f, p_slot, i0);
+	}
 	for (int k = 0; k < 4; k++) {
 		ivec2 o = ivec2(k & 1, k >> 1);
 		ivec2 t = i0 + o;
@@ -288,6 +329,14 @@ float rt_caustics_lookup_cascade(vec3 p_center, uint p_cascade, uint p_slot, vec
 		return -1.0;
 	}
 	ivec2 i0 = ivec2(floor(st));
+	rt_leaf_count(RT_LEAF_COUNT_CAUSTICS_LOOKUPS);
+	if (rt_caustics_by_tile()) {
+		uvec2 tile = uvec2(clamp(i0, ivec2(0), ivec2(f.res - 1u))) >> uint(findMSB(f.res / RT_CAUSTICS_LIT_TILES));
+		if ((rt_caustics.data[rt_caustics_lit_index(p_cascade, p_slot, tile)] & (1u << (tile.x & 31u))) == 0u) {
+			rt_leaf_count(RT_LEAF_COUNT_CAUSTICS_BY_TILE);
+			return -1.0;
+		}
+	}
 	vec2 fr = st - vec2(i0);
 	float bent = 0.0;
 	float straight = 0.0;

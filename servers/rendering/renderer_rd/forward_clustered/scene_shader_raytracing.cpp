@@ -1295,8 +1295,14 @@ uint32_t SceneShaderRaytracing::_fit_recorded_variant(uint32_t p_rt_flags) const
 		return UINT32_MAX;
 	}
 	const uint32_t counts_kind = (p_rt_flags >> RT_SAMPLE_MODE_SHIFT) & RT_SAMPLE_MODE_MASK;
-	if ((p_rt_flags & RT_FLAG_PATH_CORE) && (counts_kind == 3 ? !light_grid_wanted() : (int)GLOBAL_GET("rendering/pathtracing/path_core") == 0)) {
-		return UINT32_MAX; // (light_grid_flags(), path_camera_flags().)
+	if (p_rt_flags & RT_FLAG_PATH_CORE) { // (path_camera_flags(), light_grid_flags(), caustics_flags().)
+		bool wanted = (int)GLOBAL_GET("rendering/pathtracing/path_core") != 0;
+		if (counts_kind == 3) {
+			wanted = (p_rt_flags & RT_FLAG_DEPTH_COMPOSITE_ENABLED) ? caustics_pass_wanted(p_rt_flags) : light_grid_wanted();
+		}
+		if (!wanted) {
+			return UINT32_MAX;
+		}
 	}
 	uint32_t flags = (p_rt_flags & ~setup_mask) | setup;
 
@@ -2188,7 +2194,21 @@ bool SceneShaderRaytracing::emissive_pool_enabled() {
 }
 
 uint32_t SceneShaderRaytracing::light_grid_flags(uint32_t p_rt_flags) {
-	return path_camera_flags(p_rt_flags) | (3u << RT_SAMPLE_MODE_SHIFT);
+	return (path_camera_flags(p_rt_flags) | (3u << RT_SAMPLE_MODE_SHIFT)) & ~uint32_t(RT_FLAG_DEPTH_COMPOSITE_ENABLED);
+}
+
+uint32_t SceneShaderRaytracing::caustics_flags(uint32_t p_rt_flags) {
+	return light_grid_flags(p_rt_flags) | RT_FLAG_DEPTH_COMPOSITE_ENABLED;
+}
+
+bool SceneShaderRaytracing::caustics_own_pass() {
+	static const bool own_pass = bool(GLOBAL_GET("rendering/pathtracing/caustics_own_pass"));
+	return own_pass;
+}
+
+bool SceneShaderRaytracing::caustics_pass_wanted(uint32_t p_rt_flags) {
+	return caustics_own_pass() && !(p_rt_flags & (RT_FLAG_SCENE_NO_MEDIA | RT_FLAG_HYBRID_GI)) &&
+			GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/refraction");
 }
 
 bool SceneShaderRaytracing::light_grid_wanted() {
@@ -2320,6 +2340,9 @@ void SceneShaderRaytracing::set_traced_variant(uint32_t p_rt_flags) {
 	}
 	if (light_grid_wanted()) {
 		_count_traced_variant(light_grid_flags(p_rt_flags)); // so does the transparents' light grid's
+	}
+	if (caustics_pass_wanted(p_rt_flags)) {
+		_count_traced_variant(caustics_flags(p_rt_flags)); // and the caustics' photons'
 	}
 }
 
@@ -2990,6 +3013,10 @@ bool SceneShaderRaytracing::_prepare_variant_sources(uint32_t p_rt_flags, Varian
 	static const bool sky_ray_at_end = bool(GLOBAL_GET("rendering/pathtracing/sky_ray_at_end"));
 	if (sky_ray_at_end) {
 		inject_define(sources, "#define RT_SKY_RESOLVE_LATE\n");
+	}
+	// rendering/pathtracing/caustics_own_pass: the photons run in their own variant (caustics_flags()), not in the trace.
+	if (caustics_own_pass()) {
+		inject_define(sources, "#define RT_CAUSTICS_OWN_PASS\n");
 	}
 	// rendering/pathtracing/shadow_call_compact: the shadow callable's data without the inverse transform (112 B).
 	static const bool shadow_call_compact = bool(GLOBAL_GET("rendering/pathtracing/shadow_call_compact"));

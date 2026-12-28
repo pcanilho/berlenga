@@ -39,6 +39,9 @@
 #define RT_LEAF_COUNT_LAYER_SEGMENTS 33u // Path segments that look for blended surfaces.
 #define RT_LEAF_COUNT_LAYER_LEFT_OUT 34u // Those whose walk was left out, as a query found none (blended_layer_probe).
 #define RT_LEAF_COUNT_LAYER_EMPTY 35u // Walks that ran and found none.
+#define RT_LEAF_COUNT_CAUSTICS_LOOKUPS 36u // Caustics maps asked at a point inside their square.
+#define RT_LEAF_COUNT_CAUSTICS_BY_TILE 37u // Those one bit said were empty there (caustics_lookup_by_tile).
+#define RT_LEAF_COUNT_GAS_SEGMENTS 38u // Path segments from ray generation that cross the gas's bounds.
 
 #ifdef RT_LEAF_COUNT
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {

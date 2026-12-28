@@ -154,8 +154,9 @@ public:
 	// The bits of rt_flags the hit stages (closest hit, any hit, intersection) are specialized on: all but the sample
 	// mode, which only the ray generation shader reads (RT_GET_SAMPLE_MODE/COUNT in raytracing_common_inc.glsl). A
 	// sample count change then leaves every hit group as it was, and only the ray generation shader compiles again.
-	// RT_FLAG_PATH_CORE is raygen-only as well: the bounce variant shares the trace variant's hit groups.
-	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~((RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT) | uint32_t(RT_FLAG_PATH_CORE));
+	// RT_FLAG_PATH_CORE is raygen-only as well: the bounce variant shares the trace variant's hit groups. So is
+	// RT_FLAG_DEPTH_COMPOSITE_ENABLED, which tells caustics_flags() from light_grid_flags().
+	constexpr static uint32_t RT_HIT_STAGE_FLAGS_MASK = ~((RT_SAMPLE_MODE_MASK << RT_SAMPLE_MODE_SHIFT) | uint32_t(RT_FLAG_PATH_CORE) | uint32_t(RT_FLAG_DEPTH_COMPOSITE_ENABLED));
 
 	// The reuse passes' variant of a traced variant p_rt_flags (render_forward_clustered_pt.cpp): sample mode cleared,
 	// RT_FLAG_IR_PASSES set.
@@ -171,6 +172,12 @@ public:
 	// The transparents' light grid (rendering/pathtracing/transparent_lighting): its raygen variant, sample mode field 3,
 	// for the passes that refresh it after the trace (RT_PASS_GRID_*), whichever path core traced.
 	static uint32_t light_grid_flags(uint32_t p_rt_flags);
+	// The caustics' photons (rendering/pathtracing/caustics_own_pass): their raygen variant, sample mode field 3 as the
+	// light grid's plus the depth composite's bit, which the hit stages do not read. It runs before the trace.
+	static uint32_t caustics_flags(uint32_t p_rt_flags);
+	static bool caustics_own_pass(); // Read once: the trace's raygen is compiled without the photons then.
+	// Whether a trace of p_rt_flags has photons to send in that variant.
+	static bool caustics_pass_wanted(uint32_t p_rt_flags);
 	// Whether the settings ask for it: on, and the transparents are rasterised (with traced transparency nothing reads it).
 	static bool light_grid_wanted();
 	// The wavefront's shade kernels (scene_raytracing_raygen.glsl #[closest_hit] under RT_STAGE_SHADE): each hit group's
