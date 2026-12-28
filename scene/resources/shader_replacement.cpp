@@ -87,11 +87,13 @@ void ShaderReplacement::_compiled(const Ref<ShaderReplacement> &p_self) {
 		_over();
 		return;
 	}
-	// Cancelled or not: a cancelled one waits here for its compiles.
+	// Cancelled or not: a cancelled one waits here for its compiles, and asks for no pipelines (nothing to replace).
 	RenderingServer *rs = RenderingServer::get_singleton();
 	waiting = items.size();
 	for (const Item &item : items) {
-		if (item.mesh.is_valid()) {
+		if (!pending) {
+			rs->shader_prepare_replacement(item.shader->get_rid(), RID(), callable_mp(this, &ShaderReplacement::_item_ready));
+		} else if (item.mesh.is_valid()) {
 			rs->shader_prepare_for_mesh(item.shader->get_rid(), item.mesh->get_rid(), item.traced, callable_mp(this, &ShaderReplacement::_item_ready));
 		} else {
 			rs->shader_prepare_replacement(item.shader->get_rid(), item.replaced, callable_mp(this, &ShaderReplacement::_item_ready));
