@@ -281,12 +281,13 @@ void RenderingDevice::_replace_dependency(RID p_dependent, RID p_old_dependency,
 /**** SHADER INFRASTRUCTURE ****/
 /*******************************/
 
-Vector<uint8_t> RenderingDevice::shader_compile_spirv_from_source(ShaderStage p_stage, const String &p_source_code, ShaderLanguage p_language, String *r_error, bool p_allow_cache) {
+Vector<uint8_t> RenderingDevice::shader_compile_spirv_from_source(ShaderStage p_stage, const String &p_source_code, ShaderLanguage p_language, String *r_error, bool p_allow_cache, const RenderingShaderContainerFormat *p_target_format) {
 	switch (p_language) {
 #ifdef MODULE_GLSLANG_ENABLED
 		case ShaderLanguage::SHADER_LANGUAGE_GLSL: {
-			ShaderLanguageVersion language_version = driver->get_shader_container_format().get_shader_language_version();
-			ShaderSpirvVersion spirv_version = driver->get_shader_container_format().get_shader_spirv_version();
+			const RenderingShaderContainerFormat &format = p_target_format ? *p_target_format : driver->get_shader_container_format();
+			ShaderLanguageVersion language_version = format.get_shader_language_version();
+			ShaderSpirvVersion spirv_version = format.get_shader_spirv_version();
 			return compile_glslang_shader(p_stage, ShaderIncludeDB::parse_include_files(p_source_code), language_version, spirv_version, r_error);
 		}
 #endif

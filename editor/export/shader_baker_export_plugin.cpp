@@ -70,6 +70,7 @@ bool ShaderBakerExportPlugin::_initialize_container_format(const Ref<EditorExpor
 		if (platform->matches_driver(shader_container_driver)) {
 			shader_container_format = platform->create_shader_container_format(p_platform, p_preset);
 			ERR_FAIL_NULL_V_MSG(shader_container_format, false, "Unable to create shader container format for the export platform.");
+			shader_container_features = platform->get_renderer_features();
 			return true;
 		}
 	}
@@ -135,6 +136,8 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	to_hash.append(GODOT_VERSION_HASH);
 	to_hash.append("[Renderer]");
 	to_hash.append(shader_cache_renderer_name);
+	to_hash.append("[Driver]");
+	to_hash.append(shader_container_driver);
 
 	// The editor's shaders follow the settings of the PC it runs on; the exported ones the target's. A phone has its own
 	// value for the layers of the sky's reflections alone, which every scene shader is compiled for.
@@ -145,11 +148,11 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 		to_hash.append("[" + setting + "]");
 		to_hash.append(value.stringify());
 	}
-	ShaderRD::set_export_settings(target_settings);
+	ShaderRD::set_export_settings(target_settings, shader_container_driver);
 
 	customization_configuration_hash = to_hash.as_string().hash64();
 
-	BitField<RenderingShaderLibrary::FeatureBits> renderer_features = {};
+	BitField<RenderingShaderLibrary::FeatureBits> renderer_features = shader_container_features;
 #ifndef XR_DISABLED
 	bool xr_enabled = GLOBAL_GET("xr/shaders/enabled");
 	renderer_features.set_flag(RenderingShaderLibrary::FEATURE_ADVANCED_BIT);
@@ -480,7 +483,7 @@ void ShaderBakerExportPlugin::_customize_shader_version(ShaderRD *p_shader, RID 
 void ShaderBakerExportPlugin::_process_work_item(WorkItem p_work_item) {
 	if (!tasks_cancelled) {
 		// Only process the item if the tasks haven't been cancelled by the user yet.
-		Vector<RD::ShaderStageSPIRVData> spirv_data = ShaderRD::compile_stages(p_work_item.stage_sources, p_work_item.dynamic_buffers, p_work_item.raster_set_layouts);
+		Vector<RD::ShaderStageSPIRVData> spirv_data = ShaderRD::compile_stages(p_work_item.stage_sources, p_work_item.dynamic_buffers, p_work_item.raster_set_layouts, shader_container_format);
 		if (unlikely(spirv_data.is_empty())) {
 			ERR_PRINT("Unable to retrieve SPIR-V data for shader.");
 		} else {

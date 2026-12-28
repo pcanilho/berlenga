@@ -1,0 +1,72 @@
+# Baking shaders for iPhones and Macs on any computer
+
+The shader baker compiles a project's shaders at export, so a player's device doesn't at its first launch
+([mobile-loading.md](mobile-loading.md)). For Apple's platforms it worked only in a macOS editor. This note is about doing
+it from Linux and Windows (issue 1200).
+
+## What a baked Metal shader is
+
+GLSL becomes SPIR-V, SPIRV-Cross turns that into Metal's language (MSL), and Apple's compiler turns MSL into a `.metallib`.
+Only the last step needs Apple's compiler. A baked shader holds the MSL and, when Xcode's Metal toolchain was there, the
+`.metallib` too. The driver loads either: without a library, the device compiles the MSL, which is also what a macOS
+export without the toolchain gives it.
+
+So a Linux or Windows editor can take away the engine's own compiles (GLSL to MSL, what `shader_variants_compiled`
+counts), not Metal's. How long Metal's takes on a phone has not been measured here.
+
+## What others do (looked up December 2026)
+
+- **Godot** has the baker since [PR 102552](https://github.com/godotengine/godot/pull/102552), for Metal in macOS editors
+  only. [Issue 122014](https://github.com/godotengine/godot/issues/122014) (open): baked shaders carry the editor's driver name
+  as a define, not the target's.
+- **Unreal** compiles for iOS on Windows with Apple's Metal Developer Tools for Windows, which each user downloads with an
+  Apple developer account
+  ([docs](https://dev.epicgames.com/documentation/en-us/unreal-engine/using-the-windows-metal-shader-compiler-for-ios-in-unreal-engine)).
+- **Apple** lists those [tools](https://developer.apple.com/metal/tools/) for Windows and names no Linux version. The
+  [Metal shader converter](https://developer.apple.com/metal/shader-converter) has a Windows version too, but starts from
+  DXIL.
+- **xtool** ([issue 15](https://github.com/ios-linux/xtool/issues/15)) runs Apple's Windows compiler under Wine on Linux; its
+  author says that the tools can't be redistributed.
+- **banane** ([PR 71](https://github.com/pommelabs/banane/pull/71)) writes libraries without Apple's tools, through
+  clang. By its own list it has no argument buffers, no function constants and no textures but `texture2d`: the engine's shaders
+  use all of those.
+
+**Licence.** The [Xcode and Apple SDKs Agreement](https://images.apple.com/legal/sla/docs/xcode.pdf) forbids redistribution
+and use on other makes of computers. It doesn't mention the Windows tools, whose own terms come with the installer and were
+not read. Nothing of Apple's is shipped or called by a Linux or Windows editor.
+
+## Decision
+
+Bake MSL on Linux, Windows and Intel Macs, with no tool to install. A `.metallib` still needs a Mac with Xcode's Metal
+toolchain. Apple's Windows compiler can be added for users who install it, once its terms have been read.
+
+## Design
+
+- Editors without the Metal driver build three parts of it (`metal_baker` in `SConstruct`): the device profiles, the shader
+  container and SPIRV-Cross. `METAL_ENABLED` stays off, since the renderers read it as "the driver is here".
+  `metal_enums.h` has the few Metal constants a container stores, and the engine's own SHA-256 replaces Apple's.
+- **The same cache key as the phone's.** A baked shader is found by a hash of its source and defines, so whatever the
+  editor's GPU decides has to be decided as the phone does:
+  - the driver's name (`RENDER_DRIVER_...`) and the SPIR-V version are the target's;
+  - volumetric fog is baked with atomics on images, which a PC's driver may not have asked for;
+  - half and full precision shaders are baked in pairs, SDF and depth variants too.
+- **Which Metal version.** A `.metallib` must fit the oldest system that the preset allows. Source has no such limit, and
+  iOS 14's Metal would lose argument buffers and atomics on images. So source is baked for iOS 17, macOS 14 and visionOS 2.4,
+  or the preset's minimum if that is newer.
+- **A device that can't use a baked shader compiles it.** The driver said "will be recompiled", but `ShaderRD` gave up on
+  the whole group, and what it draws was missing. It affected exports from a Mac as well: an older GPU or system than the
+  shader was baked for. Now that variant is compiled from its source and saved in the device's own cache.
+
+## Checked (28 Dec, Linux editor, software Vulkan)
+
+No phone was used yet. Each project was exported for iOS with `--export-pack`, then run on Linux by a test build that asks
+for shaders as an iPhone does: same driver name, half precision, atomics on images, the `mobile` settings.
+
+| | Shader stages baked | Unusable | Groups the run asked for | Found |
+| --- | --- | --- | --- | --- |
+| Mobile, `docs/bench/mobile_loading` with its recorded list | 835 | 0 | 70 | 70 |
+| Forward+, a scene with volumetric fog and a fog volume | 421 | 0 | 87 | 87 |
+
+- That run can't use Metal shaders, so it compiled each one from source and drew the scene: the new fallback at work.
+- The Linux export of the same project still compiles 0 variants at launch.
+- Not measured: the time saved on an iPhone, and `shader_variants_compiled` there.

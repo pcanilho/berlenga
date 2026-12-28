@@ -513,6 +513,10 @@ void RenderForwardMobile::enable_features(BitField<FeatureBits> p_feature_bits) 
 	if (p_feature_bits.has_flag(FEATURE_VRS_BIT)) {
 		gi.enable_vrs_shader_group();
 	}
+
+	if (p_feature_bits.has_flag(FEATURE_FOG_ATOMICS_BIT)) {
+		RendererRD::Fog::get_singleton()->enable_atomics_shader_group();
+	}
 }
 
 String RenderForwardMobile::get_name() const {

@@ -278,6 +278,7 @@ void ShaderRD::_initialize_version(Version *p_version) {
 
 	p_version->variants.resize_initialized(variant_defines.size());
 	p_version->variant_data.resize(variant_defines.size());
+	p_version->variant_recompiled.resize_initialized(variant_defines.size());
 	p_version->group_compilation_tasks.resize_initialized(group_enabled.size());
 	p_version->group_loaded_from_cache.resize_initialized(group_enabled.size());
 }
@@ -318,7 +319,7 @@ void ShaderRD::_build_variant_code(StringBuilder &builder, uint32_t p_variant, c
 				for (const KeyValue<StringName, CharString> &E : p_version->code_sections) {
 					builder.append(String("#define ") + String(E.key) + "_CODE_USED\n");
 				}
-				builder.append(String("#define RENDER_DRIVER_") + OS::get_singleton()->get_current_rendering_driver_name().to_upper() + "\n");
+				builder.append(_driver_define(OS::get_singleton()->get_current_rendering_driver_name()));
 				builder.append("#define samplerExternalOES sampler2D\n");
 				builder.append("#define textureExternalOES texture2D\n");
 			} break;
@@ -708,7 +709,12 @@ Vector<String> ShaderRD::get_define_settings() {
 	return settings;
 }
 
-void ShaderRD::set_export_settings(const HashMap<String, Variant> &p_values) {
+String ShaderRD::_driver_define(const String &p_driver) {
+	return "#define RENDER_DRIVER_" + p_driver.to_upper() + "\n";
+}
+
+void ShaderRD::set_export_settings(const HashMap<String, Variant> &p_values, const String &p_driver) {
+	export_driver = p_driver;
 	for (SettingDefine &E : setting_defines) {
 		const Variant *value = p_values.getptr(E.setting);
 		E.export_line = value ? _setting_define_line(E, *value) : E.line;
@@ -740,6 +746,9 @@ Vector<String> ShaderRD::version_build_variant_stage_sources(RID p_version, int 
 	if (p_for_export) {
 		for (String &source : sources) {
 			source = _for_export(source);
+			if (!export_driver.is_empty()) {
+				source = source.replace(_driver_define(OS::get_singleton()->get_current_rendering_driver_name()), _driver_define(export_driver));
+			}
 		}
 	}
 	return sources;
@@ -944,10 +953,15 @@ void ShaderRD::_load_variant_from_cache(uint32_t p_variant, CompileData p_data) 
 		return; // Variant is disabled, return.
 	}
 
-	p_data.version->variants.write[variant] = RD::get_singleton()->shader_create_from_bytecode_with_samplers(p_data.version->variant_data[variant], p_data.version->variants[variant], immutable_samplers);
-	if (p_data.version->variants[variant].is_valid()) {
-		RD::get_singleton()->set_resource_name(p_data.version->variants[variant], name + ":" + itos(variant));
+	const RID shader = RD::get_singleton()->shader_create_from_bytecode_with_samplers(p_data.version->variant_data[variant], p_data.version->variants[variant], immutable_samplers);
+	if (shader.is_null()) {
+		// Baked for newer devices than this one, for example. The placeholder, if any, stays for the compiled shader.
+		p_data.version->variant_recompiled.write[variant] = 1;
+		_compile_variant(p_variant, p_data);
+		return;
 	}
+	p_data.version->variants.write[variant] = shader;
+	RD::get_singleton()->set_resource_name(shader, name + ":" + itos(variant));
 }
 
 bool ShaderRD::_load_from_cache(Version *p_version, int p_group) {
@@ -1096,12 +1110,14 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 	}
 
 	bool all_valid = true;
+	bool recompiled = false;
 
 	for (uint32_t i = 0; i < group_to_variant_map[p_group].size(); i++) {
 		int variant_id = group_to_variant_map[p_group][i];
 		if (!variants_enabled[variant_id]) {
 			continue; // Disabled.
 		}
+		recompiled = recompiled || p_version->variant_recompiled[variant_id];
 		if (p_version->variants[variant_id].is_null()) {
 			all_valid = false;
 			break;
@@ -1128,7 +1144,7 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 		return;
 	}
 #if ENABLE_SHADER_CACHE
-	else if (shader_cache_user_dir_valid && !p_version->group_loaded_from_cache[p_group]) {
+	else if (shader_cache_user_dir_valid && (recompiled || !p_version->group_loaded_from_cache[p_group])) {
 		_save_to_cache(p_version, p_group);
 	}
 #endif
@@ -1813,7 +1829,7 @@ void ShaderRD::set_shader_cache_save_debug(bool p_enable) {
 	shader_cache_save_debug = p_enable;
 }
 
-Vector<RD::ShaderStageSPIRVData> ShaderRD::compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, bool p_raster_set_layouts) {
+Vector<RD::ShaderStageSPIRVData> ShaderRD::compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, bool p_raster_set_layouts, const RenderingShaderContainerFormat *p_target_format) {
 	RD::ShaderStageSPIRVData stage;
 	Vector<RD::ShaderStageSPIRVData> stages;
 	String error;
@@ -1824,7 +1840,7 @@ Vector<RD::ShaderStageSPIRVData> ShaderRD::compile_stages(const Vector<String> &
 			continue;
 		}
 
-		stage.spirv = RD::get_singleton()->shader_compile_spirv_from_source(RD::ShaderStage(i), p_stage_sources[i], RD::SHADER_LANGUAGE_GLSL, &error);
+		stage.spirv = RD::get_singleton()->shader_compile_spirv_from_source(RD::ShaderStage(i), p_stage_sources[i], RD::SHADER_LANGUAGE_GLSL, &error, true, p_target_format);
 		stage.dynamic_buffers = p_dynamic_buffers;
 		stage.raster_set_layouts = p_raster_set_layouts;
 		stage.shader_stage = RD::ShaderStage(i);

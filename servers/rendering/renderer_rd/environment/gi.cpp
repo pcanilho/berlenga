@@ -4322,5 +4322,8 @@ void GI::debug_voxel_gi(RID p_voxel_gi, RD::DrawListID p_draw_list, RID p_frameb
 }
 
 void GI::enable_vrs_shader_group() {
+	if (shader.get_group_count() == 0) {
+		return; // Mobile has no GI pass of its own.
+	}
 	shader.enable_group(GROUP_VRS);
 }
