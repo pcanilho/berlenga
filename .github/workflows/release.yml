@@ -1189,7 +1189,8 @@ jobs:
           fi
           # A failed double build doesn't show in the results above (continue-on-error).
           failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
-            --jq '.jobs[] | select((.conclusion == "failure" or .conclusion == "cancelled") and (.name | contains("double"))) | .name' | paste -sd, -)
+            --jq '.jobs[] | select((.conclusion == "failure" or .conclusion == "cancelled") and (.name | contains("double"))) | .name')
+          failed=$(paste -sd, - <<< "$failed") # apart, so a failed request stops the step
           if [ -n "$failed" ] && [ "$ATTEMPT" -lt 3 ]; then
             echo "::error::$tag stays a draft: these builds failed: $failed. Re-run them to publish with them; the third attempt publishes without them."
             exit 1
