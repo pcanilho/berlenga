@@ -120,19 +120,6 @@ static bool _mesh_shadows_supported() {
 	return supported;
 }
 
-// Streamed pages (geometry-streaming-pool.md, step 4) draw through the mesh shading page variant: 128-vertex,
-// 128-triangle clusters; no meshlets needed. CPU devices as above.
-static bool _mesh_pages_supported() {
-	static const bool supported = []() {
-		if (RD::get_singleton()->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && !bool(GLOBAL_GET("rendering/mesh_shading/cpu_devices"))) {
-			return false;
-		}
-		const RDD::MeshShaderCapabilities &caps = RD::get_singleton()->get_mesh_shader_capabilities();
-		return caps.supported && caps.task_supported && caps.max_output_vertices >= 128 && caps.max_output_primitives >= 128 && caps.max_task_payload_size >= 36 && caps.max_task_work_group_invocations >= 32 && caps.max_mesh_work_group_invocations >= 32 && RD::get_singleton()->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
-	}();
-	return supported;
-}
-
 using namespace RendererSceneRenderImplementation;
 
 static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, bool p_specular, bool p_velocity, uint32_t p_view_count);
@@ -4571,7 +4558,7 @@ void RenderForwardClustered::_mm_cull_parts_read(const Vector<uint8_t> &p_data) 
 // p_scene: a scene's render follows. A height field's (_render_particle_collider_heightfield()) comes before the scenes of
 // its frame, takes no page jobs and is left out of the counts of what the scenes draw.
 void RenderForwardClustered::_mm_cull_begin(const RenderDataRD *p_render_data, bool p_scene) {
-	page_raster = p_scene && _mesh_pages_supported() ? RendererRD::MeshStorage::get_singleton()->get_geometry_page_raster() : nullptr;
+	page_raster = p_scene && RendererRD::MeshStorage::geometry_pages_drawable() ? RendererRD::MeshStorage::get_singleton()->get_geometry_page_raster() : nullptr;
 	if (page_raster) {
 		page_raster->begin_frame(RendererRD::MeshStorage::get_singleton()->get_geometry_streaming());
 	}

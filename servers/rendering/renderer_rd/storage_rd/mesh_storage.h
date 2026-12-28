@@ -436,6 +436,7 @@ private:
 
 	/* MESH BUFFER RESIDENCY (docs/ideas/geometry-streaming-pool.md "Step 5c") */
 
+	bool stream_geometry = false; // rendering/streaming/geometry_streaming (restart), where something can read the pages.
 	bool release_mesh_buffers = false; // rendering/streaming/release_mesh_buffers (restart).
 	// The arrays of surfaces made in the last few frames, as they were given (shared, not copied). Reading a mesh back
 	// waits for the graphics card, and code that makes a mesh and then hands it on (a soft body, a cloth) reads it at once.
@@ -1796,6 +1797,8 @@ public:
 	// and nothing streams or ray traces them, so no pages, host copies or vertex lists are kept.
 	bool cluster_builds_enabled = false;
 	bool cluster_builds_draw_only = false;
+	// Whether this device can draw streamed geometry from its pages (rendering/streaming/raster_pages).
+	static bool geometry_pages_drawable();
 	void set_cluster_builds_enabled(bool p_enabled, bool p_draw_only = false) {
 		cluster_builds_enabled = p_enabled;
 		cluster_builds_draw_only = p_draw_only;
