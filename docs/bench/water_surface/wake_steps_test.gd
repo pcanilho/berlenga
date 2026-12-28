@@ -17,6 +17,7 @@ var judging := false
 
 func _initialize() -> void:
 	Engine.max_fps = 15
+	Engine.max_physics_steps_per_frame = 4 # a machine too slow for 15 fps still draws every 4 ticks
 	for mode in [PhysXWaterSurface3D.STEP_MODE_PER_TICK, PhysXWaterSurface3D.STEP_MODE_PER_FRAME]:
 		var water := PhysXWaterSurface3D.new()
 		water.step_mode = mode
