@@ -152,6 +152,21 @@ func _run() -> void:
 	if stall != INF:
 		_check(maxf(w["longest"], 0.0 if on_cpu else w["first"]) < stall * 0.5, "no frame waits for the compile (under half of the change at once)")
 
+	print("set_shader_when_ready() again while the first one compiles")
+	mat.shader = _shader(OLD, 1)
+	await _settle()
+	# Several, so that some are still compiling when they are dropped, whatever the machine.
+	for i in 4:
+		mat.set_shader_when_ready(_shader(NEW, long))
+		await get_tree().create_timer(0.05).timeout
+	var wanted := _shader(OTHER, 1)
+	mat.set_shader_when_ready(wanted)
+	w = await _watch(0, 1)
+	print("  longest frame %.0f ms, the first with the new shader %.0f ms, %d frames" % [w["longest"], w["first"], w["frames"]])
+	_check(w["seen"].back() == 1 and mat.shader == wanted and not 2 in w["seen"], "only the last one is drawn")
+	if stall != INF:
+		_check(w["longest"] < stall * 0.5, "no frame waits for the dropped ones' compiles")
+
 	print("Shader.set_code_when_ready(), two materials")
 	var shared := _shader(OLD, 1)
 	var white := GradientTexture2D.new()
