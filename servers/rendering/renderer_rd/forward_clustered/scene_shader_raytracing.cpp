@@ -162,6 +162,19 @@ bool SceneShaderRaytracing::_shadow_callables_enabled() {
 	return enabled;
 }
 
+// Whether a variant's hit shaders hand shadow candidates to callables. None do where the scene has nothing to hand over: no
+// callable is compiled then, nor counted into the pipeline's stack.
+bool SceneShaderRaytracing::_variant_calls(uint32_t p_rt_flags) {
+	return (p_rt_flags & RT_FLAG_RAY_QUERY_SHADOWS_ENABLED) && !(p_rt_flags & RT_FLAG_SCENE_NO_SHADOW_FALLBACK) && _shadow_callables_enabled();
+}
+
+// The rays that may be under way at once: a hit's shadow and sky rays trace from its shader, unless every one of them is a
+// ray query there. The driver sizes the stack by it (NVIDIA's best practices: as low as possible).
+uint32_t SceneShaderRaytracing::_recursion_depth(uint32_t p_rt_flags) {
+	const uint32_t all_inline = RT_FLAG_RAY_QUERY_SHADOWS_ENABLED | RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
+	return (p_rt_flags & all_inline) == all_inline ? 1 : RT_MAX_RECURSION_DEPTH;
+}
+
 // Marks a custom shader that has no any-hit because of raster_only_discards_ignored(). For the PERF_FEATURES line:
 // saved with the entry's defines, read by no shader.
 static const char *RT_DISCARDS_IGNORED_DEFINE = "#define RT_DISCARDS_IGNORED";
@@ -3407,7 +3420,7 @@ RID SceneShaderRaytracing::_create_initial_pipeline(uint32_t p_rt_flags, RID p_b
 	hg0_default.closest_hit_shader = base_hit_ps;
 	hg0_default.any_hit_shader = base_hit_ps;
 	RD::HitGroup empty_hg;
-	if ((p_rt_flags & RT_FLAG_RAY_QUERY_SHADOWS_ENABLED) && _shadow_callables_enabled()) {
+	if (_variant_calls(p_rt_flags)) {
 		// The base shader has the shadow callable (_prepare_variant_sources()): every hit record gets a callable record.
 		hg0_default.callable_shader = base_hit_ps;
 		empty_hg.callable_shader = base_hit_ps;
@@ -3421,7 +3434,7 @@ RID SceneShaderRaytracing::_create_initial_pipeline(uint32_t p_rt_flags, RID p_b
 	RID new_pipeline = RD::get_singleton()->raytracing_pipeline_create(
 			{ &base_ps, 1 }, { &base_ps, 1 },
 			{ hit_groups.ptr(), (uint64_t)hit_groups.size() },
-			RT_MAX_RECURSION_DEPTH);
+			_recursion_depth(p_rt_flags));
 	if (new_pipeline.is_null()) {
 		WARN_PRINT(vformat("RT: initial raytracing_pipeline_create failed for variant 0x%x.", p_rt_flags));
 		return RID();
@@ -3600,7 +3613,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 	task->cheap_camera_hits = GLOBAL_GET("rendering/pathtracing/cheap_camera_hits");
 	task->diffuse_hit_groups = GLOBAL_GET("rendering/pathtracing/diffuse_hit_groups");
 	task->shared_hit_lighting = rt_shared_hit_lighting() && ((p_rt_flags & RT_FLAG_SER_ENABLED) || _emulate_execute_again());
-	task->has_callables = ctx.has_callables;
+	task->has_callables = ctx.has_callables && _variant_calls(p_rt_flags); // The context serves variants with and without.
 	{
 		RD::PipelineSpecializationConstant sc;
 		sc.constant_id = 0;
@@ -4330,7 +4343,7 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	RID new_pipeline = RD::get_singleton()->raytracing_pipeline_create(
 			{ &base_ps, 1 }, { &base_ps, 1 },
 			{ hit_groups.ptr(), (uint64_t)hit_groups.size() },
-			RT_MAX_RECURSION_DEPTH);
+			_recursion_depth(p_task->rt_flags));
 	p_task->pipeline_end_usec = OS::get_singleton()->get_ticks_usec();
 	if (new_pipeline.is_null()) {
 		cleanup_created();

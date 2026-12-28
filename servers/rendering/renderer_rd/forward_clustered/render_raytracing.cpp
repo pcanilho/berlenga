@@ -738,7 +738,9 @@ static RD::AccelerationStructureInstance _rt_rd_instance(const Transform3D &p_tr
 // never weighs more than the light itself.
 constexpr float RT_THIN_CASTER_MAX = 0.25f;
 
-constexpr uint32_t RT_THIN_LIGHT_VERTEX_COLOR = 1u << 30;
+constexpr uint32_t RT_THIN_LIGHT_VERTEX_COLOR = 1u << 30; // In thin_light.
+constexpr uint32_t RT_THIN_LIGHT_BASE_MATERIAL = 1u << 30; // In thin_light_worn: the vertex colour's alpha says nothing.
+constexpr uint32_t RT_THIN_LIGHT_ALBEDO_TEXTURE = 1u << 30; // In thin_light_dead: times the albedo texture's mean.
 
 // RT_MaterialData::thin_light.
 static uint32_t rt_thin_light_code(float p_r, float p_g, float p_b) {
@@ -4572,7 +4574,12 @@ void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
 			const RID material = entry && entry->ptr ? RID::from_uint64((uint64_t(entry->cached_rid_version) << 32) | slot) : RID();
 			if (material_storage->owns_material(material)) {
 				const String path = material_storage->material_get_shader_path_hint(material);
-				names[entry->ptr->table_index] = vformat("hit group %d%s%s", entry->ptr->rt_sbt_offset, entry->ptr->is_custom_shader ? "" : ", BaseMaterial3D", path.is_empty() ? path : String(", ") + path);
+				String light; // Why one that asks its shader does.
+				const Variant backlight = material_storage->material_get_param(material, "backlight");
+				if (backlight.get_type() == Variant::COLOR) {
+					light = vformat(", backlight %s%s%s", Color(backlight), entry->ptr->data.backlight_texture.index != 0u ? " + texture" : "", entry->ptr->data.albedo_texture.index != 0u ? ", albedo texture" : "");
+				}
+				names[entry->ptr->table_index] = vformat("hit group %d%s%s%s", entry->ptr->rt_sbt_offset, entry->ptr->is_custom_shader ? "" : ", BaseMaterial3D", path.is_empty() ? path : String(", ") + path, light);
 			}
 		}
 	}
@@ -4616,6 +4623,17 @@ void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
 	perf_feature_set(PERF_RT_THIN_LIGHT_KNOWN, known);
 	if (list) {
 		print_line(vformat("RT_LEAF_MATERIALS %d let light through as plain surfaces: %d thin casters, %d of them tell their light", leaves, thin, known));
+		// What keeps shadow rays traced (SceneShaderRaytracing::use_inline_shadow_rays()).
+		String asking;
+		for (const KeyValue<uint32_t, uint32_t> &E : shadow_callable_slots) {
+			const RTMaterialCacheEntry *entry = _find_material_cache_entry(E.key);
+			if (entry && entry->ptr) {
+				const String *name = names.getptr(entry->ptr->table_index);
+				const SceneShaderRaytracing::CustomShaderEntry *cse = shader->get_custom_shader_entry(entry->ptr->rt_sbt_offset);
+				asking += vformat("; %s (%s)", name ? *name : String("?"), !cse ? "no shader yet" : (cse->uses_alpha_clip ? "cut-out" : (cse->casts_transmitted_shadow ? "lets light through" : "blended")));
+			}
+		}
+		print_line(vformat("RT_SHADOW_RAYS %s: %d procedural instances, %d materials ask their shader, none for %d frames%s", SceneShaderRaytracing::use_inline_shadow_rays() ? "inline" : "traced", SceneShaderRaytracing::procedural_instance_count.get(), shadow_callable_slots.size(), shadow_callable_clear_frames, asking));
 	}
 }
 
@@ -11969,19 +11987,29 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 			if (c.r > 0.0f || c.g > 0.0f || c.b > 0.0f) {
 				mat.flags |= RT_MAT_FLAG_BACKLIT;
 				// What rt_shadow_transmittance() passes at most: the textures only dim it, but texture_backlight adds.
+				// Brighter ones too while shadow rays take the light from the material, as no share of the rays then measures it.
+				const bool own_vertex_color = rt_state.albedo_from_vertex_color && mat_data->rt_sbt_offset > 0;
+				// An albedo texture tells its mean by its last mipmap, if that is small enough to be one.
+				bool texture_tells = mat.albedo_texture.index == 0u;
+				if (!texture_tells) {
+					const RD::TextureFormat tf = RD::get_singleton()->texture_get_format(albedo_rd);
+					texture_tells = (MAX(tf.width, tf.height) >> (MAX(tf.mipmaps, 1u) - 1u)) <= 2u;
+				}
+				const bool tells = texture_tells && !(own_vertex_color && rt_state.vertex_color_srgb);
 				mat_data->thin_caster = mat.backlight_texture.index == 0u &&
-						MAX(mat.albedo_color[0] * c.r, MAX(mat.albedo_color[1] * c.g, mat.albedo_color[2] * c.b)) <= RT_THIN_CASTER_MAX;
-				if (mat_data->thin_caster && mat.albedo_texture.index == 0u) {
-					// rt_shadow_transmittance() whole. An albedo texture's light is known only where it is sampled.
+						((tells && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/thin_shadow_light_by_material")) ||
+								MAX(mat.albedo_color[0] * c.r, MAX(mat.albedo_color[1] * c.g, mat.albedo_color[2] * c.b)) <= RT_THIN_CASTER_MAX);
+				if (mat_data->thin_caster && tells) {
+					// rt_shadow_transmittance() whole.
 					const float dielectric = 1.0f - CLAMP(rt_state.orm ? 1.0f : get_float("metallic", 0.0f), 0.0f, 1.0f);
 					const Color back = c.srgb_to_linear();
 					mat.thin_light = rt_thin_light_code(mat.albedo_color[0] * back.r * dielectric, mat.albedo_color[1] * back.g * dielectric, mat.albedo_color[2] * back.b * dielectric);
-					if (rt_state.albedo_from_vertex_color && mat_data->rt_sbt_offset > 0) {
+					if (own_vertex_color) {
 						// Its own shader multiplies the vertex colour in (cones, catkins and petals of the trees).
-						mat.thin_light_worn = mat.thin_light;
-						mat.thin_light_dead = mat.thin_light;
-						mat.thin_light = rt_state.vertex_color_srgb ? 0u : mat.thin_light | RT_THIN_LIGHT_VERTEX_COLOR;
+						mat.thin_light |= RT_THIN_LIGHT_VERTEX_COLOR;
+						mat.thin_light_worn = RT_THIN_LIGHT_BASE_MATERIAL;
 					}
+					mat.thin_light_dead = mat.albedo_texture.index != 0u ? RT_THIN_LIGHT_ALBEDO_TEXTURE : 0u;
 				}
 			}
 		}

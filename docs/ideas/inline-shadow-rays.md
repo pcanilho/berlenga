@@ -521,14 +521,35 @@ Built (`rendering/pathtracing/inline_shadow_rays_auto_thin_casters`, on, read ev
 - Automatic mode no longer counts a thin caster whose material tells its light. When no other material needs its own shader,
   `RT_FLAG_SCENE_NO_SHADOW_FALLBACK` leaves both the callables and the traced ray out of the hit shaders. A material that does
   need one switches the frame after it is first traced back to traced rays; in that one frame it casts a solid shadow.
+- With neither left, no hit shader starts a ray, so the pipeline is built for one level of recursion instead of two and
+  without callables; the driver sizes its stack by both. NVIDIA's best practices ask for the lowest depth that works.
+  RADV (navi31, offline, `docs/bench/shadow_rays --scene=forest --custom --solid-blade --thin=0.1 --tells`), traced to inline:
+  the blade's closest hit keeps 304 bytes of stack instead of 736, and the callable's 496 become 36. The instruction count
+  rises there (38,976 to 62,571 for the ray generation shader and the hit together), because RADV writes the traversal out in
+  software at each query; NVIDIA's hardware does that part, so only the 4090 can tell.
 - An opaque custom material that fades in or out by distance is the one candidate left for the query then: it takes the
   fade's cover without the leaf's tint (the traced ray tints it a little).
-- Two more kinds of leaf tell their light, as one unanswered material keeps the whole scene traced: the trees' cones,
-  catkins and petals (a BaseMaterial3D coloured by its vertices, with a hit group of its own), and pale leaves (beech, bright
-  autumn crowns) that thin-shadow-casters.md left out because a small share of filtering rays made them noisy, which no
-  longer applies.
+- More kinds of leaf tell their light, as one unanswered material keeps the whole scene traced (counted in the bamboo
+  meadow: 22 of 208 were left, all of them leaves blowing loose in the wind):
+  - a BaseMaterial3D coloured by its vertices with a hit group of its own: the trees' cones, catkins and petals, loose leaves;
+  - one with an albedo texture, which counts by its mean: the texture's last mipmap, read where the ray stops. In a field of
+    textured cards the picture's mean stays within 0.2 % of the one with the material's shader (`docs/bench/shadow_rays
+    --scene=forest --leaf-material --told=0|1`). Mipmaps averaged in sRGB, as `Image.generate_mipmaps()` does, make it darker
+    where the texture has strong contrast (a checker of two saturated colours: 1.5 %);
+  - brighter ones than a quarter of the light, pale leaves of trees (beech, bright autumn crowns) among them, that
+    thin-shadow-casters.md left out because a small share of filtering rays made them noisy, which no longer applies.
+- GrassField3D's simple sward (the far shell and the stand-ins rays meet for far blades) was a cut-out everywhere, for the
+  bare patches of dry or frozen ground, and that alone kept the bamboo meadow traced after all 208 leaves told their light. Its
+  shader has the cut now only where ground can be bare (`WorldContracts::ground_can_be_bare()`: the climate's rain, July at the
+  sward's highest point, a frost map shown). Elsewhere the bare share is exactly 0, so the picture is the same.
+- Still asking their shader: cut-out leaves, water spray, and a BaseMaterial3D with a backlight texture (the simple crowns of
+  far trees, climbers' leaves).
 
 `PERF_FEATURES` prints `rt_inline_shadows`; the log says how many materials still need their own shader and how many tell.
+
+Pictures, inline against traced, lavapipe, 480x270, `pathtracing/radiance_cache=false`: a field of blades and one of textured
+leaves differ in 0 of 129,600 pixels. With the radiance cache on, inline against traced differs in 85 pixels and traced
+against traced in 61, so the cache makes that difference.
 
 Measured on the RTX 4090 before this change (28 Dec 2026, editor of v0.1.1, bamboo meadow, 1920x1080 to 2560x1440, the trace's
 own time a frame, median of 50, spread 0.1 to 0.2 ms, each pair in one launch):
