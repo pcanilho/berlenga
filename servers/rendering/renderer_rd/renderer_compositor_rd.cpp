@@ -406,12 +406,13 @@ RendererCompositorRD::RendererCompositorRD() {
 	String rendering_method = OS::get_singleton()->get_current_rendering_method();
 	uint64_t textures_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE);
 	// The clustered scene shader merges the lights of the pixels shaded together: subgroupMin(), subgroupMax() and subgroupOr().
-	const bool subgroup_arithmetic = (RD::get_singleton()->limit_get(RD::LIMIT_SUBGROUP_OPERATIONS) & RD::SUBGROUP_ARITHMETIC_BIT) &&
-			(RD::get_singleton()->limit_get(RD::LIMIT_SUBGROUP_IN_SHADERS) & RD::SHADER_STAGE_FRAGMENT_BIT);
+	// Only the native Metal driver is asked. MoltenVK reports no arithmetic on Intel graphics, yet compiles these and draws right.
+	const bool subgroup_arithmetic = OS::get_singleton()->get_current_rendering_driver_name() != "metal" ||
+			(RD::get_singleton()->limit_get(RD::LIMIT_SUBGROUP_OPERATIONS) & RD::SUBGROUP_ARITHMETIC_BIT);
 
 	if (rendering_method == "forward_plus" && (textures_per_stage < 48 || !subgroup_arithmetic)) {
 		if (!subgroup_arithmetic) {
-			WARN_PRINT("The device has no subgroup arithmetic in fragment shaders, which the Forward+ renderer needs (iPhones and iPads have it from the A14 on). Defaulting to Mobile renderer.");
+			WARN_PRINT("The device has no subgroup arithmetic, which the Forward+ renderer needs (iPhones and iPads have it from the A14 on). Defaulting to Mobile renderer.");
 		} else {
 			WARN_PRINT("Platform supports less than 48 textures per stage which is less than required by the Clustered renderer. Defaulting to Mobile renderer.");
 		}
