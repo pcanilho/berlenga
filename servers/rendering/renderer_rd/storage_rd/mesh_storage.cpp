@@ -114,6 +114,20 @@ MeshStorage *MeshStorage::get_singleton() {
 	return singleton;
 }
 
+// The mesh shading page variant (docs/ideas/geometry-streaming-pool.md, step 4): 128-vertex, 128-triangle clusters; no
+// meshlets needed. Not on a CPU device unless asked (lavapipe emulates the stages), so the cloud benches keep their timings.
+bool MeshStorage::geometry_pages_drawable() {
+	static const bool drawable = []() {
+		const RD *rd = RD::get_singleton();
+		if (rd->get_device_type() == RenderingDeviceEnums::DEVICE_TYPE_CPU && !bool(GLOBAL_GET("rendering/mesh_shading/cpu_devices"))) {
+			return false;
+		}
+		const RDD::MeshShaderCapabilities &caps = rd->get_mesh_shader_capabilities();
+		return caps.supported && caps.task_supported && caps.max_output_vertices >= 128 && caps.max_output_primitives >= 128 && caps.max_task_payload_size >= 36 && caps.max_task_work_group_invocations >= 32 && caps.max_mesh_work_group_invocations >= 32 && rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS);
+	}();
+	return drawable;
+}
+
 MeshStorage::MeshStorage() {
 	singleton = this;
 
@@ -131,7 +145,16 @@ MeshStorage::MeshStorage() {
 		compute_raster_enabled = wanted && OS::get_singleton()->get_current_rendering_method() == "forward_plus" && rd->has_feature(RD::SUPPORTS_BUFFER_DEVICE_ADDRESS) && rd->has_feature(RD::SUPPORTS_BUFFER_INT64_ATOMICS) && rd->has_feature(RD::SUPPORTS_RASTER_SETS_IN_COMPUTE);
 		compute_raster_camera = compute_raster_enabled && camera;
 	}
-	release_mesh_buffers = bool(GLOBAL_GET("rendering/streaming/geometry_streaming")) && bool(GLOBAL_GET("rendering/streaming/release_mesh_buffers"));
+	if (bool(GLOBAL_GET("rendering/streaming/geometry_streaming"))) {
+		// The pool is made at its full size (256 MB at least): not where neither the raster nor the path tracer can read
+		// it. raster_pages may be switched while running, so it isn't asked here.
+		const bool traced = RD::get_singleton()->get_cluster_acceleration_structure_capabilities().supported && (bool(GLOBAL_GET("rendering/streaming/path_traced_pages")) || bool(GLOBAL_GET("rendering/streaming/hit_streaming")));
+		stream_geometry = traced || geometry_pages_drawable();
+		if (!stream_geometry) {
+			print_verbose("Geometry streaming: nothing on this device can read the pages (no mesh shaders, or too small ones); meshes stay whole.");
+		}
+	}
+	release_mesh_buffers = stream_geometry && bool(GLOBAL_GET("rendering/streaming/release_mesh_buffers"));
 
 	default_rd_storage_buffer = RD::get_singleton()->storage_buffer_create(sizeof(uint32_t) * 4);
 	{
@@ -1968,6 +1991,7 @@ void MeshStorage::_surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_f
 
 PackedStringArray MeshStorage::mesh_bake_geometry_pages(RID p_mesh, const String &p_dir) {
 	PackedStringArray paths;
+	// The setting alone: the card an export is made on says nothing about the player's.
 	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
 	static const bool clusters = GLOBAL_GET("rendering/gpu_driven/cluster_culling");
 	static const bool cluster_lod = GLOBAL_GET("rendering/gpu_driven/cluster_lod");
@@ -2035,8 +2059,7 @@ void MeshStorage::_surface_start_cluster_build(Mesh *p_mesh, Mesh::Surface *p_su
 	build->pages_only = p_pages_only;
 	build->foliage_coverage_error = foliage_coverage_error;
 	build->cards = p_pages_only ? p_mesh->cluster_cards : ClusterCards();
-	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
-	build->stream = geometry_streaming_on && !cluster_builds_draw_only;
+	build->stream = stream_geometry && !cluster_builds_draw_only;
 	// The editor writes page files where an export packs them (GeometryPagesExportPlugin), so a shipped game finds
 	// every surface the editor drew without writing its own first.
 	static const String geometry_page_cache = Engine::get_singleton()->is_editor_hint() ? ProjectSettings::get_singleton()->globalize_path(GEOMETRY_PAGES_SHIPPED_DIR) : String(GLOBAL_GET("rendering/streaming/geometry_page_cache"));
@@ -2478,8 +2501,7 @@ void MeshStorage::_surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p
 			_surface_start_cluster_build(p_mesh, s, p_mesh_rid, p_surface, data, false);
 		}
 		// A foliage hierarchy is only for the geometry pages: without streaming nothing reads it.
-		static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
-		if (p_mesh->cluster_foliage && !p_mesh->clusters_off && cluster_mesh && geometry_streaming_on) {
+		if (p_mesh->cluster_foliage && !p_mesh->clusters_off && cluster_mesh && stream_geometry) {
 			_surface_start_cluster_build(p_mesh, s, p_mesh_rid, p_surface, data, true);
 		}
 	}
@@ -3126,7 +3148,6 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 	}
 	mesh->cluster_foliage = p_enable;
 	static const int cluster_min = GLOBAL_GET("rendering/gpu_driven/cluster_culling_min_triangles");
-	static const bool geometry_streaming_on = GLOBAL_GET("rendering/streaming/geometry_streaming");
 	for (uint32_t i = 0; i < mesh->surface_count; i++) {
 		Mesh::Surface *s = mesh->surfaces[i];
 		// Whatever pages hierarchy the surface had (or waits for) goes; a foliage one is built in its place, or the
@@ -3144,7 +3165,7 @@ void MeshStorage::mesh_set_cluster_foliage(RID p_mesh, bool p_enable) {
 			}
 		}
 		s->cluster_pages_build = 0;
-		if (p_enable && geometry_streaming_on && s->primitive == RSE::PRIMITIVE_TRIANGLES && s->index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
+		if (p_enable && stream_geometry && s->primitive == RSE::PRIMITIVE_TRIANGLES && s->index_count / 3 >= uint32_t(MAX(cluster_min, 1))) {
 			// Its arrays left the host when it was added: read them back without stalling the frame (mesh_get_surface()
 			// waits for every frame in flight), as plants are flagged while cells stream in.
 			_foliage_readback_start(mesh, p_mesh, i);
