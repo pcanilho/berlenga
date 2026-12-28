@@ -1,13 +1,13 @@
 ---
 title: "Berlenga"
-description: "A game engine with Vulkan path tracing and DLSS Ray Reconstruction that works with Godot 4.8 projects. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics."
+description: "Path traced, procedural, weathered. A game engine for natural worlds, from desktop to phone."
 ---
 
 <div class="h-stage">
 <section class="h-hero">
 <div>
 <h1><span>Berlenga</span></h1>
-<p class="h-lead">A game engine with path tracing, procedural natural worlds and a linked weather simulation.</p>
+<p class="h-lead">Path traced, procedural, weathered. A game engine for natural worlds, from desktop to phone.</p>
 <p class="h-base">Works with Godot 4.8 projects, GDScript and addons.</p>
 {{< release-line >}}
 </div>
