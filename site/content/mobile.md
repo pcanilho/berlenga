@@ -7,7 +7,7 @@ summary: "Android and iOS: the Mobile renderer, display, device and builds."
 
 Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. Pick Mobile in the renderer switch at the top to see every line it draws; this page gathers the ones made for phones.
 
-Phones are supported but early: large scenes can be slow, so test on your own devices. {{< since "v0.1.1" >}}Known limits are on the [release page](/releases/0.1/).{{< /since >}}
+Water and PhysX physics work on phones, and we test on real ones. Very large scenes need care, so test on your own devices. {{< since "v0.1.1" >}}Known limits are on the [release page](/releases/0.1/).{{< /since >}}
 
 ## Rendering
 
