@@ -67,6 +67,9 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	// shadow) kept as loops ([[dont_unroll]]): the ground's fragment shader about a fifth smaller, against
 	// instruction-cache misses. Off: the compiler may unroll them (A/B). Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/material/compact_shader_loops", true);
+	// TerrainMaterial3D's noise and its scree stones' cells read from one small table (2 MB) rather than hashed, eight times
+	// a noise and 27 times a search. Off: hashed, as Compatibility always does. Read when the ground shader is built.
+	GLOBAL_DEF("rendering/terrain/material/noise_from_table", true);
 	// Diagnostic only (frames lose detail): the path tracer's ground hit shader without the blend per pixel, to measure
 	// what its registers cost. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/pt_pages_only_test", false);

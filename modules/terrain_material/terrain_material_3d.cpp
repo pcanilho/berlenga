@@ -25,7 +25,11 @@
 #include "core/io/image.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/mutex.h"
+#include "core/templates/hashfuncs.h"
+#include "core/templates/local_vector.h"
 #include "scene/resources/image_texture.h"
+#include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/scan_texture_limit.h"
 
@@ -276,6 +280,96 @@ void TerrainMaterial3D::_surface_class_code(String &r_code, int p_used) const {
 	}
 	r_code = r_code.replace("TM_SC_DECL", decl).replace("TM_SC_VT", vt).replace("TM_SC_APPLY", apply).replace("TM_SC_RISER", riser);
 	r_code = r_code.replace("TM_SC_EVAL", eval).replace("TM_SC_MEAN", mean).replace("TM_SC_BLEND", blend).replace("TM_SC_TINT", tintc).replace("TM_SC_SGROUND", sground);
+}
+
+// tm_vn() from a table (rendering/terrain/material/noise_from_table): the lattice's random values stand in a 512 x 512
+// layer, each height of the lattice reads it shifted by (37, 178) (the usual 3D value noise from one 2D table, Quilez): level
+// ground repeats after 512 cells, and of all shifts this one leaves the farthest nearest repeat on a slope, 69 cells. A
+// texel holds the four corners round its cell and the next texel the four above them: two reads, no filtering, so the
+// fraction keeps its full precision where the texture unit's own would step at 1/256. Two byte texels, not one of
+// integers: the path tracer's materials read colour textures only.
+static constexpr int TM_VN_CELLS = 512;
+static constexpr int TM_VN_STEP_X = 37;
+static constexpr int TM_VN_STEP_Z = 178;
+// The numbers in here are the three above.
+static const char *tm_vn_table_code = R"(uniform sampler2D tm_vn_table : filter_nearest, repeat_disable;
+float tm_vn(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = p - i;
+	f = f * f * (3.0 - 2.0 * f);
+	ivec3 q = ivec3(i);
+	ivec2 cell = (q.xz + q.y * ivec2(37, 178)) & ivec2(511);
+	cell.x *= 2;
+	vec4 h = mix(texelFetch(tm_vn_table, cell, 0), texelFetch(tm_vn_table, cell + ivec2(1, 0), 0), f.y);
+	vec2 e = mix(h.xy, h.zw, f.z);
+	return mix(e.x, e.y, f.x);
+}
+)";
+
+// The stones' and joints' cells: the point and the hash of one from one read. Every second value both ways, so no two cells
+// share one.
+static const char *tm_rd_near_cell_table_code = R"(vec4 tm_rd_near_cell(vec3 p, vec3 f, int i) {
+	ivec3 o = ivec3(i % 3, (i / 3) % 3, i / 9) - 1;
+	ivec3 q = ivec3(p) + o;
+	ivec2 cell = (q.xz * 2 + q.y * ivec2(37, 178)) & ivec2(511);
+	vec4 h = texelFetch(tm_vn_table, ivec2(cell.x * 2, cell.y), 0);
+	return vec4(vec3(o) + h.xyz * 0.8 + 0.1 - f, h.w * (255.0 / 256.0) + h.x * (1.0 / 256.0));
+}
+)";
+
+static Ref<ImageTexture> tm_vn_table;
+
+static Mutex tm_vn_table_mutex; // materials are made on loading threads too
+
+static Ref<ImageTexture> _noise_table() {
+	MutexLock lock(tm_vn_table_mutex);
+	if (tm_vn_table.is_null()) {
+		constexpr int N = TM_VN_CELLS;
+		LocalVector<uint8_t> cells;
+		cells.resize(N * N);
+		// Every value equally often, in shuffled order (Fisher and Yates): the noise's mean is exactly one half.
+		uint32_t state = 0x9E3779B9u;
+		for (int i = 0; i < N * N; i++) {
+			state = state * 1664525u + 1013904223u;
+			const uint32_t j = uint32_t((uint64_t(hash_murmur3_one_32(state)) * uint64_t(i + 1)) >> 32);
+			cells[i] = cells[j];
+			cells[j] = uint8_t(i & 255);
+		}
+		Vector<uint8_t> data;
+		data.resize(N * 2 * N * 4);
+		uint8_t *w = data.ptrw();
+		for (int z = 0; z < N; z++) {
+			for (int x = 0; x < N * 2; x++) {
+				const int up = x & 1;
+				for (int k = 0; k < 4; k++) {
+					const int cx = ((x >> 1) + (k & 1) + up * TM_VN_STEP_X) & (N - 1);
+					const int cz = (z + (k >> 1) + up * TM_VN_STEP_Z) & (N - 1);
+					*w++ = cells[cz * N + cx];
+				}
+			}
+		}
+		tm_vn_table = ImageTexture::create_from_image(Image::create_from_data(N * 2, N, false, Image::FORMAT_RGBA8, data));
+	}
+	return tm_vn_table;
+}
+
+static bool _noise_from_table() {
+	return bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/noise_from_table", true));
+}
+
+// The code from p_from to p_to stays for Compatibility, whose materials have no texture unit to spare.
+static void _noise_from_table_code(String &r_code, const String &p_from, const String &p_to, const String &p_table_code) {
+	const int from = r_code.find(p_from);
+	if (from < 0) {
+		return; // no rock detail in this material
+	}
+	const int to = r_code.find(p_to, from);
+	ERR_FAIL_COND(to < 0);
+	r_code = r_code.substr(0, from) + "#if CURRENT_RENDERER != RENDERER_COMPATIBILITY\n" + p_table_code + "#else\n" + r_code.substr(from, to - from) + "#endif\n" + r_code.substr(to);
+}
+
+void TerrainMaterial3D::free_shared() {
+	tm_vn_table.unref();
 }
 
 // The Compatibility renderer's tier (docs/ideas/terrain-material.md, "Compatibility"). OpenGL ES 3.0 promises 16
@@ -1150,6 +1244,7 @@ float tm_vn_hash(vec3 p) {
 	h ^= h >> 16u;
 	return float(h >> 8u) * (1.0 / 16777216.0);
 }
+// tm_vn: computed
 // The eight corners from one copy of the hash, in a kept loop: this noise is called from about a hundred places, and
 // drivers inline every call, so its size is paid each time (docs/ideas/pt-code-size.md).
 float tm_vn(vec3 p) {
@@ -1164,6 +1259,7 @@ float tm_vn(vec3 p) {
 	}
 	return r;
 }
+// tm_vn: end
 // Crisp drip stripes (ink streaks and varnish run down a face as sharp-edged stripes of their own width, not as a
 // blur): one stripe or none in each cell of width C along the face's horizontal u, at its own place and width
 // (wmin..wmax metres), meandering a little down the fall line; the edge filtered over the pixel's footprint fp (a
@@ -1889,26 +1985,39 @@ float tm_cl_hash(int a, int b, int c) {
 	h ^= h >> 15u;
 	return float(h & 0xFFFFFFu) / float(0xFFFFFF);
 }
+// The eight corners hashed together: the lattice's three products once each, then two vectors of four. As a loop over the
+// corners it ran five times the operations, some twenty times for a cliff's pixel and at every vertex of the relief.
 float tm_cl_noise(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = p - i;
 	f = f * f * (3.0 - 2.0 * f);
-	ivec3 q = ivec3(i) + ivec3(0, 0, 7919);
-	float r = 0.0;
-	[[dont_unroll]] for (int k = 0; k < 8; k++) { // one copy of the hash, as tm_vn
-		ivec3 o = ivec3(k, k >> 1, k >> 2) & ivec3(1);
-		vec3 w = mix(1.0 - f, f, vec3(o));
-		r += tm_cl_hash(q.x + o.x, q.y + o.y, q.z + o.z) * (w.x * w.y * w.z);
-	}
-	return r;
+	uvec3 q = uvec3(ivec3(i) + ivec3(0, 0, 7919)) * uvec3(0x8DA6B343u, 0xD8163841u, 0xCB1AB31Fu);
+	uvec4 h = uvec4(q.x, q.x + 0x8DA6B343u, q.x, q.x + 0x8DA6B343u) ^ uvec4(q.yy, uvec2(q.y + 0xD8163841u));
+	uvec4 g = h ^ uvec4(q.z + 0xCB1AB31Fu);
+	h ^= uvec4(q.z);
+	h ^= h >> 13u;
+	g ^= g >> 13u;
+	h *= 0x5BD1E995u;
+	g *= 0x5BD1E995u;
+	h ^= h >> 15u;
+	g ^= g >> 15u;
+	vec4 v = mix(vec4(h & uvec4(0xFFFFFFu)), vec4(g & uvec4(0xFFFFFFu)), f.z);
+	vec2 e = mix(v.xy, v.zw, f.y);
+	return mix(e.x, e.y, f.x) / float(0xFFFFFF);
 }
 // The beds (Landscape3D::_cliff_offset): 12 m units of 1 to 5 beds of log-normal thickness, about one in four hard
 // and proud, each bed's ledge swelling and breaking along the face. Returns the beds' offset; r_bed the bed's index.
-float tm_cl_proud(vec3 p, int b) {
+float tm_cl_base(int b) {
 	float hard = tm_cl_hash(b, 11, 3);
-	float base = hard > 0.75 ? 0.6 + 1.4 * (hard - 0.75) * 4.0 : (hard - 0.4) * 0.9;
+	return hard > 0.75 ? 0.6 + 1.4 * (hard - 0.75) * 4.0 : (hard - 0.4) * 0.9;
+}
+// The share of its base a bed stands out by here, 0 to 1.4.
+float tm_cl_swell(vec3 p, int b) {
 	float run = tm_cl_noise(vec3(p.x * 0.06, float(b) * 1.37, p.z * 0.06));
-	return base * smoothstep(0.4, 0.7, run) * (0.6 + 0.8 * run);
+	return smoothstep(0.4, 0.7, run) * (0.6 + 0.8 * run);
+}
+float tm_cl_proud(vec3 p, int b) {
+	return tm_cl_base(b) * tm_cl_swell(p, b);
 }
 float tm_cl_joint(vec3 p, int b) {
 	float u = p.x * 0.8 + p.z * 0.6 + tm_cl_hash(b, 5, 1) * 4.5;
@@ -1969,14 +2078,18 @@ float tm_cl_beds(vec3 p, float p_steep, float p_relief, out int r_bed) {
 		T_dn = U * wl / ws_dn;
 	}
 	float fy = fu0 - lo;
-	float a_dn = tm_cl_proud(p, bed_dn) + tm_cl_joint(p, bed_dn);
-	float a0 = tm_cl_proud(p, bed) + tm_cl_joint(p, bed), a1 = tm_cl_proud(p, bed_up) + tm_cl_joint(p, bed_up);
+	float a0 = tm_cl_proud(p, bed) + tm_cl_joint(p, bed);
+	// The next bed's noise only where its lip can reach: base and joint block are cheap and bound the step.
+	float a_dn = tm_cl_joint(p, bed_dn), base_dn = tm_cl_base(bed_dn);
+	float a1 = tm_cl_joint(p, bed_up), base_up = tm_cl_base(bed_up);
 	// The lip rule of Landscape3D::_cliff_offset: at least 1.2 times the step, and long enough on a steep face that
 	// the step leans out no further than the face leans back; what does not fit in the lower bed's top carries on into
 	// the bottom of the bed above.
 	float steep = min(p_steep, 6.0 * max(p_relief, 0.0));
 	float o = a0;
-	{
+	float most_dn = max(min(1.5, max(0.6, T_dn * 0.5)), max(1.2, 2.6 * steep) * max(abs(a0 - a_dn), abs(a0 - a_dn - 1.4 * base_dn)));
+	if (fy < min(most_dn - T_dn, T * 0.9)) {
+		a_dn += base_dn * tm_cl_swell(p, bed_dn);
 		float d = a0 - a_dn;
 		float req = max(min(1.5, max(0.6, T_dn * 0.5)), max(1.2 * abs(d), 2.6 * steep * abs(d)));
 		float lo_dn = min(T_dn, req);
@@ -1988,7 +2101,9 @@ float tm_cl_beds(vec3 p, float p_steep, float p_relief, out int r_bed) {
 			o = mix(carry, a0, tb * tb * (3.0 - 2.0 * tb));
 		}
 	}
-	{
+	float most_up = max(min(1.5, max(0.6, T * 0.5)), max(1.2, 2.6 * steep) * max(abs(a1 - a0), abs(a1 + 1.4 * base_up - a0)));
+	if (fy > T - most_up) {
+		a1 += base_up * tm_cl_swell(p, bed_up);
 		float d = a1 - a0;
 		float req = max(min(1.5, max(0.6, T * 0.5)), max(1.2 * abs(d), 2.6 * steep * abs(d)));
 		float lip = min(T, req);
@@ -2059,9 +2174,10 @@ float tm_cl_offset_nj(vec3 p, float steep, float k) {
 	// Drawn out down the fall line on the steepest faces, as Landscape3D::_cliff_offset.
 	vec3 pf = vec3(p.x, p.y * 0.25, p.z);
 	float fl = smoothstep(0.25, 0.7, min(steep, 6.0 * max(k, 0.0)));
-	o += mix(0.5 * (tm_cl_noise(p * 0.7) - 0.5) + 0.2 * (tm_cl_noise(p * 2.1 + vec3(3.0, 1.0, 7.0)) - 0.5),
-			0.5 * (tm_cl_noise(pf * 0.7) - 0.5) + 0.2 * (tm_cl_noise(pf * 2.1 + vec3(3.0, 1.0, 7.0)) - 0.5), fl);
-	return o;
+	// Each only where it counts: a full relief's cliffs, all over 50 degrees, take the second alone.
+	float even = fl < 1.0 ? 0.5 * (tm_cl_noise(p * 0.7) - 0.5) + 0.2 * (tm_cl_noise(p * 2.1 + vec3(3.0, 1.0, 7.0)) - 0.5) : 0.0;
+	float drawn = fl > 0.0 ? 0.5 * (tm_cl_noise(pf * 0.7) - 0.5) + 0.2 * (tm_cl_noise(pf * 2.1 + vec3(3.0, 1.0, 7.0)) - 0.5) : 0.0;
+	return o + mix(even, drawn, fl);
 }
 float tm_cl_offset(vec3 p, float steep, float k) {
 	return tm_cl_offset_nj(p, steep, k) + tm_cl_joints(p, steep);
@@ -2405,11 +2521,13 @@ TmRdNear tm_rd_near_none() {
 	return n;
 }
 // The point of the cell numbered i (0 to 26, x fastest) around p, from p, and its hash; f = fract(p).
+// tm_rd_near_cell: computed
 vec4 tm_rd_near_cell(vec3 p, vec3 f, int i) {
 	vec3 o = vec3(float(i % 3), float((i / 3) % 3), float(i / 9)) - 1.0;
 	vec3 hsh = tm_rd_hash3(p + o);
 	return vec4(o + hsh * 0.8 + 0.1 - f, hsh.x);
 }
+// tm_rd_near_cell: end
 TmRdNear tm_rd_near(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
@@ -2474,6 +2592,7 @@ void tm_rd_near_get(inout TmRdNear n, vec3 q, out vec4 a, out vec4 b) {
 		tm_rd_near_pick(n, q, a, b);
 	}
 }
+// tm_rd_noise: computed
 float tm_rd_noise(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
@@ -2486,6 +2605,7 @@ float tm_rd_noise(vec3 p) {
 	}
 	return r;
 }
+// tm_rd_noise: end
 // Box-filtered pulse train (Apodaca and Gritz 2000, Advanced RenderMan ch. 11): the share of [x - w/2, x + w/2]
 // inside cracks of width c (in periods) centred on every integer, so a pixel sees the cracks' area, never a line.
 float tm_rd_cracks(float x, float c, float w) {
@@ -5290,16 +5410,26 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	c = c.replace("TM_VT_PAGE", p_page_shader ? String("!IN_RAY_TRACING") : (pt_layered.is_empty() ? String("false") : pt_layered));
 	_surface_class_code(c, sf_used);
 	_compatibility_tier_code(c);
+	if (_noise_from_table()) {
+		_noise_from_table_code(c, "// tm_vn: computed\n", "// tm_vn: end\n", tm_vn_table_code);
+		_noise_from_table_code(c, "// tm_rd_noise: computed\n", "// tm_rd_noise: end\n", "float tm_rd_noise(vec3 p) {\n\treturn tm_vn(p);\n}\n");
+		_noise_from_table_code(c, "// tm_rd_near_cell: computed\n", "// tm_rd_near_cell: end\n", tm_rd_near_cell_table_code);
+	}
 	// Setting rendering/terrain/material/compact_shader_loops (on): off, the loops written [[dont_unroll]] are left
 	// to the compiler, which may unroll them (the size before, for A/B).
 	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/material/compact_shader_loops", true))) {
 		c = c.replace("[[dont_unroll]] ", "");
 	}
+	perf_feature_add(PERF_GROUND_SHADERS, 1);
+	perf_feature_add(PERF_GROUND_SHADERS_TABLE, c.contains("texelFetch(tm_vn_table") ? 1 : 0);
 	return c;
 }
 
 void TerrainMaterial3D::_update_params() {
 	_ground_color_check(false);
+	if (_noise_from_table()) {
+		set_shader_parameter("tm_vn_table", _noise_table());
+	}
 	set_shader_parameter("tm_geology", geology_enabled);
 	set_shader_parameter("tm_dune_tone_on", sand_dune_tone);
 	set_shader_parameter("tm_granule_on", sand_granule_ripples);

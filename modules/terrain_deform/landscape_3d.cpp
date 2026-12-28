@@ -1159,12 +1159,14 @@ float Landscape3D::_cliff_offset(const Vector3 &p, real_t p_steep, real_t p_reli
 		T_dn = U * wl / ws_dn;
 	}
 	const real_t fy = fu0 - lo;
-	const auto proud = [&](int32_t p_bed) {
+	const auto base = [](int32_t p_bed) {
 		const float hard = _lc_hash(p_bed, 11, 3);
-		const float base = hard > 0.75f ? 0.6f + 1.4f * (hard - 0.75f) * 4.0f : (hard - 0.4f) * 0.9f;
-		// Along the face the ledge swells, thins and breaks off.
+		return hard > 0.75f ? 0.6f + 1.4f * (hard - 0.75f) * 4.0f : (hard - 0.4f) * 0.9f;
+	};
+	// Along the face the ledge swells, thins and breaks off: the share of its base it stands out by here, 0 to 1.4.
+	const auto swell = [&](int32_t p_bed) {
 		const float run = _lc_noise(Vector3(p.x * 0.06f, float(p_bed) * 1.37f, p.z * 0.06f));
-		return base * Math::smoothstep(0.4f, 0.7f, run) * (0.6f + 0.8f * run);
+		return Math::smoothstep(0.4f, 0.7f, run) * (0.6f + 0.8f * run);
 	};
 	// Joints across the beds, 4.5 m apart and staggered bed to bed, each block a little forward or back. Blended
 	// into the next bed's blocks over the same lip as the beds: switched at the bed's top, the blocks' 1.2 m steps
@@ -1177,7 +1179,10 @@ float Landscape3D::_cliff_offset(const Vector3 &p, real_t p_steep, real_t p_reli
 		const real_t tu = CLAMP((fu - 3.0f) / 1.5f, real_t(0.0), real_t(1.0));
 		return 1.2f * Math::lerp(j0, j1, float(tu * tu * (3.0f - 2.0f * tu)));
 	};
-	const float a_dn = proud(bed_dn) + joint(bed_dn), a0 = proud(bed) + joint(bed), a1 = proud(bed_up) + joint(bed_up);
+	const float a0 = base(bed) * swell(bed) + joint(bed);
+	// The beds under and over it, without their swell: its noise is worked out below, only where their lip can reach.
+	float a_dn = joint(bed_dn), a1 = joint(bed_up);
+	const float base_dn = base(bed_dn), base_up = base(bed_up);
 	// The step between two beds is rounded over a lip at least 1.2 times as tall as the step (in offset units), and
 	// on a face of slope tan t with the relief scaled by k (p_steep = k tan t) tall enough that the step's steepest
 	// part leans out no further than the face leans back (1.5 k d tan t / lip <= 1.1, the smoothstep's peak slope
@@ -1192,8 +1197,14 @@ float Landscape3D::_cliff_offset(const Vector3 &p, real_t p_steep, real_t p_reli
 		r_up = req - r_low;
 		return req;
 	};
+	// The highest lip a step from a0 can need, whatever the other bed's swell.
+	const auto lip_most = [&](real_t p_t, float p_a, float p_base) {
+		real_t low, up;
+		return lip_of(p_t, MAX(Math::abs(a0 - p_a), Math::abs(a0 - p_a - 1.4f * p_base)), low, up);
+	};
 	float o = a0;
-	{
+	if (fy < MIN(lip_most(T_dn, a_dn, base_dn) - T_dn, T * 0.9f)) {
+		a_dn += base_dn * swell(bed_dn);
 		// From the bed below: the part of its step that did not fit in its top.
 		real_t lo_dn, up_dn;
 		const real_t req = lip_of(T_dn, a0 - a_dn, lo_dn, up_dn);
@@ -1204,7 +1215,8 @@ float Landscape3D::_cliff_offset(const Vector3 &p, real_t p_steep, real_t p_reli
 			o = Math::lerp(carry, a0, float(tb * tb * (3.0f - 2.0f * tb)));
 		}
 	}
-	{
+	if (fy > T - lip_most(T, a1, base_up)) {
+		a1 += base_up * swell(bed_up);
 		// Toward the bed above, over the top of this one.
 		real_t lip, up;
 		const real_t req = lip_of(T, a1 - a0, lip, up);
@@ -1217,8 +1229,9 @@ float Landscape3D::_cliff_offset(const Vector3 &p, real_t p_steep, real_t p_reli
 	// steep wall): at full height their upper sides leaned out past the face and showed undersides as black slits.
 	const Vector3 pf(p.x, p.y * 0.25f, p.z);
 	const float fl = Math::smoothstep(0.25f, 0.7f, float(steep));
-	o += Math::lerp(0.5f * (_lc_noise(p * 0.7f) - 0.5f) + 0.2f * (_lc_noise(p * 2.1f + Vector3(3, 1, 7)) - 0.5f),
-			0.5f * (_lc_noise(pf * 0.7f) - 0.5f) + 0.2f * (_lc_noise(pf * 2.1f + Vector3(3, 1, 7)) - 0.5f), fl);
+	const float even = fl < 1.0f ? 0.5f * (_lc_noise(p * 0.7f) - 0.5f) + 0.2f * (_lc_noise(p * 2.1f + Vector3(3, 1, 7)) - 0.5f) : 0.0f;
+	const float drawn = fl > 0.0f ? 0.5f * (_lc_noise(pf * 0.7f) - 0.5f) + 0.2f * (_lc_noise(pf * 2.1f + Vector3(3, 1, 7)) - 0.5f) : 0.0f;
+	o += Math::lerp(even, drawn, fl);
 	if (p_joints) {
 		o += _joint_offset(p, p_steep);
 	}
