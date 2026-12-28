@@ -635,12 +635,18 @@ vec3 rt_medium_transmittance(uint p_code, float p_distance) {
 	return p_code == 0u ? vec3(1.0) : exp(-rt_medium_absorption(p_code) * max(p_distance, 0.0));
 }
 
+// The share of a medium's scattering that its similar medium keeps (scene_raytracing_raygen.glsl rt_medium_similar()).
+float rt_similar_scattering(float p_g) {
+	float forward = max(p_g, 0.0);
+	return 1.0 - forward * forward;
+}
+
 // The same for a light's shadow ray that leaves the medium: p_similar takes the extinction of the similar medium
-// (SHADOW_SIMILAR_MEDIUM_FLAG), sigma_a + sigma_s (1 - g). p_scatter: rt_material_scatter().
+// (SHADOW_SIMILAR_MEDIUM_FLAG), sigma_a + sigma_s (1 - g^2). p_scatter: rt_material_scatter().
 vec3 rt_medium_shadow_transmittance(uint p_code, vec4 p_scatter, bool p_similar, float p_distance) {
 	vec3 sigma_t = p_code == 0u ? vec3(0.0) : rt_medium_absorption(p_code);
 	if (p_similar) {
-		sigma_t *= vec3(1.0) - p_scatter.rgb * p_scatter.w;
+		sigma_t *= vec3(1.0) - p_scatter.rgb * (1.0 - rt_similar_scattering(p_scatter.w));
 	}
 	return exp(-sigma_t * max(p_distance, 0.0));
 }
@@ -693,7 +699,7 @@ const uint SKY_SHADOW_FLAG = (1u << 29);
 const uint SHADOW_RAY_FLAG = (1u << 25);
 // Shadow ray input (on peel rays the bit is PEEL_HAS_CONTINUATION_FLAG): the ray starts at a scattering event of the
 // similar medium (scene_raytracing_raygen.glsl rt_medium_similar()), so a scattering medium it leaves dims it by
-// sigma_a + sigma_s (1 - g), the similar medium's extinction, not by the medium's own. Input of a path's segment too
+// sigma_a + sigma_s (1 - g^2), the similar medium's extinction, not by the medium's own. Input of a path's segment too
 // (raygen clears it): the path is in the similar medium, so the surface it meets there is lit through it.
 const uint SHADOW_SIMILAR_MEDIUM_FLAG = (1u << 30);
 // Shadow ray output (on camera and guide rays the bit is GUIDE_LAST_FLAG): the ray filtered through a thin caster

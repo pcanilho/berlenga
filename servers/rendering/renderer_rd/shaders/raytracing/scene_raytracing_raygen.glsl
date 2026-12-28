@@ -1163,22 +1163,22 @@ void rt_medium_set(uint p_code, uint p_scatter_word, out bool r_in_medium, out v
 }
 
 #ifdef RT_MEDIUM_MAX_SCATTER
-// The similar medium (first-order similarity relation: van de Hulst 1980; Wyman, Patterson and Bigio 1989; Zhao,
-// Wu, Ramamoorthi and Bala, "High-Order Similarity Relations in Radiative Transfer", SIGGRAPH 2014): scattering
-// sigma_s (1 - g) with an isotropic phase function and the same absorption. Strongly forward scattering (water's
-// g ~ 0.9) only turns light a little at each event, so after many of them its light field is the one the similar
-// medium gives with about a tenth of the events. Past rendering/pathtracing/medium_max_scatter_events the walk goes
-// on in it: the first events keep the water's own phase function (the sun's shafts and the glow round it, which the
-// similarity relation does not hold for: Zhao et al. section 4.2), the rest carry its multiple scattering. Before,
-// past the cap the water stopped scattering (sigma_a + sigma_s (1 - g) as extinction alone), which lost that light:
-// about 9% darker open water at a cap of 1. docs/ideas/water.md, "Scattering past the cap".
+// The similar medium (similarity relations: van de Hulst 1980; Wyman, Patterson and Bigio 1989; Zhao, Wu, Ramamoorthi
+// and Bala, "High-Order Similarity Relations in Radiative Transfer", SIGGRAPH 2014) of second order, which keeps the
+// phase function's first two moments: the delta-Eddington scaling (Joseph, Wiscombe and Weinman 1976) of a
+// Henyey-Greenstein g, scattering sigma_s (1 - g^2) with anisotropy g / (1 + g) and the same absorption. Strongly forward
+// scattering (water's g ~ 0.9) only turns light a little at each event, so after many of them its light field is the one
+// the similar medium gives with a fifth of the events. Past rendering/pathtracing/medium_max_scatter_events the walk goes
+// on in it: the first events keep the water's own phase function (the sun's shafts and the glow round it), the rest carry
+// its multiple scattering. First order, sigma_s (1 - g) and even in every direction, needs half the events of this, but
+// came out 2 to 17% too bright. docs/ideas/water.md, "The similar walk judged".
 void rt_medium_similar(inout vec3 r_sigma_t, inout vec3 r_albedo, inout float r_g) {
 	vec3 sigma_s = r_albedo * r_sigma_t;
-	vec3 sigma_s_reduced = sigma_s * (1.0 - r_g);
-	r_sigma_t = max(r_sigma_t - sigma_s * r_g, vec3(0.0));
+	vec3 sigma_s_reduced = sigma_s * rt_similar_scattering(r_g);
+	r_sigma_t = max(r_sigma_t - sigma_s + sigma_s_reduced, vec3(0.0));
 	r_albedo = vec3(r_sigma_t.r > 0.0 ? sigma_s_reduced.r / r_sigma_t.r : 0.0, r_sigma_t.g > 0.0 ? sigma_s_reduced.g / r_sigma_t.g : 0.0,
 			r_sigma_t.b > 0.0 ? sigma_s_reduced.b / r_sigma_t.b : 0.0);
-	r_g = 0.0;
+	r_g = r_g > 0.0 ? r_g / (1.0 + r_g) : r_g;
 }
 #endif
 
@@ -3061,14 +3061,24 @@ void main() {
 					float pdf = dot(seg_sigma_t * tr, vec3(1.0 / 3.0));
 #ifdef RT_MEDIUM_MAX_SCATTER
 					medium_scatters++;
-					// The similar medium's light reaches the point through it too: shadow rays leaving the water take its
-					// extinction (raytracing_any_hit_body_inc.glsl, SHADOW_SIMILAR_MEDIUM_FLAG).
-					rt_shadow_input_flags = seg_similar ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u;
+					// From the last event of the water's own on the walk is the similar medium's, which finds none of the light the
+					// water only turns a little: that light comes with the lights' own rays, so they leave through the similar
+					// medium too (raytracing_any_hit_body_inc.glsl, SHADOW_SIMILAR_MEDIUM_FLAG).
+					const bool lit_similar = medium_scatters >= uint(RT_MEDIUM_MAX_SCATTER);
+					rt_shadow_input_flags = lit_similar ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u;
 #endif
 					scatter = SCATTER_WATER;
 					scatter_t = t_coll;
 					scatter_g = seg_g;
 					scatter_sigma_t = seg_sigma_t;
+#ifdef RT_MEDIUM_MAX_SCATTER
+					if (lit_similar && !seg_similar) {
+						vec3 lit_albedo = medium_albedo;
+						float lit_g = medium_g;
+						scatter_sigma_t = medium_sigma_t;
+						rt_medium_similar(scatter_sigma_t, lit_albedo, lit_g);
+					}
+#endif
 					ps.throughput = throughput_entry * seg_albedo * seg_sigma_t * tr / max(pdf, 1e-30);
 				} else {
 					// A miss in the water is absorbed over the whole far distance too (black in clear water).
