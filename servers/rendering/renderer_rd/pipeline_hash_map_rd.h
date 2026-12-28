@@ -32,6 +32,7 @@
 
 #include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
+#include "core/os/os.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rb_map.h"
@@ -65,6 +66,7 @@ private:
 	LocalVector<Pair<uint32_t, RID>> compiled_queue;
 	Mutex compiled_queue_mutex;
 	RBMap<uint32_t, Key> compilation_set; // every pipeline asked for, with its key
+	HashMap<uint32_t, uint64_t> compilation_asked_usec; // and when
 	struct CompilationTask {
 		WorkerThreadPool::TaskID id = WorkerThreadPool::INVALID_TASK_ID;
 		Key key;
@@ -134,6 +136,7 @@ public:
 
 		// Record the pipeline as submitted, a task can't be started for it again.
 		compilation_set.insert(p_key_hash, p_key);
+		compilation_asked_usec.insert(p_key_hash, OS::get_singleton()->get_ticks_usec());
 
 		if (compilations_mutex != nullptr) {
 			MutexLock compilations_lock(*compilations_mutex);
@@ -174,6 +177,13 @@ public:
 	bool was_compilation_submitted(uint32_t p_key_hash) {
 		MutexLock local_lock(local_mutex);
 		return compilation_set.has(p_key_hash);
+	}
+
+	// When it was, in microseconds since the engine's start; 0: never.
+	uint64_t get_compilation_asked_usec(uint32_t p_key_hash) {
+		MutexLock local_lock(local_mutex);
+		const uint64_t *asked = compilation_asked_usec.getptr(p_key_hash);
+		return asked ? *asked : 0;
 	}
 
 	void wait_for_pipeline(uint32_t p_key_hash) {
@@ -302,6 +312,7 @@ public:
 
 		hash_map.clear();
 		compilation_set.clear();
+		compilation_asked_usec.clear();
 		MutexLock local_lock(local_mutex);
 		compilation_tasks.clear(); // the dropped ones: their tasks are over
 	}
