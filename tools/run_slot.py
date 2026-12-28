@@ -23,6 +23,7 @@ slot.json: {"vars": {"V": "--path . ..."}, "env": {...for every row...}, "errors
   "may_lose": true,                 a crash test: a lost device is an answer, not a stop
   "if": {"LC3": "lived"},           only if those rows ended so (lived, lost, void, failed, stopped)
   "stop_on_fail": true              the list ends here if the row does not live
+  "min_clock_mhz": 2500             VOID if the card's median clock while busy was lower (slot.json can set it for all rows)
 }]}
 
 A program that is not there yet holds up only its own rows: they run as soon as its file appears (with --wait the script
@@ -34,6 +35,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -72,7 +74,7 @@ def shape_faults(row):
     if not isinstance(row, dict):
         return ["a row is no {...}"]
     faults = ["no %s, or not text" % key for key in ("id", "question", "exe", "dir", "args") if not isinstance(row.get(key), str)]
-    for key in ("minutes", "limit", "quiet"):
+    for key in ("minutes", "limit", "quiet", "min_clock_mhz"):
         if (key in row or key == "minutes") and (not isinstance(row.get(key), (int, float)) or isinstance(row.get(key), bool)):
             faults.append("%s is no number" % key)
     for key, kind in (("needs", list), ("errors_ok", list), ("env", dict), ("settings", dict), ("if", dict)):
@@ -251,6 +253,39 @@ def run(row, slot, here, out, repos, exes, deadline):
         write_override(override, {})
 
 
+class CardClock:
+    """The card's clock while a row runs, in clocks.csv beside its log: a profiler that ends badly can leave the clock
+    locked low, and every time of the row is then too long."""
+
+    def __init__(self, folder):
+        self.path = os.path.join(folder, "clocks.csv")
+        self.process = None
+        program = shutil.which("nvidia-smi")
+        if program:
+            fields = "utilization.gpu,clocks.gr,clocks.mem,pstate,clocks_event_reasons.active"
+            self.file = open(self.path, "w", encoding="utf-8")
+            self.process = subprocess.Popen([program, "--query-gpu=" + fields, "--format=csv,noheader,nounits", "-l", "2"], stdout=self.file, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+    def busy_mhz(self):
+        """Ends the watch. The median clock while the card was busy, 0 if it never was or can't be asked."""
+        if self.process is None:
+            return 0
+        self.process.terminate()
+        self.process.wait()
+        self.file.close()
+        return busy_clock(self.path)
+
+
+def busy_clock(path):
+    clocks = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            values = [v.strip() for v in line.split(",")]
+            if len(values) >= 2 and values[0].isdigit() and values[1].isdigit() and int(values[0]) > 50:
+                clocks.append(int(values[1]))
+    return sorted(clocks)[len(clocks) // 2] if clocks else 0
+
+
 def launch(row, slot, here, out, repos, exes, deadline):
     folder = os.path.join(out, row["id"])
     os.makedirs(folder, exist_ok=True)
@@ -274,6 +309,7 @@ def launch(row, slot, here, out, repos, exes, deadline):
     size = 0
     tail = ""
     why = ""
+    clock = CardClock(folder)
     with open(log_path, "wb") as log:
         options = {} if WINDOWS else {"start_new_session": True}
         process = subprocess.Popen([exes[row["exe"]]] + args, cwd=os.path.join(repos[row["exe"]], row["dir"]), env=env, stdout=log, stderr=subprocess.STDOUT, **options)
@@ -299,6 +335,7 @@ def launch(row, slot, here, out, repos, exes, deadline):
                     stop(process)
                     break
                 time.sleep(0.5)
+    mhz = clock.busy_mhz()
     with open(log_path, encoding="utf-8", errors="replace") as f:
         text = f.read()
     missing = [p for p in row.get("needs", []) if not re.search(p, text, re.M)]
@@ -318,11 +355,15 @@ def launch(row, slot, here, out, repos, exes, deadline):
         # Its figures don't count, but the list goes on: stop_on_fail is for a row that did not live.
         result = "void"
         why = "%d error lines, the first: %s" % (len(errors), errors[0][:160])
+    least = float(row.get("min_clock_mhz", slot.get("min_clock_mhz", 0)))
+    if result == "lived" and 0 < mhz < least:
+        result = "void"
+        why = "the card ran at %d MHz, under %.0f: its times are too long" % (mhz, least)
     if missing:
         why = (why + "; " if why else "") + "no line like " + ", ".join(missing)
         # A row that never showed its switch was on answers nothing, however it ended.
         result = "void"
-    return {"result": result, "lost": lost, "ran": bool(errors) and not missing and result == "void", "why": why, "minutes": round((time.time() - begin) / 60, 1), "begin": datetime.datetime.fromtimestamp(begin, datetime.timezone.utc).strftime("%H:%M:%SZ")}
+    return {"result": result, "lost": lost, "ran": bool(errors) and not missing and result == "void", "why": why, "busy_mhz": mhz, "minutes": round((time.time() - begin) / 60, 1), "begin": datetime.datetime.fromtimestamp(begin, datetime.timezone.utc).strftime("%H:%M:%SZ")}
 
 
 def pairs(values):
@@ -418,7 +459,8 @@ def main():
         with open(status_path + ".new", "w", encoding="utf-8") as f:
             json.dump(status, f, indent=1)
         os.replace(status_path + ".new", status_path)
-        print("SLOT %s %s after %s min %s" % (row["id"], done["result"].upper(), done["minutes"], done["why"]), flush=True)
+        speed = " at %d MHz" % done["busy_mhz"] if done.get("busy_mhz") else ""
+        print("SLOT %s %s after %s min%s %s" % (row["id"], done["result"].upper(), done["minutes"], speed, done["why"]), flush=True)
         lost = done.get("lost", False)
         if lost:
             time.sleep(float(slot.get("rest_after_loss", 20)))
