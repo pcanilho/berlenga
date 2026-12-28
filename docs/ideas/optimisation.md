@@ -503,7 +503,7 @@ A scene that holds a few blended surfaces keeps the walk, and paid for it at eve
 structure, with two whole path states kept across it, and a shader run where it found nothing. The valley bench always
 holds 22. `rendering/pathtracing/blended_layer_probe` (on, 28 Dec) asks first with an inline ray query into the same
 structure, with the same mask, flags and range, which ends at the first triangle, and walks only where it finds one
-(NVIDIA's ray tracing best practices, 2023: end rays at the first hit where the closest is not needed, and keep little live
+(NVIDIA's updated ray tracing best practices: end rays at the first hit where the closest is not needed, and keep little live
 across a trace). Strands and spheres count as found when the ray enters their box. A walk that finds nothing leaves the
 path as it was, so the picture is the same: docs/bench/blended_arrival with `--probe=on` and `off`, 11 frames, no pixel
 differs. There 96.5% of the path steps that look for a layer are spared the walk, and no walk ran for nothing
