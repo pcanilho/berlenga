@@ -1695,7 +1695,8 @@ void LeafFall3D::_upload() {
 		if (count > 0) {
 			RenderingServer::get_singleton()->multimesh_set_buffer(multimeshes[k]->get_rid(), upload_buffers[k]);
 			AABB bounds;
-			if (drawn_bounds(upload_buffers[k].ptr(), count, multimeshes[k]->get_mesh()->get_aabb(), bounds) && bounds != draws[k]->get_custom_aabb()) {
+			const Ref<Mesh> mesh = multimeshes[k]->get_mesh(); // None for a plant without leaves.
+			if (mesh.is_valid() && drawn_bounds(upload_buffers[k].ptr(), count, mesh->get_aabb(), bounds) && bounds != draws[k]->get_custom_aabb()) {
 				draws[k]->set_custom_aabb(bounds);
 			}
 		}

@@ -19808,8 +19808,9 @@ void RenderRaytracing::_update_sun_clearance(RTViewportState *p_state, const Vec
 		return;
 	}
 	if (changed) {
-		perf_feature_set(PERF_RT_SUN_CLEARANCE_PERCENT, int64_t(map.open_share(float(p_eye.y - p_state->rt_origin.y), p_reach) * 100.0f));
+		p_state->sun_clearance_share = map.open_share(float(p_eye.y - p_state->rt_origin.y), p_reach);
 	}
+	perf_feature_set(PERF_RT_SUN_CLEARANCE_PERCENT, int64_t(p_state->sun_clearance_share * 100.0f));
 	RD *rd = RD::get_singleton();
 	if (p_state->sun_clearance_texture.is_null()) {
 		RD::TextureFormat format;
