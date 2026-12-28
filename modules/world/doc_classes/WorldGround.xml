@@ -229,6 +229,13 @@
 				How much of the sand there the wind moves now, 0 to 1: dry sand out of shelter. Default 0.
 			</description>
 		</method>
+		<method name="cliff_share_at" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				Returns the cliffs' part of the share [method relief_at] gives in y (0..1) at [param position]'s xz: rock beds and joints with sharp lips. It is 0 where only bank relief moves the ground, whose slumps are a metre across or more. A script override of [method _relief_at] gives its whole share.
+			</description>
+		</method>
 		<method name="coarse_cover_at" qualifiers="const">
 			<return type="Vector3" />
 			<param index="0" name="position" type="Vector3" />

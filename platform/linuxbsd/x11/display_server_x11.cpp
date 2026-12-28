@@ -5779,13 +5779,13 @@ void DisplayServerX11::_update_context(WindowData &wd) {
 		CharString name_str;
 		switch (context) {
 			case DisplayServerEnums::CONTEXT_EDITOR:
-				name_str = "Godot_Editor";
+				name_str = "Berlenga_Editor";
 				break;
 			case DisplayServerEnums::CONTEXT_PROJECTMAN:
-				name_str = "Godot_ProjectList";
+				name_str = "Berlenga_ProjectList";
 				break;
 			case DisplayServerEnums::CONTEXT_ENGINE:
-				name_str = "Godot_Engine";
+				name_str = "Berlenga_Engine";
 				break;
 		}
 
@@ -5793,12 +5793,12 @@ void DisplayServerX11::_update_context(WindowData &wd) {
 		if (context == DisplayServerEnums::CONTEXT_ENGINE) {
 			String config_name = GLOBAL_GET("application/config/name");
 			if (config_name.length() == 0) {
-				class_str = "Godot_Engine";
+				class_str = "Berlenga_Engine";
 			} else {
 				class_str = config_name.utf8();
 			}
 		} else {
-			class_str = "Godot";
+			class_str = "Berlenga";
 		}
 
 		classHint->res_class = class_str.ptrw();
@@ -6619,7 +6619,7 @@ DisplayServerEnums::WindowID DisplayServerX11::_create_window(DisplayServerEnums
 		}
 
 		/* set the titlebar name */
-		XStoreName(x11_display, wd.x11_window, "Godot");
+		XStoreName(x11_display, wd.x11_window, "Berlenga");
 		XSetWMProtocols(x11_display, wd.x11_window, &wm_delete, 1);
 		if (xdnd_aware != None) {
 			XChangeProperty(x11_display, wd.x11_window, xdnd_aware, XA_ATOM, 32, PropModeReplace, (unsigned char *)&xdnd_version, 1);

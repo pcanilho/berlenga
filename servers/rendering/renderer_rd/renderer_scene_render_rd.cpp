@@ -1445,6 +1445,7 @@ void RendererSceneRenderRD::directional_soft_shadow_filter_set_quality(RSE::Shad
 
 	if (directional_shadow_quality != p_quality) {
 		directional_shadow_quality = p_quality;
+		const float last_radius = directional_shadow_quality_radius;
 
 		switch (directional_shadow_quality) {
 			case RSE::SHADOW_QUALITY_HARD: {
@@ -1479,6 +1480,9 @@ void RendererSceneRenderRD::directional_soft_shadow_filter_set_quality(RSE::Shad
 			} break;
 			case RSE::SHADOW_QUALITY_MAX:
 				break;
+		}
+		if (directional_shadow_quality_radius != last_radius && RendererRD::LightStorage::get_singleton()) {
+			RendererRD::LightStorage::get_singleton()->directional_shadow_quality_changed();
 		}
 		get_vogel_disk(directional_penumbra_shadow_kernel, directional_penumbra_shadow_samples);
 		get_vogel_disk(directional_soft_shadow_kernel, directional_soft_shadow_samples);
@@ -1625,8 +1629,15 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 			// our vrs_texture to be used as the VRS attachment. In this particular case we're writing to it
 			// so it needs to be set as our color attachment
 
+			// Where a rate image can't be a color attachment, the rates are drawn beside it and copied in.
+			const bool copied = !RD::get_singleton()->vrs_is_attachment_drawable();
+			RID drawn = vrs_texture;
+			if (copied) {
+				drawn = p_render_buffers->create_texture(RB_SCOPE_VRS, RB_VRS_DRAWN, RenderSceneBuffersRD::get_vrs_format(), RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT, RD::TEXTURE_SAMPLES_1, p_render_buffers->get_texture_slice_size(RB_SCOPE_VRS, RB_TEXTURE, 0));
+			}
+
 			Vector<RID> textures;
-			textures.push_back(vrs_texture);
+			textures.push_back(drawn);
 
 			Vector<RD::FramebufferPass> passes;
 			RD::FramebufferPass pass;
@@ -1645,6 +1656,12 @@ void RendererSceneRenderRD::_update_vrs(Ref<RenderSceneBuffersRD> p_render_buffe
 			}
 			if (vrs->update_vrs_texture(vrs_fb, p_render_buffers->get_render_target(), region, written_size != Size2i() && written_size != render_size)) {
 				p_render_buffers->set_vrs_render_size(render_size);
+				if (copied) {
+					const Size2i rate_size = p_render_buffers->get_texture_slice_size(RB_SCOPE_VRS, RB_TEXTURE, 0);
+					for (uint32_t v = 0; v < p_render_buffers->get_view_count(); v++) {
+						RD::get_singleton()->texture_copy(drawn, vrs_texture, Vector3(), Vector3(), Vector3(rate_size.x, rate_size.y, 1), 0, 0, v, v);
+					}
+				}
 			}
 		}
 	}
@@ -1980,6 +1997,9 @@ void RendererSceneRenderRD::_create_volumetric_fog_noise_texture() {
 void RendererSceneRenderRD::set_time(double p_time, double p_step) {
 	time = p_time;
 	time_step = p_step;
+	if (vrs) {
+		vrs->update_rate_counters();
+	}
 }
 
 void RendererSceneRenderRD::screen_space_roughness_limiter_set_active(bool p_enable, float p_amount, float p_limit) {
@@ -2370,7 +2390,7 @@ void RendererSceneRenderRD::init() {
 	if (can_use_vrs) {
 		vrs = memnew(RendererRD::VRS);
 		// Berlenga: adaptive VRS writes the rate image from compute, on every renderer.
-		vrs->set_adaptive_available(RD::get_singleton()->texture_is_format_supported_for_usage(RenderSceneBuffersRD::get_vrs_format(), RenderSceneBuffersRD::get_vrs_usage_bits()));
+		vrs->set_adaptive_available(RendererRD::VRS::is_adaptive_supported());
 	}
 	// FSR 1 reads the tonemapped frame through a sampler and writes its own image and the render target, both made
 	// with storage use, so it runs on the Mobile renderer too (docs/ideas/mobile-thermal-scaling.md).

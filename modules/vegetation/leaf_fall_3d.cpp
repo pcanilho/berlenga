@@ -1016,6 +1016,15 @@ void LeafFall3D::_kick_step(float p_delta, const Vector3 &p_cam) {
 // Where a kind's surface looks, for small leaves (LeafFall3D::Kind::facing).
 static constexpr int FACINGS = 32;
 
+// The directions a kind's hidden points are worked out for: an octahedral map of the sphere, this many cells a side. Finer ones
+// change the light by under 2%, half as many a side by 8%.
+static constexpr int SEEN_FROM = 16;
+
+static int _seen_from(const Vector3 &p_direction) {
+	const Vector2i cell = Vector2i(p_direction.octahedron_encode() * float(SEEN_FROM));
+	return MIN(cell.y, SEEN_FROM - 1) * SEEN_FROM + MIN(cell.x, SEEN_FROM - 1);
+}
+
 // What a mesh covers as seen along p_view, and all its faces on their own: more, where one hides another.
 static void _add_shown(const Vector<Face3> &p_faces, const Vector3 &p_view, float &r_shown, float &r_faces) {
 	constexpr int CELLS = 48; // each way over its bounds
@@ -1064,16 +1073,57 @@ static void _add_shown(const Vector<Face3> &p_faces, const Vector3 &p_view, floa
 // pine's bundle of five covers 0.25 to 0.31, and a rowan's leaf with its leaflets, the most open of the trees' blades, 0.33.
 static constexpr float NEEDLE_FILL = 0.316f;
 
+struct SmallFace {
+	Vector3 corner;
+	Vector3 sides[2]; // from there to the other two
+	Vector3 normal;
+	Vector3 lit[3]; // the normals its corners are lit with
+	float bend;
+	float area;
+};
+
+// Which points of a leaf the rest of it hides, a row of _seen_from()'s cells each.
+struct HiddenPoints {
+	const LocalVector<SmallFace> *faces;
+	const LocalVector<Vector3> *points;
+	const LocalVector<uint32_t> *on_face;
+	float nearest; // a face closer than this is the point's own surface
+	uint32_t *hidden;
+
+	static void from_row(void *p_self, uint32_t p_row) {
+		const HiddenPoints &self = *static_cast<const HiddenPoints *>(p_self);
+		for (int column = 0; column < SEEN_FROM; column++) {
+			const Vector3 toward = Vector3::octahedron_decode(Vector2(column + 0.5f, p_row + 0.5f) / float(SEEN_FROM));
+			uint32_t &hidden = self.hidden[p_row * SEEN_FROM + column];
+			for (uint32_t f = 0; f < self.faces->size(); f++) {
+				// Moeller and Trumbore 1997, every point against this face.
+				const SmallFace &face = (*self.faces)[f];
+				const Vector3 p = toward.cross(face.sides[1]);
+				const float slant = p.dot(face.sides[0]);
+				if (Math::abs(slant) <= 1e-6f * face.area) {
+					continue;
+				}
+				for (int i = 0; i < FACINGS; i++) {
+					const Vector3 s = (*self.points)[i] - face.corner;
+					const float u = p.dot(s) / slant;
+					if (u < 0.0f || u > 1.0f || (*self.on_face)[i] == f) {
+						continue;
+					}
+					const Vector3 q = s.cross(face.sides[0]);
+					const float v = q.dot(toward) / slant;
+					if (v >= 0.0f && u + v <= 1.0f && q.dot(face.sides[1]) / slant > self.nearest) {
+						hidden |= 1u << i;
+					}
+				}
+			}
+		}
+	}
+};
+
 // The kind's mesh for leaves a few pixels small: its outline laid flat, so that an instance's y axis alone says how it is lit
 // however its outline is stretched. A tuft of needles is one strip, as long as they are and as wide as all of them. And where
 // the real surface looks, FACINGS of its points spread evenly over its area, for each small leaf to take one.
 Ref<Mesh> LeafFall3D::_small_mesh(Kind &r_kind) {
-	struct Face {
-		Vector3 normal;
-		Vector3 lit[3]; // the normals its corners are lit with
-		float bend;
-		float area;
-	};
 	r_kind.extents = Vector3();
 	if (r_kind.mesh.is_null()) {
 		return Ref<Mesh>();
@@ -1102,7 +1152,7 @@ Ref<Mesh> LeafFall3D::_small_mesh(Kind &r_kind) {
 	if (outline <= 0.0f) {
 		return Ref<Mesh>();
 	}
-	LocalVector<Face> faces;
+	LocalVector<SmallFace> faces;
 	float total = 0.0f;
 	Ref<ArrayMesh> flat;
 	flat.instantiate();
@@ -1140,7 +1190,7 @@ Ref<Mesh> LeafFall3D::_small_mesh(Kind &r_kind) {
 				continue;
 			}
 			normal /= area;
-			Face face = { normal, { normal, normal, normal }, 0.0f, area };
+			SmallFace face = { a, { ab, ac }, normal, { normal, normal, normal }, 0.0f, area };
 			for (int corner = 0; corner < 3 && normals.size() == vertices.size(); corner++) {
 				face.lit[corner] = normals[indices[i + corner]];
 			}
@@ -1210,6 +1260,8 @@ Ref<Mesh> LeafFall3D::_small_mesh(Kind &r_kind) {
 	r_kind.facing.clear();
 	r_kind.lit.clear();
 	r_kind.bend.clear();
+	LocalVector<Vector3> points;
+	LocalVector<uint32_t> on_face;
 	uint32_t face = 0;
 	float before = 0.0f;
 	for (int i = 0; i < FACINGS; i++) {
@@ -1229,7 +1281,14 @@ Ref<Mesh> LeafFall3D::_small_mesh(Kind &r_kind) {
 		const Vector3 lit = faces[face].lit[0] * (1.0f - u - v) + faces[face].lit[1] * u + faces[face].lit[2] * v;
 		r_kind.lit.push_back(lit.length_squared() > 1e-6f ? lit.normalized() : faces[face].normal);
 		r_kind.bend.push_back(faces[face].bend);
+		points.push_back(faces[face].corner + faces[face].sides[0] * u + faces[face].sides[1] * v);
+		on_face.push_back(face);
 	}
+	// Which of the points the rest of the leaf hides from each side: the ones seen at a slant most of all, which shine most.
+	r_kind.hidden.resize_initialized(SEEN_FROM * SEEN_FROM);
+	HiddenPoints pass = { &faces, &points, &on_face, float(1e-4 * r_kind.extents.z), r_kind.hidden.ptr() };
+	const WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(&HiddenPoints::from_row, &pass, SEEN_FROM, -1, true, SNAME("LeafHiddenPoints"));
+	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
 	return flat;
 }
 
@@ -1414,15 +1473,20 @@ bool LeafFall3D::_small_basis(uint32_t p_index, const Transform3D &p_camera, flo
 	// The point it stands for, picked by how much of it the viewer sees (as Heitz et al. 2015, "The SGGX Microflake
 	// Distribution", pick a visible normal). The same draw every frame, so it moves along the leaf as that turns.
 	const Vector3 toward = lies.xform_inv(view);
+	const uint32_t hidden = kind.hidden[_seen_from(-toward)];
 	float seen[FACINGS];
 	float facing = 0.0f;
+	float in_sight = 0.0f;
 	for (int f = 0; f < FACINGS; f++) {
-		facing += Math::abs(kind.facing[f].dot(toward));
-		seen[f] = facing;
+		const float faces = Math::abs(kind.facing[f].dot(toward));
+		facing += faces;
+		in_sight += hidden >> f & 1 ? 0.0f : faces;
+		seen[f] = in_sight;
 	}
-	const float draw = hash_murmur3_one_32(chance) / float(UINT32_MAX) * facing;
+	uint32_t random = hash_murmur3_one_32(chance);
+	const float draw = random / float(UINT32_MAX) * in_sight;
 	int point = 0;
-	while (point < FACINGS - 1 && seen[point] < draw) {
+	while (point < FACINGS - 1 && seen[point] <= draw) {
 		point++;
 	}
 	const float cover = facing / FACINGS * chord * span * kind.curl * _drawn_larger(chord, span, p_least);
@@ -1436,12 +1500,36 @@ bool LeafFall3D::_small_basis(uint32_t p_index, const Transform3D &p_camera, flo
 		plane = -plane;
 		normal = -normal;
 	}
-	const Vector2 z = (u * c - v * s) / kind.extents.z;
-	const Vector2 x = (u * s + v * c) / kind.extents.x;
+	// An edge-on leaf is drawn larger than the rest (DRAWN_SHORTEST), and fewer leaves are drawn for it. So by the share it is
+	// too large it is lit as one of those left out: as any leaf, however it lies, seen as often as it covers. That is a point of
+	// a sphere, evenly over the sphere's disc.
+	random = hash_murmur3_one_32(random);
+	if (random / float(UINT32_MAX) * size.x * size.y > cover) {
+		random = hash_murmur3_one_32(random);
+		const float height = random / float(UINT32_MAX) * 2.0f - 1.0f;
+		random = hash_murmur3_one_32(random);
+		const float angle = random / float(UINT32_MAX) * float(Math::TAU);
+		const float across = Math::sqrt(1.0f - height * height);
+		normal = (Vector3(across * Math::cos(angle), height, across * Math::sin(angle)) * 0.999f - view).normalized();
+		if (lies.get_column(1).dot(view) > 0.0f) {
+			normal = -normal;
+		}
+		plane = normal;
+	}
+	Vector2 z = (u * c - v * s) / kind.extents.z;
+	Vector2 x = (u * s + v * c) / kind.extents.x;
+	const Vector2 across = across_view(plane);
+	const float leaning = across.length();
+	if (p_smoothed > 0.0f && longest < DRAWN_BROAD * p_least && leaning > 1e-3f) {
+		// Its normal turns across its chord (below). Along a chord that goes away from the viewer it would turn past the horizon,
+		// where a surface shines most. A leaf this short shows no direction of its own, so its
+		// chord lies level to the viewer, and the normal turns round the view.
+		z = across / leaning * (size.y / kind.extents.z);
+		x = Vector2(-across.y, across.x) / leaning * ((turned < 0.0f ? -size.x : size.x) / kind.extents.x);
+	}
 	// It lies in that point's plane, but no deeper than it is long.
 	const float across_plane = plane.dot(view);
 	const float steep = Math::abs(across_plane) > 1e-3f ? across_plane : (across_plane < 0.0f ? -1e-3f : 1e-3f);
-	const Vector2 across = across_view(plane);
 	const float depth_x = -float(x.dot(across)) / steep;
 	const float depth_z = -float(z.dot(across)) / steep;
 	const float deepest = MAX(Math::abs(depth_x) * kind.extents.x, Math::abs(depth_z) * kind.extents.z);
@@ -1453,7 +1541,7 @@ bool LeafFall3D::_small_basis(uint32_t p_index, const Transform3D &p_camera, flo
 	float upright = 100.0f * leans;
 	if (p_smoothed > 0.0f) {
 		const float pixel = p_least / min_pixels;
-		const float slant = MAX(Math::abs(float(kind.facing[point].dot(toward))), 0.05f);
+		const float slant = MAX(Math::abs(float(plane.dot(view))), 0.05f);
 		const float bend = MIN(0.5f * kind.bend[point] / (l.scale * l.scale) * pixel * pixel * (1.0f + 1.0f / (slant * slant)), p_smoothed);
 		// Its chord's share changes over a pixel by the span's length over the area, as seen.
 		const float change = pixel * leans * kind.extents.x * float(z.length()) * kind.extents.z / MAX(size.x * size.y, 1e-12f);

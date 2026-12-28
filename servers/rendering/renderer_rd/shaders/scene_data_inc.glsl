@@ -125,9 +125,17 @@ struct SceneData {
 	// The dicing outside the view (dice_off_view()): how much coarser at most (1 or less: no change), and the tangents
 	// between the view axis and its left, top, right and bottom sides.
 	float dice_off_view_scale;
-	float dice_pad;
+	// render_mode thin_shadow_caster: how far (m) a directional shadow pass moves it towards the light; 0 in other passes.
+	float thin_caster_push;
 	vec4 dice_view_sides;
 };
+
+// A bake camera (RenderingServer.scenario_bake_material) whose near plane lies behind it, as far as its far plane lies past
+// what it is to hold: surfaces in either margin are drawn only where that slab has none, the nearest to it first. The camera's
+// own plane is at p_projection[3][2] of the (reversed) depth range, over 1 without a margin.
+float bake_margin_depth(float p_depth, mat4 p_projection) {
+	return p_projection[3][3] != 0.0 && p_depth > p_projection[3][2] ? 1.0 - p_depth : p_depth;
+}
 
 // How much of a displacement of at most p_bound metres is kept at p_distance from the camera: all while the bound spans
 // rendering/pathtracing/displacement_fade_start_pixels or more on screen, none from displacement_fade_end_pixels down.

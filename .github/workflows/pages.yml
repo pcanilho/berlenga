@@ -64,6 +64,12 @@ jobs:
           curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/releases?per_page=100" > /tmp/all.json \
             && jq --slurpfile all /tmp/all.json -f site/tools/release_fallback.jq site/data/release.json > /tmp/rel2.json \
             && mv /tmp/rel2.json site/data/release.json || true
+      - name: Release pages of published versions only
+        run: |
+          for f in site/content/releases/[0-9]*.md; do
+            tag=$(sed -n 's/^tag: "\(.*\)"$/\1/p' "$f")
+            jq -e --arg t "$tag" 'any(.[]; .tag_name == $t and (.draft | not))' site/data/releases.json > /dev/null || rm "$f"
+          done
       - name: Settings table
         run: python site/tools/settings.py && python site/tools/renderers.py
       - name: What's new

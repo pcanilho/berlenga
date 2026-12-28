@@ -36,6 +36,10 @@
 #include "drivers/metal/metal_objects_shared.h"
 #include "drivers/metal/rendering_device_driver_metal3.h"
 
+#ifdef IOS_ENABLED
+#include "drivers/apple_embedded/steady_frame_rate.h"
+#endif
+
 #include <objc/message.h>
 #include <os/log.h>
 #include <os/signpost.h>
@@ -93,6 +97,17 @@ RenderingDeviceDriver *RenderingContextDriverMetal::driver_create() {
 
 void RenderingContextDriverMetal::driver_free(RenderingDeviceDriver *p_driver) {
 	memdelete(p_driver);
+}
+
+double RenderingContextDriverMetal::Surface::pace_drawable(MTL::Drawable *p_drawable) const {
+#ifdef IOS_ENABLED
+	p_drawable->addPresentedHandler([](MTL::Drawable *p_shown) {
+		SteadyFrameRate::get_singleton()->add_presented(p_shown->presentedTime());
+	});
+	return MAX(present_minimum_duration, SteadyFrameRate::get_singleton()->get_minimum_duration());
+#else
+	return present_minimum_duration;
+#endif
 }
 
 class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) SurfaceLayer : public RenderingContextDriverMetal::Surface {
@@ -189,7 +204,13 @@ public:
 		MDFrameBuffer &frame_buffer = frame_buffers[rear];
 		frame_buffer.size = Size2i(width, height);
 
+#ifdef IOS_ENABLED
+		const uint64_t wait_start = OS::get_singleton()->get_ticks_usec();
+#endif
 		CA::MetalDrawable *drawable = layer->nextDrawable();
+#ifdef IOS_ENABLED
+		SteadyFrameRate::get_singleton()->add_wait((OS::get_singleton()->get_ticks_usec() - wait_start) / 1000000.0);
+#endif
 		ERR_FAIL_NULL_V_MSG(drawable, RDD::FramebufferID(), "no drawable available");
 		drawables[rear] = drawable;
 		frame_buffer.set_texture(0, drawable->texture());
@@ -211,7 +232,7 @@ public:
 		front = (front + 1) % frame_buffers.size();
 
 		if (vsync_mode != DisplayServerEnums::VSYNC_DISABLED) {
-			p_cmd_buffer->get_command_buffer()->presentDrawableAfterMinimumDuration(drawable, present_minimum_duration);
+			p_cmd_buffer->get_command_buffer()->presentDrawableAfterMinimumDuration(drawable, pace_drawable(drawable));
 		} else {
 			p_cmd_buffer->get_command_buffer()->presentDrawable(drawable);
 		}

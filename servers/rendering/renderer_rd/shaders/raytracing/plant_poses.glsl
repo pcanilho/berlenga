@@ -10,11 +10,12 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 // docs/ideas/resting-parts-sway.md). A MultiMesh whose cage corners are captured has four more points captured with
 // them, run through the plant's own vertex(): their affine is the pose of the whole plant, T = O * A * M^-1, with M^-1 the
 // rest frame's inverse, A the captured frame and O capture space to trace space. Three passes:
-// - MODE_POSES: every record's pose, beside last frame's.
+// - MODE_POSES: every record's pose, beside last frame's, and what its vertex() kept for the hits (RT_KEEP_0 to 2).
 // - MODE_RECORDS: the TLAS records of the plants' mesh parts (RenderingServer.mesh_set_parts()), which hold no vertices
 //   of their own to capture: the entry's words from the CPU, its plant's pose as the transform.
 // - MODE_MOTION: how each plant moved since last frame, a trace space matrix, at the end of the motion transforms:
-//   pose p's is entry length - 1 - p. Hits on the parts and on the cages' tets take their motion from it.
+//   pose p's is entry length - 1 - 2p. Hits on the parts and on the cages' tets take their motion from it. The entry before
+//   it holds what the plant kept.
 
 layout(set = 0, binding = 0, std430) restrict readonly buffer Arena {
 	float v[]; // Captured points, float3 each, packed.
@@ -30,7 +31,8 @@ struct Group {
 	uint first; // Its records' first place in the dispatch.
 	uint count;
 	uint has_history; // Last frame's poses are its own.
-	uint pad[2];
+	uint keep_word; // First word of record 0's RT_KEEP_0 in the arena, 12 words a record; UINT_MAX: none.
+	uint pad;
 };
 
 layout(set = 0, binding = 1, std430) restrict readonly buffer Groups {
@@ -51,7 +53,7 @@ layout(set = 0, binding = 2, std430) restrict readonly buffer Entries {
 };
 
 layout(set = 0, binding = 3, std430) restrict buffer Poses {
-	vec4 pose_rows[]; // Two frames of three rows a pose.
+	vec4 pose_rows[]; // Two frames of three rows a pose, then from params.kept_row on this frame's kept values, as many.
 };
 
 layout(set = 0, binding = 4, std430) restrict writeonly buffer Records {
@@ -77,7 +79,8 @@ layout(push_constant, std430) uniform Params {
 	uint record_words; // 16, or 26 for partitioned write records.
 	uint key_base; // Partitioned records: instance index of record 0 of the block.
 	uint motion_count; // Entries of the motion transforms.
-	uint pad[3];
+	uint kept_row;
+	uint pad[2];
 	vec4 origin_moved; // What takes last frame's trace space to this frame's.
 }
 params;
@@ -115,6 +118,12 @@ void write_pose(uint p_index) {
 	uint row = params.now + (g.first_pose + r) * 3u;
 	for (uint k = 0u; k < 3u; k++) {
 		pose_rows[row + k] = t[k];
+	}
+	uint kept = params.kept_row + (g.first_pose + r) * 3u;
+	uint from = g.keep_word + r * 12u;
+	for (uint k = 0u; k < 3u; k++) {
+		uint at = from + k * 4u;
+		pose_rows[kept + k] = g.keep_word != 0xFFFFFFFFu ? vec4(arena.v[at], arena.v[at + 1u], arena.v[at + 2u], arena.v[at + 3u]) : vec4(0.0);
 	}
 }
 
@@ -186,9 +195,10 @@ void write_motion(uint p_index) {
 		d = mat4(vec4(basis[0], 0.0), vec4(basis[1], 0.0), vec4(basis[2], 0.0), vec4(before_at - basis * now_at, 1.0));
 	}
 	mat4 rows = transpose(d);
-	uint row = (params.motion_count - 1u - pose) * 3u;
+	uint row = (params.motion_count - 1u - 2u * pose) * 3u;
 	for (uint k = 0u; k < 3u; k++) {
 		motion_rows[row + k] = rows[k];
+		motion_rows[row - 3u + k] = pose_rows[params.kept_row + pose * 3u + k];
 	}
 }
 

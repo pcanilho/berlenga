@@ -1,0 +1,3 @@
+{{- /* true when the release with this tag is out (data/releases.json, written by the deploy) */ -}}
+{{- $tag := . -}}{{- $y := false -}}{{- range (index hugo.Data "releases" | default slice) }}{{ if and (eq .tag_name $tag) (not .draft) }}{{ $y = true }}{{ end }}{{ end -}}
+{{- return $y -}}

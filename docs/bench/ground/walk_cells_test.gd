@@ -1,7 +1,8 @@
 # The ground patch under a walking player (GroundSurface3D): a tile walked works out only the soil the patch comes onto
 # (_shift_cells), and its heights and ripples are worked out ahead (_look_ahead). All must be what working them out whole
 # at the same place gives.
-# godot --headless --path docs/bench/ground --script walk_cells_test.gd
+# godot --headless --path docs/bench/ground --script walk_cells_test.gd [-- --map]
+# --map: the heights come from a TerrainDataMap3D, which a worker may read ahead (a script's are read on the main thread).
 extends SceneTree
 
 const N := 129 # lattice points a side compared, at the default 0.25 m spacing
@@ -10,6 +11,7 @@ var fails := 0
 var ground: GroundSurface3D
 var walker: Node3D
 var height: Node3D
+var map: TerrainDataMap3D # --map: baked from height
 
 
 func check(ok: bool, what: String) -> void:
@@ -40,6 +42,10 @@ func compare(what: String) -> void:
 	check(other == 0, "%s: %d of %d cells differ" % [what, other, walked.size()])
 
 
+func source_height(p: Vector3) -> float:
+	return map.get_height_at(p) if map else height.get_height(p)
+
+
 # Heights against the source's own, over the patch.
 func compare_heights(what: String) -> void:
 	var r := ground.get_deform_rect()
@@ -47,7 +53,7 @@ func compare_heights(what: String) -> void:
 	for z in N:
 		for x in N:
 			var p := Vector3(r.position.x + x * 0.25, 0.0, r.position.y + z * 0.25)
-			other += 0 if absf(ground.get_ground_height_at(p) - height.get_height(p)) < 1e-4 else 1
+			other += 0 if absf(ground.get_ground_height_at(p) - source_height(p)) < 1e-4 else 1
 	check(other == 0, "%s: %d of %d heights differ from the source's" % [what, other, N * N])
 
 
@@ -93,6 +99,16 @@ func _initialize() -> void:
 			mud.set_pixel(x, y, Color(maxf(noise.get_noise_2d(x, y + 999), 0.0), 0, 0))
 	ground = GroundSurface3D.new()
 	ground.height_source = NodePath("../Height")
+	if "--map" in OS.get_cmdline_user_args():
+		map = TerrainDataMap3D.new()
+		map.name = "Map"
+		map.size = 1024.0
+		map.resolution = 1024
+		map.bake_on_ready = false
+		world.add_child(map)
+		map.height_source = map.get_path_to(height)
+		map.bake()
+		ground.height_source = NodePath("../Map")
 	ground.moisture = 0.6
 	ground.mud_layer = true
 	ground.type_map = types
@@ -195,6 +211,8 @@ func _initialize() -> void:
 	var before := ground.get_deform_rect()
 	ready = ground._get_look_ready()
 	height.noise.seed = 12
+	if map:
+		map.bake()
 	WorldContracts.get_ground().notify_relief_changed(before.grow(30.0))
 	while ground.get_deform_rect() == before:
 		at += way
@@ -209,8 +227,12 @@ func _initialize() -> void:
 			var p := Vector3(after.position.x + x * 0.25, 0.0, after.position.y + z * 0.25)
 			if not before.grow(0.5).has_point(Vector2(p.x, p.z)):
 				fresh += 1
-				old += 0 if absf(ground.get_ground_height_at(p) - height.get_height(p)) < 1e-4 else 1
+				old += 0 if absf(ground.get_ground_height_at(p) - source_height(p)) < 1e-4 else 1
 	check(fresh > 1000 and old == 0, "heights that changed on the way: %d of %d walked onto are the old ones" % [old, fresh])
+	var counts: Dictionary = RenderingServer.get_perf_feature_counters()
+	var ahead: int = counts.get("ground_heights_ahead", 0)
+	var on_workers: int = counts.get("ground_heights_on_workers", 0)
+	check(ahead > 10000 and (on_workers > 0) == (map != null), "heights read ahead: %d, on a worker %d" % [ahead, on_workers])
 	walk.sort()
 	print("WALK_CELLS walking: a step's median %.2f ms, longest %.2f ms" % [walk[walk.size() / 2], walk[-1]])
 	print("WALK_CELLS all cells %.2f ms, the median step onto a tile %.2f ms" % [whole_ms, tiles[tiles.size() / 2]])

@@ -7,6 +7,8 @@ summary: "Android and iOS: the Mobile renderer, display, device and builds."
 
 Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. Pick Mobile in the renderer switch at the top to see every line it draws; this page gathers the ones made for phones.
 
+Water and PhysX physics work on phones, and we test on real ones. Very large scenes need care, so test on your own devices. {{< since "v0.1.1" >}}Known limits are on the [release page](/releases/0.1/).{{< /since >}}
+
 ## Rendering
 
 - **Volumetric fog on Mobile** (`rendering/environment/volumetric_fog/mobile/enabled`): the Mobile renderer draws the same froxel volumetric fog as Forward+. More on [Weather](../features/weather/#volumetric-fog-on-mobile).
@@ -16,7 +18,7 @@ Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. 
 - **Contact shadows on Mobile** (`rendering/lights_and_shadows/mobile/screen_space_shadows`): screen-space sun shadows where a depth prepass is drawn. More on [Lighting](../features/lighting/#contact-shadows-on-mobile).
 - **Mesh clusters on Mobile** (`rendering/gpu_driven/cluster_culling_mobile`): heavy meshes draw only the clusters in view. More on [Large worlds](../features/open-worlds/#mesh-clusters-on-mobile).
 - **Mesh level streaming on Mobile** (`rendering/streaming/mesh_levels`): heavy meshes load their near levels of detail inside a memory budget. More on [Large worlds](../features/open-worlds/#mesh-level-streaming-on-mobile).
-- **Adaptive shading rate** (`rendering/vrs/mode` = Adaptive, off by default): flat parts of the image are shaded at a coarser rate, on Android GPUs with shading rate support. More on [Quality and performance](../features/quality-and-performance/#adaptive-shading-rate).
+- **Adaptive shading rate** (`rendering/vrs/mode.mobile` = Adaptive, the default on phones): flat parts of the image, water and glass included, are shaded at a coarser rate, on Android GPUs with shading rate support. More on [Quality and performance](../features/quality-and-performance/#adaptive-shading-rate).
 - **Light under skin** (`BaseMaterial3D.subsurf_scatter_enabled`): light spreads under skin and wax, and shines through ears and leaves lit from behind. More on [Materials](../features/materials/#subsurface-scattering).
 - **Bright colours on Mobile** (`rendering/viewport/mobile_color_format`): glow and tonemapping see bright lights as on Forward+. More on [Exposure](../features/exposure/#bright-colours-on-mobile).
 - **Water on phones**: water surfaces, rivers, waterfalls and wakes build without PhysX and render with their reflections on the Mobile renderer. More on [Water](../features/water/#water-on-phones).
@@ -30,7 +32,7 @@ Android and iOS run the Mobile renderer, with PhysX on the CPU or Jolt Physics. 
 
   ![A ship sails round a small harbour, through a boom of buoys and coloured smoke, brings down a stone tower and tears three sheets with its mast](media/ship-harbour.mp4)
 
-  *A lap of a small harbour in the Mobile renderer: floating crates and a jointed boom, smoke that parts round the ship, a tower broken by its cannon, sheets that tear on the mast, a giant with strand hair and a cloak, and a fire beacon. The project is [examples/ship_harbour](https://github.com/pcanilho/berlenga/tree/main/examples/ship_harbour).*
+  *A lap of a small harbour in the Mobile renderer: floating crates and a jointed boom, smoke that parts round the ship, a tower broken by its cannon, sheets that tear on the mast, a giant with strand hair and a cloak, and a beacon whose fire and smoke are simulated, over curling surf. More on [Ship harbour](../demos/ship-harbour/).*
 
 ## Display and device
 

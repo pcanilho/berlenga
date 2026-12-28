@@ -88,4 +88,30 @@ TEST_CASE("[SceneTree][PlantGenerator] Flattened plants keep every surface, its 
 	CHECK((uint64_t(flat->surface_get_format(2)) & type) == floats);
 }
 
+TEST_CASE("[SceneTree][PlantGenerator] A grown plant stores no triangle with two corners in one place") {
+	// Florets pointed at both ends, blades and leaves: a third to a half of what their builders lay has no area.
+	for (const PlantGenerator::Preset preset : { PlantGenerator::PRESET_YORKSHIRE_FOG, PlantGenerator::PRESET_DRY_GRASS, PlantGenerator::PRESET_BELL_HEATHER }) {
+		Ref<PlantGenerator> plant;
+		plant.instantiate();
+		plant->set_preset(preset);
+		const Ref<ArrayMesh> mesh = plant->generate();
+		REQUIRE(mesh.is_valid());
+		REQUIRE(mesh->get_surface_count() > 0);
+		int triangles = 0;
+		int empty = 0;
+		for (int s = 0; s < mesh->get_surface_count(); s++) {
+			const Array arrays = mesh->surface_get_arrays(s);
+			const PackedVector3Array verts = arrays[Mesh::ARRAY_VERTEX];
+			const PackedInt32Array indices = arrays[Mesh::ARRAY_INDEX];
+			for (int i = 0; i + 2 < indices.size(); i += 3) {
+				const Vector3 a = verts[indices[i]], b = verts[indices[i + 1]], c = verts[indices[i + 2]];
+				triangles++;
+				empty += a == b || b == c || c == a ? 1 : 0;
+			}
+		}
+		CHECK(triangles > 0);
+		CHECK(empty == 0);
+	}
+}
+
 } // namespace TestPlantFlatten

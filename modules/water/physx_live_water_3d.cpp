@@ -1192,6 +1192,7 @@ void PhysXLiveWater3D::set_streaming(bool p_enabled) {
 void PhysXLiveWater3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
+			add_to_group(SNAME("_water_bodies"));
 			set_physics_process_internal(true);
 			set_process_internal(!Engine::get_singleton()->is_editor_hint());
 			WorldContracts::register_water(this);

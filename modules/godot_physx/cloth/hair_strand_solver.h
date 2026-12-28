@@ -99,6 +99,7 @@ public:
 	void rt_free_buffers();
 	void rt_free(Ref<HairStrandSolverGPU> p_self);
 
+	static void prepare(); // starts compiling its shader, on a worker thread
 	static void free_shared();
 };
 

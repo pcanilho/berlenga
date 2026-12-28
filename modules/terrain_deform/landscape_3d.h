@@ -136,6 +136,9 @@ private:
 		LocalVector<RenderingServerTypes::SurfaceData> walls; // one per wall material
 		LocalVector<RID> wall_materials;
 		int triangles = 0;
+		// How far TerrainMaterial3D's vertex() moves its vertices at most, metres. Under GroundSurface3D's patch the ground sinks by the skirt (the
+		// patch covers whatever a deeper one sinks further), and terracettes stay within half a rise. _build_cliff_surface adds its relief.
+		float reach = 1.0f + 0.5f * WorldContracts::TERRACETTE_RISE;
 		int tile = -1; // a quadtree tile's index at depth (chunk unused), else -1
 		int depth = 0;
 		int k = 0; // a batch: the 2^k x 2^k pieces at depth - k under that tile, each with its edge mask in masks
@@ -230,7 +233,8 @@ private:
 	NodePath source;
 	// The ground of a saved scene draws itself (docs/ideas/editor-tools.md, A): rebuilt once its TerrainGenerator3D
 	// source has a result and each time it generates again, in the editor and in the game; a TerrainMaterial3D as
-	// material is pointed at that generator. A script's own rebuild() before the deferred one cancels it.
+	// material is pointed at that generator. Any other node with sample_heights(), or height_image, builds once as the
+	// scene starts, and again at the node's own "generated" signal if it has one. A script's own rebuild() before the deferred one cancels it.
 	bool auto_rebuild = true;
 	bool rebuild_pending = false;
 	void _cancel_meshes();
@@ -241,6 +245,8 @@ private:
 	void _auto_disconnect();
 	void _on_source_generated();
 	void _auto_rebuild();
+	void _auto_first_build();
+	static bool _can_sample(const Node *p_source);
 	void _auto_material(Node *p_source);
 	Ref<Image> height_image;
 	Vector2 origin;
@@ -422,6 +428,7 @@ private:
 	void _sync_wall(int p_chunk);
 	void _free_wall(Chunk &r_chunk);
 	static void _add_mesh_entry(MeshEntry &r_entry, MeshJob &r_job);
+	static void _declare_motion(RID p_mesh, const MeshJob &p_job);
 	ObjectID hole_source;
 	void _refresh_holes(const Rect2 &p_rect);
 	void _on_holes_changed(const Rect2 &p_rect);
@@ -674,6 +681,7 @@ private:
 	Vector3 _tile_corner(int p_depth, int p_index) const;
 
 	uint64_t mesh_builds = 0;
+	uint64_t mesh_builds_late = 0; // of those, on the main thread as the level was shown, for want of the mesh
 	uint64_t picks = 0;
 	uint64_t occluder_builds = 0;
 	static constexpr int PICK_PARTS = 13;
@@ -797,8 +805,9 @@ public:
 	void set_auto_rebuild(bool p_enable);
 	bool is_auto_rebuild() const { return auto_rebuild; }
 	Callable get_rebuild_button();
+	PackedStringArray get_configuration_warnings() const override;
 	NodePath get_source() const { return source; }
-	void set_height_image(const Ref<Image> &p_image) { height_image = p_image; }
+	void set_height_image(const Ref<Image> &p_image);
 	Ref<Image> get_height_image() const { return height_image; }
 	void set_origin(const Vector2 &p_origin) { origin = p_origin; }
 	Vector2 get_origin() const { return origin; }
@@ -824,6 +833,7 @@ public:
 	void set_terracette_relief(real_t p_share);
 	real_t get_terracette_relief() const { return terracette_relief; }
 	Vector2 contract_relief_at(const Vector3 &p_position, bool p_steps = true, bool p_recess = true) const override;
+	float contract_cliff_share_at(const Vector3 &p_position) const override;
 	const Object *contract_relief_object() const override { return this; }
 	void contract_relief_state(void (*p_add)(void *p_user, const void *p_data, size_t p_size), void *p_user) const override;
 	Vector3 get_cliff_point(const Vector3 &p_global_position) const;

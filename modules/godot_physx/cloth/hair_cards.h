@@ -16,7 +16,6 @@
 /* MIT license in LICENSE.txt.                                            */
 /**************************************************************************/
 
-
 #pragma once
 
 #include "core/object/ref_counted.h"
@@ -43,6 +42,11 @@ public:
 	// p_points / p_counts: the groom. p_samples: points per card (2 or more).
 	static Ref<HairCardBake> bake(const PackedVector3Array &p_points, const PackedInt32Array &p_counts, int p_cards, int p_samples, float p_root_width, float p_tip_width);
 	// Shared between PhysXHair3D nodes on the same groom with the same settings (a crowd).
-	static Ref<HairCardBake> get_cached(uint64_t p_key, const PackedVector3Array &p_points, const PackedInt32Array &p_counts, int p_cards, int p_samples, float p_root_width, float p_tip_width);
+	// Kept by what the groom holds, so a groom loaded again finds its bake. Waits for one that is still being made.
+	static Ref<HairCardBake> get_cached(const PackedVector3Array &p_points, const PackedInt32Array &p_counts, int p_cards, int p_samples, float p_root_width, float p_tip_width);
+	// Has a worker thread make it, if it isn't there. True once get_cached() no longer waits.
+	static bool start(const PackedVector3Array &p_points, const PackedInt32Array &p_counts, int p_cards, int p_samples, float p_root_width, float p_tip_width);
 	static void clear_cache();
+	// Since the start: cards baked, those of them baked on worker threads, and bakes used again.
+	static void get_counts(int &r_baked, int &r_on_workers, int &r_reused);
 };

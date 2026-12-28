@@ -8,8 +8,9 @@ struct RTCaptureDraw {
 	uint tbn_offset; // In uints.
 	uint vertex_count;
 	uint flags;
-	vec4 dead_position; // xyz in capture space.
-	uint rest_position_offset; // In uints; written with RT_CAPTURE_FLAG_REST or RT_CAPTURE_FLAG_KEEP.
+	vec3 dead_position; // In capture space.
+	uint kept_offset; // In uints; written with RT_CAPTURE_FLAG_KEEP.
+	uint rest_position_offset; // In uints; written with RT_CAPTURE_FLAG_REST.
 	uint rest_tbn_offset; // In uints.
 	// A capture of some owner records only (plant-assemblies.md step 7c): 1 + its list's first word in
 	// rt_capture_record_lists; 0: the draw's record slots are the owner records.
@@ -41,7 +42,7 @@ struct RTCaptureDraw {
 // IN_RT_CAGE is true in this draw: its points are the corners of a tetrahedral cage (docs/ideas/tetrahedral-cages.md),
 // off the mesh, each with the vertex() inputs of the mesh vertex nearest to it.
 #define RT_CAPTURE_FLAG_IN_CAGE (1u << 5)
-// RT_KEEP_0 to 2 of each copy, 12 words at rest_position_offset + copy * 12, written by its vertex 0.
+// RT_KEEP_0 to 2 of each copy, 12 words at kept_offset + copy * 12, written by its vertex 0.
 #define RT_CAPTURE_FLAG_KEEP (1u << 6)
 
 // Indexed by draw_call.instance_index so the push constant layout stays untouched.
@@ -60,6 +61,54 @@ layout(set = RT_CAPTURE_UNIFORM_SET, binding = 2, std430) restrict readonly buff
 	uint data[];
 }
 rt_capture_record_lists;
+
+// The captures of one shader, material and mesh are drawn by one indirect call, a command each: what the draws' push
+// constants and set 2 hold elsewhere is read here (docs/ideas/rt-capture-calls.md).
+// Mirrors RenderForwardClusteredPT::RTCaptureCall.
+struct RTCaptureCall {
+	uint instance_index;
+	uint multimesh_motion_vectors_current_offset;
+	uint multimesh_motion_vectors_previous_offset;
+	uint assembly;
+	uint assembly_band_parts;
+	uint pad;
+	uvec2 transforms_address;
+	uvec2 states_address;
+	uvec2 parts_address;
+};
+
+layout(set = RT_CAPTURE_UNIFORM_SET, binding = 3, std430) restrict readonly buffer RTCaptureCalls {
+	RTCaptureCall data[];
+}
+rt_capture_calls;
+
+layout(push_constant, std430) uniform RTCaptureBatch {
+	uint first_call; // Of this indirect call's commands.
+	uint whole; // 1: its one capture's copies take all the bits.
+	uint pad0;
+	uint pad1;
+}
+rt_capture_batch;
+
+// A command's first instance holds its place in the call above the copies' bits, so no draw index is needed.
+#define RT_CAPTURE_COPY_BITS 18
+
+void rt_capture_load_call() {
+	uint instance = uint(VS_INSTANCE_INDEX);
+	bool whole = rt_capture_batch.whole != 0u;
+	rt_capture_copy = int(whole ? instance : instance & ((1u << RT_CAPTURE_COPY_BITS) - 1u));
+	RTCaptureCall call = rt_capture_calls.data[rt_capture_batch.first_call + (whole ? 0u : instance >> RT_CAPTURE_COPY_BITS)];
+	draw_call.instance_index = call.instance_index;
+	draw_call.uv_offset = 0u;
+	draw_call.multimesh_motion_vectors_current_offset = call.multimesh_motion_vectors_current_offset;
+	draw_call.multimesh_motion_vectors_previous_offset = call.multimesh_motion_vectors_previous_offset;
+	draw_call.assembly = call.assembly;
+	draw_call.assembly_band_base = 0u;
+	draw_call.assembly_band_parts = call.assembly_band_parts;
+	transforms = VisibilityResolveVectors(call.transforms_address);
+	instance_states = VisibilityResolveVectors(call.states_address);
+	assembly_parts = VisibilityResolveVectors(call.parts_address);
+}
 
 bool rt_capture_skipped(RTCaptureDraw p_draw, uint p_instance) {
 	for (uint i = 0u; i < p_draw.skip_count; i++) {
@@ -132,7 +181,7 @@ void rt_capture_store_kept(uvec4 p_keep_0, uvec4 p_keep_1, uvec4 p_keep_2) {
 		return;
 	}
 	// The drawn copy, as rt_capture_store() places its points.
-	uint base = draw.rest_position_offset + uint(RAW_INSTANCE_INDEX) * 12u;
+	uint base = draw.kept_offset + uint(RAW_INSTANCE_INDEX) * 12u;
 	for (uint i = 0u; i < 4u; i++) {
 		rt_capture_output.data[base + i] = p_keep_0[i];
 		rt_capture_output.data[base + 4u + i] = p_keep_1[i];
@@ -149,12 +198,17 @@ bool rt_capture_is_non_finite(vec3 p_v) {
 	return any(isinf(p_v)) || any(isnan(p_v));
 }
 
+// A copy raster draws nothing of: a dead particle (non-finite origin) or an unused copy of a pool (no extent).
+bool rt_capture_unused_copy(mat4 p_matrix) {
+	return rt_capture_is_non_finite(p_matrix[3].xyz) || mat3(p_matrix) == mat3(0.0);
+}
+
 // Writes one point (view-space position and TBN) into a block of the capture layout.
 void rt_capture_store_block(RTCaptureDraw p_draw, uint p_idx, uint p_position_offset, uint p_tbn_offset, vec3 p_vertex, vec3 p_normal, vec3 p_tangent, vec3 p_binormal, bool p_culled) {
 	vec4 v = vec4(p_vertex, 1.0);
 	vec3 local = vec3(dot(p_draw.view_to_local[0], v), dot(p_draw.view_to_local[1], v), dot(p_draw.view_to_local[2], v));
 	if (p_culled || rt_capture_is_non_finite(local)) {
-		local = p_draw.dead_position.xyz;
+		local = p_draw.dead_position;
 	}
 	uint pos = p_position_offset + p_idx * 3u;
 	rt_capture_output.data[pos + 0u] = floatBitsToUint(local.x);
@@ -193,7 +247,7 @@ float rt_capture_displacement_fade(float p_bound, float p_distance) {
 	return displacement_fade(p_bound, p_distance, vec2(draw.pixel_per_metre, draw.pixel), vec2(draw.fade_scale, draw.fade_bias));
 }
 
-// p_culled is set for instances the particle system hid with a non-finite transform. Their points collapse to
+// p_culled is set for copies raster draws nothing of (rt_capture_unused_copy()). Their points collapse to
 // dead_position: Vulkan requires primitives active at BLAS build time to stay active on refit, so they can't be NaN.
 // The p_rest_* inputs are vertex()'s inputs taken to view space by the transform raster applies after vertex().
 void rt_capture_store(vec3 p_vertex, vec3 p_normal, vec3 p_tangent, vec3 p_binormal, vec3 p_rest_vertex, vec3 p_rest_normal, vec3 p_rest_tangent, vec3 p_rest_binormal, bool p_culled) {

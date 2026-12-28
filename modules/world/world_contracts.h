@@ -28,6 +28,7 @@
 #include "core/object/ref_counted.h"
 #include "core/math/vector2.h"
 #include "core/math/vector3.h"
+#include "core/os/rw_lock.h"
 #include "core/variant/dictionary.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/hash_map.h"
@@ -334,15 +335,38 @@ public:
 			r_heights[i] = contract_water_height_at(p_positions[i]);
 		}
 	}
+	// False only when contract_water_height_at answers nowhere in the box: a batch of reads then leaves this producer out
+	// (WorldWater::heights_at). True is always right, and what a producer without an outline says.
+	virtual bool contract_water_may_hold_in(const AABB &p_box) const { return true; }
 	// The last flood's high-water mark over the point: x the highest surface it reached (m, world), y the days since
 	// that peak, z and w the flow's direction at the peak (unit, x and z; zero if not known); (-INF, -1, 0, 0) where
 	// this producer kept none. Readers: wrack lines, silt lines, flood-scoured plants.
 	virtual Vector4 contract_water_high_water_at(const Vector3 &p_position) const { return Vector4(-Math::INF, -1.0f, 0.0f, 0.0f); }
+	// No mark of this water is higher than this anywhere (m, world); INF where it can't say without looking.
+	virtual float contract_water_high_water_top() const { return Math::INF; }
 	// A load entering this water at the point (kg/s of each), from runoff, banks or a landslide; it carries it on.
 	virtual void contract_water_add_sediment(const Vector3 &p_position, float p_mineral_kg_s, float p_ash_kg_s) {}
 	// A load dropped into this water at once (kg of each): a debris flow's or a landslide's fines, a bank's collapse.
 	virtual void contract_water_add_sediment_mass(const Vector3 &p_position, float p_mineral_kg, float p_ash_kg) {}
 	virtual ~WorldWaterProvider() {}
+};
+
+// A reader that only draws a slow map from the water (wet ground, bent grass, spray) glances: while no view sees that
+// water, it may answer with heights and a flow a few frames old, instead of being kept in full motion for the
+// reader. What floats, swims or is moved by the water must not: it needs every step.
+class WorldWaterGlance {
+	static inline thread_local int depth = 0;
+
+public:
+	static bool is_active() { return depth > 0; }
+	explicit WorldWaterGlance(bool p_on = true) :
+			on(p_on) { depth += on; }
+	~WorldWaterGlance() { depth -= on; }
+	WorldWaterGlance(const WorldWaterGlance &) = delete;
+	WorldWaterGlance &operator=(const WorldWaterGlance &) = delete;
+
+private:
+	bool on;
 };
 
 class WorldWater : public RefCounted {
@@ -400,7 +424,9 @@ public:
 	// The last flood's high-water mark: x the highest surface reached there (m, world), y days since that peak, z and
 	// w the peak flow's direction (unit x, z; zero if not known); (-INF, -1, 0, 0) where no producer kept one. The
 	// highest mark of all producers answers.
-	Vector4 high_water_at(const Vector3 &p_position) const;
+	Vector4 high_water_at(const Vector3 &p_position) const { return high_water_at(p_position, -Math::INF); }
+	// The same for a reader that has no use for marks below p_least (m, world): a water with none above it is not asked.
+	Vector4 high_water_at(const Vector3 &p_position, float p_least) const;
 	// A load entering the water that answers at the point (kg/s of mineral and of ash); none there: it is lost.
 	void add_sediment(const Vector3 &p_position, float p_mineral_kg_s, float p_ash_kg_s);
 	// A load dropped into that water at once (kg of mineral and of ash): mixed into the water around the point.
@@ -760,6 +786,9 @@ public:
 	// contract_relief_at includes it, so readers adding x stand on the edited ground; readers that add x only where
 	// the share y is over 0 add this instead where it is not. Thread-safe.
 	virtual float contract_relief_edit_at(const Vector3 &p_position) const { return 0.0f; }
+	// The cliffs' part of contract_relief_at's share y: beds and joints with sharp lips. The rest is the banks', slumps and
+	// hummocks a metre across or more. NAN where the producer does not reach. Thread-safe.
+	virtual float contract_cliff_share_at(const Vector3 &p_position) const { return (float)contract_relief_at(p_position).y; }
 	virtual ~WorldReliefProvider() {}
 };
 
@@ -915,6 +944,8 @@ public:
 	// The run-time height edits at the point's xz (m, + raised; 0 none): the part of relief_at's x the ground's edits
 	// make (Landscape3D.edit_heights). For readers that add relief_at's x only where its share is over 0.
 	float edit_at(const Vector3 &p_position) const;
+	// The cliffs' part of relief_at's y: 0 where only bank relief moves the ground, whose features are a metre across or more.
+	float cliff_share_at(const Vector3 &p_position) const;
 	// An edit producer reports that the ground's surface moved over an area at run time (a crater, a trench): signal
 	// ground_edited(area). Placers lay what sits there again on exclusions_changed, which the producer emits too.
 	void notify_ground_edited(const Rect2 &p_area);
@@ -1122,6 +1153,8 @@ class WorldContracts : public Object {
 	WorldRunoffProvider *runoff_provider = nullptr;
 	LocalVector<WorldCoverProvider *> cover_providers;
 	LocalVector<WorldGroundColorProvider *> ground_color_providers;
+	static inline uint32_t ground_color_version = 1;
+	RWLock ground_color_lock; // Written by the main thread; the plants' workers read what grows at a point.
 	LocalVector<WorldReliefProvider *> relief_providers;
 	LocalVector<WorldRecessProvider *> recess_providers;
 	LocalVector<WorldFrostSortedProvider *> frost_sorted_providers;
@@ -1157,6 +1190,7 @@ public:
 
 	// The contract objects: never null.
 	static WorldWeather *weather();
+	static inline float fallback_rain = 0.0f; // mm/h a RainFall3D falls with no weather map (weather_rain_fallback)
 	static WorldWater *water();
 	static WorldGround *ground();
 	static WorldFire *fire();
@@ -1298,6 +1332,10 @@ public:
 	static String terracette_shader_code();
 	static void register_ground_color(WorldGroundColorProvider *p_provider); // any number: the first that knows the point answers
 	static void unregister_ground_color(WorldGroundColorProvider *p_provider);
+	// Counts the changes to the ground's colours (a provider come or gone, its colours set anew), for whoever keeps a
+	// copy (TerrainGenerator3D's ground albedo per sky node). Main thread.
+	static void ground_color_changed() { ground_color_version++; }
+	static uint32_t get_ground_color_version() { return ground_color_version; }
 	static void register_relief(WorldReliefProvider *p_provider); // any number: the first that knows the point answers
 	static void unregister_relief(WorldReliefProvider *p_provider);
 	static const LocalVector<WorldReliefProvider *> *relief_providers_list() { return singleton ? &singleton->relief_providers : nullptr; }
@@ -1307,6 +1345,7 @@ public:
 	static void register_frost_sorted(WorldFrostSortedProvider *p_provider); // any number: the strongest answers
 	static void unregister_frost_sorted(WorldFrostSortedProvider *p_provider);
 	static const LocalVector<WorldFrostSortedProvider *> *frost_sorted_providers_list() { return singleton ? &singleton->frost_sorted_providers : nullptr; }
+	static RWLock *ground_color_list_lock() { return singleton ? &singleton->ground_color_lock : nullptr; }
 	static const LocalVector<WorldGroundColorProvider *> *ground_color_providers_list() { return singleton ? &singleton->ground_color_providers : nullptr; }
 	static void register_plant_color(WorldPlantColorProvider *p_provider); // any number: each lays its cover over the ground in turn
 	static void unregister_plant_color(WorldPlantColorProvider *p_provider);

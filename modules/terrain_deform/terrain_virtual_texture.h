@@ -188,6 +188,17 @@ public:
 		float world_lo = 0.0f;
 		float world_hi = 0.0f;
 	};
+	// What drew the raster's ground pixels since the start, by their reports: the full material, a page, or the page shader without
+	// any page to read; and what they needed (report_need()).
+	struct GroundDrawn {
+		enum {
+			FULL,
+			PAGE,
+			NO_PAGE,
+		};
+		uint64_t by[3] = {};
+		uint64_t need[8] = {};
+	};
 	// A request or ground report of a page feedback readback, and how many of its cells (8 x 8 pixels) made it.
 	struct RequestCount {
 		uint64_t request;
@@ -217,7 +228,15 @@ private:
 	};
 
 	int atlas_pages = 24; // per side
-	int bake_budget = 16;
+	int bake_budget = 16; // pages a frame at most
+	int steady_budget = 16; // while most pixels have their page or the next coarser one (_bursts())
+	static constexpr float BURST_SHARE = 0.25f;
+	static constexpr uint64_t BURST_FRAMES = 30;
+	uint64_t burst_until = 0;
+	bool _bursts();
+	Vector3 motion_cam;
+	Vector3 motion; // the camera's, metres a frame
+	float _page_speed(uint64_t p_key, const Vector3 &p_cam, double p_pix);
 	bool compress = true; // BC3 / BC5 pages (6 bytes a texel) instead of 4 x RGBA8 (16)
 	float anisotropy = 4.0f; // what the pages' 4-texel borders allow: at most 8
 	float max_slope_cos = 0.6428f; // faces steeper than this (50 degrees) keep the blend per pixel
@@ -271,6 +290,7 @@ private:
 	static constexpr uint64_t BLEND_PIXEL_TEXELS = 15;
 	static uint64_t _next_coarser_key(uint64_t p_key, int p_base);
 	bool feedback = true;
+	real_t side_margin = 0.0; // m, set_side_margin()
 	bool relief = false; // the material displaces by the pages' relief: the coarser pages it reads are wanted too
 	// The ledges' horizons toward the sun in the pages (TerrainMaterial3D cliff_self_shadow): the pages with steep
 	// ground bake again once the sun has turned SUN_STEP, a round at a time.
@@ -334,11 +354,30 @@ private:
 	AHashMap<uint64_t, int> requests_seen; // the task's own
 	LocalVector<RequestCount> requests; // counted, for the next update
 	void _walk_pages(const WalkView &p_view);
+	// The asks by feedback (asked, feedback_*, missed, the ground counts) are the task's too, for the next update(): that
+	// changes no page's place meanwhile, so they come out as if gathered there. Only an edit after the task is not in them:
+	// the pages it spoiled lend their asks to the coarser ones an update later.
+	bool asks_ready = false; // the task gathers, or gathered, them
+	uint64_t asks_frame = 0; // the frame they are for
+	uint64_t asks_turns = 1; // the feedback's turns then
+	void _asks_gather(int p_base);
 	void _walk_run(void *p_userdata);
 	void _walk_launch(const WalkView &p_view);
+	GroundDrawn ground_drawn;
+	GroundDrawn stats_drawn_mark;
 	int ground_needs[2][8] = {}; // Reports by renderer (raster, path traced) and need since the last statistics line.
-	int ground_hits[2][2] = {}; // Path traced ones: on the landscape or round a character, served by a page or not.
+	enum GroundHit { // What shades a path traced camera hit (tm_vt_report).
+		HIT_PAGE,
+		HIT_LAYERED,
+		HIT_SHORT_COARSER,
+		HIT_COARSER,
+		HIT_NO_PAGE,
+		HIT_MIXED,
+		HIT_MAX,
+	};
+	int ground_hits[2][HIT_MAX] = {}; // On the landscape and round a character, since the last statistics line.
 	LocalVector<RequestCount> ground_reports; // the last readback's reports on the shader the ground needs, each once
+	LocalVector<RequestCount> ground_reports_due; // the task's own, for the next update
 	void _feedback_take(int p_base);
 	bool side_dirty = true;
 	void _side_range(const Rect2 &p_rect, float *r_lo, float *r_hi, uint8_t &r_face) const;
@@ -416,7 +455,7 @@ protected:
 public:
 	void set_atlas_pages(int p_pages);
 	int get_atlas_pages() const { return atlas_pages; }
-	void set_bake_budget(int p_pages);
+	void set_bake_budget(int p_pages, int p_steady = 0); // p_steady: 0 the same
 	void set_compress(bool p_compress);
 	bool get_compress() const { return compress; }
 	int get_bake_budget() const { return bake_budget; }
@@ -441,9 +480,21 @@ public:
 	bool is_paused() const { return paused; }
 	void set_feedback(bool p_feedback) { feedback = p_feedback; }
 	void set_relief(bool p_relief) { relief = p_relief; }
+	// How far, in metres, the ground drawn may lie off the mesh the pages are baked from (relief a patch round a character
+	// follows more closely). A side page's slab can be thinner than that: it also holds what lies this far outside it,
+	// where it would be empty.
+	void set_side_margin(real_t p_margin) {
+		if (side_margin != p_margin) {
+			side_margin = p_margin;
+			invalidate_all();
+		}
+	}
 	void set_ledge_shadow(bool p_ledge_shadow) { ledge_shadow = p_ledge_shadow; }
 	bool is_feedback() const { return feedback; }
-	int get_feedback_count() const { return feedback_active ? int(feedback_keys.size()) : 0; }
+	int get_feedback_count() {
+		walk_finish();
+		return feedback_active ? int(feedback_keys.size()) : 0;
+	}
 	void set_max_slope(float p_degrees) { max_slope_cos = Math::cos(Math::deg_to_rad(CLAMP(p_degrees, 0.0f, 89.0f))); }
 
 	// Picks the pages the view wants, bakes the most wanted that are missing (within the budget) and publishes the
@@ -474,13 +525,22 @@ public:
 	// page does not show, 4 ground not baked there.
 	static constexpr real_t REPORT_CELL = 16.0;
 	const LocalVector<RequestCount> &get_ground_reports() const { return ground_reports; }
+	const GroundDrawn &get_ground_drawn() {
+		walk_finish();
+		return ground_drawn;
+	}
 	static bool next_coarser(); // rendering/terrain/virtual_texture/next_coarser
 	static Vector2i report_cell(uint64_t p_report) { return _key_page(p_report); }
 	static int report_need(uint64_t p_report) { return int((p_report >> 56) & 7); }
 	static bool report_path_traced(uint64_t p_report) { return (p_report >> 59) & 1; }
 	// tm_vt_report_patch(): the bit under the page's sign differs from it.
 	static bool report_patch(uint64_t p_report) { return ((p_report >> 27) ^ (p_report >> 26)) & 1; }
-	float get_feedback_held_share() const { return feedback_active && feedback_cells > 0 ? float(feedback_cells_held) / float(feedback_cells) : -1.0f; }
+	// tm_vt_report_short(), the same in x.
+	static bool report_short(uint64_t p_report) { return ((p_report >> 55) ^ (p_report >> 54)) & 1; }
+	float get_feedback_held_share() {
+		walk_finish();
+		return feedback_active && feedback_cells > 0 ? float(feedback_cells_held) / float(feedback_cells) : -1.0f;
+	}
 
 	int baked_last_frame = 0;
 	int wanted_last_frame = 0; // pages the view wanted (more than the atlas holds: the rest keep the blend per pixel)

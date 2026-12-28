@@ -36,6 +36,10 @@
 #include "drivers/metal/pixel_formats.h"
 #include "drivers/metal/rendering_context_driver_metal.h"
 
+#ifdef IOS_ENABLED
+#include "drivers/apple_embedded/steady_frame_rate.h"
+#endif
+
 namespace MTL3 {
 
 #pragma mark - Fence
@@ -66,6 +70,9 @@ void RenderingDeviceDriverMetal::Fence::signal(MTL::CommandBuffer *p_cb) {
 }
 
 Error RenderingDeviceDriverMetal::Fence::wait(uint32_t p_timeout_ms) {
+#ifdef IOS_ENABLED
+	const uint64_t wait_start = OS::get_singleton()->get_ticks_usec();
+#endif
 	// Returns at once when no signal is pending.
 	while (dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, int64_t(p_timeout_ms) * NSEC_PER_MSEC)) != 0) {
 #ifdef DEBUG_ENABLED
@@ -74,6 +81,9 @@ Error RenderingDeviceDriverMetal::Fence::wait(uint32_t p_timeout_ms) {
 		print_verbose("timeout waiting for fence");
 #endif
 	}
+#ifdef IOS_ENABLED
+	SteadyFrameRate::get_singleton()->add_wait((OS::get_singleton()->get_ticks_usec() - wait_start) / 1000000.0);
+#endif
 	return OK;
 }
 
@@ -83,6 +93,9 @@ void RenderingDeviceDriverMetal::_commit(MDCommandBuffer *p_cmd_buffer) {
 			if (NS::Error *error = p_cb->error()) {
 				ERR_PRINT(vformat("Metal command buffer failed (code %d): %s", (int64_t)error->code(), String(error->localizedDescription()->utf8String())));
 			}
+#ifdef IOS_ENABLED
+			SteadyFrameRate::get_singleton()->add_gpu_time(p_cb->GPUStartTime(), p_cb->GPUEndTime());
+#endif
 		});
 	}
 	p_cmd_buffer->commit();
@@ -263,7 +276,7 @@ Error RenderingDeviceDriverMetal::_execute_and_present_barriers(CommandQueueID p
 				drawables.push_back(DrawRequest{
 						.drawable = NS::RetainPtr(drawable),
 						.vsync_mode = metal_surface->vsync_mode,
-						.duration = metal_surface->present_minimum_duration,
+						.duration = metal_surface->pace_drawable(drawable),
 				});
 			}
 		}

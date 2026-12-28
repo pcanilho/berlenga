@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+import hashlib
 import os
 import shutil
 import sys
@@ -15,6 +16,7 @@ from misc.utility.color import Ansi, color_print
 # Check for latest version: https://github.com/godotengine/godot-swappy/releases/latest
 swappy_tag = "from-source-2025-01-31"
 swappy_filename = "godot-swappy.zip"
+swappy_sha256 = "2dd05484de29a3040106658d6f95915778fd71abc3261130eada6090ed1c153d"
 swappy_folder = "thirdparty/swappy-frame-pacing"
 swappy_archs = [
     "arm64-v8a",
@@ -33,6 +35,13 @@ urllib.request.urlretrieve(
     f"https://github.com/godotengine/godot-swappy/releases/download/{swappy_tag}/{swappy_filename}",
     swappy_archive_destination,
 )
+
+with open(swappy_archive_destination, "rb") as archive:
+    if hashlib.sha256(archive.read()).hexdigest() != swappy_sha256:
+        color_print(
+            f"{Ansi.RED}The downloaded Swappy archive is not the expected one (SHA-256 differs); nothing was installed."
+        )
+        sys.exit(1)
 
 for arch in swappy_archs:
     folder = os.path.join(swappy_folder, arch)

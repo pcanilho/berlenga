@@ -244,6 +244,8 @@ public:
 	virtual void audio_session_set_output_paused(bool p_paused) {}
 
 	virtual Error shell_open(const String &p_uri);
+	// Offers a file to other apps through the system's share sheet.
+	virtual Error shell_share_file(const String &p_path);
 	virtual Error shell_show_in_file_manager(String p_path, bool p_open_folder = true);
 	virtual Error set_cwd(const String &p_cwd);
 	virtual String get_cwd() const;

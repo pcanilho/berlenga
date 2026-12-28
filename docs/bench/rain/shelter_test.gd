@@ -3,7 +3,8 @@ extends SceneTree
 # falls, and is right again on the first frame something does (docs/ideas/rain.md).
 # Run (lavapipe works):
 #   xvfb-run -a godot --path docs/bench/rain --rendering-driver vulkan --fixed-fps 30 -s shelter_test.gd
-# 1. Dry, a camera that walks draws no height field; in rain or snow it draws one a frame.
+# 1. Dry, a camera that walks draws no height field; in rain or snow it draws one when it has left the
+#    middle of the last by a step (ShelterPlace), not one a frame.
 # 2. The rain starts after a walk to a roof the field has never seen: from its first frame the picture is the same, pixel
 #    for pixel, as with the field drawn on every frame of the walk.
 # 3. The same with no shelter differs: the picture does show the drops the roof stops.
@@ -114,9 +115,13 @@ func run() -> void:
 		one.fall.set(rate_of(kind), 20.0)
 		await RenderingServer.frame_post_draw
 		check("%s: drawn on the first frame it falls" % kind, draws() - at == 1, draws() - at)
+		# What moved in the last 90 frames is kept out of the kept layer, and the boxes are new.
+		for i in 100:
+			await process_frame
 		at = draws()
 		await walk([one])
-		check("%s: drawn on every frame of a walk in it" % kind, draws() - at >= 59, draws() - at)
+		# 30 m of it, in 4 m steps, one draw each: what stands still goes straight into the kept layer.
+		check("%s: drawn at each step of a walk in it, not between" % kind, draws() - at >= 7 and draws() - at <= 10, draws() - at)
 		one.view.free()
 		await process_frame
 		# The pictures.

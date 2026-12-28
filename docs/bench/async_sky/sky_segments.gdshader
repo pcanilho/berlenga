@@ -7,6 +7,9 @@ render_mode use_half_res_pass, use_quarter_res_pass, half_res_reprojection;
 uniform sampler2D noise_tex : repeat_enable, filter_linear_mipmap;
 uniform vec3 tint = vec3(0.25, 0.45, 0.9);
 uniform float density = 0.004;
+uniform float cover = 1.0; // 0: a clear sky
+uniform float time_scale = 1.0;
+uniform float drift = 0.0; // m, how far the wind has carried the clouds along x
 uniform bool show_cost = false; // the steps marched, summed over the segments: R = steps / 192
 
 const int STEPS = 48;
@@ -14,7 +17,7 @@ const float BASE = 1500.0;
 const float TOP = 3000.0;
 
 // One segment's march (a helper, so segment_front_transmittance() is proved callable outside sky()).
-vec4 march_segment(vec3 dir, float t0, float dt, int first, int last, out float depth, out int steps) {
+vec4 march_segment(vec3 dir, vec3 eye, float t0, float dt, int first, int last, out float depth, out int steps) {
 	vec3 light = vec3(0.0);
 	float tr = 1.0;
 	depth = 0.0;
@@ -26,11 +29,12 @@ vec4 march_segment(vec3 dir, float t0, float dt, int first, int last, out float 
 	for (int i = first; i < last; i++) {
 		steps++;
 		float t = t0 + (float(i) + 0.5) * dt;
-		vec3 p = dir * t;
+		vec3 p = eye + dir * t;
+		p.x -= drift;
 		float hf = (p.y - BASE) / (TOP - BASE);
-		float n = textureLod(noise_tex, p.xz * 0.00012 + vec2(TIME * 0.01, 0.0), 0.0).r;
+		float n = textureLod(noise_tex, p.xz * 0.00012 + vec2(TIME * 0.01 * time_scale, 0.0), 0.0).r;
 		float n2 = textureLod(noise_tex, p.xz * 0.0007 + vec2(hf * 0.3, 0.0), 0.0).r;
-		float dens = max(n - 0.5 + 0.25 * n2 - 0.6 * abs(hf - 0.4), 0.0) * density;
+		float dens = max(n - 0.5 + 0.25 * n2 - 0.6 * abs(hf - 0.4) - (1.0 - cover), 0.0) * density;
 		if (dens > 0.0) {
 			float a = 1.0 - exp(-dens * dt);
 			light += tr * a * mix(vec3(0.35, 0.37, 0.42), vec3(1.0, 0.97, 0.92), clamp(hf + 0.3, 0.0, 1.0));
@@ -59,7 +63,7 @@ void sky() {
 		int last = (int(REPROJECTION_SEGMENT) + 1) * STEPS / int(REPROJECTION_SEGMENTS);
 		float depth;
 		int steps;
-		vec4 m = march_segment(EYEDIR, t0, dt, first, last, depth, steps);
+		vec4 m = march_segment(EYEDIR, vec3(POSITION.x, 0.0, POSITION.z), t0, dt, first, last, depth, steps);
 		vec3 light = m.rgb;
 		float tr = m.a;
 		if (int(REPROJECTION_SEGMENT) == int(REPROJECTION_SEGMENTS) - 1) {

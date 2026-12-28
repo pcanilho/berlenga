@@ -168,11 +168,7 @@ void PhysXBuoyancy3D::_resolve() {
 			if (cs == nullptr || cs->is_disabled() || cs->get_shape().is_null()) {
 				continue;
 			}
-			Ref<ArrayMesh> debug = cs->get_shape()->get_debug_mesh();
-			if (debug.is_null()) {
-				continue;
-			}
-			const AABB box = cs->get_transform().xform(debug->get_aabb());
+			const AABB box = cs->get_transform().xform(cs->get_shape()->get_debug_bounds());
 			bounds = have_bounds ? bounds.merge(box) : box;
 			have_bounds = true;
 		}
@@ -233,8 +229,7 @@ void PhysXBuoyancy3D::_build_cells(RigidBody3D *p_body) {
 		Part part;
 		part.xf = cs->get_transform();
 		part.shape = cs->get_shape();
-		Ref<ArrayMesh> debug = part.shape->get_debug_mesh();
-		part.aabb = debug.is_valid() ? debug->get_aabb() : AABB(Vector3(-0.5, -0.5, -0.5), Vector3(1, 1, 1));
+		part.aabb = part.shape->get_debug_bounds();
 		part.density = cs->has_meta(SNAME("buoyancy_density")) ? (float)cs->get_meta(SNAME("buoyancy_density")) : -1.0f;
 		parts.push_back(part);
 	}
@@ -576,6 +571,9 @@ void PhysXBuoyancy3D::_physics_step() {
 
 void PhysXBuoyancy3D::_notification(int p_what) {
 	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			add_to_group(SNAME("_buoyancy_3d")); // for PhysXWaterBubbles3D
+		} break;
 		case NOTIFICATION_READY: {
 			_resolve();
 			if (!Engine::get_singleton()->is_editor_hint()) {
