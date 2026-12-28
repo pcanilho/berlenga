@@ -1489,6 +1489,12 @@ hvec4 fog_process(vec3 vertex) {
 #endif //!MODE_RENDER DEPTH
 
 void main() {
+#ifdef SHADER_SALT
+	// Never true. BERLENGA_SHADER_SALT makes every pipeline new to the driver's cache this way.
+	if (gl_FragCoord.x < -SHADER_SALT) {
+		discard;
+	}
+#endif
 	{
 		// A MultiMesh record crossfading between two forms by its own distance: one form keeps the pixels under the
 		// share, the other the rest, by the same per-pixel threshold, so each pixel shows exactly one form, opaque (UE

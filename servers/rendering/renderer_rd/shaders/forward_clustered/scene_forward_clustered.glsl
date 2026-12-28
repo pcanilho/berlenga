@@ -3295,6 +3295,12 @@ void fragment_shader(in SceneData scene_data) {
 #define PEEL_REUSES_SHADING
 #endif
 void main() {
+#ifdef SHADER_SALT
+	// Never true. BERLENGA_SHADER_SALT makes every pipeline new to the driver's cache this way.
+	if (gl_FragCoord.x < -SHADER_SALT) {
+		discard;
+	}
+#endif
 #ifdef SHADOW_VIEWS_USED
 	fs_frag_coord = gl_FragCoord;
 	if (sc_shadow_views()) {

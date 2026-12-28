@@ -1432,11 +1432,18 @@ ShaderRD::ShaderRD() {
 	all_shaders.push_back(this);
 }
 
+// Environment BERLENGA_SHADER_SALT=N (1 to 1000000): the scene's and the canvas's fragment shaders differ by one constant,
+// so that neither the engine's cache nor the driver's holds them. For timing a truly cold first start.
+static String _get_shader_salt() {
+	const int64_t salt = OS::get_singleton()->get_environment("BERLENGA_SHADER_SALT").to_int();
+	return salt > 0 ? vformat("\n#define SHADER_SALT %d.0\n", MIN(salt, int64_t(1000000))) : String();
+}
+
 void ShaderRD::initialize(const Vector<String> &p_variant_defines, const String &p_general_defines, const Vector<RD::PipelineImmutableSampler> &p_immutable_samplers, const Vector<uint64_t> &p_dynamic_buffers) {
 	ERR_FAIL_COND(variant_defines.size());
 	ERR_FAIL_COND(p_variant_defines.is_empty());
 
-	general_defines = p_general_defines.utf8();
+	general_defines = (p_general_defines + _get_shader_salt()).utf8();
 	immutable_samplers = p_immutable_samplers;
 	dynamic_buffers = p_dynamic_buffers;
 
@@ -1529,7 +1536,7 @@ void ShaderRD::initialize(const Vector<VariantDefine> &p_variant_defines, const 
 	ERR_FAIL_COND(variant_defines.size());
 	ERR_FAIL_COND(p_variant_defines.is_empty());
 
-	general_defines = p_general_defines.utf8();
+	general_defines = (p_general_defines + _get_shader_salt()).utf8();
 	immutable_samplers = p_immutable_samplers;
 	dynamic_buffers = p_dynamic_buffers;
 
