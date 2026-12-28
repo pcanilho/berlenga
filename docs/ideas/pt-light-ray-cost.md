@@ -232,6 +232,37 @@ picture is 43.5 dB from the one with it, where two shots with it are 45.0 dB apa
 tile. Averaged over 32 pixels it differs by at most 2.7 of 255, mostly on a waterfall. Not measured: this setting itself,
 and a moving camera.
 
+### Why back-lit leaves keep their sky ray (28 Dec 2026)
+
+Counted on a valley slope at default settings (software Vulkan, 320x180, `BERLENGA_PT_LEAF_COUNT`), per pixel:
+
+| | With plants | Plants hidden |
+| --- | --- | --- |
+| Light rays from hits | 1.12 | 0.89 |
+| Light rays from the haze | 0.45 | 0.33 |
+| Sky rays | 0.61 | 0.08 |
+| Sky left to the bounce ray | 0.36 | 0.77 |
+| Bounces in air | 0.76 | 0.68 |
+| Shaded hits | 1.17 | 0.89 |
+| Leaf shaders run | 0 | 0 |
+
+The sky rays differ most: a surface with back light never leaves the sky to its bounce. About half of the 0.61 start at
+the camera's hits, where the plants-hidden view has none.
+
+Considered: leave them out too, and give the bounce ray that misses the light model's own factor, so the brightness
+stays. The light model lets `backlight * (1 / pi - NdotL)` through, over the whole sphere; the bounce ray draws a cosine
+behind the leaf. **Not built: the noise is too high.** Calculated for a leaf (albedo 0.3, back light 0.5, no specular)
+under an even sky and black ground, standard deviation over the mean of one sample, over tilts from facing up to down:
+
+| | Sky fully open | 40% of the sky open |
+| --- | --- | --- |
+| Today, both rays | 0.18 to 0.29 | 1.0 to 1.2 |
+| Bounce ray as drawn today, with the factor | 1.8 to 5.5, single samples over 1,000 times the mean | not calculated |
+| Leaf lobe drawn evenly over the sphere, with the factor | 0.64 to 1.7 | 1.6 to 3.0 |
+
+The mean agrees with today's within 0.3% in each. The rule above accepts at most 1.29 times today's noise. So a leaf's
+sky ray is worth its cost; what is left is to make the ray itself cheaper (an inline query instead of a traced ray).
+
 ## Next levers, in order
 
 1. **Shadow transmittance roulette default** (PR 551, built): A9 M1 -14 to -16 % trace. Its flip is the default-flips
