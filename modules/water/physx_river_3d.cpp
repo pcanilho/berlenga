@@ -2582,17 +2582,18 @@ void PhysXRiver3D::_sediment_texture() {
 	// One texel per cell: x along the sections, y across the lanes (right bank to left); b the section's half extent,
 	// so the shader finds the lane from its distance across.
 	Vector<uint8_t> bytes;
-	bytes.resize(count * lanes * 12);
+	bytes.resize(count * lanes * 16); // four channels: few GPUs take three
 	float *f = (float *)bytes.ptrw();
 	for (int j = 0; j < lanes; j++) {
 		for (int i = 0; i < count; i++) {
-			const int p = (j * count + i) * 3;
+			const int p = (j * count + i) * 4;
 			f[p + 0] = sed_c[i * lanes + j].x;
 			f[p + 1] = sed_c[i * lanes + j].y;
 			f[p + 2] = 0.5f * sections[i].width + bank_margin;
+			f[p + 3] = 0.0f;
 		}
 	}
-	Ref<Image> img = Image::create_from_data(count, lanes, false, Image::FORMAT_RGBF, bytes);
+	Ref<Image> img = Image::create_from_data(count, lanes, false, Image::FORMAT_RGBAF, bytes);
 	if (sediment_tex.is_valid() && sediment_tex->get_width() == count && sediment_tex->get_height() == lanes) {
 		sediment_tex->update(img);
 	} else {

@@ -911,8 +911,7 @@ func _ready() -> void:
 			df.store_string(terrain_mat.shader.code)
 			_log("ground shader: %d bytes to %s" % [terrain_mat.shader.code.length(), args["dump-ground-shader"]])
 	_mem_log("after setup")
-	if args.has("sun-off"):
-		sun.visible = false # an A/B frame: what the sky alone lights
+	_hide_sun(args.has("sun-off"))
 	if args.has("water-param"):
 		# --water-param=name:value[;name:value]: a water shader uniform for an A/B frame, on the sea and the lakes
 		# (floats; bools as true/false).
@@ -11506,7 +11505,7 @@ func _timing_shader_wait() -> void:
 # (cover, forest, landscape LODs, stones, near trees, path tracer surfaces) and draws its frames, as a launch would.
 const SHOT_KEYS := ["cam", "look", "fov", "pitch", "heading", "time", "cloud-cover", "sky-params", "weather-props",
 		"raster", "taa", "aa", "spp", "spp-frames", "frames", "out", "pt-wait-max", "set", "mat-prop",
-		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "hide-water", "ssao", "far-trees", "settle-max", "walk", "go", "seeds-aloft",
+		"realtime", "sr-preset", "rr-preset", "time-frames", "time-walk", "pt-debug", "stand", "hide-veg", "hide-water", "sun-off", "ssao", "far-trees", "settle-max", "walk", "go", "seeds-aloft",
 		"still-shot", "split-plant-shader"]
 # With --realtime on the command line (DLSS on), a shot may also give --realtime=S (its DLSS scale; else the launch's),
 # --sr-preset=X / --rr-preset=X (its DLSS presets; else the driver's default '?', once any shot has set one) and
@@ -11628,6 +11627,8 @@ func _more_shots() -> void:
 
 
 var _veg_hidden := false
+var _sun_hidden := false
+var _clock_hides := true
 
 
 # --hide-veg, of the launch or of one shot: shown again for the next shot without it.
@@ -11699,6 +11700,20 @@ func _split_plant_shader(p_split: bool) -> void:
 		push_error("--split-plant-shader changed nothing")
 
 
+# --sun-off, of the launch or of one shot: what the sky alone lights. The clock shows its light again whenever the time
+# changes, so it is told to leave that alone meanwhile.
+func _hide_sun(p_hide: bool) -> void:
+	if sun == null or p_hide == _sun_hidden:
+		return
+	_sun_hidden = p_hide
+	if p_hide:
+		_clock_hides = clock != null and clock.hide_below_horizon
+	sun.visible = not p_hide
+	if clock != null:
+		clock.hide_below_horizon = _clock_hides and not p_hide
+	_log("sun %s" % ("off" if p_hide else "on"))
+
+
 var _water_hidden := false
 # --hide-water, of one shot: the sea, lakes and rivers not drawn, for what a frame's water costs in all.
 func _hide_water(p_hide: bool) -> void:
@@ -11715,6 +11730,7 @@ func _hide_water(p_hide: bool) -> void:
 func _shot_setup() -> void:
 	_split_plant_shader(args.has("split-plant-shader"))
 	_hide_water(args.has("hide-water"))
+	_hide_sun(args.has("sun-off")) # before the time of day is set: the clock places its lights again there
 	_hide_vegetation(args.has("hide-veg")) # before the streams settle: fields shown again fill up first
 	var far_on: bool = args.get("far-trees", "1") != "0" # --far-trees=0 of one shot
 	if veg != null and veg.streaming and veg.far_trees != far_on:

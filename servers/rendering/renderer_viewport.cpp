@@ -1161,6 +1161,22 @@ bool RendererViewport::has_3d_viewport(RID p_scenario) const {
 	return false;
 }
 
+void RendererViewport::get_undrawn_views(LocalVector<RendererSceneRender::UndrawnView> &r_views) const {
+	for (const Viewport *vp : active_viewports) {
+		if (vp->update_mode != RSE::VIEWPORT_UPDATE_DISABLED && vp->disable_3d && vp->scenario.is_valid() && RSG::scene->is_camera(vp->camera)) {
+			RendererSceneRender::UndrawnView view;
+			view.viewport = vp->self;
+			view.camera = vp->camera;
+			view.scenario = vp->scenario;
+			view.scaling_3d_mode = vp->scaling_3d_mode;
+			view.msaa_3d = vp->msaa_3d;
+			view.use_taa = vp->use_taa;
+			view.transparent_bg = vp->transparent_bg;
+			r_views.push_back(view);
+		}
+	}
+}
+
 void RendererViewport::get_3d_views(LocalVector<View3D> &r_views) const {
 	for (const Viewport *vp : active_viewports) {
 		if (vp->update_mode != RSE::VIEWPORT_UPDATE_DISABLED && vp->render_target.is_valid() && !vp->disable_3d && vp->scenario.is_valid() && RSG::scene->is_camera(vp->camera)) {

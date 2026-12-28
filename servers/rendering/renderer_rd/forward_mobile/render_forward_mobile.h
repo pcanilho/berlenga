@@ -1191,6 +1191,7 @@ public:
 	virtual bool _shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) override;
 	void _mesh_generate_surface_pipelines(RID p_mesh, uint32_t p_surface, SceneShaderForwardMobile::ShaderData *p_shader, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
 	void _update_dirty_geometry_instances();
+	bool dirty_geometry_instances_updated = false; // A scene was drawn since the last frame's geometry_instances_prepare().
 	void _update_dirty_geometry_pipelines();
 
 	// Global data about the scene that can be used to pre-allocate resources without relying on culling.
@@ -1201,6 +1202,7 @@ public:
 
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) override;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) override;
+	virtual void geometry_instances_prepare(bool p_undrawn_only) override;
 
 	virtual uint32_t geometry_instance_get_pair_mask() override;
 	virtual bool geometry_instance_supports_assembly_parts() const override { return assembly_parts; }

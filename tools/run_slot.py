@@ -143,10 +143,17 @@ def check(slot, here, repos, exes):
         with open(script, encoding="utf-8") as f:
             bench = games.get(exe) or f.read()
         args = expand(row.get("args", ""), slot, "OUT", "HERE")
+        # A row's own script beside slot.json ({here}/x.gd) is part of its bench.
+        for name in re.findall(r"--script HERE/(\S+)", args):
+            if os.path.isfile(os.path.join(here, name)):
+                with open(os.path.join(here, name), encoding="utf-8") as f:
+                    bench = f.read() + "\n" + bench
+            else:
+                say("no such script: %s" % os.path.join(here, name))
         if "$" in args or "{" in args:
             say("an unknown name is left in its arguments: %s" % args)
         user = args.split(" -- ", 1)[1].split() if " -- " in args else []
-        if not user:
+        if not user and (row.get("shots") or (" -s " not in args and "get_cmdline_user_args" in bench)):
             say("no ' -- ' before the bench's own arguments")
         for token in user:
             key = token.lstrip("-").split("=", 1)[0]

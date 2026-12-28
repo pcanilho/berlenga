@@ -2269,7 +2269,21 @@ uint32_t RendererSceneCull::get_pipeline_compilations(RSE::PipelineSource p_sour
 	return scene_render->get_pipeline_compilations(p_source);
 }
 
+void RendererSceneCull::_set_undrawn_views() {
+	LocalVector<RendererSceneRender::UndrawnView> views;
+	RSG::viewport->get_undrawn_views(views);
+	for (RendererSceneRender::UndrawnView &view : views) {
+		view.environment = _render_get_environment(view.camera, view.scenario);
+	}
+	scene_render->set_undrawn_views(views);
+}
+
 BitField<RSE::RenderingNotReadyReason> RendererSceneCull::get_not_ready_reasons() {
+	// What changed since the last frame asks for its pipelines first. Else a project that asks right after it made its
+	// scene, or turned 3D off, would hear "ready" before anything was asked for.
+	update_dirty_instances();
+	_set_undrawn_views();
+	scene_render->geometry_instances_prepare(false);
 	return scene_render->get_not_ready_reasons();
 }
 
@@ -7585,6 +7599,8 @@ void RendererSceneCull::update() {
 		update_dirty_instances();
 	}
 	FRAME_CPU_SCOPE(SETUP_PARTICLE_COLLIDERS);
+	_set_undrawn_views();
+	scene_render->geometry_instances_prepare(true);
 	render_particle_colliders();
 }
 

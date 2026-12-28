@@ -240,6 +240,29 @@ and Google's guidance for games is not to pin threads to cores
 (`simulation/cpu_worker_threads` still overrides). A 1 + 3 + 4 core Android phone gets 3, a 2 + 6 one (all within 2x)
 4, a 2 + 4 iPhone 2. Desktop is unchanged. To confirm with device timings.
 
+## Fewer steps while frames are slow (27 Dec)
+
+**Problem.** A Galaxy A35 drew the ship demo at 4 to 6 frames a second (27 Dec). At 60 physics steps a second each frame
+then ran the most it may, eight steps, 55 to 80 ms of the main thread, and showed the last. A Galaxy S25 at 23 to 48 frames
+ran two.
+
+**What others do.** Fiedler, [Fix Your Timestep](https://gafferongames.com/post/fix_your_timestep/) (2004), names the
+spiral: steps that cost more than the time they simulate make the next frame need more of them. Godot caps the steps of a
+frame, so the game slows down instead. Its documentation points to a lower tick rate with interpolation for weak devices,
+but fixed for a whole game. Macklin et al., Small Steps in Physics Simulation (SCA 2019), split a step into substeps with
+one collision pass: accuracy comes from the substeps, which cloth and PhysX's TGS solver keep here at a longer step.
+
+**Built** (`core/config/slow_frame_ticks.h`, `physics/common/slow_frames_ticks_per_second`, 30 on phones, 0 = off elsewhere).
+The rate drops once frames have been slow for a second and comes back after two fast ones. If it came back too early it
+stays down for twice as long the next time, up to 32 s. One frame may still simulate as much time as before, in half the steps.
+
+**Checked in the cloud** (ship demo, 1 min 40 s of its lap at 60 and at 30 steps a second): no body flew off and no cloth
+burst. What floats, falls and tears does so in both; loose cargo and the boom's links end up in other places, and move slower
+at 30. With frames slow enough for eight steps, physics took 8.1 ms a frame in place of 14.5. Not timed on a phone yet.
+
+**Limit.** A jump's height and damping change a little with the step, as with any change of the tick rate. A game that needs
+one rate (networking, replays) sets 0.
+
 ## What it would cost
 
 Done in this branch: SDK, Blast and Flow cross-builds, patches, the module's platform branch, the Android compile

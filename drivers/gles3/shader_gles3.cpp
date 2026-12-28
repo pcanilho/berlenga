@@ -295,7 +295,7 @@ void ShaderGLES3::_get_uniform_locations(Version::Specialization &spec, Version 
 		Vector<int32_t> texture_uniform_bindings;
 		int texture_count = p_version->texture_uniforms[i].array_size;
 		for (int j = 0; j < texture_count; j++) {
-			texture_uniform_bindings.append(texture_index + base_texture_index);
+			texture_uniform_bindings.append(GLES3::Config::get_singleton()->get_material_texture_unit(texture_index + base_texture_index));
 			texture_index++;
 		}
 		glUniform1iv(location, texture_uniform_bindings.size(), texture_uniform_bindings.ptr());
