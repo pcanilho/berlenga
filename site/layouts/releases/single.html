@@ -16,7 +16,7 @@
   </section>
   {{ end }}
   <div class="a-boxes">
-    {{ with .Params.start }}<div class="a-box"><h2>First steps</h2><ol>{{ range . }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>{{ end }}
+    <div class="a-stack">{{ with .Params.new }}<div class="a-box"><h2>{{ .t }}</h2><ul>{{ range .list }}<li>{{ . | markdownify }}</li>{{ end }}</ul></div>{{ end }}{{ with .Params.start }}<div class="a-box"><h2>First steps</h2><ol>{{ range . }}<li>{{ . | markdownify }}</li>{{ end }}</ol></div>{{ end }}</div>
     {{ with .Params.know }}<div class="a-box"><h2>Good to know</h2><ul>{{ range . }}<li>{{ . | markdownify }}</li>{{ end }}</ul></div>{{ end }}
   </div>
   <section class="a-dl" id="download"><h2>Download</h2>{{ if eq (index ($r | default dict) "tag_name") $tag }}{{ partial "downloads.html" . }}{{ else }}<p><a href="{{ printf "%s/releases/tag/%s" site.Params.repo $tag }}">Files of this version</a>. Newer versions are on <a href="{{ "getting-started/#download" | relURL }}">Getting started</a>.</p>{{ end }}</section>
