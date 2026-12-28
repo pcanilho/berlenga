@@ -35,6 +35,7 @@ var average_fps := 0.0
 ## The mean rate of the slowest hundredth of the frames.
 var slowest_fps := 0.0
 ## Stop title to {frames: PackedFloat32Array, gpu: float, physics: float}, in the order they were passed.
+## physics is the slowest physics step of the last second, not what a frame spends on physics.
 var stops := {}
 ## Part to milliseconds in an average measured frame, dearest first. Empty where the phone doesn't report them.
 var parts: Dictionary[String, float] = {}
@@ -132,11 +133,12 @@ func to_text() -> String:
 	text += _line("Temperature", heat())
 	text += _line("Time", "%d s" % roundi(seconds))
 
-	text += "\n%-26s%6s%8s%8s%9s\n" % ["Stop", "fps", "slowest", "GPU ms", "physics"]
+	text += "\n%-26s%6s%8s%8s%9s\n" % ["Stop", "fps", "slowest", "GPU ms", "step ms"]
 	for title: String in stops:
 		var stop: Dictionary = stops[title]
 		var gpu := "%.1f" % stop.gpu if stop.gpu > 0.0 else "-"
 		text += "%-26s%6.1f%8.1f%8s%9.1f\n" % [title, stop.fps, stop.slowest, gpu, stop.physics]
+	text += "step ms: the slowest physics step of the last second, averaged.\n"
 
 	text += "\nGPU ms by part, average of the stops\n"
 	if parts.is_empty():

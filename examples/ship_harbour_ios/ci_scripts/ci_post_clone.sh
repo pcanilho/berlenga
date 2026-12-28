@@ -11,17 +11,26 @@ name=ship_harbour
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-pin() { awk -v key="$1" -v field="$2" '$1 == key { print $field }' "$scripts/engine.txt"; }
+pin() { # pin KEY FIELD: that word of KEY's line in engine.txt.
+	local value
+	value=$(awk -v key="$1" -v field="$2" '$1 == key { print $field }' "$scripts/engine.txt")
+	if [ -z "$value" ]; then
+		echo "error: engine.txt has no complete line for $1" >&2
+		return 1
+	fi
+	echo "$value"
+}
 
 sha256() { if command -v shasum > /dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d ' ' -f 1; }
 
 fetch() { # fetch KEY: downloads the release file named in engine.txt to $work/KEY.zip and checks it.
-	local file sum
+	local file sum tag
 	file=$(pin "$1" 2)
 	sum=$(pin "$1" 3)
+	tag=$(pin tag 2)
 	echo "Fetching $file"
 	curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 5 \
-		--output "$work/$1.zip" "https://github.com/pcanilho/berlenga/releases/download/$(pin tag 2)/$file"
+		--output "$work/$1.zip" "https://github.com/pcanilho/berlenga/releases/download/$tag/$file"
 	if [ "$(sha256 "$work/$1.zip")" != "$sum" ]; then
 		echo "error: $file does not match the checksum in engine.txt" >&2
 		exit 1
@@ -71,7 +80,8 @@ for made in "$name.pck" "$name.xcframework" MoltenVK.xcframework "$name/Images.x
 	rm -rf "${ios:?}/$made"
 	mv "$work/out/$made" "$ios/$made"
 done
-if grep -E 'SCRIPT ERROR|Parse Error' "$work/export.log" >&2; then
+grep -E '^(ERROR|SCRIPT ERROR)' "$work/export.log" >&2 || true
+if grep -qE 'SCRIPT ERROR|Parse Error' "$work/export.log"; then
 	echo "error: the demo's scripts don't compile with this engine" >&2
 	exit 1
 fi

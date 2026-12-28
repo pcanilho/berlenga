@@ -14,6 +14,8 @@ const SETTLE_TIME := 3.0
 const TIME_LIMIT := 300.0
 const WARM_UP_TIME := 1.2
 const WARM_UP_FRAMES := 8
+## Longest wait at one stop for the shaders it still compiles, in seconds.
+const WARM_UP_LIMIT := 10.0
 const SAMPLE_FRAMES := 30
 ## Timings arrive a few frames late, so the first ones after switching on or off belong to other frames.
 const SAMPLE_LAG := 5
@@ -35,6 +37,10 @@ func cancel() -> void:
 	cancelled = true
 
 
+static func _compiling() -> bool:
+	return RenderingServer.get_rendering_not_ready_reasons() & RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION != 0
+
+
 ## Puts the ship at every stop for a moment, so that all shaders are compiled and all files read before the lap.
 func warm_up(world: Node3D) -> void:
 	cancelled = false
@@ -53,13 +59,16 @@ func warm_up(world: Node3D) -> void:
 		ahead.y = at.y
 		ship.look_at_from_position(at, ahead, Vector3.UP, true)
 		ship.reset_physics_interpolation()
-		var until := Time.get_ticks_msec() + int(WARM_UP_TIME * 1000.0)
+		var start := Time.get_ticks_msec()
+		var until := start + int(WARM_UP_TIME * 1000.0)
 		var frames := 0
 		while Time.get_ticks_msec() < until or frames < WARM_UP_FRAMES or stop.content == null:
 			await get_tree().process_frame
 			frames += 1
 			if frames == WARM_UP_FRAMES / 2 and stop == world.tower_stop:
 				ship.fire_at(stop.global_position + Vector3(0, 2, 0))
+			if _compiling() and Time.get_ticks_msec() < start + int(WARM_UP_LIMIT * 1000.0):
+				until = Time.get_ticks_msec() + 200
 			if cancelled:
 				break
 		progressed.emit((i + 1.0) / stops.size())
