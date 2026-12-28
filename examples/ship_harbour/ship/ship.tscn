@@ -300,7 +300,7 @@ grid_rows = 7
 grid_size = Vector2(1.5, 0.55)
 substeps = 6
 density = 0.12
-wind = Vector3(5, 0, 2)
+wind = Vector3(6, 0, -1)
 wind_turbulence = 0.7
 weather_wind = false
 burnable = false
@@ -335,11 +335,12 @@ bow_foam = 11.0
 foam_persistence = 6.0
 hull_length = 8.0
 hull_beam = 2.6
+hull_profile = PackedFloat32Array(0.05, 0.41, 0.71, 0.88, 0.9, 0.88, 0.78, 0.59)
 wake_depth = 0.34
 reference_speed = 4.5
 
 [node name="BowSprayStarboard" type="GPUParticles3D" parent="." unique_id=2107152355]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.75, 0, 3)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.45, 0, 3.2)
 amount = 64
 lifetime = 0.8
 visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)
@@ -347,7 +348,7 @@ process_material = SubResource("ParticleProcessMaterial_4dspg")
 draw_pass_1 = SubResource("SphereMesh_h26bk")
 
 [node name="BowSprayPort" type="GPUParticles3D" parent="." unique_id=1572270892]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.75, 0, 3)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.45, 0, 3.2)
 amount = 64
 lifetime = 0.8
 visibility_aabb = AABB(-8, -4, -8, 16, 16, 16)

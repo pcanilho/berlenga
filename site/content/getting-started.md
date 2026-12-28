@@ -16,6 +16,10 @@ description: "Download Berlenga, turn on path tracing and find the settings."
 - **GDExtension API**: the files for building C++ and Rust extensions, see [C++ and Rust](#c-and-rust).
 - **Double precision** builds: for very large worlds, where single precision jitters far from the origin. Use double export templates with the double editor and build GDExtensions with `precision=double`; projects open in either.
 
+{{< latest-is "v0.1.1" >}}
+**Export templates in 0.1.1**: after Install from File, the editor doesn't find them yet. Install all the packages you need first, then open the export templates folder and rename `4.8.dev` to `4.8.dev.berlenga-0.1.1` (double precision: `4.8.dev.double` to `4.8.dev.berlenga-0.1.1.double`). The folder is `%APPDATA%\Godot\export_templates` on Windows, `~/Library/Application Support/Godot/export_templates` on macOS and `~/.local/share/godot/export_templates` on Linux.
+{{< /latest-is >}}
+
 ## First steps
 
 1. Unpack the editor and run it. It isn't signed: if Windows holds it back, choose More info, then Run anyway. The macOS step is above.

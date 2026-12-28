@@ -1,0 +1,1 @@
+{{- /* Words that hold only while this is the newest release: {{< latest-is "v0.1.1" >}}...{{< /latest-is >}} */ -}}{{- if eq (index (index hugo.Data "release" | default dict) "tag_name") (.Get 0) }}{{ .Inner | .Page.RenderString (dict "display" "block") }}{{ end -}}
