@@ -3194,7 +3194,11 @@ void RenderForwardClustered::_free_rt_viewport_state(RenderSceneBuffersRD *p_ren
 }
 
 RenderForwardClustered::Scale3DMode RenderForwardClustered::_resolve_scale_3d_mode(Ref<RenderSceneBuffersRD> p_render_buffers) const {
-	switch (p_render_buffers->get_scaling_3d_mode()) {
+	return _resolve_scale_3d_mode(p_render_buffers->get_scaling_3d_mode());
+}
+
+RenderForwardClustered::Scale3DMode RenderForwardClustered::_resolve_scale_3d_mode(RSE::ViewportScaling3DMode p_mode) const {
+	switch (p_mode) {
 		case RSE::VIEWPORT_SCALING_3D_MODE_FSR2:
 			return SCALE_3D_FSR2;
 		case RSE::VIEWPORT_SCALING_3D_MODE_DLSS:
@@ -11603,6 +11607,10 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 		global_surface_data.normal_texture_used = true;
 	}
 
+	if (ginstance->data->base_type == RSE::INSTANCE_MULTIMESH && uint32_t(mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base)) >= MM_CULL_MIN_INSTANCES && !p_material->shader_data->uses_alpha) {
+		global_surface_data.multimesh_worth_culling = true;
+	}
+
 	if (ginstance->data->cast_double_sided_shadows) {
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS;
 	}
@@ -12679,22 +12687,55 @@ void RenderForwardClustered::_update_dirty_geometry_surfaces() {
 	}
 }
 
-void RenderForwardClustered::geometry_instances_prepare_undrawn() {
-	if (!dirty_geometry_instances_updated) {
-		_update_dirty_geometry_instances();
+void RenderForwardClustered::geometry_instances_prepare(bool p_undrawn_only) {
+	if (!p_undrawn_only || !dirty_geometry_instances_updated || !undrawn_views.is_empty()) {
+		_update_dirty_geometry_surfaces(); // First: some of what a view needs follows from the materials there are.
+		for (const UndrawnView &view : undrawn_views) {
+			_require_pipelines_of_undrawn_view(view);
+		}
+		_update_dirty_geometry_pipelines();
 	}
-	dirty_geometry_instances_updated = false;
+	if (p_undrawn_only) {
+		dirty_geometry_instances_updated = false;
+	}
 }
 
-void RenderForwardClustered::scene_prepare_undrawn(RID p_environment, bool p_motion_vectors, bool p_transparent_bg) {
-	// The same conditions as in _render_scene(), as far as they follow from settings. What only the culled scene tells
-	// (lightmaps, VoxelGI, a material reading normals) is still found at the first drawn frame.
-	if (p_motion_vectors) {
+// What _render_scene() finds that the view's frames need, by the same conditions, as far as they follow from settings and
+// from the materials there are. Lightmaps, VoxelGI, ray traced GI and compositor effects are still found at
+// the first drawn frame.
+void RenderForwardClustered::_require_pipelines_of_undrawn_view(const UndrawnView &p_view) {
+	const Scale3DMode scale_type = _resolve_scale_3d_mode(p_view.scaling_3d_mode);
+	const bool one_sample = p_view.msaa_3d == RSE::VIEWPORT_MSAA_DISABLED;
+
+	if (p_view.use_taa || scale_type != SCALE_3D_NONE) {
 		scene_shader.enable_advanced_shader_group();
 		global_pipeline_data_required.use_motion_vectors = true;
 	}
-	if (p_environment.is_valid() && ((environment_get_ssr_enabled(p_environment) && !p_transparent_bg) || environment_get_ssao_enabled(p_environment) || environment_get_ssil_enabled(p_environment) || environment_get_sdfgi_enabled(p_environment))) {
+	if (pathtracing_is_used(p_view.environment, p_view.viewport)) {
+		return; // Its raster effects are not drawn.
+	}
+	if (scale_type != SCALE_3D_NONE && scale_type != SCALE_3D_MFX && scene_shader.depth_prepass_enabled && one_sample && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/prepass_motion_vectors")) {
+		scene_shader.enable_prepass_motion_shader_group();
+		global_pipeline_data_required.use_prepass_motion = true;
+	}
+	if (global_surface_data.sss_used) {
+		scene_shader.enable_advanced_shader_group();
+		global_pipeline_data_required.use_separate_specular = true;
+	}
+
+	bool normals_read = global_surface_data.normal_texture_used;
+	if (p_view.environment.is_valid()) {
+		normals_read = normals_read || (environment_get_ssr_enabled(p_view.environment) && !p_view.transparent_bg) || environment_get_ssao_enabled(p_view.environment) || environment_get_ssil_enabled(p_view.environment) || environment_get_sdfgi_enabled(p_view.environment);
+	}
+	if (normals_read) {
 		global_pipeline_data_required.use_normal_and_roughness = true;
+		// The triangle IDs beside the normals: for the visibility resolve, or the filter of a culled MultiMesh's records.
+		const bool resolve = GLOBAL_GET_CACHED(bool, "rendering/forward_clustered/visibility_resolve") || GLOBAL_GET_CACHED(bool, "rendering/forward_clustered/visibility_resolve_multimesh");
+		const bool filter = global_surface_data.multimesh_worth_culling && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/visible_record_filter") && GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/multimesh_culling");
+		if (one_sample && (resolve || filter)) {
+			scene_shader.enable_visibility_ids_shader_group();
+			global_pipeline_data_required.use_visibility_ids = true;
+		}
 	}
 }
 

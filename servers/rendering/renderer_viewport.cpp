@@ -735,12 +735,7 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 		}
 	}
 
-	const bool has_camera = RSG::scene->is_camera(p_viewport->camera);
-	bool can_draw_3d = has_camera && !p_viewport->disable_3d;
-	if (has_camera && p_viewport->disable_3d) {
-		const bool temporal = p_viewport->use_taa || RSE::scaling_3d_mode_type(p_viewport->scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
-		RSG::scene->camera_prepare_undrawn(p_viewport->camera, p_viewport->scenario, temporal, p_viewport->transparent_bg);
-	}
+	bool can_draw_3d = RSG::scene->is_camera(p_viewport->camera) && !p_viewport->disable_3d;
 
 	if ((scenario_draw_canvas_bg || can_draw_3d) && !p_viewport->render_buffers.is_valid()) {
 		//wants to draw 3D but there is no render buffer, create
@@ -1164,6 +1159,22 @@ bool RendererViewport::has_3d_viewport(RID p_scenario) const {
 		}
 	}
 	return false;
+}
+
+void RendererViewport::get_undrawn_views(LocalVector<RendererSceneRender::UndrawnView> &r_views) const {
+	for (const Viewport *vp : active_viewports) {
+		if (vp->update_mode != RSE::VIEWPORT_UPDATE_DISABLED && vp->disable_3d && vp->scenario.is_valid() && RSG::scene->is_camera(vp->camera)) {
+			RendererSceneRender::UndrawnView view;
+			view.viewport = vp->self;
+			view.camera = vp->camera;
+			view.scenario = vp->scenario;
+			view.scaling_3d_mode = vp->scaling_3d_mode;
+			view.msaa_3d = vp->msaa_3d;
+			view.use_taa = vp->use_taa;
+			view.transparent_bg = vp->transparent_bg;
+			r_views.push_back(view);
+		}
+	}
 }
 
 void RendererViewport::get_3d_views(LocalVector<View3D> &r_views) const {

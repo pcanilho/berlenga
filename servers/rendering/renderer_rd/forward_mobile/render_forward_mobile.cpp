@@ -5327,11 +5327,13 @@ bool RenderForwardMobile::_shader_ready_for_mesh(RID p_shader, RID p_mesh, bool 
 	return !shader->pipeline_hash_map.is_compiling();
 }
 
-void RenderForwardMobile::geometry_instances_prepare_undrawn() {
-	if (!dirty_geometry_instances_updated) {
+void RenderForwardMobile::geometry_instances_prepare(bool p_undrawn_only) {
+	if (!p_undrawn_only || !dirty_geometry_instances_updated) {
 		_update_dirty_geometry_instances();
 	}
-	dirty_geometry_instances_updated = false;
+	if (p_undrawn_only) {
+		dirty_geometry_instances_updated = false;
+	}
 }
 
 void RenderForwardMobile::_update_dirty_geometry_instances() {

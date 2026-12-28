@@ -366,6 +366,7 @@ public:
 		bool use_xr = false; // The headset places the cameras.
 	};
 	void get_3d_views(LocalVector<View3D> &r_views) const;
+	void get_undrawn_views(LocalVector<RendererSceneRender::UndrawnView> &r_views) const; // With a camera and 3D off.
 
 	bool free(RID p_rid);
 

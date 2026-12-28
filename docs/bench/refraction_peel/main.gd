@@ -9,8 +9,12 @@ extends Node3D
 #     --rock       a block standing in the pool, so refracted lookups cross what covers the water
 #     --msaa       4x MSAA
 #     --taa        temporal anti-aliasing
+#     --fsr2       FSR 2 upscaling (with --scale)
+#     --ssao       ambient occlusion, which has the prepass write normals
+#     --stones=N   a MultiMesh of N opaque stones (0)
 #     --loading    the scene is made while the viewport draws no 3D, until its shaders are compiled, as behind a loading
 #                  screen; then times the first two drawn frames. With PIPELINE_STALL_LOG=1 no draw may wait there.
+#     --ready=N    how many times in a row it must hear that they are (1)
 #     --scale=S    3D resolution scale (1)
 #     --quads=N    blended quads that do not read the screen (3000)
 #     --frames=N   frames timed (60), after --settle=N (30)
@@ -71,14 +75,14 @@ func _run() -> void:
 		while get_tree().root.get_children(true).any(func(n: Node) -> bool: return n.is_class("BootSplash")):
 			await get_tree().process_frame
 		get_viewport().disable_3d = true
-		for i in 4:
-			await RenderingServer.frame_post_draw
 		_log("LOADING starts")
 	var quads := int(args.get("quads", "3000"))
 	var frames := int(args.get("frames", "60"))
 	var settle := int(args.get("settle", "30"))
 
 	get_viewport().use_taa = args.has("taa")
+	if args.has("fsr2"):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
 	if args.has("msaa"):
 		get_viewport().msaa_3d = Viewport.MSAA_4X
 	get_viewport().scaling_3d_scale = float(args.get("scale", "1"))
@@ -91,6 +95,7 @@ func _run() -> void:
 	env.environment = Environment.new()
 	env.environment.background_mode = Environment.BG_COLOR
 	env.environment.background_color = Color(0.45, 0.55, 0.7)
+	env.environment.ssao_enabled = args.has("ssao")
 	add_child(env)
 	var cam := Camera3D.new()
 	cam.position = Vector3(0, 6, 14)
@@ -170,6 +175,17 @@ func _run() -> void:
 	mmi.multimesh = mm
 	mmi.material_override = smoke
 	add_child(mmi)
+	if int(args.get("stones", "0")) > 0:
+		var stones := MultiMesh.new()
+		stones.transform_format = MultiMesh.TRANSFORM_3D
+		stones.mesh = SphereMesh.new()
+		stones.instance_count = int(args["stones"])
+		for i in stones.instance_count:
+			stones.set_instance_transform(i, Transform3D(Basis().scaled(Vector3.ONE * 0.3), Vector3(rng.randf_range(-6, 6), 0.1, rng.randf_range(-6, 4))))
+		var stones_node := MultiMeshInstance3D.new()
+		stones_node.multimesh = stones
+		stones_node.material_override = floor_mat
+		add_child(stones_node)
 	# And some separate blended objects, as particles and foliage cards give.
 	for i in 200:
 		var s := MeshInstance3D.new()
@@ -184,11 +200,13 @@ func _run() -> void:
 	if args.has("loading"):
 		# No 3D until every shader asked for is ready, then the first frames drawn.
 		var from := Time.get_ticks_usec()
-		var clear := 0
-		while clear < 8:
-			await RenderingServer.frame_post_draw
+		var ready_in_a_row := 0
+		while true:
 			var busy := RenderingServer.get_rendering_not_ready_reasons() & RenderingServer.RENDERING_NOT_READY_PIPELINE_COMPILATION
-			clear = 0 if busy else clear + 1
+			ready_in_a_row = 0 if busy else ready_in_a_row + 1
+			if ready_in_a_row >= int(args.get("ready", "1")):
+				break
+			await RenderingServer.frame_post_draw
 		_log("LOADING ends")
 		var shown := Time.get_ticks_usec()
 		get_viewport().disable_3d = false

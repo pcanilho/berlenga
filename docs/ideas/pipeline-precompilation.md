@@ -648,21 +648,31 @@ What others do: Unreal asks when a component registers, whether or not it is dra
 `NumPrecompilesRemaining()` (PSO precaching, above). Godot 4.4 asks for a mesh's own materials when it is loaded, but
 for an instance's (a material override) when it is first drawn.
 
-Now, once a frame:
-- `geometry_instances_prepare_undrawn()` readies changed instances if no scene was drawn since the last frame.
-- `scene_prepare_undrawn()`: a viewport with a camera and 3D off says what its settings will need. Motion vectors (TAA
-  or a temporal upscaler) need their own colour pipelines, SSR, SSAO, SSIL and SDFGI their own prepass.
+Now `geometry_instances_prepare()` readies changed instances and has their pipelines compiled:
+- once a frame, if no scene was drawn since the last one or a viewport with a camera has its 3D off;
+- whenever a project asks `get_rendering_not_ready_reasons()`, before the answer. A loading screen that asks once, right
+  after the scene was made, would else hear "ready" because nothing had been asked for.
 
-Still found only at the first drawn frame: what the culled scene tells (lightmaps, VoxelGI, a material that reads
-normals or scatters light under its surface), and motion vectors in the prepass.
+For each viewport with a camera and 3D off it also asks for what `_render_scene()` would find that its frames need, as far
+as settings and the materials there are tell (`_require_pipelines_of_undrawn_view()`): motion vectors (TAA or a temporal
+upscaler), also in the prepass; the normals that SSR, SSAO, SSIL, SDFGI or a material reads; the triangle IDs beside them;
+separate specular for a material that scatters light under its surface. A path traced view asks for none of the raster
+effects' pipelines.
 
-Checked on lavapipe with cold caches (docs/bench/refraction_peel, `--loading`, `PIPELINE_CPU_UBERSHADERS=1`), longest
-wait of a draw for its pipeline in the first two frames:
+Still found only at the first drawn frame: lightmaps, VoxelGI, compositor effects, ray traced GI, XR's two views, and the
+layer path tracing with Ray Reconstruction draws transparents into. Mobile asks for the instances' pipelines, not for a
+viewport's.
+
+Checked on lavapipe with cold caches (docs/bench/refraction_peel, `--loading`, `PIPELINE_CPU_UBERSHADERS=1`), the loading
+screen ending at the first "ready". Longest wait of a draw for its pipeline in the first two frames:
 
 | | Before | After |
 |---|---|---|
-| No anti-aliasing | 804 ms | none |
-| TAA | 2,008 ms | none |
+| No anti-aliasing | 859 ms | none |
+| TAA | 2,094 ms | none |
+| FSR 2 | 1,218 ms | none |
+| SSAO, with a MultiMesh of 200 | 764 ms | none |
+| The same with FSR 2 | not run | none |
 
-The still is the same to the byte without anti-aliasing, in Forward+ and Mobile. With TAA it differs less than two runs
-of the same build do. The 31.5 s case has not been timed again on the 4090 yet.
+The still is the same to the byte with and without SSAO, and in Mobile. With TAA it differs less than two runs of the same
+build do. The 31.5 s case has not been timed again on the 4090 yet.

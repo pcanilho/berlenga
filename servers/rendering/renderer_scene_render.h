@@ -57,12 +57,23 @@ public:
 
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) = 0;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) = 0;
-	// Called once a frame before the viewports draw. Drawing a scene is what readies changed instances (their surfaces
-	// and the pipelines those need); while nothing draws one (a loading screen's Viewport.disable_3d), this does.
-	virtual void geometry_instances_prepare_undrawn() {}
-	// For a viewport that has a camera but draws no 3D yet: what its settings alone say its frames will need, so the
-	// pipelines for that are among the ones prepared.
-	virtual void scene_prepare_undrawn(RID p_environment, bool p_motion_vectors, bool p_transparent_bg) {}
+	// The viewports that have a camera but draw no 3D yet (a loading screen's Viewport.disable_3d), and what of their
+	// settings says which pipelines their frames will need.
+	struct UndrawnView {
+		RID viewport;
+		RID camera;
+		RID scenario;
+		RID environment;
+		RSE::ViewportScaling3DMode scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
+		RSE::ViewportMSAA msaa_3d = RSE::VIEWPORT_MSAA_DISABLED;
+		bool use_taa = false;
+		bool transparent_bg = false;
+	};
+	virtual void set_undrawn_views(const LocalVector<UndrawnView> &p_views) {}
+	// Readies changed instances: their surfaces, and the pipelines those need. Drawing a scene does it too; this is for
+	// before one is drawn. Called when a project asks whether rendering is ready, and once a frame, before the viewports
+	// draw, with p_undrawn_only: then only if the last frame drew no scene or a viewport draws no 3D yet.
+	virtual void geometry_instances_prepare(bool p_undrawn_only) {}
 	virtual uint32_t geometry_instance_get_pair_mask() = 0;
 	// Mesh parts drawn under MultiMesh records (RenderGeometryInstance::set_assembly_part()).
 	virtual bool geometry_instance_supports_assembly_parts() const { return false; }

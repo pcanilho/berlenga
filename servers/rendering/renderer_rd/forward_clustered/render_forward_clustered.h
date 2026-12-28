@@ -1170,7 +1170,9 @@ protected:
 	virtual bool _shader_ready_for_mesh(RID p_shader, RID p_mesh, bool p_traced) override;
 	void _mesh_generate_surface_pipelines(RID p_mesh, uint32_t p_surface, SceneShaderForwardClustered::ShaderData *p_shader, Vector<ShaderPipelinePair> *r_pipeline_pairs = nullptr);
 	void _update_dirty_geometry_instances();
-	bool dirty_geometry_instances_updated = false; // A scene was drawn since geometry_instances_prepare_undrawn().
+	bool dirty_geometry_instances_updated = false; // A scene was drawn since the last frame's geometry_instances_prepare().
+	LocalVector<UndrawnView> undrawn_views;
+	void _require_pipelines_of_undrawn_view(const UndrawnView &p_view);
 	void _update_dirty_geometry_surfaces(); // Its first half: the surfaces, without compiling their pipelines.
 	void _update_dirty_geometry_pipelines();
 
@@ -1180,6 +1182,7 @@ protected:
 		bool normal_texture_used = false;
 		bool depth_texture_used = false;
 		bool sss_used = false;
+		bool multimesh_worth_culling = false;
 	} global_surface_data;
 
 	/* Render List */
@@ -2228,6 +2231,7 @@ protected:
 	};
 
 	Scale3DMode _resolve_scale_3d_mode(Ref<RenderSceneBuffersRD> p_render_buffers) const;
+	Scale3DMode _resolve_scale_3d_mode(RSE::ViewportScaling3DMode p_mode) const;
 	void _render_3d_upscaling(const RenderDataRD *p_render_data, Scale3DMode p_scale_type, bool p_using_taa, double p_time_step, const DLSSRRGuideBuffers &p_dlss_rr);
 	virtual void _free_rt_viewport_state(RenderSceneBuffersRD *p_render_buffers);
 	// Compiles pipelines a subclass draws the surface with, after the surface cache's own were queued.
@@ -2272,8 +2276,8 @@ public:
 
 	virtual RenderGeometryInstance *geometry_instance_create(RID p_base) override;
 	virtual void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) override;
-	virtual void geometry_instances_prepare_undrawn() override;
-	virtual void scene_prepare_undrawn(RID p_environment, bool p_motion_vectors, bool p_transparent_bg) override;
+	virtual void set_undrawn_views(const LocalVector<UndrawnView> &p_views) override { undrawn_views = p_views; }
+	virtual void geometry_instances_prepare(bool p_undrawn_only) override;
 
 	virtual uint32_t geometry_instance_get_pair_mask() override;
 	virtual bool geometry_instance_supports_assembly_parts() const override { return true; }
