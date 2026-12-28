@@ -128,6 +128,8 @@ static String _raygen_variant_preamble(uint32_t p_variant_mask) {
 // and no pipeline fallback, which is where it beats the traced ray (no any-hit launch, no payload, no live state saved
 // around a nested trace: NVIDIA RTX best practices; RTXPT traces visibility inline). A custom cut-out other than the
 // albedo's (grass back lighting, fire) turns it back to traced rays the next frame. Either way the image is the same.
+// inline_shadow_rays_auto_thin_casters: grass blades and leaves whose material tells the light they let through
+// (thin_shadow_light_by_material) need no shader either, and do not count (RenderRaytracing::_refresh_custom_shader_slots()).
 bool SceneShaderRaytracing::use_inline_shadow_rays() {
 	if (bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_rays")) || bool(GLOBAL_GET_CACHED(bool, "rendering/pathtracing/use_simple_shadows"))) {
 		return true;
@@ -1011,7 +1013,7 @@ Dictionary SceneShaderRaytracing::_entry_to_dict(const CustomShaderEntry &p_entr
 	}
 	d["texture_uniforms"] = textures;
 	uint32_t bits = 0;
-	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural, p_entry.rest_variants, p_entry.albedo_opacity };
+	const bool flags[] = { p_entry.uses_alpha_clip, p_entry.needs_full_any_hit, p_entry.casts_transmitted_shadow, p_entry.bounds_medium, p_entry.may_refract, p_entry.uses_scene_depth, p_entry.uses_instance_custom, p_entry.uses_custom_attribs, p_entry.is_procedural, p_entry.rest_variants, p_entry.albedo_opacity, p_entry.thin_caster };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		bits |= flags[i] ? (1u << i) : 0u;
 	}
@@ -1056,7 +1058,7 @@ bool SceneShaderRaytracing::_entry_from_dict(const Dictionary &p_dict, CustomSha
 		r_entry.texture_uniforms.push_back(t);
 	}
 	const uint32_t bits = (uint32_t)(int64_t)p_dict["flags"];
-	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural, &r_entry.rest_variants, &r_entry.albedo_opacity };
+	bool *flags[] = { &r_entry.uses_alpha_clip, &r_entry.needs_full_any_hit, &r_entry.casts_transmitted_shadow, &r_entry.bounds_medium, &r_entry.may_refract, &r_entry.uses_scene_depth, &r_entry.uses_instance_custom, &r_entry.uses_custom_attribs, &r_entry.is_procedural, &r_entry.rest_variants, &r_entry.albedo_opacity, &r_entry.thin_caster };
 	for (uint32_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
 		*flags[i] = (bits & (1u << i)) != 0;
 	}
@@ -1741,6 +1743,8 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	actions.render_mode_flags["rt_vertex_rest_variants"] = &rest_variants;
 	bool opacity_albedo = false;
 	actions.render_mode_flags["rt_opacity_albedo"] = &opacity_albedo;
+	bool thin_caster = false;
+	actions.render_mode_flags["rt_thin_caster"] = &thin_caster;
 	bool hair_strands = false;
 	actions.render_mode_flags["hair_strands"] = &hair_strands;
 	bool uses_custom_attribs = false;
@@ -1813,6 +1817,8 @@ bool SceneShaderRaytracing::_preprocess_shader(const String &p_code, bool p_is_p
 	r_entry.bounds_medium = !p_is_procedural && uses_transmission && uses_ior;
 	r_entry.albedo_opacity = opacity_albedo && detected_alpha_clip && !r_entry.bounds_medium && !p_is_procedural && !hair_strands &&
 			(!detected_discard || RendererRD::MaterialStorage::shader_discards_only_for_camera_cutout(p_code));
+	r_entry.thin_caster = thin_caster && r_entry.casts_transmitted_shadow && !r_entry.uses_alpha_clip && !r_entry.bounds_medium &&
+			!detected_alpha && blend_modei == RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
 	r_entry.may_refract = uses_transmission && uses_ior;
 	r_entry.displaces = !p_is_procedural && uses_displacement;
 	r_entry.needs_full_any_hit = detected_alpha || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX || r_entry.casts_transmitted_shadow;
@@ -2403,8 +2409,10 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 // the RT_FLAGS specialization constant. The material storage counts its materials' feature bits, so a material
 // loaded this frame is counted before the frame picks its variant; the variant switch keeps the image (see
 // render_forward_clustered_pt.cpp).
+// Nothing in the scene needs a pipeline shader for its shadow: no procedural primitive, no swept sphere and no material
+// that only its own shader can answer for.
 bool SceneShaderRaytracing::_shadow_fallback_unused() {
-	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/inline_shadow_callables") &&
+	return GLOBAL_GET_CACHED(bool, "rendering/pathtracing/shadow_fallback_elision") && shadow_callable_materials.get() == 0 &&
 			!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/linear_swept_spheres") && procedural_instance_count.get() == 0;
 }
 
@@ -2429,10 +2437,11 @@ uint32_t SceneShaderRaytracing::compute_scene_elision_flags() {
 	if (!used.hair) {
 		flags |= RT_FLAG_SCENE_NO_HAIR;
 	}
-	// The inline shadow ray falls back to the pipeline only for procedural primitives and swept spheres (and for custom
-	// shaders without the shadow callable). With none of them in the scene the closest hit leaves out its traced shadow
-	// ray, which shrinks every hit shader. A procedural instance turns it back on in the frame it is created. Only while
-	// shadow rays go inline: traced variants would otherwise rebuild for a flag they never read.
+	// The inline shadow ray needs the pipeline only for procedural primitives, swept spheres and custom shaders that alone
+	// know their shadow. With none of them in the scene the closest hit leaves out its traced shadow rays and its calls,
+	// which shrinks every hit shader. A procedural instance turns them back on in the frame it is created, a material the
+	// frame after it is first traced. Only while shadow rays go inline: traced variants would otherwise rebuild for a flag
+	// they never read.
 	if (use_inline_shadow_rays() && _shadow_fallback_unused()) {
 		flags |= RT_FLAG_SCENE_NO_SHADOW_FALLBACK;
 	}

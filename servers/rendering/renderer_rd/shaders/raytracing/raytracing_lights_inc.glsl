@@ -779,6 +779,14 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 #define RT_THIN_WALK_SHADERS 3u // Every caster's own shader.
 #define RT_THIN_WALK_SINGLE 4u // No walk: one ray, for the sky or with the setting off. Here so that a shader holds one trace, not two.
 
+// With inline shadow rays each trace of the walk is a ray query in this shader: no shader runs at a leaf, so nothing is
+// left for the pipeline to do, and the state around the ray need not be saved for one. A ray that meets something only a
+// pipeline shader knows is traced, unless the scene holds nothing of the kind (RT_FLAG_SCENE_NO_SHADOW_FALLBACK).
+// docs/ideas/inline-shadow-rays.md, "Leaves whose light the material tells".
+#if defined(USE_RAY_QUERY_SHADOWS) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
+#define RT_THIN_WALK_INLINE
+#endif
+
 // The triangle a hit object holds, as RT_GL_PRIMITIVE_ID. Only NVIDIA's reordering extension tells a cluster structure's
 // cluster; without it the triangle stays unknown there and the caster's own shader answers.
 #define RT_TRIANGLE_UNKNOWN 0xFFFFFFFFu
@@ -830,7 +838,17 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 #endif
 	}
 #endif
-	const PathPayloadKept saved_payload = rt_payload_keep(payload);
+#if defined(RT_THIN_WALK_INLINE) && defined(RT_INLINE_SHADOWS_ONLY)
+	const bool traces = false; // Debug (BERLENGA_RT_INLINE_SHADOWS_ONLY): a ray only the pipeline could answer is dark.
+#elif defined(RT_THIN_WALK_INLINE)
+	const bool traces = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SHADOW_FALLBACK); // Some ray may need a pipeline shader.
+#else
+	const bool traces = true;
+#endif
+	PathPayloadKept saved_payload;
+	if (traces) {
+		saved_payload = rt_payload_keep(payload);
+	}
 	const uvec3 o = floatBitsToUint(p_origin);
 	const uvec3 d = floatBitsToUint(p_direction);
 	// The draws hash the ray, as rt_thin_shadow_filters(): the other random numbers do not move.
@@ -858,48 +876,68 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 			ray_flags |= gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT |
 					(to_sky ? RT_SKY_VISIBILITY_RAY_FLAGS : (thin_filters ? gl_RayFlagsNoOpaqueEXT : RT_SHADOW_OPACITY_RAY_FLAGS));
 		}
-		PathState shadow_ps;
-		shadow_ps.bsdf_pdf = 0.0;
-		shadow_ps.radiance = vec3(0.0);
-		shadow_ps.throughput = vec3(1.0);
-		shadow_ps.packed_bounces_flags = to_sky ? set_shadow_ray(0u) | SKY_SHADOW_FLAG : set_shadow_ray(rt_shadow_input_flags);
-		shadow_ps.rng_state = r_rng;
-		// rt_thin_share_passed()
-		shadow_ps.hit_t = mode == RT_THIN_WALK_SINGLE ? rt_thin_shadow_share_decode(rt_thin_shadow_share_code(thin_filters)) : (mode == RT_THIN_WALK_SHADERS ? alive : 0.0);
-		shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
-		shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
-		path_pack(payload, shadow_ps);
-
+		const uint share_code = mode == RT_THIN_WALK_SINGLE ? rt_thin_shadow_share_code(thin_filters) : (mode == RT_THIN_WALK_SHADERS ? rt_thin_shadow_code(alive) : 0u);
 		uint entry = RT_SHADOW_HIT_NONE;
 		uint primitive = 0u;
 		float hit_t = 0.0;
-#ifdef USE_SER
-		hitObjectEXT hitObject;
-		hitObjectTraceRayEXT(hitObject, tlas, gl_RayFlagsSkipClosestHitShaderEXT | ray_flags,
-				p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0,
-				p_origin, t_min, p_direction, p_max_dist - 0.001, 0);
-		const bool stopped = hitObjectIsHitEXT(hitObject);
-		if (stopped) {
-			entry = hitObjectGetInstanceCustomIndexEXT(hitObject) + hitObjectGetGeometryIndexEXT(hitObject);
-			primitive = RT_HIT_OBJECT_TRIANGLE(hitObject);
-			hit_t = hitObjectGetRayTMaxEXT(hitObject);
+		vec3 found = vec3(0.0); // The light past everything on this trace's way.
+		bool passed = false; // It went through a thin caster.
+		bool stopped = false;
+		bool answered = false;
+#ifdef RT_THIN_WALK_INLINE
+		RTShadowQuery query;
+		answered = rt_inline_shadow_query(p_origin, p_direction, t_min, p_max_dist - 0.001, p_shadow_mask & 0xFFu, ray_flags & ~gl_RayFlagsSkipClosestHitShaderEXT, share_code, to_sky, query);
+		if (answered) {
+			entry = query.entry;
+			primitive = query.primitive;
+			hit_t = query.hit_t;
+			found = query.transmittance;
+			passed = query.thin_passed;
+			stopped = entry != RT_SHADOW_HIT_NONE;
 		}
-		shadow_ps = path_unpack(payload);
-#else
-		// The closest hit reports the entry and its triangle; the miss shader moves the light let through into the radiance.
-		payload.oct_offset_nrm = RT_SHADOW_HIT_NONE;
-		traceRayEXT(tlas, ray_flags,
-				p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0,
-				p_origin, t_min, p_direction, p_max_dist - 0.001, 0);
-		entry = payload.oct_offset_nrm;
-		primitive = payload.oct_next_dir;
-		hit_t = payload.hit_t;
-		const bool stopped = mode != RT_THIN_WALK_SINGLE && entry != RT_SHADOW_HIT_NONE;
-		shadow_ps = path_unpack(payload);
-		shadow_ps.throughput = shadow_ps.radiance;
 #endif
-		if (leg == 0u) {
-			r_rng = shadow_ps.rng_state;
+		if (!answered && traces) {
+			PathState shadow_ps;
+			shadow_ps.bsdf_pdf = 0.0;
+			shadow_ps.radiance = vec3(0.0);
+			shadow_ps.throughput = vec3(1.0);
+			shadow_ps.packed_bounces_flags = to_sky ? set_shadow_ray(0u) | SKY_SHADOW_FLAG : set_shadow_ray(rt_shadow_input_flags);
+			shadow_ps.rng_state = r_rng;
+			shadow_ps.hit_t = rt_thin_shadow_share_decode(share_code); // rt_thin_share_passed()
+			shadow_ps.offset_normal = vec3(0.0, 0.0, 1.0);
+			shadow_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
+			path_pack(payload, shadow_ps);
+
+#ifdef USE_SER
+			hitObjectEXT hitObject;
+			hitObjectTraceRayEXT(hitObject, tlas, gl_RayFlagsSkipClosestHitShaderEXT | ray_flags,
+					p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0,
+					p_origin, t_min, p_direction, p_max_dist - 0.001, 0);
+			stopped = hitObjectIsHitEXT(hitObject);
+			if (stopped) {
+				entry = hitObjectGetInstanceCustomIndexEXT(hitObject) + hitObjectGetGeometryIndexEXT(hitObject);
+				primitive = RT_HIT_OBJECT_TRIANGLE(hitObject);
+				hit_t = hitObjectGetRayTMaxEXT(hitObject);
+			}
+			shadow_ps = path_unpack(payload);
+#else
+			// The closest hit reports the entry and its triangle; the miss shader moves the light let through into the radiance.
+			payload.oct_offset_nrm = RT_SHADOW_HIT_NONE;
+			traceRayEXT(tlas, ray_flags,
+					p_shadow_mask & 0xFFu, rt_sbt_ray_type(shadow_ps.packed_bounces_flags), RT_SBT_STRIDE, 0,
+					p_origin, t_min, p_direction, p_max_dist - 0.001, 0);
+			entry = payload.oct_offset_nrm;
+			primitive = payload.oct_next_dir;
+			hit_t = payload.hit_t;
+			stopped = mode != RT_THIN_WALK_SINGLE && entry != RT_SHADOW_HIT_NONE;
+			shadow_ps = path_unpack(payload);
+			shadow_ps.throughput = shadow_ps.radiance;
+#endif
+			if (leg == 0u) {
+				r_rng = shadow_ps.rng_state;
+			}
+			found = shadow_ps.throughput;
+			passed = (shadow_ps.packed_bounces_flags & SHADOW_THIN_PASSED_FLAG) != 0u;
 		}
 		if (!stopped) {
 			if (mode == RT_THIN_WALK_NEAREST) {
@@ -907,11 +945,10 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 				t_min = 0.001;
 				continue;
 			}
-			const bool passed = (shadow_ps.packed_bounces_flags & SHADOW_THIN_PASSED_FLAG) != 0u;
 			if (mode == RT_THIN_WALK_SINGLE) {
-				result = shadow_ps.throughput * rt_thin_shadow_weight(thin_filters, passed);
+				result = found * rt_thin_shadow_weight(thin_filters, passed);
 			} else {
-				result = shadow_ps.throughput * (mode == RT_THIN_WALK_REST ? light / alive : vec3(mode == RT_THIN_WALK_SHADERS && passed ? 1.0 / alive : 1.0));
+				result = found * (mode == RT_THIN_WALK_REST ? light / alive : vec3(mode == RT_THIN_WALK_SHADERS && passed ? 1.0 / alive : 1.0));
 			}
 			break;
 		}
@@ -954,7 +991,9 @@ vec3 lights_trace_thin_walk(vec3 p_origin, vec3 p_direction, float p_max_dist, u
 			alive *= chance;
 		}
 	}
-	rt_payload_restore(payload, saved_payload);
+	if (traces) {
+		rt_payload_restore(payload, saved_payload);
+	}
 	return result;
 }
 #endif
@@ -977,27 +1016,6 @@ vec3 lights_trace_shadow_ray_pipeline(vec3 origin, vec3 direction, float max_dis
 // the calling shader, exactly as the pipeline's any-hit would (raytracing_shadow_inline_inc.glsl); a ray that
 // meets a custom shader's hit group or a procedural primitive is traced through the pipeline instead.
 vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p_shadow_mask, inout uint rng_state) {
-#if defined(USE_RAY_QUERY_SHADOWS) && !defined(RT_LIGHTS_TRACE_SHADOWS_ONLY)
-	if ((p_shadow_mask & RT_SHADOW_REQ_SKY) != 0u) {
-		return lights_trace_shadow_ray_pipeline(origin, direction, max_dist, p_shadow_mask, rng_state);
-	}
-	vec3 inline_transmittance;
-	if (rt_inline_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, rt_thin_shadow_filters(origin, direction, rng_state), inline_transmittance)) {
-		return inline_transmittance;
-	}
-#if defined(RT_INLINE_SHADOW_CALLABLES) && !defined(RT_LSS)
-	if (RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_SHADOW_FALLBACK)) {
-		// No procedural or swept-sphere caster in the scene (rendering/pathtracing/shadow_fallback_elision): the query
-		// above answers every ray, and the traced fallback below leaves the hit shaders. Reached only in the frame a
-		// procedural instance appears, before its variant is picked: the ray counts as blocked.
-		return vec3(0.0);
-	}
-#endif
-#ifdef RT_INLINE_SHADOWS_ONLY
-	// Debug (BERLENGA_RT_INLINE_SHADOWS_ONLY): no nested trace at all; custom hit groups approximated.
-	return ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, p_shadow_mask, 0.0, rng_state);
-#endif
-#endif
 	return lights_trace_shadow_ray_pipeline(origin, direction, max_dist, p_shadow_mask, rng_state);
 }
 

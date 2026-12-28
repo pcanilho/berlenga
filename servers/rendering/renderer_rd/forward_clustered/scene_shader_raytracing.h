@@ -768,6 +768,7 @@ public:
 		bool uses_scene_depth = false; // Reads SCENE_DEPTH; gates the rt_scene_depth imageLoad
 		bool uses_instance_custom = false; // Gates the MultiMesh custom-data buffer read.
 		bool uses_custom_attribs = false; // Reads CUSTOM0-3: gates their vertex fetch (GeometryData::custom_layout).
+		bool thin_caster = false; // render_mode rt_thin_caster, and nothing cuts the surface or blends it.
 		bool albedo_opacity = false; // render_mode rt_opacity_albedo, and nothing else cuts the surface or lets light through its solid parts.
 		bool rest_variants = false; // render_mode rt_vertex_rest_variants: gates the read of a rested copy's hit.
 		bool is_procedural = false; // Uses intersection shader instead of triangle geometry
