@@ -75,11 +75,36 @@ card is whole.
 **Path tracing** keeps the mesh at its lowest LODs: the cards face the camera, and rays come from everywhere. Reflection
 probes and views without per-figure ranges keep the mesh too; while a probe is being rendered, every figure's bones are posed.
 
+**Exports.** The cards' shader is made at run time, so the shader baker takes it from every `AnimatedImpostor` it exports: a first
+launch then compiles none of it (10 scene shader variants fewer in a small Mobile project).
+
 **Not for**: a crowd of fewer than 64 figures (culled whole, drawn as meshes), an instance with a `material_override` (the card shows
 the baked look), animations that a shader makes.
 
 **A choice per crowd.** The import bakes cards only when asked (`crowd_animation/impostor`): a crowd of already simple figures may
 draw faster without them.
+
+## Switching it on
+
+1. Select the model in the FileSystem dock, **Import > Advanced**. On its skinned mesh turn on **Crowd Animation > Bake**, give it a
+   save path (`res://walker_crowd.res`) and turn on **Impostor**.
+2. The crowd's material needs **Transform > Use Particle Trails**, as for every animated `MultiMesh`: in the same dialog, give the
+   material an external file, then tick it there. Without it the figures don't move and the change to cards leaves a gap. Characters
+   with a `Skeleton3D` draw the same with it.
+3. Fill the `MultiMesh`:
+
+   ```gdscript
+   var crowd := MultiMesh.new()
+   crowd.mesh = walker_mesh # The mesh of the imported scene.
+   crowd.baked_animation = load("res://walker_crowd.res")
+   crowd.set_animated_instance_count(1000) # At least 64, or all stay meshes.
+   for i in 1000:
+       crowd.set_animated_instance(i, places[i], 0, randf() * 2.0)
+   $MultiMeshInstance3D.multimesh = crowd
+   ```
+
+4. `crowd.get_impostor_distance()` says from how many metres the figures are cards. `rendering/mesh_lod/lod_change/crowd_impostor_pixels`
+   moves that for all crowds, `crowd.impostor_pixels` for one (0: off, to compare).
 
 ## Checked (28 Dec 2026, software drivers: counts and pictures, no times)
 
