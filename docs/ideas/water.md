@@ -5093,9 +5093,14 @@ trace (docs/ideas/pt-light-grid-pass.md).
   else. The variant is one raygen beside the trace's own hit shaders: the light grid's sample mode with the depth composite's flag, which
   only a camera segment reads. The trace's raygen loses the photons' code: 16,737 to 13,549 instructions (RADV navi31,
   offline, gas and water in, no Ray Reconstruction guides), registers unchanged.
-- `rendering/pathtracing/caustics_lookup_by_tile` (on, followed at run time): 64 x 64 bits a cascade beside its map. A
+- `rendering/pathtracing/caustics_lookup_by_tile` (off, followed at run time): 64 x 64 bits a cascade beside its map. A
   straight photon sets the bit of each tile from which a lookup could read it. A lookup reads one word first and stops
   where its bit is not set; it would have found no straight photon there, which is what it answers without them too.
+
+**Measured** (RTX 4090, 28 Dec, the path traced valley at 1920 x 1080, own pass off against on): the whole GPU frame takes 37.3
+against 32.6 ms in the high view, 40.7 against 33.8 on the slope and 55.0 against 47.3 on the valley floor. The photons' pass
+itself takes 0.3 to 1.2 ms, and leaving caustics out altogether would save another 0.5 to 1.1. Lookups by tile saved 0 to 0.15 ms,
+inside the spread, so they went off: the reads were never the cost, the photons' rays at the head of every path were.
 
 **Checked** (docs/bench/caustics_by_need, lavapipe, `--own-pass=0 --by-tile=0` against both on): 0 pixels differ in all 14
 stills, and the photons sent, probes and photons into water are equal in number. Lookups that one read answered

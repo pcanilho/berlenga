@@ -4,7 +4,7 @@
 # godot --path docs/bench/caustics_by_need --rendering-driver vulkan --fixed-fps 30 -- [options]
 #   --by-need=0       every photon every frame (rendering/pathtracing/caustics_by_need off)
 #   --own-pass=0      the photons sent inside the main trace (rendering/pathtracing/caustics_own_pass off)
-#   --by-tile=0       every lookup reads the maps, also where no photon landed (caustics_lookup_by_tile off)
+#   --by-tile=1       a lookup asks first whether a photon landed near it (caustics_lookup_by_tile, off by default)
 #   --out=DIR         where the stills go
 #   --spp=N           path tracing samples (default 4)
 #   --shaders         the lawn is a ShaderMaterial, and a glass ball (ShaderMaterial, TRANSMISSION) and a refracting block
