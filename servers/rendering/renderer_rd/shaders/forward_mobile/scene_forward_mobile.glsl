@@ -1019,6 +1019,11 @@ void main() {
 // IN_DEPTH_ONLY_PASS: a pass that keeps only depth (shadow maps, the depth prepass), as on Forward+.
 #if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF)
 #define SHADER_IN_DEPTH_ONLY_PASS true
+#if !defined(ALPHA_SCISSOR_USED) && !defined(ALPHA_HASH_USED) && !defined(ALPHA_ANTIALIASING_EDGE_USED) && !defined(USE_OPAQUE_PREPASS) && !defined(ENABLE_CLIP_ALPHA)
+// Nothing reads what the material's fragment() leaves behind, so the shader compiler ends it after the last statement that
+// may discard or write DEPTH (shader_compiler.cpp).
+#define MATERIAL_ONLY_CUTS
+#endif
 #else
 #define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
