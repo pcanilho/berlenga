@@ -433,6 +433,10 @@ layout(set = 0, binding = 23, std140) uniform CloudSkyDataBlock {
 	vec4 info; // x: 1 when on
 }
 cloud_sky_data;
+#ifdef LAMP_SMOKE_SHADOWS
+// The particle smoke's shadow maps of omni and spot lights (LightStorage::LampSmokeShadow; smoke_shadow_lamps_inc.glsl).
+layout(set = 0, binding = 24) uniform texture2D lamp_smoke_shadow_atlas;
+#endif
 
 /* Set 1: Render Pass (changes per render pass) */
 

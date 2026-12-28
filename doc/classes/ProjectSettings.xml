@@ -3635,8 +3635,15 @@
 		<member name="rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality.mobile" type="int" setter="" getter="" default="0">
 			Lower-end override for [member rendering/lights_and_shadows/positional_shadow/soft_shadow_filter_quality] on mobile devices, due to performance concerns or driver support.
 		</member>
+		<member name="rendering/lights_and_shadows/smoke_shadows/lamp_size" type="int" setter="" getter="" default="128">
+			The width and height in texels of one tile of the lamps' smoke shadow maps (see [member rendering/lights_and_shadows/smoke_shadows/max_lamps]). An [OmniLight3D] takes two tiles, a [SpotLight3D] one, or two if its cone is very wide.
+		</member>
 		<member name="rendering/lights_and_shadows/smoke_shadows/max_distance" type="float" setter="" getter="" default="32.0">
 			How far from the camera, in metres, the smoke shadow map reaches: it covers twice this distance across, around the camera, along the first directional light with shadows.
+		</member>
+		<member name="rendering/lights_and_shadows/smoke_shadows/max_lamps" type="int" setter="" getter="" default="0">
+			How many [OmniLight3D]s and [SpotLight3D]s with [member Light3D.smoke_shadow_enabled] cast smoke shadows at a time (Forward+ and Mobile). With more of them near smoke, those that light most of the view are taken, and a change fades in. [code]0[/code] turns the feature off and leaves it out of the shaders. Independent of [member rendering/lights_and_shadows/smoke_shadows/mode], which is for the directional light.
+			[b]Note:[/b] This property is only read when the project starts.
 		</member>
 		<member name="rendering/lights_and_shadows/smoke_shadows/mode" type="int" setter="" getter="" default="0">
 			Soft shadows from particle smoke onto the scene and onto the smoke itself, from the instances with a [member GeometryInstance3D.transmittance_shadow_density], for the first directional light with shadows (Forward+ and Mobile). [b]One Layer[/b] stores the smoke's optical depth and where it starts and lies along the light per texel (a Beer shadow map): cheap, and right for surfaces in front of or behind the smoke. [b]Fourier[/b] stores the optical depth along the light as a short Fourier series (Fourier opacity mapping) in a second texture: better for surfaces inside the smoke, including the smoke's own shading.

@@ -10471,7 +10471,7 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 
 	const RID sky_texture = _update_cloud_sky();
 
-	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || render_base_uniform_set_depth.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set_depth) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture_bound != light_storage->directional_volume_shadow_get_texture() || smoke_shadow_bound[0] != light_storage->directional_smoke_shadow_get_texture(0) || smoke_shadow_bound[1] != light_storage->directional_smoke_shadow_get_texture(1) || gas_glow_texture_bound != light_storage->gas_glow_get_texture() || cloud_sky_texture_bound != sky_texture) {
+	if (render_base_uniform_set.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set) || render_base_uniform_set_depth.is_null() || !RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set_depth) || (lightmap_texture_array_version != light_storage->lightmap_array_get_version()) || volume_shadow_texture_bound != light_storage->directional_volume_shadow_get_texture() || smoke_shadow_bound[0] != light_storage->directional_smoke_shadow_get_texture(0) || smoke_shadow_bound[1] != light_storage->directional_smoke_shadow_get_texture(1) || lamp_smoke_shadows_bound != light_storage->lamp_smoke_shadows_get_texture() || gas_glow_texture_bound != light_storage->gas_glow_get_texture() || cloud_sky_texture_bound != sky_texture) {
 		if (render_base_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(render_base_uniform_set)) {
 			RD::get_singleton()->free_rid(render_base_uniform_set);
 		}
@@ -10713,6 +10713,10 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 		for (int k = 0; k < 2; k++) {
 			smoke_shadow_bound[k] = light_storage->directional_smoke_shadow_get_texture(k);
 			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 27 + k, smoke_shadow_bound[k]));
+		}
+		lamp_smoke_shadows_bound = light_storage->lamp_smoke_shadows_get_texture();
+		if (smoke_shadow_max_lamps > 0) {
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 29, lamp_smoke_shadows_bound));
 		}
 
 		render_base_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, scene_shader.default_shader_rd, SCENE_UNIFORM_SET);

@@ -41,6 +41,7 @@ Android 16 emulator's driver crashes on that (github.com/google/gfxstream/issues
 | Volumetric fog | the same, `--shots=lit,fog` | the two shots; then `rendering/environment/volumetric_fog/mobile/volume_size` 32, 48, 64 | 1.5 to 2 ms at 48 |
 | SDFGI | the same, `--shots=lit,sdfgi` | the two shots; `rendering/global_illumination/sdfgi/mobile/cascade_size` 64, 128 | 1.5 to 2 ms at 64 |
 | Smoke shadows and six-way smoke | `docs/bench/smoke_shadows --shots=off,one,fourier,off --plumes=1 --particles=300 --mm-plumes=0` | the shots | One Layer adds 0.5 ms or less |
+| Smoke shadows from lamps | `docs/bench/lamp_smoke_shadows --shots=off,lamps,off,lamps` | the shots | 0.2 ms or less a lamp |
 | Animated crowds | `docs/bench/crowds --grid=32 --frames=600` | `--mode=crowd`, `--mode=static` | 1,024 figures at 60 fps |
 | The float color format | `docs/bench/mobile_smoke --shots=lit,glow --frames=600`, then `docs/bench/smoke_shadows --shots=off --plumes=1 --particles=300` for the look of layered smoke | `rendering/viewport/mobile_color_format` 2, 1 | no slower on Adreno; the smoke as grey as with 10 bits |
 | Water reflections | `docs/bench/water_surface --view=beach --raster`, then `--view=sea_level` | `--water=screen_reflections:true`, `:false` | 1 to 1.5 ms with water on a third of the screen |
