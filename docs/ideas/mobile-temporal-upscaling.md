@@ -96,5 +96,8 @@ Cost, counted by Arm's offline compiler (2026.7), not measured on a phone:
 At 1080x2340 from 60% that is about 6.4 ms on a Galaxy A35 (3.8 billion cycles a second, the rate that matched its SSAO). It has
 to be won back by the 64% of pixels not shaded, which a scene that is limited by its vertices or the CPU does not do.
 
+`docs/bench/mobile_upscaling/times.gd` measures modes inside another app and returns the times as text: the whole frame, then
+the motion vectors and the upscaler apart.
+
 Open: GPU times on an iPhone (MetalFX) and on Android phones, and the picture on Apple hardware. The Metal code is type-checked
 only.

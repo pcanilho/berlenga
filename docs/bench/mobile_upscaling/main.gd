@@ -20,6 +20,7 @@
 #   --crowd         the MultiMesh written every frame has 3000 instances, enough to be culled on the GPU
 #   --dof --glow --glass --transparent   features that share the upscaled picture
 #   --times         GPU time of each pass, mean over the last half of the frames
+# Inside another app: times.gd, which runs the modes one after another and gives the times as text.
 extends Node3D
 
 const MODES := {
@@ -34,6 +35,11 @@ const MODES := {
 }
 const FLOOR := "shader_type spatial;\nvarying vec3 p;\nvoid vertex() { p = VERTEX; }\nvoid fragment() {\n	vec2 c = p.xz * 4.0;\n	vec2 w = fwidth(c) + 0.0001;\n	vec2 i = 2.0 * (abs(fract((c - 0.5 * w) * 0.5) - 0.5) - abs(fract((c + 0.5 * w) * 0.5) - 0.5)) / w;\n	ALBEDO = mix(vec3(0.12, 0.16, 0.1), vec3(0.5, 0.46, 0.38), 0.5 - 0.5 * i.x * i.y);\n	ROUGHNESS = 0.8;\n}\n"
 const LEAF := "shader_type spatial;\nrender_mode cull_disabled;\nvoid vertex() { VERTEX.x += sin(TIME * 5.0 + float(INSTANCE_ID)) * 0.12 * (VERTEX.y + 0.4); }\nvoid fragment() { ALBEDO = vec3(0.25, 0.5, 0.12); ROUGHNESS = 0.7; }\n"
+
+## Set before the scene enters the tree: takes `arguments` in place of the command line's, moves until it is freed, and
+## neither reads anything back nor ends the app.
+var embedded := false
+var arguments := {}
 
 var _args := {}
 var _frame := 0
@@ -51,7 +57,9 @@ func _arg(p_name: String, p_fallback: String) -> String:
 	return _args.get(p_name, p_fallback)
 
 func _ready() -> void:
-	for a in OS.get_cmdline_user_args():
+	if embedded:
+		_args = arguments
+	for a in OS.get_cmdline_user_args() if not embedded else PackedStringArray():
 		var parts := a.trim_prefix("--").split("=", true, 1)
 		_args[parts[0]] = parts[1] if parts.size() > 1 else "true"
 	_frames = int(_arg("frames", "48"))
@@ -241,6 +249,10 @@ func _pose(p_frame: int) -> void:
 		_flock.set_instance_transform(i, Transform3D(Basis(), Vector3(cos(a) * 2.6, 2.6 + 0.3 * sin(a * 3.0), -6.0 + sin(a) * 2.0)))
 
 func _process(_delta: float) -> void:
+	if embedded:
+		_frame += 1
+		_pose(_frame)
+		return
 	if _frame > 0 and _frame > _frames - _save:
 		var image := get_viewport().get_texture().get_image()
 		image.save_png("%s/%s_%03d.png" % [_arg("out", "user://"), _arg("mode", "gsr2"), _frame])
