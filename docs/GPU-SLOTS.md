@@ -72,7 +72,7 @@ Measured on 24 December 2026 (RTX 4090, 176 minutes): the card was busy in 35% o
 | Wait | How long | What to do |
 | --- | --- | --- |
 | Compiling the path tracer | about 2 minutes for each new shader version; 31 minutes or more in that slot | Keep the shader caches between rows. The benches set `rendering_device/pipeline_cache/max_size_mb` to 8192, as one valley launch uses more than the default 1024. A log with "This launch alone uses more pipelines" means that the next launch starts cold. |
-| Timing a first start | - | `BERLENGA_SHADER_SALT=N` with a new N makes the scene's and the canvas's fragment shaders new to every cache, the driver's too. Without it a second build's first start is only half cold. |
+| Timing a first start | - | `BERLENGA_SHADER_SALT=N` with a new N makes the scene's and the canvas's fragment shaders new to every cache, the driver's too. Vertex, compute and ray tracing shaders stay as the driver knows them. Without it a second build's first start is only half cold. |
 | Loading the valley scene | 95 seconds a launch | One launch per scene and renderer, with `--shots`. |
 | Placing plants at a new view | 4 and 8 minutes in one launch | Sort the shots by view. |
 | Growing plants for a new build | about 5 minutes, once | Let the first row that needs them pay for it. |

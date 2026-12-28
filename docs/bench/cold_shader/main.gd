@@ -85,7 +85,7 @@ func _cut_last(p_source: String) -> String:
 
 
 func _salted(p_source: String) -> String:
-	var salt := "%.9f" % (_random.randf_range(1.0, 9.0) * 1e-7)
+	var salt := "%.12f" % (_random.randf_range(1.0, 9.0) * 1e-7)
 	for f: String in ["vertex", "fragment"]:
 		var body := _body(p_source, f)
 		if body.x >= 0:

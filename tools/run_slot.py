@@ -104,6 +104,8 @@ def check(slot, here, repos, exes):
     seen = set()
     sources = {}
     games = {}  # A project that is no engine tree: its own scripts are what a row is checked against.
+    if not isinstance(slot.get("min_clock_mhz", 0), (int, float)):
+        bad.append("min_clock_mhz is no number")
     for name, repo in repos.items():
         if not os.path.isfile(os.path.join(repo, "doc/classes/ProjectSettings.xml")):
             games[name] = source_text(repo, ["."], (".gd",))
@@ -353,18 +355,20 @@ def launch(row, slot, here, out, repos, exes, deadline):
         result = "lived"
     errors = [line for line in ERROR.findall(text) if not any(re.search(p, line) for p in slot.get("errors_ok", []) + row.get("errors_ok", []))]
     if errors and result == "lived":
-        # Its figures don't count, but the list goes on: stop_on_fail is for a row that did not live.
+        # Its figures don't count, as with a slow clock below, but the list goes on: stop_on_fail is for a row that did not live.
         result = "void"
         why = "%d error lines, the first: %s" % (len(errors), errors[0][:160])
     least = float(row.get("min_clock_mhz", slot.get("min_clock_mhz", 0)))
     if result == "lived" and 0 < mhz < least:
         result = "void"
         why = "the card ran at %d MHz, under %.0f: its times are too long" % (mhz, least)
+    if result == "lived" and least > 0 and mhz == 0:
+        why = "the card's clock was not read, or it was never over half busy"
     if missing:
         why = (why + "; " if why else "") + "no line like " + ", ".join(missing)
         # A row that never showed its switch was on answers nothing, however it ended.
         result = "void"
-    return {"result": result, "lost": lost, "ran": bool(errors) and not missing and result == "void", "why": why, "busy_mhz": mhz, "minutes": round((time.time() - begin) / 60, 1), "begin": datetime.datetime.fromtimestamp(begin, datetime.timezone.utc).strftime("%H:%M:%SZ")}
+    return {"result": result, "lost": lost, "ran": not missing and result == "void", "why": why, "busy_mhz": mhz, "minutes": round((time.time() - begin) / 60, 1), "begin": datetime.datetime.fromtimestamp(begin, datetime.timezone.utc).strftime("%H:%M:%SZ")}
 
 
 def pairs(values):
