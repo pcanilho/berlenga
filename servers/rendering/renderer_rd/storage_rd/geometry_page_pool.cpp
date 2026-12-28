@@ -23,7 +23,7 @@
 uint64_t GeometryPagePool::pool_size_from_settings(uint64_t p_video_memory_budget) {
 	const uint64_t mb = 1024 * 1024;
 	const int64_t setting = GLOBAL_GET("rendering/streaming/geometry_pool_mb");
-	uint64_t size = setting > 0 ? uint64_t(MIN(setting, int64_t(2048))) * mb : CLAMP(p_video_memory_budget / 48, 256 * mb, 2048 * mb);
+	uint64_t size = setting > 0 ? uint64_t(MIN(setting, int64_t(2048))) * mb : CLAMP(p_video_memory_budget / 24, 256 * mb, 2048 * mb);
 	return MAX(size / PAGE_BYTES, uint64_t(1)) * PAGE_BYTES;
 }
 

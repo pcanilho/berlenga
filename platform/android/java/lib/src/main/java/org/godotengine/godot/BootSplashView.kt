@@ -67,7 +67,13 @@ internal class BootSplashView private constructor(
 		private const val LINE_DELAY = 0.6f // Seconds before the line shows: shorter waits read as a flicker.
 		private const val SHEEN_PERIOD = 1.6f
 		private const val FADE_MS = 350L
-		private const val MARK_CENTER_X = 399.5f // The mark's centre and ring radius in the default 800 x 600 image.
+		private const val CANVAS_WIDTH = 800f // The default splash's canvas; its image holds it at a multiple.
+		private const val CANVAS_HEIGHT = 600f
+		private const val REFERENCE_HEIGHT = 1080f
+		private const val CAPTION_SIZE = 20f
+		private const val FONT_ASCENT = 1.069f // The engine's font (Open Sans), so the baselines match whatever font draws here.
+		private const val LINE_WIDTH = 440f
+		private const val MARK_CENTER_X = 399.5f // The mark's centre and ring radius on that canvas.
 		private const val MARK_CENTER_Y = 254.5f
 		private const val MARK_RADIUS = 74.5f
 		private val LINE_FILL = Color.rgb(224, 224, 230) // The silver of the mark.
@@ -82,6 +88,7 @@ internal class BootSplashView private constructor(
 				val default = parts.getOrNull(3) == "1"
 				val options = BitmapFactory.Options().apply { inScaled = false }
 				val bitmap = context.assets.open(IMAGE_ASSET).use { BitmapFactory.decodeStream(it, null, options) }
+				bitmap?.setHasMipMap(true) // The default image holds more pixels than most screens show.
 				BootSplashView(context, bg, if (default) 0 else stretch, filter, default, bitmap)
 			} catch (e: Exception) {
 				Log.w(TAG, "No native boot splash: $e")
@@ -131,6 +138,12 @@ internal class BootSplashView private constructor(
 		val g = Color.green(bgColor) + (255 - Color.green(bgColor)) * t
 		val b = Color.blue(bgColor) + (255 - Color.blue(bgColor)) * t
 		return Color.argb((alpha * 255).roundToInt(), r.roundToInt(), g.roundToInt(), b.roundToInt())
+	}
+
+	// As BootSplash::get_ui_scale().
+	private fun uiScale(ww: Float, wh: Float): Float {
+		val density = resources.displayMetrics.densityDpi / 160f
+		return min(max(min(ww, wh) / REFERENCE_HEIGHT, max(1f, density)), min(ww / CANVAS_WIDTH, wh / CANVAS_HEIGHT))
 	}
 
 	// As RenderingServerTypes::get_splash_stretched_screen_rect().
@@ -193,9 +206,14 @@ internal class BootSplashView private constructor(
 		}
 		val elapsed = (SystemClock.uptimeMillis() - start) / 1000f
 
+		val s = uiScale(ww, wh)
 		var hasRect = false
 		if (image != null) {
-			imageRect(image.width.toFloat(), image.height.toFloat(), ww, wh, rect)
+			if (defaultMark) {
+				imageRect(max(1f, (CANVAS_WIDTH * s).roundToInt().toFloat()), max(1f, (CANVAS_HEIGHT * s).roundToInt().toFloat()), ww, wh, rect)
+			} else {
+				imageRect(image.width.toFloat(), image.height.toFloat(), ww, wh, rect)
+			}
 			val imageRect = RectF(rect)
 			canvas.drawBitmap(image, null, imageRect, imagePaint)
 			rect.set(imageRect)
@@ -205,9 +223,8 @@ internal class BootSplashView private constructor(
 		val imgY = rect.top
 		val imgH = rect.height()
 
-		val s = max(1f, (wh / 1080f * 2f).roundToInt() * 0.5f)
 		val alpha = min(1f, max(0f, (elapsed - LINE_DELAY) / 0.3f))
-		val fontSize = (11f * s).roundToInt().toFloat()
+		val fontSize = max(1f, (CAPTION_SIZE * s).roundToInt().toFloat())
 		val tracking = 0.14f * fontSize
 		textPaint.textSize = fontSize
 		textPaint.color = towardWhite(0.6f, alpha)
@@ -222,7 +239,7 @@ internal class BootSplashView private constructor(
 
 		if (defaultMark && hasRect && image != null) {
 			// The ring outside the mark, from the top clockwise; nothing measured yet, so its lamp head waits at the top.
-			val k = imgH / image.height
+			val k = imgH / CANVAS_HEIGHT
 			val cx = (imgX + MARK_CENTER_X * k).roundToInt() + 0.5f
 			val cy = (imgY + MARK_CENTER_Y * k).roundToInt() + 0.5f
 			val radius = (MARK_RADIUS + 13.5f) * k
@@ -244,13 +261,13 @@ internal class BootSplashView private constructor(
 			// The caption, centred under the lockup (its lettering ends at 77% of the image).
 			var labelW = 0f
 			STARTING.forEachIndexed { i, ch -> labelW += textPaint.measureText(ch.toString()) + if (i + 1 < STARTING.length) tracking else 0f }
-			val baseline = (imgY + imgH * 0.86f).roundToInt() + (-textPaint.fontMetrics.ascent).roundToInt()
+			val baseline = (imgY + imgH * 0.86f).roundToInt() + (FONT_ASCENT * fontSize).roundToInt()
 			drawTracked(canvas, STARTING, ((ww - labelW) / 2).roundToInt().toFloat(), baseline.toFloat(), tracking)
 			return
 		}
 
 		// Two segments, loading then shaders, both still empty.
-		val lineW = min(max(ww * 0.16f, 200f * s), 320f * s).roundToInt().toFloat()
+		val lineW = (LINE_WIDTH * s).roundToInt().toFloat()
 		val lineH = max(2f, (3f * s).roundToInt().toFloat())
 		val lineY = (wh * 0.88f).roundToInt().toFloat()
 		val lineX = ((ww - lineW) / 2).roundToInt().toFloat()
@@ -258,7 +275,7 @@ internal class BootSplashView private constructor(
 		val segW = ((lineW - gap) / 2).roundToInt().toFloat()
 		pill(canvas, lineX, lineX + segW, lineY, lineH, track)
 		pill(canvas, lineX + lineW - segW, lineX + lineW, lineY, lineH, track)
-		val baseline = lineY + lineH + (10f * s).roundToInt() + (-textPaint.fontMetrics.ascent).roundToInt()
+		val baseline = lineY + lineH + (10f * s).roundToInt() + (FONT_ASCENT * fontSize).roundToInt()
 		drawTracked(canvas, STARTING, lineX, baseline, tracking)
 	}
 }

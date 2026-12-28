@@ -746,10 +746,7 @@ Vector<String> ShaderRD::version_build_variant_stage_sources(RID p_version, int 
 	Version *version = version_owner.get_or_null(p_version);
 	ERR_FAIL_NULL_V(version, Vector<String>());
 
-	if (version->dirty) {
-		_initialize_version(version);
-	}
-
+	// A version not compiled yet stays so (dirty): marked as compiled here, it would never compile for this launch.
 	CompileData compile_data;
 	compile_data.version = version;
 	compile_data.group = variant_to_group[p_variant];
@@ -1394,6 +1391,15 @@ bool ShaderRD::is_group_enabled(int p_group) const {
 	return group_enabled[p_group];
 }
 
+void ShaderRD::set_group_baked(int p_group, bool p_baked) {
+	ERR_FAIL_INDEX(p_group, group_enabled.size());
+	if (p_baked) {
+		groups_left_out_of_bakes.erase(p_group);
+	} else {
+		groups_left_out_of_bakes.insert(p_group);
+	}
+}
+
 int64_t ShaderRD::get_group_count() const {
 	return group_enabled.size();
 }
@@ -1432,11 +1438,18 @@ ShaderRD::ShaderRD() {
 	all_shaders.push_back(this);
 }
 
+// Environment BERLENGA_SHADER_SALT=N (1 to 1000000): the scene's and the canvas's fragment shaders differ by one constant,
+// so that neither the engine's cache nor the driver's holds them. For timing a truly cold first start.
+static String _get_shader_salt() {
+	const int64_t salt = OS::get_singleton()->get_environment("BERLENGA_SHADER_SALT").to_int();
+	return salt > 0 ? vformat("\n#define SHADER_SALT %d.0\n", MIN(salt, int64_t(1000000))) : String();
+}
+
 void ShaderRD::initialize(const Vector<String> &p_variant_defines, const String &p_general_defines, const Vector<RD::PipelineImmutableSampler> &p_immutable_samplers, const Vector<uint64_t> &p_dynamic_buffers) {
 	ERR_FAIL_COND(variant_defines.size());
 	ERR_FAIL_COND(p_variant_defines.is_empty());
 
-	general_defines = p_general_defines.utf8();
+	general_defines = (p_general_defines + _get_shader_salt()).utf8();
 	immutable_samplers = p_immutable_samplers;
 	dynamic_buffers = p_dynamic_buffers;
 
@@ -1529,7 +1542,7 @@ void ShaderRD::initialize(const Vector<VariantDefine> &p_variant_defines, const 
 	ERR_FAIL_COND(variant_defines.size());
 	ERR_FAIL_COND(p_variant_defines.is_empty());
 
-	general_defines = p_general_defines.utf8();
+	general_defines = (p_general_defines + _get_shader_salt()).utf8();
 	immutable_samplers = p_immutable_samplers;
 	dynamic_buffers = p_dynamic_buffers;
 

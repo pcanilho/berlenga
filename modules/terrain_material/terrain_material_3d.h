@@ -201,6 +201,7 @@ private:
 	bool ground_patch = false; // The shader parameter ground_deform_patch: GroundSurface3D's copy (_shader_parameter_set()).
 	Ref<Shader> page_shader; // get_page_material()
 	bool page_shader_always = false; // built for rendering/terrain/virtual_texture/always_pages
+	int page_shader_leave_out = 0; // and for raster_leave_out_test
 	Ref<ShaderMaterial> page_material;
 	Ref<Shader> pick_shader; // get_page_pick_material()
 	Ref<ShaderMaterial> pick_material;
@@ -351,6 +352,7 @@ public:
 	// Set by Landscape3D while its virtual texture bakes this material: only then can path-traced bounces drop the
 	// blend per pixel (with no pages there would be nothing to read).
 	void set_vt_driven(bool p_driven);
+	static void free_shared(); // the noise's table, at the module's end
 	RID get_page_material(bool p_flat = false);
 	RID get_page_pick_material();
 	bool is_vt_driven() const { return vt_driven; }

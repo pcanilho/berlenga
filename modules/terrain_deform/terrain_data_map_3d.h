@@ -126,6 +126,7 @@ private:
 	LocalVector<float> climate[CLIMATE_MAX];
 	LocalVector<float> climate_sx; // 16 per cell, wind from 0, 22.5, ... degrees clockwise from north
 	Ref<ImageTexture> climate_texture;
+	float precipitation_least = 0.0f; // Over climate_texture, mm a year.
 	double climate_msec = 0.0;
 	uint64_t bake_count = 0;
 
@@ -195,6 +196,7 @@ public:
 	// WorldContracts' climate slot: the baked precipitation over the recipe's regional mean; < 0 outside the climate or
 	// with none.
 	float contract_precipitation_factor_at(const Vector3 &p_position) const override;
+	float contract_precipitation_least() const override { return climate_texture.is_valid() ? precipitation_least : -1.0f; }
 	Rect2 get_climate_rect() const;
 	double get_climate_bake_time_msec() const { return climate_msec; }
 	// Goes up whenever the map's answers may have changed (a bake of the ground or of the climate); 0 before the first.

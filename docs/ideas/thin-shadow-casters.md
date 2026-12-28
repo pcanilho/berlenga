@@ -257,6 +257,8 @@ camera's hit and 0.29 to 0.33 after a bounce, about half of them in tree leaves,
   a dead leaf passes, times the material's tint and backlight. Dark green leaves pass 0.05 to 0.2. Pale broad leaves (beech 0.30)
   and bright autumn crowns (aspen, wild cherry) pass more and filter every ray as before, as do cut-out leaf cards and leaves
   with a backlight texture.
+  With `thin_shadow_light_by_material` on (since 28 Dec 2026) pale leaves are thin casters as well: the share of rays that go
+  on is never below the light the leaf passes, so the noise this bound was for does not arise.
 - Pictures, a back-lit crown filling the frame (docs/bench/trees, sun at 30 degrees behind it, 192x108 on lavapipe, share
   0.25; error of a 4 sample picture against 96 samples a pixel over five frames, of 255). The mean holds and the raw
   noise rises by 8 %, inside the bound as past it, so what Ray Reconstruction makes of such a crown is still to be judged:
@@ -320,8 +322,8 @@ Without a T, `thin_shadow_ray_share` of the rays that reach the caster trace aga
   the red of a green one, so two more values (`..._worn`, at alpha 0.65, and `..._dead`, at 0) are mixed in by it.
   On cluster structures the triangle is known only with NVIDIA's reordering extension; elsewhere the shader answers.
 - The traced rays draw at the leaf, so there is nothing to sort by before the hit: `ser_thin_shadow_hint` does nothing for them.
-  Inline shadow rays (`inline_shadow_rays_auto`, where no shader is needed for shadows) don't take the light from the material: the
-  hit still draws for them, and the hint stays on.
+  Since 28 Dec 2026 inline shadow rays take the light from the material too (docs/ideas/inline-shadow-rays.md, "Leaves whose
+  light the material tells").
 - The single ray of the setting off (and of the sky) is a mode of the same loop, so that a shader holds one shadow trace and
   not two. RADV, offline, the meadow's flags (instructions before the setting / with a trace each / with one):
   a material's closest hit 74,908 / 77,503 / 64,241; the ray generation shader 27,090 / 46,450 / 32,369, of which its own code

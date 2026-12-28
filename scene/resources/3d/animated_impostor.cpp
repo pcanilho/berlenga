@@ -18,9 +18,12 @@
 
 #include "animated_impostor.h"
 
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/object/worker_thread_pool.h"
 #include "scene/resources/image_texture.h"
+#include "servers/rendering/rendering_server.h"
+#include "servers/rendering/shader_include_db.h"
 
 namespace {
 
@@ -28,10 +31,24 @@ constexpr int SAMPLES = 4; // Per texel side.
 constexpr int LAYER_SIZE = 2048;
 constexpr int TABLE_CELLS = 512; // Cells across the table's texture, three texels each.
 
-const char *CARD_SHADER = R"(shader_type spatial;
-// A far crowd figure as a card (docs/ideas/crowd-impostors.md). INSTANCE_CUSTOM: x the pose, y how far it has faded in.
-render_mode cull_disabled;
+// How a card is drawn, for its own shader and for a project's (AnimatedImpostor.material).
+const char *CARD_INCLUDE_PATH = "berlenga/crowd_card.gdshaderinc";
+const char *CARD_INCLUDE = R"(// A far crowd figure as a card (docs/ideas/crowd-impostors.md).
+//
+// shader_type spatial;
+// render_mode cull_disabled;
+// #include "berlenga/crowd_card.gdshaderinc"
+// void vertex() {
+//     CROWD_CARD_VERTEX;
+// }
+// void fragment() {
+//     CROWD_CARD_FRAGMENT;
+//     // ALBEDO, NORMAL, ROUGHNESS, METALLIC and LIGHT_VERTEX are the figure's here, and what isn't figure is discarded.
+// }
+//
+// INSTANCE_CUSTOM: x the pose, y how far the card has faded in, z and w the figure's own, as COLOR is.
 
+group_uniforms impostor; // Filled in by the engine.
 uniform sampler2DArray impostor_albedo : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2DArray impostor_normal : filter_linear_mipmap, repeat_disable; // Normal x and y, depth, roughness.
 uniform sampler2D impostor_cells : filter_nearest, repeat_disable;
@@ -46,21 +63,29 @@ uniform float impostor_last_level;
 uniform sampler2DArray impostor_tint : filter_linear_mipmap, repeat_disable; // Where the figure's own colour goes.
 uniform int impostor_tinted; // Nowhere, everywhere, by impostor_tint.
 uniform bool impostor_tint_srgb;
+group_uniforms;
 
-varying flat vec3 v_card; // Layer, depth in metres, fade.
+varying flat vec3 v_crowd_card; // Layer, depth in metres, fade.
 
-void vertex() {
-	mat3 to_view = mat3(MODELVIEW_MATRIX);
-	vec3 centre = (MODELVIEW_MATRIX * vec4(impostor_centre, 1.0)).xyz;
+// Where the figure's surface is, in world space: the card itself is flat.
+#define CROWD_CARD_WORLD_POSITION ((INV_VIEW_MATRIX * vec4(LIGHT_VERTEX, 1.0)).xyz)
+
+#define CROWD_CARD_VERTEX v_crowd_card = crowd_card_vertex(MODEL_MATRIX, MODELVIEW_MATRIX, PROJECTION_MATRIX, INSTANCE_CUSTOM, VERTEX, NORMAL, TANGENT, BINORMAL, UV)
+
+#define CROWD_CARD_FRAGMENT crowd_card_fragment(UV, v_crowd_card, FRAGCOORD, VERTEX, TANGENT, BINORMAL, FRONT_FACING, COLOR, OUTPUT_IS_SRGB, NORMAL, ALBEDO, LIGHT_VERTEX, ROUGHNESS, METALLIC)
+
+vec3 crowd_card_vertex(mat4 p_model, mat4 p_model_view, mat4 p_projection, vec4 p_custom, inout vec3 p_vertex, out vec3 r_normal, out vec3 r_tangent, out vec3 r_binormal, out vec2 r_uv) {
+	mat3 to_view = mat3(p_model_view);
+	vec3 centre = (p_model_view * vec4(impostor_centre, 1.0)).xyz;
 	// Half of an omni light's shadow map is drawn with no projection at all: seen from its middle, like a perspective.
-	bool parallel = PROJECTION_MATRIX[3][3] == 1.0 && !(abs(PROJECTION_MATRIX[0][0]) == 1.0 && abs(PROJECTION_MATRIX[1][1]) == 1.0);
+	bool parallel = p_projection[3][3] == 1.0 && !(abs(p_projection[0][0]) == 1.0 && abs(p_projection[1][1]) == 1.0);
 	vec3 eye = normalize((parallel ? vec3(0.0, 0.0, 1.0) : -centre) * to_view);
 	float step_round = TAU / float(impostor_grid.z);
 	int view = int(floor(atan(eye.x, eye.z) / step_round + 0.5));
 	view = (view + impostor_grid.z) % impostor_grid.z;
 	float step_up = impostor_grid.w > 1 ? impostor_max_tilt / float(impostor_grid.w - 1) : 0.0;
 	int tilt = step_up > 0.0 ? int(clamp(floor(asin(clamp(eye.y, -1.0, 1.0)) / step_up + 0.5), 0.0, float(impostor_grid.w - 1))) : 0;
-	int cell = (int(INSTANCE_CUSTOM.x + 0.5) * impostor_grid.w + tilt) * impostor_grid.z + view;
+	int cell = (int(p_custom.x + 0.5) * impostor_grid.w + tilt) * impostor_grid.z + view;
 
 	ivec2 entry = ivec2((cell % 512) * 3, cell / 512);
 	vec4 box = texelFetch(impostor_cells, entry, 0);
@@ -68,11 +93,11 @@ void vertex() {
 	vec4 plane = texelFetch(impostor_cells, entry + ivec2(2, 0), 0);
 
 	// Two corners of the octagon for each of the box's: moved along its width, or its height.
-	bool right_side = VERTEX.x > 0.0;
-	bool top_side = VERTEX.y > 0.0;
+	bool right_side = p_vertex.x > 0.0;
+	bool top_side = p_vertex.y > 0.0;
 	float cut = cuts[(top_side ? 2 : 0) + (right_side ? 1 : 0)];
 	vec2 at = vec2(right_side ? 1.0 : 0.0, top_side ? 1.0 : 0.0);
-	if (VERTEX.z < 0.5) {
+	if (p_vertex.z < 0.5) {
 		at.x += right_side ? -cut : cut;
 	} else {
 		at.y += top_side ? -cut : cut;
@@ -84,51 +109,68 @@ void vertex() {
 	vec3 out_dir = vec3(sin(a) * cos(b), sin(b), cos(a) * cos(b));
 	vec3 right = vec3(cos(a), 0.0, -sin(a));
 	vec3 up = cross(out_dir, right);
-	VERTEX = impostor_centre + right * q.x + up * q.y + out_dir * (plane.x + plane.y * q.x + plane.z * q.y);
-	NORMAL = out_dir;
-	TANGENT = right;
-	BINORMAL = up;
+	p_vertex = impostor_centre + right * q.x + up * q.y + out_dir * (plane.x + plane.y * q.x + plane.z * q.y);
+	r_normal = out_dir;
+	r_tangent = right;
+	r_binormal = up;
 
 	int per_layer = impostor_grid.x * impostor_grid.y;
 	int place = cell % per_layer;
 	vec2 corner = vec2(float(place % impostor_grid.x), float(place / impostor_grid.x)) * impostor_cell.xy + impostor_cell.z;
-	UV = (corner + vec2(q.x - box.x, box.w - q.y) * impostor_cell.w) * impostor_texel;
-	v_card = vec3(float(cell / per_layer), impostor_depth * length(MODEL_MATRIX[1].xyz), INSTANCE_CUSTOM.y);
+	r_uv = (corner + vec2(q.x - box.x, box.w - q.y) * impostor_cell.w) * impostor_texel;
+	return vec3(float(cell / per_layer), impostor_depth * length(p_model[1].xyz), p_custom.y);
 }
 
-void fragment() {
-	vec2 dx = dFdx(UV) / impostor_texel;
-	vec2 dy = dFdy(UV) / impostor_texel;
+void crowd_card_fragment(vec2 p_uv, vec3 p_card, vec4 p_fragment, vec3 p_vertex, vec3 p_tangent, vec3 p_binormal, bool p_front, vec4 p_color, bool p_output_srgb, inout vec3 r_normal, out vec3 r_albedo, out vec3 r_position, out float r_roughness, out float r_metallic) {
+	vec2 dx = dFdx(p_uv) / impostor_texel;
+	vec2 dy = dFdy(p_uv) / impostor_texel;
 	// One level, not a blend of two: half the reads.
 	float level = clamp(floor(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)) + 0.5), 0.0, impostor_last_level);
-	vec3 at = vec3(UV, v_card.x);
+	vec3 at = vec3(p_uv, p_card.x);
 	vec4 albedo = textureLod(impostor_albedo, at, level);
 	if (albedo.a < 0.5) {
 		discard;
 	}
 	// Fading in over the mesh, where the mesh itself can't fade (Jimenez 2014, interleaved gradient noise).
-	if (v_card.z < 1.0 && v_card.z <= fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))))) {
+	if (p_card.z < 1.0 && p_card.z <= fract(52.9829189 * fract(dot(p_fragment.xy, vec2(0.06711056, 0.00583715))))) {
 		discard;
 	}
 	vec4 surface = textureLod(impostor_normal, at, level);
 	vec3 n;
 	n.xy = surface.xy * (255.0 / 127.0) - 128.0 / 127.0;
 	n.z = sqrt(max(1.0 - dot(n.xy, n.xy), 0.0));
-	vec3 out_dir = FRONT_FACING ? NORMAL : -NORMAL;
-	LIGHT_VERTEX = VERTEX + out_dir * ((surface.z * 2.0 - 1.0) * v_card.y);
-	NORMAL = normalize(TANGENT * n.x + BINORMAL * n.y + out_dir * n.z);
-	ALBEDO = albedo.rgb;
+	vec3 out_dir = p_front ? r_normal : -r_normal;
+	r_position = p_vertex + out_dir * ((surface.z * 2.0 - 1.0) * p_card.y);
+	r_normal = normalize(p_tangent * n.x + p_binormal * n.y + out_dir * n.z);
+	r_albedo = albedo.rgb;
 	if (impostor_tinted > 0) {
-		vec3 tint = COLOR.rgb;
-		if (impostor_tint_srgb && !OUTPUT_IS_SRGB) {
+		vec3 tint = p_color.rgb;
+		if (impostor_tint_srgb && !p_output_srgb) {
 			tint = mix(pow((tint + 0.055) * (1.0 / 1.055), vec3(2.4)), tint * (1.0 / 12.92), lessThan(tint, vec3(0.04045)));
 		}
-		ALBEDO *= impostor_tinted > 1 ? mix(vec3(1.0), tint, textureLod(impostor_tint, at, level).r) : tint;
+		r_albedo *= impostor_tinted > 1 ? mix(vec3(1.0), tint, textureLod(impostor_tint, at, level).r) : tint;
 	}
-	ROUGHNESS = surface.w;
-	METALLIC = impostor_metallic;
+	r_roughness = surface.w;
+	r_metallic = impostor_metallic;
 }
 )";
+
+const char *CARD_SHADER = R"(shader_type spatial;
+render_mode cull_disabled;
+#include "berlenga/crowd_card.gdshaderinc"
+
+void vertex() {
+	CROWD_CARD_VERTEX;
+}
+
+void fragment() {
+	CROWD_CARD_FRAGMENT;
+}
+)";
+
+// Which impostor each project's material draws: its cards' parameters are the material's, so it can draw no other's.
+Mutex card_materials_mutex;
+HashMap<ObjectID, ObjectID> card_materials;
 
 float linear_to_srgb(float p_c) {
 	return p_c <= 0.0031308f ? 12.92f * p_c : 1.055f * Math::pow(p_c, 1.0f / 2.4f) - 0.055f;
@@ -195,8 +237,9 @@ bool AnimatedImpostor::is_made_for(const Ref<Mesh> &p_mesh) const {
 	return is_baked() && p_mesh.is_valid() && _mesh_key(p_mesh) == mesh_key;
 }
 
-// What the material looks like without its shader. Not empty: why it can't be had.
-String AnimatedImpostor::_read_material(const Ref<Material> &p_material, Surface &r_surface) {
+// What the material looks like without its shader. Not empty: why it can't be had. p_look_supplied: the project's own
+// card material adds what the pictures don't hold.
+String AnimatedImpostor::_read_material(const Ref<Material> &p_material, bool p_look_supplied, Surface &r_surface) {
 	auto readable = [](const Ref<Texture2D> &p_texture) -> Ref<Image> {
 		Ref<Image> image = p_texture.is_valid() ? p_texture->get_image() : Ref<Image>();
 		if (image.is_null() || image->is_empty()) {
@@ -219,11 +262,11 @@ String AnimatedImpostor::_read_material(const Ref<Material> &p_material, Surface
 	}
 	const Ref<BaseMaterial3D> base = p_material;
 	if (base.is_valid()) {
-		if (base->get_shading_mode() == BaseMaterial3D::SHADING_MODE_UNSHADED) {
-			return "is unshaded, and cards are lit";
+		if (!p_look_supplied && base->get_shading_mode() == BaseMaterial3D::SHADING_MODE_UNSHADED) {
+			return "is unshaded, and cards are lit unless AnimatedImpostor.material says otherwise";
 		}
-		if (base->get_feature(BaseMaterial3D::FEATURE_EMISSION)) {
-			return "glows, which cards don't keep";
+		if (!p_look_supplied && base->get_feature(BaseMaterial3D::FEATURE_EMISSION)) {
+			return "glows, which cards don't keep without a material of their own (AnimatedImpostor.material)";
 		}
 		if (base->get_transparency() == BaseMaterial3D::TRANSPARENCY_ALPHA) {
 			return "is see-through, and cards are cut out";
@@ -266,14 +309,14 @@ String AnimatedImpostor::_read_material(const Ref<Material> &p_material, Surface
 		named = named || uniform.name == "albedo" || uniform.name == "texture_albedo";
 	}
 	if (!named) {
-		return "has a shader of its own, without the standard material's \"albedo\" or \"texture_albedo\"";
+		return "has a shader of its own, without the standard material's \"albedo\" or \"texture_albedo\": give bake() a standard material for this surface";
 	}
 	const String code = material->get_shader()->get_code();
-	if (code.contains("INSTANCE_CUSTOM")) {
-		return "has a shader that gives each figure a look of its own (INSTANCE_CUSTOM)";
+	if (!p_look_supplied && code.contains("INSTANCE_CUSTOM")) {
+		return "has a shader that gives each figure a look of its own (INSTANCE_CUSTOM), which the cards need a material of their own for (AnimatedImpostor.material)";
 	}
-	if (code.contains("EMISSION") || code.contains("unshaded")) {
-		return "has a shader that glows or isn't lit";
+	if (!p_look_supplied && (code.contains("EMISSION") || code.contains("unshaded"))) {
+		return "has a shader that glows or isn't lit, which the cards need a material of their own for (AnimatedImpostor.material)";
 	}
 	r_surface.tinted = code.contains("COLOR");
 	r_surface.colors_srgb = code.contains("pow((COLOR"); // As the standard material writes it.
@@ -727,9 +770,11 @@ void AnimatedImpostor::_clear() {
 	tint_packed.clear();
 	tint_mode = TINT_NONE;
 	card_mesh.unref();
+	card_material.unref();
+	card_parameters.clear();
 }
 
-Error AnimatedImpostor::bake(const Ref<Mesh> &p_mesh, const Ref<BakedBoneAnimation> &p_animation, const PackedStringArray &p_clips) {
+Error AnimatedImpostor::bake(const Ref<Mesh> &p_mesh, const Ref<BakedBoneAnimation> &p_animation, const PackedStringArray &p_clips, const TypedArray<BaseMaterial3D> &p_materials) {
 	ERR_FAIL_COND_V(p_mesh.is_null(), ERR_INVALID_PARAMETER);
 	ERR_FAIL_COND_V_MSG(p_animation.is_null() || p_animation->get_clip_count() == 0, ERR_INVALID_PARAMETER, "Bake the animation first (BakedBoneAnimation.bake()).");
 
@@ -761,7 +806,8 @@ Error AnimatedImpostor::bake(const Ref<Mesh> &p_mesh, const Ref<BakedBoneAnimati
 				surface.indices.write[v] = v;
 			}
 		}
-		const String fault = _read_material(p_mesh->surface_get_material(i), surface);
+		const Ref<Material> given = i < p_materials.size() ? Ref<Material>(p_materials[i]) : Ref<Material>();
+		const String fault = _read_material(given.is_valid() ? given : p_mesh->surface_get_material(i), material.is_valid(), surface);
 		ERR_FAIL_COND_V_MSG(!fault.is_empty(), ERR_UNAVAILABLE, vformat("No impostor: the material of surface %d %s.", i, fault));
 		if (!surface.tinted) {
 			surface.colors.clear();
@@ -781,7 +827,6 @@ Error AnimatedImpostor::bake(const Ref<Mesh> &p_mesh, const Ref<BakedBoneAnimati
 		ERR_FAIL_COND_V_MSG(p_animation->find_clip(clip_name) < 0, ERR_INVALID_PARAMETER, vformat("The baked animation has no clip \"%s\".", clip_name));
 	}
 
-	_clear();
 	const PackedFloat32Array frames = p_animation->get_frames();
 	const PackedFloat32Array clips = p_animation->get_clips();
 	const PackedStringArray names = p_animation->get_clip_names();
@@ -806,6 +851,7 @@ Error AnimatedImpostor::bake(const Ref<Mesh> &p_mesh, const Ref<BakedBoneAnimati
 	}
 	ERR_FAIL_COND_V_MSG(bake.poses.size() > 2048, ERR_INVALID_PARAMETER, vformat("%d poses are too many for an impostor (2,048): choose fewer clips, or fewer poses a clip.", bake.poses.size()));
 
+	_clear(); // Until here a bake that fails leaves the last one.
 	baked_views = views;
 	baked_tilts = tilts;
 	baked_max_tilt = max_tilt;
@@ -980,28 +1026,23 @@ Ref<Mesh> AnimatedImpostor::get_card_mesh() const {
 		table->set_pixel(i % (TABLE_CELLS * 3), i / (TABLE_CELLS * 3), Color(e[0], e[1], e[2], e[3]));
 	}
 
-	Ref<Shader> shader;
-	shader.instantiate();
-	shader->set_code(CARD_SHADER);
-	Ref<ShaderMaterial> material;
-	material.instantiate();
-	material->set_shader(shader);
-	material->set_shader_parameter("impostor_albedo", texture_of(albedo_images));
-	material->set_shader_parameter("impostor_normal", texture_of(normal_images));
+	card_parameters.clear();
+	card_parameters["impostor_albedo"] = texture_of(albedo_images);
+	card_parameters["impostor_normal"] = texture_of(normal_images);
 	if (tint_mode == TINT_PARTS) {
-		material->set_shader_parameter("impostor_tint", texture_of(tint_images));
+		card_parameters["impostor_tint"] = texture_of(tint_images);
 	}
-	material->set_shader_parameter("impostor_tinted", int(tint_mode));
-	material->set_shader_parameter("impostor_tint_srgb", tint_srgb);
-	material->set_shader_parameter("impostor_cells", ImageTexture::create_from_image(table));
-	material->set_shader_parameter("impostor_grid", Vector4i(grid.x, grid.y, baked_views, baked_tilts));
-	material->set_shader_parameter("impostor_cell", Vector4(cell_size.x, cell_size.y, CELL_PAD, texels_per_metre));
-	material->set_shader_parameter("impostor_texel", Vector2(1, 1) / Vector2(grid * cell_size));
-	material->set_shader_parameter("impostor_centre", bounds.get_center());
-	material->set_shader_parameter("impostor_max_tilt", Math::deg_to_rad(baked_max_tilt));
-	material->set_shader_parameter("impostor_depth", depth_range);
-	material->set_shader_parameter("impostor_metallic", metallic);
-	material->set_shader_parameter("impostor_last_level", float(MIP_LEVELS - 1));
+	card_parameters["impostor_tinted"] = int(tint_mode);
+	card_parameters["impostor_tint_srgb"] = tint_srgb;
+	card_parameters["impostor_cells"] = ImageTexture::create_from_image(table);
+	card_parameters["impostor_grid"] = Vector4i(grid.x, grid.y, baked_views, baked_tilts);
+	card_parameters["impostor_cell"] = Vector4(cell_size.x, cell_size.y, CELL_PAD, texels_per_metre);
+	card_parameters["impostor_texel"] = Vector2(1, 1) / Vector2(grid * cell_size);
+	card_parameters["impostor_centre"] = bounds.get_center();
+	card_parameters["impostor_max_tilt"] = Math::deg_to_rad(baked_max_tilt);
+	card_parameters["impostor_depth"] = depth_range;
+	card_parameters["impostor_metallic"] = metallic;
+	card_parameters["impostor_last_level"] = float(MIP_LEVELS - 1);
 
 	// Each corner of the box twice, clockwise from the bottom left: moved up its side, then along its top or bottom.
 	PackedVector3Array vertices = {
@@ -1018,9 +1059,109 @@ Ref<Mesh> AnimatedImpostor::get_card_mesh() const {
 	arrays[Mesh::ARRAY_INDEX] = indices;
 	card_mesh.instantiate();
 	card_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
-	card_mesh->surface_set_material(0, material);
+	_update_card_material();
 	card_mesh->set_custom_aabb(bounds.grow(MAX(bounds.size.x, bounds.size.z) * 0.1f));
 	return card_mesh;
+}
+
+// The server alone gets them: in the material itself they would be saved with it, pictures and all.
+bool AnimatedImpostor::_give_parameters(bool p_give) const {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	MutexLock lock(card_materials_mutex);
+	const ObjectID *owner = card_materials.getptr(material->get_instance_id());
+	if (!p_give) {
+		if (owner && *owner == get_instance_id()) {
+			for (const KeyValue<StringName, Variant> &E : card_parameters) {
+				rs->material_set_param(material->get_rid(), E.key, Variant());
+			}
+			card_materials.erase(material->get_instance_id());
+		}
+		return true;
+	}
+	ERR_FAIL_COND_V_MSG(owner && *owner != get_instance_id() && ObjectDB::get_instance(*owner) != nullptr, false, "This material draws another impostor's cards: give each AnimatedImpostor a duplicate of its own. Until then the cards keep the built-in look.");
+	bool includes = false;
+	if (material->get_shader().is_valid()) {
+		List<PropertyInfo> uniforms;
+		material->get_shader()->get_shader_uniform_list(&uniforms);
+		for (const PropertyInfo &uniform : uniforms) {
+			includes = includes || uniform.name == "impostor_cells";
+		}
+	}
+	if (!includes) {
+		if (material->get_shader().is_valid()) {
+			WARN_PRINT(vformat("The impostor's material doesn't draw cards: its shader needs #include \"%s\", with CROWD_CARD_VERTEX in vertex() and CROWD_CARD_FRAGMENT in fragment(). Until then the cards keep the built-in look.", CARD_INCLUDE_PATH));
+		}
+		return false;
+	}
+	card_materials[material->get_instance_id()] = get_instance_id();
+	for (const KeyValue<StringName, Variant> &E : card_parameters) {
+		const Ref<Texture> texture = E.value;
+		rs->material_set_param(material->get_rid(), E.key, texture.is_valid() ? Variant(texture->get_rid()) : E.value);
+	}
+	return true;
+}
+
+void AnimatedImpostor::_update_card_material() const {
+	if (card_mesh.is_null()) {
+		return; // get_card_mesh() asks for it.
+	}
+	if (material.is_valid() && _give_parameters(true)) {
+		card_mesh->surface_set_material(0, material);
+		return;
+	}
+	if (card_material.is_null()) {
+		Ref<Shader> shader;
+		shader.instantiate();
+		shader->set_code(CARD_SHADER);
+		card_material.instantiate();
+		card_material->set_shader(shader);
+		for (const KeyValue<StringName, Variant> &E : card_parameters) {
+			card_material->set_shader_parameter(E.key, E.value);
+		}
+	}
+	card_mesh->surface_set_material(0, card_material);
+}
+
+void AnimatedImpostor::_watch_material_shader() {
+	const Ref<Shader> shader = material.is_valid() ? material->get_shader() : Ref<Shader>();
+	if (shader == material_shader) {
+		return;
+	}
+	if (material_shader.is_valid()) {
+		material_shader->disconnect_changed(callable_mp(this, &AnimatedImpostor::_material_changed));
+	}
+	material_shader = shader;
+	if (shader.is_valid()) {
+		shader->connect_changed(callable_mp(this, &AnimatedImpostor::_material_changed));
+	}
+}
+
+void AnimatedImpostor::_material_changed() {
+	_watch_material_shader();
+	_update_card_material();
+}
+
+void AnimatedImpostor::set_material(const Ref<ShaderMaterial> &p_material) {
+	if (material == p_material) {
+		return;
+	}
+	if (material.is_valid()) {
+		material->disconnect_changed(callable_mp(this, &AnimatedImpostor::_material_changed));
+		_give_parameters(false);
+	}
+	material = p_material;
+	if (material.is_valid()) {
+		material->connect_changed(callable_mp(this, &AnimatedImpostor::_material_changed));
+	}
+	_watch_material_shader();
+	_update_card_material();
+	emit_changed();
+}
+
+AnimatedImpostor::~AnimatedImpostor() {
+	if (material.is_valid()) {
+		_give_parameters(false);
+	}
 }
 
 Dictionary AnimatedImpostor::_get_data() const {
@@ -1130,7 +1271,11 @@ void AnimatedImpostor::set_frame_size(int p_texels) {
 }
 
 void AnimatedImpostor::_bind_methods() {
-	ClassDB::bind_method(D_METHOD("bake", "mesh", "animation", "clips"), &AnimatedImpostor::bake, DEFVAL(PackedStringArray()));
+	ShaderIncludeDB::register_built_in_include_file(CARD_INCLUDE_PATH, CARD_INCLUDE);
+
+	ClassDB::bind_method(D_METHOD("bake", "mesh", "animation", "clips", "materials"), &AnimatedImpostor::bake, DEFVAL(PackedStringArray()), DEFVAL(TypedArray<BaseMaterial3D>()));
+	ClassDB::bind_method(D_METHOD("set_material", "material"), &AnimatedImpostor::set_material);
+	ClassDB::bind_method(D_METHOD("get_material"), &AnimatedImpostor::get_material);
 	ClassDB::bind_method(D_METHOD("is_baked"), &AnimatedImpostor::is_baked);
 	ClassDB::bind_method(D_METHOD("is_made_for", "mesh"), &AnimatedImpostor::is_made_for);
 	ClassDB::bind_method(D_METHOD("set_views", "views"), &AnimatedImpostor::set_views);
@@ -1159,5 +1304,6 @@ void AnimatedImpostor::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_tilt", PROPERTY_HINT_RANGE, "0,89,0.1,degrees"), "set_max_tilt", "get_max_tilt");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "poses", PROPERTY_HINT_RANGE, "1,128,1"), "set_poses", "get_poses");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "frame_size", PROPERTY_HINT_RANGE, "16,512,8,suffix:px"), "set_frame_size", "get_frame_size");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", PROPERTY_HINT_RESOURCE_TYPE, "ShaderMaterial"), "set_material", "get_material");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "_data", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE | PROPERTY_USAGE_INTERNAL), "_set_data", "_get_data");
 }

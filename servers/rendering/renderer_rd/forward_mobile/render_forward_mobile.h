@@ -321,6 +321,7 @@ private:
 	/* Temporal upscaling (docs/ideas/mobile-temporal-upscaling.md) */
 
 	RendererRD::GSR2 *gsr2 = nullptr;
+	void _ensure_gsr2();
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	RendererRD::MFXTemporalEffect *mfx_temporal_effect = nullptr;
 #endif
@@ -652,6 +653,7 @@ protected:
 
 	// Screen-space sun shadows (docs/ideas/mobile-shadow-budget.md): Forward+'s effect, from the same prepass.
 	RendererRD::ScreenSpaceShadows *screen_space_shadows = nullptr;
+	void _ensure_screen_space_shadows();
 	bool _screen_space_shadows_wanted(const RenderDataRD *p_render_data, bool p_has_prepass) const;
 	bool _process_screen_space_shadows(RenderDataRD *p_render_data, RID p_thin_casters);
 	RID _take_thin_casters(RenderDataRD *p_render_data, bool p_mask);

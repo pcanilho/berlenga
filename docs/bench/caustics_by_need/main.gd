@@ -3,6 +3,8 @@
 #
 # godot --path docs/bench/caustics_by_need --rendering-driver vulkan --fixed-fps 30 -- [options]
 #   --by-need=0       every photon every frame (rendering/pathtracing/caustics_by_need off)
+#   --own-pass=0      the photons sent inside the main trace (rendering/pathtracing/caustics_own_pass off)
+#   --by-tile=1       a lookup asks first whether a photon landed near it (caustics_lookup_by_tile, off by default)
 #   --out=DIR         where the stills go
 #   --spp=N           path tracing samples (default 4)
 #   --shaders         the lawn is a ShaderMaterial, and a glass ball (ShaderMaterial, TRANSMISSION) and a refracting block
@@ -12,7 +14,8 @@
 #                     pool: 2 and 6 frames after), appears (the basin fills in view: 2, 18 and 40 frames after), sun
 #                     (the sun turns by 40 degrees over the pool: 2 and 20 frames after), far (the pond 90 m away)
 # BERLENGA_PT_LEAF_COUNT=N prints the photons sent and left out every N frames (RT_SUN_PHOTON_COUNT), and how many of the
-# surfaces they met reported before their material ran (RT_SUN_PHOTON_HIT_COUNT).
+# surfaces they met reported before their material ran (RT_SUN_PHOTON_HIT_COUNT). RT_CAUSTICS_LOOKUP_COUNT: the maps looked
+# up at lit points, and how many of them one read answered.
 extends Node3D
 
 var out := ""
@@ -31,6 +34,10 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--by-need="):
 			ProjectSettings.set_setting("rendering/pathtracing/caustics_by_need", a.substr(10) != "0")
+		elif a.begins_with("--own-pass="):
+			ProjectSettings.set_setting("rendering/pathtracing/caustics_own_pass", a.substr(11) != "0")
+		elif a.begins_with("--by-tile="):
+			ProjectSettings.set_setting("rendering/pathtracing/caustics_lookup_by_tile", a.substr(10) != "0")
 		elif a.begins_with("--out="):
 			out = a.substr(6)
 		elif a.begins_with("--spp="):

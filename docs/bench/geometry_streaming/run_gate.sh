@@ -1,15 +1,15 @@
 #!/bin/bash
-# Geometry streaming gate (docs/ideas/geometry-streaming-pool.md "Streaming gate"): runs main.gd four times: with a
+# Geometry streaming gate (docs/ideas/geometry-streaming-pool.md "Streaming gate"): runs main.gd six times: with a
 # pool big enough for both fields ("big"), with a quarter of what one field needs ("quarter"), and with the big pool at
 # the pixel error the quarter run scaled to ("scaled"). Measures the frames to settle after the 1.5 km teleport,
 # compares the stills and prints
-#   RESULT page_overflows=.. scaled_differing_px=.. ids_differing_px=.. settle_frames=.. quarter_settle_frames=.. min_crop_db=..
+#   RESULT page_overflows=.. scaled_differing_px=.. ids_differing_px=.. hidden_differing_px=.. hidden_clusters=.. settle_frames=.. quarter_settle_frames=.. min_crop_db=..
 #          quarter_scale=.. pool_mb=.. quarter_pool_mb=.. need_pages=..
 # Pass: page_overflows=0 (every group fits its page), ids_differing_px=0 (the big run with a prepass that writes
-# triangle IDs: the same stills) and scaled_differing_px=0 (a short pool costs exactly its quality
-# scaling, nothing else). min_crop_db (worst 256 px crop, quarter vs big) is that scaling's visual cost, reported.
+# triangle IDs: the same stills) hidden_differing_px=0 with hidden_clusters above 0 (the depth pyramid hides
+# only what does not show) and scaled_differing_px=0 (a short pool costs exactly its quality scaling, nothing else). min_crop_db (worst 256 px crop, quarter vs big) is that scaling's visual cost, reported.
 # Usage: run_gate.sh GODOT_BINARY [OUT_DIR] [extra bench args]. Needs a display (Xvfb); on lavapipe the mesh stage
-# runs through rendering/mesh_shading/cpu_devices (set below). About 10 minutes on lavapipe.
+# runs through rendering/mesh_shading/cpu_devices (set below). About 15 minutes on lavapipe.
 set -u
 B=$1; OUT=${2:-/tmp/gs_gate}; shift; shift || true
 SRC=$(cd "$(dirname "$0")" && pwd)
@@ -27,6 +27,7 @@ streaming/geometry_pool_mb=$pool
 streaming/geometry_page_cache=""
 mesh_shading/meshlets=true
 mesh_shading/cpu_devices=true
+mesh_shading/occlusion_culling=${OCCLUSION:-true}
 CFG
 	BERLENGA_GEOMETRY_STREAMING_STATS=1 timeout 2400 "$B" --path "$P" --resolution 1280x720 -- --out="$OUT/$name" "$@" > "$OUT/$name.log" 2>&1
 	echo "$name exit=$?"
@@ -44,6 +45,10 @@ qscale=$(grep "^GEOMETRY_STREAMING" "$OUT/quarter.log" | tail -1 | sed -n 's/.*s
 run scaled 256 "${qscale:-1.0}" "$@"
 # The prepass writing triangle IDs draws the same pages (else the colour pass's depth test EQUAL leaves holes).
 BERLENGA_VIS_STATS=1 run ids 256 1.0 "$@"
+# Rocks behind a wall, streamed and other copies, a camera that jumps aside every frame: what the depth pyramid hides may
+# not show (hidden_differing_px=0, hidden_clusters above 0).
+run hidden 256 1.0 --wall=1 --copies=1 --step=0.6 "$@"
+OCCLUSION=false run shown 256 1.0 --wall=1 --copies=1 --step=0.6 "$@"
 python3 - "$OUT" "$need" "$quarter" <<'PY'
 import sys, re, numpy as np
 from PIL import Image
@@ -81,6 +86,12 @@ for still in ('a', 'b'):
     q = np.asarray(Image.open(f'{out}/quarter_{still}.png').convert('RGB')).astype(np.int32)
     c = np.asarray(Image.open(f'{out}/scaled_{still}.png').convert('RGB')).astype(np.int32)
     scaled_px += int((np.abs(q - c).sum(axis=2) > 0).sum())
-print(f'RESULT page_overflows={overflows} scaled_differing_px={scaled_px} ids_differing_px={ids_px} settle_frames={s_big} quarter_settle_frames={s_q} min_crop_db={worst:.1f} quarter_scale={scale_q:.3f} pool_mb=256 quarter_pool_mb={quarter} need_pages={need}')
+hidden_px = 0
+for still in ('a', 'b'):
+    h = np.asarray(Image.open(f'{out}/hidden_{still}.png').convert('RGB')).astype(np.int32)
+    s = np.asarray(Image.open(f'{out}/shown_{still}.png').convert('RGB')).astype(np.int32)
+    hidden_px += int((np.abs(h - s).sum(axis=2) > 0).sum())
+hidden = [int(n) for n in re.findall(r'^GS_FEATURES .* hidden=(\d+)', open(f'{out}/hidden.log', errors='replace').read(), re.M)]
+print(f'RESULT page_overflows={overflows} scaled_differing_px={scaled_px} ids_differing_px={ids_px} hidden_differing_px={hidden_px} hidden_clusters={min(hidden, default=0)} settle_frames={s_big} quarter_settle_frames={s_q} min_crop_db={worst:.1f} quarter_scale={scale_q:.3f} pool_mb=256 quarter_pool_mb={quarter} need_pages={need}')
 PY
-grep -hE "^ERROR|SCRIPT ERROR" "$OUT/big.log" "$OUT/quarter.log" "$OUT/scaled.log" "$OUT/ids.log" | grep -v "status < 0" | sort | uniq -c | head -5
+grep -hE "^ERROR|SCRIPT ERROR" "$OUT/big.log" "$OUT/quarter.log" "$OUT/scaled.log" "$OUT/ids.log" "$OUT/hidden.log" "$OUT/shown.log" | grep -v "status < 0" | sort | uniq -c | head -5
