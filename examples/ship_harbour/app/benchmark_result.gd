@@ -53,6 +53,9 @@ var shaders_built := -1
 var shaders_before_names := PackedStringArray()
 var shaders_built_names := PackedStringArray()
 
+## Goes at the end of the text as it is.
+var notes := ""
+
 var _part_sum: Dictionary[String, float] = {}
 var _part_frames := 0
 var _second_ms := 0.0
@@ -215,7 +218,7 @@ func to_text() -> String:
 	text += "\nfps, second by second\n"
 	for i in range(0, fps_by_second.size(), 20):
 		text += " ".join(Array(fps_by_second.slice(i, i + 20)).map(str)) + "\n"
-	return text
+	return text + notes
 
 
 static func _shader_list(title: String, names: PackedStringArray) -> String:

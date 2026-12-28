@@ -43,6 +43,10 @@ A TestFlight build stops working 90 days after its upload, so push a new tag bef
 
 The workflow uses Xcode 26.6, the version the release's iPhone library is built with.
 
+The export feature `picture_checks` in `ship_harbour/export_presets.cfg` adds half a minute after the lap that times the
+upscalers (`app/upscaling`, a copy of `docs/bench/mobile_upscaling`), for test builds. Clear it and remove that folder
+before the app goes to the public.
+
 ## What testers read
 
 **Beta app description**

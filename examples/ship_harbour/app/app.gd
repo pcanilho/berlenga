@@ -75,6 +75,8 @@ func run_benchmark() -> void:
 	if not _benchmark.cancelled:
 		_on_progress(0.0)
 		await _benchmark.run(_world)
+	if _times_upscaling() and not _benchmark.cancelled:
+		await _time_upscaling()
 	_run.hide()
 	_busy = false
 	if _benchmark.cancelled:
@@ -83,6 +85,24 @@ func run_benchmark() -> void:
 	_world.process_mode = Node.PROCESS_MODE_DISABLED
 	_world.get_node("UI").hide()
 	_results.show_result(_benchmark.result)
+
+
+## Test builds have the feature `picture_checks` in their export preset; `-- --picture-checks` asks for it too.
+func _times_upscaling() -> bool:
+	return OS.has_feature("picture_checks") or "--picture-checks" in OS.get_cmdline_user_args()
+
+
+## A copy of docs/bench/mobile_upscaling, for as long as test builds measure it on phones.
+func _time_upscaling() -> void:
+	_run_progress.text = "Benchmark: the lap is done, timing the upscalers"
+	var upscaling: Node = load("res://app/upscaling/times.gd").new()
+	add_child(upscaling)
+	_world.hide()
+	await upscaling.run()
+	_benchmark.result.notes = upscaling.to_text()
+	_benchmark.result.save()
+	upscaling.queue_free()
+	_world.show()
 
 
 ## Everything that is done once, before the ship sets off: every stop is shown until all it needs is compiled, and the
