@@ -40,6 +40,7 @@
 #include "servers/rendering/rendering_perf_features.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/shader_language.h"
+#include "servers/rendering/shader_project_list.h"
 #include "servers/rendering/shader_warnings.h"
 
 RenderingServer *RenderingServer::singleton = nullptr;
@@ -2266,6 +2267,10 @@ Dictionary RenderingServer::get_perf_feature_counters() const {
 	return perf_features_get();
 }
 
+TypedArray<Dictionary> RenderingServer::get_compiled_shaders() const {
+	return ShaderProjectList::get_compiled();
+}
+
 void RenderingServer::_bind_methods() {
 	BIND_CONSTANT(RSE::NO_INDEX_ARRAY);
 	BIND_CONSTANT(RSE::ARRAY_WEIGHTS_SIZE);
@@ -3698,6 +3703,7 @@ void RenderingServer::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("get_rendering_not_ready_reasons"), &RenderingServer::get_rendering_not_ready_reasons);
 	ClassDB::bind_method(D_METHOD("get_perf_feature_counters"), &RenderingServer::get_perf_feature_counters);
+	ClassDB::bind_method(D_METHOD("get_compiled_shaders"), &RenderingServer::get_compiled_shaders);
 	ClassDB::bind_method(D_METHOD("is_pathtracing_ready"), &RenderingServer::is_pathtracing_ready);
 	BIND_BITFIELD_FLAG(RSE::RENDERING_NOT_READY_PIPELINE_COMPILATION);
 	BIND_BITFIELD_FLAG(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION);
