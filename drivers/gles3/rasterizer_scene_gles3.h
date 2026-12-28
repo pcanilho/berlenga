@@ -291,6 +291,8 @@ private:
 		uint32_t index_count = 0;
 		uint32_t crowd_band_first = 0; // In crowd.bands: an animated MultiMesh's draws of this list.
 		uint32_t crowd_band_count = 0;
+		uint32_t crowd_card_first = 0; // In crowd.cards: a crowd's far figures, one card each.
+		uint32_t crowd_card_count = 0;
 		int32_t light_pass_index = -1;
 		bool finished_base_pass = false;
 
@@ -754,6 +756,11 @@ private:
 		uint32_t index = 0;
 		uint32_t color_custom[4] = {}; // Half floats.
 	};
+	struct CrowdCard { // A MultiMesh record, as multimesh_vertex_attrib_setup() lays one out.
+		float placement[12];
+		uint16_t color[4];
+		uint16_t custom[4];
+	};
 	struct {
 		LocalVector<CrowdBand> bands;
 		LocalVector<CrowdInstance> visible;
@@ -761,10 +768,13 @@ private:
 		LocalVector<uint32_t> in_view_lod;
 		LocalVector<float> in_view_distance;
 		GLuint buffer = 0;
+		LocalVector<CrowdCard> cards;
+		GLuint card_buffer = 0;
 	} crowd;
 
 	void _cull_crowd(const GeometryInstanceGLES3 *p_inst, const RenderDataGLES3 *p_render_data, const LocalVector<Plane> &p_planes);
 	uint32_t _add_crowd_bands(GeometryInstanceSurface *p_surf, const RenderDataGLES3 *p_render_data);
+	uint32_t _add_crowd_cards(GeometryInstanceSurface *p_surf, const RenderDataGLES3 *p_render_data, const LocalVector<Plane> &p_planes);
 	void _upload_crowds();
 
 	void _update_scene_ubo(GLuint &p_ubo_buffer, GLuint p_index, uint32_t p_size, const void *p_source_data, String p_name = "");
@@ -901,6 +911,7 @@ public:
 	RasterizerCanvasGLES3 *canvas = nullptr;
 
 	RenderGeometryInstance *geometry_instance_create(RID p_base) override;
+	virtual bool lists_crowd_cards() const override { return true; }
 	void geometry_instance_free(RenderGeometryInstance *p_geometry_instance) override;
 
 	uint32_t geometry_instance_get_pair_mask() override;

@@ -2229,7 +2229,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		}
 
 		// A MultiMesh whose records fade per record on the GPU (step 4) stays opaque: the cull pass dithers each record.
-		if ((inst->fade_near || inst->fade_far) && !_mm_cull_record_ranges(inst)) {
+		if ((inst->fade_near || inst->fade_far) && !inst->fade_records_only && !_mm_cull_record_ranges(inst)) {
 			float fade_dist = inst->transformed_aabb.get_center().distance_to(p_render_data->scene_data->cam_transform.origin);
 			// Use `smoothstep()` to make opacity changes more gradual and less noticeable to the player.
 			if (inst->fade_far && fade_dist > inst->fade_far_begin) {

@@ -1,0 +1,107 @@
+# Animated impostors for far crowd figures
+
+Status: 28 Dec 2026, building (issue #1217). The last LOD of an animated `MultiMesh` (mobile-animated-crowds.md).
+
+## Why
+
+A far figure of an animated crowd is still a skinned mesh. At 10 to 30 pixels its lowest LOD (about 50 triangles) has
+triangles of a few pixels each, every vertex reads four bones, and its bones are posed on the GPU. A card with the figure
+drawn on it ahead of time has 6 triangles and no bones.
+
+## What engines and papers do (read 28 Dec 2026, newest first)
+
+- **Unreal Impostor Baker** (UE 5.9 documentation, changed in 5.5 and later,
+  dev.epicgames.com/documentation/en-us/unreal-engine/impostor-baker-plugin-in-unreal-engine): normal, albedo and depth
+  baked per view and lit at run time; full sphere, upper hemisphere or a ring of views. The sprite is **cut to the
+  object's shape** (8 triangles) rather than a full quad. Desktop blends the three nearest frames; **mobile reads one**.
+  Static objects only.
+- **"From Far and Near: Perceptual Evaluation of Crowd Representations Across Levels of Detail"** (arXiv 2510.20558,
+  2025): meshes near, Gaussians in between, impostors "the cheapest and most scalable choice" far off. One tile per pose,
+  cut to the box of its alpha. Impostors, it notes, cannot blend animations.
+- **CrowdSplat** (arXiv 2501.17792, 2025) and its evaluation (2501.17085): crowds as animated Gaussians. Needs sorting and
+  blending, the dearest thing on a tile-based chip: not for phones.
+- **Reshadable impostors with level of detail** (Wu et al., Computer Graphics Forum 44(4), 2025, doi 10.1111/cgf.70183):
+  geometry and material per view, lit under moving lights.
+- **Vulkanised 2025, Arm (Harris)** and Arm's notes on the Immortalis-G925's fragment pre-pass: a draw with `discard` runs
+  the start of its fragment shader twice and hides less behind it. Few cut pixels matter more than few triangles.
+- **Open engines, 2026**: Foreplay (PR 1097; 10,000 figures in four levels, the last octahedral impostors from an atlas, 55 m
+  out; its review found that figures standing still froze in mid-stride, as only the walk was baked), and several more
+  with one atlas per clip.
+- **Shipped games**: no 2024 to 2026 talk that explains animated far crowds was found. Assassin's Creed Shadows (GDC 2025)
+  covers its world's LOD, not its people.
+
+Still the base: Tecchia et al., "Image-Based Crowd Rendering" (2002; a sheet per pose, cards lit from stored normals);
+Dobbyn et al., "Geopostors" (I3D 2005; mesh near, impostor where a texel is a pixel, without a pop); Kavan et al.,
+"Polypostors" (2008); Persson, "Triangle trimming" (2009; polygons cut to a sprite's coverage); Castano, "Computing alpha
+mipmaps" (2010; coverage kept at every mip); Woo, "The shadow depth map revisited" (1992; midpoint shadow maps); Beacco
+et al., "A Survey of Real-Time Crowd Rendering" (2016).
+
+## Design
+
+**`AnimatedImpostor`** (`scene/resources/3d/animated_impostor.h`) is baked on the CPU from a mesh and its
+`BakedBoneAnimation`, by the importer or a script, headless too.
+
+- For each clip `poses` poses, `views` views round the figure and `tilts` from the side to `max_tilt` above. A clip that
+  is not chosen keeps one pose, so no figure ever shows another clip's action.
+- A frame holds what lights the figure: albedo and coverage in one texture; the normal, in the frame's own axes, how far the
+  surface stands before the card, and roughness in another. Each frame is drawn at 4 x 4 samples a texel.
+- Frames stand in equal cells of a texture array, each figure in its cell's corner, so a cell is as large as the largest
+  outline, not as every pose's together. Mips stop at the third, before cells mix, and keep the share of texels over the
+  cut that the first has.
+- **The card.** Eight corners in a fan: the frame's box with its four corners cut as far as the outline lets them
+  (Persson's trimming with the cuts fixed at 45 degrees of the box), read from a table in the vertex shader.
+- **It leans with the body.** A card at right angles to the eye, seen from above, has a standing figure's head half a
+  metre in front of it and its feet half a metre behind. So the bake fits a plane through the middle of the body
+  (half way from its front to its back, texel by texel) and the card stands in that plane. It meets the ground where the
+  feet do, and in a shadow map it is Woo's midpoint surface: the side in the light is before it, the other behind. The baked
+  depth moves the lit point off the card, so lamps and shadows meet the body's own surface.
+- **One sample.** The nearest view, pose and mip, not a blend: two half-faded walks look like neither, and cost double.
+- **Colours.** A figure's own colour (`set_animated_instance_color()`) goes where its material takes it: everywhere, nowhere,
+  or, when only some surfaces do (a shirt, not a face), by a mask of its own.
+- A material that glows, is unshaded or see-through, or a shader that isn't a standard material's, is refused with the reason, and the
+  figures stay meshes.
+
+**Where a figure is a card.** `MultiMesh.impostor_pixels` (32) is the height on screen at which the card takes over. Each frame
+the culling turns it into a distance from the views' projection. The crowd's own per-figure visibility range (the
+GPU culling pass) ends there and the cards' begins, over `impostor_fade`'s band with the same dither. Shadow maps use the
+same test from the same eye. The cards are one more MultiMesh with a record a figure, written on the GPU from the same clip,
+rate, offset and blend, as an internal instance that follows the crowd's own: layers, shadows, transform, range. A
+figure drawn as a card has no bones posed.
+
+**Compatibility** has no compute: the crowd's figures are picked on the CPU already, and those past the switch go to the
+cards' list. The mesh can't dither there (its material is anyone's), so the card fades in over it, and the mesh goes when the
+card is whole.
+
+**Path tracing** keeps the mesh at its lowest LODs: the cards face the camera, and rays come from everywhere. Reflection
+probes and views without per-figure ranges keep the mesh too; while a probe is being rendered, every figure's bones are posed.
+
+**Not for**: a crowd of fewer than 64 figures (culled whole, drawn as meshes), an instance with a `material_override` (the card shows
+the baked look), animations that a shader makes.
+
+## Checked (28 Dec 2026, software drivers: counts and pictures, no times)
+
+`docs/bench/crowds` with 71 x 71 figures of 2,916 triangles, nearest 40 pixels tall, 1280 x 720, default settings:
+
+| Mobile, a frame | without | with cards |
+|---|---|---|
+| camera triangles | 1,508,770 | 162,582 |
+| shadow triangles (far cascades' frame) | 2,064,260 | 187,020 |
+| figures whose bones are written | 3,784 | 184 |
+| bone data written | 2.72 MB | 0.13 MB |
+
+- Brightness, in linear light, against the mesh drawn with nine times the pixels: within 6 percent in every band of the
+  picture; the farthest rows are nearer to it than the mesh with one sample a pixel is. In `states.tscn`, whole pictures are within 1 percent
+  on the three renderers, in the sun and beside a lamp.
+- `states.tscn` has 16 cases with cards: a lamp, colours on some surfaces, a parallel camera, figures and nodes of other
+  sizes, fewer figures, a crowd that jumps away, off and on, saved and loaded, a material of its own, under 64 figures, a range of
+  its own.
+- Path traced, the picture is the same to the byte with and without an impostor. So is a mirror under a live probe.
+- The pictures of three clips are 8.9 MB, and take about 4 s to bake on four processor cores. The octagons are 57 percent
+  figure: a card alone draws 1.75 pixels for each it keeps.
+
+## Open: from which size it pays
+
+`docs/bench/phone_crowds` draws 5,000 figures as cards, as a 54-triangle mesh and as the full mesh with its levels, in turn, at 40, 20 and 10
+pixels, with and without the sun's shadows. A software driver draws the 54-triangle figures faster than the cards (its
+texture reads and late depth tests are dear), which says nothing about a phone or a graphics card. Runs on a Mali, an Adreno and a desktop
+card decide the default of `impostor_pixels`.

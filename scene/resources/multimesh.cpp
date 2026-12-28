@@ -34,6 +34,10 @@
 #include "core/object/class_db.h"
 #include "servers/rendering/rendering_server.h"
 
+#ifndef _3D_DISABLED
+#include "scene/resources/3d/animated_impostor.h"
+#endif
+
 #ifndef DISABLE_DEPRECATED
 // Kept for compatibility from 3.x to 4.0.
 
@@ -226,6 +230,7 @@ void MultiMesh::set_mesh(const Ref<Mesh> &p_mesh) {
 	} else {
 		RenderingServer::get_singleton()->multimesh_set_mesh(multimesh, RID());
 	}
+	_update_impostor(); // The baked animation's own is of one mesh.
 }
 
 Ref<Mesh> MultiMesh::get_mesh() const {
@@ -248,6 +253,9 @@ void MultiMesh::set_visible_instance_count(int p_count) {
 	ERR_FAIL_COND(p_count > instance_count);
 	RenderingServer::get_singleton()->multimesh_set_visible_instances(multimesh, p_count);
 	visible_instance_count = p_count;
+	if (impostor_cards.is_valid()) {
+		RenderingServer::get_singleton()->multimesh_set_visible_instances(impostor_cards, p_count < 0 ? -1 : MIN(Math::division_round_up(p_count, bones_per_instance), impostor_cards_count));
+	}
 }
 
 int MultiMesh::get_visible_instance_count() const {
@@ -368,6 +376,7 @@ void MultiMesh::_baked_animation_changed() {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (baked_animation.is_null() || baked_animation->get_bone_count() == 0) {
 		rs->multimesh_set_baked_animation(multimesh, 0, Vector<float>(), Vector<float>(), AABB());
+		_update_impostor();
 		return;
 	}
 	rs->multimesh_set_baked_animation(multimesh, baked_animation->get_bone_count(), baked_animation->get_frames(), baked_animation->get_clips(), baked_animation->get_bounds());
@@ -376,6 +385,82 @@ void MultiMesh::_baked_animation_changed() {
 		// The records follow the skeleton's bone count.
 		set_animated_instance_count(get_animated_instance_count());
 	}
+	_update_impostor();
+}
+
+/* Far figures as cards (docs/ideas/crowd-impostors.md) */
+
+void MultiMesh::_impostor_changed() {
+	_update_impostor();
+}
+
+void MultiMesh::set_impostor(const Ref<Resource> &p_impostor) {
+	if (impostor == p_impostor) {
+		return;
+	}
+	if (impostor.is_valid()) {
+		impostor->disconnect_changed(callable_mp(this, &MultiMesh::_impostor_changed));
+	}
+	impostor = p_impostor;
+	if (impostor.is_valid()) {
+		impostor->connect_changed(callable_mp(this, &MultiMesh::_impostor_changed));
+	}
+	_update_impostor();
+}
+
+void MultiMesh::set_impostor_pixels(float p_pixels) {
+	impostor_pixels = MAX(p_pixels, 0.0f);
+	_update_impostor();
+}
+
+void MultiMesh::set_impostor_fade(bool p_enable) {
+	impostor_fade = p_enable;
+	_update_impostor();
+}
+
+float MultiMesh::get_impostor_distance() const {
+	return impostor_cards.is_valid() ? RenderingServer::get_singleton()->multimesh_get_impostor_distance(multimesh) : -1.0f;
+}
+
+// Its own impostor, or its animation's where that one shows this mesh. The cards are a MultiMesh of a record a figure,
+// which the server fills from the animated instances.
+void MultiMesh::_update_impostor() {
+#ifndef _3D_DISABLED
+	RenderingServer *rs = RenderingServer::get_singleton();
+	Ref<AnimatedImpostor> used = impostor;
+	if (baked_animation.is_null() || baked_animation->get_bone_count() == 0) {
+		used.unref();
+	} else if (impostor.is_null()) {
+		used = baked_animation->get_impostor();
+		if (used.is_valid() && !used->is_made_for(mesh)) {
+			used.unref();
+		}
+	}
+	const int count = get_animated_instance_count();
+	if (used.is_valid() && used->is_baked() && used->get_clip_poses().size() != baked_animation->get_clip_count() * 2) {
+		WARN_PRINT(vformat("The impostor holds poses of %d clips and the baked animation has %d: bake it again. Until then far figures stay meshes.", used->get_clip_poses().size() / 2, baked_animation->get_clip_count()));
+		used.unref();
+	}
+	if (used.is_null() || !used->is_baked() || impostor_pixels <= 0.0f || count == 0) {
+		if (impostor_cards.is_valid()) {
+			rs->multimesh_set_impostor(multimesh, RID(), PackedInt32Array(), 0.0f, false);
+			rs->free_rid(impostor_cards);
+			impostor_cards = RID();
+			impostor_cards_count = 0;
+		}
+		return;
+	}
+	if (impostor_cards.is_null()) {
+		impostor_cards = rs->multimesh_create();
+	}
+	if (impostor_cards_count != count) {
+		rs->multimesh_allocate_data(impostor_cards, count, RSE::MULTIMESH_TRANSFORM_3D, true, true);
+		impostor_cards_count = count;
+		set_visible_instance_count(visible_instance_count);
+	}
+	rs->multimesh_set_mesh(impostor_cards, used->get_card_mesh()->get_rid());
+	rs->multimesh_set_impostor(multimesh, impostor_cards, used->get_clip_poses(), impostor_pixels / MAX(float(used->get_bounds().size.y), 1e-3f), impostor_fade);
+#endif // _3D_DISABLED
 }
 
 // One record per bone per instance (instance bones), in the format the GPU pass writes.
@@ -399,6 +484,7 @@ void MultiMesh::set_animated_instance_count(int p_count) {
 		set_bones_per_instance(bones);
 		set_instance_count(p_count * bones);
 	}
+	_update_impostor();
 	_queue_animated_instances();
 }
 
@@ -652,11 +738,21 @@ void MultiMesh::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_animation_time"), &MultiMesh::get_animation_time);
 	ClassDB::bind_method(D_METHOD("set_animation_speed", "speed"), &MultiMesh::set_animation_speed);
 	ClassDB::bind_method(D_METHOD("get_animation_speed"), &MultiMesh::get_animation_speed);
+	ClassDB::bind_method(D_METHOD("set_impostor", "impostor"), &MultiMesh::set_impostor);
+	ClassDB::bind_method(D_METHOD("get_impostor"), &MultiMesh::get_impostor);
+	ClassDB::bind_method(D_METHOD("set_impostor_pixels", "pixels"), &MultiMesh::set_impostor_pixels);
+	ClassDB::bind_method(D_METHOD("get_impostor_pixels"), &MultiMesh::get_impostor_pixels);
+	ClassDB::bind_method(D_METHOD("set_impostor_fade", "enable"), &MultiMesh::set_impostor_fade);
+	ClassDB::bind_method(D_METHOD("is_impostor_fade"), &MultiMesh::is_impostor_fade);
+	ClassDB::bind_method(D_METHOD("get_impostor_distance"), &MultiMesh::get_impostor_distance);
 
 	ADD_GROUP("Animation", "");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "baked_animation", PROPERTY_HINT_RESOURCE_TYPE, BakedBoneAnimation::get_class_static()), "set_baked_animation", "get_baked_animation");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "animation_time", PROPERTY_HINT_NONE, "suffix:s", PROPERTY_USAGE_EDITOR), "set_animation_time", "get_animation_time");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "animation_speed", PROPERTY_HINT_RANGE, "-4,4,0.01,or_greater,or_less"), "set_animation_speed", "get_animation_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "impostor", PROPERTY_HINT_RESOURCE_TYPE, "AnimatedImpostor"), "set_impostor", "get_impostor");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_pixels", PROPERTY_HINT_RANGE, "0,256,0.5,or_greater,suffix:px"), "set_impostor_pixels", "get_impostor_pixels");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "impostor_fade"), "set_impostor_fade", "is_impostor_fade");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "animated_instances_buffer", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_animated_instances_buffer", "get_animated_instances_buffer");
 	ADD_GROUP("", "");
 
@@ -693,5 +789,9 @@ MultiMesh::MultiMesh() {
 
 MultiMesh::~MultiMesh() {
 	ERR_FAIL_NULL(RenderingServer::get_singleton());
+	if (impostor_cards.is_valid()) {
+		RenderingServer::get_singleton()->multimesh_set_impostor(multimesh, RID(), PackedInt32Array(), 0.0f, false);
+		RenderingServer::get_singleton()->free_rid(impostor_cards);
+	}
 	RenderingServer::get_singleton()->free_rid(multimesh);
 }
