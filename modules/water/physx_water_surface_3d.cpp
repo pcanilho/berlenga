@@ -145,6 +145,7 @@ render_mode blend_mix, cull_disabled;
 #define wave_tex(m_tex, m_domain, m_xz, m_blend, m_offsets, m_weight) vec4(0.0)
 #define ocean_tex(m_tex, m_xz) vec4(0.0)
 #define cascade_tex(m_tex, m_domain, m_xz) vec4(0.0)
+#define wave_tex(m_tex, m_domain, m_xz, m_tb, m_o, m_w) vec4(0.0)
 #define solver_tex(m_tex, m_uv) vec4(0.0)
 #define solver_grid(m_tex, m_uv) vec4(0.0)
 #define ripple_height_at(m_uv) water_level
