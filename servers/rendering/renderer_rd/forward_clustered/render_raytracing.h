@@ -4079,7 +4079,7 @@ public:
 	// SceneShaderRaytracing::compute_scene_elision_flags() plus RT_FLAG_SCENE_NO_MEDIA while no material bounds a medium,
 	// without RT_FLAG_SCENE_NO_HAIR while one scatters light below its surface, and plus RT_FLAG_SCENE_NO_LOCAL_LIGHTS
 	// while only directional lights and the sky light the view: the traced variants' spec-constant elision bits.
-	uint32_t scene_elision_flags(const RenderDataRD *p_render_data);
+	uint32_t scene_elision_flags(const RenderDataRD *p_render_data, uint32_t p_rt_flags);
 
 	// Whether to draw this frame raster because hit shaders of the view's materials are still being linked
 	// (RTMaterialHold). Registers the materials it finds, so they compile while nothing is traced yet.

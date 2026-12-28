@@ -867,6 +867,12 @@
    "title": "Physics (PhysX 5)"
   },
   {
+   "name": "rendering/pathtracing/simulated_gas_elision",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/scene_feature_elision` is on, the path tracer's shaders are built without the simulated smoke's code (its sparse blocks, temperature and glow) while no PhysXFlow3D has been traced for five minutes."
+  },
+  {
    "name": "rendering/pathtracing/sky_after_trace",
    "type": "bool",
    "default": "true",

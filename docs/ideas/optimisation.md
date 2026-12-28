@@ -509,6 +509,14 @@ path as it was, so the picture is the same: docs/bench/blended_arrival with `--p
 differs. There 96.5% of the path steps that look for a layer are spared the walk, and no walk ran for nothing
 (`BERLENGA_PT_LEAF_COUNT=1`, `RT_LAYER_COUNT`). No 4090 time yet.
 
+`rendering/pathtracing/simulated_gas_elision` (28 Dec) goes between "gas" and "no gas": `RT_SCENE_NO_SIMULATED_GAS`, for a scene
+whose only gas is mist in plain boxes (a valley's waterfalls). It is bit 24 while indirect light reuse (bit 9) is off, as
+all bits are taken and the enhanced reuse alone reads that one. RADV, offline, the valley's flags: 13,604 instructions with
+both gases, 11,483 with mist alone, 10,573 with none. The 4090 waits for shader code in about three quarters of that
+trace (Nsight, 28 Dec), so code is what to cut there. `docs/bench/mist_only`: 0 pixels differ, on against off, and a smoke
+that starts later shows. Not timed on the 4090 yet. Trap: `BERLENGA_PT_LEAF_COUNT` changes the ray generation shader; its
+SPIR-V did not finish compiling offline in 90 s, where the plain one takes 13. Dump the shaders without it.
+
 Not elided: wetness itself (rain is on in most scenes), subsurface, clear coat and the base specular's own
 normal (`SPECULAR_NORMAL`, which custom shaders can write). Each is a candidate once the PC trace shows its cost.
 

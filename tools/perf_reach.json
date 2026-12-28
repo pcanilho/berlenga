@@ -781,6 +781,9 @@
 	"rendering/pathtracing/simulated_gas": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/simulated_gas_elision": {
+		"uncounted": "on while no simulated gas was traced for five minutes and indirect_reuse is off; the variant's flags (PT_DISPATCH, bit 24 with bit 9 clear) say what was traced"
+	},
 	"rendering/pathtracing/sky_after_trace": {
 		"meadow_pt": {
 			"rt_sky_after_trace": 1

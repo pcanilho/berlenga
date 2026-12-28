@@ -4157,6 +4157,9 @@
 		<member name="rendering/pathtracing/simulated_gas" type="bool" setter="" getter="" default="true">
 			The path tracer traces simulated gas (smoke and fire from the PhysX module's Flow node) as a participating medium: light scatters inside it, it casts soft shadows, it shows in reflections, and fire emits light into the scene. The Flow volume nearest the camera is traced; the others keep Flow's own ray march. When disabled, all Flow volumes use Flow's ray march drawn over the path traced image. Has no effect without the PhysX module or without path tracing.
 		</member>
+		<member name="rendering/pathtracing/simulated_gas_elision" type="bool" setter="" getter="" default="true">
+			If [code]true[/code] and [member rendering/pathtracing/scene_feature_elision] is on, the path tracer's shaders are built without the simulated smoke's code (its sparse blocks, temperature and glow) while no [PhysXFlow3D] has been traced for five minutes. Mist that comes as plain boxes, such as a waterfall's, is still traced. Scenes with [member rendering/pathtracing/indirect_reuse] on keep the code. Smoke that comes into such a scene is traced from its second frame if the shader that holds its code is already built, as for other scene features. Read every frame.
+		</member>
 		<member name="rendering/pathtracing/sky_after_trace" type="bool" setter="" getter="" default="true">
 			The sky the camera sees is drawn after the trace instead of before it. Primary rays that reach the sky keep only their weight, and a pass after the trace adds the screen sky times that weight before Ray Reconstruction, so the image is unchanged. The trace no longer waits for the sky's lower resolution passes, which run beside it on a compute queue of their own where the GPU has one. Rays that bounce keep reading the sky's radiance map. The environment variable [code]RT_SKY_AFTER_TRACE[/code] ([code]0[/code] or [code]1[/code]) overrides it.
 		</member>

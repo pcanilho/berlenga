@@ -192,7 +192,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		// Scene-feature elision: the BaseMaterial3D features no material holds compile out of the hit shaders.
 		const uint32_t full_rt_flags = rt_flags;
-		rt_flags |= raytracing->scene_elision_flags(p_render_data);
+		rt_flags |= raytracing->scene_elision_flags(p_render_data, rt_flags);
 		// While the scene loads, the features its last launch used stay compiled in: one variant built, not one per
 		// step of the loading.
 		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
@@ -290,7 +290,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	if (perf_render_counted()) {
 		// Of the variant traced, which is not this scene's own while that one builds.
 		uint32_t left_out = 0;
-		for (uint32_t bits = use_rt ? rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK : 0; bits; bits &= bits - 1) {
+		for (uint32_t bits = use_rt ? rt_flags & SceneShaderRaytracing::scene_elision_mask(rt_flags) : 0; bits; bits &= bits - 1) {
 			left_out++;
 		}
 		perf_feature_set(PERF_RT_FEATURES_LEFT_OUT, left_out);
@@ -2086,7 +2086,7 @@ uint32_t RenderForwardClusteredPT::_rt_gi_flags(RID p_environment) const {
 	const uint32_t feature_mask = (1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u;
 	uint32_t flags = SceneShaderRaytracing::compute_rt_flags(p_environment, false, false) & feature_mask;
 	flags &= ~uint32_t(SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED | SceneShaderRaytracing::RT_FLAG_TIMING_ENABLED |
-			SceneShaderRaytracing::RT_FLAG_DEBUG_VIS_ENABLED | SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED |
+			SceneShaderRaytracing::RT_FLAG_DEBUG_VIS_ENABLED | SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_IR_ENHANCED |
 			SceneShaderRaytracing::RT_FLAG_LIGHT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED |
 			SceneShaderRaytracing::RT_FLAG_FOG_ENABLED | SceneShaderRaytracing::RT_FLAG_VOLUMETRIC_FOG_ENABLED);
 	flags |= SceneShaderRaytracing::RT_FLAG_HYBRID_GI;
@@ -2258,8 +2258,9 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// Gas, water, local lights and blended surfaces stay compiled in: they come and go most, and the last variant would
 	// go on without their light until the next one is built.
 	const uint32_t kept = SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA |
-			SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS | SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS;
-	uint32_t flags = full_flags | (raytracing->scene_elision_flags(p_render_data) & ~kept);
+			SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS | SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS |
+			SceneShaderRaytracing::RT_FLAG_SCENE_NO_SIMULATED_GAS;
+	uint32_t flags = full_flags | (raytracing->scene_elision_flags(p_render_data, full_flags) & ~kept);
 	const uint32_t own_flags = flags;
 	const bool own_ready = rt_shader->request_pipeline_bundle(flags);
 	// While this frame's variant or its materials build, the best other one goes on, as a path traced frame does, the last
