@@ -192,7 +192,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		// Scene-feature elision: the BaseMaterial3D features no material holds compile out of the hit shaders.
 		const uint32_t full_rt_flags = rt_flags;
-		rt_flags |= raytracing->scene_elision_flags(p_render_data);
+		rt_flags |= raytracing->scene_elision_flags(p_render_data, rt_flags);
 		// While the scene loads, the features its last launch used stay compiled in: one variant built, not one per
 		// step of the loading.
 		rt_flags = raytracing->get_shader()->predict_loading_variant(rt_flags);
@@ -236,6 +236,9 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 					if (SceneShaderRaytracing::light_grid_wanted()) {
 						rt_shader->request_pipeline_bundle(SceneShaderRaytracing::light_grid_flags(standby_rt_flags));
 					}
+					if (SceneShaderRaytracing::caustics_pass_wanted(standby_rt_flags)) {
+						rt_shader->request_pipeline_bundle(SceneShaderRaytracing::caustics_flags(standby_rt_flags));
+					}
 				}
 			}
 		}
@@ -268,6 +271,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		if (use_rt && SceneShaderRaytracing::light_grid_wanted()) {
 			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::light_grid_flags(rt_flags));
 		}
+		// The caustics' photons' variant (one raygen): until it is built, the floor under water is lit evenly.
+		if (use_rt && SceneShaderRaytracing::caustics_pass_wanted(rt_flags)) {
+			rt_shader->request_pipeline_bundle(SceneShaderRaytracing::caustics_flags(rt_flags));
+		}
 		// Raster draws every material, a trace only those whose hit shaders are linked.
 		// The surfaces that came since the last frame; their raster pipelines wait until the frame has said what it needs.
 		_update_dirty_geometry_surfaces();
@@ -283,7 +290,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	if (perf_render_counted()) {
 		// Of the variant traced, which is not this scene's own while that one builds.
 		uint32_t left_out = 0;
-		for (uint32_t bits = use_rt ? rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_ELISION_MASK : 0; bits; bits &= bits - 1) {
+		for (uint32_t bits = use_rt ? rt_flags & SceneShaderRaytracing::scene_elision_mask(rt_flags) : 0; bits; bits &= bits - 1) {
 			left_out++;
 		}
 		perf_feature_set(PERF_RT_FEATURES_LEFT_OUT, left_out);
@@ -516,6 +523,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 			rt_state->sky_screen_enabled = pt_sky_screen;
 			rt_state->sky_after_trace = pt_sky_after_trace;
+			// Without their variant nothing sends the photons, and the maps are left alone.
+			const uint32_t caustics_flags = SceneShaderRaytracing::caustics_flags(rt_flags);
+			rt_state->caustics_ready = !SceneShaderRaytracing::caustics_own_pass() ||
+					(raytracing->get_shader()->is_pipeline_bundle_ready(caustics_flags) && raytracing->get_shader()->get_raytracing_pipeline(caustics_flags).is_valid());
 			raytracing->update_scene_ubo(rt_state, p_render_data, screen_size, p_default_bg_color, rt_flags);
 		}
 	} else if (rb_data.is_valid() && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
@@ -863,6 +874,36 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			const uint32_t band[10] = { 0u, RC_RESOLVE_SIDE, 0u, RT_LAUNCH_RC_RESOLVE, 0u, 0u, 0u, 0u, reuse_grid, prev_size };
 			RD::get_singleton()->raytracing_list_set_push_constant(resolve_list, band, sizeof(band));
 			RD::get_singleton()->raytracing_list_trace_rays(resolve_list, 0, hit_sbt, RC_RESOLVE_SIDE, RC_RESOLVE_SIDE, 1);
+			RD::get_singleton()->raytracing_list_end();
+		}
+		// The caustics' photons (rendering/pathtracing/caustics_own_pass, rt_caustics_photon()): a thread a pixel, as when they
+		// ran at the head of the trace, but their rays are not mixed with the paths' and the trace's raygen holds none of their
+		// code. The trace reads the map the last frame wrote. Then the rays that look for water on dry ground, packed in a
+		// launch of their own (rt_caustics_probe()).
+		if (rt_state->caustics_active && SceneShaderRaytracing::caustics_own_pass()) {
+			RENDER_TIMESTAMP("PT Caustic Photons");
+			const uint32_t caustics_flags = SceneShaderRaytracing::caustics_flags(rt_flags);
+			RD::RaytracingListID photon_list = RD::get_singleton()->raytracing_list_begin();
+			RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(photon_list, raytracing->get_shader()->get_raytracing_pipeline(caustics_flags));
+			RD::get_singleton()->raytracing_list_bind_uniform_set(photon_list, rt_uniform_set, 0);
+			if (bindless_set.is_valid()) {
+				RD::get_singleton()->raytracing_list_bind_uniform_set(photon_list, bindless_set, 1);
+			}
+			const RID photon_hit_sbt = raytracing->get_shader()->get_hit_sbt(caustics_flags);
+			for (uint32_t y = 0; y < (uint32_t)height; y += band_rows) {
+				const uint32_t band[10] = { y, (uint32_t)height, 0u, 0u, 0u, 0u, (uint32_t)width & 0xffffu, 0u, reuse_grid, prev_size };
+				RD::get_singleton()->raytracing_list_set_push_constant(photon_list, band, sizeof(band));
+				RD::get_singleton()->raytracing_list_trace_rays(photon_list, 0, photon_hit_sbt, (uint32_t)width, MIN(band_rows, (uint32_t)height - y), 1);
+			}
+			if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/caustics_by_need")) {
+				static constexpr uint32_t RT_PASS_CAUSTICS_PROBES = 13u; // raytracing_common_inc.glsl
+				// orca_phase 3: the frame's columns come from the push constant, since this launch is narrower.
+				const uint32_t band[10] = { 0u, (uint32_t)height, 0u, 0u, RT_PASS_CAUSTICS_PROBES, 3u, (uint32_t)width & 0xffffu, 0u, reuse_grid, prev_size };
+				RD::get_singleton()->raytracing_list_set_push_constant(photon_list, band, sizeof(band));
+				const uint32_t columns = 2u * Math::division_round_up((uint32_t)width, 8u);
+				const uint32_t rows = Math::division_round_up((uint32_t)height, 4u) + Math::division_round_up((uint32_t)height, 8u);
+				RD::get_singleton()->raytracing_list_trace_rays(photon_list, 0, photon_hit_sbt, columns, rows, 1);
+			}
 			RD::get_singleton()->raytracing_list_end();
 		}
 		// ORCA (RenderRaytracing::orca_wanted()): the map, after the history cells (which the resolve above serves), is
@@ -1599,7 +1640,7 @@ void RenderForwardClusteredPT::_record_rt_captures(const RenderDataRD *p_render_
 	rd->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
 	rd->draw_list_bind_uniform_set(draw_list, render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
 	for (const RID &buffer : rt_capture_reads) {
-		rd->draw_list_add_buffer_read(draw_list, buffer);
+		rd->draw_list_add_buffer_read(draw_list, buffer, RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT);
 	}
 	RTCaptureBatch bound;
 	for (const RTCaptureBatch &batch : rt_capture_batches) {
@@ -1817,7 +1858,14 @@ bool RenderForwardClusteredPT::_add_rt_capture(uint32_t p_element, RTCaptureReco
 		return false;
 	}
 	call.transforms_address = read_address(records);
-	call.states_address = states_dummy == states ? states_dummy_address : read_address(states);
+	if (states == states_dummy) {
+		call.states_address = states_dummy_address;
+	} else if (r_state.states_read) {
+		call.states_address = rd->buffer_get_device_address(states); // Named to the frame graph with the first of the group.
+	} else {
+		call.states_address = read_address(states);
+		r_state.states_read = mesh_storage->are_instance_states_grouped();
+	}
 	call.parts_address = call.states_address;
 	if (call.assembly & ASSEMBLY_PART_COUNT_MASK) {
 		RID parts;
@@ -2038,7 +2086,7 @@ uint32_t RenderForwardClusteredPT::_rt_gi_flags(RID p_environment) const {
 	const uint32_t feature_mask = (1u << SceneShaderRaytracing::RT_SAMPLE_MODE_SHIFT) - 1u;
 	uint32_t flags = SceneShaderRaytracing::compute_rt_flags(p_environment, false, false) & feature_mask;
 	flags &= ~uint32_t(SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED | SceneShaderRaytracing::RT_FLAG_TIMING_ENABLED |
-			SceneShaderRaytracing::RT_FLAG_DEBUG_VIS_ENABLED | SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED |
+			SceneShaderRaytracing::RT_FLAG_DEBUG_VIS_ENABLED | SceneShaderRaytracing::RT_FLAG_INDIRECT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_IR_ENHANCED |
 			SceneShaderRaytracing::RT_FLAG_LIGHT_REUSE_ENABLED | SceneShaderRaytracing::RT_FLAG_DEPTH_COMPOSITE_ENABLED |
 			SceneShaderRaytracing::RT_FLAG_FOG_ENABLED | SceneShaderRaytracing::RT_FLAG_VOLUMETRIC_FOG_ENABLED);
 	flags |= SceneShaderRaytracing::RT_FLAG_HYBRID_GI;
@@ -2210,8 +2258,9 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 	// Gas, water, local lights and blended surfaces stay compiled in: they come and go most, and the last variant would
 	// go on without their light until the next one is built.
 	const uint32_t kept = SceneShaderRaytracing::RT_FLAG_SCENE_NO_VOLUME | SceneShaderRaytracing::RT_FLAG_SCENE_NO_MEDIA |
-			SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS | SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS;
-	uint32_t flags = full_flags | (raytracing->scene_elision_flags(p_render_data) & ~kept);
+			SceneShaderRaytracing::RT_FLAG_SCENE_NO_LOCAL_LIGHTS | SceneShaderRaytracing::RT_FLAG_SCENE_NO_BLENDED_LAYERS |
+			SceneShaderRaytracing::RT_FLAG_SCENE_NO_SIMULATED_GAS;
+	uint32_t flags = full_flags | (raytracing->scene_elision_flags(p_render_data, full_flags) & ~kept);
 	const uint32_t own_flags = flags;
 	const bool own_ready = rt_shader->request_pipeline_bundle(flags);
 	// While this frame's variant or its materials build, the best other one goes on, as a path traced frame does, the last
@@ -2272,6 +2321,7 @@ bool RenderForwardClusteredPT::_render_rt_gi(RenderDataRD *p_render_data, const 
 		raytracing->build_decal_volumes(rt_state, p_render_data);
 	}
 	rt_state->sky_screen_enabled = false;
+	rt_state->caustics_ready = false; // The gather sends no photons.
 	raytracing->update_scene_ubo(rt_state, p_render_data, render, p_default_bg_color, flags);
 	const uint32_t frame = rt_state->frame_counter - 1;
 	// The trace reads what the batch built (as the path traced frame waits before its fog and trace).

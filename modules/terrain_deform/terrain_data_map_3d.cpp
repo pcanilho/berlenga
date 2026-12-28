@@ -1047,7 +1047,9 @@ Error TerrainDataMap3D::bake_climate() {
 	Vector<uint8_t> d;
 	d.resize(nn * 16);
 	float *px = reinterpret_cast<float *>(d.ptrw());
+	precipitation_least = precip[0];
 	for (int i = 0; i < nn; i++) {
+		precipitation_least = MIN(precipitation_least, precip[i]);
 		px[i * 4 + 0] = t_mean[i];
 		px[i * 4 + 1] = precip[i] * 0.001f;
 		px[i * 4 + 2] = climate[CLIMATE_SHORTWAVE][i] * 0.001f;

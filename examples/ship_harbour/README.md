@@ -29,12 +29,14 @@ For the app on TestFlight see [`ship_harbour_ios`](../ship_harbour_ios).
 
 ## The benchmark
 
-Benchmark at the top left shows every stop once behind a curtain, so that all shaders are compiled, then starts a new
-harbour and sails one lap by itself. The 3D picture is 540 lines high on every phone, dynamic resolution is off and the
+Before the ship first sets off, the app shows every stop once behind its loading screen, so that all shaders are compiled
+and nothing holds the picture on the way. Benchmark at the top left then starts a new harbour and sails one lap by itself.
+The 3D picture is 540 lines high on every phone, dynamic resolution is off and the
 frame rate runs up to the screen's own.
 
-The results are the average frame rate, that of the slowest hundredth of the frames, each stop's, and the biggest costs on
-the graphics chip where the phone reports them. Share results opens the phone's share sheet with
+The results are the average frame rate, that of the slowest hundredth of the frames, each stop's with its time on the
+graphics chip and on the processor, every frame over 50 ms with what happened in it, and the biggest costs on the graphics
+chip where the phone reports them. Share results opens the phone's share sheet with
 `ship-harbour-results.txt`, a page of plain text.
 
 The costs are read for half a second at every stop. Reading them takes a little time itself, so those frames don't count
@@ -53,7 +55,7 @@ Results compare only within one benchmark number (`Benchmark.VERSION`): raise it
 | Harbour | `stops/quay.tscn` | `PhysXCloth3D` flags, a crane's load on a chain of `PinJoint3D` |
 | Drifting cargo | `stops/cargo.tscn` | `PhysXBuoyancy3D` on crates and barrels, a boom of buoys that parts |
 | Rubber fenders | `stops/fenders.tscn` | `SoftBody3D`, inflated and glued to posts |
-| Smoke floats | `stops/smoke.tscn` | `PhysXFlow3D` smoke from five drifting drums: the hull parts it and drags it along |
+| Smoke floats | `stops/smoke.tscn` | `PhysXFlow3D` smoke from four drifting drums, which the hull parts and drags along, and one on the pier with its shadow |
 | Winched gate | `stops/gate.tscn` | `PhysXVehicle3D` pulls a `HingeJoint3D` gate open with `PhysXWinch3D`; `PhysXTank3D`, `PhysXMotorcycle3D` |
 | Old tower | `stops/tower.tscn` | `PhysXDestructible3D`: Blast breaks it where the cannonball lands |
 | Aqueduct and sand hopper | `stops/aqueduct.tscn` | `PhysXParticleFluid3D`, `PhysXGranular3D` |
@@ -72,6 +74,7 @@ Results compare only within one benchmark number (`Benchmark.VERSION`): raise it
   `PhysXWaterWake3D` and `PhysXWaterSpray3D` draw the wake, and the sail is `PhysXCloth3D`. Hull and sail are
   `PrimitiveMesh` scripts, so their numbers are in the inspector.
 - **Stops** (`stops/stop.gd`): each one makes its scene when the ship is 24 m of route away and frees it once passed.
+  The giant is made with the harbour and kept (`keep`), since its hair takes long to set up.
   Two or three run at a time, and every lap finds the tower whole and the sheets untorn.
 
 To add a stop: save a scene in `stops/`, add a `Node3D` with `stop.gd` under `Main/Stops`, and give it the scene, a title

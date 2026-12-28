@@ -11757,16 +11757,48 @@ void PhysXWaterSurface3D::_settled_read(const Ref<Shader> &p_general) {
 	// A dive must show in its own frame, and its passes have their own values.
 	settled.leave_open_group("underwater_");
 	settled.leave_open_group("lip_"); // The lips' material has its own values of these.
-	// What the surface itself sets once its waves run and the sky is baked.
-	for (const char *name : { "water_time", "foam_crest_threshold", "wake_rect_0", "wake_rect_1", "wake_rect_2", "wake_rect_3", "wake_top", "surface_top", "crest_sigma", "raster_reflections", "raster_sky_energy", "raster_lamp_count", "water_clip_count" }) {
+	// Measured while the scene runs: their last digits differ from run to run and from GPU to GPU, and a shader recorded on
+	// one machine must be the one that the next asks for.
+	for (const char *name : { "water_time", "foam_crest_threshold", "surface_top", "crest_sigma", "raster_sky_irradiance" }) {
+		settled.leave_open(name, true);
+	}
+	// What the surface itself sets once the sun is found, the sky is baked and the bodies in its water move.
+	for (const char *name : { "wake_rect_0", "wake_rect_1", "wake_rect_2", "wake_rect_3", "wake_top", "body_foam_rect", "raster_reflections", "raster_sky_energy", "raster_sun_travel", "raster_sun_irradiance", "raster_lamp_count", "water_clip_count", "water_clip_bounds" }) {
 		settled.leave_open(name, false);
 	}
+	_settled_leave_possible();
 	settled.look(water_material, true);
+}
+
+// What the scene can still set stays a uniform by what is in the scene, not by whether it was set yet: when a wake starts
+// depends on the run.
+void PhysXWaterSurface3D::_settled_leave_possible() {
+	bool any_wake = false;
+	for (int i = 0; i < MAX_WAKES; i++) {
+		if (ObjectDB::get_instance(wakes[i]) != nullptr) {
+			settled.leave_open("wake_rect_" + itos(i), true);
+			any_wake = true;
+		}
+	}
+	if (any_wake) {
+		settled.leave_open(SNAME("wake_top"), true);
+	}
+	if (body_foam > 0.0f) {
+		settled.leave_open(SNAME("body_foam_rect"), true);
+	}
+	if (is_inside_tree() && get_tree()->has_group(SNAME("water_clippers"))) {
+		settled.leave_open(SNAME("water_clip_count"), true);
+		settled.leave_open(SNAME("water_clip_bounds"), true);
+	}
+	if (WaterRasterReflections::has_lamps(this)) {
+		settled.leave_open(SNAME("raster_lamp_count"), true);
+	}
 }
 
 void PhysXWaterSurface3D::_settled_start(bool p_draft) {
 	settled_draft = p_draft;
 	settled_dirty = false;
+	_settled_leave_possible();
 	_settled_replace(Ref<Shader>(), callable_mp(this, &PhysXWaterSurface3D::_settled_ready));
 }
 

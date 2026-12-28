@@ -79,7 +79,9 @@ struct RTBaseMaterialState {
 	uint32_t wetness_standing_water : 1; // BaseMaterial3D wetness_standing_water: puddles in the relief (docs/ideas/rain.md).
 	uint32_t ground_mud_clod : 1; // BaseMaterial3D ground_mud_clod: a clod in the mud scan and its ground's tint (GroundClods3D).
 	uint32_t wetness_body : 1; // BaseMaterial3D wetness_body: a body's own water (rain, wading) from instance uniform slot 15.
-	uint32_t unused : 18;
+	uint32_t albedo_from_vertex_color : 1; // BaseMaterial3D vertex_color_use_as_albedo.
+	uint32_t vertex_color_srgb : 1; // BaseMaterial3D vertex_color_is_srgb.
+	uint32_t unused : 16;
 
 	RTBaseMaterialState() { std::memset(this, 0, sizeof(*this)); }
 

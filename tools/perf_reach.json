@@ -97,6 +97,18 @@
 			"sky_specialized": 1
 		}
 	},
+	"rendering/forward_clustered/normals_after_depth": {
+		"valley_ssao": {
+			"normals_after_depth": 1
+		},
+		"meadow_raster": {
+			"normals_after_depth": 1
+		},
+		"none": {
+			"valley_raster": "no ambient occlusion there: nothing reads normals",
+			"valley_pt": "raster only"
+		}
+	},
 	"rendering/gpu_driven/cluster_culling": {
 		"meadow_raster": {
 			"cluster_jobs": 10
@@ -478,17 +490,31 @@
 	"rendering/pathtracing/blended_layer_elision": {
 		"uncounted": "on while rt_blended_instances is 0; the variant's flags (PT_DISPATCH, bit 14) say what was traced"
 	},
+	"rendering/pathtracing/blended_layer_probe": {
+		"uncounted": "decided per path step in the shader: BERLENGA_PT_LEAF_COUNT prints RT_LAYER_COUNT"
+	},
 	"rendering/pathtracing/bone_part_merge": {
 		"uncounted": "BERLENGA_BONE_PARTS_STATS"
 	},
 	"rendering/pathtracing/bounce_hit_groups": {
 		"uncounted": "the ray cost view (BERLENGA_PT_RAY_COST)"
 	},
+	"rendering/pathtracing/bounce_ray_rate": {
+		"meadow_pt": {
+			"rt_bounce_unlit_percent": 25
+		},
+		"valley_pt": {
+			"rt_bounce_unlit_percent": 25
+		}
+	},
 	"rendering/pathtracing/caustics": {
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/caustics_by_need": {
 		"uncounted": "decided per photon in the shader: BERLENGA_PT_LEAF_COUNT prints RT_SUN_PHOTON_COUNT"
+	},
+	"rendering/pathtracing/caustics_own_pass": {
+		"uncounted": "PT Caustic Photons in the GPU profile is that pass; RT_SUN_PHOTON_COUNT (BERLENGA_PT_LEAF_COUNT=N) its rays"
 	},
 	"rendering/pathtracing/cheap_camera_hits": {
 		"valley_pt": {
@@ -566,7 +592,12 @@
 		"uncounted": "waits for inline shadow rays (rt_inline_shadows), which the plants' hit shaders rule out here"
 	},
 	"rendering/pathtracing/inline_shadow_rays_auto": {
-		"uncounted": "rt_inline_shadows: 0 here is its right answer, the plants need hit shaders"
+		"uncounted": "rt_inline_shadows, with inline_shadow_rays_auto_thin_casters"
+	},
+	"rendering/pathtracing/inline_shadow_rays_auto_thin_casters": {
+		"meadow_pt": {
+			"rt_inline_shadows": 1
+		}
 	},
 	"rendering/pathtracing/light_visibility_memory": {
 		"none": {
@@ -655,7 +686,9 @@
 			"rt_slots_kept": 20000,
 			"rt_slot_resets": "<=5",
 			"rt_cage_jobs_kept": 2000,
-			"rt_capture_calls/rt_capture_draws": "<=0.3"
+			"rt_capture_calls/rt_capture_draws": "<=0.3",
+			"rt_cages_in_place/rt_cages_captured": 0.9,
+			"address_reads_settled/address_reads": 0.9
 		},
 		"valley_pt": {
 			"rt_slots_kept": 1000,
@@ -758,6 +791,9 @@
 	"rendering/pathtracing/simulated_gas": {
 		"picture": "part of the picture"
 	},
+	"rendering/pathtracing/simulated_gas_elision": {
+		"uncounted": "on while no simulated gas was traced for five minutes and indirect_reuse is off; the variant's flags (PT_DISPATCH, bit 24 with bit 9 clear) say what was traced"
+	},
 	"rendering/pathtracing/sky_after_trace": {
 		"meadow_pt": {
 			"rt_sky_after_trace": 1
@@ -776,7 +812,7 @@
 		"picture": "part of the picture"
 	},
 	"rendering/pathtracing/sky_light_sampling_by_need": {
-		"uncounted": "1 while the sky is uneven; hits that left the sky to their bounce: BERLENGA_PT_LEAF_COUNT prints RT_SKY_RAY_COUNT"
+		"uncounted": "1 while the sky is uneven; hits that left the sky to their bounce: BERLENGA_PT_LEAF_COUNT prints RT_SKY_RAY_COUNT and RT_SKY_EVENNESS"
 	},
 	"rendering/pathtracing/sky_ray_at_end": {
 		"uncounted": "compiled into every hit shader"
@@ -902,6 +938,11 @@
 	"rendering/terrain/material/compact_shader_loops": {
 		"uncounted": "the ground's shader size"
 	},
+	"rendering/terrain/material/noise_from_table": {
+		"valley_raster": {
+			"ground_shaders_noise_table_total": 1
+		}
+	},
 	"rendering/terrain/virtual_texture/bounce_coarser": {
 		"uncounted": "bounce hits served by a page, of ground bounce hits"
 	},
@@ -925,6 +966,9 @@
 		"valley_floor": {
 			"ground_pages_percent": 99
 		}
+	},
+	"rendering/terrain/virtual_texture/bake_group_size": {
+		"uncounted": "while walking: ground_bake_groups_total against ground_pages_baked_total, about a third"
 	},
 	"rendering/terrain/virtual_texture/steady_bake_budget": {
 		"uncounted": "TERRAIN_VT_STATS=1 while walking: bakes a frame, or ground_pages_baked_total over the frames"

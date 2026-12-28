@@ -311,7 +311,7 @@
   {
    "name": "rendering/pathtracing/bounce_ray_rate",
    "type": "float",
-   "default": "1.0",
+   "default": "0.5",
    "about": "The share of the path tracer's samples that light what their first bounce hits, from 0.125 to 1.0 in steps of 1/64.",
    "page": "lighting",
    "title": "Lighting"
@@ -867,6 +867,12 @@
    "title": "Physics (PhysX 5)"
   },
   {
+   "name": "rendering/pathtracing/simulated_gas_elision",
+   "type": "bool",
+   "default": "true",
+   "about": "If `true` and `rendering/pathtracing/scene_feature_elision` is on, the path tracer's shaders are built without the simulated smoke's code (its sparse blocks, temperature and glow) while no PhysXFlow3D has been traced for five minutes."
+  },
+  {
    "name": "rendering/pathtracing/sky_after_trace",
    "type": "bool",
    "default": "true",
@@ -923,7 +929,7 @@
   {
    "name": "rendering/pathtracing/medium_max_scatter_events",
    "type": "int",
-   "default": "-1",
+   "default": "1",
    "about": "The most times a path may scatter inside a scattering medium (water whose material sets `SCATTERING`) with the medium's own phase function.",
    "page": "water",
    "title": "Water"
@@ -1478,7 +1484,7 @@
     "rendering/pathtracing/bounce_ray_rate"
    ],
    "note": "",
-   "what": "a share of the pixels light what their bounce rays hit each frame, in turn, for denoisers that gather light over frames.",
+   "what": "with Ray Reconstruction, half of the pixels light what their bounce rays hit each frame, in turn.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -1640,6 +1646,19 @@
    ],
    "note": "",
    "what": "particle and billboard smoke casts soft sun shadows on the ground, walls and smoke behind it; Fourier keeps shading through a plume's depth.",
+   "page": "lighting",
+   "title": "Lighting",
+   "topic": ""
+  },
+  {
+   "name": "Smoke shadows from lamps",
+   "settings": [
+    "Light3D.smoke_shadow_enabled",
+    "rendering/lights_and_shadows/smoke_shadows/max_lamps",
+    "lamp_size"
+   ],
+   "note": "",
+   "what": "omni and spot lights cast soft shadows through particle smoke, and the smoke shades itself in their light.",
    "page": "lighting",
    "title": "Lighting",
    "topic": ""
@@ -2435,7 +2454,8 @@
     "next_coarser",
     "patch_pages",
     "always_pages",
-    "steady_bake_budget"
+    "steady_bake_budget",
+    "bake_group_size"
    ],
    "note": "",
    "what": "the ground material is baked into pages around the camera once and read back each frame, on Forward+ and Mobile, with the bake's pipelines compiled ahead so the first bake never holds up a frame. Ground whose pages are all held draws with a smaller shader; a page still missing shows the next coarser one meanwhile. The ground drawn round a character reads the pages too, wherever nothing has marked it. With `always_pages` no ground runs the full material: stones, prints, mud and water are drawn on top of the pages, for path tracing's camera rays too. A walking camera bakes a few pages a frame, those that show the longest first.",
@@ -5522,10 +5542,10 @@
     "physics/physx_3d/water/settled_uniforms"
    ],
    "note": "",
-   "what": "water settings that keep still are constants of the shader from the first frame on, on by default on phones; a scene without weather has no rain or gusts in it.",
+   "what": "water settings that keep still are constants of the shader from the first frame on, which also makes it shorter to compile, and a scene without weather has no rain or gusts in it. The first change of a setting shows after a short compile in the background.",
    "page": "water",
    "title": "Water",
-   "topic": ""
+   "topic": "Light in water"
   },
   {
    "name": "Water in VR",
@@ -5893,7 +5913,7 @@
     "breaking_slope"
    ],
    "note": "",
-   "what": "waves stepped with deep-water dispersion in Fourier space form the Kelvin pattern, a 19.5 degree wedge of transverse and diverging waves.",
+   "what": "waves stepped with deep-water dispersion in Fourier space form the Kelvin pattern, a 19.5 degree wedge of transverse and diverging waves. However many physics ticks a drawn frame covers, they take one GPU step.",
    "page": "water",
    "title": "Water",
    "topic": "Sea and lakes"
@@ -7734,7 +7754,7 @@
     "rendering/scaling_3d/dynamic_resolution"
    ],
    "note": "",
-   "what": "under FSR 1 or GSR 1, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers, also with MSAA, glow, FXAA, SMAA, depth of field, bounced light, VR and shaders that read the screen. A compositor effect says it can follow with `CompositorEffect.supports_dynamic_resolution`, and adaptive shading rates follow it too; a headset's own shading rates (`Viewport.VRS_XR`) hold it at full size.",
+   "what": "under FSR 1, GSR 1 or a temporal upscaler, the Mobile renderer moves its render size to the frame-rate target without reallocating its buffers, also with MSAA, glow, FXAA, SMAA, depth of field, bounced light, VR and shaders that read the screen. A compositor effect says it can follow with `CompositorEffect.supports_dynamic_resolution`, and adaptive shading rates follow it too; a headset's own shading rates (`Viewport.VRS_XR`) hold it at full size.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7747,6 +7767,18 @@
    ],
    "note": "",
    "what": "on Forward+, and on Mobile where an Android GPU supports shading rates, flat, low-contrast parts of the image are shaded at a coarser rate, and detailed parts and cut-out materials at the full rate.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "Temporal upscaling on Mobile",
+   "settings": [
+    "Viewport.SCALING_3D_MODE_GSR2",
+    "SCALING_3D_MODE_METALFX_TEMPORAL"
+   ],
+   "note": "",
+   "what": "GSR 2 on any GPU and MetalFX on Apple devices gather the detail of several frames, so fine shapes crawl less than under GSR 1 and FSR 1. Dynamic resolution works with both.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -7828,6 +7860,17 @@
    ],
    "note": "",
    "what": "playing through a project records the shaders it writes at run time, such as those of terrain, grass and skies, and the export bakes them, so players' devices don't compile them.",
+   "page": "quality-and-performance",
+   "title": "Quality and performance",
+   "topic": ""
+  },
+  {
+   "name": "iPhone shaders baked anywhere",
+   "settings": [
+    "shader_baker/enabled"
+   ],
+   "note": "",
+   "what": "Linux and Windows editors bake the shaders of iOS, macOS and visionOS exports too, as Metal source; a Mac with Xcode's Metal toolchain bakes Metal libraries.",
    "page": "quality-and-performance",
    "title": "Quality and performance",
    "topic": ""
@@ -8021,7 +8064,7 @@
     "physics/common/slow_frames_ticks_per_second"
    ],
    "note": "",
-   "what": "a slow frame no longer runs many steps to show the last one: the tick rate drops, and comes back once frames are fast. On by default on phones.",
+   "what": "a slow frame no longer runs many steps to show the last one. The tick rate drops, and comes back once frames are fast.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""
@@ -8034,6 +8077,17 @@
    ],
    "note": "",
    "what": "caps on every Flow grid, on by default on phones; cells grow until the gas fits.",
+   "page": "physics",
+   "title": "Physics (PhysX 5)",
+   "topic": ""
+  },
+  {
+   "name": "Gas at half resolution on phones",
+   "settings": [
+    "physics/physx_3d/flow/mobile_resolution_divisor"
+   ],
+   "note": "",
+   "what": "the Mobile renderer draws smoke and fire at half the resolution, only where they are, and keeps the edges of what stands in them.",
    "page": "physics",
    "title": "Physics (PhysX 5)",
    "topic": ""
@@ -8575,6 +8629,19 @@
    ],
    "note": "",
    "what": "a skinned mesh's animations are baked once, from a script or on import, and one MultiMesh plays them on hundreds of figures, each with its own clip, rate, offset and blend to a second clip; root motion walks them, figures are culled and change level of detail one by one, and far or hidden ones are posed only when it shows.",
+   "page": "characters",
+   "title": "Characters",
+   "topic": ""
+  },
+  {
+   "name": "Far crowd figures as cards",
+   "settings": [
+    "crowd_animation/impostor",
+    "MultiMesh.impostor",
+    "rendering/mesh_lod/lod_change/crowd_impostor_pixels"
+   ],
+   "note": "",
+   "what": "a figure smaller than this on screen draws as a flat card baked for each pose and view, with its clip still playing, lit by the scene and casting shadows. Path traced views keep the mesh.",
    "page": "characters",
    "title": "Characters",
    "topic": ""

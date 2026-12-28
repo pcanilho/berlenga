@@ -2097,6 +2097,8 @@ void BaseMaterial3D::_update_shader() {
 		rt.wetness_moving = features[FEATURE_WETNESS] && wetness_from_weather && !wetness_canopy && wetness_moving;
 		rt.wetness_standing_water = features[FEATURE_WETNESS] && wetness_from_weather && !wetness_canopy && wetness_standing_water;
 		rt.wetness_body = features[FEATURE_WETNESS] && wetness_body;
+		rt.albedo_from_vertex_color = flags[FLAG_ALBEDO_FROM_VERTEX_COLOR];
+		rt.vertex_color_srgb = flags[FLAG_SRGB_VERTEX_COLOR];
 		rt.glaze = glaze;
 		rt.snow = features[FEATURE_SNOW];
 		rt.snow_from_weather = snow_from_weather;

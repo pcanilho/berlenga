@@ -12,10 +12,12 @@ const CASES := ["shrink", "grow", "empty", "unset", "rebake", "reload", "duplica
 		"move", "colors", "overlay", "cutout", "world_vertex", "second_view", "held", "pingpong", "backward", "speed_change",
 		"swap_mesh", "omni", "spot", "far_time", "eight_weights", "cards", "cards_project", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho",
 		"cards_scaled", "cards_big_node", "cards_fewer", "cards_visible", "cards_move", "cards_off", "cards_back_on", "cards_reload",
-		"cards_override", "cards_few", "cards_faded"]
+		"cards_override", "cards_few", "cards_faded", "cards_appear", "cards_refused", "cards_lod_bias",
+		"cards_material", "cards_lamp_map", "cards_rebaked",
+		"between", "between_steps", "between_jump", "between_shown", "between_off", "between_bounds", "between_motion", "between_cards", "between_cards_steps"]
 const AGAINST_SKELETONS := ["held", "pingpong", "backward", "omni", "spot", "eight_weights"]
 # Far figures as cards (docs/ideas/crowd-impostors.md) against the mesh itself: not alike to the pixel, but as bright.
-const AGAINST_MESH := ["cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho", "cards_scaled", "cards_big_node"]
+const AGAINST_MESH := ["cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho", "cards_scaled", "cards_big_node", "cards_lamp_map"]
 const T := 0.4
 
 var trail_mesh: ArrayMesh
@@ -26,6 +28,7 @@ var world: Node3D
 var playing: MultiMesh # Its clock when its picture was taken is the skeletons' pose.
 var lamp_time := 0.0
 var crowd: MultiMesh # Of a case with cards.
+var early: Image # A case's own picture, taken before the usual frame.
 var cards_from := [-1.0, -1.0]
 var card_bake: BakedBoneAnimation
 
@@ -54,6 +57,7 @@ func _ready() -> void:
 			add_child(world)
 			players.clear()
 			crowd = null
+			early = null
 			await call("_case_" + c, reference)
 			await _frames(4)
 			await RenderingServer.frame_post_draw
@@ -61,7 +65,7 @@ func _ready() -> void:
 				lamp_time = playing.animation_time
 				playing = null
 			cards_from[1 if reference else 0] = crowd.get_impostor_distance() if crowd else -1.0
-			var img := get_viewport().get_texture().get_image()
+			var img := early if early else get_viewport().get_texture().get_image()
 			img.convert(Image.FORMAT_RGB8)
 			pictures.append(img)
 			if not out.is_empty():
@@ -71,9 +75,9 @@ func _ready() -> void:
 		var p := _psnr(pictures[0], pictures[1])
 		var ok := p >= (24.0 if c in AGAINST_MESH else (38.0 if c in AGAINST_SKELETONS else 45.0))
 		var more := ""
-		if c.begins_with("cards"):
+		if c.contains("cards"):
 			ok = ok and cards_from[0] > 0.0 and (cards_from[1] > 0.0) == (not c in AGAINST_MESH)
-			if c in ["cards_off", "cards_override", "cards_few"]: # Meshes, both of them.
+			if c in ["cards_off", "cards_override", "cards_few", "cards_refused"]: # Meshes, both of them.
 				ok = p >= 45.0 and cards_from[0] < 0.0 and cards_from[1] < 0.0
 			more = " cards_from=%.1f,%.1f" % [cards_from[0], cards_from[1]]
 			if c in AGAINST_MESH:
@@ -537,11 +541,89 @@ func _case_cards_tint(reference: bool) -> void:
 	for i in 144:
 		crowd.set_animated_instance_color(i, Color.from_hsv(i / 144.0, 0.8, 1.0))
 
+# Cards drawn by a shader of this project's (AnimatedImpostor.material).
+func _own_material(code: String) -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = Shader.new()
+	material.shader.code = "shader_type spatial;\nrender_mode cull_disabled;\n#include \"berlenga/crowd_card.gdshaderinc\"\n" + code
+	return material
+
+func _case_cards_material(reference: bool) -> void:
+	# One that adds nothing looks like the engine's own.
+	if not reference:
+		var b: BakedBoneAnimation = card_bake.duplicate()
+		b.impostor = card_bake.impostor.duplicate()
+		b.impostor.material = _own_material("void vertex() { CROWD_CARD_VERTEX; }\nvoid fragment() { CROWD_CARD_FRAGMENT; }")
+		_far_crowd(true, 144, card_mesh, b)
+	else:
+		_far_crowd(true)
+
+func _case_cards_lamp_map(reference: bool) -> void:
+	# Baked lamps read by world position, and a flash in each figure's custom data: the mesh's shader and the cards' alike.
+	var noise := Image.create_empty(16, 16, false, Image.FORMAT_RGBF)
+	for y in 16:
+		for x in 16:
+			noise.set_pixel(x, y, Color(0.3 + 1.5 * ((x / 4 + y / 4) % 2), 0.6, 1.4 - 0.08 * x))
+	var lamps := ImageTexture.create_from_image(noise)
+	const LIGHT := """
+uniform sampler2D lamps : filter_linear, repeat_enable;
+varying flat float v_flash;
+vec3 lamp(vec3 at, float flash) {
+	return texture(lamps, at.xz / 24.0).rgb * (0.4 + 0.3 * at.y) + vec3(flash, 0.0, 0.0);
+}
+"""
+	var mesh: ArrayMesh = card_mesh.duplicate()
+	var near := ShaderMaterial.new()
+	near.shader = Shader.new()
+	near.shader.code = "shader_type spatial;\nrender_mode particle_trails;\nuniform vec4 albedo : source_color;\n" + LIGHT + """
+void vertex() {
+	v_flash = INSTANCE_CUSTOM.z;
+}
+void fragment() {
+	ALBEDO = albedo.rgb;
+	EMISSION = albedo.rgb * lamp((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, v_flash);
+}
+"""
+	near.set_shader_parameter("albedo", Color(0.75, 0.55, 0.4))
+	near.set_shader_parameter("lamps", lamps)
+	mesh.surface_set_material(0, near)
+	var b: BakedBoneAnimation = bake.duplicate()
+	var cards := AnimatedImpostor.new()
+	cards.material = _own_material(LIGHT + """
+void vertex() {
+	v_flash = INSTANCE_CUSTOM.z;
+	CROWD_CARD_VERTEX;
+}
+void fragment() {
+	CROWD_CARD_FRAGMENT;
+	EMISSION = ALBEDO * lamp(CROWD_CARD_WORLD_POSITION, v_flash);
+}
+""")
+	cards.material.set_shader_parameter("lamps", lamps)
+	cards.bake(mesh, b)
+	b.impostor = cards
+	_far_crowd(not reference, 144, mesh, b)
+	for i in 144:
+		crowd.set_animated_instance_custom_data(i, Color(9.0, 9.0, 0.5 * (i % 3), 0.0))
+	get_node("Sun").visible = false
+	world.tree_exited.connect(func(): get_node("Sun").visible = true)
+
+func _case_cards_rebaked(reference: bool) -> void:
+	# The impostor of the baked animation baked again while its crowd is drawn.
+	var again: BakedBoneAnimation = card_bake.duplicate()
+	var cards := AnimatedImpostor.new()
+	cards.bake(card_mesh, again)
+	again.impostor = cards
+	_far_crowd(true, 144, card_mesh, again)
+	if not reference:
+		await _frames(3)
+		cards.bake(card_mesh, again)
+
 func _case_cards_ortho(reference: bool) -> void:
 	_far_crowd(not reference)
 	var cam := Camera3D.new()
 	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
-	cam.size = 16.0
+	cam.size = get_viewport().get_visible_rect().size.y / 12.0 # A figure 22 pixels tall, whatever the window.
 	cam.position = Vector3(0, 12, 6)
 	cam.rotation_degrees = Vector3(-30, 0, 0)
 	world.add_child(cam)
@@ -609,6 +691,40 @@ func _case_cards_override(reference: bool) -> void:
 func _case_cards_few(reference: bool) -> void:
 	_far_crowd(not reference, 40)
 
+func _case_cards_appear(reference: bool) -> void:
+	# The first frame of a crowd, against a later one. No sun: a first frame lacks shadows, of meshes too.
+	get_node("Sun").visible = false
+	world.tree_exited.connect(func(): get_node("Sun").visible = true)
+	var last := _far_crowd(true) # Their shaders: Compatibility draws nothing with one it still compiles.
+	await _frames(60)
+	last.queue_free()
+	await _frames(2)
+	_far_crowd(true)
+	if not reference:
+		await RenderingServer.frame_post_draw
+		early = get_viewport().get_texture().get_image()
+
+func _case_cards_refused(reference: bool) -> void:
+	# Poses of another animation, on cards that are gone a frame later: the figures stay meshes.
+	_far_crowd(false)
+	if not reference:
+		var cards := MultiMesh.new()
+		cards.transform_format = MultiMesh.TRANSFORM_3D
+		cards.instance_count = 144
+		Engine.print_error_messages = false # The refusal is the point here; tools/precheck.sh fails on any error line.
+		RenderingServer.multimesh_set_impostor(crowd.get_rid(), cards.get_rid(), PackedInt32Array([0, 1]), 32.0, 1.9, false)
+		await _frames(2)
+		Engine.print_error_messages = true
+
+func _case_cards_lod_bias(reference: bool) -> void:
+	# At a bias of 0 every figure is a card, and only that.
+	var mi := _far_crowd(true)
+	crowd.impostor_fade = false
+	if reference:
+		crowd.impostor_pixels = 10000.0
+	else:
+		mi.lod_bias = 0.0
+
 func _case_cards_faded(reference: bool) -> void:
 	# A crowd's own range still ends it: figure by figure, or on Compatibility all at once (here: not yet).
 	var mi := _far_crowd(true, 144)
@@ -621,3 +737,149 @@ func _case_cards_faded(reference: bool) -> void:
 		for i in 144:
 			if (mi.global_transform * crowd.get_animated_instance_transform(i)).origin.distance_to(at) > 18.0:
 				crowd.set_animated_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ZERO), Vector3()))
+
+# Placements between two steps, which the GPU blends, against the same worked out here.
+
+func _step_placement(i: int, step: float, grows := 0.25) -> Transform3D:
+	# A step: 0.4 m aside, 80 degrees around, a quarter larger. In between, each axis goes straight from one end to the
+	# other but for its length: the angle doesn't go evenly.
+	var whole := floorf(step)
+	var part := step - whole
+	var turn := deg_to_rad(80.0)
+	var from := (0.7 + grows * whole) * (1.0 - part)
+	var to := (0.7 + grows * (whole + 1.0)) * part
+	var angle := whole * turn + atan2(to * sin(turn), from + to * cos(turn))
+	var at := _placement(i)
+	return Transform3D(at.basis * Basis(Vector3.UP, angle) * Basis.from_scale(Vector3.ONE * (from + to)), at.origin + Vector3(0.4 * step - 0.4, 0, 0))
+
+func _place_all(m: MultiMesh, step: float) -> void:
+	var cells := grid
+	grid = roundi(sqrt(m.get_animated_instance_count()))
+	for i in m.get_animated_instance_count():
+		m.set_animated_instance_transform(i, _step_placement(i, step, 0.0 if m == crowd else 0.25)) # Cards begin by the largest.
+	grid = cells
+
+func _case_between(reference: bool) -> void:
+	var m := _crowd(9)
+	_show(m)
+	_place_all(m, 0.3 if reference else 0.0)
+	if not reference:
+		m.advance_animated_instances()
+		_place_all(m, 1.0)
+		m.animated_instances_fraction = 0.3
+
+# Two steps, eight frames each, up to 0.7 of the second: nothing is set from the script but the fraction in between.
+func _walk_steps(m: MultiMesh) -> void:
+	_place_all(m, 0.0)
+	for f in 14:
+		if f % 8 == 0:
+			m.advance_animated_instances()
+			_place_all(m, f / 8 + 1.0)
+		m.animated_instances_fraction = f % 8 / 8.0
+		await _frames(1)
+	m.animated_instances_fraction = 0.7
+
+func _case_between_steps(reference: bool) -> void:
+	var m := _crowd(9)
+	_show(m)
+	if reference:
+		_place_all(m, 1.7)
+	else:
+		await _walk_steps(m)
+
+func _case_between_jump(reference: bool) -> void:
+	# One is set down elsewhere, two are new.
+	var m := _crowd(7)
+	_show(m)
+	for i in 7:
+		m.set_animated_instance_transform(i, _step_placement(i, 0.0))
+	if not reference:
+		await _frames(3)
+	m.advance_animated_instances()
+	m.animated_instances_fraction = 0.4
+	_fill(m, 7, 9)
+	for i in 9:
+		m.set_animated_instance_transform(i, _step_placement(i, 1.0))
+	m.reset_animated_instance_interpolation(4)
+	if reference:
+		m.reset_animated_instances_interpolation()
+		for i in [0, 1, 2, 3, 5, 6]:
+			m.set_animated_instance_transform(i, _step_placement(i, 0.4))
+
+func _case_between_shown(reference: bool) -> void:
+	# Taken over from a live skeleton, and handed to one: neither slides or grows there.
+	var m := _crowd(9)
+	_show(m)
+	var none := Transform3D(Basis.from_scale(Vector3.ZERO), Vector3(3, 0, 1))
+	m.set_animated_instance_transform(3, none)
+	if not reference:
+		await _frames(3)
+		m.advance_animated_instances()
+		m.animated_instances_fraction = 0.2
+	m.set_animated_instance_transform(3, _placement(3))
+	m.set_animated_instance_transform(5, none)
+
+func _case_between_off(reference: bool) -> void:
+	var m := _crowd(9)
+	_show(m)
+	_place_all(m, 0.0)
+	if not reference:
+		m.advance_animated_instances()
+		_place_all(m, 1.0)
+		m.animated_instances_fraction = 0.3
+		await _frames(4)
+		m.reset_animated_instances_interpolation()
+	_place_all(m, 1.0)
+
+func _case_between_bounds(reference: bool) -> void:
+	# Both ends of the step are out of view.
+	var m := _crowd(9)
+	_show(m)
+	if not reference:
+		for i in 9:
+			m.set_animated_instance_transform(i, _placement(i).translated(Vector3(-40, 0, 0)))
+		m.advance_animated_instances()
+		for i in 9:
+			m.set_animated_instance_transform(i, _placement(i).translated(Vector3(40, 0, 0)))
+		m.animated_instances_fraction = 0.5
+
+func _case_between_motion(reference: bool) -> void:
+	# The motion vectors themselves (Forward+), against figures placed anew every frame.
+	var viewport := get_viewport()
+	if RenderingServer.get_current_rendering_method() == "forward_plus":
+		viewport.use_taa = true
+		viewport.debug_draw = Viewport.DEBUG_DRAW_MOTION_VECTORS
+		world.tree_exited.connect(func():
+			viewport.use_taa = false
+			viewport.debug_draw = Viewport.DEBUG_DRAW_DISABLED)
+	var m := _crowd(9)
+	_show(m)
+	_place_all(m, 0.0)
+	await _frames(16 - Engine.get_frames_drawn() % 16) # Alike in how TAA shakes the camera.
+	if not reference:
+		m.advance_animated_instances()
+		_place_all(m, 1.0)
+	for f in 9:
+		if reference:
+			_place_all(m, f * 0.1)
+		else:
+			m.animated_instances_fraction = f * 0.1
+		if f == 8:
+			await RenderingServer.frame_post_draw
+			early = viewport.get_texture().get_image()
+		await _frames(1)
+
+func _case_between_cards(reference: bool) -> void:
+	_far_crowd(true)
+	_place_all(crowd, 0.3 if reference else 0.0)
+	if not reference:
+		crowd.advance_animated_instances()
+		_place_all(crowd, 1.0)
+		crowd.animated_instances_fraction = 0.3
+
+func _case_between_cards_steps(reference: bool) -> void:
+	_far_crowd(true)
+	if reference:
+		_place_all(crowd, 1.7)
+	else:
+		await _walk_steps(crowd)

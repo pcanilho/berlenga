@@ -222,7 +222,7 @@ real ones.
 1. `radiance_cache_fine_levels` (3). A cell halves until the path's footprint covers half of it. After ORCA (Greenberg,
    SIGGRAPH 2026: the smallest voxel that holds light) and SHaRC's rule that a segment must be longer than its voxel.
    Training writes the cell that a reader with the same reach looks up.
-2. `radiance_cache_before_hit` (off until it has run on the 4090; needs shader execution reordering). The ray generation shader reads the cache from the
+2. `radiance_cache_before_hit` (off: no gain on the 4090, below; needs shader execution reordering). The ray generation shader reads the cache from the
    hit object, before the reorder. NVIDIA's reordering whitepaper calls it early termination. Key, tests and value are the
    hit shader's own: 2,440,843 of 2,440,843 hits in the meadow named the same cell, and a closed scene where 49% of the
    bounces took the short way matched to the last bit, with fog and without (cloud, the lookup driven from a ray query, since the software
@@ -240,7 +240,12 @@ rt_bounce_unlit, rt_bounce_short, rt_bounce_training. Rest: cells without enough
 `radiance_cache_before_material` off, procedural hits, mirror-like paths, training pixels at their first cells.
 
 **Expected.** Shaded first bounces fall from 38% to 23%. If the bounces' 14 ms went with that share alone, 5 ms; part of
-it is the bounce ray itself and the reorder, so 3 to 5 is the guess. No 4090 time yet.
+it is the bounce ray itself and the reorder, so 3 to 5 was the guess.
+
+**4090, 27 Dec** (meadow, 1920x1080 drawn, build 6a8d58ca4, trace in ms, two shots each in turn): 25 cm cells 12.5 and 13.0, smaller
+cells 12.3 and 12.7, smaller cells read before the hit 13.0 and 12.5; walking 13.4 with the old cells, 14.3 with both. The
+counters say it ran: 68% of the first bounces' hits ended before their shader, 0% inside it. So a hit that ends in the
+cache inside its shader was already cheap, and `radiance_cache_before_hit` stays off.
 
 **Not found.** A published radiance cache made for dense vegetation. Split Radiance Cascades reports leaves blurred
 together; AC Shadows and RE Requiem shorten what one hit costs instead.

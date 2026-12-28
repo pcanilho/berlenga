@@ -2537,7 +2537,8 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("multimesh_set_buffer_range", "multimesh", "first_instance", "buffer"), &RenderingServer::multimesh_set_buffer_range);
 	ClassDB::bind_method(D_METHOD("multimesh_set_shadow_thinning", "multimesh", "blade_width", "keep_min"), &RenderingServer::multimesh_set_shadow_thinning);
 	ClassDB::bind_method(D_METHOD("multimesh_set_baked_animation", "multimesh", "bone_count", "frames", "clips", "bounds"), &RenderingServer::multimesh_set_baked_animation);
-	ClassDB::bind_method(D_METHOD("multimesh_set_animated_instances", "multimesh", "instances"), &RenderingServer::multimesh_set_animated_instances);
+	ClassDB::bind_method(D_METHOD("multimesh_set_animated_instances", "multimesh", "instances", "previous_placements"), &RenderingServer::multimesh_set_animated_instances, DEFVAL(PackedFloat32Array()));
+	ClassDB::bind_method(D_METHOD("multimesh_set_animated_instances_fraction", "multimesh", "fraction"), &RenderingServer::multimesh_set_animated_instances_fraction);
 	ClassDB::bind_method(D_METHOD("multimesh_set_animation_time", "multimesh", "time"), &RenderingServer::multimesh_set_animation_time);
 	ClassDB::bind_method(D_METHOD("multimesh_get_animation_time", "multimesh"), &RenderingServer::multimesh_get_animation_time);
 	ClassDB::bind_method(D_METHOD("multimesh_set_animation_speed", "multimesh", "speed"), &RenderingServer::multimesh_set_animation_speed);
@@ -4080,6 +4081,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/gpu_driven/shadow_compute_raster", true);
 	GLOBAL_DEF_RST("rendering/gpu_driven/prepass_compute_raster", false);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_skip_cutout", true);
+	GLOBAL_DEF("rendering/forward_clustered/normals_after_depth", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_lod_threshold_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), 0.25);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_foliage_coverage_error", PROPERTY_HINT_RANGE, "0,256,0.5,suffix:px²"), 16.0);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state", true);
@@ -4121,9 +4123,11 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/pathtracing/shared_hit_lighting", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/hit_motion_once", true);
 	GLOBAL_DEF("rendering/pathtracing/blended_layer_elision", true);
+	GLOBAL_DEF("rendering/pathtracing/blended_layer_probe", true);
+	GLOBAL_DEF("rendering/pathtracing/simulated_gas_elision", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/custom_shader_texture_lod", false);
-	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/bounce_ray_rate", PROPERTY_HINT_RANGE, "0.125,1,0.015625"), 1.0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/bounce_ray_rate", PROPERTY_HINT_RANGE, "0.125,1,0.015625"), 0.5);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/emissive_light_pool", true);
 	GLOBAL_DEF("rendering/pathtracing/light_visibility_memory", true);
@@ -4151,10 +4155,12 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/hair", true);
 	GLOBAL_DEF("rendering/pathtracing/caustics", true);
 	GLOBAL_DEF("rendering/pathtracing/caustics_by_need", true);
+	GLOBAL_DEF("rendering/pathtracing/caustics_lookup_by_tile", false);
+	GLOBAL_DEF_RST("rendering/pathtracing/caustics_own_pass", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_probe_light_path", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_free_flight_first", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/reflection_motion_after_paths", false);
-	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/medium_max_scatter_events", PROPERTY_HINT_RANGE, "-1,16,1"), -1);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/medium_max_scatter_events", PROPERTY_HINT_RANGE, "-1,16,1"), 1);
 	GLOBAL_DEF("rendering/pathtracing/subsurface_scattering", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/subsurface_scattering_scale", PROPERTY_HINT_RANGE, "0.0001,1,0.0001,or_greater,suffix:m"), 0.01);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/caustics_area", PROPERTY_HINT_RANGE, "4,512,0.1,or_greater,suffix:m"), 16.0);
@@ -4298,7 +4304,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/dynamic_max_stale_frames", PROPERTY_HINT_RANGE, "1,600,1"), 30);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/dynamic_offscreen_size_weight", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.25);
 	GLOBAL_DEF("rendering/pathtracing/parallel_planning", true);
-	// Geometry streaming into a fixed memory pool (docs/ideas/geometry-streaming-pool.md): 0 = auto (video memory / 48,
+	// Geometry streaming into a fixed memory pool (docs/ideas/geometry-streaming-pool.md): 0 = auto (video memory / 24,
 	// 256 MB to 2 GB). Read when the pool is created.
 	GLOBAL_DEF_RST("rendering/streaming/geometry_streaming", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::STRING, "rendering/streaming/geometry_page_cache", PROPERTY_HINT_DIR), "user://geometry_pages");

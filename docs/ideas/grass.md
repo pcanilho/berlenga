@@ -710,6 +710,24 @@ Built:
   fade band, so the shadow pass and the path tracer see the same.
 - Cost: a few ALU per vertex; no new data.
 
+## The ground's tint, once a pixel (28 Dec)
+
+`grass_ground()` is laid over the stored ground for every pixel of a terrain with `grass_tint_enabled`. Its turf is noise:
+36 lattice noises of four hashes each for a pixel under grass, 29 now and 9 far off. What changed, in the order a pixel meets it:
+
+- `grass_ground_state()` reads the cover, its patches, the band and the tread once. The colour, the sheen
+  (`grass_ground_specular_at()`) and the shade (`grass_ground_ao_at()`) take it, where each read the maps again.
+- No turf is worked out where none shows: on bare ground, and between the patches of a thin sward.
+- The matted streaks and the thatch turn along the same directions, worked out once (`grass_streaks2()`).
+- Streaks finer than a pixel fade to their mean between one and two noise cells a pixel (frequency clamping, Norton, Rockwood
+  and Skolmoli 1982; the rock detail does the same). At 1080p and a 60 degree view the finest go from 14 m and all of them
+  from 60 m, 20 of the noises with them. The thatch is a threshold on the streaks, so its edges widen by what they lose
+  and it keeps its share of the ground.
+
+The first three leave every pixel as it was. The fade changes only pixels past 14 m, which aliased: 0.2/255 on average
+in the grass bench's dry meadow. `grass_ground(world_pos, albedo)` keeps every detail for shaders that do not know their
+pixel's width; `grass_ground_at()` takes it.
+
 ## Which way blades face (built 23 Dec)
 
 A terrain picture showed hard-edged light and dark patches with straight sides in short turf, in raster and path

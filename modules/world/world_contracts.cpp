@@ -1585,6 +1585,33 @@ float WorldContracts::climate_bare_share_at(const Vector3 &p_position) {
 	return 1.0f - (1.0f - dry) * (1.0f - cold);
 }
 
+bool WorldContracts::ground_can_be_bare(float p_top) {
+	if (!singleton) {
+		return true;
+	}
+	for (const WorldFrostSortedProvider *f : singleton->frost_sorted_providers) {
+		if (f->contract_frost_map_shown()) {
+			return true;
+		}
+	}
+	// The map's half floats round, so a little wetter and warmer than the shares' own limits is asked for.
+	for (const WorldClimateProvider *c : singleton->climate_providers) {
+		const float least = c->contract_precipitation_least();
+		if (least >= 0.0f && bare_share_for_precipitation(least * 0.99f) > 0.0f) {
+			return true;
+		}
+	}
+	WeatherSeason::Climate cl;
+	const WorldWeather *w = weather();
+	if (!w || !w->season_climate(cl)) {
+		return false;
+	}
+	if (cl.lapse_rate_july < 0.0f || bare_share_for_precipitation(cl.precipitation * 0.99f) > 0.0f) {
+		return true;
+	}
+	return bare_share_for_july(cl.temperature_july - cl.lapse_rate_july * (p_top - cl.reference_height) * 0.001f - 0.05f) > 0.0f;
+}
+
 float WorldContracts::climate_bare_cold_fraction_at(const Vector3 &p_position) {
 	WeatherSeason::Climate cl;
 	const WorldWeather *w = weather();
@@ -1830,18 +1857,28 @@ float wc_vn_hash(vec3 p) {
 	h ^= h >> 16u;
 	return float(h >> 8u) * (1.0 / 16777216.0);
 }
-// One copy of the hash in a kept loop: inlined at every call, its size is paid each time (docs/ideas/pt-code-size.md).
+// The eight corners hashed together, as tm_cl_noise: a fifth of the operations of a loop over them.
 float wc_vn(vec3 p) {
 	vec3 i = floor(p);
 	vec3 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
-	float r = 0.0;
-	[[dont_unroll]] for (int k = 0; k < 8; k++) {
-		vec3 o = vec3(ivec3(k, k >> 1, k >> 2) & ivec3(1));
-		vec3 w = mix(1.0 - f, f, o);
-		r += wc_vn_hash(i + o) * (w.x * w.y * w.z);
-	}
-	return r;
+	uvec3 q = uvec3(ivec3(i)) * uvec3(1597334677u, 3812015801u, 2741598763u);
+	uvec4 h = uvec4(q.x, q.x + 1597334677u, q.x, q.x + 1597334677u) ^ uvec4(q.yy, uvec2(q.y + 3812015801u));
+	uvec4 g = h ^ uvec4(q.z + 2741598763u);
+	h ^= uvec4(q.z);
+	h ^= h >> 16u;
+	g ^= g >> 16u;
+	h *= 0x7feb352du;
+	g *= 0x7feb352du;
+	h ^= h >> 15u;
+	g ^= g >> 15u;
+	h *= 0x846ca68bu;
+	g *= 0x846ca68bu;
+	h ^= h >> 16u;
+	g ^= g >> 16u;
+	vec4 v = mix(vec4(h >> 8u), vec4(g >> 8u), f.z);
+	vec2 e = mix(v.xy, v.zw, f.y);
+	return mix(e.x, e.y, f.x) * (1.0 / 16777216.0);
 }
 // The year's precipitation at p, mm: TerrainDataMap3D's climate map (g, m a year) where it reaches, else the weather's
 // season climate (x mm a year, w 1 when set); -1 with neither.

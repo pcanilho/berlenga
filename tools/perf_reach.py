@@ -49,6 +49,7 @@ SCENES = SENTINELS + ("meadow_mobile", "valley_mobile", "phone_test", "valley_fl
 # Where speed-ups live. A new group of settings belongs here.
 GROUPS = (
     "rendering/environment/sky/",
+    "rendering/forward_clustered/normals_after_depth",
     "rendering/forward_clustered/visibility_resolve",
     "rendering/gpu_driven/",
     "rendering/lights_and_shadows/",
@@ -64,7 +65,7 @@ GROUPS = (
 )
 # Read back from the card, or of what a software driver lacks: 0 in a cloud count (BERLENGA_SKIP_GPU). A ground tile
 # takes the pages' shader once its drawn pixels have reported (Landscape3D::_update_page_shader()).
-CARD_ONLY = {"rt_reordering", "rt_omm_built", "rt_radiance_cells_percent", "rt_radiance_ready_percent", "rt_tiny_culled", "ground_served_percent",
+CARD_ONLY = {"rt_reordering", "rt_omm_built", "rt_radiance_cells_percent", "rt_radiance_ready_percent", "rt_bounce_unlit_percent", "rt_tiny_culled", "ground_served_percent",
              "ground_draws_page", "ground_pages_percent", "cull_records_occluded", "cull_records_unmarked", "compute_shadow_ktris", "compute_camera_ktris", "rt_omm_two_state"}
 # 0 on a driver with one queue unless the run has RD_ASYNC_COMPUTE=force.
 ASYNC = {"async_groups", "sky_compute", "sky_specialized"}

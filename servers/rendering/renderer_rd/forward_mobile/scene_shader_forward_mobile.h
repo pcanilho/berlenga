@@ -174,7 +174,8 @@ public:
 				uint32_t instance_state_per : 3; // vec4s per record of the MultiMesh's instance state, written this frame; 0: none.
 				uint32_t record_fade : 1; // A culled MultiMesh whose records fade by a per-pixel discard (scene_forward_mobile.glsl, record_fade): shades at 1x1.
 				uint32_t assembly : 1; // A mesh part (draw_call.assembly).
-				uint32_t padding_3 : 10;
+				uint32_t bake_pass : 1; // render_material()'s bake pass (IN_BAKE_PASS), which needs none of the material's code for the view.
+				uint32_t padding_3 : 9;
 				uint32_t shade_once : 1; // One triangle that shades the varyings kept in textures (render_mode shade_once).
 			};
 		};
@@ -457,6 +458,7 @@ public:
 	void enable_sdf_shader_group();
 	void enable_depth_shader_group();
 	void enable_motion_shader_group();
+	void set_baked_precisions(bool p_fp32, bool p_fp16);
 	bool is_multiview_shader_group_enabled() const;
 	// The shader a render pass set is made for: under multiview its screen textures are arrays.
 	RID get_default_shader_rd(bool p_is_multiview = false);
