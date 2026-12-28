@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"name": "which"}]
+        include: [{"name": "cold-a", "env": ""}, {"name": "cold-b", "env": ""}, {"name": "cold-one-queue", "env": "MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE=0"}, {"name": "cold-callback", "env": "MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE=3"}]
     env:
       BUILD_RUN: "52338869631"
     steps:
@@ -37,16 +37,9 @@ jobs:
           path: dl
           run-id: ${{ env.BUILD_RUN }}
           github-token: ${{ github.token }}
-      - name: Older editor
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: macos
-          path: old
-          run-id: "52190405065"
-          github-token: ${{ github.token }}
       - name: Check
         run: |
-          .github/mac-check/hosted_which.sh dl old out
+          .github/mac-check/hosted_cold.sh dl out ${{ matrix.env }}
       - name: Upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
