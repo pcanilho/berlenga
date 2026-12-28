@@ -450,7 +450,6 @@ jobs:
     permissions:
       contents: read
     needs: check
-    if: false
     name: linux (${{ matrix.arch }}${{ matrix.precision == 'double' && ', double' || '' }})
     strategy:
       fail-fast: false
