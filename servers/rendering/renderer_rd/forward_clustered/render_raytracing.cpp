@@ -4444,6 +4444,9 @@ enum RTLeafCount : uint32_t {
 	RT_LEAF_COUNT_SKY_RAYS_CAMERA,
 	RT_LEAF_COUNT_SKY_SHARE_OUT,
 	RT_LEAF_COUNT_SKY_NEED_OUT,
+	RT_LEAF_COUNT_LAYER_SEGMENTS,
+	RT_LEAF_COUNT_LAYER_LEFT_OUT,
+	RT_LEAF_COUNT_LAYER_EMPTY,
 	RT_LEAF_COUNT_MAX,
 };
 
@@ -4466,6 +4469,10 @@ void RenderRaytracing::_on_leaf_count_read(const PackedByteArray &p_data) {
 			c[RT_LEAF_COUNT_SKY_RAYS], c[RT_LEAF_COUNT_SCATTER_GAS], c[RT_LEAF_COUNT_SCATTER_HAZE], c[RT_LEAF_COUNT_SCATTER_WATER], c[RT_LEAF_COUNT_WATER_PROBES]));
 	print_line(vformat("RT_SKY_RAY_COUNT rays to the sky from surfaces %d, %d of them from the camera's hits; left out by share %d (sky_ray_by_share), sky left to the bounce %d (sky_light_sampling_by_need)",
 			c[RT_LEAF_COUNT_SKY_RAYS], c[RT_LEAF_COUNT_SKY_RAYS_CAMERA], c[RT_LEAF_COUNT_SKY_SHARE_OUT], c[RT_LEAF_COUNT_SKY_NEED_OUT]));
+	if (c[RT_LEAF_COUNT_LAYER_SEGMENTS] > 0) {
+		print_line(vformat("RT_LAYER_COUNT path segments that look for blended surfaces %d; walks left out as a query found none %d (%.1f%%, blended_layer_probe), walks that found none %d",
+				c[RT_LEAF_COUNT_LAYER_SEGMENTS], c[RT_LEAF_COUNT_LAYER_LEFT_OUT], 100.0 * c[RT_LEAF_COUNT_LAYER_LEFT_OUT] / double(c[RT_LEAF_COUNT_LAYER_SEGMENTS]), c[RT_LEAF_COUNT_LAYER_EMPTY]));
+	}
 	const uint32_t haze_rays = c[RT_LEAF_COUNT_HAZE_RAYS] + c[RT_LEAF_COUNT_HAZE_LEFT_OUT];
 	if (haze_rays > 0) {
 		print_line(vformat("RT_HAZE_RAY_COUNT light rays of the haze sent %d, left out %d (%.1f%%)", c[RT_LEAF_COUNT_HAZE_RAYS], c[RT_LEAF_COUNT_HAZE_LEFT_OUT],
@@ -4563,6 +4570,10 @@ void RenderRaytracing::_count_leaf_materials(const RTViewportState *p_state) {
 	uint32_t known = 0;
 	for (uint32_t m = 0; m < seen.size(); m++) {
 		const uint32_t flags = seen[m].flags;
+		if (list && seen[m].rows > 0 && (flags & (RT_MAT_FLAG_TRANSPARENT | RT_MAT_FLAG_INSTANCE_FADE))) {
+			const String *name = names.getptr(m);
+			print_line(vformat("RT_BLENDED_MATERIAL %d: %d geometry rows%s; %s", m, seen[m].rows, flags & RT_MAT_FLAG_TRANSPARENT ? "" : ", by its fade only", name ? *name : String("?")));
+		}
 		if (seen[m].rows == 0 || (flags & (RT_MAT_FLAG_BACKLIT | RT_MAT_FLAG_CUSTOM_TRANSMITTANCE)) == 0) {
 			continue;
 		}
@@ -21139,7 +21150,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT] = (float)GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers_indirect");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_MAX_BOUNCE] = (float)GLOBAL_GET_CACHED(int, "rendering/pathtracing/transparency_max_bounce");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSMISSION_BOUNCES] = (float)GLOBAL_GET_CACHED(int, "rendering/pathtracing/transmission_bounces");
-		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENT_COUNT] = (float)p_state->transparent_instance_count;
+		// The half says that an inline query looks before the walk through the layers does (rt_layer_on_segment()).
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENT_COUNT] = p_state->transparent_instance_count == 0 ? 0.0f : MIN(p_state->transparent_instance_count, 1u << 20) + (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/blended_layer_probe") ? 0.5f : 0.0f);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_RANGE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_range");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_FADE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_fade");
 		// 2: drawn after the trace, misses leave it out (docs/ideas/pt-sky-after-trace.md).

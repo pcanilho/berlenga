@@ -36,6 +36,9 @@
 #define RT_LEAF_COUNT_SKY_RAYS_CAMERA 30u // Rays to the sky from the camera's hits.
 #define RT_LEAF_COUNT_SKY_SHARE_OUT 31u // Rays to the sky not traced (sky_ray_by_share).
 #define RT_LEAF_COUNT_SKY_NEED_OUT 32u // Hits that left the sky to their bounce (sky_light_sampling_by_need).
+#define RT_LEAF_COUNT_LAYER_SEGMENTS 33u // Path segments that look for blended surfaces.
+#define RT_LEAF_COUNT_LAYER_LEFT_OUT 34u // Those whose walk was left out, as a query found none (blended_layer_probe).
+#define RT_LEAF_COUNT_LAYER_EMPTY 35u // Walks that ran and found none.
 
 #ifdef RT_LEAF_COUNT
 layout(set = 0, binding = 62, std430) buffer restrict RTCoverage {

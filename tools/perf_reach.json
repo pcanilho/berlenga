@@ -475,6 +475,9 @@
 	"rendering/pathtracing/blended_layer_elision": {
 		"uncounted": "on while rt_blended_instances is 0; the variant's flags (PT_DISPATCH, bit 14) say what was traced"
 	},
+	"rendering/pathtracing/blended_layer_probe": {
+		"uncounted": "decided per path step in the shader: BERLENGA_PT_LEAF_COUNT prints RT_LAYER_COUNT"
+	},
 	"rendering/pathtracing/bone_part_merge": {
 		"uncounted": "BERLENGA_BONE_PARTS_STATS"
 	},
