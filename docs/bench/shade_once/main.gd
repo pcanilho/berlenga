@@ -55,6 +55,7 @@ void fragment() {
 
 var failed := 0
 var shots := ""
+var settle := 4 # Frames before a picture.
 
 
 func check(p_what: String, p_ok: bool) -> void:
@@ -81,7 +82,7 @@ func sheet(p_code: String, p_y: float) -> MeshInstance3D:
 
 func picture(p_on: bool, p_name: String) -> Image:
 	ProjectSettings.set_setting(SETTING, p_on)
-	for i in 4:
+	for i in settle:
 		await RenderingServer.frame_post_draw
 	var image := get_viewport().get_texture().get_image()
 	image.convert(Image.FORMAT_RGB8)
@@ -114,7 +115,8 @@ func difference(p_a: Image, p_b: Image) -> Vector2:
 	return Vector2(float(sum) / a.size(), float(far) * 3.0 / a.size())
 
 
-func same(p_name: String, p_drawn: Vector2i) -> void:
+# p_noise: how far two pictures of the same setting are apart.
+func same(p_name: String, p_drawn: Vector2i, p_noise := 0.0) -> void:
 	var off: Image = await picture(false, p_name)
 	var none: Vector2i = await counters()
 	check("%s, off: %d ask, %d shaded once" % [p_name, none.x, none.y], none == Vector2i(p_drawn.x, 0))
@@ -122,7 +124,7 @@ func same(p_name: String, p_drawn: Vector2i) -> void:
 	var some: Vector2i = await counters()
 	check("%s, on: %d ask, %d shaded once" % [p_name, some.x, some.y], some == p_drawn)
 	var d := difference(off, on)
-	check("%s, same picture: mean %.3f, %.3f %% of pixels differ" % [p_name, d.x, d.y * 100.0], d.x < 0.1 and d.y < 0.002)
+	check("%s, same picture: mean %.3f, %.3f %% of pixels differ" % [p_name, d.x, d.y * 100.0], d.x < 0.1 + p_noise and d.y < 0.002)
 
 
 func _ready() -> void:
@@ -171,6 +173,20 @@ func _ready() -> void:
 
 	view.scaling_3d_scale = 0.5
 	await same("half size", Vector2i(1, 1))
+
+	# The picture moves by part of a pixel every frame: with counters()'s 3, both pictures come after the same offsets.
+	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_GSR2
+	settle = 93
+	var upscales: int = RenderingServer.get_perf_feature_counters()["temporal_upscales"]
+	var first: Image = await picture(false, "temporal upscaling, first")
+	await counters()
+	var noise := difference(first, await picture(false, "temporal upscaling, second")).x
+	await counters()
+	check("temporal upscaling, two pictures of the same: mean %.3f" % noise, noise < 0.5)
+	await same("temporal upscaling", Vector2i(1, 1), noise)
+	check("temporal upscaling ran", RenderingServer.get_perf_feature_counters()["temporal_upscales"] > upscales)
+	settle = 4
+	view.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	view.scaling_3d_scale = 1.0
 
 	# One a view: the second sheet draws as usual.
