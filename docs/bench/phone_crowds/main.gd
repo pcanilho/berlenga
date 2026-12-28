@@ -52,6 +52,9 @@ func _ready() -> void:
 	sun.directional_shadow_max_distance = 300.0
 	# Tall screens draw many pixels: about 720 lines, as a game on such a phone would.
 	get_viewport().scaling_3d_scale = clampf(720.0 / minf(get_window().size.x, get_window().size.y), 0.25, 1.0)
+	# After the ship demo in one app: not its upscaling, edges or shading rates.
+	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 	cam.fov = 30.0
 	cam.far = 1000.0
 	var ground := MeshInstance3D.new()
