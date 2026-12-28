@@ -726,6 +726,7 @@ private:
 		PackedInt32Array indices;
 	} breaker_scratch;
 	Ref<ImageTexture> shore_wave_tex_c;
+	Ref<ImageTexture> still_depth_texture; // Compatibility only: see _push_still_depth()
 	// Plunging lips (docs/ideas/water.md "Step 5e", after Thurey et al. 2007):
 	// a closed sheet swept along each breaking crest, rebuilt every tick from
 	// the shore waves' phase field, drawn with the water material (its vertex
@@ -1347,6 +1348,7 @@ private:
 	// Footprint triangles of surface_mesh in node-local XZ (degenerates dropped).
 	Vector<Vector2> _collect_footprint() const;
 	void _configure_solver();
+	void _push_still_depth();
 	void _reinit_spectrum();
 	void _set_spreading();
 	// Casts the seabed rays; fills cell_depth.

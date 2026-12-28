@@ -5137,3 +5137,29 @@ spills 416 bytes of them; load and store, 314 cycles, is the bound. No one funct
 water, holds 118. All arithmetic of the sea in 16 bits, too coarse for positions and so only a bound on what it could give: 256
 cycles, and nothing on the Adreno 830. The shadow steps' points as one line in view space: 302. The surface's own depth from
 `gl_FragCoord`: 292, and no fewer instructions on the Adreno. What is left there is fewer pixels or fewer features.
+
+## The sea in the Compatibility renderer (27 Dec)
+
+Compatibility has no compute shaders, so the solver never runs there: no wind waves, ripples, wakes, solver foam, swash,
+caustics or live flow. The sea's shader still declared their textures, about fifty with the rest, and OpenGL links no program that
+reads more than its limit in one stage: 32 in Mesa, and 16 is all that OpenGL ES 3 promises (`GL_MAX_TEXTURE_IMAGE_UNITS`).
+The sea was not drawn at all.
+
+- `WATER_NO_SOLVER`, set there, leaves the solver's textures out, and the wind's maps that only roughen its detail waves.
+  What reads them gets the value the empty ones held; the ripples' level is the still water's. Features declare their own
+  textures only when compiled in.
+- What the CPU makes stays: shore waves, contact foam, the baked current, the fine ground at the shore, the clip capsules, the
+  sky and the foam's noise. The still depth and the chop's fade, which came from the solver, are one half-float texture
+  made by the node (`_push_still_depth()`); an unbound one read as one metre of water everywhere.
+- The contact foam, the re-measured floor and the tide are kept up there too (`_update()` used to end where there is no solver).
+- Things float: until the first wave heights were read back, `sample_height()` divided by the size of a tile that did not exist yet and gave
+  NaN. Without a solver that never ended, and the ship sank. The height is now the still level, the tide and the shore waves.
+- 5 textures with no feature on, 9 with shore waves and contact foam, 12 with everything. Beside them the renderer binds
+  the screen, its depth, the sky, the sun's shadow and the rain's map: 17 with every feature on at once, one over the promise,
+  so a device that has only 16 needs one feature off.
+- `Config::get_material_texture_unit()`: the renderer takes the last 11 units of the 16 and a material counted up from the
+  first, so a sixth texture could meet the renderer's own. Such textures now go to the units past the fragment stage's.
+
+Checked: `compatibility_test.gd` (every kind links, with and without its features), and the ship demo's harbour on Mesa: the sea is there,
+the ship floats, the foam lies along the quays with contact foam switched on, and
+the picture with units laid out as on a device with 16 is the same. `tide_test.gd` passes there. Not run on a phone.
