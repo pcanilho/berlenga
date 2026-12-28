@@ -77,6 +77,12 @@ private:
 	TypedArray<PackedByteArray> tint_packed;
 
 	mutable Ref<ArrayMesh> card_mesh;
+	mutable Ref<ShaderMaterial> card_material; // Its own.
+	mutable HashMap<StringName, Variant> card_parameters;
+	Ref<ShaderMaterial> material; // The project's.
+	void _material_changed();
+	bool _give_parameters(bool p_give) const; // To the project's material. False: it can't draw the cards.
+	void _update_card_material() const;
 
 	struct Surface {
 		PackedVector3Array vertices;
@@ -102,7 +108,7 @@ private:
 	};
 	struct Bake;
 
-	static String _read_material(const Ref<Material> &p_material, Surface &r_surface);
+	static String _read_material(const Ref<Material> &p_material, bool p_look_supplied, Surface &r_surface);
 	void _bake_pose(uint32_t p_pose, Bake *p_bake);
 	static int64_t _mesh_key(const Ref<Mesh> &p_mesh);
 	void _clear();
@@ -114,10 +120,15 @@ protected:
 	static void _bind_methods();
 
 public:
-	Error bake(const Ref<Mesh> &p_mesh, const Ref<BakedBoneAnimation> &p_animation, const PackedStringArray &p_clips = PackedStringArray());
+	~AnimatedImpostor();
+	Error bake(const Ref<Mesh> &p_mesh, const Ref<BakedBoneAnimation> &p_animation, const PackedStringArray &p_clips = PackedStringArray(), const TypedArray<BaseMaterial3D> &p_materials = TypedArray<BaseMaterial3D>());
 	bool is_baked() const { return !clip_poses.is_empty(); }
 	// Whether it shows this mesh: a skeleton's animation may move several.
 	bool is_made_for(const Ref<Mesh> &p_mesh) const;
+
+	// Draws the cards in place of the built-in material. Its shader includes "berlenga/crowd_card.gdshaderinc".
+	void set_material(const Ref<ShaderMaterial> &p_material);
+	Ref<ShaderMaterial> get_material() const { return material; }
 
 	void set_views(int p_views);
 	int get_views() const { return views; }

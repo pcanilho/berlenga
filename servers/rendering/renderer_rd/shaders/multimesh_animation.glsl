@@ -141,7 +141,7 @@ void main() {
 	for (uint i = 0u; i < 4u; i++) {
 		records.data[ro + i] = instances.data[io + i];
 	}
-	records.data[ro + 4u] = vec4(float(pose), 1.0, 0.0, 0.0);
+	records.data[ro + 4u] = vec4(float(pose), 1.0, instances.data[io + 4u].zw); // The rest stays the figure's own.
 }
 #else
 void main() {
