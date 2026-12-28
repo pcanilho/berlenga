@@ -318,8 +318,6 @@ private:
 	NS::SharedPtr<MTL::CommandBuffer> commandBuffer;
 	bool state_begin = false;
 
-	MTL::CommandBuffer *command_buffer();
-
 	void _end_compute_dispatch();
 	void _end_blit();
 	MTL::BlitCommandEncoder *_ensure_blit_encoder();
@@ -515,6 +513,9 @@ public:
 		}
 	} blit;
 
+	/// Makes the command buffer if nothing was encoded yet: for whoever encodes into it.
+	MTL::CommandBuffer *command_buffer();
+	/// Null if nothing was encoded yet.
 	_FORCE_INLINE_ MTL::CommandBuffer *get_command_buffer() const {
 		return commandBuffer.get();
 	}

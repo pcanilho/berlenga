@@ -119,5 +119,7 @@ the motion vectors and the upscaler apart.
   the framework. The Xcode project names it now, as a weak link: iOS 14 and 15 don't have it.
 - MetalFX encodes its passes itself, out of reach of the driver's timestamps. While timestamps are taken, a copy of one pixel
   of its output follows, and the time that ends is MetalFX's.
+- With `GODOT_MTL_FORCE_BARRIERS=1` (off by default) the scaler itself waits for nothing before it reads: it takes a fence,
+  which the driver doesn't give it.
 
 Open: the picture and the times of MetalFX on an iPhone, the heavy scene, and GPU times on Android phones.
