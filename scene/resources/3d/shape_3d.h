@@ -75,6 +75,9 @@ public:
 	Ref<ArrayMesh> get_debug_mesh();
 
 	Vector<Vector3> get_debug_mesh_lines();
+	// The bounds of the lines the shape is drawn with, worked out on the CPU: get_debug_mesh() makes a mesh, and with
+	// debug_fill reads one back from the graphics card, which waits for the frames it is still drawing.
+	AABB get_debug_bounds();
 
 	Ref<ArrayMesh> get_debug_arraymesh_faces(const Color &p_modulate);
 	/// Returns the radius of a sphere that fully enclose this shape

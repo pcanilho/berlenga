@@ -362,8 +362,8 @@ func _age_list() -> void:
 	if reuse:
 		for v in list.variants.duplicate(true):
 			var with_mud := PackedStringArray(v.features)
-			assert(with_mud.has("no_mud"))
-			with_mud.remove_at(with_mud.find("no_mud"))
+			assert(with_mud.has("no_moving_wet"))
+			with_mud.remove_at(with_mud.find("no_moving_wet"))
 			list.variants.append({"features": with_mud, "samples": 1, "bounces": v.bounces, "frames": 1000})
 	for v in list.variants:
 		var features := PackedStringArray(v.features)

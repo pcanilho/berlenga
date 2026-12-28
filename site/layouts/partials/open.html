@@ -1,0 +1,15 @@
+{{- /* The opening of an area, technology or release page: a name across slanted
+     pictures. Args: page, up {t,u}, shots (list of {img, video, x, alt}),
+     split (the words on a dark panel beside one picture), btns (HTML) */ -}}
+<header class="op{{ if .split }} op-split{{ end }}">
+  <div class="op-cut" data-n="{{ len .shots }}">
+    {{ if .split }}<div class="op-p op-dark"></div>{{ end }}
+    {{ range .shots }}<div class="op-p"><div class="op-m" style="--x:{{ .x | default 50 }}%">{{ if .video }}<video data-lap muted loop playsinline preload="none" poster="{{ printf "media/%s" (or .poster .img) | relURL }}" aria-label="{{ .alt }}"><source src="{{ printf "media/%s" .video | relURL }}" type="video/mp4"></video>{{ else }}{{ partial "pic.html" (dict "src" (printf "media/%s" .img) "alt" .alt "sizes" "(max-width: 860px) 100vw, 60vw" "eager" true) }}{{ end }}</div></div>{{ end }}
+  </div>
+  <div class="op-t">
+    {{ with .up }}<p class="eyebrow"><a href="{{ .u | relURL }}">{{ .t }}</a></p>{{ end }}
+    <h1>{{ .page.Title }}</h1>
+    <p class="op-lead">{{ .page.Params.lead }}</p>
+    {{ with .btns }}{{ . }}{{ end }}
+  </div>
+</header>

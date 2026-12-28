@@ -25,6 +25,7 @@
 #include "core/object/object.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "modules/water/water_foam_shared.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/shader.h"
 
@@ -447,6 +448,32 @@ vec3 water_lamp_bed(vec3 p_bed, float p_level, vec3 p_st, vec3 p_amb) {
 // p_exposure (here and in the screen reflections): the fragment's EXPOSURE. The screen holds the scene already
 // scaled by the camera's exposure, and EMISSION is scaled by it again: re-emitted as it was, the bed and the mirrored
 // banks were scaled twice, 136,000 times too bright under a night's exposure (pure white rivers).
+// The light a thin sheet of water (a breaking lip) sends back over p_len metres, in the same medium and light as
+// water_clear_through_ex() at the surface: what is scattered once, and in turbid water the diffuse light. r_through: the
+// share of what lies behind that it lets through.
+vec3 water_sheet_light(vec3 p_ab, vec3 p_sc, float p_g, vec3 p_v, vec3 p_sun_dir, vec3 p_sun_irr, vec3 p_sky, float p_len, out float r_through) {
+	vec3 aa = max(p_ab, vec3(0.0));
+	vec3 sc = max(p_sc, vec3(0.0));
+	vec3 st = aa + sc;
+	vec3 gone = 1.0 - exp(-st * p_len);
+	float g2 = p_g * p_g;
+	float hg = (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * p_g * dot(p_sun_dir, -p_v), 1e-4), 1.5));
+	vec3 light = sc / max(st, vec3(1e-6)) * gone * (p_sun_irr * hg + p_sky * 0.5);
+	vec3 bb = sc * (1.0 - p_g);
+	float turbid = smoothstep(0.1, 1.0, max(bb.r, max(bb.g, bb.b)));
+	if (turbid > 0.0) {
+		vec3 wp = bb / max(aa + bb, vec3(1e-6));
+		vec3 gam = sqrt(max(1.0 - wp, vec3(0.0)));
+		float wpm = max(max(wp.r, max(wp.g, wp.b)), 1e-4);
+		vec3 rd = (1.0 - gam) / (1.0 + gam) * pow(wp / wpm, vec3(0.2)) * 0.8;
+		vec3 held = 1.0 - exp(-2.0 * sqrt(3.0 * aa * (aa + bb)) * p_len);
+		light = mix(light, rd * (p_sun_irr * max(-p_sun_dir.y, 0.05) + p_sky * PI) / PI * held, turbid);
+		gone = mix(gone, held, turbid);
+	}
+	r_through = 1.0 - dot(gone, vec3(1.0 / 3.0));
+	return light;
+}
+
 vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec3 v, vec3 n, vec2 uv, float z_bed,
 		vec3 p_ab, vec3 p_sc, float p_g, vec3 p_sun_dir, vec3 p_sun_irr, vec3 p_sky, float p_jitter, mat4 proj,
 		mat4 view, mat4 inv_proj, mat4 inv_view, bool p_march, out vec3 r_seen, out vec3 r_bed, out float r_sun_share,
@@ -640,27 +667,27 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 	// Scattered along the path (closed form, as the underwater pass): depth grows as -t.y per metre.
 	vec3 a = st / mu;
 	vec3 ka = st - a * t.y;
-	// The sun's share marched in steps over the near water (shadows in the water: a cliff's or a cloud's shadow
-	// darkens the water body, not only its surface), each step lit as far as the light reached where its
-	// refracted ray entered the water (sun_visibility there), integrated in closed form within the step and
-	// jittered per pixel; past the march the last step's light carries on (as the underwater pass, #287).
-	const int STEPS = 12;
-	float reach = min(len, 4.0 / max(dot(st, vec3(1.0 / 3.0)), 1e-3));
-	float dt = reach / float(STEPS);
+	// The sun's share in steps along the whole path (shadows in the water: a cliff's or a cloud's shadow darkens the
+	// water body, not only its surface), each lit as far as the light reached where its refracted ray entered the
+	// water (sun_visibility there), integrated in closed form within the step and jittered per pixel. The steps end
+	// where equal shares of the light have been scattered (distance sampling by transmittance, Kulla and Fajardo
+	// 2012), so none counts for more than its share; unshadowed, any number of steps gives the same light.
+	const int STEPS = 4;
+	float far = min(len, 1e4);
+	float k_mean = max(dot(ka, vec3(1.0 / 3.0)), 1e-3);
+	float spent = (1.0 - exp(-k_mean * far)) / float(STEPS);
+	float s0 = 0.0;
+	vec3 e0 = vec3(1.0);
 	vec3 seg_sun = vec3(0.0);
 	vec3 vis = vec3(1.0);
 	for (int i = 0; i < STEPS; i++) {
-		float s0 = float(i) * dt;
-		float sj = s0 + p_jitter * dt;
-		float z = max(-t.y * sj, 0.0);
-		vis = sun_visibility(p_s + t * sj - p_sun_dir * (z / mu));
-		vec3 seg = mix(vec3(dt), (1.0 - exp(-ka * dt)) / ka, step(vec3(1e-4), abs(ka * dt)));
-		seg_sun += vis * exp(-ka * s0) * seg;
-	}
-	if (len > reach) {
-		float rest = min(len - reach, 1e4);
-		vec3 seg = mix(vec3(rest), (1.0 - exp(-ka * rest)) / ka, step(vec3(1e-4), abs(ka * rest)));
-		seg_sun += vis * exp(-ka * reach) * seg;
+		float sj = min(-log(1.0 - spent * (float(i) + p_jitter)) / k_mean, far);
+		float s1 = i + 1 < STEPS ? min(-log(1.0 - spent * float(i + 1)) / k_mean, far) : far;
+		vis = sun_visibility(p_s + t * sj - p_sun_dir * (max(-t.y * sj, 0.0) / mu));
+		vec3 e1 = exp(-ka * s1);
+		seg_sun += vis * mix(vec3(s1 - s0), (e0 - e1) / max(ka, vec3(1e-9)), step(vec3(1e-4), ka * (s1 - s0)));
+		s0 = s1;
+		e0 = e1;
 	}
 	vec3 kb = st - st * 1.2 * t.y;
 	vec3 seg_sky = mix(vec3(len), (1.0 - exp(-kb * len)) / kb, step(vec3(1e-4), abs(kb * len)));
@@ -714,9 +741,10 @@ vec3 water_clear_through_ex(sampler2D p_screen, sampler2D p_depth, vec3 p_s, vec
 }
 
 // The mirror ray from view-space point p_vtx (normal p_n) marched over the screen's depth (screen_reflections):
-// steps growing with the square of their index (fine near the water, where contact matters), jittered per
-// pixel, a hit where the ray passes behind the depth by less than a thickness growing with distance, then five
-// halvings between the last two steps. Its Fresnel share (exact, air into water) blended over p_refl as
+// steps even across the screen up to its edge (perspective-correct, McGuire and Mara 2014: near water is walked in
+// centimetres and far water in metres, out to the hills behind it), jittered per pixel, a hit where the ray passes
+// behind the depth by less than a thickness growing with distance, then six halvings between the last two steps.
+// Its Fresnel share (exact, air into water) blended over p_refl as
 // water_raster_reflect() does (written for blend_mix); a miss or the screen's edge fades to the dark around.
 // The march alone: whether mirror ray r from p_vtx (view space) meets the screen's depth, the colour there and how
 // much of it to trust (faded at the screen's edge and at the march's range, p_max_d metres).
@@ -733,29 +761,54 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 	// refined point lies on the surface; one that passes behind a foreground edge refines onto the edge's depth
 	// jump, and the ray passes behind it (McGuire and Mara 2014: hits from a crossing, not a sample, then refined).
 	// Nearer than this is in front of the whole ray (one turning back toward the eye can meet anything).
+	// The projection is linear along the ray, so its clip position is worked out once and stepped, and a depth's view z
+	// needs only the inverse's z and w rows, where x and y have no part (perspective, off-centre or orthogonal).
+	vec4 c0 = proj * vec4(p_vtx, 1.0);
+	vec4 cr = proj * vec4(r, 0.0);
+	vec4 to_z = vec4(inv_proj[2].zw, inv_proj[3].zw);
+	// Where the march ends: at its range, or short of the eye's plane for a ray that turns back. Its steps start 3 cm off the
+	// water and stop just inside the screen's edge, so the last one is never thrown away as outside. The clip w does the
+	// perspective: it is the same all along the ray for an orthogonal camera, whose steps are then even in metres.
+	float t_way = max((r.z > 0.0 ? min(MAX_D, max(-0.051 - p_vtx.z, 0.0) / r.z) : MAX_D) - 0.03, 0.0);
+	vec4 c_start = c0 + cr * 0.03;
+	vec4 c_end = c_start + cr * t_way;
+	vec2 s_start = c_start.xy / max(c_start.w, 1e-4);
+	vec2 s_way = c_end.xy / max(c_end.w, 1e-4) - s_start;
+	vec2 s_side = vec2(s_way.x < 0.0 ? -1.0 : 1.0, s_way.y < 0.0 ? -1.0 : 1.0);
+	vec2 s_exit = (0.999 * s_side - s_start) / (s_way + 1e-6 * s_side);
+	float u_end = clamp(min(s_exit.x, s_exit.y), 0.0, 1.0);
 	float cover = r.z <= 0.0 ? p_vtx.z + 0.15 : 0.0;
 	bool front_prev = true;
 	for (int i = 0; i < N; i++) {
-		float u = (float(i) + p_jitter) / float(N);
-		float t = 0.03 + MAX_D * u * u;
-		vec3 q = p_vtx + r * t;
-		if (q.z > -0.05) {
+		// The last step stands at the end itself: whether a far hill covers it says whether the ray met the hill, which a
+		// jittered step before it only finds in some of the pixels (a checker of hill and sky).
+		float u = i == N - 1 ? u_end : u_end * (float(i) + p_jitter) / float(N);
+		float t = 0.03 + t_way * u * c_start.w / mix(c_end.w, c_start.w, u);
+		float qz = p_vtx.z + r.z * t;
+		if (qz > -0.05) {
 			break;
 		}
-		vec4 c = proj * vec4(q, 1.0);
-		vec2 uv = c.xy / c.w * 0.5 + 0.5;
+		vec2 uv = (c0.xy + cr.xy * t) / (c0.w + cr.w * t) * 0.5 + 0.5;
 		if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
 			break;
 		}
-		vec4 b = inv_proj * vec4(uv * 2.0 - 1.0, textureLod(p_depth, uv, 0.0).r, 1.0);
-		float sz = b.z / b.w;
+		float depth = textureLod(p_depth, uv, 0.0).r;
+		// Nothing drawn there: the sky, which no ray passes behind (its depth is the camera's far plane, and that can be
+		// nearer than the range). The mirror's own sky stays.
+		if (depth <= 0.0) {
+			front_prev = true;
+			t_prev = t;
+			continue;
+		}
+		vec2 b = to_z.xy * depth + to_z.zw;
+		float sz = b.x / b.y;
 		// Something nearer the eye than the water itself (reeds, a bank's grass) can't be met by a ray that leaves the
 		// eye: it only covers this step. The step tells nothing, so the march goes on from the last one that did.
 		// Ending there gave the water under every blade the bare sky where its neighbours mirrored the mountain.
 		if (sz > cover) {
 			continue;
 		}
-		float dz = sz - q.z; // > 0: the scene there is nearer the eye than the ray
+		float dz = sz - qz; // > 0: the scene there is nearer the eye than the ray
 		float thick = 0.15 + 0.12 * (t - t_prev) / max(-r.z, 0.1) + 0.05 * t;
 		if (dz > 0.0 && (dz < thick || front_prev)) {
 			float lo = t_prev;
@@ -764,15 +817,15 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 			vec2 hit_uv = uv;
 			for (int k = 0; k < 6; k++) {
 				float m = 0.5 * (lo + hi);
-				vec3 qm = p_vtx + r * m;
-				vec4 cm = proj * vec4(qm, 1.0);
-				vec2 uvm = cm.xy / cm.w * 0.5 + 0.5;
-				vec4 bm = inv_proj * vec4(uvm * 2.0 - 1.0, textureLod(p_depth, uvm, 0.0).r, 1.0);
-				float szm = bm.z / bm.w;
+				float qzm = p_vtx.z + r.z * m;
+				vec2 uvm = (c0.xy + cr.xy * m) / (c0.w + cr.w * m) * 0.5 + 0.5;
+				float depth_m = textureLod(p_depth, uvm, 0.0).r;
+				vec2 bm = to_z.xy * depth_m + to_z.zw;
+				float szm = bm.x / bm.y;
 				// A covered point is never taken as the hit: its colour is the cover's.
-				if (szm > qm.z && szm <= cover) {
+				if (depth_m > 0.0 && szm > qzm && szm <= cover) {
 					hi = m;
-					hit_dz = szm - qm.z;
+					hit_dz = szm - qzm;
 					hit_uv = uvm;
 				} else {
 					lo = m;
@@ -789,6 +842,15 @@ bool water_screen_march(sampler2D p_screen, sampler2D p_depth, vec3 p_vtx, vec3 
 			}
 		}
 		front_prev = dz <= 0.0;
+		// A ray that comes to the end of its range inside the picture has reached the pixel that shows its own direction. A
+		// hill or a wood drawn there covers the sky it would mirror, though the ray met it out of sight (behind a trunk, a
+		// ridge or a crown), so the mirror holds what is drawn there.
+		if (i == N - 1 && u_end >= 1.0 && dz > 0.0 && MAX_D >= 1000.0) {
+			vec2 e = min(uv, 1.0 - uv);
+			r_fade = smoothstep(0.0, 0.06, min(e.x, e.y));
+			r_seen = textureLod(p_screen, uv, 0.0).rgb * p_exposure;
+			return true;
+		}
 		t_prev = t;
 	}
 	return false;
@@ -876,6 +938,7 @@ inline Ref<Shader> water_shared_shader_add(const Ref<Shader> &p_shader) {
 	if (existing.is_valid()) {
 		return existing;
 	}
+	water_foam_set_lattice(p_shader);
 	_water_shared_shaders()[code] = p_shader->get_instance_id();
 	return p_shader;
 }
@@ -888,6 +951,7 @@ inline Ref<Shader> water_shared_shader(const String &p_code) {
 	Ref<Shader> shader;
 	shader.instantiate();
 	shader->set_code(p_code);
+	water_foam_set_lattice(shader);
 	_water_shared_shaders()[p_code] = shader->get_instance_id();
 	return shader;
 }
@@ -914,15 +978,52 @@ public:
 class WaterRasterReflections {
 	ObjectID sun;
 	int sun_search = 0;
-	RID sky_baked;
-	int sky_rebake = 0;
-	int sky_black_reads = 0; // readbacks in a row that came back black
-	Ref<WaterSkyReadback> sky_readback;
-	Ref<ImageTexture> sky_texture;
+	Ref<ImageTexture> sky_texture; // what the material holds: the shared bake of its sky
 	float sky_energy = 0.0f;
 	Vector3 sky_irradiance; // the baked sky's irradiance on a level surface
 	LocalVector<ObjectID> lamps; // the omni and spot lights nearest the camera, at most four
 	int lamp_scan = 0;
+
+	static constexpr int MAX_LAMPS = 4; // raster_lamp_pos and the others
+	template <typename T>
+	struct LampValues {
+		T v[MAX_LAMPS] = {}; // an unused place is zero, so it never reads as a change
+		bool operator==(const LampValues &p_other) const {
+			for (int i = 0; i < MAX_LAMPS; i++) {
+				if (v[i] != p_other.v[i]) {
+					return false;
+				}
+			}
+			return true;
+		}
+		operator Variant() const {
+			Vector<T> values;
+			values.resize(MAX_LAMPS);
+			memcpy(values.ptrw(), v, sizeof(v));
+			return values;
+		}
+	};
+	// What the material holds of the values set every frame.
+	struct Sent {
+		template <typename T>
+		struct Value {
+			T value = T();
+			bool known = false;
+		};
+		ObjectID material;
+		Value<Vector3> sun_travel;
+		Value<Vector3> sun_irradiance;
+		Value<float> sky_energy;
+		Value<Vector3> sky_irradiance;
+		Value<int> lamp_count;
+		Value<LampValues<Vector4>> lamp_pos;
+		Value<LampValues<Vector4>> lamp_dir;
+		Value<LampValues<Vector4>> lamp_color;
+		Value<LampValues<float>> lamp_rim;
+	};
+	Sent sent;
+	template <typename T>
+	static void _send(const Ref<ShaderMaterial> &p_material, const StringName &p_name, const T &p_value, Sent::Value<T> &r_sent);
 	void _update_lamps(Node3D *p_node, const Camera3D *p_camera, const Ref<ShaderMaterial> &p_material);
 
 public:

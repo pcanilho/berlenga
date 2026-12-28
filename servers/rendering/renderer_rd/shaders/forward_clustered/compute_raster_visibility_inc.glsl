@@ -87,6 +87,9 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Ras
 #define RASTER_MESH_RECORD_WORDS 8u
 #define RASTER_MESH_PLACES 15u
 
+bool raster_thin_caster = false; // Whether raster_visibility_id()'s draw is of render_mode thin_shadow_caster.
+#define RASTER_FLAG_THIN_CASTER 8u
+
 uvec2 raster_visibility_id(uint p_name, uint p_batches) {
 	uint group = (p_name >> 7u) - 1u;
 	uint triangle = p_name & 127u;
@@ -127,6 +130,7 @@ uvec2 raster_visibility_id(uint p_name, uint p_batches) {
 		}
 	}
 	const RasterCall call = raster_calls.data[block_draws + low];
+	raster_thin_caster = (call.flags & RASTER_FLAG_THIN_CASTER) != 0u;
 	const RasterDrawCount count = raster_counts.data[block_draws + low];
 	group -= count.groups_before;
 

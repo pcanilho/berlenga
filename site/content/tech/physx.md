@@ -10,9 +10,9 @@ hero:
   cap: "A Flow campfire lighting its ring of stones."
 how:
   - "Pick PhysX as the 3D physics engine and Godot's own bodies run on PhysX 5. Vehicles, cloth and Blast destruction come as nodes."
-  - "NVIDIA Flow simulates smoke and fire on a sparse grid round the emitters. In raster the gas takes sky, sun and ground light and shades itself; under path tracing it is traced as a medium."
+  - "NVIDIA Flow simulates smoke and fire on a sparse grid round the emitters. Under path tracing the gas is traced as a medium."
   - "Gas pushes bodies and cloth, and cloth stirs the gas back. A burning emitter lights its surroundings with a flickering, soft-shadowed light and throws embers."
-  - "Fire spreads through grass and litter at Rothermel's rate, faster downwind and uphill, as the weather dries or wets the fuel. It climbs into crowns, throws embers ahead of the front and burns props and buildings."
+  - "Fire spreads at Rothermel's rate, as the weather dries or wets the fuel. It climbs into crowns, throws embers ahead of the front and burns props and buildings."
 settings:
   - {k: "Engine", v: "Physics Engine: PhysX"}
   - {k: "Nodes", v: "`PhysXVehicle3D`, `PhysXCloth3D`, `PhysXDestructible3D`"}

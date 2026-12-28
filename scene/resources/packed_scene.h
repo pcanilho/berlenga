@@ -106,6 +106,7 @@ class SceneState : public RefCounted {
 	int _find_base_scene_node_remap_key(int p_idx) const;
 
 	Node *_recover_node_path_index(Node *p_base, int p_idx) const;
+	void _type_loaded(int p_type) const;
 
 	static Variant _duplicate_recursive(const Variant &p_variant, HashMap<Node *, HashMap<Ref<Resource>, Ref<Resource>>> &p_remap_cache, const Variant &p_fallback, Node *p_for_scene);
 
@@ -143,6 +144,11 @@ public:
 	};
 
 	static void set_disable_placeholders(bool p_disable);
+
+	// Calls p_callback, on the thread that loads, whenever a scene that holds a node of this type itself (not in a scene
+	// it instantiates) is loaded: the time to start work the node will need. Register before any scene is loaded.
+	typedef void (*TypeCallback)();
+	static void add_type_callback(const StringName &p_type, TypeCallback p_callback);
 	static Ref<Resource> get_remap_resource(const Ref<Resource> &p_resource, HashMap<Node *, HashMap<Ref<Resource>, Ref<Resource>>> &remap_cache, const Ref<Resource> &p_fallback, Node *p_for_scene);
 
 	int find_node_by_path(const NodePath &p_node) const;

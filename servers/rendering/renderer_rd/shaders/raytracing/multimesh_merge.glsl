@@ -92,7 +92,7 @@ layout(push_constant, std430) uniform PC {
 	uint bake_flags; // BAKE_* bits
 	float record_scale; // Scale of every record's basis about its origin (a thinned part record's growth), 1: none.
 	uint billboard_index; // entry in `billboards`, or BILLBOARD_NONE
-	// Dead particles (zero basis, -INF origin) collapse here into zero-area triangles. Vulkan requires
+	// Dead particles (zero basis, -INF origin) and unused copies (zero basis) collapse here into zero-area triangles. Vulkan requires
 	// primitives active at build time to stay active on refit, so NaN can't be used instead.
 	// Also pads the block to the 16-byte multiple pipelines expect.
 	float dead_x;
@@ -185,6 +185,8 @@ void bake_instanced(uint idx, uint inst, uint vtx) {
 	if (push.billboard_index != BILLBOARD_NONE && !dead) {
 		rot = billboard_basis(billboards.v[push.billboard_index], rot, t, b);
 	}
+	// An unused copy of a pool: no extent, and often parked far away, where it would stretch the BLAS over all between.
+	dead = dead || rot == mat3(0.0);
 
 	vec3 wp = dead ? vec3(push.dead_x, push.dead_y, push.dead_z) : rot * (p * push.record_scale) + t;
 	uint pos_base = idx * 3u;

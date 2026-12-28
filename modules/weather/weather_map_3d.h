@@ -33,12 +33,14 @@
 #include "core/os/spin_lock.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/pair.h"
+#include "core/templates/safe_refcount.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/image_texture.h"
 #include "scene/resources/material.h"
 
 #include "modules/world/world_contracts.h"
 
+#include <atomic>
 #include <initializer_list>
 
 // One weather state for a region of the world, after Guerrilla's Nubis weather map
@@ -381,6 +383,13 @@ private:
 	Ref<ImageTexture> gust_texture;
 	bool globals_added = false;
 
+	// The cumulus cells under one bake (WeatherClouds::CellTable), drawn by the first of its rows to run.
+	struct CloudCells {
+		WeatherClouds::CellTable table;
+		BinaryMutex mutex;
+		SafeFlag drawn;
+	};
+
 	// The cloud shadow: the sun's transmittance through the base shape over a square in the light's plane,
 	// baked on the worker threads and handed to the sun as its projector.
 	struct ShadowBake {
@@ -397,6 +406,8 @@ private:
 		Vector<uint8_t> bytes;
 		float *transmittance_w = nullptr; // taken on the main thread, so the rows never copy on write
 		uint8_t *bytes_w = nullptr;
+		CloudCells cells;
+		void draw_cells();
 		void row(uint32_t p_row, void *);
 	};
 	ShadowBake *shadow_bake = nullptr; // in flight
@@ -464,6 +475,10 @@ private:
 		uint8_t *occupied_w = nullptr;
 		WeatherClouds::State state_ahead;
 		bool evolving = false;
+		CloudCells cells;
+		CloudCells cells_ahead;
+		void draw_cells();
+		bool occupied_at(const Vector3 &p_pos) const;
 		float above(int p_level, float p_x, float p_z) const;
 		void row(uint32_t p_row, void *);
 		// The last stage, on the pool after the bottom level: the light grid's filtered levels, the empty-space
@@ -529,7 +544,11 @@ private:
 		Vector2 corner_u; // m, the drifting frame (the cluster channel)
 		float texel = 1.0f;
 		Vector<float> data; // RG per texel, x fastest
+		Vector<uint8_t> bytes; // the same, for the texture
 		float *data_w = nullptr;
+		uint8_t *bytes_w = nullptr;
+		SafeNumeric<uint32_t> rows_left;
+		Ref<ImageTexture> texture; // made by the worker of the last row
 		void row(uint32_t p_row, void *);
 	};
 	struct CoverMap {
@@ -546,14 +565,13 @@ private:
 	static constexpr float kCoverMapLead = 3.0f; // s of evolution between bakes
 	CoverMapBake *cover_map_bake = nullptr;
 	WorkerThreadPool::GroupID cover_map_task = WorkerThreadPool::INVALID_TASK_ID;
+	uint64_t cover_map_begun = 0; // ticks (us)
+	int cover_map_workers = 1; // for a bake ahead of the sky, more only where one takes over half the lead
 	CoverMap cover_map_baking; // the bake running
 	CoverMap cover_map_pending; // a finished bake ahead of the sky's evolve
 	CoverMap cover_maps[2]; // the older bake, then the newer
-	// A texture the pair has let go of, kept until the sky has been given the new pair (_push_sky), so the material
-	// never holds a freed one.
-	Ref<ImageTexture> cover_map_retired[2];
 	void _step_cover_map();
-	void _start_cover_map_bake(float p_evolve);
+	void _start_cover_map_bake(float p_evolve, bool p_ahead);
 	void _finish_cover_map_bake(bool p_discard);
 	void _apply_cover_map(const Ref<WeatherSkyMaterial> &p_sky);
 	// The ground's albedo round the camera (WorldGround.albedo_at) into the sky's lower hemisphere, once a second,
@@ -859,6 +877,7 @@ private:
 	float _patch_at(Vector2 p_xz, float p_height) const;
 	Vector3 _eddy_at(const Vector3 &p_position, float p_height, float p_sigma) const;
 	void _bake_shelter();
+	bool _shelter_ready() const;
 	void _check_shelter_movers();
 	LocalVector<Pair<ObjectID, AABB>> shelter_movers; // obstacles of a few boxes, and their bounds at the last bake
 	float shelter_mover_timer = 0.0f;
@@ -1113,6 +1132,9 @@ private:
 	float _spray_sample(const Vector<float> &p_field, Vector3 p_position) const;
 	static void _bind_spray_methods();
 	Ref<Image> rain_image;
+	bool wet_lies = true; // What the uploaded maps hold anywhere (EmptyEffectMaps).
+	bool frost_lies = true;
+	bool rain_lies = true;
 	Vector<uint8_t> rain_bytes; // what the rain texture holds: the same bytes upload nothing
 	Ref<ImageTexture> rain_texture;
 	bool rain_global_added = false;
@@ -1127,8 +1149,11 @@ private:
 		uint16_t *state = nullptr;
 		uint16_t *frost = nullptr;
 		float storage = 1.0f;
+		std::atomic<bool> wet{ false }; // Some texel is wet, and some frosted or rimed.
+		std::atomic<bool> frosted{ false };
 	};
 	void _upload_row(uint32_t p_row, UploadPass *p_pass);
+	void _forget_lies(bool p_published);
 	static void _bind_rain_methods();
 
 protected:

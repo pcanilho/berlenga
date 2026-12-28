@@ -85,7 +85,8 @@ transforms inside it, drawn in raster and traced in the path tracer. Target: a d
    `assembly_thin_parts(P, level)` records of each part (integer, the same in the cull fill and the vertex shader),
    grown by sqrt(P / kept) about the part's origin so the area stays. The level is the part mesh's own LOD band (one
    draw per band already, step 3b of gpu-driven-plants.md), so the push constant carries the band's first record
-   slot and kept count. TreeGenerator: far meshes (near split off) build their shoots as parts too, each prototype's
+   slot and kept count. A part mesh's levels under `ArrayMesh.part_thinning_error` change its shape only and thin nothing
+   (gorse's spines and pods, trees.md 5u). TreeGenerator: far meshes (near split off) build their shoots as parts too, each prototype's
    origin at its leaves' centre, records shuffled (a prefix is a fair sample), every surface of a prototype given the
    whole TREE_LODS ladder (all leaves: the records thin instead, 0.5 a level, as TREE_LODS' leaf keep 0.5, 0.27, 0.15,
    0.08, 0.04 does a grown far mesh), the twig tube dropped at its first level thicker than it. Field numbers (albedo,

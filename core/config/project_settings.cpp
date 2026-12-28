@@ -1779,6 +1779,7 @@ ProjectSettings::ProjectSettings() {
 
 	GLOBAL_DEF("display/window/frame_pacing/android/enable_frame_pacing", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "display/window/frame_pacing/android/swappy_mode", PROPERTY_HINT_ENUM, "pipeline_forced_on,auto_fps_pipeline_forced_on,auto_fps_auto_pipeline"), 2);
+	GLOBAL_DEF("display/window/frame_pacing/ios/steady_frame_rate", true);
 
 #ifdef DISABLE_DEPRECATED
 	custom_prop_info["rendering/driver/threads/thread_model"] = PropertyInfo(Variant::INT, "rendering/driver/threads/thread_model", PROPERTY_HINT_ENUM, "Safe:1,Separate");
@@ -1810,7 +1811,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("debug/settings/crash_handler/message",
 			String("Please include this when reporting the bug to the project developer."));
 	GLOBAL_DEF("debug/settings/crash_handler/message.editor",
-			String("Please include this when reporting the bug on: https://github.com/godotengine/godot/issues"));
+			String("Please include this when reporting the bug on: https://github.com/pcanilho/berlenga/issues"));
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/occlusion_culling/bvh_build_quality", PROPERTY_HINT_ENUM, "Low,Medium,High"), 2);
 	GLOBAL_DEF_RST("rendering/occlusion_culling/jitter_projection", true);
 
@@ -1846,6 +1847,7 @@ ProjectSettings::ProjectSettings() {
 	GLOBAL_DEF("rendering/rendering_device/async_compute_quiet_main_queue", false);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_frame_overlap", true);
 	GLOBAL_DEF("rendering/rendering_device/engine_order", true);
+	GLOBAL_DEF("rendering/rendering_device/pass_overlap", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_lighting", true);
 	GLOBAL_DEF("rendering/rendering_device/async_compute_sky_screen", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/forward_clustered/debug/motion_pass_diagnostic", PROPERTY_HINT_ENUM, "Off,Vertex Only,Skip"), 0);

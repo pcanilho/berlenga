@@ -26,8 +26,11 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/span.h"
 #include "scene/resources/material.h"
 #include "scene/resources/mesh.h"
+
+struct TreeLod; // A level of a tree's ladder (tree_generator.cpp).
 
 // Trees and woody shrubs grown by a self-organizing growth model (docs/ideas/trees.md):
 // Palubicki et al., "Self-organizing Tree Models for Image Synthesis", SIGGRAPH 2009 (buds
@@ -462,10 +465,15 @@ private:
 	bool _stem_wood(const RigBone &p_bone) const;
 	PackedFloat32Array _rig_data() const;
 	Dictionary _bark_lods(const Builder &p_bark) const;
+	static void _small_levels(const Builder &p_b, int p_end, Dictionary &r_lods);
+	Dictionary _shoot_levels(Builder &r_shoot, const LocalVector<Vector4> &p_leaves, const Span<TreeLod> &p_lods, bool p_gorse) const;
 	static void _piece_levels(const Builder &p_parts, bool p_camera, Dictionary &r_lods);
 	static void _leaf_shadow_levels(Builder &r_leaves, PackedInt32Array &r_outline, PackedInt32Array &r_diamond);
 	Dictionary _leaf_lods(Builder &r_leaves, bool p_twins = true) const;
 	static void _reduce_blades(const Builder &p_src, const Vector4i &p_part, int p_shape, bool p_own, Builder &r_out);
+	static void _reduce_solids(const Builder &p_src, const Vector4i &p_part, Builder &r_out, const LocalVector<float> *p_widths = nullptr, LocalVector<Vector4i> *r_pieces = nullptr);
+	static LocalVector<float> _solid_widths(const Builder &p_src, const Vector4i &p_part);
+	static float _solid_levels(Builder &r_part, const LocalVector<float> &p_errors, bool p_far, Dictionary &r_lods);
 	static float _blade_distance(const Builder &p_a, const Vector4i &p_pa, const Builder &p_b, const Vector4i &p_pb);
 	float _brush_coverage(const Builder &p_leaves, const LocalVector<Vector4i> &p_parts, float p_grow) const;
 	void _promote_lod1(Builder &r_b, Dictionary &r_lods) const;
@@ -510,6 +518,7 @@ private:
 	static constexpr int SHOOT_MIN_NODES = 1000; // Leafy shoots below which a tree grows its own (saplings).
 	Ref<Material> _flutter_material(const Ref<StandardMaterial3D> &p_base, float p_leaf_size) const;
 	bool _leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_base) const;
+	Vector3 _leaf_mean_light(const Ref<StandardMaterial3D> &p_base) const;
 	Ref<Material> _lichen_material(const Ref<StandardMaterial3D> &p_base, bool p_parts = false);
 	Ref<Texture2D> lichen_texture;
 	Ref<Texture2D> _lichen_texture();
@@ -1164,7 +1173,6 @@ private:
 	void _prune_collisions();
 	void _measure();
 
-	static void _tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height = nullptr, float p_relief = 0.0f, float p_girth_r = -1.0f, bool p_soil_fade = true);
 	static Vector3 _leaf_tint(const Vector3 &p_base);
 	void _add_leaf(Builder &r_b, const Vector3 &p_base, const Vector3 &p_out, const Vector3 &p_up, float p_size, const Color &p_color);
 	// Species leaves (docs/ideas/trees.md section 2b): the detailed blade at LOD 0 and for the
@@ -1246,13 +1254,18 @@ private:
 	BarkSet moss_set;
 	// The bark and moss sets depend on the bark kind alone: built once in the process and shared by
 	// every generator (each new generator rebuilt them, about half a second a kind).
-	static BarkSet shared_bark_sets[BARK_MAX + 1]; // BARK_MAX: the moss set.
+	static constexpr int SHARED_MOSS = BARK_MAX; // The slots after the barks'.
+	static constexpr int SHARED_LICHEN = BARK_MAX + 1; // One texture, as its albedo.
+	static constexpr int SHARED_SLOTS = BARK_MAX + 2;
+	static BarkSet shared_bark_sets[SHARED_SLOTS];
 	static Mutex shared_bark_mutex;
-	static Ref<Texture2D> loaded_bark_textures[(BARK_MAX + 1) * 3]; // Copies from loaded sets, by _tree_bark_texture.
+	static Ref<Texture2D> loaded_bark_textures[SHARED_SLOTS * 3]; // Copies from loaded sets, by _tree_bark_texture.
 	static bool _shared_bark_get(int p_slot, BarkSet &r_set);
 	static void _shared_bark_put(int p_slot, BarkSet &r_set);
 	const BarkSet &_moss_set();
 	static BarkKind _bark_kind(Preset p_preset);
+	static float _bark_depth(BarkKind p_kind, float p_radius); // Share of a mature bole's bark depth.
+	static void _tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height = nullptr, float p_relief = 0.0f, float p_girth_r = -1.0f, bool p_soil_fade = true, BarkKind p_kind = BARK_SMOOTH, float p_relief_r = 0.0f);
 	static float _bark_tile_of(BarkKind p_kind) { return p_kind == BARK_CORK ? 1.2f : (p_kind == BARK_PINASTER ? 1.8f : BARK_TILE); } // Metres one tile of this family covers.
 	float _bark_tile() const { return _bark_tile_of(_bark_kind(preset)); }
 	static float _bark_headroom(BarkKind p_kind);

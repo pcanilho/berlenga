@@ -4,6 +4,7 @@ weight: 5
 url: "/tech/snow/"
 area: {t: "Weather and water", u: "weather-and-water/"}
 lead: "A snowpack that falls, settles, melts, slides and drifts with the weather, and takes prints, ruts and crusts."
+pic: true
 hero:
   img: "snow-stone-relief.jpg"
   alt: "Flat stones standing out of lying snow, with melt hollows and drifts around them"

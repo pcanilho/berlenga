@@ -50,7 +50,9 @@ template <typename Key, typename CreationClass, typename CreationFunction>
 class PipelineHashMapRD {
 private:
 	void _compile_task(Key p_key) {
-		(creation_object->*creation_function)(p_key);
+		if (!clearing.is_set()) {
+			(creation_object->*creation_function)(p_key);
+		}
 		pipeline_hash_map_rd_compilations_in_flight.decrement();
 		rendering_compiles_finished.increment();
 	}
@@ -69,6 +71,7 @@ private:
 	};
 	HashMap<uint32_t, CompilationTask> compilation_tasks;
 	Mutex local_mutex;
+	SafeFlag clearing; // compilations that haven't begun yet are dropped: nothing will draw with them
 
 	bool _add_new_pipelines_to_map() {
 		thread_local Vector<uint32_t> hashes_added;
@@ -284,9 +287,11 @@ public:
 		}
 	}
 
-	// Delete all cached pipelines. Can stall if background compilation is in progress.
+	// Delete all cached pipelines. Waits for the compilations that have begun; those still queued are dropped.
 	void clear_pipelines() {
+		clearing.set();
 		_wait_for_all_pipelines();
+		clearing.clear();
 		_add_new_pipelines_to_map();
 
 		for (KeyValue<uint32_t, RID> entry : hash_map) {
@@ -297,6 +302,8 @@ public:
 
 		hash_map.clear();
 		compilation_set.clear();
+		MutexLock local_lock(local_mutex);
+		compilation_tasks.clear(); // the dropped ones: their tasks are over
 	}
 
 	// Set the external pipeline compilations array to increase the counters on every time a pipeline is compiled.

@@ -725,6 +725,66 @@ bool GodotPhysXDirectSpaceState3D::rest_info(const ShapeParameters &p_parameters
 	return true;
 }
 
+void GodotPhysXDirectSpaceState3D::find_near_shapes(const AABB &p_box, uint32_t p_mask, const HashSet<RID> &p_exclude, NearShapes &r_shapes) {
+	r_shapes.entries.clear();
+	PxScene *scene = space ? space->get_px_scene() : nullptr;
+	ERR_FAIL_NULL(scene);
+	const PxBounds3 reach(to_px(p_box.position), to_px(p_box.get_end()));
+	if (!reach.isFinite()) {
+		return;
+	}
+	space->flush_pending_actors(reach);
+
+	ShapeParameters params;
+	params.collision_mask = p_mask;
+	params.collide_with_bodies = true;
+	params.collide_with_areas = false;
+	params.exclude = p_exclude;
+	QueryFilter filter;
+	filter.set_from(params);
+	PxQueryFilterData fd(PxQueryFlag::eSTATIC | PxQueryFlag::eDYNAMIC | PxQueryFlag::ePREFILTER | PxQueryFlag::eNO_BLOCK);
+
+	LocalVector<PxOverlapHit> touches;
+	touches.resize(32);
+	PxU32 count = 0;
+	while (true) {
+		PxOverlapBuffer buf(touches.ptr(), touches.size());
+		scene->overlap(PxBoxGeometry(reach.getExtents()), PxTransform(reach.getCenter()), buf, fd, &filter);
+		count = buf.getNbTouches();
+		if (count < touches.size()) {
+			break;
+		}
+		touches.resize(touches.size() * 2); // it may have been cut short
+	}
+	r_shapes.entries.resize(count);
+	for (PxU32 i = 0; i < count; i++) {
+		NearShapes::Entry &e = r_shapes.entries[i];
+		e.geometry.storeAny(touches[i].shape->getGeometry());
+		e.pose = touches[i].actor->getGlobalPose() * touches[i].shape->getLocalPose();
+		PxGeometryQuery::computeGeomBounds(e.bounds, e.geometry.any(), e.pose);
+	}
+}
+
+bool GodotPhysXDirectSpaceState3D::NearShapes::sphere_contact(const Vector3 &p_center, real_t p_radius, Vector3 &r_normal, real_t &r_depth) const {
+	const PxSphereGeometry sphere((PxReal)p_radius);
+	const PxTransform at(to_px(p_center));
+	const PxBounds3 around = PxBounds3::centerExtents(at.p, PxVec3((PxReal)p_radius));
+	PxF32 deepest = -1.0f;
+	for (const Entry &e : entries) {
+		if (!e.bounds.intersects(around)) {
+			continue;
+		}
+		PxVec3 dir;
+		PxF32 depth;
+		if (PxGeometryQuery::computePenetration(dir, depth, sphere, at, e.geometry.any(), e.pose) && depth > deepest) {
+			deepest = depth;
+			r_normal = to_godot(dir);
+			r_depth = depth;
+		}
+	}
+	return deepest >= 0.0f;
+}
+
 Vector3 GodotPhysXDirectSpaceState3D::get_closest_point_to_object_volume(RID p_object, const Vector3 p_point) const {
 	GodotPhysXServer3D *server = GodotPhysXServer3D::get_singleton();
 	ERR_FAIL_NULL_V(server, p_point);

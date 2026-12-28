@@ -25,7 +25,7 @@
 
 // The versions a light's cascades are drawn with in one pass (sc_shadow_views()): PASS_MODE_SHADOW's plain depth pass
 // alone. Every other version leaves out the cascade's index and the four clip distances, vertex outputs it never needs.
-#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RT_CAPTURE) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW)
+#if defined(MODE_RENDER_DEPTH) && !defined(MODE_DUAL_PARABOLOID) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RT_CAPTURE) && !defined(MODE_VISIBILITY_IDS) && !defined(MOTION_VECTORS) && !defined(USE_MULTIVIEW)
 #define SHADOW_VIEWS_USED
 #endif
 
@@ -43,6 +43,9 @@
 
 #ifdef USE_COMPUTE_RASTER
 // scene_compute_raster.glsl: a dispatch holds many draws, so a workgroup finds its own and loads it here.
+struct DrawCall {
+#elif defined(MODE_RT_CAPTURE)
+// One call draws many captures: each vertex loads its own (rt_capture_load_call()).
 struct DrawCall {
 #else
 layout(push_constant, std430) uniform DrawCall {
@@ -95,7 +98,7 @@ layout(push_constant, std430) uniform DrawCall {
 	uint raster_pad;
 #endif
 }
-#ifdef USE_COMPUTE_RASTER
+#if defined(USE_COMPUTE_RASTER) || defined(MODE_RT_CAPTURE)
 ;
 DrawCall draw_call;
 #else
@@ -339,6 +342,7 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL (1 << 1)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR (1 << 2)
 #define SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR (1 << 3)
+#define SCREEN_SPACE_EFFECTS_FLAGS_RAYTRACED_GI (1 << 4) // the GI buffers hold the ray traced tier's light
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer OmniLights {
 	LightData data[];
@@ -720,12 +724,13 @@ RasterVectors transforms;
 RasterVectors instance_states;
 RasterVectors assembly_parts;
 
-#elif defined(MODE_VISIBILITY_RESOLVE)
+#elif defined(MODE_VISIBILITY_RESOLVE) || defined(MODE_RT_CAPTURE)
 
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
 
-// One draw shades many MultiMeshes: each pixel sets its own (visibility_resolve_inc.glsl).
+// One draw shades many MultiMeshes: each pixel sets its own (visibility_resolve_inc.glsl). One call captures many:
+// each vertex sets its own (rt_capture_inc.glsl).
 // clang-format off
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer VisibilityResolveVectors {
 	vec4 data[];
@@ -757,7 +762,7 @@ layout(set = 2, binding = 2, std430) restrict readonly buffer AssemblyParts {
 }
 assembly_parts;
 
-#endif // !USE_COMPUTE_RASTER && !MODE_VISIBILITY_RESOLVE
+#endif // !USE_COMPUTE_RASTER && !MODE_VISIBILITY_RESOLVE && !MODE_RT_CAPTURE
 
 #define ASSEMBLY_PART_COUNT (draw_call.assembly & 0xFFFFFFu)
 #define ASSEMBLY_PART_STRIDE ((draw_call.assembly >> 24u) & 7u)

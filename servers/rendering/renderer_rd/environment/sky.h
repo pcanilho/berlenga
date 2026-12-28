@@ -136,8 +136,8 @@ private:
 		float brightness_multiplier; // 4 - 96
 		float res_luminance_multiplier; // 4 - 100, what the half and quarter resolution colors were stored with
 		uint32_t float_color_dither; // 4 - 104, the target is B10G11R11
-		float pad[2]; // 8 - 112
-		// 128 is the max size of a push constant. We can replace "pad" but we can't add any more.
+		float half_res_jitter[2]; // 8 - 112, uv: where to read the reprojected half resolution pass (SkyReprojectState::output_jitter)
+		// 128 is the max size of a push constant.
 	};
 
 	struct SkyShaderData : public RendererRD::MaterialStorage::ShaderData {
@@ -185,8 +185,47 @@ private:
 		bool specialized_compiled = false;
 		void compile_specialized();
 		void _make_specialized_pipeline(SkyComputeVersion p_version);
-		String _specialize_code(const String &p_code) const;
+		String _specialize_code(const String &p_code, uint32_t p_mask = UINT32_MAX) const; // p_mask: which of specialized_uniforms
 		Vector<String> _get_compute_defines(int p_group, int p_segments) const;
+		// The Mobile renderer's lower resolution passes (rendering/environment/sky/mobile/specialized_passes): the raster shader
+		// with the hint_specialize uniforms a material leaves at their defaults written in, one set of pipelines for each such
+		// set of uniforms, made on a worker. The general code is not drawn there: a phone's GPU runs a shader from an
+		// instruction cache of kilobytes, and a cloud march of megabytes takes it hundreds of times as long as its arithmetic.
+		struct LayerVariant {
+			struct Pass {
+				enum State { NOT_ASKED,
+					COMPILING,
+					READY,
+					FAILED };
+				LayerVariant *variant = nullptr;
+				SkyVersion version = SKY_VERSION_HALF_RES;
+				RD::FramebufferFormatID format = RD::INVALID_FORMAT_ID;
+				RID pipeline;
+				std::atomic<uint32_t> state{ NOT_ASKED };
+				WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
+			};
+			SkyShaderData *shader_data = nullptr;
+			uint32_t mask = 0; // which of specialized_uniforms are constants
+			Mutex mutex; // the passes' tasks share the version
+			RID version;
+			uint64_t last_use = 0; // the frame it last drew in, or was asked for
+			Pass passes[SKY_VERSION_MAX];
+		};
+		// Each is several big pipelines, so only a few are kept. The longest unused goes for a new one; while all are in
+		// use, one more without constants, right for any material, draws the rest.
+		static constexpr uint32_t LAYER_VARIANTS_MAX = 4;
+		static constexpr uint64_t LAYER_VARIANT_UNUSED_FRAMES = 120;
+		LocalVector<LayerVariant *> layer_variants;
+		ShaderCompiler::GeneratedCode layer_code; // kept to compile the variants from, on the Mobile renderer
+		// The pass's pipeline: of the variant asked for, or, while that compiles, of the nearest finished one. Null if there is none.
+		bool is_layer_settled(SkyVersion p_version, uint32_t p_mask) const; // compiled, or never going to be
+		RID get_layer_pipeline(SkyVersion p_version, RD::FramebufferFormatID p_format, uint32_t p_mask);
+		void _make_layer_pipeline(LayerVariant::Pass *p_pass);
+		int _find_layer_variant(uint32_t p_mask) const;
+		int _find_unused_layer_variant() const;
+		uint32_t _get_layer_mask(uint32_t p_mask) const; // the one to draw with: the material's, or 0 while there is no room for it
+		void _free_layer_variant(LayerVariant *p_variant);
+		void clear_layer_variants();
 		Vector<ShaderCompiler::GeneratedCode::Texture> texture_uniforms;
 
 		Vector<uint32_t> ubo_offsets;
@@ -213,7 +252,7 @@ private:
 		virtual ~SkyShaderData();
 	};
 
-	void _render_sky(RD::DrawListID p_list, float p_time, RID p_fb, PipelineCacheRD *p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_modifier, float p_border_size = 0.0, float p_res_luminance_multiplier = 0.0, bool p_float_color_dither = false);
+	void _render_sky(RD::DrawListID p_list, float p_time, RID p_pipeline, RID p_uniform_set, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_modifier, float p_border_size = 0.0, float p_res_luminance_multiplier = 0.0, bool p_float_color_dither = false, const Vector2 &p_half_res_jitter = Vector2());
 
 public:
 	struct SkySceneState {
@@ -253,6 +292,7 @@ public:
 			float hidden_mask_scale[2]; // 8 - 472: the screen's size over the hidden mask's block
 			uint32_t reprojection_block_height; // 4 - 476: as reprojection_block, between the pass's rows (alternate_frames: half)
 			float pad_hidden_mask; // 4 - 480
+			float reproject_uv[4]; // 16 - 496: the half resolution pass's uv to the screen's: scale, offset
 		};
 
 		UBO ubo;
@@ -277,6 +317,12 @@ public:
 		LocalVector<RD::Uniform> ring_uniforms[2];
 		RID ring_uniform_buffer[2];
 		uint32_t ring_index = 0;
+		// The reprojected screen passes' own set and copy of the UBO, a pair per ring entry: they need values the frame's other
+		// sky passes do not. Written into the shared buffer, those values had to wait for the radiance map's band, which
+		// reads it on another async queue, and the frame graph took the screen passes off theirs.
+		RID ring_screen_uniform_set[2];
+		LocalVector<RD::Uniform> ring_screen_uniforms[2];
+		RID ring_screen_uniform_buffer[2];
 		RID fog_uniform_set;
 		RID fog_texture; // fog_uniform_set's texture (or the default one), for the compute variants.
 		RID default_fog_uniform_set;
@@ -370,6 +416,9 @@ public:
 		Vector3 prev_drift; // the layer's drift at last frame
 		float prev_luminance = 1.0f; // last frame's luminance multiplier (the pre-exposure the history holds)
 		bool valid = false;
+		uint32_t resolved = 0; // which of the two resolves (and of their distances) is the newest
+		Vector2 output_jitter; // the TAA jitter the sky draw reads it at (uv)
+		bool resampled = false; // read at the jitter by a pass of its own instead (a resolve at half the screen's resolution)
 
 		// The hidden mask (update_hidden_mask()): two take turns, last frame's read while this frame's is written.
 		HiddenMaskPushConstant mask_view; // this frame's cameras, for the mask written after the opaque pass
@@ -397,6 +446,7 @@ public:
 		ShaderCompiler compiler;
 		Mutex compiler_mutex; // SkyShaderData::set_code can run on more than one thread.
 
+		SkyShaderRD layer_shader; // SkyShaderData::LayerVariant's versions, the lower resolution passes alone.
 		RID default_shader;
 		RID default_material;
 		RID default_shader_rd;
@@ -407,6 +457,7 @@ public:
 		RID uniform_set;
 		bool uniform_set_updated;
 		bool specialized = false; // Every hint_specialize uniform is at its default.
+		uint32_t specialized_mask = 0; // Which of them are.
 		uint32_t specialized_drawn = 0; // The compute variants last drawn by their specialized pipeline.
 
 		virtual void set_render_priority(int p_priority) {}
@@ -437,6 +488,10 @@ public:
 	int _compute_group() const;
 	int _compute_segments() const;
 	bool _specialized_compute_enabled() const;
+	bool _layer_variants_enabled(const SkyShaderData *p_shader_data) const;
+	// One of the lower resolution passes into p_fb. On the Mobile renderer with the shader's variant for this material; while that
+	// is compiling the target is cleared instead (no clouds yet: transparent black) and false returned.
+	bool _render_layer(SkyShaderData *p_shader_data, SkyMaterialData *p_material, SkyVersion p_version, RID p_fb, BitField<RD::DrawFlags> p_flags, const Vector<Color> &p_clear_colors, const Rect2i &p_band, const Size2i &p_size, float p_time, RID p_texture_set, const Projection &p_projection, const Basis &p_orientation, const Vector3 &p_position, float p_luminance_multiplier, float p_brightness_multiplier, float p_border_size);
 	void _sync_compute_group(SkyShaderData *p_shader_data);
 	RD::AsyncComputeScope res_async_scope = RD::ASYNC_COMPUTE_SCOPE_SKY;
 	SkyResMode _octmap_band_mode(const SkyShaderData *p_shader_data) const;
@@ -490,6 +545,7 @@ public:
 		int octmap_slice = 0;
 		uint32_t octmap_last_frame = 0; // the last frame a band could be drawn in (alternate_frames)
 		bool octmap_half_filled = false;
+		bool octmap_layers_missing = false; // The map was drawn without its lower resolution passes, or by another version of them: theirs were compiling.
 		bool octmap_half_storage = false; // Made for the compute variant's band (storage) rather than as a draw target.
 		float octmap_full_multiplier = 0.0f; // the luminance x brightness multiplier at the last whole redraw
 		Vector3 octmap_full_position;

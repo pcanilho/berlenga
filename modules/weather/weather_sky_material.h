@@ -56,14 +56,21 @@ private:
 	bool cloud_reprojection = true;
 	bool cloud_merged_march = true;
 	AtmosphereModel atmosphere_model = ATMOSPHERE_SCATTERING;
-	RID cloud_shadow_map; // the last one given, so a moving corner does not rebind the texture
-	RID cloud_light_grid; // likewise
-	RID cloud_light_grid_prev; // the bake fading out
-	RID cloud_skip_grid;
-	RID cloud_cover_map_a; // the cover map's two bakes (WeatherMap3D)
-	RID cloud_cover_map_b;
-	RID cloud_wave_field; // likewise
-	RID cloud_lake_field; // likewise
+	// The textures last given: held, since the material reads them until the next ones come, up to a push (WeatherMap3D,
+	// update_rate) after their maker let go of them. Kept too so that a moving corner does not rebind them.
+	Ref<Texture2D> cloud_shadow_map;
+	Ref<Texture3D> cloud_light_grid;
+	Ref<Texture3D> cloud_light_grid_prev; // the bake fading out
+	Ref<Texture3D> cloud_skip_grid;
+	Ref<Texture2D> cloud_cover_map_a; // the cover map's two bakes (WeatherMap3D)
+	Ref<Texture2D> cloud_cover_map_b;
+	Ref<Texture2D> cloud_wave_field;
+	Ref<Texture2D> cloud_lake_field;
+	// Those it has let go of since: what copies the material's parameters each step (the cells' table, the shafts, the
+	// sky-view table, the sky's visibility) still reads them if another push comes before its next copy.
+	LocalVector<Ref<Texture>> replaced_textures;
+	template <typename T>
+	void _hold_texture(const StringName &p_sampler, Ref<T> &r_held, const Ref<T> &p_texture);
 	int sent_storm_count = 0; // the storms the material was last given in full, slot by slot
 	int sent_storm_id[WeatherClouds::MAX_STORMS] = {};
 	void _send_cloud_motion(const WeatherClouds::State &p_state);
@@ -131,6 +138,8 @@ public:
 	// The bake before the grid's last, still fading out with weight p_weight (null or 0: none).
 	void set_cloud_light_grid_prev(const Ref<Texture3D> &p_grid, const Vector2 &p_corner, float p_size, float p_weight);
 	void set_cloud_skip_grid(const Ref<Texture3D> &p_grid, const Vector2 &p_span);
+	// Every copy of the material's parameters has been taken anew: the textures it let go of before are free to go.
+	void release_replaced_textures();
 	// The cover map (wc_cover_map): two bakes, each with the corners of its cover (stretched frame) and cluster
 	// channels in the drifting frame, p_size across, blended p_blend toward b. Null textures turn it off.
 	void set_cloud_cover_map(const Ref<Texture2D> &p_a, const Vector4 &p_a_rect, const Ref<Texture2D> &p_b, const Vector4 &p_b_rect, float p_size, float p_blend);

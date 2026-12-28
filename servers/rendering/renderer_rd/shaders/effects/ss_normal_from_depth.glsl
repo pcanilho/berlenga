@@ -36,7 +36,8 @@ layout(rgba8, set = 0, binding = 1) uniform restrict writeonly image2D dest_norm
 layout(push_constant, std430) uniform Params {
 	mat4 inv_projection;
 	ivec2 size;
-	uint pad[2];
+	bool quarter; // Only the pixels half-size SSAO reads: two of every four, each way.
+	uint pad;
 }
 params;
 
@@ -51,6 +52,9 @@ vec3 view_position(ivec2 p_pos) {
 
 void main() {
 	ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+	if (params.quarter) {
+		pos = (pos >> 1) * 4 + (pos & 1);
+	}
 	if (any(greaterThanEqual(pos, params.size))) {
 		return;
 	}

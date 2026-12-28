@@ -38,6 +38,7 @@
 #include "drivers/vulkan/rendering_shader_container_vulkan.h"
 #include "servers/rendering/pipeline_cache_store.h"
 #include "servers/rendering/rendering_device_driver.h"
+#include "servers/rendering/spirv_constant_bits.h"
 
 #ifdef DEBUG_ENABLED
 #ifndef _MSC_VER
@@ -338,7 +339,7 @@ public:
 
 	struct BufferInfo {
 		VkBuffer vk_buffer = VK_NULL_HANDLE;
-		uint64_t offset = 0; // Where the buffer starts in vk_buffer: not 0 only for a range of a shared buffer.
+		uint64_t offset = 0; // Where the buffer starts in vk_buffer: not 0 only for a range of a shared buffer or of another one.
 		struct {
 			VmaAllocation handle = nullptr;
 			uint64_t size = UINT64_MAX;
@@ -351,6 +352,7 @@ public:
 		uint32_t frame_idx = UINT32_MAX;
 		SharedBuffer *shared = nullptr; // The shared buffer this one is a range of (allocation.handle is null then).
 		VmaVirtualAllocation shared_range = VK_NULL_HANDLE;
+		bool part = false; // buffer_create_range(): vk_buffer belongs to another buffer, which outlives this one.
 
 		bool is_dynamic() const { return frame_idx != UINT32_MAX; }
 	};
@@ -428,6 +430,7 @@ public:
 	LocalVector<uint32_t> texture_sharing_queue_family_indices; // Two or more: images are created CONCURRENT.
 	virtual bool buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) override final;
 	virtual void buffer_free(BufferID p_buffer) override final;
+	virtual BufferID buffer_create_range(BufferID p_buffer, uint64_t p_offset, uint64_t p_size) override final;
 	virtual uint64_t buffer_get_allocation_size(BufferID p_buffer) override final;
 	virtual String buffer_describe_device_address(uint64_t p_address) const override final;
 	virtual uint8_t *buffer_map(BufferID p_buffer) override final;
@@ -611,11 +614,15 @@ private:
 		uint32_t image_index = 0;
 #ifdef ANDROID_ENABLED
 		uint64_t refresh_duration = 0;
+		bool swappy_paced = false;
 #endif
 	};
 
 	bool _determine_swap_chain_format(RenderingContextDriver::SurfaceID p_surface, VkFormat &r_format, VkColorSpaceKHR &r_color_space, RDD::ColorSpace &r_rdd_color_space);
 	void _swap_chain_release(SwapChain *p_swap_chain);
+#ifdef SWAPPY_FRAME_PACING_ENABLED
+	void _swappy_update_rate(const SwapChain *p_swap_chain);
+#endif
 
 public:
 	virtual SwapChainID swap_chain_create(RenderingContextDriver::SurfaceID p_surface) override final;
@@ -655,23 +662,37 @@ public:
 	/**** SHADER ****/
 	/****************/
 private:
+	struct PackedStage {
+		Vector<uint8_t> code;
+		uint32_t flags = 0; // RenderingShaderContainer's
+		uint32_t decompressed_size = 0; // 0: not compressed
+	};
+
 	struct ShaderInfo {
 		String name;
 		VkShaderStageFlags vk_push_constant_stages = 0;
 		TightLocalVector<VkPipelineShaderStageCreateInfo> vk_stages_create_info;
 		TightLocalVector<VkDescriptorSetLayout> vk_descriptor_set_layouts;
-		// Each stage's SPIR-V for re-spirv, parsed again when a pipeline is made: a parsed respv::Shader is many times
-		// its SPIR-V, and keeping one per shader held gigabytes in scenes with many materials. Empty: no re-spirv.
-		TightLocalVector<Vector<uint8_t>> respv_stage_spirv;
+		// Each stage's SPIR-V (compute has none) for re-spirv, parsed again when a pipeline is made: a parsed respv::Shader is many
+		// times its SPIR-V, and keeping one per shader held gigabytes in scenes with many materials. As the shader
+		// container packs it (SMOL-V and Zstandard), about a tenth of the SPIR-V. Empty: no re-spirv.
+		TightLocalVector<PackedStage> respv_stages;
 		uint64_t respv_serial = 0; // tells the pipeline threads' parse caches apart from a freed shader's
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
 		uint64_t spirv_hash = 0; // Of all stages' SPIR-V: the shader's part of the pipeline cache.
+		// Ray tracing stages, in the order of vk_stages_create_info: the bits each reads of its specialization constants.
+		LocalVector<SPIRVConstantBits> stage_constant_bits;
+		uint64_t layout_hash = 0; // Of what vk_pipeline_layout holds: shaders with equal ones have identically defined layouts.
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
 
 	bool rt_library_log_enabled = false; // BERLENGA_RT_LIBRARY_LOG
-	static std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage);
+	// The constant's value with only the bits the shader's stage reads.
+	static PipelineSpecializationConstant _rt_read_constant(const PipelineShader &p_shader, const PipelineSpecializationConstant &p_constant);
+	static bool _unpack_stage(const PackedStage &p_stage, Vector<uint8_t> &r_spirv);
+	bool _unpack_respv_stage(const PackedStage &p_stage, Vector<uint8_t> &r_spirv) const; // as shader_create_from_container() leaves it
+	std::shared_ptr<respv::Shader> _respv_parsed_stage(const ShaderInfo *p_shader_info, uint32_t p_stage) const;
 	static void _respv_parse_cache_release_idle();
 
 public:
@@ -1019,6 +1040,7 @@ private:
 		Sub closest_hit, any_hit, intersection;
 		Sub callable; // Set only in a callable shader's own library (no hit group then).
 		uint32_t max_trace_recursion_depth = 0;
+		uint64_t layout_hash = 0; // A library links only into pipelines whose layout is defined identically.
 
 		static uint32_t _hash_sub(const Sub &p_sub, uint32_t h) {
 			h = hash_murmur3_one_64(p_sub.shader_id, h);
@@ -1037,11 +1059,13 @@ private:
 			h = _hash_sub(intersection, h);
 			h = _hash_sub(callable, h);
 			h = hash_murmur3_one_32(max_trace_recursion_depth, h);
+			h = hash_murmur3_one_64(layout_hash, h);
 			return hash_fmix32(h);
 		}
 		bool operator==(const RTHitGroupLibraryKey &p_rhs) const {
 			return closest_hit == p_rhs.closest_hit && any_hit == p_rhs.any_hit && intersection == p_rhs.intersection &&
-					callable == p_rhs.callable && max_trace_recursion_depth == p_rhs.max_trace_recursion_depth;
+					callable == p_rhs.callable && max_trace_recursion_depth == p_rhs.max_trace_recursion_depth &&
+					layout_hash == p_rhs.layout_hash;
 		}
 	};
 	HashMap<RTHitGroupLibraryKey, RaytracingPipelineID> rt_hit_group_library_cache;

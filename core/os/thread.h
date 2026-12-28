@@ -59,6 +59,15 @@
 #define THREADING_NAMESPACE std
 #endif
 
+// std::thread can't set a stack size, and Android's default is too small (thread.cpp).
+#if defined(ANDROID_ENABLED) && !defined(THREAD_PTHREAD_ENABLED)
+#define THREAD_PTHREAD_ENABLED
+#endif
+
+#ifdef THREAD_PTHREAD_ENABLED
+#include <pthread.h>
+#endif
+
 class String;
 
 class Thread {
@@ -110,7 +119,13 @@ private:
 	static inline SafeFlag is_main_thread_assigned{ false };
 	static SafeNumeric<uint64_t> id_counter;
 	static thread_local ID caller_id;
+#ifdef THREAD_PTHREAD_ENABLED
+	pthread_t thread = {};
+	struct PthreadStart;
+	static void *_pthread_main(void *p_start);
+#else
 	THREADING_NAMESPACE::thread thread;
+#endif
 
 	static void callback(ID p_caller_id, const Settings &p_settings, Thread::Callback p_callback, void *p_userdata);
 

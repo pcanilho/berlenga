@@ -23,10 +23,10 @@
 #include "tree_bark_detail.h"
 #include "vegetation_fire.h"
 
-#include "core/math/face3.h"
 #include "core/io/config_file.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/math/face3.h"
 #include "core/os/mutex.h"
 #include "core/templates/sort_array.h"
 #include "core/object/callable_mp.h"
@@ -4855,7 +4855,7 @@ struct TubeCrotchShrink {
 static thread_local TubeCrotchShrink tube_shrink;
 
 // A generalized cylinder along a polyline, framed by parallel transport (Bishop frames).
-void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height, float p_relief, float p_girth_r, bool p_soil_fade) {
+void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, const LocalVector<float> &p_radii, int p_sides, float p_v0, const Color &p_color, const Image *p_height, float p_relief, float p_girth_r, bool p_soil_fade, BarkKind p_kind, float p_relief_r) {
 	const int rings = int(p_points.size());
 	if (rings < 2) {
 		return;
@@ -4929,6 +4929,8 @@ void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, co
 	};
 	LocalVector<float> side_v; // The swept crotch's v, per side.
 	for (int r = 0; r < rings; r++) {
+		// The bark is as deep as the stem is thick here (_bark_depth()), up to its depth at the stem's foot (a root flare is no older).
+		const float relief = hdata ? p_relief * _bark_depth(p_kind, MIN(p_radii[r], p_relief_r)) : 0.0f;
 		// The ring's plane follows the axis averaged over about a radius either way: square to
 		// the local tangent, a bend tighter than the stem is thick folded the rings on its inner
 		// side over each other (rings stacked out of order up a thick bole), which drew as a
@@ -5076,7 +5078,7 @@ void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, co
 				const float gy = p_points[r].y + dir.y * rr;
 				// None on a cap's end face: the furrows ran into its centre as pleats.
 				const float face = 1.0f - CLAMP(Math::abs(slope) - 0.5f, 0.0f, 1.0f);
-				rr += p_relief * macro_relief(p_points[r] + dir * p_radii[r]) * relief_at(float(s) / p_sides * repeats + twist(p_points[r]), v) * (p_soil_fade ? Math::smoothstep(-0.02f, 0.07f, gy) : 1.0f) * face *
+				rr += relief * macro_relief(p_points[r] + dir * p_radii[r]) * relief_at(float(s) / p_sides * repeats + twist(p_points[r]), v) * (p_soil_fade ? Math::smoothstep(-0.02f, 0.07f, gy) : 1.0f) * face *
 						(tube_fade_r > 0.0f ? Math::smoothstep(tube_fade_r0, tube_fade_r, float(p_points[r].distance_to(tube_fade_c))) : 1.0f);
 			}
 			const Vector3 n_out = capped ? (dir - t * slope).normalized() : dir;
@@ -5107,7 +5109,7 @@ void TreeGenerator::_tube(Builder &r_b, const LocalVector<Vector3> &p_points, co
 				while (r_b.relief_off.size() < uint32_t(r_b.verts.size())) {
 					r_b.relief_off.push_back(Vector2());
 				}
-				r_b.relief_off.push_back(Vector2(cring ? 0.0f : rr - p_radii[r], p_relief * macro_relief(p_points[r] + dir * p_radii[r])));
+				r_b.relief_off.push_back(Vector2(cring ? 0.0f : rr - p_radii[r], relief * macro_relief(p_points[r] + dir * p_radii[r])));
 			}
 			r_b.verts.push_back(cring ? c_pos : p_points[r] + dir * rr + tongue);
 			r_b.normals.push_back(cring ? c_nrm : n_out);
@@ -6813,6 +6815,21 @@ TreeGenerator::BarkKind TreeGenerator::bark_kind_for_preset(int p_preset) {
 	return _bark_kind(Preset(p_preset));
 }
 
+// The bark's depth on a stem p_radius thick, as a share of a mature bole's (35 cm radius and over). Bark thickens with girth, from
+// tree to tree and up the same stem: thickness goes with the stem's radius to the power 0.8 to 0.9 in goat willow and 0.9 to 1.6 in
+// aspen (Konopka et al. 2022, Plants 11(9): 1148, Tables 3 and 4, bark over radius: 600 young trees, up to 2.5 m), so in proportion
+// here. Held at a quarter on every stem under 9 cm, and at the foot's depth all the way up, the furrows were deeper than
+// a leader's thin top is thick and turned it inside out: a black bar over the crown.
+// Cork thickens with age: on the upper limbs the virgin cork is a centimetre or two, its fissures shallow (Pereira 2007; docs,
+// 18 Nov: the upper limbs carried the bole's full blocks), so its relief falls off from the bole's (30 cm radius and over) to a
+// tenth on 10 cm limbs.
+float TreeGenerator::_bark_depth(BarkKind p_kind, float p_radius) {
+	if (p_kind == BARK_CORK) {
+		return Math::lerp(0.08f, 1.0f, Math::smoothstep(0.1f, 0.3f, p_radius)) * CLAMP(p_radius / 0.1f, 0.0f, 1.0f);
+	}
+	return CLAMP(p_radius / 0.35f, 0.0f, 1.0f);
+}
+
 // The same sampling as _tube's relief: a whole number of tiles round the stem, v in tile widths
 // (cork's thin limbs stretch v, tube_v_stretch), the height bilinear and wrapped, times LOD 0's
 // relief scale for that radius (bark_relief 1).
@@ -6855,13 +6872,13 @@ float TreeGenerator::bark_height(BarkKind p_kind, float p_around, float p_along,
 	const float fx = x - x0, fy = y - y0;
 	auto at = [&](int i, int j) { return hd[((j % hn + hn) % hn) * hn + ((i % hn + hn) % hn)]; };
 	const float raw = Math::lerp(Math::lerp(at(x0, y0), at(x0 + 1, y0), fx), Math::lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx), fy);
-	const float scale = p_kind == BARK_CORK ? Math::lerp(0.08f, 1.0f, Math::smoothstep(0.1f, 0.3f, p_radius)) : CLAMP(p_radius / 0.35f, 0.25f, 1.0f);
+	const float scale = _bark_depth(p_kind, p_radius);
 	return raw * scale;
 }
 
-TreeGenerator::BarkSet TreeGenerator::shared_bark_sets[BARK_MAX + 1];
+TreeGenerator::BarkSet TreeGenerator::shared_bark_sets[SHARED_SLOTS];
 Mutex TreeGenerator::shared_bark_mutex;
-Ref<Texture2D> TreeGenerator::loaded_bark_textures[(TreeGenerator::BARK_MAX + 1) * 3];
+Ref<Texture2D> TreeGenerator::loaded_bark_textures[SHARED_SLOTS * 3];
 
 bool TreeGenerator::_shared_bark_get(int p_slot, BarkSet &r_set) {
 	MutexLock lock(shared_bark_mutex);
@@ -6899,7 +6916,7 @@ Ref<Texture2D> TreeGenerator::shared_texture_for_loaded(const Ref<Texture2D> &p_
 		return Ref<Texture2D>();
 	}
 	const int key = p_loaded->get_meta(SNAME("_tree_bark_texture"));
-	if (key < 0 || key >= (BARK_MAX + 1) * 3) {
+	if (key < 0 || key >= SHARED_SLOTS * 3) {
 		return Ref<Texture2D>();
 	}
 	MutexLock lock(shared_bark_mutex);
@@ -11154,7 +11171,7 @@ float TreeGenerator::get_bloom(Preset p_preset, float p_day) {
 	}
 }
 
-static Dictionary gorse_shoot_levels(const PackedInt32Array &p_indices, bool p_far);
+static LocalVector<float> gorse_shoot_errors(bool p_far);
 
 int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_units) {
 	r_b = Builder();
@@ -12020,6 +12037,9 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 					pod(Vector3(), out, up, 1.0f);
 				}
 				close_part(part, -0.02f);
+				// The records thin (mesh_set_parts_thinning), in random order; the shape only changes.
+				Dictionary lods;
+				const float thin_from = _solid_levels(r_b, gorse_shoot_errors(gorse_far), gorse_far, lods);
 				Array arrays;
 				arrays.resize(Mesh::ARRAY_MAX);
 				arrays[Mesh::ARRAY_VERTEX] = r_b.verts;
@@ -12027,13 +12047,12 @@ int TreeGenerator::_grow_crown_parts(Builder &r_b, LocalVector<CrownUnit> *r_uni
 				arrays[Mesh::ARRAY_TEX_UV] = r_b.uvs;
 				arrays[Mesh::ARRAY_COLOR] = r_b.colors;
 				arrays[Mesh::ARRAY_INDEX] = r_b.indices;
-				// Whole at every level: the records thin (mesh_set_parts_thinning), in random order.
-				const Dictionary lods = gorse_shoot_levels(r_b.indices, gorse_far);
 				r_b = grown;
 				Ref<ArrayMesh> proto;
 				proto.instantiate();
 				proto->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), lods, 0);
 				proto->surface_set_name(0, "crown_parts");
+				proto->set_part_thinning_error(thin_from);
 				RandomPCG shuffle(uint64_t(seed) * 7919u + uint64_t(k) * 104729u + 5u);
 				for (uint32_t j = placed[k].size(); j > 1; j--) {
 					SWAP(placed[k][j - 1], placed[k][shuffle.rand() % j]);
@@ -16061,6 +16080,12 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 	if (lichen_texture.is_valid()) {
 		return lichen_texture;
 	}
+	// The same for every tree: one for the process, as the barks and the moss.
+	BarkSet shared;
+	if (_shared_bark_get(SHARED_LICHEN, shared)) {
+		lichen_texture = shared.albedo;
+		return lichen_texture;
+	}
 	const int N = 512;
 	const float texel = LICHEN_TILE / N;
 	struct Colony {
@@ -16186,7 +16211,9 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 	}
 	Ref<Image> img = Image::create_from_data(N, N, false, Image::FORMAT_RGBA8, data);
 	img->generate_mipmaps();
-	lichen_texture = ImageTexture::create_from_image(img);
+	shared.albedo = ImageTexture::create_from_image(img);
+	_shared_bark_put(SHARED_LICHEN, shared);
+	lichen_texture = shared.albedo;
 	return lichen_texture;
 }
 
@@ -16194,7 +16221,7 @@ Ref<Texture2D> TreeGenerator::_lichen_texture() {
 // centimetres across, dark in the gaps. Albedo multiplies the vertex colour, which carries the
 // green; the height also lifts the shell into cushions.
 const TreeGenerator::BarkSet &TreeGenerator::_moss_set() {
-	if (moss_set.albedo.is_valid() || _shared_bark_get(BARK_MAX, moss_set)) {
+	if (moss_set.albedo.is_valid() || _shared_bark_get(SHARED_MOSS, moss_set)) {
 		return moss_set;
 	}
 	const int N = 512;
@@ -16274,7 +16301,7 @@ const TreeGenerator::BarkSet &TreeGenerator::_moss_set() {
 	moss_set.normal = ImageTexture::create_from_image(ni);
 	moss_set.roughness = ImageTexture::create_from_image(ri);
 	moss_set.height = Image::create_from_data(N, N, false, Image::FORMAT_RF, hbytes);
-	_shared_bark_put(BARK_MAX, moss_set);
+	_shared_bark_put(SHARED_MOSS, moss_set);
 	return moss_set;
 }
 
@@ -16767,7 +16794,7 @@ void TreeGenerator::_grow_climbers(Builder &r_bark, Builder &r_leaves) {
 				// Over the bark's relief where LOD 0 displaces it (its ridges stand up to about half
 				// the furrow depth, 4.5 cm times the relief scale, out of the plain tube).
 				const float host_r = surf(sh.k, sh.s, sh.theta, 0.0f).r;
-				const float ridge = (bark_relief > 0.0f && host_r >= RELIEF_MIN_RADIUS) ? 0.0225f * bark_relief * CLAMP(host_r / 0.35f, 0.25f, 1.0f) : 0.0f;
+				const float ridge = (bark_relief > 0.0f && host_r >= RELIEF_MIN_RADIUS) ? 0.0225f * bark_relief * _bark_depth(_bark_kind(preset), host_r) : 0.0f;
 				const Surf p = surf(sh.k, sh.s, sh.theta, 0.002f + 0.8f * r_here + ridge);
 				climber_stem_up = f_up;
 				path.push_back(p.pos);
@@ -18694,13 +18721,12 @@ static Span<TreeLod> gorse_shoot_lods(bool p_far) {
 	const int first = p_far ? 1 : 0;
 	return Span<TreeLod>(GORSE_SHOOT_LODS + first, sizeof(GORSE_SHOOT_LODS) / sizeof(TreeLod) - first);
 }
-// A part's levels at those errors, whole at each.
-static Dictionary gorse_shoot_levels(const PackedInt32Array &p_indices, bool p_far) {
-	Dictionary lods;
+static LocalVector<float> gorse_shoot_errors(bool p_far) {
+	LocalVector<float> errors;
 	for (const TreeLod &level : gorse_shoot_lods(p_far)) {
-		lods[level.error] = p_indices;
+		errors.push_back(level.error);
 	}
-	return lods;
+	return errors;
 }
 static Span<TreeLod> tree_lods(bool p_shrub, bool p_gorse = false) {
 	if (p_shrub && p_gorse) {
@@ -18709,6 +18735,44 @@ static Span<TreeLod> tree_lods(bool p_shrub, bool p_gorse = false) {
 	return p_shrub ? Span<TreeLod>(SHRUB_LODS, sizeof(SHRUB_LODS) / sizeof(TreeLod)) : Span<TreeLod>(TREE_LODS, sizeof(TREE_LODS) / sizeof(TreeLod));
 }
 static bool is_shrub(TreeGenerator::Preset p_preset);
+// The share of leaves (flowers, needle brushes) p_length long that a level of p_error keeps. The kept ones grow by
+// 1 / sqrt(keep) about their base, which moves their far edge by (grow - 1) p_length: at this share by p_error, so by the
+// pixel the level is drawn at, and no further (the bound of Cook et al. 2007 on the pruning). It is the least that holds,
+// and about a triangle a pixel, what Nanite aims at (trees.md 9k). TREE_LODS' own shares are this bound for a leaf of 12 to
+// 20 cm; on a centimetre of evergreen leaf they kept some hundred triangles a pixel.
+static float leaf_keep(float p_error, float p_length) {
+	return 1.0f / Math::pow(1.0f + p_error / p_length, 2.0f);
+}
+// A far mesh's own triangles are a level under this key until _promote_lod1() makes them the surface's.
+static constexpr float FAR_BASE_ERROR = 0.001f;
+// The levels leaves (flowers, mistletoe) p_length long thin at, each with its share. A far mesh starts at a share of its own
+// (half, or 0.15 on a light one; trees.md 8d): it is drawn from the near range on, close up while the near mesh is still being
+// built, and path traced, all nearer than its first level's error is a pixel. The levels finer than that share fall away.
+static LocalVector<TreeLod> leaf_levels(float p_length, bool p_shrub, bool p_gorse, bool p_far, bool p_light) {
+	LocalVector<TreeLod> levels;
+	if (p_far) {
+		TreeLod base = TREE_LODS[p_light ? 2 : 0];
+		base.keep = MAX(base.keep, leaf_keep(base.error, p_length));
+		base.error = FAR_BASE_ERROR;
+		levels.push_back(base);
+	}
+	for (TreeLod level : tree_lods(p_shrub, p_gorse)) {
+		level.keep = leaf_keep(level.error, p_length);
+		if (p_far && level.keep > 0.75f * levels[0].keep) {
+			continue; // Under a quarter fewer than it starts with.
+		}
+		levels.push_back(level);
+	}
+	return levels;
+}
+// How far a leaf's or flower's vertices reach from its base, its first.
+static float part_reach(const PackedVector3Array &p_verts, int p_first, int p_count) {
+	float reach = 0.0f;
+	for (int v = 1; v < p_count; v++) {
+		reach = MAX(reach, float(p_verts[p_first + v].distance_to(p_verts[p_first])));
+	}
+	return reach;
+}
 // The thinnest bark tube a far mesh keeps when its near mesh is split off (trees.md 5x.2): leaf
 // twigs under this radius are near only.
 static constexpr float FAR_TWIG_RADIUS = 0.001f;
@@ -22358,11 +22422,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		col = Color(col.r * tint, col.g * tint, col.b * tint);
 		bark.bone = node_bone[s];
 		const BarkSet &bs = _bark_set(_bark_kind(preset));
-		// Cork thickens with age: on the upper limbs the virgin cork is a centimetre or two, its
-		// fissures shallow (Pereira 2007; docs, 18 Nov: the upper limbs carried the bole's full
-		// blocks), so its relief falls off from the bole's (30 cm radius and over) to a tenth on
-		// 10 cm limbs.
-		const float scale = bark_relief * (_bark_kind(preset) == BARK_CORK ? Math::lerp(0.08f, 1.0f, Math::smoothstep(0.1f, 0.3f, r0)) : CLAMP(r0 / 0.35f, 0.25f, 1.0f));
+		const float scale = bark_relief * _bark_depth(_bark_kind(preset), r0);
 		// A cut tree's poles and stool get a near tube however thin, for their modelled relief.
 		const bool near_tube = bark_relief > 0.0f && (r0 >= RELIEF_MIN_RADIUS || (cut_chain && r0 >= 0.012f));
 		// Displaced only where that shows (a millimetre or more nearer the relief than a smooth
@@ -22451,8 +22511,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 		const bool moss_shell = moss_k > 0.05f && r0 >= MOSS_SHELL_MIN_RADIUS;
 		if (near_tube || moss_shell) {
 			// LOD 0 and the path tracer: the same tube at about 2.5 cm around and 5 cm along,
-			// displaced by the bark's relief. Bark thickens with girth, so thin limbs carry a
-			// quarter of a mature trunk's furrow depth (Kratt et al. 2015, cambial growth).
+			// displaced by the bark's relief, as deep as the stem is thick at each ring (_bark_depth()).
 			// A big standing stem's moss sleeve: its ragged top and stemflow streaks run between
 			// rings, and 5 cm apart they came out as stairs (trees.md 5ao). Rings every 2.5 cm, as
 			// the sides, over the lowest 1.6 m.
@@ -22634,7 +22693,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					if (crotch_n0 != Vector3()) {
 						tube_carry_nrm = crotch_n0;
 					}
-					_tube(bark, bp, br, bsides, 0.0f, col, relief ? bs.height.ptr() : nullptr, relief ? scale : 0.0f, girth_r, !(fallen || fallen_branch));
+					_tube(bark, bp, br, bsides, 0.0f, col, relief ? bs.height.ptr() : nullptr, relief ? bark_relief : 0.0f, girth_r, !(fallen || fallen_branch), _bark_kind(preset), r0);
 					bark.end(part, r0);
 					if (collar) {
 						root_collar(bark, part, bsides, bp, br, false);
@@ -22698,7 +22757,13 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 					const Vector<uint8_t> bh_buf = bs.height->get_data();
 					const float *bh = reinterpret_cast<const float *>(bh_buf.ptr());
 					const int bn = bs.height->get_width();
-					auto bark_disp = [&](const Vector2 &p_uv) -> float {
+					// The relief's depth ring by ring, as the relief tube has it.
+					LocalVector<float> ring_scale;
+					ring_scale.resize(rr.size());
+					for (int i = 0; i < int(rr.size()); i++) {
+						ring_scale[i] = bark_relief * _bark_depth(_bark_kind(preset), MIN(rr[i], r0));
+					}
+					auto bark_disp = [&](const Vector2 &p_uv, float p_scale) -> float {
 						if (!relief) {
 							return 0.0f;
 						}
@@ -22706,12 +22771,11 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						const int x0 = int(Math::floor(x)), y0 = int(Math::floor(y));
 						const float fx = x - x0, fy = y - y0;
 						auto at = [&](int i, int j) { return bh[((j % bn + bn) % bn) * bn + ((i % bn + bn) % bn)]; };
-						return scale * Math::lerp(Math::lerp(at(x0, y0), at(x0 + 1, y0), fx), Math::lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx), fy);
+						return p_scale * Math::lerp(Math::lerp(at(x0, y0), at(x0 + 1, y0), fx), Math::lerp(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx), fy);
 					};
 					// Moss fills the furrows first, then grows over the plates (Barkman 1958): the moss
 					// surface rises from the furrow floor to above the plate tops as its weight grows,
 					// and wherever it is below the bark it stays hidden under it.
-					const float floor_d = relief ? -0.045f * scale : -0.004f; // Below the deepest furrow (3 cm plus grain).
 					if (rigged) {
 						_skin_stem(moss, part, s, rp, rsides);
 					}
@@ -22757,6 +22821,12 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						// Hummocks a hand across: the vertices are 2.5 cm apart, so the texture's 4 cm
 						// cushions stay in the normal map and the geometry carries only what it resolves.
 						const float hummock = moss_noise(moss.verts[v] * 9.0f, 0x6d6f7376u);
+						const int at_ring = MIN(i / ring, int(rr.size()) - 1);
+						// Below the deepest furrow (3 cm plus grain), and never past half way to the stem's axis: on a thin top a
+						// floor set by the foot's depth came out on the far side. A log's bare butt face, whose rings close to a
+						// point, keeps the foot's.
+						const bool butt = cap_end > 0.0f && rp[at_ring].distance_to(rp[0]) < cap_end;
+						const float floor_d = MAX(relief ? -0.045f * (butt ? scale : ring_scale[at_ring]) : -0.004f, -0.5f * (butt ? r0 : rr[at_ring]));
 						// A narrow ramp: the moss edge is a contour of the smooth weight that only dips into
 						// the furrows just ahead of it; a wide one shows the 2.5 cm vertex grid as blocks
 						// where furrows are partly filled.
@@ -22773,7 +22843,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						// macro relief, the root collar's re-laid relief and the flare's pushes, and on a
 						// giant's foot the bark stood up to a centimetre over a thin sleeve, which showed
 						// only below the root sweep, cut off level along it (trees.md 5ao).
-						float under = bark_disp(moss.uvs[v]) * ((fallen || fallen_branch) ? 1.0f : Math::smoothstep(-0.02f, 0.2f, float(moss.verts[v].y)));
+						float under = bark_disp(moss.uvs[v], ring_scale[at_ring]) * ((fallen || fallen_branch) ? 1.0f : Math::smoothstep(-0.02f, 0.2f, float(moss.verts[v].y)));
 						if (shell_bark_w == part.w && shell_bark_z >= 0) {
 							under = n.dot(bark.verts[shell_bark_z + i] - moss.verts[v]);
 						}
@@ -23846,13 +23916,14 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				}
 			}
 			Dictionary kept;
-			if (far_shoots) {
+			float thin_from = 0.0f;
+			if (gorse_shoots) {
+				thin_from = _solid_levels(pb, gorse_shoot_errors(gorse_far), gorse_far, kept);
+			} else if (far_shoots) {
 				// A far mesh's shoots thin by record (stochastic simplification, Cook et al. 2007; mesh_set_parts_thinning
-				// halves them per level, as TREE_LODS' leaf keep 0.5, 0.27, 0.15, 0.08, 0.04 does a grown far mesh's), so
-				// each prototype keeps all its leaves at every level of the tree's ladder: the levels set where.
-				for (const TreeLod &level : shoot_lods) {
-					kept[level.error] = pb.indices;
-				}
+				// halves them per level), and the kept shoots thin leaf by leaf to the share the level needs in all
+				// (leaf_keep()): with every leaf kept, an 88 triangle shoot fell within a pixel at 280 m.
+				kept = _shoot_levels(pb, p.leaf_occ, shoot_lods, gorse_shoots);
 			} else {
 				const Dictionary lods = skip_lods ? Dictionary() : _leaf_lods(pb);
 				for (const KeyValue<Variant, Variant> &kv : lods) {
@@ -23883,6 +23954,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			p.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), kept, 0);
 			p.mesh->surface_set_name(0, "leaves");
 			p.mesh->surface_set_material(0, shoot_material);
+			p.mesh->set_part_thinning_error(thin_from);
 			const float proto_r = float(p.r / p.count);
 			Array twig_shadow;
 			Dictionary twig_shadow_lods;
@@ -23966,8 +24038,8 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 			}
 			if (!gorse_shoots && (far_shoots || !skip_lods)) {
 				// Shadow passes draw a mesh of their own (Mesh.shadow_mesh): the leaves flat, then as diamonds, at every level the
-				// far mesh thins at, the camera's and the path tracer's leaves as they are. A near mesh's keep the leaves its
-				// own first levels drop, and take those levels again where they are the lighter.
+				// far mesh thins at, the camera's and the path tracer's leaves as they are. They keep the leaves the
+				// first levels drop, and take those levels again where they are the lighter.
 				Builder sb = pb;
 				sb.verts = proto_verts;
 				PackedInt32Array outline, diamond;
@@ -23976,7 +24048,7 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 				leaf_lods[-TREE_SHADOW_LODS[0].error] = outline;
 				leaf_lods[-TREE_SHADOW_LODS[1].error] = diamond;
 				for (const TreeLod &level : shoot_lods) {
-					const PackedInt32Array own = far_shoots ? PackedInt32Array() : PackedInt32Array(kept.get(level.error, PackedInt32Array()));
+					const PackedInt32Array own = kept.get(level.error, PackedInt32Array());
 					leaf_lods[level.error] = !own.is_empty() && own.size() < diamond.size() ? own : diamond;
 				}
 				arrays[Mesh::ARRAY_VERTEX] = sb.verts;
@@ -24603,10 +24675,70 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						// survivors grown about their base by 1/sqrt(keep) (Cook et al. 2007); the other
 						// parts before big_end stay whole, those after it are LOD 0 only.
 						const int full = b.indices.size();
-						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+						// Each kind of flower or pod (told by how its triangles share corners) in its fewest faces once that moves it by no more than
+						// the level's error, measured on a sample.
+						Builder simple;
+						simple.parts.reserve(b.parts.size());
+						HashMap<uint32_t, LocalVector<float>> moved;
+						HashMap<uint32_t, LocalVector<float>> widths; // Of the first of a kind, for all.
+						const uint32_t part_count = b.parts.size();
+						LocalVector<uint32_t> kinds;
+						kinds.resize_initialized(part_count);
+						for (uint32_t i = 0; i < part_count; i++) {
+							const bool small = b.part_size[i] < 0.0f && b.parts[i].x < crown_big_end;
+							if (small) {
+								uint32_t kind = hash_murmur3_one_32(b.parts[i].y);
+								for (int k = 0; k < b.parts[i].y; k++) {
+									kind = hash_murmur3_one_32(b.indices[b.parts[i].x + k] - b.parts[i].z, kind);
+								}
+								kinds[i] = kind;
+								if (!widths.has(kind)) {
+									widths[kind] = _solid_widths(b, b.parts[i]);
+								}
+							}
+							_reduce_solids(b, small ? b.parts[i] : Vector4i(b.parts[i].x, 0, b.parts[i].z, 0), simple, small ? &widths[kinds[i]] : nullptr);
+							LocalVector<float> *of = small ? &moved[kinds[i]] : nullptr;
+							if (of && of->size() < 24) {
+								of->push_back(_blade_distance(b, b.parts[i], simple, simple.parts[i]));
+							}
+						}
+						float length = 0.0f;
+						int lengths = 0;
+						for (uint32_t i = 0; i < b.parts.size(); i++) {
+							if (b.parts[i].x < crown_big_end && b.part_size[i] < 0.0f) {
+								length += part_reach(b.verts, b.parts[i].z, b.parts[i].w);
+								lengths++;
+							}
+						}
+						length = lengths > 0 ? MAX(length / lengths, 1e-4f) : 1.0f;
+						LocalVector<TreeLod> levels = leaf_levels(length, is_shrub(preset) && !far_leaves, preset == PRESET_GORSE, far_leaves && far_lod1, light_far_meshes);
+						HashMap<uint32_t, float> simple_from;
+						for (KeyValue<uint32_t, LocalVector<float>> &kv : moved) {
+							kv.value.sort();
+							const float error = MAX(kv.value[kv.value.size() * 9 / 10], 0.002f);
+							simple_from[kv.key] = error;
+							// A level of its own, as many kept as in the level before, unless one stands near it already.
+							uint32_t at = 0;
+							while (at < levels.size() && levels[at].error < error) {
+								at++;
+							}
+							if (at > 0 && levels[at - 1].error * 1.05f > error) {
+								simple_from[kv.key] = levels[at - 1].error; // As good as there.
+								continue;
+							}
+							if (far_leaves || at == levels.size() || levels[at].error * 0.8f < error) {
+								continue;
+							}
+							TreeLod own;
+							own.error = error;
+							own.keep = at > 0 ? levels[at - 1].keep : 1.0f;
+							own.min_radius = 0.0f;
+							levels.insert(at, own);
+						}
+						for (const TreeLod &level : levels) {
 							const float grow = 1.0f / Math::sqrt(level.keep);
 							PackedInt32Array idx;
-							for (uint32_t i = 0; i < b.parts.size(); i++) {
+							for (uint32_t i = 0; i < part_count; i++) {
 								const Vector4i pt = b.parts[i];
 								if (pt.x >= crown_big_end) {
 									continue;
@@ -24621,20 +24753,37 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 								if (u >= level.keep) {
 									continue;
 								}
+								const float *from = simple_from.getptr(kinds[i]);
+								const bool simpler = from && *from <= level.error;
+								if (!simpler && level.keep >= 1.0f) {
+									for (int k = 0; k < pt.y; k++) {
+										idx.push_back(b.indices[pt.x + k]);
+									}
+									continue;
+								}
+								const Builder &src = simpler ? simple : b;
+								const Vector4i sp = simpler ? simple.parts[i] : pt;
 								const int v0 = b.verts.size();
 								const Vector3 pivot = b.verts[pt.z];
-								for (int v = 0; v < pt.w; v++) {
-									b.verts.push_back(pivot + (b.verts[pt.z + v] - pivot) * grow);
-									b.normals.push_back(b.normals[pt.z + v]);
-									b.uvs.push_back(b.uvs[pt.z + v]);
-									b.colors.push_back(b.colors[pt.z + v]);
+								for (int v = 0; v < sp.w; v++) {
+									// By value: src may be b, whose arrays move as they grow.
+									const Vector3 at = src.verts[sp.z + v], normal = src.normals[sp.z + v];
+									const Vector2 uv = src.uvs[sp.z + v];
+									const Color colour = src.colors[sp.z + v];
+									b.verts.push_back(pivot + (at - pivot) * grow);
+									b.normals.push_back(normal);
+									b.uvs.push_back(uv);
+									b.colors.push_back(colour);
+									// The part's own skin, from its first vertex.
 									for (int k = 0; k < 4; k++) {
-										b.bones.push_back(b.bones[(pt.z + v) * 4 + k]);
-										b.weights.push_back(b.weights[(pt.z + v) * 4 + k]);
+										const int32_t bone = b.bones[pt.z * 4 + k];
+										const float weight = b.weights[pt.z * 4 + k];
+										b.bones.push_back(bone);
+										b.weights.push_back(weight);
 									}
 								}
-								for (int k = 0; k < pt.y; k++) {
-									idx.push_back(b.indices[pt.x + k] - pt.z + v0);
+								for (int k = 0; k < sp.y; k++) {
+									idx.push_back(src.indices[sp.x + k] - sp.z + v0);
 								}
 							}
 							if (idx.size() >= full) {
@@ -24662,7 +24811,16 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						const int full = b.indices.size();
 						const int vbase = b.verts.size();
 						const bool skinned = b.bones.size() >= vbase * 4 && b.weights.size() >= vbase * 4;
-						for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
+						float length = 0.0f;
+						int lengths = 0;
+						for (const CrownUnit &u : crown_units) {
+							if (u.i0 < crown_big_end && u.kind != 0 && u.kind != 2) {
+								length += part_reach(b.verts, u.v0, u.vn);
+								lengths++;
+							}
+						}
+						length = lengths > 0 ? MAX(length / lengths, 1e-4f) : 1.0f;
+						for (const TreeLod &level : leaf_levels(length, is_shrub(preset) && !far_leaves, preset == PRESET_GORSE, far_leaves && far_lod1, light_far_meshes)) {
 							const float grow = 1.0f / Math::sqrt(level.keep);
 							PackedInt32Array idx;
 							int pos = 0;
@@ -24766,23 +24924,14 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 						}
 					}
 				} else if (s == 5 || s == 7) {
-					// Broken wood: a few hundred triangles a break, seen from every distance; a root
-					// plate's soil a few thousand.
+					// Broken wood (a few hundred triangles a break) and a root plate's soil (a few thousand): simplified
+					// within each level's error, and gone where the whole piece is under it. Kept whole at every distance,
+					// the splintered ends of the sticks lying about a wood drew 1200 triangles each within a pixel at 280 m.
+					_small_levels(b, b.indices.size(), lods);
 				} else if (s == 4) {
-					// Fungi are a few thousand triangles at most: one level, seen from every distance.
-					// The lichen strands after them (millimetre threads, sub-pixel past a few metres)
-					// are LOD 0 only, as the moss shell.
-					if (fungi_index_end < b.indices.size()) {
-						PackedInt32Array keep;
-						if (fungi_index_end > 0) {
-							keep = b.indices.slice(0, fungi_index_end);
-						} else {
-							keep.push_back(0);
-							keep.push_back(0);
-							keep.push_back(0);
-						}
-						lods[TREE_LODS[0].error] = keep;
-					}
+					// Fungi (a few thousand triangles at most) as the broken wood. The lichen strands after them (millimetre
+					// threads, sub-pixel past a few metres) are LOD 0 only, as the moss shell.
+					_small_levels(b, fungi_index_end, lods);
 				} else {
 					// The moss shell is LOD 0 only (and the path tracer's); coarser levels keep the tint.
 					PackedInt32Array none;
@@ -25392,6 +25541,193 @@ Ref<ArrayMesh> TreeGenerator::_build_mesh() {
 	return mesh;
 }
 
+// A far mesh's shoot prototype at each level of its ladder. The level's records thin by p_lods' step (half a level), each
+// grown to keep the cover; its leaves thin by what is left to the level's share (leaf_keep()), and grow by the area dropped.
+// They are drawn as diamonds of the same area (a leaf is a few pixels at most past the first level), taken in an order that
+// keeps the shoot's mean colour, tilt and place, so one level's leaves are among the last's; a grown leaf stays in the box
+// of the shoot, which the culling reads. p_areas: per leaf, xyz its middle, w its area. Vertices go to the end of r_shoot.
+Dictionary TreeGenerator::_shoot_levels(Builder &r_shoot, const LocalVector<Vector4> &p_leaves, const Span<TreeLod> &p_lods, bool p_gorse) const {
+	Dictionary lods;
+	const uint32_t count = r_shoot.parts.size();
+	const PackedInt32Array whole = r_shoot.indices;
+	if (count == 0 || p_leaves.size() != count || (r_shoot.use_tangents && !r_shoot.tangents.is_empty())) {
+		for (const TreeLod &level : p_lods) {
+			lods[level.error] = whole;
+		}
+		return lods;
+	}
+	constexpr int FEATURES = 7;
+	LocalVector<float> features; // Per leaf: its colour, how far it faces up, its place.
+	features.resize(count * FEATURES);
+	float mean[FEATURES] = {};
+	float area = 0.0f, length = 0.0f;
+	AABB box(r_shoot.verts[0], Vector3());
+	for (const Vector3 &v : r_shoot.verts) {
+		box.expand_to(v);
+	}
+	const float size = MAX(float(box.get_longest_axis_size()), 1e-4f);
+	for (uint32_t i = 0; i < count; i++) {
+		const Vector4i &pt = r_shoot.parts[i];
+		const Color &c = r_shoot.colors[pt.z];
+		float *f = &features[i * FEATURES];
+		f[0] = c.r;
+		f[1] = c.g;
+		f[2] = c.b;
+		f[3] = Math::abs(float(r_shoot.normals[pt.z].y));
+		for (int a = 0; a < 3; a++) {
+			f[4 + a] = 0.5f * float(p_leaves[i][a]) / size;
+		}
+		area += p_leaves[i].w;
+		for (int k = 0; k < FEATURES; k++) {
+			mean[k] += f[k] * p_leaves[i].w;
+		}
+		length += part_reach(r_shoot.verts, pt.z, pt.w) / float(count);
+	}
+	LocalVector<uint32_t> order;
+	LocalVector<bool> taken;
+	taken.resize(count);
+	for (uint32_t i = 0; i < count; i++) {
+		taken[i] = false;
+	}
+	float sum[FEATURES] = {}, sum_area = 0.0f;
+	while (order.size() < count) {
+		int best = -1;
+		float best_off = 0.0f;
+		for (uint32_t i = 0; i < count; i++) {
+			if (taken[i]) {
+				continue;
+			}
+			const float w = p_leaves[i].w;
+			float off = 0.0f;
+			for (int k = 0; k < FEATURES; k++) {
+				off += Math::pow((sum[k] + features[i * FEATURES + k] * w) / MAX(sum_area + w, 1e-12f) - mean[k] / MAX(area, 1e-12f), 2.0f);
+			}
+			if (best < 0 || off < best_off) {
+				best = i;
+				best_off = off;
+			}
+		}
+		taken[best] = true;
+		order.push_back(best);
+		sum_area += p_leaves[best].w;
+		for (int k = 0; k < FEATURES; k++) {
+			sum[k] += features[best * FEATURES + k] * p_leaves[best].w;
+		}
+	}
+	float records = 1.0f;
+	uint32_t last = 0;
+	PackedInt32Array idx = whole;
+	for (const TreeLod &level : p_lods) {
+		records = p_gorse ? level.keep : records * 0.5f;
+		const float share = MIN(leaf_keep(level.error, MAX(length, 1e-4f)) / records, 1.0f);
+		const uint32_t keep = CLAMP(uint32_t(Math::ceil(share * count - 1e-3f)), 1u, count);
+		if (keep == last) {
+			lods[level.error] = idx;
+			continue;
+		}
+		last = keep;
+		float kept_area = 0.0f;
+		for (uint32_t k = 0; k < keep; k++) {
+			kept_area += p_leaves[order[k]].w;
+		}
+		const float grow = kept_area > 0.0f ? Math::sqrt(area / kept_area) : 1.0f;
+		Builder drawn;
+		for (uint32_t k = 0; k < keep; k++) {
+			const int i = order[k];
+			const Vector4i *twin = leaf_twin_of.getptr(i);
+			const Vector4i *flat = twin ? nullptr : leaf_flat_of.getptr(i);
+			_reduce_blades(twin ? leaf_twins : (flat ? leaf_flats : r_shoot), twin ? *twin : (flat ? *flat : r_shoot.parts[i]), 2, false, drawn);
+			// Grown about its middle, then moved back into the shoot's box where it reaches past it.
+			const Vector4i pt = drawn.parts[k];
+			const Vector3 middle(p_leaves[i].x, p_leaves[i].y, p_leaves[i].z);
+			AABB leaf(middle, Vector3());
+			for (int v = pt.z; v < pt.z + pt.w; v++) {
+				drawn.verts.write[v] = middle + (drawn.verts[v] - middle) * grow;
+				leaf.expand_to(drawn.verts[v]);
+			}
+			Vector3 back;
+			for (int a = 0; a < 3; a++) {
+				const real_t low = box.position[a] - leaf.position[a], high = box.position[a] + box.size[a] - leaf.position[a] - leaf.size[a];
+				back[a] = low > high ? 0.5f * (low + high) : CLAMP(real_t(0.0), low, high);
+			}
+			for (int v = pt.z; v < pt.z + pt.w; v++) {
+				drawn.verts.write[v] += back;
+			}
+		}
+		if (drawn.indices.size() >= whole.size()) {
+			idx = whole;
+		} else {
+			const int first = r_shoot.verts.size();
+			r_shoot.verts.append_array(drawn.verts);
+			r_shoot.normals.append_array(drawn.normals);
+			r_shoot.uvs.append_array(drawn.uvs);
+			r_shoot.colors.append_array(drawn.colors);
+			idx = drawn.indices;
+			for (int32_t &v : idx) {
+				v += first;
+			}
+		}
+		lods[level.error] = idx;
+	}
+	return lods;
+}
+
+// The first p_end indices of a small surface (broken wood, soil, fungi) as levels of the tree's ladder, each simplified within
+// its error (meshoptimizer, as the wood's; _bark_lods()), its pieces smaller than the error left out (SimplifyPrune). Two levels
+// before the ladder's first, half a centimetre and two: a stick's splinters are millimetres. What comes after p_end goes at the
+// ladder's first.
+void TreeGenerator::_small_levels(const Builder &p_b, int p_end, Dictionary &r_lods) {
+	const PackedInt32Array none({ 0, 0, 0 });
+	if (p_end <= 0) {
+		r_lods[TREE_LODS[0].error] = none;
+		return;
+	}
+	LocalVector<float> positions;
+	positions.resize(p_b.verts.size() * 3);
+	for (int v = 0; v < p_b.verts.size(); v++) {
+		for (int a = 0; a < 3; a++) {
+			positions[v * 3 + a] = float(p_b.verts[v][a]);
+		}
+	}
+	LocalVector<unsigned int> out;
+	const PackedInt32Array tail = p_b.indices.slice(p_end);
+	LocalVector<float> errors;
+	errors.push_back(NEAR_WOOD_ERROR);
+	errors.push_back(0.02f);
+	for (const TreeLod &level : TREE_LODS) {
+		errors.push_back(level.error);
+	}
+	int last = p_b.indices.size();
+	for (float error : errors) {
+		PackedInt32Array idx = p_b.indices.slice(0, p_end);
+		if (SurfaceTool::simplify_func) {
+			out.resize(p_end);
+			float got = 0.0f;
+			const size_t n = SurfaceTool::simplify_func(out.ptr(), (const unsigned int *)p_b.indices.ptr(), p_end, positions.ptr(), p_b.verts.size(), sizeof(float) * 3, 0, error,
+					SurfaceTool::SIMPLIFY_SPARSE | SurfaceTool::SIMPLIFY_ERROR_ABSOLUTE | SurfaceTool::SIMPLIFY_PRUNE, &got);
+			if (n < size_t(p_end)) {
+				idx.resize(n);
+				memcpy(idx.ptrw(), out.ptr(), sizeof(int32_t) * n);
+			}
+		}
+		const bool tail_goes = !tail.is_empty() && error == TREE_LODS[0].error;
+		if (error < TREE_LODS[0].error) {
+			idx.append_array(tail);
+		}
+		if (idx.is_empty()) {
+			r_lods[error] = none;
+			if (error >= TREE_LODS[0].error || tail.is_empty()) {
+				return;
+			}
+			continue;
+		}
+		if (idx.size() * 4 > last * 3 && !tail_goes) {
+			continue; // Under a quarter fewer than the level before.
+		}
+		last = idx.size();
+		r_lods[error] = idx;
+	}
+}
 
 Dictionary TreeGenerator::_bark_lods(const Builder &p_bark) const {
 	Dictionary lods;
@@ -26175,6 +26511,22 @@ bool TreeGenerator::_leaves_are_thin_casters(const Ref<StandardMaterial3D> &p_ba
 	return most <= 0.25f;
 }
 
+// The light an average leaf of the crown lets through (linear): what the path tracer's shadow rays take for each of them
+// (rendering/pathtracing/thin_shadow_light_by_material). The leaf's colour, the season's share of it turned, times the
+// back light. The albedo colour's headroom undoes the venation texture's mean, so neither counts; nor does the underside,
+// whose paler colour the shader divides out of the back light.
+Vector3 TreeGenerator::_leaf_mean_light(const Ref<StandardMaterial3D> &p_base) const {
+	const LeafSeason ls = _tree_leaf_season();
+	const Color tone = p_base->get_texture(BaseMaterial3D::TEXTURE_ALBEDO).is_valid() ? Color(1, 1, 1) : p_base->get_albedo().srgb_to_linear();
+	const Color back = p_base->get_backlight().srgb_to_linear();
+	const float dead_back[3] = { 0.82f, 0.47f, 0.71f }; // leaf_dead_back in _flutter_material().
+	Vector3 light;
+	for (int i = 0; i < 3; i++) {
+		light[i] = Math::lerp(leaf_color[i], ls.color[i] * dead_back[i], ls.season_blend()) * tone[i] * back[i];
+	}
+	return light;
+}
+
 // The underside: paler and greyer than the top on nearly every broadleaf (a thinner cuticle,
 // spongy mesophyll and often hairs; rowan grey-green and downy, white willow silvery: Stace
 // 2019). Seen from below a crown is mostly undersides. The path tracer follows FRONT_FACING.
@@ -26405,15 +26757,15 @@ vec3 plant_wind(vec3 wp, float h) {
 	LeafOptics optics;
 	if (al >= 0 && measured_leaf_optics(preset, optics)) {
 		// Measured lower face over upper (trees.md 5bq).
-		code = code.insert(al + albedo_line.length(), vformat(R"(
+		code = code.insert(al + albedo_line.length(), R"(
 	if (!FRONT_FACING) {
-		ALBEDO *= vec3(%.3f, %.3f, %.3f);
-	})", optics.under.r, optics.under.g, optics.under.b));
+		ALBEDO *= leaf_under;
+	})");
 		// Light through is the leaf's whatever face is seen: over the lower face's albedo there.
 		const String under_back = "	BACKLIGHT = (backlight.rgb + backlight_tex);\n";
 		const int ub = code.find(under_back);
 		if (ub >= 0) {
-			code = code.insert(ub + under_back.length(), vformat("	if (!FRONT_FACING) {\n		BACKLIGHT /= vec3(%.3f, %.3f, %.3f);\n	}\n", optics.under.r, optics.under.g, optics.under.b));
+			code = code.insert(ub + under_back.length(), "	if (!FRONT_FACING) {\n		BACKLIGHT /= leaf_under;\n	}\n");
 		}
 	} else if (al >= 0 && leaf_underside > 0.0f) {
 		code = code.insert(al + albedo_line.length(), R"(
@@ -26498,7 +26850,7 @@ float tree_wind_speed(vec4 s, float h) {
 	return i < 0.5 ? mix(s.x, s.y, t) : (i < 1.5 ? mix(s.y, s.z, t) : mix(s.z, s.w, t));
 }
 )";
-	code = code.insert(vx, uniforms + "uniform float leaf_underside = 0.0;\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
+	code = code.insert(vx, uniforms + "uniform vec3 rt_thin_caster_light; // For shadow rays; declared so that copied and cached materials keep it.\nuniform float leaf_underside = 0.0;\nuniform vec3 leaf_under = vec3(1.0);\nuniform float leaf_dead_tint = 1.0;\nuniform float crown_occlusion_on = 0.0;\nuniform float crown_tint_variation = 1.0;\nvarying float crown_occ;\nvarying vec3 crown_tone;\nvarying vec4 leaf_tree;\n" + wind + state_code + VegetationFire::SHADER_CODE + VegetationFire::MORTALITY_CODE + FIRE_AGE_CODE + "\n");
 	// The path tracer: flutter is a raster motion of millimetres; the traced leaves keep their
 	// shape and follow the bones. A static tree is traced from its rest mesh (no capture), a
 	// rigged one is captured only when its bones move (as the plain material was), never because
@@ -26550,6 +26902,12 @@ float tree_wind_speed(vec4 s, float h) {
 		m->set_shader_parameter("leaf_cols", float(leaf_scan_cols[preset] + (leaf_scan_aspect[preset] > 0.0f ? 1 : 0)));
 	}
 	m->set_shader_parameter("leaf_underside", leaf_underside);
+	if (measured_leaf_optics(preset, optics)) {
+		m->set_shader_parameter("leaf_under", Vector3(optics.under.r, optics.under.g, optics.under.b)); // the bakes read it too
+	}
+	if (_leaves_are_thin_casters(p_base)) {
+		m->set_shader_parameter("rt_thin_caster_light", _leaf_mean_light(p_base));
+	}
 	m->set_shader_parameter("fire_crown_q", Vector4(fire_crown[0], fire_crown[1], fire_crown[2], fire_crown[3]));
 	m->set_shader_parameter("fire_crown_top", fire_crown[4]);
 	m->set_shader_parameter("fire_dbh", fire_crown[5]);
@@ -27019,17 +27377,12 @@ void TreeGenerator::_fire_crown(const Builder &p_leaves) {
 // levels stay, and vertices only LOD 0 used are dropped. Beyond the near range raster already
 // drew LOD 1 or coarser; the path tracer, which draws LOD 0, now sees LOD 1 there too.
 void TreeGenerator::_promote_lod1(Builder &r_b, Dictionary &r_lods) const {
-	const Variant first = TREE_LODS[0].error;
+	const Variant first = FAR_BASE_ERROR;
 	if (!r_lods.has(first)) {
 		return;
 	}
 	r_b.indices = r_lods[first];
 	r_lods.erase(first);
-	const Variant second = TREE_LODS[2].error; // The 0.2 level (0.1 sits between it and the first).
-	if (light_far_meshes && r_lods.has(second)) {
-		r_b.indices = r_lods[second];
-		r_lods.erase(second);
-	}
 	_compact_vertices(r_b, r_lods, nullptr);
 }
 
@@ -27182,6 +27535,10 @@ float TreeGenerator::_brush_coverage(const Builder &p_leaves, const LocalVector<
 // Other pieces (a rachis, a needle) are copied. The indices count from r_out's first vertex of the leaf where p_own is
 // false; where it is true (shape 1) they are p_src's own.
 void TreeGenerator::_reduce_blades(const Builder &p_src, const Vector4i &p_part, int p_shape, bool p_own, Builder &r_out) {
+	if (p_shape == 3) {
+		_reduce_solids(p_src, p_part, r_out);
+		return;
+	}
 	const int32_t *idx = p_src.indices.ptr() + p_part.x;
 	const int v_start = r_out.verts.size(), i_start = r_out.indices.size();
 	const auto put = [&](int p_v) {
@@ -27294,6 +27651,337 @@ void TreeGenerator::_reduce_blades(const Builder &p_src, const Vector4i &p_part,
 	r_out.parts.push_back(Vector4i(i_start, r_out.indices.size() - i_start, v_start, r_out.verts.size() - v_start));
 }
 
+// Small solid parts (a gorse pod: 60 triangles for 16 mm; a spine: a three-faced prism 2 mm thick) with the fewest faces that
+// cover what they covered. A convex body's mean projected area is a quarter of its surface, a flat face's half its own (Cauchy), and
+// two sides of a triangular tube hide the third from everywhere. So a spine becomes one triangle as wide as covers the same,
+// a rounded part two sides of a three-sided tube with its surface, and an open blade (a petal) a diamond of its area, each then sized by what is seen of it (_solid_widths()). How far
+// that moved the outline is measured (_blade_distance()), and it is drawn only where that is under the level's error.
+// p_widths: how much wider each piece is drawn than that (_solid_widths()). r_pieces: each piece's first index and how many,
+// in p_src and in r_out.
+void TreeGenerator::_reduce_solids(const Builder &p_src, const Vector4i &p_part, Builder &r_out, const LocalVector<float> *p_widths, LocalVector<Vector4i> *r_pieces) {
+	const int32_t *idx = p_src.indices.ptr() + p_part.x;
+	const Vector3 *verts = p_src.verts.ptr();
+	const int v_start = r_out.verts.size(), i_start = r_out.indices.size();
+	const auto touches = [&](int p_from, int p_to, int p_tri) {
+		for (int k = p_from; k < p_to; k++) {
+			for (int c = 0; c < 3; c++) {
+				if (verts[idx[k]] == verts[idx[p_tri + c]]) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+	int from = 0;
+	uint32_t piece = 0;
+	int drawn = i_start;
+	const auto next_piece = [&](int p_to) {
+		if (r_pieces) {
+			r_pieces->push_back(Vector4i(p_part.x + from, p_to - from, drawn, r_out.indices.size() - drawn));
+		}
+		drawn = r_out.indices.size();
+		from = p_to;
+		piece++;
+	};
+	while (from < p_part.y) {
+		// Each piece is grown whole; the faces of a spine have vertices of their own but meet at its tip.
+		int to = from, v0 = idx[from], v1 = v0;
+		float surface = 0.0f;
+		Vector3 facing; // Outward, by area.
+		for (; to + 2 < p_part.y; to += 3) {
+			const int lo = MIN(idx[to], MIN(idx[to + 1], idx[to + 2]));
+			if (to > from && lo > v1 && !touches(from, to, to)) {
+				break;
+			}
+			v0 = MIN(v0, lo);
+			v1 = MAX(v1, MAX(idx[to], MAX(idx[to + 1], idx[to + 2])));
+			const Vector3 face = (verts[idx[to + 2]] - verts[idx[to]]).cross(verts[idx[to + 1]] - verts[idx[to]]) * 0.5f;
+			surface += float(face.length());
+			facing += face;
+		}
+		to = MAX(to, from + 3);
+		const int triangles = (to - from) / 3;
+
+		// Its axis, between the middles of its two ends.
+		int far[2] = { v0, v0 };
+		for (int e = 0; e < 2; e++) {
+			const Vector3 at = verts[e == 0 ? v0 : far[0]];
+			for (int v = v0; v <= v1; v++) {
+				far[e] = verts[v].distance_squared_to(at) > verts[far[e]].distance_squared_to(at) ? v : far[e];
+			}
+		}
+		// The end nearest the part's first vertex, about which a kept part grows, comes first.
+		const Vector3 rough = verts[far[0]] - verts[far[1]];
+		const float rough_len = rough.length();
+		Vector3 ends[2];
+		int end_count[2] = { 0, 0 };
+		for (int v = v0; v <= v1 && rough_len > 1e-6f; v++) {
+			const float t = float((verts[v] - verts[far[1]]).dot(rough)) / (rough_len * rough_len);
+			if (t < 0.15f || t > 0.85f) {
+				ends[t > 0.85f] += verts[v];
+				end_count[t > 0.85f]++;
+			}
+		}
+		const bool open = float(facing.length()) > 0.3f * surface;
+		const bool shaped = triangles >= 3 && (open || triangles == 3 || triangles > 6) && end_count[0] > 0 && end_count[1] > 0 && surface > 1e-12f;
+		const Vector3 base = shaped ? ends[0] / end_count[0] : Vector3();
+		const Vector3 tip = shaped ? ends[1] / end_count[1] : Vector3();
+		const float length = base.distance_to(tip);
+		if (!shaped || length < 1e-5f) {
+			for (int v = v0; v <= v1; v++) {
+				r_out.verts.push_back(verts[v]);
+				r_out.normals.push_back(p_src.normals[v]);
+				r_out.uvs.push_back(p_src.uvs[v]);
+				r_out.colors.push_back(p_src.colors[v]);
+			}
+			const int at = r_out.verts.size() - (v1 - v0 + 1) - v0;
+			for (int k = from; k < to; k++) {
+				r_out.indices.push_back(idx[k] + at);
+			}
+			next_piece(to);
+			continue;
+		}
+		const float width = p_widths && piece < p_widths->size() ? (*p_widths)[piece] : 1.0f;
+		const Vector3 dir = (tip - base) / length;
+		const auto off_axis = [&](const Vector3 &p_at) {
+			return p_at - base - dir * (p_at - base).dot(dir);
+		};
+		// Its widest place, and how thick its ends are.
+		Vector3 wide;
+		float thick[2] = { 0.0f, 0.0f };
+		for (int v = v0; v <= v1; v++) {
+			const Vector3 off = off_axis(verts[v]);
+			wide = off.length_squared() > wide.length_squared() ? off : wide;
+			const float t = float((verts[v] - base).dot(dir)) / length;
+			if (t < 0.15f || t > 0.85f) {
+				thick[t > 0.85f] = MAX(thick[t > 0.85f], float(off.length()));
+			}
+		}
+		const float radius = wide.length();
+		if (radius < 1e-7f) {
+			wide = dir.cross(Math::abs(dir.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0));
+		}
+		wide.normalize();
+		const Vector3 deep = dir.cross(wide);
+		// A vertex takes the colour of the part at its height, and the texture of the nearest vertex.
+		const auto put = [&](const Vector3 &p_at, const Vector3 &p_normal) {
+			const float t = float((p_at - base).dot(dir)) / length;
+			Color sum(0, 0, 0, 0);
+			int summed = 0, near = v0;
+			for (int v = v0; v <= v1; v++) {
+				near = verts[v].distance_squared_to(p_at) < verts[near].distance_squared_to(p_at) ? v : near;
+				if (Math::abs(float((verts[v] - base).dot(dir)) / length - t) < 0.2f) {
+					sum += p_src.colors[v];
+					summed++;
+				}
+			}
+			r_out.verts.push_back(p_at);
+			r_out.normals.push_back(p_normal.normalized());
+			r_out.uvs.push_back(p_src.uvs[near]);
+			r_out.colors.push_back(summed > 0 ? sum / float(summed) : p_src.colors[near]);
+			return int(r_out.verts.size()) - 1;
+		};
+		// Wound to face p_out, as the sources' faces are.
+		const auto tri = [&](int p_a, int p_b, int p_c, const Vector3 &p_out) {
+			const Vector3 a = r_out.verts[p_a];
+			const bool turn = (r_out.verts[p_c] - a).cross(r_out.verts[p_b] - a).dot(p_out) < 0.0f;
+			r_out.indices.push_back(p_a);
+			r_out.indices.push_back(turn ? p_c : p_b);
+			r_out.indices.push_back(turn ? p_b : p_c);
+		};
+		if (open) {
+			const Vector3 n = facing.normalized();
+			const float half = width * surface / length; // Of a diamond with the blade's own area.
+			const Vector3 middle = (base + tip) * 0.5f;
+			const Vector3 across = n.cross(dir).normalized() * half;
+			const int a = put(base, n), b = put(middle + across, n), c = put(tip, n), d = put(middle - across, n);
+			tri(a, b, c, n);
+			tri(a, c, d, n);
+		} else if (triangles == 3) {
+			// Whichever end is the point stays it.
+			const bool turned = thick[0] < thick[1];
+			const Vector3 at = turned ? tip : base;
+			const Vector3 side = wide * (width * 0.5f * surface / length);
+			const int a = put(at - side, deep - wide * 0.6f), b = put(at + side, deep + wide * 0.6f), c = put(turned ? base : tip, deep);
+			tri(a, b, c, deep);
+		} else {
+			// Three corners round the axis; the side between the last and the first is left out.
+			const bool pointed[2] = { thick[0] < 0.25f * radius, thick[1] < 0.25f * radius };
+			const bool blunt = !pointed[0] && !pointed[1];
+			const float corner = width * surface / (length * (blunt ? 3.0f : 1.5f)) / Math::sqrt(3.0f);
+			Vector3 around[3];
+			for (int k = 0; k < 3; k++) {
+				const float angle = float(Math::TAU) * k / 3.0f;
+				around[k] = wide * Math::cos(angle) + deep * Math::sin(angle);
+			}
+			// The rings the corners stand on: both ends, or one place between a point and the other end.
+			const float at = blunt ? 0.0f : (pointed[0] && pointed[1] ? 0.5f : (pointed[0] ? 1.0f : 0.0f));
+			int ring[2][3];
+			for (int r = 0; r < (blunt ? 2 : 1); r++) {
+				for (int k = 0; k < 3; k++) {
+					ring[r][k] = put(base + dir * (length * (r ? 1.0f : at)) + around[k] * corner, around[k]);
+				}
+			}
+			const int first = !blunt && at > 0.0f ? put(base, -dir) : -1;
+			const int last = !blunt && at < 1.0f ? put(tip, dir) : -1;
+			for (int k = 0; k < 2; k++) {
+				const Vector3 out = around[k] + around[k + 1];
+				if (blunt) {
+					tri(ring[0][k], ring[0][k + 1], ring[1][k], out);
+					tri(ring[0][k + 1], ring[1][k + 1], ring[1][k], out);
+				}
+				if (first >= 0) {
+					tri(first, ring[0][k], ring[0][k + 1], out);
+				}
+				if (last >= 0) {
+					tri(ring[0][k], last, ring[0][k + 1], out);
+				}
+			}
+		}
+		next_piece(to);
+	}
+	r_out.parts.push_back(Vector4i(i_start, r_out.indices.size() - i_start, v_start, r_out.verts.size() - v_start));
+}
+
+// How much wider than its own surface asks each piece of a part is drawn by _reduce_solids(): the pieces of a flower hide each
+// other and a cupped petal hides itself, so each is sized by what is seen of it. That is counted on a grid from 26 sides
+// (the faces, edges and corners of a cube), nearest piece first, in the part as it is and in its fewest faces.
+LocalVector<float> TreeGenerator::_solid_widths(const Builder &p_src, const Vector4i &p_part) {
+	static constexpr int GRID = 96;
+	static constexpr int ROUNDS = 4;
+	Vector3 centre;
+	for (int k = 0; k < p_part.y; k++) {
+		centre += p_src.verts[p_src.indices[p_part.x + k]] / p_part.y;
+	}
+	float radius = 1e-6f;
+	for (int k = 0; k < p_part.y; k++) {
+		radius = MAX(radius, float(p_src.verts[p_src.indices[p_part.x + k]].distance_to(centre)));
+	}
+	const float cell = radius * 2.2f / GRID;
+	LocalVector<int32_t> nearest;
+	LocalVector<float> depth;
+	nearest.resize(GRID * GRID);
+	depth.resize(GRID * GRID);
+	// The cells each piece shows, over all sides.
+	const auto seen = [&](const Builder &p_from, const LocalVector<Vector4i> &p_pieces, bool p_reduced, LocalVector<double> &r_cells) {
+		r_cells.clear();
+		r_cells.resize_initialized(p_pieces.size());
+		for (int side = 0; side < 27; side++) {
+			const Vector3 to_eye(side % 3 - 1, side / 3 % 3 - 1, side / 9 - 1);
+			if (side == 13) {
+				continue;
+			}
+			const Vector3 z = to_eye.normalized();
+			const Vector3 x = z.cross(Math::abs(z.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+			const Vector3 y = z.cross(x);
+			for (int c = 0; c < GRID * GRID; c++) {
+				nearest[c] = -1;
+				depth[c] = -1e20f;
+			}
+			for (uint32_t i = 0; i < p_pieces.size(); i++) {
+				const int first = p_reduced ? p_pieces[i].z : p_pieces[i].x;
+				const int count = p_reduced ? p_pieces[i].w : p_pieces[i].y;
+				for (int t = first; t + 2 < first + count; t += 3) {
+					Vector3 q[3];
+					for (int k = 0; k < 3; k++) {
+						const Vector3 at = p_from.verts[p_from.indices[t + k]] - centre;
+						q[k] = Vector3(at.dot(x) / cell + GRID * 0.5f, at.dot(y) / cell + GRID * 0.5f, at.dot(z));
+					}
+					const float area = float((q[1].x - q[0].x) * (q[2].y - q[0].y) - (q[1].y - q[0].y) * (q[2].x - q[0].x));
+					if (Math::abs(area) < 1e-8f) {
+						continue;
+					}
+					const int x0 = MAX(int(MIN(q[0].x, MIN(q[1].x, q[2].x))), 0), x1 = MIN(int(MAX(q[0].x, MAX(q[1].x, q[2].x))), GRID - 1);
+					const int y0 = MAX(int(MIN(q[0].y, MIN(q[1].y, q[2].y))), 0), y1 = MIN(int(MAX(q[0].y, MAX(q[1].y, q[2].y))), GRID - 1);
+					for (int cy = y0; cy <= y1; cy++) {
+						for (int cx = x0; cx <= x1; cx++) {
+							const float px = cx + 0.5f, py = cy + 0.5f;
+							const float w1 = float((px - q[0].x) * (q[2].y - q[0].y) - (py - q[0].y) * (q[2].x - q[0].x)) / area;
+							const float w2 = float((q[1].x - q[0].x) * (py - q[0].y) - (q[1].y - q[0].y) * (px - q[0].x)) / area;
+							if (w1 < 0.0f || w2 < 0.0f || w1 + w2 > 1.0f) {
+								continue;
+							}
+							const float d = float(q[0].z + (q[1].z - q[0].z) * w1 + (q[2].z - q[0].z) * w2);
+							const int c = cy * GRID + cx;
+							if (d > depth[c]) {
+								depth[c] = d;
+								nearest[c] = i;
+							}
+						}
+					}
+				}
+			}
+			for (int32_t i : nearest) {
+				if (i >= 0) {
+					r_cells[i] += 1.0;
+				}
+			}
+		}
+	};
+	LocalVector<float> widths;
+	LocalVector<double> whole, fewer;
+	for (int round = 0; round < ROUNDS; round++) {
+		Builder simple;
+		LocalVector<Vector4i> pieces;
+		_reduce_solids(p_src, p_part, simple, round > 0 ? &widths : nullptr, &pieces);
+		if (round == 0) {
+			widths.resize(pieces.size());
+			for (float &w : widths) {
+				w = 1.0f;
+			}
+			seen(p_src, pieces, false, whole);
+		}
+		seen(simple, pieces, true, fewer);
+		for (uint32_t i = 0; i < widths.size(); i++) {
+			if (whole[i] > 0.0 && fewer[i] > 0.0) {
+				widths[i] = CLAMP(widths[i] * float(whole[i] / fewer[i]), 0.25f, 2.0f);
+			}
+		}
+	}
+	return widths;
+}
+
+// The levels of a shared part made of small solids (gorse's spines, a flower, a pod): at p_errors its records thin
+// (mesh_set_parts_thinning()), and a level of its own before them draws every record in its fewest faces (_reduce_solids()).
+// A far mesh, whose records start thinned, has those faces only. Returns the error its records thin from
+// (mesh_set_part_thinning_error()).
+float TreeGenerator::_solid_levels(Builder &r_part, const LocalVector<float> &p_errors, bool p_far, Dictionary &r_lods) {
+	Builder simple;
+	LocalVector<float> moved;
+	for (const Vector4i &part : r_part.parts) {
+		const LocalVector<float> widths = _solid_widths(r_part, part);
+		_reduce_solids(r_part, part, simple, &widths);
+		moved.push_back(_blade_distance(r_part, part, simple, simple.parts[simple.parts.size() - 1]));
+	}
+	if (moved.is_empty() || p_errors.is_empty()) {
+		return 0.0f;
+	}
+	moved.sort();
+	const float error = MAX(moved[moved.size() * 9 / 10], 0.002f) * 1.15f; // The records' own sizes go up to 1.15.
+	const PackedInt32Array whole = r_part.indices;
+	PackedInt32Array fewer = simple.indices;
+	if (p_far && error <= p_errors[0]) {
+		simple.part_size = r_part.part_size;
+		r_part = simple;
+	} else {
+		const int base = r_part.verts.size();
+		r_part.verts.append_array(simple.verts);
+		r_part.normals.append_array(simple.normals);
+		r_part.uvs.append_array(simple.uvs);
+		r_part.colors.append_array(simple.colors);
+		for (int32_t &index : fewer) {
+			index += base;
+		}
+		if (error < p_errors[0]) {
+			r_lods[error] = fewer;
+		}
+	}
+	for (float level : p_errors) {
+		r_lods[level] = error <= level ? fewer : whole;
+	}
+	return p_errors[0];
+}
+
 // The farthest any corner of one leaf's drawing lies from the other's surface, both ways.
 float TreeGenerator::_blade_distance(const Builder &p_a, const Vector4i &p_pa, const Builder &p_b, const Vector4i &p_pb) {
 	float far = 0.0f;
@@ -27328,9 +28016,6 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		flat.flat_only = true;
 		levels.push_back(flat);
 	}
-	for (const TreeLod &level : tree_lods(is_shrub(preset) && !far_leaves, preset == PRESET_GORSE)) {
-		levels.push_back(level);
-	}
 	// A conifer's needle brush is two crossed sprays, consecutive parts: they are kept or pruned together and grow
 	// about their shared base, so a survivor stays a brush. Pruned one by one, nearly every brush left at the 0.2
 	// level was a single flat spray grown 2.6 times, and from above a pine stand read as flat plates on bare stems
@@ -27339,7 +28024,7 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 	// The survivors' growth moves their far edge by (grow - 1) times their length, which must stay within the
 	// level's error (Cook et al. 2007 bound the pruning by its screen-space error). Leaves a few centimetres long
 	// stay well inside it; a brush half a metre long grown 2.6 times at the 0.2 level moved 0.8 m. So a level keeps
-	// at least 1 / (1 + error / length)^2 of the elements, by their mean length.
+	// 1 / (1 + error / length)^2 of the elements (leaf_keep()), by their mean length.
 	float elem_len = 0.0f;
 	{
 		const uint32_t step = MAX(1u, count / 4096u);
@@ -27349,21 +28034,31 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 				continue; // A palm's fan stays whole and a spine leaves with LOD 0.
 			}
 			const Vector4i pt = r_leaves.parts[i];
-			const Vector3 pivot = r_leaves.verts[pt.z];
-			float l = 0.0f;
-			for (int v = 1; v < pt.w; v++) {
-				l = MAX(l, r_leaves.verts[pt.z + v].distance_to(pivot));
-			}
-			elem_len += l;
+			elem_len += part_reach(r_leaves.verts, pt.z, pt.w);
 			n++;
 		}
 		elem_len = n > 0 ? elem_len / n : 0.0f;
 	}
-	for (TreeLod &level : levels) {
-		if (elem_len > 0.0f && !level.flat_only) {
-			level.keep = MAX(level.keep, 1.0f / Math::pow(1.0f + level.error / elem_len, 2.0f));
-		}
+	const bool far = far_leaves && far_lod1;
+	const LocalVector<TreeLod> ladder = leaf_levels(elem_len > 0.0f ? elem_len : 1.0f, is_shrub(preset) && !far_leaves, preset == PRESET_GORSE, far, light_far_meshes);
+	// Small leaves fall under a pixel well before the ladder's 5 cm level: halfway levels before it, down to where half the leaves
+	// would stay. A cliff yew (leaves of 4 cm) drew all its 575 thousand triangles to 62 m at 1440p.
+	const float finest = MAX(levels.is_empty() ? 0.0f : 1.5f * levels[0].error, ladder[0].error < TREE_LODS[0].error ? 1.5f * ladder[0].error : 0.0f);
+	LocalVector<TreeLod> small;
+	for (float error = 0.5f * TREE_LODS[0].error; !far && elem_len > 0.0f && error > finest && leaf_keep(error, elem_len) <= 0.5f; error *= 0.5f) {
+		TreeLod level = TREE_LODS[0];
+		level.error = error;
+		level.keep = leaf_keep(error, elem_len);
+		small.insert(0, level);
 	}
+	for (const TreeLod &level : ladder) {
+		while (!small.is_empty() && small[0].error < level.error) {
+			levels.push_back(small[0]);
+			small.remove_at(0);
+		}
+		levels.push_back(level);
+	}
+	const uint32_t thinned_levels = levels.size() - (levels[0].flat_only ? 1 : 0);
 	// The near mesh's leaves drawn with fewer triangles, all of them in place: the leaf itself (its flat copy) or its simple
 	// twin, whole, without midribs, or as diamonds, each where its outline has moved by no more than the level's error
 	// (measured on a sample of the leaves). Before the first level that drops leaves these are levels of their own: an
@@ -27379,19 +28074,22 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 	};
 	LocalVector<Drawing> drawings;
 	LocalVector<int> drawn_as; // Per level: its drawing, or -1 for the cheapest within its error.
-	if (p_twins && !far_leaves && !brushes) {
+	// Gorse's spines and calligonum's twiglets are solids, not blades: no leaf outline to reduce, so a drawing of their own. A far
+	// mesh's too, whose leaves start past the distance where a spine is a pixel thick.
+	const bool spines = p_twins && !brushes && (preset == PRESET_GORSE || preset == PRESET_CALLIGONUM);
+	if (p_twins && (!far_leaves || spines) && !brushes) {
 		LocalVector<uint32_t> sample;
 		for (uint32_t i = 0; i < count && sample.size() < 48; i += MAX(1u, count / 48u)) {
 			if (i >= r_leaves.part_size.size() || r_leaves.part_size[i] == 0.0f) {
 				sample.push_back(i);
 			}
 		}
-		for (int d = 0; d < 6 && !sample.is_empty(); d++) {
+		for (int d = 0; d < (spines ? 7 : 6) && !sample.is_empty(); d++) {
 			Drawing drawing;
-			drawing.twin = d >= 3;
-			drawing.shape = d % 3;
+			drawing.twin = d >= 3 && d < 6;
+			drawing.shape = d == 6 ? 3 : d % 3;
 			if (drawing.twin && leaf_twin_of.is_empty()) {
-				break;
+				continue;
 			}
 			LocalVector<float> moved;
 			for (uint32_t i : sample) {
@@ -27420,7 +28118,7 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		// A level of its own where it leaves out a third of the triangles or more, and one for every two vertices it adds: a
 		// rowan's leaflets as diamonds would double its vertices (57 MB) to go from 1.3 to 0.8 million triangles.
 		LocalVector<int> own_levels;
-		for (uint32_t d = 0; d < drawings.size(); d++) {
+		for (uint32_t d = 0; d < drawings.size() && !far_leaves; d++) { // A far mesh starts at its first thinned level.
 			const Drawing &drawing = drawings[d];
 			if (drawing.triangles * 3 > drawn * 2 || (drawn - drawing.triangles) * 2 < drawing.vertices) {
 				continue;
@@ -27432,7 +28130,7 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 			}
 			drawn = drawing.triangles;
 		}
-		const uint32_t thinned_from = levels.size() - tree_lods(is_shrub(preset), preset == PRESET_GORSE).size();
+		const uint32_t thinned_from = levels.size() - thinned_levels;
 		LocalVector<TreeLod> with;
 		for (uint32_t li = 0; li < levels.size(); li++) {
 			for (int d : own_levels) {
@@ -27453,7 +28151,8 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 		levels = with;
 	}
 	Builder reduced;
-	int reduced_as = -1;
+	int reduced_as = -1; // The drawing it holds,
+	bool reduced_in_place = false; // and whether on the leaves' own vertices.
 	for (uint32_t li = 0; li < levels.size(); li++) {
 		const TreeLod &level = levels[li];
 		int use = li < drawn_as.size() ? drawn_as[li] : -1;
@@ -27472,9 +28171,10 @@ Dictionary TreeGenerator::_leaf_lods(Builder &r_leaves, bool p_twins) const {
 			}
 		}
 		const bool in_place = use >= 0 && drawings[use].shape == 1 && !drawings[use].twin && level.keep >= 1.0f && leaf_flat_of.is_empty();
-		if (use >= 0 && (use != reduced_as || !in_place)) {
+		if (use >= 0 && (use != reduced_as || !in_place || !reduced_in_place)) {
 			reduced = Builder();
 			reduced_as = use;
+			reduced_in_place = in_place;
 			for (uint32_t i = 0; i < count; i++) {
 				const Vector4i *twin = drawings[use].twin ? leaf_twin_of.getptr(int(i)) : nullptr;
 				const Vector4i *flat = twin ? nullptr : leaf_flat_of.getptr(int(i));
@@ -30198,6 +30898,9 @@ Ref<PlantSpecies> TreeGenerator::_stand_species(Preset p_preset, bool p_stand_gr
 			p_preset == PRESET_WHITE_PINE || p_preset == PRESET_HEMLOCK || p_preset == PRESET_STONE_PINE || p_preset == PRESET_MARITIME_PINE;
 	sp->set("canopy_conifer", conifer);
 	sp->set_canopy_radius(crown);
+	// The quality levels may thin shrubs, the saplings under the canopy and loose sticks; a tree's place is a landmark at
+	// every level, and moss grows on logs and limbs.
+	sp->set_density_scaling(is_shrub(p_preset) || p_form == FORM_SAPLING || p_form == FORM_STICKS ? PlantSpecies::DENSITY_SCALING_ON : PlantSpecies::DENSITY_SCALING_AUTO);
 	sp->set_canopy_opacity(h.opacity);
 	sp->set_footprint(h.footprint);
 	sp->set_scale_range(Vector2(0.85f, 1.15f));

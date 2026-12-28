@@ -613,6 +613,25 @@ So the lever is fewer such pixels. Most of them (0.6 to 0.7%) reported another f
 The largest of those changes are single black pixels of the blend that are gone. Not timed on a graphics card yet: by the
 figure above the valley's 0.6 to 0.7% would be worth about 3 ms, if they are of these two kinds there too.
 
+### Flat and smeared patches on near rock (27 Dec)
+
+Seen in the valley with the camera a few metres from a cliff: patches with curved, sharp edges, one flat colour path traced and
+long smears in raster. There the pixel's side page was held but empty, so it read the page from above, whose texels stretch down a
+steep face; path traced only a coarse one was held, one colour across the patch.
+
+Why empty: a page of the finest level is a slab 25 cm deep. The patch round a character follows the cliff relief every few
+centimetres, while the pages are baked from the landscape's mesh, whose vertices are a metre apart and whose relief moves up to
+80 cm. Where the two lie in different slabs, the pixel's own slab holds nothing. With the patch left out every such pixel was gone.
+
+Built: a side page's bake also takes what lies up to a grid cell and the relief's height outside its slab, on both sides, and shows
+it only where the slab itself is empty, the nearest first. One draw does it: the camera's near plane goes behind it, and the bake
+pass turns the depth of what is in front of the slab round (`bake_margin_depth()` in `scene_data_inc.glsl`). That depth is never
+nearer than the surface's own (`depth_less`), so hidden fragments are still thrown away before they are shaded. The pixel then
+reads a page of another depth, as `always_pages` already does: its colour, with the relief's own normal.
+
+Left out: asking for the neighbouring slab's page. It costs a second page and a search in every such pixel, and nobody asks for
+that page until the empty one has been read.
+
 ### Do the pages look right in the valley? (23 Dec)
 
 With the cache covering the view the valley's far cliffs changed: dark ledge lines and thin green bands where the blend
@@ -1035,6 +1054,136 @@ more than it saves: opaque pass with it and without it, 1920 x 1080, one launch,
 its slope. Test:
 `view.gd --patch=coarse --ab=terrain/virtual_texture/patch_page_shader`; `--split-view` paints the pixels the page shader draws grey.
 
+## Every pixel from a page (24 Dec)
+
+The 4090's count of what the raster ground's pixels need (TERRAIN_VT_STATS, batch 4, the valley with plants): the high view 99.4 to 99.8%
+served by their page, the slope 95.1%, the floor 82.5% (9.8% scree with its stones in view or a ledge the page lacks, 7.6% a page of
+another face). All others took the blend, and so did the whole patch round the player, served or not, since one shader holds both ways.
+With pages alone (`raster_pages_only_test`) the high view's opaque pass fell from 15.0 to 5.5 ms and the picture differed no
+more than two shots of the same settings do, bar 0.03% of the pixels.
+
+So the blend was still a second way to draw the ground, where shipped virtual textures have none: Call of Duty never blends layers at
+the pixel and falls back on a coarser page down to one that is always there (Etienne, SIGGRAPH Advances 2023); Unreal's runtime
+virtual texture is all its landscape material reads, with details, tracks and water on top. Nothing newer found on terrain (GDC,
+SIGGRAPH 2026, Graphics Programming Conference 2025; no published ground times for this generation's open worlds).
+
+`rendering/terrain/virtual_texture/always_pages` (on, read every frame) does the same here for the landscape and the patch, in raster and in the path tracer:
+
+- **Missing page:** the next coarser one held, down to the coarsest, which always is.
+- **Page of another face:** its colour, or that of the ground from above, with the relief's own normal.
+- **Scree stones in parallax:** pages whose texels could hold them (under 8 cm) are baked without them (the rock's
+  joints stay in the page), and the shader that reads such a page adds the stones' parallax, normal and colour to it. Coarser pages hold them, as before. So the blend and the
+  page draw them with the same code. The full shader does so too, which spares path traced camera hits on scree the blend.
+- **Moraine stones over the turf:** where they show, the page's colour before the turf's tint is theirs.
+- **Prints, mud, water, cracks, laid soil:** the patch's page shader keeps their code; they always lay on top of the blend's result. The
+  field's slope tilts the page's normal, on a print's wall too.
+- **Ledge shadows:** the page's horizon toward the sun, also while the pages of the next sun position bake. Tried and dropped
+  (24 Dec), in the cliff view below: marching the ledge shadow where a page's depth is refused (8% more shader; of the 73
+  pixels it changed, 58 moved away from the blend's picture), and trying the page of the normal's second side first (22.0
+  to 21.2% of such pixels, with ragged pixels at the seam).
+
+Nothing is picked, so the depth-only pick, the stencil and the second draw go, as does the wait for reports before a tile
+changes shader. The blend stays for the bake and, in raster, until the first pages are ready.
+
+**The depth pass that writes normals (24 Dec).** Ambient occlusion, reflections and GI read the normals and roughness of the depth
+pass, which so runs each material's fragment shader. That pass kept the full ground shader, as it did under a split, where the
+page shader's pixels are only known after it: such a view paid for the blend once a pixel, whatever the colour pass saved. Nothing is
+split now, so where a colour material draws a whole surface the normals pass draws it with that material too
+(`RenderForwardClustered`, `is_color_whole()`), and the effects read the normals the colour is lit with. Pages, shadows and
+views without those effects are as before; Mobile has no such pass. `normals_surfaces_color` in the
+performance feature counters says how many surfaces it reached, and `view.gd --raster --ssao --patch --pages-check` fails if none.
+
+**Path traced camera hits.** The short hit shader (`cheap_camera_hits`) still draws what its own page holds. A hit it refuses
+(prints, scree in view, another face, a page not held) used to run a second shader with the whole blend; that shader now
+draws as the page shader does, the same page reads with the same things on top, and the blend leaves the path tracer. On RADV
+that second shader goes from 120,326 to 94,803 instructions and from 9,252 to 7,925 spilled registers; the short hit and the
+bounces keep their size. Until the first pages are baked such a hit, and a bounce, takes the rock's or the soil's mean colour by
+its slope (it was black at a bounce).
+
+`view.gd --patch=coarse --uplift=4` draws cliffs close to the camera: of 11,480 path traced camera hits 79% need the short shader
+alone, 13% things laid on their page, 8% a coarser page, none the blend, none is without a page. There the patch's own blend put
+a pile of scree at a rock's foot that the landscape under it, drawn with its blend or from its pages, does not have; from pages
+the patch shows what the landscape does.
+
+**Snow in the short hit.** The short camera hit asked for the second one wherever any pack lay, so snowy ground ran both
+shaders: with 40 mm of snow 4,956 of 4,957 hits (now 1,023, as many as without snow). It now lays the pack and its sparkle itself
+(`rendering/terrain/virtual_texture/short_hit_snow`, on). Its page holds what they read of the ground, the rock's and the bare
+soil's shares. The rest are the normals, which would hold nine registers through the whole shader, so they are kept packed.
+On RADV the short hit goes from 64,608 to 70,546 instructions (188 to 192 registers before scheduling, 18,688 to 19,456 bytes of
+scratch); a snowy hit no longer runs the second, 90,914 more. Dry ground pays the few registers, so it is to be timed there too. Rime and salt still ask for the second.
+
+**A coarser page in the short hit.** A hit whose own page was not there asked for the second shader, which then read the next
+coarser page: 4% of the camera's hits on the valley's floor, 8% in the high view, 15% on the slope and 41% at a cliff just after
+the camera got there. The short hit has that lookup's loop already, so it now goes on to the coarser page itself
+(`rendering/terrain/virtual_texture/short_hit_coarser`, on): 216 instructions more of 70,546 on the landscape (RADV). Round a character
+it also turns a ledge's face to the relief's own normal instead of comparing the two and asking (72 of 81,332). On the landscape
+that takes 21 registers more, so a ledge there still asks when a page not its own answers.
+
+**The count.** Each ground pixel's report says which shader wrote it. `Landscape3D.get_stats()` sums them, and the landscape bench
+prints `GROUND_PIXELS` after its timed frames with the share on the full material and without any page: both must be 0, and the line says
+WRONG if not. `view.gd --raster --patch --pages-check` fails if a pixel takes the full material with the setting on, or if none does
+with it off.
+
+## Fewer bakes while walking (24 Dec)
+
+On an RTX 4090 (batch 6, raster, 1440p from 1080p) walking up the valley at 4 m/s costs 39 ms more a frame than standing at its start
+in the slow stretches: the opaque pass 23, for the pixels without a page (`always_pages`, above), and the bakes 10.9 against 0.1,
+960 in 60 frames, the whole budget. That is 0.68 ms a page. Still only 33 to 60% of the asking pixels found their own page, at 4,300 to 4,800 pages asked for.
+
+Why so many: the ring of ground a level serves reaches from d to 2d, so at speed v it is renewed every d / v seconds, half a
+second for the nearest. A bake there serves its pixels for 20 frames, one ten metres off for hundreds. Asks were ranked by pixels alone,
+which puts the nearest first.
+
+**What others do.** Call of Duty's terrain bakes 4 pages a frame on phones and 20 on fast PCs, biases against its finest pages by the
+camera's speed, and never asks for more than a third of its cache (Etienne, *Large Scale Terrain Rendering*, SIGGRAPH Advances 2023).
+Unreal throttles its page updates a frame (`r.VT.MaxUploadsPerFrame`) and, for a pool too small, lowers the detail of every page
+(residency mip bias; its 5.x manual, "Virtual Texture Memory Pools"). Nothing newer found on pages under a moving camera (GDC and SIGGRAPH 2024 to 2026).
+
+**The replay.** The valley's walk (213 m, 3,200 frames at 60 a second, 1440p) was recorded: the camera and the heights round it. One pixel in 64 is
+cast each second frame and asks as the shader does; the page choice of `update()` runs on that. Standing it asks with 16,651 cells, the
+4090's log has 16,657. "Slow" is ground under 512 pixels a second on the screen, 75% of the cells.
+
+| Rule | Bakes a frame, mean and 95% | Cells on their own page | Slow cells |
+| --- | --- | --- | --- |
+| 16 a frame, by pixels (was) | 5.9, 16 | 90% | 94% |
+| 3 a frame, by pixels | 2.8, 3 | 71% | 83% |
+| 16 a frame, every ask half a level coarser | 4.7, 15 | 48% | |
+| A bake must first be paid for in missed pixels, no limit | 5.2, 16 | 89% | |
+| Ground over 1024 pixels a second asks for coarser pages, 3 a frame | 2.7, 3 | 75% | 88% |
+| **3 a frame, by pixels over (1 + pixels moved a frame)** | 2.8, 3 | 79% | 94% |
+| The same, 2 a frame | 1.9, 2 | 73% | 90% |
+
+A bias on every page blurs what stands still as much as what rushes past, so it lost. Biasing by speed in the shader gained nothing over ranking by it,
+and ranking changes no pixel once the pages are in.
+
+**Built** (`rendering/terrain/virtual_texture/steady_bake_budget`, 3; 0 turns it off):
+
+- A frame bakes at most 3 pages, 2 ms on the 4090. The asks are ranked by pixels over 1 + the pixels a frame their ground moves on the screen for the
+  camera's motion (its turning left out: that changes no page's level).
+- The full `bake_budget` (16) is back for 30 frames once more than a quarter of the asking cells find neither their page nor the next coarser one: after a
+  cut or a fast turn, and at the start. From nothing, 80% of the cells have their page after 30 frames, as many as before to within a few frames.
+- Pages nobody asked for, the prefetch round the view, take one a frame, and only where no asked-for page is waiting.
+- Stale pages (a tile drawn finer, the sun half a degree on) come after every missing one, which a walk never runs out of: the last of the three bakes goes
+  to one of them while any waits. Edited ground asked for (a crater, a road) has the full budget until it is baked, since its pixels have no page of their own.
+- Only with `always_pages`. Where a pixel without a page runs the blend, it costs more than its bake.
+
+**Counted in the engine**, the same walk in the valley with the cells cast on the processor (120 m at 4 m/s, 1,800 frames):
+
+| `steady_bake_budget` | Pages baked a frame, mean and most | Cells on their own page | On the next coarser one | Most pages asked for | Frames with the full budget |
+| --- | --- | --- | --- | --- | --- |
+| 0, whole walk | 4.4, 16 | 94.4% | 5.3% | 2,306 | all |
+| 3, whole walk | 2.5, 16 | 89.1% | 9.3% | 2,231 | 30 of 1,800 |
+| 0, worst 120 frames | 11.6, 16 | 80.3% | 19.2% | 2,306 | all |
+| 3, worst 120 frames | 6.3, 16 | 62.5% | 30.3% | 2,231 | 30 |
+
+The 30 frames with the full budget are one steep stretch at the end of the walk; every other frame baked 3 at most. No stale page that a pixel asked for
+was left waiting. The sun's shadow in a page nobody looks at closely can lag a long walk by some seconds, since those share one bake a frame.
+
+**Pictures**, a walk of 14 m in 36 frames past a cliff (23 m/s, 480x270), 3 bakes a frame against a cache that has every page: in six stills
+24 to 102 of 129,600 pixels differ by more than 8 of 255, on a far cliff and at the picture's edge; the mean difference is 0.01 to 0.18 of 255.
+
+`get_perf_feature_counters` counts the bakes (`ground_pages_baked_total`) and the frames with the full budget (`ground_page_bursts_total`).
+
 ## Mobile renderer (22 Dec)
 
 Found by the Mobile outdoor work: Landscape3D baked and kept the whole cache on Mobile (160 pages in a 257 x 257 test
@@ -1120,3 +1269,38 @@ analysis and gather tasks), and id's software virtual textures did so on a job t
 Cloud, 2560x1440, the pages and requests of the 4090's log made up: the step goes from 4.7 to 1.5 ms. Crater stills in
 raster match to 2 pixels of 1 in 255; with a pool of 121 pages for 107 asked and the coarsest 81, a moving camera differs
 by up to 5 in 255 on the way and not at its end.
+
+**What the picture asked for, too (24 Dec).** While walking, `update()` still decoded the readback's counts, faded the old
+ones, and ranked the pages, their coarser pages and the relief's on the main thread. `_asks_gather()` now does it at the end
+of the same worker task, which is over before the next `update()` starts. It takes the frame it is gathered for
+(`asks_frame`), so the ages count as before; `invalidate()` and the getters wait for the worker first.
+
+Cloud, valley, the requests of a 2560x1440 view cast on the processor, both ways in turn every 120 frames of one run, the
+main thread's own processor time per frame:
+
+| | gathered in `update()` | on the worker |
+|---|---|---|
+| standing: the asks / with the search for missing pages after them | 0.39 to 0.48 / 0.45 to 0.56 ms | 0.05 to 0.06 / 0.14 to 0.18 ms |
+| walking, 2 to 3 bakes a frame: the same | 0.68 to 0.77 / 0.81 to 0.93 ms | 0.07 to 0.08 / 0.26 to 0.33 ms |
+
+The search after them takes about 0.1 ms longer, as another core filled the table it reads. Waiting for the worker takes
+0.001 ms. Same pages: worker and `update()` compared over 8,760 frames, the walk included, 7.9 million pages, none different.
+
+### After a camera cut (25 Dec)
+
+Counted the same way: the camera jumps from the valley's high view to its floor, where not one page it needs is held. Share of
+the asking cells that read their own page, the next coarser one, or something coarser still:
+
+| Frames after the cut | Own page | Next coarser | Coarser still |
+|---|---|---|---|
+| 2 | 2% | 0% | 98% |
+| 4 | 9% | 45% | 47% |
+| 8 | 37% | 44% | 20% |
+| 16 | 74% | 19% | 7% |
+| 30 | 95% | 4% | 1% |
+
+Two frames pass before the first request is back, then `bake_budget` (16) pages come in a frame, the most wanted first. Drawing
+the full material until they are in was considered in the review of `always_pages` and left out: it is the cost the pages
+replace, for all of the ground at once, in the frames that already pay for the bakes. Unreal does the same: raise the page budget at a
+teleport, and ask for the pages 10 to 15 frames ahead of a cut that is known (`RequestPreload()`, Epic on its forum, Nov 2025).
+Asking ahead is not built here.

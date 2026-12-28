@@ -80,36 +80,31 @@ vec4 weighted_filter_dir(vec2 dir, vec2 uv, vec2 pixel_size) {
 	vec4 accum = color;
 	float total = 1.0;
 
-	float blur_scale = params.blur_size / float(params.blur_steps);
-
 	if (params.use_jitter) {
 		uv += dir * (hash12n(uv + params.jitter_seed) - 0.5);
 	}
 
-	for (int i = -params.blur_steps; i <= params.blur_steps; i++) {
-		if (i == 0) {
-			continue;
-		}
-		float radius = float(i) * blur_scale;
-		vec2 suv = uv + dir * radius;
-		radius = abs(radius);
-
-		vec4 sample_color = texture(color_texture, suv);
-		float limit;
-
-		if (sample_color.a < color.a) {
-			limit = abs(sample_color.a);
-		} else {
-			limit = abs(color.a);
+	for (int i = 1; i <= params.blur_steps; i++) {
+		// Both sides at once: they share a radius.
+		const float radius = float(i) * params.blur_scale;
+		if (!params.blur_near_active && radius - 0.5 >= color.a) {
+			// Without a near blur nothing reaches further than this pixel's own (the limits below), so what is left of the
+			// line only repeats it.
+			const float rest = 2.0 * float(params.blur_steps - i + 1);
+			accum += color * rest;
+			total += rest;
+			break;
 		}
 
-		limit -= DEPTH_GAP;
+		const vec4 side_a = textureLod(color_texture, uv - dir * radius, 0.0);
+		const vec4 side_b = textureLod(color_texture, uv + dir * radius, 0.0);
 
-		float m = smoothstep(radius - 0.5, radius + 0.5, limit);
+		// The smaller of the two blurs, by size and sign, says whether they reach each other.
+		const vec2 limit = mix(vec2(abs(color.a)), abs(vec2(side_a.a, side_b.a)), lessThan(vec2(side_a.a, side_b.a), vec2(color.a))) - DEPTH_GAP;
+		const vec2 m = smoothstep(radius - 0.5, radius + 0.5, limit);
 
-		accum += mix(color, sample_color, m);
-
-		total += 1.0;
+		accum += mix(color, side_a, m.x) + mix(color, side_b, m.y);
+		total += 2.0;
 	}
 
 	return accum / total;

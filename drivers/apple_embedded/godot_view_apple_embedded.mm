@@ -30,12 +30,17 @@
 
 #import "godot_view_apple_embedded.h"
 
+#include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/os/keyboard.h"
+#include "core/os/os.h"
 #include "core/string/ustring.h"
 #import "drivers/apple_embedded/display_layer_apple_embedded.h"
 #import "drivers/apple_embedded/display_server_apple_embedded.h"
 #import "drivers/apple_embedded/godot_view_renderer.h"
+#ifdef IOS_ENABLED
+#import "drivers/apple_embedded/steady_frame_rate.h"
+#endif
 
 #import <CoreMotion/CoreMotion.h>
 
@@ -203,7 +208,7 @@ static const float earth_gravity = 9.80665;
 
 	if (self.useCADisplayLink) {
 		self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(drawView)];
-		self.displayLink.preferredFramesPerSecond = self.preferredFrameRate;
+		[self updateDisplayLinkRate];
 
 		// Setup DisplayLink in main thread
 		[self.displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
@@ -211,6 +216,38 @@ static const float earth_gravity = 9.80665;
 		self.animationTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / self.preferredFrameRate) target:self selector:@selector(drawView) userInfo:nil repeats:YES];
 	}
 }
+
+- (void)updateDisplayLinkRate {
+	float rate = self.preferredFrameRate;
+#ifdef IOS_ENABLED
+	if (SteadyFrameRate::get_singleton()->is_slowed()) {
+		rate = SteadyFrameRate::get_singleton()->get_rate();
+	}
+	if (@available(iOS 15.0, *)) {
+		// Apple's range for full-motion games at 120, and exactly the rate below that: the system gives 60 and 30 priority.
+		self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(rate > 80.0f ? 80.0f : rate, rate, rate);
+		return;
+	}
+#endif
+	self.displayLink.preferredFramesPerSecond = rate;
+}
+
+#ifdef IOS_ENABLED
+- (void)updateSteadyFrameRates {
+	LocalVector<float> rates; // Empty: off.
+	// (V-Sync off: frames as fast as they come, which is also how a benchmark sees what one takes.)
+	if (self.useCADisplayLink && GLOBAL_GET_CACHED(bool, "display/window/frame_pacing/ios/steady_frame_rate") && !OS::get_singleton()->is_in_low_processor_usage_mode() && DisplayServer::get_singleton()->window_get_vsync_mode(DisplayServerEnums::MAIN_WINDOW_ID) != DisplayServerEnums::VSYNC_DISABLED) {
+		float fastest = MIN(self.preferredFrameRate, float(UIScreen.mainScreen.maximumFramesPerSecond));
+		if ([NSProcessInfo processInfo].lowPowerModeEnabled) {
+			fastest = MIN(fastest, 60.0f);
+		}
+		rates = SteadyFrameRate::get_even_rates(fastest, UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone, Engine::get_singleton()->get_max_fps());
+	}
+	if (SteadyFrameRate::get_singleton()->set_rates(rates)) {
+		[self updateDisplayLinkRate];
+	}
+}
+#endif
 
 - (void)drawView {
 	if (!self.isActive) {
@@ -249,6 +286,11 @@ static const float earth_gravity = 9.80665;
 		}
 	}
 
+#ifdef IOS_ENABLED
+	[self updateSteadyFrameRates];
+	SteadyFrameRate::get_singleton()->frame_begin(CACurrentMediaTime());
+#endif
+
 	[self handleMotion];
 
 #if !defined(VISIONOS_ENABLED)
@@ -267,6 +309,13 @@ static const float earth_gravity = 9.80665;
 	[self.renderer renderOnView:self];
 
 	[self.renderingLayer stopRenderDisplayLayer];
+
+#ifdef IOS_ENABLED
+	if (SteadyFrameRate::get_singleton()->frame_end(CACurrentMediaTime())) {
+		print_verbose(vformat("Frame rate: %d frames per second, the fastest the project holds.", int(SteadyFrameRate::get_singleton()->get_rate())));
+		[self updateDisplayLinkRate];
+	}
+#endif
 }
 
 - (BOOL)canRender {

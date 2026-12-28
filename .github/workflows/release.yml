@@ -3,7 +3,7 @@ name: Release (editor builds)
 # Builds the Windows, macOS and Linux editors and the export templates (Windows, Linux, Web,
 # Android, macOS, iOS) and publishes them when a version tag (v1.2.3) is pushed. Windows, Linux, the templates and the GDExtension API
 # are also built with precision=double (Large World Coordinates) as extra "-double" downloads;
-# single precision stays the default. A failed double build only leaves the double downloads out.
+# single precision stays the default. A failed double build holds the release for two attempts.
 # A run started by hand builds any branch or commit and keeps the zips as workflow artifacts;
 # it never publishes. How to cut a release: docs/RELEASES.md.
 on:
@@ -128,7 +128,7 @@ jobs:
       matrix:
         # Build-only test runs build single precision only.
         precision: ${{ fromJSON(inputs.build_only && '["single"]' || '["single","double"]') }}
-    # A failed double build leaves the double zip out; it never holds up the release.
+    # A failed double build does not stop the other jobs; the publish job holds the release for it.
     continue-on-error: ${{ matrix.precision == 'double' }}
     runs-on: windows-latest
     timeout-minutes: 340
@@ -694,7 +694,13 @@ jobs:
 
       - name: Setup Emscripten
         run: |
-          git clone -q --depth 1 --branch "$EM_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          # GitHub now and then refuses a clone (403 with many jobs starting at once).
+          for attempt in 1 2 3 4 5; do
+            git clone -q --depth 1 --branch "$EM_VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk" && break
+            [ $attempt = 5 ] && exit 1
+            rm -rf "$RUNNER_TEMP/emsdk"
+            sleep $((attempt * 20))
+          done
           "$RUNNER_TEMP/emsdk/emsdk" install "$EM_VERSION"
           "$RUNNER_TEMP/emsdk/emsdk" activate "$EM_VERSION"
 
@@ -811,6 +817,9 @@ jobs:
         uses: ./.github/actions/physx-sdk
         with:
           platform: android
+
+      - name: Swappy (Android frame pacing)
+        run: python3 misc/scripts/install_swappy_android.py
 
       - name: Build
         run: |
@@ -1062,7 +1071,8 @@ jobs:
     needs: [check, windows, macos, linux, templates, web-templates, android-templates, apple-templates]
     # Windows is required for a draft. The draft is published only when every single-precision
     # build is there, because a published release can't be added to; re-run the failed jobs to
-    # finish it. A failed double build only leaves its downloads out.
+    # finish it. A failed double build holds it the same way for two attempts; the third
+    # publishes without its downloads.
     if: always() && needs.check.outputs.version != '' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -1146,7 +1156,8 @@ jobs:
             git archive "$SHA" changelog.d | tar -x -C released
           fi
           python3 .github/scripts/changelog.py notes released-changelog.md released/changelog.d > changes.md
-          python3 .github/scripts/release_notes.py changes.md dist "$LABEL" "$SHA" "$GITHUB_REPOSITORY" > notes.md
+          python3 .github/scripts/release_notes.py changes.md dist "$LABEL" "$SHA" "$GITHUB_REPOSITORY" "docs/release-notes/$LABEL.md" > notes.md
+          cp changes.md "dist/berlenga-changes-$LABEL.md" # the notes link to it when the list is too long for them
 
           # Builds that never got a runner (macOS when GitHub's hosted capacity is short):
           # release-retry.yml re-runs them, so while attempts remain the release waits as a
@@ -1156,18 +1167,16 @@ jobs:
           state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq ".[] | select(.tag_name == \"$tag\") | if .draft then \"draft\" else \"published\" end" | head -1)
 
           shopt -s nullglob
-          files=(dist/*.zip dist/*.tpz)
+          files=(dist/*.zip dist/*.tpz "dist/berlenga-changes-$LABEL.md")
           if [ "$state" = published ]; then
             echo "$tag is already published (immutable); nothing to add."
             exit 0
           fi
           if [ -z "$state" ]; then
             gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "Berlenga $LABEL" --notes-file notes.md --generate-notes --draft
+              --title "Berlenga $LABEL" --notes-file notes.md --draft
           else
             gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-            gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" -f target_commitish="$SHA" --jq .body > generated.md
-            { echo; cat generated.md; } >> notes.md
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
           fi
           if [ -n "$unstarted" ] && [ "$ATTEMPT" -lt 3 ]; then
@@ -1176,6 +1185,14 @@ jobs:
           fi
           if [ "$ALL_BUILT" != true ]; then
             echo "::error::$tag stays a draft: a build is missing. Re-run the failed jobs to finish and publish it."
+            exit 1
+          fi
+          # A failed double build doesn't show in the results above (continue-on-error).
+          failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
+            --jq '.jobs[] | select((.conclusion == "failure" or .conclusion == "cancelled") and (.name | contains("double"))) | .name')
+          failed=$(paste -sd, - <<< "$failed") # apart, so a failed request stops the step
+          if [ -n "$failed" ] && [ "$ATTEMPT" -lt 3 ]; then
+            echo "::error::$tag stays a draft: these builds failed: $failed. Re-run them to publish with them; the third attempt publishes without them."
             exit 1
           fi
           # A fix to an older version must not become the latest download.

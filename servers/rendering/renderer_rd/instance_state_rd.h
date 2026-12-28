@@ -89,7 +89,9 @@ private:
 		uint32_t records_address[2]; // Batched only (rendering/gpu_driven/instance_state_batched).
 		uint32_t states_address[2];
 		uint32_t first_group; // The job's first workgroup in its batch.
-		uint32_t pad[3];
+		uint32_t cull_offset; // vec4 where the CULL flags start in the states
+		uint32_t previous; // 1: the previous frame's half is written too
+		uint32_t pad;
 	};
 	static_assert(sizeof(Params) == 160);
 	struct Dispatch {
@@ -170,8 +172,8 @@ public:
 	// the part, not the record, and stay unused.
 	void choose_from_parts(Choice &r_choice, RID p_mesh) const;
 
-	// Runs instance_state() for every MultiMesh this frame's passes draw that has one, once a frame each. Called before
-	// the first pass of each view's render.
+	// Runs instance_state() for every MultiMesh this frame's raster passes draw that has one, once a frame each. Called
+	// before the first pass of each view's render.
 	template <typename GeometryInstance>
 	void update(const RenderDataRD *p_render_data, uint64_t p_frame) {
 		if (!_begin(p_render_data)) {
@@ -185,10 +187,17 @@ public:
 			_add_candidates(p_render_data->render_shadows[s].dynamic_instances);
 			_add_candidates(p_render_data->render_shadows[s].mover_instances);
 		}
-		if (p_render_data->rt_instances) {
-			// Traced but not drawn: the path tracer's capture runs vertex() on them too.
-			_add_candidates(*p_render_data->rt_instances);
+		_gather(_gather_run<GeometryInstance>, p_frame);
+		_dispatch(p_render_data->scene_data, p_frame);
+	}
+
+	// The same for p_instances alone, whatever this frame has not written yet: those a traced frame runs vertex() on.
+	template <typename GeometryInstance>
+	void update(const RenderDataRD *p_render_data, const LocalVector<const RenderGeometryInstance *> &p_instances, uint64_t p_frame) {
+		if (!_begin(p_render_data)) {
+			return;
 		}
+		candidates = p_instances;
 		_gather(_gather_run<GeometryInstance>, p_frame);
 		_dispatch(p_render_data->scene_data, p_frame);
 	}

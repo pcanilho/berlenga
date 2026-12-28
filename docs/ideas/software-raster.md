@@ -245,7 +245,42 @@ camera's depth pass below relies on it.
 With `--patches=150` the same fields are strips, 300 draws in two dispatches: 43 pixels differ with four cascades, 116
 with one.
 
-## Moving plants in the camera's depth prepass (24 Dec 2026, off until the 4090 has timed it)
+### Levels that draw nothing
+
+Counted on one meadow frame that draws all four cascades (640x360, defaults, every workgroup's work read back): 38% of
+the 3.8 million meshlet copies posed for the shadow maps were a single triangle with three equal corners. A tree's twig
+surface ends its ladder in such a level where the twig is too thin to show (`tree_generator.cpp`), so that
+the surface keeps the same levels as its leaves. They were culled, listed, posed and thrown away one by one, in the
+camera's depth prepass too.
+
+- `MeshStorage` marks a level whose triangles all have two equal indices (`mesh_surface_lod_draws_nothing()`).
+- A surface whose nearest copy is at such a level is left out of the render list, on Forward+ and Mobile.
+- A MultiMesh whose far copies reach one keeps its cull job, but the job's last bands hold the number of the first empty
+  one (`Job::flags`, bits 8-11): the cull drops those copies, and no draw commands are made for the bands.
+
+The same frame of the meadow, before and after (`PERF_FEATURES`):
+
+| | before | after |
+|---|---|---|
+| culling jobs | 6,366 | 4,831 |
+| parts under the records of those jobs | 108.9 M | 79.0 M |
+| parts tested one by one | 976,127 | 579,338 |
+| parts drawn, all views | 3.38 M | 2.06 M |
+| thousands of triangles for the shadow maps | 33,470 | 32,034 |
+
+The empty levels also showed a fault: dots of sky in the crowns near the camera. A material without a `vertex()` of its
+own shares the shadow material, and the camera's depth prepass then drew the shadow mesh at the level picked on the
+surface. A twig's shadow mesh has two shadow-only levels in front, so level 1 was a thin tube there and nothing in the
+colour pass: depth without colour. The prepass now draws the shadow mesh only where its levels are the surface's own
+(`surface_depth`), else the surface. With that, leaving the empty levels out changes no pixel.
+
+`cull_empty` in `PERF_FEATURES` counts the draws left out. There is no setting: no pixel depends on these triangles.
+
+Also looked at, and not built: testing the copies against the sun's depth (Nanite's virtual shadow maps do). With the
+map's own final depth, the best case, 42% of the nearest cascade's triangles are hidden, but with the margin the wind's
+sway needs (20 to 50 texels) almost none are: foliage lets too much light through.
+
+## Moving plants in the camera's depth prepass (24 Dec 2026, off: a gain in the meadow, the valley to be timed again)
 
 The same rasterizer for the raster meadow's largest pass: 5.1 ms of 19.8 on the 4090 (main batch 4, 1440p from 0.75, the
 grass clock stopped), where the sun's shadow maps take 3.2 ms in compute and 1.6 in hardware (10.4 before, A34). Setting
@@ -296,10 +331,44 @@ them all. `--change=fog` takes the picture in that frame: 8 pixels differ; `--ch
 
 The Precheck draws two scenes of `docs/bench/raster_switches` with it on (`prepass_compute_raster`).
 
+On the 4090 (batch 6, 24 Dec, the meadow at 1440p from 0.75 with its clock running, 240 frames a row in one launch, profiled;
+means of the frame, of the depth pass with its compute part, and of the colour pass with the resolve's passes):
+
+| | frame | depth pass | colour pass |
+|---|---|---|---|
+| neither | 19.20 ms, 19.47 | 5.2 ms | 3.4 ms |
+| `visibility_resolve_multimesh` | 18.88 ms | 5.3 ms | 3.8 ms |
+| and `prepass_compute_raster` | 17.24 ms, 16.88 | 3.1 ms | 4.4 ms |
+
+The resolve gains nothing by itself in the meadow; it pays because it lets the depth pass go to compute, 2.2 ms a frame in
+all. The stills differ from each other no more than two with the same settings do.
+
+On the valley's floor the same build lost 48 ms a frame to the resolve: 90.7 and 89.7 ms with it, 42.6 and 42.7 without (same
+launch, on and off by turns), all of it in the depth pass (4.8 to 52.6 ms). Nothing reads normals there, and the IDs came only
+with a depth pass that writes them, so the terrain's whole material ran for every layer drawn. The IDs have a depth pass of their
+own now (visibility-buffer.md, "What the prepass costs"). Both settings stay off until the 4090 has timed that. The Precheck
+times that pass over a ground with a costly `fragment()` (`--costly-ground`): 13 times the plain depth pass before.
+
 The meadow (`docs/bench/grass --bamboo-shot --raster`, 1280x720): 3,984 draws in 210 dispatches a phase; 43 levels whose
 triangles are too large and 54 whose meshlets were still being built stay with the hardware.
 
 No GPU time is known yet.
+
+### What it reaches in the meadow
+
+Counted with `COMPUTE_RASTER_REACH` ([perf-feature-audit.md](perf-feature-audit.md)) in the bamboo meadow, 640x360 on
+lavapipe, thousand triangles of the records the GPU's cull kept:
+
+| | shadows, in compute | of all | depth prepass, in compute | of all |
+|---|---|---|---|---|
+| as first built | 31,686 | 37,078 (85%) | 11,983 | 13,898 (86%) |
+| coarser levels of the heaviest meshes too | 33,311 | 37,078 (90%) | 12,328 | 13,890 (89%) |
+| levels up to 262,144 triangles | 35,691 | 37,453 (95%) | 13,854 | 14,041 (99%) |
+
+Five tree meshes of 77,000 to 259,000 triangles had been left out whole: a mesh over 65,536 got no meshlets at all, though
+most of its levels are lighter. The largest tree's take an estimated 4 MB with all its levels, 6 MB with what the depth
+prepass needs. What stays with the hardware is mostly triangles over the size limit (1,393 of the shadows'), which it
+draws faster. The second row's still differs from the first's in one pixel of 230,400, by 8 of 255.
 
 ### Sources
 

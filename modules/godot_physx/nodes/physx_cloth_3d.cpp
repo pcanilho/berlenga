@@ -303,7 +303,8 @@ static float _eddy_noise(const Vector3 &p_p, uint32_t p_seed) {
 // turbulence), at two scales near the size of a sheet, push its parts differently so it ripples and billows instead
 // of tilting as a plane. Gusts near the ground are about 0.3 to 0.5 of the mean speed (turbulence intensity), most of
 // it along the wind.
-void PhysXCloth3D::_eddy_air(const Vector3 &p_wind) {
+void PhysXCloth3D::_plan_eddies(const Vector3 &p_wind) {
+	task.eddies = 0.0f;
 	const bool has_flow = !flow_path.is_empty();
 	const float speed = p_wind.length();
 	if (has_flow || wind_turbulence <= 0.0f || speed < 0.05f) {
@@ -316,15 +317,22 @@ void PhysXCloth3D::_eddy_air(const Vector3 &p_wind) {
 		return;
 	}
 	eddies_on = true;
+	task.eddies = speed * wind_turbulence * 0.6f;
+	task.eddy_time = (float)wind_time;
+}
+
+// The air the planned eddies blow at each point: on the worker, ahead of the solver (six noises a point, on the main thread
+// a third of what a sheet in the wind cost it).
+void PhysXCloth3D::_eddy_air() {
 	const LocalVector<Vector3> &pos = solver.get_positions();
 	LocalVector<Vector3> air;
 	air.resize(pos.size());
-	const Vector3 drift = p_wind * (float)wind_time;
-	const float amp = speed * wind_turbulence * 0.6f;
+	const Vector3 drift = task.wind * task.eddy_time;
+	const float amp = task.eddies;
 	for (uint32_t i = 0; i < pos.size(); i++) {
 		const Vector3 q = pos[i] - drift;
 		const Vector3 q1 = q / 1.2f;
-		const Vector3 q2 = q / 0.45f + Vector3(0.0f, 0.0f, (float)wind_time * 0.7f);
+		const Vector3 q2 = q / 0.45f + Vector3(0.0f, 0.0f, task.eddy_time * 0.7f);
 		air[i] = Vector3(_eddy_noise(q1, 1u) + 0.5f * _eddy_noise(q2, 4u),
 						 0.6f * (_eddy_noise(q1, 2u) + 0.5f * _eddy_noise(q2, 5u)),
 						 _eddy_noise(q1, 3u) + 0.5f * _eddy_noise(q2, 6u)) *
@@ -486,7 +494,7 @@ void PhysXCloth3D::_step(double p_delta) {
 		solver.settings.water_height = -1.0e9f;
 		solver.settings.water_drag = 0.0f;
 	}
-	_eddy_air(wind_now);
+	_plan_eddies(wind_now);
 	task.collide = collision_enabled;
 	if (task.collide) {
 		pre_step_positions = solver.get_positions();
@@ -495,11 +503,25 @@ void PhysXCloth3D::_step(double p_delta) {
 	task.gravity = gravity;
 	task.wind = wind_now;
 	task.id = WorkerThreadPool::get_singleton()->add_native_task(&PhysXCloth3D::_solver_task, this, true, "PhysXCloth3D");
-	callable_mp(this, &PhysXCloth3D::_gather).call_deferred(); // the queue is flushed at the end of this tick
+	task.late = GLOBAL_GET_CACHED(bool, "physics/physx_3d/cloth/one_step_late");
+	if (task.late) {
+		task.frame = _get_carrier(); // the next step takes it in
+	} else {
+		callable_mp(this, &PhysXCloth3D::_gather).call_deferred(); // the queue is flushed at the end of this tick
+	}
+}
+
+// Where the anchor its pinned points follow is. A cloth without one lives in the world, and nothing carries it.
+Transform3D PhysXCloth3D::_get_carrier() const {
+	const Node3D *anchor = pinned_index_cache.is_empty() ? nullptr : Object::cast_to<Node3D>(get_node_or_null(anchor_path));
+	return anchor != nullptr ? anchor->get_global_transform() : Transform3D();
 }
 
 void PhysXCloth3D::_solver_task(void *p_cloth) {
 	PhysXCloth3D *cloth = static_cast<PhysXCloth3D *>(p_cloth);
+	if (cloth->task.eddies > 0.0f) {
+		cloth->_eddy_air();
+	}
 	cloth->task.torn = cloth->solver.step(cloth->task.delta, cloth->task.gravity, cloth->task.wind);
 }
 
@@ -527,7 +549,11 @@ void PhysXCloth3D::_gather() {
 #ifdef GODOT_PHYSX_FLOW
 	_step_burn(task.delta);
 #endif
-	_update_mesh(Engine::get_singleton()->is_last_physics_step());
+	// Taken in a step late, the cloth is drawn where its anchor has gone since: a sail stays on its mast, only its folds
+	// are a step old.
+	carry = task.late ? _get_carrier() * task.frame.affine_inverse() : Transform3D();
+	_update_mesh(!cutting && Engine::get_singleton()->is_last_physics_step());
+	carry = Transform3D();
 	if (task.torn > 0) {
 		const Transform3D inv = get_global_transform().affine_inverse();
 		const LocalVector<Vector3> at(solver.get_last_tears()); // a copy: a listener may change the cloth
@@ -983,7 +1009,7 @@ void PhysXCloth3D::_update_mesh(bool p_draw) {
 		return;
 	}
 
-	const Transform3D inv = get_global_transform().affine_inverse();
+	const Transform3D inv = get_global_transform().affine_inverse() * carry;
 	render_verts.resize(n);
 	render_normals.resize(n);
 	render_indices.resize(tri.size());
@@ -1077,16 +1103,29 @@ void PhysXCloth3D::_draw_points() {
 // cuts one segment; calling it with a lengthening segment over a few frames makes the rip run.
 // CPU solver only: the GPU deformable surface can't drop constraints.
 int PhysXCloth3D::tear(const Vector3 &p_from, const Vector3 &p_to) {
+	cutting = true; // the cloth is drawn below, with its cuts
 	_gather();
+	cutting = false;
 	if (!built) {
 		return 0;
 	}
 	ERR_FAIL_COND_V_MSG(gpu_cloth.is_valid(), 0, "PhysXCloth3D.tear() needs the CPU solver; set simulation_mode to SIM_CPU.");
 	const int removed = solver.tear(Vector2(p_from.x, p_from.y), Vector2(p_to.x, p_to.y));
-	if (removed > 0) {
-		_update_mesh();
+	if (removed > 0 && !cuts_due) {
+		// A script opens many rips in one tick: they are drawn together at its end.
+		cuts_due = true;
+		callable_mp(this, &PhysXCloth3D::_draw_cuts).call_deferred();
 	}
 	return removed;
+}
+
+void PhysXCloth3D::_draw_cuts() {
+	cuts_due = false;
+	_gather();
+	if (built && gpu_cloth.is_null()) {
+		const Engine *engine = Engine::get_singleton();
+		_update_mesh(!engine->is_in_physics_frame() || engine->is_last_physics_step());
+	}
 }
 
 // Holds pinned vertices at new places (local space), as pegs set closer than the cloth is wide so it hangs in swags

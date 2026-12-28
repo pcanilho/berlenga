@@ -178,9 +178,15 @@ float vertex_assembly_scale = 1.0;
 // The record a culled draw's instance draws, and its fade (Forward+'s scene_forward_clustered_vertex_inc.glsl).
 void cull_list_resolve() {
 	uint record_slot = uint(RAW_INSTANCE_INDEX);
+	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
 #ifdef ASSEMBLY_PARTS_SUPPORTED
 	uint parts = ASSEMBLY_PART_COUNT;
 	if (parts != 0u) {
+		// Parts tested one by one: the draw's instances are a list of the slots of those that show (multimesh_cull.glsl's
+		// PART_LIST_FLAG).
+		if (cull_list != 0u && (record_slot & 0x80000000u) != 0u) {
+			record_slot = cull_lists.data[record_slot & 0x7FFFFFFFu];
+		}
 		// Records x part records instances: the record's slot, then the part. The draw's first instance is its band's first
 		// slot times every part record, each record drawing the first assembly_band_parts of them.
 		uint kept = max(draw_call.assembly_band_parts, 1u);
@@ -190,7 +196,6 @@ void cull_list_resolve() {
 		vertex_assembly_scale = sqrt(float(parts) / float(kept));
 	}
 #endif
-	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
 	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
 	vertex_instance_index = int(cull_list != 0u ? entry & 0xFFFFFFu : record_slot);
 	record_fade_interp = entry >> 24u;
@@ -813,6 +818,10 @@ void vertex_shader(in vec3 vertex,
 	gl_Position.z = mix(gl_Position.w, gl_Position.z, z_clip_scale);
 #endif
 
+#if defined(MODE_RENDER_DEPTH) && defined(THIN_SHADOW_CASTER)
+	// Towards a directional shadow pass's light (orthogonal, so nothing moves sideways); 0 in every other pass.
+	gl_Position.z += projection_matrix[2][2] * scene_data_block.data.thin_caster_push;
+#endif
 #ifdef MODE_RENDER_DEPTH
 	if (bool(scene_flags & SCENE_DATA_FLAGS_USE_PANCAKE_SHADOWS)) {
 		if (gl_Position.z >= 0.9999) {
@@ -1055,6 +1064,11 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 layout(early_fragment_tests) in;
 #endif
 
+#if defined(MODE_RENDER_MATERIAL) && !defined(DEPTH_USED)
+// The bake pass's margins (bake_margin_depth()). Never nearer than the surface, so hidden fragments still fail early.
+layout(depth_less) out float gl_FragDepth;
+#endif
+
 // All interpolators are intentionally kept at full precision as storageInputOutput16 is not
 // checked for support. Devices with Adreno GPUs don't usually support this capability.
 
@@ -1244,6 +1258,10 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 #endif
 
 #include "../cloud_sky_inc.glsl"
+
+#ifdef GROUND_BOUNCE_USED
+#include "../ground_bounce_inc.glsl"
+#endif
 
 // sun_visibility(world_position) (spatial fragment and light): the first directional light's shadow,
 // with its projector (the cloud shadow), at any world position. One hardware PCF tap from the cascade
@@ -1616,6 +1634,11 @@ void main() {
 #endif //LIGHT_VERTEX_USED
 	float directional_shadow_offset = 0.0; // DIRECTIONAL_SHADOW_OFFSET
 	float sun_shadow = 1.0; // SUN_SHADOW: multiplies the first directional light's shadow (a surface's own relief)
+#ifdef GROUND_BOUNCE_USED
+	vec4 ground_bounce = vec4(0.0); // GROUND_BOUNCE: the light the ground reflects onto the surface
+	float ground_sun = 1.0; // GROUND_SUN: the sun's share in it
+	float sky_visibility = 1.0; // SKY_VISIBILITY: the share of the sky's ambient light that reaches the surface
+#endif
 
 	mat3 model_normal_matrix;
 	if (bool(instances.data[draw_call.instance_index].flags & INSTANCE_FLAGS_NON_UNIFORM_SCALE)) {
@@ -2137,6 +2160,20 @@ void main() {
 #if defined(CUSTOM_IRRADIANCE_USED)
 	ambient_light = mix(ambient_light, custom_irradiance.rgb, custom_irradiance.a);
 #endif // CUSTOM_IRRADIANCE_USED
+#ifdef GROUND_BOUNCE_USED
+	// The sky's light past what hides it, and kept apart the light the ground gives instead. SDFGI, lightmaps and probes
+	// below bring their own of both and take their place.
+	hvec3 ground_light = hvec3(0.0);
+	half ground_ao = half(1.0);
+	half ground_share = half(0.0); // what no SDFGI, lightmap or probe covers
+#ifndef USE_LIGHTMAP
+	ambient_light *= half(sky_visibility);
+	ground_share = half(1.0);
+	if (ground_bounce.a > 0.0) {
+		ground_light = half_map_light(ground_radiance(ground_bounce.rgb, ground_sun, vec3(vertex), sc_directional_lights(scene_data.directional_light_count), sc_scene_use_ambient_cubemap(), REFLECTION_MULTIPLIER * scene_data.IBL_exposure_normalization * sky_light_clouds * scene_data.ambient_light_color_energy.a));
+	}
+#endif // !USE_LIGHTMAP
+#endif // GROUND_BOUNCE_USED
 #ifdef SIX_WAY_USED
 	six_way_t = normalize(vec3(tangent));
 	six_way_b = normalize(vec3(binormal));
@@ -2186,6 +2223,9 @@ void main() {
 
 	//lightmap
 	if (bool(instances.data[draw_call.instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP_CAPTURE)) { //has lightmap capture
+#ifdef GROUND_BOUNCE_USED
+		ground_share = half(0.0);
+#endif
 		uint index = instances.data[draw_call.instance_index].gi_offset;
 
 		// The world normal.
@@ -2285,6 +2325,9 @@ void main() {
 		}
 
 		if (cascade < SDFGI_MAX_CASCADES) {
+#ifdef GROUND_BOUNCE_USED
+			ground_share = half(0.0);
+#endif
 			bool use_specular = true;
 			float blend;
 			vec3 diffuse, specular;
@@ -2296,6 +2339,9 @@ void main() {
 				if (cascade == sdfgi.max_cascades - 1) {
 					// Past the last cascade: fade to the environment's ambient and reflection.
 					diffuse = mix(diffuse, vec3(ambient_light), blend);
+#ifdef GROUND_BOUNCE_USED
+					ground_share = half(blend);
+#endif
 					specular = mix(specular, vec3(indirect_specular_light), blend);
 				} else {
 					vec3 diffuse2, specular2;
@@ -2319,6 +2365,11 @@ void main() {
 	// direct light by ssao_light_affect.
 	if (sc_use_ssao()) {
 		half ssao = half(texture(multiviewSampler(ao_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(screen_uv)).r);
+#ifdef GROUND_BOUNCE_USED
+		ground_ao = ssao;
+		// Of the hidden sky and what hides it nearby, the darker one, not both: the ambient light has the first already.
+		ssao = half(min(float(ssao) / max(mix(1.0, sky_visibility, float(ground_share)), 1e-3), 1.0));
+#endif
 		ao = min(ao, ssao);
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, half(scene_data.ssao_light_affect)), half(scene_data.ssao_ao_affect));
 	}
@@ -2396,6 +2447,9 @@ void main() {
 #if !defined(USE_LIGHTMAP)
 		if (ambient_accum.a > half(0.0)) {
 			ambient_light = ambient_accum.rgb;
+#ifdef GROUND_BOUNCE_USED
+			ground_share *= max(half(1.0) - ambient_accum.a, half(0.0)); // a probe holds the ground
+#endif
 		}
 #endif
 	} //Reflection probes
@@ -2420,6 +2474,15 @@ void main() {
 	indirect_specular_light *= specular_occlusion;
 #endif // BENT_NORMAL_MAP_USED
 #endif // USE_SPECULAR_OCCLUSION
+#ifdef GROUND_BOUNCE_USED
+	// After the specular occlusion, which takes little ambient light for little sky to reflect: the ground's light
+	// must not bring the sky's reflection back where the ground hides it. The ground reflects there instead.
+	if (ground_share > half(0.0) && ground_bounce.a > 0.0) {
+		vec3 ground_up = vec3(scene_data.view_matrix[0].y, scene_data.view_matrix[1].y, scene_data.view_matrix[2].y);
+		ambient_light += ground_light * (half(ground_bounce.a) * ground_share * ground_ao);
+		indirect_specular_light = mix(indirect_specular_light, ground_light * ground_ao, ground_share * half(ground_reflection_share(dot(ground_up, reflect(-vec3(view), vec3(normal))), float(roughness), ground_bounce.a)));
+	}
+#endif
 	ambient_light *= albedo.rgb;
 
 #endif // !AMBIENT_LIGHT_DISABLED
@@ -2649,6 +2712,7 @@ void main() {
 				if (i == 0u) {
 					shadow *= half(sun_shadow); // SUN_SHADOW
 #ifndef USE_MULTIVIEW
+#ifndef SCREEN_SPACE_SHADOWS_DISABLED
 					if (sc_use_screen_space_shadows()) {
 						half contact_shadow = half(texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r);
 #ifdef LIGHT_BACKLIGHT_USED
@@ -2659,6 +2723,7 @@ void main() {
 #endif
 						shadow *= contact_shadow;
 					}
+#endif
 #endif
 				}
 				shadows[i] = shadow;
@@ -2996,6 +3061,9 @@ void main() {
 
 #ifdef MODE_RENDER_MATERIAL
 
+#ifndef DEPTH_USED
+	gl_FragDepth = bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS) ? bake_margin_depth(gl_FragCoord.z, projection_matrix) : gl_FragCoord.z;
+#endif
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
 		albedo_output_buffer = bake_output0;
 		normal_output_buffer = bake_output1;

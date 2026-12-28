@@ -141,7 +141,7 @@ void PhysXWaterPusher3D::_gather_shapes(Node *p_node) {
 			if (Ref<BoxShape3D> bx = shape; bx.is_valid()) {
 				half = bx->get_size() * 0.5f;
 			} else {
-				half = shape->get_debug_mesh().is_valid() ? shape->get_debug_mesh()->get_aabb().size * 0.5f : Vector3(0.5f, 0.5f, 0.5f);
+				half = shape->get_debug_bounds().size * 0.5f;
 			}
 			const float r = MAX(MIN(half.x, MIN(half.y, half.z)), 0.02f);
 			const Vector3i cells(MAX(1, (int)Math::round(half.x / r)), MAX(1, (int)Math::round(half.y / r)), MAX(1, (int)Math::round(half.z / r)));

@@ -92,7 +92,7 @@ public:
 		float near_distance = 0.0f;
 		float displacement = -1.0f; // The most one vertex moves, in the mesh's units. Negative: not declared.
 		Vector2 lift; // How far a whole copy may sit above and below where it is placed, in world units along Y.
-			float lean_max = 0.0f; // mesh_set_part_lean(): the most a part turns about its plant's foot; 0: it does not.
+		float lean_max = 0.0f; // mesh_set_part_lean(): the most a part turns about its plant's foot; 0: it does not.
 		float lean_card = 0.0f; // and its longest leaf card, which turns about its own base
 	};
 
@@ -246,6 +246,13 @@ private:
 			uint32_t index_buffer_size = 0;
 			RID index_array;
 			uint32_t index_count = 0;
+			// The indices of the full mesh and of every level, one after another, of which index_buffer and lods[].index_buffer
+			// are parts: one indirect call draws several levels from it (docs/ideas/gpu-driven-plants.md, "One call for all
+			// levels"). None without levels, or on a device without SUPPORTS_BUFFER_RANGES.
+			RID joined_index_buffer;
+			RID joined_index_array;
+			bool joined_index_edited = false; // The full mesh's part can change by itself: levels are drawn one by one.
+			float part_thinning_error = 0.0f; // Its mesh's (mesh_set_part_thinning_error()).
 
 			// mesh_set_rt_bone_parts(): the surface's triangles grouped by the bone that carries most of their weight,
 			// for the path tracer's rigid bone parts (docs/ideas/rigid-part-trees.md). The index buffer holds the same
@@ -260,12 +267,16 @@ private:
 				float drop_distance = 0.0;
 				float drop_error = 0.0;
 				uint32_t index_count = 0;
+				uint32_t joined_first_index = 0; // Where the level starts in joined_index_buffer.
 				RID index_buffer;
 				uint32_t index_buffer_size = 0;
 				RID index_array;
 				// The level's indices are the full mesh's, in order (a plant part's leaves, which thin by record instead): what
 				// is made per triangle of the full mesh (an opacity micromap) serves it too.
 				bool matches_base = false;
+				// Every triangle has two corners in one vertex: a generator's stand-in for "nothing from here on", as a level
+				// can't have no indices (a tree's twigs past the distance where they are too thin to show).
+				bool draws_nothing = false;
 			};
 
 			LOD *lods = nullptr;
@@ -383,7 +394,9 @@ private:
 
 		AABB aabb;
 		AABB custom_aabb;
+		AABB lod_aabb; // mesh_set_lod_aabb(); no size: not set.
 		LocalVector<RID> parts; // mesh_set_parts_bounds(): the part MultiMeshes, whose box mesh_get_aabb() adds
+		float part_thinning_error = 0.0f; // mesh_set_part_thinning_error()
 		uint32_t parts_thin_step = 0; // mesh_set_parts_thinning(): 0 none, 1-3 keep 3/4, 1/2, 3/8 per level
 		RID ray_planes; // mesh_set_parts_ray_planes(): the part MultiMesh the path tracer draws in place of far parts
 		float ray_planes_error = 0.0f; // Its error in mesh units, tested as a level's edge length is (ray_planes_take())
@@ -424,6 +437,26 @@ private:
 	/* MESH BUFFER RESIDENCY (docs/ideas/geometry-streaming-pool.md "Step 5c") */
 
 	bool release_mesh_buffers = false; // rendering/streaming/release_mesh_buffers (restart).
+	// The arrays of surfaces made in the last few frames, as they were given (shared, not copied). Reading a mesh back
+	// waits for the graphics card, and code that makes a mesh and then hands it on (a soft body, a cloth) reads it at once.
+	struct RecentSurface {
+		const Mesh::Surface *surface = nullptr;
+		RenderingServerTypes::SurfaceData data;
+		uint64_t bytes = 0;
+		uint64_t frame = 0;
+	};
+	static constexpr uint64_t RECENT_FRAMES = 4;
+	static constexpr uint64_t RECENT_BYTES = 4 * 1024 * 1024; // all of them; a larger surface is not kept
+	LocalVector<RecentSurface> recent_surfaces; // oldest first
+	uint64_t recent_bytes = 0;
+	Mutex recent_mutex; // Loading threads add surfaces too (mesh_create_from_surfaces()).
+	mutable SafeNumeric<int> read_stats_recent; // surfaces read from the list above
+	mutable SafeNumeric<int> read_stats_waited; // surfaces read back from the graphics card
+	void _recent_add(const Mesh::Surface *p_surface, const RenderingServerTypes::SurfaceData &p_data);
+	void _recent_drop(const Mesh::Surface *p_surface);
+	void _recent_expire();
+	bool _recent_get(const Mesh::Surface *p_surface, RenderingServerTypes::SurfaceData &r_data) const;
+	void _recent_expire_locked();
 	uint64_t buffer_frame = 0; // update_buffer_residency()'s frame.
 	LocalVector<Mesh::Surface *> buffer_surfaces; // Surfaces with a host copy.
 	// The GPU buffers of those surfaces, by RID, and holds taken by RID (mesh_buffer_hold()): a holder that keeps only a
@@ -432,6 +465,7 @@ private:
 	HashMap<RID, Mesh::Surface *> buffer_rid_surfaces;
 	HashMap<RID, uint32_t> buffer_rid_holds;
 	void _buffers_map_rids(Mesh::Surface *p_surface, bool p_add);
+	static void _surface_create_index_buffers(Mesh::Surface *p_surface, RD::IndexBufferFormat p_format, const Vector<uint8_t> &p_indices, const LocalVector<Vector<uint8_t>> &p_lod_indices, BitField<RD::BufferCreationBits> p_flags);
 	struct BufferStats {
 		uint32_t released = 0; // Surfaces whose buffers are gone now.
 		uint64_t released_bytes = 0;
@@ -466,6 +500,7 @@ private:
 	// Cuts a surface and writes its file, on a worker (or on the loading thread that adds it).
 	struct LevelPrepare {
 		uint64_t id = 0;
+		uint64_t bytes = 0; // of the source
 		RenderingServerTypes::SurfaceData source;
 		String dir;
 		MeshLevelFile file;
@@ -473,6 +508,7 @@ private:
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 	};
 	LocalVector<LevelPrepare *> level_prepares;
+	static constexpr uint64_t LEVELS_WAITING_BYTES = 32 << 20; // Of sources in line for each further task that writes them.
 
 	// Brings levels in: read on a worker, uploaded a few megabytes a frame, then swapped in between two frames.
 	struct LevelLoad {
@@ -514,6 +550,7 @@ private:
 	static void _levels_prepare(void *p_prepare);
 	void _levels_register(Mesh::Surface *p_surface);
 	void _levels_submit_prepares();
+	void _levels_collect_prepares(bool p_wait);
 	void _levels_ready(Mesh *p_mesh, Mesh::Surface *p_surface, const MeshLevelFile &p_file);
 	bool _levels_source(const Mesh::Surface *p_surface, RenderingServerTypes::SurfaceData &r_data) const;
 	String _levels_pack_name(const Mesh *p_mesh, const Mesh::Surface *p_surface) const;
@@ -625,6 +662,8 @@ private:
 				weight_update_list(this), array_update_list(this) {}
 	};
 
+	// LOD::draws_nothing.
+	static bool _lod_draws_nothing(const Vector<uint8_t> &p_index_data, bool p_index_16);
 	Vector<RD::VertexAttribute> _mesh_surface_vertex_attributes(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
 	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
@@ -656,6 +695,7 @@ private:
 		// The farthest any record's mesh reaches from the record's origin (its basis applied to the mesh's box corners).
 		float reach = 0.0f;
 		float record_scale = 1.0f; // The longest axis of any record's basis.
+		Vector3 used_origin; // Of the first record that has an extent (a pool hides the copies it doesn't use without one).
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
@@ -696,8 +736,12 @@ private:
 		RID uniform_set_2d;
 		RID command_buffer; //used if indirect setting is used
 		// Instance state (docs/ideas/gpu-driven-plants.md): what a material's instance_state() writes in compute each
-		// frame, bound beside the records (set 2, binding 1). Header vec4, then this frame's half, then the previous.
+		// frame, bound beside the records (set 2, binding 1). Header vec4, then this frame's half, then the previous one's
+		// (state_previous), then the CULL flags. Held only while a frame draws the MultiMesh (_multimesh_release_states()).
 		RID state_buffer;
+		bool state_wanted = false; // A material of its mesh has an instance_state().
+		bool state_previous = false; // The renderer's motion pass reads the previous frame's half.
+		bool state_listed = false; // In multimesh_states_held.
 		uint32_t state_per = 0; // vec4s per record
 		uint64_t state_frame = UINT64_MAX; // Frame the state was last claimed in (one job a frame).
 		uint64_t state_written_frame = UINT64_MAX; // Frame a dispatch that writes the state was last recorded in: a claimed job may still be skipped.
@@ -744,6 +788,21 @@ private:
 	mutable RID_Owner<MultiMesh, true> multimesh_owner;
 
 	MultiMesh *multimesh_dirty_list = nullptr;
+
+	// MultiMeshes with an instance state buffer. A state is read only in the frame that writes it, so one no frame has
+	// drawn for STATE_KEEP_FRAMES gives its buffer back; the next frame that draws it makes it again.
+	static constexpr uint64_t STATE_KEEP_FRAMES = 240;
+	LocalVector<RID> multimesh_states_held;
+	uint64_t multimesh_states_released_frame = UINT64_MAX;
+	static uint32_t _multimesh_state_cull_offset(const MultiMesh *p_multimesh) { // vec4 where the CULL flags start.
+		return 1 + (p_multimesh->state_previous ? 2 : 1) * uint32_t(p_multimesh->instances) * p_multimesh->state_per;
+	}
+	static uint32_t _multimesh_state_vec4s(const MultiMesh *p_multimesh) {
+		return _multimesh_state_cull_offset(p_multimesh) + (uint32_t(p_multimesh->instances) + 3) / 4;
+	}
+	void _multimesh_create_state(RID p_rid, MultiMesh *p_multimesh);
+	void _multimesh_free_state(MultiMesh *p_multimesh);
+	void _multimesh_state_sets_changed(MultiMesh *p_multimesh);
 
 	struct MultiMeshAnimationShader {
 		struct PushConstant {
@@ -936,6 +995,7 @@ public:
 	virtual void mesh_set_cluster_foliage_cards(RID p_mesh, float p_reach, float p_min_rank) override;
 	virtual void mesh_set_motion_bounds(RID p_mesh, const AABB &p_near_aabb, float p_near_distance, float p_displacement, const Vector2 &p_lift) override;
 	virtual void mesh_set_part_lean(RID p_mesh, float p_max_angle, float p_card_length) override;
+	virtual void mesh_set_lod_aabb(RID p_mesh, const AABB &p_aabb) override;
 	// Null: the mesh declares none, and its custom AABB may leave some of its shader's motion out.
 	const MotionBounds *mesh_get_motion_bounds(RID p_mesh) const;
 	// The same of a part's mesh (mesh_set_parts()), which needs no custom AABB: its rest box grown by the displacement
@@ -950,10 +1010,10 @@ public:
 	// Stochastic simplification of mesh parts (Cook, Halstead, Planck and Ryu 2007): of p_parts part records, those
 	// kept at level of detail p_level, the count times 3/4, 1/2 or 3/8 per level from level 1 (step 1-3), rounded up,
 	// at least 1. Integer, so the cull fill (multimesh_cull.glsl), the scene shaders and the bounds agree. The kept
-	// records grow by sqrt(parts / kept) about their origin to keep the parts' area. p_level counts camera levels only
-	// (parts_thin_level()): a part mesh's shadow-only levels thin nothing.
-	static _FORCE_INLINE_ uint32_t parts_thin_level(uint32_t p_lod, uint32_t p_shadow_only_levels) {
-		return p_lod > p_shadow_only_levels ? p_lod - p_shadow_only_levels : 0u;
+	// records grow by sqrt(parts / kept) about their origin to keep the parts' area. p_level counts past a
+	// part mesh's levels that thin nothing (parts_thin_level(), mesh_surface_get_whole_lod_count()).
+	static _FORCE_INLINE_ uint32_t parts_thin_level(uint32_t p_lod, uint32_t p_whole_levels) {
+		return p_lod > p_whole_levels ? p_lod - p_whole_levels : 0u;
 	}
 	static _FORCE_INLINE_ uint32_t parts_thinned(uint32_t p_parts, uint32_t p_step, uint32_t p_level) {
 		if (p_step == 0 || p_parts == 0) {
@@ -970,6 +1030,7 @@ public:
 	// them about their origin (parts_thinned()).
 	AABB multimesh_get_thinned_aabb(RID p_multimesh, uint32_t p_step, int p_level);
 	virtual void mesh_set_parts_thinning(RID p_mesh, float p_keep_per_level) override;
+	virtual void mesh_set_part_thinning_error(RID p_mesh, float p_error) override;
 	// Its parts' thinning step (assembly word bits 30-31): 0 none, 1-3 keep 3/4, 1/2, 3/8 of the part instances per level.
 	uint32_t mesh_get_parts_thin_step(RID p_mesh) const;
 	// The part MultiMeshes drawn under the mesh (mesh_set_parts_bounds()).
@@ -1217,12 +1278,12 @@ public:
 		}
 		return false;
 	}
-	// How many of the surface's levels are shadow-only (negative edge lengths; finer than every camera level, so the
-	// first in the list): LOD l is then the (l - that)th camera level past the full mesh, or full detail for shadows.
-	_FORCE_INLINE_ uint32_t mesh_surface_get_shadow_only_lod_count(void *p_surface) const {
-		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	// How many of a part's levels thin nothing: the shadow-only ones (negative edge lengths; finer than every camera level,
+	// so the first in the list), and those under its mesh's part thinning error, which only change the part's shape.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_whole_lod_count(void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
 		uint32_t count = 0;
-		while (count < s->lod_count && s->lods[count].edge_length < 0.0f) {
+		while (count < s->lod_count && s->lods[count].edge_length < s->part_thinning_error) {
 			count++;
 		}
 		return count;
@@ -1233,6 +1294,24 @@ public:
 	_FORCE_INLINE_ bool mesh_surface_lod_matches_base(void *p_surface, uint32_t p_lod) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return p_lod == 0 || p_lod > s->lod_count || s->lods[p_lod - 1].matches_base;
+	}
+
+	// Whether level p_lod of one surface is level p_lod of the other for every p_lod: a shadow mesh with levels of its own
+	// (shadow-only ones come first) counts them differently.
+	bool mesh_surface_same_levels(const void *p_surface, const void *p_other) const {
+		const Mesh::Surface *a = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		const Mesh::Surface *b = reinterpret_cast<const Mesh::Surface *>(p_other);
+		bool same = a == b || (a->index_count == b->index_count && a->lod_count == b->lod_count);
+		for (uint32_t i = 0; a != b && same && i < a->lod_count; i++) {
+			same = a->lods[i].edge_length == b->lods[i].edge_length && a->lods[i].index_count == b->lods[i].index_count;
+		}
+		return same;
+	}
+
+	// Whether LOD level p_lod has no triangle that could cover a pixel: its draws are left out.
+	_FORCE_INLINE_ bool mesh_surface_lod_draws_nothing(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return p_lod > 0 && p_lod <= s->lod_count && s->lods[p_lod - 1].draws_nothing;
 	}
 
 	// Indices of LOD level p_lod (1 and up; 0 is the full mesh).
@@ -1426,6 +1505,24 @@ public:
 		}
 	}
 
+	// Whether indirect commands can name the surface's levels by their place in one index array.
+	_FORCE_INLINE_ bool mesh_surface_has_joined_levels(void *p_surface) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		return s->joined_index_array.is_valid() && !s->joined_index_edited;
+	}
+
+	_FORCE_INLINE_ RID mesh_surface_get_joined_index_array(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		const_cast<MeshStorage *>(this)->_buffers_use(s);
+		return s->joined_index_array;
+	}
+
+	// p_lod is 0 for the full mesh, else level index + 1.
+	_FORCE_INLINE_ uint32_t mesh_surface_get_joined_first_index(void *p_surface, uint32_t p_lod) const {
+		const Mesh::Surface *s = reinterpret_cast<const Mesh::Surface *>(p_surface);
+		return p_lod == 0 ? 0 : s->lods[p_lod - 1].joined_first_index;
+	}
+
 	_FORCE_INLINE_ uint32_t mesh_surface_get_rt_invalidation_counter(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->rt_invalidation_counter;
@@ -1615,6 +1712,15 @@ public:
 		uint32_t vertex_bytes = 0;
 		WorkerThreadPool::TaskID task = WorkerThreadPool::INVALID_TASK_ID;
 		SafeFlag cancelled; // Its surface went, or the server is closing: the build stops at its next check.
+		// Where the surface's arrays are while the build waits (Mobile, _cluster_builds_read()).
+		enum Arrays {
+			ARRAYS_HELD, // in data
+			ARRAYS_ON_DEVICE, // dropped: the surface's buffers have them
+			ARRAYS_READING, // on their way back
+		};
+		Arrays arrays = ARRAYS_HELD;
+		uint32_t reads_pending = 0;
+		uint64_t array_bytes = 0;
 		// Results.
 		bool dag = false;
 		LocalVector<ClusterBuildLevel> levels;
@@ -1656,6 +1762,21 @@ public:
 	static void _cluster_build_run(ClusterBuild *p_build);
 	static void _cluster_build_levels(ClusterBuild *p_build);
 	void _cluster_builds_submit();
+	// On Mobile the waiting builds hold at most this much of their surfaces' arrays; the others' stay in the surfaces'
+	// buffers alone and are read back, a step a frame, as the line moves on (docs/ideas/mobile-cluster-culling.md).
+	static constexpr uint64_t CLUSTER_QUEUE_BYTES = 32 << 20;
+	static constexpr uint64_t CLUSTER_QUEUE_READ_BYTES = 4 << 20; // a frame
+	struct ClusterQueueStats {
+		uint32_t builds = 0;
+		uint32_t read_back = 0;
+		uint64_t bytes = 0; // of all builds
+		uint64_t held_peak = 0;
+	} cluster_queue_stats; // since the line was last empty
+	uint64_t _cluster_builds_held_bytes() const;
+	void _cluster_builds_read();
+	bool _cluster_build_read(ClusterBuild *p_build);
+	static void _cluster_build_read_landed(const Vector<uint8_t> &p_data, uint64_t p_id, int p_part);
+	static void _surface_read_trim(uint64_t p_format, Vector<uint8_t> &r_vertex_data);
 	// p_keep_foliage_pages: the resident hierarchy goes, a foliage one built for pages stays (its mesh's opt-out).
 	void _surface_free_clusters(Mesh::Surface &r_surface, bool p_keep_foliage_pages = false);
 	void _surface_start_builds(Mesh *p_mesh, RID p_mesh_rid, uint32_t p_surface);
@@ -1830,6 +1951,7 @@ public:
 	virtual AABB _multimesh_get_aabb(RID p_multimesh) override;
 	float instance_get_declared_reach(RID p_base, bool p_multimesh, const AABB &p_box, const Transform3D &p_transform);
 	virtual bool multimesh_is_aabb_dirty(RID p_multimesh) const override;
+	Vector3 multimesh_get_used_origin(RID p_multimesh) const;
 
 	virtual MultiMeshInterpolator *_multimesh_get_interpolator(RID p_multimesh) const override;
 
@@ -1983,13 +2105,18 @@ public:
 		uint32_t current_base = 0; // vec4 where this frame's records start
 		uint32_t previous_base = 0;
 		uint32_t per = 0;
+		uint32_t cull_offset = 0; // vec4 where the CULL flags start
+		bool previous = false; // The previous frame's half is written too.
 		bool format_2d = false;
 	};
-	// Makes sure the MultiMesh holds a state buffer of p_per vec4s per record (0: none). Its 3D uniform set is made
-	// again when the buffer changes, and the MultiMesh's dependents are told.
-	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull = false);
-	// True once per frame: the caller writes the state for p_frame.
-	bool multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
+	// What the MultiMesh's materials write in instance_state(): p_per vec4s per record and the CULL flags (0 and false:
+	// nothing). p_previous: the renderer reads the previous frame's values too. The buffer is made by the first claim.
+	void multimesh_set_instance_state(RID p_multimesh, uint32_t p_per, bool p_cull, bool p_previous);
+	// The buffer to write once per frame: the caller writes the state for p_frame. Null when it was claimed already.
+	RID multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
+	// Gives back the states of MultiMeshes that nothing has drawn for a while.
+	void multimesh_release_instance_states(uint64_t p_frame);
+	uint64_t multimesh_get_instance_state_memory(uint32_t &r_held) const; // Bytes, and the MultiMeshes that hold them.
 	// The state of every record is written this frame, before anything draws them.
 	void multimesh_set_instance_state_written(RID p_multimesh, uint64_t p_frame);
 	bool multimesh_has_instance_state(RID p_multimesh, uint64_t p_frame) const;
@@ -2069,10 +2196,17 @@ public:
 	static constexpr uint32_t ASSEMBLY_THIN_SHIFT = 30; // bits 30-31: the parts' thinning step (mesh_set_parts_thinning())
 	// The part records kept at level of detail p_lod (parts_thinned(), from the word's part count and thinning step;
 	// multimesh_cull.glsl copies it bit for bit). p_lod is a level of the part mesh surface whose first
-	// p_shadow_only_levels levels are shadow-only (mesh_surface_get_shadow_only_lod_count()): they don't thin, as camera
-	// views skip them.
-	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_lod, uint32_t p_shadow_only_levels) {
-		return parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, parts_thin_level(p_lod, p_shadow_only_levels));
+	// p_whole_levels levels are shadow-only or only change its shape (mesh_surface_get_whole_lod_count()): they don't
+	// thin.
+	static _FORCE_INLINE_ uint32_t assembly_thin_parts(uint32_t p_assembly, uint32_t p_lod, uint32_t p_whole_levels) {
+		return parts_thinned(p_assembly & ASSEMBLY_PART_COUNT_MASK, p_assembly >> ASSEMBLY_THIN_SHIFT, parts_thin_level(p_lod, p_whole_levels));
+	}
+
+	// The indices one record draws at a level: a mesh part's (p_assembly, its owner's word; 0 for none) once per part record
+	// the level keeps.
+	_FORCE_INLINE_ double mesh_surface_get_drawn_index_count(void *p_surface, uint32_t p_lod, uint32_t p_assembly) {
+		const double count = mesh_surface_lod_draws_nothing(p_surface, p_lod) ? 0 : mesh_surface_get_index_count(p_surface, p_lod);
+		return (p_assembly & ASSEMBLY_PART_COUNT_MASK) ? count * assembly_thin_parts(p_assembly, p_lod, mesh_surface_get_whole_lod_count(p_surface)) : count;
 	}
 
 	_FORCE_INLINE_ RID multimesh_get_2d_uniform_set(RID p_multimesh, RID p_shader, uint32_t p_set) const {

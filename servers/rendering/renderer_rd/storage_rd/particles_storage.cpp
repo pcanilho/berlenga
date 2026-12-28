@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/effects/sort_effects.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -557,6 +558,7 @@ void ParticlesStorage::particles_set_draw_pass_mesh(RID p_particles, int p_pass,
 	ERR_FAIL_NULL(particles);
 	ERR_FAIL_INDEX(p_pass, particles->draw_passes.size());
 	particles->draw_passes.write[p_pass] = p_mesh;
+	particles->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_PARTICLES);
 }
 
 void ParticlesStorage::particles_restart(RID p_particles) {
@@ -1954,11 +1956,11 @@ RID ParticlesStorage::particles_collision_get_heightfield_framebuffer(RID p_part
 		}
 
 		RD::TextureFormat tf;
-		tf.format = RD::DATA_FORMAT_D32_SFLOAT;
+		tf.format = LightStorage::get_cubemap_depth_format(); // As a shadow cubemap, so its pipelines draw the field too.
 		tf.width = size.x;
 		tf.height = size.y;
 		tf.texture_type = RD::TEXTURE_TYPE_2D;
-		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+		tf.usage_bits = LightStorage::get_cubemap_depth_usage_bits();
 
 		particles_collision->heightfield_texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
 
@@ -1983,11 +1985,11 @@ RID ParticlesStorage::particles_collision_get_heightfield_still_framebuffer(RID 
 	}
 	if (particles_collision->heightfield_still_texture.is_null()) {
 		RD::TextureFormat tf;
-		tf.format = RD::DATA_FORMAT_D32_SFLOAT;
+		tf.format = LightStorage::get_cubemap_depth_format();
 		tf.width = particles_collision->heightfield_fb_size.x;
 		tf.height = particles_collision->heightfield_fb_size.y;
 		tf.texture_type = RD::TEXTURE_TYPE_2D;
-		tf.usage_bits = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		tf.usage_bits = LightStorage::get_cubemap_depth_usage_bits();
 		particles_collision->heightfield_still_texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
 		RD::get_singleton()->set_resource_name(particles_collision->heightfield_still_texture, "Particle Collider Heightfield Still Layer");
 		particles_collision->heightfield_still_fb = RD::get_singleton()->framebuffer_create({ particles_collision->heightfield_still_texture });
@@ -2013,6 +2015,9 @@ void ParticlesStorage::particles_collision_set_collision_type(RID p_particles_co
 
 	_particles_collision_free_heightfield(particles_collision);
 	particles_collision->type = p_type;
+	if (p_type == RSE::PARTICLES_COLLISION_TYPE_HEIGHTFIELD_COLLIDE) {
+		heightfield_collisions_used = true;
+	}
 	particles_collision->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 }
 

@@ -32,6 +32,7 @@ for _glsl in (
     "water_swash.glsl",
     "water_flow_offset.glsl",
     "water_surface_waves.glsl",
+    "water_foam_table.glsl",
 ):
     env_water.GLSL_HEADER(_glsl)
 

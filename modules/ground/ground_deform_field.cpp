@@ -18,6 +18,8 @@
 
 #include "ground_deform_field.h"
 
+#include "ground_shift.h"
+
 #include "modules/world/world_contracts.h"
 
 #include "core/io/image.h"
@@ -161,14 +163,14 @@ void GroundDeformField::shift(Vector2i p_origin) {
 				}
 			}
 		}
-		LocalVector<float> old_dent;
-		LocalVector<float> old_rim;
-		LocalVector<float> old_fresh;
+		const Vector2i move = p_origin - origin;
+		ground_shift_window(dent.ptr(), n, move);
+		ground_shift_window(rim.ptr(), n, move);
+		if (track_fresh) {
+			ground_shift_window(fresh.ptr(), n, move);
+		}
 		LocalVector<uint8_t> old_active;
 		LocalVector<float> old_settle;
-		old_dent = dent;
-		old_rim = rim;
-		old_fresh = fresh;
 		old_active = tile_active;
 		old_settle = tile_settle;
 		for (int tz = 0; tz < nt; tz++) {
@@ -176,15 +178,6 @@ void GroundDeformField::shift(Vector2i p_origin) {
 				const Vector2i w = new_tile0 + Vector2i(tx, tz);
 				const Vector2i o = w - old_tile0;
 				if (o.x >= 0 && o.y >= 0 && o.x < nt && o.y < nt) {
-					for (int z = 0; z < TILE; z++) {
-						const int src = (o.y * TILE + z) * n + o.x * TILE;
-						const int dst = (tz * TILE + z) * n + tx * TILE;
-						memcpy(&dent[dst], &old_dent[src], TILE * sizeof(float));
-						memcpy(&rim[dst], &old_rim[src], TILE * sizeof(float));
-						if (track_fresh) {
-							memcpy(&fresh[dst], &old_fresh[src], TILE * sizeof(float));
-						}
-					}
 					tile_active[tz * nt + tx] = old_active[o.y * nt + o.x];
 					tile_settle[tz * nt + tx] = old_settle[o.y * nt + o.x];
 				} else {
