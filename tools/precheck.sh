@@ -1113,9 +1113,9 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 	disown $memory_pid # Not one of the launches counted and waited for below.
 	p_fail=""
 	for slots in off on; do
-		for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views; do
+		for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views stream; do
 			while [ "$(jobs -rp | wc -l)" -ge $PMM_AT_ONCE ]; do wait -n; done
-			validate=0; [[ $scene =~ ^(lods|shaped)$ ]] && [ $slots = on ] && validate=1
+			validate=0; [[ $scene =~ ^(lods|shaped|stream)$ ]] && [ $slots = on ] && validate=1
 			compare=""; [ $slots = on ] && compare="--compare=$OUT/smoke_persistent_${scene}_off.png"
 			timeout 900 env VK_ICD_FILENAMES=$ICD RD_BLAS_COMPACTION_MOVE_ALL=1 BERLENGA_RT_FILL_RECORD_TABLE=1 BERLENGA_PERSISTENT_VALIDATE=$validate BERLENGA_CAGE_JOBS_VALIDATE=1 BERLENGA_TLAS_CPU_STATS=10 RT_MEM_STATS=20 xvfb-run -a "$GODOT" --path docs/bench/persistent_mm --audio-driver Dummy --rendering-driver vulkan --fixed-fps 30 --resolution 160x90 -- \
 				$(pmm_args $scene $slots) --out="$OUT/smoke_persistent_${scene}_$slots.png" $compare > "$OUT/smoke_persistent_${scene}_$slots.log" 2>&1 &
@@ -1124,7 +1124,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 	done
 	kill $memory_pid
 	bench_restore docs/bench/persistent_mm
-	for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views; do
+	for scene in mixed cages bare near parts lods shaped moving fall rest kept walk cut views stream; do
 		grep -hE "$BAD_PMM" "$OUT/smoke_persistent_${scene}_off.log" "$OUT/smoke_persistent_${scene}_on.log" | sort | uniq -c | sort -rn | head -4 | grep . && p_fail="$p_fail $scene:errors"
 		line=$(grep -E '^PERSISTENT_MM .*differing_pixels=' "$OUT/smoke_persistent_${scene}_on.log")
 		echo "${line:-$scene: no comparison}"
@@ -1148,6 +1148,12 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 		if [ $scene = fall ] && ! grep '^RT_TLAS_ROWS persistent=' "$OUT/smoke_persistent_fall_on.log" | tail -1 | grep -qE 'cpu_copies_by_reason other=0 .*moving=0 '; then
 			p_fail="$p_fail fall:copies entered by the CPU"
 		fi
+		if [ $scene = stream ]; then
+			# Plots come and go each frame: the slots take places given up, and send the record jobs that changed, not all.
+			sent=$(grep -oE 'rt_mm_jobs_kept=[0-9]+ rt_mm_jobs_sent=[0-9]+ ' "$OUT/smoke_persistent_stream_on.log" | tail -1)
+			echo "$sent" | awk -F'[= ]' '{ ok = $2 > 0 && $4 > 0 && $4 * 4 < $2 } END { exit !ok }' || p_fail="$p_fail stream:all record jobs sent again"
+			grep -qE '^PERSISTENT_MM stream .*rt_slot_entries_reused=[1-9]' "$OUT/smoke_persistent_stream_on.log" || p_fail="$p_fail stream:no freed place used again"
+		fi
 		if [[ $scene =~ ^(rest|walk|cut|views)$ ]]; then
 			px=$(echo "$line" | grep -oE '[0-9]+$')
 			[ -n "$px" ] && [ "$px" -le 16 ] && grep -qE '^RT_GRASS_PATCHES a frame: tiles [1-9]' "$OUT/smoke_persistent_${scene}_on.log" && continue
@@ -1157,7 +1163,7 @@ if [ $QUICK = 0 ] && [ $SMOKE = 1 ] && smoke_part 1 && [ -x "$GODOT" ] && [ -n "
 	if [ -n "$p_fail" ]; then
 		result FAIL "smoke persistent MultiMesh slots:$p_fail (see $OUT/smoke_persistent_*.log)"
 	else
-		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, both in one MultiMesh, copies without instance data, mesh parts, meshes with levels of detail, captured meshes, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; no errors)"
+		result PASS "smoke persistent MultiMesh slots (merged, expanded, captured and tet-caged copies, both in one MultiMesh, copies without instance data, mesh parts, meshes with levels of detail, captured meshes, moved instances and BLASes: slots on = off, 0 px; moving copies from the GPU = from the CPU, motion vectors too; grass tiles as one BLAS = blade by blade, kept while the camera walks, redone after a cut, shared by two views; plots that come and go each frame: freed places used again; no errors)"
 	fi
 fi
 

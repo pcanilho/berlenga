@@ -700,6 +700,7 @@ private:
 		AABB custom_aabb;
 		bool aabb_dirty = false;
 		bool buffer_set = false;
+		uint64_t blank_frame = UINT64_MAX; // When its records began blank, set one by one: no motion from those.
 		bool indirect = false;
 		bool motion_vectors_enabled = false;
 		uint32_t motion_vectors_current_offset = 0;

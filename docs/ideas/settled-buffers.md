@@ -71,4 +71,4 @@ The valley slope at default settings, 400 frames after settling, old and new in 
 
 ## Left
 
-- Sending only the record jobs that changed would need places that stay when a job goes.
+- The walk: docs/ideas/walking-slots.md (only the record jobs that changed are sent since).
