@@ -27,6 +27,7 @@
 #include "core/math/geometry_2d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/object/script_instance.h"
 #include "core/os/os.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/sort_array.h"
@@ -942,6 +943,7 @@ void Landscape3D::_apply_target() {
 			MeshEntry entry;
 			entry.mesh = RS::get_singleton()->mesh_create();
 			RS::get_singleton()->mesh_set_cluster_lod(entry.mesh, true); // As _add_mesh_entry().
+			_declare_motion(entry.mesh, job);
 			RS::get_singleton()->mesh_add_surface(entry.mesh, job.surface);
 			entry.triangles = job.triangles;
 			meshes.insert(key, entry);
@@ -959,7 +961,7 @@ void Landscape3D::_apply_target() {
 			Tile &tl = tiles[d][ti];
 			const real_t tsize = chunk_quads * spacing * real_t(1 << d);
 			const Vector3 tc = _tile_corner(d, ti);
-			virtual_texture->invalidate_geometry(Rect2(tc.x, tc.z, tsize, tsize).grow(spacing), MAX(tl.geo + tl.cerr, real_t(spacing * 0.25)) + tl.vt_change);
+			virtual_texture->invalidate_geometry(Rect2(tc.x, tc.z, tsize, tsize).grow(spacing + MAX(cliff_relief, bank_relief)), MAX(tl.geo + tl.cerr, real_t(spacing * 0.25)) + tl.vt_change);
 			tl.vt_change = 0.0f;
 		}
 		td.mesh_key = key;
@@ -1936,6 +1938,12 @@ void Landscape3D::_build_cliff_surface(MeshJob &r_job) const {
 			}
 		}
 	}
+	real_t off = 0.0;
+	for (uint32_t i = 0; i < base.size(); i++) {
+		off = MAX(off, (vp[i] + corner).distance_squared_to(base[i]));
+	}
+	// With distance the relief eases back to the undisplaced point, and under the patch it steps back into the face.
+	r_job.reach += float(Math::sqrt(off)) + 1.5f * float(cliff_relief + bank_relief);
 	PackedInt32Array ia;
 	ia.resize(tris.size());
 	memcpy(ia.ptrw(), tris.ptr(), tris.size() * sizeof(int));
@@ -2520,11 +2528,19 @@ bool Landscape3D::_breakline_height(real_t p_fx, real_t p_fz, real_t &r_h) const
 	return false;
 }
 
+// How far the material moves the mesh's vertices, so the GPU culls its clusters by their own bounds (Unreal's Max World Position Offset
+// Displacement grows Nanite's clusters the same way). Unknown, each cluster grew by a third of the mesh: 85 m for a tile 256 m wide.
+void Landscape3D::_declare_motion(RID p_mesh, const MeshJob &p_job) {
+	RS::get_singleton()->mesh_set_custom_aabb(p_mesh, p_job.surface.aabb.grow(p_job.reach));
+	RS::get_singleton()->mesh_set_motion_bounds(p_mesh, AABB(), 0.0f, p_job.reach, Vector2());
+}
+
 void Landscape3D::_add_mesh_entry(MeshEntry &r_entry, MeshJob &r_job) {
 	RS *rs = RS::get_singleton();
 	r_entry.mesh = rs->mesh_create();
 	// The heights are in the mesh: its material only eases the relief in and out, so the cluster LOD's errors hold.
 	rs->mesh_set_cluster_lod(r_entry.mesh, true);
+	_declare_motion(r_entry.mesh, r_job);
 	rs->mesh_add_surface(r_entry.mesh, r_job.surface);
 	if (!r_job.walls.is_empty()) {
 		r_entry.wall = rs->mesh_create();
@@ -5856,6 +5872,16 @@ void Landscape3D::set_source(const NodePath &p_path) {
 	}
 }
 
+void Landscape3D::set_height_image(const Ref<Image> &p_image) {
+	if (height_image == p_image) {
+		return;
+	}
+	height_image = p_image;
+	if (is_inside_tree() && source.is_empty()) {
+		_auto_connect();
+	}
+}
+
 void Landscape3D::set_auto_rebuild(bool p_enable) {
 	if (auto_rebuild == p_enable) {
 		return;
@@ -5866,33 +5892,91 @@ void Landscape3D::set_auto_rebuild(bool p_enable) {
 	}
 }
 
-// Follows the source generator's "generated", and queues a rebuild when it already has a result and nothing is drawn.
+// Follows the source's "generated" (a TerrainGenerator3D's, or a script's own signal of that name), and queues the first
+// build when there are heights and nothing is drawn.
 void Landscape3D::_auto_connect() {
 	_auto_disconnect();
+	update_configuration_warnings();
 	if (!auto_rebuild || !is_inside_tree()) {
 		return;
 	}
-	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(source.is_empty() ? nullptr : get_node_or_null(source));
-	if (!gen) {
-		return;
+	Node *src = source.is_empty() ? nullptr : get_node_or_null(source);
+	TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src);
+	if (src && (gen || src->has_signal(SNAME("generated")))) {
+		src->connect(SNAME("generated"), callable_mp(this, &Landscape3D::_on_source_generated));
+		auto_source = src->get_instance_id();
 	}
-	gen->connect(SNAME("generated"), callable_mp(this, &Landscape3D::_on_source_generated));
-	gen->update_configuration_warnings(); // drawn now: no terrain node needed
-	auto_source = gen->get_instance_id();
-	if (gen->has_result() && chunks.is_empty()) {
-		_on_source_generated();
+	if (gen) {
+		gen->update_configuration_warnings(); // drawn now: no terrain node needed
+		if (gen->has_result() && chunks.is_empty()) {
+			_on_source_generated();
+		}
+	} else if ((src || height_image.is_valid()) && chunks.is_empty()) {
+		// Later, as the source's script may still fill its heights in _ready().
+		WorldProgress::call_soon(callable_mp(this, &Landscape3D::_auto_first_build));
 	}
 }
 
 void Landscape3D::_auto_disconnect() {
-	if (TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(ObjectDB::get_instance(auto_source))) {
+	if (Object *src = ObjectDB::get_instance(auto_source)) {
 		const Callable cb = callable_mp(this, &Landscape3D::_on_source_generated);
-		if (gen->is_connected(SNAME("generated"), cb)) {
-			gen->disconnect(SNAME("generated"), cb);
-			gen->update_configuration_warnings();
+		if (src->is_connected(SNAME("generated"), cb)) {
+			src->disconnect(SNAME("generated"), cb);
+			if (TerrainGenerator3D *gen = Object::cast_to<TerrainGenerator3D>(src)) {
+				gen->update_configuration_warnings();
+			}
 		}
 	}
 	auto_source = ObjectID();
+}
+
+// The first build from heights that no generator announces: any node with sample_heights(), or height_image. A source
+// with has_result() is waited for until it says so (its "generated" then builds).
+void Landscape3D::_auto_first_build() {
+	if (rebuild_pending || !auto_rebuild || !is_inside_tree() || !chunks.is_empty()) {
+		return; // built by a script meanwhile, or no longer wanted
+	}
+	if (!source.is_empty()) {
+		Node *src = get_node_or_null(source);
+		if (!src || Object::cast_to<TerrainGenerator3D>(src) || !_can_sample(src)) {
+			return; // the configuration warnings say so
+		}
+		if (src->has_method(SNAME("has_result")) && !bool(src->call(SNAME("has_result")))) {
+			return;
+		}
+	} else if (height_image.is_null() || height_image->is_empty()) {
+		return;
+	}
+	rebuild_pending = true;
+	_auto_rebuild();
+}
+
+// Whether a node can be asked for heights now: in the editor a script without @tool has the method but does not run.
+bool Landscape3D::_can_sample(const Node *p_source) {
+	const ScriptInstance *script = p_source->get_script_instance();
+	return p_source->has_method(SNAME("sample_heights")) && !(script && script->is_placeholder());
+}
+
+PackedStringArray Landscape3D::get_configuration_warnings() const {
+	PackedStringArray warnings = Node3D::get_configuration_warnings();
+	if (!is_inside_tree()) {
+		return warnings;
+	}
+	if (source.is_empty()) {
+		if (height_image.is_null() || height_image->is_empty()) {
+			warnings.push_back(RTR("There are no heights to draw: set source to a TerrainGenerator3D or another node with sample_heights(), or set height_image."));
+		}
+		return warnings;
+	}
+	const Node *src = get_node_or_null(source);
+	if (!src) {
+		warnings.push_back(RTR("The source node was not found."));
+	} else if (!src->has_method(SNAME("sample_heights"))) {
+		warnings.push_back(RTR("The source has no sample_heights(origin, spacing, size), so there are no heights to draw. Use a TerrainGenerator3D, or a script with that method."));
+	} else if (!_can_sample(src)) {
+		warnings.push_back(RTR("The source's script does not run in the editor, so the ground only shows in the running game. Add @tool to that script to see it here."));
+	}
+	return warnings;
 }
 
 void Landscape3D::_on_source_generated() {
@@ -6388,6 +6472,7 @@ void Landscape3D::_update_virtual_texture(Camera3D *p_camera) {
 	virtual_texture->set_compress(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/compression"));
 	const bool side_pages = GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/side_pages");
 	virtual_texture->set_side_pages(side_pages);
+	virtual_texture->set_side_margin(spacing + MAX(cliff_relief, bank_relief));
 	virtual_texture->set_paused(!GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/reads"));
 	virtual_texture->set_feedback(GLOBAL_GET_CACHED(bool, "rendering/terrain/virtual_texture/feedback"));
 	// A path traced view traces the ledges' shadows and reads no horizon: a moving sun then bakes no page again.
@@ -7828,7 +7913,7 @@ void Landscape3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_aabb"), &Landscape3D::get_aabb);
 	ClassDB::bind_method(D_METHOD("get_stats"), &Landscape3D::get_stats);
 
-	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "TerrainGenerator3D"), "set_source", "get_source");
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Node"), "set_source", "get_source");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_rebuild"), "set_auto_rebuild", "is_auto_rebuild");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "rebuild_button", PROPERTY_HINT_TOOL_BUTTON, "Rebuild,Reload", PROPERTY_USAGE_EDITOR), "", "get_rebuild_button");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "height_image", PROPERTY_HINT_RESOURCE_TYPE, "Image"), "set_height_image", "get_height_image");

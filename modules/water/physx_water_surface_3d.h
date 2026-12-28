@@ -527,6 +527,7 @@ public:
 	// The water contract (WorldWater): this water's surface, -INF where it has none.
 	float contract_water_height_at(const Vector3 &p_position) const override;
 	Vector4 contract_water_high_water_at(const Vector3 &p_position) const override { return get_high_water_at(p_position); }
+	float contract_water_high_water_top() const override;
 	void contract_water_disturb(uint64_t p_owner, const Vector3 &p_position, float p_radius, float p_strength) override;
 	void contract_water_clear(uint64_t p_owner) override;
 	void contract_water_impulse(const Vector3 &p_position, float p_radius, float p_strength) override;
@@ -765,6 +766,7 @@ private:
 		float time = 0.0f;
 		Transform3D to_local;
 		float origin_y = 0.0f;
+		Vector3 eye; // the camera
 		float winding = 1.0f;
 		bool enabled = false;
 		bool pending = false; // a compute not yet applied
@@ -785,11 +787,15 @@ private:
 		int triangles = 0;
 		float compute_ms = 0.0f;
 		int slots = 0; // breakers_gpu: ring slots this tick's pieces take
+		float nearest = INFINITY; // m from the eye to the nearest ring
+		AABB box; // round all the rings and what they throw (local)
 		Vector<float> rings; // breakers_gpu: 16 floats a slot (see the lip shader's lip_rings_tex)
 	} breaker_job;
 	// The lips shaped on the GPU (physics/physx_3d/water/breakers_gpu, read every frame; docs/ideas/water.md "The
 	// plunging lips' CPU cost", step 2): the CPU writes one record per ring, the lip shader builds the ring.
 	bool breaker_gpu_on = false;
+	float breaker_nearest = INFINITY; // BreakerJob::nearest of the lips drawn, and the eye it was measured from
+	Vector3 breaker_nearest_from;
 	bool breaker_gpu_root = false; // physics/physx_3d/water/breakers_gpu_root: ring roots on the GPU's surface height
 	int breaker_gpu_samples = 8; // physics/physx_3d/water/breakers_gpu_samples: cross-section samples (the CPU's 8)
 	int breaker_gpu_capacity = 0; // ring slots of the GPU mesh (0: the CPU's mesh)
@@ -902,12 +908,8 @@ private:
 		Ref<Texture2DRD> disp_tex;
 		Ref<Texture2DRD> deriv_tex;
 		Ref<Texture2DRD> foam_tex;
-		Vector<float> height;
-		Vector<float> dx;
-		Vector<float> dz;
-		Vector<float> previous_height;
-		Vector<float> previous_dx;
-		Vector<float> previous_dz;
+		WaterOceanGrid grid;
+		WaterOceanGrid previous;
 		int n = 0;
 		Vector2 cached_domain;
 		double time = 0.0;
@@ -1064,6 +1066,7 @@ private:
 	Ref<ImageTexture> shore_ground_texture;
 	void _bake_shore_ground();
 	bool _shore_ground_at(float p_world_x, float p_world_z, float &r_ground) const;
+	float _storm_runup(float p_slope, bool &r_lately) const;
 	mutable SafeFlag swash_queried; // sample_swash() was called: keep the swash readback on // remeasure_seabed(): rays on the next tick, then in place
 	Ref<ShaderMaterial> water_material;
 	int water_type = 0; // WaterTypes::Type
@@ -1176,6 +1179,7 @@ private:
 	int flood_peak_day = 110;
 	double flood_clock = 0.0;
 	float flood_season = -Math::INF; // world y
+	float flood_base = Math::INF; // world y, the level its rivers' base flow keeps, no rain
 	float flood_storm = -Math::INF; // world y
 	double flood_storm_t = 0.0;
 	// The sea's strandline (no outlets, shore_waves on): the 2% wave run-up (Stockdon et al. 2006) of the year's storm
@@ -1184,6 +1188,20 @@ private:
 	int storm_day = 15;
 	float sea_storm_h = 0.0f; // m, the highest offshore wave height seen
 	float sea_wave_h = -1.0f; // m, the offshore wave height now (wind and fetch capped), read every 10 s
+	// How far a place lies from enclosed water's outline (m, 0 on the water), per ripple cell of its square: a flood's
+	// mark holds only where the water could get to from there. Empty on open water. Vegetation's threads read it.
+	struct ShoreReach {
+		PackedFloat32Array away;
+		Vector2 lo; // world xz of the square's low corner
+		Vector2 cell;
+		int n = 0;
+	};
+	ShoreReach shore_reach;
+	mutable SpinLock shore_reach_lock;
+	void _build_shore_reach();
+	static constexpr float MAX_SHORE = 100.0f; // m past the outline a flood or a storm's swash is looked for
+	float _outline_distance(const Vector3 &p_world_pos) const;
+	bool _off_its_shore(const Vector3 &p_world_pos, float p_away) const;
 	double sea_storm_t = 0.0;
 	double sea_check = 0.0;
 	float _level_for_inflow(float p_q_in) const; // world y where the outlets pass p_q_in
@@ -1195,9 +1213,9 @@ private:
 	Vector2 _plume_at(float p_x, float p_z) const;
 	// The shader's flow_phases() at grid-relative (x, z): the two phases' offsets and the first's weight.
 	float _flow_phases(float p_x, float p_z, Vector2 &r_offset_a, Vector2 &r_offset_b) const;
-	// An ocean grid at grid-relative (x, z), carried by the flow (the shader's ocean_tex()).
-	float _tile_blend_sample(const Vector<float> &p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const;
-	float _ocean_flow_sample(const Vector<float> &p_grid, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n = -1, Vector2 p_domain = Vector2()) const;
+	// An ocean grid (one of WaterOceanGrid's arrays) at grid-relative (x, z), carried by the flow (the shader's ocean_tex()).
+	float _tile_blend_sample(const float *p_grid, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const;
+	float _ocean_flow_sample(const float *p_grid, float p_x, float p_z, float p_weight, const Vector2 &p_offset_a, const Vector2 &p_offset_b, int p_n, Vector2 p_domain) const;
 	// Two grids of one layer (the displacements) read at the same point: the same values as two calls, the lattice,
 	// offsets and cell lookups worked out once.
 	Vector2 _tile_blend_sample2(const float *p_a, const float *p_b, int p_n, Vector2 p_domain, float p_world_x, float p_world_z) const;
@@ -1279,18 +1297,14 @@ private:
 	Vector<float> cached_ripple_height;
 	int cached_ripple_n = 0;
 	Vector2 cached_ripple_domain;
-	Vector<float> cached_ocean_height;
-	Vector<float> cached_ocean_dx;
-	Vector<float> cached_ocean_dz;
+	WaterOceanGrid cached_ocean;
 	int cached_ocean_n = 0;
 	Vector2 cached_ocean_domain;
 	// The readback before the cached one, and when each was read: sample_vertical_speed().
 	double cached_ripple_time = 0.0;
 	double cached_ocean_time = 0.0;
 	Vector<float> previous_ripple_height;
-	Vector<float> previous_ocean_height;
-	Vector<float> previous_ocean_dx;
-	Vector<float> previous_ocean_dz;
+	WaterOceanGrid previous_ocean;
 	double previous_ripple_time = 0.0;
 	double previous_ocean_time = 0.0;
 	float _ripple_height_at(const Vector<float> &p_height, float p_x, float p_z) const;
@@ -1330,6 +1344,7 @@ private:
 	static constexpr int REST_UNREAD_FRAMES = 60;
 	static constexpr int REST_STEADY_FRAMES = 4; // two reads this close are one reader that goes on reading
 	mutable SafeFlag read_outside; // sample_height() and its kind were called from outside
+	void _note_read() const; // sets it, unless the reader only glances (WorldWaterGlance)
 	int unseen_frames = 0;
 	int unread_frames = 0;
 	int last_read_frames = REST_UNREAD_FRAMES;

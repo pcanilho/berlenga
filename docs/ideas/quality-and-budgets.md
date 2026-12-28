@@ -202,8 +202,27 @@ swap; volumetrics (froxel grid, traced fog shadows at Low), effects (SSAO, SSIL,
 post-processing (glow upscale) rows. Settings the renderer reads only at startup are handed over through
 the server's setters when the ladder changes them. Ultra's volumetric fog grid is 160/128 (1 Dec; Assassin's Creed IV's froxel grid) so ground mist banks stay
 sharp: about twelve times the froxels of 64/64 (software Vulkan: the fog passes cost about eight times as much).
-Vegetation has no engine rows: scattering systems
-register theirs or follow `group_changed`.
+
+Vegetation rows (24 Dec 2026): the share of the undergrowth and of the grass drawn.
+
+| | Low | Medium | High | Ultra |
+|---|---|---|---|---|
+| `rendering/vegetation/undergrowth_density`, `grass_density` | 0.4 | 0.8 | project | project |
+| the same on Mobile | 0.2 | 0.4 | project | project |
+
+- Reference: Unreal's `FoliageQuality` levels set `foliage.DensityScale` and `grass.DensityScale` to 0, 0.4, 0.8 and 1
+  ([Scalability Reference](https://dev.epicgames.com/documentation/en-us/unreal-engine/scalability-reference-for-unreal-engine)).
+  Foliage types opt in there, so trees and anything with gameplay keep their places. Here ground plants, shrubs,
+  saplings and loose sticks thin; trees, logs and limbs do not (`PlantSpecies.density_scaling` overrides). Unreal's level 0 draws no
+  plants at all; a phone's Low keeps a fifth (our choice, not a measured one).
+- How: stochastic simplification by a fixed order (Cook et al. 2007), the one the distance thinning already uses. A
+  plant is drawn while its blue-noise rank is under the share, so a lower level is a subset of a higher one, evenly
+  spread. Every plant is still placed, so shade, leaf litter, moss on logs and what keeps off what do not change
+  between levels. The undrawn ones never enter a MultiMesh: no memory, no culling, no shadow.
+- Grass blades grow wider by 1 / sqrt(share), as they do at each distance level, so the ground stays covered. Plants
+  are not widened: near the camera it shows. Crops are left whole for the same reason.
+- Live: streamed fields and grass are rebuilt nearest first within their frame budgets. A field placed at once with
+  `populate()` takes the level the next time it is populated: set the level before that call.
 
 Next:
 - Path tracer mesh LOD still off by default; needs the 100% crop check before turning it on.

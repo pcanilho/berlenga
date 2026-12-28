@@ -1,6 +1,8 @@
 # Pipelines per world on Mobile (docs/ideas/mobile-loading.md): a small view with a world and a color format of its own
 # must not make the game's surfaces build pipelines in that format, and a view, a probe or a material that comes in
-# while running must not make a draw wait for one; nor may a mesh that is loaded while the game runs. Prints "PIPELINE_FORMATS done failed=N".
+# while running must not make a draw wait for one; nor may a mesh that is loaded while the game runs, before and after the
+# screen's MSAA changes. The small views have no MSAA, so with rendering/anti_aliasing/quality/msaa_3d set (override.cfg)
+# they differ from the screen in samples too. Prints "PIPELINE_FORMATS done failed=N".
 #
 # godot --path docs/bench/pipeline_formats --rendering-driver vulkan --rendering-method mobile --fixed-fps 30
 extends Node3D
@@ -48,6 +50,13 @@ func _mesh(shader: Shader, at: Vector3) -> MeshInstance3D:
 	return mesh
 
 
+func _show_loaded(at: Vector3) -> void:
+	var loaded := MeshInstance3D.new()
+	loaded.mesh = ResourceLoader.load_threaded_get(LOADED)
+	loaded.position = at
+	add_child(loaded)
+
+
 func _view(hdr: bool, transparent: bool, own_world: bool) -> SubViewport:
 	var view := SubViewport.new()
 	view.size = Vector2i(64, 64)
@@ -93,10 +102,7 @@ func _process(_delta: float) -> void:
 			ResourceLoader.load_threaded_request(LOADED, "", false, ResourceLoader.CACHE_MODE_IGNORE_DEEP)
 		30:
 			_before = _surfaces()
-			var loaded := MeshInstance3D.new()
-			loaded.mesh = ResourceLoader.load_threaded_get(LOADED)
-			loaded.position = Vector3(0, 1.5, 0)
-			add_child(loaded)
+			_show_loaded(Vector3(0, 1.5, 0))
 		40:
 			_check("a mesh loaded ten frames before it is shown", _surfaces() - _before, 0, 0)
 			_before = _surfaces()
@@ -124,5 +130,16 @@ func _process(_delta: float) -> void:
 		100:
 			# Its own only: the ambient occlusion ended the post-process subpass for the others already.
 			_check("a material that reads the screen", _surfaces() - _before, 1, 1000)
+			_before = _surfaces()
+			get_viewport().msaa_3d = Viewport.MSAA_2X if get_viewport().msaa_3d != Viewport.MSAA_2X else Viewport.MSAA_4X
+		110:
+			_check("other MSAA on the screen", _surfaces() - _before, SURFACES, 1000)
+			ResourceLoader.load_threaded_request(LOADED, "", false, ResourceLoader.CACHE_MODE_IGNORE_DEEP)
+		120:
+			_before = _surfaces()
+			_show_loaded(Vector3(1.2, 1.5, 0))
+		130:
+			# The HDR and the transparent view, the probe and the small views' depth prepass; nothing for the screen.
+			_check("a mesh loaded after that", _surfaces() - _before, 0, 5)
 			print("PIPELINE_FORMATS done failed=%d" % _failed)
 			get_tree().quit(1 if _failed else 0)

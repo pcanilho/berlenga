@@ -318,6 +318,15 @@ public:
 		// record pass is never diced: there view_sides holds the main camera's position vertex() reads.
 		float off_view_scale = 0.0f;
 		float view_sides[4] = {};
+
+		// Params made for the arena's start, of a capture p_words into it.
+		void move_by(uint32_t p_words) {
+			position_offset += p_words;
+			tbn_offset += p_words;
+			kept_offset += p_words;
+			rest_position_offset += p_words;
+			rest_tbn_offset += p_words;
+		}
 	};
 	static_assert(sizeof(DrawParams) == 144, "Must match RTCaptureDraw in rt_capture_inc.glsl.");
 

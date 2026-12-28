@@ -158,7 +158,7 @@ bool ShaderBakerExportPlugin::_begin_customize_resources(const Ref<EditorExportP
 	}
 #endif // XR_DISABLED
 
-	int vrs_mode = GLOBAL_GET("rendering/vrs/mode");
+	int vrs_mode = get_export_preset()->get_project_setting("rendering/vrs/mode"); // The target's, not the editor's.
 	if (vrs_mode != 0) {
 		renderer_features.set_flag(RenderingShaderLibrary::FEATURE_VRS_BIT);
 	}

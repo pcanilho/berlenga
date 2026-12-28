@@ -3642,6 +3642,7 @@ void RenderingServer::_bind_methods() {
 	/* Misc */
 
 	ClassDB::bind_method(D_METHOD("request_frame_drawn_callback", "callable"), &RenderingServer::request_frame_drawn_callback);
+	ClassDB::bind_method(D_METHOD("set_frame_profiling_enabled", "enabled"), &RenderingServer::set_frame_profiling_enabled);
 	ClassDB::bind_method(D_METHOD("has_changed"), &RenderingServer::has_changed);
 	ClassDB::bind_method(D_METHOD("get_rendering_info", "info"), &RenderingServer::get_rendering_info);
 	ClassDB::bind_method(D_METHOD("get_video_adapter_name"), &RenderingServer::get_video_adapter_name);
@@ -3947,6 +3948,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/environment/sky/skip_hidden", true);
 	GLOBAL_DEF("rendering/environment/sky/alternate_frames", true);
 	GLOBAL_DEF("rendering/environment/sky/specialized_compute", true);
+	GLOBAL_DEF("rendering/environment/sky/mobile/specialized_passes", true);
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2I, "rendering/environment/sky/far_panorama_size", PROPERTY_HINT_NONE, "suffix:px"), Vector2i(4096, 640));
 	GLOBAL_DEF(PropertyInfo(Variant::VECTOR2, "rendering/environment/sky/far_panorama_elevation", PROPERTY_HINT_NONE, "suffix:°"), Vector2(-10.0, 35.0));
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/sky/far_panorama_frames", PROPERTY_HINT_RANGE, "1,1024,1"), 64);
@@ -4092,6 +4094,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/gpu_driven/shadow_receiver_mask", true);
 	GLOBAL_DEF("rendering/gpu_driven/visible_record_filter", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_lod", true);
+	GLOBAL_DEF("rendering/gpu_driven/multimesh_joined_draws", true);
 	GLOBAL_DEF("rendering/gpu_driven/multimesh_visibility_range", true);
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);
 	GLOBAL_DEF("rendering/pathtracing/ser_coherence_hints", true);
@@ -4099,12 +4102,16 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/ser_thin_shadow_hint", true);
 	GLOBAL_DEF("rendering/pathtracing/thin_shadow_share_by_throughput", true);
 	GLOBAL_DEF("rendering/pathtracing/thin_shadow_light_by_material", true);
+	GLOBAL_DEF("rendering/pathtracing/haze_ray_by_share", true);
 	GLOBAL_DEF("rendering/pathtracing/specular_filtering", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_hit_groups", true);
 	GLOBAL_DEF("rendering/pathtracing/cheap_camera_hits", true);
 	GLOBAL_DEF("rendering/pathtracing/diffuse_hit_groups", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/shared_hit_lighting", false);
+	GLOBAL_DEF_RST("rendering/pathtracing/hit_motion_once", true);
+	GLOBAL_DEF("rendering/pathtracing/blended_layer_elision", true);
 	GLOBAL_DEF("rendering/pathtracing/bounce_light_selection", false);
+	GLOBAL_DEF_RST("rendering/pathtracing/custom_shader_texture_lod", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/bounce_ray_rate", PROPERTY_HINT_RANGE, "0.125,1,0.015625"), 1.0);
 	GLOBAL_DEF("rendering/pathtracing/emissive_lights", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/emissive_light_pool", true);
@@ -4135,6 +4142,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/pathtracing/caustics_by_need", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_probe_light_path", true);
 	GLOBAL_DEF_RST("rendering/pathtracing/medium_free_flight_first", true);
+	GLOBAL_DEF_RST("rendering/pathtracing/reflection_motion_after_paths", false);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/pathtracing/medium_max_scatter_events", PROPERTY_HINT_RANGE, "-1,16,1"), -1);
 	GLOBAL_DEF("rendering/pathtracing/subsurface_scattering", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/subsurface_scattering_scale", PROPERTY_HINT_RANGE, "0.0001,1,0.0001,or_greater,suffix:m"), 0.01);
@@ -4175,6 +4183,7 @@ void RenderingServer::init() {
 	// Visibility-range fades of opaque surfaces drawn dithered in the opaque passes (Forward+), not blended.
 	GLOBAL_DEF("rendering/visibility_range/dithered_fade", true);
 	GLOBAL_DEF("rendering/shading/region_gates", true);
+	GLOBAL_DEF("rendering/shading/skip_empty_effect_maps", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/quality_scale", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/mesh_lod/lod_change/crowd_pose_threshold_pixels", PROPERTY_HINT_RANGE, "0,8,0.01,or_greater"), 0.25);
 	GLOBAL_DEF("rendering/mesh_lod/lod_change/shader_dropped_triangles", true);

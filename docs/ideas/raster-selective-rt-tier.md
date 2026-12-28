@@ -106,6 +106,11 @@ Not in main and not needed for step 1: screen-space trace, irradiance probe volu
 4. **Temporal accumulation** (compute, quarter res): reproject by world position to the previous frame, reject on
    plane distance and normal (built so only since 24 Dec, see Status), blend with 1/(n+1) down to 1/32. The history is never clamped (see Status: a history-relative firefly cap
    took 25-40% of the shade's light).
+   A history is shortened where the light changed (NRD's antilag, ReBLUR and ReLAX): each block also keeps the luma of its
+   last 6 frames, and the 5x5 blocks around tell the two apart by a paired t-test, so what sets the blocks apart cancels.
+   A lamp put out in a closed room (768x432) left 67% of its bounced light after 100 frames, now 26%; without the
+   radiance cache it is gone in 16. What stays is the cache's: a cell sees the change after some 10 samples, and in a closed
+   room each cell learns from others that still hold the old light, so it leaves in steps, faster with more pixels.
 5. **Anti-firefly, then spatial filter** (compute, quarter res): NRD ReLAX's RCRS clamp (a block's luma to the range
    of its eight same-surface neighbours, `Shaders/RELAX_AntiFirefly.cs.hlsl`) on the history's output, not fed back.
    Then the spatial filter (compute, quarter res): two separable bilateral passes (idTech8), weights on depth plane, normal
@@ -325,3 +330,64 @@ from recorded materials.
 |---|---|---|
 | raster ambient as fallback | 0.247 | 0.309 |
 | last variant kept | 0.247 | 0.247 to 0.248 |
+
+**Transparent surfaces keep the raster light (25 Dec, cloud, lavapipe).** The gathered light lies in screen buffers and
+belongs to the surface the depth prepass drew. Transparent surfaces read the same pixels, so water, glass and particles
+took the light and the reflections of whatever stood behind them. They now take the raster ambient light and
+reflections, as with the tier off; alpha surfaces with a depth prepass, which the buffers do hold, still take the
+gathered light. Test: `docs/bench/rt_gi_transparent`, panels half before a wall and half before the sky (linear light,
+largest channel apart):
+
+| panel | plain raster | tier, before | tier, now |
+|---|---|---|---|
+| matt | 2.8% | 14.4% | 2.8% |
+| glossy | 2.3% | 51.6% | 2.2% |
+
+Next, for transparents under a roof, which the raster ambient light over-lights: a froxel irradiance volume that shares
+the opaque surfaces' cache lookups, as id Tech 8 lights its particles and glass (Sousa, "Fast as Hell: idTech8 Global
+Illumination", SIGGRAPH 2025 Advances).
+
+**Rays that grew to 2 s, and a lost card (27 Dec).** On a valley floor full of plants the gather's rays went from 20 ms
+to 2.1 s a frame within 16 printed frames and Windows reset the device; the path tracer needs a small part of that in
+the same view. The structures took 9 to 12 ms throughout and no bad read was reported: slow rays, not a fault,
+and they slowed step by step, as the structures of a fresh view arrive. What the two views gave their rays differed:
+
+- A path traced view takes the plants' draw blocks apart (`VegetationField3D.draw_block_size`,
+  [tree-draw-blocks.md](tree-draw-blocks.md)); this tier left them, as the picture is raster. A block holds a near and a
+  far MultiMesh with *every* plant in both, and raster picks one form per record on the GPU. Rays know no range per
+  record, so they met both forms, at full detail up to half a block past the near range.
+- A block's MultiMesh keeps unused slots (half as many again a tile, and 64 or more spare): records of no extent, parked
+  at 10,000 km. Raster drops them. The TLAS took each as an instance, at that distance, with a transform that has no
+  inverse. A distant outlier spoils the tree: in one published test a single far mesh among 1000 near ones made rays 3 to
+  5 times as slow, on two GPUs, more so the farther away it was; the advice was to detect such objects and leave them out
+  ("Ray traversal slowdown with a distant object", NVIDIA developer forum, 2024). Here they came by the thousand,
+  more with every block built.
+
+Now:
+
+1. While rays trace a field's plants, path traced or under this tier, the field keeps its tiles' cells (as path tracing
+   always had it). A MultiMesh that raster picks per record is ranged for the rays at its centre, as in a path traced view,
+   without the margins in which raster dithers a plant's two forms against each other.
+2. Any MultiMesh: a record of no extent is not traced. As a TLAS instance it gets no structure, which makes it inactive:
+   "inactive" instances are not part of the build (Vulkan specification, "Inactive Primitives and Instances"). In a merged
+   or captured BLAS it collapses to the origin of a record that is drawn, since a refit must keep a triangle active (not
+   to the middle of the MultiMesh's box, which the parked records stretch). Lavapipe before Mesa 27 loses other instances
+   when some are inactive (`DriverWorkarounds::avoid_inactive_primitives`): there it stays in, as a point at the node.
+3. The gather is cut into bands of rows at the cost its last frames had (`rendering/pathtracing/max_dispatch_time_ms`), as
+   the path tracer cuts its trace. Slow rays then cost frames, not the device. The cost is timed a few frames late, so another
+   pipeline, a sharp change in what is traced or a camera cut puts it back to the small first cap at once.
+
+Counted in that view once every structure was in (`RTGI_DISPATCH`, 300 to 480 frames; the structures of a fresh view
+arrive over a few hundred frames, so an early count says nothing):
+
+| Rays' scene | Instances | Triangles |
+| --- | --- | --- |
+| Ray traced GI, blocks left whole | 335,528 | 2,128 million |
+| Ray traced GI, now | 116,405 | 403 million |
+| Path traced | 116,465 | 393 million |
+
+The counts explain a cost several times the path tracer's; the step to seconds would be the parked records' part. That
+part is not measured on a GPU yet.
+
+`BERLENGA_PT_DISPATCH_LOG=1` prints a line a frame with the rays, their cost, the dispatches and the instances and
+primitives traced. Test: `docs/bench/rt_unused_copies`.

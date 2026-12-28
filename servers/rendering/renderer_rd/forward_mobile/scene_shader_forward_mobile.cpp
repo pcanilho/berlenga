@@ -95,6 +95,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_world_coordinates = false;
 	uses_billboard_transform = false;
 	uses_particle_trails = false;
+	thin_shadow_caster = false;
 
 	int depth_drawi = DEPTH_DRAW_OPAQUE;
 
@@ -134,6 +135,7 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["unshaded"] = &unshaded;
 	actions.render_mode_flags["wireframe"] = &wireframe;
 	actions.render_mode_flags["particle_trails"] = &uses_particle_trails;
+	actions.render_mode_flags["thin_shadow_caster"] = &thin_shadow_caster;
 	actions.render_mode_flags["world_vertex_coords"] = &uses_world_coordinates;
 	for (const char *mode : { "billboard", "billboard_y", "billboard_particles", "fixed_size" }) {
 		actions.render_mode_flags[mode] = &uses_billboard_transform;
@@ -395,6 +397,10 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 		depth_stencil_state.back_op = op;
 	}
 
+	if (p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS) {
+		RendererRD::ScreenSpaceShadows::mark_thin_caster(p_pipeline_key.framebuffer_format_id, thin_shadow_caster, depth_stencil_state);
+	}
+
 	bool emulate_point_size_flag = uses_point_size && SceneShaderForwardMobile::singleton->emulate_point_size;
 
 	RD::RenderPrimitive primitive_rd;
@@ -407,11 +413,12 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 	RD::PipelineRasterizationState raster_state;
 	raster_state.cull_mode = p_pipeline_key.cull_mode;
 	raster_state.wireframe = wireframe || p_pipeline_key.wireframe;
-	// Variable rate shading leaves these at 1x1, by Forward+'s rule (docs/ideas/adaptive-vrs.md): a coarse pixel's
-	// discard or DEPTH holds for all its pixels, and screen readers refract pixel by pixel. The ubershader stands in for
-	// a pipeline still compiling, without its specialization, so it takes no chance.
+	// Variable rate shading leaves these at 1x1 (docs/ideas/adaptive-vrs.md): a coarse pixel's discard or DEPTH holds for
+	// all its pixels. The ubershader stands in for a pipeline still compiling, without its specialization, so it takes no
+	// chance. Screen readers (water, glass) follow the image's rates, unlike in Forward+, which tests each of their pixels
+	// against the front layer's depth: here nothing drew them before, so a discard of theirs leaves no hole.
 	const bool discard_compiled_out = discard_only_bake_or_cutout && p_pipeline_key.shader_specialization.camera_cutout_off;
-	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !discard_compiled_out) || writes_depth || uses_screen_texture || p_pipeline_key.shader_specialization.record_fade || p_pipeline_key.ubershader;
+	raster_state.full_rate_shading = uses_alpha_clip || alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF || (uses_discard && !discard_compiled_out && !uses_screen_texture) || writes_depth || p_pipeline_key.shader_specialization.record_fade || p_pipeline_key.ubershader;
 
 	RD::PipelineMultisampleState multisample_state;
 	multisample_state.sample_count = RD::get_singleton()->framebuffer_format_get_texture_samples(p_pipeline_key.framebuffer_format_id, 0);
@@ -569,7 +576,9 @@ SceneShaderForwardMobile::ShaderData::~ShaderData() {
 		ERR_FAIL_NULL(SceneShaderForwardMobile::singleton);
 		SceneShaderForwardMobile::singleton->shader.version_free(version);
 	}
-	SceneShaderForwardMobile::singleton->instance_state_pass.free_program(instance_state);
+	if (SceneShaderForwardMobile::singleton) {
+		SceneShaderForwardMobile::singleton->instance_state_pass.free_program(instance_state);
+	}
 }
 
 RendererRD::MaterialStorage::ShaderData *SceneShaderForwardMobile::_create_shader_func() {
@@ -964,6 +973,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.render_mode_defines["cull_front"] = "#define DO_SIDE_CHECK\n";
 		actions.render_mode_defines["cull_disabled"] = "#define DO_SIDE_CHECK\n";
 		actions.render_mode_defines["particle_trails"] = "#define USE_PARTICLE_TRAILS\n";
+		actions.render_mode_defines["thin_shadow_caster"] = "#define THIN_SHADOW_CASTER\n";
 		actions.render_mode_defines["depth_prepass_alpha"] = "#define USE_OPAQUE_PREPASS\n";
 
 		actions.render_mode_defines["depth_draw_never"] = "#define DEPTH_DRAW_NEVER_USED\n";
@@ -991,6 +1001,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 		actions.render_mode_defines["specular_toon"] = "#define SPECULAR_TOON\n";
 		actions.render_mode_defines["specular_disabled"] = "#define SPECULAR_DISABLED\n";
 		actions.render_mode_defines["shadows_disabled"] = "#define SHADOWS_DISABLED\n";
+		actions.render_mode_defines["screen_space_shadows_disabled"] = "#define SCREEN_SPACE_SHADOWS_DISABLED\n";
 		actions.render_mode_defines["ambient_light_disabled"] = "#define AMBIENT_LIGHT_DISABLED\n";
 		actions.render_mode_defines["shadow_to_opacity"] = "#define USE_SHADOW_TO_OPACITY\n";
 		actions.render_mode_defines["unshaded"] = "#define MODE_UNSHADED\n";

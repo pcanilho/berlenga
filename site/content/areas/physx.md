@@ -6,12 +6,17 @@ group: "PhysX and characters"
 lead: "PhysX 5, Flow and Blast as Godot nodes: fire, smoke, fluids, cloth, breaking objects and strand hair."
 spec:
   - {k: "Libraries", v: "PhysX 5, Flow, Blast"}
-  - {k: "Platforms", v: "Windows and Linux"}
+  - {k: "Platforms", v: "Windows and Linux; on the CPU on macOS, Android and iOS"}
   - {k: "Weather", v: "Wind, rain and wetness reach every node"}
   - {k: "When absent", v: "Godot Physics or Jolt as usual"}
+open:
+  - {img: "physx-campfire.jpg", x: 50, alt: "A campfire at night"}
+  - {img: "demos/harbour-panel.jpg", video: "demos/harbour-panel.mp4", x: 50, alt: "A ship by a stone beacon with a fire on top"}
+  - {img: "physx-fluid-pour.jpg", x: 55, alt: "Water pouring from a spout into a wooden bucket"}
 rows:
   - t: "Spreading fire"
     img: "physx-campfire.jpg"
+    cut: true
     alt: "A campfire at night"
     text: "Grass and leaf litter catch and burn, faster downwind and uphill, and wet fuel or water stops them."
     set: "`PhysXFireSpread3D`"
@@ -24,6 +29,7 @@ rows:
     links: [{t: "Physics", u: "features/physics/#lit-smoke-in-raster"}]
   - t: "Clear water as particles"
     img: "physx-fluid-pour.jpg"
+    cut: true
     alt: "Water poured into a bucket"
     text: "Particle fluids draw as clear water on a real surface that casts shadows and is path traced."
     set: "`PhysXParticleFluid3D.render_mode`"

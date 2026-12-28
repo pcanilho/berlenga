@@ -1080,7 +1080,28 @@ bool RenderForwardMobile::_screen_space_shadows_wanted(const RenderDataRD *p_ren
 	return RendererRD::LightStorage::get_singleton()->get_directional_light_to_light(0, to_light, shadow_opacity) && shadow_opacity > 0.001;
 }
 
-bool RenderForwardMobile::_process_screen_space_shadows(RenderDataRD *p_render_data) {
+// The thin casters' pixels the depth prepass marked, off the stencil and, with p_mask, into a texture: that, or null.
+RID RenderForwardMobile::_take_thin_casters(RenderDataRD *p_render_data, bool p_mask) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (!scene_state.used_thin_casters || rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED || rb->get_view_count() != 1 || (!p_mask && !scene_state.used_stencil)) {
+		return RID();
+	}
+	RID mask;
+	if (p_mask) {
+		if (!rb->has_texture(RB_SCOPE_MOBILE, RB_TEX_THIN_CASTERS)) {
+			rb->create_texture(RB_SCOPE_MOBILE, RB_TEX_THIN_CASTERS, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, rb->get_internal_size());
+		}
+		mask = rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_THIN_CASTERS);
+	}
+	if (!screen_space_shadows) {
+		screen_space_shadows = memnew(RendererRD::ScreenSpaceShadows);
+	}
+	RENDER_TIMESTAMP("Thin Shadow Casters");
+	screen_space_shadows->take_thin_casters(rb->get_depth_texture(), mask, p_render_data->render_region);
+	return mask;
+}
+
+bool RenderForwardMobile::_process_screen_space_shadows(RenderDataRD *p_render_data, RID p_thin_casters) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	Vector3 to_light;
 	float shadow_opacity = 0.0;
@@ -1096,7 +1117,7 @@ bool RenderForwardMobile::_process_screen_space_shadows(RenderDataRD *p_render_d
 	RENDER_TIMESTAMP("Screen Space Shadows");
 	RD::get_singleton()->draw_command_begin_label("Screen Space Shadows");
 	static const float thickness = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/screen_space_shadows_thickness");
-	screen_space_shadows->process(rb->get_depth_texture(), rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS), rb->get_render_size(), p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
+	screen_space_shadows->process(rb->get_depth_texture(), p_thin_casters, rb->get_texture(RB_SCOPE_MOBILE, RB_TEX_SCREEN_SPACE_SHADOWS), rb->get_render_size(), p_render_data->scene_data->get_cam_projection(), to_light, thickness, 4.0);
 	RD::get_singleton()->draw_command_end_label();
 	return true;
 }
@@ -1382,7 +1403,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	// What this view draws with: its world's surfaces compile their pipelines for it (_pipeline_data_for()).
 	WorldPipelineData &world_pipelines = world_pipeline_data[render_scenario];
-	uint32_t color_passes = 0;
+	uint64_t color_passes = 0;
+	const RD::TextureSamples view_samples = rb->get_texture_samples();
 	bool draws_as_root = false;
 	PipelineVRS pipeline_vrs = PIPELINE_VRS_NONE;
 	if (_vrs_resolves_depth(rb)) {
@@ -1591,11 +1613,14 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		// opaque pass. The opaque pass then loads that depth, so it can't share the post-process subpass's buffers.
 		// The screen-space sun shadows read the same prepass.
 		using_ssao = _ssao_wanted(p_render_data) && (!use_msaa || supports_depth_resolve);
+		if (use_msaa && !supports_depth_resolve && (_ssao_wanted(p_render_data) || (scene_state.used_sss && sss_settings.quality != RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED))) {
+			WARN_PRINT_ONCE("This GPU can't resolve multisampled depth in a render pass, so with 3D MSAA the Mobile renderer leaves out screen-space ambient occlusion and subsurface scattering. Turn 3D MSAA off to have them.");
+		}
 		using_screen_space_shadows = !use_msaa && _screen_space_shadows_wanted(p_render_data, using_ssao); // Not under MSAA, as in Forward+.
 		if (using_ssao || using_screen_space_shadows) {
 			using_subpass_post_process = false;
 			scene_shader.enable_depth_shader_group();
-			world_pipelines.required.use_depth_prepass = true;
+			world_pipelines.required.use_depth_prepass |= 1 << view_samples;
 		}
 
 		// The light under skin, drawn apart and blurred after the opaque pass.
@@ -1604,7 +1629,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			merge_transparent_pass = false;
 			using_subpass_post_process = false;
 			resolve_depth_buffer = resolve_depth_buffer || use_msaa;
-			world_pipelines.required.use_sss = true;
+			world_pipelines.required.use_sss |= 1 << view_samples;
 		}
 
 		if (using_subpass_post_process) {
@@ -1629,14 +1654,15 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 		hdr_render_target = RendererRD::TextureStorage::get_singleton()->render_target_is_using_hdr(rb->get_render_target());
 		const PipelineTarget pipeline_target = hdr_render_target ? PIPELINE_TARGET_HDR : (p_render_data->transparent_bg ? PIPELINE_TARGET_ALPHA : PIPELINE_TARGET_LDR);
-		color_passes = _pipeline_color_pass(using_subpass_post_process, pipeline_target, pipeline_vrs);
+		const RD::TextureSamples target_samples = _render_target_drawn_msaa(render_target, rb->get_view_count()) ? RenderSceneBuffersRD::msaa_to_samples(texture_storage->render_target_get_msaa(render_target)) : RD::TEXTURE_SAMPLES_1;
+		color_passes = _pipeline_color_pass(using_subpass_post_process, target_samples, pipeline_target, pipeline_vrs);
 		if (global_surface_data.screen_texture_used || global_surface_data.depth_texture_used) {
 			// Just called to create the framebuffer since we know we will need it later.
 			rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS);
-			color_passes |= _pipeline_color_pass(false, pipeline_target, pipeline_vrs);
+			color_passes |= _pipeline_color_pass(false, target_samples, pipeline_target, pipeline_vrs);
 		}
-		world_pipelines.required.color_passes |= color_passes;
-		draws_as_root = pipeline_target == root_pipeline_target;
+		world_pipelines.required.color_passes[view_samples] |= color_passes;
+		draws_as_root = _draws_as_root(pipeline_target, view_samples, rb->get_target_size());
 	} else {
 		ERR_FAIL(); //bug?
 	}
@@ -1691,13 +1717,15 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	if (draws_as_root) {
 		// Meshes that load before anything of theirs is drawn compile for what draws to the screen.
-		if (!root_pipeline_data_drawn) {
-			root_pipeline_data.color_passes = 0;
+		if (!root_pipeline_data_drawn || root_pipeline_samples != view_samples) {
+			root_pipeline_data.color_passes[root_pipeline_samples] = 0; // A guess, or its samples from before.
 			root_pipeline_data_drawn = true;
+			root_pipeline_samples = view_samples;
 		}
-		color_passes |= root_pipeline_data.color_passes;
-		root_pipeline_data.key |= world_pipelines.required.key;
-		root_pipeline_data.color_passes = color_passes; // Not those of its world's views in other formats.
+		root_pipeline_data.color_passes[view_samples] |= color_passes; // Not those of its world's views in other formats.
+		root_pipeline_data.flags |= world_pipelines.required.flags;
+		root_pipeline_data.use_depth_prepass &= 1 << view_samples;
+		root_pipeline_data.use_sss &= 1 << view_samples;
 	}
 
 	_update_dirty_geometry_pipelines();
@@ -1910,11 +1938,12 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 			RD::get_singleton()->draw_command_end_label();
 
+			const RID thin_casters = _take_thin_casters(p_render_data, using_screen_space_shadows);
 			if (using_ssao) {
 				_process_ssao(p_render_data);
 			}
 			if (using_screen_space_shadows) {
-				_process_screen_space_shadows(p_render_data);
+				_process_screen_space_shadows(p_render_data, thin_casters);
 			}
 		}
 
@@ -2221,6 +2250,7 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 	RID render_texture;
 	float zfar;
 
+	thin_caster_push = 0.0f;
 	bool use_pancake = false;
 	bool render_cubemap = false;
 	bool finalize_cubemap = false;
@@ -2240,6 +2270,7 @@ void RenderForwardMobile::_render_shadow_pass(RID p_light, RID p_shadow_atlas, i
 		}
 
 		use_pancake = light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_PANCAKE_SIZE) > 0;
+		thin_caster_push = light_storage->light_instance_get_directional_shadow_bias(p_light, p_pass);
 		light_projection = light_storage->light_instance_get_shadow_camera(p_light, p_pass);
 		light_transform = light_storage->light_instance_get_shadow_transform(p_light, p_pass);
 
@@ -2603,6 +2634,7 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	scene_data.time = time;
 	scene_data.time_step = time_step;
 	scene_data.main_cam_transform = p_main_cam_transform;
+	scene_data.thin_caster_push = thin_caster_push;
 	scene_data.shadow_pass = true; // Casters take their shadow-only levels of detail, as in Forward+.
 
 	RenderDataRD render_data;
@@ -2802,7 +2834,7 @@ void RenderForwardMobile::material_bake_prepare(RID p_framebuffer) {
 	material_bake_framebuffer_format = format;
 	global_pipeline_data_required.use_material_bake = true;
 	// Another format (a new target): regenerate every surface's set, already queued pipelines are skipped.
-	global_pipeline_data_compiled.key = ~global_pipeline_data_required.key;
+	global_pipeline_data_compiled.flags = ~global_pipeline_data_required.flags;
 }
 
 // The bake pass's draws wait for their ubershader pipelines, so a caller asks first and bakes only once they are
@@ -3473,6 +3505,7 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 		// Sets lod_index and uses_lightmap at once (and no cull command).
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0x1FF);
 		element_info.cluster_job = _cluster_element(surface, element_info.lod_index);
+		element_info.joined_levels = 0;
 
 		// A large MultiMesh culled per record in this view (docs/ideas/mobile-multimesh-culling.md): its draws are
 		// indirect, a command per LOD band, the vertex stage reading each record through the job's list.
@@ -3481,10 +3514,12 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 			uint32_t list_offset = 0;
 			uint32_t bands = 0;
 			uint32_t band_levels = 0;
-			const uint32_t command = _mm_cull_element(surface, element_info.lod_index, list_offset, bands, band_levels);
+			bool joined_levels = false;
+			const uint32_t command = _mm_cull_element(surface, element_info.lod_index, list_offset, bands, band_levels, joined_levels);
 			if (command != 0) {
 				element_info.cull_command = command;
 				element_info.cull_bands = bands;
+				element_info.joined_levels = joined_levels;
 				list_word = list_offset + 1;
 			}
 		}
@@ -3548,6 +3583,8 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 		scene_state.used_screen_texture = false;
 		scene_state.used_depth_texture = false;
 		scene_state.used_sss = false;
+		scene_state.used_stencil = false;
+		scene_state.used_thin_casters = false;
 		scene_state.sss_bounds = Rect2();
 		scene_state.used_lightmap = false;
 	}
@@ -3748,6 +3785,12 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DEPTH_TEXTURE) {
 					scene_state.used_depth_texture = true;
 				}
+				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) {
+					scene_state.used_stencil = true;
+				}
+				if (surf->shader->thin_shadow_caster && !force_alpha && (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH)) {
+					scene_state.used_thin_casters = true;
+				}
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					scene_state.used_opaque_stencil = true;
 				}
@@ -3880,6 +3923,9 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 	RID prev_index_array_rd;
 	RID prev_xforms_uniform_set;
 	bool should_request_redraw = false;
+	const bool multi_draw = RD::get_singleton()->has_feature(RD::SUPPORTS_MULTI_DRAW_INDIRECT);
+	uint32_t level_draws = 0; // PERF_CULL_LEVEL_DRAWS
+	uint32_t level_draws_joined = 0;
 
 	void *mesh_surface;
 	SceneShaderForwardMobile::ShaderData *shader = nullptr;
@@ -4113,7 +4159,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 
 		if (pipeline_valid) {
 			if (!emulate_point_size) {
-				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
+				index_array_rd = element_info.joined_levels ? mesh_storage->mesh_surface_get_joined_index_array(mesh_surface) : mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
 			} else {
 				index_array_rd = RID();
 			}
@@ -4191,8 +4237,15 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				const uint32_t first = element_info.cull_command - 1;
 				const MultiMeshCullJobRD &job = mm_cull.jobs[mm_cull.command_counters[first] / MM_CULL_MAX_BANDS];
 				const uint32_t band_levels = job.assembly[2];
-				for (uint32_t b = 0; b < element_info.cull_bands; b++) {
-					if (b > 0) {
+				// One call for all bands where nothing but their commands differs: a mesh part's have push constants of their own.
+				const bool joined_call = multi_draw && element_info.joined_levels && inst->get_part_count() == 0;
+				const uint32_t call_draws = joined_call ? element_info.cull_bands : 1;
+				if (element_info.cull_bands > 1) {
+					level_draws += element_info.cull_bands;
+					level_draws_joined += joined_call ? element_info.cull_bands : 0;
+				}
+				for (uint32_t b = 0; b < element_info.cull_bands; b += call_draws) {
+					if (b > 0 && !element_info.joined_levels) {
 						index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, _mm_band_lod(element_info.lod_index, band_levels, b));
 						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
 						prev_index_array_rd = index_array_rd;
@@ -4201,14 +4254,14 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 						// The band's records start at band x the job's count, each drawing the parts the band's level keeps, by
 						// the job's levels, which its commands were filled by (multimesh_cull.glsl).
 						push_constant.assembly_band_base = b * job.count;
-						push_constant.assembly_band_parts = RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], band_levels, b), job.assembly[3]);
+						push_constant.assembly_band_parts = RendererRD::MeshStorage::assembly_thin_parts(job.assembly[0], _mm_band_lod(job.assembly[1], band_levels, b), job.assembly[3] & 0xFF);
 						RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
 					}
 					if (p_params->cull_phase != MM_CULL_PHASE_TWO) {
-						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), 1, 0);
+						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (first + b) * 5 * sizeof(uint32_t), call_draws, 5 * sizeof(uint32_t));
 					}
 					if (two_phases && p_params->cull_phase != MM_CULL_PHASE_ONE) {
-						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (mm_cull.command_capacity + first + b) * 5 * sizeof(uint32_t), 1, 0);
+						RD::get_singleton()->draw_list_draw_indirect(draw_list, true, mm_cull.command_buffer, (mm_cull.command_capacity + first + b) * 5 * sizeof(uint32_t), call_draws, 5 * sizeof(uint32_t));
 					}
 				}
 			} else if (element_info.cluster_job != 0) {
@@ -4225,6 +4278,11 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 				RD::get_singleton()->draw_list_draw(draw_list, index_array_rd.is_valid(), instance_count);
 			}
 		}
+	}
+
+	if (level_draws > 0) {
+		perf_feature_add_render(PERF_CULL_LEVEL_DRAWS, level_draws, RSG::rasterizer->get_frame_number());
+		perf_feature_add_render(PERF_CULL_LEVEL_DRAWS_JOINED, level_draws_joined, RSG::rasterizer->get_frame_number());
 	}
 
 	// Make the actual redraw request
@@ -4370,6 +4428,12 @@ void RenderForwardMobile::GeometryInstanceForwardMobile::set_softshadow_projecto
 	use_soft_shadow = p_softshadow;
 }
 
+void RenderForwardMobile::GeometryInstanceForwardMobile::update_multimesh_uniform_set() {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const RID shader = RenderForwardMobile::get_singleton()->scene_shader.default_shader_rd;
+	transforms_uniform_set = get_part_count() ? mesh_storage->multimesh_get_3d_assembly_uniform_set(data->base, assembly_part, shader, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(data->base, shader, TRANSFORMS_UNIFORM_SET);
+}
+
 void RenderForwardMobile::GeometryInstanceForwardMobile::_mark_dirty() {
 	if (dirty_list_element.in_list()) {
 		return;
@@ -4390,19 +4454,16 @@ void RenderForwardMobile::GeometryInstanceForwardMobile::_mark_dirty() {
 }
 
 void RenderForwardMobile::_update_global_pipeline_data_requirements_from_project() {
-	const int msaa_2d_mode = GLOBAL_GET("rendering/anti_aliasing/quality/msaa_2d");
-	const int msaa_3d_mode = GLOBAL_GET("rendering/anti_aliasing/quality/msaa_3d");
 	const bool directional_shadow_16_bits = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/16_bits");
 	const bool positional_shadow_16_bits = GLOBAL_GET("rendering/lights_and_shadows/positional_shadow/atlas_16_bits");
 	global_pipeline_data_required.use_16_bit_shadows = directional_shadow_16_bits || positional_shadow_16_bits;
 	global_pipeline_data_required.use_32_bit_shadows = !directional_shadow_16_bits || !positional_shadow_16_bits;
-	global_pipeline_data_required.target_samples = RenderSceneBuffersRD::msaa_to_samples(RSE::ViewportMSAA(msaa_2d_mode));
-	global_pipeline_data_required.texture_samples = RenderSceneBuffersRD::msaa_to_samples(RSE::ViewportMSAA(msaa_3d_mode));
 }
 
 void RenderForwardMobile::_update_global_pipeline_data_requirements_from_light_storage() {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
-	global_pipeline_data_required.use_shadow_cubemaps = light_storage->get_shadow_cubemaps_used();
+	// A particle collider's height field is drawn as a cubemap's side, into the same format.
+	global_pipeline_data_required.use_shadow_cubemaps = light_storage->get_shadow_cubemaps_used() || RendererRD::ParticlesStorage::get_singleton()->get_heightfield_collisions_used();
 	global_pipeline_data_required.use_shadow_dual_paraboloid = light_storage->get_shadow_dual_paraboloid_used();
 }
 
@@ -4704,15 +4765,18 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 				scene_shader.instance_state_pass.choose_from_parts(state, mesh); // The mesh's parts read their owner record's state.
 				ginstance->instance_state_material = state.material;
 				ginstance->instance_state_refused = state.refused;
-				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull);
+				mesh_storage->multimesh_set_instance_state(ginstance->data->base, state.per, state.cull, false);
 
 				ginstance->instance_count = mesh_storage->multimesh_get_instances_to_draw(ginstance->data->base);
 			}
 			// Instance bones: a particle_trails material skins each instance against its consecutive records.
 			ginstance->trail_steps = mesh_storage->multimesh_bones_per_instance(ginstance->data->base);
-			if (part && ginstance->data->dirty_dependencies) {
+			if (ginstance->data->dirty_dependencies) {
+				// Its uniform set follows the instance state's buffer through DEPENDENCY_CHANGED_MULTIMESH_STATE.
 				RSG::utilities->base_update_dependency(ginstance->data->base, &ginstance->data->dependency_tracker);
-				RSG::utilities->base_update_dependency(ginstance->assembly_part, &ginstance->data->dependency_tracker);
+				if (part) {
+					RSG::utilities->base_update_dependency(ginstance->assembly_part, &ginstance->data->dependency_tracker);
+				}
 			}
 
 		} break;
@@ -4777,7 +4841,7 @@ void RenderForwardMobile::_geometry_instance_update(RenderGeometryInstance *p_ge
 			ginstance->base_flags |= (ginstance->trail_steps << INSTANCE_DATA_FLAGS_PARTICLE_TRAIL_SHIFT);
 		}
 
-		ginstance->transforms_uniform_set = ginstance->get_part_count() ? mesh_storage->multimesh_get_3d_assembly_uniform_set(ginstance->data->base, ginstance->assembly_part, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET) : mesh_storage->multimesh_get_3d_uniform_set(ginstance->data->base, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+		ginstance->update_multimesh_uniform_set();
 
 	} else if (ginstance->data->base_type == RSE::INSTANCE_PARTICLES) {
 		ginstance->base_flags |= INSTANCE_DATA_FLAG_PARTICLES;
@@ -5030,18 +5094,22 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 	const bool buffers_can_be_storage = _render_buffers_can_be_storage();
 
 	// Only the color passes the world's own views draw with (_pipeline_color_pass()).
-	for (uint32_t color_pass = 0; color_pass < PIPELINE_COLOR_PASS_MAX; color_pass++) {
-		if ((p_global.color_passes & (1 << color_pass)) == 0) {
+	for (uint32_t i = 0; i < PIPELINE_SAMPLES_MAX * PIPELINE_COLOR_PASS_MAX; i++) {
+		const RD::TextureSamples samples = RD::TextureSamples(i / PIPELINE_COLOR_PASS_MAX);
+		const uint32_t color_pass = i % PIPELINE_COLOR_PASS_MAX;
+		if ((p_global.color_passes[samples] & (uint64_t(1) << color_pass)) == 0) {
 			continue;
 		}
-		const bool use_post_pass = color_pass % 2 != 0;
-		const PipelineTarget target = PipelineTarget((color_pass / 2) % PIPELINE_TARGET_MAX);
-		const PipelineVRS vrs = PipelineVRS(color_pass / 2 / PIPELINE_TARGET_MAX);
+		const uint32_t post_pass = color_pass % PIPELINE_POST_PASS_MAX;
+		const bool use_post_pass = post_pass != 0;
+		const RD::TextureSamples target_samples = use_post_pass ? RD::TextureSamples(post_pass - 1) : RD::TEXTURE_SAMPLES_1;
+		const PipelineTarget target = PipelineTarget((color_pass / PIPELINE_POST_PASS_MAX) % PIPELINE_TARGET_MAX);
+		const PipelineVRS vrs = PipelineVRS(color_pass / PIPELINE_POST_PASS_MAX / PIPELINE_TARGET_MAX);
 		const bool use_vrs = vrs != PIPELINE_VRS_NONE;
 		const bool use_hdr = target == PIPELINE_TARGET_HDR;
 		const RD::DataFormat buffers_color_format = use_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : (target == PIPELINE_TARGET_ALPHA ? _render_buffers_get_alpha_color_format() : _render_buffers_get_preferred_color_format());
 		pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
-		pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, vrs == PIPELINE_VRS_DEPTH_RESOLVE, use_post_pass, use_hdr, 1);
+		pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, samples, target_samples, use_vrs, vrs == PIPELINE_VRS_DEPTH_RESOLVE, use_post_pass, use_hdr, 1);
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
 		if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
@@ -5053,7 +5121,7 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 			// View count is assumed to be 2 as the configuration is dependent on the viewport. It's likely a safe assumption for stereo rendering.
 			const uint32_t view_count = 2;
 			pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW;
-			pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, false, use_post_pass, use_hdr, view_count);
+			pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, samples, target_samples, use_vrs, false, use_post_pass, use_hdr, view_count);
 			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
 			if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
@@ -5063,9 +5131,12 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 		}
 	}
 
-	if (p_global.use_sss && p_surface.uses_opaque && p_surface.shader->uses_sss) {
+	for (uint32_t samples = 0; samples < PIPELINE_SAMPLES_MAX; samples++) {
+		if ((p_global.use_sss & (1 << samples)) == 0 || !p_surface.uses_opaque || !p_surface.shader->uses_sss) {
+			continue;
+		}
 		for (uint32_t view_count = 1; view_count <= (multiview_enabled ? 2u : 1u); view_count++) {
-			pipeline_key.framebuffer_format_id = _get_sss_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), view_count);
+			pipeline_key.framebuffer_format_id = _get_sss_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(samples), view_count);
 			pipeline_key.version = view_count > 1 ? SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW : SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
 			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 			if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
@@ -5092,15 +5163,18 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 	}
 
-	if (p_global.use_depth_prepass && p_surface.uses_opaque) {
+	for (uint32_t samples = 0; samples < PIPELINE_SAMPLES_MAX; samples++) {
+		if ((p_global.use_depth_prepass & (1 << samples)) == 0 || !p_surface.uses_opaque) {
+			continue;
+		}
 		// Drawn with the surface's own shader and mesh, unlike the shadow passes.
 		pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS;
-		pipeline_key.framebuffer_format_id = _get_depth_prepass_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), 1);
+		pipeline_key.framebuffer_format_id = _get_depth_prepass_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(samples), 1);
 		_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
 		if (multiview_enabled) {
 			pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_MULTIVIEW;
-			pipeline_key.framebuffer_format_id = _get_depth_prepass_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), 2);
+			pipeline_key.framebuffer_format_id = _get_depth_prepass_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(samples), 2);
 			_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 		}
 	}
@@ -5261,16 +5335,35 @@ void RenderForwardMobile::_update_dirty_geometry_instances() {
 	_update_dirty_geometry_pipelines();
 }
 
+// Whether meshes that nothing has drawn yet should expect a view like this one. A small view may have the screen's format
+// and other samples (a map, a portrait), so a change of samples counts only from the frame's largest view.
+// (An off-screen view larger than the screen is taken for it: what loads meanwhile then waits for its first draw.)
+bool RenderForwardMobile::_draws_as_root(PipelineTarget p_target, RD::TextureSamples p_samples, const Size2i &p_size) {
+	if (p_target != root_pipeline_target) {
+		return false;
+	}
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	if (root_pipeline_frame != frame) {
+		root_pipeline_frame = frame;
+		root_pipeline_pixels_before = root_pipeline_pixels;
+		root_pipeline_pixels = 0;
+	}
+	const int64_t pixels = int64_t(p_size.x) * p_size.y;
+	const bool largest = pixels >= root_pipeline_pixels && pixels >= root_pipeline_pixels_before / 2;
+	root_pipeline_pixels = MAX(root_pipeline_pixels, pixels);
+	return largest || (root_pipeline_data_drawn && p_samples == root_pipeline_samples);
+}
+
 RenderForwardMobile::GlobalPipelineData RenderForwardMobile::_pipeline_data_for(RID p_scenario) const {
 	GlobalPipelineData data = global_pipeline_data_required;
 	const WorldPipelineData *world = p_scenario.is_valid() ? world_pipeline_data.getptr(p_scenario) : nullptr;
 	if (world) {
-		data.key |= world->required.key;
+		data.add(world->required);
 	}
 	// No view has drawn it yet, at most a reflection probe. (A world that holds nothing at all is having its first view
 	// drawn right now, which adds its needs before it draws.)
-	if (data.color_passes == 0 && (world == nullptr || world->required.use_reflection_probes)) {
-		data.key |= root_pipeline_data.key;
+	if (!data.has_color_passes() && (world == nullptr || world->required.use_reflection_probes)) {
+		data.add(root_pipeline_data);
 	}
 	return data;
 }
@@ -5298,9 +5391,9 @@ void RenderForwardMobile::GeometryInstanceForwardMobile::set_scenario(RID p_scen
 }
 
 void RenderForwardMobile::_update_dirty_geometry_pipelines() {
-	const bool every_world = global_pipeline_data_required.key != global_pipeline_data_compiled.key;
+	const bool every_world = global_pipeline_data_required != global_pipeline_data_compiled;
 	WorldPipelineData *world = world_pipeline_data.getptr(render_scenario);
-	if (every_world || (world && world->required.key != world->compiled.key)) {
+	if (every_world || (world && world->required != world->compiled)) {
 		// Go through the surfaces of the world (or of every world) and compile their pipelines again.
 		for (SelfList<GeometryInstanceSurfaceDataCache> *list = geometry_surface_compilation_all_list.first(); list != nullptr; list = list->next()) {
 			GeometryInstanceSurfaceDataCache *surface_cache = list->self();
@@ -5315,13 +5408,13 @@ void RenderForwardMobile::_update_dirty_geometry_pipelines() {
 			}
 		}
 
-		global_pipeline_data_compiled.key = global_pipeline_data_required.key;
+		global_pipeline_data_compiled = global_pipeline_data_required;
 		if (every_world) {
 			for (KeyValue<RID, WorldPipelineData> &E : world_pipeline_data) {
-				E.value.compiled.key = E.value.required.key;
+				E.value.compiled = E.value.required;
 			}
 		} else {
-			world->compiled.key = world->required.key;
+			world->compiled = world->required;
 		}
 	}
 
@@ -5342,6 +5435,12 @@ void RenderForwardMobile::_geometry_instance_dependency_changed(Dependency::Depe
 		case Dependency::DEPENDENCY_CHANGED_SKELETON_DATA: {
 			static_cast<RenderGeometryInstance *>(p_tracker->userdata)->_mark_dirty();
 			static_cast<GeometryInstanceForwardMobile *>(p_tracker->userdata)->data->dirty_dependencies = true;
+		} break;
+		case Dependency::DEPENDENCY_CHANGED_MULTIMESH_STATE: {
+			GeometryInstanceForwardMobile *ginstance = static_cast<GeometryInstanceForwardMobile *>(p_tracker->userdata);
+			if (ginstance->data->base_type == RSE::INSTANCE_MULTIMESH) {
+				ginstance->update_multimesh_uniform_set();
+			}
 		} break;
 		case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES: {
 			GeometryInstanceForwardMobile *ginstance = static_cast<GeometryInstanceForwardMobile *>(p_tracker->userdata);
@@ -5521,7 +5620,20 @@ RenderForwardMobile::RenderForwardMobile() {
 	// Only update these from the project setting at init time.
 	const bool root_hdr_render_target = GLOBAL_GET("rendering/viewport/hdr_2d");
 	root_pipeline_target = root_hdr_render_target ? PIPELINE_TARGET_HDR : PIPELINE_TARGET_LDR;
-	root_pipeline_data.color_passes = _pipeline_color_pass(true, root_pipeline_target, PIPELINE_VRS_NONE);
+	root_pipeline_samples = RenderSceneBuffersRD::msaa_to_samples(RSE::ViewportMSAA(int(GLOBAL_GET("rendering/anti_aliasing/quality/msaa_3d"))));
+	// Its rate image, as RenderSceneBuffersRD::configure() will give it one (the editor's root draws no 3D of its own).
+	const RSE::ViewportVRSMode root_vrs_mode = Engine::get_singleton()->is_editor_hint() ? RSE::VIEWPORT_VRS_DISABLED : RSE::ViewportVRSMode(int(GLOBAL_GET("rendering/vrs/mode")));
+	PipelineVRS root_pipeline_vrs = PIPELINE_VRS_NONE;
+	if (root_vrs_mode == RSE::VIEWPORT_VRS_ADAPTIVE) {
+		if (is_vrs_supported() && RendererRD::VRS::is_adaptive_supported()) {
+			const bool resolves_depth = root_pipeline_samples != RD::TEXTURE_SAMPLES_1 && RD::get_singleton()->has_feature(RD::SUPPORTS_FRAMEBUFFER_DEPTH_RESOLVE);
+			root_pipeline_vrs = resolves_depth ? PIPELINE_VRS_DEPTH_RESOLVE : PIPELINE_VRS;
+		}
+	} else if (root_vrs_mode != RSE::VIEWPORT_VRS_DISABLED && is_vrs_supported()) {
+		root_pipeline_vrs = PIPELINE_VRS;
+	}
+	const RD::TextureSamples root_target_samples = RenderSceneBuffersRD::msaa_to_samples(RSE::ViewportMSAA(int(GLOBAL_GET("rendering/anti_aliasing/quality/msaa_2d"))));
+	root_pipeline_data.color_passes[root_pipeline_samples] = _pipeline_color_pass(true, root_target_samples, root_pipeline_target, root_pipeline_vrs);
 
 	_mm_cull_init();
 	// Heavy meshes in a fixed budget (docs/ideas/mobile-mesh-streaming.md). The editor edits and bakes them whole.

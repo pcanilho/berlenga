@@ -299,6 +299,11 @@ Ref<ImageTexture> WeatherContactWetness::upload() {
 	if (!changed) {
 		return texture;
 	}
+	dry_texels = true;
+	const uint8_t *texels = bytes.ptr();
+	for (int i = 0; i < bytes.size() && dry_texels; i++) {
+		dry_texels = texels[i] == 0;
+	}
 	if (image.is_null()) {
 		image = Image::create_from_data(resolution, resolution, false, Image::FORMAT_R8, bytes);
 	} else {

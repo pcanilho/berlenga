@@ -178,9 +178,15 @@ float vertex_assembly_scale = 1.0;
 // The record a culled draw's instance draws, and its fade (Forward+'s scene_forward_clustered_vertex_inc.glsl).
 void cull_list_resolve() {
 	uint record_slot = uint(RAW_INSTANCE_INDEX);
+	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
 #ifdef ASSEMBLY_PARTS_SUPPORTED
 	uint parts = ASSEMBLY_PART_COUNT;
 	if (parts != 0u) {
+		// Parts tested one by one: the draw's instances are a list of the slots of those that show (multimesh_cull.glsl's
+		// PART_LIST_FLAG).
+		if (cull_list != 0u && (record_slot & 0x80000000u) != 0u) {
+			record_slot = cull_lists.data[record_slot & 0x7FFFFFFFu];
+		}
 		// Records x part records instances: the record's slot, then the part. The draw's first instance is its band's first
 		// slot times every part record, each record drawing the first assembly_band_parts of them.
 		uint kept = max(draw_call.assembly_band_parts, 1u);
@@ -190,7 +196,6 @@ void cull_list_resolve() {
 		vertex_assembly_scale = sqrt(float(parts) / float(kept));
 	}
 #endif
-	uint cull_list = sc_multimesh() ? floatBitsToUint(instances.data[draw_call.instance_index].compressed_aabb_position_pad.w) : 0u;
 	uint entry = cull_list != 0u ? cull_lists.data[cull_list - 1u + record_slot] : 0u;
 	vertex_instance_index = int(cull_list != 0u ? entry & 0xFFFFFFu : record_slot);
 	record_fade_interp = entry >> 24u;
@@ -813,6 +818,10 @@ void vertex_shader(in vec3 vertex,
 	gl_Position.z = mix(gl_Position.w, gl_Position.z, z_clip_scale);
 #endif
 
+#if defined(MODE_RENDER_DEPTH) && defined(THIN_SHADOW_CASTER)
+	// Towards a directional shadow pass's light (orthogonal, so nothing moves sideways); 0 in every other pass.
+	gl_Position.z += projection_matrix[2][2] * scene_data_block.data.thin_caster_push;
+#endif
 #ifdef MODE_RENDER_DEPTH
 	if (bool(scene_flags & SCENE_DATA_FLAGS_USE_PANCAKE_SHADOWS)) {
 		if (gl_Position.z >= 0.9999) {
@@ -1053,6 +1062,11 @@ bool needs_full_hit_unused; // NEEDS_FULL_HIT: path tracing only
 // itself and a tile GPU keeps its hidden surface removal, which a write costs with forced early tests too.
 #if (defined(TEXTURE_STREAMING) || defined(PAGE_FEEDBACK_WRITES)) && !defined(MODE_RENDER_DEPTH) && !defined(DEPTH_USED) && (defined(DEPTH_TEST_DISABLED_USED) || defined(DEPTH_DRAW_NEVER_USED)) && !defined(STENCIL_WRITE_USED)
 layout(early_fragment_tests) in;
+#endif
+
+#if defined(MODE_RENDER_MATERIAL) && !defined(DEPTH_USED)
+// The bake pass's margins (bake_margin_depth()). Never nearer than the surface, so hidden fragments still fail early.
+layout(depth_less) out float gl_FragDepth;
 #endif
 
 // All interpolators are intentionally kept at full precision as storageInputOutput16 is not
@@ -2698,6 +2712,7 @@ void main() {
 				if (i == 0u) {
 					shadow *= half(sun_shadow); // SUN_SHADOW
 #ifndef USE_MULTIVIEW
+#ifndef SCREEN_SPACE_SHADOWS_DISABLED
 					if (sc_use_screen_space_shadows()) {
 						half contact_shadow = half(texelFetch(sampler2D(screen_space_shadow, SAMPLER_NEAREST_CLAMP), ivec2(gl_FragCoord.xy), 0).r);
 #ifdef LIGHT_BACKLIGHT_USED
@@ -2708,6 +2723,7 @@ void main() {
 #endif
 						shadow *= contact_shadow;
 					}
+#endif
 #endif
 				}
 				shadows[i] = shadow;
@@ -3045,6 +3061,9 @@ void main() {
 
 #ifdef MODE_RENDER_MATERIAL
 
+#ifndef DEPTH_USED
+	gl_FragDepth = bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS) ? bake_margin_depth(gl_FragCoord.z, projection_matrix) : gl_FragCoord.z;
+#endif
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
 		albedo_output_buffer = bake_output0;
 		normal_output_buffer = bake_output1;

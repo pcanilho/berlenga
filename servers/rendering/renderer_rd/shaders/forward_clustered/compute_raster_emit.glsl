@@ -14,7 +14,7 @@ layout(push_constant, std430) uniform Params {
 	uint view_records; // Whether the views' rectangles hold (ShadowViews).
 	uint depth_offset; // The pass's first word of the depth buffer.
 	uint pad1;
-	uint pad2;
+	uint thin_casters; // MODE_VISIBILITY: 0 every pixel, 1 all but thin casters', 2 only theirs.
 }
 params;
 
@@ -103,7 +103,7 @@ layout(push_constant, std430) uniform Params {
 	uint view_records;
 	uint depth_offset;
 	uint batches; // MODE_VISIBILITY: the pass's.
-	uint pad2;
+	uint thin_casters; // MODE_VISIBILITY: 0 every pixel, 1 all but thin casters', 2 only theirs.
 }
 params;
 
@@ -133,6 +133,9 @@ void main() {
 	}
 #ifdef MODE_VISIBILITY
 	visibility_id_output = raster_visibility_id(name_interp, params.batches);
+	if (params.thin_casters != 0u && raster_thin_caster != (params.thin_casters == 2u)) {
+		discard;
+	}
 #endif
 }
 
@@ -155,6 +158,9 @@ void main() {
 	}
 	gl_FragDepth = uintBitsToFloat(uint(pixel >> 32u));
 	visibility_id_output = raster_visibility_id(name, params.batches);
+	if (params.thin_casters != 0u && raster_thin_caster != (params.thin_casters == 2u)) {
+		discard;
+	}
 }
 
 #else

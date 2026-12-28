@@ -53,6 +53,13 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #endif
 #endif
 #if defined(USE_RAY_QUERY_SHADOWS) && defined(RT_RAYGEN_INLINE_SHADOWS)
+#define RT_RAYGEN_SHADOW_QUERIES
+#endif
+#if defined(DLSS_RR_ENABLED) && defined(RT_REFLECTION_MOTION_LATE)
+#define RT_RAYGEN_REFLECTION_MOTION // dlss_rr_finish_specular_motion()
+#endif
+#if defined(RT_RAYGEN_SHADOW_QUERIES) || defined(RT_RAYGEN_REFLECTION_MOTION)
+#define RT_RAYGEN_READS_GEOMETRY
 #extension GL_EXT_ray_query : enable
 #ifdef RT_LSS
 #extension GL_NV_linear_swept_spheres : require
@@ -123,7 +130,8 @@ int rt_raygen_primitive = 0;
 #define RT_INSTANCE_ID 0
 #define RT_HIT_ATTRIBS_DECLARED
 #include "raytracing_hit_inc.glsl" // once a stage (the shader builder drops a second include)
-#if defined(USE_RAY_QUERY_SHADOWS) && defined(RT_RAYGEN_INLINE_SHADOWS)
+#ifdef RT_RAYGEN_READS_GEOMETRY
+// For the reflections' motion (dlss_rr_finish_specular_motion()), and with RT_RAYGEN_SHADOW_QUERIES:
 // Its shadow rays inline too (rendering/pathtracing/raygen_inline_shadows; raytracing_shadow_inline_inc.glsl), as the
 // closest-hit's: the candidates' materials decided in the loop, custom hit groups through their shadow callables, only
 // procedural primitives traced. A traced ray from the raygen spills the raygen's own large live state around it.
@@ -136,11 +144,15 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 };
 // clang-format on
 #include "raytracing_material_eval_inc.glsl"
-#else
+#endif
+#ifndef RT_RAYGEN_SHADOW_QUERIES
 #define RT_LIGHTS_TRACE_SHADOWS_ONLY
 #endif
 #include "raytracing_leaf_count_inc.glsl"
 #include "raytracing_lights_inc.glsl"
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+#include "raytracing_reflection_motion_inc.glsl"
+#endif
 #include "raytracing_emissive_pool_inc.glsl"
 #include "raytracing_radiance_octmap_inc.glsl"
 #include "raytracing_env_fog_inc.glsl"
@@ -153,6 +165,7 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 // (RenderRaytracing::path_wavefront_ok()): shadow rays through the pipeline, no simulated gas (so
 // rt_volume_transmittance() is 1 without a random number), no indirect light reuse.
 vec3 rt_wf_sky_visibility(vec3 p_origin, vec3 p_dir, uint p_rng) {
+	rt_leaf_count(RT_LEAF_COUNT_SKY_RAYS);
 	PathPayload saved_payload = payload;
 	PathState shadow_ps;
 	shadow_ps.bsdf_pdf = 0.0;
@@ -366,7 +379,41 @@ bool rt_bounce_traced(uvec2 p_pixel, uint p_index, uint p_window) {
 	return ((rank + (p_index & 7u) * (64u - p_window)) & 63u) < p_window;
 }
 
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+// A sharp surface that owes its specular motion (dlss_rr_hand_over_specular_motion()): the camera ray's hit distance (-1
+// for none), the payload's word for its normal, and whether it is a layer in front of the opaque surface.
+struct ReflectionOwed {
+	float hit_t;
+	uint oct_normal;
+	bool layer;
+};
+
+// Finishes the guides of p_owed, met by the camera ray p_origin, p_dir: its reflection's motion, which is also a metal's
+// own. Returns whether a mirror is flat enough over the reflection to be replaced.
+bool dlss_rr_finish_specular_motion(vec3 p_origin, vec3 p_dir, ReflectionOwed p_owed) {
+	ivec2 pixel = ivec2(RT_LAUNCH_ID.xy);
+	vec4 diffuse = imageLoad(dlss_rr_diffuse_albedo, pixel);
+	vec4 specular = imageLoad(dlss_rr_specular_albedo, pixel);
+	vec3 motion = vec3(imageLoad(dlss_rr_specular_motion_vectors, pixel).xy, diffuse.a);
+	imageStore(dlss_rr_diffuse_albedo, pixel, vec4(diffuse.rgb, 1.0));
+	imageStore(dlss_rr_specular_albedo, pixel, vec4(specular.rgb, 1.0));
+	vec3 normal = oct_to_vec3(unpackUnorm2x16(p_owed.oct_normal) * 2.0 - 1.0);
+	vec3 hit_pos = p_origin + p_dir * p_owed.hit_t;
+	float spec_t;
+	vec2 specular_mv = dlss_rr_specular_motion_vector(hit_pos, hit_pos + motion, normal, specular.a, -p_dir, p_owed.hit_t,
+			RT_VIS_MASK | (p_owed.layer ? RT_TMASK_TRANSPARENT : 0u), spec_t);
+	dlss_rr_write_specular_motion_vector(specular_mv);
+	vec2 velocity = imageLoad(rt_velocity_image, pixel).xy;
+	if (velocity.y != DLSS_RR_VELOCITY_OWED) {
+		return true;
+	}
+	imageStore(rt_velocity_image, pixel, vec4(specular_mv, 0.0, 0.0));
+	return dlss_rr_reflection_is_planar(velocity.x, spec_t);
+}
+#endif // RT_RAYGEN_REFLECTION_MOTION
+
 #ifdef DLSS_RR_ENABLED
+
 // Maximum number of mirrors followed, including the primary one.
 #define DLSS_RR_REPLACEMENT_MAX_MIRRORS 2u
 
@@ -834,16 +881,26 @@ bool rt_caustics_trace_flags(vec3 p_origin, vec3 p_dir, float p_width, uint p_rn
 #define RT_MEDIUM_PROBE 0u
 #endif
 
+struct RTVolumeShadowRay {
+	vec3 origin;
+	float max_dist;
+	vec3 direction;
+};
+
 // A lamp over the water lighting a point x in it (docs/ideas/water.md "Lamps above the water", path tracer): its light
 // bends at the surface over x (taken level there, found by a probe straight up), along the one ray Snell's law allows
 // (Newton's method from the paraxial point, as the raster water_lamp_at), and spreads as that bent tube of rays does:
 // drawn in toward the vertical, so the beam in the water narrows under the lamp instead of carrying on its straight cone.
-// Two shadow rays: the water leg up through the surface (its transmission and the water's absorption, as a straight
-// one), and the air leg on to the lamp. r_e: the lamp's light scattered along -p_dir (phase g, its volumetric energy);
-// false where it does not apply (the lamp under the water, no level surface over x), for the straight estimate.
-bool rt_volume_bent(RTLightData p_light, vec3 x, vec3 p_dir, float g, out vec3 r_e, inout uint rng) {
+// Two shadow rays, which rt_volume_direct() traces: the water leg up through the surface (its transmission and the
+// water's absorption, as a straight one), and the air leg on to the lamp. r_e: the lamp's unshadowed light scattered
+// along -p_dir (phase g, its volumetric energy), 0 where it needs no ray; false where it does not apply (the lamp under
+// the water, no level surface over x), for the straight estimate.
+bool rt_volume_bent(RTLightData p_light, vec3 x, vec3 p_dir, float g, out vec3 r_e, out RTVolumeShadowRay r_water, out RTVolumeShadowRay r_air) {
 	r_e = vec3(0.0);
+	r_water = RTVolumeShadowRay(x, 0.0, vec3(0.0, 1.0, 0.0));
+	r_air = r_water;
 	PathState ps;
+	rt_leaf_count(RT_LEAF_COUNT_WATER_PROBES);
 	if (!rt_caustics_trace_flags(x, vec3(0.0, 1.0, 0.0), 0.0, 0u, ps, RT_MEDIUM_PROBE) || (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u ||
 			ps.bsdf_pdf >= 0.0 || abs(ps.offset_normal.y) < 0.7) {
 		return false;
@@ -904,11 +961,9 @@ bool rt_volume_bent(RTLightData p_light, vec3 x, vec3 p_dir, float g, out vec3 r
 		return true;
 	}
 	// The water leg runs a little past the level point, through the surface where the waves have it.
-	vec3 tr = lights_shadow_transmittance(p_light, x, up, rb + 0.3, 0xFFu, rng);
-	if (max(tr.r, max(tr.g, tr.b)) > 0.0) {
-		tr *= lights_shadow_transmittance(p_light, r_pt + air * 0.3, air, max(ra - 0.31, 0.002), 0xFFu, rng);
-	}
-	r_e = e * tr;
+	r_water = RTVolumeShadowRay(x, rb + 0.3, up);
+	r_air = RTVolumeShadowRay(r_pt + air * 0.3, max(ra - 0.31, 0.002), air);
+	r_e = e;
 	return true;
 }
 
@@ -918,74 +973,115 @@ bool rt_volume_bent(RTLightData p_light, vec3 x, vec3 p_dir, float g, out vec3 r
 // shadow ray whose transmittance includes the gas (ratio tracking), weighted by the
 // Henyey-Greenstein phase function of anisotropy g (the gas's, or a water medium's). With p_cloud_beam
 // (the open air's haze), the sun's light is its direct beam through the clouds over x.
-vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_water, inout uint rng) {
+//
+// Every shadow ray leaves from one place, in a loop: the directional lights', the lamp's, and the second leg of a lamp's
+// bent ray. Compilers write a shader's functions out at every call, and a shadow ray is the walk through thin leaves and
+// the one through the gas: with a place for each of the four rays, and this function called for gas, haze and water apart,
+// raygen held twelve copies of both (docs/ideas/pt-ray-cost.md).
+//
+// rendering/pathtracing/haze_ray_by_share: with p_by_share a shadow ray is traced only as often as its light's share of
+// p_path_light asks (rt_shadow_ray_chance()), the light of the path without it. p_scale: what a unit of the light returned
+// adds to the path. Thin haze near the eye scatters a thousandth of the light, and each segment of every path sent its ray.
+vec3 rt_volume_direct(vec3 x, vec3 p_dir, float g, bool p_cloud_beam, bool p_water, bool p_by_share, vec3 p_path_light, vec3 p_scale, inout uint rng) {
 	vec3 sum = vec3(0.0);
-	uint light_count = uint(get_rt_param(RT_PARAM_LIGHT_COUNT));
-	uint dir_count = lights_directional_count(light_count);
-	[[dont_unroll]] for (uint li = 0u; li < dir_count; li++) {
-		RTLightData light = lights_get(li);
-		vec3 axis = -normalize(light.position);
-		vec2 u = rand2(rng);
-		float cos_max = cos(light.radius);
-		float cos_t = 1.0 - u.x * (1.0 - cos_max);
-		float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
-		float phi = 2.0 * PI * u.y;
-		vec3 tangent = normalize(abs(axis.y) < 0.999 ? cross(axis, vec3(0.0, 1.0, 0.0)) : cross(axis, vec3(1.0, 0.0, 0.0)));
-		vec3 bitangent = cross(axis, tangent);
-		vec3 L = normalize(tangent * (sin_t * cos(phi)) + bitangent * (sin_t * sin(phi)) + axis * cos_t);
-		vec3 beam = p_cloud_beam ? lights_directional_projector_beam(light, x) : vec3(1.0);
-		if (max(beam.r, max(beam.g, beam.b)) <= 0.0) {
-			continue;
-		}
-		if (p_water && li == 0u && rt_caustics_volume_enabled()) {
-			// The waves' focusing in the water itself: light shafts (raytracing_caustics_inc.glsl, the column map).
-			beam *= rt_caustics_ratio(x);
-		}
-		sum += light.emission * beam * rt_volume_hg(dot(L, p_dir), g) * lights_shadow_transmittance(light, x, L, 10000.0, 0xFFu, rng);
-	}
-	uint g_start, g_count, c_start, c_count;
-	lights_grid_lists(x, g_start, g_count, c_start, c_count);
-	uint n = g_count + c_count;
-	if (n > 0u) {
-		uint m = min(n, PLIGHT_CANDIDATES);
-		float w_sum = 0.0;
-		float w_sel = 0.0;
-		vec3 e_sel = vec3(0.0);
-		vec3 l_sel = vec3(0.0, 1.0, 0.0);
-		float d_sel = 0.0;
-		uint li_sel = 0u;
-		for (uint k = 0u; k < m; k++) {
-			uint pick = (n <= PLIGHT_CANDIDATES) ? k : min(uint(rand(rng) * float(n)), n - 1u);
-			uint li = lights_grid_light(pick, g_start, g_count, c_start);
-			RTLightData light = lights_get(li);
-			if (light.type == RT_LIGHT_TYPE_DIRECTIONAL) {
+	const uint light_count = uint(get_rt_param(RT_PARAM_LIGHT_COUNT));
+	const uint dir_count = lights_directional_count(light_count);
+	// Of a lamp's bent ray: the leg to trace next, what the first let through, and the lamp's weight.
+	RTVolumeShadowRay air_leg = RTVolumeShadowRay(x, 0.0, vec3(0.0, 1.0, 0.0));
+	bool bent = false;
+	vec3 through = vec3(1.0);
+	float weight = 1.0;
+	vec3 e = vec3(0.0); // the light the ray carries, unshadowed
+	uint light_index = 0u;
+	[[dont_unroll]] for (uint i = 0u; i < dir_count + 2u; i++) {
+		RTVolumeShadowRay ray = air_leg;
+		if (i < dir_count) {
+			RTLightData light = lights_get(i);
+			vec3 axis = -normalize(light.position);
+			vec2 u = rand2(rng);
+			float cos_max = cos(light.radius);
+			float cos_t = 1.0 - u.x * (1.0 - cos_max);
+			float sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
+			float phi = 2.0 * PI * u.y;
+			vec3 tangent = normalize(abs(axis.y) < 0.999 ? cross(axis, vec3(0.0, 1.0, 0.0)) : cross(axis, vec3(1.0, 0.0, 0.0)));
+			vec3 bitangent = cross(axis, tangent);
+			vec3 L = normalize(tangent * (sin_t * cos(phi)) + bitangent * (sin_t * sin(phi)) + axis * cos_t);
+			vec3 beam = p_cloud_beam ? lights_directional_projector_beam(light, x) : vec3(1.0);
+			if (max(beam.r, max(beam.g, beam.b)) <= 0.0) {
 				continue;
 			}
-			vec3 to_l;
-			float dist;
-			vec3 e = plight_positional(light, x, to_l, dist) * rt_volume_hg(dot(to_l, p_dir), g) * light.volume_energy;
-			float w = plight_luma(e) * (n <= PLIGHT_CANDIDATES ? 1.0 : float(n) / float(m));
-			if (!(w > 0.0) || isinf(w)) {
-				continue;
+			if (p_water && i == 0u && rt_caustics_volume_enabled()) {
+				// The waves' focusing in the water itself: light shafts (raytracing_caustics_inc.glsl, the column map).
+				beam *= rt_caustics_ratio(x);
 			}
-			w_sum += w;
-			if (rand(rng) * w_sum < w) {
-				w_sel = plight_luma(e);
-				e_sel = e;
-				l_sel = to_l;
-				d_sel = dist;
-				li_sel = li;
+			light_index = i;
+			e = light.emission * beam * rt_volume_hg(dot(L, p_dir), g);
+			ray = RTVolumeShadowRay(x, 10000.0, L);
+		} else if (i == dir_count) {
+			uint g_start, g_count, c_start, c_count;
+			lights_grid_lists(x, g_start, g_count, c_start, c_count);
+			const uint n = g_count + c_count;
+			const uint m = min(n, PLIGHT_CANDIDATES);
+			float w_sum = 0.0;
+			float w_sel = 0.0;
+			vec3 e_sel = vec3(0.0);
+			vec3 l_sel = vec3(0.0, 1.0, 0.0);
+			float d_sel = 0.0;
+			for (uint k = 0u; k < m; k++) {
+				uint pick = (n <= PLIGHT_CANDIDATES) ? k : min(uint(rand(rng) * float(n)), n - 1u);
+				uint li = lights_grid_light(pick, g_start, g_count, c_start);
+				RTLightData light = lights_get(li);
+				if (light.type == RT_LIGHT_TYPE_DIRECTIONAL) {
+					continue;
+				}
+				vec3 to_l;
+				float dist;
+				vec3 e_k = plight_positional(light, x, to_l, dist) * rt_volume_hg(dot(to_l, p_dir), g) * light.volume_energy;
+				float w = plight_luma(e_k) * (n <= PLIGHT_CANDIDATES ? 1.0 : float(n) / float(m));
+				if (!(w > 0.0) || isinf(w)) {
+					continue;
+				}
+				w_sum += w;
+				if (rand(rng) * w_sum < w) {
+					w_sel = plight_luma(e_k);
+					e_sel = e_k;
+					l_sel = to_l;
+					d_sel = dist;
+					light_index = li;
+				}
 			}
-		}
-		if (w_sel > 0.0) {
-			RTLightData sel = lights_get(li_sel);
-			vec3 e_bent;
-			if (p_water && rt_volume_bent(sel, x, p_dir, g, e_bent, rng)) {
-				sum += e_bent * (w_sum / w_sel);
+			if (!(w_sel > 0.0)) {
+				break;
+			}
+			weight = w_sum / w_sel;
+			if (p_water && rt_volume_bent(lights_get(light_index), x, p_dir, g, e, ray, air_leg)) {
+				bent = true;
+				if (plight_luma(e) <= 0.0) {
+					break;
+				}
 			} else {
-				sum += e_sel * (w_sum / w_sel) * lights_shadow_transmittance(sel, x, l_sel, max(d_sel - 0.01, 0.002), 0xFFu, rng);
+				e = e_sel;
+				ray = RTVolumeShadowRay(x, max(d_sel - 0.01, 0.002), l_sel);
 			}
 		}
+		const float chance = p_by_share ? rt_shadow_ray_chance(e * weight * p_scale, p_path_light + sum * p_scale) : 1.0;
+		if (chance < 1.0 && rand(rng) >= chance) {
+			rt_leaf_count(RT_LEAF_COUNT_HAZE_LEFT_OUT);
+		} else {
+			if (p_cloud_beam) {
+				rt_leaf_count(RT_LEAF_COUNT_HAZE_RAYS);
+			}
+			const vec3 seen = lights_shadow_transmittance(lights_get(light_index), ray.origin, ray.direction, ray.max_dist, 0xFFu, rng);
+			through *= chance < 1.0 ? vec3(1.0) - (vec3(1.0) - seen) / chance : seen;
+		}
+		if (i == dir_count && bent && max(through.r, max(through.g, through.b)) > 0.0) {
+			continue; // on to the air leg
+		}
+		sum += e * through * weight;
+		if (i >= dir_count) {
+			break;
+		}
+		through = vec3(1.0);
 	}
 	return sum;
 }
@@ -1110,6 +1206,7 @@ vec3 rt_water_sky_direct(vec3 x, vec3 p_dir, float g, vec3 p_sigma_t, inout uint
 	}
 	PathState ps;
 	// Out through the back face of a medium's surface (photon report: a negative bsdf_pdf), not a rock overhead.
+	rt_leaf_count(RT_LEAF_COUNT_WATER_PROBES);
 	if (!rt_caustics_trace_flags(x, d, 0.0, 0u, ps, RT_MEDIUM_PROBE) || (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) == 0u || ps.bsdf_pdf >= 0.0) {
 		return vec3(0.0);
 	}
@@ -2311,6 +2408,15 @@ void main() {
 	// Variable rate ray tracing (rt_ir_rate()): with one sample a pixel and the reuse on, the camera hit sets the chance
 	// the diffuse bounce is traced (ir_fresh.rate).
 	const bool vr_on = ir_allowed && rt_ir_variable_rate() && samples_per_pixel == 1u && sample_begin == 0u && sample_end == 1u;
+#ifdef DLSS_RR_ENABLED
+	// What the pixel's guides still owe after its paths (only sample 0 starts any): the primary surface's replacement, and
+	// a sharp surface's specular motion.
+	bool replace_pending = false;
+	float replace_hit_t = 0.0;
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+	ReflectionOwed reflection_owed = ReflectionOwed(-1.0, 0u, false);
+#endif
+#endif
 	[[dont_unroll]] for (uint sample_idx = sample_begin; sample_idx < sample_end; sample_idx++) {
 		// Every field must be defined: path_pack branches on the octahedral encodes,
 		// and branching on an undefined value lets the driver drop the whole path.
@@ -2354,11 +2460,6 @@ void main() {
 		// per metre, single-scatter albedo and phase anisotropy (rt_medium_set()).
 		uint medium_code = camera_medium;
 		uint medium_scatter_word = camera_medium != 0u ? rt_medium_scatter_word(camera_medium) : 0u;
-#ifdef DLSS_RR_ENABLED
-		// Primary surface replacement this sample still owes (only sample 0 starts one).
-		bool replace_pending = false;
-		float replace_hit_t = 0.0;
-#endif
 
 		// Radiance cache training (raytracing_radiance_cache_inc.glsl): the surface the first
 		// bounce reached, with the light and throughput the path had before it.
@@ -2703,6 +2804,15 @@ void main() {
 				rt_bounce_count(pixel, ended_before_hit ? RT_BOUNCE_COUNT_BEFORE_HIT : (payload.hit_t <= 0.0 ? RT_BOUNCE_COUNT_UNLIT : (is_path_terminated(payload.packed_bounces_flags) && payload.oct_next_dir == RT_RC_ENDED_MARK ? RT_BOUNCE_COUNT_IN_HIT : RT_BOUNCE_COUNT_HITS)),
 						ray_origin + ray_dir * max(payload.hit_t, 0.0), max(payload.hit_t, cone_width + rt_cone_spread_angle() * payload.hit_t));
 			}
+#ifdef RT_LEAF_COUNT
+			rt_leaf_count(camera_segment ? RT_LEAF_COUNT_PATH_CAMERA : (scene_media && medium_code != 0u ? RT_LEAF_COUNT_PATH_WATER : RT_LEAF_COUNT_PATH_BOUNCE));
+			if (ended_before_hit || payload.hit_t > 0.0 || (stops_at_hit && !is_path_terminated(payload.packed_bounces_flags))) {
+				rt_leaf_count(RT_LEAF_COUNT_PATH_HITS);
+			}
+			if (ended_before_hit) {
+				rt_leaf_count(RT_LEAF_COUNT_PATH_CACHED);
+			}
+#endif
 			ps = path_unpack(payload);
 			if (stops_at_hit && !is_path_terminated(ps.packed_bounces_flags)) {
 				break; // a hit, whose shader did not run: the payload is as the trace took it (a miss ends the path)
@@ -2713,6 +2823,12 @@ void main() {
 				ps.throughput *= rate_weight;
 				throughput_entry *= rate_weight; // what lies on the way to the hit counts with it
 			}
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+			if (camera_segment && (ps.packed_bounces_flags & DLSS_RR_SHARP_FLAG) != 0u) {
+				reflection_owed = ReflectionOwed(ps.hit_t, payload.oct_offset_nrm, false);
+				ps.packed_bounces_flags &= ~DLSS_RR_SHARP_FLAG;
+			}
+#endif
 			// The miss left the screen sky out (sky after the trace): the path's throughput there is the pixel's sky weight.
 			if (sky_after_trace && get_total_bounces(flags_entry) == 0u && !is_primary_miss(flags_entry) && is_primary_miss(ps.packed_bounces_flags)) {
 				sky_weight += ps.throughput;
@@ -2733,6 +2849,16 @@ void main() {
 				rt_medium_set(medium_code, medium_scatter_word, in_medium, medium_sigma_t, medium_albedo, medium_g);
 			}
 
+			// Gas, the open air's haze and water each find where the segment's light scatters; at most one of them does, so
+			// one rt_volume_direct() below lights that point for all three.
+			const uint SCATTER_NONE = 0u;
+			const uint SCATTER_GAS = 1u;
+			const uint SCATTER_HAZE = 2u;
+			const uint SCATTER_WATER = 3u;
+			uint scatter = SCATTER_NONE;
+			float scatter_t = 0.0; // of the point lit
+			float scatter_g = 0.0;
+
 			// Simulated gas on this segment (raytracing_volume_inc.glsl). Delta tracking up to the
 			// surface the segment reached: a real collision before it replaces the surface (its
 			// shading is dropped) with a scattering event in the gas.
@@ -2744,42 +2870,13 @@ void main() {
 					vol_emitted = vec3(0.0); // a proxy light (Flow's fire light) already lit this vertex by next event estimation
 				}
 				if (t_vol > 0.0) {
-					vec3 x = ray_origin + ray_dir * t_vol;
-					vec3 albedo = rt_volume.smoke_color.rgb * rt_volume.medium.y;
+					scatter = SCATTER_GAS;
+					scatter_t = t_vol;
+					scatter_g = rt_volume.medium.z;
 					ps.radiance = radiance_pre + throughput_entry * vol_emitted;
-					sky_weight = sky_weight_pre;
-					ps.throughput = throughput_entry * albedo;
-					ps.bsdf_pdf = 0.0; // the phase function's direction: no light sample weighs it
-					ps.radiance += ps.throughput * rt_volume_direct(x, ray_dir, rt_volume.medium.z, false, false, ps.rng_state);
-					// Free of the surface budget while within the volume's own: the total only leaves 0 (no longer the
-					// primary ray), so the surfaces the path meets later still get their max_bounces.
-					uint vol_flags = flags_entry & ~(PATH_TERMINATED_FLAG | PRIMARY_MISS_FLAG | DLSS_RR_REPLACE_PENDING_FLAG);
-					bool vol_free = volume_scatters < RT_VOLUME_MAX_SCATTERS;
-					if (vol_free) {
-						volume_scatters++;
-					}
-					ps.packed_bounces_flags = ((vol_free && get_total_bounces(vol_flags) > 0u) ? vol_flags : inc_total_bounce(vol_flags)) | NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
-					ps.hit_t = t_vol;
-					cone_width += rt_cone_spread_angle() * t_vol;
-					if (camera_segment) {
-						// The gas is the primary surface: Ray Reconstruction guides at the scattering point.
-						imageStore(rt_depth_image, ivec2(pixel), vec4(rt_ndc_depth(x)));
-						imageStore(rt_velocity_image, ivec2(pixel), vec4(rt_motion_vector(x, x), 0.0, 0.0));
-#ifdef DLSS_RR_ENABLED
-						replace_pending = false;
-						dlss_rr_write_albedo_guides(albedo, vec3(0.0));
-						imageStore(dlss_rr_normal_roughness, ivec2(pixel), vec4(-ray_dir, 1.0));
-						dlss_rr_write_specular_motion_vector(rt_motion_vector(x, x));
-#endif
-					}
-					if (!russian_roulette_survives(bounce + 1u, ps)) {
-						break;
-					}
-					ray_origin = x;
-					ray_dir = rt_volume_sample_hg(ray_dir, rt_volume.medium.z, rand2(ps.rng_state));
-					continue;
+				} else {
+					ps.radiance += throughput_entry * vol_emitted;
 				}
-				ps.radiance += throughput_entry * vol_emitted;
 			}
 
 			// The open air's aerosol haze (WeatherMap3D traced_haze; docs/ideas/weather.md, godrays stage 3), in place of
@@ -2797,38 +2894,23 @@ void main() {
 			// twice under the weather sky, and lit the ground under any other sky (a sun-only scene 17% over at a 30
 			// degree sun, more as the sun sank).
 			bool haze_sky_ray = !camera_segment && ps.hit_t <= 0.0;
-			if (!in_medium && !haze_sky_ray && get_rt_param(RT_PARAM_HAZE_SIGMA) > 0.0) {
-				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : min(t_far, get_rt_param(RT_PARAM_HAZE_REACH));
-				if (seg_len > 0.0) {
-					float h_a, h_k;
-					rt_haze_ray(ray_origin, ray_dir, h_a, h_k);
-					float p_scatter = 1.0 - exp(-rt_haze_depth(h_a, h_k, seg_len));
-					vec3 haze_light = vec3(0.0);
-					if (p_scatter > 1e-6) {
-						float t_ne = rt_haze_distance(h_a, h_k, -log(max(1.0 - rand(ps.rng_state) * p_scatter, 1e-30)), seg_len);
-						t_ne = t_ne < 0.0 ? seg_len : min(t_ne, seg_len);
-						haze_light = throughput_entry * (get_rt_param(RT_PARAM_HAZE_ALBEDO) * p_scatter) *
-								rt_volume_direct(ray_origin + ray_dir * t_ne, ray_dir, 0.6, true, false, ps.rng_state);
+			bool haze_segment = false;
+			float haze_len = 0.0;
+			float haze_a = 0.0;
+			float haze_k = 0.0;
+			float haze_scatter = 0.0; // the segment's scattering probability
+			if (scatter == SCATTER_NONE && !in_medium && !haze_sky_ray && get_rt_param(RT_PARAM_HAZE_SIGMA) > 0.0) {
+				haze_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : min(t_far, get_rt_param(RT_PARAM_HAZE_REACH));
+				if (haze_len > 0.0) {
+					haze_segment = true;
+					rt_haze_ray(ray_origin, ray_dir, haze_a, haze_k);
+					haze_scatter = 1.0 - exp(-rt_haze_depth(haze_a, haze_k, haze_len));
+					if (haze_scatter > 1e-6) {
+						float t_ne = rt_haze_distance(haze_a, haze_k, -log(max(1.0 - rand(ps.rng_state) * haze_scatter, 1e-30)), haze_len);
+						scatter = SCATTER_HAZE;
+						scatter_t = t_ne < 0.0 ? haze_len : min(t_ne, haze_len);
+						scatter_g = 0.6;
 					}
-					float t_haze = rt_haze_distance(h_a, h_k, -log(max(1.0 - rand(ps.rng_state), 1e-30)), seg_len);
-					if (t_haze > 0.0 && t_haze < seg_len) {
-						vec3 x = ray_origin + ray_dir * t_haze;
-						ps.radiance = radiance_pre + haze_light;
-						sky_weight = sky_weight_pre;
-						ps.throughput = throughput_entry * get_rt_param(RT_PARAM_HAZE_ALBEDO);
-						ps.packed_bounces_flags = inc_total_bounce(flags_entry & ~(PATH_TERMINATED_FLAG | PRIMARY_MISS_FLAG | DLSS_RR_REPLACE_PENDING_FLAG | MEDIUM_CHANGE_FLAG)) |
-								NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
-						ps.hit_t = t_haze;
-						ps.bsdf_pdf = 0.0;
-						cone_width += rt_cone_spread_angle() * t_haze;
-						if (!russian_roulette_survives(bounce + 1u, ps)) {
-							break;
-						}
-						ray_origin = x;
-						ray_dir = rt_volume_sample_hg(ray_dir, 0.6, rand2(ps.rng_state));
-						continue;
-					}
-					ps.radiance += haze_light;
 				}
 			}
 
@@ -2838,7 +2920,8 @@ void main() {
 			// over all three (spectral MIS, Wilkie et al. 2014; Miller, Georgiev and Jarosz 2019): a
 			// collision before the surface replaces it with a scattering event in the water.
 			vec3 medium_transmittance = vec3(1.0);
-			if (scene_media && in_medium) {
+			vec3 scatter_sigma_t = vec3(0.0); // the water's where it scatters
+			if (scatter == SCATTER_NONE && scene_media && in_medium) {
 				float seg_len = ps.hit_t > 0.0 ? min(ps.hit_t, t_far) : t_far;
 				bool scatters = max(medium_albedo.r, max(medium_albedo.g, medium_albedo.b)) > 0.0;
 				// The medium this segment walks: the water's own, or past rendering/pathtracing/medium_max_scatter_events
@@ -2870,36 +2953,19 @@ void main() {
 				if (t_coll < seg_len) {
 					vec3 tr = exp(-seg_sigma_t * t_coll);
 					float pdf = dot(seg_sigma_t * tr, vec3(1.0 / 3.0));
-					vec3 x = ray_origin + ray_dir * t_coll;
 #ifdef RT_MEDIUM_MAX_SCATTER
 					medium_scatters++;
-					// The similar medium's light reaches x through it too: shadow rays leaving the water take its
+					// The similar medium's light reaches the point through it too: shadow rays leaving the water take its
 					// extinction (raytracing_any_hit_body_inc.glsl, SHADOW_SIMILAR_MEDIUM_FLAG).
 					rt_shadow_input_flags = seg_similar ? SHADOW_SIMILAR_MEDIUM_FLAG : 0u;
 #endif
-					ps.radiance = radiance_pre;
-					sky_weight = sky_weight_pre;
+					scatter = SCATTER_WATER;
+					scatter_t = t_coll;
+					scatter_g = seg_g;
+					scatter_sigma_t = seg_sigma_t;
 					ps.throughput = throughput_entry * seg_albedo * seg_sigma_t * tr / max(pdf, 1e-30);
-					ps.radiance += ps.throughput * rt_volume_direct(x, ray_dir, seg_g, false, true, ps.rng_state);
-					ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, seg_g, seg_sigma_t, ps.rng_state);
-#ifdef RT_MEDIUM_MAX_SCATTER
-					rt_shadow_input_flags = 0u;
-#endif
-					rt_sky_nee_open = true;
-					ps.packed_bounces_flags = inc_total_bounce(flags_entry & ~(PATH_TERMINATED_FLAG | PRIMARY_MISS_FLAG | DLSS_RR_REPLACE_PENDING_FLAG | MEDIUM_CHANGE_FLAG)) |
-							NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
-					ps.hit_t = t_coll;
-					ps.bsdf_pdf = 0.0;
-					cone_width += rt_cone_spread_angle() * t_coll;
-					if (!russian_roulette_survives(bounce + 1u, ps)) {
-						break;
-					}
-					ray_origin = x;
-					ray_dir = rt_volume_sample_hg(ray_dir, seg_g, rand2(ps.rng_state));
-					continue;
-				}
-				// A miss in the water is absorbed over the whole far distance too (black in clear water).
-				{
+				} else {
+					// A miss in the water is absorbed over the whole far distance too (black in clear water).
 					medium_transmittance = exp(-att_sigma * seg_len);
 					// Probability of no collision over the segment, averaged over the channels it was drawn on.
 					float p_pass = scatters ? dot(medium_transmittance, vec3(1.0 / 3.0)) : 1.0;
@@ -2908,6 +2974,98 @@ void main() {
 					sky_weight = sky_weight_pre + (sky_weight - sky_weight_pre) * medium_transmittance;
 					ps.throughput *= medium_transmittance;
 				}
+			}
+
+			// The point lit, and where the path goes on.
+			vec3 scatter_light = vec3(0.0);
+			// Tested with what the variant holds: compilers can't tell that a scene without water never scatters in it, and kept
+			// the water's code in every variant.
+			const bool scatter_water = scene_media && scatter == SCATTER_WATER;
+			// rendering/pathtracing/haze_ray_by_share. Not on paths whose light is stored piece by piece, where the light a share
+			// is measured against isn't what the sample ends up beside: the radiance cache's training, ORCA's map and ReSTIR PT.
+			const bool haze_by_share = scatter == SCATTER_HAZE && rt_material_feature(RT_MATERIAL_FEATURE_HAZE_RAY_BY_SHARE) && !ir_allowed &&
+					orca_phase != 1u && !(rt_rc_enabled() && rt_rc_is_training_pixel(pixel));
+			float haze_own_draw = -1.0;
+			if (scatter != SCATTER_NONE) {
+				rt_leaf_count(scatter == SCATTER_GAS ? RT_LEAF_COUNT_SCATTER_GAS : (scatter == SCATTER_HAZE ? RT_LEAF_COUNT_SCATTER_HAZE : RT_LEAF_COUNT_SCATTER_WATER));
+				vec3 path_light = vec3(0.0);
+				vec3 scale = vec3(1.0);
+				if (haze_by_share) {
+					// What the path holds without this light: where it scatters in the haze itself, nothing from beyond.
+					haze_own_draw = rand(ps.rng_state);
+					const float t_own = rt_haze_distance(haze_a, haze_k, -log(max(1.0 - haze_own_draw, 1e-30)), haze_len);
+					path_light = t_own > 0.0 && t_own < haze_len ? radiance_pre : ps.radiance;
+					scale = throughput_entry * (get_rt_param(RT_PARAM_HAZE_ALBEDO) * haze_scatter);
+				}
+				scatter_light = rt_volume_direct(ray_origin + ray_dir * scatter_t, ray_dir, scatter_g, scatter == SCATTER_HAZE, scatter_water,
+						haze_by_share, path_light, scale, ps.rng_state);
+			}
+			if (haze_segment) {
+				scatter_light *= throughput_entry * (get_rt_param(RT_PARAM_HAZE_ALBEDO) * haze_scatter);
+				// The path's own collision, drawn apart from the point just lit.
+				scatter = SCATTER_NONE;
+				const float t_haze = rt_haze_distance(haze_a, haze_k, -log(max(1.0 - (haze_own_draw >= 0.0 ? haze_own_draw : rand(ps.rng_state)), 1e-30)), haze_len);
+				if (t_haze > 0.0 && t_haze < haze_len) {
+					scatter = SCATTER_HAZE;
+					scatter_t = t_haze;
+					scatter_g = 0.6;
+					ps.radiance = radiance_pre + scatter_light;
+					ps.throughput = throughput_entry * get_rt_param(RT_PARAM_HAZE_ALBEDO);
+				} else {
+					ps.radiance += scatter_light;
+				}
+			}
+			if (scatter != SCATTER_NONE) {
+				const vec3 x = ray_origin + ray_dir * scatter_t;
+				sky_weight = sky_weight_pre;
+				ps.bsdf_pdf = 0.0; // the phase function's direction: no light sample weighs it
+				ps.hit_t = scatter_t;
+				uint scatter_flags = flags_entry & ~(PATH_TERMINATED_FLAG | PRIMARY_MISS_FLAG | DLSS_RR_REPLACE_PENDING_FLAG);
+				bool counts = true;
+				if (rt_volume_enabled() && scatter == SCATTER_GAS) {
+					const vec3 albedo = rt_volume.smoke_color.rgb * rt_volume.medium.y;
+					ps.throughput = throughput_entry * albedo;
+					ps.radiance += ps.throughput * scatter_light;
+					// Free of the surface budget while within the volume's own: the total only leaves 0 (no longer the
+					// primary ray), so the surfaces the path meets later still get their max_bounces.
+					if (volume_scatters < RT_VOLUME_MAX_SCATTERS) {
+						volume_scatters++;
+						counts = get_total_bounces(scatter_flags) == 0u;
+					}
+					if (camera_segment) {
+						// The gas is the primary surface: Ray Reconstruction guides at the scattering point.
+						imageStore(rt_depth_image, ivec2(pixel), vec4(rt_ndc_depth(x)));
+						imageStore(rt_velocity_image, ivec2(pixel), vec4(rt_motion_vector(x, x), 0.0, 0.0));
+#ifdef DLSS_RR_ENABLED
+						replace_pending = false;
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+						reflection_owed.hit_t = -1.0;
+#endif
+						dlss_rr_write_albedo_guides(albedo, vec3(0.0));
+						imageStore(dlss_rr_normal_roughness, ivec2(pixel), vec4(-ray_dir, 1.0));
+						dlss_rr_write_specular_motion_vector(rt_motion_vector(x, x));
+#endif
+					}
+				} else {
+					scatter_flags &= ~MEDIUM_CHANGE_FLAG;
+					if (scatter_water) {
+						ps.radiance = radiance_pre;
+						ps.radiance += ps.throughput * scatter_light;
+						ps.radiance += ps.throughput * rt_water_sky_direct(x, ray_dir, scatter_g, scatter_sigma_t, ps.rng_state);
+#ifdef RT_MEDIUM_MAX_SCATTER
+						rt_shadow_input_flags = 0u;
+#endif
+						rt_sky_nee_open = true;
+					}
+				}
+				ps.packed_bounces_flags = (counts ? inc_total_bounce(scatter_flags) : scatter_flags) | NON_SINGULAR_PATH_FLAG | LAST_BOUNCE_DIFFUSE_FLAG;
+				cone_width += rt_cone_spread_angle() * scatter_t;
+				if (!russian_roulette_survives(bounce + 1u, ps)) {
+					break;
+				}
+				ray_origin = x;
+				ray_dir = rt_volume_sample_hg(ray_dir, scatter_g, rand2(ps.rng_state));
+				continue;
 			}
 			// The next segment starts in the medium the hit's continuation crossed into.
 			if (scene_media && (ps.packed_bounces_flags & MEDIUM_CHANGE_FLAG) != 0u) {
@@ -3012,10 +3170,16 @@ void main() {
 			if (camera_segment && (ps.packed_bounces_flags & DLSS_RR_REPLACE_PENDING_FLAG) != 0u) {
 				replace_pending = true;
 				replace_hit_t = ps.hit_t;
-			} else if (bounce == 1u && replace_pending) {
-				// The hit clears the flag once it wrote the replacement; a singular miss reflects the sky.
-				replace_pending = (ps.packed_bounces_flags & DLSS_RR_REPLACE_PENDING_FLAG) != 0u &&
-						!(is_singular_path(flags_entry) && ps.hit_t < 0.0);
+			} else if (bounce == 1u && sample_idx == 0u && replace_pending) {
+				// The hit clears the flag once it wrote the replacement, the motion with it; a singular miss reflects the sky.
+				if ((ps.packed_bounces_flags & DLSS_RR_REPLACE_PENDING_FLAG) == 0u) {
+					replace_pending = false;
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+					reflection_owed.hit_t = -1.0;
+#endif
+				} else if (is_singular_path(flags_entry) && ps.hit_t < 0.0) {
+					replace_pending = false;
+				}
 				ps.packed_bounces_flags &= ~DLSS_RR_REPLACE_PENDING_FLAG;
 			}
 #endif
@@ -3030,7 +3194,7 @@ void main() {
 			uint layer_param = camera_segment			? RT_PARAM_MAX_TRANSPARENCY_LAYERS
 					: is_singular_path(flags_entry) ? RT_PARAM_MAX_TRANSPARENCY_LAYERS_REFLECTION
 													: RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT;
-			bool transparency_enabled = get_rt_param(RT_PARAM_TRANSPARENT_COUNT) > 0.0 &&
+			bool transparency_enabled = !RT_SCENE_ELIDES(RT_FLAG_SCENE_NO_BLENDED_LAYERS) && get_rt_param(RT_PARAM_TRANSPARENT_COUNT) > 0.0 &&
 					get_rt_param(layer_param) > 0.0 &&
 					bounce <= uint(get_rt_param(RT_PARAM_TRANSPARENCY_MAX_BOUNCE));
 #ifdef RT_DEBUG_ENABLED
@@ -3087,6 +3251,13 @@ void main() {
 					if (ps.hit_t < 0.0) {
 						break;
 					}
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+					if (camera_segment && (ps.packed_bounces_flags & DLSS_RR_LAYER_MOTION_FLAG) != 0u) {
+						bool sharp = (ps.packed_bounces_flags & DLSS_RR_SHARP_FLAG) != 0u;
+						reflection_owed = ReflectionOwed(sharp ? ps.hit_t : -1.0, payload.oct_offset_nrm, true);
+						ps.packed_bounces_flags &= ~(DLSS_RR_SHARP_FLAG | DLSS_RR_LAYER_MOTION_FLAG);
+					}
+#endif
 					float layer_alpha = payload_peel_alpha(payload);
 					ps.packed_bounces_flags &= ~PEEL_SCENE_DEPTH_FLAG;
 					// The hit returned its alpha in place of its random state: the next layer takes a fresh stream.
@@ -3236,6 +3407,17 @@ void main() {
 			// Park the path: alive while it left the loop at this dispatch's last segment with segments still to go.
 			const bool alive = bounce > bounce_last && bounce <= segment_limit + volume_scatters;
 			uint status = (alive ? 1u : 0u) | (min(bounce, 0xffu) << 1u) | (rt_sky_nee_open ? (1u << 9u) : 0u) | (min(RT_PQ_DEBUG_LAYERS, 0xffffu) << 16u);
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+			if (reflection_owed.hit_t >= 0.0) {
+				// The camera's dispatch: the next ones know nothing of it.
+				vec3 eye, eye_dir, eye_start;
+				rt_camera_ray(pixel, eye, eye_dir, eye_start);
+				if (!dlss_rr_finish_specular_motion(eye_start, eye_dir, reflection_owed)) {
+					replace_pending = false;
+					ps.packed_bounces_flags &= ~DLSS_RR_REPLACE_PENDING_FLAG;
+				}
+			}
+#endif
 #ifdef DLSS_RR_ENABLED
 			status |= replace_pending ? (1u << 10u) : 0u;
 			rt_pq_store(RT_PQ_REPLACE_T, pq_path, floatBitsToUint(replace_hit_t));
@@ -3262,14 +3444,6 @@ void main() {
 			rt_pq_store(RT_PQ_RC_COUNT, pq_path, rc_count);
 			return;
 		}
-#ifdef DLSS_RR_ENABLED
-		if (replace_pending) {
-			vec3 eye, eye_dir, eye_start;
-			rt_camera_ray(pixel, eye, eye_dir, eye_start);
-			dlss_rr_replace_primary_surface(eye_start, eye_dir, replace_hit_t);
-		}
-#endif
-
 		if (rc_count > 0u) {
 			uint rc_rng = init_rng(pixel, frame_index, 7919u + sample_idx);
 			for (uint i = 0u; i < rc_count; i++) {
@@ -3368,6 +3542,27 @@ void main() {
 		rt_ir_write_initial(ir_px_x1, -eye_dir, max(distance(eye, ir_px_x1), 0.01), ir_fresh,
 				ir_any_surface ? float(ir_diffuse_samples) / float(samples_per_pixel) : -1.0);
 	}
+
+#ifdef DLSS_RR_ENABLED
+	// After the paths, with little else held across the query and the walk: a pipeline runs at its largest program's registers.
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+	const bool motion_owed = reflection_owed.hit_t >= 0.0;
+#else
+	const bool motion_owed = false;
+#endif
+	if (motion_owed || replace_pending) {
+		vec3 eye, eye_dir, eye_start;
+		rt_camera_ray(pixel, eye, eye_dir, eye_start);
+#ifdef RT_RAYGEN_REFLECTION_MOTION
+		if (motion_owed) {
+			replace_pending = dlss_rr_finish_specular_motion(eye_start, eye_dir, reflection_owed) && replace_pending;
+		}
+#endif
+		if (replace_pending) {
+			dlss_rr_replace_primary_surface(eye_start, eye_dir, replace_hit_t);
+		}
+	}
+#endif
 
 #ifdef RT_DEBUG_ENABLED
 	if (int(get_rt_param(RT_PARAM_VIS_MODE)) == RT_VIS_TRANSPARENCY_LAYERS) {
@@ -5352,8 +5547,23 @@ void main() {
 		rt_sss_probe_hit(h);
 		return;
 	}
-	write_primary_hit_depth(h.hit_pos);
-	write_primary_hit_velocity(h.hit_pos);
+#ifdef RT_CUSTOM_HIT_GROUP
+#ifndef TRANSMISSION_USED
+	if (rt_photon_met_solid(h)) {
+		return;
+	}
+#endif
+#else
+	if ((rt_entry_material_flags(h.geometry_idx) & RT_MAT_FLAG_TRANSMISSIVE) == 0u && rt_photon_met_solid(h)) {
+		return;
+	}
+#endif
+	write_primary_hit_depth(h.hit_pos); // the velocity follows in shade_and_bounce()
+#ifdef RT_DEBUG_ENABLED
+	if (int(get_rt_param(RT_PARAM_VIS_MODE)) != 0) {
+		rt_hit_motion(h.hit_pos); // most views end the hit before its lighting
+	}
+#endif
 	if (!RT_CHEAP_HIT_GROUP && RT_HIT_STEP == RT_HIT_STEP_WHOLE) {
 		rt_count_primary_coverage(h.geometry_idx, RT_HIT_PRIMITIVE_ID);
 	}
@@ -5384,6 +5594,17 @@ void main() {
 #ifdef RT_MEDIUM_PROBE_LIGHT
 	rt_in_any_hit = (payload.packed_bounces_flags & (CAUSTIC_PHOTON_FLAG | MEDIUM_PROBE_FLAG | PEEL_RAY_FLAG | SSS_PROBE_FLAG)) == (CAUSTIC_PHOTON_FLAG | MEDIUM_PROBE_FLAG);
 #endif
+	// The mesh UV footprint of the hit's ray cone (rt_texture_cone()), for the custom code's texture() calls: the
+	// ellipse's axes, or the isotropic level where the triangle gave no gradients. UV2 has no cone gradients yet and
+	// reads the base level, as StandardMaterial3D's UV2 does.
+	if (rt_cone_uv_grad) {
+		rt_uv_ddx = rt_cone_uv_dx;
+		rt_uv_ddy = rt_cone_uv_dy;
+	} else if (rt_cone_uv_lod > -1e29) {
+		float rt_cone_texel = exp2(rt_cone_uv_lod);
+		rt_uv_ddx = vec2(rt_cone_texel, 0.0);
+		rt_uv_ddy = vec2(0.0, rt_cone_texel);
+	}
 
 #include "raytracing_custom_fragment_inc.glsl"
 

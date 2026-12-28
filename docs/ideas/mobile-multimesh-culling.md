@@ -93,8 +93,8 @@ VegetationField3D's woody plants were bare branches on Mobile.
   (`multimesh_culling_min_triangles`), as on Forward+.
 - The cull's buffers grow to what the last frame asked for at once. They grew by a quarter a frame, and what did not fit
   was drawn uncut meanwhile: a field's first frames drew every leaf in every shadow split.
-- Not here: culling parts one by one (`part_culling`), which needs buffer device addresses, and the path tracer's planes
-  and cards.
+- Parts are tested one by one (`part_culling`) where the camera's plants are drawn in two phases
+  (mobile-occlusion-culling.md). Not here: the path tracer's planes and cards.
 - Needs 13 storage buffers a stage. Below that MultiMeshes draw without parts, as before, and `--verbose` says so: about
   4% of the Android reports above (369 allow 4, 5 allow 8).
 - What others do is in plant-assemblies.md (Nanite Assemblies in Unreal 5.7 to 5.9, 2025 and 2026, is the newest shipped
