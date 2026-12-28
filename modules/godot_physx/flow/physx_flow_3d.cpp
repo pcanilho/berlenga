@@ -66,6 +66,7 @@
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/rendering_server_globals.h"
 
+#include "modules/modules_enabled.gen.h"
 #include "modules/world/world_contracts.h"
 
 #ifdef MODULE_GROUND_ENABLED
