@@ -691,6 +691,7 @@ private:
 	Vector<float> shore_grad_z[SHORE_TRAINS];
 	float shore_omega[SHORE_TRAINS] = {};
 	Ref<ImageTexture> shore_wave_tex_a;
+	Ref<ImageTexture> shore_wave_cells; // tex_a as baked, where the shader's own is smoothed
 	Ref<ImageTexture> shore_wave_tex_b;
 	// Per ripple cell: how far each train is through breaking (its unbroken
 	// shoaled height over the breaker height 0.78 h: 1 at the break point,
@@ -725,13 +726,13 @@ private:
 		PackedInt32Array indices;
 	} breaker_scratch;
 	Ref<ImageTexture> shore_wave_tex_c;
+	Ref<ImageTexture> still_depth_texture; // Compatibility only: see _push_still_depth()
 	// Plunging lips (docs/ideas/water.md "Step 5e", after Thurey et al. 2007):
 	// a closed sheet swept along each breaking crest, rebuilt every tick from
 	// the shore waves' phase field, drawn with the water material (its vertex
 	// colour alpha 0 marks it), plus the spray it throws.
 	MeshInstance3D *breaker_instance = nullptr;
 	Ref<ArrayMesh> breaker_mesh;
-	uint64_t breakers_frame = UINT64_MAX; // process frame of the last _update_breakers()
 	GPUParticles3D *breaker_spray = nullptr;
 	Ref<ParticleProcessMaterial> breaker_spray_material;
 	Ref<ImageTexture> breaker_spray_points_tex;
@@ -750,9 +751,15 @@ private:
 		Ref<ShaderReplacement> replacement;
 		uint32_t features = 0;
 		String defines;
+		String source; // without the defines
 	};
+	bool _first_use_waits() const;
+	bool _first_use_fits(const FirstUse &p_use) const;
+	void _first_use_start(FirstUse &r_use);
+	String _drawn_src() const;
 	Ref<ShaderMaterial> breaker_material;
-	LocalVector<StringName> breaker_params;
+	LocalVector<StringName> breaker_params; // uniforms the lips copy from water_material
+	void _copy_breaker_params();
 	FirstUse breaker_first_use;
 	bool _breaker_ready();
 	void _breaker_prepared();
@@ -924,6 +931,11 @@ private:
 	float _shore_period() const;
 	float measured_sigma = -1.0f; // the simulated sea's rms height (m), from the CPU grids; < 0 until read
 	int sigma_countdown = 0;
+	bool surface_top_stale = true; // a readback landed since _measure_surface_top()
+	bool surface_top_known = false;
+	float surface_top_waves = 0.0f; // m over the still level, without a cliff's reflection
+	float surface_top_ripples = 0.0f; // the ripple grid's highest, level included
+	void _measure_surface_top();
 	void _update_surface_top();
 	float shore_baked_height = -1.0f; // the swell height the shore waves were last baked for (m)
 	float shore_crest = 0.0f; // the highest a shore wave can stand over the still water (m)
@@ -1105,20 +1117,36 @@ private:
 	void _variant_materials(LocalVector<VariantMaterial> &r_materials) const;
 	Ref<ShaderReplacement> variant_replacement;
 	LocalVector<String> variant_replacement_defines; // of the materials it was started for, in order
+	bool _variant_same(const LocalVector<VariantMaterial> &p_materials, const LocalVector<String> &p_defines) const;
+	void _variant_set(const LocalVector<VariantMaterial> &p_materials, const Ref<ShaderReplacement> &p_prepared, uint32_t p_from);
 	uint32_t shader_features_pending = 0;
 	void _prepare_variant();
 	void _variant_ready();
-	// Phones: the settled uniforms as constants (physics/physx_3d/water/settled_uniforms). settled_shader draws in place of
-	// general_shader until one of them changes.
+	// Phones: the settled uniforms as constants (physics/physx_3d/water/settled_uniforms). settled_shader draws from the first
+	// frame on; general_shader, the source it is made from, is compiled only if the uniforms keep changing.
 	WaterSettledShader settled;
 	Ref<Shader> settled_shader;
 	Ref<Shader> general_shader;
+	Ref<Shader> variant_general; // the general shader of the variant being made
 	Ref<ShaderReplacement> settled_replacement;
-	double settled_wait = 0.0; // seconds still to watch before the constants are made
+	LocalVector<String> settled_replacement_defines;
+	bool settled_replacement_general = false; // it makes the general shader
+	void _settled_replace(const Ref<Shader> &p_general, const Callable &p_ready);
+	bool settled_first = false; // the surface waits, undrawn, for its first settled shader
+	bool settled_draft = false; // made while some uniforms may still change: a last one follows
+	bool settled_dirty = false; // a constant changed: a shader without it is due
+	double settled_wait = 0.0; // seconds still to watch before the next one is made
 	int settled_wait_frames = 0;
 	int settled_returns = 0; // how often a constant changed after all
 	void _update_settled(double p_delta);
+	bool _settled_wanted() const;
+	void _settled_weather();
+	void _settled_read(const Ref<Shader> &p_general);
+	void _settled_start(bool p_draft);
 	void _settled_ready();
+	void _settled_draw(const Ref<Shader> &p_shader);
+	void _settled_general_ready();
+	void _show_surface();
 	void _settled_undo();
 	void _first_use_add(FirstUse &r_use, const String &p_defines, const Ref<Mesh> &p_mesh, bool p_traced) const;
 	Vector2 current;
@@ -1262,6 +1290,7 @@ private:
 	void _underwater_prepared();
 	void _make_underwater_materials(const Ref<Shader> &p_fog, const Ref<Shader> &p_surface);
 	LocalVector<StringName> underwater_shared_params; // uniforms the passes copy from water_material
+	void _copy_underwater_params();
 	// Lamps under the water (docs/ideas/water.md "Lamp beams under water"): the nearest omni and spot lights
 	// below the surface, found every half second while the camera is under, scattered into beams.
 	LocalVector<ObjectID> underwater_lamps;
@@ -1323,6 +1352,7 @@ private:
 	// Footprint triangles of surface_mesh in node-local XZ (degenerates dropped).
 	Vector<Vector2> _collect_footprint() const;
 	void _configure_solver();
+	void _push_still_depth();
 	void _reinit_spectrum();
 	void _set_spreading();
 	// Casts the seabed rays; fills cell_depth.

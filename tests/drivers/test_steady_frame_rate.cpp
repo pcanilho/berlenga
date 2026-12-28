@@ -32,6 +32,9 @@ struct Phone {
 	double shown = 100.0;
 	double gpu_free = 100.0;
 	int changes = 0;
+	int drawn = 0;
+	double spike = 0.0; // Every eighth frame takes this much longer on the GPU, which the frame before it can't know.
+	double hurry = 1.0; // How much longer the GPU's work measures at 60 and above.
 
 	Phone(float p_fastest = 120.0f, int p_max_fps = 0) {
 		rate.set_rates(SteadyFrameRate::get_even_rates(p_fastest, true, p_max_fps));
@@ -41,8 +44,9 @@ struct Phone {
 		const double end = now + p_seconds;
 		while (now < end) {
 			rate.frame_begin(now);
+			const double gpu_time = p_gpu * (rate.get_rate() >= 60.0f ? hurry : 1.0);
 			const double gpu_start = MAX(now + p_cpu, gpu_free);
-			gpu_free = gpu_start + p_gpu;
+			gpu_free = gpu_start + gpu_time + (++drawn % 8 == 0 ? spike : 0.0);
 			const double ready = MAX(gpu_free, shown + MAX(p_fastest, rate.get_minimum_duration()) - 0.0001);
 			shown = Math::ceil(ready / p_step - 0.001) * p_step;
 			rate.add_gpu_time(gpu_start, gpu_free);
@@ -113,6 +117,38 @@ TEST_CASE("[SteadyFrameRate] A screen held at 60 by the system is not asked for 
 	phone.run(120.0, 0.002, 0.003, 1.0 / 60.0, 1.0 / 60.0);
 	CHECK(phone.rate.get_rate() <= 80.0f);
 	CHECK(phone.changes <= 18);
+}
+
+// On average its work fits 60 frames a second, but one frame in eight doesn't: 60 is tried, and fails, again and again.
+TEST_CASE("[SteadyFrameRate] A rate that keeps failing is tried less and less often") {
+	Phone phone;
+	phone.spike = 0.019;
+	phone.run(300.0, 0.002, 0.010);
+	CHECK(phone.rate.get_rate() < 60.0f);
+	CHECK(phone.changes >= 9);
+	CHECK(phone.changes <= 21);
+}
+
+TEST_CASE("[SteadyFrameRate] A failed try that measures more work doesn't make the scene look lighter after it") {
+	for (double hurry : { 1.25, 1.5, 1.75, 2.0 }) {
+		Phone phone;
+		phone.spike = 0.019;
+		phone.hurry = hurry;
+		phone.run(300.0, 0.002, 0.010);
+		CHECK(phone.rate.get_rate() < 60.0f);
+		CHECK(phone.changes <= 21);
+	}
+}
+
+TEST_CASE("[SteadyFrameRate] A cut to a much lighter scene doesn't wait for the next try") {
+	for (int i = 0; i < 60; i++) { // Wherever in the wait the cut falls.
+		Phone phone;
+		phone.spike = 0.019;
+		phone.run(120.0 + i, 0.002, 0.010);
+		phone.spike = 0.0;
+		phone.run(5.0, 0.002, 0.005);
+		CHECK(phone.rate.get_rate() >= 80.0f);
+	}
 }
 
 TEST_CASE("[SteadyFrameRate] Pauses and single late frames change nothing") {

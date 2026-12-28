@@ -1486,7 +1486,7 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 		echo "== tests: $name"
 		bench_snapshot "$proj"
 		if [ "$gpu" = 1 ] && [ -n "$script" ]; then
-			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" --rendering-driver vulkan --resolution 64x64 --path "$proj" --script "$script"
+			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" ${BENCH_ENGINE:-} --rendering-driver vulkan --resolution 64x64 --path "$proj" --script "$script"
 		elif [ "$gpu" = 1 ]; then
 			run_watched 2400 "$log" env VK_ICD_FILENAMES="$ICD" xvfb-run -a "$GODOT" ${BENCH_ENGINE:-} --path "$proj" -- ${BENCH_TEST:---test}
 		elif [ -n "$script" ]; then
@@ -1577,8 +1577,8 @@ if [ $QUICK = 0 ] && [ $TESTS = 1 ] && [ -x "$GODOT" ]; then
 	# needed 29 on a Galaxy S25 and were not drawn).
 	BERLENGA_MAX_SHADER_VARYINGS=28 run_suite water_varyings VARYINGS docs/bench/water_surface 1 varyings_test.gd
 	# On phones the sea's uniforms that keep still become constants of a second shader: it must come, hold what the scene
-	# rules out, and go when a value changes.
-	run_suite water_settled SETTLED docs/bench/water_surface 1 settled_test.gd
+	# rules out, and go when a value changes. The way back to the general shader is counted in the verbose log.
+	BENCH_ENGINE=--verbose run_suite water_settled SETTLED docs/bench/water_surface 1 settled_test.gd
 	# A frame's physics ticks take one GPU step of a boat's wake: the same wake as a step for each.
 	run_suite wake_steps WAKE docs/bench/water_surface 1 wake_steps_test.gd
 	# Cloth asks about its points in runs: a collider that only a few points reach must still stop them.

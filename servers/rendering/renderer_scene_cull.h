@@ -1605,6 +1605,7 @@ public:
 	bool _light_instance_update_shadow(Instance *p_instance, Scenario *p_scenario, uint32_t p_visible_layers);
 
 	RID _render_get_environment(RID p_camera, RID p_scenario);
+	void _set_undrawn_views();
 	virtual bool camera_is_path_traced(RID p_camera, RID p_scenario) override {
 		const RID env = _render_get_environment(p_camera, p_scenario);
 		return env.is_valid() && scene_render->environment_get_pathtracing_enabled(env);

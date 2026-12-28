@@ -5010,19 +5010,41 @@ PACT 2019). Phones' drivers cannot be relied on for it, so the node does it.
 
 **Method** (`water_settled_shader.h`, setting `physics/physx_3d/water/settled_uniforms`, on for phones).
 
-- The node watches its material's numbers and vectors. After three seconds those that never changed become constants in a
-  second source, compiled in the background (`ShaderReplacement`) with the general shader on screen.
-- One that changes after that is never a constant again: the general shader is back on the next frame, and a new second
-  source follows. After five such returns the general shader stays.
+- The node's numbers and vectors become constants of the source its shader is compiled from. The general source is never
+  compiled, unless the scene keeps changing its water: see "From the first frame" below.
 - Gusts are ruled out the same way (`weather_possible`: no weather map, no cat's paws): a fifth of the instructions left.
 - The shore waves' four lookups for a pixel (the wave, and its tangents 8 cm round it) share one call in a loop. With only
   the phase moved at the three outer points the glints at the foot of a pier went out, so the wave is looked up at each.
 - Rain is ruled out by the node (`rain_possible`): a scene with no weather map and no `RainFall3D` compiles without the
   raindrop rings, close to half of the shader's instructions on an Adreno 830 with loops written out (Mesa's ir3).
-- Colours stay uniforms (the renderer converts them), and so do textures, arrays and the lips' and underwater materials.
+- Colours stay uniforms (the renderer converts them), and so do textures and arrays.
+
+**From the first frame.** The settled shader used to follow three seconds after the general one. On a Galaxy S25's first
+start that came at second 53: the phone's driver built the general sea and its lips six times first, 7 to 13 s each, one
+after the other, and the harbour stood still for 20 s. So the general one is left out:
+
+- The surface waits undrawn, as it already did for its features, until a first settled shader is compiled. What the node
+  itself sets in its first frames stays a uniform in it (the clock, the wakes' places, the crest's threshold, the sky's
+  light, the lamps' count: measured in the ship demo). Three seconds later a last one takes in those that kept still.
+- A constant that changes becomes a uniform for good. The shader on screen stays until the one without that constant is
+  compiled, so the first change of a setting shows late by one short build and every later one at once. Going back to the
+  general shader on the next frame, as before, would now mean waiting for its compile. After eight such changes the general
+  one is compiled in the background and stays.
+- What a dive sets (`underwater_*`) is never a constant, so it shows in its own frame.
+- The lips and the underwater passes are built from the settled source too, and wait for it rather than be built twice.
+
+Other engines avoid the first-use wait by compiling ahead ([Unreal's PSO precaching](https://dev.epicgames.com/documentation/en-us/unreal-engine/pso-precaching-for-unreal-engine))
+or with ubershaders. Here the ubershader is the long build, so the scene's own short one goes first.
+
+Checked in the cloud with empty caches (ship demo, Mobile): the sea and its lips are built from four sources, all settled;
+before, five sources, three of them general. The sea is first drawn on frame 13. The surface's picture is the general
+shader's to the rounding; the lips' differs from it by as much as two frames of either do. Not timed on a phone yet.
 
 **Counts.** Ship demo, surf and foam, loops written out, Mali-G68: 640 cycles of arithmetic, 692 of load and store and 275 of
 texture as the phone runs it; 295, 296 and 108 with the constants in. Spilled bytes 586 to 418. Not timed on a phone yet.
+
+**Compatibility** can't link this shader: too many textures ([#1184](https://github.com/pcanilho/berlenga/issues/1184)). Any new table
+adds to the count, so one that only the Mobile renderer reads must not be declared elsewhere.
 
 ## Caustic photons by need (path tracer, 24 Dec)
 
@@ -5100,3 +5122,47 @@ bubbles against the holes, and `foam_crisp` 1.
 the spline's own derivative takes eight (Sigg and Hadwiger 2005) and is exact. The shore waves' tangents looked the wave up
 again at three points 8 cm round the pixel. Moving only the wave's phase there saved a seventh of the program, but the sun's
 glints at the foot of a pier went out, so the wave is looked up at all four points, in one loop with one copy of the lookup.
+
+**The shore's grids, smoothed beforehand.** The still-water depth and the shore waves (three textures) are baked a value a
+cell and drawn as a smooth cubic B-spline, four taps a read (Sigg and Hadwiger 2005, "Fast Third-Order Texture Filtering"):
+48 taps a pixel for the shore waves alone. They change only when the shore is baked again, so on the Mobile renderer the
+spline is worked out then, at three times the cells (twice from 257 cells a side, once from 385), and the pixel reads it
+with one bilinear tap. Between those texels the surface is straight for a third of a cell. The swash still reads the
+values cell by cell, from its own copy.
+
+Counted on one and the same shader of the ship demo's sea, four taps against one, with Mesa's compiler for the Adreno 830:
+15,052 to 14,293 instructions, 222 to 189 texture reads, and 48 to 32 registers, so six groups of pixels run at once
+instead of four. On a Mali-G68: 163.75 to 151.25 cycles of arithmetic, 41.75 to 35.75 of texture reads; its 312 of load and store,
+the bound, do not move. At 160 cells a side: 7 MB more video memory and about 8 ms of one processor core a bake.
+
+**Tried on the Mali-G68 and left out (counted, 27 Dec).** The sea's shader there keeps more values than fit in 64 registers and
+spills 416 bytes of them; load and store, 314 cycles, is the bound. No one function causes it: the largest, the seen-through
+water, holds 118. All arithmetic of the sea in 16 bits, too coarse for positions and so only a bound on what it could give: 256
+cycles, and nothing on the Adreno 830. The shadow steps' points as one line in view space: 302. The surface's own depth from
+`gl_FragCoord`: 292, and no fewer instructions on the Adreno. What is left there is fewer pixels or fewer features.
+
+## The sea in the Compatibility renderer (27 Dec)
+
+Compatibility has no compute shaders, so the solver never runs there: no wind waves, ripples, wakes, solver foam, swash,
+caustics or live flow. The sea's shader still declared their textures, about fifty with the rest, and OpenGL links no program that
+reads more than its limit in one stage: 32 in Mesa, and 16 is all that OpenGL ES 3 promises (`GL_MAX_TEXTURE_IMAGE_UNITS`).
+The sea was not drawn at all.
+
+- `WATER_NO_SOLVER`, set there, leaves the solver's textures out, and the wind's maps that only roughen its detail waves.
+  What reads them gets the value the empty ones held; the ripples' level is the still water's. Features declare their own
+  textures only when compiled in.
+- What the CPU makes stays: shore waves, contact foam, the baked current, the fine ground at the shore, the clip capsules, the
+  sky and the foam's noise. The still depth and the chop's fade, which came from the solver, are one half-float texture
+  made by the node (`_push_still_depth()`); an unbound one read as one metre of water everywhere.
+- The contact foam, the re-measured floor and the tide are kept up there too (`_update()` used to end where there is no solver).
+- Things float: until the first wave heights were read back, `sample_height()` divided by the size of a tile that did not exist yet and gave
+  NaN. Without a solver that never ended, and the ship sank. The height is now the still level, the tide and the shore waves.
+- 5 textures with no feature on, 9 with shore waves and contact foam, 12 with everything. Beside them the renderer binds
+  the screen, its depth, the sky, the sun's shadow and the rain's map: 17 with every feature on at once, one over the promise,
+  so a device that has only 16 needs one feature off.
+- `Config::get_material_texture_unit()`: the renderer takes the last 11 units of the 16 and a material counted up from the
+  first, so a sixth texture could meet the renderer's own. Such textures now go to the units past the fragment stage's.
+
+Checked: `compatibility_test.gd` (every kind links, with and without its features), and the ship demo's harbour on Mesa: the sea is there,
+the ship floats, the foam lies along the quays with contact foam switched on, and
+the picture with units laid out as on a device with 16 is the same. `tide_test.gd` passes there. Not run on a phone.
