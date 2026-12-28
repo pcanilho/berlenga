@@ -19,6 +19,8 @@ vec3 rt_thin_light_decode(uint p_code) {
 
 // Of a thin light code: times the hit triangle's vertex colour, see rt_entry_thin_light() (raytracing_lights_inc.glsl).
 #define RT_THIN_LIGHT_VERTEX_COLOR 0x40000000u
+#define RT_THIN_LIGHT_BASE_MATERIAL 0x40000000u // In thin_light_worn: a BaseMaterial3D's vertex colour, whose alpha says nothing.
+#define RT_THIN_LIGHT_ALBEDO_TEXTURE 0x40000000u // In thin_light_dead: times the albedo texture's mean (its last mipmap).
 // The vertex alpha of thin_light_worn: a yellowing leaf at its brightest, between living (1) and dead (0).
 #define RT_THIN_LIGHT_WORN_ALPHA 0.65
 

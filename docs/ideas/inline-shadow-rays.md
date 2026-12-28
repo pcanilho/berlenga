@@ -523,10 +523,17 @@ Built (`rendering/pathtracing/inline_shadow_rays_auto_thin_casters`, on, read ev
   need one switches the frame after it is first traced back to traced rays; in that one frame it casts a solid shadow.
 - An opaque custom material that fades in or out by distance is the one candidate left for the query then: it takes the
   fade's cover without the leaf's tint (the traced ray tints it a little).
-- Two more kinds of leaf tell their light, as one unanswered material keeps the whole scene traced: the trees' cones,
-  catkins and petals (a BaseMaterial3D coloured by its vertices, with a hit group of its own), and pale leaves (beech, bright
-  autumn crowns) that thin-shadow-casters.md left out because a small share of filtering rays made them noisy, which no
-  longer applies.
+- More kinds of leaf tell their light, as one unanswered material keeps the whole scene traced (counted in the bamboo
+  meadow: 22 of 208 were left, all of them leaves blowing loose in the wind):
+  - a BaseMaterial3D coloured by its vertices with a hit group of its own: the trees' cones, catkins and petals, loose leaves;
+  - one with an albedo texture, which counts by its mean: the texture's last mipmap, read where the ray stops. In a field of
+    textured cards the picture's mean stays within 0.2 % of the one with the material's shader (`docs/bench/shadow_rays
+    --scene=forest --leaf-material --told=0|1`). Mipmaps averaged in sRGB, as `Image.generate_mipmaps()` does, make it darker
+    where the texture has strong contrast (a checker of two saturated colours: 1.5 %);
+  - brighter ones than a quarter of the light, pale leaves of trees (beech, bright autumn crowns) among them, that
+    thin-shadow-casters.md left out because a small share of filtering rays made them noisy, which no longer applies.
+- Still asking their shader: cut-out leaves, water spray, and a BaseMaterial3D with a backlight texture (the simple crowns of
+  far trees, climbers' leaves).
 
 `PERF_FEATURES` prints `rt_inline_shadows`; the log says how many materials still need their own shader and how many tell.
 

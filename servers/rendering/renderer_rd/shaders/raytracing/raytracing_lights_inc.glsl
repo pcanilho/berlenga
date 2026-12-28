@@ -801,6 +801,7 @@ vec3 lights_directional_projector_beam(RTLightData light, vec3 p_pos) {
 // The light the thin caster p_entry lets through at triangle p_primitive. w: 1, or 0 when only its own shader knows.
 // One value a material, or (RT_THIN_LIGHT_VERTEX_COLOR) that times the triangle's mean vertex colour, where leaves, petals
 // and stalks share a surface: alpha 1 is living tissue, RT_THIN_LIGHT_WORN_ALPHA the material's worn value, 0 its dead one.
+// A BaseMaterial3D's albedo texture counts by its mean (RT_THIN_LIGHT_ALBEDO_TEXTURE).
 vec4 rt_entry_thin_light(uint p_entry, uint p_primitive) {
 	const uint material_index = geometries[p_entry].material_index & RT_MATERIAL_INDEX_MASK;
 	const uint code = materials[material_index].thin_light;
@@ -815,12 +816,16 @@ vec4 rt_entry_thin_light(uint p_entry, uint p_primitive) {
 		get_triangle_indices_ex(geom, p_primitive, i0, i1, i2);
 		const vec4 color = fetch_color(geom, i0, i1, i2, vec3(1.0 / 3.0));
 		light *= color.rgb;
-		if (color.a < 0.998) {
-			const vec3 worn = rt_thin_light_decode(materials[material_index].thin_light_worn);
+		const uint worn_code = materials[material_index].thin_light_worn;
+		if (color.a < 0.998 && (worn_code & RT_THIN_LIGHT_BASE_MATERIAL) == 0u) {
+			const vec3 worn = rt_thin_light_decode(worn_code);
 			light = color.a >= RT_THIN_LIGHT_WORN_ALPHA
 					? mix(worn, light, (color.a - RT_THIN_LIGHT_WORN_ALPHA) / (1.0 - RT_THIN_LIGHT_WORN_ALPHA))
 					: mix(rt_thin_light_decode(materials[material_index].thin_light_dead), worn, color.a / RT_THIN_LIGHT_WORN_ALPHA);
 		}
+	}
+	if ((materials[material_index].thin_light_dead & RT_THIN_LIGHT_ALBEDO_TEXTURE) != 0u) {
+		light *= textureLod(sampler2D(bindless_textures[nonuniformEXT(rt_texture_index(materials[material_index].albedo_texture))], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), vec2(0.5), 15.0).rgb;
 	}
 	return vec4(light, float(code >> 31u));
 }
