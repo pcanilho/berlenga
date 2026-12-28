@@ -104,6 +104,11 @@ void main() {
 // its colour work there.
 #if defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS) && !defined(MODE_RENDER_MATERIAL) && !defined(MODE_RENDER_SDF) && !defined(MODE_RENDER_VOXEL_GI) && !defined(MODE_RT_CAPTURE)
 #define SHADER_IN_DEPTH_ONLY_PASS true
+#if !defined(ALPHA_SCISSOR_USED) && !defined(ALPHA_HASH_USED) && !defined(ALPHA_ANTIALIASING_EDGE_USED) && !defined(USE_OPAQUE_PREPASS) && !defined(ENABLE_CLIP_ALPHA) && !defined(MOTION_VECTORS)
+// Nothing reads what the material's fragment() leaves behind, so the shader compiler ends it after the last statement that
+// may discard or write DEPTH (shader_compiler.cpp).
+#define MATERIAL_ONLY_CUTS
+#endif
 #else
 #define SHADER_IN_DEPTH_ONLY_PASS false
 #endif
