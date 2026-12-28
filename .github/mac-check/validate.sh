@@ -23,16 +23,16 @@ run() { # run NAME CASE ENV...
 A=MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS
 API="METAL_DEVICE_WRAPPER_TYPE=1 MTL_DEBUG_LAYER=1 MTL_DEBUG_LAYER_ERROR_MODE=nslog MTL_DEBUG_LAYER_WARNING_MODE=nslog"
 GPU="$API MTL_SHADER_VALIDATION=1 MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1"
-S=sphere_n8_shadow_box_sky
+S=sphere_n8_shadow_box_sky_circle
+H=MVK_CONFIG_USE_MTLHEAP
 if [ "$(uname -m)" = arm64 ]; then
-	run read $S $A=1 $GPU DBG_READ=1
-	run watch $S $A=1 $GPU
-	run noheap $S $A=1 $GPU MVK_CONFIG_USE_MTLHEAP=0
-	run readplain $S $A=1 DBG_READ=1
-	printf '[rendering]\n2d/batching/shared_polygon_buffers=false\n' >> "$W/p/project.godot"
-	run own $S $A=1 $GPU
+	a=1; FRAMES=60 run checked-heap $S $A=1 $GPU SHOT="$OUT/checked-heap.png"
+	FRAMES=60 run checked-noheap $S $A=1 $GPU $H=0 SHOT="$OUT/checked-noheap.png"
 else
-	FRAMES=60 LIMIT=1100 run read $S $A=0 $GPU DBG_READ=1
-	FRAMES=60 LIMIT=1100 run watch $S $A=0 $GPU
+	a=0
 fi
+for r in 1 2 3; do
+	run heap$r $S $A=$a SHOT="$OUT/heap$r.png"
+	run noheap$r $S $A=$a $H=0 SHOT="$OUT/noheap$r.png"
+done
 exit 0

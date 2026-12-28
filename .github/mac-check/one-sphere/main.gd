@@ -32,7 +32,13 @@ func _ready() -> void:
 		if on("mmi"):
 			var b := RenderingServer.multimesh_get_command_buffer_rd_rid(mm.get_rid())
 			RenderingServer.call_on_render_thread(func() -> void: RenderingServer.get_rendering_device().buffer_update(b, 4, 4, PackedInt32Array([1]).to_byte_array()))
+	if on("circle"): # canvas polygons, most of them far from the start of their buffer's memory
+		for i in 6:
+			var c := Polygon2D.new(); var pts := PackedVector2Array()
+			for a in 24: pts.push_back(Vector2.from_angle(a * TAU / 24.0) * 22.0)
+			c.polygon = pts; c.color = Color.from_hsv(i / 6.0, 1, 1); c.position = Vector2(30 + i * 52, 170); add_child(c)
 	for i in (int(OS.get_environment("FRAMES")) if OS.has_environment("FRAMES") else 300): await RenderingServer.frame_post_draw
 	var im := get_viewport().get_texture().get_image()
+	if OS.has_environment("SHOT"): im.save_png(OS.get_environment("SHOT"))
 	print("CASE ", "_".join(words), " done, centre ", im.get_pixel(im.get_width() / 2 - 20, im.get_height() / 2))
 	get_tree().quit()
