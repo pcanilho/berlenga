@@ -155,7 +155,8 @@ def check(slot, here, repos, exes):
         if "$" in args or "{" in args:
             say("an unknown name is left in its arguments: %s" % args)
         user = args.split(" -- ", 1)[1].split() if " -- " in args else []
-        if not user and (row.get("shots") or (" -s " not in args and "get_cmdline_user_args" in bench)):
+        # A bare " --" at the end says that the bench runs on its defaults on purpose.
+        if not user and not args.rstrip().endswith(" --") and (row.get("shots") or (" -s " not in args and "get_cmdline_user_args" in bench)):
             say("no ' -- ' before the bench's own arguments")
         for token in user:
             key = token.lstrip("-").split("=", 1)[0]
