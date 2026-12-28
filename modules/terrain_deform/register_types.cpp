@@ -90,6 +90,11 @@ void initialize_terrain_deform_module(ModuleInitializationLevel p_level) {
 	GLOBAL_DEF("rendering/terrain/virtual_texture/raster_pages_only_test", false);
 	// Diagnostic only: ground in view drawn plain grey: what its geometry and lighting cost without its shader.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/raster_flat_test", false);
+	// Diagnostic only: parts left out of the page shader's code, one bit each, to time them by their absence: 1 snow, 2 prints,
+	// mud and water, 4 rain and wetness, 8 grass tint, 16 crops, litter and far plants, 32 trails, frost and stones' feet, 64 sea
+	// spray, 128 far cover and canopy, 256 scree stones in parallax, 512 ledges, 1024 sand glitter, 2048 the hills' shadow and
+	// sky light, 4096 the ground detail's far grains. Read every frame; a change builds the shader again.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/terrain/virtual_texture/raster_leave_out_test", PROPERTY_HINT_RANGE, "0,8191,1"), 0);
 	// Path-traced bounces read pages only (coarser ones down to the coarsest), never the blend per pixel: in the bounce
 	// hit groups (RAY_IS_PRIMARY false at compile time) the blend folds away. Read when the ground shader is built.
 	GLOBAL_DEF("rendering/terrain/virtual_texture/bounce_pages_only", true);
