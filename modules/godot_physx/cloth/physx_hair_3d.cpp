@@ -363,7 +363,7 @@ void fragment() {
 		// gradient noise), so the hair's shadow is partial and builds up through the volume.
 		// Each strand draws its own threshold (stochastic transparency, Enderton et al. 2010), so a
 		// texel behind several strands keeps 1 - (1 - c1)(1 - c2)... of them, not the largest c.
-		float noise = fract(52.9829189 * fract(dot(DITHER_COORD, vec2(0.06711056, 0.00583715))) + strand_seed);
+		float noise = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))) + strand_seed);
 		if (coverage <= noise) {
 			discard;
 		}
@@ -841,7 +841,7 @@ void fragment() {
 		hair_clump.y = max(thick_clump.y, 1e-4);
 	}
 	if (IN_SHADOW_PASS && !IN_PATH_TRACER) {
-		float noise = fract(52.9829189 * fract(dot(DITHER_COORD, vec2(0.06711056, 0.00583715))) + card_seed);
+		float noise = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))) + card_seed);
 		if (coverage <= noise) {
 			discard;
 		}

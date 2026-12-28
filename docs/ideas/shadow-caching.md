@@ -369,8 +369,9 @@ ones. The draws are the same over two frames. A single far cascade still alterna
   and its level of detail by the cascade's texel alone, so a few shadows can still change form once.
 - A material that dithers itself reads `DITHER_COORD`: `FRAGCOORD.xy` on screen, the light's texel in a shadow pass.
   `FRAGCOORD` keeps its meaning, as materials also use it with `SCREEN_UV` and textures of the target's size. StandardMaterial3D's
-  dithered distance fade, strand and card hair and the crowds' cards read it: 4,860 pixels at 640x360 changed under a fading
-  box that came to rest, none now.
+  dithered distance fade reads it: 4,860 pixels at 640x360 changed under a fading box that came to rest, none now. Strand and
+  card hair keep `FRAGCOORD`: they count as moving in every frame, so never go into a kept layer (tried, no gain). The crowds'
+  cards too: they dither themselves in Compatibility alone, which keeps none.
 - `docs/bench/crowds/states.tscn`: `shadow_moving`, `shadow_kept`, `shadow_dither`.
 
 ## What else reshapes a kept caster (23 Dec 2026)

@@ -72,7 +72,7 @@ varying flat vec3 v_crowd_card; // Layer, depth in metres, fade.
 
 #define CROWD_CARD_VERTEX v_crowd_card = crowd_card_vertex(MODEL_MATRIX, MODELVIEW_MATRIX, PROJECTION_MATRIX, INSTANCE_CUSTOM, VERTEX, NORMAL, TANGENT, BINORMAL, UV)
 
-#define CROWD_CARD_FRAGMENT crowd_card_fragment(UV, v_crowd_card, DITHER_COORD, VERTEX, TANGENT, BINORMAL, FRONT_FACING, COLOR, OUTPUT_IS_SRGB, NORMAL, ALBEDO, LIGHT_VERTEX, ROUGHNESS, METALLIC)
+#define CROWD_CARD_FRAGMENT crowd_card_fragment(UV, v_crowd_card, FRAGCOORD, VERTEX, TANGENT, BINORMAL, FRONT_FACING, COLOR, OUTPUT_IS_SRGB, NORMAL, ALBEDO, LIGHT_VERTEX, ROUGHNESS, METALLIC)
 
 vec3 crowd_card_vertex(mat4 p_model, mat4 p_model_view, mat4 p_projection, vec4 p_custom, inout vec3 p_vertex, out vec3 r_normal, out vec3 r_tangent, out vec3 r_binormal, out vec2 r_uv) {
 	mat3 to_view = mat3(p_model_view);
@@ -121,7 +121,7 @@ vec3 crowd_card_vertex(mat4 p_model, mat4 p_model_view, mat4 p_projection, vec4 
 	return vec3(float(cell / per_layer), impostor_depth * length(p_model[1].xyz), p_custom.y);
 }
 
-void crowd_card_fragment(vec2 p_uv, vec3 p_card, vec2 p_pixel, vec3 p_vertex, vec3 p_tangent, vec3 p_binormal, bool p_front, vec4 p_color, bool p_output_srgb, inout vec3 r_normal, out vec3 r_albedo, out vec3 r_position, out float r_roughness, out float r_metallic) {
+void crowd_card_fragment(vec2 p_uv, vec3 p_card, vec4 p_fragment, vec3 p_vertex, vec3 p_tangent, vec3 p_binormal, bool p_front, vec4 p_color, bool p_output_srgb, inout vec3 r_normal, out vec3 r_albedo, out vec3 r_position, out float r_roughness, out float r_metallic) {
 	vec2 dx = dFdx(p_uv) / impostor_texel;
 	vec2 dy = dFdy(p_uv) / impostor_texel;
 	// One level, not a blend of two: half the reads.
@@ -132,7 +132,7 @@ void crowd_card_fragment(vec2 p_uv, vec3 p_card, vec2 p_pixel, vec3 p_vertex, ve
 		discard;
 	}
 	// Fading in over the mesh, where the mesh itself can't fade (Jimenez 2014, interleaved gradient noise).
-	if (p_card.z < 1.0 && p_card.z <= fract(52.9829189 * fract(dot(p_pixel, vec2(0.06711056, 0.00583715))))) {
+	if (p_card.z < 1.0 && p_card.z <= fract(52.9829189 * fract(dot(p_fragment.xy, vec2(0.06711056, 0.00583715))))) {
 		discard;
 	}
 	vec4 surface = textureLod(impostor_normal, at, level);
