@@ -2557,6 +2557,7 @@ void MeshStorage::multimesh_set_animated_instances(RID p_multimesh, const Vector
 		multimesh->aabb = a->aabb;
 		multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 	}
+	_multimesh_fit_animation_cards(multimesh);
 }
 
 void MeshStorage::multimesh_set_animation_time(RID p_multimesh, double p_time) {
@@ -2604,6 +2605,21 @@ float MeshStorage::multimesh_get_animation_scale(RID p_multimesh) const {
 	return multimesh && multimesh->animation ? multimesh->animation->schedule.get_largest_scale() : 1.0f;
 }
 
+// The cards stand where the figures do: in the same frame, or a crowd that appears lacks them for one.
+void MeshStorage::_multimesh_fit_animation_cards(MultiMesh *multimesh) {
+	const MultiMesh::BakedAnimation *a = multimesh->animation;
+	MultiMesh *cards = multimesh_owner.get_or_null(a->cards);
+	if (cards && cards->custom_aabb == AABB() && cards->aabb != a->aabb) {
+		cards->aabb = a->aabb;
+		cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
+	}
+}
+
+RID MeshStorage::multimesh_get_animation_cards(RID p_multimesh) const {
+	const MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	return multimesh && multimesh->animation && multimesh_owner.owns(multimesh->animation->cards) ? multimesh->animation->cards : RID();
+}
+
 void MeshStorage::multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	if (multimesh == nullptr || multimesh->animation == nullptr) {
@@ -2626,6 +2642,7 @@ void MeshStorage::multimesh_set_animation_cards(RID p_multimesh, RID p_cards, co
 	cards->cards_of = p_multimesh;
 	a->cards = p_cards;
 	a->clip_poses = p_clip_poses;
+	_multimesh_fit_animation_cards(multimesh);
 }
 
 void MeshStorage::multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) {
@@ -2695,12 +2712,7 @@ void MeshStorage::_update_animated_multimeshes() {
 			multimesh->aabb = a->aabb; // Allocated again, or its custom box taken off, after the instances were set.
 			multimesh->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
 		}
-		if (MultiMesh *cards = multimesh_owner.get_or_null(a->cards)) {
-			if (cards->custom_aabb == AABB() && cards->aabb != a->aabb) {
-				cards->aabb = a->aabb;
-				cards->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_AABB);
-			}
-		}
+		_multimesh_fit_animation_cards(multimesh); // The same.
 		if (a->started && a->speed != 0.0f) {
 			a->time += delta * double(a->speed);
 			a->written = false;

@@ -12,7 +12,7 @@ const CASES := ["shrink", "grow", "empty", "unset", "rebake", "reload", "duplica
 		"move", "colors", "overlay", "cutout", "world_vertex", "second_view", "held", "pingpong", "backward", "speed_change",
 		"swap_mesh", "omni", "spot", "far_time", "eight_weights", "cards", "cards_project", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho",
 		"cards_scaled", "cards_big_node", "cards_fewer", "cards_visible", "cards_move", "cards_off", "cards_back_on", "cards_reload",
-		"cards_override", "cards_few", "cards_faded"]
+		"cards_override", "cards_few", "cards_faded", "cards_appear", "cards_refused", "cards_lod_bias"]
 const AGAINST_SKELETONS := ["held", "pingpong", "backward", "omni", "spot", "eight_weights"]
 # Far figures as cards (docs/ideas/crowd-impostors.md) against the mesh itself: not alike to the pixel, but as bright.
 const AGAINST_MESH := ["cards", "cards_cut", "cards_lamp", "cards_tint", "cards_ortho", "cards_scaled", "cards_big_node"]
@@ -26,6 +26,7 @@ var world: Node3D
 var playing: MultiMesh # Its clock when its picture was taken is the skeletons' pose.
 var lamp_time := 0.0
 var crowd: MultiMesh # Of a case with cards.
+var early: Image # A case's own picture, taken before the usual frame.
 var cards_from := [-1.0, -1.0]
 var card_bake: BakedBoneAnimation
 
@@ -54,6 +55,7 @@ func _ready() -> void:
 			add_child(world)
 			players.clear()
 			crowd = null
+			early = null
 			await call("_case_" + c, reference)
 			await _frames(4)
 			await RenderingServer.frame_post_draw
@@ -61,7 +63,7 @@ func _ready() -> void:
 				lamp_time = playing.animation_time
 				playing = null
 			cards_from[1 if reference else 0] = crowd.get_impostor_distance() if crowd else -1.0
-			var img := get_viewport().get_texture().get_image()
+			var img := early if early else get_viewport().get_texture().get_image()
 			img.convert(Image.FORMAT_RGB8)
 			pictures.append(img)
 			if not out.is_empty():
@@ -73,7 +75,7 @@ func _ready() -> void:
 		var more := ""
 		if c.begins_with("cards"):
 			ok = ok and cards_from[0] > 0.0 and (cards_from[1] > 0.0) == (not c in AGAINST_MESH)
-			if c in ["cards_off", "cards_override", "cards_few"]: # Meshes, both of them.
+			if c in ["cards_off", "cards_override", "cards_few", "cards_refused"]: # Meshes, both of them.
 				ok = p >= 45.0 and cards_from[0] < 0.0 and cards_from[1] < 0.0
 			more = " cards_from=%.1f,%.1f" % [cards_from[0], cards_from[1]]
 			if c in AGAINST_MESH:
@@ -541,7 +543,7 @@ func _case_cards_ortho(reference: bool) -> void:
 	_far_crowd(not reference)
 	var cam := Camera3D.new()
 	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
-	cam.size = 16.0
+	cam.size = get_viewport().get_visible_rect().size.y / 12.0 # A figure 22 pixels tall, whatever the window.
 	cam.position = Vector3(0, 12, 6)
 	cam.rotation_degrees = Vector3(-30, 0, 0)
 	world.add_child(cam)
@@ -608,6 +610,38 @@ func _case_cards_override(reference: bool) -> void:
 
 func _case_cards_few(reference: bool) -> void:
 	_far_crowd(not reference, 40)
+
+func _case_cards_appear(reference: bool) -> void:
+	# The first frame of a crowd, against a later one. No sun: a first frame lacks shadows, of meshes too.
+	get_node("Sun").visible = false
+	world.tree_exited.connect(func(): get_node("Sun").visible = true)
+	var last := _far_crowd(true) # Their shaders: Compatibility draws nothing with one it still compiles.
+	await _frames(60)
+	last.queue_free()
+	await _frames(2)
+	_far_crowd(true)
+	if not reference:
+		await RenderingServer.frame_post_draw
+		early = get_viewport().get_texture().get_image()
+
+func _case_cards_refused(reference: bool) -> void:
+	# Poses of another animation, on cards that are gone a frame later: the figures stay meshes. Prints an error.
+	_far_crowd(false)
+	if not reference:
+		var cards := MultiMesh.new()
+		cards.transform_format = MultiMesh.TRANSFORM_3D
+		cards.instance_count = 144
+		RenderingServer.multimesh_set_impostor(crowd.get_rid(), cards.get_rid(), PackedInt32Array([0, 1]), 32.0, 1.9, false)
+		await _frames(2)
+
+func _case_cards_lod_bias(reference: bool) -> void:
+	# At a bias of 0 every figure is a card, and only that.
+	var mi := _far_crowd(true)
+	crowd.impostor_fade = false
+	if reference:
+		crowd.impostor_pixels = 10000.0
+	else:
+		mi.lod_bias = 0.0
 
 func _case_cards_faded(reference: bool) -> void:
 	# A crowd's own range still ends it: figure by figure, or on Compatibility all at once (here: not yet).

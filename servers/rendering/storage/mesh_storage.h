@@ -226,6 +226,7 @@ public:
 	// The cards its far figures are drawn as (RenderingServer.multimesh_set_impostor()), RID() for none, and per clip of its
 	// animation the first pose the cards hold of it and how many.
 	virtual void multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) {}
+	virtual RID multimesh_get_animation_cards(RID p_multimesh) const { return RID(); } // Those it took, while they exist.
 	virtual float multimesh_get_animation_scale(RID p_multimesh) const { return 1.0f; } // Of its largest figure.
 	const HashSet<RID> &get_animated_multimeshes() const { return animated_multimeshes; }
 	// Where the MultiMesh is drawn this frame, and the pixels a figure's pose may lag by: before the poses are written.

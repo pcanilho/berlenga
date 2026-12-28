@@ -1165,7 +1165,9 @@ void RendererSceneCull::_update_crowd_cards() {
 		if (!drawn) {
 			continue;
 		}
-		const int figures = RSG::mesh_storage->multimesh_get_instance_count(E.value.cards); // A record a figure.
+		// Cards that the crowd refused, or that were freed, draw nothing: its figures stay meshes.
+		const bool taken = E.value.cards == RSG::mesh_storage->multimesh_get_animation_cards(E.key);
+		const int figures = taken ? RSG::mesh_storage->multimesh_get_instance_count(E.value.cards) : 0; // A record a figure.
 		// Fewer are drawn whole (_visibility_record_slack()), where one distance would have to do for all.
 		const float figure_pixels = E.value.pixels < 0.0f ? project_pixels : E.value.pixels;
 		const bool enough = used && figures >= 64 && figure_pixels > 0.0f;
@@ -1187,7 +1189,7 @@ void RendererSceneCull::_update_crowd_cards() {
 				if (camera->type == Camera::ORTHOGONAL) {
 					distance = metre < 1.0f ? MAX(distance, 1e-3f) : float(Instance::CROWD_CARDS_NEVER);
 				} else {
-					distance = MAX(distance, metre);
+					distance = MAX(distance, MAX(metre, 1e-3f)); // 0 would be no range at all.
 				}
 			}
 			E.value.distance = MAX(E.value.distance, distance < Instance::CROWD_CARDS_NEVER ? distance : -1.0f);
