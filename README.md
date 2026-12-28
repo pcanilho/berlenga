@@ -2,7 +2,9 @@
 
 [![Release](https://github.com/pcanilho/berlenga/actions/workflows/release.yml/badge.svg)](https://github.com/pcanilho/berlenga/actions/workflows/release.yml) [![CodeQL](https://github.com/pcanilho/berlenga/actions/workflows/codeql.yml/badge.svg)](https://github.com/pcanilho/berlenga/actions/workflows/codeql.yml) [![Latest release](https://img.shields.io/github/v/release/pcanilho/berlenga?label=latest)](https://github.com/pcanilho/berlenga/releases/latest)
 
-Berlenga is a game engine with Vulkan path tracing and DLSS Ray Reconstruction. It works with Godot 4.8 projects. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics. Based on [NVIDIA-RTX/godot](https://github.com/NVIDIA-RTX/godot).
+Path traced, procedural, weathered. A game engine for natural worlds, from desktop to phone. It works with Godot 4.8 projects.
+
+Vulkan path tracing with DLSS Ray Reconstruction. Procedural terrain, vegetation and rock, with editor tools for huge worlds, plus a simulated world where weather, water, fire, snow and ground act on each other, with PhysX physics. Based on [NVIDIA-RTX/godot](https://github.com/NVIDIA-RTX/godot).
 
 **[Download](https://github.com/pcanilho/berlenga/releases/latest):** Windows (Ray Reconstruction: add NVIDIA's DLSS, Streamline and Reflex DLLs (Streamline 2.14.16 release) next to the exe; frame generation: also DLSS-G's), Linux x86_64/arm64 (no Ray Reconstruction), macOS (raster only, PhysX on the CPU); export templates for Windows and Linux with PhysX and for Android, macOS and iOS with PhysX (CPU) (install the `.tpz` from Manage Export Templates). **Docs:** [berlenga.dev](https://berlenga.dev/). **Changes:** [CHANGELOG.md](CHANGELOG.md). **Versions:** [docs/RELEASES.md](docs/RELEASES.md).
 
