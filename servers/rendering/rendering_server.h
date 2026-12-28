@@ -1098,6 +1098,7 @@ public:
 	// Kept for projects written against the fork before the NVIDIA base had get_rendering_not_ready_reasons().
 	bool is_pathtracing_ready() { return get_rendering_not_ready_reasons().is_empty(); }
 	Dictionary get_perf_feature_counters() const;
+	TypedArray<Dictionary> get_compiled_shaders() const;
 
 	virtual String get_video_adapter_name() const = 0;
 	virtual String get_video_adapter_vendor() const = 0;

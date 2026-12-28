@@ -53,6 +53,8 @@ The whole export took 16 to 22 s on four cores, 4 s without baking. A build serv
 
 ## Design
 
+- `RenderingServer.get_compiled_shaders()` names what a launch compiled itself: print it on a device to see what its export
+  misses. The size of a material's own code tells a generated sea from a simple wall.
 - `--record-shaders` adds every shader source a launch uses to `rendering/shader_compiler/shader_cache/project_list`
   (`res://shaders.bin`), merged with what is there and sorted. Source, not binaries: the list serves every platform. An
   engine update can change the shaders that the engine writes, and the list then misses those: record it again. A shader that no longer compiles is left out of the bake. The file isn't exported.
