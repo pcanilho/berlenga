@@ -224,6 +224,7 @@ private:
 		uint32_t size = 0;
 		BitField<RDD::BufferUsageBits> usage = {};
 		RDG::ResourceTracker *draw_tracker = nullptr;
+		uint64_t device_address = 0; // Kept from the first buffer_get_device_address().
 		int32_t transfer_worker_index = -1;
 		uint64_t transfer_worker_operation = 0;
 		int32_t contents_worker_index = -1; // As transfer_worker_index, but kept when a frame uses the buffer. -1: made empty.
@@ -233,6 +234,8 @@ private:
 	};
 
 	Buffer *_get_buffer_from_owner(RID p_buffer);
+	LocalVector<RDG::ResourceTracker *> buffer_groups; // Null: a freed group's place.
+	static void _group_tracker_release(RDG::ResourceTracker *p_tracker);
 	Error _buffer_initialize(Buffer *p_buffer, Span<uint8_t> p_data, uint32_t p_required_align = 32);
 
 	void update_perf_report();
@@ -345,6 +348,13 @@ public:
 	void buffers_get_data(const LocalVector<RID> &p_buffers, LocalVector<Vector<uint8_t>> &r_data); // Several whole buffers for one stall. One that can't be read comes back empty.
 	Error buffer_get_data_async(RID p_buffer, const Callable &p_callback, uint32_t p_offset = 0, uint32_t p_size = 0);
 	uint64_t buffer_get_device_address(RID p_buffer);
+	// Buffers that one pass writes and others then read together, thousands of them: the frame graph follows a group as one,
+	// with one barrier (docs/ideas/settled-buffers.md). A buffer joins right after its creation, before anything uses or binds
+	// it. False (and tracked alone) where the driver keeps a state per buffer.
+	uint32_t buffer_group_create();
+	void buffer_group_free(uint32_t p_group);
+	bool buffer_join_group(RID p_buffer, uint32_t p_group);
+	bool are_buffers_grouped() const { return draw_graph.buffers_grouped(); }
 	String buffer_describe_device_address(uint64_t p_address) const; // For error reports; empty where not tracked.
 	uint8_t *buffer_persistent_map_advance(RID p_buffer);
 	void buffer_flush(RID p_buffer);
@@ -2163,7 +2173,8 @@ public:
 
 	// A storage buffer the draws reach by device address rather than through a uniform set: declared so the frame graph
 	// orders them after its writes. Counts as a read in the vertex stage (before rasterization), not in the fragment stage alone.
-	void draw_list_add_buffer_read(DrawListID p_list, RID p_buffer);
+	// p_stages: those that read it.
+	void draw_list_add_buffer_read(DrawListID p_list, RID p_buffer, BitField<RDD::PipelineStageBits> p_stages);
 	void draw_list_draw(DrawListID p_list, bool p_use_indices, uint32_t p_instances = 1, uint32_t p_procedural_vertices = 0);
 	void draw_list_draw_indirect(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset = 0, uint32_t p_draw_count = 1, uint32_t p_stride = 0);
 	// Indexed indirect draws, as many as the uint32 at p_count_offset in the same buffer says (at most p_max_draw_count).

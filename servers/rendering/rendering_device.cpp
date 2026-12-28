@@ -2960,7 +2960,59 @@ uint64_t RenderingDevice::buffer_get_device_address(RID p_buffer) {
 	// Reads through the address aren't tracked, so the frame must wait for the initial upload here.
 	_check_transfer_worker_buffer(buffer);
 
-	return driver->buffer_get_device_address(buffer->driver_id);
+	if (buffer->device_address == 0) {
+		buffer->device_address = driver->buffer_get_device_address(buffer->driver_id);
+	}
+	return buffer->device_address;
+}
+
+uint32_t RenderingDevice::buffer_group_create() {
+	ERR_RENDER_THREAD_GUARD_V(UINT32_MAX);
+
+	RDG::ResourceTracker *tracker = RDG::resource_tracker_create();
+	tracker->buffer_group = true;
+	tracker->reference_count = 1; // The group's own.
+	for (uint32_t i = 0; i < buffer_groups.size(); i++) {
+		if (buffer_groups[i] == nullptr) {
+			buffer_groups[i] = tracker;
+			return i;
+		}
+	}
+	buffer_groups.push_back(tracker);
+	return buffer_groups.size() - 1;
+}
+
+void RenderingDevice::_group_tracker_release(RDG::ResourceTracker *p_tracker) {
+	p_tracker->reference_count--;
+	if (p_tracker->reference_count == 0) {
+		RDG::resource_tracker_free(p_tracker);
+	}
+}
+
+void RenderingDevice::buffer_group_free(uint32_t p_group) {
+	ERR_RENDER_THREAD_GUARD();
+	ERR_FAIL_UNSIGNED_INDEX(p_group, buffer_groups.size());
+	ERR_FAIL_NULL(buffer_groups[p_group]);
+
+	_group_tracker_release(buffer_groups[p_group]); // Its buffers keep it until the last of them is freed.
+	buffer_groups[p_group] = nullptr;
+}
+
+bool RenderingDevice::buffer_join_group(RID p_buffer, uint32_t p_group) {
+	ERR_RENDER_THREAD_GUARD_V(false);
+	ERR_FAIL_UNSIGNED_INDEX_V(p_group, buffer_groups.size(), false);
+	ERR_FAIL_NULL_V(buffer_groups[p_group], false);
+
+	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
+	ERR_FAIL_NULL_V_MSG(buffer, false, "Only storage buffers can join a group.");
+	if (!draw_graph.buffers_grouped()) {
+		return false;
+	}
+	ERR_FAIL_COND_V_MSG(buffer->draw_tracker == nullptr || buffer->draw_tracker->command_frame != -1 || dependency_map.has(p_buffer), false, "A buffer joins a group before anything uses it.");
+	RDG::resource_tracker_free(buffer->draw_tracker);
+	buffer->draw_tracker = buffer_groups[p_group];
+	buffer->draw_tracker->reference_count++;
+	return true;
 }
 
 String RenderingDevice::buffer_describe_device_address(uint64_t p_address) const {
@@ -8030,7 +8082,7 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 	draw_list.state.draw_count++;
 }
 
-void RenderingDevice::draw_list_add_buffer_read(DrawListID p_list, RID p_buffer) {
+void RenderingDevice::draw_list_add_buffer_read(DrawListID p_list, RID p_buffer, BitField<RDD::PipelineStageBits> p_stages) {
 	ERR_RENDER_THREAD_GUARD();
 
 	ERR_FAIL_COND(!draw_list.active);
@@ -8038,7 +8090,7 @@ void RenderingDevice::draw_list_add_buffer_read(DrawListID p_list, RID p_buffer)
 	Buffer *buffer = storage_buffer_owner.get_or_null(p_buffer);
 	ERR_FAIL_NULL_MSG(buffer, "Only storage buffers can be declared.");
 
-	if (buffer->draw_tracker != nullptr) {
+	if (buffer->draw_tracker != nullptr && !draw_graph.add_settled_read(buffer->draw_tracker, p_stages, false)) {
 		draw_graph.add_draw_list_usage(buffer->draw_tracker, RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
 	}
 	_check_transfer_worker_buffer(buffer);
@@ -9091,7 +9143,7 @@ void RenderingDevice::compute_list_add_buffer_usage(ComputeListID p_list, RID p_
 	if (p_write && _buffer_make_mutable(buffer, p_buffer)) {
 		draw_graph.add_synchronization();
 	}
-	if (buffer->draw_tracker != nullptr) {
+	if (buffer->draw_tracker != nullptr && (p_write || !draw_graph.add_settled_read(buffer->draw_tracker, RDD::PIPELINE_STAGE_COMPUTE_SHADER_BIT, true))) {
 		draw_graph.add_compute_list_usage(buffer->draw_tracker, p_write ? RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ_WRITE : RDG::RESOURCE_USAGE_STORAGE_BUFFER_READ);
 	}
 	_check_transfer_worker_buffer(buffer);
@@ -9792,7 +9844,11 @@ void RenderingDevice::_free_internal(RID p_id) {
 		Buffer *storage_buffer = storage_buffer_owner.get_or_null(p_id);
 		_check_transfer_worker_buffer(storage_buffer);
 
-		RDG::resource_tracker_free(storage_buffer->draw_tracker);
+		if (storage_buffer->draw_tracker != nullptr && storage_buffer->draw_tracker->buffer_group) {
+			_group_tracker_release(storage_buffer->draw_tracker);
+		} else {
+			RDG::resource_tracker_free(storage_buffer->draw_tracker);
+		}
 		frames[_dispose_frame()].buffers_to_dispose_of.push_back(*storage_buffer);
 		storage_buffer_owner.free(p_id);
 	} else if (uniform_set_owner.owns(p_id)) {
