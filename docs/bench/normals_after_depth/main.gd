@@ -4,6 +4,8 @@ extends Node3D
 #   godot --path docs/bench/normals_after_depth --rendering-driver vulkan --resolution 480x270 --
 #       [--taa | --fsr | --msaa | --sdfgi | --voxelgi] [--layers=N] [--out=DIR]
 #       [--control: the setting stays on, what a history alone differs by]
+#       [--ssao: rendering/forward_clustered/ssao_normals_from_depth instead. The occlusion with normals from the depth must stay
+#       close to the one with drawn normals, against a picture without any, with no material run before the colour pass]
 # With TAA or FSR only the normals are judged: a history differs from round to round by itself. The other numbers must be
 # those of a launch with --control, which keeps the setting on.
 # In view: cut-out leaves in many layers (alpha scissor) that a vertex shader bends, one MultiMesh the GPU culls and one
@@ -11,6 +13,7 @@ extends Node3D
 # Prints NORMALS_AFTER_DEPTH same=, the largest difference of each view and both ways' GPU time. Exit code 1 when a view
 # differs, or when the engine's counter says the normals were not drawn the way asked for.
 const SETTING := "rendering/forward_clustered/normals_after_depth"
+const SSAO_SETTING := "rendering/forward_clustered/ssao_normals_from_depth"
 const WAIT := 32 # frames for each picture: two rounds of TAA's 16 offsets, one of FSR's at half size
 const VIEWS := { "normals": Viewport.DEBUG_DRAW_NORMAL_BUFFER, "motion": Viewport.DEBUG_DRAW_MOTION_VECTORS, "picture": Viewport.DEBUG_DRAW_DISABLED }
 
@@ -126,7 +129,55 @@ void fragment() {
 		get_viewport().scaling_3d_scale = 0.5
 	get_viewport().msaa_3d = Viewport.MSAA_4X if args.has("msaa") else Viewport.MSAA_DISABLED
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	if args.has("ssao"):
+		_run_ssao(env)
+		return
+	ProjectSettings.set_setting(SSAO_SETTING, false) # Else nothing here asks for normals.
 	_run()
+
+
+# The mean difference of two pictures, in values of 255.
+func _apart(p_a: Image, p_b: Image) -> float:
+	var a := p_a.get_data()
+	var b := p_b.get_data()
+	var sum := 0
+	for i in a.size():
+		sum += absi(a[i] - b[i])
+	return float(sum) / a.size()
+
+
+func _run_ssao(p_env: Environment) -> void:
+	var images := {}
+	var wrong := 0
+	# Pipelines and the culling's first frames.
+	for i in WAIT:
+		await RenderingServer.frame_post_draw
+	for way: String in ["drawn", "depth", "none", "depth_again"]:
+		p_env.ssao_enabled = way != "none"
+		ProjectSettings.set_setting(SSAO_SETTING, way.begins_with("depth"))
+		var gpu := []
+		for i in WAIT:
+			await RenderingServer.frame_post_draw
+			if i > 4:
+				gpu.push_back(RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid()))
+		gpu.sort()
+		images[way] = get_viewport().get_texture().get_image()
+		images[way].convert(Image.FORMAT_RGB8)
+		if args.has("out"):
+			images[way].save_png(String(args["out"]).path_join("ssao_%s.png" % way))
+		var seen := RenderingServer.get_perf_feature_counters()
+		var from_depth := int(seen.get("ssao_normals_from_depth", -1))
+		print("SSAO_NORMALS way=%s gpu_ms=%.2f from_depth=%d prepass_writes=%d visible_record_filter=%d records_left_out=%d" % [way, gpu[gpu.size() / 2], from_depth, seen.get("prepass_writes", -1), seen.get("visible_record_filter", -1), seen.get("cull_records_unmarked", -1)])
+		wrong += 0 if from_depth == int(way.begins_with("depth")) else 1
+		if way.begins_with("depth"): # Bit 1 of prepass_writes: normals. Bit 0, the triangle IDs, only where the drawn way has them.
+			wrong += 0 if int(seen.get("prepass_writes", -1)) & 2 == 0 else 1
+	var whole := _apart(images.drawn, images.none)
+	var apart := _apart(images.drawn, images.depth)
+	var again := _apart(images.depth, images.depth_again)
+	print("SSAO_NORMALS occlusion=%.3f depth_against_drawn=%.3f depth_against_itself=%.3f" % [whole, apart, again])
+	wrong += 0 if whole > 1.0 and apart < 0.35 * whole and again < 0.01 else 1
+	print("SSAO_NORMALS done same=%s" % (wrong == 0))
+	get_tree().quit(1 if wrong > 0 else 0)
 
 
 func _run() -> void:

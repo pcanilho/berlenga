@@ -3072,7 +3072,16 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			}
 
 			if (p_use_ssao) {
-				_process_ssao(rb, p_render_data->environment, p_normal_roughness_slices, p_render_data->scene_data->view_projection);
+				RID depth_normals[RendererSceneRender::MAX_RENDER_VIEWS];
+				const bool from_depth = p_normal_roughness_slices[0].is_null();
+				if (from_depth) {
+					RENDER_TIMESTAMP("Normals From Depth");
+				}
+				for (uint32_t v = 0; v < rb->get_view_count() && from_depth; v++) {
+					// With the projection the depth was drawn with; the occlusion's passes linearise their own.
+					depth_normals[v] = ss_effects->normal_from_depth(rb, v, p_render_data->scene_data->get_view_projection(v));
+				}
+				_process_ssao(rb, p_render_data->environment, from_depth ? depth_normals : p_normal_roughness_slices, p_render_data->scene_data->view_projection);
 			}
 
 			if (p_use_ssil) {
@@ -7543,6 +7552,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// Normals and roughness are the whole material's work. Written with the depth they ran for every layer of a meadow;
 	// drawn after it, they run for the pixels that show, as the colour pass does.
 	bool normals_after_depth = false;
+	bool ssao_depth_normals = false; // Nothing but ambient occlusion reads them: rebuilt from the depth, no material runs.
 	PassMode depth_draw_mode = PASS_MODE_DEPTH; // What the prepass itself draws; depth_pass_mode is what the view reads after it.
 	bool depth_draw_ids = false; // And whether it writes the triangle IDs (visibility_ids: the view reads them).
 	bool visibility_ids = !is_reflection_probe && rb_data.is_valid() && (_visibility_stats_enabled() || visible_filter || resolve_wanted) && p_render_data->scene_data->view_count == 1 && rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED && !using_voxelgi;
@@ -7550,10 +7560,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		if (using_voxelgi) {
 			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI;
 		} else if (p_render_data->environment.is_valid()) {
+			// Ambient occlusion alone rebuilds the normals it needs from the depth (_process_ssao()).
+			const bool ssao = environment_get_ssao_enabled(p_render_data->environment);
+			ssao_depth_normals = ssao && GLOBAL_GET_CACHED(bool, "rendering/forward_clustered/ssao_normals_from_depth");
 			if (using_ssr ||
 					using_sdfgi ||
 					using_rtgi ||
-					environment_get_ssao_enabled(p_render_data->environment) ||
+					(ssao && !ssao_depth_normals) ||
 					using_ssil ||
 					ce_needs_normal_roughness ||
 					get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER ||
@@ -7565,11 +7578,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 
 		prepass_normals_read = depth_pass_mode != PASS_MODE_DEPTH;
+		ssao_depth_normals = ssao_depth_normals && !prepass_normals_read; // Where something else has them drawn, those.
 		normals_after_depth = prepass_normals_read && rb_data.is_valid() && scene_shader.depth_prepass_enabled && !resolve_wanted && !_visibility_stats_enabled() && GLOBAL_GET_CACHED(bool, "rendering/forward_clustered/normals_after_depth");
 		// A view that reads no normals keeps its depth-only prepass, with the IDs beside the depth: writing normals would
-		// run each surface's whole material for every pixel it draws, hidden ones too. The visible-record filter alone
-		// does not ask for the IDs there.
-		visibility_ids = visibility_ids && (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || (depth_pass_mode == PASS_MODE_DEPTH && (_visibility_stats_enabled() || resolve_wanted)));
+		// run each surface's whole material for every pixel it draws, hidden ones too. The visible-record filter alone asks
+		// for the IDs there only where ambient occlusion would have had the normals drawn, and the IDs with them.
+		visibility_ids = visibility_ids && (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || (depth_pass_mode == PASS_MODE_DEPTH && (_visibility_stats_enabled() || resolve_wanted || (ssao_depth_normals && visible_filter))));
 		visibility_resolve.active = resolve_wanted && visibility_ids;
 		if (visibility_ids) {
 			if (prepass_normals_read) {
@@ -7586,6 +7600,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		if (perf_render_counted()) {
 			perf_feature_set(PERF_PREPASS_WRITES, (visibility_ids ? 1 : 0) + (prepass_normals_read ? 2 : 0));
 			perf_feature_set(PERF_NORMALS_AFTER_DEPTH, normals_after_depth ? 1 : 0);
+			perf_feature_set(PERF_SSAO_NORMALS_FROM_DEPTH, ssao_depth_normals ? 1 : 0);
 		}
 
 		switch (depth_draw_mode) {
@@ -7645,6 +7660,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	if (visibility_ids && prepass_normals_read) {
 		global_pipeline_data_required.use_visibility_ids = true;
+	} else if (visibility_ids) {
+		global_pipeline_data_required.use_depth_visibility_ids = true;
 	}
 
 	if (scene_state.used_lightmap || scene_state.lightmaps_used > 0) {
@@ -8096,7 +8113,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	RID normal_roughness_views[RendererSceneRender::MAX_RENDER_VIEWS];
-	if (rb_data.is_valid() && rb_data->has_normal_roughness()) {
+	if (rb_data.is_valid() && rb_data->has_normal_roughness() && !ssao_depth_normals) { // Else an earlier frame's.
 		for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 			normal_roughness_views[v] = rb_data->get_normal_roughness(v);
 		}
@@ -12578,6 +12595,16 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 	_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface_depth, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 	if (prepass_motion) {
 		compile_prepass_motion(p_surface.shader_shadow, p_surface.mesh_surface_depth, false, false);
+	}
+	if (p_global.use_depth_visibility_ids && p_global.texture_samples == RD::TEXTURE_SAMPLES_1 && !multiview_enabled) {
+		SceneShaderForwardClustered::ShaderData::PipelineKey depth_key = pipeline_key;
+		pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_VISIBILITY_IDS;
+		pipeline_key.framebuffer_format_id = _get_depth_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TEXTURE_SAMPLES_1, false, false, true);
+		_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface_depth, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+		if (prepass_motion) {
+			compile_prepass_motion(p_surface.shader_shadow, p_surface.mesh_surface_depth, false, true);
+		}
+		pipeline_key = depth_key;
 	}
 	if (p_surface.shader->discard_only_camera_cutout && p_surface.shader_shadow != p_surface.shader) {
 		// The camera's depth prepass draws a cut-out material with its own shader.

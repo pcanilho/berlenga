@@ -95,14 +95,22 @@
 		}
 	},
 	"rendering/forward_clustered/normals_after_depth": {
+		"none": {
+			"valley_ssao": "ambient occlusion alone draws no normals (ssao_normals_from_depth)",
+			"meadow_raster": "ambient occlusion alone draws no normals (ssao_normals_from_depth)",
+			"valley_raster": "no ambient occlusion there: nothing reads normals",
+			"valley_pt": "raster only"
+		}
+	},
+	"rendering/forward_clustered/ssao_normals_from_depth": {
 		"valley_ssao": {
-			"normals_after_depth": 1
+			"ssao_normals_from_depth": 1
 		},
 		"meadow_raster": {
-			"normals_after_depth": 1
+			"ssao_normals_from_depth": 1
 		},
 		"none": {
-			"valley_raster": "no ambient occlusion there: nothing reads normals",
+			"valley_raster": "no ambient occlusion there",
 			"valley_pt": "raster only"
 		}
 	},

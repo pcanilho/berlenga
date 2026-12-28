@@ -50,6 +50,7 @@ SCENES = SENTINELS + ("meadow_mobile", "valley_mobile", "phone_test", "valley_fl
 GROUPS = (
     "rendering/environment/sky/",
     "rendering/forward_clustered/normals_after_depth",
+    "rendering/forward_clustered/ssao_normals_from_depth",
     "rendering/forward_clustered/visibility_resolve",
     "rendering/gpu_driven/",
     "rendering/lights_and_shadows/",
