@@ -436,6 +436,7 @@ private:
 
 	/* MESH BUFFER RESIDENCY (docs/ideas/geometry-streaming-pool.md "Step 5c") */
 
+	bool stream_geometry = false; // rendering/streaming/geometry_streaming (restart), where something can read the pages.
 	bool release_mesh_buffers = false; // rendering/streaming/release_mesh_buffers (restart).
 	// The arrays of surfaces made in the last few frames, as they were given (shared, not copied). Reading a mesh back
 	// waits for the graphics card, and code that makes a mesh and then hands it on (a soft body, a cloth) reads it at once.
@@ -757,6 +758,9 @@ private:
 			RID frames; // Skin matrix rows per frame and bone.
 			RID clips; // vec4 per clip.
 			RID instances; // 6 vec4 per animated instance.
+			RID previous_placements; // 3 vec4 each, once they have been given.
+			bool interpolated = false; // They are drawn on their way from those.
+			float fraction = 1.0f; // How far along.
 			uint32_t instance_count = 0;
 			AABB aabb; // The instances' placements of bounds.
 			double time = 0.0;
@@ -802,6 +806,8 @@ private:
 	// drawn for STATE_KEEP_FRAMES gives its buffer back; the next frame that draws it makes it again.
 	static constexpr uint64_t STATE_KEEP_FRAMES = 240;
 	LocalVector<RID> multimesh_states_held;
+	LocalVector<RID> multimesh_states_new; // Made since the last multimesh_clear_unwritten_states().
+	uint32_t instance_state_group = UINT32_MAX; // RD::buffer_group_create().
 	uint64_t multimesh_states_released_frame = UINT64_MAX;
 	static uint32_t _multimesh_state_cull_offset(const MultiMesh *p_multimesh) { // vec4 where the CULL flags start.
 		return 1 + (p_multimesh->state_previous ? 2 : 1) * uint32_t(p_multimesh->instances) * p_multimesh->state_per;
@@ -824,6 +830,9 @@ private:
 			uint32_t previous_base;
 			uint32_t pose_count;
 			uint32_t use_list;
+
+			float fraction;
+			uint32_t pad[3];
 		};
 
 		MultimeshAnimationShaderRD shader;
@@ -837,6 +846,7 @@ private:
 	uint64_t animated_multimeshes_frame = UINT64_MAX;
 	void _multimesh_free_animation(MultiMesh *multimesh);
 	void _multimesh_free_animation_cards(MultiMesh *multimesh);
+	void _multimesh_fit_animation_cards(MultiMesh *multimesh);
 	bool _multimesh_animation_cards_pass(MultiMesh *multimesh, uint32_t p_figures, uint64_t p_frame, bool p_uses_motion_vectors, MultiMeshAnimationShader::PushConstant &r_push_constant);
 	static LocalVector<AABB> _mesh_get_bone_aabbs(const Mesh *p_mesh);
 
@@ -1809,6 +1819,8 @@ public:
 	// and nothing streams or ray traces them, so no pages, host copies or vertex lists are kept.
 	bool cluster_builds_enabled = false;
 	bool cluster_builds_draw_only = false;
+	// Whether this device can draw streamed geometry from its pages (rendering/streaming/raster_pages).
+	static bool geometry_pages_drawable();
 	void set_cluster_builds_enabled(bool p_enabled, bool p_draw_only = false) {
 		cluster_builds_enabled = p_enabled;
 		cluster_builds_draw_only = p_draw_only;
@@ -1946,12 +1958,14 @@ public:
 	virtual void _multimesh_set_buffer_range(RID p_multimesh, int p_first_instance, const Vector<float> &p_buffer) override;
 	virtual void multimesh_set_shadow_thinning(RID p_multimesh, float p_blade_width, float p_keep_min) override;
 	virtual void multimesh_set_baked_animation(RID p_multimesh, int p_bone_count, const Vector<float> &p_frames, const Vector<float> &p_clips, const AABB &p_bounds) override;
-	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances) override;
+	virtual void multimesh_set_animated_instances(RID p_multimesh, const Vector<float> &p_instances, const Vector<float> &p_previous_placements) override;
+	virtual void multimesh_set_animated_instances_fraction(RID p_multimesh, float p_fraction) override;
 	virtual void multimesh_set_animation_time(RID p_multimesh, double p_time) override;
 	virtual double multimesh_get_animation_time(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_speed(RID p_multimesh, float p_speed) override;
 	virtual int multimesh_get_animation_posed_count(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_cards(RID p_multimesh, RID p_cards, const Vector<int> &p_clip_poses) override;
+	virtual RID multimesh_get_animation_cards(RID p_multimesh) const override;
 	virtual float multimesh_get_animation_scale(RID p_multimesh) const override;
 	virtual void multimesh_set_animation_views(RID p_multimesh, const LocalVector<MultiMeshPoseSchedule::View> &p_views, float p_threshold) override;
 	// Once per frame, before culling: advance and write the records of every animated MultiMesh.
@@ -2143,6 +2157,10 @@ public:
 	RID multimesh_claim_instance_state(RID p_multimesh, uint64_t p_frame);
 	// Gives back the states of MultiMeshes that nothing has drawn for a while.
 	void multimesh_release_instance_states(uint64_t p_frame);
+	// After the instance state pass: a new state whose job was skipped gets the zero header that reads as no state.
+	void multimesh_clear_unwritten_states();
+	// Every state buffer is in one group (RD::buffer_join_group()): naming one of them to the frame graph names them all.
+	bool are_instance_states_grouped() const { return instance_state_group != UINT32_MAX && RD::get_singleton()->are_buffers_grouped(); }
 	uint64_t multimesh_get_instance_state_memory(uint32_t &r_held) const; // Bytes, and the MultiMeshes that hold them.
 	// The state of every record is written this frame, before anything draws them.
 	void multimesh_set_instance_state_written(RID p_multimesh, uint64_t p_frame);

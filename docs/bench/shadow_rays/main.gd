@@ -19,6 +19,11 @@ extends Node3D
 #     --haze                        aerosol haze medium: the raygen's own haze light samples trace shadow rays
 #     --thin=SHARE                  the custom blades are thin casters (render_mode rt_thin_caster) and this share of the
 #                                   shadow rays filters through them (rendering/pathtracing/thin_shadow_ray_share)
+#     --thin=SHARE --tells          and their material tells the light they let through (thin_shadow_light_by_material), so
+#                                   --shadow-rays=auto goes inline: compare it with traced at --frames=80
+#     --leaf-material               ... or a textured, back-lit BaseMaterial3D as the loose leaves in the wind have; with
+#                                   --half the leaves are half transparent, and automatic mode must keep the rays traced; with
+#                                   --told=0 its shader tells the light, else its material: the means must agree
 #     --lamps=N                     N more omni lamps among the casters (half of them just above the floor)
 #     --spp=N --bounces=N           path tracing samples and bounces (16, 1)
 #     --frames=N                    frames rendered before the still and timing (8)
@@ -77,6 +82,8 @@ func _ready() -> void:
 		ProjectSettings.set_setting("rendering/pathtracing/shadow_transmittance_roulette", float(args["roulette"]))
 	if args.has("thin"):
 		ProjectSettings.set_setting("rendering/pathtracing/thin_shadow_ray_share", float(args["thin"]))
+	if args.has("told"):
+		ProjectSettings.set_setting("rendering/pathtracing/thin_shadow_light_by_material", args["told"] != "0")
 	time_frames = int(args.get("time", "0"))
 	out = args.get("out", out)
 	_log("shadow rays %s" % mode)
@@ -145,13 +152,13 @@ func _ready() -> void:
 		_casters()
 
 
-func _checker(p_alpha: bool, p_size := 32, p_cells := 8) -> ImageTexture:
+func _checker(p_alpha: bool, p_size := 32, p_cells := 8, p_on := Color(0.9, 0.6, 0.2), p_off := Color(0.2, 0.5, 0.9)) -> ImageTexture:
 	var img := Image.create(p_size, p_size, false, Image.FORMAT_RGBA8)
 	var cell := p_size / p_cells
 	for y in p_size:
 		for x in p_size:
 			var on := ((x / cell) + (y / cell)) % 2 == 0
-			var c := Color(0.9, 0.6, 0.2) if on else Color(0.2, 0.5, 0.9)
+			var c := p_on if on else p_off
 			c.a = (1.0 if on else 0.0) if p_alpha else 1.0
 			img.set_pixel(x, y, c)
 	img.generate_mipmaps()
@@ -330,8 +337,26 @@ func _forest() -> void:
 			sh.code = BLADE_SHADER.replace("\tALPHA = step(abs(UV.x - 0.5) * 2.0, 1.0 - UV.y * UV.y);\n\tALPHA_SCISSOR_THRESHOLD = 0.5;\n", "")
 		if args.has("thin"):
 			sh.code = sh.code.replace("render_mode cull_disabled;", "render_mode cull_disabled, rt_thin_caster;")
+			if args.has("tells"):
+				sh.code = sh.code.replace("void fragment", "uniform vec3 rt_thin_caster_light;\nvoid fragment")
 		leaf = ShaderMaterial.new()
 		leaf.shader = sh
+		if args.has("tells"):
+			leaf.set_shader_parameter("rt_thin_caster_light", Vector3(0.17, 0.22, 0.06)) # The blade's mean.
+	elif args.has("leaf-material"):
+		# As LeafFall3D's loose leaves: a BaseMaterial3D with a texture, vertex colour and back light, no cut-out.
+		var std := StandardMaterial3D.new()
+		std.vertex_color_use_as_albedo = true
+		std.albedo_texture = _checker(false, 64, 16, Color(0.5, 0.65, 0.3), Color(0.65, 0.75, 0.4)) # A blade and its veins.
+		std.cull_mode = BaseMaterial3D.CULL_DISABLED
+		std.backlight_enabled = true
+		std.backlight = Color(0.55, 0.85, 0.35).linear_to_srgb()
+		std.wetness_enabled = true
+		std.wetness_canopy = true
+		if args.has("half"):
+			std.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			std.albedo_color.a = 0.5
+		leaf = std
 	else:
 		var std := StandardMaterial3D.new()
 		std.albedo_texture = _checker(true, 64, 16)

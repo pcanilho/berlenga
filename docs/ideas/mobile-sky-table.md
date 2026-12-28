@@ -32,7 +32,8 @@ march of its own.
 
 ## Limits
 
-- Not with several views (XR), nor beside the sky's compute passes.
+- Not with several views (XR). A sky with the table has no compute passes, on any GPU: the choice is part of the shader's
+  key, and an export bakes shaders for another GPU than the editor's.
 - A sudden change of the light (a cut from noon to night) fills the table in 4 frames; a clock's steady turn follows in
   32. The clouds take 64.
 

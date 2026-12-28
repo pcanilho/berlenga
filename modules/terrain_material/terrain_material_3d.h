@@ -201,6 +201,7 @@ private:
 	bool ground_patch = false; // The shader parameter ground_deform_patch: GroundSurface3D's copy (_shader_parameter_set()).
 	Ref<Shader> page_shader; // get_page_material()
 	bool page_shader_always = false; // built for rendering/terrain/virtual_texture/always_pages
+	int page_shader_leave_out = 0; // and for raster_leave_out_test
 	Ref<ShaderMaterial> page_material;
 	Ref<Shader> pick_shader; // get_page_pick_material()
 	Ref<ShaderMaterial> pick_material;

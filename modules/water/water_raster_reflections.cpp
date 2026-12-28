@@ -326,6 +326,14 @@ void WaterRasterReflections::update(Node3D *p_node, const Ref<ShaderMaterial> &p
 	_update_lamps(p_node, cam, p_material);
 }
 
+bool WaterRasterReflections::has_lamps(Node *p_node) {
+	if (!p_node->is_inside_tree()) {
+		return false;
+	}
+	_shared_lights_refresh(p_node);
+	return !shared_lights.local.is_empty();
+}
+
 // The omni and spot lights whose light reaches nearest the camera (at most four, looked up again about twice a
 // second), for the clear water's lamp beams and bed (water_lamp_beams, water_lamp_bed). Their values every frame,
 // so a moving torch or a swinging spot follows at once.

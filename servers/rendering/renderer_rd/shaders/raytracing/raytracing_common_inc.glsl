@@ -62,6 +62,10 @@ rt_launch_band;
 #define RT_PASS_GRID_REACH 10u
 #define RT_PASS_GRID_BOUNCE 11u
 #define RT_PASS_GRID_CELLS 12u
+// The caustics' photons by need in their own variant (RT_CAUSTICS_VARIANT): the probes, a small launch whose threads all send
+// one, after the launch of a thread a pixel that sends the wet tiles' photons. orca_phase is 3 there: a launch narrower than
+// the frame, as ORCA's sparse pass, without its choice of pixels.
+#define RT_PASS_CAUSTICS_PROBES 13u
 // Whether this launch is the trace, known at compile time: the reuse passes run only in their own variant
 // (RT_FLAG_IR_PASSES), so rt_launch_band.pass is read only there, to pick the pass.
 #define RT_IN_TRACE ((RT_FLAGS & RT_FLAG_IR_PASSES) == 0u)
@@ -91,7 +95,8 @@ uvec2 rt_launch_pixel() {
 	return id * 4u + uvec2(slot & 3u, slot >> 2u);
 }
 #define RT_LAUNCH_ID uvec3(rt_launch_pixel(), gl_LaunchIDEXT.z)
-#define RT_LAUNCH_SIZE uvec3(rt_launch_band.orca_phase == 1u ? (rt_launch_band.orca_width_seed & 0xffffu) : gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
+// (orca_phase & 1): the sparse pass, and the probes' launch below (3).
+#define RT_LAUNCH_SIZE uvec3((rt_launch_band.orca_phase & 1u) != 0u ? (rt_launch_band.orca_width_seed & 0xffffu) : gl_LaunchSizeEXT.x, rt_launch_band.height, gl_LaunchSizeEXT.z)
 // The grid of the reservoirs that outlive the frame (RTLaunchBand.reuse_grid): a pixel's index is y * width + x, and
 // a slot holds width * height pixels, whatever this frame's render size.
 uvec2 rt_reuse_grid() {
@@ -322,10 +327,15 @@ vec3 rt_wf_load3(uint p_field, uint p_local) {
 // bounce in an extend and a resume pass around the material shade kernels). One comparison: the mode plus one has bit 1
 // set for modes 1 and 2 only, times the path core bit.
 #define RT_PATH_BOUNCE_VARIANT (((((RT_FLAGS >> 26u) + 1u) & 2u) * ((RT_FLAGS >> 25u) & 1u)) != 0u)
-// Sample mode 3: the transparents' light grid (RT_PASS_GRID_*), with any path core or none.
-#define RT_LIGHT_GRID_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (3u << 26)))
+// Sample mode 3: the transparents' light grid (RT_PASS_GRID_*), with any path core or none. With the depth composite's
+// bit, which only a camera segment reads: the caustics' photons (rendering/pathtracing/caustics_own_pass).
+#define RT_LIGHT_GRID_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26) | RT_FLAG_DEPTH_COMPOSITE_ENABLED)) == (RT_FLAG_PATH_CORE | (3u << 26)))
+#define RT_CAUSTICS_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26) | RT_FLAG_DEPTH_COMPOSITE_ENABLED)) == (RT_FLAG_PATH_CORE | (3u << 26) | RT_FLAG_DEPTH_COMPOSITE_ENABLED))
 #define RT_PATH_WAVEFRONT_VARIANT ((RT_FLAGS & (RT_FLAG_PATH_CORE | (3u << 26))) == (RT_FLAG_PATH_CORE | (2u << 26)))
 #define RT_FLAG_SCENE_NO_VOLUME (1u << 21) // No gas volume published lately: rt_volume_enabled() folds to false.
+// No simulated gas lately, only dense boxes of mist: rt_volume_is_dense() folds to true. RT_FLAG_IR_ENHANCED's bit without
+// indirect light reuse, which alone reads that one (all bits are taken).
+#define RT_SCENE_NO_SIMULATED_GAS ((RT_FLAGS & (RT_FLAG_INDIRECT_REUSE_ENABLED | RT_FLAG_IR_ENHANCED)) == RT_FLAG_IR_ENHANCED)
 // No material bounds a medium (or refraction is off): a path never travels in water, and caustics find nothing to refract
 // into. The medium segments, their light and rt_caustics_enabled() fold away.
 #define RT_FLAG_SCENE_NO_MEDIA (1u << 22)
@@ -537,8 +547,11 @@ float rt_thin_shadow_share() {
 // The share a ray carries to its any-hits and shadow callables, for rt_shadow_transmittance_goes_on(): 0 for a ray that
 // does not filter. In 16 bits, which is what a callable has room for, so that a traced ray and its inline query compare
 // against one value.
+uint rt_thin_shadow_code(float p_share) {
+	return clamp(uint(p_share * 65535.0 + 0.5), 1u, 65535u);
+}
 uint rt_thin_shadow_share_code(bool p_filters) {
-	return p_filters ? clamp(uint(rt_thin_shadow_share() * 65535.0 + 0.5), 1u, 65535u) : 0u;
+	return p_filters ? rt_thin_shadow_code(rt_thin_shadow_share()) : 0u;
 }
 float rt_thin_shadow_share_decode(uint p_code) {
 	return float(p_code) * (1.0 / 65535.0);

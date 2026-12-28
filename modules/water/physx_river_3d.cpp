@@ -150,6 +150,8 @@ uniform float ripple_detail : hint_range(0.0, 2.0) = 1.0;
 uniform float caustics_strength : hint_range(0.0, 2.0) = 1.0;
 // The surface fades out over this much water depth (m) at the waterline.
 uniform float edge_softness : hint_range(0.0, 0.5, 0.005) = 0.06;
+// Path tracing: work the shoreline out at every any-hit, also mid-channel, to time or check the early out against.
+uniform bool rt_full_anyhit = false;
 // A living waterline: the edge laps in and out by up to this much water depth
 // (m) -- small wavelets and the current's swirls arriving at the bank, so on a
 // gentle bank the line wanders by decimetres and is never straight -- with a
@@ -429,6 +431,62 @@ void fragment() {
 		discard;
 	}
 #endif
+#if defined(RT)
+	// The path tracer's any-hit pass: only the coverage (the lapping waterline, the bank's fade, the cross-fade) and
+	// the light let through to shadow rays, as PhysXWaterSurface3D's (NVIDIA's best practice: minimal any-hit
+	// shaders). The ripples, foam structure and live waves stay with the closest hit; the shadow's foam is the mesh's.
+	if (IN_ANY_HIT) {
+		vec2 ah_cuv;
+		float ah_live = live_weight(v_world.xz, ah_cuv);
+		vec4 ah_live_flow = ah_live > 0.0 ? textureLod(live_flow_tex, ah_cuv, 0.0) : vec4(0.0);
+		float ah_depth = v_info.r * 4.0 - 1.0;
+		float ah_bank = 1.0;
+		// The lap, its breathing and the bank's relief lower the depth by at most 1.5 edge_lap_height + edge_relief, and
+		// the relief the bank's fade by 0.45. Deeper and further in than that, the water covers the hit (alpha over the
+		// threshold) and its film is whole whatever the noise says, so it isn't worked out: the open channel, which nearly
+		// every ray from under the surface meets. The same result to the bit.
+		if (rt_full_anyhit || ah_depth < max(max(edge_softness, 1e-3), 0.12) + 1.5 * edge_lap_height + edge_relief || v_info.b * 1.6 - 0.9 < 0.36) {
+			vec2 o_a;
+			vec2 o_b;
+			float w = flow_phases(v_world.xz, ah_live > 0.0 ? mix(v_flow, ah_live_flow.rg, ah_live) : v_flow, o_a, o_b);
+			if (live_advected && ah_live > 0.0) {
+				vec4 d = textureLod(live_offset_tex, ah_cuv, 0.0) * ah_live;
+				o_a += d.xy;
+				o_b += d.zw;
+			}
+			vec2 ah_ea = (v_world.xz - o_a) * edge_lap_scale;
+			vec2 ah_eb = (v_world.xz - o_b) * edge_lap_scale + vec2(3.7, 9.1);
+			float ah_lap = (0.6 * r_noise(ah_ea) + 0.4 * r_noise(ah_ea * 2.9 + 4.0)) * w + (0.6 * r_noise(ah_eb) + 0.4 * r_noise(ah_eb * 2.9 + 4.0)) * (1.0 - w);
+			float ah_breathe = 0.5 + 0.5 * sin(water_time * 1.3 + r_noise(v_world.xz * 0.15) * 6.28318);
+			ah_depth += edge_lap_height * ((ah_lap - 0.5) * 2.0 + (ah_breathe - 0.5));
+			vec2 ah_rq = v_world.xz * 0.35;
+			float ah_relief = 0.5 * r_noise(ah_rq) + 0.3 * r_noise(ah_rq * 3.1 + 17.0) + 0.2 * r_noise(ah_rq * 8.3 - 5.0);
+			ah_depth += edge_relief * (ah_relief - 0.5) * 2.0;
+			ah_bank = smoothstep(0.0, 0.7, v_info.b * 1.6 - 0.45 + (ah_relief - 0.5) * 0.9);
+		}
+		vec2 ah_sc = vec2(wash_load, 0.0);
+		if (sediment_on) {
+			float sx = (v_s - sediment_range.x) / max(sediment_range.y, 1e-3);
+			float half_extent = max(texture(sediment_tex, vec2(sx, 0.5)).b, 1e-3);
+			float lane = clamp((v_n + half_extent) / (2.0 * half_extent), 0.0, 1.0) * float(sediment_lanes - 1);
+			ah_sc += texture(sediment_tex, vec2(sx, (lane + 0.5) / float(max(sediment_lanes, 1)))).rg;
+		}
+		vec3 ah_sed_abs = dissolved_absorption + sediment_absorption_of(ah_sc);
+		vec3 ah_sed_sca = sediment_scattering_of(ah_sc);
+		float ah_foam = clamp(max(v_info.g, ah_live_flow.b * ah_live), 0.0, 0.85);
+		ALBEDO = mix(vec3(1.0), foam_color.rgb * sediment_foam_tint(ah_sed_abs), ah_foam);
+		SPECULAR = 0.5;
+		METALLIC = 0.0;
+		TRANSMISSION = 1.0 - ah_foam;
+		IOR = 1.333;
+		float ah_film = smoothstep(0.0, 0.12, ah_depth);
+		ABSORPTION = (pathtraced_absorption + ah_sed_abs) * ah_film;
+		SCATTERING = water_medium_scattering(pathtraced_scattering, ah_sed_sca, pathtraced_scattering_anisotropy) * ah_film;
+		SCATTERING_ANISOTROPY = water_medium_g(pathtraced_scattering, ah_sed_sca, pathtraced_scattering_anisotropy);
+		ALPHA = faded ? 0.0 : smoothstep(0.0, max(edge_softness, 1e-3), ah_depth) * ah_bank;
+		ALPHA_SCISSOR_THRESHOLD = 0.5;
+	} else {
+#endif
 	vec2 flow = v_flow;
 	float live_foam = 0.0;
 	vec2 live_slope = vec2(0.0);
@@ -464,44 +522,6 @@ void fragment() {
 		o_a += d.xy;
 		o_b += d.zw;
 	}
-#if defined(RT)
-	// The path tracer's any-hit pass: only the coverage (the lapping waterline, the bank's fade, the cross-fade) and
-	// the light let through to shadow rays, as PhysXWaterSurface3D's (NVIDIA's best practice: minimal any-hit
-	// shaders). The ripples, foam structure and live waves stay with the closest hit; the shadow's foam is the mesh's.
-	if (IN_ANY_HIT) {
-		float ah_depth = v_info.r * 4.0 - 1.0;
-		vec2 ah_ea = (v_world.xz - o_a) * edge_lap_scale;
-		vec2 ah_eb = (v_world.xz - o_b) * edge_lap_scale + vec2(3.7, 9.1);
-		float ah_lap = (0.6 * r_noise(ah_ea) + 0.4 * r_noise(ah_ea * 2.9 + 4.0)) * w + (0.6 * r_noise(ah_eb) + 0.4 * r_noise(ah_eb * 2.9 + 4.0)) * (1.0 - w);
-		float ah_breathe = 0.5 + 0.5 * sin(water_time * 1.3 + r_noise(v_world.xz * 0.15) * 6.28318);
-		ah_depth += edge_lap_height * ((ah_lap - 0.5) * 2.0 + (ah_breathe - 0.5));
-		vec2 ah_rq = v_world.xz * 0.35;
-		float ah_relief = 0.5 * r_noise(ah_rq) + 0.3 * r_noise(ah_rq * 3.1 + 17.0) + 0.2 * r_noise(ah_rq * 8.3 - 5.0);
-		ah_depth += edge_relief * (ah_relief - 0.5) * 2.0;
-		float ah_bank = smoothstep(0.0, 0.7, v_info.b * 1.6 - 0.45 + (ah_relief - 0.5) * 0.9);
-		vec2 ah_sc = vec2(wash_load, 0.0);
-		if (sediment_on) {
-			float sx = (v_s - sediment_range.x) / max(sediment_range.y, 1e-3);
-			float half_extent = max(texture(sediment_tex, vec2(sx, 0.5)).b, 1e-3);
-			float lane = clamp((v_n + half_extent) / (2.0 * half_extent), 0.0, 1.0) * float(sediment_lanes - 1);
-			ah_sc += texture(sediment_tex, vec2(sx, (lane + 0.5) / float(max(sediment_lanes, 1)))).rg;
-		}
-		vec3 ah_sed_abs = dissolved_absorption + sediment_absorption_of(ah_sc);
-		vec3 ah_sed_sca = sediment_scattering_of(ah_sc);
-		float ah_foam = clamp(max(v_info.g, live_foam), 0.0, 0.85);
-		ALBEDO = mix(vec3(1.0), foam_color.rgb * sediment_foam_tint(ah_sed_abs), ah_foam);
-		SPECULAR = 0.5;
-		METALLIC = 0.0;
-		TRANSMISSION = 1.0 - ah_foam;
-		IOR = 1.333;
-		float ah_film = smoothstep(0.0, 0.12, ah_depth);
-		ABSORPTION = (pathtraced_absorption + ah_sed_abs) * ah_film;
-		SCATTERING = water_medium_scattering(pathtraced_scattering, ah_sed_sca, pathtraced_scattering_anisotropy) * ah_film;
-		SCATTERING_ANISOTROPY = water_medium_g(pathtraced_scattering, ah_sed_sca, pathtraced_scattering_anisotropy);
-		ALPHA = faded ? 0.0 : smoothstep(0.0, max(edge_softness, 1e-3), ah_depth) * ah_bank;
-		ALPHA_SCISSOR_THRESHOLD = 0.5;
-	} else {
-#endif
 	// The pixel's footprint on the water (m). The path tracer's is its ray cone's: drawing every octave there left the
 	// ripples finer than a pixel to the samples, a speckle of sky and bank glints over distant water that raster
 	// filters into the roughness (Toksvig; the hidden slope variance below).

@@ -1,7 +1,7 @@
 extends Node3D
 # The weather sky held still (the weather stopped once its maps are baked): the same views from launch to launch, so two
 # launches (BERLENGA_SKY_TABLE=0 and 1) can be compared (docs/ideas/mobile-sky-table.md). The project turns the sky's
-# compute passes off, as a phone has none, or a desktop would not use the table.
+# compute passes off, as a phone has none, so that the launch without the table draws as a phone would.
 # --out=DIR where the stills go, --nosun leaves WeatherMap3D.sun_light empty, --alone draws the sky without a WeatherMap3D
 var env := Environment.new()
 var weather: Node

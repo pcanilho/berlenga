@@ -641,6 +641,41 @@ static void _region_gate_code(String &r_code) {
 	r_code = r_code.replace(size, size + "!REGION_REACH1 || ");
 }
 
+// Diagnostic (rendering/terrain/virtual_texture/raster_leave_out_test): parts of the page shader left out of its code, so the
+// time they take is the difference between two frames. The first bits are the region gates' effects (region_gate_list), the
+// rest what no gate holds.
+enum {
+	LEAVE_OUT_STONES = RSE::SHADER_REGION_GATE_MAX, // the scree stones' parallax, normals and colour
+	LEAVE_OUT_LEDGES, // the relief's own normal and its ledges' shadow
+	LEAVE_OUT_GLITTER, // the sand's
+	LEAVE_OUT_HILLS, // the hills' far shadow and the sky they hide, and the light the ground sends back
+	LEAVE_OUT_GRAINS, // the ground detail's grains past their reach
+	LEAVE_OUT_MAX,
+};
+static void _leave_out(String &r_code, uint32_t p_parts) {
+	const struct {
+		int bit;
+		const char *test;
+		const char *never;
+	} parts[] = {
+		{ LEAVE_OUT_STONES, "if (tm_vt ? TM_STONES_READ && ", "if (tm_vt ? false && " },
+		{ LEAVE_OUT_LEDGES, "TM_PAGE_FACE", "" },
+		{ LEAVE_OUT_LEDGES, "if (!IN_RAY_TRACING && (tm_cl_p.w > 0.0", "if (false && (tm_cl_p.w > 0.0" },
+		{ LEAVE_OUT_GLITTER, "float sg = TM_FAR ? 0.0", "float sg = true ? 0.0" },
+		{ LEAVE_OUT_HILLS, "if (terrain_sun_horizon_size.z > 0.0 && (", "if (false && (" },
+		{ LEAVE_OUT_HILLS, "if (terrain_sky_rect.z > 0.0 && tm_sky_occlusion", "if (false && tm_sky_occlusion" },
+		{ LEAVE_OUT_GRAINS, "if (tm_gc_on) {", "if (false) {" },
+	};
+	for (const auto &p : parts) {
+		if (p_parts & (1u << p.bit)) {
+			if (!r_code.contains(p.test)) {
+				print_line(vformat("TerrainMaterial3D: this material has no part %d to leave out (\"%s\").", p.bit, p.test));
+			}
+			r_code = r_code.replace(p.test, p.never);
+		}
+	}
+}
+
 static void _region_gates_set(const Ref<Shader> &p_shader) {
 	for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
 		RS::get_singleton()->shader_set_region_gate(p_shader->get_rid(), i, String(region_gate_list[i]).split(","));
@@ -4445,7 +4480,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		vec3 rd_stone;
 		// Joints and beds on bare faces steeper than about 45 degrees (full past 57); gentler rock keeps the
 		// generator's own detail.
-		float rd_face = tm_vt ? 0.0 : clamp(w[0], 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.72, wn.y));
+		float rd_face = TM_VT_ANY || tm_vt ? 0.0 : clamp(w[0], 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.72, wn.y));
 		float rd_scree = clamp(w[1], 0.0, 1.0) * (1.0 - smoothstep(0.02, 0.25, tm_sand_all)) * (tm_vt ? tm_stones_apart : 1.0);
 		// Inside scree_blocks_distance real stones (RockField3D's scree) lie on the talus: the shader keeps only their
 		// bed of gravel and fines there, and its parallax blocks take over past it, over the last fifth.
@@ -4630,7 +4665,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	// The bare ground under the cover, for the stand's trails and rooting (below).
 	c += "\tvec3 tm_stand_bare = albedo;\n";
 	if (grass_tint_enabled) {
-		c += "\tvec3 tm_turf_less = albedo;\n\talbedo = mix(grass_ground(wp, albedo), albedo, tm_bare_g);\n"; // no turf on the bare patches (the blades skip them too)
+		c += "\tvec3 tm_turf_less = albedo;\n\tvec4 tm_grass = grass_ground_state(wp);\n\tif (tm_bare_g < 1.0) {\n\t\talbedo = mix(grass_ground_at(wp, albedo, tm_grass, max(length(tm_view_v) * tm_pix, tm_lod_fp)), albedo, tm_bare_g);\n\t}\n"; // no turf on the bare patches (the blades skip them too)
 		// Moraine till keeps its stones above the turf: the scree layer's tallest blocks stand out of the sward
 		// (a grassed moraine is soil and grass with boulders through it, not a meadow).
 		// Without a scree height map there are no blocks to pick out: the till keeps the stones' share as a tint.
@@ -4949,7 +4984,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	c += "\tfloat metallic = 0.0;\n\tfloat specular = 0.5 * tm_gc_spec;\n";
 	if (grass_tint_enabled) {
 		// The sward hides the soil's sheen (GrassField3D): without it the meadow past the blades reads pale grey.
-		c += "\tspecular = mix(grass_ground_specular(wp, specular), specular, tm_bare_g);\n";
+		c += "\tspecular = mix(grass_ground_specular_at(wp, specular, tm_grass), specular, tm_bare_g);\n";
 	}
 	if (far_blend_enabled) {
 		// Past far_start the cover map hides the sheen by its cover share, as the sward does near.
@@ -5290,7 +5325,7 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	if (grass_tint_enabled) {
 		// The ground under the sward sees the sky through the blades (GrassField3D grass_ground_ao(): every layer's leaf
 		// area, where the blades are drawn). Raster only, as the sky occlusion: the path tracer meets the blades.
-		c += "#if !defined(RT)\n\tfloat sward_ao = mix(grass_ground_ao(wp), 1.0, tm_bare_g);\n\tAO *= sward_ao;\n";
+		c += "#if !defined(RT)\n\tfloat sward_ao = mix(grass_ground_ao_at(wp, tm_grass.x), 1.0, tm_bare_g);\n\tAO *= sward_ao;\n";
 		c += sky_occlusion_enabled ? "\tGROUND_BOUNCE.rgb *= sward_ao;\n#endif\n" : "#endif\n";
 	}
 	// Sand glitter on dry, open sand (not under grain cover, rain or snow). Under the path tracer the base specular
@@ -5382,6 +5417,8 @@ TM_SC_TINT	sn = normalize(wn + dn);
 	if (!bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/side_pages", true))) {
 		c = c.replace("mod(terrain_vt_params2.w, 2.0) > 0.5", "false");
 	}
+	const uint32_t leave_out = p_kind == GROUND_SHADER_PAGE ? uint32_t(int(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/raster_leave_out_test", 0))) : 0;
+	_leave_out(c, leave_out);
 	// rendering/terrain/virtual_texture/debug_view. Reasons: ground read from the pages green (side pages teal); kept
 	// per pixel, red a face past max_slope, magenta cliff or bank relief, yellow the rest (a page not baked, scree in
 	// parallax, moraine stones, opened ground). Slope: the faces past max_slope by band, red to 60 degrees, blue to
@@ -5484,6 +5521,11 @@ TM_SC_TINT	sn = normalize(wn + dn);
 		c = c.replace(ask, "").replace(guard, "\tif (true) {\n");
 	}
 	_region_gate_code(c);
+	for (int i = 0; i < RSE::SHADER_REGION_GATE_MAX; i++) {
+		if (leave_out & (1u << i)) {
+			c = c.replace("REGION_REACH" + itos(i), "false");
+		}
+	}
 	const bool patch_pages = bool(ProjectSettings::get_singleton()->get_setting("rendering/terrain/virtual_texture/patch_pages", true));
 	c = c.replace("TM_VT_GATE", !ground_deform_enabled || always_pages ? "" : (patch_pages ? "&& !(ground_deform_patch && tm_patch_touched(wp.xz))" : "&& !ground_deform_patch"));
 	// The branch vertex() takes at a hit on the ground round a character: its place alone, no normal, tangent or CUSTOM.
@@ -6486,11 +6528,13 @@ RID TerrainMaterial3D::get_page_material(bool p_flat) {
 		return flat_material->get_rid();
 	}
 	const bool always = _always_pages();
-	if (page_material.is_valid() && always != page_shader_always) {
+	const int leave_out = GLOBAL_GET_CACHED(int, "rendering/terrain/virtual_texture/raster_leave_out_test");
+	if (page_material.is_valid() && (always != page_shader_always || leave_out != page_shader_leave_out)) {
 		page_shader->set_code(_generate_shader_code(GROUND_SHADER_PAGE)); // the setting changed
 		_region_gates_set(page_shader);
 	}
 	page_shader_always = always;
+	page_shader_leave_out = leave_out;
 	if (page_material.is_null()) {
 		page_shader.instantiate();
 		page_shader->set_code(_generate_shader_code(GROUND_SHADER_PAGE));

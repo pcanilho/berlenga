@@ -567,6 +567,12 @@ float msdf_median(float r, float g, float b) {
 }
 
 void main() {
+#ifdef SHADER_SALT
+	// Never true. BERLENGA_SHADER_SALT makes every pipeline new to the driver's cache this way.
+	if (gl_FragCoord.x < -SHADER_SALT) {
+		discard;
+	}
+#endif
 	vec4 color = color_interp;
 	vec2 uv = uv_vertex_interp.xy;
 	vec2 vertex = uv_vertex_interp.zw;
