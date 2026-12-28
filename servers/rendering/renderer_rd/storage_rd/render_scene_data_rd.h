@@ -86,6 +86,11 @@ public:
 	// SHADOW_TEXEL (docs/ideas/grass-shadow-lod.md): the world size of one texel of the directional cascade this shadow
 	// pass draws (2 / (projection x scale * drawn width)); 0 outside directional shadow passes.
 	float shadow_texel = 0.0;
+	// Shadow passes: added to a fragment's pixel, it counts the light's texels from the world's origin for a cascade and
+	// from the map's corner for a lamp. A pattern per pixel (a range fade's) keyed on it stays where it is when a caster
+	// goes between the atlas and a kept layer, and when a cascade moves with the camera. 0 in other passes.
+	Point2i dither_origin;
+	void set_dither_origin(const Projection &p_projection, const Transform3D &p_transform, const Rect2i &p_rect);
 	// render_mode thin_shadow_caster (docs/ideas/grass-shadow-lod.md): how far towards the light (m) a directional shadow
 	// pass moves such casters: the receivers' depth and normal bias, which are as long as a short blade and take its
 	// shadow away; 0 in other passes.
@@ -279,6 +284,8 @@ private:
 		float dice_off_view_scale;
 		float thin_caster_push; // render_mode thin_shadow_caster (see above); 0 outside directional shadow passes
 		float dice_view_sides[4];
+		int32_t dither_origin[2]; // shadow passes: a pixel's place in the light's own texels (see dither_origin above)
+		int32_t pad_dither[2];
 	};
 
 	struct UBODATA {

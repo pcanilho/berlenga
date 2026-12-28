@@ -9155,6 +9155,7 @@ void RenderForwardClustered::_render_shadow_append(RID p_framebuffer, const Page
 	// cascade's own texel in every draw. 0 with the thinning off, so the blades are not widened for it.
 	const bool shadow_thinning = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning");
 	scene_data.shadow_texel = (shadow_thinning && p_projection.is_orthogonal() && viewport_size.x > 0 && p_projection.columns[0][0] != 0.0f) ? float(2.0 / (double(p_projection.columns[0][0]) * viewport_size.x)) : 0.0f;
+	scene_data.set_dither_origin(p_projection, p_transform, Rect2i(p_rect.position, viewport_size));
 	uint32_t uniform_buffer_index = _setup_environment(&render_data, true, screen_size, viewport_size, Color(), false, false, p_use_pancake);
 
 	_shadow_texel_lod(scene_data, p_projection, p_transform, p_use_dp, viewport_size.x, p_viewport_size.x, p_screen_mesh_lod_threshold);
@@ -9465,6 +9466,7 @@ void RenderForwardClustered::_render_shadow_append_views(const ShadowViewPending
 		RenderSceneDataRD drawn_data;
 		_shadow_view_scene_data(view, to_rect * view.projection, drawn_data);
 		drawn_data.shadow_texel = scene_data.shadow_texel; // Not from the merged projection: its scale is the region's.
+		drawn_data.set_dither_origin(view.projection, view.transform, view.rect); // Likewise.
 		drawn_data.scene_data_out = data.ptr() + SHADOW_VIEWS_HEADER + v * scene_size;
 		RenderDataRD drawn_render_data;
 		drawn_render_data.scene_data = &drawn_data;
@@ -9789,6 +9791,8 @@ void RenderForwardClustered::_render_shadow_append_lamps(const ShadowViewPending
 		const double cy = view.flip_y ? from_top : -from_top;
 		RenderSceneDataRD drawn_data;
 		_shadow_view_scene_data(view, _shadow_view_to_rect(sx, sy, cx, cy) * view.projection, drawn_data);
+		// A face with its own target already counts its pixels from its corner (SHADOW_VIEWS_ORIGINS).
+		drawn_data.set_dither_origin(view.projection, view.transform, view.own_target ? Rect2i(Point2i(), view.rect.size) : view.rect);
 		drawn_data.scene_data_out = data.ptr() + SHADOW_VIEWS_HEADER + v * scene_size;
 		if (v == 0) {
 			RenderDataRD drawn_render_data;

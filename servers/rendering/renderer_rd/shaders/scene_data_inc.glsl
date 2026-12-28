@@ -128,7 +128,16 @@ struct SceneData {
 	// render_mode thin_shadow_caster: how far (m) a directional shadow pass moves it towards the light; 0 in other passes.
 	float thin_caster_push;
 	vec4 dice_view_sides;
+	// Shadow passes: from a fragment's pixel to the light's own texels (dither_pixel()); 0 in other passes.
+	ivec2 dither_origin;
+	ivec2 pad_dither;
 };
+
+// The pixel a pattern per pixel goes by: the screen's, and in a shadow pass the light's own texel, which is the same in the
+// atlas and in a kept layer, and stays in place when a cascade moves with the camera.
+vec2 dither_pixel(vec2 p_frag_coord, ivec2 p_origin) {
+	return vec2((ivec2(p_frag_coord) + p_origin) & 0x3FFF);
+}
 
 // A bake camera (RenderingServer.scenario_bake_material) whose near plane lies behind it, as far as its far plane lies past
 // what it is to hold: surfaces in either margin are drawn only where that slab has none, the nearest to it first. The camera's

@@ -68,6 +68,23 @@ Projection RenderSceneDataRD::get_view_projection(uint32_t p_view) const {
 	return correction * view_projection[p_view];
 }
 
+void RenderSceneDataRD::set_dither_origin(const Projection &p_projection, const Transform3D &p_transform, const Rect2i &p_rect) {
+	constexpr int64_t WRAP = 0x4000; // dither_pixel()'s, in scene_data_inc.glsl
+	Vector2i origin = -p_rect.position;
+	if (p_projection.is_orthogonal() && p_rect.has_area()) {
+		for (int axis = 0; axis < 2; axis++) {
+			// Pixels grow with x, and with y the way the projection is turned for its target (get_view_projection()).
+			const double turn = axis == 1 && flip_y ? -1.0 : 1.0;
+			const double half = double(p_rect.size[axis]) * 0.5;
+			const Vector3 along = p_transform.basis.get_column(axis).normalized();
+			const double at = double(along.x) * p_transform.origin.x + double(along.y) * p_transform.origin.y + double(along.z) * p_transform.origin.z;
+			const double texels = turn * (at * double(p_projection.columns[axis][axis]) - double(p_projection.columns[3][axis])) * half - half;
+			origin[axis] += int32_t(Math::posmod(int64_t(Math::round(texels)), WRAP));
+		}
+	}
+	dither_origin = Point2i(Math::posmod(int64_t(origin.x), WRAP), Math::posmod(int64_t(origin.y), WRAP));
+}
+
 RID RenderSceneDataRD::create_uniform_buffer() {
 	return RD::get_singleton()->uniform_buffer_create(sizeof(UBODATA));
 }
@@ -159,6 +176,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.dice_spacing_per_metre = dice_spacing_per_metre;
 	ubo.dice_spacing = dice_spacing;
 	memcpy(ubo.dice_fade, dice_fade, sizeof(ubo.dice_fade));
+	ubo.dither_origin[0] = dither_origin.x;
+	ubo.dither_origin[1] = dither_origin.y;
 	memcpy(ubo.dice_view_sides, dice_off_view, sizeof(ubo.dice_view_sides));
 	ubo.dice_off_view_scale = dice_off_view[4];
 	ubo.thin_caster_push = shadow_pass ? thin_caster_push : 0.0f;

@@ -2651,6 +2651,7 @@ void RenderForwardMobile::_render_shadow_append(RID p_framebuffer, const PagedAr
 	// the cascade's own texel in every draw. 0 with the thinning off, so the blades are not widened for it.
 	const bool shadow_thinning = GLOBAL_GET_CACHED(bool, "rendering/gpu_driven/shadow_thinning");
 	scene_data.shadow_texel = (shadow_thinning && p_projection.is_orthogonal() && viewport_size.x > 0 && p_projection.columns[0][0] != 0.0f) ? float(2.0 / (double(p_projection.columns[0][0]) * viewport_size.x)) : 0.0f;
+	scene_data.set_dither_origin(p_projection, p_transform, Rect2i(p_rect.position, viewport_size));
 	_setup_environment(&render_data, true, screen_size, viewport_size, Color(), false, p_use_pancake);
 	const uint32_t uniform_index = scene_state.shadow_uniform_count++;
 

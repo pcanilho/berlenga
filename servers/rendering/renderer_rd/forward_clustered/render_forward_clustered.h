@@ -435,13 +435,14 @@ protected:
 	// When changing any of these enums, remember to change the corresponding enums in the shader files as well.
 	enum {
 		// Single-pass cascades: the instance's cascade (bits 0-1); a culled MultiMesh's records' cascades in its list
-		// (bit 16, which only particles use for their trail).
+		// (bit 2, MULTIMESH_INDIRECT's: those are never culled, so they have no list. Not a trail bit: an animated
+		// MultiMesh holds its bones' count there).
 		INSTANCE_DATA_FLAGS_SHADOW_VIEW_SHIFT = 0,
-		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 16,
+		INSTANCE_DATA_FLAG_SHADOW_VIEW_FROM_CULL = 1 << 2,
 		// A lone mesh's cluster draws carry their first triangle as their first instance (INSTANCE_FLAGS_CLUSTER_TRIANGLE_BASE).
 		INSTANCE_DATA_FLAG_CLUSTER_TRIANGLE_BASE = 1 << 17,
 		// A raster dice mesh's draw (DISPLACEMENT_SPACING from the scene's dice spacing). Never on particles, whose
-		// trail bits these share (as SHADOW_VIEW_FROM_CULL).
+		// trail bits these share.
 		INSTANCE_DATA_FLAG_DICED = 1 << 18, // 17: CLUSTER_TRIANGLE_BASE (PR 564)
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,

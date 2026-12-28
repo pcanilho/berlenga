@@ -356,6 +356,19 @@ ones. The draws are the same over two frames. A single far cascade still alterna
 `docs/bench/shadow_cache --cached=0`, objects drawn a frame: mean 2,300 before and 2,299 after, 95th percentile 4,374 and
 3,353. Pictures before and after: 75 to 94 dB uncached.
 
+## A cross-fade's dots, and crowds in one pass (28 Dec 2026)
+
+- A range fade keeps each pixel by interleaved gradient noise (Jimenez 2014) of its place on the target. A moving caster is
+  drawn at its cascade's place in the atlas and a kept one in the layer's own texture, so the dots jumped when a caster came
+  to rest: 117 pixels at 640x360 in a crowd half way to its cards on Mobile, 108 on Forward+, none now. Shadow passes now count the light's
+  texels from the world's origin (`RenderSceneDataRD::set_dither_origin()`, `dither_pixel()`), lamps those of their own map.
+- A cascade's number for a culled MultiMesh (`SHADOW_VIEW_FROM_CULL`) shared bit 16 with an animated MultiMesh's bone count.
+  With an odd count, or one job for several cascades, single-pass cascades read the wrong cascade or bones, and a moving crowd lost
+  most of its shadow until it stood still. The mark is now bit 2, that of indirect MultiMeshes, which are never culled.
+- Left as it is: a kept layer picks each record's form from an eye up to 2 m behind the camera (`SHADOW_RECORD_EYE_STEP`),
+  and its level of detail by the cascade's texel alone, so a few shadows can still change form once.
+- `docs/bench/crowds/states.tscn`: `shadow_moving`, `shadow_kept`.
+
 ## What else reshapes a kept caster (23 Dec 2026)
 
 A kept page redraws when a caster's version changes, and the version counted transforms and meshes only. These left the
