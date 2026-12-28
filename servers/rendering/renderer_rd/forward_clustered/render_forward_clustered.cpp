@@ -1152,6 +1152,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
 				RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
 				const uint64_t stall_t0 = _pipeline_stall_log() ? OS::get_singleton()->get_ticks_usec() : 0;
+				uint64_t stall_asked_usec = 0;
+				uint64_t stall_begun_usec = 0;
+				if (_pipeline_stall_log()) {
+					shader->pipeline_hash_map.get_compilation_times(pipeline_hash, stall_asked_usec, stall_begun_usec);
+				}
 				const bool stall_submitted = _pipeline_stall_log() && shader->pipeline_hash_map.was_compilation_submitted(pipeline_hash);
 				pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader || _ubershaders_skipped(), pipeline_source);
 				if (_pipeline_stall_log() && pipeline_key.ubershader) {
@@ -1168,8 +1173,8 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 							precompile_fb = _get_color_framebuffer_format_for_pipeline(_render_buffers_get_preferred_color_format(), _render_buffers_can_be_storage(), RD::TextureSamples(global_pipeline_data_required.texture_samples), f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR, f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS, (f & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW) ? 2 : 1);
 							fb_samples = int(RD::get_singleton()->framebuffer_format_get_texture_samples(pipeline_key.framebuffer_format_id, 0));
 						}
-						const double asked_before = stall_submitted ? (stall_t0 - shader->pipeline_hash_map.get_compilation_asked_usec(pipeline_hash)) / 1000000.0 : 0.0;
-						print_line(vformat("PIPELINE_STALL %.1f ms (asked for %.2f s before) version %d color_pass_flags %d framebuffer_format %d (precompile %d, samples %d) pass_mode %d screen_readers_only %d peel_front %d front_face %d primitive %d vertex_format %d color_split %d own_depth %d precompiled %d shader '%s' (%d chars) '%s'", stall_usec / 1000.0, asked_before, int(pipeline_key.version), int(pipeline_key.color_pass_flags), int64_t(pipeline_key.framebuffer_format_id), int64_t(precompile_fb), fb_samples, int(p_pass_mode), int(p_params->screen_readers_only), int(peel_front_pass), int(pipeline_key.front_face), int(pipeline_key.primitive_type), int64_t(pipeline_key.vertex_format_id), int(pipeline_key.color_split), int(pipeline_key.own_depth), int(stall_submitted), shader->path.is_empty() ? String("<generated>") : shader->path, shader->code.length(), shader->code.substr(0, 120).replace("\n", " ").replace("\t", " ")));
+						const String asked = !stall_submitted ? String("not asked for before") : vformat("asked for %.2f s before, %s", (stall_t0 - stall_asked_usec) / 1000000.0, stall_begun_usec == 0 ? String("still queued") : vformat("begun %.2f s before", (stall_t0 - stall_begun_usec) / 1000000.0));
+						print_line(vformat("PIPELINE_STALL %.1f ms (%s) version %d color_pass_flags %d framebuffer_format %d (precompile %d, samples %d) pass_mode %d screen_readers_only %d peel_front %d front_face %d primitive %d vertex_format %d color_split %d own_depth %d precompiled %d shader '%s' (%d chars) '%s'", stall_usec / 1000.0, asked, int(pipeline_key.version), int(pipeline_key.color_pass_flags), int64_t(pipeline_key.framebuffer_format_id), int64_t(precompile_fb), fb_samples, int(p_pass_mode), int(p_params->screen_readers_only), int(peel_front_pass), int(pipeline_key.front_face), int(pipeline_key.primitive_type), int64_t(pipeline_key.vertex_format_id), int(pipeline_key.color_split), int(pipeline_key.own_depth), int(stall_submitted), shader->path.is_empty() ? String("<generated>") : shader->path, shader->code.length(), shader->code.substr(0, 120).replace("\n", " ").replace("\t", " ")));
 					}
 				}
 
