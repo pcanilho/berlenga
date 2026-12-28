@@ -72,10 +72,10 @@
 #include "editor/editor_string_names.h"
 #include "editor/editor_undo_redo_manager.h"
 #include "editor/export/dedicated_server_export_plugin.h"
-#include "editor/export/geometry_pages_export_plugin.h"
 #include "editor/export/editor_export.h"
 #include "editor/export/export_template_manager.h"
 #include "editor/export/gdextension_export_plugin.h"
+#include "editor/export/geometry_pages_export_plugin.h"
 #include "editor/export/project_export.h"
 #include "editor/export/project_zip_packer.h"
 #include "editor/export/register_exporters.h"
@@ -184,16 +184,14 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
 
+#include "editor/shader/shader_baker/shader_baker_export_plugin_platform_metal.h"
+
 #ifdef VULKAN_ENABLED
 #include "editor/shader/shader_baker/shader_baker_export_plugin_platform_vulkan.h"
 #endif
 
 #ifdef D3D12_ENABLED
 #include "editor/shader/shader_baker/shader_baker_export_plugin_platform_d3d12.h"
-#endif
-
-#ifdef METAL_ENABLED
-#include "editor/shader/shader_baker/shader_baker_export_plugin_platform_metal.h"
 #endif
 
 #ifndef PHYSICS_2D_DISABLED
@@ -9578,7 +9576,7 @@ EditorNode::EditorNode() {
 	shader_baker_export_plugin->add_platform(shader_baker_export_plugin_platform_d3d12);
 #endif
 
-#ifdef METAL_ENABLED
+#ifdef METAL_BAKER_ENABLED
 	Ref<ShaderBakerExportPluginPlatformMetal> shader_baker_export_plugin_platform_metal;
 	shader_baker_export_plugin_platform_metal.instantiate();
 	shader_baker_export_plugin->add_platform(shader_baker_export_plugin_platform_metal);

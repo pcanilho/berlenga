@@ -199,6 +199,9 @@ private:
 public:
 	static constexpr uint32_t FORMAT_VERSION = 2;
 
+	/// Whether Apple's Metal compiler is here to bake a `.metallib`. Without it, shaders are baked as Metal source.
+	static bool is_toolchain_available();
+
 	void set_export_mode(bool p_export_mode) { export_mode = p_export_mode; }
 	void set_device_profile(const MetalDeviceProfile *p_device_profile) { device_profile = p_device_profile; }
 

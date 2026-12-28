@@ -34,17 +34,32 @@
 #include "core/io/marshalls.h"
 #include "core/os/os.h"
 #include "core/templates/fixed_vector.h"
+#include "drivers/metal/metal_enums.h"
 #include "drivers/metal/metal_utils.h"
 
 #include <thirdparty/spirv-reflect/spirv_reflect.h>
 
-#include <Metal/Metal.hpp>
 #include <spirv.hpp>
 #include <spirv_msl.hpp>
 #include <spirv_parser.hpp>
 
+bool RenderingShaderContainerMetal::is_toolchain_available() {
+#ifdef MACOS_ENABLED
+	// Xcode installs Metal's compiler apart since version 26, and xcrun finds a stub without it: run it.
+	static const bool available = []() {
+		String output;
+		int exit_code = -1;
+		const Error err = OS::get_singleton()->execute("/usr/bin/xcrun", { "metal", "--version" }, &output, &exit_code, true);
+		return err == OK && exit_code == 0;
+	}();
+	return available;
+#else
+	return false;
+#endif
+}
+
 void RenderingShaderContainerMetal::_initialize_toolchain_properties() {
-	if (compiler_props.is_valid()) {
+	if (compiler_props.is_valid() || !is_toolchain_available()) {
 		return;
 	}
 
@@ -223,8 +238,10 @@ Error RenderingShaderContainerMetal::compile_metal_source(const char *p_source, 
 	return OK;
 }
 
+#ifdef __APPLE__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunguarded-availability"
+#endif
 
 static spv::ExecutionModel SHADER_STAGE_REMAP[RDD::SHADER_STAGE_MAX] = {
 	spv::ExecutionModelVertex, // RDD::SHADER_STAGE_VERTEX
@@ -719,6 +736,7 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 		memcpy(binary_data.ptrw(), source.c_str(), stage_data.source_size);
 
 		if (export_mode) {
+			// Without the toolchain, the device's driver compiles the source.
 			if (compiler_props.is_valid()) {
 				// Try to compile the Metal source code.
 				::Vector<uint8_t> library_data;
@@ -730,8 +748,8 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 					binary_data.resize(stage_data.source_size + stage_data.library_size);
 					memcpy(binary_data.ptrw() + stage_data.source_size, library_data.ptr(), stage_data.library_size);
 				}
-			} else {
-				WARN_PRINT_ONCE("Metal shader baking limited to SPIR-V: Unable to determine toolchain properties to compile .metallib");
+			} else if (is_toolchain_available()) {
+				WARN_PRINT_ONCE("Metal shaders are baked as source: unable to determine toolchain properties to compile .metallib");
 			}
 		}
 
@@ -751,7 +769,9 @@ bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_
 	return true;
 }
 
+#ifdef __APPLE__
 #pragma clang diagnostic pop
+#endif
 
 uint32_t RenderingShaderContainerMetal::_to_bytes_reflection_extra_data(uint8_t *p_bytes) const {
 	if (p_bytes != nullptr) {

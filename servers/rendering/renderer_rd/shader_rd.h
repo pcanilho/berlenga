@@ -89,6 +89,7 @@ private:
 		Vector<bool> group_loaded_from_cache;
 
 		Vector<Vector<uint8_t>> variant_data;
+		Vector<uint8_t> variant_recompiled; // The cache had it, but not in a form this device can use.
 		Vector<RID> variants;
 
 		bool valid;
@@ -217,6 +218,8 @@ private:
 		String export_line;
 	};
 	static inline LocalVector<SettingDefine> setting_defines;
+	static inline String export_driver; // Empty: this launch's own.
+	static String _driver_define(const String &p_driver);
 	static String _setting_define_line(const SettingDefine &p_define, const Variant &p_value);
 	static String _for_export(const String &p_text);
 	String _build_group_sha256(int p_group, const String &p_general_defines) const;
@@ -334,7 +337,7 @@ public:
 	void set_checked_by_provider(bool p_enable) { checked_by_provider = p_enable; }
 	static int check_all_variants(const String &p_dump_dir = String());
 
-	static Vector<RD::ShaderStageSPIRVData> compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, bool p_raster_set_layouts = false);
+	static Vector<RD::ShaderStageSPIRVData> compile_stages(const Vector<String> &p_stage_sources, const Vector<uint64_t> &p_dynamic_buffers, bool p_raster_set_layouts = false, const RenderingShaderContainerFormat *p_target_format = nullptr);
 	static PackedByteArray save_shader_cache_bytes(const LocalVector<int> &p_variants, const Vector<Vector<uint8_t>> &p_variant_data);
 
 	// A line of general defines that follows a project setting: p_define gives the define for a value, or nothing. The
@@ -342,7 +345,7 @@ public:
 	// their own for some, and a project can override any.
 	static String setting_define(const String &p_setting, SettingDefineFunc p_define);
 	static Vector<String> get_define_settings();
-	static void set_export_settings(const HashMap<String, Variant> &p_values);
+	static void set_export_settings(const HashMap<String, Variant> &p_values, const String &p_driver);
 
 	// p_for_export: with the values given to set_export_settings(), as the exported project will ask for it.
 	Vector<String> version_build_variant_stage_sources(RID p_version, int p_variant, bool p_for_export = false);
