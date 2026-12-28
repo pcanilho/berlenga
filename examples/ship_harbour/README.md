@@ -25,6 +25,27 @@ Needs a Mac with Xcode and a free Apple account.
 
 An app signed with a free account runs for 7 days. `frame_times.csv` is in the Files app, under On My iPhone.
 
+For the app on TestFlight see [`ship_harbour_ios`](../ship_harbour_ios).
+
+## The benchmark
+
+Benchmark at the top left shows every stop once behind a curtain, so that all shaders are compiled, then starts a new
+harbour and sails one lap by itself. The 3D picture is 540 lines high on every phone, dynamic resolution is off and the
+frame rate runs up to the screen's own.
+
+The results are the average frame rate, that of the slowest hundredth of the frames, each stop's, and the biggest costs on
+the graphics chip where the phone reports them. Share results opens the phone's share sheet with
+`ship-harbour-results.txt`, a page of plain text.
+
+The costs are read for half a second at every stop. Reading them takes a little time itself, so those frames don't count
+towards the frame rates.
+
+From the command line, `-- --benchmark` runs it at once and quits, and `--results=PATH` keeps the text:
+
+    berlenga --path examples/ship_harbour -- --benchmark --results=results.txt
+
+Results compare only within one benchmark number (`Benchmark.VERSION`): raise it when the lap or a setting changes.
+
 ## The lap
 
 | Stop | Scene | Nodes to look at |
@@ -43,6 +64,7 @@ An app signed with a free account runs for 7 days. `frame_times.csv` is in the F
 
 ## How the scene is composed
 
+- **App** (`app/app.tscn`): checks the phone, loads Main behind a curtain, runs the benchmark. `main.tscn` runs by itself too.
 - **Main** (`main.tscn`): Harbour, Ship, Stops, Autopilot, Camera, UI. Nothing else is built by code.
 - **Harbour** (`harbour/harbour.tscn`): sun, sky, quays, the route (`Path3D`) and the sea. The sea is one
   `PhysXWaterSurface3D`. Things that float find it by its group.
