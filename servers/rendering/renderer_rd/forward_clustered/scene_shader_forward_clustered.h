@@ -306,6 +306,7 @@ public:
 			uint32_t color_split = COLOR_SPLIT_NONE;
 			uint32_t mesh_shading = 0; // 1: the variant with task and mesh stages (vertex_format_id INVALID_ID); 2: its page variant.
 			uint32_t own_depth = 0; // An opaque colour pass without a depth prepass before it: tests and writes depth itself.
+			uint32_t after_depth = 0; // Normals and roughness over a finished depth prepass: tests its depth for equality, writes none.
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_64(vertex_format_id);
@@ -321,7 +322,7 @@ public:
 				h = hash_murmur3_one_32(wireframe, h);
 				h = hash_murmur3_one_32(ubershader, h);
 				h = hash_murmur3_one_32(mesh_shading, h);
-				h = hash_murmur3_one_32(own_depth, h);
+				h = hash_murmur3_one_32(own_depth | (after_depth << 1), h);
 				h = hash_murmur3_one_32(color_split, h);
 				return hash_fmix32(h);
 			}

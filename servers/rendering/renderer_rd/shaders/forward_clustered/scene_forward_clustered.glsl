@@ -930,10 +930,10 @@ vec3 gas_glow(vec3 p_vertex, vec3 p_normal, uint p_directional_count, vec3 p_amb
 	return p_ambient;
 }
 
-// The prepass already cut this surface's pixels (sc_color_after_prepass()): colour passes only, and not where the
-// alpha also feeds alpha-to-coverage edges.
+// The prepass already cut this surface's pixels (sc_color_after_prepass()): colour passes, and normals drawn over a
+// finished depth. Not where the alpha also feeds alpha-to-coverage edges.
 bool prepass_cut_done() {
-#if defined(MODE_RENDER_DEPTH) || defined(ALPHA_ANTIALIASING_EDGE_USED)
+#if (defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_NORMAL_ROUGHNESS)) || defined(ALPHA_ANTIALIASING_EDGE_USED)
 	return false;
 #else
 	return sc_color_after_prepass();

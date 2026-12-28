@@ -4069,6 +4069,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/gpu_driven/shadow_compute_raster", true);
 	GLOBAL_DEF_RST("rendering/gpu_driven/prepass_compute_raster", false);
 	GLOBAL_DEF("rendering/gpu_driven/color_pass_skip_cutout", true);
+	GLOBAL_DEF("rendering/forward_clustered/normals_after_depth", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_lod_threshold_scale", PROPERTY_HINT_RANGE, "0,4,0.01"), 0.25);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::FLOAT, "rendering/gpu_driven/cluster_foliage_coverage_error", PROPERTY_HINT_RANGE, "0,256,0.5,suffix:px²"), 16.0);
 	GLOBAL_DEF("rendering/gpu_driven/instance_state", true);

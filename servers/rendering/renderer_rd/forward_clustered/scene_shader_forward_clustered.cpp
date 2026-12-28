@@ -969,6 +969,12 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 		}
 	}
 
+	if (p_pipeline_key.after_depth) {
+		// As the opaque colour pass: the depth is there already.
+		depth_stencil_state.depth_compare_operator = RD::COMPARE_OP_EQUAL;
+		depth_stencil_state.enable_depth_write = false;
+	}
+
 	if (p_pipeline_key.color_split == COLOR_SPLIT_PICK) {
 		// A depth-only version in the colour pass's framebuffer: after the prepass, no colour written.
 		blend_state = blend_state_color_opaque;
