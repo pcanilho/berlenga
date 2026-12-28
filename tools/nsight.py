@@ -289,7 +289,7 @@ def table(root):
 			value = {k: number(metric[c]) if 0 <= c < len(metric) else 0.0 for k, c in columns.items()}
 			# Of every stage, for each 32 pixels written: colour, or depth in a pass without colour.
 			pixels = max(number(metric[c]) if 0 <= c < len(metric) else 0.0 for c in written)
-			value["ran"] = "%.0f" % (number(metric[ran]) * 32 / pixels) if pixels >= 10000 and 0 <= ran < len(metric) else "-"
+			value["ran"] = "%.0f" % (number(metric[ran]) * 32 / pixels) if pixels >= 10000 and 0 <= ran < len(metric) and value["cs"] < value["vtg"] + value["ps"] else "-"
 			value["waits"] = {k: number(metric[c]) for k, c in reasons.items() if c < len(metric)}
 			passes.append((number(event[1]), event[0].strip(), value))
 		passes.sort(key=lambda p: -p[0])

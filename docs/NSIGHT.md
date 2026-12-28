@@ -70,7 +70,7 @@ only against stand-ins for `ngfx` and the editor, and its tables on the real exp
 | registers | Share of the register file in use, only in `units` and `draws` |
 | ray units | Share of the time the ray tracing cores are busy |
 | code in L2 | Share of the L2 cache's peak that goes to fetching shader code and constants |
-| instructions a pixel group | Instructions run for each 32 pixels written, the vertex work included. Pixels are colour writes, or depth writes in a pass without colour. "-" for fewer than 10,000 pixels |
+| instructions a pixel group | Instructions run for each 32 pixels written, the vertex work included. Pixels are colour writes, or depth writes in a pass without colour. Overdraw and helper threads count too, so it is more than one group runs: 98,000 in the raster ground pass, which starts 2.5 threads for each pixel it writes. Compare passes with it. "-" for compute and ray tracing, and below 10,000 pixels |
 
 A share in the waits is a share of the resident threads' time, not of the pass. Halving a wait of 70% does not promise 35% of the milliseconds.
 
