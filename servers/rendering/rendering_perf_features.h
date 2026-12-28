@@ -237,6 +237,7 @@ enum RenderingPerfFeature : uint32_t {
 	PERF_GROUND_PAGES_COARSER_PERCENT, // Those the page one level coarser serves meanwhile.
 	PERF_GROUND_PAGES_BAKED, // Ground pages baked, over the run,
 	PERF_GROUND_PAGE_BURSTS, // and the frames that could bake bake_budget of them and not steady_bake_budget.
+	PERF_GROUND_BAKE_GROUPS, // The groups those pages were baked in: up to four together, each group waiting for the one before.
 	PERF_BUFFER_READS, // Buffers (meshes, most of them) read back from the card in the middle of a frame, over the run.
 	PERF_BUFFER_READS_ASIDE, // Of those, copied on the transfer queue: the others waited for every frame in flight.
 	PERF_SHADER_VARIANTS_COMPILED, // Since the start: shader variants compiled from source, neither baked nor cached.
@@ -561,6 +562,7 @@ inline Dictionary perf_features_get() {
 		"ground_pages_coarser_percent",
 		"ground_pages_baked_total",
 		"ground_page_bursts_total",
+		"ground_bake_groups_total",
 		"buffer_reads",
 		"buffer_reads_aside",
 		"shader_variants_compiled",

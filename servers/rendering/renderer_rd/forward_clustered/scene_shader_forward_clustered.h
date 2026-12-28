@@ -207,6 +207,7 @@ public:
 				uint32_t instance_state_valid : 1; // The MultiMesh's instance state was written this frame: vertex() needs no fallback.
 				uint32_t motion_one_call : 1; // Nothing but time and the camera changed since last frame: PREVIOUS_VERTEX is certain to hold.
 				uint32_t region_off : 8; // Bit n: no region of gate n reaches this draw (REGION_REACHn false; shader_set_region_gate).
+				uint32_t bake_pass : 1; // render_material()'s bake pass (IN_BAKE_PASS), which needs none of the material's code for the view.
 			};
 		};
 

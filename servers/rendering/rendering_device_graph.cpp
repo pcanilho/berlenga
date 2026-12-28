@@ -1615,8 +1615,10 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 			} break;
 			case RecordedCommand::TYPE_TEXTURE_COPY: {
 				const RecordedTextureCopyCommand *texture_copy_command = reinterpret_cast<const RecordedTextureCopyCommand *>(command);
-				const VectorView<RDD::TextureCopyRegion> command_texture_copy_regions_view(texture_copy_command->texture_copy_regions(), texture_copy_command->texture_copy_regions_count);
-				driver->command_copy_texture(r_command_buffer, texture_copy_command->from_texture, RDD::TEXTURE_LAYOUT_COPY_SRC_OPTIMAL, texture_copy_command->to_texture, RDD::TEXTURE_LAYOUT_COPY_DST_OPTIMAL, command_texture_copy_regions_view);
+				const TextureCopy *copies = texture_copy_command->texture_copies();
+				for (uint32_t j = 0; j < texture_copy_command->texture_copies_count; j++) {
+					driver->command_copy_texture(r_command_buffer, copies[j].from_texture, RDD::TEXTURE_LAYOUT_COPY_SRC_OPTIMAL, texture_copy_command->to_texture, RDD::TEXTURE_LAYOUT_COPY_DST_OPTIMAL, copies[j].region);
+				}
 			} break;
 			case RecordedCommand::TYPE_TEXTURE_GET_DATA: {
 				const RecordedTextureGetDataCommand *texture_get_data_command = reinterpret_cast<const RecordedTextureGetDataCommand *>(command);
@@ -3235,7 +3237,7 @@ void RenderingDeviceGraph::_print_render_commands(const RecordedCommandSort *p_s
 			} break;
 			case RecordedCommand::TYPE_TEXTURE_COPY: {
 				const RecordedTextureCopyCommand *texture_copy_command = reinterpret_cast<const RecordedTextureCopyCommand *>(command);
-				print_line(command_index, "LEVEL", command_level, "TEXTURE COPY FROM", itos(texture_copy_command->from_texture.id), "TO", itos(texture_copy_command->to_texture.id));
+				print_line(command_index, "LEVEL", command_level, "TEXTURE COPY FROM", itos(texture_copy_command->texture_copies()[0].from_texture.id), "COPIES", texture_copy_command->texture_copies_count, "TO", itos(texture_copy_command->to_texture.id));
 			} break;
 			case RecordedCommand::TYPE_TEXTURE_GET_DATA: {
 				print_line(command_index, "LEVEL", command_level, "TEXTURE GET DATA");
@@ -4510,27 +4512,33 @@ void RenderingDeviceGraph::add_texture_clear_depth_stencil(RDD::TextureID p_dst,
 	_add_command_to_graph(&p_dst_tracker, &usage, 1, command_index, command);
 }
 
-void RenderingDeviceGraph::add_texture_copy(RDD::TextureID p_src, ResourceTracker *p_src_tracker, RDD::TextureID p_dst, ResourceTracker *p_dst_tracker, VectorView<RDD::TextureCopyRegion> p_texture_copy_regions) {
-	DEV_ASSERT(p_src_tracker != nullptr);
+void RenderingDeviceGraph::add_texture_copies(VectorView<TextureCopy> p_copies, VectorView<ResourceTracker *> p_src_trackers, RDD::TextureID p_dst, ResourceTracker *p_dst_tracker) {
 	DEV_ASSERT(p_dst_tracker != nullptr);
 
 	int32_t command_index;
-	uint64_t command_size = sizeof(RecordedTextureCopyCommand) + p_texture_copy_regions.size() * sizeof(RDD::TextureCopyRegion);
+	uint64_t command_size = sizeof(RecordedTextureCopyCommand) + p_copies.size() * sizeof(TextureCopy);
 	RecordedTextureCopyCommand *command = static_cast<RecordedTextureCopyCommand *>(_allocate_command(command_size, command_index));
 	command->type = RecordedCommand::TYPE_TEXTURE_COPY;
 	command->self_stages = RDD::PIPELINE_STAGE_COPY_BIT;
-	command->from_texture = p_src;
 	command->to_texture = p_dst;
-	command->texture_copy_regions_count = p_texture_copy_regions.size();
+	command->texture_copies_count = p_copies.size();
 
-	RDD::TextureCopyRegion *texture_copy_regions = command->texture_copy_regions();
-	for (uint32_t i = 0; i < command->texture_copy_regions_count; i++) {
-		texture_copy_regions[i] = p_texture_copy_regions[i];
+	thread_local LocalVector<ResourceTracker *> trackers;
+	thread_local LocalVector<ResourceUsage> usages;
+	trackers.clear();
+	usages.clear();
+	trackers.push_back(p_dst_tracker);
+	usages.push_back(RESOURCE_USAGE_COPY_TO);
+	for (uint32_t i = 0; i < p_src_trackers.size(); i++) {
+		DEV_ASSERT(p_src_trackers[i] != nullptr);
+		trackers.push_back(p_src_trackers[i]);
+		usages.push_back(RESOURCE_USAGE_COPY_FROM);
 	}
-
-	ResourceTracker *trackers[2] = { p_dst_tracker, p_src_tracker };
-	ResourceUsage usages[2] = { RESOURCE_USAGE_COPY_TO, RESOURCE_USAGE_COPY_FROM };
-	_add_command_to_graph(trackers, usages, 2, command_index, command);
+	TextureCopy *copies = command->texture_copies();
+	for (uint32_t i = 0; i < p_copies.size(); i++) {
+		copies[i] = p_copies[i];
+	}
+	_add_command_to_graph(trackers.ptr(), usages.ptr(), trackers.size(), command_index, command);
 }
 
 void RenderingDeviceGraph::add_texture_get_data(RDD::TextureID p_src, ResourceTracker *p_src_tracker, RDD::BufferID p_dst, VectorView<RDD::BufferTextureCopyRegion> p_buffer_texture_copy_regions, ResourceTracker *p_dst_tracker) {

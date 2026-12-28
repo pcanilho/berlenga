@@ -22,7 +22,7 @@
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments
 // (the terrain virtual texture's pages), as on Forward+.
 #ifdef MODE_RENDER_MATERIAL
-#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#define SHADER_IN_BAKE_PASS sc_bake_pass()
 #else
 #define SHADER_IN_BAKE_PASS false
 #endif
@@ -1012,7 +1012,7 @@ void main() {
 // IN_BAKE_PASS: render_material()'s bake pass (scenario_bake_material), where BAKE_OUTPUT0..3 go to the attachments
 // (the terrain virtual texture's pages), as on Forward+.
 #ifdef MODE_RENDER_MATERIAL
-#define SHADER_IN_BAKE_PASS bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_BAKE_PASS)
+#define SHADER_IN_BAKE_PASS sc_bake_pass()
 #else
 #define SHADER_IN_BAKE_PASS false
 #endif
@@ -3062,9 +3062,9 @@ void main() {
 #ifdef MODE_RENDER_MATERIAL
 
 #ifndef DEPTH_USED
-	gl_FragDepth = bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS) ? bake_margin_depth(gl_FragCoord.z, projection_matrix) : gl_FragCoord.z;
+	gl_FragDepth = sc_bake_pass() ? bake_margin_depth(gl_FragCoord.z, projection_matrix) : gl_FragCoord.z;
 #endif
-	if (bool(scene_data.flags & SCENE_DATA_FLAGS_BAKE_PASS)) {
+	if (sc_bake_pass()) {
 		albedo_output_buffer = bake_output0;
 		normal_output_buffer = bake_output1;
 		orm_output_buffer = bake_output2;

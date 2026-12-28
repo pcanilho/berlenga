@@ -65,6 +65,7 @@ public:
 	void release(Ref<TerrainVirtualTextureGPU> p_self);
 	void sun_read(Ref<TerrainVirtualTextureGPU> p_self, RID p_scenario);
 	bool is_created() const { return created.is_set(); }
+	uint64_t get_bake_batches() const { return bake_batches.get(); } // groups of pages baked together, since the start
 	// Written once, before created is set.
 	String get_page_format() const { return !is_created() ? "" : (!rd_compressed ? "RGBA8" : (phone_blocks ? "ASTC" : "BC")); }
 	Vector3 get_sun(); // any thread: the direction toward the sun a frame or two ago, zero without one
@@ -73,10 +74,31 @@ private:
 	Mutex sun_mutex;
 	Vector3 sun_seen;
 	RID rd_atlas[ATLASES]; // compressed: one per table entry; uncompressed: 0..4 the page layers, 5..7 unused
-	RID rd_scratch[PAGE_LAYERS]; // 0..3 the bake's colour outputs, 4 the packed relief (storage)
-	RID rd_scratch_depth; // R32F, the bake pass's fifth output
-	RID rd_depth;
-	RID rd_fb;
+	// What one page is baked and compressed in. A frame's pages take a lane each, up to LANES at once, so none waits for
+	// another: they are all drawn, then all compressed step by step (docs/ideas/terrain-virtual-texture.md, "Pages baked
+	// together"). A lane is about 2.5 MB.
+	static constexpr int LANES = 4;
+	struct Lane {
+		RID scratch[PAGE_LAYERS]; // 0..3 the bake's colour outputs, 4 the packed relief (storage)
+		RID scratch_depth; // R32F, the bake pass's fifth output
+		RID depth;
+		RID fb;
+		// The atlases' second mip (van Waveren 2012; Call of Duty's terrain, Advances 2023): each layer's 2x2 box average
+		// of the bake, so the hardware's trilinear filter blends a page with its own coarser octave.
+		RID half[PAGE_LAYERS]; // RGBA8 SLOT / 2
+		RID ds_set[PAGE_LAYERS]; // scratch i -> half i
+		RID pk_set; // the relief's pack
+		// Per mip: [0] the slot, [1] its half.
+		RID pb_set[2][COMPACT_ATLASES]; // the atlas's layer -> its bc_out
+		RID bc_tmp[2][ATLASES][2]; // per atlas: RG32UI, a block per texel
+		RID bc_out[2][ATLASES]; // RGBA32UI, the stitched 16-byte blocks
+		RID bc_set_bc1[2][ATLASES]; // a colour atlas's layer -> its tmp 0
+		RID bc_set_bc4[2][ATLASES][2]; // the atlas's layer -> its tmp j
+		RID bc_set_stitch[2][ATLASES]; // the atlas's tmps in block order -> its out
+	};
+	Lane lanes[LANES];
+	SafeNumeric<uint64_t> bake_batches;
+	int lane_count = 1; // of them, made (LANES; fewer on a phone)
 	RID rd_indirection; // RGBA8 64 x (64 x MAX_LEVELS), the levels one under the other: rg the slot, b 1 when baked
 	RID rd_levels; // RGBA32F MAX_LEVELS x 1: xy the window's origin (m), z the page size (m), w 1 when present
 	RID tex_atlas[ATLASES];
@@ -90,35 +112,27 @@ private:
 	bool phone_blocks = false;
 	RID pb_shader[2]; // ASTC, EAC
 	RID pb_pipeline[2];
-	RID pb_set[2][COMPACT_ATLASES]; // per mip: the atlas's layer -> its bc_out
 	bool _phone_blocks_init(RenderingDevice *p_rd);
-	void _phone_blocks_page(RenderingDevice *p_rd, const Vector3 &p_to);
-	void _half_mips(RenderingDevice *p_rd, int64_t p_list); // p_list: a RenderingDevice::ComputeListID
+	// The pages in the first p_count lanes, into their places in the atlases.
+	void _phone_blocks_pages(RenderingDevice *p_rd, int p_count, const Vector3 *p_to);
+	void _half_mips(RenderingDevice *p_rd, int64_t p_list, int p_count); // p_list: a RenderingDevice::ComputeListID
 	// GPU block compression (betsy, Godot's own importer shaders: BC1 colour, BC4 channels, stitched into BC3 / BC5).
 	RID bc_shader[3]; // BC1, BC4, stitch
 	RID bc_pipeline[3];
 	RID bc_table; // BC1's 565 match tables
 	RID bc_sampler;
-	// Per size: [0] the slot, [1] its second mip (the 2x2 box average, half the size).
-	RID bc_tmp[2][ATLASES][2]; // per mip and atlas: RG32UI, a block per texel
-	RID bc_out[2][ATLASES]; // RGBA32UI, the stitched 16-byte blocks
-	RID bc_set_bc1[2][ATLASES]; // a colour atlas's layer -> its tmp 0
-	RID bc_set_bc4[2][ATLASES][2]; // the atlas's layer -> its tmp j
-	RID bc_set_stitch[2][ATLASES]; // the atlas's tmps in block order -> its out
 	bool _bc_init(RenderingDevice *p_rd);
-	void _bc_page(RenderingDevice *p_rd, const Vector3 &p_to);
-	// The atlases' second mip (van Waveren 2012; Call of Duty's terrain, Advances 2023): each layer's 2x2 box average
-	// of the bake, so the hardware's trilinear filter blends a page with its own coarser octave.
-	RID rd_half[PAGE_LAYERS]; // RGBA8 SLOT / 2
+	void _bc_pages(RenderingDevice *p_rd, int p_count, const Vector3 *p_to);
+	template <typename F>
+	void _copy_pages(RenderingDevice *p_rd, int p_atlas, int p_count, const Vector3 *p_to, int p_side, F p_from);
+	// The second mip (Lane::half).
 	RID ds_shader;
 	RID ds_sampler;
 	RID ds_pipeline;
-	RID ds_set[PAGE_LAYERS]; // scratch i -> half i
 	// The relief's pack: the fifth output (R32F metres) into scratch 4's .r, before the second mip and the encode.
 	RID pk_shader;
 	RID pk_pipeline;
-	RID pk_set;
-	void _relief_pack(RenderingDevice *p_rd, int64_t p_list); // p_list: a RenderingDevice::ComputeListID
+	void _relief_pack(RenderingDevice *p_rd, int64_t p_list, int p_count); // p_list: a RenderingDevice::ComputeListID
 	bool _downsample_init(RenderingDevice *p_rd);
 	void _downsample_free(RenderingDevice *p_rd);
 	void _bc_free(RenderingDevice *p_rd);
@@ -548,6 +562,7 @@ public:
 	uint64_t baked_total = 0;
 	uint64_t stale_total = 0; // bakes of a held page in place (stale, or held unbaked)
 	uint64_t stats_baked_mark = 0;
+	uint64_t stats_batches_mark = 0;
 	uint64_t stats_stale_mark = 0;
 
 	~TerrainVirtualTexture();

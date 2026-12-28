@@ -96,6 +96,7 @@ launch. A setting can be right in the meadow and cost the frame twice over down 
 | `ground_pages_percent` | 99 or 100 with `always_pages`, raster | lower: ground pixels run the full material |
 | `normals_surfaces_color` of `normals_surfaces_offered` | with ambient occlusion, reflections or GI on, raster: equal (both 0 without them) | 0: the depth pass that writes normals runs the full ground shader |
 | `ground_pages_baked_total`, `ground_page_bursts_total` | walking: at most 3 bakes a frame, hardly any burst frames | bursts in most frames: the view asks for more than the cache holds, or `steady_bake_budget` is 0 |
+| `ground_bake_groups_total` | about one a frame that bakes, while walking | as many as `ground_pages_baked_total`: each page waits for the one before |
 | `cloud_bakes_drawn` of `cloud_bakes` | equal | below: the sun is very low, or the clouds are drawn again at every sample |
 | `cloud_bake_us` | the workers' time on the clouds' shadow maps and light grid over the timed frames; falls with the frame rate, as rounds go by the clock | |
 | `screen_readers_drawn` of `screen_readers` | those in view | `screen_readers` 0 with water in the frustum: the hidden ones are drawn too |
